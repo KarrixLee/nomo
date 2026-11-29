@@ -45,7 +45,8 @@ spec("BS-AG-263", "no hold, an expired card, or an unreachable relay all end wit
 // BS-AG-265 is held back: SIGTERM mid-hold exits at once with no withdraw. permission.ts's trace sink
 // (defaultTrace, src/core/permission.ts:777-778) installs its own SIGTERM/SIGHUP handler that traces
 // {"event":"signal"} and calls process.exit(0) before the entry's markDevinApprovalTerminated path can end
-// the hold and POST /v1/cc/decision/resolve (AG-321). Handed to the coordinator.
+// the hold and POST /v1/cc/decision/resolve (AG-321). Engine fix: NOM-234 (release/2.5.4); land the case once
+// that branch is merged here.
 
 spec("BS-AG-268", "the entry's own cap (shortened by a test seam) ends a hold the phone never answers with no opinion", S0, async (sb) => {
   sb.relay.on("POST /v1/cc/decision", () => undefined); // held, never answered

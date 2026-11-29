@@ -60,4 +60,5 @@ spec("BS-AG-303", "a 1.x question is a `question` card; the phone's answer, deny
 
 // BS-AG-313 is not landed: the row says every permission-trace line carries agent:"opencode", but the hold's
 // own `start` line is {event:"start", …, agent:false} — runPermissionHook traces `agent: agentId.length > 0`
-// (src/core/permission.ts:2031) and ocTrace spreads the event after its own agent key. Handed to the coordinator.
+// (src/core/permission.ts:2031) and ocTrace spreads the event after its own agent key. Engine fix: NOM-234
+// (release/2.5.4); land the case once that branch is merged here.

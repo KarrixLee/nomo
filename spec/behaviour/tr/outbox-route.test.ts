@@ -175,3 +175,7 @@ spec("BS-TR-10", "a helper confirmed before the write but gone by then (pidfile 
   await sb.waitFor(() => existsSync(spawns), { what: "the replacement helper spawn" });
   expect(sb.file(spawns).text.trim()).toMatch(/cc-watchdog\.mjs$/);
 });
+
+// BS-TR-09 (rows TR-16, TR-51) is held back: a helper exit writes no final outbox-stats line and leaves
+// outbox-fallbacks.<pid>.reading behind (courier.stop() is not awaited before exit; SIGTERM never calls it).
+// Engine fix: NOM-233 (release/2.5.4); land the case once that branch is merged here.
