@@ -165,13 +165,22 @@ pub fn read_limited_following(path: &Path, limit: usize) -> Result<String, ReadE
 
 fn read_limited_at(path: &Path, limit: usize, links: Links) -> Result<String, ReadError> {
     let file = open_regular(path, links)?;
-    let mut buf = Vec::new();
+    // Sized from the file up front: no growth means no stray copy of a secret-bearing file (the config)
+    // left in freed memory, and the valid-UTF-8 fast path below hands this very buffer to the caller.
+    let size = usize::try_from(file.metadata()?.len()).unwrap_or(usize::MAX);
+    let mut buf = Vec::with_capacity(size.min(limit).saturating_add(1));
     file.take(u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1))
         .read_to_end(&mut buf)?;
     if buf.len() > limit {
         return Err(ReadError::TooLarge { limit });
     }
-    Ok(String::from_utf8_lossy(&buf).into_owned())
+    Ok(match String::from_utf8(buf) {
+        Ok(text) => text,
+        Err(e) => {
+            let bytes = zeroize::Zeroizing::new(e.into_bytes());
+            String::from_utf8_lossy(&bytes).into_owned()
+        }
+    })
 }
 
 /// Is `path` a real directory (not a link) owned by `euid`? The guard the helper's outbox and courier

@@ -13,7 +13,7 @@ use serde::Deserialize;
 use zeroize::Zeroizing;
 
 use super::fsx::{self, MODE_OWNER_ONLY};
-use super::json::{LenientNumber, LenientStr, from_object_text, prepare, to_js_json};
+use super::json::{LenientNumber, LenientStr, from_object_text, prepare, to_js_json_sized};
 use super::paths::StatePaths;
 use crate::crypto::{SymmetricKey, b64};
 
@@ -137,7 +137,7 @@ pub fn parse_config(raw: &str) -> Option<Config> {
         c.pc_secret.get()?,
         c.e2e_key_b64.get()?,
     );
-    let key_bytes = Zeroizing::new(b64::decode_url(key).ok()?);
+    let key_bytes = b64::decode_url(key).ok()?;
     Some(Config {
         url: strip_one_slash(url),
         pairing_id: PairingId::new(pairing_id),
@@ -167,7 +167,7 @@ pub fn parse_pending_config(raw: &str) -> Option<PendingConfig> {
         c.pc_secret.get()?,
         c.qr_secret_b64.get()?,
     );
-    let qr_bytes = Zeroizing::new(b64::decode_url(qr).ok()?);
+    let qr_bytes = b64::decode_url(qr).ok()?;
     let qr_secret: [u8; 16] = qr_bytes.as_slice().try_into().ok()?;
     // A malformed optional key is ignored, never fatal: the QR path stays completable, and a code or
     // ratchet claim then fails the tamper gate instead of crashing the parse.
@@ -175,13 +175,11 @@ pub fn parse_pending_config(raw: &str) -> Option<PendingConfig> {
         .code_ikm_b64
         .get()
         .and_then(|v| b64::decode_url(v).ok())
-        .map(Zeroizing::new)
         .and_then(|bytes| SymmetricKey::from_slice(&bytes).ok());
     let pc_eph_priv = c
         .pc_eph_priv_b64
         .get()
-        .and_then(|v| b64::decode_url(v).ok())
-        .map(Zeroizing::new);
+        .and_then(|v| b64::decode_url(v).ok());
     Some(PendingConfig {
         url: strip_one_slash(url),
         pairing_id: PairingId::new(pairing_id),
@@ -225,13 +223,17 @@ pub fn completed_config_json(
         machine_name: Option<&'a str>,
     }
     let key = Zeroizing::new(b64::encode_url(e2e_key.expose()));
-    to_js_json(&Completed {
-        url,
-        pairing_id: pairing_id.as_str(),
-        pc_secret: pc_secret.expose(),
-        e2e_key_b64: &key,
-        machine_name: machine_name.filter(|m| !m.is_empty()),
-    })
+    // Every field is bounded by what a config can hold; 4 KiB never grows, so no copy escapes the wipe.
+    to_js_json_sized(
+        &Completed {
+            url,
+            pairing_id: pairing_id.as_str(),
+            pc_secret: pc_secret.expose(),
+            e2e_key_b64: &key,
+            machine_name: machine_name.filter(|m| !m.is_empty()),
+        },
+        4096,
+    )
     .map(Zeroizing::new)
 }
 

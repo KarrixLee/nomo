@@ -80,6 +80,16 @@ impl HeaderValue {
     }
 }
 
+impl HeaderValue {
+    /// The value as reqwest takes it. A secret is marked sensitive, so the HTTP stack never logs or
+    /// prints it and HPACK never indexes it. `None` for bytes a header cannot carry (never for ours).
+    fn to_reqwest(&self) -> Option<reqwest::header::HeaderValue> {
+        let mut value = reqwest::header::HeaderValue::from_str(self.as_str()).ok()?;
+        value.set_sensitive(matches!(self, HeaderValue::Secret(_)));
+        Some(value)
+    }
+}
+
 impl std::fmt::Debug for HeaderValue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -275,7 +285,10 @@ impl RelayClient {
             Method::Post => self.client.post(&request.url),
         };
         for (name, value) in &request.headers {
-            builder = builder.header(*name, value.as_str());
+            let Some(value) = value.to_reqwest() else {
+                return Err(RelayError::Setup);
+            };
+            builder = builder.header(*name, value);
         }
         if let Some(body) = &request.body {
             // reqwest takes the body by value, and the caller keeps the request (the courier retries the
@@ -447,6 +460,26 @@ mod tests {
             names(&pair_ack_request("u", auth, "2.5.4", PAIR_POLL_TIMEOUT)),
             ["x-cc-pairing", "x-cc-auth", "x-cc-version"]
         );
+    }
+
+    #[test]
+    fn the_pairing_secret_header_is_marked_sensitive() {
+        let (pid, secret) = auth_parts();
+        let request = event_request(
+            "u",
+            Auth {
+                pairing_id: &pid,
+                pc_secret: &secret,
+            },
+            "2.5.4",
+            Approvals::On,
+            Role::Hook,
+            String::new(),
+        );
+        for (name, value) in &request.headers {
+            let wire = value.to_reqwest().unwrap();
+            assert_eq!(wire.is_sensitive(), *name == "x-cc-auth", "{name}");
+        }
     }
 
     #[test]

@@ -11,6 +11,8 @@ use base64::Engine as _;
 use base64::alphabet;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 
+use zeroize::Zeroizing;
+
 use super::CryptoError;
 
 /// Standard alphabet, padded on encode.
@@ -49,16 +51,20 @@ pub fn encode_url(bytes: &[u8]) -> String {
 /// # Errors
 ///
 /// [`CryptoError::Base64`] for a character outside the alphabet or an impossible length.
-pub fn decode_forgiving(text: &str) -> Result<Vec<u8>, CryptoError> {
-    let mut data: Vec<u8> = text
-        .bytes()
-        .filter(|b| !matches!(b, b'\t' | b'\n' | b'\x0C' | b'\r' | b' '))
-        .collect();
+pub fn decode_forgiving(text: &str) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+    // Both the cleaned input and the output may be key material (config keys, sealed secrets): wiped on
+    // drop, and sized up front so no growth leaves an unwiped copy behind in freed memory.
+    let mut data = Zeroizing::new(Vec::with_capacity(text.len()));
+    data.extend(
+        text.bytes()
+            .filter(|b| !matches!(b, b'\t' | b'\n' | b'\x0C' | b'\r' | b' ')),
+    );
     if data.len().is_multiple_of(4) {
+        let len = data.len();
         if data.ends_with(b"==") {
-            data.truncate(data.len() - 2);
+            data.truncate(len - 2);
         } else if data.ends_with(b"=") {
-            data.truncate(data.len() - 1);
+            data.truncate(len - 1);
         }
     }
     if data.len() % 4 == 1
@@ -69,7 +75,8 @@ pub fn decode_forgiving(text: &str) -> Result<Vec<u8>, CryptoError> {
         return Err(CryptoError::Base64);
     }
     FORGIVING_CORE
-        .decode(&data)
+        .decode(&*data)
+        .map(Zeroizing::new)
         .map_err(|_| CryptoError::Base64)
 }
 
@@ -79,15 +86,13 @@ pub fn decode_forgiving(text: &str) -> Result<Vec<u8>, CryptoError> {
 /// # Errors
 ///
 /// [`CryptoError::Base64`], as [`decode_forgiving`].
-pub fn decode_url(text: &str) -> Result<Vec<u8>, CryptoError> {
-    let mut standard: String = text
-        .chars()
-        .map(|c| match c {
-            '-' => '+',
-            '_' => '/',
-            other => other,
-        })
-        .collect();
+pub fn decode_url(text: &str) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+    let mut standard = Zeroizing::new(String::with_capacity(text.len() + 3));
+    standard.extend(text.chars().map(|c| match c {
+        '-' => '+',
+        '_' => '/',
+        other => other,
+    }));
     // `s.length % 4` counts UTF-16 units; any non-ASCII character fails the alphabet check below anyway.
     let pad = (4 - crate::base::jsstr::utf16_len(&standard) % 4) % 4;
     standard.extend(std::iter::repeat_n('=', pad));
@@ -98,32 +103,48 @@ pub fn decode_url(text: &str) -> Result<Vec<u8>, CryptoError> {
 mod tests {
     use super::*;
 
+    fn decode_forgiving_plain(text: &str) -> Result<Vec<u8>, CryptoError> {
+        decode_forgiving(text).map(|v| v.to_vec())
+    }
+
+    fn decode_url_plain(text: &str) -> Result<Vec<u8>, CryptoError> {
+        decode_url(text).map(|v| v.to_vec())
+    }
+
     #[test]
     fn forgiving_decode_follows_whatwg() {
-        assert_eq!(decode_forgiving("QQ=="), Ok(b"A".to_vec()));
-        assert_eq!(decode_forgiving("QQ"), Ok(b"A".to_vec()));
-        assert_eq!(decode_forgiving(" Q Q =\n= "), Ok(b"A".to_vec()));
+        assert_eq!(decode_forgiving_plain("QQ=="), Ok(b"A".to_vec()));
+        assert_eq!(decode_forgiving_plain("QQ"), Ok(b"A".to_vec()));
+        assert_eq!(decode_forgiving_plain(" Q Q =\n= "), Ok(b"A".to_vec()));
         assert_eq!(
-            decode_forgiving("QR=="),
+            decode_forgiving_plain("QR=="),
             Ok(b"A".to_vec()),
             "trailing bits are discarded"
         );
         assert_eq!(
-            decode_forgiving("QQ="),
+            decode_forgiving_plain("QQ="),
             Err(CryptoError::Base64),
             "3 chars with '=' is not a multiple of 4"
         );
-        assert_eq!(decode_forgiving("QUJD="), Err(CryptoError::Base64));
-        assert_eq!(decode_forgiving("Q"), Err(CryptoError::Base64));
-        assert_eq!(decode_forgiving("Q-=="), Err(CryptoError::Base64));
-        assert_eq!(decode_forgiving(""), Ok(vec![]));
+        assert_eq!(decode_forgiving_plain("QUJD="), Err(CryptoError::Base64));
+        assert_eq!(decode_forgiving_plain("Q"), Err(CryptoError::Base64));
+        assert_eq!(decode_forgiving_plain("Q-=="), Err(CryptoError::Base64));
+        assert_eq!(decode_forgiving_plain(""), Ok(vec![]));
+    }
+
+    #[test]
+    fn decoded_bytes_are_wiped_on_drop() {
+        // The type is the guarantee: a decoded key never lives in a plain Vec.
+        let key: Zeroizing<Vec<u8>> = decode_url("AAECAw").unwrap();
+        assert_eq!(&key[..], &[0, 1, 2, 3]);
+        let _: Zeroizing<Vec<u8>> = decode_forgiving("AAECAw==").unwrap();
     }
 
     #[test]
     fn url_decode_accepts_both_alphabets_and_padding() {
-        assert_eq!(decode_url("-_8"), Ok(vec![0xfb, 0xff]));
-        assert_eq!(decode_url("+/8="), Ok(vec![0xfb, 0xff]));
-        assert_eq!(decode_url("QQ="), Ok(b"A".to_vec()));
+        assert_eq!(decode_url_plain("-_8"), Ok(vec![0xfb, 0xff]));
+        assert_eq!(decode_url_plain("+/8="), Ok(vec![0xfb, 0xff]));
+        assert_eq!(decode_url_plain("QQ="), Ok(b"A".to_vec()));
         assert_eq!(encode_url(&[0xfb, 0xff]), "-_8");
         assert_eq!(encode_std(&[0xfb, 0xff]), "+/8=");
     }

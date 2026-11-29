@@ -40,6 +40,22 @@ pub enum JsonError {
     NotUtf8,
 }
 
+/// [`to_js_json`] into a buffer of `capacity` bytes. For text that carries a secret (the completed
+/// config): a buffer that never grows leaves no unwiped copy behind in freed memory.
+///
+/// # Errors
+///
+/// As [`to_js_json`].
+pub fn to_js_json_sized<T: Serialize + ?Sized>(
+    value: &T,
+    capacity: usize,
+) -> Result<String, JsonError> {
+    let mut out = Vec::with_capacity(capacity);
+    let mut ser = serde_json::Serializer::with_formatter(&mut out, JsFormatter);
+    value.serialize(&mut ser)?;
+    String::from_utf8(out).map_err(|_| JsonError::NotUtf8)
+}
+
 /// `JSON.stringify(value)`: no whitespace, JS number formatting.
 ///
 /// # Errors
