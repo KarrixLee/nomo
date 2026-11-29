@@ -264,6 +264,19 @@ function startedAtField(record: SessionRecord): { startedAt?: number } {
     ? { startedAt: record.sessionStartedAt } : {};
 }
 
+/** The clear `attentionKind` for an envelope that RE-SENDS the record's current op/prio (the heartbeat
+ *  and the title-repair/reseal rebuild) — the same discriminator the hook POSTed for this episode and
+ *  cached on the record (NOM-223). Without it a re-sent Codex question is an UNMARKED prio:1 update,
+ *  which the worker's decision-repost guard drops whenever the session's last approval was answered.
+ *  Gated like lanFrameContent: only on a live update/prio:1 frame, so a marker a `...record` spread
+ *  carried into a done/working record never rides. `held` withholds it while a remote-approval hold is
+ *  live: that hold's card is the truth, and an answer the relay has not settled yet must stay guarded
+ *  — a marked frame would bypass the guard and re-present the answered question. */
+function attentionKindField(record: SessionRecord, held = false): { attentionKind?: "userInput" } {
+  return !held && (record.op ?? "update") === "update" && record.prio === 1 && record.attentionKind === "userInput"
+    ? { attentionKind: "userInput" } : {};
+}
+
 /** The reap envelope for a dead-pid session: a v2 op:end with NO blob. The worker reuses the last
  *  stored blob for the final frame, so nothing here needs machine/label/title. Carries the record's
  *  cached start when known (`record` omitted at the pure-reap call sites that have no record). The
@@ -967,7 +980,8 @@ export async function correctPlanPickerVerification(
 /** The staleness-heartbeat envelope: re-send the record's stored blob verbatim under its stored
  *  op/prio with a fresh ts, so the worker re-pushes the SAME content-state and re-arms its stale-date
  *  without any state change. Null when the record carries no blob (a pre-v2 record) — nothing to
- *  re-send, so the session simply isn't heartbeated.
+ *  re-send, so the session simply isn't heartbeated. The clear `attentionKind` the hook POSTed rides
+ *  along too (attentionKindField, NOM-223) — every clear field of the hook's envelope is restated.
  *
  *  KEY-ROTATION GUARD: the stored blob is sealed under the E2E key of the pairing that was live when
  *  the hook wrote the record. A re-pair rotates pairing + key but leaves session records on disk, and
@@ -975,10 +989,15 @@ export async function correctPlanPickerVerification(
  *  Running" forever — observed 2026-07-10 after a re-pair). When `currentPairingId` is given, the
  *  record must carry the SAME pairingId to be heartbeated; a mismatch or a pre-fix record with no
  *  stamp yields null (the next real hook re-seals + restamps, restoring heartbeats). */
-export function buildHeartbeatEnvelope(sessionId: string, record: SessionRecord, now: number, currentPairingId?: string): object | null {
+export function buildHeartbeatEnvelope(
+  sessionId: string, record: SessionRecord, now: number, currentPairingId?: string, held = false,
+): object | null {
   if (typeof record.blob !== "string" || record.blob.length === 0) return null;
   if (currentPairingId !== undefined && record.pairingId !== currentPairingId) return null;
-  return { v: 2, sessionId, op: record.op ?? "update", prio: record.prio ?? 0, ts: now, blob: record.blob, ...startedAtField(record) };
+  return {
+    v: 2, sessionId, op: record.op ?? "update", prio: record.prio ?? 0, ts: now, blob: record.blob,
+    ...startedAtField(record), ...attentionKindField(record, held),
+  };
 }
 
 /** The outcome of one POST to /cc/event, from the watchdog's point of view:
@@ -3476,7 +3495,8 @@ function statusFromRecord(record: SessionRecord): CCStatus {
  *  `detail` sub-status (never cached on the record) — restored by the next real hook. */
 export async function buildTitleRepairEnvelope(
   sessionId: string, record: SessionRecord, title: string, now: number, e2eKey: Bytes, agent: AgentKindWire = "codex", at?: number,
-): Promise<{ v: 2; sessionId: string; op: CCOp; prio: 0 | 1; ts: number; blob: string; startedAt?: number }> {
+  held = false,
+): Promise<{ v: 2; sessionId: string; op: CCOp; prio: 0 | 1; ts: number; blob: string; startedAt?: number; attentionKind?: "userInput" }> {
   // Re-read live, exactly as buildDoneEnvelope does (see there).
   const branch = sessionBranch(record);
   const base = {
@@ -3503,7 +3523,7 @@ export async function buildTitleRepairEnvelope(
     event: "title", classifier: statusFromRecord(record), marker: record.pendingPlanPicker ? "p" : record.planPickerVerificationPending ? "v" : record.planPickerSettled ? "s" : "0", by: "wd",
   }) : undefined, codexBridgeIsDown());
   const blob = await encryptBlob(e2eKey, appendFittedPlanAndDebug(base, undefined, dbg));
-  return { v: 2, sessionId, op: record.op ?? "update", prio: record.prio ?? 0, ts: now, blob, ...startedAtField(record) };
+  return { v: 2, sessionId, op: record.op ?? "update", prio: record.prio ?? 0, ts: now, blob, ...startedAtField(record), ...attentionKindField(record, held) };
 }
 
 /** Gate: should this sweep try to repair a still-tracked session's title? The agent's own rule
@@ -3535,7 +3555,7 @@ export function titleRepairedRecord(record: SessionRecord, title: string, blob: 
  *  as the other nets. */
 export async function repairTitle(
   config: Config, path: string, sessionId: string, record: SessionRecord,
-  deps: { post?: (body: object) => Promise<PostOutcome>; resolve?: (sessionId: string) => string | undefined } = {},
+  deps: { post?: (body: object) => Promise<PostOutcome>; resolve?: (sessionId: string) => string | undefined } & DecisionHoldGateDeps = {},
 ): Promise<"corrected" | "uncorrected" | "revoked"> {
   try {
     if (!shouldRepairTitle(record)) return "uncorrected";
@@ -3570,7 +3590,8 @@ export async function repairTitle(
     // leave record.ts on the last real event), so a record-derived stamp is strictly older there and the
     // title frame of a watchdog-finished row is dropped as stale — on a 2xx, so it is never retried.
     const repairNow = Date.now();
-    const envelope = await buildTitleRepairEnvelope(sessionId, record, title, repairNow, config.e2eKey, adapter.kind, Math.floor(repairNow / 1000));
+    const held = record.attentionKind === "userInput" && await decisionHoldIsLive(sessionId, repairNow, deps);
+    const envelope = await buildTitleRepairEnvelope(sessionId, record, title, repairNow, config.e2eKey, adapter.kind, Math.floor(repairNow / 1000), held);
     const outcome = await (deps.post ?? ((body: object) => postEvent(config, body)))(envelope);
     if (outcome === "revoked") return "revoked"; // pairing gone → bubble up so the loop can tear down
     if (outcome !== "delivered") return "uncorrected"; // failed POST → keep the old record, retry next sweep
@@ -4015,7 +4036,10 @@ async function sweep(config: Config | null, deps: SweepDeps = {}): Promise<Sweep
         // shares the debt net's back-off so an offline Mac is not charged 5 s per quiet session per sweep.
         const slow = beatKind === "stale";
         if (beatKind !== "none" && !(slow && !resendAllowed(now))) {
-          const beat = buildHeartbeatEnvelope(sessionId, record, Date.now(), config.pairingId);
+          // A marked Codex question is withheld its mark while a hold is live (see attentionKindField);
+          // the marker read costs one file stat only for a record that carries the mark.
+          const held = record.attentionKind === "userInput" && await decisionHoldIsLive(sessionId, now);
+          const beat = buildHeartbeatEnvelope(sessionId, record, Date.now(), config.pairingId, held);
           // delivered only: a failed heartbeat mutates NOTHING (not the record, not even the throttle),
           // so quietness stays true and it's retried next sweep. A record with no stored blob yields
           // a null envelope — nothing to send, so it simply isn't heartbeated.
