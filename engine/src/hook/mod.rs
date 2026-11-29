@@ -11,6 +11,8 @@ pub mod plan;
 pub mod run;
 pub mod stash;
 
+use std::io::Read;
+
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
@@ -59,13 +61,33 @@ pub struct HookInput<'a> {
 /// file edit can reach megabytes. Past this the event is ignored (exit 0, silent), never buffered whole.
 pub const HOOK_STDIN_LIMIT: usize = 16 * 1024 * 1024;
 
+/// Read the hook event from `stdin`: at most [`HOOK_STDIN_LIMIT`] bytes are kept. A larger event is
+/// ignored (`None`, plan 5.6 D13) but still READ TO THE END into a sink, so the agent writing it never
+/// blocks or sees EPIPE. The text is decoded as UTF-8 with replacement characters (as Node decodes stdin)
+/// and passed through [`crate::base::json::prepare`], ready for [`HookInput::parse`].
+pub fn read_stdin_event(stdin: impl Read) -> Option<String> {
+    read_event_with_limit(stdin, HOOK_STDIN_LIMIT)
+}
+
+fn read_event_with_limit(mut stdin: impl Read, limit: usize) -> Option<String> {
+    let mut buf = Vec::new();
+    let cap = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
+    let read = stdin.by_ref().take(cap).read_to_end(&mut buf);
+    if read.is_err() || buf.len() > limit {
+        let _ = std::io::copy(&mut stdin, &mut std::io::sink());
+        return None;
+    }
+    let text = match String::from_utf8(buf) {
+        Ok(text) => text,
+        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+    };
+    Some(crate::base::json::prepare(&text).into_owned())
+}
+
 impl<'a> HookInput<'a> {
-    /// Parse hook stdin, already passed through [`crate::base::json::prepare`] (the bounded reader does
-    /// it). Not a JSON object (or too large) → `None`: the hook exits 0 in silence.
+    /// Parse hook stdin as [`read_stdin_event`] returned it. Not a JSON object → `None`: the hook exits 0
+    /// in silence.
     pub fn parse(stdin: &'a str) -> Option<Self> {
-        if stdin.len() > HOOK_STDIN_LIMIT {
-            return None;
-        }
         from_object_text(stdin)
     }
 
@@ -84,6 +106,42 @@ impl<'a> HookInput<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Counts how much of an oversized event was consumed: all of it, or the writer would block / EPIPE.
+    struct CountingReader {
+        remaining: usize,
+        consumed: usize,
+    }
+
+    impl std::io::Read for CountingReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = buf.len().min(self.remaining);
+            buf[..n].fill(b' ');
+            self.remaining -= n;
+            self.consumed += n;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn oversized_events_are_ignored_but_drained() {
+        let mut reader = CountingReader {
+            remaining: 5000,
+            consumed: 0,
+        };
+        assert_eq!(read_event_with_limit(&mut reader, 1024), None);
+        assert_eq!(reader.consumed, 5000, "the whole event was read to the end");
+        let small = br#"{"session_id":"s","x":"\ud800","x":"y"}"#;
+        assert_eq!(
+            read_event_with_limit(&small[..], 1024).as_deref(),
+            Some(r#"{"session_id":"s","x":"y"}"#),
+            "prepared on the way in"
+        );
+        assert_eq!(
+            read_event_with_limit(&b"{\"a\":\"\xff\"}"[..], 1024).as_deref(),
+            Some("{\"a\":\"\u{FFFD}\"}")
+        );
+    }
 
     #[test]
     fn lenient_parse_and_refusals() {
