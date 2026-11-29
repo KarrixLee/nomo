@@ -1,5 +1,5 @@
 {
-  "description": "NOM-239 full-text seal -> open vectors. blob = base64(iv12 || AES-256-GCM ciphertext || tag16) of the JSON plaintext {sessionId, what, requestId?, content, complete}, sealed under e2eKeyB64 (standard base64). Open with openFullText (src/core/shared.ts): accept ONLY when sessionId, what and requestId equal the ask (requestId absent on both sides for plan, required for permission-*), content is a non-blank string; complete counts only when literally true. expect:null = reject. The app mirrors this in ClaudeCodeSessionsClient.fetchFullText.",
+  "description": "NOM-239 full-text seal -> open vectors. blob = base64(iv12 || AES-256-GCM ciphertext || tag16) of the JSON plaintext {sessionId, what, requestId?, content, complete}, sealed under e2eKeyB64 (standard base64). Open with openFullText (src/core/shared.ts): accept ONLY when sessionId, what and requestId equal the ask (requestId absent on both sides for plan, required for permission-*), content is a non-blank string; complete counts only when it is the JSON boolean true; a missing or non-boolean complete (\"yes\", 1, null) does NOT reject the body, it reads as complete:false. requestId: null is not absent: a plan carrying it is rejected. expect:null = reject. The app mirrors this in ClaudeCodeSessionsClient.fetchFullText.",
   "e2eKeyB64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
   "cases": [
     {
@@ -154,6 +154,42 @@
     {
       "name": "missing complete reads as complete:false",
       "blob": "Xc9XAiJarJQbUQJ4jMj63FmS+WGBN6XBbIlapYScS52bw9VYeqInskqTEdBL97rEgjQV+b03egnkdCIVgiyjYC0gBpSAd+i3TJjy4ZInagX1xPWmoJ2e0XlCjAIB/fBaMsORlX4i2GtyoC/cqYAG9xyMDsxX5iHfUMGazD68HA5oUkyP86E49OKcYInJebjdfRw6Wdlf4tRBc3JM5DX5eFV5VExotWdzteWtrXwCf+ogjJu2WWbavTSeDOU0z1FSGVG8MblyNduy/DqvbtRokYdm2wnCUpc8/SL+RS07smXRgRSlqJjBBOPlRqm4m+BdMw97DuaPe07diJgv8AyTuXEMjV2EC8Wif6lxgTNoIaG+s1qInK8W9+FIf13rDvWviwNgkz7J/j3wMWbp5CuLjwV+tUUIr5kU/oACpmD7FaceE10ORYq5OqdA7EVNE9U6vUuhAOoySMOe2XPBrrZR+ZhLjpk02/1FvllWYQgbcyrQ/QPUFteqQ+0tF7+Orc7QpLdgbEeM+okU8sWpgY6/NaKogx60KMbY769uaqUwz2MROC05UNeNZQ6LwJ40lMzo9yPqh3huxzCFS7knfau3q1y2d/6re2dxZ9gpILwRcQRGqcn2daoQTepuFmM/",
+      "ask": {
+        "sessionId": "sess-A",
+        "what": "permission-detail",
+        "requestId": "req-2"
+      },
+      "expect": {
+        "content": "for f in $(git ls-files); do\n  echo \"$f\"\ndone # xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx END-OF-COMMAND",
+        "complete": false
+      }
+    },
+    {
+      "name": "REJECT a plan body carrying requestId: null (the key must be ABSENT, not null)",
+      "blob": "oXa5UTACGClgLj1xqPJaQFZmgc3qfl5HncnKQhFkMSX0BIeJ3yMWVy0WOQZj0Qwz6L9FSxJ5IDXbnOiNvq1+CvtBLwF5m5N/6FcLaQFLYROUhEBqwoMrSz0IxOyd+1HX4PRlLeLbfwbbCxMrxCrwmM1Xv5FJ7Y2kiJ8KvLmFIezf6TYesQ+J0fb+zMNSIK8+1zeQclXEns3XZMLwyAUMFEo3ReQMRyxMtU9nvG5wYGkQuWBHK5AdwDQLnBlgpSqbt5EdJqOIezSlJJTVV9FaTUKjg9FjaR6PXz4QjdrFvUKeOQ7NXX7UxHwbYSPXp5vykRxICyYtf54xYgpSwL/R3uCf6950Oq9PkHO6d0GgGjlV5t/l0WAcmpeIUHozU21i6rQSwDhdtdC5wjDe/Ax4ddRF/StBuuLsf/2ch+VtULpUG8ZBgzVOtcCXvI+3maSlxNgZ8RA078GvsIrdeYxMz0nNALgb5xnoBLcuz6RFvGToMGn/KeiWUYnfdwM0MQnlTRqKvb587D9DmQaF8c84dmWS/33Qkq6bR2Wk8jw7YI3urvmeZI+/Rq6EiUqoIY4Rns9PvBqG",
+      "ask": {
+        "sessionId": "sess-A",
+        "what": "plan",
+        "requestId": null
+      },
+      "expect": null
+    },
+    {
+      "name": "non-boolean complete (\"yes\") opens, but reads as complete:false",
+      "blob": "4FCwMWAxQbGxypdDE+EwWzvTcmxqH3DqSYslrmnZ5pxrXHHNpg4woMSOo6y3qWKqyZG3G7gwA6jzF1wsr8qj6q38+ewYW1t75U4XsDTZpnBLkxzeBookY5+fPO2M+z/JdJmpQxzqpaIyjyWfq8s9mbuhbJWpGhoog3UvgUMrj9g5hVOQxGGIF8ahLU3RV9ZGc01+M/CAhEJ0pLyuUvf9cGczB7KVdgDEXSMeX/uWQ8pGkk99I38V+TpCnlSlntPoUYeN9UjEvMT/nZKKSyR8u4JNsGRh2fd2MS8PXe/Qp8jV0WtDRlO18+nk+kC+1ev/IRdRi5i2l4gj0KvjrgTTGAAnkxaJ7wYu7Bb8tUhGhVcMcMvuXq+Ke258q8zJqhSVcEPjBxt5bu4N7i5rB3w5MbBOPmaWRyod2GheF4EfQlUfTmAlaa9CRPE/9fihQypLCyhNKp+TtlP3vSz3FKXiuSSEVjDVvBI89b7U9wyVqSvUSxjBi+Dd0didnWtFGLmLY2QWQUnuVcPH4GYjqRjwGOANYXGQYXSuu+HSNZsTsW0lnG6+Gj7M7PoLlDoVGOhgkbL2FvTavIsZ86LH/X+gOCelmx/f2TttYlPdTtJ0e9qNfCWyhpQqq+WfYGoxa9UmDQL76cGVf0UJZOOhbng=",
+      "ask": {
+        "sessionId": "sess-A",
+        "what": "permission-detail",
+        "requestId": "req-2"
+      },
+      "expect": {
+        "content": "for f in $(git ls-files); do\n  echo \"$f\"\ndone # xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx END-OF-COMMAND",
+        "complete": false
+      }
+    },
+    {
+      "name": "non-boolean complete (1) opens, but reads as complete:false",
+      "blob": "VFkA9UbuokIAFOnzzg1KTelwyvd8x0+1IMKKv2cp5uwuvzm1qGTqkay+g0GJclJwXj5fm6bin6H/AJtAeYsChX77I1eJJnY9NAGlCek77/hBCx/EJiY1HqNSRZOFagMe36IznbgW3iOFVMWN/E8DnVBHDgfheUPsBbEz2myDMI5zcnko5YE7NtVl2R48EWg6RB7pJnzCvAy8jxKfMrJWlWnnnTKbPcC1Ufp3BkgEbLwLPdAi1QepgMvxqFfB5VhFuPZliUu6XvcXTUTcR6IAj3dAhRxJ2cvN0VZC1QqCb6PPwSob9VOmBQkJYrCoSFMOIy/aUevsmHu8IR618OVHmeync/HNf281QZETMc6ytlM483Sumj7Supwl4ODu6NH9eRyIewS0dzBIQTO0/ziOcr+Btj5iXH6no8sluy3xv2LegPWY+blfVzmwiWLHEzbw8UgqRkPV0o4qQ11WLyZXJoqbfnrK+ocKpcDA0wK+ukD33fILbIvoqq+HPyAGh2mc2TkMnRZBnOpNQeIlDwPaVr5Y43ZiNvKwIcMZNiNIzJiSAxU2NujCdAMD13Rk/YEFqgoKeVtPYu72s7FcfooH2n1ubtLM/L5PtbrwAWXt2nbuhZ79GbUNVyEFd4X0xoLVtC0YEzM1/rciHw==",
       "ask": {
         "sessionId": "sess-A",
         "what": "permission-detail",

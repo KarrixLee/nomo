@@ -528,8 +528,10 @@ export interface FullTextExpect { sessionId: string; what: FullTextKind; request
  *  `sessionId` and `what` equal, and `requestId` equal — absent on both sides for a `plan` (no hold),
  *  and REQUIRED for both permission kinds (a pull that names no hold, or a body that names none or
  *  another, is refused: no lenient branch). Anything else — wrong key, tampered bytes, another
- *  session's / field's / hold's text, a non-string or blank `content` — is null, which every caller
- *  reads as "keep the inline preview". `complete` must be literally true to count. Never throws. */
+ *  session's / field's / hold's text, a non-string or blank `content`, a `requestId: null` on a plan
+ *  (null is not absent) — is null, which every caller reads as "keep the inline preview". `complete`
+ *  counts only as the JSON boolean true: missing or non-boolean ("yes", 1) opens as complete:false,
+ *  never a rejection (the text is still the bound text; only the "whole" claim is withheld). Never throws. */
 export async function openFullText(
   e2eKey: Bytes, blob: string, expect: FullTextExpect,
 ): Promise<{ content: string; complete: boolean } | null> {

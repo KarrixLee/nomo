@@ -194,6 +194,17 @@ describe("questions: marker, sealed upload, binding (NOM-239)", () => {
     expect(await store.readFull("sess-1", "permission-questions")).toBeNull();
   });
 
+  test("the cap check's fast path: exactly at the cap is in, one code point over is out, astral counts once", () => {
+    const set = (n: number, ch = "a") => [{ q: "", o: [ch.repeat(n)] }];
+    const overhead = JSON.stringify(set(0)).length;
+    expect(questionsFullText(set(RECORD_FULL_TEXT_MAX_CHARS - overhead), true)?.length).toBe(RECORD_FULL_TEXT_MAX_CHARS);
+    expect(questionsFullText(set(RECORD_FULL_TEXT_MAX_CHARS - overhead + 1), true)).toBeUndefined();
+    // UTF-16 length over the cap, code points under it: the slow path still accepts it
+    const astral = questionsFullText(set(RECORD_FULL_TEXT_MAX_CHARS - overhead, "😀"), true);
+    expect(astral!.length).toBeGreaterThan(RECORD_FULL_TEXT_MAX_CHARS);
+    expect(Array.from(astral!).length).toBe(RECORD_FULL_TEXT_MAX_CHARS);
+  });
+
   test("a free pairing posts nothing at all for a long question card", async () => {
     const dir = await mkdtemp(join(tmpdir(), "nomo-longtext-free-"));
     dirs.push(dir);
@@ -295,7 +306,7 @@ describe("openFullText — the binding the app mirrors", () => {
 
   test("every golden vector opens (or is refused) exactly as recorded", async () => {
     const key = new Uint8Array(Buffer.from(vectors.e2eKeyB64, "base64")) as Bytes;
-    expect(vectors.cases.length).toBeGreaterThanOrEqual(10);
+    expect(vectors.cases.length).toBe(18);
     for (const v of vectors.cases) {
       const got = await openFullText(key, v.blob, {
         sessionId: v.ask.sessionId, what: v.ask.what as FullTextKind, requestId: v.ask.requestId ?? undefined,
