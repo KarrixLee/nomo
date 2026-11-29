@@ -48,7 +48,7 @@ bun tools/checklist-coverage.ts   # which checklist rows still need a case (--ru
 
 | Path | What |
 | -- | -- |
-| `harness/` | the only thing cases import (`../../harness`) |
+| `harness/` | the only thing cases import (`../../harness`), plus its own isolation check (`isolation.test.ts`) and the run-wide helper-leak check (`preload.ts`) |
 | `behaviour/<part>/*.test.ts` | cases, one folder per checklist part: `hk hd ad tr wda wdb ag` (launch and mixed-version cases from the plan's NEW table go in `new/`) |
 | `fixtures/2.5.3/` | the released 2.5.3 plugin (`sb.legacy("2.5.3")`), for mixed-version cases. See its `SOURCE` |
 | `fixtures/cc-e2e-test-vectors.json` | the cross-platform E2E vectors (a copy of `src/core/`'s, a frozen contract the phone shares) |
@@ -134,7 +134,7 @@ Sandbox options:
 The environment is built from scratch, never inherited: temp `HOME`, `NOMO_CC_DIR` = `$HOME/.config/cc-status`,
 `CODEX_HOME` = `$HOME/.codex` (not created: an existing one means "Codex is installed"; `mkdirSync` it when a
 case needs it), `XDG_*`, `TZ=UTC`, `NOMO_WORKER_URL` and the config url both = the fake relay, `NOMO_NO_OPEN=1`,
-`CLAUDE_CODE_ENTRYPOINT=cli`, `NOMO_TEST_PROC_ROOT` = the sandbox's `spec-sandbox` pid, `PATH` = sandbox bin
+`CLAUDE_CODE_ENTRYPOINT=cli`, `NOMO_TEST_PROC_TAG` = `nomo-spec:<spawner pid>`, `PATH` = sandbox bin
 (bun, node, fake `codex`, fake `osascript`, a `git` that refuses clone/fetch/pull/push/ls-remote/submodule and
 runs the real one otherwise) + system dirs. The sandbox root is `/tmp/nomo-spec-*` (not `$TMPDIR`): a unix
 socket path must stay under 104 bytes, and Codex's control socket lives under `$CODEX_HOME`.
@@ -172,9 +172,13 @@ the test runner (its parent is launchd). Every process a case starts is forked b
 
 - the parent chain an engine guard walks is the case's own (`parentArgv` / `parents`), then `spec-sandbox`,
   then launchd: nothing of the developer's tree (terminal app, herdr, `claude -p`, claude-mem) leaks in;
-- `NOMO_TEST_PROC_ROOT` = its pid: the engine's whole-process-table scans (Codex TUI discovery and locate,
-  the Codex desktop-app lookup, herdr clients) only see this sandbox's processes. Three copies of the suite
-  can run at once;
+- every stand-in (`sb.liveProcess(argv)`, `sb.tty`) runs with the sandbox's tag in front of its command
+  line (`nomo-spec:<pid> /opt/bin/codex`). With `NOMO_TEST_PROC_TAG` set, the engine's whole-process-table
+  scans (Codex TUI discovery and locate, the Codex desktop-app lookup, herdr clients) see only this
+  sandbox's tagged processes, tag removed, and a single process's command line loses the tag too. A real
+  helper on the Mac sees argv[0] = the tag and never takes a fake `codex` TUI for a real one (it once
+  posted them to the owner's phone); `spec/harness/isolation.test.ts` checks exactly that. Three copies of
+  the suite can run at once;
 - close() kills what is left, then every helper of the sandbox (`harness/helpers.ts`: started from this
   checkout's or a sandbox copy's plugin and running in the sandbox), and fails the case if one survives; a
   preload `afterAll` fails the run if any sandbox it made still has a helper (and removes it). If the test
@@ -203,7 +207,7 @@ one place they are defined, also listed in the main README):
 | `NOMO_TEST_HOSTNAME=<name>` | the machine-name fallback (BS-AG-329) |
 | `NOMO_TEST_WRITE_GATE=<file>` | a hook waits between helper-confirm and its frame write while `<file>` exists (BS-TR-10) |
 | `NOMO_TEST_NOW_MS` | a process clock that starts elsewhere (prefer back-dated fixture files) |
-| `NOMO_TEST_PROC_ROOT` | set by the harness (the sandbox's `spec-sandbox` pid): process-table scans see only this sandbox. Never set it in a case |
+| `NOMO_TEST_PROC_TAG` | set by the harness: process-table scans see only this sandbox's tagged stand-ins. Never set it in a case |
 
 They shorten waits only; request timeouts and age gates never scale. Assert scaled numbers relative to the
 scale you set. For one quiet sweep:

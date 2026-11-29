@@ -742,7 +742,7 @@ unless set, and no real install sets them:
 | `NOMO_TEST_WATCHDOG_CHECK_LOG=<file>` | the OpenCode plugin logs each full helper check to `<file>` |
 | `NOMO_TEST_HOSTNAME=<name>` | the hostname used when `config.json` has no machine name |
 | `NOMO_TEST_WRITE_GATE=<file>` | a hook pauses between confirming the helper and writing its outbox frame while `<file>` exists |
-| `NOMO_TEST_PROC_ROOT=<pid>` | process-table scans (Codex discovery and locate, herdr clients) see only descendants of `<pid>` |
+| `NOMO_TEST_PROC_TAG=<tag>` | process-table scans (Codex discovery and locate, herdr clients) see only processes whose command line starts with `<tag>`, tag removed |
 
 The scaling switches only shorten waits; request timeouts and age limits (24 h, 30 min, 6 h, the 2 s POST timeout) never change.
 

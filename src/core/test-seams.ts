@@ -38,9 +38,12 @@
 //                                    can stop the helper in that window (default: no pause)
 //   NOMO_CODEX_REQUIREMENTS_PATH=<p> the Codex requirements.toml the prompt-user gate reads
 //                                    (default /etc/codex/requirements.toml)
-//   NOMO_TEST_PROC_ROOT=<pid>        whole-process-table scans (Codex TUI discovery and locate, the Codex
-//                                    desktop-app lookup, herdr clients) see only descendants of <pid> — the
-//                                    suite's per-sandbox parent, so concurrent cases never see each other
+//   NOMO_TEST_PROC_TAG=<tag>         whole-process-table scans (Codex TUI discovery and locate, the Codex
+//                                    desktop-app lookup, herdr clients) see only processes whose command
+//                                    line starts with "<tag> ", tag removed; a single process's command line
+//                                    (pidCommand) loses a leading tag too. The suite tags its stand-ins per
+//                                    sandbox, so a real (untagged) helper never mistakes one for an agent and
+//                                    concurrent cases never see each other
 //   cc-watchdog --sweep-once         (argv, not env) one loop iteration, drain the outbox, exit 0
 //
 // Scaling seams only ever shorten WAITS (intervals, back-offs, delays). Request timeouts and age gates
@@ -114,22 +117,29 @@ export function disabledServices(env: Env = process.env): ReadonlySet<string> {
   return new Set((env.NOMO_NO_SERVICES ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
 }
 
-/** NOMO_TEST_PROC_ROOT: the pid whose descendants are the only processes a process-table scan may see,
- *  or undefined when unset or not a pid > 1 (scans see the whole machine). */
-export function procScopeRoot(env: Env = process.env): number | undefined {
-  const n = Number(env.NOMO_TEST_PROC_ROOT ?? "");
-  return Number.isInteger(n) && n > 1 ? n : undefined;
+/** NOMO_TEST_PROC_TAG: the tag the behaviour suite puts in front of its stand-in processes' command lines
+ *  (`<tag> /opt/bin/codex`), or undefined when unset or blank. A tagged process never looks like a real
+ *  agent to an untagged (real) helper: its argv[0] is the tag. */
+export function procTag(env: Env = process.env): string | undefined {
+  const t = env.NOMO_TEST_PROC_TAG?.trim();
+  return t ? t : undefined;
 }
 
-/** Keep the lines of a `ps -axo pid=,…` table whose pid descends from `root`; `parentOf` is the pid → ppid
- *  map of the whole table. The table as is when `root` is undefined. Pure. */
-export function scopeProcessTable(table: string, root: number | undefined, parentOf: ReadonlyMap<number, number>): string {
-  if (root === undefined) return table;
-  const inScope = (pid: number): boolean => {
-    for (let p = parentOf.get(pid), hops = 0; p !== undefined && p > 1 && hops < 64; p = parentOf.get(p), hops++) if (p === root) return true;
-    return false;
-  };
-  return table.split("\n").filter((line) => { const m = /^\s*(\d+)\s/.exec(line); return !!m && inScope(Number(m[1])); }).join("\n");
+/** A `ps -axo pid=,tty=,args=` table as a tagged helper sees it: only the rows whose command line starts
+ *  with `<tag> `, with the tag removed. The table as is when `tag` is undefined. Pure. */
+export function tagScopedTable(table: string, tag: string | undefined): string {
+  if (tag === undefined) return table;
+  const out: string[] = [];
+  for (const line of table.split("\n")) {
+    const m = /^(\s*\d+\s+\S+\s+)(.*)$/.exec(line);
+    if (m && m[2]!.startsWith(`${tag} `)) out.push(m[1]! + m[2]!.slice(tag.length + 1));
+  }
+  return out.join("\n");
+}
+
+/** One process's command line as a tagged helper sees it: the tag removed when present. Pure. */
+export function untagCommand(command: string, tag: string | undefined): string {
+  return tag !== undefined && command.startsWith(`${tag} `) ? command.slice(tag.length + 1) : command;
 }
 
 /** NOMO_TEST_NOW_MS: shift `Date.now()` so it reads <ms> at this moment and keeps ticking from there.

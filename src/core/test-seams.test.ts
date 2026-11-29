@@ -3,8 +3,8 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { hostname as osHostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  disabledServices, envMs, holdScale, hostname, installTestClock, lowerOnlyMs, platform, procScopeRoot, runtimeCandidates, scaled,
-  scopeProcessTable, timeScale, writeGate,
+  disabledServices, envMs, holdScale, hostname, installTestClock, lowerOnlyMs, platform, procTag, runtimeCandidates, scaled,
+  tagScopedTable, timeScale, untagCommand, writeGate,
 } from "./test-seams";
 import { RESEND_BACKOFF_MAX_MS, WAITING_HEARTBEAT_AFTER_MS } from "../entries/cc-watchdog";
 import { LAN_ANSWER_TTL_MS, LAN_HINT_REFRESH_MS } from "./lan-listener";
@@ -74,13 +74,15 @@ describe("test seams are inert by default", () => {
     expect(clock.now()).toBe(1_700_000_000_250);
   });
 
-  test("NOMO_TEST_PROC_ROOT unset (or not a pid > 1) scopes nothing; set, only descendants of that pid stay", () => {
-    for (const env of [{}, { NOMO_TEST_PROC_ROOT: "" }, { NOMO_TEST_PROC_ROOT: "1" }, { NOMO_TEST_PROC_ROOT: "x" }]) expect(procScopeRoot(env)).toBeUndefined();
-    expect(procScopeRoot({ NOMO_TEST_PROC_ROOT: "4242" })).toBe(4242);
-    const table = "  10 ttys001 codex\n  11 ttys002 codex\n  12 ?? other\n";
-    const parentOf = new Map([[10, 5], [5, 4242], [4242, 1], [11, 1], [12, 10]]);
-    expect(scopeProcessTable(table, undefined, parentOf)).toBe(table);
-    expect(scopeProcessTable(table, 4242, parentOf)).toBe("  10 ttys001 codex\n  12 ?? other");
+  test("NOMO_TEST_PROC_TAG unset scopes nothing; set, only tagged rows stay, tag removed", () => {
+    for (const env of [{}, { NOMO_TEST_PROC_TAG: "" }, { NOMO_TEST_PROC_TAG: "  " }]) expect(procTag(env)).toBeUndefined();
+    expect(procTag({ NOMO_TEST_PROC_TAG: "nomo-spec:42" })).toBe("nomo-spec:42");
+    const table = "  10 ttys001 nomo-spec:42 /opt/bin/codex\n  11 ttys002 /opt/bin/codex\n  12 ttys003 nomo-spec:7 /opt/bin/codex";
+    expect(tagScopedTable(table, undefined)).toBe(table);
+    expect(tagScopedTable(table, "nomo-spec:42")).toBe("  10 ttys001 /opt/bin/codex");
+    expect(untagCommand("nomo-spec:42 claude -p", undefined)).toBe("nomo-spec:42 claude -p");
+    expect(untagCommand("nomo-spec:42 claude -p", "nomo-spec:42")).toBe("claude -p");
+    expect(untagCommand("claude -p", "nomo-spec:42")).toBe("claude -p");
   });
 
   test("the waits NOMO_TIME_SCALE now also covers keep their production values when unset", () => {

@@ -127,6 +127,9 @@ export class Sandbox {
   private baseEnv: Env;
   /** The sandbox's process parent (see spawner.ts) and where its per-process files go. */
   private spawner: Spawner;
+  /** Put in front of every stand-in's command line (NOMO_TEST_PROC_TAG): the sandbox's helpers see the
+   *  stand-in as its argv says, a real helper on this Mac sees argv[0] = the tag and ignores it. */
+  private get procTag(): string { return `nomo-spec:${this.spawner.pid}`; }
   private procDir: string;
   private seq = 0;
   /** Started and not yet exited, for the report. */
@@ -180,7 +183,7 @@ export class Sandbox {
       NOMO_WORKER_URL: this.relay.url,
       NOMO_NO_OPEN: "1",
       CLAUDE_CODE_ENTRYPOINT: "cli",
-      NOMO_TEST_PROC_ROOT: String(this.spawner.pid),
+      NOMO_TEST_PROC_TAG: this.procTag,
       ...(opts.helper ? {} : { NOMO_SKIP_WATCHDOG: "1" }),
       ...opts.env,
     };
@@ -204,9 +207,10 @@ export class Sandbox {
   get parentPid(): number { return this.spawner.pid; }
 
   // Every process a case starts is a child of this sandbox's `spec-sandbox` process (spawner.ts), never of
-  // the test runner: a guard walking the parent chain sees only what the case put there. NOMO_TEST_PROC_ROOT
-  // names it, so the engine's process-table scans (Codex discovery, TUI locate, herdr clients) see only
-  // this sandbox's processes while other suites run on the same Mac.
+  // the test runner: a guard walking the parent chain sees only what the case put there. Stand-ins
+  // (liveProcess(argv), tty) carry the sandbox's NOMO_TEST_PROC_TAG in front of their command line: the
+  // engine's process-table scans in this sandbox see exactly them (tag removed) and nothing else on the Mac,
+  // and a real helper never mistakes a fake `codex` TUI for a real one.
 
   /** Run an engine entry through run.sh, like a real hook, and wait for it to exit. */
   run(entry: string, opts: RunOptions = {}): Promise<RunResult> {
@@ -275,16 +279,18 @@ export class Sandbox {
   livePid(): number {
     return (this.sleeper ??= this.liveProcess().pid);
   }
-  /** A fresh live process you may kill; returns a handle. With `argv`, its `ps -o args=` reads exactly that
-   *  (e.g. "/opt/bin/codex" for discovery, "bun /x/cc-watchdog.mjs" for a stand-in helper). `parents`: the
+  /** A fresh live process you may kill; returns a handle. With `argv`, the engine in this sandbox sees its
+   *  command line as exactly that (e.g. "/opt/bin/codex" for discovery, "bun /x/cc-watchdog.mjs" for a
+   *  stand-in helper); `ps` itself shows it behind the sandbox's tag (see procTag). `parents`: the
    *  command lines above it, outermost first (default none: its parent is `spec-sandbox`). */
   liveProcess(argv?: string, opts: { parents?: string[]; cwd?: string } = {}): LiveProcess {
-    const cmd = argv === undefined ? ["/bin/sleep", "3600"] : ["/usr/bin/env", "-i", "/usr/bin/perl", "-e", "$0 = shift; sleep 3600", argv];
+    const cmd = argv === undefined ? ["/bin/sleep", "3600"] : ["/usr/bin/env", "-i", "/usr/bin/perl", "-e", "$0 = shift; sleep 3600", `${this.procTag} ${argv}`];
     if (opts.cwd) mkdirSync(opts.cwd, { recursive: true });
     const p = this.spawn(argv ?? "sleep", cmd, { parentArgv: opts.parents, cwd: opts.cwd, timeoutMs: 3_600_000 });
     return { pid: p.pid, kill: async (signal = "SIGKILL") => { p.kill(signal); await p.done; } };
   }
-  /** A live process with a REAL controlling terminal (a pty) whose `ps -o args=` is `argv`, started in
+  /** A live process with a REAL controlling terminal (a pty) whose command line is `argv` (behind the tag, as
+   *  for liveProcess), started in
    *  `cwd` — what discovery sees for an interactive TUI (`ps -axo pid=,tty=,args=`, the cwd via the kernel).
    *  No fake `ps`/`lsof` needed, so the same case works for the Rust engine (plan D2). The pty is script(1)'s,
    *  so its parent is `script`; `parents` go above that, outermost first. */
@@ -292,7 +298,7 @@ export class Sandbox {
     const cwd = opts.cwd ?? this.home;
     mkdirSync(cwd, { recursive: true });
     const leafPid = join(this.procDir, `tty-${++this.seq}.pid`);
-    const leaf = ["/usr/bin/env", "-i", "/usr/bin/perl", "-e", 'open(F, ">", shift) or die; print F $$; close F; $0 = shift; sleep 3600', leafPid, argv];
+    const leaf = ["/usr/bin/env", "-i", "/usr/bin/perl", "-e", 'open(F, ">", shift) or die; print F $$; close F; $0 = shift; sleep 3600', leafPid, `${this.procTag} ${argv}`];
     const script = process.platform === "darwin"
       ? ["/usr/bin/script", "-q", "/dev/null", ...leaf]
       : ["/usr/bin/script", "-qfec", leaf.map(shq).join(" "), "/dev/null"]; // util-linux takes one shell command

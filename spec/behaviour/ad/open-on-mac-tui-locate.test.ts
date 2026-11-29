@@ -1,6 +1,6 @@
 // AD: "Open on Mac" — TUI locate: which live process a focus-terminal command raises for a Codex or
-// OpenCode session. Candidates come from the real process table, scoped to this sandbox's processes
-// (NOMO_TEST_PROC_ROOT), so every process here is real and nothing else on the Mac counts.
+// OpenCode session. Candidates come from the real process table, scoped to this sandbox's tagged stand-ins
+// (NOMO_TEST_PROC_TAG), so every process here is real and nothing else on the Mac counts.
 import { expect } from "bun:test";
 import { mkdirSync, realpathSync } from "node:fs";
 import { type Sandbox, spec } from "../../harness";

@@ -3,7 +3,7 @@
 // case starts is forked by it, so:
 //   - the parent chain a guard walks is exactly what the case asked for (`parentArgv`), then
 //     `spec-sandbox`, then launchd — never the developer's terminal, herdr or Claude Code;
-//   - its pid scopes the engine's process-table scans to this sandbox (NOMO_TEST_PROC_ROOT);
+//   - its pid names the sandbox's process tag (NOMO_TEST_PROC_TAG, see sandbox.ts);
 //   - it outlives every hook, like the agent that runs them (a hook's ppid stays alive for the case).
 // It exits, killing its process group, when asked (close) or when the test runner or sandbox dir is gone.
 //

@@ -150,25 +150,25 @@ async function writeGate(file = process.env.NOMO_TEST_WRITE_GATE) {
 function disabledServices(env = process.env) {
   return new Set((env.NOMO_NO_SERVICES ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
 }
-function procScopeRoot(env = process.env) {
-  const n = Number(env.NOMO_TEST_PROC_ROOT ?? "");
-  return Number.isInteger(n) && n > 1 ? n : undefined;
+function procTag(env = process.env) {
+  const t = env.NOMO_TEST_PROC_TAG?.trim();
+  return t ? t : undefined;
 }
-function scopeProcessTable(table, root, parentOf) {
-  if (root === undefined)
+function tagScopedTable(table, tag) {
+  if (tag === undefined)
     return table;
-  const inScope = (pid) => {
-    for (let p = parentOf.get(pid), hops = 0;p !== undefined && p > 1 && hops < 64; p = parentOf.get(p), hops++)
-      if (p === root)
-        return true;
-    return false;
-  };
-  return table.split(`
-`).filter((line) => {
-    const m = /^\s*(\d+)\s/.exec(line);
-    return !!m && inScope(Number(m[1]));
-  }).join(`
+  const out = [];
+  for (const line of table.split(`
+`)) {
+    const m = /^(\s*\d+\s+\S+\s+)(.*)$/.exec(line);
+    if (m && m[2].startsWith(`${tag} `))
+      out.push(m[1] + m[2].slice(tag.length + 1));
+  }
+  return out.join(`
 `);
+}
+function untagCommand(command, tag) {
+  return tag !== undefined && command.startsWith(`${tag} `) ? command.slice(tag.length + 1) : command;
 }
 function installTestClock(env = process.env, clock = Date) {
   const raw = env.NOMO_TEST_NOW_MS;
@@ -1255,21 +1255,12 @@ function pidAncestors(pid, maxDepth = 12) {
   return chain;
 }
 function testScopedProcessTable(table) {
-  const root = procScopeRoot();
-  if (root === undefined)
-    return table;
-  const parentOf = new Map;
-  try {
-    const out = execFileSync("ps", ["-axo", "pid=,ppid="], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    for (const m of out.matchAll(/^\s*(\d+)\s+(\d+)\s*$/gm))
-      parentOf.set(Number(m[1]), Number(m[2]));
-  } catch {}
-  return scopeProcessTable(table, root, parentOf);
+  return tagScopedTable(table, procTag());
 }
 function pidCommand(pid) {
   try {
     const out = execFileSync("ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    const trimmed = out.trim();
+    const trimmed = untagCommand(out.trim(), procTag());
     return trimmed.length > 0 ? trimmed : undefined;
   } catch {
     return;

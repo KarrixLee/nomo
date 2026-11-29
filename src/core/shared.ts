@@ -20,7 +20,7 @@ import { b64url, Bytes, decryptBlob, deriveE2EKey, deriveRatchetKey, encryptBlob
 // TYPE-ONLY (erased at build): PendingEventStash.blob IS buildBlob's return type, and duplicating it
 // here is what let the two drift apart.
 import type { buildBlob } from "./hook";
-import { installTestClock, procScopeRoot, scopeProcessTable } from "./test-seams";
+import { installTestClock, procTag, tagScopedTable, untagCommand } from "./test-seams";
 
 // NOMO_TEST_NOW_MS (plan §6.3): every entry loads this module, so this is the one place the test clock
 // is installed. Does nothing unless the variable is set (see test-seams.ts).
@@ -2598,17 +2598,10 @@ export function pidAncestors(pid: number, maxDepth = 12): number[] {
   return chain;
 }
 
-/** A whole-machine `ps -axo pid=,…` table, cut to this sandbox's processes under the NOMO_TEST_PROC_ROOT
- *  test seam (test-seams.ts); unchanged — and no extra `ps` — when the seam is unset. */
+/** A whole-machine `ps -axo pid=,tty=,args=` table as this process may see it: under the NOMO_TEST_PROC_TAG
+ *  test seam (test-seams.ts) only the suite's tagged stand-ins, tag removed; unchanged when it is unset. */
 export function testScopedProcessTable(table: string): string {
-  const root = procScopeRoot();
-  if (root === undefined) return table;
-  const parentOf = new Map<number, number>();
-  try {
-    const out = execFileSync("ps", ["-axo", "pid=,ppid="], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    for (const m of out.matchAll(/^\s*(\d+)\s+(\d+)\s*$/gm)) parentOf.set(Number(m[1]), Number(m[2]));
-  } catch { /* no table → nothing is in scope */ }
-  return scopeProcessTable(table, root, parentOf);
+  return tagScopedTable(table, procTag());
 }
 
 /** The full command line (argv) of `pid` via `ps -o args= -p <pid>`, or undefined on any failure. Sync
@@ -2618,7 +2611,7 @@ export function testScopedProcessTable(table: string): string {
 export function pidCommand(pid: number): string | undefined {
   try {
     const out = execFileSync("ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    const trimmed = out.trim();
+    const trimmed = untagCommand(out.trim(), procTag());
     return trimmed.length > 0 ? trimmed : undefined;
   } catch {
     return undefined; // no such pid / ps failed → unknown command line
