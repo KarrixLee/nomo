@@ -24,6 +24,9 @@ spec("BS-AG-322", "the first frame spawns the helper with a real runtime (bun fe
   expect(readFileSync(spawns, "utf8")).toBe(`${WATCHDOG}\n`);
   sb.write(go, "");
   await first;
+  // The session's end frame spawns once more (the stand-in never confirms a helper), and that spawn is
+  // detached: wait for its line before taking the snapshot the no-runtime half compares against.
+  await sb.waitFor(() => readFileSync(spawns, "utf8") === `${WATCHDOG}\n${WATCHDOG}\n` || null, { what: "the end frame's spawn" });
 
   // No runtime: empty PATH, no ~/.bun, run.sh's negative cache, no fixed candidate.
   const older = sb.liveProcess("bun /x/cc-watchdog.mjs");
