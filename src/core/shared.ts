@@ -122,8 +122,24 @@ export function appendCodexBridgeMarker(dbg: string | undefined, down: boolean):
  *  `NOMO_CC_DIR` moves ALL of it (end-to-end tests run a real agent against a throwaway state dir; the
  *  shell scripts honour the same variable). Unset — every real install — it is ~/.config/cc-status. */
 export const CC_DIR = process.env.NOMO_CC_DIR || `${process.env.HOME}/.config/cc-status`;
+/** The state files under a state root — the ONE place their names live. The live constants below are
+ *  this applied to CC_DIR; code that takes a root (the hook outbox, its tests) applies it to that. */
+export function stateFilePaths(dir: string) {
+  return {
+    config: `${dir}/config.json`,
+    sessionsDir: `${dir}/sessions`,
+    trace: `${dir}/session-trace.log`,
+    watchdogPid: `${dir}/watchdog.pid`,
+    lastSend: `${dir}/last-send`,
+    sendFail: `${dir}/last-send-fail`,
+    goneStrikes: `${dir}/gone-strikes`,
+    noHold: `${dir}/no-hold`,
+    freeMode: `${dir}/free-mode`,
+  };
+}
+const LIVE_STATE = stateFilePaths(CC_DIR);
 /** Append-only, local-only session lifecycle/state-machine trace next to config.json. */
-export const SESSION_TRACE_PATH = `${CC_DIR}/session-trace.log`;
+export const SESSION_TRACE_PATH = LIVE_STATE.trace;
 const SESSION_TRACE_MAX_BYTES = 256 * 1024;
 let sessionTraceRotated = false;
 
@@ -171,19 +187,19 @@ export function tracePlanPickerDecision(
   }, path);
 }
 /** One `<session_id>.json` per live session — written by the hook, reaped by the watchdog. */
-export const SESSIONS_DIR = `${CC_DIR}/sessions`;
+export const SESSIONS_DIR = LIVE_STATE.sessionsDir;
 /** Single-instance handle/lock for the watchdog process. */
-export const WATCHDOG_PID_PATH = `${CC_DIR}/watchdog.pid`;
+export const WATCHDOG_PID_PATH = LIVE_STATE.watchdogPid;
 /** The hook touches this (epoch-ms text) after a successful POST; Task 2.2's status command reads it. */
-export const LAST_SEND_PATH = `${CC_DIR}/last-send`;
+export const LAST_SEND_PATH = LIVE_STATE.lastSend;
 /** Epoch-ms of the hook POST failure that OPENED the current failure streak (see hook.ts
  *  traceSendFailure). A streak ends when LAST_SEND_PATH is next written, so nothing ever clears this. */
-export const SEND_FAIL_PATH = `${CC_DIR}/last-send-fail`;
+export const SEND_FAIL_PATH = LIVE_STATE.sendFail;
 /** Consecutive "pairing is gone" strike counter (small integer text), sitting next to LAST_SEND_PATH.
  *  The hook's POST path increments this on a 404/410 response and tears the pairing down at
  *  GONE_STRIKE_LIMIT, so a revoked pairing stops POSTing forever instead of 404ing on every tool use.
  *  Any success or non-gone status clears it, and removeRevokedConfig deletes it on teardown. */
-export const GONE_STRIKES_PATH = `${CC_DIR}/gone-strikes`;
+export const GONE_STRIKES_PATH = LIVE_STATE.goneStrikes;
 /** How many CONSECUTIVE gone (404/410) responses the hook must see before it tears the local pairing
  *  down. Two, not one: a single 404 can be a transient/racing delete, so we require a second to confirm
  *  the pairing is really gone before deleting the credential-bearing config. */
@@ -194,7 +210,7 @@ export const GONE_STRIKE_LIMIT = 2;
  *  It lives HERE (not in permission.ts, which re-exports it) because every /cc/event POSTer must
  *  report it — and permission.ts already imports this module, so the reverse import would be a
  *  cycle. */
-export const NO_HOLD_PATH = `${CC_DIR}/no-hold`;
+export const NO_HOLD_PATH = LIVE_STATE.noHold;
 
 // --- Free mode (2.5.0 free pairing) -----------------------------------------------------------
 //
@@ -210,7 +226,7 @@ export const NO_HOLD_PATH = `${CC_DIR}/no-hold`;
 // never a reason to tear the pairing down — only 404/410 gone strikes do that.
 
 /** Epoch-ms text: the last time the server said this pairing is not Pro. */
-export const FREE_MODE_PATH = `${CC_DIR}/free-mode`;
+export const FREE_MODE_PATH = LIVE_STATE.freeMode;
 /** How long one "not Pro" answer counts. The presence loop refreshes it every minute. */
 export const FREE_MODE_TTL_MS = 15 * 60_000;
 
@@ -1427,7 +1443,7 @@ export function parseConfig(raw: string): Config | null {
  *  config (which leaves the hook inert — silence is the contract). */
 export async function loadConfig(): Promise<Config | null> {
   try {
-    return parseConfig(await readFile(`${CC_DIR}/config.json`, "utf8"));
+    return parseConfig(await readFile(LIVE_STATE.config, "utf8"));
   } catch {
     return null;
   }
@@ -1523,7 +1539,7 @@ export function parsePendingConfig(raw: string): PendingConfig | null {
 
 /** Read + validate a pending config from ~/.config/cc-status/config.json. Null when absent, unreadable,
  *  completed, or otherwise not a valid pending config. */
-export async function loadPendingConfig(configPath = `${CC_DIR}/config.json`): Promise<PendingConfig | null> {
+export async function loadPendingConfig(configPath = LIVE_STATE.config): Promise<PendingConfig | null> {
   try {
     return parsePendingConfig(await readFile(configPath, "utf8"));
   } catch {
@@ -2476,7 +2492,7 @@ export async function atomicWrite(path: string, data: string, mode?: number): Pr
  *  (its revoke sweep) so the teardown stays identical. Paths are injectable so tests can point at a
  *  temp HOME; the defaults are the live locations. Tolerates already-gone files (ENOENT). */
 export async function removeRevokedConfig(
-  configPath = `${CC_DIR}/config.json`,
+  configPath = LIVE_STATE.config,
   lastSendPath = LAST_SEND_PATH,
   goneStrikesPath = GONE_STRIKES_PATH,
   freeModePath = freeModePathBeside(configPath),

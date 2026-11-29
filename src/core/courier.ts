@@ -267,7 +267,7 @@ export function createCourier(deps: CourierDeps = {}): Courier {
   const timeoutMs = deps.timeoutMs ?? COURIER_POST_TIMEOUT_MS;
   const statsEveryMs = deps.statsEveryMs ?? OUTBOX_STATS_EVERY_MS;
   const trace = deps.trace ?? ((event: object) => traceSession(event, paths.trace));
-  const locks = createSessionLocks(`${paths.dir}/outbox-locks`, { trace });
+  const locks = createSessionLocks(paths.lockDir, { trace });
 
   /** Parsed files by name. Frame files are immutable once renamed in, so a name is read once. */
   const cache = new Map<string, PlanEntry>();

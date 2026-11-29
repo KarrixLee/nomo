@@ -27,7 +27,7 @@ import { mkdir, readdir, readFile, unlink } from "node:fs/promises";
 import {
   AgentKindWire, applyTierFromResponse, atomicWrite, CC_DIR, CCOp, Config, ensureWatchdog, flagExists, GONE_STRIKE_LIMIT, isFreeMode, pidAlive,
   localApprovalsState, PLUGIN_VERSION, readRecord, readWatchdogPidfile, recordGoneStrike, removeRevokedConfig, resetGoneStrikes, SESSIONS_DIR,
-  SessionRecord, traceSession, watchdogHolderIsLive, WatchdogStatus,
+  SessionRecord, stateFilePaths, traceSession, watchdogHolderIsLive, WatchdogStatus,
 } from "./shared";
 
 // ---- constants --------------------------------------------------------------------------------
@@ -62,8 +62,8 @@ export type FallbackReason = "switch" | "no-helper" | "old-helper" | "stuck" | "
 // ---- paths + environment ----------------------------------------------------------------------
 
 /** Every seam the outbox code touches. Production passes nothing: the defaults are the live
- *  `~/.config/cc-status` (NOMO_CC_DIR) locations, byte-identical to the constants in shared.ts. Tests
- *  pass a temp `dir` (and, for the producers that already take one, a `sessionsDir`). */
+ *  `~/.config/cc-status` (NOMO_CC_DIR) locations. Tests pass a temp `dir` (and, for the producers that
+ *  already take one, a `sessionsDir`). */
 export interface OutboxEnv {
   /** The state root (CC_DIR). Every path below derives from it. */
   dir?: string;
@@ -78,43 +78,24 @@ export interface OutboxEnv {
   ensureHelper?: () => void;
 }
 
-export interface OutboxPaths {
-  dir: string;
-  sessionsDir: string;
-  outboxDir: string;
-  killSwitch: string;
-  fallbacks: string;
-  stuckMarker: string;
-  config: string;
-  lastSend: string;
-  sendFail: string;
-  goneStrikes: string;
-  freeMode: string;
-  noHold: string;
-  trace: string;
-  watchdogPid: string;
-}
-
-export function outboxPaths(env: OutboxEnv = {}): OutboxPaths {
+/** Every path the outbox code touches, under one state root: shared.ts's state files plus the outbox's own. */
+export function outboxPaths(env: OutboxEnv = {}) {
   const dir = env.dir ?? CC_DIR;
+  const state = stateFilePaths(dir);
   return {
+    ...state,
     dir,
-    sessionsDir: env.sessionsDir ?? (env.dir === undefined ? SESSIONS_DIR : `${dir}/sessions`),
+    sessionsDir: env.sessionsDir ?? state.sessionsDir,
     outboxDir: `${dir}/outbox`,
+    lockDir: `${dir}/outbox-locks`,
     // The kill switch: a zero-byte file, same pattern as `no-hold`. Survives a re-pair (config.json does not).
     killSwitch: `${dir}/no-outbox`,
     fallbacks: `${dir}/outbox-fallbacks`,
     stuckMarker: `${dir}/outbox-stuck`,
-    config: `${dir}/config.json`,
-    lastSend: `${dir}/last-send`,
-    sendFail: `${dir}/last-send-fail`,
-    goneStrikes: `${dir}/gone-strikes`,
-    freeMode: `${dir}/free-mode`,
-    noHold: `${dir}/no-hold`,
-    trace: `${dir}/session-trace.log`,
-    watchdogPid: `${dir}/watchdog.pid`,
   };
 }
+
+export type OutboxPaths = ReturnType<typeof outboxPaths>;
 
 function traceFor(env: OutboxEnv, paths: OutboxPaths): (event: object) => void {
   return env.trace ?? ((event) => traceSession(event, paths.trace));
