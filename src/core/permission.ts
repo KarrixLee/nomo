@@ -1450,6 +1450,8 @@ export function buildPermissionQuestions(toolInput: Record<string, unknown>, cap
 export function questionsFullText(full: PermissionQuestion[], truncated: boolean | undefined): string | undefined {
   if (!truncated || full.length === 0) return undefined;
   const json = JSON.stringify(full);
+  // Fast path: UTF-16 length is never below the code-point count, so a short string is in without a scan.
+  if (json.length <= RECORD_FULL_TEXT_MAX_CHARS) return json;
   return Array.from(json).length <= RECORD_FULL_TEXT_MAX_CHARS ? json : undefined;
 }
 
