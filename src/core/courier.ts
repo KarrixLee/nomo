@@ -311,6 +311,7 @@ export function createCourier(deps: CourierDeps = {}): Courier {
   const unlinkQuiet = (name: string): Promise<void> => unlink(`${paths.outboxDir}/${name}`).catch(() => {});
 
   async function scanOnce(): Promise<void> {
+    await locks.survey();
     let names: string[];
     try {
       names = await readdir(paths.outboxDir);

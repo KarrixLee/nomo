@@ -3,7 +3,7 @@
 // owns a session. Temp dirs only; no real relay, no real ~/.config/cc-status.
 
 import { renameSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
@@ -686,6 +686,22 @@ describe("a lock folder the courier cannot write", () => {
     } finally {
       await chmod(join(r.dir, "outbox-locks"), 0o700);
     }
+  });
+});
+
+describe("lock leftovers", () => {
+  test("a scan clears the lock a crashed courier left, and its temp files once old", async () => {
+    const r = await courierRig();
+    const lockDir = join(r.dir, "outbox-locks");
+    await mkdir(lockDir, { recursive: true });
+    const { sessionLockPath } = await import("./session-lock");
+    await writeFile(sessionLockPath(lockDir, "gone"), "999999 dead-token");
+    await writeFile(join(lockDir, "stale.lock.999999.t.tmp"), "999999 t");
+    const then = new Date(Date.now() - 120_000);
+    await utimes(join(lockDir, "stale.lock.999999.t.tmp"), then, then);
+    await r.courier.scan();
+    await r.courier.idle();
+    expect(await readdir(lockDir)).toEqual([]);
   });
 });
 

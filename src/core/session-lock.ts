@@ -9,12 +9,15 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
-import { link, mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { link, mkdir, open, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { pidAlive } from "./shared";
 
 /** A session lock not refreshed for this long belongs to a wedged courier and is taken over. */
 export const LOCK_STALE_MS = 30_000;
+/** A lock temp file lives for milliseconds; one this old was left by a courier that died mid-acquire. */
+export const LOCK_TEMP_MAX_MS = 60_000;
+const LOCK_NAME = /^[0-9a-f]{24}\.lock$/;
 
 /** Where the lock for one session lives (a hash: session ids are not all file-name safe). */
 export function sessionLockPath(lockDir: string, sessionId: string): string {
@@ -28,6 +31,10 @@ export interface SessionLocks {
   release(sessionId: string): Promise<void>;
   /** Does another live courier hold this session's lock? */
   heldByOther(sessionId: string): boolean;
+  /** Once per courier scan: remove what crashed couriers left in the lock folder — locks whose owner is
+   *  dead or wedged (the same rule a takeover uses, so a live owner's lock is never touched) and temp
+   *  files older than LOCK_TEMP_MAX_MS. */
+  survey(): Promise<void>;
 }
 
 /** One look at a lock file, all through one handle, so text and age belong to the same file. */
@@ -73,6 +80,8 @@ export function createSessionLocks(lockDir: string, deps: { trace: (event: objec
   /** Sessions whose lock this courier holds. */
   const held = new Set<string>();
   let unavailableTraced = false;
+  /** Makes every breakLock name unique, so a survey and an acquire breaking one lock never collide. */
+  let breaks = 0;
   /** Per session, the tail of its acquire/release queue. Two sends of one session can overlap (rule 4),
    *  and a send can start while the previous one's release is still deleting the file; interleaved, they
    *  shared one temp path and took their own lock for a foreign one — the important frame stood off. */
@@ -135,7 +144,7 @@ export function createSessionLocks(lockDir: string, deps: { trace: (event: objec
         const lock = await readLock(path);
         if (lock?.token === token && await refresh(path)) { held.add(sessionId); return true; } // left by our own release
         if (lock && lockLive(lock)) return false;
-        if (lock) await breakLock(path, lock.text, token); // a dead or wedged owner's lock: take it over
+        if (lock) await breakLock(path, lock.text, `${token}.${breaks++}`); // a dead or wedged owner's lock: take it over
       } finally {
         await unlink(tmp).catch(() => {});
       }
@@ -160,7 +169,23 @@ export function createSessionLocks(lockDir: string, deps: { trace: (event: objec
     }
   }
 
+  async function survey(): Promise<void> {
+    let names: string[];
+    try { names = await readdir(lockDir); } catch { return; } // none yet
+    for (const name of names) {
+      const path = `${lockDir}/${name}`;
+      if (LOCK_NAME.test(name)) {
+        const lock = await readLock(path);
+        if (lock && lock.token !== token && !lockLive(lock)) await breakLock(path, lock.text, `${token}.${breaks++}`);
+      } else {
+        const st = await stat(path).catch(() => undefined);
+        if (st && Date.now() - st.mtimeMs > LOCK_TEMP_MAX_MS) await unlink(path).catch(() => {});
+      }
+    }
+  }
+
   return {
+    survey,
     acquire: (sessionId) => oneAtATime(sessionId, () => acquireNow(sessionId)),
     release: (sessionId) => oneAtATime(sessionId, () => releaseNow(sessionId)),
     heldByOther,

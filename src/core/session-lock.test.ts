@@ -5,7 +5,7 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
-import { breakLock, createSessionLocks, LOCK_STALE_MS, sessionLockPath } from "./session-lock";
+import { breakLock, createSessionLocks, LOCK_STALE_MS, LOCK_TEMP_MAX_MS, sessionLockPath } from "./session-lock";
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -119,5 +119,24 @@ describe("session locks", () => {
     await a.release("S");
     await writeFile(sessionLockPath(r.lockDir, "S"), text);
     expect(await a.acquire("S")).toBe(true);
+  });
+
+  test("survey removes what crashed couriers left — dead and wedged locks, old temps — and nothing live", async () => {
+    const r = await rig();
+    const mine = r.make(), other = r.make();
+    await mine.acquire("mine");
+    await other.acquire("live");
+    await other.acquire("wedged");
+    await r.age("wedged", LOCK_STALE_MS + 1000);
+    await writeFile(sessionLockPath(r.lockDir, "dead"), "999999 dead-token");
+    const oldTemp = join(r.lockDir, "x.lock.1.t.tmp");
+    await writeFile(oldTemp, "1 t");
+    const then = new Date(Date.now() - LOCK_TEMP_MAX_MS - 1000);
+    await utimes(oldTemp, then, then);
+    await writeFile(join(r.lockDir, "y.lock.1.t.tmp"), "1 t"); // a live courier mid-acquire
+    await r.age("mine", LOCK_STALE_MS + 1000); // even a stale lock of OUR own is left to us
+    await mine.survey();
+    const left = (await readdir(r.lockDir)).sort();
+    expect(left).toEqual(["mine", "live"].map((s) => sessionLockPath(r.lockDir, s).split("/").at(-1)!).concat("y.lock.1.t.tmp").sort());
   });
 });
