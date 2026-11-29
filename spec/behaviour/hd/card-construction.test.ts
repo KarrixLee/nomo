@@ -86,11 +86,17 @@ spec("BS-HD-40", "a cut detail is teed whole onto the session record before the 
 spec("BS-HD-41", "a cut detail is uploaded sealed to /v1/cc/full, started before the card POST", async (sb) => {
   established(sb);
   const command = `echo ${"x".repeat(4995)}`;
+  // The card's answer waits for the upload: it only comes if the upload was started before the card POST
+  // finished (arrival order between the two connections is not the engine's to promise).
+  let uploadedWhileCardOpen = false;
+  sb.relay.on("POST /v1/cc/decision", async () => {
+    await sb.relay.waitFor("POST /v1/cc/full", { timeoutMs: 5000 }).then(() => { uploadedWhileCardOpen = true; }, () => {});
+    return undefined;
+  });
   const { post } = await card(sb, bashInput(sb, { tool_input: { command } }));
 
   const [full] = sb.relay.find("POST /v1/cc/full");
-  expect(full).toBeDefined();
-  expect(full!.n).toBeLessThan(post.n);
+  expect(uploadedWhileCardOpen).toBe(true);
   expectJson(full!.json, { v: 2, sessionId: "s1", what: "permission-detail", blob: expect.any(String) });
   expectJson(await sb.phone.open(full!.json.blob), {
     sessionId: "s1", what: "permission-detail", requestId: post.json.requestId, content: command, complete: true,
