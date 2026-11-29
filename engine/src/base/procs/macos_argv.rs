@@ -65,7 +65,15 @@ impl ArgvReader {
     /// argv joined like `ps -o args=` (see [`super::join_args`]), capped at `max_text` bytes; `None` when
     /// the process is gone, belongs to another user, is a zombie, or its answer is malformed or cut.
     pub fn command_line(&mut self, pid: Pid, max_text: usize) -> Option<String> {
-        let len = sysctl_procargs2(pid.0, &mut self.buf).ok()?;
+        let len = match sysctl_procargs2(pid.0, &mut self.buf) {
+            Ok(len) => len,
+            Err(e) => {
+                if refusal_is_unexpected(e.raw_os_error(), pid) {
+                    trace_unexpected_refusal_once(pid);
+                }
+                return None;
+            }
+        };
         if len >= self.buf.len() {
             return None; // possibly the tail of a larger area (see PROCARGS_BUF_LEN)
         }
@@ -80,6 +88,50 @@ impl ArgvReader {
         }
         Some(text)
     }
+}
+
+/// EINVAL for a process of our OWN effective uid is not "someone else's process": it means the kernel
+/// refused the buffer, i.e. `kern.argmax` on this macOS is smaller than `ARG_MAX` (XNU answers EINVAL to
+/// any buffer above `kern.argmax + 4`). Every argv on the machine would then read as absent, so it must
+/// not be silent.
+fn refusal_is_unexpected(errno: Option<i32>, pid: Pid) -> bool {
+    errno == Some(libc::EINVAL) && own_process(pid)
+}
+
+fn own_process(pid: Pid) -> bool {
+    match (super::process(pid), super::process(Pid::current())) {
+        (Some(target), Some(me)) => !target.zombie && target.euid == me.euid,
+        _ => false,
+    }
+}
+
+/// One `session-trace.log` line per process. A process-wide latch is the honest shape: the condition is a
+/// property of the machine, and repeating it for every lookup in a table scan would flood the log.
+static UNEXPECTED_REFUSAL_TRACED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn trace_unexpected_refusal_once(pid: Pid) {
+    use crate::base::paths::{StatePaths, process_env};
+    #[derive(serde::Serialize)]
+    struct Refusal {
+        event: &'static str,
+        target: u32,
+        buffer: usize,
+    }
+    if UNEXPECTED_REFUSAL_TRACED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let now = crate::base::seams::Seams::from_env(&process_env)
+        .clock
+        .now();
+    crate::base::trace::TraceFile::new(StatePaths::from_env(&process_env).session_trace()).write(
+        now,
+        &Refusal {
+            event: "argv-sysctl-einval",
+            target: pid.0,
+            buffer: PROCARGS_BUF_LEN,
+        },
+    );
 }
 
 /// `sysctl(CTL_KERN, KERN_PROCARGS2, pid)` into `buf`; the byte count the kernel wrote.
@@ -359,6 +411,21 @@ mod tests {
             }
         }
         assert!(compared > 10, "{compared}");
+    }
+
+    /// EINVAL for one of our own processes (here forced with a buffer one byte over the limit) is the
+    /// "kern.argmax shrank" signal and is traced once; EINVAL for another user's process is normal.
+    #[test]
+    fn an_unexpected_einval_is_recognised() {
+        let mut too_big = vec![0u8; PROCARGS_BUF_LEN + 1];
+        let err = sysctl_procargs2(std::process::id(), &mut too_big).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EINVAL));
+        assert!(refusal_is_unexpected(err.raw_os_error(), Pid::current()));
+        assert!(
+            !refusal_is_unexpected(Some(libc::EINVAL), Pid(1)),
+            "launchd is root's: a normal refusal"
+        );
+        assert!(!refusal_is_unexpected(Some(libc::ESRCH), Pid::current()));
     }
 
     #[test]
