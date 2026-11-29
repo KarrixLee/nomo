@@ -1,1 +1,430 @@
-//! `CC_DIR`, every file path, env overrides (today: `core/shared.ts` paths).
+//! `CC_DIR`, every state file's name, the agents' config homes, and Node's `path` rules for the path
+//! strings that end up inside records (today: `core/shared.ts` paths, `stateFilePaths`, `codexHome`…).
+//!
+//! The environment is passed in as a lookup function instead of being read here, so tests never need
+//! `std::env::set_var` (which edition 2024 rightly makes `unsafe`), and so an entry reads each variable
+//! once at start-up.
+
+use std::path::{Path, PathBuf};
+
+use crate::agents::Agent;
+
+/// How this module reads the environment: `Some` only for a set, valid-UTF-8 variable. Production passes
+/// [`process_env`]; tests pass a closure over a fixed map.
+pub trait EnvLookup: Fn(&str) -> Option<String> {}
+impl<F: Fn(&str) -> Option<String>> EnvLookup for F {}
+
+/// The real process environment (`process.env.X`). A value that is not valid UTF-8 reads as unset.
+pub fn process_env(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+/// `${process.env.HOME}`, byte for byte: an unset HOME interpolates as the literal text `undefined`.
+/// Copied, not fixed (plan rule 7): it is what every TypeScript path did, so a Rust engine that "fixed"
+/// it would look for the pairing somewhere else than the hook that wrote it. Candidate for plan 5.6.
+fn home_text(env: &impl EnvLookup) -> String {
+    env("HOME").unwrap_or_else(|| "undefined".to_owned())
+}
+
+/// `env && env.length > 0 ? env : fallback`.
+fn non_empty(env: &impl EnvLookup, name: &str) -> Option<String> {
+    env(name).filter(|v| !v.is_empty())
+}
+
+/// The state root and every file under it: the ONE place their names live (`stateFilePaths`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatePaths {
+    root: PathBuf,
+}
+
+impl StatePaths {
+    /// `CC_DIR = $NOMO_CC_DIR || $HOME/.config/cc-status` (an empty `NOMO_CC_DIR` falls back; no XDG).
+    pub fn from_env(env: &impl EnvLookup) -> Self {
+        let root = non_empty(env, "NOMO_CC_DIR")
+            .unwrap_or_else(|| format!("{}/.config/cc-status", home_text(env)));
+        Self {
+            root: PathBuf::from(root),
+        }
+    }
+
+    /// A state root given directly (tests, and code that already holds a root).
+    pub fn at(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.root.join(name)
+    }
+
+    pub fn config(&self) -> PathBuf {
+        self.file("config.json")
+    }
+    pub fn sessions_dir(&self) -> PathBuf {
+        self.file("sessions")
+    }
+    pub fn session_trace(&self) -> PathBuf {
+        self.file("session-trace.log")
+    }
+    pub fn permission_trace(&self) -> PathBuf {
+        self.file("permission-trace.log")
+    }
+    pub fn watchdog_pid(&self) -> PathBuf {
+        self.file("watchdog.pid")
+    }
+    pub fn last_send(&self) -> PathBuf {
+        self.file("last-send")
+    }
+    pub fn send_fail(&self) -> PathBuf {
+        self.file("last-send-fail")
+    }
+    pub fn gone_strikes(&self) -> PathBuf {
+        self.file("gone-strikes")
+    }
+    pub fn no_hold(&self) -> PathBuf {
+        self.file("no-hold")
+    }
+    pub fn free_mode(&self) -> PathBuf {
+        self.file("free-mode")
+    }
+    pub fn pending_stash(&self) -> PathBuf {
+        self.file("pending-event.json")
+    }
+    pub fn pair_html(&self) -> PathBuf {
+        self.file("pair.html")
+    }
+    pub fn short_command(&self) -> PathBuf {
+        self.file("short-command")
+    }
+    /// The outbox kill switch (zero-byte flag; `outbox.ts` `killSwitch`).
+    pub fn no_outbox(&self) -> PathBuf {
+        self.file("no-outbox")
+    }
+    pub fn outbox_dir(&self) -> PathBuf {
+        self.file("outbox")
+    }
+    pub fn outbox_locks_dir(&self) -> PathBuf {
+        self.file("outbox-locks")
+    }
+    pub fn outbox_fallbacks(&self) -> PathBuf {
+        self.file("outbox-fallbacks")
+    }
+    pub fn outbox_stuck(&self) -> PathBuf {
+        self.file("outbox-stuck")
+    }
+    pub fn lan_json(&self) -> PathBuf {
+        self.file("lan.json")
+    }
+    pub fn activity_days(&self) -> PathBuf {
+        self.file("activity-days.json")
+    }
+    pub fn activity_cursor(&self) -> PathBuf {
+        self.file("activity-cursor.json")
+    }
+    pub fn machine_id(&self) -> PathBuf {
+        self.file("machine-id")
+    }
+    pub fn cursor_ignored_dir(&self) -> PathBuf {
+        self.file("cursor-ignored")
+    }
+    /// The per-agent liveness stamp `last-hook-<agent>` (epoch-ms text, rewritten by every hook run
+    /// before the pairing gate, so a hook that never fires leaves no stamp at all).
+    pub fn last_hook(&self, agent: Agent) -> PathBuf {
+        self.file(&format!("last-hook-{}", agent.as_str()))
+    }
+}
+
+/// `$CODEX_HOME` when set and non-empty, else `$HOME/.codex` (Codex's own `find_codex_home`).
+pub fn codex_home(env: &impl EnvLookup) -> String {
+    non_empty(env, "CODEX_HOME").unwrap_or_else(|| format!("{}/.codex", home_text(env)))
+}
+
+/// `$CURSOR_CONFIG_DIR` when set and non-empty, else `$HOME/.cursor`.
+pub fn cursor_home(env: &impl EnvLookup) -> String {
+    non_empty(env, "CURSOR_CONFIG_DIR").unwrap_or_else(|| format!("{}/.cursor", home_text(env)))
+}
+
+/// Antigravity's global customization dir (holds the `hooks.json` the installer writes).
+pub fn antigravity_config_dir(env: &impl EnvLookup) -> String {
+    format!("{}/.gemini/config", home_text(env))
+}
+
+/// Devin's user config dir (holds the `config.json` whose `hooks` key the installer merges into).
+pub fn devin_config_dir(env: &impl EnvLookup) -> String {
+    format!("{}/.config/devin", home_text(env))
+}
+
+/// The shared Codex app-server control socket (`codexAppServerSocketPath`).
+pub fn codex_app_server_socket(env: &impl EnvLookup) -> String {
+    format!(
+        "{}/app-server-control/app-server-control.sock",
+        codex_home(env)
+    )
+}
+
+/// The substrings that identify OUR hook inside each agent's own config (what `status` greps for).
+pub const CURSOR_HOOK_MARKER: &str = "cursor-status.mjs";
+pub const ANTIGRAVITY_HOOK_MARKER: &str = "antigravity-hook.sh";
+pub const DEVIN_HOOK_MARKER: &str = "devin-status.mjs";
+pub const CODEX_HOOK_MARKER: &str = "codex-status.mjs";
+
+/// Where a GLOBAL OpenCode plugin stub lives, newest name first: `plugins/` is what the installer writes
+/// now, `plugin/` what it wrote until 2026-08-19 (OpenCode's discovery glob accepts both, so a machine
+/// that never re-ran the installer still has a working stub there).
+pub fn opencode_stub_paths(env: &impl EnvLookup) -> [String; 2] {
+    let base =
+        non_empty(env, "XDG_CONFIG_HOME").unwrap_or_else(|| format!("{}/.config", home_text(env)));
+    [
+        format!("{base}/opencode/plugins/nomo.js"),
+        format!("{base}/opencode/plugin/nomo.js"),
+    ]
+}
+
+/// The absolute `<plugin-root>/dist/opencode.js` an installed stub re-exports: the first line that is
+/// exactly `export { default } from "<target>";` (`/^export \{ default \} from "(.+)";$/m`).
+pub fn opencode_stub_target(text: &str) -> Option<&str> {
+    text.split(crate::base::jsstr::is_js_line_terminator)
+        .find_map(|line| {
+            let target = line
+                .strip_prefix("export { default } from \"")?
+                .strip_suffix("\";")?;
+            // `.+` is greedy and `.` matches `"`, so the target is everything between the fixed ends.
+            (!target.is_empty()).then_some(target)
+        })
+}
+
+/// Does a `git remote get-url origin` output name EXACTLY our repository? Anchored at both ends, the
+/// host must be github.com, case-insensitive, optional `.git` and trailing `/` (`REMOTE_IS_OURS`). A
+/// substring test would also accept `evil.example/KarrixLee/nomo` or `KarrixLee/nomo-evil`.
+pub fn remote_is_ours(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let Some(rest) = [
+        "https://github.com/",
+        "ssh://git@github.com/",
+        "git@github.com:",
+    ]
+    .iter()
+    .find_map(|prefix| lower.strip_prefix(prefix)) else {
+        return false;
+    };
+    let Some(rest) = rest.strip_prefix("karrixlee/nomo") else {
+        return false;
+    };
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    rest.is_empty() || rest == ".git"
+}
+
+/// Node's POSIX `path` functions, for path strings that are stored (a record's `gitDir`) and must be
+/// byte-identical to what TypeScript stored. File access itself uses `std::path`.
+pub mod node {
+    /// `path.isAbsolute`.
+    pub fn is_absolute(p: &str) -> bool {
+        p.starts_with('/')
+    }
+
+    /// `path.normalize` (POSIX): resolves `.` and `..`, collapses repeated `/`, keeps one trailing `/`
+    /// when the input had one, and `"."` for an empty relative result.
+    pub fn normalize(p: &str) -> String {
+        if p.is_empty() {
+            return ".".to_owned();
+        }
+        let absolute = is_absolute(p);
+        let trailing = p.ends_with('/');
+        let mut parts: Vec<&str> = Vec::new();
+        for segment in p.split('/') {
+            match segment {
+                "" | "." => {}
+                ".." => {
+                    if parts.last().is_some_and(|last| *last != "..") {
+                        parts.pop();
+                    } else if !absolute {
+                        parts.push("..");
+                    }
+                }
+                s => parts.push(s),
+            }
+        }
+        let out = parts.join("/");
+        if out.is_empty() {
+            return (if absolute {
+                "/"
+            } else if trailing {
+                "./"
+            } else {
+                "."
+            })
+            .to_owned();
+        }
+        let out = if trailing { format!("{out}/") } else { out };
+        if absolute { format!("/{out}") } else { out }
+    }
+
+    /// `path.join(a, b)`: non-empty segments joined with `/`, then normalised.
+    pub fn join(a: &str, b: &str) -> String {
+        let joined = match (a.is_empty(), b.is_empty()) {
+            (true, true) => return ".".to_owned(),
+            (true, false) => b.to_owned(),
+            (false, true) => a.to_owned(),
+            (false, false) => format!("{a}/{b}"),
+        };
+        normalize(&joined)
+    }
+
+    /// `path.dirname` (POSIX): trailing slashes ignored, `"/"` for the root, `"."` for a bare name.
+    pub fn dirname(p: &str) -> String {
+        if p.is_empty() {
+            return ".".to_owned();
+        }
+        let absolute = is_absolute(p);
+        let trimmed = p.trim_end_matches('/');
+        if trimmed.is_empty() {
+            return "/".to_owned();
+        }
+        match trimmed.rfind('/') {
+            None => ".".to_owned(),
+            Some(index) => {
+                let head = trimmed.get(..index).unwrap_or("").trim_end_matches('/');
+                if head.is_empty() {
+                    if absolute {
+                        "/".to_owned()
+                    } else {
+                        ".".to_owned()
+                    }
+                } else {
+                    head.to_owned()
+                }
+            }
+        }
+    }
+
+    /// `path.basename` (POSIX): the last segment, trailing slashes ignored, `""` for the root.
+    pub fn basename(p: &str) -> &str {
+        let trimmed = p.trim_end_matches('/');
+        match trimmed.rfind('/') {
+            Some(index) => trimmed.get(index + 1..).unwrap_or(""),
+            None => trimmed,
+        }
+    }
+
+    /// `path.resolve(base, rel)` for a relative `rel`: joined onto `base` (itself made absolute against
+    /// the process's working directory, as Node does), normalised, trailing slash dropped.
+    pub fn resolve(base: &str, rel: &str) -> String {
+        let start = if is_absolute(rel) {
+            rel.to_owned()
+        } else if is_absolute(base) {
+            format!("{base}/{rel}")
+        } else {
+            let cwd = std::env::current_dir()
+                .map_or_else(|_| "/".to_owned(), |d| d.to_string_lossy().into_owned());
+            format!("{cwd}/{base}/{rel}")
+        };
+        let normalized = normalize(&start);
+        if normalized.len() > 1 {
+            normalized.trim_end_matches('/').to_owned()
+        } else {
+            normalized
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn env_of(pairs: &[(&str, &str)]) -> impl EnvLookup + use<> {
+        let map: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        move |name: &str| map.get(name).cloned()
+    }
+
+    #[test]
+    fn cc_dir_resolution_matches_the_typescript_or_chain() {
+        assert_eq!(
+            StatePaths::from_env(&env_of(&[("NOMO_CC_DIR", "/x"), ("HOME", "/h")])).root(),
+            Path::new("/x")
+        );
+        assert_eq!(
+            StatePaths::from_env(&env_of(&[("NOMO_CC_DIR", ""), ("HOME", "/h")])).root(),
+            Path::new("/h/.config/cc-status")
+        );
+        assert_eq!(
+            StatePaths::from_env(&env_of(&[])).root(),
+            Path::new("undefined/.config/cc-status")
+        );
+        let p = StatePaths::at("/s");
+        assert_eq!(p.last_hook(Agent::Codex), Path::new("/s/last-hook-codex"));
+        assert_eq!(p.config(), Path::new("/s/config.json"));
+    }
+
+    #[test]
+    fn homes() {
+        let env = env_of(&[
+            ("HOME", "/h"),
+            ("CODEX_HOME", ""),
+            ("CURSOR_CONFIG_DIR", "/c"),
+        ]);
+        assert_eq!(codex_home(&env), "/h/.codex");
+        assert_eq!(cursor_home(&env), "/c");
+        assert_eq!(
+            codex_app_server_socket(&env),
+            "/h/.codex/app-server-control/app-server-control.sock"
+        );
+        assert_eq!(
+            opencode_stub_paths(&env)[1],
+            "/h/.config/opencode/plugin/nomo.js"
+        );
+    }
+
+    #[test]
+    fn stub_target_and_remote() {
+        assert_eq!(
+            opencode_stub_target("// x\nexport { default } from \"/p/dist/opencode.js\";\n"),
+            Some("/p/dist/opencode.js")
+        );
+        assert_eq!(opencode_stub_target("export { default } from \"\";"), None);
+        for ok in [
+            "https://github.com/KarrixLee/nomo",
+            "git@github.com:karrixlee/NOMO.git",
+            "ssh://git@github.com/KarrixLee/nomo.git/",
+        ] {
+            assert!(remote_is_ours(ok), "{ok}");
+        }
+        for bad in [
+            "https://evil.example/KarrixLee/nomo",
+            "https://github.com/KarrixLee/nomo-evil",
+            "https://github.com/x/KarrixLee/nomo",
+        ] {
+            assert!(!remote_is_ours(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn node_path_rules() {
+        assert_eq!(node::join("/a/b/", ".git"), "/a/b/.git");
+        assert_eq!(node::join("a//b", ".git"), "a/b/.git");
+        assert_eq!(node::join("/a/./c/..", ".git"), "/a/.git");
+        assert_eq!(node::dirname("/a/b"), "/a");
+        assert_eq!(node::dirname("/a/b/"), "/a");
+        assert_eq!(node::dirname("/a"), "/");
+        assert_eq!(node::dirname("/"), "/");
+        assert_eq!(node::dirname("a"), ".");
+        assert_eq!(node::dirname("."), ".");
+        assert_eq!(node::basename("/a/b/"), "b");
+        assert_eq!(node::basename("/"), "");
+        assert_eq!(
+            node::resolve("/r/sub", "../.git/modules/x"),
+            "/r/.git/modules/x"
+        );
+        assert_eq!(node::resolve("/r", "x/"), "/r/x");
+        assert_eq!(node::normalize("/../x"), "/x");
+        assert_eq!(node::normalize("a/../../b"), "../b");
+        assert_eq!(node::normalize("./"), "./");
+        assert_eq!(node::normalize("a/"), "a/");
+    }
+}

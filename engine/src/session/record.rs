@@ -1,1 +1,819 @@
-//! Session record read/write/patch (`hook.ts` `trackSessionAt`, `shared.ts:2131-2310`).
+//! Session records `sessions/<id>.json`: the whole-record rewrite every hook does, the tolerant read, and
+//! the read-modify-write patches other writers make (`hook.ts` `trackSessionAt`; `shared.ts` `readRecord`,
+//! `stampPermissionDetailFullAt`, `settleDecisionHoldRecordAt`; `outbox.ts` `markDoneDeliveredAt`,
+//! `markUpdatePendingAt`).
+//!
+//! Two rules make old files readable and new files acceptable to 2.5.3 (plan 5.1):
+//! - a record is read tolerantly and rewritten KEEPING unknown keys in place: a patch keeps an existing
+//!   key's slot and appends a new key last, exactly as `{...record, key}` does;
+//! - clearing a marker REMOVES the key, never writes `null` (readers test `=== true` / `typeof`).
+//!
+//! The record is the one genuinely open on-disk format (any writer of any version may have added keys),
+//! so it is held as an ordered JSON object with typed accessors, and every write goes through
+//! [`crate::base::json::to_js_json`] so a TypeScript-written record round-trips byte for byte.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use super::SessionId;
+use super::folder::{FolderIdentity, FolderPin};
+use crate::agents::Agent;
+use crate::base::clock::{UnixMillis, UnixSeconds};
+use crate::base::fsx::{self, MODE_OWNER_ONLY};
+use crate::base::json::{JsonError, JsonObject, parse_object, remove_key, set_key, to_js_json};
+use crate::base::procs::Pid;
+use crate::wire::blob::Status;
+use crate::wire::envelope::{AttentionKind, Op, Prio};
+
+/// A record carries at most two unabridged texts of 262,144 code points (up to 4 bytes each) plus small
+/// fields; anything larger is not a record and is not loaded.
+const RECORD_READ_LIMIT: usize = 4 * 1024 * 1024 + 64 * 1024;
+
+/// The record file of a session (`<dir>/<id>.json`).
+pub fn record_path(sessions_dir: &Path, session_id: &SessionId) -> PathBuf {
+    sessions_dir.join(format!("{}.json", session_id.as_str()))
+}
+
+/// An existing record, keys in their on-disk order.
+#[derive(Clone, PartialEq)]
+pub struct Record {
+    obj: JsonObject,
+}
+
+/// Fields whose text is the user's own content (a whole plan, a whole command or file edit) or a sealed
+/// blob: `Debug` shows that they exist, never what they hold.
+const REDACTED_IN_DEBUG: &[&str] = &[
+    "planFull",
+    "permissionDetailFull",
+    "blob",
+    "title",
+    "origin",
+];
+
+impl std::fmt::Debug for Record {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut map = f.debug_map();
+        for (key, value) in &self.obj {
+            if REDACTED_IN_DEBUG.contains(&key.as_str()) {
+                map.entry(key, &"<redacted>");
+            } else {
+                map.entry(key, value);
+            }
+        }
+        map.finish()
+    }
+}
+
+/// A value a patch writes. `Absent` removes the key (what spreading `undefined` serialises to).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FieldValue<'a> {
+    Text(&'a str),
+    Int(i64),
+    Bool(bool),
+    Absent,
+}
+
+impl Record {
+    /// `JSON.parse` of the text when it is an object; anything else reads as no record.
+    pub fn parse(text: &str) -> Option<Record> {
+        parse_object(text).map(|obj| Record { obj })
+    }
+
+    /// `readRecord`: the record of `session_id`, or `None` when absent, unreadable, oversized or not a
+    /// JSON object.
+    pub fn read(sessions_dir: &Path, session_id: &SessionId) -> Option<Record> {
+        Record::parse(
+            &fsx::read_limited(&record_path(sessions_dir, session_id), RECORD_READ_LIMIT).ok()?,
+        )
+    }
+
+    /// The exact JSON text TypeScript's `JSON.stringify(record)` would write.
+    ///
+    /// # Errors
+    ///
+    /// Only if serialisation fails (a parsed record always serialises).
+    pub fn to_json(&self) -> Result<String, JsonError> {
+        to_js_json(&self.obj)
+    }
+
+    /// Atomic 0600 write: the record holds the hostname, the cwd and the absolute transcript path.
+    ///
+    /// # Errors
+    ///
+    /// The atomic write's I/O error.
+    pub fn write(&self, sessions_dir: &Path, session_id: &SessionId) -> io::Result<()> {
+        let text = self.to_json().map_err(io::Error::other)?;
+        fsx::atomic_write(
+            &record_path(sessions_dir, session_id),
+            text.as_bytes(),
+            Some(MODE_OWNER_ONLY),
+        )
+    }
+
+    /// Apply `{...record, ...patch}`: existing keys keep their slot, new keys go last, `Absent` removes.
+    pub fn patch(&mut self, fields: &[(&str, FieldValue<'_>)]) {
+        for (key, value) in fields {
+            match value {
+                FieldValue::Text(s) => set_key(&mut self.obj, key, (*s).into()),
+                FieldValue::Int(n) => set_key(&mut self.obj, key, (*n).into()),
+                FieldValue::Bool(b) => set_key(&mut self.obj, key, (*b).into()),
+                FieldValue::Absent => {
+                    remove_key(&mut self.obj, key);
+                }
+            }
+        }
+    }
+
+    fn text(&self, key: &str) -> Option<&str> {
+        self.obj.get(key).and_then(serde_json::Value::as_str)
+    }
+
+    fn number(&self, key: &str) -> Option<f64> {
+        self.obj.get(key).and_then(serde_json::Value::as_f64)
+    }
+
+    fn is_true(&self, key: &str) -> bool {
+        self.obj.get(key) == Some(&serde_json::Value::Bool(true))
+    }
+
+    /// The session's agent process.
+    pub fn pid(&self) -> Option<Pid> {
+        self.number("pid").and_then(Pid::from_f64)
+    }
+    /// The write time (`typeof record.ts === "number"`).
+    pub fn ts(&self) -> Option<UnixMillis> {
+        self.number("ts").and_then(UnixMillis::from_js)
+    }
+    pub fn op(&self) -> Option<Op> {
+        self.text("op").and_then(Op::parse)
+    }
+    /// `record.prio`: `None` for anything but the two wire values (TypeScript compares `=== 1`).
+    pub fn prio(&self) -> Option<Prio> {
+        match self
+            .number("prio")
+            .and_then(crate::base::jsstr::js_exact_integer)
+        {
+            Some(1) => Some(Prio::High),
+            Some(0) => Some(Prio::Normal),
+            _ => None,
+        }
+    }
+    pub fn blob(&self) -> Option<&str> {
+        self.text("blob")
+    }
+    pub fn last_event(&self) -> Option<&str> {
+        self.text("lastEvent")
+    }
+    /// The stored agent literal. Absent means Claude; an unknown literal from a newer integration is kept
+    /// verbatim and never coerced (`AgentKindWire`).
+    pub fn agent_literal(&self) -> Option<&str> {
+        self.text("agent")
+    }
+    pub fn agent(&self) -> Option<Agent> {
+        self.agent_literal()
+            .map_or(Some(Agent::Claude), Agent::parse)
+    }
+    pub fn title(&self) -> Option<&str> {
+        self.text("title")
+    }
+    pub fn model(&self) -> Option<&str> {
+        self.text("model")
+    }
+    pub fn pairing_id(&self) -> Option<&str> {
+        self.text("pairingId")
+    }
+    pub fn plugin_version(&self) -> Option<&str> {
+        self.text("pluginVersion")
+    }
+    pub fn last_env_ts(&self) -> Option<UnixMillis> {
+        self.number("lastEnvTs").and_then(UnixMillis::from_js)
+    }
+    pub fn session_started_at(&self) -> Option<UnixMillis> {
+        self.number("sessionStartedAt")
+            .and_then(UnixMillis::from_js)
+    }
+    pub fn turn_started_at(&self) -> Option<UnixSeconds> {
+        self.number("turnStartedAt").and_then(UnixSeconds::from_js)
+    }
+    pub fn sent_done(&self) -> bool {
+        self.is_true("sentDone")
+    }
+    pub fn done_pending(&self) -> bool {
+        self.is_true("donePending")
+    }
+    pub fn update_pending(&self) -> bool {
+        self.is_true("updatePending")
+    }
+    pub fn permission_detail_full(&self) -> Option<&str> {
+        self.text("permissionDetailFull")
+    }
+    /// The record's pinned folder (label, key and the local-only paths), for `folder_identity`.
+    pub fn folder_pin(&self) -> FolderPin<'_> {
+        FolderPin {
+            label: self.text("label"),
+            folder_key: self.text("folderKey"),
+            cwd: self.text("cwd"),
+            git_dir: self.text("gitDir"),
+        }
+    }
+    /// The first creator's provenance, kept verbatim (it is an open object written by any version).
+    pub fn origin(&self) -> Option<&serde_json::Value> {
+        self.obj.get("origin")
+    }
+}
+
+/// Local provenance of the hook run that FIRST created a record (`SessionOrigin`): never in the blob or the
+/// clear envelope, it exists to make a phantom row diagnosable on the Mac. Field names mirror the hook
+/// payload and process vocabulary, so a record can be compared with hook stdin and `ps` directly.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct SessionOrigin<'a> {
+    pub hook_event_name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_type: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<&'a str>,
+    pub ppid: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ppid_command: Option<&'a str>,
+}
+
+/// The origin a rewrite carries: freshly built, or the existing record's, verbatim.
+#[derive(Debug, Clone, Copy)]
+pub enum Origin<'a> {
+    New(SessionOrigin<'a>),
+    Existing(&'a serde_json::Value),
+}
+
+/// Everything `trackSessionAt` writes. The record is rebuilt WHOLE on every hook: that is how
+/// `updatePending`, `permissionDetailFull`, `attentionStalledAt` and `awaitingPrompt` expire on their own.
+#[derive(Debug, Clone, Copy)]
+pub struct Track<'a> {
+    /// The session's agent process (`process.ppid` of the hook).
+    pub pid: Pid,
+    pub machine: &'a str,
+    pub folder: &'a FolderIdentity,
+    /// The write time (`Date.now()` at write), epoch ms.
+    pub now: UnixMillis,
+    /// `transcript_path`, or `""`.
+    pub transcript: &'a str,
+    /// Never [`Op::End`]: an end deletes the record instead (see [`track_session_at`]).
+    pub op: Op,
+    pub prio: Prio,
+    pub status: Status,
+    /// The sealed blob just sent (re-sent verbatim by heartbeats).
+    pub blob: Option<&'a str>,
+    pub agent: Agent,
+    /// The version of the integration writing the record (normally this build's).
+    pub plugin_version: &'a str,
+    pub session_started_at: Option<UnixMillis>,
+    pub turn_started_at: Option<UnixSeconds>,
+    pub turn_id: Option<&'a str>,
+    /// The last non-empty title (callers thread `title ?? record.title`).
+    pub title: Option<&'a str>,
+    pub model: Option<&'a str>,
+    /// The pairing that sealed `blob`: a heartbeat may re-send it only while that pairing is live.
+    pub pairing_id: Option<&'a str>,
+    pub pending_plan_picker: bool,
+    pub plan_picker_verification_pending: bool,
+    pub dbg: Option<&'a str>,
+    pub origin: Option<Origin<'a>>,
+    pub attention_kind: Option<AttentionKind>,
+    /// The unabridged plan when the blob's copy had to be cut.
+    pub plan_full: Option<&'a str>,
+    /// "Opened, no prompt yet": only a `SessionStart` passes true.
+    pub awaiting_prompt: bool,
+    /// The `ts` of the envelope this record goes with: the next hook's stamp must exceed it.
+    pub last_env_ts: Option<UnixMillis>,
+}
+
+fn non_empty(s: Option<&str>) -> Option<&str> {
+    s.filter(|v| !v.is_empty())
+}
+
+impl Track<'_> {
+    /// The record object in the frozen order (facts, "SessionRecord": 31 keys, optional ones omitted).
+    ///
+    /// # Errors
+    ///
+    /// Only if an origin cannot be serialised (it always can).
+    pub fn build(&self) -> Result<Record, JsonError> {
+        let mut obj = JsonObject::new();
+        let mut put = |key: &str, value: serde_json::Value| {
+            obj.insert(key.to_owned(), value);
+        };
+        put("pid", self.pid.0.into());
+        put("machine", self.machine.into());
+        put("label", self.folder.label.as_str().into());
+        if let Some(k) = non_empty(self.folder.folder_key.as_deref()) {
+            put("folderKey", k.into());
+        }
+        if let Some(c) = non_empty(self.folder.cwd.as_deref()) {
+            put("cwd", c.into());
+        }
+        if let Some(g) = non_empty(self.folder.git_dir.as_deref()) {
+            put("gitDir", g.into());
+        }
+        put("ts", self.now.0.into());
+        put("transcript", self.transcript.into());
+        put(
+            "lastEvent",
+            if self.op == Op::Start {
+                "sessionStart"
+            } else {
+                self.status.as_str()
+            }
+            .into(),
+        );
+        put("sentDone", (self.op == Op::Done).into());
+        // Stamped PESSIMISTICALLY: the record is written before the frame leaves, so the done counts as
+        // undelivered until a confirmed 2xx clears it (the helper re-sends whatever is left).
+        if self.op == Op::Done {
+            put("donePending", true.into());
+        }
+        put("op", self.op.as_str().into());
+        put("prio", self.prio.as_u8().into());
+        if let Some(b) = non_empty(self.blob) {
+            put("blob", b.into());
+        }
+        if let Some(a) = self.agent.wire_key() {
+            put("agent", a.into());
+        }
+        put("pluginVersion", self.plugin_version.into());
+        if let Some(v) = self.session_started_at {
+            put("sessionStartedAt", v.0.into());
+        }
+        if let Some(t) = self.turn_started_at {
+            put("turnStartedAt", t.0.into());
+        }
+        if let Some(t) = non_empty(self.turn_id) {
+            put("turnId", t.into());
+        }
+        if let Some(t) = non_empty(self.title) {
+            put("title", t.into());
+        }
+        if let Some(m) = non_empty(self.model) {
+            put("model", m.into());
+        }
+        if let Some(p) = non_empty(self.pairing_id) {
+            put("pairingId", p.into());
+        }
+        if self.pending_plan_picker {
+            put("pendingPlanPicker", true.into());
+        }
+        if self.plan_picker_verification_pending {
+            put("planPickerVerificationPending", true.into());
+        }
+        if self.pending_plan_picker || self.plan_picker_verification_pending {
+            put("planPickerPendingSince", self.now.0.into());
+        }
+        if let Some(d) = non_empty(self.dbg) {
+            put("dbg", d.into());
+        }
+        match self.origin {
+            Some(Origin::New(o)) => {
+                put("origin", serde_json::to_value(o).map_err(JsonError::from)?);
+            }
+            // The record owns its object; the existing origin is borrowed from the record being replaced.
+            Some(Origin::Existing(v)) => put("origin", v.clone()),
+            None => {}
+        }
+        if let Some(k) = self.attention_kind {
+            put("attentionKind", k.as_str().into());
+        }
+        if let Some(p) = non_empty(self.plan_full) {
+            put("planFull", p.into());
+        }
+        if self.awaiting_prompt {
+            put("awaitingPrompt", true.into());
+        }
+        if let Some(v) = self.last_env_ts {
+            put("lastEnvTs", v.0.into());
+        }
+        Ok(Record { obj })
+    }
+}
+
+/// `trackSessionAt`: write the session's record BEFORE its frame leaves. A caller that stamps no envelope
+/// `ts` itself carries the record's existing `lastEnvTs` through. `op: End` instead deletes the record and
+/// the `.hold` and `.interrupt` markers beside it (the chokepoint where "the session is over" is known; a
+/// holder killed by `SIGKILL` never cleans up after itself). Best-effort: errors are returned for the caller to
+/// trace, never raised past the entry.
+///
+/// # Errors
+///
+/// The write's I/O error; removals on `End` never fail.
+pub fn track_session_at(
+    sessions_dir: &Path,
+    session_id: &SessionId,
+    track: &Track<'_>,
+) -> io::Result<()> {
+    if track.op == Op::End {
+        fsx::remove_if_present(&record_path(sessions_dir, session_id));
+        fsx::remove_if_present(&sessions_dir.join(super::marker::hold_file_name(session_id)));
+        fsx::remove_if_present(&sessions_dir.join(super::marker::interrupt_file_name(
+            session_id,
+            super::marker::InterruptFlag::Claude,
+        )));
+        return Ok(());
+    }
+    let carried;
+    let track = if track.last_env_ts.is_none() {
+        carried = Track {
+            last_env_ts: Record::read(sessions_dir, session_id).and_then(|r| r.last_env_ts()),
+            ..*track
+        };
+        &carried
+    } else {
+        track
+    };
+    track
+        .build()
+        .map_err(io::Error::other)?
+        .write(sessions_dir, session_id)
+}
+
+/// Read-modify-write of one record; `edit` returns whether anything changed (no change, no write).
+fn patch_at(
+    sessions_dir: &Path,
+    session_id: &SessionId,
+    edit: impl FnOnce(&mut Record) -> bool,
+) -> io::Result<bool> {
+    let Some(mut record) = Record::read(sessions_dir, session_id) else {
+        return Ok(false);
+    };
+    if !edit(&mut record) {
+        return Ok(false);
+    }
+    record.write(sessions_dir, session_id)?;
+    Ok(true)
+}
+
+/// `markDoneDeliveredAt`: a confirmed 2xx for a done clears `donePending`, but only while the record still
+/// holds THAT frame's blob (the courier's done(N) may land after turn N+1 stamped its own debt).
+///
+/// # Errors
+///
+/// The rewrite's I/O error. An absent or unreadable record is `Ok(false)`.
+pub fn mark_done_delivered_at(
+    sessions_dir: &Path,
+    session_id: &SessionId,
+    blob: Option<&str>,
+) -> io::Result<bool> {
+    patch_at(sessions_dir, session_id, |r| {
+        if !r.done_pending() || blob.is_some_and(|b| r.blob() != Some(b)) {
+            return false;
+        }
+        r.patch(&[("donePending", FieldValue::Absent)]);
+        true
+    })
+}
+
+/// `markUpdatePendingAt`: a start/update that did not land is owed a re-send; keyed on the exact blob,
+/// never on a done, never twice.
+///
+/// # Errors
+///
+/// The rewrite's I/O error. An absent or unreadable record is `Ok(false)`.
+pub fn mark_update_pending_at(
+    sessions_dir: &Path,
+    session_id: &SessionId,
+    blob: Option<&str>,
+) -> io::Result<bool> {
+    patch_at(sessions_dir, session_id, |r| {
+        let Some(blob) = non_empty(blob) else {
+            return false;
+        };
+        if r.blob() != Some(blob) || r.op() == Some(Op::Done) || r.update_pending() {
+            return false;
+        }
+        r.patch(&[("updatePending", FieldValue::Bool(true))]);
+        true
+    })
+}
+
+/// `stampPermissionDetailFullAt`: tee the unabridged permission detail onto an existing record (`None`
+/// removes a copy an earlier prompt left); no record or no change, no write.
+///
+/// # Errors
+///
+/// The rewrite's I/O error. An absent or unreadable record is `Ok(false)`.
+pub fn stamp_permission_detail_full_at(
+    sessions_dir: &Path,
+    session_id: &SessionId,
+    full: Option<&str>,
+) -> io::Result<bool> {
+    patch_at(sessions_dir, session_id, |r| {
+        if r.permission_detail_full() == full {
+            return false;
+        }
+        r.patch(&[(
+            "permissionDetailFull",
+            full.map_or(FieldValue::Absent, FieldValue::Text),
+        )]);
+        true
+    })
+}
+
+/// `settleDecisionHoldRecordAt`: move a record out of the hold this process owned, but only while it is
+/// still the plain `update` row the hold overlaid (prio 1, or — for a working settle given `held_since` —
+/// untouched since the hold began). A later hook's state is newer and is never walked back.
+///
+/// # Errors
+///
+/// The rewrite's I/O error. An absent or unreadable record is `Ok(false)`.
+pub fn settle_decision_hold_record_at(
+    sessions_dir: &Path,
+    session_id: &SessionId,
+    patch: &[(&str, FieldValue<'_>)],
+    held_since: Option<UnixMillis>,
+) -> io::Result<bool> {
+    patch_at(sessions_dir, session_id, |r| {
+        if r.op() != Some(Op::Update) {
+            return false;
+        }
+        let untouched = held_since.is_some_and(|since| r.ts().is_some_and(|ts| ts <= since));
+        if r.prio() != Some(Prio::High) && !untouched {
+            return false;
+        }
+        r.patch(patch);
+        true
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sid(id: &str) -> SessionId {
+        SessionId::parse(id).unwrap()
+    }
+    use crate::base::fsx::testdir::TestDir;
+    use crate::crypto::vectors::{rows, str_at};
+
+    fn s<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+        v[key].as_str()
+    }
+
+    #[test]
+    fn track_vectors() {
+        for r in rows("m2-record.json")
+            .iter()
+            .filter(|r| str_at(r, "/name").starts_with("track "))
+        {
+            let name = str_at(r, "/name");
+            let a = &r["input"];
+            let dir = TestDir::new("track");
+            let sessions = dir.path().join("sessions");
+            std::fs::create_dir_all(&sessions).unwrap();
+            let id = &sid(a["sessionId"].as_str().unwrap());
+            if let Some(seed) = a["seedLastEnvTs"].as_f64() {
+                std::fs::write(
+                    record_path(&sessions, id),
+                    format!("{{\"pid\":2,\"lastEnvTs\":{seed}}}"),
+                )
+                .unwrap();
+            }
+            if a["op"] == "end" {
+                for ext in [".json", ".hold", ".interrupt", ".devin-allow"] {
+                    std::fs::write(sessions.join(format!("{}{ext}", id.as_str())), "{}").unwrap();
+                }
+            }
+            let folder = match &a["folder"] {
+                serde_json::Value::String(label) => FolderIdentity {
+                    label: label.clone(),
+                    ..FolderIdentity::default()
+                },
+                f => FolderIdentity {
+                    label: f["label"].as_str().unwrap().to_owned(),
+                    folder_key: s(f, "folderKey").map(str::to_owned),
+                    cwd: s(f, "cwd").map(str::to_owned),
+                    git_dir: s(f, "gitDir").map(str::to_owned),
+                },
+            };
+            let origin_json = &a["origin"];
+            let origin = origin_json.is_object().then(|| {
+                Origin::New(SessionOrigin {
+                    hook_event_name: s(origin_json, "hook_event_name").unwrap(),
+                    source: s(origin_json, "source"),
+                    agent_id: s(origin_json, "agent_id"),
+                    agent_type: s(origin_json, "agent_type"),
+                    cwd: s(origin_json, "cwd"),
+                    ppid: u32::try_from(origin_json["ppid"].as_u64().unwrap()).unwrap(),
+                    ppid_command: s(origin_json, "ppid_command"),
+                })
+            });
+            let track = Track {
+                pid: Pid(u32::try_from(a["pid"].as_u64().unwrap()).unwrap()),
+                machine: a["machine"].as_str().unwrap(),
+                folder: &folder,
+                now: UnixMillis(a["now"].as_i64().unwrap()),
+                transcript: a["transcript"].as_str().unwrap(),
+                op: Op::parse(a["op"].as_str().unwrap()).unwrap(),
+                prio: if a["prio"] == 1 {
+                    Prio::High
+                } else {
+                    Prio::Normal
+                },
+                status: match a["status"].as_str().unwrap() {
+                    "working" => Status::Working,
+                    "needsAttention" => Status::NeedsAttention,
+                    _ => Status::Done,
+                },
+                blob: a["blob"].as_str(),
+                agent: Agent::parse(a["agent"].as_str().unwrap()).unwrap(),
+                plugin_version: a["pluginVersion"].as_str().unwrap(),
+                session_started_at: a["sessionStartedAt"].as_i64().map(UnixMillis),
+                turn_started_at: a["turnStartedAt"].as_i64().map(UnixSeconds),
+                turn_id: s(a, "turnId"),
+                title: s(a, "title"),
+                model: s(a, "model"),
+                pairing_id: s(a, "pairingId"),
+                pending_plan_picker: a["pendingPlanPicker"] == true,
+                plan_picker_verification_pending: a["planPickerVerificationPending"] == true,
+                dbg: s(a, "dbg"),
+                origin,
+                attention_kind: (a["attentionKind"] == "userInput")
+                    .then_some(AttentionKind::UserInput),
+                plan_full: s(a, "planFull"),
+                awaiting_prompt: a["awaitingPrompt"] == true,
+                last_env_ts: a["lastEnvTs"].as_i64().map(UnixMillis),
+            };
+            track_session_at(&sessions, id, &track).unwrap();
+            let text = std::fs::read_to_string(record_path(&sessions, id)).ok();
+            assert_eq!(text.as_deref(), r["expected"]["text"].as_str(), "{name}");
+            let left: Vec<String> = ["json", "hold", "interrupt", "devin-allow"]
+                .iter()
+                .filter(|e| sessions.join(format!("{}.{e}", id.as_str())).exists())
+                .map(|e| (*e).to_owned())
+                .collect();
+            let want: Vec<String> = r["expected"]["left"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_owned())
+                .collect();
+            assert_eq!(left, want, "{name}: files left");
+        }
+    }
+
+    #[test]
+    fn patch_vectors() {
+        for r in rows("m2-record.json")
+            .iter()
+            .filter(|r| str_at(r, "/name").starts_with("patch "))
+        {
+            let name = str_at(r, "/name");
+            let dir = TestDir::new("patch");
+            std::fs::write(
+                record_path(dir.path(), &sid("r")),
+                str_at(r, "/input/before"),
+            )
+            .unwrap();
+            let args = &r["input"]["args"];
+            let d = dir.path();
+            if name.contains("markDoneDelivered") {
+                mark_done_delivered_at(d, &sid("r"), args["blob"].as_str()).unwrap();
+            } else if name.contains("markUpdatePending") {
+                mark_update_pending_at(d, &sid("r"), args["blob"].as_str()).unwrap();
+            } else if name.contains("stampPermissionDetailFull") {
+                stamp_permission_detail_full_at(d, &sid("r"), args["value"].as_str()).unwrap();
+            } else if name.contains("settle") {
+                let fields: Vec<(String, serde_json::Value)> = args["patch"]
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                let patch: Vec<(&str, FieldValue<'_>)> = fields
+                    .iter()
+                    .map(|(k, v)| {
+                        (
+                            k.as_str(),
+                            v.as_str().map_or_else(
+                                || FieldValue::Int(v.as_i64().unwrap()),
+                                FieldValue::Text,
+                            ),
+                        )
+                    })
+                    .collect();
+                settle_decision_hold_record_at(
+                    d,
+                    &sid("r"),
+                    &patch,
+                    args["heldSince"].as_i64().map(UnixMillis),
+                )
+                .unwrap();
+            } else {
+                panic!("unhandled patch row {name}");
+            }
+            assert_eq!(
+                std::fs::read_to_string(record_path(d, &sid("r"))).unwrap(),
+                str_at(r, "/expected/text"),
+                "{name}"
+            );
+        }
+    }
+
+    /// TypeScript keeps an unpaired surrogate and `JSON.stringify` writes it as a `\udXXX` escape (the only
+    /// way such an escape appears in its output); the Rust engine reads it as U+FFFD (plan 5.6 D1).
+    fn lone_surrogates_as_replacement(ts_text: &str) -> String {
+        let mut out = String::new();
+        let mut rest = ts_text;
+        while let Some(at) = rest.find("\\ud") {
+            out.push_str(&rest[..at]);
+            out.push('\u{FFFD}');
+            rest = &rest[at + 6..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// "Every fixture record is read and rewritten with no byte change": each TypeScript-written record in
+    /// the vectors, and the TS rewrite of hand-made oddities, reproduced exactly.
+    #[test]
+    fn records_round_trip_byte_for_byte() {
+        let mut checked = 0;
+        for r in rows("m2-record.json") {
+            let name = str_at(&r, "/name");
+            if name.starts_with("roundtrip") {
+                let record = Record::parse(str_at(&r, "/input/text")).unwrap();
+                assert_eq!(
+                    record.to_json().unwrap(),
+                    lone_surrogates_as_replacement(str_at(&r, "/expected/text")),
+                    "{name}"
+                );
+                checked += 1;
+            }
+            for text in [
+                r["expected"]["text"].as_str(),
+                r["input"]["before"].as_str(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                assert_eq!(
+                    Record::parse(text).unwrap().to_json().unwrap(),
+                    lone_surrogates_as_replacement(text),
+                    "{name}: TypeScript-written record changed on rewrite"
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 20, "{checked}");
+    }
+
+    #[test]
+    fn every_file_a_session_id_names_stays_in_the_sessions_dir() {
+        use crate::session::marker::{
+            InterruptFlag, devin_grants_path, hold_file_name, interrupt_file_name,
+        };
+        let dir = Path::new("/state/sessions");
+        for id in ["s1", "a.b", "...", &"x".repeat(128)] {
+            let id = sid(id);
+            let names = [
+                record_path(dir, &id),
+                dir.join(hold_file_name(&id)),
+                dir.join(interrupt_file_name(&id, InterruptFlag::OpenCode)),
+                devin_grants_path(dir, &id),
+            ];
+            for path in names {
+                assert_eq!(path.parent(), Some(dir), "{}", path.display());
+            }
+        }
+    }
+
+    #[test]
+    fn debug_never_shows_full_texts() {
+        let r = Record::parse(r#"{"pid":1,"planFull":"secret plan","permissionDetailFull":"rm -rf ~/x","title":"t","blob":"B","op":"update"}"#).unwrap();
+        let shown = format!("{r:?}");
+        for secret in ["secret plan", "rm -rf", "\"B\""] {
+            assert!(!shown.contains(secret), "{shown}");
+        }
+        assert!(shown.contains("\"op\"") && shown.contains("<redacted>"));
+    }
+
+    #[test]
+    fn accessors_read_like_typescript() {
+        let r = Record::parse(r#"{"pid":42,"op":"update","prio":1,"agent":"gemini","donePending":"yes","sentDone":true,"label":"p","cwd":"/c"}"#).unwrap();
+        assert_eq!(
+            (r.pid(), r.op(), r.prio()),
+            (Some(Pid(42)), Some(Op::Update), Some(Prio::High))
+        );
+        assert_eq!(
+            (r.agent_literal(), r.agent()),
+            (Some("gemini"), None),
+            "unknown literal kept, never coerced"
+        );
+        assert!(!r.done_pending(), "=== true only");
+        assert!(r.sent_done());
+        assert_eq!(r.folder_pin().cwd, Some("/c"));
+        assert_eq!(Record::parse("[1]"), None);
+        assert_eq!(Record::parse("{}").unwrap().agent(), Some(Agent::Claude));
+    }
+}

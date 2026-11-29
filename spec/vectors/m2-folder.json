@@ -1,0 +1,442 @@
+{
+  "family": "m2-folder",
+  "source": "src/core/shared.ts folderKeyFromCwd, branchFromHead, resolveGitDir, folderIdentity",
+  "note": "resolveGitDir rows build `layout` under a temp root and resolve from `cwd`; paths in expected are relative to that root as \"<root>/…\".",
+  "rows": [
+    {
+      "name": "folderKey \"/Users/x/proj\"",
+      "input": {
+        "cwd": "/Users/x/proj"
+      },
+      "expected": {
+        "folderKey": "25cf7293a371"
+      }
+    },
+    {
+      "name": "folderKey \"/Users/x/proj/\"",
+      "input": {
+        "cwd": "/Users/x/proj/"
+      },
+      "expected": {
+        "folderKey": "d655c35baf15"
+      }
+    },
+    {
+      "name": "folderKey \"/tmp/修正 🚀\"",
+      "input": {
+        "cwd": "/tmp/修正 🚀"
+      },
+      "expected": {
+        "folderKey": "01ad94e396bb"
+      }
+    },
+    {
+      "name": "folderKey \"\"",
+      "input": {
+        "cwd": ""
+      },
+      "expected": {
+        "folderKey": null
+      }
+    },
+    {
+      "name": "folderKey \"relative/dir\"",
+      "input": {
+        "cwd": "relative/dir"
+      },
+      "expected": {
+        "folderKey": "393de91d95fd"
+      }
+    },
+    {
+      "name": "folderKey \"/\"",
+      "input": {
+        "cwd": "/"
+      },
+      "expected": {
+        "folderKey": "8a5edab28263"
+      }
+    },
+    {
+      "name": "branchFromHead \"ref: refs/heads/main\\n\"",
+      "input": {
+        "head": "ref: refs/heads/main\n"
+      },
+      "expected": {
+        "branch": "main"
+      }
+    },
+    {
+      "name": "branchFromHead \"ref:refs/heads/feat/hybrid-lan\\n\"",
+      "input": {
+        "head": "ref:refs/heads/feat/hybrid-lan\n"
+      },
+      "expected": {
+        "branch": "feat/hybrid-lan"
+      }
+    },
+    {
+      "name": "branchFromHead \"ref: refs/heads/bbbbbbbbbbbbbbbbbbbbbbb",
+      "input": {
+        "head": "ref: refs/heads/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n"
+      },
+      "expected": {
+        "branch": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    },
+    {
+      "name": "branchFromHead \"ref: refs/heads/修正🚀xxxxxxxxxxxxxxxxxxx",
+      "input": {
+        "head": "ref: refs/heads/修正🚀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "expected": {
+        "branch": "修正🚀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "name": "branchFromHead \"0123456789abcdef0123456789abcdef0123456",
+      "input": {
+        "head": "0123456789abcdef0123456789abcdef01234567\n"
+      },
+      "expected": {
+        "branch": "0123456"
+      }
+    },
+    {
+      "name": "branchFromHead \"0123456789abcdef0123456789abcdef0123456",
+      "input": {
+        "head": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      },
+      "expected": {
+        "branch": "0123456"
+      }
+    },
+    {
+      "name": "branchFromHead \"0123456789ABCDEF0123456789abcdef0123456",
+      "input": {
+        "head": "0123456789ABCDEF0123456789abcdef01234567"
+      },
+      "expected": {
+        "branch": null
+      }
+    },
+    {
+      "name": "branchFromHead \"ref: refs/tags/v1\\n\"",
+      "input": {
+        "head": "ref: refs/tags/v1\n"
+      },
+      "expected": {
+        "branch": null
+      }
+    },
+    {
+      "name": "branchFromHead \"\"",
+      "input": {
+        "head": ""
+      },
+      "expected": {
+        "branch": null
+      }
+    },
+    {
+      "name": "branchFromHead \"\\n\\nref: refs/heads/x\"",
+      "input": {
+        "head": "\n\nref: refs/heads/x"
+      },
+      "expected": {
+        "branch": null
+      }
+    },
+    {
+      "name": "branchFromHead \"  ref: refs/heads/padded  \\r\\n\"",
+      "input": {
+        "head": "  ref: refs/heads/padded  \r\n"
+      },
+      "expected": {
+        "branch": "padded"
+      }
+    },
+    {
+      "name": "branchFromHead \"ref: refs/heads/   \\n\"",
+      "input": {
+        "head": "ref: refs/heads/   \n"
+      },
+      "expected": {
+        "branch": null
+      }
+    },
+    {
+      "name": "branchFromHead \"ref: refs/heads/a b\\n\"",
+      "input": {
+        "head": "ref: refs/heads/a b\n"
+      },
+      "expected": {
+        "branch": null
+      }
+    },
+    {
+      "name": "branchFromHead \"ref: refs/heads/a b\\n\"",
+      "input": {
+        "head": "ref: refs/heads/a b\n"
+      },
+      "expected": {
+        "branch": "a b"
+      }
+    },
+    {
+      "name": "branchFromHead missing",
+      "input": {
+        "head": null
+      },
+      "expected": {
+        "branch": null
+      }
+    },
+    {
+      "name": "resolveGitDir repo root",
+      "input": {
+        "layout": [
+          {
+            "path": "r/.git",
+            "kind": "dir"
+          }
+        ],
+        "cwd": "r"
+      },
+      "expected": {
+        "gitDir": "<root>/r/.git"
+      }
+    },
+    {
+      "name": "resolveGitDir deep subdirectory walks up",
+      "input": {
+        "layout": [
+          {
+            "path": "r/.git",
+            "kind": "dir"
+          },
+          {
+            "path": "r/a/b/c",
+            "kind": "dir"
+          }
+        ],
+        "cwd": "r/a/b/c"
+      },
+      "expected": {
+        "gitDir": "<root>/r/.git"
+      }
+    },
+    {
+      "name": "resolveGitDir worktree file, absolute pointer",
+      "input": {
+        "layout": [
+          {
+            "path": "w/.git",
+            "kind": "file",
+            "content": "gitdir: /abs/repo/.git/worktrees/w\n"
+          }
+        ],
+        "cwd": "w"
+      },
+      "expected": {
+        "gitDir": "/abs/repo/.git/worktrees/w"
+      }
+    },
+    {
+      "name": "resolveGitDir submodule file, relative pointer",
+      "input": {
+        "layout": [
+          {
+            "path": "r/sub/.git",
+            "kind": "file",
+            "content": "gitdir: ../.git/modules/sub"
+          }
+        ],
+        "cwd": "r/sub"
+      },
+      "expected": {
+        "gitDir": "<root>/r/.git/modules/sub"
+      }
+    },
+    {
+      "name": "resolveGitDir pointer with padding and CRLF",
+      "input": {
+        "layout": [
+          {
+            "path": "r/.git",
+            "kind": "file",
+            "content": "  gitdir:\t ../x/.git \t\r\n"
+          }
+        ],
+        "cwd": "r"
+      },
+      "expected": {
+        "gitDir": "<root>/x/.git"
+      }
+    },
+    {
+      "name": "resolveGitDir unparsable file stops the walk",
+      "input": {
+        "layout": [
+          {
+            "path": "r/.git",
+            "kind": "dir"
+          },
+          {
+            "path": "r/sub/.git",
+            "kind": "file",
+            "content": "nonsense"
+          }
+        ],
+        "cwd": "r/sub"
+      },
+      "expected": {
+        "gitDir": null
+      }
+    },
+    {
+      "name": "resolveGitDir whitespace-only pointer keeps one char",
+      "input": {
+        "layout": [
+          {
+            "path": "r/.git",
+            "kind": "file",
+            "content": "gitdir:   \n"
+          }
+        ],
+        "cwd": "r"
+      },
+      "expected": {
+        "gitDir": "<root>/r/ "
+      }
+    },
+    {
+      "name": "resolveGitDir pointer on a later line",
+      "input": {
+        "layout": [
+          {
+            "path": "r/.git",
+            "kind": "file",
+            "content": "gitdir:\nfoo\ngitdir: /later\n"
+          }
+        ],
+        "cwd": "r"
+      },
+      "expected": {
+        "gitDir": "/later"
+      }
+    },
+    {
+      "name": "resolveGitDir no repo",
+      "input": {
+        "layout": [
+          {
+            "path": "plain/dir",
+            "kind": "dir"
+          }
+        ],
+        "cwd": "plain/dir"
+      },
+      "expected": {
+        "gitDir": null
+      }
+    },
+    {
+      "name": "resolveGitDir cwd with trailing slash",
+      "input": {
+        "layout": [
+          {
+            "path": "r/.git",
+            "kind": "dir"
+          }
+        ],
+        "cwd": "r/"
+      },
+      "expected": {
+        "gitDir": "<root>/r/.git"
+      }
+    },
+    {
+      "name": "folderIdentity first event derives from cwd",
+      "input": {
+        "cwd": "/nonexistent/proj",
+        "pinned": null
+      },
+      "expected": {
+        "identityText": "{\"label\":\"proj\",\"folderKey\":\"be0a9c7890bb\",\"cwd\":\"/nonexistent/proj\"}"
+      }
+    },
+    {
+      "name": "folderIdentity empty cwd is session",
+      "input": {
+        "cwd": "",
+        "pinned": null
+      },
+      "expected": {
+        "identityText": "{\"label\":\"session\"}"
+      }
+    },
+    {
+      "name": "folderIdentity pinned label wins",
+      "input": {
+        "cwd": "/nonexistent/other",
+        "pinned": {
+          "label": "proj",
+          "folderKey": "k",
+          "cwd": "/nonexistent/proj",
+          "gitDir": "/g"
+        }
+      },
+      "expected": {
+        "identityText": "{\"label\":\"proj\",\"folderKey\":\"k\",\"cwd\":\"/nonexistent/proj\",\"gitDir\":\"/g\"}"
+      }
+    },
+    {
+      "name": "folderIdentity pinned string label carries nothing else",
+      "input": {
+        "cwd": "/nonexistent/other",
+        "pinned": "proj"
+      },
+      "expected": {
+        "identityText": "{\"label\":\"proj\"}"
+      }
+    },
+    {
+      "name": "folderIdentity empty pinned label falls back to cwd",
+      "input": {
+        "cwd": "/nonexistent/x",
+        "pinned": {
+          "label": "",
+          "folderKey": "k"
+        }
+      },
+      "expected": {
+        "identityText": "{\"label\":\"x\",\"folderKey\":\"bad35ea1448a\",\"cwd\":\"/nonexistent/x\"}"
+      }
+    },
+    {
+      "name": "folderIdentity pin with empty optional keys drops them",
+      "input": {
+        "cwd": "/nonexistent/x",
+        "pinned": {
+          "label": "L",
+          "folderKey": "",
+          "cwd": ""
+        }
+      },
+      "expected": {
+        "identityText": "{\"label\":\"L\"}"
+      }
+    },
+    {
+      "name": "folderIdentity root cwd has an empty label",
+      "input": {
+        "cwd": "/",
+        "pinned": null
+      },
+      "expected": {
+        "identityText": "{\"label\":\"\",\"folderKey\":\"8a5edab28263\",\"cwd\":\"/\"}"
+      }
+    }
+  ]
+}

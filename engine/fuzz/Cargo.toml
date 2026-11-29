@@ -1,0 +1,55 @@
+# Fuzz targets for every parser a stranger can reach (RUST-STYLE section 6, review S7, NOM-227).
+# Needs a nightly toolchain, used only here: `cargo +nightly fuzz run <target> -- -max_total_time=60`.
+# A crash is a release blocker. Its own workspace, so it never joins the engine's build.
+[package]
+name = "nomo-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+
+[dependencies]
+# The libFuzzer driver cargo-fuzz uses.
+libfuzzer-sys = "=0.4.13"
+nomo = { path = ".." }
+serde_json = { version = "1", default-features = false, features = ["std", "preserve_order"] }
+
+[[bin]]
+name = "hook_stdin"
+path = "fuzz_targets/hook_stdin.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "record"
+path = "fuzz_targets/record.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config"
+path = "fuzz_targets/config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "relay_reply"
+path = "fuzz_targets/relay_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "procargs2"
+path = "fuzz_targets/procargs2.rs"
+test = false
+doc = false
+bench = false
