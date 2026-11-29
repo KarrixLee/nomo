@@ -6,11 +6,12 @@
 // to every process is built from scratch, not inherited.
 
 import { spawnSync } from "node:child_process";
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { b64url, fromHex } from "./crypto";
 import { ENGINE, entryArgv, PLUGIN, PLUGIN_VERSION, REPO } from "./engine";
 import { FakePhone } from "./phone";
+import { helpersOf, killHelpersOf, registerSandbox } from "./helpers";
 import { FakeRelay } from "./relay";
 import { Spawner } from "./spawner";
 
@@ -137,6 +138,7 @@ export class Sandbox {
     // Under /tmp, not $TMPDIR (/var/folders/…/T on macOS): unix socket paths are capped at 104 bytes, and
     // Codex's control socket under $CODEX_HOME must fit (plain /tmp keeps it at ~80).
     this.root = mkdtempSync("/tmp/nomo-spec-");
+    registerSandbox(this.root);
     this.home = join(this.root, "home");
     this.ccDir = join(this.home, ".config", "cc-status");
     this.codexHome = join(this.home, ".codex"); // not created: an existing ~/.codex means "Codex is installed"
@@ -481,22 +483,10 @@ export class Sandbox {
     return { root, version, start, run: (entry, opts = {}) => start(entry, opts).done };
   }
 
-  /** Helper processes (`cc-watchdog`) of THIS sandbox: started from this checkout's plugin or a copy under
-   *  the sandbox, and running in it (a helper inherits its hook's cwd, the sandbox HOME by default). Never
-   *  the developer's own helper, nor another case's. */
+  /** Helper processes (`cc-watchdog`) of THIS sandbox (see helpers.ts): never the developer's own helper,
+   *  nor another case's. */
   helperProcesses(): { pid: number; args: string }[] {
-    const roots = [...new Set([REPO, realpathSync(REPO), this.root, realpathSync(this.root)])];
-    const inSandbox = (p: string | undefined) => !!p && (p.startsWith(this.root) || p.startsWith(realpathSync(this.root)));
-    const out = spawnSync("/bin/ps", ["-axo", "pid=,args="], { encoding: "utf8" }).stdout ?? "";
-    return out.split("\n").map((l) => /^\s*(\d+)\s+(.*)$/.exec(l)).filter((m): m is RegExpExecArray => !!m)
-      .map((m) => ({ pid: Number(m[1]), args: m[2]!.trim() }))
-      .filter((p) => {
-        const ours = (t: string) => roots.some((r) => t.startsWith(`${r}/`));
-        const tokens = p.args.split(/\s+/);
-        // TypeScript: "<runtime> … <ours>/cc-watchdog.mjs"; Rust: "<ours>/bin/nomo-… cc-watchdog".
-        const helper = tokens.some((t) => ours(t) && t.endsWith("/cc-watchdog.mjs")) || (ours(tokens[0]!) && tokens.includes("cc-watchdog"));
-        return helper && (tokens.some(inSandbox) || inSandbox(cwdOf(p.pid)));
-      });
+    return helpersOf([this.root]).map(({ pid, args }) => ({ pid, args }));
   }
 
   /** A copy of the plugin (scripts, dist, manifests, bin) at <root>/plugins/<host>/nomo/<version>/ for launch cases. */
@@ -568,16 +558,19 @@ export class Sandbox {
     return JSON.stringify(copy);
   }
 
+  /** Kill everything the case started, including helpers that hooks spawned (they detach themselves), and
+   *  remove the sandbox. Throws if a helper of this sandbox is still alive afterwards (spec() fails the case). */
   async close(): Promise<void> {
-    // A helper a hook spawned (helper: true) detaches itself: find this sandbox's by the process table.
-    for (const h of this.helperProcesses()) try { process.kill(h.pid, "SIGKILL"); } catch { /* gone */ }
     const live = [...this.procs];
     for (const p of live) p.kill("SIGTERM");
     await Promise.all(live.map((p) => Promise.race([p.exited, Bun.sleep(500).then(() => { p.kill("SIGKILL"); return Promise.race([p.exited, Bun.sleep(500)]); })])));
     await this.spawner.stop();
+    const leaked = await killHelpersOf([this.root]); // after the hooks are gone, so none can spawn another
     await this.relay.stop();
     if (!process.env.NOMO_SPEC_KEEP) rmSync(this.root, { recursive: true, force: true });
+    if (leaked.length) throw new Error(`the sandbox left helper processes that SIGKILL did not end:\n  ${leaked.map((h) => `${h.pid} ${h.args}`).join("\n  ")}`);
   }
+
 
 }
 
@@ -629,13 +622,6 @@ function fakeCallRecords(root: string): string[][] {
   const log = join(root, "fake-calls.log");
   if (!existsSync(log)) return [];
   return readFileSync(log, "utf8").split("\x1e").filter(Boolean).map((r) => r.split("\x1f"));
-}
-
-/** A process's working directory as the kernel reports it, or undefined. */
-function cwdOf(pid: number): string | undefined {
-  if (process.platform === "linux") try { return readlinkSync(`/proc/${pid}/cwd`); } catch { return undefined; }
-  const out = spawnSync("/usr/sbin/lsof", ["-a", "-p", String(pid), "-d", "cwd", "-Fn"], { encoding: "utf8" }).stdout ?? "";
-  return out.split("\n").find((l) => l.startsWith("n"))?.slice(1);
 }
 
 const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;

@@ -84,8 +84,10 @@ export function spec(id: string, title: string, a: CaseOptions | CaseFn, b?: Cas
       if (failure instanceof Error) failure.message += `\n\n${report}\n`;
       else failure = new Error(`${String(failure)}\n\n${report}`);
     }
-    await sb.close();
-    if (failure) throw failure;
+    // close() throws when a helper outlives the case; that fails it too (after any failure of its own).
+    const leak = await sb.close().then(() => undefined, (e: unknown) => e);
+    if (failure && leak && failure instanceof Error) failure.message += `\n${String(leak)}`;
+    if (failure ?? leak) throw failure ?? leak;
   }, (opts.timeoutMs ?? 30_000) + 10_000);
 }
 

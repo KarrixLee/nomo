@@ -74,3 +74,6 @@
 - AG-150 cites BS-AG-154 (installer uninstall only) — check citation; BS-AG-262/263 uncited.
 - Rule exception: BS-AG-325 PATH lsof stand-in (OpenCode stays JS; checklist seams section asks for it) — accept.
 - Slow: BS-AG-324/325 ~30 s each on real 15 s/10 s timers → scale.
+
+## Coordinator (30 Nov)
+- LEAK: 3 sandbox helpers from the TR builder (nomo-spec-tr) were still running 2 h later — some TR case does not stop its helper(s) on teardown (likely the two-courier BS-TR-25/28 or idle-exit cases). Harness must track and kill every spawned helper even on case failure/timeout; add a suite-level after-all check that no sandbox cc-watchdog survives.

@@ -1,0 +1,59 @@
+// Which helper processes (cc-watchdog) belong to a sandbox — the one place that decides it, used by
+// `sb.helperProcesses()`, by close() (kill them all, fail the case if one survives) and by the suite's
+// after-all check (preload.ts), which fails the run if any sandbox this process made left a helper behind.
+//
+// A helper is "a sandbox's" when it runs a plugin from this checkout or from a copy under the sandbox
+// (TypeScript: "<runtime> … <plugin>/dist/cc-watchdog.mjs"; Rust: "<plugin>/bin/nomo-… cc-watchdog") AND its
+// command line or working directory lies inside the sandbox (a hook's helper inherits the hook's cwd, the
+// sandbox HOME). The developer's own helper, and other test runs' helpers, never match.
+
+import { spawnSync } from "node:child_process";
+import { readlinkSync, realpathSync } from "node:fs";
+import { resolve } from "node:path";
+
+const REPO = resolve(import.meta.dir, "../..");
+const REPO_PATHS = [...new Set([REPO, realpathSync(REPO)])];
+
+/** Every sandbox root this test process created, each with its real path (/tmp is /private/tmp on macOS). */
+export const sandboxRoots = new Map<string, string[]>();
+export function registerSandbox(root: string): void {
+  sandboxRoots.set(root, [...new Set([root, realpathSync(root)])]);
+}
+
+export interface HelperProcess { pid: number; args: string; cwd?: string }
+
+/** Helper processes belonging to any of the sandboxes `roots` (registered root paths). */
+export function helpersOf(roots: Iterable<string>): HelperProcess[] {
+  const dirs = [...roots].flatMap((r) => sandboxRoots.get(r) ?? [r]);
+  if (!dirs.length) return [];
+  const under = (p: string | undefined, bases: string[]) => !!p && bases.some((b) => p === b || p.startsWith(`${b}/`));
+  const out = spawnSync("/bin/ps", ["-axo", "pid=,args="], { encoding: "utf8" }).stdout ?? "";
+  return out.split("\n").map((l) => /^\s*(\d+)\s+(.*)$/.exec(l)).filter((m): m is RegExpExecArray => !!m)
+    .map((m) => ({ pid: Number(m[1]), args: m[2]!.trim() }))
+    .filter((p) => {
+      const tokens = p.args.split(/\s+/);
+      const plugin = (t: string) => under(t, REPO_PATHS) || under(t, dirs);
+      return tokens.some((t) => plugin(t) && t.endsWith("/cc-watchdog.mjs")) || (plugin(tokens[0]!) && tokens.includes("cc-watchdog"));
+    })
+    .map((p) => ({ ...p, cwd: cwdOf(p.pid) }))
+    .filter((p) => p.args.split(/\s+/).some((t) => under(t, dirs)) || under(p.cwd, dirs));
+}
+
+/** SIGKILL every helper of `roots`; returns the ones still alive shortly after (should be none). */
+export async function killHelpersOf(roots: Iterable<string>): Promise<HelperProcess[]> {
+  const list = [...roots];
+  for (const h of helpersOf(list)) try { process.kill(h.pid, "SIGKILL"); } catch { /* gone */ }
+  for (let i = 0; i < 20; i++) {
+    const left = helpersOf(list);
+    if (!left.length) return [];
+    await Bun.sleep(25);
+  }
+  return helpersOf(list);
+}
+
+/** A process's working directory as the kernel reports it, or undefined. */
+function cwdOf(pid: number): string | undefined {
+  if (process.platform === "linux") try { return readlinkSync(`/proc/${pid}/cwd`); } catch { return undefined; }
+  const out = spawnSync("/usr/sbin/lsof", ["-a", "-p", String(pid), "-d", "cwd", "-Fn"], { encoding: "utf8" }).stdout ?? "";
+  return out.split("\n").find((l) => l.startsWith("n"))?.slice(1);
+}
