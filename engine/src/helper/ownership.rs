@@ -13,7 +13,7 @@ use std::path::Path;
 
 use crate::base::fsx;
 use crate::base::jsstr::{is_js_whitespace, js_parse_int, js_trim};
-use crate::base::procs::Pid;
+use crate::base::procs::{self, Pid};
 use crate::base::version::{build_differs, version_outranks};
 
 /// A pidfile is a few dozen bytes; anything bigger is not ours.
@@ -86,6 +86,31 @@ pub enum Holder<'a> {
         version: Option<&'a str>,
         build: Option<&'a str>,
     },
+}
+
+/// Who holds the pidfile right now (`watchdogHolderIsLive`), from the kernel:
+/// - a dead pid, or a zombie (it can never release the pidfile) → absent;
+/// - a live pid of ANOTHER effective uid → absent: the kernel shows us no other user's argv, so its
+///   identity cannot be checked, and our helper never runs as another user (plan D10);
+/// - a live pid whose command line does not contain `cc-watchdog` → absent (a recycled pid: spawn beside
+///   it, never signal it);
+/// - otherwise live, with the pidfile's version and build. An unreadable command line of our own uid
+///   keeps the single-instance guarantee (no evidence of recycling is not evidence of it).
+pub fn holder(pidfile: &Pidfile, my_euid: u32) -> Holder<'_> {
+    let Some(process) = procs::process(pidfile.pid) else {
+        return Holder::Absent;
+    };
+    if process.zombie || process.euid != my_euid {
+        return Holder::Absent;
+    }
+    if procs::command_line(pidfile.pid).is_some_and(|cmd| !is_helper_command(&cmd)) {
+        return Holder::Absent;
+    }
+    Holder::Live {
+        pid: pidfile.pid,
+        version: pidfile.version.as_deref(),
+        build: pidfile.build.as_deref(),
+    }
 }
 
 /// The decision of `ensureWatchdogStatus` for a live holder versus this build:
@@ -212,6 +237,49 @@ mod tests {
             ensure_decision(live(Some("2.5.4"), None), "0.0.0-dev", None),
             confirmed(Some("2.5.4")),
             "a dev build never evicts a release"
+        );
+    }
+
+    #[test]
+    fn holder_identity_from_the_kernel() {
+        let me = procs::process(Pid::current()).unwrap().euid;
+        let file = |pid| Pidfile {
+            pid: Pid(pid),
+            version: Some("2.5.4".into()),
+            build: None,
+        };
+        // Another user's process (launchd, root) is absent: its argv cannot be read, so it is not ours.
+        assert_eq!(holder(&file(1), me), Holder::Absent);
+        // Our own live process whose argv lacks cc-watchdog: a recycled pid.
+        assert_eq!(holder(&file(std::process::id()), me), Holder::Absent);
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 5; true", "nomo", "cc-watchdog"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let pidfile = file(pid);
+        let live = holder(&pidfile, me);
+        let as_other_user = holder(&pidfile, me + 1);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(
+            live,
+            Holder::Live {
+                pid: Pid(pid),
+                version: Some("2.5.4"),
+                build: None
+            }
+        );
+        assert_eq!(
+            as_other_user,
+            Holder::Absent,
+            "a holder of a different uid is absent"
+        );
+        assert_eq!(
+            holder(&file(pid), me),
+            Holder::Absent,
+            "gone after it exits"
         );
     }
 
