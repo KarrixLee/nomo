@@ -11,7 +11,7 @@ import { addEvent, emptyState, maybeUpload } from "../core/activity";
 import {
   acceptLanAnswer, acceptLanCommand, enqueueDrainCommands, LAN_ANSWER_ECHO_DELAY_MS, LAN_COMMAND_ID_PREFIX,
   buildDoneEnvelope, buildEndEnvelope, buildHeartbeatEnvelope, buildNeedsAttentionEnvelope, buildProvisionalBlob,
-  buildProvisionalEnvelope, buildProvisionalRecord, buildStartEnvelope, buildTitleRepairEnvelope, classifySession,
+  buildProvisionalEnvelope, buildProvisionalRecord, buildStartEnvelope, buildTitleRepairEnvelope, classifySession, repairTitle,
   claudeTailPendingApproval, codexLastTurnEvent, codexTailPendingApproval, correctIdleClaude, correctInterrupt,
   CODEX_TUI_SESSION_START_SKEW_MS, correlateCodexTuiPid, resolveCodexTuiOwner,
   COMMAND_FUTURE_SKEW_MS, COMMAND_TTL_MS, commandIsFresh,
@@ -756,6 +756,38 @@ describe("buildTitleRepairEnvelope (re-POST current state with only the title fi
   });
 });
 
+describe("buildTitleRepairEnvelope keeps a Codex question's mark (NOM-223)", () => {
+  test("a userInput record's repair/reseal frame carries attentionKind; a live hold withholds it", async () => {
+    const q = rec({ agent: "codex", lastEvent: "needsAttention", op: "update", prio: 1, attentionKind: "userInput" });
+    expect(await buildTitleRepairEnvelope("s", q, "t", 7, KEY, "codex")).toMatchObject({ prio: 1, attentionKind: "userInput" });
+    expect(await buildTitleRepairEnvelope("s", q, "t", 7, KEY, "codex", 1, true)).not.toHaveProperty("attentionKind");
+    expect(await buildTitleRepairEnvelope("s", { ...q, prio: 0, lastEvent: "working" }, "t", 7, KEY, "codex")).not.toHaveProperty("attentionKind");
+  });
+});
+
+describe("repairTitle withholds a question's mark while its approval hold is live (NOM-223)", () => {
+  test("no hold → the repair frame keeps attentionKind; a live hold → it goes out unmarked", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "wd-title-mark-"));
+    try {
+      const path = join(dir, "s.json");
+      const q = rec({ agent: "codex", lastEvent: "needsAttention", op: "update", prio: 1, attentionKind: "userInput", pairingId: "p", ts: 1_000 });
+      const posts: Record<string, unknown>[] = [];
+      const post = async (b: object) => { posts.push(b as Record<string, unknown>); return "failed" as const; };
+      await writeFile(path, JSON.stringify(q));
+      await repairTitle(cfg(), path, "s", q, { post, resolve: () => "Pick a plan", readDecisionHoldFn: async () => null });
+      await repairTitle(cfg(), path, "s", q, {
+        post, resolve: () => "Pick a plan",
+        readDecisionHoldFn: async () => ({ blob: "CARD", pid: 77, at: Date.now() }), holdPidAliveFn: () => true,
+      });
+      expect(posts).toHaveLength(2);
+      expect(posts[0]).toMatchObject({ prio: 1, attentionKind: "userInput" });
+      expect(posts[1]).not.toHaveProperty("attentionKind");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("titleRepairedRecord (the delivered-repair record rewrite)", () => {
   test("caches the title + blob AND restamps the sealing pairingId (a legacy/stale stamp is replaced)", () => {
     const legacy = rec({ agent: "codex", pairingId: "old-pairing" });
@@ -1478,6 +1510,21 @@ describe("buildHeartbeatEnvelope (re-send the stored blob to re-arm staleness)",
   test("preserves a done op/prio1 faithfully (never flips the session's state)", () => {
     const r = rec({ op: "done", prio: 1, blob: "B" });
     expect(buildHeartbeatEnvelope("s", r, 5)).toMatchObject({ op: "done", prio: 1, blob: "B" });
+  });
+  test("NOM-223: a re-sent Codex question keeps its clear `userInput` mark (else the worker drops it as a stale decision re-post)", () => {
+    const q = rec({ agent: "codex", lastEvent: "needsAttention", op: "update", prio: 1, blob: "Q", attentionKind: "userInput", sessionStartedAt: 700 });
+    expect(buildHeartbeatEnvelope("s", q, 5))
+      .toEqual({ v: 2, sessionId: "s", op: "update", prio: 1, ts: 5, blob: "Q", startedAt: 700, attentionKind: "userInput" });
+  });
+  test("NOM-223: the mark rides ONLY a live update/prio:1 frame, and never while an approval hold is live", () => {
+    const q = rec({ op: "update", prio: 1, blob: "Q", attentionKind: "userInput" });
+    // A marker a `...record` spread carried into a working/done record must not ride.
+    expect(buildHeartbeatEnvelope("s", { ...q, prio: 0 }, 5)).not.toHaveProperty("attentionKind");
+    expect(buildHeartbeatEnvelope("s", { ...q, op: "done" }, 5)).not.toHaveProperty("attentionKind");
+    // A plain approval has none to keep.
+    expect(buildHeartbeatEnvelope("s", { ...q, attentionKind: undefined }, 5)).not.toHaveProperty("attentionKind");
+    // Held: the guard must keep refusing it until the relay settles the answered card.
+    expect(buildHeartbeatEnvelope("s", q, 5, undefined, true)).not.toHaveProperty("attentionKind");
   });
   test("null when the record has no stored blob (a pre-v2 record) — nothing to heartbeat", () => {
     expect(buildHeartbeatEnvelope("s", rec(), 5)).toBeNull();
@@ -4809,6 +4856,13 @@ describe("correctPendingUpdate (re-send a running session's state the relay neve
     expect(await correctPendingUpdate(cfg(), "/tmp/s.json", "s", owed(), NOW, w.seams)).toBe("corrected");
     expect(w.disk).toBe(newer);
     expect(newer.updatePending).toBe(true);
+  });
+
+  test("NOM-223: a Codex question whose hook POST failed is re-sent WITH its userInput mark", async () => {
+    const q = owed({ agent: "codex", lastEvent: "needsAttention", prio: 1, blob: "QUESTION", attentionKind: "userInput" });
+    const w = world(q);
+    expect(await correctPendingUpdate(cfg(), "/tmp/s.json", "s", q, NOW, { ...w.seams, now: () => NOW + 7 })).toBe("corrected");
+    expect(w.posts).toEqual([{ v: 2, sessionId: "s", op: "update", prio: 1, ts: NOW + 7, blob: "QUESTION", attentionKind: "userInput" }]);
   });
 
   test("a live approval hold defers the resend: nothing posted, debt kept", async () => {

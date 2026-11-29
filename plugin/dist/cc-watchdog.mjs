@@ -10732,6 +10732,9 @@ async function locateCodexOwnedTui(sessionId, record) {
 function startedAtField(record) {
   return typeof record.sessionStartedAt === "number" && Number.isFinite(record.sessionStartedAt) ? { startedAt: record.sessionStartedAt } : {};
 }
+function attentionKindField(record, held = false) {
+  return !held && (record.op ?? "update") === "update" && record.prio === 1 && record.attentionKind === "userInput" ? { attentionKind: "userInput" } : {};
+}
 function buildEndEnvelope(sessionId, now, record, at) {
   return {
     v: 2,
@@ -11235,12 +11238,21 @@ async function correctPlanPickerVerification(config, path, sessionId, record, de
     return "uncorrected";
   }
 }
-function buildHeartbeatEnvelope(sessionId, record, now, currentPairingId) {
+function buildHeartbeatEnvelope(sessionId, record, now, currentPairingId, held = false) {
   if (typeof record.blob !== "string" || record.blob.length === 0)
     return null;
   if (currentPairingId !== undefined && record.pairingId !== currentPairingId)
     return null;
-  return { v: 2, sessionId, op: record.op ?? "update", prio: record.prio ?? 0, ts: now, blob: record.blob, ...startedAtField(record) };
+  return {
+    v: 2,
+    sessionId,
+    op: record.op ?? "update",
+    prio: record.prio ?? 0,
+    ts: now,
+    blob: record.blob,
+    ...startedAtField(record),
+    ...attentionKindField(record, held)
+  };
 }
 function postOutcomeForStatus(status) {
   if (status >= 200 && status < 300)
@@ -12475,7 +12487,7 @@ function statusFromRecord(record) {
     return "done";
   return "working";
 }
-async function buildTitleRepairEnvelope(sessionId, record, title, now, e2eKey, agent = "codex", at) {
+async function buildTitleRepairEnvelope(sessionId, record, title, now, e2eKey, agent = "codex", at, held = false) {
   const branch = sessionBranch(record);
   const base = {
     status: statusFromRecord(record),
@@ -12499,7 +12511,7 @@ async function buildTitleRepairEnvelope(sessionId, record, title, now, e2eKey, a
     by: "wd"
   }) : undefined, codexBridgeIsDown());
   const blob = await encryptBlob(e2eKey, appendFittedPlanAndDebug(base, undefined, dbg));
-  return { v: 2, sessionId, op: record.op ?? "update", prio: record.prio ?? 0, ts: now, blob, ...startedAtField(record) };
+  return { v: 2, sessionId, op: record.op ?? "update", prio: record.prio ?? 0, ts: now, blob, ...startedAtField(record), ...attentionKindField(record, held) };
 }
 function shouldRepairTitle(record, now = Date.now()) {
   if (record.provisional === true)
@@ -12540,7 +12552,8 @@ async function repairTitle(config, path, sessionId, record, deps = {}) {
     if (!await unmoved())
       return "uncorrected";
     const repairNow = Date.now();
-    const envelope = await buildTitleRepairEnvelope(sessionId, record, title, repairNow, config.e2eKey, adapter.kind, Math.floor(repairNow / 1000));
+    const held = record.attentionKind === "userInput" && await decisionHoldIsLive(sessionId, repairNow, deps);
+    const envelope = await buildTitleRepairEnvelope(sessionId, record, title, repairNow, config.e2eKey, adapter.kind, Math.floor(repairNow / 1000), held);
     const outcome = await (deps.post ?? ((body) => postEvent(config, body)))(envelope);
     if (outcome === "revoked")
       return "revoked";
@@ -12816,7 +12829,8 @@ async function sweep(config, deps = {}) {
         const beatKind = heartbeatKind(record, now, heartbeatAt.get(sessionId), waitingBeatAt, netOwned || resent, greet);
         const slow = beatKind === "stale";
         if (beatKind !== "none" && !(slow && !resendAllowed(now))) {
-          const beat = buildHeartbeatEnvelope(sessionId, record, Date.now(), config.pairingId);
+          const held = record.attentionKind === "userInput" && await decisionHoldIsLive(sessionId, now);
+          const beat = buildHeartbeatEnvelope(sessionId, record, Date.now(), config.pairingId, held);
           if (beat) {
             const detail = {};
             const outcome = await postEvent(config, beat, slow ? { timeoutMs: PENDING_UPDATE_POST_TIMEOUT_MS, detail } : {});
