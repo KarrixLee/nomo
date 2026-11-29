@@ -250,7 +250,7 @@ computer names from the app's own App Group container. It never leaves the devic
 | Path | What | Written by |
 |---|---|---|
 | `~/.config/cc-status/config.json` (`0600`) | pairing id, computer secret, 32-byte key; deleted by unpair (after a server revoke) | pair |
-| `~/.config/cc-status/sessions/*.json` (`0600`) | one record per live session (agent pid, last sealed blob) | hooks, watchdog |
+| `~/.config/cc-status/sessions/*.json` (`0600`) | one record per live session (agent pid, last sealed blob, and the agent's command line reduced to its program and the few flags Nomo checks, every argument and value replaced by `‹…›`) | hooks, watchdog |
 | `~/.config/cc-status/sessions/<id>.devin-allow` (owner-only) | Devin "Always allow (this session)" grants; deleted by unpair, reset and pairing again | Devin approval hook |
 | `~/.config/cc-status/sessions/<conv>.<id>.agy-inbox` (owner-only) | queued Antigravity and OpenCode 2.x phone replies, deleted after a day | watchdog |
 | `~/.config/cc-status/sessions/<id>.oc-interrupt` (owner-only) | an OpenCode 2.x Interrupt waiting for the plugin (consumed within ~1 s; ignored after 2 minutes) | watchdog |
@@ -264,7 +264,7 @@ computer names from the app's own App Group container. It never leaves the devic
 | `~/.config/cc-status/no-outbox` | kill switch: while it exists, hooks upload directly instead of using the outbox (`touch` to turn on, delete to turn off) | you |
 | `~/.config/cc-status/free-mode` | time the relay last said this pairing is not Pro (counts for 15 minutes for sending; keeps the LAN listener off until the relay says Pro) | hooks, watchdog |
 | `~/.config/cc-status/short-command` | `1` or `0`: whether the short `nomo` command is installed, so status and reset name `nomo …` or `bunx nomo-ai …` | `bunx nomo-ai` |
-| `~/.config/cc-status/*-trace.log` (`0600`) | local diagnostics; never uploaded | hooks, watchdog |
+| `~/.config/cc-status/*-trace.log` (`0600`) | local diagnostics; never uploaded; never a full process command line (the watchdog redacts any an older version wrote) | hooks, watchdog |
 | `~/.codex/config.toml` | Codex `notify` backstop (your existing `notify` is chained, mode kept, one-time `config.toml.bak-nomo`); refuses an unparseable `notify` line | Codex pair; `nomo pair` (and the installer's pair question) when Codex has Nomo |
 | `~/.config/opencode/plugins/nomo.js`, `commands/nomo-*.md` | OpenCode stub + commands | `opencode-install.sh` |
 | `~/.cursor/hooks.json` (merged), `~/.cursor/skills/nomo-*/` | Cursor hooks + skills (`$CURSOR_CONFIG_DIR` if set) | `cursor-install.mjs` |

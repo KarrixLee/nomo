@@ -163,6 +163,27 @@ export function traceSession(event: object, path: string = SESSION_TRACE_PATH): 
   } catch { /* tracing must never surface into an agent session */ }
 }
 
+/** NOM-242: a pre-2.5.4 plugin wrote the RAW argv into the `create` lines' `origin.ppid_command`. The
+ *  watchdog runs this once per start to redact those lines in place; idempotent, and no write at all
+ *  when nothing changes. A line that carries the field but won't parse is dropped.
+ *  ponytail: a hook line appended between the read and the rename is lost — diagnostics only, and the
+ *  window is one ≤256 KB read; lock the file if trace completeness ever matters. */
+export async function scrubTraceCommandLines(path: string = SESSION_TRACE_PATH): Promise<void> {
+  try {
+    const text = await readFile(path, "utf8");
+    if (!text.includes("\"ppid_command\"")) return;
+    const next = text.split("\n").map((line) => {
+      if (!line.includes("\"ppid_command\"")) return line;
+      try {
+        const event = JSON.parse(line);
+        if (typeof event?.origin === "object" && event.origin !== null) event.origin = redactOrigin(event.origin);
+        return JSON.stringify(event);
+      } catch { return ""; }
+    }).filter((line, i, all) => line.length > 0 || i === all.length - 1).join("\n");
+    if (next !== text) await atomicWrite(path, next, 0o600);
+  } catch { /* absent / unreadable: nothing to scrub */ }
+}
+
 export interface PlanPickerTraceDecision {
   source: "hook" | "notify" | "watchdog";
   classifier: string;
@@ -1166,6 +1187,8 @@ export interface SessionOrigin {
   agent_type?: string;
   cwd?: string;
   ppid: number;
+  /** The invoking process's command line, REDACTED (redactCommandLine): executable + classifier flags,
+   *  every value/positional `‹…›`. Never the raw `ps` argv (NOM-242). */
   ppid_command?: string;
 }
 
@@ -2726,6 +2749,63 @@ export function pidCommand(pid: number): string | undefined {
   } catch {
     return undefined; // no such pid / ps failed → unknown command line
   }
+}
+
+/** NOM-242. The ONE shape a process command line may take on disk. `ps` argv is unsafe to persist: an
+ *  argument can be a secret (`--api-key sk-…`), and a process with an EMPTY argv[0] (`exec -a ""`,
+ *  1Password does it) makes macOS `ps` shift every argument and print its first ENVIRONMENT variable
+ *  as one (`9 SECRETX=hunter2`). Classifiers keep reading the raw argv in memory (pidCommand); anything
+ *  written to a record or trace goes through here first.
+ *
+ *  Kept: the executable when it is an absolute path or one of the agent names the owner/locate
+ *  classifiers match, and the fixed flag/subcommand words the classifiers key on. Everything else —
+ *  every flag value, positional, unknown flag, and any `NAME=value` token — becomes `‹…›` (a run of
+ *  them collapses to one). Hard-capped at REDACTED_COMMAND_MAX_CHARS. Idempotent: its output redacts
+ *  to itself, so re-applying it to an already-redacted record is a no-op. */
+export const REDACTED = "‹…›";
+export const REDACTED_COMMAND_MAX_CHARS = 256;
+/** Fixed words, never user data. Sources: adapter.ts CLAUDE_HEADLESS_ARG_TOKENS (-p --print
+ *  --output-format), CLAUDE_SELF_DAEMON_MARKERS (daemon run --origin transient, --bg-pty-host,
+ *  --bg-spare), claudeHeadlessInvocation/claudeForkResumePredecessor (--fork-session
+ *  --reply-on-resume --resume); cc-watchdog.ts correlateCodexTuiPid/resolveCodexTuiOwner, which read
+ *  the PERSISTED line (app-server, exec); terminal-focus.ts isHerdrServer (server). */
+const KEPT_COMMAND_WORDS = new Set([
+  "-p", "--print", "--output-format", "--fork-session", "--reply-on-resume", "--resume",
+  "--bg-spare", "--bg-pty-host", "--origin", "daemon", "run", "transient", "app-server", "exec", "server",
+]);
+/** Bare (PATH-resolved) executable names the classifiers match. Anything else bare — `-zsh`, or a
+ *  shifted first ARGUMENT standing where argv[0] should be — is redacted. */
+const KEPT_BARE_EXECUTABLES = new Set([
+  "claude", "codex", "node", "bun", "herdr", "cursor-agent", "agent", "cursor", "Cursor", "devin", "agy", "antigravity",
+]);
+
+export function redactCommandLine(command: string): string {
+  const [exe = "", ...args] = command.trim().split(/\s+/);
+  // An absolute path keeps its directories: the watchdog's correlateCodexTuiPid reads `/standalone/`
+  // off the persisted line. An env string can't pass: it always carries `=`.
+  const out = [/^\/[^=]{0,199}$/.test(exe) || KEPT_BARE_EXECUTABLES.has(exe) ? exe : REDACTED];
+  let length = out[0].length;
+  for (const tok of args) {
+    const eq = tok.startsWith("-") ? tok.indexOf("=") : -1;
+    const word = eq > 0 ? tok.slice(0, eq) : tok;
+    const kept = KEPT_COMMAND_WORDS.has(word) ? (eq > 0 ? `${word}=${REDACTED}` : word) : REDACTED;
+    if (kept === REDACTED && out[out.length - 1] === REDACTED) continue;
+    if (length + 1 + kept.length > REDACTED_COMMAND_MAX_CHARS - REDACTED.length - 1) {
+      if (out[out.length - 1] !== REDACTED) out.push(REDACTED);
+      break;
+    }
+    out.push(kept);
+    length += 1 + kept.length;
+  }
+  return out.join(" ");
+}
+
+/** A record origin as it may be written: ppid_command redacted. Applied by the record writer too, so a
+ *  record minted by a pre-2.5.4 plugin (raw argv) is scrubbed on its next write. */
+export function redactOrigin<T extends { ppid_command?: string }>(origin: T): T {
+  return typeof origin.ppid_command === "string"
+    ? { ...origin, ppid_command: redactCommandLine(origin.ppid_command) }
+    : origin;
 }
 
 export interface CodexCompanionBrokerEvidence {
