@@ -3022,9 +3022,9 @@ export async function correctPendingDone(
   const clock = deps.now ?? Date.now;
   try {
     if (!shouldPendingDoneCheck(record)) return "uncorrected";
-    // THE COURIER GATE: the hook's done frame is still in the outbox or on its way, so the debt
-    // is being paid right now. "pending", like the age grace below: this net keeps owning the session for
-    // the sweep (so the retire net stays off it) and re-checks next sweep. Untraced: not an attempt.
+    // THE COURIER GATE: the hook's done frame is still in the outbox or on its way, so the debt is being
+    // paid right now. "pending", like the age grace below: this net keeps owning the session for the
+    // sweep (so the retire net stays off it) and re-checks next sweep. Untraced: not an attempt.
     if ((deps.courierOwns ?? courierOwns)(sessionId)) return "pending";
     // THE AGE GRACE (see PENDING_DONE_GRACE_MS): the hook's own POST may still be in flight. "pending",
     // like the hold gate below — the debt is durable, and owning the sweep keeps every other net off a
@@ -3195,8 +3195,8 @@ export async function correctPendingUpdate(
   const reread = deps.readRecord ?? readRecordAt;
   try {
     if (!shouldPendingUpdateCheck(record) || !resendAllowed(now)) return "uncorrected";
-    // THE COURIER GATE: a newer frame of this session is waiting in the outbox or on its way —
-    // it carries the current state and will settle (or re-mark) the debt itself.
+    // THE COURIER GATE: a newer frame of this session is waiting in the outbox or on its way — it carries
+    // the current state and will settle (or re-mark) the debt itself.
     if ((deps.courierOwns ?? courierOwns)(sessionId)) return "uncorrected";
     // Untraced, unlike pending-done's hold line: a hold can stay open for an hour of 5 s sweeps.
     if (await decisionHoldIsLive(sessionId, now, deps)) return "uncorrected";
@@ -4065,9 +4065,9 @@ async function sweep(config: Config | null, deps: SweepDeps = {}): Promise<Sweep
       }
       continue;
     }
-    // NO RESURRECTION: the reap's and the stale path's blob-less end is the relay's HARD
-    // DELETE. While the courier still has a frame of this session waiting or on its way, that frame would
-    // land after the delete, find no row, and recreate it as a phantom nobody reaps. So the hard end waits:
+    // NO RESURRECTION: the reap's and the stale path's blob-less end is the relay's HARD DELETE. While the
+    // courier still has a frame of this session waiting or on its way, that frame would land after the
+    // delete, find no row, and recreate it as a phantom nobody reaps. So the hard end waits:
     // the courier finishes (or gives up on) its frames within its 5 s budget each, and the next sweep ends
     // the session behind them. The agent is dead, so no new frame of this session can appear meanwhile.
     if ((verdict === "end" || verdict === "stale") && config && record && courierOwns(sessionId)) {
@@ -4663,8 +4663,8 @@ async function run(): Promise<void> {
     onAnswer: (answer) => { void acceptLanAnswer(answer); },
   });
   activeLanListener = lan;
-  // The hook-outbox courier, only AFTER the single-instance claim like the LAN socket: one
-  // courier per machine. start() reads the folder once (frames a previous helper left) and watches it;
+  // The hook-outbox courier, only AFTER the single-instance claim like the LAN socket: one courier per
+  // machine. start() reads the folder once (frames a previous helper left) and watches it;
   // the loop below re-reads it every sweep as the safety net. Held `end` retries ride the same back-off
   // clock as the debt resends.
   const courier = createCourier({ retryAllowed: resendAllowed, noteRetry: (delivered, now) => { noteResend(delivered, now); } });
