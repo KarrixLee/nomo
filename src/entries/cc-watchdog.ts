@@ -4569,6 +4569,16 @@ export function enforceWatchdogOwnership(shutdown: () => void, deps: WatchdogOwn
   return false;
 }
 
+/** Does ANOTHER live watchdog hold the pidfile now (a successor that started while we were retiring)? */
+export function successorHoldsPidfile(deps: { readPidfile?: () => string; isLive?: (pid: number) => boolean } = {}): boolean {
+  try {
+    const holder = parseWatchdogPidfile((deps.readPidfile ?? (() => readFileSync(WATCHDOG_PID_PATH, "utf8")))());
+    return !!holder && holder.pid !== process.pid && (deps.isLive ?? ((pid: number) => watchdogHolderIsLive(pid)))(holder.pid);
+  } catch {
+    return false;
+  }
+}
+
 /** Release the pidfile only if we still own it, so we never stomp a successor's claim. */
 function releaseSingleInstance(): void {
   try {
@@ -4807,8 +4817,10 @@ async function run(): Promise<void> {
         if (nowMs - lastActiveMs >= IDLE_GRACE_MS) {
           // Hand the pidfile back FIRST, so every later hook sees no helper (uploads directly and spawns a
           // fresh one), then drain: a hook that confirmed us just before may still be writing its frame.
-          // drainForExit keeps watching for that grace and finishes every upload; anything still left
-          // (a held end, a frame later than the grace) is drained by the next helper at start-up.
+          // drainForExit keeps watching for that grace and finishes every upload. A frame written later
+          // than that is not stranded either: the hook re-checks the pidfile after writing and makes sure
+          // a successor runs (outbox.ts helperStillHolds), which drains at start-up. A successor running
+          // alongside this drain is safe: couriers take a per-session lock (courier.ts header).
           releaseSingleInstance();
           await courier.drainForExit(EXIT_DRAIN_GRACE_MS);
           idleExit = true;
@@ -4820,7 +4832,10 @@ async function run(): Promise<void> {
   } finally {
     clearInterval(settleTimer);
     stopActivity();
-    const presenceStopped = stopPresence(idleExit);
+    // The idle clear is decided at the LAST moment, right before its POST (NOM-220): by then this daemon
+    // has handed its pidfile back and drained the outbox, and a successor that a hook spawned meanwhile
+    // owns presence — an empty presence from us would clobber its "coding".
+    const presenceStopped = stopPresence(idleExit ? () => !successorHoldsPidfile() : false);
     shutdown(); // bridge child AND the LAN socket — a retired daemon must leave no listener behind
     activeBridgeShutdown = undefined;
     activeCodexInterrupt = undefined;

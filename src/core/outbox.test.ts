@@ -411,4 +411,23 @@ describe("review fixes", () => {
       undefined, undefined, undefined, false, 1, undefined, false, undefined, undefined, undefined, false, 1_900_000_000_500);
     expect((await r.readRec()).lastEnvTs).toBe(1_900_000_000_500);
   });
+
+  test("B: a frame written for a helper that has since let go of its pidfile makes sure a successor runs", async () => {
+    const r = await rig();
+    let ensured = 0;
+    const env = { ...r.env, ensureHelper: () => { ensured++; } };
+    const helper = { confirmed: true, version: PLUGIN_VERSION, pid: process.pid };
+    // The helper still holds the pidfile → nothing to do.
+    await writeFile(join(r.dir, "watchdog.pid"), `${process.pid} ${PLUGIN_VERSION}`);
+    expect(await sendHookFrame(CONFIG, envelope("update"), { agent: "claude", event: "x", helper }, env)).toBe("queued");
+    expect(ensured).toBe(0);
+    // It released the pidfile (idle exit) between our check and our write → a successor is made sure of.
+    await rm(join(r.dir, "watchdog.pid"));
+    expect(await sendHookFrame(CONFIG, envelope("update"), { agent: "claude", event: "x", helper }, env)).toBe("queued");
+    expect(ensured).toBe(1);
+    // Another process holds it now (a successor already took over) → nothing to do.
+    await writeFile(join(r.dir, "watchdog.pid"), `${process.ppid} ${PLUGIN_VERSION}`);
+    expect(await sendHookFrame(CONFIG, envelope("update"), { agent: "claude", event: "x", helper }, env)).toBe("queued");
+    expect(ensured).toBe(1);
+  });
 });

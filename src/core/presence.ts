@@ -166,7 +166,7 @@ export interface PresenceLoopDeps {
  *  ticks are skipped; an unpaired computer sends nothing. Returns the stopper: `stop(true)` (the watchdog
  *  retiring idle) also posts one last empty presence if the server still holds a non-empty one, so the
  *  phone stops saying "Claude is coding" now instead of at the server's 180 s expiry. */
-export function startPresenceLoop(deps: PresenceLoopDeps = {}): (clear?: boolean) => Promise<void> {
+export function startPresenceLoop(deps: PresenceLoopDeps = {}): (clear?: boolean | (() => boolean)) => Promise<void> {
   const load = deps.load ?? loadConfig;
   const read = deps.read ?? (() => readRecords(SESSIONS_DIR));
   const send = deps.send ?? ((config: Config, p: Presence, v?: PresenceVersion) => sendPresence(config, fetch, {}, p, v));
@@ -198,13 +198,16 @@ export function startPresenceLoop(deps: PresenceLoopDeps = {}): (clear?: boolean
     return () => clearInterval(timer);
   })();
   tick();
-  return async (clear = false) => {
+  // `clear` may be a predicate, asked at the LAST moment before the POST (NOM-220): an idle-exiting
+  // watchdog has already handed its pidfile back and drained the outbox by then, and a successor that
+  // started meanwhile owns presence — an empty one sent now would clobber its "coding".
+  return async (clear: boolean | (() => boolean) = false) => {
     unschedule();
     await busy;
-    if (!clear || sentKey === null || sentKey === EMPTY_KEY) return;
+    if (clear === false || sentKey === null || sentKey === EMPTY_KEY) return;
     try {
       const config = await load();
-      if (config) await attempt(config, { coding: [], waiting: false }, EMPTY_KEY);
+      if (config && (typeof clear !== "function" || clear())) await attempt(config, { coding: [], waiting: false }, EMPTY_KEY);
     } catch { /* best-effort */ }
   };
 }

@@ -22,10 +22,10 @@
 //
 // PORTABILITY: bun AND node >= 18 — node:fs only, no Bun.* APIs.
 
-import { appendFileSync, statSync } from "node:fs";
+import { appendFileSync, readFileSync, statSync } from "node:fs";
 import { mkdir, readdir, readFile, unlink } from "node:fs/promises";
 import {
-  AgentKindWire, applyTierFromResponse, atomicWrite, CC_DIR, CCOp, Config, flagExists, GONE_STRIKE_LIMIT, isFreeMode,
+  AgentKindWire, applyTierFromResponse, atomicWrite, CC_DIR, CCOp, Config, ensureWatchdog, flagExists, GONE_STRIKE_LIMIT, isFreeMode, pidAlive,
   localApprovalsState, PLUGIN_VERSION, readRecord, recordGoneStrike, removeRevokedConfig, resetGoneStrikes, SESSIONS_DIR,
   SessionRecord, traceSession, WatchdogStatus,
 } from "./shared";
@@ -74,6 +74,8 @@ export interface OutboxEnv {
   now?: () => number;
   /** The NOMO_OUTBOX switch ("0" off, "force" treat the helper as confirmed). Defaults to the env var. */
   mode?: string;
+  /** Makes sure a helper runs (spawns one if none does). Defaults to ensureWatchdog. */
+  ensureHelper?: () => void;
 }
 
 export interface OutboxPaths {
@@ -90,6 +92,7 @@ export interface OutboxPaths {
   freeMode: string;
   noHold: string;
   trace: string;
+  watchdogPid: string;
 }
 
 export function outboxPaths(env: OutboxEnv = {}): OutboxPaths {
@@ -109,6 +112,7 @@ export function outboxPaths(env: OutboxEnv = {}): OutboxPaths {
     freeMode: `${dir}/free-mode`,
     noHold: `${dir}/no-hold`,
     trace: `${dir}/session-trace.log`,
+    watchdogPid: `${dir}/watchdog.pid`,
   };
 }
 
@@ -567,6 +571,7 @@ export async function sendHookFrame(
             pairingId: config.pairingId, agent: meta.agent, event: meta.event, version: PLUGIN_VERSION,
             writtenAt: clock(), body: envelope,
           }, env);
+          helperStillHolds(meta.helper, paths, env);
           return "queued";
         } catch {
           noteFallback("write-failed", env);
@@ -582,6 +587,25 @@ export async function sendHookFrame(
   } catch {
     return "failed";
   }
+}
+
+/** After a frame is written (NOM-220 follow-up B): does the helper this hook confirmed STILL hold the
+ *  pidfile? An idle-exiting helper hands the pidfile back first and then drains the outbox, so:
+ *   - a frame written BEFORE the hand-back is on disk when the drain reads the folder → delivered;
+ *   - a frame written AFTER it finds the pidfile gone (or held by a successor) right here → this makes
+ *     sure a helper runs (ensureWatchdog spawns one unless a successor is already live), and a new
+ *     helper drains the outbox at start-up.
+ *  Either way no frame is stranded however slowly the hook wrote it. One small read and a kill(pid, 0);
+ *  skipped when no helper pid was confirmed (NOMO_OUTBOX=force). Never throws. */
+function helperStillHolds(helper: WatchdogStatus | undefined, paths: OutboxPaths, env: OutboxEnv): void {
+  if (!helper?.confirmed || typeof helper.pid !== "number") return;
+  try {
+    let holder: number | undefined;
+    try { holder = Number.parseInt(readFileSync(paths.watchdogPid, "utf8").trim(), 10); } catch { holder = undefined; }
+    if (holder === helper.pid && pidAlive(holder)) return;
+    if (holder !== undefined && Number.isFinite(holder) && holder > 0 && holder !== helper.pid && pidAlive(holder)) return; // a successor runs
+    (env.ensureHelper ?? (() => { ensureWatchdog(); }))();
+  } catch { /* best-effort */ }
 }
 
 // ---- status -----------------------------------------------------------------------------------

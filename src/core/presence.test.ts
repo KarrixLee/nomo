@@ -205,6 +205,19 @@ describe("presence loop", () => {
     await takeover.stop(); // ownership loss / SIGTERM: the successor owns presence
     expect(takeover.sent).toHaveLength(1);
   });
+
+  test("NOM-220: the idle clear is decided at the LAST moment — a successor that took over meanwhile is never clobbered", async () => {
+    const h = harness(undefined, working("working"));
+    await h.flush();
+    let successorRunning = false;
+    const asked: boolean[] = [];
+    // The predicate is evaluated right before the POST, not when stop() is called.
+    const stopping = h.stop(() => { asked.push(true); return !successorRunning; });
+    successorRunning = true;
+    await stopping;
+    expect(asked).toHaveLength(1);
+    expect(h.sent).toEqual([{ coding: ["claude"], waiting: false }]); // no empty presence over the successor's
+  });
 });
 
 describe("per-agent plugin versions (2.5.3)", () => {

@@ -26,12 +26,25 @@
 // The watchdog's correctPendingDone / correctPendingUpdate ask `owns(sessionId)` and stand down while a
 // frame of that session is waiting or on its way, so the nets never race the courier.
 //
+// TWO COURIERS, ONE OUTBOX (NOM-220 follow-up). An idle-exiting watchdog hands its pidfile back and then
+// drains; a hook can spawn the successor meanwhile, so for a moment two couriers (two processes, each with
+// its own in-flight set) read the same folder. The guarantee is a SESSION LOCK: a courier sends a frame of
+// a session only while it holds `<dir>/outbox-locks/<hash(sessionId)>.lock`, created exclusively (O_EXCL)
+// and released when its last frame of that session is done. Every frame file is deleted BEFORE the lock
+// is released, and a courier that just took the lock re-checks that its file still exists — so no file is
+// ever sent twice, and every send of one session comes from the single courier that knows all of that
+// session's frames on their way (rules 3–5 hold across processes). A lock whose owner pid is dead, or
+// that has not been refreshed for LOCK_STALE_MS (each send start refreshes it; a send takes ≤ 5 s), is
+// taken over. owns() also answers true for a session another live courier holds, so this process's nets
+// and its reap stand down for it too.
+//
 // PORTABILITY: bun AND node >= 18 — node:fs only.
 
-import { watch } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { readFileSync, statSync, watch } from "node:fs";
 import type { FSWatcher } from "node:fs";
-import { mkdir, readdir, readFile, rename, unlink } from "node:fs/promises";
-import { Config, parseConfig, traceSession } from "./shared";
+import { mkdir, readdir, readFile, rename, unlink, utimes, writeFile } from "node:fs/promises";
+import { Config, parseConfig, pidAlive, traceSession } from "./shared";
 import {
   COURIER_POST_TIMEOUT_MS, deliverHookFrame, markUpdatePendingAt, OUTBOX_TMP_NAME, OutboxEnv, OutboxFrame, outboxPaths,
   parseOutboxFrame, parseOutboxName,
@@ -49,6 +62,13 @@ export const OUTBOX_UNKNOWN_MAX_MS = 24 * 60 * 60_000;
 export const OUTBOX_TMP_MAX_MS = 60_000;
 /** One `outbox-stats` trace line per this long, while there was traffic. */
 export const OUTBOX_STATS_EVERY_MS = 10 * 60_000;
+/** A session lock not refreshed for this long belongs to a wedged courier and is taken over. */
+export const LOCK_STALE_MS = 30_000;
+
+/** Where the lock for one session lives (a hash: session ids are not all file-name safe). */
+export function sessionLockPath(dir: string, sessionId: string): string {
+  return `${dir}/outbox-locks/${createHash("sha1").update(sessionId).digest("hex").slice(0, 24)}.lock`;
+}
 
 // ---- the planner (pure) -----------------------------------------------------------------------
 
@@ -250,6 +270,55 @@ export function createCourier(deps: CourierDeps = {}): Courier {
   const heldRetryGapMs = deps.heldRetryGapMs ?? HELD_RETRY_GAP_MS;
   /** When each held end (by its plain name) was last attempted by THIS courier. */
   const heldAttemptAt = new Map<string, number>();
+  /** This courier's identity inside a lock file (pid alone cannot tell two couriers of one process apart). */
+  const token = randomBytes(8).toString("hex");
+  /** Sessions whose lock this courier holds. */
+  const locks = new Set<string>();
+  const lockDir = `${paths.dir}/outbox-locks`;
+
+  /** Read a lock: its owner's pid + token and its age. Undefined when there is none. */
+  function readLock(sessionId: string): { pid: number; token: string; ageMs: number } | undefined {
+    const path = sessionLockPath(paths.dir, sessionId);
+    try {
+      const [pid, owner] = readFileSync(path, "utf8").trim().split(/\s+/);
+      return { pid: Number(pid), token: owner ?? "", ageMs: Date.now() - statSync(path).mtimeMs };
+    } catch {
+      return undefined;
+    }
+  }
+  const lockLive = (l: { pid: number; ageMs: number }): boolean =>
+    Number.isFinite(l.pid) && l.pid > 0 && pidAlive(l.pid) && l.ageMs < LOCK_STALE_MS;
+
+  /** Take (or refresh) this session's lock. False while another live courier holds it. */
+  async function acquireLock(sessionId: string): Promise<boolean> {
+    const path = sessionLockPath(paths.dir, sessionId);
+    if (locks.has(sessionId)) {
+      const now = new Date();
+      await utimes(path, now, now).catch(() => {});
+      return true;
+    }
+    await mkdir(lockDir, { recursive: true, mode: 0o700 }).catch(() => {});
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        await writeFile(path, `${process.pid} ${token}`, { flag: "wx", mode: 0o600 });
+        locks.add(sessionId);
+        return true;
+      } catch (e) {
+        if ((e as { code?: string } | null)?.code !== "EEXIST") return false;
+        const held = readLock(sessionId);
+        if (held && lockLive(held)) return false;
+        await unlink(path).catch(() => {}); // a dead or wedged owner's lock: take it over
+      }
+    }
+    return false;
+  }
+
+  /** Let go of this session's lock — only if it is still ours (a wedged courier may have lost it). */
+  async function releaseLock(sessionId: string): Promise<void> {
+    if (!locks.delete(sessionId)) return;
+    const held = readLock(sessionId);
+    if (held?.token === token) await unlink(sessionLockPath(paths.dir, sessionId)).catch(() => {});
+  }
   const retryAllowed = deps.retryAllowed ?? (() => true);
   const noteRetry = deps.noteRetry ?? (() => {});
   const timeoutMs = deps.timeoutMs ?? COURIER_POST_TIMEOUT_MS;
@@ -373,8 +442,22 @@ export function createCourier(deps: CourierDeps = {}): Courier {
       name: entry.name, sessionId: frame.sessionId, ts: frame.body.ts as number, writtenAt: entry.writtenAt,
       important: frame.op !== "update" || frame.prio === 1,
     };
+    // Reserved SYNCHRONOUSLY, before any await, so a scan that runs meanwhile never plans it twice.
     inFlight.set(entry.name, flight);
+    const sessionDone = async (): Promise<void> => {
+      inFlight.delete(entry.name);
+      for (const f of inFlight.values()) if (f.sessionId === frame.sessionId) return;
+      await releaseLock(frame.sessionId);
+    };
     track((async () => {
+      // The session lock (see the header): another courier may own this session right now — then it
+      // sends; this one stands off and looks again on its next scan.
+      if (!(await acquireLock(frame.sessionId))) { inFlight.delete(entry.name); return; }
+      try { statSync(`${paths.outboxDir}/${entry.name}`); } catch {
+        cache.delete(entry.name);
+        await sessionDone(); // already sent (and deleted) by the courier that held the lock before us
+        return;
+      }
       const startedAt = clock();
       const queuedMs = Math.max(0, startedAt - entry.writtenAt);
       const result = await deliverHookFrame(config, {
@@ -403,9 +486,9 @@ export function createCourier(deps: CourierDeps = {}): Courier {
         await unlinkQuiet(entry.name);
       }
       cache.delete(entry.name);
-      inFlight.delete(entry.name);
+      await sessionDone(); // the file is gone (or held) BEFORE the lock goes — the no-duplicate rule
       schedule(); // the next frame of this session may go now
-    })().catch(() => { inFlight.delete(entry.name); }));
+    })().catch(async () => { await sessionDone().catch(() => {}); }));
   }
 
   async function readFallbacks(): Promise<Record<string, number>> {
@@ -481,7 +564,9 @@ export function createCourier(deps: CourierDeps = {}): Courier {
     owns(sessionId) {
       if ((waiting.get(sessionId) ?? 0) > 0) return true;
       for (const f of inFlight.values()) if (f.sessionId === sessionId) return true;
-      return false;
+      // Another courier (the idle-exiting predecessor, or a successor) is sending this session right now.
+      const held = locks.has(sessionId) ? undefined : readLock(sessionId);
+      return held !== undefined && held.token !== token && lockLive(held);
     },
     async drainForExit(graceMs) {
       await new Promise((r) => setTimeout(r, graceMs));

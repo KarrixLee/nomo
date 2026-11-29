@@ -546,3 +546,112 @@ describe("review fixes (courier)", () => {
     expect(r.seen.map((x) => x.body.ts)).toEqual([t, t + 1, t + 2]);
   });
 });
+
+// ---- two couriers over one outbox (an idle-exiting helper draining while its successor starts) ------
+
+describe("two couriers, one outbox (NOM-220 follow-up A/B)", () => {
+  /** Two INDEPENDENT couriers (separate in-flight sets, like two processes) over one state dir, both
+   *  uploading to the same recording relay whose answers the test releases one by one. */
+  async function pair() {
+    const dir = await mkdtemp(join(tmpdir(), "nomo-courier-pair-"));
+    dirs.push(dir);
+    const paths = outboxPaths({ dir });
+    await mkdir(paths.sessionsDir, { recursive: true });
+    await mkdir(paths.outboxDir, { recursive: true, mode: 0o700 });
+    await writeFile(paths.config, JSON.stringify({ url: "https://relay.test", pairingId: PAIR, pcSecret: "s", e2eKeyB64: b64url(KEY) }));
+    const seen: { ts: number; by: string }[] = [];
+    const gates: (() => void)[] = [];
+    let hold = true;
+    const make = (by: string, watch = true) => {
+      const c = createCourier({
+        dir, watch, trace: () => {}, heldRetryGapMs: 0,
+        fetch: (async (_u: string, init: RequestInit) => {
+          seen.push({ ts: (JSON.parse(init.body as string) as { ts: number }).ts, by });
+          if (!hold) return new Response("{}");
+          return new Promise<Response>((resolve) => gates.push(() => resolve(new Response("{}"))));
+        }) as unknown as typeof fetch,
+      });
+      couriers.push(c);
+      return c;
+    };
+    let n = 0;
+    const put = async (f: OutboxFrame) => {
+      const name = `${f.writtenAt}-${process.pid}-${n++}.json`;
+      await writeFile(join(paths.outboxDir, `${name}.tmp`), JSON.stringify(f));
+      await rename(join(paths.outboxDir, `${name}.tmp`), join(paths.outboxDir, name));
+    };
+    const release = () => { const g = gates.shift(); g?.(); return g !== undefined; };
+    return { dir, paths, seen, make, put, release, unhold: () => { hold = false; gates.splice(0).forEach((g) => g()); } };
+  }
+
+  test("no file is sent twice, and rule 5 holds ACROSS the two couriers", async () => {
+    const p = await pair();
+    const t = Date.now();
+    await p.put(frame("A", "update", 1, t));
+    await p.put(frame("A", "done", 0, t + 1));
+    const a = p.make("old", false), b = p.make("new", false);
+    await Promise.all([a.scan(), b.scan()]);
+    await Bun.sleep(50);
+    await Promise.all([a.scan(), b.scan()]);
+    await Bun.sleep(50);
+    expect(p.seen.map((x) => x.ts)).toEqual([t]); // one courier took the session; the other stood off
+    expect(a.owns("A") && b.owns("A")).toBe(true); // …and both know the session is busy (the nets wait)
+    p.release();
+    for (let i = 0; i < 50 && p.seen.length < 2; i++) { await Promise.all([a.scan(), b.scan()]); await Bun.sleep(20); }
+    expect(p.seen.map((x) => x.ts)).toEqual([t, t + 1]);
+    p.unhold();
+    await Promise.all([a.idle(), b.idle()]);
+    await Promise.all([a.scan(), b.scan()]);
+    await Promise.all([a.idle(), b.idle()]);
+    expect(p.seen.map((x) => x.ts)).toEqual([t, t + 1]); // never a duplicate
+    expect((await readdir(p.paths.outboxDir)).filter((n) => n.endsWith(".json"))).toEqual([]);
+  });
+
+  test("around an idle exit: a frame written while the old courier drains is delivered exactly once", async () => {
+    const p = await pair();
+    p.unhold();
+    const old = p.make("old");
+    await old.start();
+    const draining = old.drainForExit(200);
+    const successor = p.make("new");
+    await successor.start();
+    const t = Date.now();
+    await p.put(frame("A", "update", 1, t));
+    await Bun.sleep(30);
+    await p.put(frame("A", "done", 0, t + 1));
+    await draining;
+    await successor.scan();
+    await Promise.all([old.idle(), successor.idle()]);
+    for (let i = 0; i < 50 && p.seen.length < 2; i++) { await successor.scan(); await successor.idle(); await Bun.sleep(10); }
+    expect(p.seen.map((x) => x.ts)).toEqual([t, t + 1]);
+  });
+
+  test("a session lock left by a dead courier is recovered", async () => {
+    const p = await pair();
+    p.unhold();
+    const t = Date.now();
+    await p.put(frame("A", "update", 1, t));
+    const c = p.make("new", false);
+    await c.start(); // creates the lock folder on first use
+    await c.idle();
+    expect(p.seen).toHaveLength(1);
+    // Now a stale lock (dead pid) on another session: it must not block it.
+    const { sessionLockPath } = await import("./courier");
+    await mkdir(join(p.dir, "outbox-locks"), { recursive: true });
+    await writeFile(sessionLockPath(p.dir, "B"), "999999 dead-token");
+    await p.put(frame("B", "done", 0, t + 5));
+    await c.scan();
+    await c.idle();
+    expect(p.seen.map((x) => x.ts)).toEqual([t, t + 5]);
+  });
+});
+
+describe("successorHoldsPidfile (the idle clear's last-moment check)", () => {
+  test("true only for ANOTHER live holder", async () => {
+    const { successorHoldsPidfile } = await import("../entries/cc-watchdog");
+    expect(successorHoldsPidfile({ readPidfile: () => `${process.pid} 2.5.4`, isLive: () => true })).toBe(false);
+    expect(successorHoldsPidfile({ readPidfile: () => "4242 2.5.4", isLive: () => true })).toBe(true);
+    expect(successorHoldsPidfile({ readPidfile: () => "4242 2.5.4", isLive: () => false })).toBe(false);
+    expect(successorHoldsPidfile({ readPidfile: () => { throw new Error("ENOENT"); } })).toBe(false);
+  });
+});

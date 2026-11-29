@@ -2049,6 +2049,9 @@ export function ensureWatchdog(deps: EnsureWatchdogDeps = {}): boolean {
 export interface WatchdogStatus {
   confirmed: boolean;
   version?: string;
+  /** The confirmed holder's pid — the hook re-checks after writing an outbox frame that this helper
+   *  still holds the pidfile (it may have let go to exit idle in between). */
+  pid?: number;
 }
 
 export function ensureWatchdogStatus(deps: EnsureWatchdogDeps = {}): WatchdogStatus {
@@ -2077,12 +2080,12 @@ export function ensureWatchdogStatus(deps: EnsureWatchdogDeps = {}): WatchdogSta
       if (holder.version === version) {
         // Same VERSION: only the build stamp can tell us anything. Identical bundle → nothing to do;
         // the same version rebuilt in place (the dev loop) → retire the stale bundle. Unchanged.
-        if (!watchdogBuildDiffers(holder.build, build)) return { confirmed: true, version: holder.version };
+        if (!watchdogBuildDiffers(holder.build, build)) return { confirmed: true, version: holder.version, pid: holder.pid };
       } else if (!watchdogVersionOutranks(version, holder.version)) {
         // A DIFFERENT version we do not outrank: an equal-but-differently-spelled stamp, a NEWER peer
         // install (OpenCode vs Claude Code — see note (3) above), or a version we cannot parse. Leave
         // the running daemon alone and do not spawn a second one; the newest build owns the daemon.
-        return { confirmed: true, ...(holder.version !== undefined ? { version: holder.version } : {}) };
+        return { confirmed: true, ...(holder.version !== undefined ? { version: holder.version } : {}), pid: holder.pid };
       }
       try { killPid(holder.pid, "SIGTERM"); } catch { /* raced its own exit — spawn anyway */ }
     }
