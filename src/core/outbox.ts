@@ -554,29 +554,31 @@ export interface SendHookFrameMeta {
 /** "queued": the frame is in the outbox and the courier owns it. Otherwise the direct upload's outcome. */
 export type SendResult = "queued" | DeliverOutcome;
 
-/** Writes the frame to the outbox when the helper can take it; otherwise delivers it directly, exactly
- *  as the hook always did (2 s, same bookkeeping). A free pairing never writes a file: nothing would
- *  ever leave the computer, so the frame is settled on the spot. Never throws. */
+/** Hand one sealed frame over. In order:
+ *   1. A free pairing: no file — nothing would ever leave the computer. Step 4's deliverHookFrame sends
+ *      nothing either and settles a done on the spot.
+ *   2. The route: outboxRoute's verdict. A frame that must never overtake its session's earlier frames
+ *      (queueBehindSession) goes into the outbox whenever one of those is still there, whatever the verdict.
+ *   3. Outbox: write the frame file, make sure a helper will drain it (ensureDrainerAfterWrite) → "queued".
+ *   4. Otherwise (refused, or the write failed): count the reason for outbox-stats, run beforeDirect,
+ *      and upload directly, exactly as the hook always did — 2 s, deliverHookFrame's bookkeeping.
+ *  Never throws. */
 export async function sendHookFrame(
   config: Config, envelope: Record<string, unknown>, meta: SendHookFrameMeta, env: OutboxEnv = {},
 ): Promise<SendResult> {
   try {
     const paths = outboxPaths(env);
     const clock = env.now ?? Date.now;
-    const frame: HookFrame = {
-      sessionId: envelope.sessionId as string, op: envelope.op as CCOp, body: envelope,
-      agent: meta.agent, event: meta.event, version: PLUGIN_VERSION,
+    const frame: OutboxFrame = {
+      v: OUTBOX_FRAME_VERSION, sessionId: envelope.sessionId as string, op: envelope.op as CCOp, prio: envelope.prio === 1 ? 1 : 0,
+      pairingId: config.pairingId, agent: meta.agent, event: meta.event, version: PLUGIN_VERSION, writtenAt: clock(), body: envelope,
     };
     if (!(await isFreeMode(clock(), paths.freeMode))) {
       let route = await outboxRoute(meta.helper, env);
       if (!route.ok && meta.queueBehindSession && (await sessionFrameFiles(frame.sessionId, env)).length > 0) route = { ok: true };
       if (route.ok) {
         try {
-          await writeOutboxFrame({
-            v: OUTBOX_FRAME_VERSION, sessionId: frame.sessionId, op: frame.op, prio: envelope.prio === 1 ? 1 : 0,
-            pairingId: config.pairingId, agent: meta.agent, event: meta.event, version: PLUGIN_VERSION,
-            writtenAt: clock(), body: envelope,
-          }, env);
+          await writeOutboxFrame({ ...frame, writtenAt: clock() }, env);
           ensureDrainerAfterWrite(meta.helper, paths, env);
           return "queued";
         } catch {
