@@ -361,6 +361,9 @@ describe("the courier", () => {
   test("fs.watch: a new file is uploaded without any explicit scan", async () => {
     const r = await courierRig({ watch: true });
     await r.courier.start();
+    // macOS starts an FSEvents stream asynchronously; an event in its first instants can be missed (the
+    // real watcher is created once at daemon start, long before any frame, and the 5 s sweep backs it up).
+    await Bun.sleep(150);
     const writtenAt = Date.now();
     await r.put(frame("A", "update", 1, writtenAt), writtenAt);
     for (let i = 0; i < 100 && r.seen.length === 0; i++) await Bun.sleep(10);

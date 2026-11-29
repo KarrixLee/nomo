@@ -10940,7 +10940,7 @@ function startPresenceLoop(deps = {}) {
 // src/core/courier.ts
 import { createHash as createHash4, randomBytes as randomBytes2 } from "node:crypto";
 import { readFileSync as readFileSync5, statSync as statSync5, watch as watch2 } from "node:fs";
-import { mkdir as mkdir3, readdir as readdir12, readFile as readFile12, rename as rename3, unlink as unlink7, utimes, writeFile as writeFile2 } from "node:fs/promises";
+import { link, mkdir as mkdir3, readdir as readdir12, readFile as readFile12, rename as rename3, unlink as unlink7, utimes, writeFile as writeFile2 } from "node:fs/promises";
 var OUTBOX_EXPIRE_MS = 10 * 60000;
 var OUTBOX_HELD_END_MAX_MS = 60 * 60000;
 var OUTBOX_UNKNOWN_MAX_MS = 24 * 60 * 60000;
@@ -11073,8 +11073,10 @@ function createCourier(deps = {}) {
     }
     await mkdir3(lockDir, { recursive: true, mode: 448 }).catch(() => {});
     for (let attempt = 0;attempt < 2; attempt++) {
+      const tmp = `${path}.${process.pid}.${token}.tmp`;
       try {
-        await writeFile2(path, `${process.pid} ${token}`, { flag: "wx", mode: 384 });
+        await writeFile2(tmp, `${process.pid} ${token}`, { mode: 384 });
+        await link(tmp, path);
         locks.add(sessionId);
         return true;
       } catch (e) {
@@ -11084,6 +11086,8 @@ function createCourier(deps = {}) {
         if (held && lockLive(held))
           return false;
         await unlink7(path).catch(() => {});
+      } finally {
+        await unlink7(tmp).catch(() => {});
       }
     }
     return false;

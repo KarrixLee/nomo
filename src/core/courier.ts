@@ -29,8 +29,8 @@
 // TWO COURIERS, ONE OUTBOX (NOM-220 follow-up). An idle-exiting watchdog hands its pidfile back and then
 // drains; a hook can spawn the successor meanwhile, so for a moment two couriers (two processes, each with
 // its own in-flight set) read the same folder. The guarantee is a SESSION LOCK: a courier sends a frame of
-// a session only while it holds `<dir>/outbox-locks/<hash(sessionId)>.lock`, created exclusively (O_EXCL)
-// and released when its last frame of that session is done. Every frame file is deleted BEFORE the lock
+// a session only while it holds `<dir>/outbox-locks/<hash(sessionId)>.lock`, created exclusively (a hard link
+// of a fully written temp file) and released when its last frame of that session is done. Every frame file is deleted BEFORE the lock
 // is released, and a courier that just took the lock re-checks that its file still exists — so no file is
 // ever sent twice, and every send of one session comes from the single courier that knows all of that
 // session's frames on their way (rules 3–5 hold across processes). A lock whose owner pid is dead, or
@@ -43,7 +43,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync, statSync, watch } from "node:fs";
 import type { FSWatcher } from "node:fs";
-import { mkdir, readdir, readFile, rename, unlink, utimes, writeFile } from "node:fs/promises";
+import { link, mkdir, readdir, readFile, rename, unlink, utimes, writeFile } from "node:fs/promises";
 import { Config, parseConfig, pidAlive, traceSession } from "./shared";
 import {
   COURIER_POST_TIMEOUT_MS, deliverHookFrame, markUpdatePendingAt, OUTBOX_TMP_NAME, OutboxEnv, OutboxFrame, outboxPaths,
@@ -299,8 +299,14 @@ export function createCourier(deps: CourierDeps = {}): Courier {
     }
     await mkdir(lockDir, { recursive: true, mode: 0o700 }).catch(() => {});
     for (let attempt = 0; attempt < 2; attempt++) {
+      // Exclusive AND complete in one step: write a private temp file, then hard-link it into place —
+      // link() fails with EEXIST when the lock exists, and a reader never sees a half-written lock (an
+      // O_EXCL create is visible EMPTY until its write lands, which read as "no owner" and let a second
+      // courier take a live lock: a duplicate send, caught by the two-courier test).
+      const tmp = `${path}.${process.pid}.${token}.tmp`;
       try {
-        await writeFile(path, `${process.pid} ${token}`, { flag: "wx", mode: 0o600 });
+        await writeFile(tmp, `${process.pid} ${token}`, { mode: 0o600 });
+        await link(tmp, path);
         locks.add(sessionId);
         return true;
       } catch (e) {
@@ -308,6 +314,8 @@ export function createCourier(deps: CourierDeps = {}): Courier {
         const held = readLock(sessionId);
         if (held && lockLive(held)) return false;
         await unlink(path).catch(() => {}); // a dead or wedged owner's lock: take it over
+      } finally {
+        await unlink(tmp).catch(() => {});
       }
     }
     return false;
