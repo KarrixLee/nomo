@@ -1,0 +1,94 @@
+// AG: Host manifests (hook command lines). Engine-independent: these files are what Claude Code, Codex and
+// Devin run; under the Rust engine only the entry they name changes (M11).
+import { expect } from "bun:test";
+import { chmodSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { PLUGIN, REPO, spec } from "../../harness";
+import { ran, shell, standinRoot } from "./launch-kit";
+
+/** The command every Claude/Codex hook runs: the live root first, then the version-stable shim. Codex
+ *  trusts a hook by its exact command string, so these bytes must never change between releases. */
+const template = (rootVar: string, entry: string) =>
+  `NOMOR="\${${rootVar}}"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; [ -n "$NOMOR" ] && [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/${entry}.mjs"; [ -x "$NOMOS" ] && exec "$NOMOS" ${entry}; exit 0`;
+
+type Row = [event: string, matcher: string | undefined, entry: string, timeout: number | undefined];
+const table = (file: string): Row[] =>
+  Object.entries(JSON.parse(readFileSync(file, "utf8")).hooks as Record<string, { matcher?: string; hooks: { type: string; command: string; timeout?: number }[] }[]>)
+    .map(([event, [block]]) => {
+      const [h] = block!.hooks;
+      return [event, block!.matcher, /dist\/([a-z-]+)\.mjs/.exec(h!.command)![1]!, h!.timeout] as Row;
+    });
+
+spec("BS-AG-31", "the Claude and Codex hook manifests: events, matchers, entries, timeouts and byte-stable commands", async () => {
+  const claude = join(PLUGIN, "hooks", "hooks.json");
+  expect(table(claude)).toEqual([
+    ["SessionStart", undefined, "cc-status", undefined],
+    ["UserPromptSubmit", undefined, "cc-status", undefined],
+    ["PreToolUse", "*", "cc-status", undefined],
+    ["PostToolUse", "*", "cc-status", undefined],
+    ["Notification", undefined, "cc-status", undefined],
+    ["PermissionRequest", undefined, "cc-permission", 86400],
+    ["Stop", undefined, "cc-status", undefined],
+    ["SessionEnd", undefined, "cc-status", undefined],
+    ["StopFailure", undefined, "cc-status", undefined],
+    ["PostToolUseFailure", "*", "cc-status", undefined],
+    ["PreCompact", undefined, "cc-status", 10],
+    ["PostCompact", undefined, "cc-status", undefined],
+    ["Elicitation", undefined, "cc-status", 10],
+    ["ElicitationResult", undefined, "cc-status", undefined],
+  ]);
+  const codex = join(PLUGIN, "hooks", "codex-hooks.json");
+  expect(table(codex)).toEqual([
+    ["SessionStart", undefined, "codex-status", 30],
+    ["UserPromptSubmit", undefined, "codex-status", 30],
+    ["PreToolUse", "*", "codex-status", 30],
+    ["PostToolUse", "*", "codex-status", 30],
+    ["PermissionRequest", undefined, "codex-permission", 3600],
+    ["Stop", undefined, "codex-status", 30],
+    ["SessionEnd", undefined, "codex-status", 3],
+    ["PreCompact", undefined, "codex-status", 30],
+    ["PostCompact", undefined, "codex-status", 30],
+    ["Interrupt", undefined, "codex-status", 3],
+  ]);
+  for (const [file, rootVar] of [[claude, "CLAUDE_PLUGIN_ROOT"], [codex, "PLUGIN_ROOT"]] as const) {
+    for (const [event, blocks] of Object.entries(JSON.parse(readFileSync(file, "utf8")).hooks as Record<string, { hooks: { type: string; command: string }[] }[]>)) {
+      expect(blocks).toHaveLength(1);
+      expect(blocks[0]!.hooks).toHaveLength(1);
+      const { type, command } = blocks[0]!.hooks[0]!;
+      const entry = /dist\/([a-z-]+)\.mjs/.exec(command)![1]!;
+      expect([event, type, command]).toEqual([event, "command", template(rootVar, entry)]);
+    }
+  }
+});
+
+spec("BS-AG-32", "the native Devin plugin's hooks: an approval's answer is stdout only and the host always sees exit 0; no root runs nothing", async (sb) => {
+  const root = join(sb.root, "devin-plugin");
+  standinRoot(sb, join(root, "plugin"), ["devin-status"], { shim: false });
+  chmodSync(join(root, "plugin", "scripts", "run.sh"), 0o644); // tested with -f and run through /bin/sh: no exec bit needed
+  sb.write(join(root, "plugin", "dist", "devin-approve.mjs"),
+    `console.log(JSON.stringify({ decision: "allow", args: process.argv.slice(2) })); process.exit(3);\n`);
+  const hooks = JSON.parse(readFileSync(join(REPO, "hooks.json"), "utf8")) as Record<string, { matcher?: string; hooks: { command: string; timeout: number }[] }[]>;
+  expect(Object.entries(hooks).map(([e, [b]]) => [e, b!.matcher, /dist\/([a-z-]+)\.mjs/.exec(b!.hooks[0]!.command)![1], b!.hooks[0]!.timeout])).toEqual([
+    ["UserPromptSubmit", undefined, "devin-status", 10],
+    ["PreToolUse", "^ask_user_question$", "devin-approve", 86400],
+    ["PostToolUse", undefined, "devin-status", 10],
+    ["Stop", undefined, "devin-status", 10],
+    ["SessionEnd", undefined, "devin-status", 10],
+    ["PermissionRequest", undefined, "devin-approve", 86400],
+  ]);
+  const permission = hooks.PermissionRequest![0]!.hooks[0]!.command;
+
+  for (const env of [{ DEVIN_PLUGIN_ROOT: root }, { PLUGIN_ROOT: root }]) {
+    const r = await shell(sb, permission, { env, stdin: '{"tool_name":"exec"}' });
+    expect([Object.keys(env)[0], r.exitCode, r.stdout]).toEqual([Object.keys(env)[0], 0, `${JSON.stringify({ decision: "allow", args: ["--via=devin-plugin"] })}\n`]);
+  }
+  const status = await shell(sb, hooks.Stop![0]!.hooks[0]!.command, { env: { DEVIN_PLUGIN_ROOT: root }, stdin: "{}" });
+  expect(status.exitCode).toBe(0);
+  expect(ran(sb).map((r) => r.args)).toEqual([["--via=devin-plugin"]]);
+
+  for (const command of [permission, hooks.Stop![0]!.hooks[0]!.command]) {
+    const none = await shell(sb, command, { stdin: "{}" });
+    expect([none.exitCode, none.stdout, none.stderr]).toEqual([0, "", ""]);
+  }
+  expect(ran(sb)).toHaveLength(1);
+});
