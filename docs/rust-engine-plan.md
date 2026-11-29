@@ -691,6 +691,8 @@ M0 measured a do-nothing Rust binary through `run.sh` first: 5.4–5.6 ms p50, a
 
 Each milestone is one or more Opus builder agents in their own worktree (`feedback_agents_separate_worktree`), with a reviewer agent, and ends with the listed checks green. Nothing merges to a release branch until M13. Builders never weaken a behaviour case to make it pass; a disagreement between the case and the TypeScript engine goes to the architect.
 
+**Rust style (owner rule, 30 Nov): do it the best way first, not the shortcut.** Every builder reads `engine/RUST-STYLE.md` before writing Rust, and every reviewer checks against its checklist. The rules: borrow instead of cloning to quiet the borrow checker, errors as values (no unwrap/expect/panic), newtypes and enums instead of bare strings and numbers, no shared-lock-by-default, bounded caches, no `unsafe`. `[lints]` in `engine/Cargo.toml` makes Clippy enforce the mechanical half, so `cargo clippy -- -D warnings` fails on `redundant_clone`, `unwrap_used`, `println!` and similar. A shortcut is allowed only as a written decision: `#[expect(..., reason = "...")]`.
+
 Order: M0 → M1 → M2 → (M3, M4, M5 in parallel) → (M6, M7, M8 in parallel; M6 needs M3's record and envelope code) → (M9, M10, M11 in parallel) → M12 → M13.
 
 ### M0. Decisions, toolchain, spike

@@ -1,0 +1,2 @@
+# Product and protocol names that doc comments use as plain words, not code.
+doc-valid-idents = ["OpenCode", "OpenAI", "ChatGPT", "GitHub", "macOS", "iOS", "IPv4", "IPv6", "WebSocket", "JSON-RPC", "SQLite", "..", ]

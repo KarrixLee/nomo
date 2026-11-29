@@ -13,6 +13,36 @@ path = "src/main.rs"
 # No dependencies yet: M0 is a spike. Crate choices are in docs/rust-engine-plan.md section 3.4.
 [dependencies]
 
+# The shortcuts the owner asked us not to take, enforced by the compiler instead of by memory.
+# See engine/RUST-STYLE.md for the why and for the rare, commented exceptions (`#[expect(...)]`
+# with a reason, never a blanket `allow`). `cargo clippy -- -D warnings` must stay clean.
+[lints.rust]
+unsafe_code = "forbid"          # no unsafe in our code; the kernel calls go through vetted crates
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+# Error handling: a hook must never crash or fail loudly, so errors are values, handled on purpose.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+indexing_slicing = "warn"       # prefer .get(); a stray index on attacker-shaped JSON is a panic
+# Memory: borrow instead of copying; copy only where ownership truly has to move.
+redundant_clone = "deny"
+clone_on_ref_ptr = "deny"       # make Arc/Rc clones visible as Arc::clone(&x)
+implicit_clone = "deny"
+unnecessary_to_owned = "deny"
+needless_pass_by_value = "warn"
+large_types_passed_by_value = "warn"
+# Clarity.
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"   # engine::wire::WireEnvelope reads fine
+must_use_candidate = "allow"
+dbg_macro = "deny"
+print_stdout = "warn"           # stdout is a protocol channel for hooks; write it on purpose
+print_stderr = "warn"
+
 # Tuned for the hook path: a process that starts, does a few milliseconds of work and exits, many
 # times per agent turn, from a binary committed to git at every release. So start-up and size win
 # over peak throughput and build time.

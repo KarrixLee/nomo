@@ -19,20 +19,18 @@ const STDIN_ENTRIES: &[&str] = &[
 ];
 
 /// Entries this build really implements, one per line on `nomo --entries` (the M2 contract with the
-/// behaviour suite, plan section 6.2: a case runs under NOMO_ENGINE=rust only when every entry it uses is
+/// behaviour suite, plan section 6.2: a case runs under `NOMO_ENGINE=rust` only when every entry it uses is
 /// listed here). Add a name only when that entry passes its cases. M0 spike: none.
 const IMPLEMENTED: &[&str] = &[];
 
 pub fn run(entry: Option<&str>, _args: impl Iterator<Item = OsString>) -> i32 {
     match entry {
         Some("--entries") => {
-            for name in IMPLEMENTED {
-                println!("{name}");
-            }
+            write_lines(IMPLEMENTED.iter().copied());
             0
         }
         Some("--version") => {
-            println!("nomo {}", env!("CARGO_PKG_VERSION"));
+            write_lines(std::iter::once(concat!("nomo ", env!("CARGO_PKG_VERSION"))));
             0
         }
         Some(name) if STDIN_ENTRIES.contains(&name) => {
@@ -45,4 +43,17 @@ pub fn run(entry: Option<&str>, _args: impl Iterator<Item = OsString>) -> i32 {
         // or missing entry: exit 0 in silence.
         _ => 0,
     }
+}
+
+/// Write lines to stdout on purpose, ignoring a closed pipe. `println!` panics when the reader has
+/// gone (EPIPE), and an engine entry must never fail loudly (RUST-STYLE.md section 2).
+fn write_lines<'a>(lines: impl Iterator<Item = &'a str>) {
+    use std::io::Write as _;
+    let mut out = std::io::stdout().lock();
+    for line in lines {
+        if writeln!(out, "{line}").is_err() {
+            return;
+        }
+    }
+    let _ = out.flush();
 }
