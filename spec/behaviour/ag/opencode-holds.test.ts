@@ -14,8 +14,13 @@ spec("BS-AG-300", "a 1.x permission is held on the phone and the phone's Allow a
   const ask = ev("permission.asked", { id: "per_1", sessionID: S, permission: "bash", patterns: ["ls -la"], metadata: { command: "ls -la" }, always: ["ls *"] });
   // Stays up until the reply's trace line is written (not a fixed sleep: under load that write can lag).
   const replied = { waitText: [sb.path("permission-trace.log"), '"event":"oc-replied"'] };
-  const run = sb.opencode({ mode: "v1", client: {}, steps: [...opened(S), ask, ask, { waitCall: "post" }, replied] }, { env: FAST });
-  const post = await sb.phone.answerNextDecision({ decision: "allow" }, { timeoutMs: 20_000 });
+  // The phone answers only once the re-delivered ask is in, so it lands while the first hold is open.
+  const asked = sb.path("~/asked-twice");
+  const run = sb.opencode({ mode: "v1", client: {}, steps: [...opened(S), ask, ask, { touch: asked }, { waitCall: "post" }, replied] }, { env: FAST });
+  const post = (await sb.relay.waitFor("POST /v1/cc/decision", { timeoutMs: 20_000 })).json;
+  await sb.waitFor(() => sb.file(asked).exists, { what: "the second ask to be delivered" });
+  await Bun.sleep(100); // the plugin handles the event synchronously on delivery; a margin, not a race
+  sb.relay.answer(post.requestId, await sb.phone.answer({ requestId: post.requestId, decision: "allow" }));
   const { r, calls } = await run;
 
   expect(r.exitCode).toBe(0);

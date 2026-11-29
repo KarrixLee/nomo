@@ -13,10 +13,11 @@
 //        prompt?: false|"ok"|"conflict"|"error", interrupt?: boolean, reply?: boolean, subscribe?: "ok"|"throwFirst" } }
 // Steps: {ev} · {sleep: ms} · {waitCall: name, count?} (until the log has that many) · {waitFile: path}
 //        · {waitText: [path, text]} (until the file contains text, e.g. a trace line the plugin writes)
+//        · {touch: path} (create the file: tells the case the steps before it were delivered)
 //        · {listeners: label} · {sigint: true}
 // After the last step it disposes (1.x `hooks.dispose()`, 2.x the returned cleanup), logs `exit`, exits 0.
 
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 
 const s = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const calls = [];
@@ -107,6 +108,8 @@ for (const step of s.steps ?? []) {
   } else if ("waitFile" in step) {
     const deadline = Date.now() + 15_000;
     while (!existsSync(step.waitFile) && Date.now() < deadline) await sleep(20);
+  } else if ("touch" in step) {
+    writeFileSync(step.touch, "");
   } else if ("waitText" in step) {
     const [path, text] = step.waitText;
     const deadline = Date.now() + 15_000;
