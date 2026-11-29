@@ -1,6 +1,6 @@
 # Rust engine parity checklist (NOM-221)
 
-This is the release gate for the Rust engine. It lists every job the current TypeScript engine does, read from the code on branch `feat/2.5.4-rust-engine` at `dd1fbd4`. Every behaviour fix on `release/2.5.4` is synced in with its NOM issue named in the row (merged at `efc21da`: NOM-233 courier exit stats, NOM-234 one signal path / hasAgentId / agentKindOf, NOM-235 outbox hardening, NOM-239 long text sealed whole, NOM-241 gone strikes per pairing; nomo #65, the hold exit's withdraw trace line, merged at `cdb496e`; NOM-242 no raw command line on disk, merged at `b38e9d5`); those rows cite the merged source's lines. Nothing ships until every row is ported and passing.
+This is the release gate for the Rust engine. It lists every job the current TypeScript engine does, read from the code on branch `feat/2.5.4-rust-engine` at `dd1fbd4`. Every behaviour fix on `release/2.5.4` is synced in with its NOM issue named in the row (merged at `efc21da`: NOM-233 courier exit stats, NOM-234 one signal path / hasAgentId / agentKindOf, NOM-235 outbox hardening, NOM-239 long text sealed whole, NOM-241 gone strikes per pairing; nomo #65, the hold exit's withdraw trace line, merged at `cdb496e`; NOM-242 no raw command line on disk, merged at `b38e9d5`; nomo #67, one card frame for the worker and the `.hold` marker, merged at `99670a6`); those rows cite the merged source's lines. Nothing ships until every row is ported and passing.
 
 Read `docs/rust-engine-plan.md` first. File formats, the wire contract, constants and the "traps for a rewrite" lists are in `docs/rust-engine-facts.md`.
 
@@ -34,13 +34,13 @@ The Rust engine may replace the TypeScript engine only when all of these hold:
 | Part | Prefix | Covers | Rows | Behaviour cases | Rows with no test today | Unit-only rows |
 | -- | -- | -- | -- | -- | -- | -- |
 | 1 | `HK` | Status hooks and shared foundation | 158 | 71 | 16 | 24 |
-| 2 | `HD` | Approval holds and the Codex bridge | 117 | 65 | 10 | 12 |
+| 2 | `HD` | Approval holds and the Codex bridge | 118 | 66 | 10 | 12 |
 | 3 | `AD` | Agent adapters, activity scanner, focus, presence | 127 | 57 | 3 | 6 |
 | 4 | `TR` | Outbox, courier, LAN, crypto, pairing, commands | 159 | 69 | 4 | 16 |
 | 5 | `WDA` | Helper, first half (cc-watchdog.ts 1–2592) | 95 | 44 | 8 | 17 |
 | 6 | `WDB` | Helper, second half (cc-watchdog.ts 2593–end) | 99 | 43 | 23 | 9 |
 | 7 | `AG` | Cursor, Antigravity, Devin, OpenCode, launch, install, packaging | 499 | 332 | 91 | 17 |
-| | | **Total** | **1254** | **681** | **155** | **101** |
+| | | **Total** | **1255** | **682** | **155** | **101** |
 
 "Rows with no test today" counts rows whose `Existing tests` cell contains `NONE` (some name a partial test beside it).
 
@@ -886,6 +886,7 @@ Out-of-slice note: the brief's "auto-approval of Nomo's own status commands (byt
 | HD-64 | finally: if a marker was written, compare-and-clear: read marker, return false (keep it, skip settle) if marker.pid ≠ our pid or both holdIds exist and differ; else run settle THEN unlink. Unreadable marker is removed. | src/core/permission.ts:2713-2721; src/core/shared.ts:2268 | P › hold state machine › the record settle is skipped when the compare-and-clear declines… | BS-HD-38 | ☐ |
 | HD-65 | Settle patch (read-modify-write of `<sid>.json`, only if record.op==="update" and prio===1, or for antigravity/devin working settles a record with ts ≤ holdAt): emitted answer / local answer / abandoned / stopped → `{ts, lastEvent:"working", op:"update", prio:0, sentDone:false, attentionKind:undefined, attentionStalledAt:undefined, blob: seal({...base,status:"working",at})}`; miss give-up → stall patch; everything else → `{ts, blob: fallbackBlob, attentionStalledAt: undefined}`. | src/core/permission.ts:2491-2517; src/core/shared.ts:2310 | P › hold state machine › an ANSWERED hold settles the record to prio:0 working…; › only an Antigravity WORKING settle claims…; › a SUPERSEDED hold re-stamps needsAttention…; › a hold that was never granted settles NOTHING | BS-HD-39 | ☐ |
 | HD-66 | Stall patch `{ts:at, blob: seal({...plainBase, reconnecting: floor(at/1000)}) (fallback blob if sealing throws), attentionStalledAt: at}`. Written on: probe status 0 after failed POSTs, re-ask transport failure, miss give-up. Never on answered/expired/superseded/definitive. | src/core/permission.ts:2367-2385, :2406, :2435, :2677 | P › hold state machine › ONLY the unreachable exits stamp it…; and the 4 stall tests above | BS-HD-18, BS-HD-32 | ☐ |
+| HD-118 | ONE card frame (NOM-239 follow-up, nomo #67): `permissionFrame(...)` is built once (`cardFrame`) and sealed both for the worker's decision POST and — with only the `dbg` tail appended — for the `.hold` marker, so the two copies open to the same keys, order and values (a cut question card carries `permissionQuestionsTruncated:true` in both, and the LAN serves that marked card for the live hold). The Codex request_user_input relay builds its card with the same exported `permissionFrame`. | src/core/permission.ts:1561, src/core/permission.ts:2276-2281, src/core/permission.ts:2562-2567, src/core/codex-remote-input.ts:324-325 | permission.test.ts › NOM-239 cut question card: the worker blob AND the .hold blob both carry the truncated marker; › NOM-239 uncut question card: neither blob carries the truncated marker | BS-HD-66, BS-HD-38 | ☐ |
 
 #### HD: LAN loopback answer poller (inside the hook)
 
@@ -1053,6 +1054,7 @@ BS-HD-62 — (NOM-239) cc-permission AskUserQuestion where every capped field (q
 BS-HD-63 — (NOM-239) answering a cut question card prints `{"hookSpecificOutput":{…"decision":{"behavior":"allow","updatedInput":{questions, answers}}}}` with answers keyed by the ORIGINAL question text and carrying the ORIGINAL label (multi-select `iOS, macOS` as sent); the line is byte-identical whether the phone answers with the full label or the card's capped label.
 BS-HD-64 — (NOM-239) a Codex request_user_input whose question passes the cap with a MARKER, through the real helper and the stand-in app-server → card's last key `permissionQuestionsTruncated:true`; exactly one `POST /v1/cc/full {v:2, sessionId:<thread>, what:"permission-questions", blob}` opening to `{sessionId:<thread>, what, requestId:<decision requestId>, content, complete:true}` whose first question `q` is the full text; the thread's record gets `permissionQuestionsFull` + `permissionFullRequestId`; the MARKER is in no relay request; the answer still reaches the app-server.
 BS-HD-65 — (nomo #65) SIGTERM mid-hold with the resolve answered 200, then 500 → this process's `exit` line `{reason:"abandoned", seq}` (no resolveSent) comes first, then exactly one `{event:"withdraw", reason:"abandoned", seq:<same>, resolveSent:true, status:200}` / `{…, resolveSent:false, status:500}`; a SIGTERM that lands while the hook still reads its stdin (before any card) → exit 0, no decision POST, `exit {reason:"abandoned", seq:0}` then `withdraw {reason:"abandoned", seq:0, resolveSent:false, skipped:"no-card"}`.
+BS-HD-66 — (NOM-239, nomo #67) helper with LAN; a prio-1 needsAttention row; cc-permission AskUserQuestion whose question is past the 240 cap → the decision POST blob and the `.hold` marker blob open to the same keys (marker + `dbg`) and values, both with `permissionQuestionsTruncated:true` as the card's last key, and LAN `state` serves that marked card for s1; a short question → neither carries the key.
 
 ### HD seams
 
