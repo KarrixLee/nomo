@@ -639,9 +639,9 @@ describe("two couriers, one outbox (NOM-220 follow-up A/B)", () => {
     await c.idle();
     expect(p.seen).toHaveLength(1);
     // Now a stale lock (dead pid) on another session: it must not block it.
-    const { sessionLockPath } = await import("./courier");
+    const { sessionLockPath } = await import("./session-lock");
     await mkdir(join(p.dir, "outbox-locks"), { recursive: true });
-    await writeFile(sessionLockPath(p.dir, "B"), "999999 dead-token");
+    await writeFile(sessionLockPath(join(p.dir, "outbox-locks"), "B"), "999999 dead-token");
     await p.put(frame("B", "done", 0, t + 5));
     await c.scan();
     await c.idle();
