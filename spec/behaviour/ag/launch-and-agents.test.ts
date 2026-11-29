@@ -39,8 +39,6 @@ spec("BS-AG-157", "an Antigravity PreInvocation creates a working row and posts 
 
   expect(r.exitCode).toBe(0);
   expect(r.stdout).toBe("");
-  // The checklist row says lastEvent "working"; an op:start record says "sessionStart" (facts, SessionRecord
-  // field 9), which is what the engine writes. Reported to the architect; pinned to the facts here.
   expect(sb.file(`sessions/${conv}.json`).json()).toMatchObject({ agent: "antigravity", op: "start", lastEvent: "sessionStart", pid: expect.any(Number) });
   const events = sb.relay.events();
   expect(events).toHaveLength(1);
