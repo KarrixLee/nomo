@@ -1,8 +1,8 @@
 // HD: other ways a hold ends — answered at the Mac, or the hook killed by a signal (which withdraws the card
-// first, on every entry: NOM-234).
+// first, on every entry: NOM-234; and never yields a decision: NOM-235).
 import { expect } from "bun:test";
 import { appendFileSync } from "node:fs";
-import { spec, type Sandbox } from "../../harness";
+import { spec, type Proc, type Sandbox } from "../../harness";
 
 const FAST = { NOMO_HOLD_POLL_MS: "100" };
 const bashInput = (sb: Sandbox) => ({
@@ -79,6 +79,46 @@ spec("BS-HD-45", "SIGTERM, SIGHUP or SIGINT mid-hold: the card is withdrawn, the
     const sig = events.indexOf(`signal:${signal}`);
     expect({ signal, sig: sig >= 0, last: events.at(-1), exitAfter: events.indexOf("exit:abandoned") > sig }).toEqual({ signal, sig: true, last: "exit-event", exitAfter: true });
   }
+});
+
+spec("BS-HD-61", "a signal never yields a decision: no card after it, and an answer already on its way is not printed", async (sb) => {
+  // (a) The first card POST answers hold:false on a young row (the hold re-asks once after a wait); the
+  // signal lands during that wait → no second card, nothing printed.
+  sb.record("s1", { op: "update", prio: 0, lastEvent: "working", ts: Date.now() });
+  let hold: Proc | undefined;
+  let killed = false;
+  sb.relay.on("POST /v1/cc/decision", () => {
+    if (!killed) { killed = true; setTimeout(() => hold!.kill("SIGTERM"), 50); }
+    return { json: { hold: false } };
+  });
+  hold = sb.start("cc-permission", { stdin: bashInput(sb) });
+  let r = await hold.done;
+  expect(r.exitCode).toBe(0);
+  expect(r.stdout).toBe("");
+  expect(killed).toBe(true);
+  const [first, ...again] = sb.relay.find("POST /v1/cc/decision");
+  expect(again).toEqual([]);
+  // A card that POST may still have put up is withdrawn.
+  expect(sb.relay.find("POST /v1/cc/decision/resolve").map((q) => q.json)).toEqual([{ requestId: first!.json.requestId }]);
+
+  // (b) The signal arrives while the poll that carries the phone's Allow is still in flight: the Allow is
+  // not printed, and the card is withdrawn.
+  sb.relay.on("POST /v1/cc/decision", () => undefined); // the worker's own answer: held
+  let signalled = false;
+  sb.relay.on("GET /v1/cc/decision/:id", async (q) => {
+    if (signalled) return undefined;
+    signalled = true;
+    hold!.kill("SIGTERM");
+    const requestId = q.path.split("/").pop()!;
+    return { delayMs: 300, json: { status: "answered", answerBlob: await sb.phone.answer({ requestId, decision: "allow" }) } };
+  });
+  hold = sb.start("cc-permission", { stdin: bashInput(sb), env: FAST });
+  r = await hold.done;
+  expect(r.exitCode).toBe(0);
+  expect(r.stdout).toBe("");
+  expect(signalled).toBe(true);
+  const post = sb.relay.find("POST /v1/cc/decision").at(-1)!;
+  expect(sb.relay.find("POST /v1/cc/decision/resolve").map((q) => q.json).slice(1)).toEqual([{ requestId: post.json.requestId }]);
 });
 
 const SID = "c0ffee00-0000-4000-8000-0000000000aa";

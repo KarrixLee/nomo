@@ -2,7 +2,7 @@
 import { Database } from "bun:sqlite";
 import { expect } from "bun:test";
 import { createHash } from "node:crypto";
-import { appendFileSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { spec } from "../../harness";
 
 const at = (s: number) => new Date(Date.now() - 3_600_000 + s * 1000).toISOString();
@@ -75,4 +75,30 @@ spec("BS-AD-41", "Codex threads whose rollout is gone are backfilled from state_
       u: { "gpt-5": { i: 300, o: 0, cw: 0, cr: 0 } }, k: [h12(`cx:u:${id}:500`)], ss: [], ko: {} }],
   });
   expect((await codexRow()).u).toEqual([{ m: "gpt-5", i: 300, o: 0, cw: 0, cr: 0 }]);
+});
+
+spec("BS-AD-57", "Claude Desktop agent-mode transcripts are found up to three folders down, through real folders only: a link loop, a linked folder or a linked .claude never counts", async (sb) => {
+  const base = "~/Library/Application Support/Claude/local-agent-mode-sessions";
+  const transcript = (dir: string, id: string, output: number) => sb.write(`${dir}/.claude/projects/p/${id}.jsonl`, reply(id, 0, output));
+  transcript(`${base}/u1/u2/local_a`, "real", 10); // <uuid>/<uuid>/local_*: the one real root
+  // A loop: a link back to its own parent (a walker that follows it finds local_a twice, or stops dead).
+  symlinkSync(sb.path(`${base}/u1`), sb.path(`${base}/u1/loop`));
+  // A linked folder: what is behind it is never listed.
+  transcript("~/outside/u9/local_b", "behind-link", 100);
+  symlinkSync(sb.path("~/outside/u9"), sb.path(`${base}/u1/u3`));
+  // A linked .claude, and a linked projects folder, inside a real local_* folder.
+  transcript("~/outside2", "linked-claude", 1000);
+  mkdirSync(sb.path(`${base}/u1/u2/local_c`), { recursive: true });
+  symlinkSync(sb.path("~/outside2/.claude"), sb.path(`${base}/u1/u2/local_c/.claude`));
+  transcript("~/outside3", "linked-projects", 10_000);
+  mkdirSync(sb.path(`${base}/u1/u2/local_d/.claude`), { recursive: true });
+  symlinkSync(sb.path("~/outside3/.claude/projects"), sb.path(`${base}/u1/u2/local_d/.claude/projects`));
+  // Four folders down: deeper than any agent-mode session sits.
+  transcript(`${base}/a/b/c/local_e`, "too-deep", 100_000);
+
+  const r = await sb.run("reset", { timeoutMs: 10_000 });
+  expect(r.timedOut).toBe(false);
+  const full = sb.relay.find("POST /v1/cc/full").at(-1)!;
+  expect((await sb.phone.open(full.json.blob)).days.map((d: { a: string; u: unknown }) => [d.a, d.u]))
+    .toEqual([["claude", [{ m: "claude-test-1", i: 2, o: 10, cw: 0, cr: 0 }]]]);
 });

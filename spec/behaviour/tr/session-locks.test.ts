@@ -1,12 +1,13 @@
 // TR: Session locks — one courier per session, across processes (checklist TR-52…TR-59).
 //
-// Two couriers on one outbox happen for a moment around a helper's idle exit. Here they are held open:
-// a second helper runs with its own state dir whose `outbox/` and `outbox-locks/` are symlinks to the
-// first one's, so both drain the same frames for as long as the case needs.
+// Two couriers on one outbox happen for a moment around a helper handover (an upgrade, an idle exit): the
+// incumbent only notices it lost the pidfile at the top of its next loop, while its courier keeps draining.
+// Here that window is held open: the first helper sweeps once a minute, the case hands its pidfile to a
+// dead pid, and a second helper claims it in the SAME state dir, so both drain the same frames. (Not
+// links to a shared outbox: since NOM-235 a courier stands down on a linked outbox/ or outbox-locks/.)
 import { expect } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, renameSync, symlinkSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { PLUGIN_VERSION, spec, TEST_PAIRING, type Sandbox } from "../../harness";
 
 const helperEnv = { NOMO_NO_SERVICES: "lan,bridge,activity,presence", NOMO_POLL_MS: "50" };
@@ -31,18 +32,17 @@ async function uploads(sb: Sandbox): Promise<{ sessionId: string; label: string;
   return Promise.all(posts.map(async (r) => ({ sessionId: r.json.sessionId, label: (await sb.phone.open(r.json.blob)).label, ts: r.json.ts, text: r.text })));
 }
 
-/** Start the first helper on the sandbox, and a second one whose outbox and lock folder are the first's. */
+/** Start the first helper, hand its pidfile to a dead pid, and start a second one on the same state dir:
+ *  two live couriers on one outbox until the first one's next loop (a minute away). */
 async function twoHelpers(sb: Sandbox): Promise<number[]> {
-  mkdirSync(sb.path("outbox"), { recursive: true, mode: 0o700 });
-  mkdirSync(sb.path("outbox-locks"), { recursive: true, mode: 0o700 });
-  const other = join(sb.root, "other", "cc-status");
-  mkdirSync(join(other, "sessions"), { recursive: true });
-  sb.write(join(other, "config.json"), sb.pairing);
-  symlinkSync(sb.path("outbox"), join(other, "outbox"));
-  symlinkSync(sb.path("outbox-locks"), join(other, "outbox-locks"));
-  const first = await sb.helper.start({ env: helperEnv });
-  const second = sb.start("cc-watchdog", { env: { ...helperEnv, NOMO_CC_DIR: other }, timeoutMs: 120_000 });
-  await sb.waitFor(() => sb.file(join(other, "watchdog.pid")).text.startsWith(`${second.pid} `) || null, { what: "the second helper's pidfile" });
+  // A dead session for the first sweep to end: once its end is posted, that loop is past its ownership check.
+  sb.record("warm", { pid: await sb.deadPid() });
+  const first = await sb.helper.start({ env: { ...helperEnv, NOMO_POLL_MS: "60000" } });
+  await sb.waitFor(() => sb.relay.events().some((e) => e?.sessionId === "warm") || null, { what: "the first helper's first sweep" });
+  sb.write("watchdog.pid", `${await sb.deadPid()} ${PLUGIN_VERSION}`);
+  const second = sb.start("cc-watchdog", { env: helperEnv, timeoutMs: 120_000 });
+  await sb.waitFor(() => sb.file("watchdog.pid").text.startsWith(`${second.pid} `) || null, { what: "the second helper's pidfile" });
+  expect(sb.helperProcesses().map((h) => h.pid).sort()).toEqual([first.pid, second.pid].sort());
   return [first.pid, second.pid];
 }
 
@@ -83,25 +83,39 @@ spec("BS-TR-26", "a lock left by a dead courier, or one not refreshed for 30 s, 
   const now = Date.now();
   sb.write(`outbox-locks/${lockName("dead")}`, `${await sb.deadPid()} 0123456789abcdef`);
   sb.write(`outbox-locks/${lockName("wedged")}`, `${sb.livePid()} fedcba9876543210`, { mtimeMs: now - 31_000 });
-  sb.write("outbox-locks/x.lock.1.0123456789abcdef.tmp", "", { mtimeMs: now - 61_000 });
-  sb.write("outbox-locks/y.lock.2.0123456789abcdef.tmp", "");
+  // A crashed acquire's temp file (the only stray shape the courier writes, see BS-TR-70): old → swept, young → kept.
+  sb.write(`outbox-locks/${lockName("x")}.1.0123456789abcdef.tmp`, "", { mtimeMs: now - 61_000 });
+  sb.write(`outbox-locks/${lockName("y")}.2.0123456789abcdef.tmp`, "");
   await writeFrame(sb, "dead");
   await writeFrame(sb, "wedged");
   await sb.helper.sweepOnce({ env: helperEnv });
 
   expect((await uploads(sb)).map((u) => u.sessionId).sort()).toEqual(["dead", "wedged"]);
   expect(sb.ls("outbox")).toEqual([]);
-  expect(sb.ls("outbox-locks")).toEqual(["y.lock.2.0123456789abcdef.tmp"]);
+  expect(sb.ls("outbox-locks")).toEqual([`${lockName("y")}.2.0123456789abcdef.tmp`]);
 });
 
-spec("BS-TR-27", "a lock folder that cannot be created: frames are still sent, and one outbox-lock-unavailable line says why", async (sb) => {
-  sb.write("outbox-locks", "a file, not a folder");
+spec("BS-TR-27", "a lock folder of ours that refuses lock files: frames are still sent, and one outbox-lock-unavailable line says why; a file in its place stands the courier down", async (sb) => {
+  mkdirSync(sb.path("outbox-locks"), { mode: 0o500 });
+  chmodSync(sb.path("outbox-locks"), 0o500);
   await writeFrame(sb, "a");
   await writeFrame(sb, "b");
   await sb.helper.sweepOnce({ env: helperEnv });
+  chmodSync(sb.path("outbox-locks"), 0o700);
 
   expect((await uploads(sb)).map((u) => u.sessionId).sort()).toEqual(["a", "b"]);
-  expect(sb.trace("outbox-lock-unavailable")).toEqual([expect.objectContaining({ event: "outbox-lock-unavailable", code: expect.any(String) })]);
+  expect(sb.trace("outbox-lock-unavailable")).toEqual([expect.objectContaining({ event: "outbox-lock-unavailable", code: "EACCES" })]);
+  expect(sb.ls("outbox-locks")).toEqual([]);
+
+  // A regular file where the folder should be is not a folder of ours (BS-TR-67): nothing is sent.
+  rmSync(sb.path("outbox-locks"), { recursive: true });
+  sb.write("outbox-locks", "a file, not a folder");
+  await writeFrame(sb, "c");
+  await sb.helper.sweepOnce({ env: helperEnv });
+  expect((await uploads(sb)).map((u) => u.sessionId).sort()).toEqual(["a", "b"]);
+  expect(sb.ls("outbox")).toHaveLength(1);
+  expect(sb.trace("outbox-untrusted")).toEqual([expect.objectContaining({ event: "outbox-untrusted", problem: "locks:not-dir" })]);
+  expect(sb.trace("outbox-lock-unavailable")).toHaveLength(1);
 });
 
 spec("BS-TR-28", "two couriers draining one outbox send each of 20 frames exactly once, each session in ts order", async (sb) => {
@@ -119,4 +133,23 @@ spec("BS-TR-28", "two couriers draining one outbox send each of 20 frames exactl
   expect(sent).toHaveLength(20);
   expect(new Set(sent.map((u) => u.text)).size).toBe(20);
   for (const sid of ["a", "b", "c"]) expect(sent.filter((u) => u.sessionId === sid).map((u) => u.label)).toEqual(written[sid]);
+});
+
+spec("BS-TR-70", "the lock survey deletes only its own old leftovers (acquire temp, broken lock) and never any other name", async (sb) => {
+  const now = Date.now();
+  const old = { mtimeMs: now - 61_000 };
+  const L = lockName("z");
+  const swept = [`${L}.123.0123456789abcdef.tmp`, `${L}.123.0123456789abcdef.4.broken`];
+  const kept = [
+    `${L}.124.0123456789abcdef.tmp`, `${L}.124.0123456789abcdef.5.broken`, // young
+    "x.lock.1.0123456789abcdef.tmp", `${L}.1.0123456789abcde.tmp`, `${L}.1.0123456789abcdef.broken`, "notes.txt", `${L}.tmp`, // never ours
+  ];
+  for (const n of swept) sb.write(`outbox-locks/${n}`, "", old);
+  for (const [i, n] of kept.entries()) sb.write(`outbox-locks/${n}`, "", i < 2 ? {} : old);
+  sb.write(`outbox-locks/${lockName("dead")}`, `${await sb.deadPid()} 0123456789abcdef`);
+  await writeFrame(sb, "dead");
+  await sb.helper.sweepOnce({ env: helperEnv });
+
+  expect((await uploads(sb)).map((u) => u.sessionId)).toEqual(["dead"]);
+  expect(sb.ls("outbox-locks")).toEqual([...kept].sort());
 });

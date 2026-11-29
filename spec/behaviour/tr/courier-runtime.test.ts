@@ -3,7 +3,8 @@
 // Frames are written by the case straight into `outbox/` (as a hook would, temp + rename) and the real
 // helper uploads them: once with `--sweep-once`, or long-running when the case needs fs.watch or time.
 import { expect } from "bun:test";
-import { chmodSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
 import { PLUGIN_VERSION, spec, TEST_PAIRING, type Sandbox } from "../../harness";
 
 const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
@@ -223,4 +224,65 @@ spec("BS-TR-24", "a helper with outbox work never takes its idle exit; after it,
   await sb.waitFor(() => !sb.file("watchdog.pid").exists, { what: "the last helper's idle exit" });
   await Bun.sleep(500); // a late duplicate from a draining helper would land here
   expect(ids.map((sid) => [sid, sent(sid).length])).toEqual(ids.map((sid) => [sid, 1]));
+});
+
+spec("BS-TR-67", "in a state dir the user does not own, or whose lock folder is a link, the courier reads, sends, deletes and creates nothing, and says so once", async (sb) => {
+  const a = await writeFrame(sb, { sessionId: "a", n: 0 });
+  const b = await writeFrame(sb, { sessionId: "b", n: 1 });
+  const files = () => Object.fromEntries(sb.ls("outbox").map((n) => [n, sb.file(`outbox/${n}`).text]));
+  const before = files();
+  expect(Object.keys(before)).toEqual([a.name, b.name].sort());
+
+  await sb.helper.sweepOnce({ env: { ...quiet, NOMO_TEST_UID: String(process.getuid!() + 1) } });
+  expect(courierPosts(sb)).toEqual([]);
+  expect(files()).toEqual(before);
+  expect(sb.file("outbox-locks").exists).toBe(false);
+  expect(sb.trace("outbox-untrusted")).toEqual([expect.objectContaining({ event: "outbox-untrusted", problem: "state:owner" })]);
+
+  const elsewhere = join(sb.root, "elsewhere");
+  mkdirSync(elsewhere);
+  symlinkSync(elsewhere, sb.path("outbox-locks"));
+  await sb.helper.sweepOnce({ env: quiet });
+  expect(courierPosts(sb)).toEqual([]);
+  expect(files()).toEqual(before);
+  expect(readdirSync(elsewhere)).toEqual([]);
+  expect(sb.trace("outbox-untrusted").map((l) => l.problem)).toEqual(["state:owner", "locks:link"]);
+
+  // The owner's own helper, with a real folder again, drains them.
+  rmSync(sb.path("outbox-locks"));
+  await sb.helper.sweepOnce({ env: quiet });
+  expect(courierPosts(sb).map((r) => r.json.sessionId).sort()).toEqual(["a", "b"]);
+});
+
+spec("BS-TR-69", "a malformed frame is dropped in the first scan, never sent or retried, counted as dropped.malformed and traced once", async (sb) => {
+  const at = Date.now();
+  const frame = (sessionId: string, over: Record<string, unknown> = {}, body: Record<string, unknown> = {}) => ({
+    v: 1, sessionId, op: "update", prio: 0, pairingId: TEST_PAIRING.pairingId, agent: "claude", event: "PostToolUse", version: PLUGIN_VERSION,
+    writtenAt: at, body: { v: 2, sessionId, op: "update", prio: 0, ts: at, blob: "AAAA", ...body }, ...over,
+  });
+  const bad: [string, unknown][] = [
+    ["over 64 KB", frame("big", {}, { blob: "A".repeat(70 * 1024) })],
+    ["a body key no envelope carries", frame("extra", {}, { pcSecret: "x" })],
+    ["a version that is no plain version string", frame("ver", { version: "2.5.4\r\nx-evil: 1" })],
+    ["an agent longer than 64 characters", frame("agent", { agent: "a".repeat(65) })],
+  ];
+  for (const [i, [, f]] of bad.entries()) sb.write(`outbox/${at}-1-${i}.json`, f);
+  // Not this build's frames: another format version, and a half-written file. Left alone, not malformed.
+  sb.write(`outbox/${at}-2-0.json`, { v: 2, sessionId: "next" });
+  sb.write(`outbox/${at}-2-1.json`, "{\"v\":1,");
+  await writeFrame(sb, { sessionId: "good", n: 9 });
+
+  await sb.helper.sweepOnce({ env: quiet });
+  expect(courierPosts(sb).map((r) => r.json.sessionId)).toEqual(["good"]);
+  expect(sb.ls("outbox")).toEqual([`${at}-2-0.json`, `${at}-2-1.json`]);
+  const malformed = sb.trace("outbox-malformed");
+  expect(malformed).toHaveLength(1);
+  expect(malformed[0]!.name).toMatch(new RegExp(`^${at}-1-[0-3]\\.json$`));
+  const [stats, ...more] = sb.trace("outbox-stats");
+  expect(more).toEqual([]);
+  expect(stats).toMatchObject({ sent: 1 });
+  expect(stats!.dropped).toEqual({ malformed: 4 });
+
+  await sb.helper.sweepOnce({ env: quiet }); // nothing to retry
+  expect(courierPosts(sb)).toHaveLength(1);
 });

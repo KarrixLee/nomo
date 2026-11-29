@@ -4,7 +4,8 @@
 // enough to drain it is confirmed, fewer than 200 files wait and none is stuck; otherwise the hook
 // uploads it itself and appends the reason to `outbox-fallbacks`.
 import { expect } from "bun:test";
-import { existsSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { PLUGIN_VERSION, spec, TEST_PAIRING, type Sandbox } from "../../harness";
 
@@ -141,11 +142,15 @@ spec("BS-TR-07", "with the kill switch on, a /clear retire's blob-less end still
 
 spec("BS-TR-08", "an outbox that cannot be written sends the hook directly (write-failed)", async (sb) => {
   standInHelper(sb);
-  sb.write("outbox", "not a folder"); // a regular file where the folder should be
+  // A real folder of ours (so the state-dir guard lets it through, BS-TR-66) that refuses the write. A
+  // regular file in its place is no longer a write failure: the guard refuses it before any write.
+  mkdirSync(sb.path("outbox"), { mode: 0o500 });
+  chmodSync(sb.path("outbox"), 0o500);
   await sb.run("cc-status", { stdin: toolUse(), env: withHelper });
+  chmodSync(sb.path("outbox"), 0o700);
 
   expect(directPosts(sb)).toHaveLength(1);
-  expect(sb.file("outbox").text).toBe("not a folder");
+  expect(sb.ls("outbox")).toEqual([]);
   expect(fallbacks(sb)).toEqual(["write-failed"]);
 });
 
@@ -219,4 +224,66 @@ spec("BS-TR-09", "every helper exit writes its last outbox-stats line, counting 
   sb.write("outbox-fallbacks", full);
   await sb.run("cc-status", { stdin: toolUse(), env: { NOMO_OUTBOX: "0" } });
   expect(sb.file("outbox-fallbacks").text).toBe(full);
+});
+
+spec("BS-TR-66", "a state dir the user does not own, or an outbox or lock folder that is a link or a file, gets no frame and no fallback line: the hook uploads directly", async (sb) => {
+  standInHelper(sb);
+  const uid = process.getuid!();
+  const elsewhere = join(sb.root, "elsewhere");
+  mkdirSync(elsewhere, { recursive: true });
+  const clear = () => { for (const n of ["outbox", "outbox-locks", "outbox-fallbacks"]) rmSync(sb.path(n), { recursive: true, force: true }); };
+  const variants: [string, () => void, Record<string, string>][] = [
+    ["outbox/ is a link to a real folder", () => symlinkSync(elsewhere, sb.path("outbox")), {}],
+    ["outbox/ is a regular file", () => sb.write("outbox", "not a folder"), {}],
+    ["outbox-locks/ is a link", () => symlinkSync(elsewhere, sb.path("outbox-locks")), {}],
+    ["the state dir belongs to another user", () => {}, { NOMO_TEST_UID: String(uid + 1) }],
+  ];
+  for (const [i, [what, arrange, env]] of variants.entries()) {
+    clear();
+    arrange();
+    const sid = `s${i}`;
+    const r = await sb.run("cc-status", { stdin: toolUse(sid), env: { ...withHelper, ...env } });
+    expect(r.exitCode, what).toBe(0);
+    expect(sb.relay.find("POST /v1/cc/event").filter((q) => q.json?.sessionId === sid), what).toHaveLength(1);
+    expect(readdirSync(elsewhere), what).toEqual([]);
+    expect(sb.file("outbox-fallbacks").exists, what).toBe(false);
+  }
+  expect(sb.file("outbox").text).toBe("");
+
+  // Control: the owner check against our own uid passes, and the frame is queued.
+  clear();
+  await sb.run("cc-status", { stdin: toolUse("ctl"), env: { ...withHelper, NOMO_TEST_UID: String(uid) } });
+  expect(sb.relay.find("POST /v1/cc/event").filter((q) => q.json?.sessionId === "ctl")).toEqual([]);
+  expect(queued(sb)).toHaveLength(1);
+});
+
+spec("BS-TR-68", "the fallback log is appended only as a regular file (never through a link, never blocking on a FIFO), and the helper counts only known reasons from its first 16 KB", { env: { NOMO_NO_SERVICES: "lan,bridge,activity,presence" } }, async (sb) => {
+  // A link: the hook's direct upload leaves the file it points at alone.
+  const target = sb.write(join(sb.root, "elsewhere", "target"), "untouched\n");
+  symlinkSync(target, sb.path("outbox-fallbacks"));
+  await sb.run("cc-status", { stdin: toolUse("l1"), env: { NOMO_OUTBOX: "0" } });
+  expect(sb.relay.find("POST /v1/cc/event").filter((q) => q.json?.sessionId === "l1")).toHaveLength(1);
+  expect(sb.file(target).text).toBe("untouched\n");
+  // …and the helper's read never follows it either: the link is taken away, the target stays.
+  await sb.helper.sweepOnce();
+  expect(sb.file(target).text).toBe("untouched\n");
+  expect(sb.trace("outbox-stats")).toEqual([]);
+  rmSync(sb.path("outbox-fallbacks"), { force: true });
+
+  // A FIFO nobody reads: the hook does not block on it.
+  expect(spawnSync("/usr/bin/mkfifo", [sb.path("outbox-fallbacks")]).status).toBe(0);
+  const fifo = await sb.run("cc-status", { stdin: toolUse("f1"), env: { NOMO_OUTBOX: "0" }, timeoutMs: 10_000 });
+  expect(fifo.timedOut).toBe(false);
+  expect(fifo.ms).toBeLessThan(5000);
+  expect(sb.relay.find("POST /v1/cc/event").filter((q) => q.json?.sessionId === "f1")).toHaveLength(1);
+  rmSync(sb.path("outbox-fallbacks"), { force: true });
+
+  // Only known reasons count, only from the first 16 384 bytes.
+  const head = `switch\nbogus\n${"y".repeat(200)}\n`;
+  sb.write("outbox-fallbacks", `${head}${"x".repeat(16 * 1024 - head.length - 1)}\nstuck\n`);
+  await sb.helper.sweepOnce();
+  const stats = sb.trace("outbox-stats");
+  expect(stats).toHaveLength(1);
+  expect(stats[0]!.fallbacks).toEqual({ switch: 1 });
+  expect(sb.ls("").filter((n) => n.startsWith("outbox-fallbacks"))).toEqual([]);
 });
