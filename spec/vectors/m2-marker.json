@@ -1,0 +1,118 @@
+{
+  "family": "m2-marker",
+  "source": "src/core/shared.ts writeDecisionHoldAt, writeInterruptFlagAt; src/core/antigravity-inbox.ts enqueueReply, writeReceipt",
+  "rows": [
+    {
+      "name": "hold claude hold",
+      "input": {
+        "sessionId": "s1",
+        "hold": {
+          "blob": "QkxPQg==",
+          "at": 1795960992221,
+          "pid": 4242
+        }
+      },
+      "expected": {
+        "file": "s1.hold",
+        "text": "{\"blob\":\"QkxPQg==\",\"at\":1795960992221,\"pid\":4242}"
+      }
+    },
+    {
+      "name": "hold opencode hold with holdId and requestId",
+      "input": {
+        "sessionId": "s1",
+        "hold": {
+          "blob": "QkxPQg==",
+          "at": 1795960992221,
+          "pid": 1,
+          "holdId": "h-1",
+          "requestId": "req-1"
+        }
+      },
+      "expected": {
+        "file": "s1.hold",
+        "text": "{\"blob\":\"QkxPQg==\",\"at\":1795960992221,\"pid\":1,\"holdId\":\"h-1\",\"requestId\":\"req-1\"}"
+      }
+    },
+    {
+      "name": "hold requestId only",
+      "input": {
+        "sessionId": "s1",
+        "hold": {
+          "blob": "B",
+          "at": 5,
+          "pid": 2,
+          "requestId": "r"
+        }
+      },
+      "expected": {
+        "file": "s1.hold",
+        "text": "{\"blob\":\"B\",\"at\":5,\"pid\":2,\"requestId\":\"r\"}"
+      }
+    },
+    {
+      "name": "interrupt .interrupt",
+      "input": {
+        "sessionId": "s1",
+        "now": 1795960992221,
+        "suffix": ".interrupt"
+      },
+      "expected": {
+        "file": "s1.interrupt",
+        "text": "{\"at\":1795960992221}"
+      }
+    },
+    {
+      "name": "interrupt .agy-interrupt",
+      "input": {
+        "sessionId": "s1",
+        "now": 1795960992221,
+        "suffix": ".agy-interrupt"
+      },
+      "expected": {
+        "file": "s1.agy-interrupt",
+        "text": "{\"at\":1795960992221}"
+      }
+    },
+    {
+      "name": "interrupt .oc-interrupt",
+      "input": {
+        "sessionId": "s1",
+        "now": 1795960992221,
+        "suffix": ".oc-interrupt"
+      },
+      "expected": {
+        "file": "s1.oc-interrupt",
+        "text": "{\"at\":1795960992221}"
+      }
+    },
+    {
+      "name": "agy inbox and its q receipt",
+      "input": {
+        "conv": "conv-1",
+        "reply": {
+          "mid": "mid_ABCdef12",
+          "text": "hello 修正\nnext",
+          "ts": 1795960992221
+        }
+      },
+      "expected": {
+        "inboxFile": "conv-1.mid_ABCdef12.agy-inbox",
+        "inboxText": "{\"mid\":\"mid_ABCdef12\",\"text\":\"hello 修正\\nnext\",\"ts\":1795960992221}",
+        "receiptFile": "conv-1.mid_ABCdef12.agy-reply",
+        "receiptText": "q"
+      }
+    },
+    {
+      "name": "agy receipt d",
+      "input": {
+        "conv": "conv-1",
+        "mid": "mid_ABCdef12",
+        "state": "d"
+      },
+      "expected": {
+        "receiptText": "d"
+      }
+    }
+  ]
+}
