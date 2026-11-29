@@ -8,9 +8,11 @@
 //
 // PORTABILITY: bun AND node >= 18 (after Task 2.3 bundles it) — no Bun.* APIs.
 
-import { readFile, unlink } from "node:fs/promises";
+import { readFile, rm, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { CC_DIR, clearFreeMode, forgetAllDevinGrants, freeModePathBeside, LAST_SEND_PATH, PAIR_HTML_PATH, parseConfig, parsePendingConfig } from "../core/shared";
+import {
+  CC_DIR, clearFreeMode, forgetAllDevinGrants, freeModePathBeside, LAST_SEND_PATH, PAIR_HTML_PATH, parseConfig, parsePendingConfig, stateFilePaths,
+} from "../core/shared";
 
 export interface UnpairDeps {
   fetchFn?: typeof fetch;
@@ -61,11 +63,20 @@ export async function unpair(deps: UnpairDeps = {}): Promise<number> {
   // Devin's Always-allow grants go first and always: one left behind (a crashed session, an earlier
   // unpair) must never grant anything again, paired or not.
   await forgetAllDevinGrants(deps.sessionsDir ?? join(dirname(configPath), "sessions"));
+  // The hook outbox goes with the pairing: its frames are sealed for it and must not wait for the next
+  // helper to delete them. After the config is gone (a hook still mid-send can't queue for this pairing
+  // again), and on the not-paired path too (frames an earlier teardown left). rm never follows a link.
+  const { outboxDir, lockDir } = stateFilePaths(dirname(configPath));
+  const dropOutbox = async (): Promise<void> => {
+    await rm(outboxDir, { recursive: true, force: true }).catch(() => {});
+    await rm(lockDir, { recursive: true, force: true }).catch(() => {});
+  };
 
   let raw: string;
   try {
     raw = await readFile(configPath, "utf8");
   } catch {
+    await dropOutbox();
     print("Not paired.");
     return 0;
   }
@@ -98,6 +109,7 @@ export async function unpair(deps: UnpairDeps = {}): Promise<number> {
   }
 
   await unlink(configPath).catch(() => {});
+  await dropOutbox();
   await unlink(lastSendPath).catch(() => {});
   await clearFreeMode(freeModePathBeside(configPath)); // the tier belonged to this pairing, not the next
   await unlink(htmlPath).catch(() => {}); // tear down the transient pairing page (best-effort)

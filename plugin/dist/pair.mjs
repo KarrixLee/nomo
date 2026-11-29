@@ -137,7 +137,9 @@ function stateFilePaths(dir) {
     sendFail: `${dir}/last-send-fail`,
     goneStrikes: `${dir}/gone-strikes`,
     noHold: `${dir}/no-hold`,
-    freeMode: `${dir}/free-mode`
+    freeMode: `${dir}/free-mode`,
+    outboxDir: `${dir}/outbox`,
+    lockDir: `${dir}/outbox-locks`
   };
 }
 var LIVE_STATE = stateFilePaths(CC_DIR);

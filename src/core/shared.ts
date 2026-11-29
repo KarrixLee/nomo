@@ -135,6 +135,9 @@ export function stateFilePaths(dir: string) {
     goneStrikes: `${dir}/gone-strikes`,
     noHold: `${dir}/no-hold`,
     freeMode: `${dir}/free-mode`,
+    // The hook outbox's folders (core/outbox.ts) — here so unpair can delete them without bundling the outbox.
+    outboxDir: `${dir}/outbox`,
+    lockDir: `${dir}/outbox-locks`,
   };
 }
 const LIVE_STATE = stateFilePaths(CC_DIR);

@@ -147,7 +147,9 @@ function stateFilePaths(dir) {
     sendFail: `${dir}/last-send-fail`,
     goneStrikes: `${dir}/gone-strikes`,
     noHold: `${dir}/no-hold`,
-    freeMode: `${dir}/free-mode`
+    freeMode: `${dir}/free-mode`,
+    outboxDir: `${dir}/outbox`,
+    lockDir: `${dir}/outbox-locks`
   };
 }
 var LIVE_STATE = stateFilePaths(CC_DIR);
@@ -3622,8 +3624,6 @@ function outboxPaths(env = {}) {
     ...state,
     dir,
     sessionsDir: env.sessionsDir ?? state.sessionsDir,
-    outboxDir: `${dir}/outbox`,
-    lockDir: `${dir}/outbox-locks`,
     killSwitch: `${dir}/no-outbox`,
     fallbacks: `${dir}/outbox-fallbacks`,
     stuckMarker: `${dir}/outbox-stuck`

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -201,5 +201,36 @@ describe("unpair forgets Devin's Always-allow grants", () => {
     await seed();
     expect(await unpair({ fetchFn: scriptedFetch([]).fn, print, configPath, lastSendPath })).toBe(0);
     expect(await readdir(sessions)).toEqual(["a.json"]);
+  });
+});
+
+describe("unpair deletes the hook outbox (NOM-235)", () => {
+  test("outbox/ and outbox-locks/ go with the pairing — and when already unpaired — never through a link", async () => {
+    const seed = async () => {
+      await mkdir(join(dir, "outbox"), { recursive: true });
+      await writeFile(join(dir, "outbox", "1800000000000-1-0.json"), "{}");
+      await mkdir(join(dir, "outbox-locks"), { recursive: true });
+      await writeFile(join(dir, "outbox-locks", `${"a".repeat(24)}.lock`), "1 t");
+    };
+    const gone = async (name: string) => stat(join(dir, name)).then(() => false, () => true);
+    await seed();
+    await writeFile(configPath, JSON.stringify({ url: WORKER, pairingId: PAIRING_ID, pcSecret: PC_SECRET, e2eKeyB64: E2E_KEY_B64 }));
+    const { fn } = scriptedFetch([() => json({ ok: true })]);
+    expect(await unpair({ fetchFn: fn, print, configPath, lastSendPath })).toBe(0);
+    expect(await gone("outbox")).toBe(true);
+    expect(await gone("outbox-locks")).toBe(true);
+
+    await seed(); // frames an earlier teardown left behind
+    expect(await unpair({ fetchFn: scriptedFetch([]).fn, print, configPath, lastSendPath })).toBe(0);
+    expect(await gone("outbox")).toBe(true);
+    expect(await gone("outbox-locks")).toBe(true);
+
+    const elsewhere = join(dir, "elsewhere");
+    await mkdir(elsewhere);
+    await writeFile(join(elsewhere, "keep"), "x");
+    await symlink(elsewhere, join(dir, "outbox"));
+    await unpair({ fetchFn: scriptedFetch([]).fn, print, configPath, lastSendPath });
+    expect(await gone("outbox")).toBe(true);
+    expect(await readdir(elsewhere)).toEqual(["keep"]);
   });
 });

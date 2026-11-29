@@ -113,8 +113,6 @@ export function outboxPaths(env: OutboxEnv = {}) {
     ...state,
     dir,
     sessionsDir: env.sessionsDir ?? state.sessionsDir,
-    outboxDir: `${dir}/outbox`,
-    lockDir: `${dir}/outbox-locks`,
     // The kill switch: a zero-byte file, same pattern as `no-hold`. Survives a re-pair (config.json does not).
     killSwitch: `${dir}/no-outbox`,
     fallbacks: `${dir}/outbox-fallbacks`,
