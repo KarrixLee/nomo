@@ -1,0 +1,37 @@
+[package]
+name = "nomo"
+version = "2.5.4"
+edition = "2024"
+publish = false
+description = "The Nomo plugin engine: every hook, the helper and the commands, in one binary."
+license = "MIT"
+
+[[bin]]
+name = "nomo"
+path = "src/main.rs"
+
+# No dependencies yet: M0 is a spike. Crate choices are in docs/rust-engine-plan.md section 3.4.
+[dependencies]
+
+# Tuned for the hook path: a process that starts, does a few milliseconds of work and exits, many
+# times per agent turn, from a binary committed to git at every release. So start-up and size win
+# over peak throughput and build time.
+[profile.release]
+# "s" (optimise for size): the hot path is short and I/O-bound, so -O3's extra inlining and
+# unrolling buy no measurable time, while a smaller file pages in faster on a cold start and
+# costs less in every clone (plan sections 4.4 and 7: <= 5 MB per architecture).
+opt-level = "s"
+# Whole-program LTO across our crate and every dependency: drops unused code from crates we only
+# use a corner of (reqwest, rustls, tokio), which is most of the size, and lets small helpers
+# inline across crate boundaries.
+lto = "fat"
+# One codegen unit so LTO sees everything at once: smaller and slightly faster code. The cost is
+# a slower release build, paid by CI, never by a user.
+codegen-units = 1
+# Abort instead of unwinding: no unwind tables or landing pads in the file, smaller and simpler.
+# A hook must never fail loudly, so M2 adds a panic hook that writes one trace line and exits 0
+# before the abort (plan section 3.4); nothing ever catches a panic, so unwinding buys nothing.
+panic = "abort"
+# Strip symbols and debug info from the shipped file: about half the size of an unstripped
+# binary, and nothing reads them at run time. Crash triage uses a separate unstripped build.
+strip = true

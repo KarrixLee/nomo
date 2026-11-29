@@ -1,0 +1,37 @@
+//! The entry table. Names are the frozen `dist/<name>.mjs` / `hook-shim.sh` names (plan section 3.1).
+//!
+//! M0 spike: every hook entry reads stdin to EOF and exits 0; nothing else happens yet.
+
+use std::ffi::OsString;
+
+/// Entries that receive the agent's hook event on stdin. They must drain it: an agent that writes
+/// the event into a pipe nobody reads can block or see EPIPE.
+const STDIN_ENTRIES: &[&str] = &[
+    "cc-status",
+    "cc-permission",
+    "codex-status",
+    "codex-permission",
+    "cursor-status",
+    "antigravity-status",
+    "antigravity-approve",
+    "devin-status",
+    "devin-approve",
+];
+
+pub fn run(entry: Option<&str>, _args: impl Iterator<Item = OsString>) -> i32 {
+    match entry {
+        Some("--version") => {
+            println!("nomo {}", env!("CARGO_PKG_VERSION"));
+            0
+        }
+        Some(name) if STDIN_ENTRIES.contains(&name) => {
+            // Errors are swallowed: a hook exits 0 whatever happens (the hook contract).
+            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+            0
+        }
+        // The other entries (codex-notify, cc-watchdog, the commands, opencode-bridge) never read
+        // stdin: the helper is detached and a command may sit on a terminal. Spike: no-op. Unknown
+        // or missing entry: exit 0 in silence.
+        _ => 0,
+    }
+}

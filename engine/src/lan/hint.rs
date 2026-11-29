@@ -1,0 +1,1 @@
+//! Sealed host hint.
