@@ -31,7 +31,7 @@ import {
 } from "./adapter";
 import {
   AgentKind, appendFittedPlanAndDebug, atomicWrite, CCOp, CCStatus, clearInterruptFlagAt, codexCompanionBrokerEvidence, Config, decisionHoldFileName, ensureWatchdogStatus, FolderIdentity, folderIdentity, formatPlanPickerDebug, fullTextForRecord,
-  interruptFlagFileName, interruptFlagSetAt, isFreeMode, lastHookPath, loadConfig, loadPendingConfig, localApprovalsState, PENDING_STASH_PATH, PendingEventStash, pidAlive, pidAncestors, pidCommand, PLUGIN_VERSION, postFullText, readDecisionHoldAt, readPrefix,
+  interruptFlagFileName, interruptFlagSetAt, isFreeMode, lastHookPath, loadConfig, loadPendingConfig, localApprovalsState, PENDING_STASH_PATH, PendingEventStash, pidAlive, pidAncestors, pidCommand, PLUGIN_VERSION, postFullText, readDecisionHoldAt, readPrefix, redactCommandLine, redactOrigin,
   readRecord, SessionOrigin, SessionRecord, SESSIONS_DIR, sessionBranch, sidField, tracePlanPickerDecision, traceSession, WatchdogStatus,
 } from "./shared";
 import { repairNotifyWiring } from "./notify-wire";
@@ -60,8 +60,9 @@ const TOOL_DETAIL: Record<string, string> = { ...claudeToolDetail, ...codexToolD
 
 // ---- session provenance + operational trace -------------------------------------------------
 
-/** Build the local record provenance from hook stdin plus the exact process command that invoked this
- *  hook. Exported so non-hook record creators (the Codex notify backstop) can use the same shape. */
+/** Build the local record provenance from hook stdin plus the process command that invoked this hook,
+ *  REDACTED (shared.redactCommandLine, NOM-242) — the raw argv never reaches the record or the trace.
+ *  Exported so non-hook record creators (the Codex notify backstop) can use the same shape. */
 export function sessionOrigin(
   input: Record<string, unknown>, ppid: number = process.ppid, command: string | undefined = pidCommand(ppid),
 ): SessionOrigin {
@@ -74,7 +75,7 @@ export function sessionOrigin(
     ...(stringField("agent_type") ? { agent_type: stringField("agent_type") } : {}),
     ...(stringField("cwd") ? { cwd: stringField("cwd") } : {}),
     ppid,
-    ...(typeof command === "string" && command.length > 0 ? { ppid_command: command } : {}),
+    ...(typeof command === "string" && command.length > 0 ? { ppid_command: redactCommandLine(command) } : {}),
   };
 }
 
@@ -667,7 +668,7 @@ export async function trackSessionAt(
       ...(planPickerVerificationPending ? { planPickerVerificationPending: true } : {}),
       ...(pendingPlanPicker || planPickerVerificationPending ? { planPickerPendingSince: recordedAt } : {}),
       ...(typeof dbg === "string" && dbg.length > 0 ? { dbg } : {}),
-      ...(origin ? { origin } : {}),
+      ...(origin ? { origin: redactOrigin(origin) } : {}),
       // APPENDED LAST (NOM-44 phase 3, mirroring how model/pairingId were added): the clear
       // `attentionKind` discriminator this event POSTed. It rides the worker envelope already; the LAN
       // frames feed rebuilds its frames from THIS record, so without the cache a Codex

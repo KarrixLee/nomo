@@ -57,7 +57,7 @@ import {
   startCodexAppServerDaemon,
   forgetDevinGrants, GONE_STRIKE_LIMIT, isFreeMode, lanBlockedByFreeMode, loadConfig, applyTierFromResponse, loadPendingConfig, localApprovalsState,
   PAIR_HTML_FILE, PairPollResult, parseWatchdogPidfile, PendingConfig, pidAlive, PLUGIN_VERSION, readDecisionHoldAt, readPrefix, readWatchdogPidfile, readSuffix, recordGoneStrike, removeRevokedConfig,
-  resetGoneStrikes, resolveGitDir, SessionRecord, sessionBranch, sidField, SESSIONS_DIR, traceSession, tracePlanPickerDecision, watchdogBuildDiffers,
+  resetGoneStrikes, resolveGitDir, scrubTraceCommandLines, SessionRecord, sessionBranch, sidField, SESSIONS_DIR, traceSession, tracePlanPickerDecision, watchdogBuildDiffers,
   carriedSessionKeys, recordVersionField, watchdogBuildStamp, watchdogHolderIsLive, WatchdogIdentityDeps, WATCHDOG_PID_PATH, watchdogVersionOutranks, writeInterruptFlagAt,
 } from "../core/shared";
 import { rememberBounded } from "../core/bounded-set";
@@ -4646,6 +4646,8 @@ async function selfHealPairing(pending: PendingConfig): Promise<"continue" | "st
 
 async function run(): Promise<void> {
   if (!(await claimSingleInstance())) return; // another live watchdog owns the beat
+  // NOM-242: redact raw argv a pre-2.5.4 plugin left in the trace (once per start; no-op when clean).
+  await scrubTraceCommandLines();
   // Process-local fallback deadline for a pending config with no stamped createdAt (older `pair`):
   // bound the self-heal to PAIRING_TTL_MS from THIS watchdog's spawn so an unreachable worker can't
   // keep us polling forever.
