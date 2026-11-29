@@ -227,7 +227,7 @@ Rules for builders:
 
 | Need | Crate | Why this one |
 | -- | -- | -- |
-| HTTP client | `reqwest` (no default features; `rustls-tls-webpki-roots`, `http2`, `json`) | The standard client. Keep-alive and HTTP/2 give the courier its warm connection. Bundled Mozilla roots match what Bun does today (it does not read the system keychain either). Honours `HTTPS_PROXY` like Bun's `fetch`. |
+| HTTP client | `reqwest` (no default features; `rustls-tls-webpki-roots` only) | The standard client. HTTP/1.1 keep-alive gives the courier its warm connection; HTTP/2 was dropped in M2 (about 265 KB of binary for a few small POSTs a minute; owner decision, NOM-227), and request bodies are the exact JSON text the engine built, so no `json` feature. Bundled Mozilla roots match what Bun does today (it does not read the system keychain either). Honours `HTTPS_PROXY` like Bun's `fetch`. |
 | TLS | `rustls` with the `ring` provider (via reqwest) | No OpenSSL to cross-compile or link. |
 | LAN server | `hyper` 1 + `hyper-util` (already pulled in by reqwest) | The listener is one route, `POST /v1/lan`, plain HTTP. A web framework would be more code than the handler. |
 | WebSocket to Codex | `tungstenite` (protocol only) over the child's stdio | Today's transport is a hand-written WebSocket client over `codex app-server proxy` stdin/stdout (`codex-proxy-transport.ts`). `tungstenite` does the framing; our code keeps the 1 MiB / 16 KiB caps. |

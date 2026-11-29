@@ -242,7 +242,7 @@ pub enum RelayError {
     BodyTooLarge,
 }
 
-/// The one HTTP client (keep-alive, HTTP/2 where the relay offers it).
+/// The one HTTP client: HTTP/1.1 with keep-alive (no HTTP/2: owner decision, NOM-227).
 #[derive(Debug, Clone)]
 pub struct RelayClient {
     client: reqwest::Client,

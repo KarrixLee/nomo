@@ -49,10 +49,11 @@ indexmap = { version = "2", default-features = false, features = ["std"] }
 # Keys and secrets are wiped from memory when dropped (RUST-STYLE section 6).
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
 # The one HTTP client (plan 3.4): rustls with the ring provider and bundled Mozilla roots (what Bun's
-# fetch trusts today; certificate verification always on), HTTP/2 and keep-alive for the courier's warm
-# connection. No `json` feature: request bodies are the exact JSON text the engine built, never
-# re-serialised.
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "http2"] }
+# fetch trusts today; certificate verification always on), HTTP/1.1 keep-alive for the courier's warm
+# connection. No `http2` (about 265 KB of binary for a few small POSTs per minute over one warm
+# HTTP/1.1 connection; owner decision, NOM-227) and no `json` feature (request bodies are the exact
+# JSON text the engine built, never re-serialised).
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots"] }
 # The runtime reqwest needs, current-thread only (plan 3.3). A hook builds one only when it must upload
 # directly; the normal hook path never starts it.
 tokio = { version = "1", default-features = false, features = ["rt", "time"] }
