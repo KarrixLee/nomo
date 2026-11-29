@@ -48,6 +48,7 @@ import type { CodexTurnInterruptResult } from "../core/codex-app-server-client";
 import { createLanHintPublisher, createLanListener, lanAnswerStore } from "../core/lan-listener";
 import type { LanAnswerDelivery, LanAnswerStore, LanCommand, LanListener } from "../core/lan-listener";
 import { lanRunningUnderTest } from "../core/lan-wire";
+import { disabledServices, envMs } from "../core/test-seams";
 import { stateHoldLive } from "../core/session-state";
 import { resolveOnRelay } from "../core/codex-remote-input";
 import { CODEX_PROXY_STDOUT_ENDED } from "../core/codex-proxy-transport";
@@ -72,8 +73,9 @@ import type { Courier } from "../core/courier";
 export { claudeTailPendingApproval, codexLastTurnEvent, codexTailPendingApproval, hasInterruptMarker, lastTurnLine } from "../core/adapter";
 
 /** Poll cadence. Short enough that a closed terminal clears in seconds; cheap enough that an
- *  idle-but-nonempty sessions dir costs almost nothing per tick. */
-export const POLL_MS = 5000;
+ *  idle-but-nonempty sessions dir costs almost nothing per tick. NOMO_POLL_MS shortens it for the
+ *  behaviour suite (test-seams.ts); unset, it is 5000. */
+export const POLL_MS = envMs("NOMO_POLL_MS", 5000);
 /** The QR's pending-pairing lifetime — matches the worker's 10-minute pending KV TTL. Past this, a
  *  still-pending config can never complete, so the self-heal must stop (else an unreachable worker +
  *  a lingering pending config = this detached process polling every 5 s until the machine reboots). */
@@ -87,7 +89,10 @@ const SESSION_STALE_MS = 86_400_000; // 24h
  *  BETWEEN sessions so a freshly-opened Codex TUI is surfaced the moment it appears — not only after a
  *  hook happens to re-spawn us. 30 min sits well above a short gap between turns/sessions yet still lets
  *  a truly idle machine's detached poller retire instead of polling forever. */
-export const IDLE_GRACE_MS = 1_800_000; // 30 min
+export const IDLE_GRACE_MS = envMs("NOMO_IDLE_GRACE_MS", 1_800_000); // 30 min; NOMO_IDLE_GRACE_MS is a test seam
+/** `cc-watchdog --sweep-once` (plan §6.3): run one loop iteration, drain the outbox, exit 0. For the
+ *  behaviour suite and for a person debugging by hand; a normal spawn never passes it. */
+const SWEEP_ONCE = process.argv.includes("--sweep-once");
 
 // --- PID-gated staleness heartbeat ----------------------------------------------------------
 //
@@ -4645,23 +4650,29 @@ async function run(): Promise<void> {
   // a rejected answer released the hold in total silence and looked, from the phone, like the card
   // flapping on its own. Local-only, best-effort, and content-free by construction (the reporters carry
   // no question, option or answer text), exactly like every other line in this trace.
-  const bridges = createBridgeSupervisor({
-    onError: (error) => traceSession({
-      event: "bridge", error: error.name, msg: String(error.message ?? "").slice(0, 200),
-    }),
+  // NOMO_NO_SERVICES (test seam, test-seams.ts): start without the named services. Unset → all run.
+  const off = disabledServices();
+  const onBridgeError = (error: Error): void => traceSession({
+    event: "bridge", error: error.name, msg: String(error.message ?? "").slice(0, 200),
   });
+  // "bridge" off = behave as on a machine with no Codex daemon, minus the attempt to start one.
+  const bridges = createBridgeSupervisor(off.has("bridge")
+    ? { onError: onBridgeError, probe: async () => false, startDaemon: async () => false, trace: () => {} }
+    : { onError: onBridgeError });
   activeBridgeShutdown = () => bridges.shutdown();
   activeCodexInterrupt = (threadId, turnId) => bridges.interruptTurn(threadId, turnId);
   // The LAN listener starts only AFTER the single-instance claim: exactly one watchdog per machine may
   // own the socket (and the persisted port in lan.json), and a losing instance returned above without
   // ever reaching here. createLanListener returns immediately — the bind runs off this stack, so a
   // refused/occupied port can never delay the first sweep.
-  const lan = createLanListener({
-    onCommand: acceptLanCommand,
-    // Phase 2: the listener stores the sealed answer itself (the hook's loopback poll and the Codex
-    // relay read that store); this sink only fires the worker echo, off the response path.
-    onAnswer: (answer) => { void acceptLanAnswer(answer); },
-  });
+  const lan: LanListener = off.has("lan")
+    ? { sync() {}, address: () => null, stop() {}, ready: Promise.resolve(null) }
+    : createLanListener({
+      onCommand: acceptLanCommand,
+      // Phase 2: the listener stores the sealed answer itself (the hook's loopback poll and the Codex
+      // relay read that store); this sink only fires the worker echo, off the response path.
+      onAnswer: (answer) => { void acceptLanAnswer(answer); },
+    });
   activeLanListener = lan;
   // The hook-outbox courier, only AFTER the single-instance claim like the LAN socket: one courier per
   // machine. start() reads the folder once (frames a previous helper left) and watches it;
@@ -4695,19 +4706,29 @@ async function run(): Promise<void> {
   (settleTimer as unknown as { unref?: () => void }).unref?.();
   // NOM-142 daily activity summary: scan now, then hourly, off the sweep path (chunked + yielding, so
   // the first ~2 GB backfill never stalls the 5 s poll). Self-gated on pairing; swallows every error.
-  const stopActivity = startActivityLoop();
+  const stopActivity = off.has("activity") ? () => {} : startActivityLoop();
   // 2.5.0 presence: who is coding + waiting yes/no, for every pairing — at once on a change, else every
   // 60 s. Its reply's tier keeps the free-mode marker fresh (or clears it the minute a purchase flips the
   // pairing to Pro). Its answer also feeds the gone-strike streak: a free pairing sends no events, so
   // presence is the only request that can learn the phone revoked it (a 404/410 counts as a strike, any
   // tier answer proves the pairing alive).
   let presenceGone = false;
-  const stopPresence = startPresenceLoop({
+  const stopPresence = off.has("presence") ? async () => {} : startPresenceLoop({
     onResult: async (r) => {
       if (r === "gone") presenceGone = true;
       else if (r !== null) await resetGoneStrikes();
     },
   });
+  /** The pause between iterations. Under --sweep-once there is no next iteration: drain the outbox and
+   *  tell the loop to return (the `finally` below releases the pidfile as on any exit). */
+  const pauseOrStop = async (): Promise<boolean> => {
+    if (SWEEP_ONCE) {
+      await courier.drainForExit();
+      return false;
+    }
+    await new Promise((r) => setTimeout(r, POLL_MS));
+    return true;
+  };
   let idleExit = false;
   try {
     while (true) {
@@ -4767,7 +4788,7 @@ async function run(): Promise<void> {
       }
       if (strikes === "retry" || result.revoked) { // (a revoked sweep is always a strike; this narrows its type)
         // First strike → treat as transient: retry next cycle instead of tearing down.
-        await new Promise((r) => setTimeout(r, POLL_MS));
+        if (!(await pauseOrStop())) return;
         continue;
       }
       const remaining = result.remaining;
@@ -4794,7 +4815,7 @@ async function run(): Promise<void> {
           await removePendingConfig();
           return;
         }
-        await new Promise((r) => setTimeout(r, POLL_MS));
+        if (!(await pauseOrStop())) return;
         continue;
       }
       const nowMs = Date.now();
@@ -4819,7 +4840,7 @@ async function run(): Promise<void> {
           return;
         }
       }
-      await new Promise((r) => setTimeout(r, POLL_MS));
+      if (!(await pauseOrStop())) return;
     }
   } finally {
     clearInterval(settleTimer);

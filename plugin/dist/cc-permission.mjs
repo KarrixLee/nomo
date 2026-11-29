@@ -111,6 +111,33 @@ import { execFileSync, spawn } from "node:child_process";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
+
+// src/core/test-seams.ts
+function envMs(name, fallback, env = process.env) {
+  const raw = env[name];
+  if (raw === undefined || raw.trim() === "")
+    return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+function disabledServices(env = process.env) {
+  return new Set((env.NOMO_NO_SERVICES ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
+}
+function installTestClock(env = process.env, clock = Date) {
+  const raw = env.NOMO_TEST_NOW_MS;
+  if (raw === undefined || raw.trim() === "")
+    return false;
+  const start = Number(raw);
+  if (!Number.isFinite(start) || start <= 0)
+    return false;
+  const realNow = clock.now.bind(clock);
+  const offset = start - realNow();
+  clock.now = () => realNow() + offset;
+  return true;
+}
+
+// src/core/shared.ts
+installTestClock();
 var PLUGIN_VERSION = "2.5.4";
 var DBG_BLOB_TEXT_MAX_CHARS = 200;
 function debugToken(value) {

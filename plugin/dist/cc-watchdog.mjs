@@ -104,6 +104,33 @@ import { execFileSync, spawn } from "node:child_process";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
+
+// src/core/test-seams.ts
+function envMs(name, fallback, env = process.env) {
+  const raw = env[name];
+  if (raw === undefined || raw.trim() === "")
+    return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+function disabledServices(env = process.env) {
+  return new Set((env.NOMO_NO_SERVICES ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
+}
+function installTestClock(env = process.env, clock = Date) {
+  const raw = env.NOMO_TEST_NOW_MS;
+  if (raw === undefined || raw.trim() === "")
+    return false;
+  const start = Number(raw);
+  if (!Number.isFinite(start) || start <= 0)
+    return false;
+  const realNow = clock.now.bind(clock);
+  const offset = start - realNow();
+  clock.now = () => realNow() + offset;
+  return true;
+}
+
+// src/core/shared.ts
+installTestClock();
 var PLUGIN_VERSION = "2.5.4";
 var DBG_BLOB_TEXT_MAX_CHARS = 200;
 function debugToken(value) {
@@ -11529,10 +11556,11 @@ function createCourier(deps = {}) {
   };
 }
 // src/entries/cc-watchdog.ts
-var POLL_MS = 5000;
+var POLL_MS = envMs("NOMO_POLL_MS", 5000);
 var PAIRING_TTL_MS = 600000;
 var SESSION_STALE_MS = 86400000;
-var IDLE_GRACE_MS = 1800000;
+var IDLE_GRACE_MS = envMs("NOMO_IDLE_GRACE_MS", 1800000);
+var SWEEP_ONCE = process.argv.includes("--sweep-once");
 var HEARTBEAT_AFTER_MS = 300000;
 var heartbeatAt = new Map;
 var doneAttemptsMem = new Map;
@@ -14042,16 +14070,16 @@ async function run() {
     return;
   const fallbackDeadline = Date.now() + PAIRING_TTL_MS;
   let lastActiveMs = Date.now();
-  const bridges = createBridgeSupervisor({
-    onError: (error) => traceSession({
-      event: "bridge",
-      error: error.name,
-      msg: String(error.message ?? "").slice(0, 200)
-    })
+  const off = disabledServices();
+  const onBridgeError = (error) => traceSession({
+    event: "bridge",
+    error: error.name,
+    msg: String(error.message ?? "").slice(0, 200)
   });
+  const bridges = createBridgeSupervisor(off.has("bridge") ? { onError: onBridgeError, probe: async () => false, startDaemon: async () => false, trace: () => {} } : { onError: onBridgeError });
   activeBridgeShutdown = () => bridges.shutdown();
   activeCodexInterrupt = (threadId, turnId) => bridges.interruptTurn(threadId, turnId);
-  const lan = createLanListener({
+  const lan = off.has("lan") ? { sync() {}, address: () => null, stop() {}, ready: Promise.resolve(null) } : createLanListener({
     onCommand: acceptLanCommand,
     onAnswer: (answer) => {
       acceptLanAnswer(answer);
@@ -14085,9 +14113,9 @@ async function run() {
     });
   }, ANTIGRAVITY_SETTLE_TICK_MS);
   settleTimer.unref?.();
-  const stopActivity = startActivityLoop();
+  const stopActivity = off.has("activity") ? () => {} : startActivityLoop();
   let presenceGone = false;
-  const stopPresence = startPresenceLoop({
+  const stopPresence = off.has("presence") ? async () => {} : startPresenceLoop({
     onResult: async (r) => {
       if (r === "gone")
         presenceGone = true;
@@ -14095,6 +14123,14 @@ async function run() {
         await resetGoneStrikes();
     }
   });
+  const pauseOrStop = async () => {
+    if (SWEEP_ONCE) {
+      await courier.drainForExit();
+      return false;
+    }
+    await new Promise((r) => setTimeout(r, POLL_MS));
+    return true;
+  };
   let idleExit = false;
   try {
     while (true) {
@@ -14124,7 +14160,8 @@ async function run() {
         return;
       }
       if (strikes === "retry" || result.revoked) {
-        await new Promise((r) => setTimeout(r, POLL_MS));
+        if (!await pauseOrStop())
+          return;
         continue;
       }
       const remaining = result.remaining;
@@ -14144,7 +14181,8 @@ async function run() {
           await removePendingConfig();
           return;
         }
-        await new Promise((r) => setTimeout(r, POLL_MS));
+        if (!await pauseOrStop())
+          return;
         continue;
       }
       const nowMs = Date.now();
@@ -14161,7 +14199,8 @@ async function run() {
           return;
         }
       }
-      await new Promise((r) => setTimeout(r, POLL_MS));
+      if (!await pauseOrStop())
+        return;
     }
   } finally {
     clearInterval(settleTimer);

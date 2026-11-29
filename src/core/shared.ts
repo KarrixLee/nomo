@@ -20,6 +20,11 @@ import { b64url, Bytes, decryptBlob, deriveE2EKey, deriveRatchetKey, encryptBlob
 // TYPE-ONLY (erased at build): PendingEventStash.blob IS buildBlob's return type, and duplicating it
 // here is what let the two drift apart.
 import type { buildBlob } from "./hook";
+import { installTestClock } from "./test-seams";
+
+// NOMO_TEST_NOW_MS (plan §6.3): every entry loads this module, so this is the one place the test clock
+// is installed. Does nothing unless the variable is set (see test-seams.ts).
+installTestClock();
 
 // The plugin's own build version, injected by build.ts as a compile-time define (`__NOMO_VERSION__`,
 // read from plugin/.claude-plugin/plugin.json). Sent as the plaintext `x-cc-version` request header on

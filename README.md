@@ -715,6 +715,24 @@ bun test
 
 Runs the full suite across `core/`, `entries/`, `opencode/` and `qr/`.
 
+The behaviour suite in `spec/` treats the engine as a black box (stdin, env, files, a fake relay) so the
+same cases can later run against the Rust engine. It runs the **built** `plugin/dist/`, so build first:
+
+```
+bun build.ts && NOMO_ENGINE=ts bun test spec/
+```
+
+How to write and debug a case: `spec/README.md`. The suite uses these test switches. Each does nothing
+unless set, and no real install sets them:
+
+| Switch | Effect |
+| -- | -- |
+| `cc-watchdog --sweep-once` | the helper runs one loop iteration, drains the outbox and exits 0 |
+| `NOMO_POLL_MS=<ms>` | the helper's sweep interval (default 5000) |
+| `NOMO_IDLE_GRACE_MS=<ms>` | the helper's idle exit (default 30 minutes) |
+| `NOMO_NO_SERVICES=lan,bridge,activity,presence` | start the helper without the named services |
+| `NOMO_TEST_NOW_MS=<ms>` | the process clock starts at `<ms>` and then advances normally |
+
 ### Building the plugin bundle
 
 ```

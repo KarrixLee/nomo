@@ -73,7 +73,22 @@ async function decryptBlob(key, blob) {
   return JSON.parse(textDecoder.decode(plaintext));
 }
 
+// src/core/test-seams.ts
+function installTestClock(env = process.env, clock = Date) {
+  const raw = env.NOMO_TEST_NOW_MS;
+  if (raw === undefined || raw.trim() === "")
+    return false;
+  const start = Number(raw);
+  if (!Number.isFinite(start) || start <= 0)
+    return false;
+  const realNow = clock.now.bind(clock);
+  const offset = start - realNow();
+  clock.now = () => realNow() + offset;
+  return true;
+}
+
 // src/core/shared.ts
+installTestClock();
 var PLUGIN_VERSION = "2.5.4";
 var DBG_BLOB_TEXT_MAX_CHARS = 200;
 function debugToken(value) {
