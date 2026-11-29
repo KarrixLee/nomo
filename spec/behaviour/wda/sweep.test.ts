@@ -22,8 +22,6 @@ spec("BS-WDA-01", "a dead session is ended with a blob-less end and its record d
   expect(sb.file("sessions/s1.json").exists).toBe(false);
 });
 
-// The checklist row says x.hold is "untouched by this path": the record path leaves it, but the same sweep's
-// hold prune removes a junk marker (BS-WDB-24), so this case pins only the record path.
 spec("BS-WDA-04", "malformed records are deleted without a request", async (sb) => {
   sb.write("sessions/bad.json", "{not json");
   sb.write("sessions/nots.json", { pid: sb.livePid() });
@@ -45,4 +43,19 @@ spec("BS-WDA-12", "an interrupt command piggybacked on a sweep POST raises the s
   expect(flag.mode).toBe("0600");
   expectJson(flag.json(), { at: expect.any(Number) });
   expect(sb.trace("focus-terminal")).toContainEqual(expect.objectContaining({ id: "c1", kind: "interrupt-session", result: "interrupt-flagged" }));
+});
+
+spec("BS-WDA-33", "an idle interactive Codex TUI is discovered and surfaced as a provisional row", async (sb) => {
+  // A real process with a controlling tty and a cwd — discovery reads both from the system, no fake ps.
+  const tui = await sb.tty("/opt/bin/codex", { cwd: sb.path("~/w/proj") });
+  await sb.helper.sweepOnce({ env: quiet });
+
+  const id = `codex-pid-${tui.pid}`;
+  const [post, ...more] = sb.relay.find("POST /v1/cc/event");
+  expect(more).toEqual([]);
+  expect(post!.json).toMatchObject({ sessionId: id, op: "done", prio: 0 });
+  expect(await sb.phone.open(post!.json.blob)).toMatchObject({ status: "done", title: "proj", label: "proj", machine: TEST_PAIRING.machineName, agent: "codex", sid: id });
+  const rec = sb.file(`sessions/${id}.json`);
+  expect(rec.mode).toBe("0600");
+  expect(rec.json()).toMatchObject({ provisional: true, pid: tui.pid, agent: "codex", tuiCwd: expect.stringMatching(/\/w\/proj$/), tuiStartedAt: expect.any(Number) });
 });

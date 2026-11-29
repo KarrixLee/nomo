@@ -10,7 +10,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { b64url, fromHex } from "./crypto";
-import { ENGINE, entryArgv, PLUGIN, PLUGIN_VERSION } from "./engine";
+import { ENGINE, entryArgv, PLUGIN, PLUGIN_VERSION, REPO } from "./engine";
 import { FakePhone } from "./phone";
 import { FakeRelay } from "./relay";
 
@@ -239,6 +239,21 @@ export class Sandbox {
     this.procs.add(p);
     return { pid: p.pid, kill: async (signal = "SIGKILL") => { p.kill(signal); await p.exited; this.procs.delete(p); } };
   }
+  /** A live process with a REAL controlling terminal (a pty) whose `ps -o args=` is `argv`, started in
+   *  `cwd` — what discovery sees for an interactive TUI (`ps -axo pid=,tty=,args=`, the cwd via the kernel).
+   *  No fake `ps`/`lsof` needed, so the same case works for the Rust engine (plan D2). */
+  async tty(argv: string, opts: { cwd?: string } = {}): Promise<{ pid: number; tty: string; kill(signal?: NodeJS.Signals): Promise<void> }> {
+    const cwd = opts.cwd ?? this.home;
+    mkdirSync(cwd, { recursive: true });
+    const p = Bun.spawn(["/usr/bin/env", "-i", "/usr/bin/perl", "-e", "$0 = shift; sleep 3600", argv], { cwd, terminal: { cols: 120, rows: 40, data() {} } });
+    this.procs.add(p);
+    const tty = await this.waitFor(() => {
+      const t = spawnSync("/bin/ps", ["-o", "tty=", "-p", String(p.pid)], { encoding: "utf8" }).stdout.trim();
+      return t && t !== "??" && t !== "?" ? t : null;
+    }, { what: `a controlling tty for "${argv}"`, timeoutMs: 5000 });
+    return { pid: p.pid, tty, kill: async (signal = "SIGKILL") => { p.kill(signal); await p.exited; this.procs.delete(p); } };
+  }
+
   /** A pid that has exited and been reaped. */
   async deadPid(): Promise<number> {
     const p = Bun.spawn(["/usr/bin/true"]);
@@ -345,6 +360,30 @@ export class Sandbox {
   codexRollout(id: string, lines: unknown[], date = new Date()): string {
     const d = date.toISOString();
     return this.write(join(this.codexHome, "sessions", d.slice(0, 4), d.slice(5, 7), d.slice(8, 10), `rollout-${d.slice(0, 19).replace(/:/g, "-")}-${id}.jsonl`), jsonl(lines));
+  }
+
+  /** A released TypeScript plugin vendored under spec/fixtures/<version>/ (e.g. "2.5.3"), for mixed-version
+   *  cases. Its entries always run as `run.sh <root>/dist/<entry>.mjs`, whatever NOMO_ENGINE says. */
+  legacy(version: string): { root: string; version: string; run(entry: string, opts?: RunOptions): Promise<RunResult>; start(entry: string, opts?: RunOptions): Proc } {
+    const root = join(REPO, "spec", "fixtures", version);
+    if (!existsSync(join(root, "dist"))) throw new Error(`no vendored plugin at spec/fixtures/${version} (see spec/fixtures/2.5.3/SOURCE for how to add one)`);
+    const argv = (entry: string, opts: RunOptions) => [join(root, "scripts", "run.sh"), join(root, "dist", `${entry}.mjs`), ...(opts.args ?? [])];
+    const start = (entry: string, opts: RunOptions = {}) => this.spawn(`${version}:${entry}`, argv(entry, opts), opts);
+    return { root, version, start, run: (entry, opts = {}) => start(entry, opts).done };
+  }
+
+  /** Processes whose command line contains `cc-watchdog` and that belong to this checkout or sandbox (the
+   *  developer's own helper is never counted). */
+  helperProcesses(): { pid: number; args: string }[] {
+    const out = spawnSync("/bin/ps", ["-axo", "pid=,args="], { encoding: "utf8" }).stdout ?? "";
+    return out.split("\n").map((l) => /^\s*(\d+)\s+(.*)$/.exec(l)).filter((m): m is RegExpExecArray => !!m)
+      .map((m) => ({ pid: Number(m[1]), args: m[2]!.trim() }))
+      .filter((p) => {
+        const ours = (t: string) => t.startsWith(REPO) || t.startsWith(this.root);
+        const tokens = p.args.split(/\s+/);
+        // TypeScript: "<runtime> … <ours>/cc-watchdog.mjs"; Rust: "<ours>/bin/nomo-… cc-watchdog".
+        return tokens.some((t) => ours(t) && t.endsWith("/cc-watchdog.mjs")) || (ours(tokens[0]!) && tokens.includes("cc-watchdog"));
+      });
   }
 
   /** A copy of the plugin (scripts, dist, manifests, bin) at <root>/plugins/<host>/nomo/<version>/ for launch cases. */
