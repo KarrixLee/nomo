@@ -39,8 +39,8 @@ The Rust engine may replace the TypeScript engine only when all of these hold:
 | 4 | `TR` | Outbox, courier, LAN, crypto, pairing, commands | 153 | 62 | 4 | 15 |
 | 5 | `WDA` | Helper, first half (cc-watchdog.ts 1–2592) | 95 | 44 | 8 | 17 |
 | 6 | `WDB` | Helper, second half (cc-watchdog.ts 2593–end) | 97 | 42 | 25 | 9 |
-| 7 | `AG` | Cursor, Antigravity, Devin, OpenCode, launch, install, packaging | 499 | 331 | 93 | 17 |
-| | | **Total** | **1232** | **658** | **161** | **100** |
+| 7 | `AG` | Cursor, Antigravity, Devin, OpenCode, launch, install, packaging | 499 | 332 | 93 | 17 |
+| | | **Total** | **1232** | **659** | **161** | **100** |
 
 "Rows with no test today" counts rows whose `Existing tests` cell contains `NONE` (some name a partial test beside it).
 
@@ -2739,7 +2739,7 @@ Test name shorthand (all in `src/core/nomo-ai.test.ts` unless a file is named):
 | ID | Job (what it does; include the guard/trap and constants) | TS source | Existing tests | Behaviour case(s) | Rust |
 |---|---|---|---|---|---|
 | AG-149 | `cursorAdapter` (used by REBUILD paths: watchdog corrective done/heartbeat, LAN rollup): kind `cursor`; `detectInterrupt` always false; `sessionsDir` = `<cursorHome>/projects`, `sessionMatch` `.jsonl` (status-cmd hooks-not-firing check only); `hookStampPath` = last-hook-cursor; `hooksNotFiringHint` = "  run `bunx nomo-ai --cursor` again, then restart Cursor (Settings → Hooks shows what it loaded)"; `titleRepair` due when `lastEvent==="done"` and `now - ts < CURSOR_TITLE_REPAIR_MS` (120_000), resolve = cursorChatTitle; `toolDetail {}`; `blobAgentFields {agent:"cursor"}`; NO locateTuiPid / approval / discoverLive / allowMode / interrupt; NOT in `allAdapters`. | src/core/adapter.ts:2678-2716 | src/core/cursor.test.ts › cursorAdapter › is what adapterFor returns, and stamps agent:cursor into rebuilt blobs; Cursor's own chat title › the watchdog only looks at a row that finished moments ago; › the watchdog: a name that lands after the stop → ONE title frame… | UNIT-ONLY: adapter table; watchdog behaviour belongs to the watchdog slice | ☐ |
-| AG-150 | `cursorHome()` = `$CURSOR_CONFIG_DIR` when set and non-empty, else `$HOME/.cursor`. `CURSOR_HOOK_MARKER = "cursor-status.mjs"` (status-cmd "installed" test is a substring search of hooks.json for it). | src/core/shared.ts:627-637 | src/core/cursor.test.ts › status — the Cursor row › (all three) | BS-AG-154 | ☐ |
+| AG-150 | `cursorHome()` = `$CURSOR_CONFIG_DIR` when set and non-empty, else `$HOME/.cursor`. `CURSOR_HOOK_MARKER = "cursor-status.mjs"` (status-cmd "installed" test is a substring search of hooks.json for it). (M1: the case cell used to cite BS-AG-154, an installer-uninstall case that never reads `cursorHome()`; BS-AG-332 was added for this row.) | src/core/shared.ts:627-637 | src/core/cursor.test.ts › status — the Cursor row › (all three) | BS-AG-332 | ☐ |
 
 #### AG: Installer: arguments, paths, preflight (plugin/scripts/cursor-install.mjs)
 
@@ -3787,6 +3787,7 @@ Harness terms. OC1 = a child process (Node or Bun) with temp HOME (and NOMO_CC_D
 - BS-AG-329 — config without machineName, host named `mac.local` → blob machine `mac` (needs hostname seam).
 - BS-AG-330 — copy `plugin/` to a temp root, set `XDG_CONFIG_HOME` → run `opencode-install.sh` → `plugins/nomo.js` bytes exactly `// nomo-opencode-install — regenerate with <root>/scripts/opencode-install.sh\nexport { default } from "<root>/dist/opencode.js";\n`; six `commands/nomo-*.md` with root substituted and trailing `\n\n<!-- nomo-opencode-install -->\n`; re-run idempotent; foreign `plugins/nomo.js` → exit 1 stderr, `--force` overwrites; legacy `plugin/nomo.js` re-exporting dist/opencode.js removed and empty dir removed; root path containing `$` → exit 1; missing dist/opencode.js → exit 1; unknown arg → exit 2; `--project` → files under `$PWD/.opencode`; a template without `__NOMO_ROOT__` → exit 1.
 - BS-AG-331 — installed command file → run its shell line with `NOMOR` pointing at a root containing a stub `scripts/run.sh` that records argv → run.sh receives `<root>/dist/<entry>.mjs <args>`; without run.sh but with an executable `$HOME/.config/cc-status/hook-shim.sh` → shim receives `<entry> <args>`; neither → prints the "could not find its installed files" line, exit 1.
+- BS-AG-332 — (added in M1 for AG-150) `status-cmd claude` with `~/cur/hooks.json` naming `…/dist/cursor-status.mjs` → `CURSOR_CONFIG_DIR=~/cur`: the Cursor line shows under "Also on this computer"; `CURSOR_CONFIG_DIR=""` or unset: no Cursor line (falls back to `~/.cursor`, empty); the same hooks.json in `~/.cursor` → shown with it unset or empty; a `~/.cursor/hooks.json` without `cursor-status.mjs` → no Cursor line.
 
 ### AG seams
 
