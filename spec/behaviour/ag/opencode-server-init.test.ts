@@ -99,7 +99,7 @@ spec("BS-AG-302", "with no client the reply goes to serverUrl over HTTP; with ne
 
 spec("BS-AG-329", "with no machineName in the config the blob's machine is the hostname without .local (NOMO_TEST_HOSTNAME)", { machineName: null }, async (sb) => {
   const S = "ses_329";
-  await sb.opencode({ mode: "v1", steps: [ev("session.created", { info: { id: S, title: "T" } }), busy(S), { waitCall: "post" }] }, { env: { NOMO_TEST_HOSTNAME: "mac.local" } });
+  await sb.opencode({ mode: "v1", steps: [ev("session.created", { info: { id: S, title: "T" } }), busy(S), { sleep: 300 }] }, { env: { NOMO_TEST_HOSTNAME: "mac.local" } });
   const start = sb.relay.events().find((e) => e.sessionId === S && e.op === "start");
 
   expect(start).toBeDefined();
