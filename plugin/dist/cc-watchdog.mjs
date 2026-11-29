@@ -3,7 +3,7 @@ var __require = /* @__PURE__ */ createRequire(import.meta.url);
 
 // src/entries/cc-watchdog.ts
 import { readdir as readdir14, readFile as readFile14, unlink as unlink9 } from "node:fs/promises";
-import { readFileSync as readFileSync4, statSync as statSync4, unlinkSync } from "node:fs";
+import { readFileSync as readFileSync3, statSync as statSync4, unlinkSync } from "node:fs";
 import { hostname as hostname6 } from "node:os";
 import { basename as basename9 } from "node:path";
 
@@ -9922,8 +9922,9 @@ class CodexRemoteInputBridge {
 
 // src/core/activity.ts
 import { createHash as createHash3, randomUUID } from "node:crypto";
-import { copyFileSync as copyFileSync2, createReadStream, existsSync as existsSync5, mkdtempSync as mkdtempSync2, readdirSync, readFileSync as readFileSync3, rmSync as rmSync2 } from "node:fs";
-import { readdir as readdir10, readFile as readFile10, realpath as realpath2, stat as stat7 } from "node:fs/promises";
+import { copyFileSync as copyFileSync2, createReadStream, existsSync as existsSync5, mkdtempSync as mkdtempSync2, rmSync as rmSync2 } from "node:fs";
+import { lstat as lstat2, readdir as readdir10, readFile as readFile10, realpath as realpath2, stat as stat7 } from "node:fs/promises";
+import { pipeline } from "node:stream";
 import { tmpdir as tmpdir2 } from "node:os";
 import { dirname as dirname2, join as join4 } from "node:path";
 import * as zlib from "node:zlib";
@@ -10484,8 +10485,11 @@ async function scanFile(path, cursor, onLine) {
     entry.offset = 0;
     for (const line of text.split(`
 `))
-      if (line)
-        onLine(line, entry);
+      if (line) {
+        const wait = onLine(line, entry);
+        if (wait)
+          await wait;
+      }
     entry.offset = st.size;
     cursor[path] = entry;
     return st.size;
@@ -10506,8 +10510,11 @@ async function scanFile(path, cursor, onLine) {
     }
     for (const line of buf.subarray(0, nl).toString("utf8").split(`
 `))
-      if (line)
-        onLine(line, entry);
+      if (line) {
+        const wait = onLine(line, entry);
+        if (wait)
+          await wait;
+      }
     consumed += nl + 1;
     carry = buf.subarray(nl + 1);
     await breathe();
@@ -10567,19 +10574,40 @@ async function openReadOnly(path) {
     return null;
   }
 }
-function claudeRoots(env = process.env) {
+var AGENT_MODE_DEPTH = 3;
+async function agentModeRoots(root) {
+  const found = [];
+  const isDir = async (path) => (await lstat2(path).catch(() => null))?.isDirectory() === true;
+  const walk = async (dir, depth) => {
+    if (depth > 0 && await isDir(`${dir}/.claude/projects`) && await isDir(`${dir}/.claude`)) {
+      found.push(`${dir}/.claude/projects`);
+      return;
+    }
+    if (depth === AGENT_MODE_DEPTH)
+      return;
+    let entries;
+    try {
+      entries = await readdir10(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries)
+      if (e.isDirectory() && e.name !== ".claude")
+        await walk(`${dir}/${e.name}`, depth + 1);
+  };
+  await walk(root, 0);
+  return found;
+}
+async function claudeRoots(env = process.env) {
   const home = env.HOME;
   const dirs = [`${home}/.claude`, `${home}/.config/claude`, ...(env.CLAUDE_CONFIG_DIR ?? "").split(",").map((d) => d.trim()).filter(Boolean)].map((d) => `${d.replace(/\/+$/, "")}/projects`);
-  const agentMode = `${home}/Library/Application Support/Claude/local-agent-mode-sessions`;
-  try {
-    for (const n of readdirSync(agentMode, { recursive: true }))
-      if (n.endsWith(".claude/projects"))
-        dirs.push(`${agentMode}/${n}`);
-  } catch {}
-  return [...new Set(dirs)].filter((d) => existsSync5(d));
+  dirs.push(...await agentModeRoots(`${home}/Library/Application Support/Claude/local-agent-mode-sessions`));
+  const unique = [...new Set(dirs)];
+  const present = await Promise.all(unique.map((d) => stat7(d).then(() => true, () => false)));
+  return unique.filter((_, i) => present[i]);
 }
-var defaultRoots = () => ({
-  claude: claudeRoots(),
+var defaultRoots = async () => ({
+  claude: await claudeRoots(),
   codex: codexHome(),
   opencode: `${process.env.XDG_DATA_HOME || `${process.env.HOME}/.local/share`}/opencode/opencode.db`,
   devin: `${process.env.XDG_DATA_HOME || `${process.env.HOME}/.local/share`}/devin/cli/sessions.db`,
@@ -10604,6 +10632,49 @@ async function readClaude(roots, cursor, sink, progress, seen) {
     }
   }
 }
+var FORK_PARENT_MAX_BYTES = 268435456;
+async function readForkKeys(path, maxBytes = FORK_PARENT_MAX_BYTES) {
+  const zst = path.endsWith(".zst");
+  if (zst && typeof zlib.createZstdDecompress !== "function")
+    return null;
+  const source = createReadStream(path);
+  const stream = zst ? pipeline(source, zlib.createZstdDecompress(), () => {}) : source;
+  const keys = new Set;
+  const take = (line) => {
+    if (!line.includes('"token_count"'))
+      return;
+    try {
+      const o = JSON.parse(line);
+      if (o?.payload?.type === "token_count" && o.payload.info)
+        keys.add(codexTokenKey(o.payload.info));
+    } catch {}
+  };
+  let total = 0;
+  let carry = Buffer.alloc(0);
+  try {
+    for await (const chunk of stream) {
+      total += chunk.length;
+      if (total > maxBytes)
+        return null;
+      const buf = carry.length ? Buffer.concat([carry, chunk]) : chunk;
+      const nl = buf.lastIndexOf(10);
+      if (nl < 0) {
+        carry = buf;
+        continue;
+      }
+      for (const line of buf.subarray(0, nl).toString("utf8").split(`
+`))
+        take(line);
+      carry = buf.subarray(nl + 1);
+    }
+    take(carry.toString("utf8"));
+    return keys;
+  } catch {
+    return null;
+  } finally {
+    source.destroy();
+  }
+}
 var UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl(\.zst)?$/;
 async function readCodex(home, cursor, sink, progress, seen, sinceMs, days) {
   const readable = (n) => /rollout-.*\.jsonl$/.test(n) || hasZstd && /rollout-.*\.jsonl\.zst$/.test(n);
@@ -10615,42 +10686,27 @@ async function readCodex(home, cursor, sink, progress, seen, sinceMs, days) {
       byId.set(id, f);
   }
   const parents = new Map;
-  const forkKeys = (id) => {
-    if (!parents.has(id)) {
-      let keys = null;
-      const f = byId.get(id);
-      try {
-        if (f) {
-          const raw = readFileSync3(f);
-          const text = f.endsWith(".zst") ? zlib.zstdDecompressSync(raw).toString("utf8") : raw.toString("utf8");
-          keys = new Set;
-          for (const line of text.split(`
-`)) {
-            if (!line.includes('"token_count"'))
-              continue;
-            try {
-              const o = JSON.parse(line);
-              if (o?.payload?.type === "token_count" && o.payload.info)
-                keys.add(codexTokenKey(o.payload.info));
-            } catch {}
-          }
-        }
-      } catch {
-        keys = null;
-      }
-      parents.set(id, keys);
-    }
-    return parents.get(id);
+  const loadParent = async (id) => {
+    if (parents.has(id))
+      return;
+    const f = byId.get(id);
+    parents.set(id, f ? await readForkKeys(f) : null);
   };
+  const forkKeys = (id) => parents.get(id) ?? null;
   for (const f of files) {
     seen.add(f);
     const sid = f.match(UUID_RE)?.[1] ?? f;
     try {
+      const known = cursor[f]?.cx?.fork;
+      if (known)
+        await loadParent(known);
       await progress(await scanFile(f, cursor, (line, e) => {
         e.cx ??= { sid };
         const ev = parseCodexLine(line, e.cx, forkKeys);
         if (ev)
           sink(ev);
+        if (e.cx.fork && !parents.has(e.cx.fork))
+          return loadParent(e.cx.fork);
       }));
     } catch {}
   }
@@ -10836,7 +10892,7 @@ async function runActivityCycle(deps = {}) {
   };
   const scan = deps.scan !== false;
   if (scan) {
-    await scanAll(state, cursor, deps.roots ?? defaultRoots(), now(), save);
+    await scanAll(state, cursor, deps.roots ?? await defaultRoots(), now(), save);
     freeze(state, now());
   }
   const mid = await loadMachineId(deps.midPath ?? `${dirname2(daysPath)}/machine-id`).catch(() => {
@@ -11052,7 +11108,7 @@ import { basename as basename8, dirname as dirname3, join as join5 } from "node:
 // src/core/session-lock.ts
 import { createHash as createHash4, randomBytes as randomBytes2 } from "node:crypto";
 import { constants as fsConstants3 } from "node:fs";
-import { link, lstat as lstat2, mkdir as mkdir3, open as open3, readdir as readdir12, readFile as readFile12, rename as rename3, unlink as unlink7, writeFile as writeFile2 } from "node:fs/promises";
+import { link, lstat as lstat3, mkdir as mkdir3, open as open3, readdir as readdir12, readFile as readFile12, rename as rename3, unlink as unlink7, writeFile as writeFile2 } from "node:fs/promises";
 var LOCK_NAME = /^[0-9a-f]{24}\.lock$/;
 var LEFTOVER_NAME = /^[0-9a-f]{24}\.lock\.\d+\.[0-9a-f]{16}(?:\.tmp|\.\d+\.broken)$/;
 var READ_NO_FOLLOW = fsConstants3.O_RDONLY | (fsConstants3.O_NOFOLLOW ?? 0) | (fsConstants3.O_NONBLOCK ?? 0);
@@ -11189,7 +11245,7 @@ function createSessionLocks(lockDir, deps) {
         else
           await breakLock(path, lock.text, `${token}.${breaks++}`);
       } else if (LEFTOVER_NAME.test(name)) {
-        const st = await lstat2(path).catch(() => {
+        const st = await lstat3(path).catch(() => {
           return;
         });
         if (st && Date.now() - st.mtimeMs > OUTBOX_TMP_MAX_MS)
@@ -14137,7 +14193,7 @@ function createBridgeSupervisor(deps = {}) {
 async function claimSingleInstance() {
   const build = watchdogBuildStamp();
   try {
-    const holder = parseWatchdogPidfile(readFileSync4(WATCHDOG_PID_PATH, "utf8"));
+    const holder = parseWatchdogPidfile(readFileSync3(WATCHDOG_PID_PATH, "utf8"));
     if (holder && holder.pid !== process.pid && watchdogHolderIsLive(holder.pid) && (holder.version === PLUGIN_VERSION && !watchdogBuildDiffers(holder.build, build) || holder.version !== undefined && watchdogVersionOutranks(holder.version, PLUGIN_VERSION))) {
       return false;
     }
@@ -14148,7 +14204,7 @@ async function claimSingleInstance() {
 function isRightfulWatchdogOwner(deps = {}) {
   try {
     const pidPath = deps.pidPath ?? WATCHDOG_PID_PATH;
-    const holder = parseWatchdogPidfile((deps.readPidfile ?? (() => readFileSync4(pidPath, "utf8")))());
+    const holder = parseWatchdogPidfile((deps.readPidfile ?? (() => readFileSync3(pidPath, "utf8")))());
     return holder?.pid === (deps.pid ?? process.pid) && holder.version === (deps.version ?? PLUGIN_VERSION);
   } catch {
     return false;
@@ -14168,7 +14224,7 @@ function successorHoldsPidfile(deps = {}) {
 }
 function releaseSingleInstance() {
   try {
-    const holder = parseWatchdogPidfile(readFileSync4(WATCHDOG_PID_PATH, "utf8"));
+    const holder = parseWatchdogPidfile(readFileSync3(WATCHDOG_PID_PATH, "utf8"));
     if (holder && holder.pid === process.pid)
       unlinkSync(WATCHDOG_PID_PATH);
   } catch {}

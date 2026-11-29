@@ -8,8 +8,9 @@ import { basename as basename2, dirname as dirname3 } from "node:path";
 
 // src/core/activity.ts
 import { createHash as createHash2, randomUUID } from "node:crypto";
-import { copyFileSync, createReadStream, existsSync as existsSync2, mkdtempSync, readdirSync, readFileSync as readFileSync2, rmSync } from "node:fs";
-import { readdir as readdir3, readFile as readFile2, realpath, stat as stat3 } from "node:fs/promises";
+import { copyFileSync, createReadStream, existsSync as existsSync2, mkdtempSync, rmSync } from "node:fs";
+import { lstat, readdir as readdir3, readFile as readFile2, realpath, stat as stat3 } from "node:fs/promises";
+import { pipeline } from "node:stream";
 import { tmpdir } from "node:os";
 import { dirname as dirname2, join as join2 } from "node:path";
 import * as zlib from "node:zlib";
@@ -1777,8 +1778,11 @@ async function scanFile(path, cursor, onLine) {
     entry.offset = 0;
     for (const line of text.split(`
 `))
-      if (line)
-        onLine(line, entry);
+      if (line) {
+        const wait = onLine(line, entry);
+        if (wait)
+          await wait;
+      }
     entry.offset = st.size;
     cursor[path] = entry;
     return st.size;
@@ -1799,8 +1803,11 @@ async function scanFile(path, cursor, onLine) {
     }
     for (const line of buf.subarray(0, nl).toString("utf8").split(`
 `))
-      if (line)
-        onLine(line, entry);
+      if (line) {
+        const wait = onLine(line, entry);
+        if (wait)
+          await wait;
+      }
     consumed += nl + 1;
     carry = buf.subarray(nl + 1);
     await breathe();
@@ -1860,19 +1867,40 @@ async function openReadOnly(path) {
     return null;
   }
 }
-function claudeRoots(env = process.env) {
+var AGENT_MODE_DEPTH = 3;
+async function agentModeRoots(root) {
+  const found = [];
+  const isDir = async (path) => (await lstat(path).catch(() => null))?.isDirectory() === true;
+  const walk = async (dir, depth) => {
+    if (depth > 0 && await isDir(`${dir}/.claude/projects`) && await isDir(`${dir}/.claude`)) {
+      found.push(`${dir}/.claude/projects`);
+      return;
+    }
+    if (depth === AGENT_MODE_DEPTH)
+      return;
+    let entries;
+    try {
+      entries = await readdir3(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries)
+      if (e.isDirectory() && e.name !== ".claude")
+        await walk(`${dir}/${e.name}`, depth + 1);
+  };
+  await walk(root, 0);
+  return found;
+}
+async function claudeRoots(env = process.env) {
   const home = env.HOME;
   const dirs = [`${home}/.claude`, `${home}/.config/claude`, ...(env.CLAUDE_CONFIG_DIR ?? "").split(",").map((d) => d.trim()).filter(Boolean)].map((d) => `${d.replace(/\/+$/, "")}/projects`);
-  const agentMode = `${home}/Library/Application Support/Claude/local-agent-mode-sessions`;
-  try {
-    for (const n of readdirSync(agentMode, { recursive: true }))
-      if (n.endsWith(".claude/projects"))
-        dirs.push(`${agentMode}/${n}`);
-  } catch {}
-  return [...new Set(dirs)].filter((d) => existsSync2(d));
+  dirs.push(...await agentModeRoots(`${home}/Library/Application Support/Claude/local-agent-mode-sessions`));
+  const unique = [...new Set(dirs)];
+  const present = await Promise.all(unique.map((d) => stat3(d).then(() => true, () => false)));
+  return unique.filter((_, i) => present[i]);
 }
-var defaultRoots = () => ({
-  claude: claudeRoots(),
+var defaultRoots = async () => ({
+  claude: await claudeRoots(),
   codex: codexHome(),
   opencode: `${process.env.XDG_DATA_HOME || `${process.env.HOME}/.local/share`}/opencode/opencode.db`,
   devin: `${process.env.XDG_DATA_HOME || `${process.env.HOME}/.local/share`}/devin/cli/sessions.db`,
@@ -1897,6 +1925,49 @@ async function readClaude(roots, cursor, sink, progress, seen) {
     }
   }
 }
+var FORK_PARENT_MAX_BYTES = 268435456;
+async function readForkKeys(path, maxBytes = FORK_PARENT_MAX_BYTES) {
+  const zst = path.endsWith(".zst");
+  if (zst && typeof zlib.createZstdDecompress !== "function")
+    return null;
+  const source = createReadStream(path);
+  const stream = zst ? pipeline(source, zlib.createZstdDecompress(), () => {}) : source;
+  const keys = new Set;
+  const take = (line) => {
+    if (!line.includes('"token_count"'))
+      return;
+    try {
+      const o = JSON.parse(line);
+      if (o?.payload?.type === "token_count" && o.payload.info)
+        keys.add(codexTokenKey(o.payload.info));
+    } catch {}
+  };
+  let total = 0;
+  let carry = Buffer.alloc(0);
+  try {
+    for await (const chunk of stream) {
+      total += chunk.length;
+      if (total > maxBytes)
+        return null;
+      const buf = carry.length ? Buffer.concat([carry, chunk]) : chunk;
+      const nl = buf.lastIndexOf(10);
+      if (nl < 0) {
+        carry = buf;
+        continue;
+      }
+      for (const line of buf.subarray(0, nl).toString("utf8").split(`
+`))
+        take(line);
+      carry = buf.subarray(nl + 1);
+    }
+    take(carry.toString("utf8"));
+    return keys;
+  } catch {
+    return null;
+  } finally {
+    source.destroy();
+  }
+}
 var UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl(\.zst)?$/;
 async function readCodex(home, cursor, sink, progress, seen, sinceMs, days) {
   const readable = (n) => /rollout-.*\.jsonl$/.test(n) || hasZstd && /rollout-.*\.jsonl\.zst$/.test(n);
@@ -1908,42 +1979,27 @@ async function readCodex(home, cursor, sink, progress, seen, sinceMs, days) {
       byId.set(id, f);
   }
   const parents = new Map;
-  const forkKeys = (id) => {
-    if (!parents.has(id)) {
-      let keys = null;
-      const f = byId.get(id);
-      try {
-        if (f) {
-          const raw = readFileSync2(f);
-          const text = f.endsWith(".zst") ? zlib.zstdDecompressSync(raw).toString("utf8") : raw.toString("utf8");
-          keys = new Set;
-          for (const line of text.split(`
-`)) {
-            if (!line.includes('"token_count"'))
-              continue;
-            try {
-              const o = JSON.parse(line);
-              if (o?.payload?.type === "token_count" && o.payload.info)
-                keys.add(codexTokenKey(o.payload.info));
-            } catch {}
-          }
-        }
-      } catch {
-        keys = null;
-      }
-      parents.set(id, keys);
-    }
-    return parents.get(id);
+  const loadParent = async (id) => {
+    if (parents.has(id))
+      return;
+    const f = byId.get(id);
+    parents.set(id, f ? await readForkKeys(f) : null);
   };
+  const forkKeys = (id) => parents.get(id) ?? null;
   for (const f of files) {
     seen.add(f);
     const sid = f.match(UUID_RE)?.[1] ?? f;
     try {
+      const known = cursor[f]?.cx?.fork;
+      if (known)
+        await loadParent(known);
       await progress(await scanFile(f, cursor, (line, e) => {
         e.cx ??= { sid };
         const ev = parseCodexLine(line, e.cx, forkKeys);
         if (ev)
           sink(ev);
+        if (e.cx.fork && !parents.has(e.cx.fork))
+          return loadParent(e.cx.fork);
       }));
     } catch {}
   }
@@ -2129,7 +2185,7 @@ async function runActivityCycle(deps = {}) {
   };
   const scan = deps.scan !== false;
   if (scan) {
-    await scanAll(state, cursor, deps.roots ?? defaultRoots(), now(), save);
+    await scanAll(state, cursor, deps.roots ?? await defaultRoots(), now(), save);
     freeze(state, now());
   }
   const mid = await loadMachineId(deps.midPath ?? `${dirname2(daysPath)}/machine-id`).catch(() => {
@@ -2171,12 +2227,12 @@ function startActivityLoop(load = loadConfig, cycle = runActivityCycle) {
 }
 
 // src/core/terminal-command.ts
-import { readFileSync as readFileSync3 } from "node:fs";
+import { readFileSync as readFileSync2 } from "node:fs";
 var SHORT_COMMAND_PATH = `${CC_DIR}/short-command`;
 function terminalCommand(cmd, recordPath = SHORT_COMMAND_PATH) {
   let rec = "";
   try {
-    rec = readFileSync3(recordPath, "utf8").trim();
+    rec = readFileSync2(recordPath, "utf8").trim();
   } catch {}
   if (rec === "1")
     return `nomo ${cmd}`;
@@ -2187,7 +2243,7 @@ function terminalCommand(cmd, recordPath = SHORT_COMMAND_PATH) {
 
 // src/core/outbox.ts
 import { closeSync, constants as fsConstants, fstatSync, openSync, writeSync } from "node:fs";
-import { lstat, mkdir as mkdir2, open as open2, readdir as readdir4, readFile as readFile3, unlink as unlink2 } from "node:fs/promises";
+import { lstat as lstat2, mkdir as mkdir2, open as open2, readdir as readdir4, readFile as readFile3, unlink as unlink2 } from "node:fs/promises";
 var OUTBOX_FRAME_VERSION = 1;
 var OUTBOX_MAX_FILES = 200;
 var OUTBOX_MIN_HELPER_VERSION = "2.5.4";
@@ -2247,7 +2303,7 @@ async function outboxDirProblem(env = {}) {
   const uid = env.uid ?? process.getuid?.();
   const check = async (name, path, mayBeAbsent) => {
     try {
-      const st = await lstat(path);
+      const st = await lstat2(path);
       if (st.isSymbolicLink())
         return `${name}:link`;
       if (!st.isDirectory())
