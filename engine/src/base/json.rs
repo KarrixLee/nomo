@@ -1,1 +1,403 @@
-//! Ordered JSON maps, "omit when absent", patch-in-place helpers. Every JSON written or sealed goes through here.
+//! JSON text exactly as JavaScript's `JSON.stringify`/`JSON.parse` make it, plus the lenient field
+//! readers that mirror `typeof x === "string"` checks. Every JSON the engine writes or seals goes
+//! through [`to_js_json`] (plan 3.2).
+//!
+//! What is the same as plain `serde_json` and was checked, not assumed: keys stay in insertion order
+//! (`preserve_order`), `/` and non-ASCII are written raw, control characters are escaped as `\b \t \n \f
+//! \r` or `\u00xx` with lowercase hex, and a duplicate key keeps its first slot with the last value.
+//! What differs, and is fixed here: number formatting (JS `Number#toString`, not Rust's float format).
+//!
+//! One trap for every caller that edits an open object: `serde_json::Map::remove` SWAPS the last key
+//! into the removed slot under `preserve_order`. Removing a key must use [`remove_key`] (a shift), or a
+//! patched session record silently reorders.
+
+use std::borrow::Cow;
+use std::fmt;
+use std::io;
+
+use serde::Serialize;
+use serde::de::{self, Deserializer, IgnoredAny, Visitor};
+
+/// The open JSON object, used only where a format really is open: a session record's unknown keys and
+/// the blob's caller-supplied extra keys (RUST-STYLE section 3).
+pub type JsonObject = serde_json::Map<String, serde_json::Value>;
+
+/// Why a value could not be written as JSON.
+#[derive(Debug, thiserror::Error)]
+pub enum JsonError {
+    #[error("json: {0}")]
+    Serialize(#[from] serde_json::Error),
+    /// Unreachable in practice (`serde_json` writes only UTF-8); kept as a value, never a panic.
+    #[error("json: serializer produced invalid UTF-8")]
+    NotUtf8,
+}
+
+/// `JSON.stringify(value)`: no whitespace, JS number formatting.
+///
+/// # Errors
+///
+/// Only for a value serde cannot represent as JSON (a map with non-string keys).
+pub fn to_js_json<T: Serialize + ?Sized>(value: &T) -> Result<String, JsonError> {
+    let mut out = Vec::with_capacity(256);
+    let mut ser = serde_json::Serializer::with_formatter(&mut out, JsFormatter);
+    value.serialize(&mut ser)?;
+    String::from_utf8(out).map_err(|_| JsonError::NotUtf8)
+}
+
+/// Parse a JSON object (`JSON.parse` that must yield an object). Anything else, including an array,
+/// reads as "no object", which every TypeScript caller treats as absent.
+pub fn parse_object(text: &str) -> Option<JsonObject> {
+    match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(serde_json::Value::Object(map)) => Some(map),
+        _ => None,
+    }
+}
+
+/// Parse JSON text into a typed struct, but only when the text is an OBJECT. serde's derived structs
+/// also accept an array (fields by position), so `["x"]` would read as `{question:"x"}`, where
+/// TypeScript's `typeof v === "object"` + property access reads it as absent. Every open input (hook
+/// stdin, files on disk) goes through this instead of `serde_json::from_str` directly.
+pub fn from_object_text<'a, T: serde::Deserialize<'a>>(text: &'a str) -> Option<T> {
+    if !text
+        .trim_start_matches([' ', '\t', '\n', '\r'])
+        .starts_with('{')
+    {
+        return None;
+    }
+    serde_json::from_str(text).ok()
+}
+
+/// Insert or replace a key the way `{...obj, key: value}` does: an existing key keeps its slot, a new
+/// key goes last.
+pub fn set_key(obj: &mut JsonObject, key: &str, value: serde_json::Value) {
+    if let Some(slot) = obj.get_mut(key) {
+        *slot = value;
+    } else {
+        obj.insert(key.to_owned(), value);
+    }
+}
+
+/// Remove a key and keep every other key in place (what `{...obj, key: undefined}` serialises to).
+pub fn remove_key(obj: &mut JsonObject, key: &str) -> Option<serde_json::Value> {
+    obj.shift_remove(key)
+}
+
+/// The largest integer a JavaScript number holds exactly (`Number.MAX_SAFE_INTEGER`).
+const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+
+/// `serde_json`'s compact output with JavaScript number formatting.
+struct JsFormatter;
+
+impl serde_json::ser::Formatter for JsFormatter {
+    fn write_f64<W: ?Sized + io::Write>(&mut self, writer: &mut W, value: f64) -> io::Result<()> {
+        writer.write_all(js_number_text(value).as_bytes())
+    }
+
+    fn write_f32<W: ?Sized + io::Write>(&mut self, writer: &mut W, value: f32) -> io::Result<()> {
+        writer.write_all(js_number_text(f64::from(value)).as_bytes())
+    }
+
+    // An integer outside the safe range was a double in the TypeScript engine (`JSON.parse` rounds it),
+    // so it is written the way that double prints, never more exactly than TypeScript could.
+    fn write_u64<W: ?Sized + io::Write>(&mut self, writer: &mut W, value: u64) -> io::Result<()> {
+        if value <= MAX_SAFE_INTEGER {
+            writer.write_all(value.to_string().as_bytes())
+        } else {
+            writer.write_all(js_number_text(u64_as_f64(value)).as_bytes())
+        }
+    }
+
+    fn write_i64<W: ?Sized + io::Write>(&mut self, writer: &mut W, value: i64) -> io::Result<()> {
+        if value.unsigned_abs() <= MAX_SAFE_INTEGER {
+            writer.write_all(value.to_string().as_bytes())
+        } else {
+            let magnitude = js_number_text(u64_as_f64(value.unsigned_abs()));
+            let sign = if value < 0 { "-" } else { "" };
+            writer.write_all(format!("{sign}{magnitude}").as_bytes())
+        }
+    }
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "deliberate: this reproduces the rounding a JavaScript number (an f64) applies to an integer above 2^53"
+)]
+fn u64_as_f64(value: u64) -> f64 {
+    value as f64
+}
+
+/// ECMAScript `Number::toString(x)` (ECMA-262 6.1.6.1.20), as `JSON.stringify` prints a number.
+///
+/// Rust's `{:e}` gives the same shortest round-trip digits JS uses; only the layout differs (JS writes
+/// `1e+21`, `1.5`, `100`, `1e-7`, and `0` for negative zero). Non-finite values print `null`, as in JSON.
+pub fn js_number_text(x: f64) -> String {
+    if !x.is_finite() {
+        return "null".to_owned();
+    }
+    if x == 0.0 {
+        return "0".to_owned();
+    }
+    let sign = if x < 0.0 { "-" } else { "" };
+    let sci = format!("{:e}", x.abs());
+    let (mantissa, exponent) = sci.split_once('e').unwrap_or((sci.as_str(), "0"));
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let k = i32::try_from(digits.len()).unwrap_or(i32::MAX);
+    let n = exponent + 1; // the position of the decimal point relative to the digits
+    let body = if k <= n && n <= 21 {
+        format!(
+            "{digits}{}",
+            "0".repeat(usize::try_from(n - k).unwrap_or(0))
+        )
+    } else if 0 < n && n <= 21 {
+        let split = usize::try_from(n).unwrap_or(0);
+        let (int, frac) = digits.split_at(split.min(digits.len()));
+        format!("{int}.{frac}")
+    } else if -6 < n && n <= 0 {
+        format!("0.{}{digits}", "0".repeat(usize::try_from(-n).unwrap_or(0)))
+    } else {
+        let e = n - 1;
+        let exp_sign = if e >= 0 { '+' } else { '-' };
+        let (first, rest) = digits.split_at(1.min(digits.len()));
+        if rest.is_empty() {
+            format!("{first}e{exp_sign}{}", e.unsigned_abs())
+        } else {
+            format!("{first}.{rest}e{exp_sign}{}", e.unsigned_abs())
+        }
+    };
+    format!("{sign}{body}")
+}
+
+/// A field read the way TypeScript reads it with `typeof v === "string" ? v : undefined`: any JSON value
+/// is accepted, and only a string is kept. A typed field would instead reject the whole document when
+/// one optional field has the wrong type, which TypeScript never does. Borrowed from the input when the
+/// string has no escapes.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct LenientStr<'a>(pub Option<Cow<'a, str>>);
+
+impl LenientStr<'_> {
+    /// The string, if the field held one.
+    pub fn get(&self) -> Option<&str> {
+        self.0.as_deref()
+    }
+
+    /// The string when it is non-empty (`typeof v === "string" && v.length > 0`), the most common test.
+    pub fn non_empty(&self) -> Option<&str> {
+        self.get().filter(|s| !s.is_empty())
+    }
+}
+
+impl<'de: 'a, 'a> de::Deserialize<'de> for LenientStr<'a> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer
+            .deserialize_any(LenientVisitor::<StrKind>::default())
+            .map(LenientStr)
+    }
+}
+
+/// `typeof v === "number"` (and finite, which every parsed JSON number is): any JSON value accepted.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct LenientNumber(pub Option<f64>);
+
+impl<'de> de::Deserialize<'de> for LenientNumber {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer
+            .deserialize_any(LenientVisitor::<NumberKind>::default())
+            .map(LenientNumber)
+    }
+}
+
+/// `v === true`: any JSON value accepted, only the literal `true` counts.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct LenientTrue(pub bool);
+
+impl<'de> de::Deserialize<'de> for LenientTrue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer
+            .deserialize_any(LenientVisitor::<BoolKind>::default())
+            .map(|b| LenientTrue(b == Some(true)))
+    }
+}
+
+/// Which JSON type a [`LenientVisitor`] keeps; every other type is consumed and dropped.
+trait Kind<'de> {
+    type Out;
+    fn from_str_borrowed(_: &'de str) -> Option<Self::Out> {
+        None
+    }
+    fn from_str_owned(_: &str) -> Option<Self::Out> {
+        None
+    }
+    fn from_f64(_: f64) -> Option<Self::Out> {
+        None
+    }
+    fn from_bool(_: bool) -> Option<Self::Out> {
+        None
+    }
+}
+
+#[derive(Debug, Default)]
+struct StrKind;
+#[derive(Debug, Default)]
+struct NumberKind;
+#[derive(Debug, Default)]
+struct BoolKind;
+
+impl<'de> Kind<'de> for StrKind {
+    type Out = Cow<'de, str>;
+    fn from_str_borrowed(s: &'de str) -> Option<Self::Out> {
+        Some(Cow::Borrowed(s))
+    }
+    fn from_str_owned(s: &str) -> Option<Self::Out> {
+        Some(Cow::Owned(s.to_owned()))
+    }
+}
+
+impl Kind<'_> for NumberKind {
+    type Out = f64;
+    fn from_f64(v: f64) -> Option<f64> {
+        Some(v)
+    }
+}
+
+impl Kind<'_> for BoolKind {
+    type Out = bool;
+    fn from_bool(v: bool) -> Option<bool> {
+        Some(v)
+    }
+}
+
+struct LenientVisitor<K>(std::marker::PhantomData<K>);
+
+impl<K> Default for LenientVisitor<K> {
+    fn default() -> Self {
+        Self(std::marker::PhantomData)
+    }
+}
+
+impl<'de, K: Kind<'de>> Visitor<'de> for LenientVisitor<K> {
+    type Value = Option<K::Out>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("any JSON value")
+    }
+    fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
+        Ok(K::from_str_borrowed(v))
+    }
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+        Ok(K::from_str_owned(v))
+    }
+    fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
+        Ok(K::from_bool(v))
+    }
+    fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
+        Ok(K::from_f64(v))
+    }
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a JSON integer read where TypeScript reads a number: JS holds it as an f64 too"
+    )]
+    fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+        Ok(K::from_f64(v as f64))
+    }
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a JSON integer read where TypeScript reads a number: JS holds it as an f64 too"
+    )]
+    fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+        Ok(K::from_f64(v as f64))
+    }
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        while seq.next_element::<IgnoredAny>()?.is_some() {}
+        Ok(None)
+    }
+    fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+        Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_print_like_javascript() {
+        for (x, js) in [
+            (0.0, "0"),
+            (-0.0, "0"),
+            (1.5, "1.5"),
+            (100.0, "100"),
+            (1e21, "1e+21"),
+            (1e20, "100000000000000000000"),
+            (1e-7, "1e-7"),
+            (1e-6, "0.000001"),
+            (0.1 + 0.2, "0.30000000000000004"),
+            (123_456_789_012_345_680_000.0, "123456789012345680000"),
+            (1.234_5e25, "1.2345e+25"),
+            (-2.5e-8, "-2.5e-8"),
+            (5e-324, "5e-324"),
+            (f64::MAX, "1.7976931348623157e+308"),
+            (f64::NAN, "null"),
+        ] {
+            assert_eq!(js_number_text(x), js, "{x:e}");
+        }
+    }
+
+    #[test]
+    fn unsafe_integers_round_like_a_double() {
+        let v: serde_json::Value =
+            serde_json::from_str("[12345678901234567890,-9007199254740993,9007199254740991]")
+                .unwrap_or_default();
+        assert_eq!(
+            to_js_json(&v).unwrap_or_default(),
+            "[12345678901234567000,-9007199254740992,9007199254740991]"
+        );
+    }
+
+    #[test]
+    fn remove_key_keeps_order_where_map_remove_would_not() {
+        let mut obj = parse_object(r#"{"a":1,"b":2,"c":3,"d":4}"#).unwrap_or_default();
+        remove_key(&mut obj, "b");
+        set_key(&mut obj, "a", serde_json::Value::from(9));
+        set_key(&mut obj, "e", serde_json::Value::from(5));
+        assert_eq!(
+            to_js_json(&obj).unwrap_or_default(),
+            r#"{"a":9,"c":3,"d":4,"e":5}"#
+        );
+    }
+
+    #[test]
+    fn lenient_fields_keep_only_their_type() {
+        #[derive(serde::Deserialize)]
+        struct Probe<'a> {
+            #[serde(default, borrow)]
+            s: LenientStr<'a>,
+            #[serde(default)]
+            n: LenientNumber,
+            #[serde(default)]
+            t: LenientTrue,
+        }
+        let p: Probe<'_> =
+            serde_json::from_str(r#"{"s":{"x":[1]},"n":"3","t":1}"#).unwrap_or(Probe {
+                s: LenientStr(Some(Cow::Borrowed("unparsed"))),
+                n: LenientNumber(None),
+                t: LenientTrue(true),
+            });
+        assert_eq!((p.s.get(), p.n.0, p.t.0), (None, None, false));
+        let p: Probe<'_> =
+            serde_json::from_str(r#"{"s":"plain","n":7,"t":true}"#).unwrap_or(Probe {
+                s: LenientStr(None),
+                n: LenientNumber(None),
+                t: LenientTrue(false),
+            });
+        assert!(matches!(p.s.0, Some(Cow::Borrowed("plain"))));
+        assert_eq!((p.n.0, p.t.0), (Some(7.0), true));
+    }
+}
