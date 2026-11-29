@@ -477,6 +477,47 @@ mod tests {
     }
 
     #[test]
+    fn debug_of_configs_never_shows_a_secret() {
+        let r = rows("m2-config.json")
+            .into_iter()
+            .find(|r| str_at(r, "/name") == "parsePendingConfig full")
+            .unwrap();
+        let pending = parse_pending_config(str_at(&r, "/input/raw")).unwrap();
+        let shown = format!("{pending:?}");
+        let expected = &r["expected"]["pending"];
+        for field in ["qrSecretHex", "codeIkmHex", "pcEphPrivHex"] {
+            let hex_text = expected[field].as_str().unwrap();
+            let bytes = crate::crypto::from_hex(hex_text).unwrap();
+            assert!(!shown.contains(hex_text), "{field} leaked as hex: {shown}");
+            assert!(
+                !shown.contains(&format!("{:?}", &bytes[..4])),
+                "{field} leaked as bytes: {shown}"
+            );
+            assert!(
+                !shown.contains(&format!("{}, {}, {}", bytes[0], bytes[1], bytes[2])),
+                "{field} leaked: {shown}"
+            );
+        }
+        assert!(!shown.contains("\"s\""), "pcSecret leaked: {shown}");
+        let config = parse_config(
+            &completed_config_json(
+                "u",
+                &PairingId::parse("00112233445566778899aabbccddeeff").unwrap(),
+                &PcSecret::new("pc-secret-x"),
+                &SymmetricKey::from_array([0xab; 32]),
+                None,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let shown = format!("{config:?}");
+        assert!(
+            !shown.contains("pc-secret-x") && !shown.contains("171, 171"),
+            "{shown}"
+        );
+    }
+
+    #[test]
     fn pairing_ids_are_32_lowercase_hex() {
         assert!(PairingId::parse("0123456789abcdef0123456789abcdef").is_some());
         for bad in [
