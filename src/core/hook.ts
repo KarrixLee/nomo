@@ -8,7 +8,7 @@
 // entries" split; codex-status.ts imports THIS, not cc-status.ts).
 //
 // Reads the hook JSON from stdin, plans a v2 envelope (op + prio + an E2E-encrypted blob), and hands it
-// to the Worker, which is a BLIND relay: it never sees plaintext. Since NOM-220 the hand-over is the
+// to the Worker, which is a BLIND relay: it never sees plaintext. The hand-over is the
 // OUTBOX (core/outbox.ts): the envelope is written to a local file the watchdog's courier uploads, and
 // the hook exits without waiting on the network; only when no suitable helper is confirmed does it upload
 // directly, as before. Contract with the agent: exit 0 no matter what, give up on a direct upload after
@@ -578,13 +578,13 @@ export async function trackSessionAt(
   pendingPlanPicker: boolean = false, pid: number = process.ppid, origin?: SessionOrigin,
   planPickerVerificationPending: boolean = false, dbg?: string, attentionKind?: "userInput",
   planFull?: string, awaitingPrompt: boolean = false,
-  /** APPEND-LAST (NOM-220). The `ts` of the envelope this record goes with — see SessionRecord.lastEnvTs. */
+  /** APPEND-LAST. The `ts` of the envelope this record goes with — see SessionRecord.lastEnvTs. */
   lastEnvTs?: number,
 ): Promise<void> {
   try {
     const path = `${sessionsDir}/${sessionId}.json`;
     // A caller that does not stamp an envelope ts itself (the Codex notify backstop, the OpenCode plugin)
-    // must not wipe the one the hooks keep (NOM-220): carry the record's value through.
+    // must not wipe the one the hooks keep: carry the record's value through.
     if (lastEnvTs === undefined && op !== "end") lastEnvTs = (await readRecord(sessionId, sessionsDir))?.lastEnvTs;
     if (op === "end") {
       await unlink(path).catch(() => {}); // clean exit → no watchdog reaping needed
@@ -686,7 +686,7 @@ export async function trackSessionAt(
       // runHook), so every other hook's whole-record rewrite drops the key and the watchdog's short
       // awaiting-prompt reap can never fire on a session that has taken a turn.
       ...(awaitingPrompt ? { awaitingPrompt: true } : {}),
-      // APPENDED LAST (NOM-220): the ts the next hook must stay above (see nextEnvelopeTs).
+      // APPENDED LAST: the ts the next hook must stay above (see nextEnvelopeTs).
       ...(typeof lastEnvTs === "number" && Number.isFinite(lastEnvTs) ? { lastEnvTs } : {}),
     };
     // Owner-only (0600): the record carries hostname, cwd basename, the session pid, and the ABSOLUTE
@@ -715,8 +715,8 @@ export async function trackSession(
   );
 }
 
-// markDoneDeliveredAt / markDoneDelivered / markUpdatePendingAt / traceSendFailure moved to outbox.ts
-// (NOM-220) — the courier needs them and must not import this module. Re-exported for every importer.
+// markDoneDeliveredAt / markDoneDelivered / markUpdatePendingAt / traceSendFailure live in outbox.ts:
+// the courier needs them and must not import this module. Re-exported for every importer.
 export { markDoneDelivered, markDoneDeliveredAt, markUpdatePendingAt, traceSendFailure } from "./outbox";
 
 /** Reconcile a provisional discovery (see cc-watchdog's discovery step): a real hook has now fired for
@@ -793,7 +793,7 @@ async function readTrackedSessions(): Promise<TrackedSessionLite[]> {
  *  unlink its local record because Claude never emits SessionEnd for that id. The unlink is deliberate
  *  even when the end is not delivered: leaving a same-live-pid record makes the watchdog believe the
  *  predecessor is healthy forever, while the worker's bounded eviction remains the network-failure
- *  backstop. NOM-220: the end goes through the outbox like any other hook frame (the courier keeps a
+ *  backstop. The end goes through the outbox like any other hook frame (the courier keeps a
  *  failed end and retries it), or directly when the helper cannot take it. */
 async function retireLineageSession(
   config: Config,
@@ -1345,7 +1345,7 @@ export async function runHook(agent: AgentKind): Promise<void> {
         reason: "hook op:end",
       });
     }
-    // Hand the frame over (NOM-220): into the outbox for the watchdog's courier when a live helper that
+    // Hand the frame over: into the outbox for the watchdog's courier when a live helper that
     // can drain it is confirmed — the hook then exits without touching the network — or uploaded directly
     // exactly as before (2 s, same bookkeeping: deliverHookFrame) when it is not. A free pairing sends
     // nothing either way, and a done is settled.

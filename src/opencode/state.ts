@@ -685,8 +685,8 @@ function frame(
  *  hooks + watchdog already own that lifecycle. Silence on every failure is the contract. */
 export async function postOcEvent(config: Config, envelope: Record<string, unknown>): Promise<boolean> {
   // Free pairing (2.5.0): the resident OpenCode plugin posts through here (Cursor, Antigravity and Devin
-  // moved to core/outbox.ts's sendHookFrame in NOM-220). Nothing is owed
-  // to a relay that refuses session events, so report it settled and send nothing.
+  // use core/outbox.ts's sendHookFrame). Nothing is owed to a relay that refuses session events, so
+  // report it settled and send nothing.
   if (await isFreeMode()) return true;
   try {
     const res = await fetch(`${config.url}/v1/cc/event`, {

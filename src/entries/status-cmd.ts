@@ -569,7 +569,7 @@ export async function statusCmd(deps: StatusDeps = {}): Promise<number> {
       // marker absent → never
     }
     print(row("Delivery", `${lastSend} · ${watchdog}`));
-    // The hook outbox (NOM-220): hooks write their event to a local file and the watchdog uploads it, so
+    // The hook outbox: hooks write their event to a local file and the watchdog uploads it, so
     // the agent never waits on the network. Off only by the `no-outbox` kill switch (or NOMO_OUTBOX=0).
     // Frames waiting with no watchdog running are delivered by the next one.
     const outbox = await outboxStatus({ dir: dirname(configPath), now });

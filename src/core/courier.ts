@@ -1,4 +1,4 @@
-// courier — the watchdog side of NOM-220: it drains the hook outbox (core/outbox.ts).
+// courier — the watchdog side of the hook outbox (core/outbox.ts): it uploads what the hooks leave there.
 //
 // The hook writes one file per update into `<CC_DIR>/outbox/` and exits. The courier, living inside the
 // long-running watchdog, notices the file (fs.watch on the folder, ~25 ms; the watchdog's 5 s sweep reads
@@ -19,24 +19,20 @@
 //
 // FAILURES go to the EXISTING nets — there is no second retry system. Each file is tried once and deleted:
 // a failed start/update has become `updatePending` inside deliverHookFrame (correctPendingUpdate re-sends
-// it), a failed done keeps its `donePending` (correctPendingDone). The one exception the owner approved:
-// a failed `end` — the only frame with no net, because its session file is already gone — is kept (renamed
-// `.held.json`) and retried on the watchdog's shared back-off clock for at most an hour.
+// it), a failed done keeps its `donePending` (correctPendingDone). The one exception: a failed `end` — the
+// only frame with no net, because its session file is already gone — is kept (renamed `.held.json`) and
+// retried on the watchdog's shared back-off clock for at most an hour.
 //
 // The watchdog's correctPendingDone / correctPendingUpdate ask `owns(sessionId)` and stand down while a
 // frame of that session is waiting or on its way, so the nets never race the courier.
 //
-// TWO COURIERS, ONE OUTBOX (NOM-220 follow-up). An idle-exiting watchdog hands its pidfile back and then
-// drains; a hook can spawn the successor meanwhile, so for a moment two couriers (two processes, each with
-// its own in-flight set) read the same folder. The guarantee is a SESSION LOCK: a courier sends a frame of
-// a session only while it holds `<dir>/outbox-locks/<hash(sessionId)>.lock`, created exclusively (a hard link
-// of a fully written temp file) and released when its last frame of that session is done. Every frame file is deleted BEFORE the lock
-// is released, and a courier that just took the lock re-checks that its file still exists — so no file is
-// ever sent twice, and every send of one session comes from the single courier that knows all of that
-// session's frames on their way (rules 3–5 hold across processes). A lock whose owner pid is dead, or
-// that has not been refreshed for LOCK_STALE_MS (each send start refreshes it; a send takes ≤ 5 s), is
-// taken over. owns() also answers true for a session another live courier holds, so this process's nets
-// and its reap stand down for it too.
+// TWO COURIERS, ONE OUTBOX. Around an idle exit two watchdogs can run for a moment, each with its own
+// in-flight set (core/session-lock.ts). A courier sends a session's frames only while it holds that
+// session's lock, deletes every frame file BEFORE releasing it, and re-checks that its file still exists
+// right after taking it — so no file is sent twice, and every send of one session comes from the one
+// courier that knows all of that session's frames on their way (rules 3–5 hold across processes). owns()
+// also answers true for a session another live courier holds, so this process's nets and reap stand down
+// for it too.
 //
 // PORTABILITY: bun AND node >= 18 — node:fs only.
 
@@ -94,6 +90,17 @@ function compareKey(a: { ts: number; writtenAt: number; name: string }, b: { ts:
 
 const keyOf = (e: PlanEntry) => ({ ts: tsOf(e), writtenAt: e.writtenAt, name: e.name });
 
+/** May a session's next frame start now, given what of that session is already on its way? */
+function mayStart(next: PlanEntry, flying: InFlight[], retryAllowed: boolean): boolean {
+  if (next.held && !retryAllowed) return false; // a held end waits for the shared back-off clock
+  if (flying.length === 0) return true;
+  // Rule 3 says wait; rule 4 lets an important frame past a plain one. Never past an important one
+  // (rule 5), and never a blob-less end: that is the relay's hard delete, and a plain frame landing
+  // after it would find no row, look fresh, and recreate it.
+  const hardEnd = next.frame!.op === "end" && typeof next.frame!.body.blob !== "string";
+  return isImportant(next.frame!) && !hardEnd && !flying.some((f) => f.important);
+}
+
 /** Decide, for one look at the folder, which frames to start and which to delete unsent. Pure: files and
  *  the in-flight set in, "send" and "drop" lists out. `retryAllowed` is the shared back-off clock's
  *  answer for a held `end`. */
@@ -149,13 +156,7 @@ export function planOutbox(input: {
     }
     const plain = kept.filter((e) => !e.held).length;
     const next = kept[0];
-    // Rule 5: nothing overtakes an important frame on its way. Rule 4: an important frame does not wait
-    // behind a plain one on its way — EXCEPT a blob-less end: that is the relay's hard delete, and a plain
-    // frame landing after it would find no row, look fresh, and recreate it. A held end waits for the
-    // back-off clock.
-    const hardEnd = next !== undefined && next.frame!.op === "end" && typeof next.frame!.body.blob !== "string";
-    const go = next !== undefined && !(next.held && !input.retryAllowed)
-      && !(flying.length > 0 && (hardEnd || flying.some((f) => f.important) || !isImportant(next.frame!)));
+    const go = next !== undefined && mayStart(next, flying, input.retryAllowed);
     if (go) send.push(next);
     const left = plain - (go && !next.held ? 1 : 0);
     if (left > 0) waiting.set(sessionId, left);
@@ -196,13 +197,14 @@ export interface Courier {
   scan(): Promise<void>;
   /** Re-create the watcher if it died (the folder was deleted and re-made). Called every sweep. */
   ensureWatching(): void;
-  /** Is a frame of this session waiting or on its way? (The watchdog's nets stand down while it is.) */
+  /** Is a frame of this session waiting or on its way, here or (at the last scan) in another courier?
+   *  The watchdog's nets and its reap stand down while it is. */
   owns(sessionId: string): boolean;
   /** Files the courier still has work for — waiting, held or on their way. Keeps the watchdog alive. */
   pending(): number;
   /** Delete every frame file unsent (pairing torn down). */
   dropAll(): Promise<void>;
-  /** Test seam: resolves once no scan and no upload is running. */
+  /** Resolves once no scan and no upload is running. */
   idle(): Promise<void>;
   /** Before the watchdog exits, AFTER it has handed its pidfile back: read the folder once more and
    *  finish every upload. A frame that lands later is the next helper's (see ensureDrainerAfterWrite);
@@ -379,8 +381,8 @@ export function createCourier(deps: CourierDeps = {}): Courier {
       await locks.release(frame.sessionId);
     };
     track((async () => {
-      // The session lock (see the header): another courier may own this session right now — then it
-      // sends; this one stands off and looks again on its next scan.
+      // Another courier may own this session right now: then it sends, and this one looks again on its
+      // next scan (the other's delete of the file wakes our watcher).
       if (!(await locks.acquire(frame.sessionId))) { inFlight.delete(entry.name); return; }
       try { await stat(`${paths.outboxDir}/${entry.name}`); } catch {
         cache.delete(entry.name);
@@ -401,9 +403,8 @@ export function createCourier(deps: CourierDeps = {}): Courier {
       if (result.outcome === "teardown") {
         await dropAll();
       } else if (frame.op === "end" && !delivered && result.retryable) {
-        // The owner-approved exception: an end has no other net. Keep it (held) and retry on the shared
-        // back-off clock, at most once per heldRetryGapMs; planOutbox expires it an hour after the hook
-        // wrote it.
+        // An end has no other net: keep it (held) and retry it on the shared back-off clock, at most once
+        // per heldRetryGapMs; planOutbox expires it an hour after the hook wrote it.
         heldAttemptAt.set(plainName(entry.name), clock());
         if (!entry.held) {
           await rename(`${paths.outboxDir}/${entry.name}`, `${paths.outboxDir}/${heldName(entry.name)}`).catch(() => unlinkQuiet(entry.name));

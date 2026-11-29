@@ -1360,7 +1360,7 @@ export interface SessionRecord {
    *  `pid` is then CURSOR_UNKNOWN_OWNER_PID). A negative cache: a prompt re-walks the process ancestry
    *  only once this is CURSOR_OWNER_RETRY_MS old. Absent once an owner is known. */
   ownerCheckedAt?: number;
-  /** APPENDED LAST (NOM-220). The `ts` of the newest envelope a hook sealed for this session — local
+  /** APPENDED LAST. The `ts` of the newest envelope a hook sealed for this session — local
    *  only, never in a blob. The next hook stamps `max(now, lastEnvTs + 1)` (nextEnvelopeTs), so a Mac
    *  clock that jumps BACKWARDS cannot make the relay drop every later event as older than the one it
    *  holds, and the courier's per-session ts order stays the order the hooks fired in. Written with the
@@ -1957,19 +1957,22 @@ export function watchdogBuildDiffers(incumbent: string | undefined, current: str
  *  (watchdogBuildDiffers), which is what keeps a fix rebuilt in place from running nowhere. Pure. */
 export function watchdogVersionOutranks(mine: string, incumbent: string | undefined): boolean {
   if (incumbent === undefined) return true;
-  const parse = (v: string): number[] | undefined => {
-    const core = v.trim().split("+")[0]!.split("-")[0]!;
-    if (core.length === 0) return undefined;
-    const parts = core.split(".").map((p) => (/^\d+$/.test(p) ? Number(p) : Number.NaN));
-    return parts.some((n) => !Number.isFinite(n)) ? undefined : parts;
-  };
-  const a = parse(mine), b = parse(incumbent);
+  const a = versionCore(mine), b = versionCore(incumbent);
   if (a === undefined || b === undefined) return false;
   for (let i = 0; i < Math.max(a.length, b.length); i++) {
     const x = a[i] ?? 0, y = b[i] ?? 0;
     if (x !== y) return x > y;
   }
   return false;
+}
+
+/** A version's numeric core ("2.5.4+codex.1" / "0.0.0-dev" → [2,5,4] / [0,0,0]); undefined when it is
+ *  not plain dotted numbers. Pure. */
+export function versionCore(v: string): number[] | undefined {
+  const core = v.trim().split("+")[0]!.split("-")[0]!;
+  if (core.length === 0) return undefined;
+  const parts = core.split(".").map((p) => (/^\d+$/.test(p) ? Number(p) : Number.NaN));
+  return parts.some((n) => !Number.isFinite(n)) ? undefined : parts;
 }
 
 /** Render the pidfile contents for THIS process (see the format note above). The build stamp is
@@ -2469,12 +2472,11 @@ let atomicWriteSeq = 0;
  *  through atomicWrite). */
 export async function atomicWrite(path: string, data: string, mode?: number): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
-  // Unique PER WRITE, not per process (NOM-220 review): the watchdog's courier rewrites a session record
+  // Unique PER WRITE, not per process: the watchdog's courier rewrites a session record
   // (markDoneDeliveredAt / markUpdatePendingAt) while the same process's sweep may be rewriting it too.
-  // With a per-pid name the two writes shared one temp file — both opened it truncating, both wrote from
-  // offset 0, and a shorter record over a longer one left a mixed, unparseable file the sweep then deleted
-  // as corrupt. Still `<path>.<pid>…tmp`, so every reader that skips `.tmp` (and the courier's temp
-  // cleanup) is unaffected. The last rename wins, which is the same lost-update rule as before.
+  // Sharing one temp file, both would open it truncating and write from offset 0, and a shorter record
+  // over a longer one would leave a mixed, unparseable file. Still `<path>.<pid>…tmp`, so every reader
+  // that skips `.tmp` (and the courier's temp cleanup) is unaffected. The last rename wins.
   const tmp = `${path}.${process.pid}.${atomicWriteSeq++}.tmp`;
   try {
     await writeFile(tmp, data, mode !== undefined ? { mode } : undefined);

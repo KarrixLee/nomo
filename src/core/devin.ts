@@ -21,7 +21,7 @@
 // THE CONTRACT WITH DEVIN: observe, with ONE exception. This process prints nothing (so it can never
 // return a decision, block a prompt or rewrite a tool call), always exits 0 and swallows every error.
 // Devin waits for UserPromptSubmit, so that path does no sqlite read and no network wait (the frame goes
-// into the outbox, NOM-220) — or, with no suitable helper confirmed, at most one awaited 2 s POST.
+// into the outbox) — or, with no suitable helper confirmed, at most one awaited 2 s POST.
 //
 // THE EXCEPTION — PHONE INTERRUPT (devinAdapter.interrupt = "hook-flag"; verified devin 3000.11.234,
 // docs/devin-spike-2026-11-07.md): the watchdog stamps `<sessions>/<id>.interrupt`, and the next
@@ -188,7 +188,7 @@ export interface DevinHookDeps {
   env?: Record<string, string | undefined>;
   ownerPid?: () => number | undefined;
   sessionMeta?: (sessionId: string) => { title?: string; model?: string; cwd?: string };
-  /** Hands the sealed frame over (NOM-220). Defaults to sendHookFrame — the outbox, or a direct upload
+  /** Hands the sealed frame over. Defaults to sendHookFrame — the outbox, or a direct upload
    *  with the hook's full bookkeeping (core/outbox.ts). */
   send?: (config: Config, envelope: Record<string, unknown>, meta: SendHookFrameMeta) => Promise<unknown>;
   /** ensureWatchdogStatus; a test seam returning nothing reads as "no helper confirmed" (direct upload). */
@@ -273,7 +273,7 @@ export async function runDevinHook(raw: string, deps: DevinHookDeps = {}): Promi
     // An allow-listed input, NOT the payload: the id, the folder, and the event name (so PostToolUse
     // seals detail "thinking"). tool_input / prompt never reach buildBlob.
     const hookEventName = interrupted ? "Stop" : str(input.hook_event_name) ?? kind;
-    // The envelope ts never at or below the last one this session sealed (NOM-220, nextEnvelopeTs).
+    // The envelope ts never at or below the last one this session sealed (nextEnvelopeTs).
     const envelopeTs = nextEnvelopeTs(record, now);
     const envelope = await buildEnvelope(
       { session_id: sessionId, ...(cwd ? { cwd } : {}), hook_event_name: hookEventName }, machine, envelopeTs, title,
@@ -294,10 +294,9 @@ export async function runDevinHook(raw: string, deps: DevinHookDeps = {}): Promi
     else if (plan.op === "end") trace({ event: "retire", sessionId, agent: "devin", reason: "hook op:end" });
     const helper = (deps.ensureWatchdog ?? ensureWatchdogStatus)() ?? undefined;
 
-    // NOM-220: into the outbox for the watchdog's courier, or uploaded directly when no suitable helper is
-    // confirmed. Either way deliverHookFrame does the bookkeeping: a done is confirmed only on a 2xx, and
-    // a failed update now leaves the updatePending debt (and a 404/410 a gone strike) that this producer
-    // used to lose.
+    // Into the outbox for the watchdog's courier, or uploaded directly when no suitable helper is
+    // confirmed. Either way deliverHookFrame does the bookkeeping: a done is confirmed only on a 2xx, a
+    // failed update leaves the updatePending debt, and a 404/410 counts a gone strike.
     const frameMeta: SendHookFrameMeta = { agent: "devin", event: String(hookEventName ?? ""), ...(helper ? { helper } : {}) };
     await (deps.send ?? ((c, e, m) => sendHookFrame(c, e, m, { sessionsDir })))(config, envelope, frameMeta);
   } catch {

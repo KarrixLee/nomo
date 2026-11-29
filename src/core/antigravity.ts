@@ -212,7 +212,7 @@ export interface AntigravityHookDeps {
   ownerPid?: () => number | undefined;
   chatTitle?: (sessionId: string, transcriptPath?: string) => string | undefined;
   firstPrompt?: (transcriptPath: string | undefined) => Promise<string | undefined>;
-  /** Hands the sealed frame over (NOM-220). Defaults to sendHookFrame — the outbox, or a direct upload
+  /** Hands the sealed frame over. Defaults to sendHookFrame — the outbox, or a direct upload
    *  with the hook's full bookkeeping (core/outbox.ts). */
   send?: (config: Config, envelope: Record<string, unknown>, meta: SendHookFrameMeta) => Promise<unknown>;
   /** ensureWatchdogStatus; a test seam returning nothing reads as "no helper confirmed" (direct upload). */
@@ -350,7 +350,7 @@ export async function runAntigravityHook(raw: string, eventName: string | undefi
     // row, not on an idle desktop-app one) and the reply receipts. Both omitted when there is nothing.
     const surface = antigravitySurface(transcript) ?? antigravitySurface(input.artifactDirectoryPath);
     const replies = await readReceipts(sessionsDir, sessionId);
-    // The envelope ts never at or below the last one this session sealed (NOM-220, nextEnvelopeTs).
+    // The envelope ts never at or below the last one this session sealed (nextEnvelopeTs).
     const envelopeTs = nextEnvelopeTs(record, now);
     const envelope = await buildEnvelope(
       { session_id: sessionId, ...(cwd ? { cwd } : {}) }, machine, envelopeTs, title, config.e2eKey, false,
@@ -371,10 +371,9 @@ export async function runAntigravityHook(raw: string, eventName: string | undefi
     if (!record) (deps.trace ?? traceSession)({ event: "create", sessionId, agent: "antigravity", hook_event_name: origin.hook_event_name, origin });
     const helper = (deps.ensureWatchdog ?? ensureWatchdogStatus)() ?? undefined;
 
-    // NOM-220: into the outbox for the watchdog's courier, or uploaded directly when no suitable helper is
-    // confirmed. Either way deliverHookFrame does the bookkeeping: a done is confirmed only on a 2xx, and
-    // a failed update now leaves the updatePending debt (and a 404/410 a gone strike) that this producer
-    // used to lose.
+    // Into the outbox for the watchdog's courier, or uploaded directly when no suitable helper is
+    // confirmed. Either way deliverHookFrame does the bookkeeping: a done is confirmed only on a 2xx, a
+    // failed update leaves the updatePending debt, and a 404/410 counts a gone strike.
     const frameMeta: SendHookFrameMeta = { agent: "antigravity", event: String(origin.hook_event_name ?? ""), ...(helper ? { helper } : {}) };
     await (deps.send ?? ((c, e, m) => sendHookFrame(c, e, m, { sessionsDir })))(config, envelope, frameMeta);
   } catch {

@@ -14,7 +14,7 @@
 // `beforeSubmitPrompt` IS an event whose hook output can block a prompt (`continue: false`); it is
 // registered because only a prompt may create a row, and the no-stdout rule is what keeps it inert.
 //
-// WHAT IT COSTS. Cursor waits for the prompt hook. Since NOM-220 the frame goes into the outbox for the
+// WHAT IT COSTS. Cursor waits for the prompt hook. The frame goes into the outbox for the
 // watchdog's courier (core/outbox.ts), so the network is off this path; only when no suitable helper is
 // confirmed does this process upload directly and AWAIT it (2 s timeout), as it always did. A chat's first
 // prompt also pays the owner lookup (one `ps` per ancestor; retried at most every
@@ -297,7 +297,7 @@ export interface CursorHookDeps {
   env?: Record<string, string | undefined>;
   ownerPid?: () => number | undefined;
   chatTitle?: (sessionId: string) => string | undefined;
-  /** Hands the sealed frame over (NOM-220). Defaults to sendHookFrame — the outbox, or a direct upload
+  /** Hands the sealed frame over. Defaults to sendHookFrame — the outbox, or a direct upload
    *  with the hook's full bookkeeping (core/outbox.ts). */
   send?: (config: Config, envelope: Record<string, unknown>, meta: SendHookFrameMeta) => Promise<unknown>;
   /** ensureWatchdogStatus; a test seam returning nothing reads as "no helper confirmed" (direct upload). */
@@ -381,7 +381,7 @@ export async function runCursorHook(raw: string, deps: CursorHookDeps = {}): Pro
     if (pid !== CURSOR_UNKNOWN_OWNER_PID) ownerCheckedAt = undefined;
 
     // An allow-listed input, NOT the payload: buildBlob reads only the id and the cwd from it.
-    // The envelope ts never at or below the last one this session sealed (NOM-220, nextEnvelopeTs).
+    // The envelope ts never at or below the last one this session sealed (nextEnvelopeTs).
     const envelopeTs = nextEnvelopeTs(record, now);
     const envelope = await buildEnvelope(
       { session_id: sessionId, ...(cwd ? { cwd } : {}) }, machine, envelopeTs, title, config.e2eKey, false,
@@ -416,10 +416,9 @@ export async function runCursorHook(raw: string, deps: CursorHookDeps = {}): Pro
     else if (plan.op === "end") trace({ event: "retire", sessionId, agent: "cursor", reason: "hook op:end" });
     const helper = (deps.ensureWatchdog ?? ensureWatchdogStatus)() ?? undefined;
 
-    // NOM-220: into the outbox for the watchdog's courier, or uploaded directly when no suitable helper is
-    // confirmed. Either way deliverHookFrame does the bookkeeping: a done is confirmed only on a 2xx, and
-    // a failed update now leaves the updatePending debt (and a 404/410 a gone strike) that this producer
-    // used to lose.
+    // Into the outbox for the watchdog's courier, or uploaded directly when no suitable helper is
+    // confirmed. Either way deliverHookFrame does the bookkeeping: a done is confirmed only on a 2xx, a
+    // failed update leaves the updatePending debt, and a 404/410 counts a gone strike.
     const frameMeta: SendHookFrameMeta = { agent: "cursor", event: String(origin.hook_event_name ?? ""), ...(helper ? { helper } : {}) };
     await (deps.send ?? ((c, e, m) => sendHookFrame(c, e, m, { sessionsDir })))(config, envelope, frameMeta);
   } catch {

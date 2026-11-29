@@ -1,16 +1,16 @@
-// outbox — the hook side of NOM-220: hooks stop waiting on the network.
+// outbox — hooks stop waiting on the network.
 //
 // A status hook used to upload its envelope while the agent waited, with a 2 s limit. Now it writes the
 // envelope to a small local file (the OUTBOX) and exits; the long-running watchdog's courier
 // (core/courier.ts) notices the file in ~25 ms and uploads it on a warm connection with a 5 s budget.
-// Design: docs/hook-outbox-design.md (owner-approved, all section-7 recommendations).
+// Design: docs/hook-outbox-design.md.
 //
-// This module holds everything BOTH sides share, and nothing that only the courier needs (the hook
-// bundles import it, so it stays small):
-//   - the frame file format and name, written atomically 0600 into `<CC_DIR>/outbox/` (0700);
+// This module holds what BOTH sides share; the hook bundles import it, so no courier logic lives here:
+//   - the frame file format and names, written atomically 0600 into `<CC_DIR>/outbox/` (0700);
+//   - every outbox clock, in one block, with how they relate;
 //   - the route decision (sendHookFrame): outbox, or a direct upload exactly as before;
-//   - deliverHookFrame: the ONE copy of the hook's upload bookkeeping (moved verbatim from runHook), called
-//     by the hook's direct path with 2 s and by the courier with 5 s. markDoneDelivered stays the only
+//   - deliverHookFrame: the ONE copy of the hook's upload bookkeeping, called by the hook's direct path
+//     with 2 s and by the courier with 5 s. markDoneDelivered stays the only
 //     place a hook `done` is confirmed, and every failure lands in the existing updatePending /
 //     donePending nets — there is no second retry system;
 //   - nextEnvelopeTs: the backwards-clock fix (lastEnvTs).
@@ -27,7 +27,7 @@ import { mkdir, readdir, readFile, unlink } from "node:fs/promises";
 import {
   AgentKindWire, applyTierFromResponse, atomicWrite, CC_DIR, CCOp, Config, ensureWatchdog, flagExists, GONE_STRIKE_LIMIT, isFreeMode, pidAlive,
   localApprovalsState, PLUGIN_VERSION, readRecord, readWatchdogPidfile, recordGoneStrike, removeRevokedConfig, resetGoneStrikes, SESSIONS_DIR,
-  SessionRecord, stateFilePaths, traceSession, watchdogHolderIsLive, WatchdogStatus,
+  SessionRecord, stateFilePaths, traceSession, versionCore, watchdogHolderIsLive, WatchdogStatus,
 } from "./shared";
 
 // ---- constants --------------------------------------------------------------------------------
@@ -193,12 +193,11 @@ export function nextEnvelopeTs(record: Pick<SessionRecord, "lastEnvTs"> | null |
   return typeof last === "number" && Number.isFinite(last) ? Math.max(now, Math.floor(last) + 1) : now;
 }
 
-// ---- moved from hook.ts: the delivery bookkeeping helpers -------------------------------------
+// ---- the delivery bookkeeping helpers ----------------------------------------------------------
 
 /** Clear the done-delivery debt trackSession stamped: called ONLY after an op:done POST came back 2xx,
  *  so the watchdog's correctPendingDone net has nothing to re-send — and, given the frame's `blob`, only
- *  when the record still holds THAT done. Read-modify-write rather than a
- *  blind rewrite: the POST took up to 2 s (5 s from the courier), and a concurrent sweep may have touched
+ *  when the record still holds THAT done. Read-modify-write rather than a blind rewrite: the POST took up to 2 s (5 s from the courier), and a concurrent sweep may have touched
  *  the record in that window — we must clear only the marker, never resurrect the pre-POST snapshot.
  *  `donePending: undefined` drops the key on stringify (the same idiom the watchdog's doneAttempts
  *  clears use). Best-effort: a failed clear only costs one redundant re-POST that the worker dedupes. */
@@ -208,7 +207,7 @@ export async function markDoneDeliveredAt(sessionsDir: string, sessionId: string
     if (!record || record.donePending !== true) return; // already clear (or the record is gone) → nothing owed
     // Bound to the DELIVERED frame when the caller knows its blob (every hook frame does): the courier's
     // done(N) can land after turn N+1's Stop has already stamped its own debt, and clearing that debt
-    // would strand N+1's finish if its upload then failed (NOM-220 review). Same key as markUpdatePendingAt.
+    // would strand N+1's finish if its upload then failed. Same key as markUpdatePendingAt.
     if (blob !== undefined && record.blob !== blob) return;
     await atomicWrite(`${sessionsDir}/${sessionId}.json`, JSON.stringify({ ...record, donePending: undefined }), 0o600);
   } catch {
@@ -238,7 +237,7 @@ export async function markUpdatePendingAt(sessionsDir: string, sessionId: string
 }
 
 /** Trace a hook frame's /cc/event POST failure — `error` (timeout / network) or `status`, plus `ms`, and
- *  (NOM-220) `by` ("hook" or "courier") and the courier's `queuedMs` — ONCE PER FAILURE STREAK, not per
+ *  `by` ("hook" or "courier") and the courier's `queuedMs` — ONCE PER FAILURE STREAK, not per
  *  event: hooks fire every few seconds and the trace is a 256 KB file. A streak is "failures since the
  *  last delivered hook frame": it opens when `failPath` is absent or older than `lastSendPath`, which the
  *  success path already writes — so a healthy hook does nothing new. Returns whether it traced. Never
@@ -311,8 +310,8 @@ export function retryableStatus(status: number): boolean {
   return status === 409 || status === 429 || status >= 500;
 }
 
-/** Upload one hook frame and do ALL of the hook's post-upload bookkeeping — runHook's old steps 10–15,
- *  moved verbatim, now shared by the hook's direct path (2 s) and the courier (5 s):
+/** Upload one hook frame and do ALL of the hook's post-upload bookkeeping, for both the hook's direct
+ *  path (2 s) and the courier (5 s):
  *   - free pairing → no request at all; a done is settled (nothing is owed to a relay that refuses it);
  *   - every answer → applyTierFromResponse (a not-Pro 403 marks free mode, a 2xx clears it);
  *   - 2xx → last-send, reset gone strikes, and for a done markDoneDeliveredAt — still THE ONLY place a
@@ -412,15 +411,6 @@ export async function deliverHookFrame(
 
 // ---- the route --------------------------------------------------------------------------------
 
-/** Parse a version's numeric core ("2.5.4+codex.1" / "0.0.0-dev" → [2,5,4] / [0,0,0]); undefined when it
- *  is not plain dotted numbers. Same rules as watchdogVersionOutranks. Pure. */
-function versionCore(v: string): number[] | undefined {
-  const core = v.trim().split("+")[0]!.split("-")[0]!;
-  if (core.length === 0) return undefined;
-  const parts = core.split(".").map((p) => (/^\d+$/.test(p) ? Number(p) : Number.NaN));
-  return parts.some((n) => !Number.isFinite(n)) ? undefined : parts;
-}
-
 /** Can a helper stamped `version` drain the outbox? Our own build always can (a dev build reports
  *  0.0.0-dev); otherwise it must be OUTBOX_MIN_HELPER_VERSION or newer. Unknown or unreadable → no. Pure. */
 export function helperCanDrain(version: string | undefined, mine: string = PLUGIN_VERSION): boolean {
@@ -507,7 +497,7 @@ export function noteFallback(reason: FallbackReason, env: OutboxEnv = {}): void 
   } catch { /* best-effort */ }
 }
 
-// ---- per-session queue helpers (NOM-220 review: no hard end may be overtaken) --------------------
+// ---- per-session queue helpers: a hard end must never overtake its session's queued frames -------
 
 /** The outbox frame files (plain and held) that belong to `sessionId`. Reads only the frame files;
  *  never throws. */
