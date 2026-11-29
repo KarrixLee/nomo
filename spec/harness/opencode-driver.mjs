@@ -1,5 +1,5 @@
-// A stand-in OpenCode server for the opencode-*.test.ts cases (checklist "Harness terms", OC1/OC2).
-// Run as its own process in the sandbox env, never imported:   bun opencode-driver.mjs <scenario.json> [extra argv…]
+// A stand-in OpenCode server, run by `sb.opencode(scenario)` (sandbox.ts; checklist "Harness terms", OC1/OC2).
+// Never imported:   bun opencode-driver.mjs <scenario.json> [extra argv…]
 // (extra argv lands in process.argv, e.g. `serve` for the shared-server cases).
 //
 // It imports the BUILT plugin (scenario.dist), plays OpenCode — 1.x `server()` + `hooks.event()` fired
@@ -12,6 +12,7 @@
 //   v2:  setupArg?: "empty"|"undefined", ctx?: { get?: false | {[sid]: info | "throw"}, wrap?: true (get → {data}),
 //        prompt?: false|"ok"|"conflict"|"error", interrupt?: boolean, reply?: boolean, subscribe?: "ok"|"throwFirst" } }
 // Steps: {ev} · {sleep: ms} · {waitCall: name, count?} (until the log has that many) · {waitFile: path}
+//        · {waitText: [path, text]} (until the file contains text, e.g. a trace line the plugin writes)
 //        · {listeners: label} · {sigint: true}
 // After the last step it disposes (1.x `hooks.dispose()`, 2.x the returned cleanup), logs `exit`, exits 0.
 
@@ -106,6 +107,10 @@ for (const step of s.steps ?? []) {
   } else if ("waitFile" in step) {
     const deadline = Date.now() + 15_000;
     while (!existsSync(step.waitFile) && Date.now() < deadline) await sleep(20);
+  } else if ("waitText" in step) {
+    const [path, text] = step.waitText;
+    const deadline = Date.now() + 15_000;
+    while (!(existsSync(path) && readFileSync(path, "utf8").includes(text)) && Date.now() < deadline) await sleep(20);
   } else if ("listeners" in step) {
     listeners(step.listeners);
   } else if ("sigint" in step) {

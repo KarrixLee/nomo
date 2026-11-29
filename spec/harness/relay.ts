@@ -25,13 +25,16 @@ export interface RelayRequest {
   /** Epoch ms when the request arrived / when the client gave up on it (if it did). */
   at: number;
   abortedAt?: number;
+  /** The relay dropped the connection without answering (a `{ drop: true }` reply). */
+  dropped?: true;
   status?: number;
   reply?: unknown;
   violation?: string;
 }
 
-/** A scripted answer. `hang` never answers (until the relay stops); `delayMs` answers late. */
-export interface Reply { status?: number; json?: unknown; text?: string; delayMs?: number; hang?: boolean }
+/** A scripted answer. `hang` never answers (until the relay stops); `delayMs` answers late; `drop` resets
+ *  the connection without an answer (a transport failure: the client's request throws). */
+export interface Reply { status?: number; json?: unknown; text?: string; delayMs?: number; hang?: boolean; drop?: boolean }
 /** A function may return undefined to fall through to the worker's normal answer. */
 export type Responder = Reply | ((req: RelayRequest) => Reply | undefined | Promise<Reply | undefined>);
 
@@ -157,6 +160,11 @@ export class FakeRelay {
     if (reply.hang) {
       await new Promise<void>((resolve) => this.hung.add(resolve));
       reply = { status: 503, json: { error: "relay stopped" } };
+    }
+    if (reply.drop) {
+      r.dropped = true;
+      // A body that fails before its first byte: bun resets the connection and sends nothing.
+      return new Response(new ReadableStream({ type: "direct", pull() { throw new Error("relay: dropped"); } } as any));
     }
     r.status = reply.status ?? 200;
     r.reply = reply.json ?? reply.text;

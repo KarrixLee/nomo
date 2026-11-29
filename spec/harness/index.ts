@@ -4,12 +4,13 @@
 //   spec("BS-HK-10", "…", { paired: false }, async (sb) => { … })      // with sandbox options
 
 import { expect, test } from "bun:test";
-import { ENGINE, engineSkipReason, ENTRIES, missingEntries } from "./engine";
+import { ENGINE, engineSkipReason, ENTRIES, missingEntries, type Engine } from "./engine";
 import { Sandbox, type SandboxOptions } from "./sandbox";
 
-export { ENGINE, PLUGIN, PLUGIN_VERSION, REPO } from "./engine";
+export { ENGINE, entryArgv, PLUGIN, PLUGIN_VERSION, REPO, rustBinary } from "./engine";
+export type { Engine } from "./engine";
 export { jsonl, Sandbox, TEST_PAIRING } from "./sandbox";
-export type { Env, FileView, Proc, RunOptions, RunResult, SandboxOptions } from "./sandbox";
+export type { Env, FileView, LiveProcess, Proc, PtyResult, PtyStep, RunOptions, RunResult, SandboxOptions } from "./sandbox";
 export type { RelayRequest, Reply, Responder } from "./relay";
 export type { LanReply } from "./phone";
 export * as crypto from "./crypto";
@@ -23,6 +24,9 @@ export interface CaseOptions extends SandboxOptions {
    *  `sb.helper.*` → cc-watchdog); declare it only when a name is built at run time. Under rust a case
    *  whose entries are not all in `nomo --entries` is skipped. */
   entries?: string[];
+  /** The engines the case applies to (default both). A case for a planned difference that only the Rust
+   *  engine has (`["rust"]`) is skipped under ts with "[rust only]" in its title. */
+  engines?: Engine[];
 }
 
 /** Entry names the case's source mentions (see CaseOptions.entries). Over-matching only skips more. */
@@ -52,9 +56,11 @@ export function spec(id: string, title: string, a: CaseOptions | CaseFn, b?: Cas
     warned = true;
     console.warn(`[spec] NOMO_ENGINE=${ENGINE}: every case is skipped — ${skip}`);
   }
-  const missing = skip ? [] : missingEntries(entriesUsed(fn, opts.entries));
-  const label = missing.length ? `${id} — ${title} [rust lacks: ${missing.join(", ")}]` : `${id} — ${title}`;
-  (skip || missing.length ? test.skip : test)(label, async () => {
+  const otherEngine = opts.engines && !opts.engines.includes(ENGINE);
+  const missing = skip || otherEngine ? [] : missingEntries(entriesUsed(fn, opts.entries));
+  const label = otherEngine ? `${id} — ${title} [${opts.engines!.join(", ")} only]`
+    : missing.length ? `${id} — ${title} [rust lacks: ${missing.join(", ")}]` : `${id} — ${title}`;
+  (skip || otherEngine || missing.length ? test.skip : test)(label, async () => {
     const sb = await Sandbox.create(opts);
     const limit = opts.timeoutMs ?? 30_000;
     let failure: unknown;

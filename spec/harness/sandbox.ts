@@ -6,17 +6,17 @@
 // to every process is built from scratch, not inherited.
 
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { b64url, fromHex } from "./crypto";
 import { ENGINE, entryArgv, PLUGIN, PLUGIN_VERSION, REPO } from "./engine";
 import { FakePhone } from "./phone";
 import { FakeRelay } from "./relay";
+import { Spawner } from "./spawner";
 
 export type Env = Record<string, string | undefined>;
 
-/** The fixed test pairing. Key and id are the `lan` vector's (src/core/cc-e2e-test-vectors.json), so
+/** The fixed test pairing. Key and id are the `lan` vector's (spec/fixtures/cc-e2e-test-vectors.json), so
  *  K_lan in a case equals `lan.lanKeyHex`. */
 export const TEST_PAIRING = {
   pairingId: "0123456789abcdef0123456789abcdef",
@@ -53,14 +53,22 @@ export interface RunOptions {
   pluginRoot?: string;
   /** The command line(s) of the process(es) that launch the entry, outermost first, as `ps -o args=`
    *  will show them (e.g. "claude -p --output-format stream-json"). The entry becomes their child, so
-   *  guards that read the parent chain see exactly these. `Proc.pid` is then the outermost wrapper's. */
+   *  guards that read the parent chain see exactly these, then `spec-sandbox`, then launchd. Without it
+   *  the entry's parent is `spec-sandbox`, which lives until the sandbox closes (a live "agent" pid).
+   *  `Proc.pid` is always the entry's own. */
   parentArgv?: string | string[];
+  /** "closed": stdout is a pipe whose reader is already gone (a write gets EPIPE). Default: captured. */
+  stdout?: "closed";
 }
 
 export interface RunResult {
   label: string;
   argv: string[];
   pid: number;
+  /** Its parent: the innermost `parentArgv` process, or `spec-sandbox` (= `sb.parentPid`) without one. */
+  ppid: number;
+  /** The `parentArgv` processes' pids, outermost first ([] without `parentArgv`). */
+  parentPids: number[];
   exitCode: number | null;
   signal: string | null;
   stdout: string;
@@ -72,11 +80,24 @@ export interface RunResult {
 
 export interface Proc {
   pid: number;
+  /** Its parent: the innermost `parentArgv` process, or `spec-sandbox` (= `sb.parentPid`) without one. */
+  ppid: number;
+  /** The `parentArgv` processes' pids, outermost first ([] without `parentArgv`). */
+  parentPids: number[];
   /** Settles when the process exits (never rejects). */
   done: Promise<RunResult>;
   kill(signal?: NodeJS.Signals | number): void;
   stdin?: { write(s: string): void; end(): void };
 }
+
+/** A pty step (`sb.pty`): wait until `want` appears (exact text; "" = no wait), then send `keys`. `keys` may
+ *  also be "@sleep <ms>", "@kill <SIG>" (to the program), "@cols <n>" (resize: the kernel sends SIGWINCH),
+ *  "@stty" (print `<<stty:…>>` with the terminal's current settings), or "" (send nothing). */
+export type PtyStep = [want: string, keys: string];
+export interface PtyResult { exitCode: number | null; out: string; run: RunResult }
+
+/** A process that lives until you kill it (or the sandbox closes). */
+export interface LiveProcess { pid: number; kill(signal?: NodeJS.Signals): Promise<void> }
 
 export interface FileView {
   path: string;
@@ -103,19 +124,27 @@ export class Sandbox {
   /** Everything this sandbox started; close() kills what is still alive. */
   private procs = new Set<{ pid: number; exited: Promise<unknown>; kill(sig?: NodeJS.Signals | number): void }>();
   private baseEnv: Env;
+  /** The sandbox's process parent (see spawner.ts) and where its per-process files go. */
+  private spawner: Spawner;
+  private procDir: string;
+  private seq = 0;
   /** Started and not yet exited, for the report. */
   private running = new Map<number, { label: string; argv: string[] }>();
   private sleeper?: number;
   private helperProc?: Proc;
 
   private constructor(readonly opts: SandboxOptions) {
-    this.root = mkdtempSync(join(tmpdir(), "nomo-spec-"));
+    // Under /tmp, not $TMPDIR (/var/folders/…/T on macOS): unix socket paths are capped at 104 bytes, and
+    // Codex's control socket under $CODEX_HOME must fit (plain /tmp keeps it at ~80).
+    this.root = mkdtempSync("/tmp/nomo-spec-");
     this.home = join(this.root, "home");
     this.ccDir = join(this.home, ".config", "cc-status");
-    this.codexHome = join(this.home, ".codex");
+    this.codexHome = join(this.home, ".codex"); // not created: an existing ~/.codex means "Codex is installed"
     this.binDir = join(this.root, "bin");
-    for (const d of [join(this.ccDir, "sessions"), this.codexHome, this.binDir, join(this.root, "tmp")]) mkdirSync(d, { recursive: true });
+    this.procDir = join(this.root, "procs");
+    for (const d of [join(this.ccDir, "sessions"), this.binDir, join(this.root, "tmp"), this.procDir]) mkdirSync(d, { recursive: true });
     chmodSync(this.ccDir, 0o700);
+    this.spawner = new Spawner(this.procDir);
     this.relay = new FakeRelay();
     const key = fromHex(TEST_PAIRING.e2eKeyHex);
     this.pairing = {
@@ -125,12 +154,14 @@ export class Sandbox {
     this.phone = new FakePhone(key, TEST_PAIRING.pairingId, this.relay, this.ccDir);
 
     // Runtimes the launcher may pick, and fakes for tools the engine must never run for real here:
-    // `codex` (the helper starts `codex app-server daemon`), `osascript` (focus-terminal).
+    // `codex` (the helper starts `codex app-server daemon`), `osascript` (focus-terminal), and a `git` that
+    // runs the real one for local work but refuses anything that would reach a remote.
     symlinkSync(process.execPath, join(this.binDir, "bun"));
     const node = Bun.which("node");
     if (node) symlinkSync(node, join(this.binDir, "node"));
     this.fakeBin("codex", "exit 1");
     this.fakeBin("osascript");
+    this.fakeBin("git", GIT_GUARD);
 
     this.baseEnv = {
       HOME: this.home,
@@ -147,6 +178,7 @@ export class Sandbox {
       NOMO_WORKER_URL: this.relay.url,
       NOMO_NO_OPEN: "1",
       CLAUDE_CODE_ENTRYPOINT: "cli",
+      NOMO_TEST_PROC_ROOT: String(this.spawner.pid),
       ...(opts.helper ? {} : { NOMO_SKIP_WATCHDOG: "1" }),
       ...opts.env,
     };
@@ -165,6 +197,15 @@ export class Sandbox {
   }
 
   // ── processes ────────────────────────────────────────────────────────────────────────────────
+  /** The parent of every process started without `parentArgv`: the sandbox's `spec-sandbox` process, alive
+   *  until close. A hook's `process.ppid`, so the pid a Claude record stores. */
+  get parentPid(): number { return this.spawner.pid; }
+
+  // Every process a case starts is a child of this sandbox's `spec-sandbox` process (spawner.ts), never of
+  // the test runner: a guard walking the parent chain sees only what the case put there. NOMO_TEST_PROC_ROOT
+  // names it, so the engine's process-table scans (Codex discovery, TUI locate, herdr clients) see only
+  // this sandbox's processes while other suites run on the same Mac.
+
   /** Run an engine entry through run.sh, like a real hook, and wait for it to exit. */
   run(entry: string, opts: RunOptions = {}): Promise<RunResult> {
     return this.start(entry, opts).done;
@@ -175,83 +216,105 @@ export class Sandbox {
   }
   /** Run any command line in the sandbox env (run.sh, hook-shim.sh, node <dist>…). */
   exec(argv: string[], opts: RunOptions = {}): Promise<RunResult> {
-    return this.spawn(argv.map((a) => a.split("/").pop()).join(" "), argv, opts).done;
+    return this.startExec(argv, opts).done;
+  }
+  /** `exec` without waiting. */
+  startExec(argv: string[], opts: RunOptions = {}): Proc {
+    return this.spawn(argv.map((a) => a.split("/").pop()).join(" "), argv, opts);
   }
 
   private spawn(label: string, argv: string[], opts: RunOptions): Proc {
     const stdinText = opts.stdin === undefined ? undefined : typeof opts.stdin === "string" ? opts.stdin : JSON.stringify(opts.stdin);
     const env = Object.fromEntries(Object.entries({ ...this.baseEnv, ...opts.env }).filter(([, v]) => v !== undefined)) as Record<string, string>;
-    if (opts.parentArgv !== undefined) argv = this.underParents([opts.parentArgv].flat(), argv, env);
+    const f = join(this.procDir, String(++this.seq));
+    let stdin: string | null = null;
+    let stdinFd: number | undefined;
+    if (opts.keepStdinOpen) {
+      const mk = spawnSync("/usr/bin/mkfifo", [(stdin = `${f}.in`)]);
+      if (mk.status !== 0) throw new Error(`mkfifo ${stdin}: ${mk.stderr}`);
+      stdinFd = openSync(stdin, "r+"); // read-write: opens at once; the child sees EOF once this closes
+      if (stdinText !== undefined) writeSync(stdinFd, stdinText);
+    } else if (stdinText !== undefined) {
+      writeFileSync((stdin = `${f}.in`), stdinText);
+    }
     const t0 = performance.now();
-    const p = Bun.spawn({
-      cmd: argv, env, cwd: opts.cwd ?? this.home,
-      stdin: stdinText === undefined && !opts.keepStdinOpen ? "ignore" : "pipe", stdout: "pipe", stderr: "pipe",
-    });
-    this.procs.add(p);
-    this.running.set(p.pid, { label, argv });
-    if (stdinText !== undefined) p.stdin!.write(stdinText);
-    if (p.stdin && !opts.keepStdinOpen) p.stdin.end();
+    const { pid, ppid, parents: parentPids } = this.spawner.spawn({
+      argv, env, cwd: opts.cwd ?? this.home, stdin, stdinFifo: !!opts.keepStdinOpen, stdout: opts.stdout === "closed" ? "closed" : `${f}.out`, stderr: `${f}.err`,
+      parents: opts.parentArgv === undefined ? [] : [opts.parentArgv].flat(), pidfile: `${f}.pid`, status: `${f}.status`,
+    }, `${f}.json`);
+    const closeStdin = () => { if (stdinFd !== undefined) try { closeSync(stdinFd); } catch { /* closed */ } stdinFd = undefined; };
+    this.running.set(pid, { label, argv });
     let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; p.kill("SIGKILL"); }, opts.timeoutMs ?? 15_000);
+    const kill = (sig: NodeJS.Signals | number = "SIGTERM") => { try { process.kill(pid, sig); } catch { /* gone */ } };
+    const timer = setTimeout(() => { timedOut = true; kill("SIGKILL"); }, opts.timeoutMs ?? 15_000);
     const done = (async () => {
-      const [stdout, stderr] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
-      await p.exited;
+      const status = await this.spawner.waitStatus(`${f}.status`);
       clearTimeout(timer);
-      this.procs.delete(p);
-      this.running.delete(p.pid);
+      closeStdin();
+      this.running.delete(pid);
+      const read = (p: string) => (existsSync(p) ? readFileSync(p, "utf8") : "");
       const r: RunResult = {
-        label, argv, pid: p.pid, exitCode: p.exitCode, signal: p.signalCode ?? null, stdout, stderr,
+        label, argv, pid, ppid, parentPids, exitCode: status.exitCode, signal: status.signal, stdout: read(`${f}.out`), stderr: read(`${f}.err`),
         ms: Math.round(performance.now() - t0), timedOut, ...(stdinText !== undefined ? { stdin: stdinText } : {}),
       };
       this.runs.push(r);
       return r;
     })();
+    const tracked = { pid, exited: done, kill };
+    this.procs.add(tracked);
+    void done.then(() => this.procs.delete(tracked));
     return {
-      pid: p.pid, done, kill: (sig) => p.kill(sig),
-      ...(opts.keepStdinOpen ? { stdin: { write: (s: string) => { p.stdin!.write(s); }, end: () => { p.stdin!.end(); } } } : {}),
+      pid, ppid, parentPids, done, kill,
+      ...(opts.keepStdinOpen ? { stdin: { write: (s: string) => { writeSync(stdinFd!, s); }, end: closeStdin } } : {}),
     };
-  }
-
-  /** Wrap `argv` in perl processes whose `ps` command lines are `parents` ($0 rewrite). Each wrapper starts
-   *  with an empty environment (so `ps` shows nothing after the command line) and gives the real one only
-   *  to the entry. */
-  private underParents(parents: string[], argv: string[], env: Record<string, string>): string[] {
-    const dir = mkdtempSync(join(this.root, "tmp", "parents-"));
-    const script = join(dir, "parent.pl");
-    writeFileSync(script, PARENT_PL);
-    writeFileSync(join(dir, "env"), Object.entries(env).map(([k, v]) => `${k}=${v}\0`).join(""));
-    writeFileSync(join(dir, "parents"), parents.join("\n"));
-    return ["/usr/bin/env", "-i", "/usr/bin/perl", script, join(dir, "env"), join(dir, "parents"), "0", ...argv];
   }
 
   /** A pid that stays alive until the sandbox closes (a `sleep`). Cached: every call returns the same one. */
   livePid(): number {
-    if (this.sleeper) return this.sleeper;
-    const p = Bun.spawn(["/bin/sleep", "3600"], { stdio: ["ignore", "ignore", "ignore"] });
-    this.procs.add(p);
-    return (this.sleeper = p.pid);
+    return (this.sleeper ??= this.liveProcess().pid);
   }
   /** A fresh live process you may kill; returns a handle. With `argv`, its `ps -o args=` reads exactly that
-   *  (e.g. "/opt/bin/codex" for discovery, "bun /x/cc-watchdog.mjs" for a stand-in helper). */
-  liveProcess(argv?: string): { pid: number; kill(signal?: NodeJS.Signals): Promise<void> } {
+   *  (e.g. "/opt/bin/codex" for discovery, "bun /x/cc-watchdog.mjs" for a stand-in helper). `parents`: the
+   *  command lines above it, outermost first (default none: its parent is `spec-sandbox`). */
+  liveProcess(argv?: string, opts: { parents?: string[]; cwd?: string } = {}): LiveProcess {
     const cmd = argv === undefined ? ["/bin/sleep", "3600"] : ["/usr/bin/env", "-i", "/usr/bin/perl", "-e", "$0 = shift; sleep 3600", argv];
-    const p = Bun.spawn(cmd, { stdio: ["ignore", "ignore", "ignore"] });
-    this.procs.add(p);
-    return { pid: p.pid, kill: async (signal = "SIGKILL") => { p.kill(signal); await p.exited; this.procs.delete(p); } };
+    if (opts.cwd) mkdirSync(opts.cwd, { recursive: true });
+    const p = this.spawn(argv ?? "sleep", cmd, { parentArgv: opts.parents, cwd: opts.cwd, timeoutMs: 3_600_000 });
+    return { pid: p.pid, kill: async (signal = "SIGKILL") => { p.kill(signal); await p.done; } };
   }
   /** A live process with a REAL controlling terminal (a pty) whose `ps -o args=` is `argv`, started in
    *  `cwd` — what discovery sees for an interactive TUI (`ps -axo pid=,tty=,args=`, the cwd via the kernel).
-   *  No fake `ps`/`lsof` needed, so the same case works for the Rust engine (plan D2). */
-  async tty(argv: string, opts: { cwd?: string } = {}): Promise<{ pid: number; tty: string; kill(signal?: NodeJS.Signals): Promise<void> }> {
+   *  No fake `ps`/`lsof` needed, so the same case works for the Rust engine (plan D2). The pty is script(1)'s,
+   *  so its parent is `script`; `parents` go above that, outermost first. */
+  async tty(argv: string, opts: { cwd?: string; parents?: string[] } = {}): Promise<LiveProcess & { tty: string }> {
     const cwd = opts.cwd ?? this.home;
     mkdirSync(cwd, { recursive: true });
-    const p = Bun.spawn(["/usr/bin/env", "-i", "/usr/bin/perl", "-e", "$0 = shift; sleep 3600", argv], { cwd, terminal: { cols: 120, rows: 40, data() {} } });
-    this.procs.add(p);
+    const leafPid = join(this.procDir, `tty-${++this.seq}.pid`);
+    const leaf = ["/usr/bin/env", "-i", "/usr/bin/perl", "-e", 'open(F, ">", shift) or die; print F $$; close F; $0 = shift; sleep 3600', leafPid, argv];
+    const script = process.platform === "darwin"
+      ? ["/usr/bin/script", "-q", "/dev/null", ...leaf]
+      : ["/usr/bin/script", "-qfec", leaf.map(shq).join(" "), "/dev/null"]; // util-linux takes one shell command
+    const p = this.spawn(`tty ${argv}`, script, { cwd, parentArgv: opts.parents, timeoutMs: 3_600_000 });
+    const pid = Number(await this.waitFor(() => this.file(leafPid).text.trim(), { what: `"${argv}" to start under script(1)`, timeoutMs: 5000, unless: () => !this.running.has(p.pid) }));
     const tty = await this.waitFor(() => {
-      const t = spawnSync("/bin/ps", ["-o", "tty=", "-p", String(p.pid)], { encoding: "utf8" }).stdout.trim();
+      const t = spawnSync("/bin/ps", ["-o", "tty=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
       return t && t !== "??" && t !== "?" ? t : null;
     }, { what: `a controlling tty for "${argv}"`, timeoutMs: 5000 });
-    return { pid: p.pid, tty, kill: async (signal = "SIGKILL") => { p.kill(signal); await p.exited; this.procs.delete(p); } };
+    return { pid, tty, kill: async (signal = "SIGKILL") => { try { process.kill(pid, signal); } catch { /* gone */ } await p.done; } };
+  }
+
+  /** `argv` on a real terminal (stdin and stdout a pty of `cols`×`rows`, default 160×50) driven by expect(1):
+   *  each step waits for its `want` text, then sends its keys (see PtyStep). `out` is everything the terminal
+   *  showed (\r\n line ends, ANSI kept). Needs /usr/bin/expect (macOS has it; a Linux runner must install
+   *  it). Keep `want` short and ASCII where you can: macOS expect 5.45 dies (SIGBUS) on some long -exact
+   *  patterns holding multi-byte characters. */
+  async pty(argv: string[], steps: PtyStep[] = [], opts: { env?: Env; cols?: number; rows?: number; waitS?: number } = {}): Promise<PtyResult> {
+    const script = join(this.root, "tmp", "pty.exp");
+    writeFileSync(script, PTY_EXP);
+    const waitS = opts.waitS ?? 15;
+    const run = await this.exec(["/usr/bin/expect", "-f", script, String(waitS), String(opts.rows ?? 50), String(opts.cols ?? 160), String(steps.length), ...steps.flat(), "--", ...argv],
+      { env: opts.env, timeoutMs: (waitS + 10) * 1000 });
+    return { exitCode: run.exitCode, out: run.stdout, run };
   }
 
   /** A pid that has exited and been reaped. */
@@ -337,18 +400,64 @@ export class Sandbox {
   }
 
   // ── fake tools on PATH ───────────────────────────────────────────────────────────────────────
-  /** Put a fake executable first on PATH. It logs each call (see `fakeCalls`) then runs `body` (sh). */
+  /** Put a fake executable first on PATH. It logs each call (see `fakeCalls`) then runs `body` (sh). An
+   *  existing file or symlink of that name is replaced, never written through (bin/bun is a symlink to the
+   *  real runtime). */
   fakeBin(name: string, body = "exit 0"): string {
     const path = join(this.binDir, name);
     const log = join(this.root, "fake-calls.log");
-    writeFileSync(path, `#!/bin/sh\n{ printf '%s' ${shq(name)}; for a in "$@"; do printf '\\037%s' "$a"; done; printf '\\n'; } >> ${shq(log)}\n${body}\n`, { mode: 0o755 });
+    rmSync(path, { force: true });
+    // One record per call: name and args joined by \x1f, ended by \x1e (args may hold newlines), in one write.
+    writeFileSync(path, `#!/bin/sh\n__r=${shq(name)}; for __a in "$@"; do __r="$__r$(printf '\\037')$__a"; done; printf '%s\\036' "$__r" >> ${shq(log)}\n${body}\n`, { mode: 0o755 });
     return path;
   }
-  /** Argv of every call to a fake tool, in order. */
+  /** Argv of every call to a fake tool, in order (an arg may span lines). */
   fakeCalls(name: string): string[][] {
-    const log = join(this.root, "fake-calls.log");
-    if (!existsSync(log)) return [];
-    return readFileSync(log, "utf8").split("\n").filter(Boolean).map((l) => l.split("\x1f")).filter((p) => p[0] === name).map((p) => p.slice(1));
+    return fakeCallRecords(this.root).filter((p) => p[0] === name).map((p) => p.slice(1));
+  }
+
+  /** A stand-in Codex app-server (fake-codex.ts): its daemon listening on $CODEX_HOME's control socket and
+   *  a fake `codex` whose `app-server proxy` speaks the websocket JSON-RPC on stdio. `script`:
+   *  `{connections?: ("ok"|"bad-accept"|"exit")[], loaded?: string[][]}` (see fake-codex.ts). Returns the
+   *  log of what the helper did to it, the JSON-RPC messages it received, `send(msg)` (to every connected
+   *  proxy; `{$raw: b64}` raw bytes, `{$endStdout: true}` closes the proxy's stdout) and `stop()`. */
+  async codexAppServer(script: { connections?: string[]; loaded?: string[][] } = {}) {
+    const dir = join(this.root, "fake-codex");
+    const fake = join(import.meta.dir, "fake-codex.ts");
+    const sock = join(this.codexHome, "app-server-control", "app-server-control.sock");
+    if (Buffer.byteLength(sock) >= 104) throw new Error(`codexAppServer: ${sock} is over the 104-byte unix socket limit`);
+    this.write(join(dir, "script.json"), script);
+    this.fakeBin("codex", `[ "$1 $2" = "app-server proxy" ] && NOMO_SPEC_FAKE_CODEX=${shq(dir)} exec ${shq(process.execPath)} ${shq(fake)} proxy\nexit 1`);
+    const daemon = this.startExec([process.execPath, fake, "daemon", this.codexHome], { env: { NOMO_SPEC_FAKE_CODEX: dir }, timeoutMs: 3_600_000 });
+    await this.waitFor(() => existsSync(sock), { what: "the fake app-server socket", unless: () => !this.running.has(daemon.pid) });
+    const log = (): Record<string, any>[] => this.file(join(dir, "log.jsonl")).text.split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    const received = (): any[] => log().filter((e) => e.kind === "recv").map((e) => e.msg);
+    let sent = 0;
+    return {
+      log, received,
+      send: (msg: unknown): void => { this.write(join(dir, "send", `${String(++sent).padStart(4, "0")}.json`), msg); },
+      waitFor: (what: string, pred: (msg: any) => boolean): Promise<any> =>
+        this.waitFor(() => received().find(pred), { what: `the app-server to receive ${what}`, timeoutMs: 15_000 }),
+      /** Stop the daemon: its socket goes away (connected proxies stay until you `send({$endStdout: true})`). */
+      stop: async (): Promise<void> => { daemon.kill("SIGTERM"); await daemon.done; },
+    };
+  }
+
+  /** One OpenCode scenario against the BUILT plugin (`dist/opencode.js`), played by a stand-in OpenCode
+   *  server (opencode-driver.mjs: its header documents the scenario — mode, steps, scripted client/ctx).
+   *  `dist`, `log` and `directory` (`<root>/work/api`, created) are filled in unless the scenario sets
+   *  them; `argv` lands in the driver's process.argv (e.g. "serve"). Returns its exit, every host call the
+   *  plugin made, in order, and the directory. */
+  async opencode(scenario: Record<string, unknown>, opts: { env?: Env; argv?: string[] } = {}): Promise<{ r: RunResult; calls: any[]; directory: string }> {
+    const n = ++this.seq;
+    const log = join(this.root, "tmp", `oc-${n}.calls.jsonl`);
+    const directory = join(this.root, "work", "api");
+    mkdirSync(directory, { recursive: true });
+    const file = this.write(join(this.root, "tmp", `oc-${n}.json`), { dist: join(PLUGIN, "dist", "opencode.js"), log, directory, ...scenario });
+    const r = await this.exec([process.execPath, join(import.meta.dir, "opencode-driver.mjs"), file, ...(opts.argv ?? [])],
+      { env: { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", ...opts.env }, timeoutMs: 60_000 });
+    const calls = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
+    return { r, calls, directory };
   }
 
   // ── agent data ───────────────────────────────────────────────────────────────────────────────
@@ -372,17 +481,21 @@ export class Sandbox {
     return { root, version, start, run: (entry, opts = {}) => start(entry, opts).done };
   }
 
-  /** Processes whose command line contains `cc-watchdog` and that belong to this checkout or sandbox (the
-   *  developer's own helper is never counted). */
+  /** Helper processes (`cc-watchdog`) of THIS sandbox: started from this checkout's plugin or a copy under
+   *  the sandbox, and running in it (a helper inherits its hook's cwd, the sandbox HOME by default). Never
+   *  the developer's own helper, nor another case's. */
   helperProcesses(): { pid: number; args: string }[] {
+    const roots = [...new Set([REPO, realpathSync(REPO), this.root, realpathSync(this.root)])];
+    const inSandbox = (p: string | undefined) => !!p && (p.startsWith(this.root) || p.startsWith(realpathSync(this.root)));
     const out = spawnSync("/bin/ps", ["-axo", "pid=,args="], { encoding: "utf8" }).stdout ?? "";
     return out.split("\n").map((l) => /^\s*(\d+)\s+(.*)$/.exec(l)).filter((m): m is RegExpExecArray => !!m)
       .map((m) => ({ pid: Number(m[1]), args: m[2]!.trim() }))
       .filter((p) => {
-        const ours = (t: string) => t.startsWith(REPO) || t.startsWith(this.root);
+        const ours = (t: string) => roots.some((r) => t.startsWith(`${r}/`));
         const tokens = p.args.split(/\s+/);
         // TypeScript: "<runtime> … <ours>/cc-watchdog.mjs"; Rust: "<ours>/bin/nomo-… cc-watchdog".
-        return tokens.some((t) => ours(t) && t.endsWith("/cc-watchdog.mjs")) || (ours(tokens[0]!) && tokens.includes("cc-watchdog"));
+        const helper = tokens.some((t) => ours(t) && t.endsWith("/cc-watchdog.mjs")) || (ours(tokens[0]!) && tokens.includes("cc-watchdog"));
+        return helper && (tokens.some(inSandbox) || inSandbox(cwdOf(p.pid)));
       });
   }
 
@@ -426,7 +539,7 @@ export class Sandbox {
     out.push(`── relay (${this.relay.requests.length} requests)`);
     for (const q of this.relay.requests) {
       const hdr = ["x-cc-version", "x-cc-approvals", "x-cc-role"].filter((h) => q.headers[h] !== undefined).map((h) => `${h}=${q.headers[h]}`).join(" ");
-      out.push(`  #${q.n} ${q.route} → ${q.status ?? "(no answer)"}${q.abortedAt ? " (client aborted)" : ""}  ${hdr}`);
+      out.push(`  #${q.n} ${q.route} → ${q.dropped ? "(dropped)" : q.status ?? "(no answer)"}${q.abortedAt ? " (client aborted)" : ""}  ${hdr}`);
       if (q.text) out.push(`    body:  ${clip(await this.openBlobs(q.json ?? q.text))}`);
       if (q.reply !== undefined) out.push(`    reply: ${clip(JSON.stringify(q.reply))}`);
       if (q.violation) out.push(`    ! contract violation: ${q.violation}`);
@@ -440,8 +553,8 @@ export class Sandbox {
       const lines = this.file(name).text.trim().split("\n").filter(Boolean);
       if (lines.length) out.push(`── ${name} (last ${Math.min(lines.length, 15)} of ${lines.length})`, ...lines.slice(-15).map((l) => `  ${clip(l)}`));
     }
-    const fakes = this.file(join(this.root, "fake-calls.log")).text.trim();
-    if (fakes) out.push("── fake tool calls", ...fakes.split("\n").map((l) => `  ${l.split("\x1f").join(" ")}`));
+    const fakes = fakeCallRecords(this.root);
+    if (fakes.length) out.push("── fake tool calls", ...fakes.map((r) => `  ${clip(r.join(" "))}`));
     return out.join("\n");
   }
 
@@ -456,18 +569,16 @@ export class Sandbox {
   }
 
   async close(): Promise<void> {
-    // A helper a hook spawned (helper: true) is detached and not ours to track; find it by its pidfile.
-    const pid = Number(this.file("watchdog.pid").text.split(" ")[0]);
-    if (pid > 1) {
-      const args = spawnSync("/bin/ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8" }).stdout ?? "";
-      if (args.includes("cc-watchdog")) try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
-    }
+    // A helper a hook spawned (helper: true) detaches itself: find this sandbox's by the process table.
+    for (const h of this.helperProcesses()) try { process.kill(h.pid, "SIGKILL"); } catch { /* gone */ }
     const live = [...this.procs];
-    for (const p of live) try { p.kill("SIGTERM"); } catch { /* gone */ }
-    await Promise.all(live.map((p) => Promise.race([p.exited, Bun.sleep(500).then(() => { try { p.kill("SIGKILL"); } catch { /* gone */ } })])));
+    for (const p of live) p.kill("SIGTERM");
+    await Promise.all(live.map((p) => Promise.race([p.exited, Bun.sleep(500).then(() => { p.kill("SIGKILL"); return Promise.race([p.exited, Bun.sleep(500)]); })])));
+    await this.spawner.stop();
     await this.relay.stop();
     if (!process.env.NOMO_SPEC_KEEP) rmSync(this.root, { recursive: true, force: true });
   }
+
 }
 
 /** JSONL text from objects (one JSON line each, trailing newline). Strings are written verbatim. */
@@ -475,26 +586,57 @@ export function jsonl(lines: unknown[]): string {
   return lines.map((l) => (typeof l === "string" ? l : JSON.stringify(l))).join("\n") + "\n";
 }
 
-/** See Sandbox.underParents. argv: <envfile> <parentsfile> <index> <entry argv…> */
-const PARENT_PL = `
-my $self = $0;
-my ($envfile, $parentsfile, $i, @cmd) = @ARGV;
-open(my $pf, '<', $parentsfile) or exit 127;
-my @parents = split(/\\n/, do { local $/; <$pf> });
-close $pf;
-$0 = $parents[$i];
-if ($i + 1 < @parents) {
-  system { '/usr/bin/env' } '/usr/bin/env', '-i', '/usr/bin/perl', $self, $envfile, $parentsfile, $i + 1, @cmd;
-} else {
-  open(my $ef, '<', $envfile) or exit 127;
-  local $/ = "\\0";
-  %ENV = ();
-  while (my $kv = <$ef>) { chomp $kv; my ($k, $v) = split(/=/, $kv, 2); $ENV{$k} = $v; }
-  close $ef;
-  system { $cmd[0] } @cmd;
+// expect(1) holds the pty: argv = timeout rows cols nsteps want1 keys1 … -- cmd…
+const PTY_EXP = `
+set timeout [lindex $argv 0]
+set stty_init "rows [lindex $argv 1] columns [lindex $argv 2]"
+set n [lindex $argv 3]
+set steps [lrange $argv 4 [expr {3 + 2*$n}]]
+set cmd [lrange $argv [expr {5 + 2*$n}] end]
+log_user 1
+spawn -noecho {*}$cmd
+set tty $spawn_out(slave,name)
+foreach {want keys} $steps {
+  if {$want ne ""} {
+    expect {
+      -exact $want {}
+      timeout { puts "\\n<<pty: timed out waiting for: $want>>"; exit 98 }
+      eof { puts "\\n<<pty: the program exited before: $want>>"; catch wait r; exit 97 }
+    }
+  }
+  if {[string match "@sleep *" $keys]} { after [lindex $keys 1]
+  } elseif {[string match "@kill *" $keys]} { exec kill -[lindex $keys 1] [exp_pid]
+  } elseif {[string match "@cols *" $keys]} { exec stty columns [lindex $keys 1] < $tty
+  } elseif {$keys eq "@stty"} { puts "<<stty:[exec stty -a < $tty]>>"
+  } elseif {$keys ne ""} { send -- $keys }
 }
-exit($? == -1 ? 127 : ($? & 127) ? 128 + ($? & 127) : $? >> 8);
+expect { eof {} timeout { puts "\\n<<pty: still running at the end>>"; exit 96 } }
+set r [wait]
+exit [lindex $r 3]
 `;
+
+/** fakeBin body: the real git, except subcommands that talk to a remote (the sandbox never leaves the Mac). */
+const GIT_GUARD = `sub=; skip=
+for a in "$@"; do
+  if [ -n "$skip" ]; then skip=; continue; fi
+  case "$a" in -C|-c|--git-dir|--work-tree|--namespace) skip=1 ;; -*) ;; *) sub=$a; break ;; esac
+done
+case "$sub" in clone|fetch|pull|push|ls-remote|submodule) echo "spec sandbox: git $sub would reach a remote" >&2; exit 128 ;; esac
+exec /usr/bin/git "$@"`;
+
+/** The fake-calls log as records (see fakeBin). */
+function fakeCallRecords(root: string): string[][] {
+  const log = join(root, "fake-calls.log");
+  if (!existsSync(log)) return [];
+  return readFileSync(log, "utf8").split("\x1e").filter(Boolean).map((r) => r.split("\x1f"));
+}
+
+/** A process's working directory as the kernel reports it, or undefined. */
+function cwdOf(pid: number): string | undefined {
+  if (process.platform === "linux") try { return readlinkSync(`/proc/${pid}/cwd`); } catch { return undefined; }
+  const out = spawnSync("/usr/sbin/lsof", ["-a", "-p", String(pid), "-d", "cwd", "-Fn"], { encoding: "utf8" }).stdout ?? "";
+  return out.split("\n").find((l) => l.startsWith("n"))?.slice(1);
+}
 
 const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 const clip = (s: string, n = 700) => (s.length > n ? `${s.slice(0, n)}… (${s.length} chars)` : s).replace(/\n/g, "⏎");

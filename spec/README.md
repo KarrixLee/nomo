@@ -23,21 +23,26 @@ bun tools/checklist-coverage.ts   # which checklist rows still need a case (--ru
 2. **Import only `spec/harness`** (and `bun:test`, `node:*`). Never import anything under `src/` or `plugin/`.
 3. **Never edit `spec/harness/`, the seams (`src/core/test-seams.ts` and their call sites), `plugin/dist`, or
    the checklist.** Need a new helper, seam or fixture? Ask the coordinator; one person changes shared code.
-4. **Real processes over fakes.** Liveness: `sb.livePid()` / `sb.deadPid()`. A TUI: `sb.tty(argv, { cwd })`.
-   A stand-in helper or agent: `sb.liveProcess(argv)`. Who launched the hook: `parentArgv`. No fake `ps`
-   or `lsof`: the Rust engine reads the kernel (plan D2), so such a case would not carry over. Fake tools
-   on PATH (`sb.fakeBin`) only for programs the engine runs by name (`osascript`, `codex`, `git`, …).
-5. **Launch-sensitive cases set `parentArgv`.** Without it the hook's parent is the test runner, which stays
-   alive (a convenient live agent pid) but is not what any guard expects to see.
+4. **Real processes over fakes.** Liveness: `sb.livePid()` / `sb.deadPid()`. A TUI: `sb.tty(argv, { cwd, parents })`.
+   A stand-in helper or agent: `sb.liveProcess(argv, { parents })`. Who launched the hook: `parentArgv`. No
+   fake `ps` or `lsof`: the Rust engine reads the kernel (plan D2), so such a case would not carry over. Fake
+   tools on PATH (`sb.fakeBin`) only for programs the engine runs by name (`osascript`, `codex`, `git`, …).
+5. **Every process a case starts is a child of the sandbox's own `spec-sandbox` process**, never of the test
+   runner (see "Processes and isolation"). A guard walking the parent chain sees exactly the `parentArgv` /
+   `parents` the case gave, then `spec-sandbox`, then launchd — never the developer's terminal, herdr or Claude
+   Code. Launch-sensitive cases set `parentArgv`; without it the hook's parent is `spec-sandbox`
+   (`sb.parentPid`), which stays alive for the whole case like a real agent.
 6. **A row is covered** when every case id its `Behaviour case(s)` cell cites exists and passes. Check with
-   `bun tools/checklist-coverage.ts --run --part <PART> --list`. Classify the ledger rows (`test-ledger.csv`)
-   for the tests your rows list under `Existing tests`.
+   `bun tools/checklist-coverage.ts --run --part <PART> --list`. Builders do not edit `test-ledger.csv`: the
+   coordinator classifies the ledger centrally (tell them which existing tests your cases replace).
 7. **Never weaken a case to make it pass.** If the TypeScript engine disagrees with a checklist row, write
    the case as the row says, do not land it red, and hand it to the coordinator with the evidence (the
    failure report, the trace line, the facts section). The coordinator corrects the row or the engine;
    nobody papers over it. (BS-WDA-04 and BS-AG-157 went this way in M1.)
 8. Cases must be deterministic: no fixed ports, no wall-clock equality, timing only through the seams.
-   Run your part three times in a row before handing it back.
+   Run your part three times in a row before handing it back. A case never filters out "foreign" rows or
+   reads the machine's process table itself: the sandbox is isolated (it must pass while other copies of the
+   suite run).
 
 ## Layout
 
@@ -46,6 +51,7 @@ bun tools/checklist-coverage.ts   # which checklist rows still need a case (--ru
 | `harness/` | the only thing cases import (`../../harness`) |
 | `behaviour/<part>/*.test.ts` | cases, one folder per checklist part: `hk hd ad tr wda wdb ag` (launch and mixed-version cases from the plan's NEW table go in `new/`) |
 | `fixtures/2.5.3/` | the released 2.5.3 plugin (`sb.legacy("2.5.3")`), for mixed-version cases. See its `SOURCE` |
+| `fixtures/cc-e2e-test-vectors.json` | the cross-platform E2E vectors (a copy of `src/core/`'s, a frozen contract the phone shares) |
 | `vectors/<family>.json`, `gen-vectors.ts` | golden vectors for pure functions, generated from TypeScript |
 | `test-ledger.csv` | one row per existing TypeScript test and what it becomes |
 
@@ -91,19 +97,29 @@ The exemplars show each kind of assertion; copy the closest one:
 | phone command delivered on a sweep response | BS-WDA-12 |
 | watchdog headers, heartbeat re-posting the stored blob | `behaviour/wdb/lifecycle.test.ts` BS-WDB-23 |
 | a long-running helper and its idle exit (`NOMO_IDLE_GRACE_MS`) | BS-WDB-28 |
-| run.sh / hook-shim.sh from a plugin copy | `behaviour/ag/launch-and-agents.test.ts` BS-AG-09, -19 |
-| another agent's hook with argv | BS-AG-157 |
+| run.sh / hook-shim.sh from a plugin copy | `behaviour/ag/launch-run-sh-shim-upkeep.test.ts` BS-AG-09, `launch-hook-shim.test.ts` BS-AG-19 |
+| another agent's hook with argv | `behaviour/ag/antigravity-status-hook.test.ts` BS-AG-157 |
+| a terminal app / desktop app above a TUI (`parents`) | `behaviour/ad/terminal-focus.test.ts` BS-AD-23, -25 |
+| hook vs courier: a paused helper (SIGSTOP) | `behaviour/new/launch.test.ts` BS-NEW-15 |
+| the Codex app-server (`sb.codexAppServer`) | `behaviour/hd/codex-question-relay.test.ts` |
+| the OpenCode plugin (`sb.opencode`) | `behaviour/ag/opencode-holds.test.ts` |
+| an interactive installer on a pty (`sb.pty`) | `behaviour/ag/cli-picker-plan.test.ts` |
+| a transport failure on one route (`{ drop: true }`) | BS-HD-57 |
 
 ## Harness API
 
 ### `spec(id, title, [options], async (sb) => …)`
 
-Options: everything `sandbox` takes, plus `timeoutMs` (default 30 s), `allowViolations`, and `entries`.
+Options: everything `sandbox` takes, plus `timeoutMs` (default 30 s), `allowViolations`, `entries`, and
+`engines`.
 
 **Under `NOMO_ENGINE=rust`** a case runs only when every entry it uses is listed by `nomo --entries` (the M2
 contract); otherwise it is skipped with `[rust lacks: <entries>]` in its title. The entries are read from
 the case's source (entry names in quotes or `dist/<entry>.mjs` paths; `sb.helper.*` means `cc-watchdog`).
 Pass `entries: [...]` only when the name is built at run time.
+
+**`engines: ["rust"]`** marks a case for a planned difference only the Rust engine has (BS-NEW-01, -04, -05,
+-14, -23): under ts it is skipped with `[rust only]` in its title, under rust the `nomo --entries` gate applies.
 
 Sandbox options:
 
@@ -116,26 +132,58 @@ Sandbox options:
 | `installShim` | `true` | pre-install `hook-shim.sh` + stamp as run.sh would, so run.sh writes nothing. Launch cases pass `false` |
 
 The environment is built from scratch, never inherited: temp `HOME`, `NOMO_CC_DIR` = `$HOME/.config/cc-status`,
-`CODEX_HOME`, `XDG_*`, `TZ=UTC`, `NOMO_WORKER_URL` and the config url both = the fake relay, `NOMO_NO_OPEN=1`,
-`CLAUDE_CODE_ENTRYPOINT=cli`, `PATH` = sandbox bin (bun, node, fake `codex`, fake `osascript`) + system dirs.
+`CODEX_HOME` = `$HOME/.codex` (not created: an existing one means "Codex is installed"; `mkdirSync` it when a
+case needs it), `XDG_*`, `TZ=UTC`, `NOMO_WORKER_URL` and the config url both = the fake relay, `NOMO_NO_OPEN=1`,
+`CLAUDE_CODE_ENTRYPOINT=cli`, `NOMO_TEST_PROC_ROOT` = the sandbox's `spec-sandbox` pid, `PATH` = sandbox bin
+(bun, node, fake `codex`, fake `osascript`, a `git` that refuses clone/fetch/pull/push/ls-remote/submodule and
+runs the real one otherwise) + system dirs. The sandbox root is `/tmp/nomo-spec-*` (not `$TMPDIR`): a unix
+socket path must stay under 104 bytes, and Codex's control socket lives under `$CODEX_HOME`.
 
 ### Running things
 
 | Call | Returns |
 | -- | -- |
-| `sb.run(entry, { stdin, args, env, cwd, parentArgv, timeoutMs, pluginRoot })` | `RunResult` `{exitCode, signal, stdout, stderr, ms, pid, timedOut}` after exit. `stdin`: object → JSON, string → as is, omitted → `/dev/null` |
-| `sb.start(entry, opts)` | `Proc` `{pid, done, kill(sig), stdin?}` without waiting (`keepStdinOpen: true` for a writable stdin) |
-| `sb.exec(argv, opts)` | any command line in the sandbox env (run.sh, hook-shim.sh, `node dist/x.mjs`) |
+| `sb.run(entry, { stdin, args, env, cwd, parentArgv, timeoutMs, pluginRoot, stdout })` | `RunResult` `{exitCode, signal, stdout, stderr, ms, pid, timedOut}` after exit. `stdin`: object → JSON, string → as is, omitted → `/dev/null`. `stdout: "closed"`: a pipe whose reader is gone (writes get EPIPE) |
+| `sb.start(entry, opts)` | `Proc` `{pid, ppid, parentPids, done, kill(sig), stdin?}` without waiting (`keepStdinOpen: true` for a writable stdin). `pid` is always the entry's own; `ppid` its parent (the innermost `parentArgv`, else `sb.parentPid`); `parentPids` the `parentArgv` chain's pids, outermost first (also on `RunResult`) |
+| `sb.exec(argv, opts)` / `sb.startExec(argv, opts)` | any command line in the sandbox env (run.sh, hook-shim.sh, `node dist/x.mjs`), waited for / not |
+| `entryArgv(entry, args)` (import) | the argv `sb.run` uses for the selected engine (`run.sh <dist>` under ts, the binary under rust), for a case that must build its own command line |
 | `parentArgv: "claude -p --output-format stream-json"` | the entry runs as the child of a process whose `ps -o args=` is exactly that (an array = a chain, outermost first) |
+| `sb.parentPid` | the hook's parent without `parentArgv`: the sandbox's `spec-sandbox` process, alive until close (the pid a Claude record stores) |
 | `sb.helper.sweepOnce(opts)` | `cc-watchdog --sweep-once`: one iteration, outbox drained, exit |
-| `sb.helper.start(opts)` / `sb.helper.stop()` | a long-running helper (resolves once it holds `watchdog.pid`) / SIGTERM it |
-| `await sb.tty(argv, { cwd })` | a live process with a real controlling terminal (pty), `ps` command line `argv`, cwd `cwd`: `{pid, tty, kill()}` |
+| `sb.helper.start(opts)` / `sb.helper.stop()` | a long-running helper (resolves once it holds `watchdog.pid`) / SIGTERM it. `proc.kill("SIGSTOP")` pauses it: it still holds the pidfile but sends nothing, so whatever reaches the relay meanwhile came from a hook (BS-NEW-15) |
+| `await sb.tty(argv, { cwd, parents })` | a live process with a real controlling terminal (script(1)'s pty), `ps` command line `argv`, cwd `cwd`, under `parents` (outermost first; `script` sits between them and the process): `{pid, tty, kill()}` |
+| `sb.livePid()`, `sb.liveProcess(argv?, { parents, cwd })`, `await sb.deadPid()` | pids for records: alive for the whole case / alive until you `kill()`, and with `argv` its `ps` command line is exactly that (a stand-in `codex` TUI, `cc-watchdog`, `ChatGPT.app`), under `parents` / exited and reaped |
+| `await sb.pty(argv, steps, { env, cols, rows, waitS })` | `argv` on a real terminal driven by expect(1): each `[want, keys]` step waits for `want` then sends `keys` (`@sleep ms`, `@kill SIG`, `@cols n`, `@stty`). `{exitCode, out, run}`. Needs `/usr/bin/expect` (a Linux runner must install it); keep `want` short and ASCII (macOS expect 5.45 can SIGBUS on long multibyte patterns) |
 | `sb.legacy("2.5.3").run(entry, opts)` / `.start` | an entry of the vendored 2.5.3 release, always `run.sh <root>/dist/<entry>.mjs` |
-| `sb.helperProcesses()` | processes from this checkout or sandbox whose command line is a helper (never the developer's own) |
-| `sb.livePid()`, `sb.liveProcess(argv?)`, `await sb.deadPid()` | pids for records: alive for the whole case / alive until you `kill()`, and with `argv` its `ps` command line is exactly that (a stand-in `codex` TUI or `cc-watchdog`) / exited and reaped |
+| `sb.helperProcesses()` | this sandbox's helper processes: started from this checkout's plugin or a sandbox copy AND running in the sandbox (never the developer's, never another case's) |
 | `sb.waitFor(fn, { what, timeoutMs })` | polls until `fn` returns something truthy; the timeout names `what` |
 
-Test switches (plan §6.3; defaults in `src/core/test-seams.ts`, also in the main README):
+### Stand-ins
+
+| Call | Does |
+| -- | -- |
+| `await sb.codexAppServer({ connections?, loaded? })` | a fake Codex app-server (`harness/fake-codex.ts`): its daemon on `$CODEX_HOME`'s control socket and a fake `codex` whose `app-server proxy` speaks websocket JSON-RPC. Returns `{log(), received(), send(msg), waitFor(what, pred), stop()}`; `send({$endStdout: true})` is "the daemon went away" |
+| `await sb.opencode(scenario, { env, argv })` | the built OpenCode plugin played by a fake OpenCode server (`harness/opencode-driver.mjs`, whose header documents scenarios): `{r, calls, directory}` |
+
+### Processes and isolation
+
+Each sandbox starts one `spec-sandbox` process (`harness/spawner.ts`): a small perl spawner, detached from
+the test runner (its parent is launchd). Every process a case starts is forked by it, so:
+
+- the parent chain an engine guard walks is the case's own (`parentArgv` / `parents`), then `spec-sandbox`,
+  then launchd: nothing of the developer's tree (terminal app, herdr, `claude -p`, claude-mem) leaks in;
+- `NOMO_TEST_PROC_ROOT` = its pid: the engine's whole-process-table scans (Codex TUI discovery and locate,
+  the Codex desktop-app lookup, herdr clients) only see this sandbox's processes. Three copies of the suite
+  can run at once;
+- close() kills what is left; if the test runner dies, the spawner kills its process group and exits.
+
+A process's stdout and stderr go to files under `<root>/procs/` and are read when it exits (a background
+grandchild holding them never delays `done`).
+
+### Test switches
+
+Plan §6.3; each one's default and exactly what it touches are in the header of `src/core/test-seams.ts` (the
+one place they are defined, also listed in the main README):
 
 | Switch | Use it for |
 | -- | -- |
@@ -145,6 +193,7 @@ Test switches (plan §6.3; defaults in `src/core/test-seams.ts`, also in the mai
 | `NOMO_TIME_SCALE=0.01` | presence, activity ticks, LAN answer echo, Antigravity settle tick, Codex reconnect back-off |
 | `NOMO_CODEX_REQUIREMENTS_PATH` | the prompt-user gate's `requirements.toml` |
 | `NOMO_TEST_NOW_MS` | a process clock that starts elsewhere (prefer back-dated fixture files) |
+| `NOMO_TEST_PROC_ROOT` | set by the harness (the sandbox's `spec-sandbox` pid): process-table scans see only this sandbox. Never set it in a case |
 
 They shorten waits only; request timeouts and age gates never scale. Assert scaled numbers relative to the
 scale you set. For one quiet sweep:
@@ -161,7 +210,7 @@ scale you set. For one quiet sweep:
 | `sb.trace(event?)`, `sb.trace(event, "permission-trace.log")` | parsed trace lines |
 | `sb.claudeTranscript(lines, name?)` | `~/.claude/projects/proj/<name>.jsonl`, returns the path |
 | `sb.codexRollout(id, lines, date?)` | `$CODEX_HOME/sessions/Y/M/D/rollout-…-<id>.jsonl` |
-| `sb.fakeBin(name, shBody)` / `sb.fakeCalls(name)` | a fake tool first on PATH that logs its argv / those argv |
+| `sb.fakeBin(name, shBody)` / `sb.fakeCalls(name)` | a fake tool first on PATH that logs its argv / those argv (an arg may span lines, e.g. an AppleScript). It replaces a file or symlink of that name, never writes through one (`bin/bun` links to the real runtime) |
 | `sb.pluginCopy(version?)` | a copy of `plugin/` at `<root>/plugins/cache/nomo/<version>`; pass it as `pluginRoot` |
 | `jsonl(lines)` | JSONL text |
 
@@ -175,7 +224,7 @@ rules, decisions, full text, presence, pairing), and records every request:
 | -- | -- |
 | `sb.relay.find("GET /v1/cc/decision/:id")`, `sb.relay.events()` | matching requests / every event body, in order |
 | `await sb.relay.waitFor(route, { count, timeoutMs })` | the `count`-th match |
-| `sb.relay.on(route, reply1, reply2, …)` | script a route; replies are used in order, the last repeats. A reply is `{status, json, delayMs, hang}` or a function of the request (return `undefined` for the normal answer) |
+| `sb.relay.on(route, reply1, reply2, …)` | script a route; replies are used in order, the last repeats. A reply is `{status, json, delayMs, hang, drop}` or a function of the request (return `undefined` for the normal answer). `drop: true` resets the connection without answering (a transport failure: the client's request throws); the request is recorded with `dropped: true` |
 | `sb.relay.answer(requestId, blob)` / `sb.relay.queueCommand(blob, id)` | the phone answered / a command for the next watchdog POST |
 | `sb.relay.holds = false`, `sb.relay.channel = 7` | decision POST answers `{hold:false}` / `/pair/start` returns a code channel |
 | `await sb.relay.stop()` | close the port (connection refused from now on) |
@@ -195,11 +244,14 @@ Its own WebCrypto (`harness/crypto.ts`), strict like the real phone (standard pa
 | `await sb.phone.answerNextDecision({ decision: "allow" }, { count })` | waits for the hold's POST, answers it through the relay |
 | `await sb.phone.answer({...})`, `await sb.phone.command({ kind, sessionId })` | sealed answer (ts in s) / command (ts in ms, fresh nonce) |
 | `await sb.phone.lan(op, payload, { ts, nonce, key })` | one request to the helper's LAN listener: `{status, nonce, reply}` |
-| `await sb.phone.claim({ deviceName, suspended })` | claims the pending pairing; the phone then holds the new key |
+| `await sb.phone.claim({ deviceName, suspended, qrSecret, swapEphemeralKey })` | claims the LATEST pending pairing (`/pair/start`); the phone then holds the new key (`sb.phone.key`). `qrSecret` (another secret) or `swapEphemeralKey` make a tampered claim the engine must refuse |
 
 ### Assertions
 
-- bun's `expect`, including `toMatchObject`, `expect.any(Number)`, `expect.stringMatching(/…/)`.
+- bun's `expect`, with `expect.any(Number)`, `expect.stringMatching(/…/)` inside `toEqual`.
+- **Avoid `toMatchObject` with asymmetric matchers on a value you use again**: bun 1.4 writes the matchers'
+  results INTO the received object (a later `expectJson` or `toEqual` on it then fails or passes wrongly). Prefer
+  `toEqual` / `expectJson` with `expect.any(…)`, or pass a copy (`{ ...x }`).
 - `expectJson(actual, expected)`: same values AND the same key order at every level. Use it for blobs,
   envelopes, records and frames, where order is part of the contract.
 - `expectRecentMs(ts, t0)`: an epoch-ms stamp taken during the case. Never compare clocks for equality.
@@ -235,8 +287,8 @@ real-time race; every case must pass three runs in a row.
 
 Plain `bun test` also runs `spec/` (under `NOMO_ENGINE=ts`), because a bunfig `root` that excludes it would
 also break the documented `bun test spec/`. The upside: the TypeScript line can never drift from its spec
-unnoticed, and `plugin/dist` must stay built. The cost: the default run gets slower as the 658 cases land
-(about 10 s today), and a source edit without `bun build.ts` turns spec cases red. Revisit when the suite
+unnoticed, and `plugin/dist` must stay built. The cost: the default run is slow with ~660 cases (about 7 minutes
+of mostly waiting on real processes), and a source edit without `bun build.ts` turns spec cases red. Revisit when the suite
 passes a few minutes (options: a `.spec.ts` suffix with its own script, or a CI-only spec job).
 
 ## Golden vectors
@@ -251,7 +303,8 @@ are stored as strings. Families so far: `blob-seal`, `plan-op`, `envelope`. Add 
 
 `test-ledger.csv`, one row per existing TypeScript test (seeded from a junit run:
 `bun test src --reporter=junit --reporter-outfile=/tmp/j.xml && bun tools/checklist-coverage.ts --seed-ledger /tmp/j.xml`;
-re-seeding keeps classified rows). Columns: `file,describe,test,class,target,note`.
+re-seeding keeps classified rows). Columns: `file,describe,test,class,target,note`. The coordinator
+classifies it centrally; case builders never edit it.
 
 | class | meaning | target |
 | -- | -- | -- |

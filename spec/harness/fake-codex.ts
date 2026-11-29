@@ -1,8 +1,8 @@
-// A stand-in Codex app-server for the HD bridge cases. Not a test file and never imported: cases run it.
+// A stand-in Codex app-server, run by `sb.codexAppServer()` (sandbox.ts). Never imported.
 //
 //   bun fake-codex.ts daemon <codexHome>   listen on <codexHome>/app-server-control/app-server-control.sock
 //                                          (the helper only builds its bridge when that socket accepts);
-//                                          removes <codexHome> when stopped
+//                                          removes the socket when stopped
 //   bun fake-codex.ts proxy                what the helper spawns as `codex app-server proxy`: the websocket
 //                                          server side of the upgrade + JSON-RPC, on stdin/stdout
 //
@@ -29,7 +29,7 @@ if (mode === "daemon") {
   const home = arg!;
   mkdirSync(join(home, "app-server-control"), { recursive: true });
   const server = Bun.listen({ unix: join(home, "app-server-control", "app-server-control.sock"), socket: { data() {} } });
-  const cleanup = (): void => { server.stop(true); rmSync(home, { recursive: true, force: true }); };
+  const cleanup = (): void => { server.stop(true); rmSync(join(home, "app-server-control"), { recursive: true, force: true }); };
   process.on("exit", cleanup);
   for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => process.exit(0));
   setInterval(() => {}, 1 << 30);
