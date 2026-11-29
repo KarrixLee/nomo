@@ -2669,3 +2669,5 @@ src/opencode/state.test.ts,closing rows nobody can answer (no OpenCode window at
 src/opencode/state.test.ts,closing rows nobody can answer (no OpenCode window attached),"it is closed with a blob-bearing end (a closed row, no Task finished buzz), once",,,
 src/opencode/state.test.ts,closing rows nobody can answer (no OpenCode window attached),"reopened and answered at the Mac, the next step reopens the row with a start",,,
 src/opencode/state.test.ts,closing rows nobody can answer (no OpenCode window attached),a new prompt on a closed row reopens it with a start (an update would be dropped as ended),,,
+src/core/test-seams.test.ts,test seams are inert by default,"hold, background and path seams keep production values when unset",,,
+src/core/test-seams.test.ts,test seams are inert by default,"holdScale / timeScale are 1 unless validly set; scaled(x, 1) is x exactly",,,
