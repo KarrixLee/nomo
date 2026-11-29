@@ -37,9 +37,33 @@ pub fn record_path(sessions_dir: &Path, session_id: &SessionId) -> PathBuf {
 }
 
 /// An existing record, keys in their on-disk order.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Record {
     obj: JsonObject,
+}
+
+/// Fields whose text is the user's own content (a whole plan, a whole command or file edit) or a sealed
+/// blob: `Debug` shows that they exist, never what they hold.
+const REDACTED_IN_DEBUG: &[&str] = &[
+    "planFull",
+    "permissionDetailFull",
+    "blob",
+    "title",
+    "origin",
+];
+
+impl std::fmt::Debug for Record {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut map = f.debug_map();
+        for (key, value) in &self.obj {
+            if REDACTED_IN_DEBUG.contains(&key.as_str()) {
+                map.entry(key, &"<redacted>");
+            } else {
+                map.entry(key, value);
+            }
+        }
+        map.finish()
+    }
 }
 
 /// A value a patch writes. `Absent` removes the key (what spreading `undefined` serialises to).
@@ -762,6 +786,16 @@ mod tests {
                 assert_eq!(path.parent(), Some(dir), "{}", path.display());
             }
         }
+    }
+
+    #[test]
+    fn debug_never_shows_full_texts() {
+        let r = Record::parse(r#"{"pid":1,"planFull":"secret plan","permissionDetailFull":"rm -rf ~/x","title":"t","blob":"B","op":"update"}"#).unwrap();
+        let shown = format!("{r:?}");
+        for secret in ["secret plan", "rm -rf", "\"B\""] {
+            assert!(!shown.contains(secret), "{shown}");
+        }
+        assert!(shown.contains("\"op\"") && shown.contains("<redacted>"));
     }
 
     #[test]

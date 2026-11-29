@@ -21,7 +21,7 @@ use crate::base::json::{LenientStr, LenientTrue, from_object_text};
 /// The agent's hook event on stdin, the fields the engine reads. Every field is lenient (a wrong type
 /// reads as absent, as TypeScript's `typeof` checks do) and borrowed from the stdin buffer; the open
 /// sub-objects (`tool_input`, `background_tasks`) stay raw JSON text until a reader needs them.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Default, Deserialize)]
 pub struct HookInput<'a> {
     #[serde(borrow, default)]
     pub session_id: LenientStr<'a>,
@@ -84,6 +84,27 @@ fn read_event_with_limit(mut stdin: impl Read, limit: usize) -> Option<String> {
     Some(crate::base::json::prepare(&text).into_owned())
 }
 
+/// The user's words and the tool's input (file contents, commands) never reach a `Debug` print, a trace
+/// or a panic message: only whether they were present.
+impl std::fmt::Debug for HookInput<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let present = |p: bool| if p { "<redacted>" } else { "<absent>" };
+        f.debug_struct("HookInput")
+            .field("session_id", &self.session_id.get())
+            .field("hook_event_name", &self.hook_event_name.get())
+            .field("tool_name", &self.tool_name.get())
+            .field("tool_input", &present(self.tool_input.is_some()))
+            .field("prompt", &present(self.prompt.get().is_some()))
+            .field("message", &present(self.message.get().is_some()))
+            .field("source", &self.source.get())
+            .field("trigger", &self.trigger.get())
+            .field("notification_type", &self.notification_type.get())
+            .field("is_interrupt", &self.is_interrupt.0)
+            .field("cwd", &self.cwd.get())
+            .finish_non_exhaustive()
+    }
+}
+
 impl<'a> HookInput<'a> {
     /// Parse hook stdin as [`read_stdin_event`] returned it. Not a JSON object → `None`: the hook exits 0
     /// in silence.
@@ -141,6 +162,16 @@ mod tests {
             read_event_with_limit(&b"{\"a\":\"\xff\"}"[..], 1024).as_deref(),
             Some("{\"a\":\"\u{FFFD}\"}")
         );
+    }
+
+    #[test]
+    fn debug_never_shows_the_prompt_or_tool_input() {
+        let input = HookInput::parse(r#"{"session_id":"s","prompt":"my secret plan","tool_input":{"content":"API_KEY=sk-123"},"message":"pw?"}"#).unwrap();
+        let shown = format!("{input:?}");
+        for secret in ["my secret plan", "API_KEY", "sk-123", "pw?"] {
+            assert!(!shown.contains(secret), "{shown}");
+        }
+        assert!(shown.contains("\"s\"") && shown.contains("<redacted>"));
     }
 
     #[test]
