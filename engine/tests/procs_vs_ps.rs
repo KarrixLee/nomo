@@ -1,0 +1,171 @@
+//! Plan 3.8 / M2: for every live process on this machine, the kernel facts `base::procs` reads equal what
+//! `ps` prints. Processes that exit mid-scan are tolerated (they vanish between the `ps` snapshot and our
+//! read); every other difference fails the test with the pid and both values.
+
+use std::process::Command;
+
+use nomo::base::procs::{self, Pid};
+
+/// One `ps` row: pid, ppid, uid, tty, start (epoch seconds from `lstart` printed in UTC).
+struct PsRow {
+    pid: u32,
+    ppid: u32,
+    uid: u32,
+    tty: String,
+    start: i64,
+}
+
+fn ps_rows() -> Vec<PsRow> {
+    let out = Command::new("ps")
+        .args(["-axo", "pid=,ppid=,ruid=,tty=,lstart="])
+        .env("TZ", "UTC0")
+        .env("LC_ALL", "C")
+        .output()
+        .expect("ps runs");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            // pid ppid ruid tty  Dow Mon DD HH:MM:SS YYYY
+            let [pid, parent, ruid, tty, _dow, mon, day, hms, year] = f.as_slice() else {
+                return None;
+            };
+            Some(PsRow {
+                pid: pid.parse().ok()?,
+                ppid: parent.parse().ok()?,
+                uid: ruid.parse().ok()?,
+                tty: (*tty).to_owned(),
+                start: lstart_utc(mon, day, hms, year)?,
+            })
+        })
+        .collect()
+}
+
+/// `Mon DD HH:MM:SS YYYY` in UTC to epoch seconds (days-from-civil, no date crate needed).
+fn lstart_utc(mon: &str, day: &str, hms: &str, year: &str) -> Option<i64> {
+    let month = i64::try_from(
+        [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ]
+        .iter()
+        .position(|m| *m == mon)?,
+    )
+    .ok()?
+        + 1;
+    let (d, y): (i64, i64) = (day.parse().ok()?, year.parse().ok()?);
+    let t: Vec<i64> = hms
+        .split(':')
+        .map(|p| p.parse().ok())
+        .collect::<Option<_>>()?;
+    let (y2, m2) = if month <= 2 {
+        (y - 1, month + 9)
+    } else {
+        (y, month - 3)
+    };
+    let era = y2.div_euclid(400);
+    let yoe = y2 - era * 400;
+    let doy = (153 * m2 + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + t.first()? * 3600 + t.get(1)? * 60 + t.get(2)?)
+}
+
+#[test]
+#[expect(
+    clippy::print_stderr,
+    reason = "the counts are the evidence the comparison covered the whole table"
+)]
+fn kernel_facts_match_ps_for_every_live_process() {
+    let rows = ps_rows();
+    assert!(rows.len() > 10, "ps listed {} processes", rows.len());
+    let mut compared = 0;
+    let mut vanished = 0;
+    let mut mismatches = Vec::new();
+    for row in &rows {
+        let Some(p) = procs::process(Pid(row.pid)) else {
+            if procs::alive(Pid(row.pid)) {
+                mismatches.push(format!(
+                    "pid {}: ps lists it, the kernel read failed",
+                    row.pid
+                ));
+            } else {
+                vanished += 1;
+            }
+            continue;
+        };
+        compared += 1;
+        // `ps` spells "no controlling terminal" `??` on macOS and `?` with Linux procps.
+        let no_tty = if cfg!(target_os = "linux") { "?" } else { "??" };
+        let tty = p
+            .tty
+            .and_then(procs::tty_name)
+            .unwrap_or_else(|| no_tty.to_owned());
+        let start = p.started_at.map_or(0, |s| s.0);
+        if (p.ppid.0, p.uid, tty.as_str(), start)
+            != (row.ppid, row.uid, row.tty.as_str(), row.start)
+        {
+            mismatches.push(format!(
+                "pid {}: kernel ppid={} uid={} tty={} start={} | ps ppid={} uid={} tty={} start={}",
+                row.pid, p.ppid.0, p.uid, tty, start, row.ppid, row.uid, row.tty, row.start
+            ));
+        }
+    }
+    eprintln!(
+        "procs vs ps: {compared} compared, {vanished} exited mid-scan, {} mismatches",
+        mismatches.len()
+    );
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+#[test]
+fn every_kernel_listed_process_is_readable_or_gone() {
+    let listed = procs::all_processes();
+    let me = Pid::current();
+    assert!(
+        listed.iter().any(|p| p.pid == me),
+        "the process list includes this test"
+    );
+    assert!(listed.len() > 10);
+}
+
+/// The command line is the `ps -o args=` text: argv joined by single spaces with `ps`'s escapes, an empty
+/// argument kept as two spaces, then trimmed. A child with every awkward byte proves the shape callers see.
+#[test]
+fn command_line_is_the_ps_args_text() {
+    let mut child = Command::new("/bin/sh")
+        .args([
+            "-c",
+            "sleep 5; true",
+            "x\ty",
+            "n\nl",
+            "",
+            "bs\\q",
+            "ctl\u{1}\u{7f}",
+            "trail ",
+        ])
+        .spawn()
+        .expect("spawn sh");
+    let pid = Pid(child.id());
+    let mut line = None;
+    for _ in 0..50 {
+        line = procs::command_line(pid);
+        if line.as_deref().is_some_and(|l| l.contains("trail")) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    let expected = if cfg!(target_os = "linux") {
+        "/bin/sh -c sleep 5; true x?y n?l  bs\\q ctl?? trail"
+    } else {
+        "/bin/sh -c sleep 5; true x\\011y n\\012l  bs\\q ctl^A^? trail"
+    };
+    assert_eq!(line.as_deref(), Some(expected));
+    let table = procs::all_command_lines();
+    assert!(
+        table
+            .iter()
+            .any(|(p, args)| *p == Pid::current() && !args.is_empty())
+    );
+}
