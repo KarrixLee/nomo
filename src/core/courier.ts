@@ -43,10 +43,12 @@ import { basename, dirname, join } from "node:path";
 import { Config, parseConfig, pidAlive, traceSession } from "./shared";
 import { createSessionLocks } from "./session-lock";
 import {
-  COURIER_POST_TIMEOUT_MS, deliverHookFrame, HELD_RETRY_GAP_MS, heldName, markUpdatePendingAt, OUTBOX_EXPIRE_MS, OUTBOX_HELD_END_MAX_MS,
-  OUTBOX_STATS_EVERY_MS, OUTBOX_TMP_MAX_MS, OUTBOX_TMP_NAME, OUTBOX_UNKNOWN_MAX_MS, OutboxEnv, OutboxFrame, outboxPaths,
-  parseOutboxFrame, parseOutboxName, plainName,
+  COURIER_POST_TIMEOUT_MS, deliverHookFrame, FALLBACK_LOG_MAX_BYTES, FALLBACK_REASONS, HELD_RETRY_GAP_MS, heldName, markUpdatePendingAt,
+  OUTBOX_EXPIRE_MS, OUTBOX_HELD_END_MAX_MS, OUTBOX_STATS_EVERY_MS, OUTBOX_TMP_MAX_MS, OUTBOX_TMP_NAME, OUTBOX_UNKNOWN_MAX_MS, outboxDirProblem,
+  OutboxEnv, OutboxFrame, outboxPaths, parseOutboxFrame, parseOutboxName, plainName, readFileNoFollow,
 } from "./outbox";
+
+const KNOWN_FALLBACKS = new Set<string>(FALLBACK_REASONS);
 
 // ---- the planner (pure) -----------------------------------------------------------------------
 
@@ -302,7 +304,23 @@ export function createCourier(deps: CourierDeps = {}): Courier {
 
   const unlinkQuiet = (name: string): Promise<void> => unlink(`${paths.outboxDir}/${name}`).catch(() => {});
 
+  let untrustedTraced = false;
+  /** May this courier touch the outbox at all? Not in a state dir this user does not own, or one reached
+   *  through a link (outbox.ts "file safety"): then it reads, sends, deletes and creates nothing there —
+   *  the hooks upload directly and the owner's own helper drains what is left. Asked before every scan,
+   *  so it follows the folders as they change; traced once per courier. */
+  const dirTrusted = async (): Promise<boolean> => {
+    const problem = await outboxDirProblem(deps);
+    if (problem !== undefined && !untrustedTraced) { untrustedTraced = true; trace({ event: "outbox-untrusted", problem }); }
+    return problem === undefined;
+  };
+
   async function scanOnce(): Promise<void> {
+    if (!(await dirTrusted())) {
+      waiting = new Map(); // owns nothing it is not sending, exactly like an unreadable folder below
+      heldCount = 0;
+      return;
+    }
     await locks.survey();
     let names: string[];
     try {
@@ -428,9 +446,12 @@ export function createCourier(deps: CourierDeps = {}): Courier {
    *  whose pid is dead is a reader that died mid-read (SIGKILL, power loss): it is claimed (renamed to
    *  ours, so two couriers never count it twice), counted here and deleted. A live pid's is never touched.
    *  Every name this process takes is unique (`<log>.<pid>.reading.<n>`), so two reads in flight at once
-   *  (a periodic line racing stop's) never rename onto each other's file. */
+   *  (a periodic line racing stop's) never rename onto each other's file. A claimed file is read never
+   *  through a link, only if it is a regular file, at most FALLBACK_LOG_MAX_BYTES, and only lines naming a
+   *  FallbackReason are counted — nothing else in it ever reaches the trace. */
   async function readFallbacks(): Promise<Record<string, number>> {
     const counts: Record<string, number> = {};
+    if (!(await dirTrusted())) return counts;
     const take = (): string => `${paths.fallbacks}.${process.pid}.reading.${fallbackReads++}`;
     const taken: string[] = [];
     const mine = take();
@@ -444,11 +465,11 @@ export function createCourier(deps: CourierDeps = {}): Courier {
       if (await rename(join(dir, name), claimed).then(() => true, () => false)) taken.push(claimed);
     }
     for (const path of taken) {
-      const raw = await readFile(path, "utf8").catch(() => "");
+      const raw = await readFileNoFollow(path, FALLBACK_LOG_MAX_BYTES).catch(() => "");
       await unlink(path).catch(() => {});
       for (const line of raw.split("\n")) {
         const reason = line.trim();
-        if (reason.length > 0) counts[reason] = (counts[reason] ?? 0) + 1;
+        if (KNOWN_FALLBACKS.has(reason)) counts[reason] = (counts[reason] ?? 0) + 1;
       }
     }
     return counts;
@@ -491,6 +512,7 @@ export function createCourier(deps: CourierDeps = {}): Courier {
   }
 
   async function dropAll(): Promise<void> {
+    if (!(await dirTrusted())) return;
     let names: string[] = [];
     try { names = await readdir(paths.outboxDir); } catch { return; }
     for (const name of names) {
@@ -504,7 +526,7 @@ export function createCourier(deps: CourierDeps = {}): Courier {
 
   return {
     async start() {
-      await mkdir(paths.outboxDir, { recursive: true, mode: 0o700 }).catch(() => {});
+      if (await dirTrusted()) await mkdir(paths.outboxDir, { recursive: true, mode: 0o700 }).catch(() => {});
       ensureWatching();
       await scan();
     },

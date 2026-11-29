@@ -3,13 +3,13 @@
 // courier owns a session. Temp dirs only; no real relay, no real ~/.config/cc-status.
 
 import { renameSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 import { createCourier, planOutbox } from "./courier";
 import type { Courier, InFlight, PlanEntry } from "./courier";
-import { OUTBOX_EXPIRE_MS, OUTBOX_HELD_END_MAX_MS, OUTBOX_UNKNOWN_MAX_MS, outboxPaths } from "./outbox";
+import { FALLBACK_LOG_MAX_BYTES, OUTBOX_EXPIRE_MS, OUTBOX_HELD_END_MAX_MS, OUTBOX_UNKNOWN_MAX_MS, outboxPaths } from "./outbox";
 import type { OutboxFrame } from "./outbox";
 import { b64url } from "./crypto";
 import { sessionLockPath } from "./session-lock";
@@ -526,6 +526,29 @@ describe("courier: outbox-stats", () => {
     await expect(readFile(r.paths.fallbacks, "utf8")).rejects.toThrow();
   });
 
+  test("the fallback log is read never through a link, capped, and only known reasons are counted (nothing verbatim)", async () => {
+    const r = await courierRig();
+    const secret = join(r.dir, "..", `${r.dir.split("/").at(-1)}-secret`);
+    dirs.push(secret);
+    await writeFile(secret, "switch\nroot:*:0:0:secret\n");
+    // A dead reader's claim file that is really a link to someone else's file: adopted, never followed.
+    await symlink(secret, `${r.paths.fallbacks}.999999.reading.0`);
+    // The live log: known reasons, junk, and far more than the cap.
+    await writeFile(r.paths.fallbacks, `stuck\nnot-a-reason\n${"full\n".repeat(10_000)}`);
+    await r.courier.scan();
+    r.courier.stop();
+    await r.courier.idle();
+    const stats = r.traces.filter((e) => e.event === "outbox-stats");
+    expect(stats).toHaveLength(1);
+    const fallbacks = stats[0]!.fallbacks as Record<string, number>;
+    expect(Object.keys(fallbacks).sort()).toEqual(["full", "stuck"]);
+    expect(fallbacks.stuck).toBe(1);
+    expect(fallbacks.full).toBeLessThanOrEqual(Math.ceil(FALLBACK_LOG_MAX_BYTES / 5));
+    expect(JSON.stringify(r.traces)).not.toContain("secret");
+    expect(await readFile(secret, "utf8")).toBe("switch\nroot:*:0:0:secret\n"); // untouched
+    expect((await readdir(r.dir)).filter((n) => n.includes("reading"))).toEqual([]);
+  });
+
   test("no traffic → no stats line", async () => {
     const r = await courierRig();
     await r.courier.scan();
@@ -654,12 +677,77 @@ describe("courier: session locks", () => {
     const lockDir = join(r.dir, "outbox-locks");
     await mkdir(lockDir, { recursive: true });
     await writeFile(sessionLockPath(lockDir, "gone"), "999999 dead-token");
-    await writeFile(join(lockDir, "stale.lock.999999.t.tmp"), "999999 t");
+    const temp = `${sessionLockPath(lockDir, "gone")}.999999.${"f".repeat(16)}.tmp`;
+    await writeFile(temp, "999999 t");
     const then = new Date(Date.now() - 120_000);
-    await utimes(join(lockDir, "stale.lock.999999.t.tmp"), then, then);
+    await utimes(temp, then, then);
     await r.courier.scan();
     await r.courier.idle();
     expect(await readdir(lockDir)).toEqual([]);
+  });
+});
+
+describe("courier: a state dir this user does not own", () => {
+  /** The rig with one waiting frame and a fallback line, then the state dir made untrusted by `spoil`. */
+  async function spoiled(spoil: (r: Awaited<ReturnType<typeof courierRig>>) => Promise<Courier>) {
+    const r = await courierRig();
+    const name = await r.put(frame("A", "update", 1, Date.now()));
+    await writeFile(r.paths.fallbacks, "stuck\n");
+    const courier = await spoil(r);
+    couriers.push(courier);
+    await courier.start();
+    await courier.scan();
+    await courier.dropAll();
+    courier.stop();
+    await courier.idle();
+    return { r, name, courier };
+  }
+  const traced: Record<string, unknown>[] = [];
+  const quiet = (dir: string, extra: Record<string, unknown> = {}) => createCourier({
+    dir, watch: false, trace: (e) => { traced.push(e as Record<string, unknown>); },
+    fetch: (async () => { throw new Error("must not send"); }) as unknown as typeof fetch, ...extra,
+  });
+
+  test("owned by another user: nothing read, sent, deleted or created — traced once", async () => {
+    traced.length = 0;
+    const { r, name, courier } = await spoiled(async (r) => quiet(r.dir, { uid: (process.getuid?.() ?? 0) + 1 }));
+    expect(await r.list()).toEqual([name]); // still waiting for the owner's own helper
+    expect(await readFile(r.paths.fallbacks, "utf8")).toBe("stuck\n"); // not drained
+    expect(await readdir(r.dir)).not.toContain("outbox-locks");
+    expect(courier.pending()).toBe(0);
+    expect(courier.owns("A")).toBe(false);
+    expect(traced.filter((e) => e.event === "outbox-untrusted")).toEqual([{ event: "outbox-untrusted", problem: "state:owner" }]);
+    expect(traced.filter((e) => e.event === "outbox-stats")).toEqual([]);
+  });
+
+  test("reached through a link (state dir, or the outbox folder): the courier stands down", async () => {
+    traced.length = 0;
+    const { r: viaLink, name } = await spoiled(async (r) => {
+      const link = `${r.dir}-link`;
+      dirs.push(link);
+      await symlink(r.dir, link);
+      return quiet(link);
+    });
+    expect(await viaLink.list()).toEqual([name]);
+    traced.length = 0;
+    const { r: outboxLinked } = await spoiled(async (r) => {
+      const real = `${r.dir}-real-outbox`;
+      dirs.push(real);
+      await rename(r.paths.outboxDir, real);
+      await symlink(real, r.paths.outboxDir);
+      return quiet(r.dir);
+    });
+    expect((await readdir(`${outboxLinked.dir}-real-outbox`))).toHaveLength(1);
+    expect(traced.find((e) => e.event === "outbox-untrusted")).toEqual({ event: "outbox-untrusted", problem: "outbox:link" });
+  });
+
+  test("the uid seam is inert by default: our own dir is drained as always", async () => {
+    const r = await courierRig();
+    await r.put(frame("A", "update", 1, Date.now()));
+    await r.courier.scan();
+    await r.courier.idle();
+    expect(r.seen).toHaveLength(1);
+    expect(r.traces.filter((e) => e.event === "outbox-untrusted")).toEqual([]);
   });
 });
 

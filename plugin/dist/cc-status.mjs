@@ -3590,8 +3590,8 @@ function computeSessionState(input) {
 }
 
 // src/core/outbox.ts
-import { appendFileSync as appendFileSync2, statSync as statSync3 } from "node:fs";
-import { mkdir as mkdir2, readdir as readdir3, readFile as readFile4, unlink as unlink2 } from "node:fs/promises";
+import { closeSync, constants as fsConstants, fstatSync, openSync, writeSync } from "node:fs";
+import { lstat, mkdir as mkdir2, open as open2, readdir as readdir3, readFile as readFile4, unlink as unlink2 } from "node:fs/promises";
 var OUTBOX_FRAME_VERSION = 1;
 var OUTBOX_MAX_FILES = 200;
 var OUTBOX_MIN_HELPER_VERSION = "2.5.4";
@@ -3608,6 +3608,7 @@ var OUTBOX_HELD_END_MAX_MS = 60 * 60000;
 var OUTBOX_UNKNOWN_MAX_MS = 24 * 60 * 60000;
 var OUTBOX_NAME = /^(\d{13})-(\d+)-(\d+)(\.held)?\.json$/;
 var OUTBOX_TMP_NAME = /^(\d{13})-.*\.tmp$/;
+var FALLBACK_REASONS = ["switch", "no-helper", "old-helper", "stuck", "full", "write-failed"];
 function outboxPaths(env = {}) {
   const dir = env.dir ?? CC_DIR;
   const state = stateFilePaths(dir);
@@ -3624,6 +3625,44 @@ function outboxPaths(env = {}) {
 }
 function traceFor(env, paths) {
   return env.trace ?? ((event) => traceSession(event, paths.trace));
+}
+var NO_FOLLOW = (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+async function readFileNoFollow(path, maxBytes) {
+  const fh = await open2(path, fsConstants.O_RDONLY | NO_FOLLOW);
+  try {
+    const st = await fh.stat();
+    if (!st.isFile())
+      throw new Error("not a regular file");
+    const buf = Buffer.alloc(Math.min(st.size, maxBytes));
+    let n = 0;
+    while (n < buf.length) {
+      const { bytesRead } = await fh.read(buf, n, buf.length - n, n);
+      if (bytesRead === 0)
+        break;
+      n += bytesRead;
+    }
+    return buf.toString("utf8", 0, n);
+  } finally {
+    await fh.close().catch(() => {});
+  }
+}
+async function outboxDirProblem(env = {}) {
+  const paths = outboxPaths(env);
+  const uid = env.uid ?? process.getuid?.();
+  const check = async (name, path, mayBeAbsent) => {
+    try {
+      const st = await lstat(path);
+      if (st.isSymbolicLink())
+        return `${name}:link`;
+      if (!st.isDirectory())
+        return `${name}:not-dir`;
+      return uid !== undefined && st.uid !== uid ? `${name}:owner` : undefined;
+    } catch (e) {
+      return mayBeAbsent && e?.code === "ENOENT" ? undefined : `${name}:unreadable`;
+    }
+  };
+  const found = await Promise.all([check("state", paths.dir, false), check("outbox", paths.outboxDir, true), check("locks", paths.lockDir, true)]);
+  return found.find((p) => p !== undefined);
 }
 var OPS = new Set(["start", "update", "done", "end"]);
 function parseOutboxFrame(raw) {
@@ -3860,14 +3899,19 @@ async function traceStuckOnce(oldest, stuck, files, now, paths, trace) {
 }
 function noteFallback(reason, env = {}) {
   const paths = outboxPaths(env);
+  let fd;
   try {
-    try {
-      if (statSync3(paths.fallbacks).size >= FALLBACK_LOG_MAX_BYTES)
-        return;
-    } catch {}
-    appendFileSync2(paths.fallbacks, `${reason}
-`, { mode: 384 });
-  } catch {}
+    fd = openSync(paths.fallbacks, fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | NO_FOLLOW, 384);
+    const st = fstatSync(fd);
+    if (st.isFile() && st.size < FALLBACK_LOG_MAX_BYTES)
+      writeSync(fd, `${reason}
+`);
+  } catch {} finally {
+    if (fd !== undefined)
+      try {
+        closeSync(fd);
+      } catch {}
+  }
 }
 async function sessionFrameFiles(sessionId, env = {}) {
   const paths = outboxPaths(env);
@@ -3910,7 +3954,7 @@ async function sendHookFrame(config, envelope, meta, env = {}) {
       writtenAt: clock(),
       body: envelope
     };
-    if (!await isFreeMode(clock(), paths.freeMode)) {
+    if (!await isFreeMode(clock(), paths.freeMode) && await outboxDirProblem(env) === undefined) {
       let route = await outboxRoute(meta.helper, env);
       if (!route.ok && meta.queueBehindSession && (await sessionFrameFiles(frame.sessionId, env)).length > 0)
         route = { ok: true };

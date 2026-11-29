@@ -477,10 +477,10 @@ describe("the live watchdog (spawned): exit writes the final outbox-stats line",
 
   test("an exit with fallbacks pending writes them in one last stats line and leaves no .reading file", async () => {
     const box = await exitSandbox(false);
-    await writeFile(join(box.ccDir, "outbox-fallbacks"), "timeout\ntimeout\nlocked\n", { mode: 0o600 });
+    await writeFile(join(box.ccDir, "outbox-fallbacks"), "stuck\nstuck\nno-helper\n", { mode: 0o600 });
     box.spawn();
     expect(await box.exited(15_000)).toBe(0);
-    expect(await box.statsFallbacks()).toEqual({ timeout: 2, locked: 1 });
+    expect(await box.statsFallbacks()).toEqual({ stuck: 2, "no-helper": 1 });
     expect(await box.fallbackFiles()).toEqual([]);
   });
 
@@ -494,12 +494,12 @@ describe("the live watchdog (spawned): exit writes the final outbox-stats line",
       if (pidfile.includes(String(proc.pid)) && outbox) break;
       await Bun.sleep(50);
     }
-    await writeFile(join(box.ccDir, "outbox-fallbacks"), "timeout\nlocked\nlocked\n", { mode: 0o600 });
+    await writeFile(join(box.ccDir, "outbox-fallbacks"), "stuck\nno-helper\nno-helper\n", { mode: 0o600 });
     const sentAt = performance.now();
     proc.kill("SIGTERM");
     expect(await box.exited(5_000)).toBe(0);
     expect(performance.now() - sentAt).toBeLessThan(3_000);
-    expect(await box.statsFallbacks()).toEqual({ timeout: 1, locked: 2 });
+    expect(await box.statsFallbacks()).toEqual({ stuck: 1, "no-helper": 2 });
     expect(await box.fallbackFiles()).toEqual([]);
   });
 
@@ -508,12 +508,12 @@ describe("the live watchdog (spawned): exit writes the final outbox-stats line",
     const dead = spawnTestProcess({ cmd: ["true"], stdout: "ignore" });
     await dead.exited;
     const live = process.pid; // this test runner: alive, and not the watchdog
-    await writeFile(join(box.ccDir, `outbox-fallbacks.${dead.pid}.reading`), "timeout\ntimeout\n", { mode: 0o600 });
-    await writeFile(join(box.ccDir, `outbox-fallbacks.${live}.reading`), "locked\n", { mode: 0o600 });
+    await writeFile(join(box.ccDir, `outbox-fallbacks.${dead.pid}.reading`), "stuck\nstuck\n", { mode: 0o600 });
+    await writeFile(join(box.ccDir, `outbox-fallbacks.${live}.reading`), "no-helper\n", { mode: 0o600 });
     box.spawn();
     expect(await box.exited(15_000)).toBe(0);
-    expect(await box.statsFallbacks()).toEqual({ timeout: 2 });
+    expect(await box.statsFallbacks()).toEqual({ stuck: 2 });
     expect(await box.fallbackFiles()).toEqual([`outbox-fallbacks.${live}.reading`]);
-    expect(await readFile(join(box.ccDir, `outbox-fallbacks.${live}.reading`), "utf8")).toBe("locked\n");
+    expect(await readFile(join(box.ccDir, `outbox-fallbacks.${live}.reading`), "utf8")).toBe("no-helper\n");
   });
 });

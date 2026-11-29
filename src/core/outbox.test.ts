@@ -2,13 +2,13 @@
 // takes, the frame file, the monotonic envelope ts, and who holds the watchdog pidfile. Every test runs
 // against its own temp state dir; nothing touches ~/.config/cc-status or a real relay.
 
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 import {
-  deliverHookFrame, helperCanDrain, hookEventHeaders, nextEnvelopeTs, OUTBOX_MAX_FILES, OUTBOX_STUCK_MS, outboxPaths,
-  outboxStatus, parseOutboxFrame, parseOutboxName, sendHookFrame, writeOutboxFrame,
+  deliverHookFrame, helperCanDrain, hookEventHeaders, nextEnvelopeTs, noteFallback, OUTBOX_MAX_FILES, OUTBOX_STUCK_MS, outboxDirProblem,
+  outboxPaths, outboxStatus, parseOutboxFrame, parseOutboxName, sendHookFrame, writeOutboxFrame,
 } from "./outbox";
 import type { HookFrame, OutboxEnv, OutboxFrame } from "./outbox";
 import { Config, PLUGIN_VERSION, SessionRecord } from "./shared";
@@ -305,10 +305,60 @@ describe("sendHookFrame: the outbox, or the fallback to a direct upload", () => 
     expect((await readFile(r.paths.fallbacks, "utf8")).trim()).toBe("full");
   });
 
+  test("the fallback log is appended never through a link", async () => {
+    const r = await rig();
+    const target = `${r.dir}-target`;
+    dirs.push(target);
+    await writeFile(target, "someone else's file\n");
+    await symlink(target, r.paths.fallbacks);
+    expect(await sendHookFrame(CONFIG, envelope("update"), { agent: "claude", event: "x", helper: { confirmed: false } }, r.env)).toBe("delivered");
+    expect(await readFile(target, "utf8")).toBe("someone else's file\n");
+    noteFallback("stuck", r.env);
+    expect(await readFile(target, "utf8")).toBe("someone else's file\n");
+  });
+
+  test("a state dir another user owns, or one reached through a link: no outbox file, no fallback line, a direct upload", async () => {
+    const r = await rig();
+    const foreign = { ...r.env, uid: (process.getuid?.() ?? 0) + 1 };
+    expect(await sendHookFrame(CONFIG, envelope("update"), { agent: "claude", event: "x", helper: live }, foreign)).toBe("delivered");
+    expect(r.calls).toHaveLength(1);
+    expect(await r.exists(r.paths.outboxDir)).toBe(false);
+    expect(await r.exists(r.paths.fallbacks)).toBe(false);
+
+    const link = `${r.dir}-link`;
+    dirs.push(link);
+    await symlink(r.dir, link);
+    expect(await sendHookFrame(CONFIG, envelope("update"), { agent: "claude", event: "x", helper: live }, { ...r.env, dir: link })).toBe("delivered");
+    expect(await r.exists(r.paths.outboxDir)).toBe(false);
+
+    await mkdir(`${r.dir}-elsewhere`);
+    dirs.push(`${r.dir}-elsewhere`);
+    await symlink(`${r.dir}-elsewhere`, r.paths.outboxDir);
+    expect(await sendHookFrame(CONFIG, envelope("update"), { agent: "claude", event: "x", helper: live }, r.env)).toBe("delivered");
+    expect(await readdir(`${r.dir}-elsewhere`)).toEqual([]);
+    expect(r.calls).toHaveLength(3);
+    expect(await r.exists(r.paths.fallbacks)).toBe(false);
+  });
+
+  test("outboxDirProblem names what is wrong, and nothing for our own dir", async () => {
+    const r = await rig();
+    expect(await outboxDirProblem(r.env)).toBeUndefined(); // outbox/ and outbox-locks/ may be absent
+    expect(await outboxDirProblem({ ...r.env, uid: (process.getuid?.() ?? 0) + 1 })).toBe("state:owner");
+    expect(await outboxDirProblem({ ...r.env, dir: join(r.dir, "missing") })).toBe("state:unreadable");
+    await writeFile(r.paths.lockDir, "a file");
+    expect(await outboxDirProblem(r.env)).toBe("locks:not-dir");
+  });
+
   test("the outbox write fails → direct upload", async () => {
     const r = await rig();
-    await writeFile(r.paths.outboxDir, "not a folder");
-    expect(await sendHookFrame(CONFIG, envelope("update"), { agent: "claude", event: "x", helper: live }, r.env)).toBe("delivered");
+    // Our own folder (so the outbox may be used), but not writable. (A FILE in its place is not "ours":
+    // outboxDirProblem refuses it before any write is tried.)
+    await mkdir(r.paths.outboxDir, { mode: 0o500 });
+    try {
+      expect(await sendHookFrame(CONFIG, envelope("update"), { agent: "claude", event: "x", helper: live }, r.env)).toBe("delivered");
+    } finally {
+      await chmod(r.paths.outboxDir, 0o700);
+    }
     expect(r.calls).toHaveLength(1);
     expect((await readFile(r.paths.fallbacks, "utf8")).trim()).toBe("write-failed");
   });

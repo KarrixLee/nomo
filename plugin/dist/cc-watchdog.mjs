@@ -3,7 +3,7 @@ var __require = /* @__PURE__ */ createRequire(import.meta.url);
 
 // src/entries/cc-watchdog.ts
 import { readdir as readdir14, readFile as readFile14, unlink as unlink9 } from "node:fs/promises";
-import { readFileSync as readFileSync4, statSync as statSync5, unlinkSync } from "node:fs";
+import { readFileSync as readFileSync4, statSync as statSync4, unlinkSync } from "node:fs";
 import { hostname as hostname6 } from "node:os";
 import { basename as basename9 } from "node:path";
 
@@ -3902,8 +3902,8 @@ function computeSessionState(input) {
 }
 
 // src/core/outbox.ts
-import { appendFileSync as appendFileSync2, statSync as statSync3 } from "node:fs";
-import { mkdir as mkdir2, readdir as readdir4, readFile as readFile5, unlink as unlink3 } from "node:fs/promises";
+import { closeSync, constants as fsConstants, fstatSync, openSync, writeSync } from "node:fs";
+import { lstat, mkdir as mkdir2, open as open2, readdir as readdir4, readFile as readFile5, unlink as unlink3 } from "node:fs/promises";
 var OUTBOX_FRAME_VERSION = 1;
 var OUTBOX_MAX_FILES = 200;
 var OUTBOX_MIN_HELPER_VERSION = "2.5.4";
@@ -3920,6 +3920,7 @@ var OUTBOX_HELD_END_MAX_MS = 60 * 60000;
 var OUTBOX_UNKNOWN_MAX_MS = 24 * 60 * 60000;
 var OUTBOX_NAME = /^(\d{13})-(\d+)-(\d+)(\.held)?\.json$/;
 var OUTBOX_TMP_NAME = /^(\d{13})-.*\.tmp$/;
+var FALLBACK_REASONS = ["switch", "no-helper", "old-helper", "stuck", "full", "write-failed"];
 function outboxPaths(env = {}) {
   const dir = env.dir ?? CC_DIR;
   const state = stateFilePaths(dir);
@@ -3936,6 +3937,44 @@ function outboxPaths(env = {}) {
 }
 function traceFor(env, paths) {
   return env.trace ?? ((event) => traceSession(event, paths.trace));
+}
+var NO_FOLLOW = (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+async function readFileNoFollow(path, maxBytes) {
+  const fh = await open2(path, fsConstants.O_RDONLY | NO_FOLLOW);
+  try {
+    const st = await fh.stat();
+    if (!st.isFile())
+      throw new Error("not a regular file");
+    const buf = Buffer.alloc(Math.min(st.size, maxBytes));
+    let n = 0;
+    while (n < buf.length) {
+      const { bytesRead } = await fh.read(buf, n, buf.length - n, n);
+      if (bytesRead === 0)
+        break;
+      n += bytesRead;
+    }
+    return buf.toString("utf8", 0, n);
+  } finally {
+    await fh.close().catch(() => {});
+  }
+}
+async function outboxDirProblem(env = {}) {
+  const paths = outboxPaths(env);
+  const uid = env.uid ?? process.getuid?.();
+  const check = async (name, path, mayBeAbsent) => {
+    try {
+      const st = await lstat(path);
+      if (st.isSymbolicLink())
+        return `${name}:link`;
+      if (!st.isDirectory())
+        return `${name}:not-dir`;
+      return uid !== undefined && st.uid !== uid ? `${name}:owner` : undefined;
+    } catch (e) {
+      return mayBeAbsent && e?.code === "ENOENT" ? undefined : `${name}:unreadable`;
+    }
+  };
+  const found = await Promise.all([check("state", paths.dir, false), check("outbox", paths.outboxDir, true), check("locks", paths.lockDir, true)]);
+  return found.find((p) => p !== undefined);
 }
 var OPS = new Set(["start", "update", "done", "end"]);
 function parseOutboxFrame(raw) {
@@ -4172,14 +4211,19 @@ async function traceStuckOnce(oldest, stuck, files, now, paths, trace) {
 }
 function noteFallback(reason, env = {}) {
   const paths = outboxPaths(env);
+  let fd;
   try {
-    try {
-      if (statSync3(paths.fallbacks).size >= FALLBACK_LOG_MAX_BYTES)
-        return;
-    } catch {}
-    appendFileSync2(paths.fallbacks, `${reason}
-`, { mode: 384 });
-  } catch {}
+    fd = openSync(paths.fallbacks, fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | NO_FOLLOW, 384);
+    const st = fstatSync(fd);
+    if (st.isFile() && st.size < FALLBACK_LOG_MAX_BYTES)
+      writeSync(fd, `${reason}
+`);
+  } catch {} finally {
+    if (fd !== undefined)
+      try {
+        closeSync(fd);
+      } catch {}
+  }
 }
 async function sessionFrameFiles(sessionId, env = {}) {
   const paths = outboxPaths(env);
@@ -4222,7 +4266,7 @@ async function sendHookFrame(config, envelope, meta, env = {}) {
       writtenAt: clock(),
       body: envelope
     };
-    if (!await isFreeMode(clock(), paths.freeMode)) {
+    if (!await isFreeMode(clock(), paths.freeMode) && await outboxDirProblem(env) === undefined) {
       let route = await outboxRoute(meta.helper, env);
       if (!route.ok && meta.queueBehindSession && (await sessionFrameFiles(frame.sessionId, env)).length > 0)
         route = { ok: true };
@@ -7546,7 +7590,7 @@ var MAX_DEFINITIVE_POLL_FAILURES = 2;
 
 // src/core/permission.ts
 import { readFile as readFile9, realpath, unlink as unlink6 } from "node:fs/promises";
-import { appendFileSync as appendFileSync3, closeSync, constants as fsConstants, fstatSync, openSync, readFileSync as readFileSync2, statSync as statSync4, truncateSync as truncateSync2 } from "node:fs";
+import { appendFileSync as appendFileSync2, closeSync as closeSync2, constants as fsConstants2, fstatSync as fstatSync2, openSync as openSync2, readFileSync as readFileSync2, statSync as statSync3, truncateSync as truncateSync2 } from "node:fs";
 import { homedir, hostname as hostname4 } from "node:os";
 import { basename as basename7, isAbsolute as isAbsolute4, relative, resolve as resolve3 } from "node:path";
 var POST_FIRST_CONTACT_TIMEOUT_MS = 6000;
@@ -7937,7 +7981,7 @@ function parseErrorPosition(e) {
 }
 function appendTrace(path, event) {
   try {
-    appendFileSync3(path, `${JSON.stringify({ ts: Date.now(), pid: process.pid, ...event })}
+    appendFileSync2(path, `${JSON.stringify({ ts: Date.now(), pid: process.pid, ...event })}
 `, { mode: 384 });
   } catch {}
 }
@@ -7947,7 +7991,7 @@ function rotateTraceOnce(path) {
     return;
   traceRotated = true;
   try {
-    if (statSync4(path).size > TRACE_MAX_BYTES)
+    if (statSync3(path).size > TRACE_MAX_BYTES)
       truncateSync2(path, 0);
   } catch {}
 }
@@ -8243,11 +8287,11 @@ var OVERWRITE_DIFF_MAX_BYTES = 2 << 20;
 function readOverwrittenText(path) {
   let fd;
   try {
-    const st = statSync4(path);
+    const st = statSync3(path);
     if (!st.isFile() || st.size > OVERWRITE_DIFF_MAX_BYTES)
       return;
-    fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
-    const fst = fstatSync(fd);
+    fd = openSync2(path, fsConstants2.O_RDONLY | fsConstants2.O_NONBLOCK);
+    const fst = fstatSync2(fd);
     if (!fst.isFile() || fst.size > OVERWRITE_DIFF_MAX_BYTES)
       return;
     const bytes = readFileSync2(fd);
@@ -8260,7 +8304,7 @@ function readOverwrittenText(path) {
   } finally {
     if (fd !== undefined)
       try {
-        closeSync(fd);
+        closeSync2(fd);
       } catch {}
   }
 }
@@ -10956,22 +11000,28 @@ function startPresenceLoop(deps = {}) {
 
 // src/core/courier.ts
 import { watch as watch2 } from "node:fs";
-import { mkdir as mkdir4, readdir as readdir13, readFile as readFile13, rename as rename4, stat as stat9, unlink as unlink8 } from "node:fs/promises";
+import { mkdir as mkdir4, readdir as readdir13, readFile as readFile13, rename as rename4, stat as stat8, unlink as unlink8 } from "node:fs/promises";
 import { basename as basename8, dirname as dirname3, join as join5 } from "node:path";
 
 // src/core/session-lock.ts
 import { createHash as createHash4, randomBytes as randomBytes2 } from "node:crypto";
-import { link, mkdir as mkdir3, open as open2, readdir as readdir12, readFile as readFile12, rename as rename3, stat as stat8, unlink as unlink7, writeFile as writeFile2 } from "node:fs/promises";
+import { constants as fsConstants3 } from "node:fs";
+import { link, lstat as lstat2, mkdir as mkdir3, open as open3, readdir as readdir12, readFile as readFile12, rename as rename3, unlink as unlink7, writeFile as writeFile2 } from "node:fs/promises";
 var LOCK_NAME = /^[0-9a-f]{24}\.lock$/;
+var LEFTOVER_NAME = /^[0-9a-f]{24}\.lock\.\d+\.[0-9a-f]{16}(?:\.tmp|\.\d+\.broken)$/;
+var READ_NO_FOLLOW = fsConstants3.O_RDONLY | (fsConstants3.O_NOFOLLOW ?? 0) | (fsConstants3.O_NONBLOCK ?? 0);
 function sessionLockPath(lockDir, sessionId) {
   return `${lockDir}/${createHash4("sha1").update(sessionId).digest("hex").slice(0, 24)}.lock`;
 }
 async function readLock(path) {
   let fh;
   try {
-    fh = await open2(path, "r");
+    fh = await open3(path, READ_NO_FOLLOW);
+    const st = await fh.stat();
+    if (!st.isFile() || st.size > 256)
+      return;
     const text = await fh.readFile("utf8");
-    const { mtimeMs } = await fh.stat();
+    const { mtimeMs } = st;
     const [pid, token] = text.trim().split(/\s+/);
     return { text, pid: Number(pid), token: token ?? "", ageMs: Date.now() - mtimeMs };
   } catch {
@@ -11012,7 +11062,7 @@ function createSessionLocks(lockDir, deps) {
   async function refresh(path) {
     let fh;
     try {
-      fh = await open2(path, "r");
+      fh = await open3(path, READ_NO_FOLLOW);
       if ((await fh.readFile("utf8")).trim().split(/\s+/)[1] !== token)
         return false;
       const now = new Date;
@@ -11092,8 +11142,8 @@ function createSessionLocks(lockDir, deps) {
           live.add(path);
         else
           await breakLock(path, lock.text, `${token}.${breaks++}`);
-      } else {
-        const st = await stat8(path).catch(() => {
+      } else if (LEFTOVER_NAME.test(name)) {
+        const st = await lstat2(path).catch(() => {
           return;
         });
         if (st && Date.now() - st.mtimeMs > OUTBOX_TMP_MAX_MS)
@@ -11111,6 +11161,7 @@ function createSessionLocks(lockDir, deps) {
 }
 
 // src/core/courier.ts
+var KNOWN_FALLBACKS = new Set(FALLBACK_REASONS);
 function isImportant(f) {
   return f.op !== "update" || f.prio === 1;
 }
@@ -11272,7 +11323,21 @@ function createCourier(deps = {}) {
     }
   };
   const unlinkQuiet = (name) => unlink8(`${paths.outboxDir}/${name}`).catch(() => {});
+  let untrustedTraced = false;
+  const dirTrusted = async () => {
+    const problem = await outboxDirProblem(deps);
+    if (problem !== undefined && !untrustedTraced) {
+      untrustedTraced = true;
+      trace({ event: "outbox-untrusted", problem });
+    }
+    return problem === undefined;
+  };
   async function scanOnce() {
+    if (!await dirTrusted()) {
+      waiting = new Map;
+      heldCount = 0;
+      return;
+    }
     await locks.survey();
     let names;
     try {
@@ -11375,7 +11440,7 @@ function createCourier(deps = {}) {
         return;
       }
       try {
-        await stat9(`${paths.outboxDir}/${entry.name}`);
+        await stat8(`${paths.outboxDir}/${entry.name}`);
       } catch {
         cache.delete(entry.name);
         await sessionDone();
@@ -11416,6 +11481,8 @@ function createCourier(deps = {}) {
   }
   async function readFallbacks() {
     const counts = {};
+    if (!await dirTrusted())
+      return counts;
     const take = () => `${paths.fallbacks}.${process.pid}.reading.${fallbackReads++}`;
     const taken = [];
     const mine = take();
@@ -11432,12 +11499,12 @@ function createCourier(deps = {}) {
         taken.push(claimed);
     }
     for (const path of taken) {
-      const raw = await readFile13(path, "utf8").catch(() => "");
+      const raw = await readFileNoFollow(path, FALLBACK_LOG_MAX_BYTES).catch(() => "");
       await unlink8(path).catch(() => {});
       for (const line of raw.split(`
 `)) {
         const reason = line.trim();
-        if (reason.length > 0)
+        if (KNOWN_FALLBACKS.has(reason))
           counts[reason] = (counts[reason] ?? 0) + 1;
       }
     }
@@ -11492,6 +11559,8 @@ function createCourier(deps = {}) {
     return scanning;
   }
   async function dropAll() {
+    if (!await dirTrusted())
+      return;
     let names = [];
     try {
       names = await readdir13(paths.outboxDir);
@@ -11509,7 +11578,8 @@ function createCourier(deps = {}) {
   }
   return {
     async start() {
-      await mkdir4(paths.outboxDir, { recursive: true, mode: 448 }).catch(() => {});
+      if (await dirTrusted())
+        await mkdir4(paths.outboxDir, { recursive: true, mode: 448 }).catch(() => {});
       ensureWatching();
       await scan();
     },
@@ -12719,7 +12789,7 @@ function devinDbMtimeMs() {
   let m = 0;
   for (const p of [db, `${db}-wal`]) {
     try {
-      m = Math.max(m, statSync5(p).mtimeMs);
+      m = Math.max(m, statSync4(p).mtimeMs);
     } catch {}
   }
   return m;
@@ -12897,7 +12967,7 @@ var CLAUDE_AWAITING_PROMPT_REAP_MS = 20000;
 var CLAUDE_IDLE_REAP_MAX_ATTEMPTS = 5;
 function transcriptMtimeMsDefault(path) {
   try {
-    return statSync5(path).mtimeMs;
+    return statSync4(path).mtimeMs;
   } catch {
     return;
   }
@@ -13030,7 +13100,7 @@ async function correctIdleOnce(config, path, sessionId, record, now, deps) {
       const transcript = record.transcript;
       const active = deps.codexTurnActive ?? (async (_pid, path) => {
         const tail = await readSuffix(path, 8 * 1024);
-        return codexTurnActiveFromTail(tail, Date.now() - statSync5(path).mtimeMs);
+        return codexTurnActiveFromTail(tail, Date.now() - statSync4(path).mtimeMs);
       });
       try {
         if (await active(tuiPid, transcript))
