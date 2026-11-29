@@ -81,3 +81,16 @@ fn unsafe_lives_in_exactly_one_audited_place() {
     );
     assert!(engine_file("Cargo.toml").contains("unsafe_code = \"deny\""));
 }
+
+/// The crypto crates are pinned exactly: one changes only in a reviewed commit that moves the pin.
+#[test]
+fn crypto_crates_are_pinned_exactly() {
+    let manifest = engine_file("Cargo.toml");
+    for krate in ["aes-gcm", "hkdf", "hmac", "sha2", "pbkdf2", "p256"] {
+        let line = manifest
+            .lines()
+            .find(|l| l.starts_with(&format!("{krate} = ")))
+            .unwrap_or_else(|| panic!("{krate} is not a direct dependency"));
+        assert!(line.contains("version = \"="), "{krate} is not pinned with '=': {line}");
+    }
+}

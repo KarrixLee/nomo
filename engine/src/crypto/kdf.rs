@@ -61,17 +61,22 @@ pub fn derive_lan_key(
 
 /// The six-word code's `codeIkm`: PBKDF2-HMAC-SHA256(password = the words joined by `-` (the channel is
 /// never part of it), salt = `nomo-pair-code-v2|<pairingId>`, 600,000 rounds, 32 bytes).
-pub fn derive_code_ikm(words: &[&str], pairing_id: &str) -> SymmetricKey {
+///
+/// # Errors
+///
+/// [`CryptoError::Length`] only if HMAC refused the password as a key, which it never does.
+pub fn derive_code_ikm(words: &[&str], pairing_id: &str) -> Result<SymmetricKey, CryptoError> {
     let password = zeroize::Zeroizing::new(words.join("-"));
     let salt = format!("{CODE_SALT_PREFIX}{pairing_id}");
     let mut out = zeroize::Zeroizing::new([0u8; 32]);
-    pbkdf2::pbkdf2_hmac::<Sha256>(
+    pbkdf2::pbkdf2::<hmac::Hmac<Sha256>>(
         password.as_bytes(),
         salt.as_bytes(),
         CODE_ROUNDS,
         out.as_mut(),
-    );
-    SymmetricKey::from_array(*out)
+    )
+    .map_err(|_| CryptoError::Length)?;
+    Ok(SymmetricKey::from_array(*out))
 }
 
 /// SHA-256 of some bytes.
@@ -127,7 +132,7 @@ mod tests {
             .filter_map(serde_json::Value::as_str)
             .collect();
         assert_eq!(words.len(), 6);
-        let ikm = derive_code_ikm(&words, str_at(&r, "/input/pairingId"));
+        let ikm = derive_code_ikm(&words, str_at(&r, "/input/pairingId"))?;
         assert_eq!(hex(ikm.expose()), str_at(&r, "/expected/codeIkmHex"));
         let k0 = derive_e2e_key(ikm.expose(), &bytes_at(&r, "/input/phoneNonceHex"))?;
         assert_eq!(hex(k0.expose()), str_at(&r, "/expected/k0Hex"));

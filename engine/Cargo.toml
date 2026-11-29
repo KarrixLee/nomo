@@ -31,12 +31,15 @@ thiserror = { version = "2", default-features = false, features = ["std"] }
 # (plan 5.3): AES-256-GCM blobs (12-byte IV, 16-byte tag, no AAD), HKDF-SHA256 for K0/K1/K_lan,
 # SHA-256 for folder keys and the pairing auth hash, PBKDF2-HMAC-SHA256 for the six-word code, and
 # ECDH P-256 with PKCS#8 import/export (a pending pairing stores the private key as WebCrypto PKCS#8,
-# and `ring` cannot import or export an ECDH private key).
-aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
-hkdf = { version = "0.13", default-features = false }
-sha2 = { version = "0.11", default-features = false }
-pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
-p256 = { version = "0.14", default-features = false, features = ["ecdh", "pkcs8", "alloc"] }
+# and `ring` cannot import or export an ECDH private key). Pinned EXACTLY (`=`): a crypto crate changes
+# only in a reviewed commit that bumps the pin, never through a `cargo update` (review S7, NOM-227).
+# `hmac` is named only to pin the HMAC under HKDF and PBKDF2 (used as `Hmac<Sha256>` in crypto/kdf.rs).
+aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "alloc"] }
+hkdf = { version = "=0.13.0", default-features = false }
+hmac = { version = "=0.13.0", default-features = false }
+sha2 = { version = "=0.11.2", default-features = false }
+pbkdf2 = { version = "=0.13.0", default-features = false, features = ["hmac"] }
+p256 = { version = "=0.14.0", default-features = false, features = ["ecdh", "pkcs8", "alloc"] }
 # OS randomness for IVs, pairing secrets and key generation, as `crypto.getRandomValues` today. The 0.2
 # line on purpose: it is the one ring (under rustls) already links, so the tree holds a single copy.
 getrandom = { version = "0.2", default-features = false }
