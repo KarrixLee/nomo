@@ -126,7 +126,7 @@ spec("BS-TR-06", "a frame older than 15 s sends hooks directly with ONE outbox-s
 
 spec("BS-TR-07", "with the kill switch on, a /clear retire's blob-less end still queues behind its session's waiting frame", { env: { NOMO_OUTBOX: "0" } }, async (sb) => {
   // The predecessor: a Claude row on this TUI (the hook's parent is the test runner) with a frame waiting.
-  sb.record("old", { pid: process.pid, ts: Date.now() - 1000 });
+  sb.record("old", { pid: sb.parentPid, ts: Date.now() - 1000 });
   const waiting = await writeFrame(sb, { sessionId: "old", writtenAt: Date.now() - 1000 });
   await sb.run("cc-status", { stdin: { session_id: "new", hook_event_name: "SessionStart", source: "clear", cwd: "/tmp/p", transcript_path: "" } });
 

@@ -19,11 +19,11 @@ spec("BS-HK-45", "the record is 0600, in the frozen key order, stamped with the 
   expect(file.mode).toBe("0600");
   const rec = file.json();
   expectJson(rec, {
-    pid: process.pid, machine: "Test Mac", label: "repo", folderKey: expect.stringMatching(/^[0-9a-f]{12}$/), cwd: repo, gitDir: `${repo}/.git`,
+    pid: sb.parentPid, machine: "Test Mac", label: "repo", folderKey: expect.stringMatching(/^[0-9a-f]{12}$/), cwd: repo, gitDir: `${repo}/.git`,
     ts: expect.any(Number), transcript, lastEvent: "working", sentDone: false, op: "update", prio: 0, blob: sb.relay.events()[0].blob,
     pluginVersion: PLUGIN_VERSION, sessionStartedAt: 1783440850165, turnStartedAt: expect.any(Number), title: "Fix the parser",
     model: "claude-test-1", pairingId: TEST_PAIRING.pairingId,
-    origin: { hook_event_name: "UserPromptSubmit", cwd: repo, ppid: process.pid, ppid_command: expect.any(String) },
+    origin: { hook_event_name: "UserPromptSubmit", cwd: repo, ppid: sb.parentPid, ppid_command: expect.any(String) },
     lastEnvTs: sb.relay.events()[0].ts,
   });
 
@@ -41,7 +41,7 @@ spec("BS-HK-45", "the record is 0600, in the frozen key order, stamped with the 
   ]);
   await sb.run("codex-status", { stdin: { session_id: "c1", turn_id: "t1", model: "gpt-5-codex", hook_event_name: "PreToolUse", tool_name: "shell", cwd: "/tmp/p", transcript_path: rollout } });
   expectJson(sb.file("sessions/c1.json").json(), {
-    pid: process.pid, machine: "Test Mac", label: "p", folderKey: expect.any(String), cwd: "/tmp/p", ts: expect.any(Number), transcript: rollout,
+    pid: sb.parentPid, machine: "Test Mac", label: "p", folderKey: expect.any(String), cwd: "/tmp/p", ts: expect.any(Number), transcript: rollout,
     lastEvent: "working", sentDone: false, op: "update", prio: 0, blob: expect.any(String), agent: "codex", pluginVersion: PLUGIN_VERSION,
     sessionStartedAt: 1783440850165, turnId: "t1", title: "Fix the parser", model: "gpt-5-codex", pairingId: TEST_PAIRING.pairingId,
     dbg: expect.stringMatching(/ ev:pretooluse cls:working mk:0 dq:na\(na\) ttl:- by:h$/), origin: expect.any(Object), lastEnvTs: expect.any(Number),

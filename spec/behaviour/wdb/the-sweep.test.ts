@@ -44,8 +44,7 @@ spec("BS-WDB-18", "unreadable and pid-less records are deleted silently; other f
   await sb.helper.sweepOnce({ env: quiet });
 
   expect(postsFor(sb, "bad", "nots", "x", "y")).toEqual([]);
-  // (discovery is machine-wide: another sandbox's fake Codex TUI may surface here as codex-pid-<n>)
-  expect(sb.ls("sessions").filter((f) => !f.startsWith("codex-pid-"))).toEqual(["x.tmp", "y.hold"]);
+  expect(sb.ls("sessions")).toEqual(["x.tmp", "y.hold"]);
 });
 
 spec("BS-WDB-29", "unpaired with nothing pending, the helper deletes a dead record without any request and exits after one pass", { paired: false }, async (sb) => {

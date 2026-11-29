@@ -2,7 +2,7 @@
 import { Database } from "bun:sqlite";
 import { expect } from "bun:test";
 import { createHash } from "node:crypto";
-import { appendFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { spec } from "../../harness";
 
 const at = (s: number) => new Date(Date.now() - 3_600_000 + s * 1000).toISOString();
@@ -48,6 +48,7 @@ spec("BS-AD-35", "a re-scan reads only appended lines, a replaced file never cou
 spec("BS-AD-41", "Codex threads whose rollout is gone are backfilled from state_5.sqlite + thread_history_1.sqlite, unless already counted", async (sb) => {
   const id = "019abcde-0000-7000-8000-000000000041";
   const created = Math.floor(Date.now() / 1000) - 3600;
+  mkdirSync(sb.codexHome, { recursive: true });
   const sqlite = (name: string, table: string, row: (string | number)[]) => {
     const db = new Database(`${sb.codexHome}/${name}`);
     try { db.exec(`create table ${table}`); db.run(`insert into ${table.split(" ")[0]} values (${row.map(() => "?").join(", ")})`, row); } finally { db.close(); }

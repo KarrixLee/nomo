@@ -32,7 +32,7 @@ spec("BS-AG-170", "the fast path answers {} at once and hands the exact payload 
   for (const ev of events) {
     await sb.waitFor(() => sb.file(join(out, `ppid.${ev}`)).text, { what: `the detached bundle for ${ev}` });
     expect(sb.file(join(out, `got.${ev}`)).text).toBe(payload);
-    expect(sb.file(join(out, `ppid.${ev}`)).text).toBe(`${process.pid}\n`);
+    expect(sb.file(join(out, `ppid.${ev}`)).text).toBe(`${sb.parentPid}\n`);
   }
 });
 

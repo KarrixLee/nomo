@@ -55,7 +55,7 @@ spec("BS-AG-132", "the nearest cursor-agent executable owns the row (by basename
   for (const [id, parent] of owners) {
     const r = await sb.run("cursor-status", { stdin: ev("beforeSubmitPrompt", { conversation_id: id, prompt: "go" }), parentArgv: parent });
     const row = rec(sb, id);
-    expect([id, row.pid]).toEqual([id, r.pid]); // r.pid is the parent process the entry ran under
+    expect([id, row.pid]).toEqual([id, r.ppid]);
     expect(row).not.toHaveProperty("ownerCheckedAt");
   }
 

@@ -61,20 +61,17 @@ spec("BS-TR-45", "a listener instance the worker has not heard of gets one greet
   const blob = await sb.phone.seal({ status: "working" });
   sb.record("q", { blob }); // quiet: no staleness heartbeat is due, so only the greet speaks
 
-  // Each start is a new listener instance (new lid). The helper's Codex discovery may POST a row for a
-  // `codex` TUI another suite runs on this Mac; if the hint happened to ride that POST, restart and retry.
-  for (let round = 1, attempt = 1; round <= 2; attempt++) {
+  // Each start is a new listener instance (new lid).
+  for (const round of [1, 2]) {
     await sb.helper.stop();
     const before = withHint(sb).length;
     await sb.helper.start({ env });
     const post = await sb.waitFor(() => withHint(sb)[before], { what: `the greet carrying round ${round}'s hint` });
-    if (post.json.sessionId.startsWith("codex-pid-") && attempt < 4) continue;
     expect(post.status).toBe(200);
     expect(post.json).toMatchObject({ v: 2, sessionId: "q", op: "update", prio: 0, blob }); // the session's own beat
     const hint = await openHint(sb, post);
     expect(hint.lid).toBe(sb.file("lan.json").json().lid);
     await Bun.sleep(500); // five more sweeps: nothing else carries a hint
     expect(withHint(sb)).toHaveLength(before + 1);
-    round++;
   }
 });

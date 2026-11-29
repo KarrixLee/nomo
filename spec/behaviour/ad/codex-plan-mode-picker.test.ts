@@ -5,9 +5,6 @@ import { jsonl, spec, type Sandbox } from "../../harness";
 
 const direct = { env: { NOMO_OUTBOX: "0" } };
 const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
-// Discovery reads the whole Mac's process table, so a Codex TUI from another case (or the developer's own)
-// can surface as a codex-pid-* row on this sweep. Only this case's sessions count.
-const ours = (sb: Sandbox) => sb.relay.events().filter((e) => !String(e.sessionId).startsWith("codex-pid-"));
 
 const event = (type: string, extra: object = {}) => ({ type: "event_msg", payload: { type, ...extra } });
 const finalAnswer = (text: string) => ({ type: "response_item", payload: { type: "message", role: "assistant", phase: "final_answer", content: [{ type: "output_text", text }] } });
@@ -30,7 +27,7 @@ spec("BS-AD-12", "a final <proposed_plan> + task_complete is a pending plan wait
   await stop("p2", sb.codexRollout("p2", turn("p2", "<proposed_plan>\n# Ship\n")));
   await stop("p3", sb.codexRollout("p3", turn("p3", PLAN, false)));
 
-  const byId = Object.fromEntries(ours(sb).map((e) => [e.sessionId, e]));
+  const byId = Object.fromEntries(sb.relay.events().map((e) => [e.sessionId, e]));
   // Exact wrapper + task_complete: needsAttention, userInput, plan markdown without the tags.
   expect(byId.p1).toMatchObject({ op: "update", prio: 1, attentionKind: "userInput" });
   expect(await sb.phone.open(byId.p1.blob)).toMatchObject({ status: "needsAttention", agent: "codex", plan: "# Ship" });
@@ -42,14 +39,14 @@ spec("BS-AD-12", "a final <proposed_plan> + task_complete is a pending plan wait
   expect(await sb.phone.open(byId.p3.blob)).toMatchObject({ status: "working" });
 
   // The user answers the picker at the Mac (a later task_started): the helper resolves the wait.
-  let seen = ours(sb).length;
+  let seen = sb.relay.events().length;
   const live = sb.livePid();
   const rec = sb.file("sessions/p1.json").json();
   sb.write("sessions/p1.json", { ...rec, pid: live });
   appendFileSync(pendingRollout, jsonl([event("task_started", { turn_id: "t2" })]));
   for (const id of ["p2", "p3"]) rmSync(sb.path(`sessions/${id}.json`));
   await sb.helper.sweepOnce({ env: quiet });
-  const [resolved, ...more] = ours(sb).slice(seen);
+  const [resolved, ...more] = sb.relay.events().slice(seen);
   expect(more).toEqual([]);
   expect(resolved).toMatchObject({ sessionId: "p1", op: "update", prio: 0 });
   expect(resolved).not.toHaveProperty("attentionKind");
@@ -58,13 +55,13 @@ spec("BS-AD-12", "a final <proposed_plan> + task_complete is a pending plan wait
   expect(resolvedBlob).not.toHaveProperty("plan");
 
   // A done row whose rollout still shows the pending picker: re-opened only while its pid lives.
-  seen = ours(sb).length;
+  seen = sb.relay.events().length;
   const doneRow = { agent: "codex", lastEvent: "done", op: "done", sentDone: true, prio: 0, title: "T" };
   sb.record("live", { ...doneRow, transcript: sb.codexRollout("live", turn("live", PLAN)) });
   sb.record("dead", { ...doneRow, pid: await sb.deadPid(), transcript: sb.codexRollout("dead", turn("dead", PLAN)) });
   rmSync(sb.path("sessions/p1.json"));
   await sb.helper.sweepOnce({ env: quiet });
-  const after = Object.fromEntries(ours(sb).slice(seen).map((e) => [e.sessionId, e]));
+  const after = Object.fromEntries(sb.relay.events().slice(seen).map((e) => [e.sessionId, e]));
   expect(Object.keys(after).sort()).toEqual(["dead", "live"]);
   expect(after.live).toMatchObject({ op: "update", prio: 1, attentionKind: "userInput" });
   expect(await sb.phone.open(after.live.blob)).toMatchObject({ status: "needsAttention", plan: "# Ship" });

@@ -38,7 +38,7 @@ spec("BS-HK-47", "with no helper running, a paired event spawns one (bun gets th
   expect(await spawnsAfter(sb, "node-stub", 1)).toEqual([[WATCHDOG]]);
 
   // A /clear run sends two frames (the predecessor's end and its own start) but checks the helper once.
-  sb.record("A", { pid: process.pid });
+  sb.record("A", { pid: sb.parentPid });
   const before = sb.relay.events().length;
   await sb.run("cc-status", { stdin: { ...ups("B"), hook_event_name: "SessionStart", source: "clear", transcript_path: sb.claudeTranscript([{ type: "ai-title", aiTitle: "T" }]) }, env });
   expect(sb.relay.events().slice(before).map((e) => e.sessionId)).toEqual(["A", "B"]);

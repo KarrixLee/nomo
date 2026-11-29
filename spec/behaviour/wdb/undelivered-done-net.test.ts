@@ -4,8 +4,6 @@ import { expect } from "bun:test";
 import { type Sandbox, spec } from "../../harness";
 
 const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
-// Discovery scans the whole machine; a concurrently running sandbox's fake Codex TUI can surface here.
-const events = (sb: Sandbox) => sb.relay.events().filter((e) => !String(e.sessionId).startsWith("codex-pid-"));
 const debt = (ts: number) => ({ lastEvent: "done", op: "done", sentDone: true, donePending: true, ts, title: "T" });
 
 spec("BS-WDB-08", "a done debt is re-posted once with its at frozen at the Stop; a debt younger than 4 s waits for the hook", async (sb) => {
@@ -13,7 +11,7 @@ spec("BS-WDB-08", "a done debt is re-posted once with its at frozen at the Stop;
   sb.record("s1", debt(ts));
   await sb.helper.sweepOnce({ env: quiet });
 
-  const [post, ...more] = events(sb);
+  const [post, ...more] = sb.relay.events();
   expect(more).toEqual([]);
   expect(post).toMatchObject({ sessionId: "s1", op: "done", prio: 0 });
   expect(await sb.phone.open(post.blob)).toMatchObject({ status: "done", title: "T", at: Math.floor(ts / 1000) });
@@ -26,7 +24,7 @@ spec("BS-WDB-08", "a done debt is re-posted once with its at frozen at the Stop;
   const repost = await sb.waitFor(() => sb.relay.find("POST /v1/cc/event").find((r) => r.json.sessionId === "s2"), { what: "s2's done" });
   expect(repost.at - young).toBeGreaterThanOrEqual(4_000);
   await Bun.sleep(600);
-  expect(events(sb).filter((e) => e.sessionId === "s2")).toHaveLength(1);
+  expect(sb.relay.events().filter((e) => e.sessionId === "s2")).toHaveLength(1);
 });
 
 spec("BS-WDB-09", "a failing re-post is retried 5 times, then the debt is dropped and the cap traced", async (sb) => {
@@ -34,13 +32,13 @@ spec("BS-WDB-09", "a failing re-post is retried 5 times, then the debt is droppe
   sb.relay.on("POST /v1/cc/event", { status: 503 });
   for (let n = 1; n <= 5; n++) {
     await sb.helper.sweepOnce({ env: quiet });
-    expect(events(sb)).toHaveLength(n);
+    expect(sb.relay.events()).toHaveLength(n);
     if (n < 5) expect(sb.file("sessions/s1.json").json()).toMatchObject({ donePending: true, doneAttempts: n });
   }
   await sb.helper.sweepOnce({ env: quiet });
   await sb.helper.sweepOnce({ env: quiet });
 
-  expect(events(sb)).toHaveLength(5);
+  expect(sb.relay.events()).toHaveLength(5);
   const rec = sb.file("sessions/s1.json").json();
   expect(rec).toMatchObject({ lastEvent: "done", op: "done", sentDone: true });
   expect(Object.keys(rec)).not.toContain("donePending");

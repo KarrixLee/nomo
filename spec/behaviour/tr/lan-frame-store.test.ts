@@ -19,10 +19,6 @@ async function poll(sb: Sandbox, op: "frames" | "state", sinceSeq: number, waitM
 const frames = (sb: Sandbox, sinceSeq: number, waitMs = 0) => poll(sb, "frames", sinceSeq, waitMs);
 const state = (sb: Sandbox, sinceSeq: number, waitMs = 0) => poll(sb, "state", sinceSeq, waitMs);
 
-// The helper's Codex discovery sees every `codex` TUI on this Mac (other suites start fake ones), so a
-// poll can be woken by a `codex-pid-…` row that is not this case's. Cases follow their own ids only.
-const OWN = (f: { sessionId: string }) => !f.sessionId.startsWith("codex-pid-");
-
 /** Long-poll `frames` from `since` until a frame of `id` arrives (→ it) or `windowMs` passes (→ null). */
 async function nextFrame(sb: Sandbox, since: number, id: string, windowMs: number): Promise<{ frame: Record<string, any> | null; seq: number }> {
   const deadline = Date.now() + windowMs;
@@ -46,7 +42,7 @@ spec("BS-TR-38", "frames: the record's envelope verbatim, held polls woken by th
 
   const all = await frames(sb, 0);
   expect([all.ok, typeof all.seq, all.lid]).toEqual([true, "number", sb.file("lan.json").json().lid]);
-  const own = all.frames.filter(OWN);
+  const own = all.frames;
   expect(own.map((f: any) => f.sessionId).sort()).toEqual(["q1", "s1"]);
   expectJson(own.find((f: any) => f.sessionId === "s1"), { seq: expect.any(Number), sessionId: "s1", op: "update", prio: 0, ts, blob });
   expect(own.find((f: any) => f.sessionId === "q1")).toMatchObject({ prio: 1, attentionKind: "userInput" });
@@ -77,11 +73,10 @@ spec("BS-TR-38", "frames: the record's envelope verbatim, held polls woken by th
   // Not asserted here: the end dropping out after its 60 s retire grace — no seam scales it.
 
   // A cursor above the counter (another listener instance's) gets the full map.
-  expect((await frames(sb, 999_999)).frames.filter(OWN).map((f: any) => f.sessionId).sort()).toEqual(["q1", "s1"]);
+  expect((await frames(sb, 999_999)).frames.map((f: any) => f.sessionId).sort()).toEqual(["q1", "s1"]);
 
-  // At most four held polls: a fifth drops the oldest with an immediate empty answer, the rest stay
-  // held. (Retried if a foreign row happens to wake all five at once.)
-  for (let attempt = 1; ; attempt++) {
+  // At most four held polls: a fifth drops the oldest with an immediate empty answer, the rest stay held.
+  {
     const seq = (await frames(sb, 0)).seq;
     const settled: boolean[] = [];
     const hold = (i: number) => frames(sb, seq, 3_000).then((r) => { settled[i] = true; return r; });
@@ -94,9 +89,7 @@ spec("BS-TR-38", "frames: the record's envelope verbatim, held polls woken by th
     await Bun.sleep(300);
     const restHeld = settled.filter(Boolean).length === 1;
     await Promise.all(rest);
-    if (first.frames.length > 0 && attempt < 3) continue;
     expect({ early: early < 2_000, frames: first.frames, seq: first.seq, restHeld }).toEqual({ early: true, frames: [], seq, restHeld: true });
-    break;
   }
 
   // The payload: integer sinceSeq ≥ 0 and waitMs 0..25 000, both required — refused, never clamped.
@@ -122,7 +115,7 @@ spec("BS-TR-39", "state: per-session display state with why; cursor 0 is complet
     return s.sessions.find((x: any) => x.sessionId === "dead")?.terminal ? s : null;
   }, { what: "the dead session to read terminal" });
   expect([first.ok, first.complete, typeof first.seq, typeof first.at, first.lid]).toEqual([true, true, "number", "number", sb.file("lan.json").json().lid]);
-  const byId = Object.fromEntries(first.sessions.filter(OWN).map((s: any) => [s.sessionId, s]));
+  const byId = Object.fromEntries(first.sessions.map((s: any) => [s.sessionId, s]));
   expectJson(byId.s1, { sessionId: "s1", ts, terminal: false, blob, startedAt: 1_700_000_000_000, why: "work+cc" });
   expect(byId.plain).toMatchObject({ terminal: false, blob, why: "work" });
   expect(byId.dead).toMatchObject({ terminal: true, why: "reap" });

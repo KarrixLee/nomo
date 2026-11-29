@@ -17,7 +17,7 @@ spec("BS-AD-17", "an empty Codex child id on a pid that already owns a real Code
   /** Run the Codex hook for `child` (empty rollout) as a child of pid P, with `owner` tracked on P. */
   const run = async (child: string, owner: Record<string, unknown>) => {
     const proc = sb.start("codex-status", { parentArgv: "codex", keepStdinOpen: true });
-    sb.record(`owner-${child}`, { agent: "codex", ...owner, pid: proc.pid });
+    sb.record(`owner-${child}`, { agent: "codex", ...owner, pid: proc.ppid });
     proc.stdin!.write(JSON.stringify(prompt(child, sb.codexRollout(child, []))));
     proc.stdin!.end();
     expect((await proc.done).exitCode).toBe(0);

@@ -119,7 +119,7 @@ spec("BS-AG-183", "owner pid: the wrapper's live NOMO_HOOK_PPID, else the ancest
     // Under an `agy` process the ancestor walk names it…
     const conv = `agy0000${i}-0000-4000-8000-000000000000`;
     const r = await sb.run("antigravity-status", { args: ["PreInvocation"], stdin: payload({ conversationId: conv }), env: { NOMO_HOOK_PPID: ppid }, parentArgv: "/opt/agy/bin/agy" });
-    expect([ppid, sb.file(`sessions/${conv}.json`).json<{ pid: number }>().pid]).toEqual([ppid, r.pid]);
+    expect([ppid, sb.file(`sessions/${conv}.json`).json<{ pid: number }>().pid]).toEqual([ppid, r.ppid]);
     // …and with no Antigravity process above the hook, the owner is the always-alive pid 1.
     const lone = `lone000${i}-0000-4000-8000-000000000000`;
     await sb.run("antigravity-status", { args: ["PreInvocation"], stdin: payload({ conversationId: lone }), env: { NOMO_HOOK_PPID: ppid } });

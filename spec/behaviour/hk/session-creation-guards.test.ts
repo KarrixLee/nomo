@@ -77,7 +77,7 @@ spec("BS-HK-21", "a Codex hook under the companion broker never makes a row, and
 
 spec("BS-HK-22", "Claude /clear retires the same-pid predecessor (even undelivered) and stamps the new row's origin", opts, async (sb) => {
   // No parentArgv: the hook's parent is the test runner, so the predecessor's pid is ours.
-  sb.record(A, { pid: process.pid });
+  sb.record(A, { pid: sb.parentPid });
   sb.relay.on("POST /v1/cc/event", (req) => (req.json?.sessionId === A ? { status: 500, json: { error: "down" } } : undefined));
   const transcript = sb.claudeTranscript([{ type: "ai-title", aiTitle: "Fresh start" }]);
   await sb.run("cc-status", { stdin: claude("B", "SessionStart", { source: "clear", transcript_path: transcript }) });
@@ -88,12 +88,12 @@ spec("BS-HK-22", "Claude /clear retires the same-pid predecessor (even undeliver
   expect(sb.file(`sessions/${A}.json`).exists).toBe(false);
   expect(sb.trace("retire").at(-1)).toMatchObject({ sessionId: A, reason: "claude SessionStart source:clear", delivered: false });
   expectJson(sb.file("sessions/B.json").json().origin, {
-    hook_event_name: "SessionStart", source: "clear", cwd: "/tmp/p", ppid: process.pid, ppid_command: expect.any(String),
+    hook_event_name: "SessionStart", source: "clear", cwd: "/tmp/p", ppid: sb.parentPid, ppid_command: expect.any(String),
   });
 });
 
 spec("BS-HK-23", "a /clear successor with no title yet waits: predecessor retired, no new row", opts, async (sb) => {
-  sb.record(A, { pid: process.pid });
+  sb.record(A, { pid: sb.parentPid });
   await sb.run("cc-status", { stdin: claude("B", "SessionStart", { source: "clear" }) });
 
   expect(sb.relay.events().map((e) => e.sessionId)).toEqual([A]);
@@ -118,7 +118,7 @@ spec("BS-HK-24", "a daemon fork/replay SessionStart reuses its tracked predecess
 });
 
 spec("BS-HK-25", "a never-tracked empty Codex id sharing a tracked Codex session's pid is a child ghost", opts, async (sb) => {
-  sb.record("R", { pid: process.pid, agent: "codex" });
+  sb.record("R", { pid: sb.parentPid, agent: "codex" });
   await sb.run("codex-status", { stdin: codex("C", "SessionStart", "", { source: "startup" }) });
 
   expect(sb.file("sessions/C.json").exists).toBe(false);

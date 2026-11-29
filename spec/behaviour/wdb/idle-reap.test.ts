@@ -5,17 +5,14 @@ import { type Sandbox, spec } from "../../harness";
 
 const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
 const MIN = 60_000;
-// Discovery scans the whole machine, so a fake Codex TUI from a concurrently running sandbox can surface
-// here as `codex-pid-<n>`; cases look only at their own sessions.
-const events = (sb: Sandbox) => sb.relay.events().filter((e) => !String(e.sessionId).startsWith("codex-pid-"));
-const ops = (sb: Sandbox) => events(sb).map((e) => `${e.sessionId}:${e.op}`);
+const ops = (sb: Sandbox) => sb.relay.events().map((e) => `${e.sessionId}:${e.op}`);
 
 spec("BS-WDB-01", "a working session silent for 31 minutes is closed with one done", async (sb) => {
   const ts = Date.now() - 31 * MIN;
   sb.record("s1", { lastEvent: "working", op: "update", ts, title: "T" });
   await sb.helper.sweepOnce({ env: quiet });
 
-  const posts = events(sb);
+  const posts = sb.relay.events();
   expect(posts.map((e) => `${e.op}/${e.prio}`)).toEqual(["done/0"]);
   const blob = await sb.phone.open(posts[0].blob);
   expect(blob).toMatchObject({ status: "done", title: "T", at: Math.floor(ts / 1000) });
@@ -26,7 +23,7 @@ spec("BS-WDB-01", "a working session silent for 31 minutes is closed with one do
   expect(Object.keys(rec.json())).not.toContain("awaitingPrompt");
 
   await sb.helper.sweepOnce({ env: quiet });
-  expect(events(sb)).toHaveLength(1); // no further done for it
+  expect(sb.relay.events()).toHaveLength(1); // no further done for it
 });
 
 spec("BS-WDB-02", "a session still awaiting its first prompt is closed on the 20 s clock, well inside the worker's 60 s alert floor", async (sb) => {
@@ -80,7 +77,7 @@ spec("BS-WDB-04", "only Claude-like agents are reaped on the clock: Codex withou
   const before = paths.map((p) => sb.file(p).text);
   for (let i = 0; i < 3; i++) await sb.helper.sweepOnce({ env: quiet });
 
-  expect(events(sb).filter((e) => e.op === "done")).toEqual([]);
+  expect(sb.relay.events().filter((e) => e.op === "done")).toEqual([]);
   expect(paths.map((p) => sb.file(p).text)).toEqual(before);
 });
 
@@ -107,7 +104,7 @@ spec("BS-WDB-06", "a failing done is retried on 5 sweeps, then pinned done local
   sb.relay.on("POST /v1/cc/event", { status: 503 });
   for (let n = 1; n <= 5; n++) {
     await sb.helper.sweepOnce({ env: quiet });
-    expect(events(sb)).toHaveLength(n);
+    expect(sb.relay.events()).toHaveLength(n);
     const rec = sb.file("sessions/s1.json").json();
     if (n < 5) expect(rec.doneAttempts).toBe(n);
     expect(rec.lastEvent).toBe("working");
@@ -115,7 +112,7 @@ spec("BS-WDB-06", "a failing done is retried on 5 sweeps, then pinned done local
   await sb.helper.sweepOnce({ env: quiet }); // the cap: pinned without a POST
   await sb.helper.sweepOnce({ env: quiet });
 
-  expect(events(sb).map((e) => e.op)).toEqual(["done", "done", "done", "done", "done"]);
+  expect(sb.relay.events().map((e) => e.op)).toEqual(["done", "done", "done", "done", "done"]);
   const rec = sb.file("sessions/s1.json").json();
   expect(rec).toMatchObject({ lastEvent: "done", op: "done", sentDone: true });
   expect(Object.keys(rec)).not.toContain("doneAttempts");
@@ -128,7 +125,7 @@ spec("BS-WDB-07", "an open approval card defers the reap and the done-debt net; 
   sb.write("sessions/s1.hold", { blob: "card", at: Date.now(), pid: holder.pid });
   await sb.helper.sweepOnce({ env: quiet });
   await sb.helper.sweepOnce({ env: quiet });
-  expect(events(sb)).toEqual([]);
+  expect(sb.relay.events()).toEqual([]);
   expect(sb.file("sessions/s1.hold").exists).toBe(true);
 
   await holder.kill();
@@ -152,7 +149,7 @@ spec("BS-WDB-34", "an agy CLI row whose process died is kept and pinned done wit
   sb.record("ag1", { agent: "antigravity", pid: await sb.deadPid(), lastEvent: "working", title: "T", transcript });
   await sb.helper.sweepOnce({ env: quiet });
 
-  const posts = events(sb);
+  const posts = sb.relay.events();
   expect(posts.map((e) => e.op)).toEqual(["done"]);
   const rec = sb.file("sessions/ag1.json").json();
   expect(rec).toMatchObject({ lastEvent: "done", sentDone: true, op: "done", blob: posts[0].blob });

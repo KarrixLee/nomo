@@ -98,7 +98,7 @@ spec("BS-AD-16", "under DEVIN_PROJECT_DIR a payload without transcript_path is D
 spec("BS-AD-19", "/clear on the same pid retires the newest Claude row on that pid, never another agent's", direct, async (sb) => {
   // The hook's parent (the `claude` TUI) is pid P: start it first, write the rows on P, then send stdin.
   const proc = sb.start("cc-status", { parentArgv: "claude", keepStdinOpen: true });
-  const P = proc.pid;
+  const P = proc.ppid;
   sb.record("X", { pid: P, ts: Date.now() - 2000 });
   sb.record("W", { pid: P, ts: Date.now() - 1000 });
   sb.record("O", { pid: P, ts: Date.now(), agent: "opencode" });

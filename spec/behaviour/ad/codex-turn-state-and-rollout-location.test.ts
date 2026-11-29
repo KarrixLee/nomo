@@ -35,7 +35,7 @@ spec("BS-AD-21", "discovery: only interactive codex TUIs, idle/working from the 
   // provisional's pid is pointed at the hook's parent: a sandbox cannot run a hook under the pty process.)
   const id = `codex-pid-${done.pid}`;
   const hook = sb.start("codex-status", { parentArgv: "codex", keepStdinOpen: true, env: { NOMO_OUTBOX: "0" } });
-  sb.write(`sessions/${id}.json`, { ...sb.file(`sessions/${id}.json`).json<object>(), pid: hook.pid });
+  sb.write(`sessions/${id}.json`, { ...sb.file(`sessions/${id}.json`).json<object>(), pid: hook.ppid });
   const transcript = sb.codexRollout("real1", [{ type: "session_meta", payload: { id: "real1" } }, event("user_message", { message: "Hi" })]);
   hook.stdin!.write(JSON.stringify({ session_id: "real1", hook_event_name: "UserPromptSubmit", turn_id: "t1", prompt: "Hi", cwd: "/nonexistent/proj", transcript_path: transcript }));
   hook.stdin!.end();

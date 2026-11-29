@@ -5,18 +5,13 @@ import { type Reply, type RelayRequest, type Sandbox, spec } from "../../harness
 
 const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
 const MIN = 60_000;
-// Discovery scans the whole machine, so a Codex TUI running elsewhere on this Mac can add its own
-// `codex-pid-<n>` POST to any sweep: scripted answers and assertions key on this case's session.
 const postsFor = (sb: Sandbox, id: string) => sb.relay.find("POST /v1/cc/event").filter((p) => p.json?.sessionId === id);
-/** Answer `id`'s POSTs with `replies` in order (the last repeats); everything else normally. */
-const answerFor = (id: string, ...replies: Reply[]) => (req: RelayRequest): Reply | undefined =>
-  req.json?.sessionId !== id ? undefined : replies.length > 1 ? replies.shift() : replies[0];
 
 spec("BS-WDA-08", "401, 429, 409, 503 and a single 404 all keep the record and never touch config.json", async (sb) => {
   sb.record("s1", { pid: await sb.deadPid() });
   const config = sb.file("config.json").text;
   const statuses = [401, 429, 409, 503, 404];
-  sb.relay.on("POST /v1/cc/event", answerFor("s1", ...statuses.map((status) => ({ status, json: { error: `status ${status}` } }))));
+  sb.relay.on("POST /v1/cc/event", ...statuses.map((status) => ({ status, json: { error: `status ${status}` } })));
 
   for (const status of statuses) {
     await sb.helper.sweepOnce({ env: quiet });
@@ -38,7 +33,7 @@ spec("BS-WDA-09", "in free mode the sweep sends nothing and settles as if delive
 
 spec("BS-WDA-10", "a 403 entitlement suspended marks free mode and keeps the record; a later 2xx clears the mark", async (sb) => {
   sb.record("s1", { pid: await sb.deadPid() });
-  sb.relay.on("POST /v1/cc/event", answerFor("s1", { status: 403, json: { error: "entitlement suspended" } }, { status: 200, json: { ok: true } }));
+  sb.relay.on("POST /v1/cc/event", { status: 403, json: { error: "entitlement suspended" } }, { status: 200, json: { ok: true } });
   const t0 = Date.now();
   await sb.helper.sweepOnce({ env: quiet });
 
@@ -85,10 +80,9 @@ spec("BS-WDA-41", "a relay that never answers is abandoned after 2 s; the record
   const waited = first!.abortedAt! - first!.at;
   expect(waited).toBeGreaterThanOrEqual(1900); // the 2 s POST timeout never scales
   expect(waited).toBeLessThan(3500);
-  // Then one poll interval to the next sweep — plus 2 s for each foreign discovery POST that hung in between.
-  const foreign = sb.relay.find("POST /v1/cc/event").filter((p) => p.n > first!.n && p.n < second!.n).length;
+  // Then one poll interval to the next sweep.
   expect(second!.at - first!.abortedAt!).toBeGreaterThanOrEqual(POLL_MS - 50);
-  expect(second!.at - first!.abortedAt!).toBeLessThan(POLL_MS + 1500 + 2100 * foreign);
+  expect(second!.at - first!.abortedAt!).toBeLessThan(POLL_MS + 1500);
   expect(second!.json).toMatchObject({ sessionId: "s1", op: "end" });
   expect(sb.file("sessions/s1.json").exists).toBe(true);
 });

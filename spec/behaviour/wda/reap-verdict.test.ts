@@ -6,10 +6,7 @@ import { expectJson, PLUGIN_VERSION, type Sandbox, spec, TEST_PAIRING } from "..
 // One sweep, no side services: only the sweep's own requests reach the relay.
 const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
 const DAY = 86_400_000;
-// Discovery scans the whole machine, so a Codex TUI running elsewhere on this Mac can add its own
-// `codex-pid-<n>` row to any sweep. Assertions look only at this case's sessions.
-const posts = (sb: Sandbox, id?: string) => sb.relay.find("POST /v1/cc/event")
-  .filter((p) => (id === undefined ? !/^codex-pid-/.test(p.json?.sessionId) : p.json?.sessionId === id));
+const posts = (sb: Sandbox, id?: string) => sb.relay.find("POST /v1/cc/event").filter((p) => id === undefined || p.json?.sessionId === id);
 
 spec("BS-WDA-01", "a dead session is ended with a blob-less end and its record deleted", async (sb) => {
   sb.record("s1", { pid: await sb.deadPid(), sessionStartedAt: 1700000000000 });

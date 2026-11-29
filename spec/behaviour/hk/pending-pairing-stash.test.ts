@@ -28,7 +28,7 @@ spec("BS-HK-12", "mid-pairing, a Stop is stashed 0600 as plaintext for the compl
       status: "done", title: "", machine: "Test Mac", label: "p", at: expect.any(Number),
       folderKey: expect.stringMatching(/^[0-9a-f]{12}$/), sid: "s1", pluginVersion: PLUGIN_VERSION,
     },
-    stashedAt: expect.any(Number), pid: process.pid, // the hook's parent: here, the test runner
+    stashedAt: expect.any(Number), pid: sb.parentPid, // the hook's parent
   });
   expect(s.stashedAt).toBeGreaterThanOrEqual(t0);
   expect(s.blob.at).toBe(Math.floor(s.stashedAt / 1000));
