@@ -1694,9 +1694,11 @@ describe("read — the unabridged pull (phase 4)", () => {
   test("serves the whole plan / permission detail, complete:true, straight off the record", async () => {
     const { dir, store } = await fed();
     const plan = `# Plan\n${"step\n".repeat(2000)}`;
-    await write(dir, "s1", { planFull: plan, permissionDetailFull: "ls -la\n".repeat(500) });
+    await write(dir, "s1", { planFull: plan, permissionDetailFull: "ls -la\n".repeat(500), permissionFullRequestId: "req-1" });
     expect(await store.readFull("s1", "plan")).toEqual({ content: plan, complete: true });
-    expect(await store.readFull("s1", "permission-detail")).toEqual({ content: "ls -la\n".repeat(500), complete: true });
+    // NOM-239: a permission copy names its hold; a plan (no hold) never does.
+    expect(await store.readFull("s1", "permission-detail"))
+      .toEqual({ content: "ls -la\n".repeat(500), complete: true, requestId: "req-1" });
   });
 
   test("a record clipped by the 256 K cap reports complete:false instead of pretending it ended there", async () => {
@@ -1781,13 +1783,30 @@ describe("read — the unabridged pull (phase 4)", () => {
     const cfg = config();
     const { dir, store } = await fed();
     const detail = "for f in *; do echo \"$f\"; done\n".repeat(300);
-    await write(dir, "s1", { permissionDetailFull: detail });
+    await write(dir, "s1", { permissionDetailFull: detail, permissionFullRequestId: "req-7" });
     const sdir = await stateDir();
     const { port } = await startListener({ statePath: join(sdir, "lan.json"), frames: store, cfg });
     const res = await post(port, await sealRequest(cfg, {
       op: "read", ts: Date.now(), nonce: nonce(), payload: { what: "permission-detail", sessionId: "s1" },
     }));
-    expect((await openResponse(cfg, res.json)).payload).toEqual({ ok: true, content: detail, complete: true });
+    expect((await openResponse(cfg, res.json)).payload)
+      .toEqual({ ok: true, content: detail, complete: true, requestId: "req-7" });
+  });
+
+  test("op:read serves the uncut question set (NOM-239) and echoes the hold it belongs to", async () => {
+    const cfg = config();
+    const { dir, store } = await fed();
+    const questions = JSON.stringify([{ q: `${"why? ".repeat(200)}SUNFLOWER`, o: ["A", "B"] }]);
+    await write(dir, "s1", { permissionQuestionsFull: questions, permissionFullRequestId: "req-q" });
+    const sdir = await stateDir();
+    const { port } = await startListener({ statePath: join(sdir, "lan.json"), frames: store, cfg });
+    const res = await post(port, await sealRequest(cfg, {
+      op: "read", ts: Date.now(), nonce: nonce(), payload: { what: "permission-questions", sessionId: "s1" },
+    }));
+    expect((await openResponse(cfg, res.json)).payload)
+      .toEqual({ ok: true, content: questions, complete: true, requestId: "req-q" });
+    expect(parseLanReadRequest({ what: "permission-questions", sessionId: "s1" }))
+      .toEqual({ what: "permission-questions", sessionId: "s1" });
   });
 
   test("every miss is the SAME sealed not-found — unknown session, wrong pairing, absent field", async () => {

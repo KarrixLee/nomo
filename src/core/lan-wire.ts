@@ -71,9 +71,10 @@ export function parseLanFramesRequest(payload: Record<string, unknown>): LanFram
 }
 
 /** What a `read` op may ask for (phase 4). FROZEN strings, mirrored verbatim by the iOS CCLanClient —
- *  they name the two blob fields the worker's 3072-char ceiling truncates: the Plan-picker markdown
- *  (`plan`) and the permission card's fuller context (`permissionDetail`). */
-export type LanReadWhat = "plan" | "permission-detail";
+ *  they name the blob fields the worker's 3072-char ceiling truncates: the Plan-picker markdown
+ *  (`plan`), the permission card's fuller context (`permissionDetail`) and, NOM-239, its question set
+ *  (`permissionQuestions`, served as the uncut set's JSON string). */
+export type LanReadWhat = "plan" | "permission-detail" | "permission-questions";
 
 /** A `read` request payload, after the outer seal opens. Both fields REQUIRED, like every other op's:
  *  the contract is frozen and shared with the phone, so a missing field is a client bug, not a default. */
@@ -96,7 +97,7 @@ export const LAN_SESSION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 export function parseLanReadRequest(payload: Record<string, unknown>): LanReadRequest | null {
   const what = payload.what;
   const sessionId = payload.sessionId;
-  if (what !== "plan" && what !== "permission-detail") return null;
+  if (what !== "plan" && what !== "permission-detail" && what !== "permission-questions") return null;
   if (typeof sessionId !== "string" || !LAN_SESSION_ID_RE.test(sessionId)) return null;
   return { what, sessionId };
 }

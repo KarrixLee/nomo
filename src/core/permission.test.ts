@@ -2441,9 +2441,12 @@ describe("runPermissionHook — AskUserQuestion holds", () => {
     const blob = (await decryptBlob(KEY, body.blob)) as Record<string, unknown>;
     expect("permissionDetail" in blob).toBe(false);
     expect("permissionDetailOmitted" in blob).toBe(false);
-    expect(Object.keys(blob).slice(-4)).toEqual([
+    // NOM-239: the question was cut at 240, so the marker follows the picker, sealed last of all.
+    expect(Object.keys(blob).slice(-5)).toEqual([
       "permissionSummary", "permissionRequestId", "permissionToolName", "permissionQuestions",
+      "permissionQuestionsTruncated",
     ]);
+    expect(blob.permissionQuestionsTruncated).toBe(true);
     expect(body.blob.length).toBeLessThanOrEqual(3072);
   });
 

@@ -29,7 +29,8 @@ import { runHook, buildBlob, OpPlan } from "./hook";
 import {
   AgentKind, appendFittedPlanAndDebug, atomicWrite, BLOB_FIT_CHARS, CC_DIR, clearDecisionHold, codexHome, Config,
   DecisionHold, flagExists, formatDecisionHoldDebug,
-  fullTextForRecord, isFreeMode, loadConfig, applyTierFromResponse, NO_HOLD_PATH, postFullText,
+  fullTextForRecord, isFreeMode, loadConfig, applyTierFromResponse, NO_HOLD_PATH, permissionFullChanged,
+  permissionFullPatch, postFullText, RECORD_FULL_TEXT_MAX_CHARS,
   PLUGIN_VERSION, readPrefix, readRecord, readSuffix, sealedBlobChars, SessionRecord,
   settleDecisionHoldRecord, stampPermissionDetailFull,
   writeDecisionHold,
@@ -1419,25 +1420,37 @@ function firstQuestionText(toolInput: Record<string, unknown>): string {
  *  Pure, never throws: an entry with no text or NO usable option (unanswerable — see usableQuestions)
  *  is skipped rather than poisoning the hold. Truncation is display-only — `answerLine` re-maps the
  *  phone's echo back onto the ORIGINAL labels, so a capped label never reaches CC. */
-export function buildPermissionQuestions(toolInput: Record<string, unknown>): PermissionQuestion[] {
+export function buildPermissionQuestions(toolInput: Record<string, unknown>, capped: boolean = true): PermissionQuestion[] {
+  // NOM-239: `capped: false` is the SAME list uncut — the `permission-questions` full text. One builder,
+  // so the pulled set has the blob's keys, key order, length and question order by construction.
+  const cap = (value: string, max: number): string => capped ? capPermissionWireText(value, max) : value;
   return usableQuestions(toolInput).map(({ text, raw, labels, descriptions, previews }) => {
-    const wireDescriptions = descriptions.map((description) =>
-      capPermissionWireText(description, QUESTION_DESCRIPTION_MAX)
-    );
+    const wireDescriptions = descriptions.map((description) => cap(description, QUESTION_DESCRIPTION_MAX));
     return {
-      q: capPermissionWireText(text, QUESTION_TEXT_MAX),
+      q: cap(text, QUESTION_TEXT_MAX),
       ...(typeof raw?.header === "string" && raw.header.length > 0 ? { h: raw.header } : {}),
       ...(raw?.multiSelect === true ? { m: true } : {}),
-      o: labels.map((l) => capPermissionWireText(l, PERMISSION_QUESTION_LABEL_MAX)),
+      o: labels.map((l) => cap(l, PERMISSION_QUESTION_LABEL_MAX)),
       ...(wireDescriptions.some((description) => description.length > 0) ? { d: wireDescriptions } : {}),
       // CC only renders previews for single-select questions, so a multi-select never carries `p`.
       ...(raw?.multiSelect !== true && previews.some((pv) => pv.length > 0)
-        ? { p: previews.map((pv) => pv.length > 0 ? capPermissionWireText(pv, QUESTION_PREVIEW_MAX) : null) }
+        ? { p: previews.map((pv) => pv.length > 0 ? cap(pv, QUESTION_PREVIEW_MAX) : null) }
         : {}),
       // NOM-63: only renderableCodexUserInput carries isOther (Codex app-server questions); CC never does.
       ...(raw?.isOther === true ? { x: true as const } : {}),
     };
   });
+}
+
+/** NOM-239: the `permission-questions` full text for a card whose questions were cut — the uncut set
+ *  (buildPermissionQuestions(toolInput, false)) as a JSON STRING, the `content` the phone decodes with
+ *  the blob's own question decoder. Undefined when nothing was cut, and when the JSON would pass
+ *  RECORD_FULL_TEXT_MAX_CHARS: cut JSON is unreadable, so an absurd set sends nothing and the phone keeps
+ *  the preview (which is why a questions copy is always `complete:true`). Pure. */
+export function questionsFullText(full: PermissionQuestion[], truncated: boolean | undefined): string | undefined {
+  if (!truncated || full.length === 0) return undefined;
+  const json = JSON.stringify(full);
+  return Array.from(json).length <= RECORD_FULL_TEXT_MAX_CHARS ? json : undefined;
 }
 
 /** Sanity bound on the raw detail before fitting — nothing near it could ever fit, and it keeps the
@@ -1466,14 +1479,20 @@ export function fitPermissionDetail(
   maxChars: number = BLOB_FIT_CHARS,
   questions: PermissionQuestion[] = [],
   diffTail: Record<string, unknown> = {},
-): { detail: string; omitted: number; questions?: PermissionQuestion[] } {
+  fullQuestions?: PermissionQuestion[],
+): { detail: string; omitted: number; questions?: PermissionQuestion[]; questionsTruncated?: true } {
   const all = Array.from(detail);                                  // code points, not UTF-16 units
   const hardLoss = Math.max(0, all.length - MAX_DETAIL_CHARS);
   const chars = hardLoss > 0 ? all.slice(0, MAX_DETAIL_CHARS) : all;
   const encoder = new TextEncoder();
 
+  // NOM-239: a kept set that differs in ANY way from the uncut one (a cap, a shed rung, or the whole
+  // picker dropped) carries `permissionQuestionsTruncated`, and every candidate is measured WITH the key
+  // it would carry, so the emitted frame is exactly the measured one.
+  const fullJson = fullQuestions && fullQuestions.length > 0 ? JSON.stringify(fullQuestions) : undefined;
+  const cut = (qs: PermissionQuestion[]): boolean => fullJson !== undefined && JSON.stringify(qs) !== fullJson;
   const measure = (d: string, omitted: number, qs: PermissionQuestion[]): number =>
-    sealedBlobChars(encoder.encode(JSON.stringify(permissionFrame(base, d, omitted, qs, diffTail))).length);
+    sealedBlobChars(encoder.encode(JSON.stringify(permissionFrame(base, d, omitted, qs, diffTail, cut(qs)))).length);
 
   const worstCase = all.length; // most digits `permissionDetailOmitted` can ever take
 
@@ -1495,7 +1514,10 @@ export function fitPermissionDetail(
     bareQuestions,
   ];
   const kept = candidates.find((candidate) => measure("", worstCase, candidate) <= maxChars) ?? [];
-  const tail = kept.length > 0 ? { questions: kept } : {};
+  const tail = {
+    ...(kept.length > 0 ? { questions: kept } : {}),
+    ...(cut(kept) ? { questionsTruncated: true as const } : {}),
+  };
 
   const frameChars = (d: string, omitted: number): number => measure(d, omitted, kept);
 
@@ -1539,6 +1561,7 @@ function permissionFrame(
   omitted: number,
   questions: PermissionQuestion[] = [],
   tail: Record<string, unknown> = {},
+  questionsTruncated: boolean = false,
 ): Record<string, unknown> {
   // `permissionGrant` rides on the base but is always emitted LAST (after permissionQuestions and the
   // diff tail), so the
@@ -1555,6 +1578,8 @@ function permissionFrame(
     ...tail,
     ...(typeof permissionGrant === "string" ? { permissionGrant } : {}),
     ...(typeof cardTail === "object" && cardTail !== null ? cardTail as Record<string, unknown> : {}),
+    // NOM-239, sealed LAST of all: the questions were cut, pull `permission-questions` for the whole set.
+    ...(questionsTruncated ? { permissionQuestionsTruncated: true } : {}),
   };
 }
 
@@ -1834,7 +1859,9 @@ function defaultLanStatePath(): string | undefined {
  *  production; a NO-OP under `bun test`, where a unit test sees the developer's REAL home directory and
  *  must never patch their live session records — the same guard, and the same reason, as
  *  defaultLanStatePath above. Tests that exercise the tee inject `stampDetailFullFn`. */
-function defaultStampDetailFull(): (sessionId: string, detailFull: string | undefined) => Promise<void> {
+function defaultStampDetailFull(): (
+  sessionId: string, detailFull: string | undefined, questionsFull?: string, requestId?: string,
+) => Promise<void> {
   return lanRunningUnderTest() ? async () => { /* never touch real records from a test */ } : stampPermissionDetailFull;
 }
 
@@ -1878,7 +1905,7 @@ export interface PermissionHookDeps {
   /** Persists the UNABRIDGED permission detail on the session record for the LAN `read` op (NOM-44
    *  phase 4). Defaults to the real record patcher in production and to a NO-OP under `bun test` — see
    *  defaultStampDetailFull. Called at most once per prompt, and only when the value would change. */
-  stampDetailFullFn?: (sessionId: string, detailFull: string | undefined) => Promise<void>;
+  stampDetailFullFn?: (sessionId: string, detailFull: string | undefined, questionsFull?: string, requestId?: string) => Promise<void>;
   /** Stamps / retires the on-disk hold marker the LAN frames feed serves the Allow/Deny card from (see
    *  shared.ts's DecisionHold header). Defaults to the real writers in production and to NO-OPs under
    *  `bun test` — see defaultWriteHold. Called exactly once each per granted hold. */
@@ -2196,8 +2223,9 @@ export async function runPermissionHook(
       { ...permissionBase, permissionDetailOmitted: Array.from(rawDetail).length },
       diffFiles,
     );
+    const questionsFull = buildPermissionQuestions(toolInput, false);
     let fitted = fitPermissionDetail(
-      permissionBase, rawDetail, BLOB_FIT_CHARS, buildPermissionQuestions(toolInput), diffTail,
+      permissionBase, rawDetail, BLOB_FIT_CHARS, buildPermissionQuestions(toolInput), diffTail, questionsFull,
     );
     // Shell cards: the command outranks the model-written description. If the description crowded the
     // command out entirely (the floor guard dropped the detail), give the summary back to the bare tool
@@ -2217,8 +2245,10 @@ export async function runPermissionHook(
     // Awaited, not fired-and-forgotten: it is one small local write, and the phone must never be able to
     // see the card (POSTed just below) before the content it may ask for is on disk.
     const detailFull = fullTextForRecord(rawDetail, fitted.detail);
-    if (record && record.permissionDetailFull !== detailFull) {
-      await (deps.stampDetailFullFn ?? defaultStampDetailFull())(sessionId, detailFull);
+    // NOM-239: the uncut question set, teed and uploaded exactly like the detail, bound to this hold.
+    const questionsFullTextValue = questionsFullText(questionsFull, fitted.questionsTruncated);
+    if (record && permissionFullChanged(record, permissionFullPatch(detailFull, questionsFullTextValue, requestId))) {
+      await (deps.stampDetailFullFn ?? defaultStampDetailFull())(sessionId, detailFull, questionsFullTextValue, requestId);
     }
     // The SAME cut text, sealed and pushed to the blind worker so a phone that is NOT on this network can
     // pull it too (NOM-44 phase 5). The disk tee above keeps its await — it is a local write, so ordering
@@ -2234,8 +2264,16 @@ export async function runPermissionHook(
     // after a 429 or a timeout — the phone's pull would otherwise be answered with the PREVIOUS hold's
     // parked detail, which agrees about session and `what` and disagrees about nothing the phone could
     // see. It rejects a detail sealed under a different hold outright (see postFullText).
-    const fullUpload = postFullText(config, sessionId, "permission-detail", detailFull, fetchFn, trace, requestId);
-    const blob = await encryptBlob(config.e2eKey, permissionFrame(permissionBase, fitted.detail, fitted.omitted, fitted.questions, diffTail));
+    //
+    // A question card's detail is always "" (buildPermissionDetail), so at most one of the two ever
+    // uploads; each has its own worker slot and its own sealed `what`, so they could not collide anyway.
+    const fullUpload = Promise.all([
+      postFullText(config, sessionId, "permission-detail", detailFull, fetchFn, trace, requestId),
+      postFullText(config, sessionId, "permission-questions", questionsFullTextValue, fetchFn, trace, requestId),
+    ]);
+    const blob = await encryptBlob(config.e2eKey, permissionFrame(
+      permissionBase, fitted.detail, fitted.omitted, fitted.questions, diffTail, fitted.questionsTruncated === true,
+    ));
     // OpenCode 2.x's session-level `controls` rides the plain frames too (the fallback and its stalled
     // twin), so no frame source of the row drops it (docs/opencode-2x-remote-contract.md).
     const plainBase: Record<string, unknown> = Array.isArray(deps.cardExtra?.controls)
