@@ -3977,7 +3977,14 @@ async function outboxDirProblem(env = {}) {
   return found.find((p) => p !== undefined);
 }
 var OPS = new Set(["start", "update", "done", "end"]);
-function parseOutboxFrame(raw) {
+var OUTBOX_FRAME_MAX_BYTES = 64 * 1024;
+var BODY_KEYS = new Set(["v", "sessionId", "op", "prio", "ts", "blob", "startedAt", "attentionKind"]);
+var VERSION_RE = /^[\w.+-]{1,64}$/;
+var finite2 = (x) => typeof x === "number" && Number.isFinite(x);
+var shortString = (x) => typeof x === "string" && x.length > 0 && x.length <= 64;
+function checkOutboxFrame(raw) {
+  if (Buffer.byteLength(raw) > OUTBOX_FRAME_MAX_BYTES)
+    return "malformed";
   let f;
   try {
     f = JSON.parse(raw);
@@ -3988,17 +3995,28 @@ function parseOutboxFrame(raw) {
     return null;
   const body = f.body;
   if (typeof f.sessionId !== "string" || f.sessionId.length === 0)
-    return null;
+    return "malformed";
   if (typeof f.op !== "string" || !OPS.has(f.op) || f.prio !== 0 && f.prio !== 1)
-    return null;
-  if (typeof f.pairingId !== "string" || typeof f.writtenAt !== "number" || !Number.isFinite(f.writtenAt))
-    return null;
-  if (typeof body !== "object" || body === null || body.sessionId !== f.sessionId || body.op !== f.op)
-    return null;
-  if (typeof body.ts !== "number" || !Number.isFinite(body.ts))
-    return null;
+    return "malformed";
+  if (typeof f.pairingId !== "string" || !finite2(f.writtenAt))
+    return "malformed";
+  if (typeof f.version !== "string" || !VERSION_RE.test(f.version) || !shortString(f.agent) || typeof f.event !== "string" || f.event.length > 64)
+    return "malformed";
+  if (typeof body !== "object" || body === null || Array.isArray(body) || body.sessionId !== f.sessionId || body.op !== f.op)
+    return "malformed";
+  if (Object.keys(body).some((k) => !BODY_KEYS.has(k)) || !finite2(body.v) || !finite2(body.ts))
+    return "malformed";
+  if (body.prio !== undefined && body.prio !== 0 && body.prio !== 1 || body.blob !== undefined && typeof body.blob !== "string")
+    return "malformed";
+  if (body.startedAt !== undefined && !finite2(body.startedAt) || body.attentionKind !== undefined && !shortString(body.attentionKind))
+    return "malformed";
   return f;
 }
+function parseOutboxFrame(raw) {
+  const checked = checkOutboxFrame(raw);
+  return typeof checked === "object" ? checked : null;
+}
+var readOutboxFrameText = (path) => readFileNoFollow(path, OUTBOX_FRAME_MAX_BYTES + 1);
 function parseOutboxName(name) {
   const m = OUTBOX_NAME.exec(name);
   return m ? { writtenAt: Number(m[1]), held: m[4] !== undefined } : null;
@@ -4185,7 +4203,7 @@ async function outboxRoute(helper, env = {}) {
       continue;
     files++;
     if (!parsed.held && now - parsed.writtenAt > OUTBOX_STUCK_MS) {
-      if (!parseOutboxFrame(await readFile5(`${paths.outboxDir}/${name}`, "utf8").catch(() => "")))
+      if (!parseOutboxFrame(await readOutboxFrameText(`${paths.outboxDir}/${name}`).catch(() => "")))
         continue;
       stuckCount++;
       if (oldestStuck === undefined || parsed.writtenAt < oldestStuck)
@@ -4237,7 +4255,7 @@ async function sessionFrameFiles(sessionId, env = {}) {
   for (const name of names) {
     if (!parseOutboxName(name))
       continue;
-    const frame = parseOutboxFrame(await readFile5(`${paths.outboxDir}/${name}`, "utf8").catch(() => ""));
+    const frame = parseOutboxFrame(await readOutboxFrameText(`${paths.outboxDir}/${name}`).catch(() => ""));
     if (frame?.sessionId === sessionId)
       mine.push(name);
   }
@@ -11185,7 +11203,9 @@ function planOutbox(input) {
   for (const entry of input.entries) {
     const age = now - entry.writtenAt;
     if (!entry.frame) {
-      if (age > OUTBOX_UNKNOWN_MAX_MS)
+      if (entry.malformed)
+        drop.push({ entry, reason: "malformed" });
+      else if (age > OUTBOX_UNKNOWN_MAX_MS)
         drop.push({ entry, reason: "unknown" });
       continue;
     }
@@ -11324,6 +11344,7 @@ function createCourier(deps = {}) {
   };
   const unlinkQuiet = (name) => unlink8(`${paths.outboxDir}/${name}`).catch(() => {});
   let untrustedTraced = false;
+  let malformedTraced = false;
   const dirTrusted = async () => {
     const problem = await outboxDirProblem(deps);
     if (problem !== undefined && !untrustedTraced) {
@@ -11369,13 +11390,14 @@ function createCourier(deps = {}) {
         const parsed = parseOutboxName(name);
         if (!parsed)
           continue;
-        let frame = null;
+        let checked;
         try {
-          frame = parseOutboxFrame(await readFile13(`${paths.outboxDir}/${name}`, "utf8"));
+          checked = checkOutboxFrame(await readOutboxFrameText(`${paths.outboxDir}/${name}`));
         } catch {
           continue;
         }
-        entry = { name, writtenAt: parsed.writtenAt, held: parsed.held, frame };
+        const frame = typeof checked === "object" ? checked : null;
+        entry = { name, writtenAt: parsed.writtenAt, held: parsed.held, frame, ...checked === "malformed" ? { malformed: true } : {} };
         if (frame)
           cache.set(name, entry);
         if (frame && !parsed.held)
@@ -11402,6 +11424,10 @@ function createCourier(deps = {}) {
         stats.merged++;
       else
         stats.dropped[reason] = (stats.dropped[reason] ?? 0) + 1;
+      if (reason === "malformed" && !malformedTraced) {
+        malformedTraced = true;
+        trace({ event: "outbox-malformed", name: entry.name });
+      }
       const f = entry.frame;
       if (f && f.op !== "done" && f.op !== "end" && (reason === "expired" || reason === "pairing")) {
         await markUpdatePendingAt(paths.sessionsDir, f.sessionId, typeof f.body.blob === "string" ? f.body.blob : undefined);

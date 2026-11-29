@@ -506,6 +506,40 @@ describe("courier: folder errors and leftovers", () => {
   });
 });
 
+describe("courier: malformed frames", () => {
+  test("oversized, an extra body key, a bad version: dropped in the first scan, never sent, never held — traced once", async () => {
+    const r = await courierRig();
+    const t = Date.now();
+    const names = [
+      await r.put({ ...frame("A", "update", 1, t), body: { ...frame("A", "update", 1, t).body, pad: "x".repeat(70_000) } }),
+      await r.put({ ...frame("B", "update", 1, t), body: { ...frame("B", "update", 1, t).body, secret: "s" } }),
+      await r.put({ ...frame("C", "end", 0, t), version: "2.5.4\nx-cc-role: watchdog" }),
+    ];
+    await r.put(frame("D", "update", 1, t));
+    const sent: string[] = [];
+    const strict = createCourier({
+      dir: r.dir, watch: false, trace: (e) => { r.traces.push(e as Record<string, unknown>); }, heldRetryGapMs: 0,
+      fetch: (async (_u: string, init: RequestInit) => {
+        // Like real fetch: an illegal header value throws before anything is sent — which made a
+        // bad-version END a retryable failure, held and retried for an hour.
+        new Headers(init.headers as Record<string, string>);
+        sent.push((JSON.parse(init.body as string) as { sessionId: string }).sessionId);
+        return new Response("{}");
+      }) as unknown as typeof fetch,
+    });
+    couriers.push(strict);
+    await strict.scan();
+    await strict.idle();
+    expect(sent).toEqual(["D"]);
+    expect(await r.list()).toEqual([]); // the three malformed ones deleted, none held; the good one sent
+    expect(names.every((n) => !n.includes(".held"))).toBe(true);
+    expect(r.traces.filter((e) => e.event === "outbox-malformed")).toHaveLength(1);
+    strict.stop();
+    await strict.idle();
+    expect(r.traces.find((e) => e.event === "outbox-stats")).toMatchObject({ dropped: { malformed: 3 }, sent: 1 });
+  });
+});
+
 describe("courier: outbox-stats", () => {
   test("outbox-stats: counts, waits, uploads and the hooks' fallbacks, once per window", async () => {
     const r = await courierRig();

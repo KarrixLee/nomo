@@ -45,19 +45,21 @@ import { createSessionLocks } from "./session-lock";
 import {
   COURIER_POST_TIMEOUT_MS, deliverHookFrame, FALLBACK_LOG_MAX_BYTES, FALLBACK_REASONS, HELD_RETRY_GAP_MS, heldName, markUpdatePendingAt,
   OUTBOX_EXPIRE_MS, OUTBOX_HELD_END_MAX_MS, OUTBOX_STATS_EVERY_MS, OUTBOX_TMP_MAX_MS, OUTBOX_TMP_NAME, OUTBOX_UNKNOWN_MAX_MS, outboxDirProblem,
-  OutboxEnv, OutboxFrame, outboxPaths, parseOutboxFrame, parseOutboxName, plainName, readFileNoFollow,
+  checkOutboxFrame, OutboxEnv, OutboxFrame, outboxPaths, parseOutboxName, plainName, readFileNoFollow, readOutboxFrameText,
 } from "./outbox";
 
 const KNOWN_FALLBACKS = new Set<string>(FALLBACK_REASONS);
 
 // ---- the planner (pure) -----------------------------------------------------------------------
 
-/** One file in the outbox. `frame` is null for a file this build does not understand. */
+/** One file in the outbox. `frame` is null for a file this build does not send: `malformed` when it
+ *  claims this build's format but is not a valid frame (checkOutboxFrame), else an unknown format. */
 export interface PlanEntry {
   name: string;
   writtenAt: number;
   held: boolean;
   frame: OutboxFrame | null;
+  malformed?: true;
 }
 
 /** One frame on its way. */
@@ -69,7 +71,7 @@ export interface InFlight {
   important: boolean;
 }
 
-export type DropReason = "unpaired" | "pairing" | "expired" | "merged" | "superseded" | "unknown";
+export type DropReason = "unpaired" | "pairing" | "expired" | "merged" | "superseded" | "unknown" | "malformed";
 
 export interface OutboxPlan {
   send: PlanEntry[];
@@ -120,8 +122,10 @@ export function planOutbox(input: {
   for (const entry of input.entries) {
     const age = now - entry.writtenAt;
     if (!entry.frame) {
-      // Unknown format: a newer helper may own it. Only an old one goes.
-      if (age > OUTBOX_UNKNOWN_MAX_MS) drop.push({ entry, reason: "unknown" });
+      // Malformed: ours but wrong — never sent, gone now. Unknown format: a newer helper may own it; only
+      // an old one goes.
+      if (entry.malformed) drop.push({ entry, reason: "malformed" });
+      else if (age > OUTBOX_UNKNOWN_MAX_MS) drop.push({ entry, reason: "unknown" });
       continue;
     }
     if (input.pairingId === null) { drop.push({ entry, reason: "unpaired" }); continue; }
@@ -305,6 +309,7 @@ export function createCourier(deps: CourierDeps = {}): Courier {
   const unlinkQuiet = (name: string): Promise<void> => unlink(`${paths.outboxDir}/${name}`).catch(() => {});
 
   let untrustedTraced = false;
+  let malformedTraced = false;
   /** May this courier touch the outbox at all? Not in a state dir this user does not own, or one reached
    *  through a link (outbox.ts "file safety"): then it reads, sends, deletes and creates nothing there —
    *  the hooks upload directly and the owner's own helper drains what is left. Asked before every scan,
@@ -349,11 +354,12 @@ export function createCourier(deps: CourierDeps = {}): Courier {
       if (!entry) {
         const parsed = parseOutboxName(name);
         if (!parsed) continue; // not ours — never touched
-        let frame: OutboxFrame | null = null;
-        try { frame = parseOutboxFrame(await readFile(`${paths.outboxDir}/${name}`, "utf8")); } catch {
-          continue; // vanished between the listing and the read (another courier sent it)
+        let checked: OutboxFrame | "malformed" | null;
+        try { checked = checkOutboxFrame(await readOutboxFrameText(`${paths.outboxDir}/${name}`)); } catch {
+          continue; // vanished between the listing and the read (another courier sent it), or not a file
         }
-        entry = { name, writtenAt: parsed.writtenAt, held: parsed.held, frame };
+        const frame = typeof checked === "object" ? checked : null;
+        entry = { name, writtenAt: parsed.writtenAt, held: parsed.held, frame, ...(checked === "malformed" ? { malformed: true as const } : {}) };
         // Only a frame this build understands is cached: an unknown file is re-read next time (a foreign
         // writer that is not atomic must not be judged on a half-written first look).
         if (frame) cache.set(name, entry);
@@ -374,6 +380,7 @@ export function createCourier(deps: CourierDeps = {}): Courier {
       cache.delete(entry.name);
       if (reason === "merged") stats.merged++;
       else stats.dropped[reason] = (stats.dropped[reason] ?? 0) + 1;
+      if (reason === "malformed" && !malformedTraced) { malformedTraced = true; trace({ event: "outbox-malformed", name: entry.name }); }
       // A frame deleted unsent may leave the relay behind: hand it to the debt check, which only marks the
       // session when its record still holds THIS frame's blob. Never for a merged (or superseded) frame:
       // a newer frame of the session is on its way by definition, and when parallel hooks wrote the

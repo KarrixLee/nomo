@@ -202,21 +202,50 @@ export interface OutboxFrame {
 }
 
 const OPS = new Set<string>(["start", "update", "done", "end"]);
+/** A frame file is never bigger than this: the sealed blob is ≤ 3 KB (BLOB_FIT_CHARS) and the rest is a
+ *  few short fields. Nothing past it is ever read. */
+export const OUTBOX_FRAME_MAX_BYTES = 64 * 1024;
+/** Every key a hook envelope can carry (buildEnvelope, and the `/clear` retire's blob-less end). The
+ *  courier sends the body as-is, so it must never carry anything else. */
+const BODY_KEYS = new Set<string>(["v", "sessionId", "op", "prio", "ts", "blob", "startedAt", "attentionKind"]);
+/** x-cc-version is sent from the frame: only a plain version string may get there. */
+const VERSION_RE = /^[\w.+-]{1,64}$/;
 
-/** Parse a frame file's text. Null for anything this build does not understand — another format
- *  version, a malformed or foreign file — which the courier then leaves alone (deleted after 24 h). */
-export function parseOutboxFrame(raw: string): OutboxFrame | null {
+const finite = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x);
+const shortString = (x: unknown): x is string => typeof x === "string" && x.length > 0 && x.length <= 64;
+
+/** Judge a frame file's text:
+ *   - the frame, when this build would send it;
+ *   - "malformed": it claims this build's format (`v`) but is not a valid frame, or is too big. It is
+ *     dropped at once, never sent, never retried;
+ *   - null: not JSON, or another format version — a newer helper's, or a writer caught mid-write. Left
+ *     alone (deleted after 24 h). */
+export function checkOutboxFrame(raw: string): OutboxFrame | "malformed" | null {
+  if (Buffer.byteLength(raw) > OUTBOX_FRAME_MAX_BYTES) return "malformed";
   let f: Record<string, unknown>;
   try { f = JSON.parse(raw) as Record<string, unknown>; } catch { return null; }
   if (typeof f !== "object" || f === null || f.v !== OUTBOX_FRAME_VERSION) return null;
   const body = f.body as Record<string, unknown> | null;
-  if (typeof f.sessionId !== "string" || f.sessionId.length === 0) return null;
-  if (typeof f.op !== "string" || !OPS.has(f.op) || (f.prio !== 0 && f.prio !== 1)) return null;
-  if (typeof f.pairingId !== "string" || typeof f.writtenAt !== "number" || !Number.isFinite(f.writtenAt)) return null;
-  if (typeof body !== "object" || body === null || body.sessionId !== f.sessionId || body.op !== f.op) return null;
-  if (typeof body.ts !== "number" || !Number.isFinite(body.ts)) return null;
+  if (typeof f.sessionId !== "string" || f.sessionId.length === 0) return "malformed";
+  if (typeof f.op !== "string" || !OPS.has(f.op) || (f.prio !== 0 && f.prio !== 1)) return "malformed";
+  if (typeof f.pairingId !== "string" || !finite(f.writtenAt)) return "malformed";
+  if (typeof f.version !== "string" || !VERSION_RE.test(f.version) || !shortString(f.agent) || typeof f.event !== "string" || f.event.length > 64) return "malformed";
+  if (typeof body !== "object" || body === null || Array.isArray(body) || body.sessionId !== f.sessionId || body.op !== f.op) return "malformed";
+  if (Object.keys(body).some((k) => !BODY_KEYS.has(k)) || !finite(body.v) || !finite(body.ts)) return "malformed";
+  if ((body.prio !== undefined && body.prio !== 0 && body.prio !== 1) || (body.blob !== undefined && typeof body.blob !== "string")) return "malformed";
+  if ((body.startedAt !== undefined && !finite(body.startedAt)) || (body.attentionKind !== undefined && !shortString(body.attentionKind))) return "malformed";
   return f as unknown as OutboxFrame;
 }
+
+/** The frame in a frame file's text, or null for anything this build would not send. */
+export function parseOutboxFrame(raw: string): OutboxFrame | null {
+  const checked = checkOutboxFrame(raw);
+  return typeof checked === "object" ? checked : null;
+}
+
+/** A frame file's text: never through a link, never more than one byte past OUTBOX_FRAME_MAX_BYTES (so an
+ *  oversized file still reads as oversized). Throws when it is gone. */
+export const readOutboxFrameText = (path: string): Promise<string> => readFileNoFollow(path, OUTBOX_FRAME_MAX_BYTES + 1);
 
 /** `writtenAt` and the held mark from a frame file's NAME (no stat, no read). Null for any other name. */
 export function parseOutboxName(name: string): { writtenAt: number; held: boolean } | null {
@@ -520,7 +549,7 @@ export async function outboxRoute(helper: WatchdogStatus | undefined, env: Outbo
       // Only a frame the courier WOULD send counts: it deliberately leaves a file it cannot read (a newer
       // format, a foreign writer) for up to 24 h, and that must not force every hook direct for a day.
       // Read only for files already past the stuck age, which a healthy outbox never has.
-      if (!parseOutboxFrame(await readFile(`${paths.outboxDir}/${name}`, "utf8").catch(() => ""))) continue;
+      if (!parseOutboxFrame(await readOutboxFrameText(`${paths.outboxDir}/${name}`).catch(() => ""))) continue;
       stuckCount++;
       if (oldestStuck === undefined || parsed.writtenAt < oldestStuck) oldestStuck = parsed.writtenAt;
     }
@@ -573,7 +602,7 @@ export async function sessionFrameFiles(sessionId: string, env: OutboxEnv = {}):
   const mine: string[] = [];
   for (const name of names) {
     if (!parseOutboxName(name)) continue;
-    const frame = parseOutboxFrame(await readFile(`${paths.outboxDir}/${name}`, "utf8").catch(() => ""));
+    const frame = parseOutboxFrame(await readOutboxFrameText(`${paths.outboxDir}/${name}`).catch(() => ""));
     if (frame?.sessionId === sessionId) mine.push(name);
   }
   return mine;

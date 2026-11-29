@@ -7,8 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 import {
-  deliverHookFrame, helperCanDrain, hookEventHeaders, nextEnvelopeTs, noteFallback, OUTBOX_MAX_FILES, OUTBOX_STUCK_MS, outboxDirProblem,
-  outboxPaths, outboxStatus, parseOutboxFrame, parseOutboxName, sendHookFrame, writeOutboxFrame,
+  checkOutboxFrame, deliverHookFrame, helperCanDrain, hookEventHeaders, nextEnvelopeTs, noteFallback, OUTBOX_MAX_FILES, OUTBOX_STUCK_MS, outboxDirProblem,
+  OUTBOX_FRAME_MAX_BYTES, outboxPaths, outboxStatus, parseOutboxFrame, parseOutboxName, sendHookFrame, writeOutboxFrame,
 } from "./outbox";
 import type { HookFrame, OutboxEnv, OutboxFrame } from "./outbox";
 import { Config, PLUGIN_VERSION, SessionRecord } from "./shared";
@@ -401,6 +401,28 @@ describe("frame + status helpers", () => {
     expect(parseOutboxFrame(JSON.stringify({ ...good, body: { ...good.body, sessionId: "other" } }))).toBeNull();
     expect(parseOutboxFrame(JSON.stringify({ ...good, body: { ...good.body, ts: "x" } }))).toBeNull();
     expect(parseOutboxFrame("{half")).toBeNull();
+  });
+
+  test("checkOutboxFrame: a frame claiming this format but wrong is MALFORMED (dropped at once); another format or half-written is left alone", () => {
+    const good: OutboxFrame = { v: 1, sessionId: SID, op: "update", prio: 0, pairingId: "p", agent: "claude", event: "e", version: "2.5.4", writtenAt: 1, body: envelope("update", 1, { startedAt: 5, attentionKind: "userInput" }) };
+    expect(checkOutboxFrame(JSON.stringify(good))).toEqual(good);
+    expect(checkOutboxFrame(JSON.stringify({ ...good, version: "0.0.0-dev+abc_1" }))).not.toBe("malformed");
+    expect(checkOutboxFrame(JSON.stringify({ ...good, body: { v: 2, sessionId: SID, op: "update", prio: 0, ts: 1 } }))).not.toBe("malformed"); // the `/clear` retire's shape
+    const bad: [string, unknown][] = [
+      ["an extra body key", { ...good, body: { ...good.body, pcSecret: "x" } }],
+      ["a body that is an array", { ...good, body: [] }],
+      ["blob not a string", { ...good, body: { ...good.body, blob: 1 } }],
+      ["startedAt not a number", { ...good, body: { ...good.body, startedAt: "soon" } }],
+      ["a header-breaking version", { ...good, version: "2.5.4\r\nx-cc-role: watchdog" }],
+      ["an empty version", { ...good, version: "" }],
+      ["a 65-char version", { ...good, version: "1".repeat(65) }],
+      ["no version", { ...good, version: undefined }],
+      ["a bad op", { ...good, op: "bogus" }],
+      ["oversized", { ...good, event: "e", pad: "x".repeat(OUTBOX_FRAME_MAX_BYTES) }],
+    ];
+    for (const [label, f] of bad) expect([label, checkOutboxFrame(JSON.stringify(f))]).toEqual([label, "malformed"]);
+    expect(checkOutboxFrame(JSON.stringify({ ...good, v: 2, body: { anything: true } }))).toBeNull(); // a newer helper's
+    expect(checkOutboxFrame("{half")).toBeNull();
   });
 
   test("names: plain, held, and everything else", () => {
