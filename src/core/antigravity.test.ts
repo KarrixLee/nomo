@@ -17,6 +17,8 @@ import {
 } from "./antigravity";
 import { decryptBlob } from "./crypto";
 import { Config, interruptFlagFileName, readRecord, SessionRecord, writeInterruptFlagAt } from "./shared";
+import { sendHookFrame } from "./outbox";
+import type { SendHookFrameMeta } from "./outbox";
 import {
   ANTIGRAVITY_SETTLE_GRACE_MS, antigravityRunSettled, antigravitySettleTick, antigravityTurnContinuing, classifySession,
   correctIdleClaude, isClaudeIdleReapEligible,
@@ -110,7 +112,12 @@ describe("runAntigravityHook", () => {
     const deps = {
       config: CONFIG, sessionsDir, stampPath: join(dir, "stamp"), now: () => clock,
       ownerPid: () => undefined, chatTitle: () => "Refactor parser", ensureWatchdog: () => {}, trace: () => {},
-      post: async (_c: Config, e: Record<string, unknown>) => { posts.push(e); return true; },
+      // The REAL hand-over (outbox off) against an always-200 fake relay, so a done is confirmed exactly
+      // as in production.
+      send: async (c: Config, e: Record<string, unknown>, m: SendHookFrameMeta) => {
+        posts.push(e);
+        await sendHookFrame(c, e, m, { dir, sessionsDir, mode: "0", fetch: (async () => new Response("{}")) as unknown as typeof fetch });
+      },
       emit: async (line: string) => { printed.push(line); },
     };
     const fire = (event: string, extra: Record<string, unknown> = {}) =>
@@ -839,7 +846,7 @@ describe("FIX 2 — the owner is the process that ran the hook", () => {
     await mkdir(sessionsDir, { recursive: true });
     await runAntigravityHook(JSON.stringify({ conversationId: CONV }), "PreInvocation", {
       config: CONFIG, sessionsDir, stampPath: join(dir, "s"), now: () => NOW, ownerPid: () => process.pid,
-      chatTitle: () => undefined, firstPrompt: async () => undefined, ensureWatchdog: () => {}, trace: () => {}, post: async () => true,
+      chatTitle: () => undefined, firstPrompt: async () => undefined, ensureWatchdog: () => {}, trace: () => {}, send: async () => {},
     });
     expect((await readRecord(CONV, sessionsDir))?.pid).toBe(process.pid);
   });

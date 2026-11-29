@@ -14,6 +14,7 @@ import {
   cursorSessionIds, isCursorInvocation, planCursor, runCursorHook,
 } from "./cursor";
 import { Config, pidAlive, readRecord, SessionRecord } from "./shared";
+import { sendHookFrame } from "./outbox";
 import { classifySession, correctIdleClaude, isClaudeIdleReapEligible, repairTitle, shouldRepairTitle } from "../entries/cc-watchdog";
 import { parseAudience, statusCmd } from "../entries/status-cmd";
 import { createProcessHygiene, isolatedTestEnv } from "../test/process-hygiene";
@@ -65,6 +66,7 @@ interface Harness {
   posts: Record<string, unknown>[];
   traces: object[];
   clock: { now: number };
+  setRelay: (relay: () => Promise<Response>) => void;
   fire: (payload: Record<string, unknown> | string, over?: Partial<CursorHookDeps>) => Promise<void>;
   record: (id?: string) => Promise<SessionRecord | null>;
   lastBlob: () => Promise<Record<string, unknown>>;
@@ -76,6 +78,7 @@ async function harness(): Promise<Harness> {
   const sessionsDir = join(root, "sessions");
   const posts: Record<string, unknown>[] = [];
   const traces: object[] = [];
+  let relay: () => Promise<Response> = async () => new Response("{}", { status: 200 });
   // Anchored on the REAL clock: the record's `ts` and the ignore markers' mtimes are stamped by the
   // filesystem helpers, so a made-up epoch would read every one of them as years stale.
   const clock = { now: Date.now() };
@@ -88,12 +91,18 @@ async function harness(): Promise<Harness> {
     env: {},
     ownerPid: () => process.pid, // a pid that is certainly alive
     chatTitle: () => undefined, // never the developer's real Cursor database
-    post: async (_config, envelope) => { posts.push(envelope); return true; },
+    // The REAL hand-over (sendHookFrame) with the outbox switched off, against a fake relay — so the
+    // done-delivery bookkeeping under test is the production code, not a stand-in.
+    send: async (config, envelope, meta) => {
+      posts.push(envelope);
+      await sendHookFrame(config, envelope, meta, { dir: root, sessionsDir, mode: "0", fetch: (() => relay()) as unknown as typeof fetch });
+    },
     ensureWatchdog: () => {},
     trace: (event) => { traces.push(event); },
   };
   return {
     sessionsDir, root, posts, traces, clock,
+    setRelay: (r: () => Promise<Response>) => { relay = r; },
     fire: (payload, over = {}) =>
       runCursorHook(typeof payload === "string" ? payload : JSON.stringify(payload), { ...deps, ...over }),
     record: (id = CONV) => readRecord(id, sessionsDir),
@@ -511,11 +520,14 @@ describe("runCursorHook — one event at a time", () => {
 
     // A THROWING POST is swallowed too — and the row is recorded before it is attempted.
     let attempts = 0;
-    await h.fire(FIXTURES.beforeSubmitPrompt, { post: async () => { attempts++; throw new Error("network down"); } });
+    h.setRelay(async () => { attempts++; throw new Error("network down"); });
+    await h.fire(FIXTURES.beforeSubmitPrompt);
     expect(attempts).toBe(1);
-    expect(await h.record()).toMatchObject({ agent: "cursor", op: "start", lastEvent: "sessionStart", turnId: GEN1 });
+    // NOM-220: the failed start is now OWED (it went through deliverHookFrame) instead of lost.
+    expect(await h.record()).toMatchObject({ agent: "cursor", op: "start", lastEvent: "sessionStart", turnId: GEN1, updatePending: true });
     // A failed done stays owed for the watchdog.
-    await h.fire(FIXTURES.stop, { post: async () => false });
+    h.setRelay(async () => new Response("{}", { status: 503 }));
+    await h.fire(FIXTURES.stop);
     expect(await h.record()).toMatchObject({ op: "done", donePending: true });
   });
 

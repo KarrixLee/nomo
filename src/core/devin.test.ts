@@ -14,6 +14,7 @@ import {
 } from "./devin";
 import { createProcessHygiene, isolatedTestEnv } from "../test/process-hygiene";
 import { Config, interruptFlagSetAt, readRecord, SessionRecord, writeInterruptFlagAt } from "./shared";
+import { sendHookFrame } from "./outbox";
 
 const KEY = new Uint8Array(32).fill(7);
 const CONFIG: Config = { url: "https://example.invalid", pairingId: "pairing-1", pcSecret: "secret", e2eKey: KEY };
@@ -98,7 +99,12 @@ async function harness(over: Partial<DevinHookDeps> = {}) {
     config: CONFIG, sessionsDir, stampPath: join(root, "last-hook-devin"), now: () => clock.now,
     env: { DEVIN_PROJECT_DIR: "/tmp/nomo-devin-fixture/api" },
     ownerPid: () => process.pid, sessionMeta: () => meta,
-    post: async (_c, envelope) => { posts.push(envelope); return true; },
+    // The REAL hand-over (outbox off) against an always-200 fake relay: a done is confirmed by
+    // deliverHookFrame exactly as in production.
+    send: async (c, envelope, m) => {
+      posts.push(envelope);
+      await sendHookFrame(c, envelope, m, { dir: root, sessionsDir, mode: "0", fetch: (async () => new Response("{}")) as unknown as typeof fetch });
+    },
     ensureWatchdog: () => {}, trace: () => {}, ...over,
   };
   return {

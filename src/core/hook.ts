@@ -7,9 +7,12 @@
 // entry block in an IMPORTED entrypoint would run too — hence the strict "entries never import
 // entries" split; codex-status.ts imports THIS, not cc-status.ts).
 //
-// Reads the hook JSON from stdin, plans a v2 envelope (op + prio + an E2E-encrypted blob), and POSTs
-// it to the Worker, which is a BLIND relay: it never sees plaintext. Contract with the agent: exit 0 no
-// matter what, give up on the network after 2 seconds, and print NOTHING on stdout with ONE exception —
+// Reads the hook JSON from stdin, plans a v2 envelope (op + prio + an E2E-encrypted blob), and hands it
+// to the Worker, which is a BLIND relay: it never sees plaintext. Since NOM-220 the hand-over is the
+// OUTBOX (core/outbox.ts): the envelope is written to a local file the watchdog's courier uploads, and
+// the hook exits without waiting on the network; only when no suitable helper is confirmed does it upload
+// directly, as before. Contract with the agent: exit 0 no matter what, give up on a direct upload after
+// 2 seconds, and print NOTHING on stdout with ONE exception —
 // a phone interrupt (see interruptHookOutput), which is a single JSON line. A dead network must never
 // stall or derail a session. cc-status.ts re-exports this module's whole surface, so existing importers/tests
 // that reference "./cc-status" are unaffected.
@@ -27,12 +30,13 @@ import {
   SessionCreationSuppression, TrackedSessionLite,
 } from "./adapter";
 import {
-  AgentKind, appendFittedPlanAndDebug, atomicWrite, CCOp, CCStatus, clearInterruptFlagAt, codexCompanionBrokerEvidence, Config, decisionHoldFileName, ensureWatchdog, FolderIdentity, folderIdentity, formatPlanPickerDebug, fullTextForRecord, GONE_STRIKE_LIMIT,
-  interruptFlagFileName, interruptFlagSetAt, isFreeMode, LAST_SEND_PATH, lastHookPath, loadConfig, applyTierFromResponse, loadPendingConfig, localApprovalsState, PENDING_STASH_PATH, PendingEventStash, pidAlive, pidAncestors, pidCommand, PLUGIN_VERSION, postFullText, readDecisionHoldAt, readPrefix, SEND_FAIL_PATH,
-  readRecord, recordGoneStrike, removeRevokedConfig, resetGoneStrikes, SessionOrigin, SessionRecord, SESSIONS_DIR, sessionBranch, sidField, tracePlanPickerDecision, traceSession,
+  AgentKind, appendFittedPlanAndDebug, atomicWrite, CCOp, CCStatus, clearInterruptFlagAt, codexCompanionBrokerEvidence, Config, decisionHoldFileName, ensureWatchdogStatus, FolderIdentity, folderIdentity, formatPlanPickerDebug, fullTextForRecord,
+  interruptFlagFileName, interruptFlagSetAt, isFreeMode, lastHookPath, loadConfig, loadPendingConfig, localApprovalsState, PENDING_STASH_PATH, PendingEventStash, pidAlive, pidAncestors, pidCommand, PLUGIN_VERSION, postFullText, readDecisionHoldAt, readPrefix,
+  readRecord, SessionOrigin, SessionRecord, SESSIONS_DIR, sessionBranch, sidField, tracePlanPickerDecision, traceSession, WatchdogStatus,
 } from "./shared";
 import { repairNotifyWiring } from "./notify-wire";
 import { stateHoldLive } from "./session-state";
+import { nextEnvelopeTs, sendHookFrame } from "./outbox";
 
 export { SESSION_TRACE_PATH } from "./shared";
 
@@ -574,6 +578,8 @@ export async function trackSessionAt(
   pendingPlanPicker: boolean = false, pid: number = process.ppid, origin?: SessionOrigin,
   planPickerVerificationPending: boolean = false, dbg?: string, attentionKind?: "userInput",
   planFull?: string, awaitingPrompt: boolean = false,
+  /** APPEND-LAST (NOM-220). The `ts` of the envelope this record goes with — see SessionRecord.lastEnvTs. */
+  lastEnvTs?: number,
 ): Promise<void> {
   try {
     const path = `${sessionsDir}/${sessionId}.json`;
@@ -677,6 +683,8 @@ export async function trackSessionAt(
       // runHook), so every other hook's whole-record rewrite drops the key and the watchdog's short
       // awaiting-prompt reap can never fire on a session that has taken a turn.
       ...(awaitingPrompt ? { awaitingPrompt: true } : {}),
+      // APPENDED LAST (NOM-220): the ts the next hook must stay above (see nextEnvelopeTs).
+      ...(typeof lastEnvTs === "number" && Number.isFinite(lastEnvTs) ? { lastEnvTs } : {}),
     };
     // Owner-only (0600): the record carries hostname, cwd basename, the session pid, and the ABSOLUTE
     // transcript path — never group/world readable, matching config.json / the pending stash.
@@ -694,74 +702,19 @@ export async function trackSession(
   turnStartedAt?: number, turnId?: string, title?: string, pairingId?: string, model?: string,
   pendingPlanPicker: boolean = false, pid: number = process.ppid, origin?: SessionOrigin,
   planPickerVerificationPending: boolean = false, dbg?: string, attentionKind?: "userInput",
-  planFull?: string, awaitingPrompt: boolean = false,
+  planFull?: string, awaitingPrompt: boolean = false, lastEnvTs?: number,
 ): Promise<void> {
   return trackSessionAt(
     SESSIONS_DIR,
     sessionId, op, prio, status, blob, machine, folder, transcript, agent, sessionStartedAt,
     turnStartedAt, turnId, title, pairingId, model, pendingPlanPicker, pid, origin,
-    planPickerVerificationPending, dbg, attentionKind, planFull, awaitingPrompt,
+    planPickerVerificationPending, dbg, attentionKind, planFull, awaitingPrompt, lastEnvTs,
   );
 }
 
-/** Clear the done-delivery debt trackSession stamped: called ONLY after an op:done POST came back 2xx,
- *  so the watchdog's correctPendingDone net has nothing to re-send. Read-modify-write rather than a
- *  blind rewrite: the POST took up to 2 s, and a concurrent sweep may have touched the record in that
- *  window — we must clear only the marker, never resurrect the pre-POST snapshot. `donePending:
- *  undefined` drops the key on stringify (the same idiom the watchdog's doneAttempts clears use).
- *  Best-effort: a failed clear only costs one redundant re-POST that the worker dedupes. */
-export async function markDoneDeliveredAt(sessionsDir: string, sessionId: string): Promise<void> {
-  try {
-    const record = await readRecord(sessionId, sessionsDir);
-    if (!record || record.donePending !== true) return; // already clear (or the record is gone) → nothing owed
-    await atomicWrite(`${sessionsDir}/${sessionId}.json`, JSON.stringify({ ...record, donePending: undefined }), 0o600);
-  } catch {
-    // Bookkeeping is best-effort, exactly like trackSession's own write.
-  }
-}
-
-export async function markDoneDelivered(sessionId: string): Promise<void> {
-  return markDoneDeliveredAt(SESSIONS_DIR, sessionId);
-}
-
-/** Record that the relay's copy of this session is behind: called ONLY when a non-terminal event's POST
- *  threw (timeout / network), so the watchdog's correctPendingUpdate re-sends the record's current state
- *  with a longer budget than a hook can afford. Read-modify-write like markDoneDeliveredAt, and keyed on
- *  `blob` — the one this hook just sealed and wrote — so a NEWER hook's record (whose own POST is still
- *  deciding) is never stamped with this hook's failure. A done record is left to `donePending`.
- *  Best-effort: a missed stamp costs what every failed POST cost before this existed. */
-export async function markUpdatePendingAt(sessionsDir: string, sessionId: string, blob: string | undefined): Promise<void> {
-  try {
-    const record = await readRecord(sessionId, sessionsDir);
-    if (!record || !blob || record.blob !== blob || record.op === "done" || record.updatePending === true) return;
-    await atomicWrite(`${sessionsDir}/${sessionId}.json`, JSON.stringify({ ...record, updatePending: true }), 0o600);
-  } catch {
-    // Bookkeeping is best-effort, exactly like trackSession's own write.
-  }
-}
-
-/** Trace a hook's own /cc/event POST failure — `error` (timeout / network) or `status`, plus `ms` —
- *  ONCE PER FAILURE STREAK, not per event: hooks fire every few seconds and the trace is a 256 KB file.
- *  A streak is "failures since the last delivered hook POST": it opens when SEND_FAIL_PATH is absent or
- *  older than LAST_SEND_PATH, which the success path already writes — so a healthy hook does nothing new.
- *  Returns whether it traced. Never throws. */
-export async function traceSendFailure(
-  event: object, failPath: string = SEND_FAIL_PATH, lastSendPath: string = LAST_SEND_PATH,
-  trace: (event: object) => void = traceSession,
-): Promise<boolean> {
-  try {
-    const stamp = async (path: string): Promise<number> => {
-      try { return Number.parseInt((await readFile(path, "utf8")).trim(), 10) || 0; } catch { return 0; }
-    };
-    const streakStart = await stamp(failPath);
-    if (streakStart > 0 && streakStart > await stamp(lastSendPath)) return false; // streak already traced
-    await atomicWrite(failPath, String(Date.now()));
-    trace({ event: "post-failed", ...event });
-    return true;
-  } catch {
-    return false;
-  }
-}
+// markDoneDeliveredAt / markDoneDelivered / markUpdatePendingAt / traceSendFailure moved to outbox.ts
+// (NOM-220) — the courier needs them and must not import this module. Re-exported for every importer.
+export { markDoneDelivered, markDoneDeliveredAt, markUpdatePendingAt, traceSendFailure } from "./outbox";
 
 /** Reconcile a provisional discovery (see cc-watchdog's discovery step): a real hook has now fired for
  *  this codex TUI, so end + delete any PROVISIONAL session the watchdog surfaced ahead of it. Matches by
@@ -833,33 +786,23 @@ async function readTrackedSessions(): Promise<TrackedSessionLite[]> {
   return out;
 }
 
-/** Explicit lineage retirement for Claude `/clear`: post the predecessor's blob-less op:end and
+/** Explicit lineage retirement for Claude `/clear`: send the predecessor's blob-less op:end and
  *  unlink its local record because Claude never emits SessionEnd for that id. The unlink is deliberate
- *  even on a failed POST: leaving a same-live-pid record makes the watchdog believe the predecessor is
- *  healthy forever, while the worker's bounded eviction remains the network-failure backstop. */
+ *  even when the end is not delivered: leaving a same-live-pid record makes the watchdog believe the
+ *  predecessor is healthy forever, while the worker's bounded eviction remains the network-failure
+ *  backstop. NOM-220: the end goes through the outbox like any other hook frame (the courier keeps a
+ *  failed end and retries it), or directly when the helper cannot take it. */
 async function retireLineageSession(
   config: Config,
   sessionId: string,
   agent: AgentKind,
   input: Record<string, unknown>,
   reason: string,
+  helper: () => WatchdogStatus,
 ): Promise<void> {
-  let delivered = false;
-  if (!await isFreeMode()) try {
-    const res = await fetch(`${config.url}/v1/cc/event`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-cc-pairing": config.pairingId,
-        "x-cc-auth": config.pcSecret,
-        "x-cc-version": PLUGIN_VERSION,
-        "x-cc-approvals": await localApprovalsState(),
-      },
-      body: JSON.stringify({ v: 2, sessionId, op: "end", prio: 0, ts: Date.now() }),
-      signal: AbortSignal.timeout(2000),
-    });
-    delivered = res.ok;
-  } catch { /* best-effort; local unlink + worker eviction are the fallback */ }
+  const result = await sendHookFrame(config, { v: 2, sessionId, op: "end", prio: 0, ts: Date.now() }, {
+    agent, event: typeof input.hook_event_name === "string" ? input.hook_event_name : "", helper: helper(),
+  });
   await unlink(`${SESSIONS_DIR}/${sessionId}.json`).catch(() => {});
   traceSession({
     event: "retire",
@@ -868,7 +811,8 @@ async function retireLineageSession(
     hook_event_name: input.hook_event_name,
     source: input.source,
     reason,
-    delivered,
+    delivered: result === "delivered" || result === "free",
+    ...(result === "queued" ? { queued: true } : {}),
   });
 }
 
@@ -996,14 +940,19 @@ export async function runHook(agent: AgentKind): Promise<void> {
 
     const machine = config.machineName ?? hostname().replace(/\.local$/, "");
     const reportedSessionId = input.session_id as string;
+    // ensureWatchdog, ONCE per run and only when a frame is about to go out: its answer ("a live helper
+    // that can drain the outbox is running") decides where every frame of this run goes (core/outbox.ts).
+    let helperStatus: WatchdogStatus | undefined;
+    const helper = (): WatchdogStatus => (helperStatus ??= ensureWatchdogStatus());
     const hookName = typeof input.hook_event_name === "string" ? input.hook_event_name : "";
     // PHONE INTERRUPT. Placed before every suppression return and before any network call, so a slow or
     // failed POST can never cost the user their interrupt. Keyed on the REPORTED id: that is the record
     // file's stem (tool events never take the fork-alias path, which rewrites the id on SessionStart
     // only), which is what the phone sealed into the command.
     // This is the one place the status hook writes stdout; the write is awaited so the line is flushed
-    // before the entry's process.exit(0). Claude Code only ACTS on the line once this process exits, so
-    // the stop itself can still lag by the event POST's 2-second timeout plus the full-text upload await.
+    // before the entry's process.exit(0). Claude Code only ACTS on the line once this process exits; with
+    // the outbox the hook exits right after writing its frame, so the stop no longer waits on the network
+    // (a direct-upload fallback can still add its 2-second budget, plus the rare full-text upload await).
     let interrupted = false;
     if (adapter.interrupt === "hook-flag") {
       if (clearsInterruptFlag(hookName, input)) {
@@ -1066,7 +1015,7 @@ export async function runHook(agent: AgentKind): Promise<void> {
     if (companionBroker) {
       const reason = `broker ancestry proven by ${companionBroker.matchedBy}`;
       if (existingRecord) {
-        await retireLineageSession(config, reportedSessionId, agent, input, `codex companion ${reason}`);
+        await retireLineageSession(config, reportedSessionId, agent, input, `codex companion ${reason}`, helper);
       }
       suppress({
         guard: "codex-companion-broker",
@@ -1090,7 +1039,7 @@ export async function runHook(agent: AgentKind): Promise<void> {
         tracked: await trackedSessions(),
       });
       if (predecessor) {
-        await retireLineageSession(config, predecessor, agent, input, "claude SessionStart source:clear");
+        await retireLineageSession(config, predecessor, agent, input, "claude SessionStart source:clear", helper);
         // The cached projection still contains the retired id, but no later guard in this invocation
         // should treat it as live (notably same-pid child logic if adapters evolve).
         trackedCache = trackedCache?.filter((t) => t.sessionId !== predecessor);
@@ -1316,7 +1265,9 @@ export async function runHook(agent: AgentKind): Promise<void> {
     // (the computer-use app list, ~6-10 s earlier). Keep that detail instead of blanking the row.
     const keptDetail = hookName === "Notification" && plan.status === "needsAttention"
       ? await attentionDetailOf(existingRecord, config.e2eKey) : undefined;
-    const envelope = await buildEnvelope(eventInput, machine, Date.now(), title, config.e2eKey, sentDone, agent, startedAt, turnStartedAt, folder, model, plan, attentionKind, proposedPlan, dbg,
+    // Never at or below the last ts this session sealed (a clock jumped backwards) — see nextEnvelopeTs.
+    const envelopeTs = nextEnvelopeTs(existingRecord, Date.now());
+    const envelope = await buildEnvelope(eventInput, machine, envelopeTs, title, config.e2eKey, sentDone, agent, startedAt, turnStartedAt, folder, model, plan, attentionKind, proposedPlan, dbg,
       (plaintext) => { planFull = fullTextForRecord(proposedPlan, plaintext.plan); }, keptDetail);
     if (!envelope) return;
 
@@ -1353,7 +1304,10 @@ export async function runHook(agent: AgentKind): Promise<void> {
       // "plain approval", and the same prompt rendered two different cards depending on the transport.
       envelope.attentionKind as "userInput" | undefined,
       // The unabridged plan for the LAN `read` op — undefined unless the blob's copy was truncated.
-      planFull, awaitingPrompt);
+      planFull, awaitingPrompt,
+      // Written with the record, BEFORE the frame leaves (outbox file or upload), so the next hook's
+      // nextEnvelopeTs always sees it.
+      envelopeTs);
     const clearedPickerMarker = pendingPlanPicker === false && planPickerVerificationPending === false
       && (existingRecord?.pendingPlanPicker === true || existingRecord?.planPickerVerificationPending === true || existingRecord?.planPickerSettled === true);
     if (agent === "codex" && (hookName === "Stop" || pendingPlanPicker || planPickerVerificationPending || clearedPickerMarker)) {
@@ -1384,89 +1338,20 @@ export async function runHook(agent: AgentKind): Promise<void> {
         reason: "hook op:end",
       });
     }
-    ensureWatchdog();
-
-    // Reconcile a provisional discovery: Codex fires no hook at session OPEN (openai/codex#15269), so
-    // the watchdog may have surfaced this TUI provisionally. Now that a REAL codex hook is reporting,
-    // end that provisional so the phone doesn't show both it and the real session. Codex-only (Claude
-    // has no discovery). Runs AFTER trackSession has written the real record but BEFORE the real
-    // event's POST, so the phone still sees end-provisional → start-real in order — and, with the
-    // real record already covering this pid, (a) a discovery sweep racing this hook can't re-surface
-    // the same TUI as a fresh provisional in the unlink-to-track window the old pre-track placement
-    // left open, and (b) if the end POST fails (the file survives — see reconcileProvisional) the
-    // sweep backstop finds the survivor "covered by real" and retries it within a sweep (~5s).
-    // REMOVABLE once openai/codex#15269 ships.
-    if (agent === "codex") await reconcileProvisional(config, hookPid);
-
-    // Free pairing (2.5.0): the session stays tracked locally (presence, the watchdog's reaping) but no
-    // event leaves the computer. Nothing is owed to a relay that refuses it, so a done settles here.
-    if (await isFreeMode()) {
-      if (plan.op === "done") await markDoneDelivered(sessionId);
-      return;
-    }
-
-    const failure = { sessionId, agent, hook_event_name: hookName, op: plan.op };
-    const postStarted = Date.now();
-    let res: Response;
-    try {
-      res = await fetch(`${config.url}/v1/cc/event`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "x-cc-pairing": config.pairingId,
-          "x-cc-auth": config.pcSecret,
-          "x-cc-version": PLUGIN_VERSION,
-          // Whether remote approvals are paused ON THIS COMPUTER (`/nomo-cc:approvals off`), so the phone
-          // can stop claiming approvals are on while nothing will ever arrive. Plaintext, never in the
-          // blob; the worker literal-matches "on"/"off" — see localApprovalsState's contract note.
-          "x-cc-approvals": await localApprovalsState(),
-        },
-        body: JSON.stringify(envelope),
-        signal: AbortSignal.timeout(2000),
-      });
-    } catch (e) {
-      // The POST never got an answer (the 2 s budget, DNS, offline). A done already carries its own
-      // `donePending` debt and an end has no record; anything else would simply be LOST — a running
-      // session's relay copy goes stale and the phone shows "Disconnected?" — so leave the debt for the
-      // watchdog, which can afford a longer timeout than a hook the agent is waiting on.
-      if (plan.op !== "done" && plan.op !== "end") await markUpdatePendingAt(SESSIONS_DIR, sessionId, envelope.blob as string | undefined);
-      await traceSendFailure({
-        ...failure, ms: Date.now() - postStarted,
-        error: (e as { name?: string } | null)?.name === "TimeoutError" ? "timeout" : "network",
-      });
-      return;
-    }
-    if (!res.ok) await traceSendFailure({ ...failure, status: res.status, ms: Date.now() - postStarted });
-    await applyTierFromResponse(res);
-    if (res.ok) {
-      // Success marker for Task 2.2's `status` command: the epoch-ms of the last delivered event. A
-      // delivered event also breaks any gone streak (the pairing is plainly alive again).
-      await atomicWrite(LAST_SEND_PATH, String(Date.now()));
-      await resetGoneStrikes();
-      // The ONLY place a done's delivery is confirmed. Every other exit from this POST — a non-2xx
-      // below, an AbortSignal timeout, a network throw into the outer catch — leaves trackSession's
-      // pessimistic `donePending` standing, which is precisely the debt the watchdog then settles.
-      if (plan.op === "done") await markDoneDelivered(sessionId);
-    } else if (res.status === 404 || res.status === 410) {
-      // The pairing is GONE server-side (404 = deleted, 410 = dormant-GC'd once). Without this, a
-      // revoked pairing keeps POSTing ~2×/tool-use forever, 404ing on every hook. A single gone
-      // response can be a transient/racing delete, so require GONE_STRIKE_LIMIT CONSECUTIVE ones
-      // before deleting the credential-bearing config; the watchdog counts against the SAME shared
-      // streak and uses the same teardown.
-      const strikes = await recordGoneStrike();
-      if (strikes >= GONE_STRIKE_LIMIT) {
-        await removeRevokedConfig();
-        process.stderr.write(`[nomo-cc] pairing gone server-side (HTTP ${res.status}) — removed local pairing; re-pair with \`nomo-cc pair\` to reconnect\n`);
-      }
-    } else {
-      // 401/403/409/429/5xx — ambiguous / transient (a not-Pro 403 marked free mode above). Never tear down;
-      // just clear any gone streak so a real revoke later still needs its own two consecutive gone
-      // responses.
-      await resetGoneStrikes();
-      // 409 = the pairing is still pending on the server (a colo serving the pre-claim record for ~60 s).
-      // The pairing is fine and the event is owed: leave the debt for the watchdog, like a lost POST.
-      if (res.status === 409 && plan.op !== "done" && plan.op !== "end") await markUpdatePendingAt(SESSIONS_DIR, sessionId, envelope.blob as string | undefined);
-    }
+    // Hand the frame over (NOM-220): into the outbox for the watchdog's courier when a live helper that
+    // can drain it is confirmed — the hook then exits without touching the network — or uploaded directly
+    // exactly as before (2 s, same bookkeeping: deliverHookFrame) when it is not. A free pairing sends
+    // nothing either way, and a done is settled.
+    //
+    // Codex only, and only on the DIRECT path: end a provisional row the watchdog surfaced for this TUI
+    // ahead of the first hook (Codex fires no hook at session open, openai/codex#15269), before the real
+    // event, so the phone sees end-provisional → start-real in order. On the outbox path the hook no
+    // longer makes that blocking POST: the watchdog's reconcileProvisionalsSweep ends it within one sweep
+    // (~5 s) — the real record written above already covers this pid. REMOVABLE once #15269 ships.
+    await sendHookFrame(config, envelope, {
+      agent, event: hookName, helper: helper(),
+      ...(agent === "codex" ? { beforeDirect: () => reconcileProvisional(config, hookPid) } : {}),
+    });
   } catch {
     // Silence is the contract — never surface errors into a Claude Code (or Codex) session.
   } finally {

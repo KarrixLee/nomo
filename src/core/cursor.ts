@@ -5,7 +5,7 @@
 // and three of its rules have no Claude equivalent: only a PROMPT may create a row, the title is
 // Cursor's own chat name (the FIRST prompt until that exists), and the owning pid is not the hook's parent. So this is a small producer of its own —
 // the same shape as the OpenCode plugin's `send` — that reuses the shared seal/record/POST pieces
-// (buildEnvelope, trackSession, postOcEvent, ensureWatchdog) and touches nothing in hook.ts.
+// (buildEnvelope, trackSession, sendHookFrame, ensureWatchdogStatus) and touches nothing in hook.ts.
 //
 // THE CONTRACT WITH CURSOR: observe only. This process never writes to stdout (so it can never return
 // a permission decision, a `continue:false`, or a followup), always exits 0, and swallows every error.
@@ -14,14 +14,14 @@
 // `beforeSubmitPrompt` IS an event whose hook output can block a prompt (`continue: false`); it is
 // registered because only a prompt may create a row, and the no-stdout rule is what keeps it inert.
 //
-// WHAT IT COSTS. Cursor waits for the prompt hook, and this process AWAITS its POST (2 s timeout), so
-// an unreachable relay adds up to ~2 s to a prompt submission — and to a `stop`. A chat's first
+// WHAT IT COSTS. Cursor waits for the prompt hook. Since NOM-220 the frame goes into the outbox for the
+// watchdog's courier (core/outbox.ts), so the network is off this path; only when no suitable helper is
+// confirmed does this process upload directly and AWAIT it (2 s timeout), as it always did. A chat's first
 // prompt also pays the owner lookup (one `ps` per ancestor; retried at most every
 // CURSOR_OWNER_RETRY_MS while no owner is found). Tool events inside CURSOR_KEEPALIVE_MS do neither.
 // The chat-name lookup (cursorChatTitle: ~15 ms, 300 ms ceiling) is never on the prompt path.
-// The POST is not detached, deliberately: nothing outlives `process.exit` in the entry, so a detached
-// send would need a second process per event, and a `done` needs the POST's answer to settle its
-// delivery marker (markDoneDeliveredAt). The Claude and Codex hooks await theirs the same way.
+// The direct upload is not detached, deliberately: nothing outlives `process.exit` in the entry. The
+// outbox is what takes the wait away, and its courier settles a `done`'s delivery marker on the 2xx.
 //
 // PRIVACY: Cursor's payloads carry `user_email`. Nothing here reads it, and the blob/record/trace are
 // built from a fresh allow-listed object rather than the payload, so a new personal field upstream
@@ -31,12 +31,12 @@ import { hostname } from "node:os";
 import { realpathSync } from "node:fs";
 import { readdir, stat, unlink } from "node:fs/promises";
 import { cursorAdapter, cursorChatTitle, cursorHostInvocation, cursorModel } from "./adapter";
-import { buildEnvelope, markDoneDeliveredAt, OpPlan, trackSessionAt } from "./hook";
+import { buildEnvelope, OpPlan, trackSessionAt } from "./hook";
 import {
-  atomicWrite, CC_DIR, Config, ensureWatchdog, folderIdentity, lastHookPath, loadConfig, pidAlive,
-  pidAncestors, pidCommand, readRecord, SESSIONS_DIR, SessionRecord, traceSession,
+  atomicWrite, CC_DIR, Config, ensureWatchdogStatus, folderIdentity, lastHookPath, loadConfig, pidAlive,
+  pidAncestors, pidCommand, readRecord, SESSIONS_DIR, SessionRecord, traceSession, WatchdogStatus,
 } from "./shared";
-import { postOcEvent } from "../opencode/state";
+import { nextEnvelopeTs, SendHookFrameMeta, sendHookFrame } from "./outbox";
 
 /** What a Cursor hook event MEANS to a status row. `start` is deliberately inert (see planCursor). */
 export type CursorEventKind = "start" | "prompt" | "tool" | "stop" | "end";
@@ -297,8 +297,11 @@ export interface CursorHookDeps {
   env?: Record<string, string | undefined>;
   ownerPid?: () => number | undefined;
   chatTitle?: (sessionId: string) => string | undefined;
-  post?: (config: Config, envelope: Record<string, unknown>) => Promise<boolean>;
-  ensureWatchdog?: () => void;
+  /** Hands the sealed frame over (NOM-220). Defaults to sendHookFrame — the outbox, or a direct upload
+   *  with the hook's full bookkeeping (core/outbox.ts). */
+  send?: (config: Config, envelope: Record<string, unknown>, meta: SendHookFrameMeta) => Promise<unknown>;
+  /** ensureWatchdogStatus; a test seam returning nothing reads as "no helper confirmed" (direct upload). */
+  ensureWatchdog?: () => WatchdogStatus | void;
   trace?: (event: object) => void;
 }
 
@@ -378,8 +381,10 @@ export async function runCursorHook(raw: string, deps: CursorHookDeps = {}): Pro
     if (pid !== CURSOR_UNKNOWN_OWNER_PID) ownerCheckedAt = undefined;
 
     // An allow-listed input, NOT the payload: buildBlob reads only the id and the cwd from it.
+    // The envelope ts never at or below the last one this session sealed (NOM-220, nextEnvelopeTs).
+    const envelopeTs = nextEnvelopeTs(record, now);
     const envelope = await buildEnvelope(
-      { session_id: sessionId, ...(cwd ? { cwd } : {}) }, machine, now, title, config.e2eKey, false,
+      { session_id: sessionId, ...(cwd ? { cwd } : {}) }, machine, envelopeTs, title, config.e2eKey, false,
       "cursor", startedAt, plan.turnStartedAt, folder, model,
       { op: plan.op, prio: plan.prio, status: plan.status },
     );
@@ -394,6 +399,7 @@ export async function runCursorHook(raw: string, deps: CursorHookDeps = {}): Pro
       sessionsDir, sessionId, plan.op, plan.prio, plan.status, envelope.blob as string | undefined,
       machine, folder, transcript, "cursor", startedAt, plan.turnStartedAt, plan.generation, title,
       config.pairingId, model, false, pid, origin,
+      false, undefined, undefined, undefined, false, envelopeTs,
     );
     // trackSessionAt rebuilds the record whole and has no slot for Cursor's own keys, so they are
     // patched on right behind it (read-modify-write, like markDoneDeliveredAt). A prompt opens a new
@@ -408,10 +414,14 @@ export async function runCursorHook(raw: string, deps: CursorHookDeps = {}): Pro
     const trace = deps.trace ?? traceSession;
     if (!record) trace({ event: "create", sessionId, agent: "cursor", hook_event_name: origin.hook_event_name, origin });
     else if (plan.op === "end") trace({ event: "retire", sessionId, agent: "cursor", reason: "hook op:end" });
-    (deps.ensureWatchdog ?? ensureWatchdog)();
+    const helper = (deps.ensureWatchdog ?? ensureWatchdogStatus)() ?? undefined;
 
-    const delivered = await (deps.post ?? postOcEvent)(config, envelope);
-    if (delivered && plan.op === "done") await markDoneDeliveredAt(sessionsDir, sessionId);
+    // NOM-220: into the outbox for the watchdog's courier, or uploaded directly when no suitable helper is
+    // confirmed. Either way deliverHookFrame does the bookkeeping: a done is confirmed only on a 2xx, and
+    // a failed update now leaves the updatePending debt (and a 404/410 a gone strike) that this producer
+    // used to lose.
+    const frameMeta: SendHookFrameMeta = { agent: "cursor", event: String(origin.hook_event_name ?? ""), ...(helper ? { helper } : {}) };
+    await (deps.send ?? ((c, e, m) => sendHookFrame(c, e, m, { sessionsDir })))(config, envelope, frameMeta);
   } catch {
     // Silence is the contract — nothing may surface into a Cursor session.
   }
