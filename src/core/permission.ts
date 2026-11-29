@@ -763,18 +763,37 @@ function rotateTraceOnce(path: string): void {
 }
 
 let signalHandlersInstalled = false;
+/** Set by the signal handler below; the hold loop reads it as `abandoned` (see runPermissionHook). */
+let signalled = false;
+/** Cuts the hold loop's between-rounds sleep short, so a signalled hold ends now, not a poll round later. */
+let wakeHold: () => void = () => {};
+/** A signalled process exits by this deadline even if the hold's withdraw never finishes. */
+const SIGNAL_EXIT_GRACE_MS = 10_000;
 /** The production trace sink: rotate-once, then a file appender — and, installed once per process,
  *  the signal/exit/error handlers that capture WHAT terminated the hold. Every handler records its
- *  cause then exits 0 with nothing on stdout, preserving the fail-open contract. SIGKILL cannot be
- *  caught, so a SIGKILLed hold simply leaves the trace with no `exit-event` line — the signature of an
- *  external hard kill. */
+ *  cause and ends with exit 0 and nothing on stdout, preserving the fail-open contract. SIGKILL cannot
+ *  be caught, so a SIGKILLed hold simply leaves the trace with no `exit-event` line — the signature of
+ *  an external hard kill.
+ *
+ *  THE ONE SIGNAL PATH for every hook entry (Claude, Codex, Devin, Antigravity — OpenCode injects its
+ *  own trace and never gets here). A signal does NOT exit on the spot: a hold is usually running, and
+ *  its phone card must be withdrawn first (NOM-234: an immediate exit left the card up until the
+ *  watchdog's prune). It marks the hold `abandoned` and wakes it; the hold's own abandoned exit then
+ *  POSTs /v1/cc/decision/resolve (3 s cap), settles the row and returns, and the entry exits. When no
+ *  hold is running the entry is already on its way out. The grace timer bounds all of it. Entries must
+ *  not install their own signal handlers. */
 function defaultTrace(): (event: object) => void {
   rotateTraceOnce(TRACE_PATH);
   const trace = (event: object): void => appendTrace(TRACE_PATH, event);
   if (!signalHandlersInstalled) {
     signalHandlersInstalled = true;
     for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
-      process.on(sig, () => { trace({ event: "signal", signal: sig }); process.exit(0); });
+      process.on(sig, () => {
+        trace({ event: "signal", signal: sig });
+        signalled = true;
+        wakeHold();
+        setTimeout(() => process.exit(0), SIGNAL_EXIT_GRACE_MS).unref();
+      });
     }
     // Class + code only (errorTag) — never the message: an error that escaped this far can still be a
     // parse/validation error quoting the raw hook payload, and the trace is a plaintext file.
@@ -1945,7 +1964,8 @@ export interface PermissionHookDeps {
   stopReason?: string;
   /** Polled once per hold round (~3 s): true = nobody is waiting for this decision any more (the agent
    *  killed the hook's wrapper — it interrupted the turn or exited). The hold then withdraws the worker's
-   *  card and exits with NO decision line. Absent = never (the other agents' hooks die with their parent). */
+   *  card and exits with NO decision line. Absent = never (the other agents' hooks die with their parent).
+   *  A catchable signal takes the same exit for every agent, without this seam (see defaultTrace). */
   abandoned?: () => boolean;
 }
 
@@ -2597,16 +2617,18 @@ export async function runPermissionHook(
         trace({ event: "exit", reason: "local-answer", resolveSent: true });
         return;
       }
-      // STOPPED FROM THE PHONE: the turn is being stopped, so the tool it is waiting on must not run.
-      // Deny here (never the fallback: that would open the agent's own prompt and park the turn), then
-      // retire the worker's pending card best-effort so the phone drops its Allow/Deny.
-      if (deps.abandoned?.()) {
+      // ABANDONED: the agent gave up on this hook, or a signal arrived (defaultTrace). Nobody will read
+      // a decision — withdraw the card and exit silent.
+      if (signalled || deps.abandoned?.()) {
         // Settled as WORKING (the `finally`): the tool call was cancelled, not necessarily the turn.
         settleAsWorking = true;
         trace({ event: "exit", reason: "abandoned", seq });
         await withdrawCard();
         return; // nobody reads stdout any more; the `finally` retires the hold marker
       }
+      // STOPPED FROM THE PHONE: the turn is being stopped, so the tool it is waiting on must not run.
+      // Deny here (never the fallback: that would open the agent's own prompt and park the turn), then
+      // retire the worker's pending card best-effort so the phone drops its Allow/Deny.
       if (deps.stopRequested && await deps.stopRequested().catch(() => false)) {
         emit(denyLine(agent, deps.stopReason));
         settleAsWorking = true;
@@ -2683,7 +2705,7 @@ export async function runPermissionHook(
       // THE WORKER CADENCE IS THIS LINE, UNCHANGED: `sleep(interval + jitter())` is still what paces the
       // loop. The race only lets a LAN-delivered answer cut the wait SHORT — it can never extend it, and
       // the loopback ticker runs on its own stack, so a wedged listener cannot delay the next poll.
-      const lanBlob = await loopback.wait(sleep(interval + jitter()));
+      const lanBlob = await loopback.wait(Promise.race([sleep(interval + jitter()), new Promise<void>((r) => { wakeHold = r; if (signalled) r(); })]));
       if (lanBlob !== undefined) {
         // Same code path as a worker-delivered answer, by construction. An unrecognized verb here does
         // NOT keep the LAN channel open (the poller retires itself after one delivery): the worker poll

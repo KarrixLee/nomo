@@ -342,7 +342,8 @@ export interface DevinApprovalDeps {
   run?: typeof runPermissionHook;
   /** The paused-approvals path. Default: the status producer posts the yellow heads-up. */
   delegate?: () => Promise<void>;
-  /** Has Devin given up on this hook (tests)? Default: SIGTERM seen, or our parent pid changed. */
+  /** Has Devin given up on this hook (tests)? Default: our parent pid changed. A SIGTERM/SIGHUP is
+   *  handled by the shared hold itself (permission.ts's defaultTrace — the one signal path). */
   abandoned?: () => boolean;
   env?: Record<string, string | undefined>;
   /** Where the session grants live (tests). Default: SESSIONS_DIR. */
@@ -351,11 +352,8 @@ export interface DevinApprovalDeps {
   pluginRoot?: string;
 }
 
-/** Set by the entry's SIGTERM/SIGHUP handler. */
-let terminated = false;
-export function markDevinApprovalTerminated(): void { terminated = true; }
 const parentAtStart = process.ppid;
-const defaultAbandoned = () => terminated || process.ppid !== parentAtStart;
+const defaultAbandoned = () => process.ppid !== parentAtStart;
 
 /** One PermissionRequest invocation → Devin's decision line, or "" for no opinion. Never throws. */
 export async function runDevinApproval(raw: string, deps: DevinApprovalDeps = {}): Promise<string> {
