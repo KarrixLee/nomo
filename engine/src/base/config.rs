@@ -1,1 +1,368 @@
-//! `config.json` parse/write, pending vs completed (`shared.ts` `parseConfig`, `loadConfig`, `parsePendingConfig`).
+//! `config.json`: the completed pairing and the pending one (`shared.ts` `parseConfig`, `loadConfig`,
+//! `parsePendingConfig`, and the completed form `completePendingPairing` writes).
+//!
+//! The parse is deliberately as tolerant and as strict as TypeScript's, field by field, because a config
+//! read as "unpaired" by one engine and "paired" by the other is a re-pair or a ghost (facts, "What forces
+//! a re-pair" 5): required fields must be strings, the key must decode to exactly 32 bytes, optional
+//! fields of the wrong type are ignored rather than fatal, and unknown keys are fine.
+
+use std::fmt;
+use std::path::Path;
+
+use serde::Deserialize;
+use zeroize::Zeroizing;
+
+use super::fsx::{self, MODE_OWNER_ONLY};
+use super::json::{LenientNumber, LenientStr, from_object_text, to_js_json};
+use super::paths::StatePaths;
+use crate::crypto::{SymmetricKey, b64};
+
+/// Far above any real config (a few hundred bytes); a bigger file is not ours and is not loaded.
+const CONFIG_READ_LIMIT: usize = 64 * 1024;
+
+/// The pairing id: 32 lowercase hex characters today, sent in the clear as `x-cc-pairing`. Not a secret,
+/// but a distinct type so it cannot be passed where a session id or a secret belongs.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PairingId(String);
+
+impl PairingId {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The PC's secret for this pairing (`x-cc-auth`). Wiped on drop, never printed.
+pub struct PcSecret(Zeroizing<String>);
+
+impl PcSecret {
+    pub fn new(secret: impl Into<String>) -> Self {
+        Self(Zeroizing::new(secret.into()))
+    }
+    /// The secret text, for the one header that carries it.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for PcSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PcSecret(<redacted>)")
+    }
+}
+
+/// A completed pairing.
+#[derive(Debug)]
+pub struct Config {
+    /// The relay base URL with ONE trailing `/` removed.
+    pub url: String,
+    pub pairing_id: PairingId,
+    pub pc_secret: PcSecret,
+    /// K1, the durable end-to-end key every blob is sealed under.
+    pub e2e_key: SymmetricKey,
+    /// The friendly name that overrides the hostname in blobs; absent when empty.
+    pub machine_name: Option<String>,
+}
+
+/// A pairing that has been started (QR on screen) but not completed.
+#[derive(Debug)]
+pub struct PendingConfig {
+    pub url: String,
+    pub pairing_id: PairingId,
+    pub pc_secret: PcSecret,
+    /// The QR's 16-byte HKDF input.
+    pub qr_secret: QrSecret,
+    /// The six-word code's PBKDF2 output, when the worker assigned a channel (32 bytes, else ignored).
+    pub code_ikm: Option<SymmetricKey>,
+    /// Our ephemeral P-256 private key, WebCrypto PKCS#8 DER (absent or corrupt → `None`).
+    pub pc_eph_priv: Option<Zeroizing<Vec<u8>>>,
+    pub machine_name: Option<String>,
+    /// Epoch ms the pairing was started (bounds the self-heal to the QR's 10-minute window).
+    pub created_at: Option<f64>,
+}
+
+/// The QR secret: exactly 16 bytes, wiped on drop.
+pub struct QrSecret(Zeroizing<[u8; 16]>);
+
+impl QrSecret {
+    pub fn expose(&self) -> &[u8; 16] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for QrSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("QrSecret(<redacted>)")
+    }
+}
+
+/// Every field either shape of config may carry, read leniently (`typeof c.x === "string"`).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawConfig<'a> {
+    #[serde(borrow, default)]
+    url: LenientStr<'a>,
+    #[serde(borrow, default)]
+    pairing_id: LenientStr<'a>,
+    #[serde(borrow, default)]
+    pc_secret: LenientStr<'a>,
+    #[serde(borrow, default)]
+    e2e_key_b64: LenientStr<'a>,
+    #[serde(borrow, default)]
+    machine_name: LenientStr<'a>,
+    #[serde(borrow, default)]
+    qr_secret_b64: LenientStr<'a>,
+    #[serde(borrow, default)]
+    code_ikm_b64: LenientStr<'a>,
+    #[serde(borrow, default)]
+    pc_eph_priv_b64: LenientStr<'a>,
+    #[serde(default)]
+    created_at: LenientNumber,
+}
+
+/// `url.replace(/\/$/, "")`: exactly one trailing slash goes.
+fn strip_one_slash(url: &str) -> String {
+    url.strip_suffix('/').unwrap_or(url).to_owned()
+}
+
+/// `parseConfig`: a completed config, or `None` (which every caller treats as unpaired: silence).
+pub fn parse_config(raw: &str) -> Option<Config> {
+    let c: RawConfig<'_> = from_object_text(raw)?;
+    let (url, pairing_id, pc_secret, key) = (
+        c.url.get()?,
+        c.pairing_id.get()?,
+        c.pc_secret.get()?,
+        c.e2e_key_b64.get()?,
+    );
+    let key_bytes = Zeroizing::new(b64::decode_url(key).ok()?);
+    Some(Config {
+        url: strip_one_slash(url),
+        pairing_id: PairingId::new(pairing_id),
+        pc_secret: PcSecret::new(pc_secret),
+        e2e_key: SymmetricKey::from_slice(&key_bytes).ok()?,
+        machine_name: c.machine_name.non_empty().map(str::to_owned),
+    })
+}
+
+/// `loadConfig`: the completed config at `paths`, or `None` when absent, unreadable, oversized or invalid.
+pub fn load_config(paths: &StatePaths) -> Option<Config> {
+    parse_config(&Zeroizing::new(
+        fsx::read_limited(&paths.config(), CONFIG_READ_LIMIT).ok()?,
+    ))
+}
+
+/// `parsePendingConfig`: a pending config (no `e2eKeyB64`, a 16-byte `qrSecretB64`), or `None`.
+pub fn parse_pending_config(raw: &str) -> Option<PendingConfig> {
+    let c: RawConfig<'_> = from_object_text(raw)?;
+    if c.e2e_key_b64.get().is_some() {
+        return None; // completed: parse_config owns it
+    }
+    let (url, pairing_id, pc_secret, qr) = (
+        c.url.get()?,
+        c.pairing_id.get()?,
+        c.pc_secret.get()?,
+        c.qr_secret_b64.get()?,
+    );
+    let qr_bytes = Zeroizing::new(b64::decode_url(qr).ok()?);
+    let qr_secret: [u8; 16] = qr_bytes.as_slice().try_into().ok()?;
+    // A malformed optional key is ignored, never fatal: the QR path stays completable, and a code or
+    // ratchet claim then fails the tamper gate instead of crashing the parse.
+    let code_ikm = c
+        .code_ikm_b64
+        .get()
+        .and_then(|v| b64::decode_url(v).ok())
+        .map(Zeroizing::new)
+        .and_then(|bytes| SymmetricKey::from_slice(&bytes).ok());
+    let pc_eph_priv = c
+        .pc_eph_priv_b64
+        .get()
+        .and_then(|v| b64::decode_url(v).ok())
+        .map(Zeroizing::new);
+    Some(PendingConfig {
+        url: strip_one_slash(url),
+        pairing_id: PairingId::new(pairing_id),
+        pc_secret: PcSecret::new(pc_secret),
+        qr_secret: QrSecret(Zeroizing::new(qr_secret)),
+        code_ikm,
+        pc_eph_priv,
+        machine_name: c.machine_name.non_empty().map(str::to_owned),
+        created_at: c.created_at.0,
+    })
+}
+
+/// `loadPendingConfig`.
+pub fn load_pending_config(paths: &StatePaths) -> Option<PendingConfig> {
+    parse_pending_config(&Zeroizing::new(
+        fsx::read_limited(&paths.config(), CONFIG_READ_LIMIT).ok()?,
+    ))
+}
+
+/// The completed config's exact text, `{"url","pairingId","pcSecret","e2eKeyB64","machineName"?}` in that
+/// order, key as base64url without padding. Returned wiped-on-drop: it holds the key and the secret.
+///
+/// # Errors
+///
+/// Only if serialisation fails, which plain strings cannot make it do.
+pub fn completed_config_json(
+    url: &str,
+    pairing_id: &PairingId,
+    pc_secret: &PcSecret,
+    e2e_key: &SymmetricKey,
+    machine_name: Option<&str>,
+) -> Result<Zeroizing<String>, super::json::JsonError> {
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Completed<'a> {
+        url: &'a str,
+        pairing_id: &'a str,
+        pc_secret: &'a str,
+        e2e_key_b64: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        machine_name: Option<&'a str>,
+    }
+    let key = Zeroizing::new(b64::encode_url(e2e_key.expose()));
+    to_js_json(&Completed {
+        url,
+        pairing_id: pairing_id.as_str(),
+        pc_secret: pc_secret.expose(),
+        e2e_key_b64: &key,
+        machine_name: machine_name.filter(|m| !m.is_empty()),
+    })
+    .map(Zeroizing::new)
+}
+
+/// Write the completed config: 0600 on the existing file first (belt and braces), then an atomic 0600
+/// write of [`completed_config_json`].
+///
+/// # Errors
+///
+/// The atomic write's I/O error (directory missing and not creatable, disk full).
+pub fn write_completed_config(
+    path: &Path,
+    url: &str,
+    pairing_id: &PairingId,
+    pc_secret: &PcSecret,
+    e2e_key: &SymmetricKey,
+    machine_name: Option<&str>,
+) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(MODE_OWNER_ONLY));
+    let text = completed_config_json(url, pairing_id, pc_secret, e2e_key, machine_name)
+        .map_err(std::io::Error::other)?;
+    fsx::atomic_write(path, text.as_bytes(), Some(MODE_OWNER_ONLY))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::base::fsx::testdir::TestDir;
+    use crate::crypto::hex;
+    use crate::crypto::vectors::{bytes_at, rows, str_at};
+
+    fn shown(c: &Config) -> serde_json::Value {
+        let mut v = serde_json::json!({ "url": c.url, "pairingId": c.pairing_id.as_str(), "pcSecret": c.pc_secret.expose(), "e2eKeyHex": hex(c.e2e_key.expose()) });
+        if let Some(m) = &c.machine_name {
+            v["machineName"] = serde_json::Value::from(m.as_str());
+        }
+        v
+    }
+
+    #[test]
+    fn parse_config_vectors() {
+        for r in rows("m2-config.json")
+            .iter()
+            .filter(|r| str_at(r, "/name").starts_with("parseConfig"))
+        {
+            let got = parse_config(str_at(r, "/input/raw"))
+                .as_ref()
+                .map_or(serde_json::Value::Null, shown);
+            assert_eq!(&got, &r["expected"]["config"], "{}", str_at(r, "/name"));
+        }
+    }
+
+    #[test]
+    fn parse_pending_config_vectors() {
+        for r in rows("m2-config.json")
+            .iter()
+            .filter(|r| str_at(r, "/name").starts_with("parsePendingConfig"))
+        {
+            let got = parse_pending_config(str_at(r, "/input/raw")).map_or(serde_json::Value::Null, |p| {
+                let mut v = serde_json::json!({ "url": p.url, "pairingId": p.pairing_id.as_str(), "pcSecret": p.pc_secret.expose(), "qrSecretHex": hex(p.qr_secret.expose()) });
+                if let Some(k) = &p.code_ikm {
+                    v["codeIkmHex"] = hex(k.expose()).into();
+                }
+                if let Some(k) = &p.pc_eph_priv {
+                    v["pcEphPrivHex"] = hex(k).into();
+                }
+                if let Some(m) = &p.machine_name {
+                    v["machineName"] = m.as_str().into();
+                }
+                if let Some(t) = p.created_at {
+                    v["createdAt"] = serde_json::from_str(&crate::base::json::js_number_text(t)).unwrap();
+                }
+                v
+            });
+            assert_eq!(&got, &r["expected"]["pending"], "{}", str_at(r, "/name"));
+        }
+    }
+
+    #[test]
+    fn completed_config_text_matches_typescript() {
+        for r in rows("m2-config.json")
+            .iter()
+            .filter(|r| str_at(r, "/name").starts_with("completed config"))
+        {
+            let key = SymmetricKey::from_slice(&bytes_at(r, "/input/e2eKeyHex")).unwrap();
+            let text = completed_config_json(
+                str_at(r, "/input/url"),
+                &PairingId::new(str_at(r, "/input/pairingId")),
+                &PcSecret::new(str_at(r, "/input/pcSecret")),
+                &key,
+                r["input"]["machineName"].as_str(),
+            )
+            .unwrap();
+            assert_eq!(
+                text.as_str(),
+                str_at(r, "/expected/configText"),
+                "{}",
+                str_at(r, "/name")
+            );
+            let back = parse_config(&text).unwrap();
+            assert_eq!(back.e2e_key.expose(), key.expose());
+        }
+    }
+
+    #[test]
+    fn write_and_load_round_trip_with_owner_only_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TestDir::new("config");
+        let paths = StatePaths::at(dir.path());
+        let key = SymmetricKey::from_array([3; 32]);
+        write_completed_config(
+            &paths.config(),
+            "https://r/",
+            &PairingId::new("p"),
+            &PcSecret::new("s"),
+            &key,
+            Some("M"),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::metadata(paths.config())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        let c = load_config(&paths).unwrap();
+        assert_eq!(
+            (c.url.as_str(), c.machine_name.as_deref()),
+            ("https://r", Some("M"))
+        );
+        assert!(load_pending_config(&paths).is_none());
+        assert!(format!("{c:?}").contains("<redacted>") && !format!("{c:?}").contains("\"s\""));
+    }
+}

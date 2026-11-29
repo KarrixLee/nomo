@@ -1,1 +1,126 @@
-//! `session-trace.log`, `permission-trace.log`, 256 KB cap (`shared.ts` `traceSession`, `permission.ts:749`).
+//! `session-trace.log` and `permission-trace.log`: one JSON object per line, `{"ts","pid",…event}`,
+//! appended 0600, truncated once per process when above 256 KiB (`shared.ts` `traceSession`,
+//! `permission.ts` `appendTrace`/`rotateTraceOnce`).
+//!
+//! Local only and best-effort: a trace write never fails the caller and never reaches stdout. Nothing
+//! secret goes in: callers pass typed events, and the panic hook writes a location, never a message.
+
+use std::cell::Cell;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::PathBuf;
+
+use serde::Serialize;
+
+use super::clock::UnixMillis;
+use super::fsx::MODE_OWNER_ONLY;
+use super::json::{JsonObject, set_key, to_js_json};
+
+/// The size above which a trace file is emptied, once per process (`SESSION_TRACE_MAX_BYTES`, and the
+/// permission trace's `TRACE_MAX_BYTES`).
+pub const TRACE_MAX_BYTES: u64 = 256 * 1024;
+
+/// One trace file, owned by the entry that writes it. The rotate-once latch is per process and per file,
+/// as in TypeScript; holding it here (not in a static) keeps "once" scoped to the owner.
+#[derive(Debug)]
+pub struct TraceFile {
+    path: PathBuf,
+    rotated: Cell<bool>,
+}
+
+impl TraceFile {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            rotated: Cell::new(false),
+        }
+    }
+
+    /// Append `{ts, pid, ...event}` as one line. `event` must serialise to a JSON object; its keys follow
+    /// `ts` and `pid`, and an event key named `ts` or `pid` replaces that value in place, exactly like the
+    /// object spread does.
+    pub fn write<E: Serialize + ?Sized>(&self, now: UnixMillis, event: &E) {
+        let _ = self.try_write(now, event);
+    }
+
+    fn try_write<E: Serialize + ?Sized>(&self, now: UnixMillis, event: &E) -> Option<()> {
+        if !self.rotated.replace(true)
+            && let Ok(meta) = std::fs::metadata(&self.path)
+            && meta.len() > TRACE_MAX_BYTES
+        {
+            let _ = OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(&self.path);
+        }
+        let mut line = JsonObject::new();
+        line.insert("ts".to_owned(), now.0.into());
+        line.insert("pid".to_owned(), std::process::id().into());
+        if let serde_json::Value::Object(fields) = serde_json::to_value(event).ok()? {
+            for (key, value) in fields {
+                set_key(&mut line, &key, value);
+            }
+        }
+        let mut text = to_js_json(&line).ok()?;
+        text.push('\n');
+        let mut file = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .mode(MODE_OWNER_ONLY)
+            .open(&self.path)
+            .ok()?;
+        file.write_all(text.as_bytes()).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::base::fsx::testdir::TestDir;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[derive(Serialize)]
+    struct CreateTrace<'a> {
+        event: &'a str,
+        #[serde(rename = "sessionId")]
+        session_id: &'a str,
+        pid: u32,
+    }
+
+    #[test]
+    fn lines_spread_rotation_and_mode() {
+        let dir = TestDir::new("trace");
+        let path = dir.path().join("session-trace.log");
+        std::fs::write(
+            &path,
+            vec![b'x'; usize::try_from(TRACE_MAX_BYTES).unwrap() + 1],
+        )
+        .unwrap();
+        let trace = TraceFile::new(path.clone());
+        trace.write(
+            UnixMillis(5),
+            &CreateTrace {
+                event: "create",
+                session_id: "s1",
+                pid: 77,
+            },
+        );
+        trace.write(UnixMillis(6), &serde_json::json!({ "event": "retire" }));
+        let text = std::fs::read_to_string(&path).unwrap();
+        let me = std::process::id();
+        assert_eq!(
+            text,
+            format!(
+                "{{\"ts\":5,\"pid\":77,\"event\":\"create\",\"sessionId\":\"s1\"}}\n{{\"ts\":6,\"pid\":{me},\"event\":\"retire\"}}\n"
+            )
+        );
+        // A fresh file is created owner-only; the oversized one was emptied exactly once.
+        let fresh = dir.path().join("permission-trace.log");
+        TraceFile::new(fresh.clone()).write(UnixMillis(1), &serde_json::json!({}));
+        assert_eq!(
+            std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+}
