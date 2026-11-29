@@ -313,7 +313,12 @@ export function retryableStatus(status: number): boolean {
  *  Never throws. */
 export async function deliverHookFrame(
   config: Config, frame: HookFrame,
-  opts: { timeoutMs: number; by: "hook" | "courier"; queuedMs?: number },
+  opts: {
+    timeoutMs: number; by: "hook" | "courier"; queuedMs?: number;
+    /** Print the "pairing gone" line on a teardown. Default: only for the Claude/Codex hook's own upload —
+     *  the courier has no terminal, and Cursor/Devin/Antigravity hooks promise silent stdio. */
+    stderr?: boolean;
+  },
   env: OutboxEnv = {},
 ): Promise<DeliverResult> {
   const paths = outboxPaths(env);
@@ -375,7 +380,7 @@ export async function deliverHookFrame(
       const strikes = await recordGoneStrike(paths.goneStrikes);
       if (strikes >= GONE_STRIKE_LIMIT) {
         await removeRevokedConfig(paths.config, paths.lastSend, paths.goneStrikes, paths.freeMode);
-        if (opts.by === "hook") {
+        if (opts.stderr ?? (opts.by === "hook")) {
           process.stderr.write(`[nomo-cc] pairing gone server-side (HTTP ${res.status}) — removed local pairing; re-pair with \`nomo-cc pair\` to reconnect\n`);
         }
         return { outcome: "teardown", status: res.status, ms, retryable: false };
@@ -429,7 +434,8 @@ export type OutboxRoute = { ok: true } | { ok: false; reason: FallbackReason };
  *   3. that helper is new enough to drain the outbox ("old-helper"), unless NOMO_OUTBOX=force;
  *   4. fewer than OUTBOX_MAX_FILES files wait ("full");
  *   5. no plain frame file is older than OUTBOX_STUCK_MS ("stuck"). The age comes from the NAME; a name
- *      "from the future" (the clock went backwards) never counts, and a held `end` is not counted.
+ *      "from the future" (the clock went backwards) never counts, a held `end` is not counted, and nor
+ *      is a file the courier would not send (unknown format).
  *  The first stuck detection of an episode writes ONE `outbox-stuck` trace line. Never throws. */
 export async function outboxRoute(helper: WatchdogStatus | undefined, env: OutboxEnv = {}): Promise<OutboxRoute> {
   const paths = outboxPaths(env);
@@ -451,6 +457,10 @@ export async function outboxRoute(helper: WatchdogStatus | undefined, env: Outbo
     if (!parsed) continue;
     files++;
     if (!parsed.held && now - parsed.writtenAt > OUTBOX_STUCK_MS) {
+      // Only a frame the courier WOULD send counts: it deliberately leaves a file it cannot read (a newer
+      // format, a foreign writer) for up to 24 h, and that must not force every hook direct for a day.
+      // Read only for files already past the stuck age, which a healthy outbox never has.
+      if (!parseOutboxFrame(await readFile(`${paths.outboxDir}/${name}`, "utf8").catch(() => ""))) continue;
       stuckCount++;
       if (oldestStuck === undefined || parsed.writtenAt < oldestStuck) oldestStuck = parsed.writtenAt;
     }
@@ -566,7 +576,9 @@ export async function sendHookFrame(
       }
     }
     if (meta.beforeDirect) await meta.beforeDirect().catch(() => {});
-    return (await deliverHookFrame(config, frame, { timeoutMs: HOOK_POST_TIMEOUT_MS, by: "hook" }, env)).outcome;
+    return (await deliverHookFrame(config, frame, {
+      timeoutMs: HOOK_POST_TIMEOUT_MS, by: "hook", stderr: meta.agent === "claude" || meta.agent === "codex",
+    }, env)).outcome;
   } catch {
     return "failed";
   }

@@ -583,6 +583,9 @@ export async function trackSessionAt(
 ): Promise<void> {
   try {
     const path = `${sessionsDir}/${sessionId}.json`;
+    // A caller that does not stamp an envelope ts itself (the Codex notify backstop, the OpenCode plugin)
+    // must not wipe the one the hooks keep (NOM-220): carry the record's value through.
+    if (lastEnvTs === undefined && op !== "end") lastEnvTs = (await readRecord(sessionId, sessionsDir))?.lastEnvTs;
     if (op === "end") {
       await unlink(path).catch(() => {}); // clean exit → no watchdog reaping needed
       // A hold marker cannot outlive its session. Normally the holding hook's own `finally` retires it,

@@ -238,8 +238,9 @@ describe("sendHookFrame — outbox or direct upload", () => {
   test("a file older than 15 s → direct upload and ONE outbox-stuck line per episode", async () => {
     const r = await rig();
     const now = Date.now();
+    const stuckFrame = (at: number) => JSON.stringify({ v: 1, sessionId: SID, op: "update", prio: 0, pairingId: "pair-1", agent: "claude", event: "e", version: "2.5.4", writtenAt: at, body: envelope("update") });
     await mkdir(r.paths.outboxDir, { recursive: true });
-    await writeFile(join(r.paths.outboxDir, `${now - OUTBOX_STUCK_MS - 1000}-1-0.json`), "{}");
+    await writeFile(join(r.paths.outboxDir, `${now - OUTBOX_STUCK_MS - 1000}-1-0.json`), stuckFrame(now - OUTBOX_STUCK_MS - 1000));
     for (let i = 0; i < 2; i++) {
       expect(await sendHookFrame(CONFIG, envelope("update"), { agent: "claude", event: "x", helper: live }, r.env)).toBe("delivered");
     }
@@ -248,7 +249,7 @@ describe("sendHookFrame — outbox or direct upload", () => {
     expect((await readFile(r.paths.fallbacks, "utf8")).trim().split("\n")).toEqual(["stuck", "stuck"]);
     // A NEW episode (its oldest stuck file is newer than the one reported) traces again.
     await rm(join(r.paths.outboxDir, `${now - OUTBOX_STUCK_MS - 1000}-1-0.json`));
-    await writeFile(join(r.paths.outboxDir, `${now - OUTBOX_STUCK_MS - 500}-1-1.json`), "{}");
+    await writeFile(join(r.paths.outboxDir, `${now - OUTBOX_STUCK_MS - 500}-1-1.json`), stuckFrame(now - OUTBOX_STUCK_MS - 500));
     await sendHookFrame(CONFIG, envelope("update"), { agent: "claude", event: "x", helper: live }, r.env);
     expect(r.traces.filter((t) => t.event === "outbox-stuck")).toHaveLength(2);
   });
@@ -373,5 +374,41 @@ describe("review fixes", () => {
     expect((await r.readRec()).donePending).toBe(true);
     await deliverHookFrame(CONFIG, frameOf(envelope("done", 0, { blob: "blob-done-turn-N+1" })), { timeoutMs: 2000, by: "courier" }, r.env);
     expect((await r.readRec()).donePending).toBeUndefined();
+  });
+
+  test("#8 a frame-named file the courier would never send (unknown format) does not count as stuck", async () => {
+    const r = await rig();
+    await mkdir(r.paths.outboxDir, { recursive: true });
+    await writeFile(join(r.paths.outboxDir, `${Date.now() - 60 * 60_000}-1-0.json`), JSON.stringify({ v: 2, from: "a newer build" }));
+    expect(await sendHookFrame(CONFIG, envelope("update"), { agent: "claude", event: "x", helper: { confirmed: true, version: PLUGIN_VERSION } }, r.env)).toBe("queued");
+  });
+
+  test("#6 Cursor/Devin/Antigravity stay silent on a teardown; Claude/Codex keep their stderr line", async () => {
+    const written: string[] = [];
+    const original = process.stderr.write.bind(process.stderr);
+    process.stderr.write = ((chunk: string) => { written.push(String(chunk)); return true; }) as typeof process.stderr.write;
+    try {
+      for (const agent of ["cursor", "devin", "antigravity", "claude"] as const) {
+        const r = await rig(async () => new Response("{}", { status: 404 }));
+        await writeFile(r.paths.goneStrikes, "1");
+        await writeFile(r.paths.config, "{}");
+        expect(await sendHookFrame(CONFIG, envelope("update"), { agent, event: "x" }, r.env)).toBe("teardown");
+        expect(await r.exists(r.paths.config)).toBe(false); // the teardown itself still happens
+      }
+    } finally {
+      process.stderr.write = original;
+    }
+    expect(written.filter((w) => w.includes("pairing gone"))).toHaveLength(1); // claude's only
+  });
+
+  test("#10d trackSessionAt keeps the record's lastEnvTs when a caller does not pass one", async () => {
+    const r = await rig();
+    const { trackSessionAt } = await import("./hook");
+    await r.writeRecord({ op: "update", lastEvent: "working", blob: "b", lastEnvTs: 1_900_000_000_000 });
+    await trackSessionAt(r.sessionsDir, SID, "update", 0, "working", "b2", "m", "l", "", "codex");
+    expect((await r.readRec()).lastEnvTs).toBe(1_900_000_000_000);
+    await trackSessionAt(r.sessionsDir, SID, "update", 0, "working", "b3", "m", "l", "", "codex", undefined, undefined, undefined,
+      undefined, undefined, undefined, false, 1, undefined, false, undefined, undefined, undefined, false, 1_900_000_000_500);
+    expect((await r.readRec()).lastEnvTs).toBe(1_900_000_000_500);
   });
 });
