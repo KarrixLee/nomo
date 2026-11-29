@@ -91,6 +91,26 @@ fn crypto_crates_are_pinned_exactly() {
             .lines()
             .find(|l| l.starts_with(&format!("{krate} = ")))
             .unwrap_or_else(|| panic!("{krate} is not a direct dependency"));
-        assert!(line.contains("version = \"="), "{krate} is not pinned with '=': {line}");
+        assert!(
+            line.contains("version = \"="),
+            "{krate} is not pinned with '=': {line}"
+        );
+    }
+}
+
+/// The supply-chain policy exists and keeps its teeth: advisories and yanked crates fail, duplicate
+/// versions fail, OpenSSL and sysinfo are banned (`cargo deny check` enforces it in CI).
+#[test]
+fn cargo_deny_policy_is_in_place() {
+    let policy = engine_file("deny.toml");
+    for rule in [
+        "yanked = \"deny\"",
+        "multiple-versions = \"deny\"",
+        "wildcards = \"deny\"",
+        "unknown-git = \"deny\"",
+        "crate = \"openssl\"",
+        "crate = \"sysinfo\"",
+    ] {
+        assert!(policy.contains(rule), "deny.toml lost: {rule}");
     }
 }
