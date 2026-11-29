@@ -271,6 +271,17 @@ pub fn complete_claim(
     })
 }
 
+/// The most bytes [`completed_config_json`] can write for these fields: every string byte escaped at
+/// worst as `\u00XX` (6 bytes), plus the fixed keys, quotes and the 43-character key. Sizing the buffer
+/// to this means it never reallocates, so no unwiped copy of the secret is left behind.
+fn completed_config_capacity(url: &str, pc_secret: &str, machine_name: Option<&str>) -> usize {
+    // `{"url":"","pairingId":"<32 hex>","pcSecret":"","e2eKeyB64":"<43>","machineName":""}` is 146 bytes.
+    const FIXED: usize = 146;
+    [url.len(), pc_secret.len(), machine_name.map_or(0, str::len)]
+        .iter()
+        .fold(FIXED, |sum, len| sum.saturating_add(len.saturating_mul(6)))
+}
+
 /// The completed config's exact text, `{"url","pairingId","pcSecret","e2eKeyB64","machineName"?}` in that
 /// order, key as base64url without padding. Returned wiped-on-drop: it holds the key and the secret.
 ///
@@ -295,16 +306,17 @@ pub fn completed_config_json(
         machine_name: Option<&'a str>,
     }
     let key = Zeroizing::new(b64::encode_url(e2e_key.expose()));
-    // Every field is bounded by what a config can hold; 4 KiB never grows, so no copy escapes the wipe.
+    let machine_name = machine_name.filter(|m| !m.is_empty());
+    // Sized for the worst case, so the buffer never grows and no copy escapes the wipe.
     to_js_json_sized(
         &Completed {
             url,
             pairing_id: pairing_id.as_str(),
             pc_secret: pc_secret.expose(),
             e2e_key_b64: &key,
-            machine_name: machine_name.filter(|m| !m.is_empty()),
+            machine_name,
         },
-        4096,
+        completed_config_capacity(url, pc_secret.expose(), machine_name),
     )
     .map(Zeroizing::new)
 }
@@ -430,6 +442,42 @@ mod tests {
             );
             let back = parse_config(&text).unwrap();
             assert_eq!(back.e2e_key.expose(), key.expose());
+        }
+    }
+
+    /// The serializer's buffer must never grow: growing reallocates and leaves the old buffer, holding the
+    /// key and the secret, unwiped. The fields come from a config of up to 64 KiB, so a fixed size cannot
+    /// hold; the buffer is sized from the inputs, for the worst case of every byte escaped.
+    #[test]
+    fn the_config_text_buffer_never_grows() {
+        for (url, name) in [
+            ("u".to_owned(), "M".to_owned()),
+            ("u".repeat(20_000), String::new()),
+            ("u".to_owned(), "\u{1}".repeat(10_000)),
+            ("u".to_owned(), "\"".repeat(3_000)),
+        ] {
+            for secret in ["s", &"\\".repeat(5_000)] {
+                let text = completed_config_json(
+                    &url,
+                    &PairingId::parse("00000000000000000000000000000000").unwrap(),
+                    &PcSecret::new(secret),
+                    &SymmetricKey::from_array([3; 32]),
+                    Some(&name),
+                )
+                .unwrap();
+                let bound = completed_config_capacity(
+                    &url,
+                    secret,
+                    Some(name.as_str()).filter(|n| !n.is_empty()),
+                );
+                assert_eq!(
+                    text.capacity(),
+                    bound,
+                    "reallocated (name {} bytes)",
+                    name.len()
+                );
+                assert!(text.len() <= bound);
+            }
         }
     }
 
