@@ -4,7 +4,8 @@
 // enough to drain it is confirmed, fewer than 200 files wait and none is stuck; otherwise the hook
 // uploads it itself and appends the reason to `outbox-fallbacks`.
 import { expect } from "bun:test";
-import { rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { PLUGIN_VERSION, spec, TEST_PAIRING, type Sandbox } from "../../harness";
 
 const FRAME_NAME = /^\d{13}-\d+-\d+\.json$/;
@@ -146,4 +147,31 @@ spec("BS-TR-08", "an outbox that cannot be written sends the hook directly (writ
   expect(directPosts(sb)).toHaveLength(1);
   expect(sb.file("outbox").text).toBe("not a folder");
   expect(fallbacks(sb)).toEqual(["write-failed"]);
+});
+
+spec("BS-TR-10", "a helper confirmed before the write but gone by then (pidfile removed) gets a replacement spawned after the frame is written", async (sb) => {
+  const spawns = join(sb.root, "tmp", "spawns.log");
+  const marker = sb.write(join(sb.root, "marker", "runtime"), `#!/bin/sh\necho "$*" >> '${spawns}'\n`, { mode: 0o755 });
+  const gate = join(sb.root, "tmp", "gate");
+  const env = { ...withHelper, NOMO_RUNTIME: marker, NOMO_TEST_WRITE_GATE: gate };
+  standInHelper(sb);
+
+  // Control: the helper still holds the pidfile after the write → nothing is spawned.
+  await sb.run("cc-status", { stdin: toolUse("s0"), env: { ...withHelper, NOMO_RUNTIME: marker } });
+  expect(queued(sb)).toHaveLength(1);
+
+  // The hook confirmed the helper and is held at the gate (test seam) just before writing; the helper lets go.
+  const before = queued(sb);
+  const hook = sb.start("cc-status", { stdin: toolUse(), env });
+  await sb.waitFor(() => existsSync(gate), { what: "the hook at the write gate" });
+  expect(existsSync(spawns)).toBe(false);
+  rmSync(sb.path("watchdog.pid"));
+  rmSync(gate);
+  const r = await hook.done;
+
+  expect(r.exitCode).toBe(0);
+  expect(queued(sb, before)).toHaveLength(1); // the frame was written, not uploaded
+  expect(directPosts(sb)).toEqual([]);
+  await sb.waitFor(() => existsSync(spawns), { what: "the replacement helper spawn" });
+  expect(sb.file(spawns).text.trim()).toMatch(/cc-watchdog\.mjs$/);
 });
