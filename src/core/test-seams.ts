@@ -44,6 +44,10 @@
 //                                    (pidCommand) loses a leading tag too. The suite tags its stand-ins per
 //                                    sandbox, so a real (untagged) helper never mistakes one for an agent and
 //                                    concurrent cases never see each other
+//   NOMO_TEST_UID=<uid>              the outbox's state-dir owner check (outboxDirProblem) compares the
+//                                    state dir, outbox/ and outbox-locks/ against <uid> instead of this
+//                                    process's own uid — so a case can stand for a state dir another user
+//                                    owns without root (default: process.getuid())
 //   cc-watchdog --sweep-once         (argv, not env) one loop iteration, drain the outbox, exit 0
 //
 // Scaling seams only ever shorten WAITS (intervals, back-offs, delays). Request timeouts and age gates
@@ -155,4 +159,11 @@ export function installTestClock(env: Env = process.env, clock: { now: () => num
   const offset = start - realNow();
   clock.now = () => realNow() + offset;
   return true;
+}
+
+/** NOMO_TEST_UID as a uid, or undefined when unset, blank or not a non-negative integer. */
+export function testUid(env: Env = process.env): number | undefined {
+  const raw = env.NOMO_TEST_UID?.trim();
+  if (!raw || !/^\d+$/.test(raw)) return undefined;
+  return Number(raw);
 }

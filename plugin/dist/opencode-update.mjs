@@ -177,6 +177,12 @@ function installTestClock(env = process.env, clock = Date) {
   clock.now = () => realNow() + offset;
   return true;
 }
+function testUid(env = process.env) {
+  const raw = env.NOMO_TEST_UID?.trim();
+  if (!raw || !/^\d+$/.test(raw))
+    return;
+  return Number(raw);
+}
 
 // src/core/shared.ts
 installTestClock();

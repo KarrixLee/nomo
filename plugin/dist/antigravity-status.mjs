@@ -82,6 +82,12 @@ function installTestClock(env = process.env, clock = Date) {
   clock.now = () => realNow() + offset;
   return true;
 }
+function testUid(env = process.env) {
+  const raw = env.NOMO_TEST_UID?.trim();
+  if (!raw || !/^\d+$/.test(raw))
+    return;
+  return Number(raw);
+}
 
 // src/core/antigravity.ts
 import { basename as basename5 } from "node:path";
@@ -4063,7 +4069,7 @@ async function readFileNoFollow(path, maxBytes) {
 }
 async function outboxDirProblem(env = {}) {
   const paths = outboxPaths(env);
-  const uid = env.uid ?? process.getuid?.();
+  const uid = env.uid ?? testUid() ?? process.getuid?.();
   const check = async (name, path, mayBeAbsent) => {
     try {
       const st = await lstat(path);

@@ -29,7 +29,7 @@ import {
   localApprovalsState, PLUGIN_VERSION, readRecord, readWatchdogPidfile, recordGoneStrike, removeRevokedConfig, resetGoneStrikes, SESSIONS_DIR,
   SessionRecord, stateFilePaths, traceSession, versionCore, watchdogHolderIsLive, WatchdogStatus,
 } from "./shared";
-import { writeGate } from "./test-seams";
+import { testUid, writeGate } from "./test-seams";
 
 /** NOMO_TEST_WRITE_GATE (test seam, test-seams.ts): unset, no pause before an outbox write. */
 const WRITE_GATE = process.env.NOMO_TEST_WRITE_GATE;
@@ -169,7 +169,7 @@ export async function readFileNoFollow(path: string, maxBytes: number): Promise<
  *  in parallel: cheap enough for every hook. Never throws. */
 export async function outboxDirProblem(env: OutboxEnv = {}): Promise<string | undefined> {
   const paths = outboxPaths(env);
-  const uid = env.uid ?? process.getuid?.();
+  const uid = env.uid ?? testUid() ?? process.getuid?.();
   const check = async (name: string, path: string, mayBeAbsent: boolean): Promise<string | undefined> => {
     try {
       const st = await lstat(path);

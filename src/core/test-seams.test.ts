@@ -4,7 +4,7 @@ import { hostname as osHostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   disabledServices, envMs, holdScale, hostname, installTestClock, lowerOnlyMs, platform, procTag, runtimeCandidates, scaled,
-  tagScopedTable, timeScale, untagCommand, writeGate,
+  tagScopedTable, testUid, timeScale, untagCommand, writeGate,
 } from "./test-seams";
 import { RESEND_BACKOFF_MAX_MS, WAITING_HEARTBEAT_AFTER_MS } from "../entries/cc-watchdog";
 import { LAN_ANSWER_TTL_MS, LAN_HINT_REFRESH_MS } from "./lan-listener";
@@ -51,6 +51,12 @@ describe("test seams are inert by default", () => {
     }
     expect(envMs("X", 42, { X: "0" })).toBe(0);
     expect(envMs("X", 42, { X: "250" })).toBe(250);
+  });
+
+  test("NOMO_TEST_UID is undefined unless it is a whole non-negative number", () => {
+    for (const raw of [undefined, "", "  ", "-1", "1.5", "root", "0x1f5"]) expect(testUid({ NOMO_TEST_UID: raw })).toBeUndefined();
+    expect(testUid({ NOMO_TEST_UID: "0" })).toBe(0);
+    expect(testUid({ NOMO_TEST_UID: " 501 " })).toBe(501);
   });
 
   test("NOMO_NO_SERVICES unset or empty disables nothing; set, it names services", () => {

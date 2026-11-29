@@ -419,6 +419,12 @@ function installTestClock(env = process.env, clock = Date) {
   clock.now = () => realNow() + offset;
   return true;
 }
+function testUid(env = process.env) {
+  const raw = env.NOMO_TEST_UID?.trim();
+  if (!raw || !/^\d+$/.test(raw))
+    return;
+  return Number(raw);
+}
 
 // src/core/shared.ts
 import { access, chmod, link, open, readdir as readdir2, readFile, rename, stat as stat2, mkdir, unlink, writeFile } from "node:fs/promises";
@@ -2409,7 +2415,7 @@ async function readFileNoFollow(path, maxBytes) {
 }
 async function outboxDirProblem(env = {}) {
   const paths = outboxPaths(env);
-  const uid = env.uid ?? process.getuid?.();
+  const uid = env.uid ?? testUid() ?? process.getuid?.();
   const check = async (name, path, mayBeAbsent) => {
     try {
       const st = await lstat2(path);
