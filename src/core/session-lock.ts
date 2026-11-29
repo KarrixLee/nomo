@@ -29,11 +29,12 @@ export interface SessionLocks {
   heldByOther(sessionId: string): boolean;
 }
 
-export function createSessionLocks(lockDir: string): SessionLocks {
+export function createSessionLocks(lockDir: string, deps: { trace: (event: object) => void }): SessionLocks {
   /** This courier's identity inside a lock file (pid alone cannot tell two couriers of one process apart). */
   const token = randomBytes(8).toString("hex");
   /** Sessions whose lock this courier holds. */
   const held = new Set<string>();
+  let unavailableTraced = false;
 
   function readLock(sessionId: string): { pid: number; token: string; ageMs: number } | undefined {
     const path = sessionLockPath(lockDir, sessionId);
@@ -67,7 +68,14 @@ export function createSessionLocks(lockDir: string): SessionLocks {
         held.add(sessionId);
         return true;
       } catch (e) {
-        if ((e as { code?: string } | null)?.code !== "EEXIST") return false;
+        const code = (e as { code?: string } | null)?.code;
+        if (code !== "EEXIST") {
+          // The lock cannot be made at all (folder unwritable, disk full, no hard links on this
+          // filesystem). Standing off would re-plan the frame forever and a needs-you would reach the
+          // phone only when it expires; a lone courier is the normal case, so send unlocked.
+          if (!unavailableTraced) { unavailableTraced = true; deps.trace({ event: "outbox-lock-unavailable", code }); }
+          return true;
+        }
         const lock = readLock(sessionId);
         if (lock && lockLive(lock)) return false;
         await unlink(path).catch(() => {}); // a dead or wedged owner's lock: take it over

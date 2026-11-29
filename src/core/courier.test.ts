@@ -649,6 +649,24 @@ describe("two couriers, one outbox (NOM-220 follow-up A/B)", () => {
   });
 });
 
+describe("a lock folder the courier cannot write", () => {
+  test("frames still go out (unlocked), instead of standing off until they expire", async () => {
+    const r = await courierRig();
+    await mkdir(join(r.dir, "outbox-locks"), { recursive: true });
+    await chmod(join(r.dir, "outbox-locks"), 0o500);
+    try {
+      await r.put(frame("A", "update", 1, Date.now()));
+      await r.courier.scan();
+      await r.courier.idle();
+      expect(r.seen).toHaveLength(1);
+      expect(await r.list()).toEqual([]);
+      expect(r.traces.filter((t) => t.event === "outbox-lock-unavailable")).toHaveLength(1);
+    } finally {
+      await chmod(join(r.dir, "outbox-locks"), 0o700);
+    }
+  });
+});
+
 describe("successorHoldsPidfile (the idle clear's last-moment check)", () => {
   test("true only for ANOTHER live holder", async () => {
     const { successorHoldsPidfile } = await import("../entries/cc-watchdog");
