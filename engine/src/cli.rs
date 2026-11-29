@@ -18,8 +18,19 @@ const STDIN_ENTRIES: &[&str] = &[
     "devin-approve",
 ];
 
+/// Entries this build really implements, one per line on `nomo --entries` (the M2 contract with the
+/// behaviour suite, plan section 6.2: a case runs under NOMO_ENGINE=rust only when every entry it uses is
+/// listed here). Add a name only when that entry passes its cases. M0 spike: none.
+const IMPLEMENTED: &[&str] = &[];
+
 pub fn run(entry: Option<&str>, _args: impl Iterator<Item = OsString>) -> i32 {
     match entry {
+        Some("--entries") => {
+            for name in IMPLEMENTED {
+                println!("{name}");
+            }
+            0
+        }
         Some("--version") => {
             println!("nomo {}", env!("CARGO_PKG_VERSION"));
             0

@@ -4,7 +4,7 @@
 //   spec("BS-HK-10", "…", { paired: false }, async (sb) => { … })      // with sandbox options
 
 import { expect, test } from "bun:test";
-import { ENGINE, engineSkipReason } from "./engine";
+import { ENGINE, engineSkipReason, ENTRIES, missingEntries } from "./engine";
 import { Sandbox, type SandboxOptions } from "./sandbox";
 
 export { ENGINE, PLUGIN, PLUGIN_VERSION, REPO } from "./engine";
@@ -19,6 +19,19 @@ export interface CaseOptions extends SandboxOptions {
   timeoutMs?: number;
   /** Let the case pass with relay contract violations (only for cases that test the relay's refusals). */
   allowViolations?: boolean;
+  /** The engine entries the case runs. Inferred from the case's source (entry names in quotes or paths,
+   *  `sb.helper.*` → cc-watchdog); declare it only when a name is built at run time. Under rust a case
+   *  whose entries are not all in `nomo --entries` is skipped. */
+  entries?: string[];
+}
+
+/** Entry names the case's source mentions (see CaseOptions.entries). Over-matching only skips more. */
+export function entriesUsed(fn: Function, declared?: string[]): string[] {
+  if (declared) return declared;
+  const src = fn.toString();
+  const used = new Set<string>(ENTRIES.filter((e) => new RegExp(`["'\`/]${e}(?:["'\`]|\\.mjs)`).test(src)));
+  if (/\bhelper\.(start|sweepOnce)\b/.test(src)) used.add("cc-watchdog");
+  return [...used];
 }
 type CaseFn = (sb: Sandbox) => Promise<void>;
 
@@ -39,7 +52,9 @@ export function spec(id: string, title: string, a: CaseOptions | CaseFn, b?: Cas
     warned = true;
     console.warn(`[spec] NOMO_ENGINE=${ENGINE}: every case is skipped — ${skip}`);
   }
-  (skip ? test.skip : test)(`${id} — ${title}`, async () => {
+  const missing = skip ? [] : missingEntries(entriesUsed(fn, opts.entries));
+  const label = missing.length ? `${id} — ${title} [rust lacks: ${missing.join(", ")}]` : `${id} — ${title}`;
+  (skip || missing.length ? test.skip : test)(label, async () => {
     const sb = await Sandbox.create(opts);
     const limit = opts.timeoutMs ?? 30_000;
     let failure: unknown;

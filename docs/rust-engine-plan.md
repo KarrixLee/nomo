@@ -587,7 +587,8 @@ Not changed, though they look odd (listed so nobody "fixes" them): re-pair drops
 - **Language-neutral means:** a case never imports engine code. It prepares a temp `HOME` and `NOMO_CC_DIR`, runs a command line, and looks at what came out.
 - **Runner:** `bun test` (Bun stays a development tool anyway, for the OpenCode plugin and the installer tests). One adapter decides how an entry is started:
   - `NOMO_ENGINE=ts` → `plugin/scripts/run.sh plugin/dist/<entry>.mjs` from the TypeScript build;
-  - `NOMO_ENGINE=rust` → `plugin/scripts/run.sh <entry>` with the Rust binary in `plugin/bin/`.
+  - `NOMO_ENGINE=rust` → `plugin/scripts/run.sh <entry>` with the Rust binary in `plugin/bin/`. Until run.sh learns entry names (M11) the harness execs `plugin/bin/nomo-<platform> <entry>` directly.
+  - **The M2 contract:** `nomo --entries` prints the entry names the binary implements, one per line, and a name is added only when that entry passes its cases. Under rust a case runs only when every entry it uses is listed (the harness reads the names from the case, or from its `{ entries }` option); otherwise it is skipped and its title says which entry is missing. No binary or an empty list skips every case. The M0 spike already answers `--entries` with an empty list.
 - **Harness** (`spec/harness/`, about 600 lines, no engine imports):
   - `sandbox()` — temp HOME, `CC_DIR`, a paired `config.json` with a fixed test key and `machineName`, cleanup that kills every child it started.
   - `relay()` — a fake server on `127.0.0.1` that implements the real ordering rule (`isStaleCCEvent`), records every request with headers, and can delay, fail, time out, return `commands`, answer decision polls and pairing routes.
@@ -605,10 +606,15 @@ Each one is small, documented in the README's development section, and inert unl
 | Seam | Purpose | Notes |
 | -- | -- | -- |
 | `cc-watchdog --sweep-once` | Run one loop iteration and exit. | Also useful by hand at 3 am. |
-| `NOMO_TEST_NOW_MS=<n>` | Fixed "now" for one process. | For TTL cases (30-minute reap, 75-minute retire, 24-hour stale) without waiting. Most cases use back-dated fixture files instead and do not need it. |
+| `NOMO_TEST_NOW_MS=<n>` | "Now" starts at `<n>` for one process, then advances in real time (a frozen clock would hang deadline loops). | For TTL cases (30-minute reap, 75-minute retire, 24-hour stale) without waiting. Most cases use back-dated fixture files instead and do not need it. |
 | `NOMO_POLL_MS`, `NOMO_IDLE_GRACE_MS` | Shorten the 5 s sweep and the 30-minute idle exit. | Lifecycle cases. |
 | `NOMO_NO_SERVICES=lan,bridge,activity,presence` | Start the helper without the named services. | Replaces argv sniffing. |
+| `NOMO_HOLD_POLL_MS=<ms>` | A hold's 3 s decision poll; its 500 ms jitter, 4 s re-ask and 1 s POST retry pause scale with it (also the Codex relay's poll). | Hold cases (BS-HD-17/18/21/32/33). Added in M1. |
+| `NOMO_TIME_SCALE=<0..1>` | Multiplies the helper's background intervals: presence 5/60/27 s, activity kick and re-pair tick, LAN answer echo 5 s, Antigravity settle tick 10 s, Codex reconnect back-off (5 s base, 300 s cap). | BS-AD-38/51, BS-WDA-21, BS-WDB-33, BS-HD-55. Added in M1. |
+| `NOMO_CODEX_REQUIREMENTS_PATH=<path>` | The Codex `requirements.toml` the prompt-user gate reads (default `/etc/codex/requirements.toml`). | BS-HD-14. Added in M1. |
 | Existing: `NOMO_CC_DIR`, `NOMO_WORKER_URL`, `NOMO_SKIP_WATCHDOG`, `NOMO_OUTBOX`, `NOMO_NO_OPEN`, `NOMO_NOTIFY_DEFER_MS`, `CODEX_HOME`, `CURSOR_CONFIG_DIR`, `XDG_*`, `CLAUDE_CONFIG_DIR` | unchanged | `NOMO_RUNTIME` disappears; cases that used it to stub the helper spawn use `NOMO_SKIP_WATCHDOG=1` or a real stub process named `cc-watchdog`. |
+
+Scaling seams shorten waits only. Request timeouts and age gates (24 h stale, 30 min idle reap, 6 h upload) never scale; cases back-date fixture files for those. The full list with defaults lives in `src/core/test-seams.ts` (and in Rust in the module that mirrors it).
 
 Note: `hook-shim.sh` and the manifests hard-code `$HOME/.config/cc-status`, so launch cases set a temp `HOME`, not only `NOMO_CC_DIR`.
 
@@ -704,7 +710,7 @@ Order: M0 → M1 → M2 → (M3, M4, M5 in parallel) → (M6, M7, M8 in parallel
 
 ### M2. Rust foundation
 
-- **Scope:** `main.rs`/`cli.rs` (every entry exits 0), `base/*`, `crypto/*`, `wire/envelope.rs`, `wire/blob.rs`, `wire/relay.rs`, `session/record.rs`, `session/marker.rs`, `session/folder.rs`, `base/procs.rs`.
+- **Scope:** `main.rs`/`cli.rs` (every entry exits 0; `--entries` lists only entries that pass their cases, see 6.2), `base/*`, `crypto/*`, `wire/envelope.rs`, `wire/blob.rs`, `wire/relay.rs`, `session/record.rs`, `session/marker.rs`, `session/folder.rs`, `base/procs.rs`.
 - **Tests:** all crypto, blob, envelope, fit, version, pidfile, config and record vectors pass in Rust. The `procs` comparison against `ps` passes on the owner's Mac and in Linux CI. A cross-engine case: Rust opens a blob TypeScript sealed and the reverse; Rust reads and rewrites every fixture record with no byte change.
 - **Done when:** `cargo test` green on macOS and Linux; `cargo clippy -- -D warnings`; binary under 2 MB at this stage.
 

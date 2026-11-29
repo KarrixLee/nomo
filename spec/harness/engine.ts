@@ -3,9 +3,14 @@
 //   NOMO_ENGINE=ts   (default)  <plugin>/scripts/run.sh <plugin>/dist/<entry>.mjs [args]
 //   NOMO_ENGINE=rust            <plugin>/scripts/run.sh <entry> [args]   (binary in <plugin>/bin/)
 //
-// Under rust, a case runs only once the binary exists and answers `nomo --entries` with the entry names it
-// implements (one per line). Until then every case is skipped with one notice; afterwards a case that
-// starts an entry the binary does not list fails with a clear message (a real gap, never a silent pass).
+// THE M2 CONTRACT (plan §6.2): `nomo --entries` prints the entry names the binary implements, one per
+// line. Under rust a case runs only when every entry it uses is listed (see `entriesUsed` in index.ts);
+// otherwise it is skipped and its title says which entry is missing. No binary, or an empty list (the M0
+// spike), skips everything with one notice. A case that still reaches an unlisted entry at run time
+// fails loudly (declare it with `{ entries: [...] }`), never passes silently.
+//
+// Until run.sh learns entry names (M11) the launcher execs the binary directly; once run.sh mentions
+// `bin/nomo-` it goes through run.sh like a real hook.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -35,6 +40,20 @@ export function rustReadiness(): { entries: Set<string> | null; reason?: string 
   return (readiness = names.length ? { entries: new Set(names) } : { entries: null, reason: `${bin} --entries lists no implemented entries yet` });
 }
 
+/** Every entry name the engines know (plan §3.1). */
+export const ENTRIES = [
+  "cc-status", "cc-permission", "codex-status", "codex-permission", "codex-notify", "cursor-status",
+  "antigravity-status", "antigravity-approve", "devin-status", "devin-approve", "cc-watchdog",
+  "pair", "unpair", "reset", "status-cmd", "opencode-update", "opencode-bridge",
+] as const;
+
+/** Under rust, the entries in `used` the binary does not implement yet ([] under ts). */
+export function missingEntries(used: readonly string[]): string[] {
+  if (ENGINE !== "rust") return [];
+  const listed = rustReadiness().entries;
+  return listed ? used.filter((e) => !listed.has(e)) : [...used];
+}
+
 /** Why the current engine cannot run cases at all (rust before M2), or undefined when it can. */
 export function engineSkipReason(): string | undefined {
   return ENGINE === "rust" ? rustReadiness().reason : undefined;
@@ -45,8 +64,9 @@ export function entryArgv(entry: string, args: string[] = [], pluginRoot = PLUGI
   const runSh = join(pluginRoot, "scripts", "run.sh");
   if (ENGINE === "ts") return [runSh, join(pluginRoot, "dist", `${entry}.mjs`), ...args];
   const entries = rustReadiness().entries;
-  if (entries && !entries.has(entry)) throw new Error(`NOMO_ENGINE=rust: the binary does not implement "${entry}" yet (not in \`nomo --entries\`)`);
-  return [runSh, entry, ...args];
+  if (entries && !entries.has(entry)) throw new Error(`NOMO_ENGINE=rust: the binary does not implement "${entry}" yet (not in \`nomo --entries\`); declare it in the case's { entries } so it is skipped instead`);
+  const viaRunSh = readFileSync(runSh, "utf8").includes("bin/nomo-");
+  return viaRunSh ? [runSh, entry, ...args] : [rustBinary(pluginRoot), entry, ...args];
 }
 
 /** The plugin version every engine must report (x-cc-version, pluginVersion, pidfile). */
