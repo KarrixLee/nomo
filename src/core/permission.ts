@@ -2316,10 +2316,17 @@ export async function runPermissionHook(
     let lastPostTs = 0;
     // Retire THIS hold's worker record (never "the session's active one" — a newer hold has its own
     // requestId). Best-effort: 3 s cap, errors swallowed, so no exit can hang or throw on it.
-    const withdrawCard = () => fetchFn(`${config.url}/v1/cc/decision/resolve`, {
-      method: "POST", headers: { ...pcHeaders, "content-type": "application/json" },
-      body: JSON.stringify({ requestId }), signal: AbortSignal.timeout(3_000),
-    }).then(() => {}, () => {});
+    // Returns the OUTCOME (hold exit trace) — every withdrawing exit spreads it into its `exit` line,
+    // written AFTER the attempt, so the trace says whether the phone's card was actually retired:
+    // resolveSent = the relay answered 2xx; `status` = its HTTP code; `error` = no response at all.
+    const withdrawCard = (): Promise<{ resolveSent: boolean; status?: number; error?: "timeout" | "network" }> =>
+      fetchFn(`${config.url}/v1/cc/decision/resolve`, {
+        method: "POST", headers: { ...pcHeaders, "content-type": "application/json" },
+        body: JSON.stringify({ requestId }), signal: AbortSignal.timeout(3_000),
+      }).then(
+        (res) => ({ resolveSent: res?.ok === true, status: res?.status }), // `?.`: a malformed reply must not throw out of an exit
+        (e) => ({ resolveSent: false, error: (e as { name?: string })?.name === "TimeoutError" ? "timeout" : "network" }),
+      );
     /** `signalled`: a signal arrived before this attempt, so no card was POSTed by it (see signalledNow). */
     const postDecision = async (
       round: number, maxAttempts: number,
@@ -2373,8 +2380,9 @@ export async function runPermissionHook(
     /** A signal stopped this hook before its hold began: nothing is printed, and a card one of our POSTs
      *  may have put up (any attempt so far — a timed-out POST can still have landed) is withdrawn. */
     const exitOnSignal = async (): Promise<void> => {
-      trace({ event: "exit", reason: "abandoned", seq: 0 });
-      if (lastPostTs > 0) await withdrawCard();
+      // No POST went out → no card exists, so nothing is withdrawn (and the line says so).
+      trace({ event: "exit", reason: "abandoned", seq: 0,
+        ...(lastPostTs > 0 ? await withdrawCard() : { resolveSent: false, skipped: "no-card" }) });
     };
 
     // The wall clock this hold measures its own round trips with. Wall, not monotonic, because `deps.now`
@@ -2625,8 +2633,7 @@ export async function runPermissionHook(
       // nothing can slip in between this and the emit.
       if (signalledNow()) {
         settleAsWorking = true;
-        trace({ event: "exit", reason: "abandoned", src });
-        await withdrawCard();
+        trace({ event: "exit", reason: "abandoned", src, ...(await withdrawCard()) });
         return "done";
       }
       const match = answer.requestId === requestId;
@@ -2682,8 +2689,7 @@ export async function runPermissionHook(
       if (await answeredAtTheMac()) {
         settleAsWorking = true;
         trace({ event: "local-answer", seq });
-        await withdrawCard();
-        trace({ event: "exit", reason: "local-answer", resolveSent: true });
+        trace({ event: "exit", reason: "local-answer", ...(await withdrawCard()) });
         return;
       }
       // ABANDONED: the agent gave up on this hook, or a signal arrived (defaultTrace). Nobody will read
@@ -2691,8 +2697,7 @@ export async function runPermissionHook(
       if (signalledNow() || deps.abandoned?.()) {
         // Settled as WORKING (the `finally`): the tool call was cancelled, not necessarily the turn.
         settleAsWorking = true;
-        trace({ event: "exit", reason: "abandoned", seq });
-        await withdrawCard();
+        trace({ event: "exit", reason: "abandoned", seq, ...(await withdrawCard()) });
         return; // nobody reads stdout any more; the `finally` retires the hold marker
       }
       // STOPPED FROM THE PHONE: the turn is being stopped, so the tool it is waiting on must not run.
@@ -2701,8 +2706,7 @@ export async function runPermissionHook(
       if (deps.stopRequested && await deps.stopRequested().catch(() => false)) {
         emit(denyLine(agent, deps.stopReason));
         settleAsWorking = true;
-        trace({ event: "exit", reason: "stopped", seq });
-        await withdrawCard();
+        trace({ event: "exit", reason: "stopped", seq, ...(await withdrawCard()) });
         return;
       }
       const { data, status: httpStatus } = await pollDecision(seq);
