@@ -39,22 +39,27 @@
 import { watch } from "node:fs";
 import type { FSWatcher } from "node:fs";
 import { mkdir, readdir, readFile, rename, stat, unlink } from "node:fs/promises";
-import { Config, parseConfig, traceSession } from "./shared";
+import { basename, dirname, join } from "node:path";
+import { Config, parseConfig, pidAlive, traceSession } from "./shared";
 import { createSessionLocks } from "./session-lock";
 import {
-  COURIER_POST_TIMEOUT_MS, deliverHookFrame, HELD_RETRY_GAP_MS, heldName, markUpdatePendingAt, OUTBOX_EXPIRE_MS, OUTBOX_HELD_END_MAX_MS,
-  OUTBOX_STATS_EVERY_MS, OUTBOX_TMP_MAX_MS, OUTBOX_TMP_NAME, OUTBOX_UNKNOWN_MAX_MS, OutboxEnv, OutboxFrame, outboxPaths,
-  parseOutboxFrame, parseOutboxName, plainName,
+  COURIER_POST_TIMEOUT_MS, deliverHookFrame, FALLBACK_LOG_MAX_BYTES, FALLBACK_REASONS, HELD_RETRY_GAP_MS, heldName, markUpdatePendingAt,
+  OUTBOX_EXPIRE_MS, OUTBOX_HELD_END_MAX_MS, OUTBOX_STATS_EVERY_MS, OUTBOX_TMP_MAX_MS, OUTBOX_TMP_NAME, OUTBOX_UNKNOWN_MAX_MS, outboxDirProblem,
+  checkOutboxFrame, OutboxEnv, OutboxFrame, outboxPaths, parseOutboxName, plainName, readFileNoFollow, readOutboxFrameText,
 } from "./outbox";
+
+const KNOWN_FALLBACKS = new Set<string>(FALLBACK_REASONS);
 
 // ---- the planner (pure) -----------------------------------------------------------------------
 
-/** One file in the outbox. `frame` is null for a file this build does not understand. */
+/** One file in the outbox. `frame` is null for a file this build does not send: `malformed` when it
+ *  claims this build's format but is not a valid frame (checkOutboxFrame), else an unknown format. */
 export interface PlanEntry {
   name: string;
   writtenAt: number;
   held: boolean;
   frame: OutboxFrame | null;
+  malformed?: true;
 }
 
 /** One frame on its way. */
@@ -66,7 +71,7 @@ export interface InFlight {
   important: boolean;
 }
 
-export type DropReason = "unpaired" | "pairing" | "expired" | "merged" | "superseded" | "unknown";
+export type DropReason = "unpaired" | "pairing" | "expired" | "merged" | "superseded" | "unknown" | "malformed";
 
 export interface OutboxPlan {
   send: PlanEntry[];
@@ -117,8 +122,10 @@ export function planOutbox(input: {
   for (const entry of input.entries) {
     const age = now - entry.writtenAt;
     if (!entry.frame) {
-      // Unknown format: a newer helper may own it. Only an old one goes.
-      if (age > OUTBOX_UNKNOWN_MAX_MS) drop.push({ entry, reason: "unknown" });
+      // Malformed: ours but wrong — never sent, gone now. Unknown format: a newer helper may own it; only
+      // an old one goes.
+      if (entry.malformed) drop.push({ entry, reason: "malformed" });
+      else if (age > OUTBOX_UNKNOWN_MAX_MS) drop.push({ entry, reason: "unknown" });
       continue;
     }
     if (input.pairingId === null) { drop.push({ entry, reason: "unpaired" }); continue; }
@@ -210,8 +217,10 @@ export interface Courier {
    *  finish every upload. A frame that lands later is the next helper's (see ensureDrainerAfterWrite);
    *  so is a held end still waiting for its retry. */
   drainForExit(): Promise<void>;
-  /** Stop watching and scanning (uploads already on their way finish). Writes a final stats line. */
-  stop(): void;
+  /** Stop watching and scanning (uploads already on their way finish). Writes a final stats line; the
+   *  promise resolves once it is written and the fallback log it read is deleted (not the uploads).
+   *  Idempotent: every call returns the same promise. The watchdog awaits it before it exits. */
+  stop(): Promise<void>;
 }
 
 interface Stats {
@@ -267,6 +276,8 @@ export function createCourier(deps: CourierDeps = {}): Courier {
   let rescan = false;
   let scheduled = false;
   let stopped = false;
+  let stopping: Promise<void> | null = null;
+  let fallbackReads = 0;
   let watcher: FSWatcher | null = null;
   let stats = freshStats();
   let statsSince = clock();
@@ -297,7 +308,24 @@ export function createCourier(deps: CourierDeps = {}): Courier {
 
   const unlinkQuiet = (name: string): Promise<void> => unlink(`${paths.outboxDir}/${name}`).catch(() => {});
 
+  let untrustedTraced = false;
+  let malformedTraced = false;
+  /** May this courier touch the outbox at all? Not in a state dir this user does not own, or one reached
+   *  through a link (outbox.ts "file safety"): then it reads, sends, deletes and creates nothing there —
+   *  the hooks upload directly and the owner's own helper drains what is left. Asked before every scan,
+   *  so it follows the folders as they change; traced once per courier. */
+  const dirTrusted = async (): Promise<boolean> => {
+    const problem = await outboxDirProblem(deps);
+    if (problem !== undefined && !untrustedTraced) { untrustedTraced = true; trace({ event: "outbox-untrusted", problem }); }
+    return problem === undefined;
+  };
+
   async function scanOnce(): Promise<void> {
+    if (!(await dirTrusted())) {
+      waiting = new Map(); // owns nothing it is not sending, exactly like an unreadable folder below
+      heldCount = 0;
+      return;
+    }
     await locks.survey();
     let names: string[];
     try {
@@ -326,11 +354,12 @@ export function createCourier(deps: CourierDeps = {}): Courier {
       if (!entry) {
         const parsed = parseOutboxName(name);
         if (!parsed) continue; // not ours — never touched
-        let frame: OutboxFrame | null = null;
-        try { frame = parseOutboxFrame(await readFile(`${paths.outboxDir}/${name}`, "utf8")); } catch {
-          continue; // vanished between the listing and the read (another courier sent it)
+        let checked: OutboxFrame | "malformed" | null;
+        try { checked = checkOutboxFrame(await readOutboxFrameText(`${paths.outboxDir}/${name}`)); } catch {
+          continue; // vanished between the listing and the read (another courier sent it), or not a file
         }
-        entry = { name, writtenAt: parsed.writtenAt, held: parsed.held, frame };
+        const frame = typeof checked === "object" ? checked : null;
+        entry = { name, writtenAt: parsed.writtenAt, held: parsed.held, frame, ...(checked === "malformed" ? { malformed: true as const } : {}) };
         // Only a frame this build understands is cached: an unknown file is re-read next time (a foreign
         // writer that is not atomic must not be judged on a half-written first look).
         if (frame) cache.set(name, entry);
@@ -351,6 +380,7 @@ export function createCourier(deps: CourierDeps = {}): Courier {
       cache.delete(entry.name);
       if (reason === "merged") stats.merged++;
       else stats.dropped[reason] = (stats.dropped[reason] ?? 0) + 1;
+      if (reason === "malformed" && !malformedTraced) { malformedTraced = true; trace({ event: "outbox-malformed", name: entry.name }); }
       // A frame deleted unsent may leave the relay behind: hand it to the debt check, which only marks the
       // session when its record still holds THIS frame's blob. Never for a merged (or superseded) frame:
       // a newer frame of the session is on its way by definition, and when parallel hooks wrote the
@@ -418,27 +448,47 @@ export function createCourier(deps: CourierDeps = {}): Courier {
     })().catch(async () => { await sessionDone().catch(() => {}); }));
   }
 
+  /** Count the fallback log's reasons and delete it. Rename first, then read: a hook appending between a
+   *  read and an unlink would be lost; after the rename it simply starts a fresh file. A `.reading` file
+   *  whose pid is dead is a reader that died mid-read (SIGKILL, power loss): it is claimed (renamed to
+   *  ours, so two couriers never count it twice), counted here and deleted. A live pid's is never touched.
+   *  Every name this process takes is unique (`<log>.<pid>.reading.<n>`), so two reads in flight at once
+   *  (a periodic line racing stop's) never rename onto each other's file. A claimed file is read never
+   *  through a link, only if it is a regular file, at most FALLBACK_LOG_MAX_BYTES, and only lines naming a
+   *  FallbackReason are counted — nothing else in it ever reaches the trace. */
   async function readFallbacks(): Promise<Record<string, number>> {
     const counts: Record<string, number> = {};
-    // Rename first, then read: a hook appending between a read and an unlink would be lost; after the
-    // rename it simply starts a fresh file.
-    const taken = `${paths.fallbacks}.${process.pid}.reading`;
-    let raw = "";
-    try { await rename(paths.fallbacks, taken); raw = await readFile(taken, "utf8"); } catch { return counts; } finally { await unlink(taken).catch(() => {}); }
-    for (const line of raw.split("\n")) {
-      const reason = line.trim();
-      if (reason.length > 0) counts[reason] = (counts[reason] ?? 0) + 1;
+    if (!(await dirTrusted())) return counts;
+    const take = (): string => `${paths.fallbacks}.${process.pid}.reading.${fallbackReads++}`;
+    const taken: string[] = [];
+    const mine = take();
+    if (await rename(paths.fallbacks, mine).then(() => true, () => false)) taken.push(mine);
+    const dir = dirname(paths.fallbacks);
+    const stale = new RegExp(`^${basename(paths.fallbacks)}\\.(\\d+)\\.reading`);
+    for (const name of await readdir(dir).catch(() => [] as string[])) {
+      const pid = Number(stale.exec(name)?.[1] ?? 0);
+      if (pid <= 0 || pid === process.pid || pidAlive(pid)) continue;
+      const claimed = take();
+      if (await rename(join(dir, name), claimed).then(() => true, () => false)) taken.push(claimed);
+    }
+    for (const path of taken) {
+      const raw = await readFileNoFollow(path, FALLBACK_LOG_MAX_BYTES).catch(() => "");
+      await unlink(path).catch(() => {});
+      for (const line of raw.split("\n")) {
+        const reason = line.trim();
+        if (KNOWN_FALLBACKS.has(reason)) counts[reason] = (counts[reason] ?? 0) + 1;
+      }
     }
     return counts;
   }
 
-  function maybeEmitStats(now: number, force = false): void {
-    if (!force && now - statsSince < statsEveryMs) return;
+  function maybeEmitStats(now: number, force = false): Promise<void> {
+    if (!force && now - statsSince < statsEveryMs) return Promise.resolve();
     const s = stats;
     const since = statsSince;
     stats = freshStats();
     statsSince = now;
-    track((async () => {
+    return track((async () => {
       const fallbacks = await readFallbacks();
       const traffic = s.seen + s.sent + s.failed + s.merged + Object.keys(s.dropped).length + Object.keys(fallbacks).length;
       if (traffic === 0) return;
@@ -469,6 +519,7 @@ export function createCourier(deps: CourierDeps = {}): Courier {
   }
 
   async function dropAll(): Promise<void> {
+    if (!(await dirTrusted())) return;
     let names: string[] = [];
     try { names = await readdir(paths.outboxDir); } catch { return; }
     for (const name of names) {
@@ -482,7 +533,7 @@ export function createCourier(deps: CourierDeps = {}): Courier {
 
   return {
     async start() {
-      await mkdir(paths.outboxDir, { recursive: true, mode: 0o700 }).catch(() => {});
+      if (await dirTrusted()) await mkdir(paths.outboxDir, { recursive: true, mode: 0o700 }).catch(() => {});
       ensureWatching();
       await scan();
     },
@@ -512,11 +563,12 @@ export function createCourier(deps: CourierDeps = {}): Courier {
       }
     },
     stop() {
-      if (stopped) return;
-      maybeEmitStats(clock(), true);
+      if (stopping) return stopping;
+      stopping = maybeEmitStats(clock(), true).catch(() => {});
       stopped = true;
       try { watcher?.close(); } catch { /* closed */ }
       watcher = null;
+      return stopping;
     },
   };
 }

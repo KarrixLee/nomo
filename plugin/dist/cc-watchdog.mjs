@@ -3,8 +3,8 @@ var __require = /* @__PURE__ */ createRequire(import.meta.url);
 
 // src/entries/cc-watchdog.ts
 import { readdir as readdir14, readFile as readFile14, unlink as unlink9 } from "node:fs/promises";
-import { readFileSync as readFileSync4, statSync as statSync5, unlinkSync } from "node:fs";
-import { basename as basename8 } from "node:path";
+import { readFileSync as readFileSync3, statSync as statSync4, unlinkSync } from "node:fs";
+import { basename as basename9 } from "node:path";
 
 // src/core/crypto.ts
 var textEncoder = new TextEncoder;
@@ -97,7 +97,7 @@ import { readdir as readdir2, readFile as readFile2, rename as rename2, stat as 
 import { delimiter, isAbsolute as isAbsolute2, join as join2 } from "node:path";
 
 // src/core/shared.ts
-import { access, chmod, open, readdir, readFile, rename, stat, mkdir, unlink, writeFile } from "node:fs/promises";
+import { access, chmod, link, open, readdir, readFile, rename, stat, mkdir, unlink, writeFile } from "node:fs/promises";
 import { appendFileSync, existsSync as existsSync2, readFileSync, statSync, truncateSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -221,7 +221,9 @@ function stateFilePaths(dir) {
     sendFail: `${dir}/last-send-fail`,
     goneStrikes: `${dir}/gone-strikes`,
     noHold: `${dir}/no-hold`,
-    freeMode: `${dir}/free-mode`
+    freeMode: `${dir}/free-mode`,
+    outboxDir: `${dir}/outbox`,
+    lockDir: `${dir}/outbox-locks`
   };
 }
 var LIVE_STATE = stateFilePaths(CC_DIR);
@@ -443,6 +445,9 @@ var PAIR_HTML_FILE = "pair.html";
 var PAIR_HTML_PATH = `${CC_DIR}/${PAIR_HTML_FILE}`;
 var HERE = dirname(fileURLToPath(import.meta.url));
 var WATCHDOG_PATH = existsSync2(`${HERE}/cc-watchdog.mjs`) ? `${HERE}/cc-watchdog.mjs` : `${HERE}/../entries/cc-watchdog.ts`;
+function agentKindOf(agent) {
+  return typeof agent === "string" && agent.length > 0 ? agent : "claude";
+}
 function codexHome() {
   const env = process.env.CODEX_HOME;
   return env && env.length > 0 ? env : `${process.env.HOME}/.codex`;
@@ -902,6 +907,7 @@ async function completePendingPairing(pending, configPath, opts = {}) {
     await markFreeMode(freeModePath);
   else
     await clearFreeMode(freeModePath);
+  await resetGoneStrikes(stateFilePaths(dirname(configPath)).goneStrikes);
   try {
     await chmod(configPath, CONFIG_MODE);
   } catch {}
@@ -1052,18 +1058,26 @@ async function readRecord(sessionId, sessionsDir = SESSIONS_DIR) {
     return null;
   }
 }
-async function stampPermissionDetailFullAt(sessionsDir, sessionId, permissionDetailFull) {
+async function stampPermissionDetailFullAt(sessionsDir, sessionId, permissionDetailFull, permissionQuestionsFull, requestId) {
   try {
     const record = await readRecord(sessionId, sessionsDir);
     if (!record)
       return;
-    if (record.permissionDetailFull === permissionDetailFull)
+    const patch = permissionFullPatch(permissionDetailFull, permissionQuestionsFull, requestId);
+    if (!permissionFullChanged(record, patch))
       return;
-    await atomicWrite(`${sessionsDir}/${sessionId}.json`, JSON.stringify({ ...record, permissionDetailFull }), 384);
+    await atomicWrite(`${sessionsDir}/${sessionId}.json`, JSON.stringify({ ...record, ...patch }), 384);
   } catch {}
 }
-async function stampPermissionDetailFull(sessionId, permissionDetailFull) {
-  return stampPermissionDetailFullAt(SESSIONS_DIR, sessionId, permissionDetailFull);
+function permissionFullPatch(permissionDetailFull, permissionQuestionsFull, requestId) {
+  const any = permissionDetailFull !== undefined || permissionQuestionsFull !== undefined;
+  return { permissionDetailFull, permissionQuestionsFull, permissionFullRequestId: any ? requestId : undefined };
+}
+function permissionFullChanged(record, patch) {
+  return record.permissionDetailFull !== patch.permissionDetailFull || record.permissionQuestionsFull !== patch.permissionQuestionsFull || record.permissionFullRequestId !== patch.permissionFullRequestId;
+}
+async function stampPermissionDetailFull(sessionId, permissionDetailFull, permissionQuestionsFull, requestId) {
+  return stampPermissionDetailFullAt(SESSIONS_DIR, sessionId, permissionDetailFull, permissionQuestionsFull, requestId);
 }
 var DECISION_HOLD_SUFFIX = ".hold";
 function decisionHoldFileName(sessionId) {
@@ -1203,16 +1217,32 @@ async function atomicWrite(path, data, mode) {
     throw e;
   }
 }
-async function removeRevokedConfig(configPath = LIVE_STATE.config, lastSendPath = LAST_SEND_PATH, goneStrikesPath = GONE_STRIKES_PATH, freeModePath = freeModePathBeside(configPath)) {
-  await unlink(configPath).catch(() => {});
+async function removeRevokedConfig(pairingId, configPath = LIVE_STATE.config, lastSendPath = LAST_SEND_PATH, goneStrikesPath = GONE_STRIKES_PATH, freeModePath = freeModePathBeside(configPath)) {
+  const claimed = `${configPath}.${process.pid}.${atomicWriteSeq++}.tmp`;
+  try {
+    await rename(configPath, claimed);
+  } catch {
+    return false;
+  }
+  let owner;
+  try {
+    owner = JSON.parse(await readFile(claimed, "utf8"))?.pairingId;
+  } catch {}
+  if (owner !== pairingId) {
+    await link(claimed, configPath).catch(() => {});
+    await unlink(claimed).catch(() => {});
+    return false;
+  }
+  await unlink(claimed).catch(() => {});
   await unlink(lastSendPath).catch(() => {});
   await unlink(goneStrikesPath).catch(() => {});
   await clearFreeMode(freeModePath);
+  return true;
 }
-async function readGoneStrikes(goneStrikesPath = GONE_STRIKES_PATH) {
+async function readGoneStrikes(pairingId, goneStrikesPath = GONE_STRIKES_PATH) {
   try {
-    const n = parseInt(await readFile(goneStrikesPath, "utf8"), 10);
-    return Number.isFinite(n) && n > 0 ? n : 0;
+    const f = JSON.parse(await readFile(goneStrikesPath, "utf8"));
+    return f?.pairingId === pairingId && Number.isInteger(f.n) && f.n > 0 ? f.n : 0;
   } catch {
     return 0;
   }
@@ -1220,10 +1250,10 @@ async function readGoneStrikes(goneStrikesPath = GONE_STRIKES_PATH) {
 async function resetGoneStrikes(goneStrikesPath = GONE_STRIKES_PATH) {
   await unlink(goneStrikesPath).catch(() => {});
 }
-async function recordGoneStrike(goneStrikesPath = GONE_STRIKES_PATH) {
-  const next = await readGoneStrikes(goneStrikesPath) + 1;
-  await atomicWrite(goneStrikesPath, String(next));
-  return next;
+async function recordGoneStrike(pairingId, goneStrikesPath = GONE_STRIKES_PATH) {
+  const n = await readGoneStrikes(pairingId, goneStrikesPath) + 1;
+  await atomicWrite(goneStrikesPath, JSON.stringify({ pairingId, n }), 384);
+  return n;
 }
 function pidAlive(pid) {
   try {
@@ -3085,7 +3115,7 @@ async function claudeLocateTuiPid(ctx, deps = {}) {
   }
 }
 function claudeClearPredecessor(sessionId, hookPid, tracked) {
-  return tracked.filter((t) => t.sessionId !== sessionId && t.provisional !== true && (t.agent ?? "claude") === "claude" && typeof t.pid === "number" && Number.isFinite(t.pid) && t.pid === hookPid).sort((a, b) => (b.ts ?? 0) - (a.ts ?? 0))[0]?.sessionId;
+  return tracked.filter((t) => t.sessionId !== sessionId && t.provisional !== true && agentKindOf(t.agent) === "claude" && typeof t.pid === "number" && Number.isFinite(t.pid) && t.pid === hookPid).sort((a, b) => (b.ts ?? 0) - (a.ts ?? 0))[0]?.sessionId;
 }
 function codexChildSessionGhost(sessionId, transcriptPrefix, hookPid, tracked) {
   if (transcriptPrefix.trim().length > 0)
@@ -3625,7 +3655,8 @@ function unknownAgentAdapter(kind) {
   };
 }
 function adapterFor(agent) {
-  switch (agent) {
+  const kind = agentKindOf(agent);
+  switch (kind) {
     case "codex":
       return codexAdapter;
     case "opencode":
@@ -3639,7 +3670,7 @@ function adapterFor(agent) {
     case "claude":
       return claudeAdapter;
     default:
-      return typeof agent === "string" && agent.length > 0 ? unknownAgentAdapter(agent) : claudeAdapter;
+      return unknownAgentAdapter(kind);
   }
 }
 var allAdapters = [claudeAdapter, codexAdapter];
@@ -3887,7 +3918,7 @@ function ccOpinion(file, join, now) {
 var finite = (value) => typeof value === "number" && Number.isFinite(value);
 var filled = (value) => typeof value === "string" && value.length > 0;
 function buildStatePlaintext(record, status, at, titleFallback, sessionId) {
-  const agent = record.agent ?? "claude";
+  const agent = agentKindOf(record.agent);
   const branch = sessionBranch(record);
   const base = {
     status,
@@ -3931,7 +3962,7 @@ function computeSessionState(input) {
     return null;
   if (pairingId === undefined || record.pairingId !== pairingId)
     return null;
-  const agent = record.agent ?? "claude";
+  const agent = agentKindOf(record.agent);
   const ts = finite(record.ts) ? record.ts : now;
   const startedAt = finite(record.sessionStartedAt) ? { startedAt: record.sessionStartedAt } : {};
   const sealed = { kind: "sealed", value: record.blob };
@@ -3980,8 +4011,8 @@ function computeSessionState(input) {
 }
 
 // src/core/outbox.ts
-import { appendFileSync as appendFileSync2, statSync as statSync3 } from "node:fs";
-import { mkdir as mkdir2, readdir as readdir4, readFile as readFile5, unlink as unlink3 } from "node:fs/promises";
+import { closeSync, constants as fsConstants, fstatSync, openSync, writeSync } from "node:fs";
+import { lstat, mkdir as mkdir2, open as open2, readdir as readdir4, readFile as readFile5, unlink as unlink3 } from "node:fs/promises";
 var WRITE_GATE = process.env.NOMO_TEST_WRITE_GATE;
 var OUTBOX_FRAME_VERSION = 1;
 var OUTBOX_MAX_FILES = 200;
@@ -3999,6 +4030,7 @@ var OUTBOX_HELD_END_MAX_MS = 60 * 60000;
 var OUTBOX_UNKNOWN_MAX_MS = 24 * 60 * 60000;
 var OUTBOX_NAME = /^(\d{13})-(\d+)-(\d+)(\.held)?\.json$/;
 var OUTBOX_TMP_NAME = /^(\d{13})-.*\.tmp$/;
+var FALLBACK_REASONS = ["switch", "no-helper", "old-helper", "stuck", "full", "write-failed"];
 function outboxPaths(env = {}) {
   const dir = env.dir ?? CC_DIR;
   const state = stateFilePaths(dir);
@@ -4006,8 +4038,6 @@ function outboxPaths(env = {}) {
     ...state,
     dir,
     sessionsDir: env.sessionsDir ?? state.sessionsDir,
-    outboxDir: `${dir}/outbox`,
-    lockDir: `${dir}/outbox-locks`,
     killSwitch: `${dir}/no-outbox`,
     fallbacks: `${dir}/outbox-fallbacks`,
     stuckMarker: `${dir}/outbox-stuck`
@@ -4016,8 +4046,53 @@ function outboxPaths(env = {}) {
 function traceFor(env, paths) {
   return env.trace ?? ((event) => traceSession(event, paths.trace));
 }
+var NO_FOLLOW = (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+async function readFileNoFollow(path, maxBytes) {
+  const fh = await open2(path, fsConstants.O_RDONLY | NO_FOLLOW);
+  try {
+    const st = await fh.stat();
+    if (!st.isFile())
+      throw new Error("not a regular file");
+    const buf = Buffer.alloc(Math.min(st.size, maxBytes));
+    let n = 0;
+    while (n < buf.length) {
+      const { bytesRead } = await fh.read(buf, n, buf.length - n, n);
+      if (bytesRead === 0)
+        break;
+      n += bytesRead;
+    }
+    return buf.toString("utf8", 0, n);
+  } finally {
+    await fh.close().catch(() => {});
+  }
+}
+async function outboxDirProblem(env = {}) {
+  const paths = outboxPaths(env);
+  const uid = env.uid ?? process.getuid?.();
+  const check = async (name, path, mayBeAbsent) => {
+    try {
+      const st = await lstat(path);
+      if (st.isSymbolicLink())
+        return `${name}:link`;
+      if (!st.isDirectory())
+        return `${name}:not-dir`;
+      return uid !== undefined && st.uid !== uid ? `${name}:owner` : undefined;
+    } catch (e) {
+      return mayBeAbsent && e?.code === "ENOENT" ? undefined : `${name}:unreadable`;
+    }
+  };
+  const found = await Promise.all([check("state", paths.dir, false), check("outbox", paths.outboxDir, true), check("locks", paths.lockDir, true)]);
+  return found.find((p) => p !== undefined);
+}
 var OPS = new Set(["start", "update", "done", "end"]);
-function parseOutboxFrame(raw) {
+var OUTBOX_FRAME_MAX_BYTES = 64 * 1024;
+var BODY_KEYS = new Set(["v", "sessionId", "op", "prio", "ts", "blob", "startedAt", "attentionKind"]);
+var VERSION_RE = /^[\w.+-]{1,64}$/;
+var finite2 = (x) => typeof x === "number" && Number.isFinite(x);
+var shortString = (x) => typeof x === "string" && x.length > 0 && x.length <= 64;
+function checkOutboxFrame(raw) {
+  if (Buffer.byteLength(raw) > OUTBOX_FRAME_MAX_BYTES)
+    return "malformed";
   let f;
   try {
     f = JSON.parse(raw);
@@ -4028,17 +4103,28 @@ function parseOutboxFrame(raw) {
     return null;
   const body = f.body;
   if (typeof f.sessionId !== "string" || f.sessionId.length === 0)
-    return null;
+    return "malformed";
   if (typeof f.op !== "string" || !OPS.has(f.op) || f.prio !== 0 && f.prio !== 1)
-    return null;
-  if (typeof f.pairingId !== "string" || typeof f.writtenAt !== "number" || !Number.isFinite(f.writtenAt))
-    return null;
-  if (typeof body !== "object" || body === null || body.sessionId !== f.sessionId || body.op !== f.op)
-    return null;
-  if (typeof body.ts !== "number" || !Number.isFinite(body.ts))
-    return null;
+    return "malformed";
+  if (typeof f.pairingId !== "string" || !finite2(f.writtenAt))
+    return "malformed";
+  if (typeof f.version !== "string" || !VERSION_RE.test(f.version) || !shortString(f.agent) || typeof f.event !== "string" || f.event.length > 64)
+    return "malformed";
+  if (typeof body !== "object" || body === null || Array.isArray(body) || body.sessionId !== f.sessionId || body.op !== f.op)
+    return "malformed";
+  if (Object.keys(body).some((k) => !BODY_KEYS.has(k)) || !finite2(body.v) || !finite2(body.ts))
+    return "malformed";
+  if (body.prio !== undefined && body.prio !== 0 && body.prio !== 1 || body.blob !== undefined && typeof body.blob !== "string")
+    return "malformed";
+  if (body.startedAt !== undefined && !finite2(body.startedAt) || body.attentionKind !== undefined && !shortString(body.attentionKind))
+    return "malformed";
   return f;
 }
+function parseOutboxFrame(raw) {
+  const checked = checkOutboxFrame(raw);
+  return typeof checked === "object" ? checked : null;
+}
+var readOutboxFrameText = (path) => readFileNoFollow(path, OUTBOX_FRAME_MAX_BYTES + 1);
 function parseOutboxName(name) {
   const m = OUTBOX_NAME.exec(name);
   return m ? { writtenAt: Number(m[1]), held: m[4] !== undefined } : null;
@@ -4161,9 +4247,8 @@ async function deliverHookFrame(config, frame, opts, env = {}) {
       return { outcome: "delivered", status: res.status, ms, retryable: false };
     }
     if (res.status === 404 || res.status === 410) {
-      const strikes = await recordGoneStrike(paths.goneStrikes);
-      if (strikes >= GONE_STRIKE_LIMIT) {
-        await removeRevokedConfig(paths.config, paths.lastSend, paths.goneStrikes, paths.freeMode);
+      const strikes = await recordGoneStrike(config.pairingId, paths.goneStrikes);
+      if (strikes >= GONE_STRIKE_LIMIT && await removeRevokedConfig(config.pairingId, paths.config, paths.lastSend, paths.goneStrikes, paths.freeMode)) {
         if (opts.stderr ?? opts.by === "hook") {
           process.stderr.write(`[nomo-cc] pairing gone server-side (HTTP ${res.status}) — removed local pairing; re-pair with \`nomo-cc pair\` to reconnect
 `);
@@ -4225,7 +4310,7 @@ async function outboxRoute(helper, env = {}) {
       continue;
     files++;
     if (!parsed.held && now - parsed.writtenAt > OUTBOX_STUCK_MS) {
-      if (!parseOutboxFrame(await readFile5(`${paths.outboxDir}/${name}`, "utf8").catch(() => "")))
+      if (!parseOutboxFrame(await readOutboxFrameText(`${paths.outboxDir}/${name}`).catch(() => "")))
         continue;
       stuckCount++;
       if (oldestStuck === undefined || parsed.writtenAt < oldestStuck)
@@ -4251,14 +4336,19 @@ async function traceStuckOnce(oldest, stuck, files, now, paths, trace) {
 }
 function noteFallback(reason, env = {}) {
   const paths = outboxPaths(env);
+  let fd;
   try {
-    try {
-      if (statSync3(paths.fallbacks).size >= FALLBACK_LOG_MAX_BYTES)
-        return;
-    } catch {}
-    appendFileSync2(paths.fallbacks, `${reason}
-`, { mode: 384 });
-  } catch {}
+    fd = openSync(paths.fallbacks, fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | NO_FOLLOW, 384);
+    const st = fstatSync(fd);
+    if (st.isFile() && st.size < FALLBACK_LOG_MAX_BYTES)
+      writeSync(fd, `${reason}
+`);
+  } catch {} finally {
+    if (fd !== undefined)
+      try {
+        closeSync(fd);
+      } catch {}
+  }
 }
 async function sessionFrameFiles(sessionId, env = {}) {
   const paths = outboxPaths(env);
@@ -4272,7 +4362,7 @@ async function sessionFrameFiles(sessionId, env = {}) {
   for (const name of names) {
     if (!parseOutboxName(name))
       continue;
-    const frame = parseOutboxFrame(await readFile5(`${paths.outboxDir}/${name}`, "utf8").catch(() => ""));
+    const frame = parseOutboxFrame(await readOutboxFrameText(`${paths.outboxDir}/${name}`).catch(() => ""));
     if (frame?.sessionId === sessionId)
       mine.push(name);
   }
@@ -4301,7 +4391,7 @@ async function sendHookFrame(config, envelope, meta, env = {}) {
       writtenAt: clock(),
       body: envelope
     };
-    if (!await isFreeMode(clock(), paths.freeMode)) {
+    if (!await isFreeMode(clock(), paths.freeMode) && await outboxDirProblem(env) === undefined) {
       let route = await outboxRoute(meta.helper, env);
       if (!route.ok && meta.queueBehindSession && (await sessionFrameFiles(frame.sessionId, env)).length > 0)
         route = { ok: true };
@@ -6420,7 +6510,7 @@ var LAN_SESSION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 function parseLanReadRequest(payload) {
   const what = payload.what;
   const sessionId = payload.sessionId;
-  if (what !== "plan" && what !== "permission-detail")
+  if (what !== "plan" && what !== "permission-detail" && what !== "permission-questions")
     return null;
   if (typeof sessionId !== "string" || !LAN_SESSION_ID_RE.test(sessionId))
     return null;
@@ -6794,7 +6884,7 @@ function createLanFrameStore(deps = {}) {
         }
       }
       {
-        const askCc = (record.agent ?? "claude") === "claude" && record.provisional !== true;
+        const askCc = agentKindOf(record.agent) === "claude" && record.provisional !== true;
         let cc = null;
         let ccProcStartedAt;
         if (askCc && ccSessionsDir) {
@@ -6944,10 +7034,15 @@ function createLanFrameStore(deps = {}) {
           return null;
         if (now() - record.ts > LAN_FRAME_SESSION_STALE_MS)
           return null;
-        const content = what === "plan" ? record.planFull : record.permissionDetailFull;
+        const content = what === "plan" ? record.planFull : what === "permission-detail" ? record.permissionDetailFull : record.permissionQuestionsFull;
         if (typeof content !== "string" || content.length === 0)
           return null;
-        return { content, complete: recordFullTextIsComplete(content) };
+        if (what === "plan")
+          return { content, complete: recordFullTextIsComplete(content) };
+        const requestId = record.permissionFullRequestId;
+        if (typeof requestId !== "string" || requestId.length === 0)
+          return null;
+        return { content, complete: recordFullTextIsComplete(content), requestId };
       } catch {
         return null;
       }
@@ -7282,7 +7377,7 @@ function createLanListener(deps = {}) {
         if (!request)
           return reject(res, "read-payload");
         const hit = await frames.readFull(request.sessionId, request.what);
-        payload = hit ? { ok: true, content: hit.content, complete: hit.complete } : { ok: false, err: "not-found" };
+        payload = hit ? { ok: true, content: hit.content, complete: hit.complete, ...hit.requestId ? { requestId: hit.requestId } : {} } : { ok: false, err: "not-found" };
       } else if (envelope.op === "answer-poll" && isLoopbackAddress(peerAddress(req))) {
         const requestId = requestIdOf(envelope.payload);
         if (requestId === null)
@@ -7623,7 +7718,7 @@ var MAX_DEFINITIVE_POLL_FAILURES = 2;
 
 // src/core/permission.ts
 import { readFile as readFile9, realpath, unlink as unlink6 } from "node:fs/promises";
-import { appendFileSync as appendFileSync3, closeSync, constants as fsConstants, fstatSync, openSync, readFileSync as readFileSync2, statSync as statSync4, truncateSync as truncateSync2 } from "node:fs";
+import { appendFileSync as appendFileSync2, closeSync as closeSync2, constants as fsConstants2, fstatSync as fstatSync2, openSync as openSync2, readFileSync as readFileSync2, statSync as statSync3, truncateSync as truncateSync2 } from "node:fs";
 import { homedir } from "node:os";
 import { basename as basename7, isAbsolute as isAbsolute4, relative, resolve as resolve3 } from "node:path";
 var POST_FIRST_CONTACT_TIMEOUT_MS = 6000;
@@ -8014,7 +8109,7 @@ function parseErrorPosition(e) {
 }
 function appendTrace(path, event) {
   try {
-    appendFileSync3(path, `${JSON.stringify({ ts: Date.now(), pid: process.pid, ...event })}
+    appendFileSync2(path, `${JSON.stringify({ ts: Date.now(), pid: process.pid, ...event })}
 `, { mode: 384 });
   } catch {}
 }
@@ -8024,11 +8119,14 @@ function rotateTraceOnce(path) {
     return;
   traceRotated = true;
   try {
-    if (statSync4(path).size > TRACE_MAX_BYTES)
+    if (statSync3(path).size > TRACE_MAX_BYTES)
       truncateSync2(path, 0);
   } catch {}
 }
 var signalHandlersInstalled = false;
+var signalled = false;
+var wakeHold = () => {};
+var SIGNAL_EXIT_GRACE_MS = 1e4;
 function defaultTrace() {
   rotateTraceOnce(TRACE_PATH);
   const trace = (event) => appendTrace(TRACE_PATH, event);
@@ -8037,7 +8135,9 @@ function defaultTrace() {
     for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) {
       process.on(sig, () => {
         trace({ event: "signal", signal: sig });
-        process.exit(0);
+        signalled = true;
+        wakeHold();
+        setTimeout(() => process.exit(0), SIGNAL_EXIT_GRACE_MS).unref();
       });
     }
     process.on("uncaughtException", (e) => {
@@ -8315,11 +8415,11 @@ var OVERWRITE_DIFF_MAX_BYTES = 2 << 20;
 function readOverwrittenText(path) {
   let fd;
   try {
-    const st = statSync4(path);
+    const st = statSync3(path);
     if (!st.isFile() || st.size > OVERWRITE_DIFF_MAX_BYTES)
       return;
-    fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
-    const fst = fstatSync(fd);
+    fd = openSync2(path, fsConstants2.O_RDONLY | fsConstants2.O_NONBLOCK);
+    const fst = fstatSync2(fd);
     if (!fst.isFile() || fst.size > OVERWRITE_DIFF_MAX_BYTES)
       return;
     const bytes = readFileSync2(fd);
@@ -8332,7 +8432,7 @@ function readOverwrittenText(path) {
   } finally {
     if (fd !== undefined)
       try {
-        closeSync(fd);
+        closeSync2(fd);
       } catch {}
   }
 }
@@ -8536,27 +8636,38 @@ function usableQuestions(toolInput) {
 function firstQuestionText(toolInput) {
   return usableQuestions(toolInput)[0]?.text ?? "";
 }
-function buildPermissionQuestions(toolInput) {
+function buildPermissionQuestions(toolInput, capped = true) {
+  const cap = (value, max) => capped ? capPermissionWireText(value, max) : value;
   return usableQuestions(toolInput).map(({ text, raw, labels, descriptions, previews }) => {
-    const wireDescriptions = descriptions.map((description) => capPermissionWireText(description, QUESTION_DESCRIPTION_MAX));
+    const wireDescriptions = descriptions.map((description) => cap(description, QUESTION_DESCRIPTION_MAX));
     return {
-      q: capPermissionWireText(text, QUESTION_TEXT_MAX),
+      q: cap(text, QUESTION_TEXT_MAX),
       ...typeof raw?.header === "string" && raw.header.length > 0 ? { h: raw.header } : {},
       ...raw?.multiSelect === true ? { m: true } : {},
-      o: labels.map((l) => capPermissionWireText(l, PERMISSION_QUESTION_LABEL_MAX)),
+      o: labels.map((l) => cap(l, PERMISSION_QUESTION_LABEL_MAX)),
       ...wireDescriptions.some((description) => description.length > 0) ? { d: wireDescriptions } : {},
-      ...raw?.multiSelect !== true && previews.some((pv) => pv.length > 0) ? { p: previews.map((pv) => pv.length > 0 ? capPermissionWireText(pv, QUESTION_PREVIEW_MAX) : null) } : {},
+      ...raw?.multiSelect !== true && previews.some((pv) => pv.length > 0) ? { p: previews.map((pv) => pv.length > 0 ? cap(pv, QUESTION_PREVIEW_MAX) : null) } : {},
       ...raw?.isOther === true ? { x: true } : {}
     };
   });
 }
+function questionsFullText(full, truncated) {
+  if (!truncated || full.length === 0)
+    return;
+  const json = JSON.stringify(full);
+  if (json.length <= RECORD_FULL_TEXT_MAX_CHARS)
+    return json;
+  return Array.from(json).length <= RECORD_FULL_TEXT_MAX_CHARS ? json : undefined;
+}
 var MAX_DETAIL_CHARS = 20000;
-function fitPermissionDetail(base, detail, maxChars = BLOB_FIT_CHARS, questions = [], diffTail = {}) {
+function fitPermissionDetail(base, detail, maxChars = BLOB_FIT_CHARS, questions = [], diffTail = {}, fullQuestions) {
   const all = Array.from(detail);
   const hardLoss = Math.max(0, all.length - MAX_DETAIL_CHARS);
   const chars = hardLoss > 0 ? all.slice(0, MAX_DETAIL_CHARS) : all;
   const encoder = new TextEncoder;
-  const measure = (d, omitted, qs) => sealedBlobChars(encoder.encode(JSON.stringify(permissionFrame(base, d, omitted, qs, diffTail))).length);
+  const fullJson = fullQuestions && fullQuestions.length > 0 ? JSON.stringify(fullQuestions) : undefined;
+  const cut = (qs) => fullJson !== undefined && JSON.stringify(qs) !== fullJson;
+  const measure = (d, omitted, qs) => sealedBlobChars(encoder.encode(JSON.stringify(permissionFrame(base, d, omitted, qs, diffTail, cut(qs)))).length);
   const worstCase = all.length;
   const noPreviews = questions.map(({ p: _previews, ...question }) => question);
   const bareQuestions = noPreviews.map(({ d: _descriptions, ...question }) => question);
@@ -8567,7 +8678,10 @@ function fitPermissionDetail(base, detail, maxChars = BLOB_FIT_CHARS, questions 
     bareQuestions
   ];
   const kept = candidates.find((candidate) => measure("", worstCase, candidate) <= maxChars) ?? [];
-  const tail = kept.length > 0 ? { questions: kept } : {};
+  const tail = {
+    ...kept.length > 0 ? { questions: kept } : {},
+    ...cut(kept) ? { questionsTruncated: true } : {}
+  };
   const frameChars = (d, omitted) => measure(d, omitted, kept);
   if (chars.length === 0)
     return { detail: "", omitted: 0, ...tail };
@@ -8590,7 +8704,7 @@ function fitPermissionDetail(base, detail, maxChars = BLOB_FIT_CHARS, questions 
   }
   return { detail: shortest, omitted: all.length - lo, ...tail };
 }
-function permissionFrame(base, detail, omitted, questions = [], tail = {}) {
+function permissionFrame(base, detail, omitted, questions = [], tail = {}, questionsTruncated = false) {
   const { permissionGrant, cardTail, ...rest } = base;
   return {
     ...rest,
@@ -8599,7 +8713,8 @@ function permissionFrame(base, detail, omitted, questions = [], tail = {}) {
     ...questions.length > 0 ? { permissionQuestions: questions } : {},
     ...tail,
     ...typeof permissionGrant === "string" ? { permissionGrant } : {},
-    ...typeof cardTail === "object" && cardTail !== null ? cardTail : {}
+    ...typeof cardTail === "object" && cardTail !== null ? cardTail : {},
+    ...questionsTruncated ? { permissionQuestionsTruncated: true } : {}
   };
 }
 function emitDecision(agent, answer, toolName, toolInput, suggestions, emit, trace) {
@@ -8835,6 +8950,7 @@ async function readStdin2() {
 async function runPermissionHook(deps = {}, agent = "claude") {
   const noHoldPath = deps.noHoldPath ?? NO_HOLD_PATH;
   const trace = deps.trace ?? defaultTrace();
+  const signalledNow = deps.signalled ?? (() => signalled);
   let loopback;
   let heldSessionId;
   let settleAsWorking = false;
@@ -8875,7 +8991,7 @@ async function runPermissionHook(deps = {}, agent = "claude") {
     const agentId = typeof input.agent_id === "string" ? input.agent_id : "";
     const transcriptPath = typeof input.transcript_path === "string" ? input.transcript_path : "";
     const permissionMode = typeof input.permission_mode === "string" ? input.permission_mode : undefined;
-    trace({ event: "start", session_id: sessionId, tool_name: toolName, permission_mode: permissionMode, agent: agentId.length > 0 });
+    trace({ event: "start", session_id: sessionId, tool_name: toolName, permission_mode: permissionMode, hasAgentId: agentId.length > 0 });
     if (agentId.length > 0) {
       const agentType = typeof input.agent_type === "string" ? input.agent_type : undefined;
       trace({ event: "exit", reason: "subagent", agent_type: agentType });
@@ -8930,27 +9046,40 @@ async function runPermissionHook(deps = {}, agent = "claude") {
     const diffFiles = buildPermissionDiff(toolName, toolInput);
     const rawDetail = deps.detail ?? buildPermissionDetail(toolName, toolInput, diffFiles);
     const diffTail = fitPermissionDiff({ ...permissionBase, permissionDetailOmitted: Array.from(rawDetail).length }, diffFiles);
-    let fitted = fitPermissionDetail(permissionBase, rawDetail, BLOB_FIT_CHARS, buildPermissionQuestions(toolInput), diffTail);
+    const questionsFull = buildPermissionQuestions(toolInput, false);
+    let fitted = fitPermissionDetail(permissionBase, rawDetail, BLOB_FIT_CHARS, buildPermissionQuestions(toolInput), diffTail, questionsFull);
     if (fitted.detail === "" && rawDetail !== "" && summary !== toolName && (toolName === "Bash" || toolName === "shell" || toolName === "local_shell")) {
       permissionBase.permissionSummary = toolName;
       fitted = fitPermissionDetail(permissionBase, rawDetail);
     }
     const detailFull = fullTextForRecord(rawDetail, fitted.detail);
-    if (record && record.permissionDetailFull !== detailFull) {
-      await (deps.stampDetailFullFn ?? defaultStampDetailFull())(sessionId, detailFull);
+    const questionsFullTextValue = questionsFullText(questionsFull, fitted.questionsTruncated);
+    if (record && permissionFullChanged(record, permissionFullPatch(detailFull, questionsFullTextValue, requestId))) {
+      await (deps.stampDetailFullFn ?? defaultStampDetailFull())(sessionId, detailFull, questionsFullTextValue, requestId);
     }
-    const fullUpload = postFullText(config, sessionId, "permission-detail", detailFull, fetchFn, trace, requestId);
-    const blob = await encryptBlob(config.e2eKey, permissionFrame(permissionBase, fitted.detail, fitted.omitted, fitted.questions, diffTail));
+    const fullUpload = Promise.all([
+      postFullText(config, sessionId, "permission-detail", detailFull, fetchFn, trace, requestId),
+      postFullText(config, sessionId, "permission-questions", questionsFullTextValue, fetchFn, trace, requestId)
+    ]);
+    const blob = await encryptBlob(config.e2eKey, permissionFrame(permissionBase, fitted.detail, fitted.omitted, fitted.questions, diffTail, fitted.questionsTruncated === true));
     const plainBase = Array.isArray(deps.cardExtra?.controls) ? { ...base, controls: deps.cardExtra.controls } : base;
     const fallbackBlob = await encryptBlob(config.e2eKey, plainBase);
     const pcHeaders = { "x-cc-pairing": config.pairingId, "x-cc-auth": config.pcSecret, "x-cc-version": PLUGIN_VERSION };
     const sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     let lastPostTs = 0;
+    const withdrawCard = () => fetchFn(`${config.url}/v1/cc/decision/resolve`, {
+      method: "POST",
+      headers: { ...pcHeaders, "content-type": "application/json" },
+      body: JSON.stringify({ requestId }),
+      signal: AbortSignal.timeout(3000)
+    }).then(() => {}, () => {});
     const postDecision = async (round, maxAttempts) => {
       let hold = false;
       let posted = false;
       let reason;
       for (let attempt = 1;attempt <= maxAttempts; attempt += 1) {
+        if (signalledNow())
+          return { posted, hold, reason, signalled: true };
         const ts = Math.max((deps.now ?? Date.now)(), lastPostTs + 1);
         lastPostTs = ts;
         try {
@@ -9001,6 +9130,11 @@ async function runPermissionHook(deps = {}, agent = "claude") {
       }
       return { posted, hold, reason };
     };
+    const exitOnSignal = async () => {
+      trace({ event: "exit", reason: "abandoned", seq: 0 });
+      if (lastPostTs > 0)
+        await withdrawCard();
+    };
     const clock = deps.now ?? Date.now;
     const pollBudget = createPollBudget();
     const pollDecision = async (seq) => {
@@ -9043,8 +9177,14 @@ async function runPermissionHook(deps = {}, agent = "claude") {
         await (deps.settleHoldRecordFn ?? defaultSettleHoldRecord())(sessionId, await stalledPatch(at));
       } catch {}
     };
-    let { posted, hold, reason: holdReason } = await postDecision(1, POST_MAX_ATTEMPTS);
+    const first = await postDecision(1, POST_MAX_ATTEMPTS);
+    let { posted, hold } = first;
+    let holdReason = first.reason;
     await fullUpload;
+    if (first.signalled) {
+      await exitOnSignal();
+      return;
+    }
     if (!posted) {
       const probe = await pollDecision(0);
       const live = probe.data?.status === "pending" || probe.data?.status === "answered";
@@ -9068,6 +9208,10 @@ async function runPermissionHook(deps = {}, agent = "claude") {
       trace({ event: "hold-retry-wait", delayMs: HOLD_RETRY_DELAY_MS });
       await sleep(HOLD_RETRY_DELAY_MS);
       const retry = await postDecision(2, 1);
+      if (retry.signalled) {
+        await exitOnSignal();
+        return;
+      }
       if (!retry.posted) {
         await markAttentionStalled();
         trace({ event: "exit", reason: "hold-false", stalled: true });
@@ -9105,11 +9249,21 @@ async function runPermissionHook(deps = {}, agent = "claude") {
     };
     const jitter = deps.jitter ?? (() => Math.floor(Math.random() * POLL_JITTER_MAX_MS));
     const interval = deps.pollIntervalMs ?? POLL_INTERVAL_MS;
-    const emit = deps.emit ?? ((line) => process.stdout.write(`${line}
+    const writeLine = deps.emit ?? ((line) => process.stdout.write(`${line}
 `));
+    const emit = (line) => {
+      if (!signalledNow())
+        writeLine(line);
+    };
     const answeredAtTheMac = localAnswerProbe(agent, toolName, transcriptPath, deps.readTailFn ?? readSuffix);
     const applyAnswerBlob = async (answerBlob, src) => {
       const answer = await decryptBlob(config.e2eKey, answerBlob);
+      if (signalledNow()) {
+        settleAsWorking = true;
+        trace({ event: "exit", reason: "abandoned", src });
+        await withdrawCard();
+        return "done";
+      }
       const match = answer.requestId === requestId;
       const outcome = match ? emitDecision(agent, answer, toolName, toolInput, suggestions, emit, trace) : "released";
       if (outcome === "emitted")
@@ -9135,12 +9289,6 @@ async function runPermissionHook(deps = {}, agent = "claude") {
     let unknownBlob;
     let unknownReads = 0;
     let seq = 0;
-    const withdrawCard = () => fetchFn(`${config.url}/v1/cc/decision/resolve`, {
-      method: "POST",
-      headers: { ...pcHeaders, "content-type": "application/json" },
-      body: JSON.stringify({ requestId }),
-      signal: AbortSignal.timeout(3000)
-    }).then(() => {}, () => {});
     for (;; ) {
       seq += 1;
       if (deps.deadlineAt !== undefined && clock() >= deps.deadlineAt) {
@@ -9154,7 +9302,7 @@ async function runPermissionHook(deps = {}, agent = "claude") {
         trace({ event: "exit", reason: "local-answer", resolveSent: true });
         return;
       }
-      if (deps.abandoned?.()) {
+      if (signalledNow() || deps.abandoned?.()) {
         settleAsWorking = true;
         trace({ event: "exit", reason: "abandoned", seq });
         await withdrawCard();
@@ -9208,7 +9356,11 @@ async function runPermissionHook(deps = {}, agent = "claude") {
           return;
         }
       }
-      const lanBlob = await loopback.wait(sleep(interval + jitter()));
+      const lanBlob = await loopback.wait(Promise.race([sleep(interval + jitter()), new Promise((r) => {
+        wakeHold = r;
+        if (signalledNow())
+          r();
+      })]));
       if (lanBlob !== undefined) {
         if (await applyAnswerBlob(lanBlob, "lan") === "done")
           return;
@@ -9311,6 +9463,9 @@ function defaultClearHold2() {
     await beforeUnlink?.();
     return true;
   } : clearDecisionHold;
+}
+function defaultStampFull() {
+  return lanRunningUnderTest() ? async () => {} : stampPermissionDetailFull;
 }
 function defaultSettleHoldRecord2() {
   return lanRunningUnderTest() ? async () => {} : settleDecisionHoldRecord;
@@ -9439,7 +9594,7 @@ async function runRemoteInput(request, requestId, signal, deps, onHoldCreated) {
     if (!toolInput)
       return "unsupported";
     const record = await (deps.readRecordFn ?? readRecord)(request.identity.threadId);
-    if (!record || (record.agent ?? "claude") !== "codex")
+    if (!record || agentKindOf(record.agent) !== "codex")
       return "unsupported";
     if (signal.aborted)
       return "resolved-elsewhere";
@@ -9456,10 +9611,16 @@ async function runRemoteInput(request, requestId, signal, deps, onHoldCreated) {
       permissionRequestId: requestId,
       permissionToolName: "request_user_input"
     };
-    const fitted = fitPermissionDetail(permissionBase, "", BLOB_FIT_CHARS, questions);
+    const questionsFull = buildPermissionQuestions(toolInput, false);
+    const fitted = fitPermissionDetail(permissionBase, "", BLOB_FIT_CHARS, questions, {}, questionsFull);
     if (!fitted.questions || fitted.questions.length !== request.questions.length)
       return "unsupported";
-    const promptFrame = { ...permissionBase, permissionQuestions: fitted.questions };
+    const promptFrame = {
+      ...permissionBase,
+      permissionQuestions: fitted.questions,
+      ...fitted.questionsTruncated ? { permissionQuestionsTruncated: true } : {}
+    };
+    const questionsFullTextValue = questionsFullText(questionsFull, fitted.questionsTruncated);
     const [blob, fallbackBlob, approvals] = await Promise.all([
       encryptBlob(deps.config.e2eKey, promptFrame),
       encryptBlob(deps.config.e2eKey, fallback),
@@ -9470,6 +9631,13 @@ async function runRemoteInput(request, requestId, signal, deps, onHoldCreated) {
     if (signal.aborted)
       return "resolved-elsewhere";
     const fetchFn = deps.fetchFn ?? fetch;
+    const threadId = request.identity.threadId;
+    if (permissionFullChanged(record, permissionFullPatch(undefined, questionsFullTextValue, requestId))) {
+      try {
+        await (deps.stampFullFn ?? defaultStampFull())(threadId, undefined, questionsFullTextValue, requestId);
+      } catch {}
+    }
+    postFullText(deps.config, threadId, "permission-questions", questionsFullTextValue, fetchFn, undefined, requestId);
     const headers = {
       "x-cc-pairing": deps.config.pairingId,
       "x-cc-auth": deps.config.pcSecret,
@@ -9900,8 +10068,9 @@ class CodexRemoteInputBridge {
 
 // src/core/activity.ts
 import { createHash as createHash3, randomUUID } from "node:crypto";
-import { copyFileSync as copyFileSync2, createReadStream, existsSync as existsSync6, mkdtempSync as mkdtempSync2, readdirSync, readFileSync as readFileSync3, rmSync as rmSync2 } from "node:fs";
-import { readdir as readdir10, readFile as readFile10, realpath as realpath2, stat as stat7 } from "node:fs/promises";
+import { copyFileSync as copyFileSync2, createReadStream, existsSync as existsSync6, mkdtempSync as mkdtempSync2, rmSync as rmSync2 } from "node:fs";
+import { lstat as lstat2, readdir as readdir10, readFile as readFile10, realpath as realpath2, stat as stat7 } from "node:fs/promises";
+import { pipeline } from "node:stream";
 import { tmpdir as tmpdir2 } from "node:os";
 import { dirname as dirname2, join as join4 } from "node:path";
 import * as zlib from "node:zlib";
@@ -10462,8 +10631,11 @@ async function scanFile(path, cursor, onLine) {
     entry.offset = 0;
     for (const line of text.split(`
 `))
-      if (line)
-        onLine(line, entry);
+      if (line) {
+        const wait = onLine(line, entry);
+        if (wait)
+          await wait;
+      }
     entry.offset = st.size;
     cursor[path] = entry;
     return st.size;
@@ -10484,8 +10656,11 @@ async function scanFile(path, cursor, onLine) {
     }
     for (const line of buf.subarray(0, nl).toString("utf8").split(`
 `))
-      if (line)
-        onLine(line, entry);
+      if (line) {
+        const wait = onLine(line, entry);
+        if (wait)
+          await wait;
+      }
     consumed += nl + 1;
     carry = buf.subarray(nl + 1);
     await breathe();
@@ -10545,19 +10720,40 @@ async function openReadOnly(path) {
     return null;
   }
 }
-function claudeRoots(env = process.env) {
+var AGENT_MODE_DEPTH = 3;
+async function agentModeRoots(root) {
+  const found = [];
+  const isDir = async (path) => (await lstat2(path).catch(() => null))?.isDirectory() === true;
+  const walk = async (dir, depth) => {
+    if (depth > 0 && await isDir(`${dir}/.claude/projects`) && await isDir(`${dir}/.claude`)) {
+      found.push(`${dir}/.claude/projects`);
+      return;
+    }
+    if (depth === AGENT_MODE_DEPTH)
+      return;
+    let entries;
+    try {
+      entries = await readdir10(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries)
+      if (e.isDirectory() && e.name !== ".claude")
+        await walk(`${dir}/${e.name}`, depth + 1);
+  };
+  await walk(root, 0);
+  return found;
+}
+async function claudeRoots(env = process.env) {
   const home = env.HOME;
   const dirs = [`${home}/.claude`, `${home}/.config/claude`, ...(env.CLAUDE_CONFIG_DIR ?? "").split(",").map((d) => d.trim()).filter(Boolean)].map((d) => `${d.replace(/\/+$/, "")}/projects`);
-  const agentMode = `${home}/Library/Application Support/Claude/local-agent-mode-sessions`;
-  try {
-    for (const n of readdirSync(agentMode, { recursive: true }))
-      if (n.endsWith(".claude/projects"))
-        dirs.push(`${agentMode}/${n}`);
-  } catch {}
-  return [...new Set(dirs)].filter((d) => existsSync6(d));
+  dirs.push(...await agentModeRoots(`${home}/Library/Application Support/Claude/local-agent-mode-sessions`));
+  const unique = [...new Set(dirs)];
+  const present = await Promise.all(unique.map((d) => stat7(d).then(() => true, () => false)));
+  return unique.filter((_, i) => present[i]);
 }
-var defaultRoots = () => ({
-  claude: claudeRoots(),
+var defaultRoots = async () => ({
+  claude: await claudeRoots(),
   codex: codexHome(),
   opencode: `${process.env.XDG_DATA_HOME || `${process.env.HOME}/.local/share`}/opencode/opencode.db`,
   devin: `${process.env.XDG_DATA_HOME || `${process.env.HOME}/.local/share`}/devin/cli/sessions.db`,
@@ -10582,6 +10778,49 @@ async function readClaude(roots, cursor, sink, progress, seen) {
     }
   }
 }
+var FORK_PARENT_MAX_BYTES = 268435456;
+async function readForkKeys(path, maxBytes = FORK_PARENT_MAX_BYTES) {
+  const zst = path.endsWith(".zst");
+  if (zst && typeof zlib.createZstdDecompress !== "function")
+    return null;
+  const source = createReadStream(path);
+  const stream = zst ? pipeline(source, zlib.createZstdDecompress(), () => {}) : source;
+  const keys = new Set;
+  const take = (line) => {
+    if (!line.includes('"token_count"'))
+      return;
+    try {
+      const o = JSON.parse(line);
+      if (o?.payload?.type === "token_count" && o.payload.info)
+        keys.add(codexTokenKey(o.payload.info));
+    } catch {}
+  };
+  let total = 0;
+  let carry = Buffer.alloc(0);
+  try {
+    for await (const chunk of stream) {
+      total += chunk.length;
+      if (total > maxBytes)
+        return null;
+      const buf = carry.length ? Buffer.concat([carry, chunk]) : chunk;
+      const nl = buf.lastIndexOf(10);
+      if (nl < 0) {
+        carry = buf;
+        continue;
+      }
+      for (const line of buf.subarray(0, nl).toString("utf8").split(`
+`))
+        take(line);
+      carry = buf.subarray(nl + 1);
+    }
+    take(carry.toString("utf8"));
+    return keys;
+  } catch {
+    return null;
+  } finally {
+    source.destroy();
+  }
+}
 var UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl(\.zst)?$/;
 async function readCodex(home, cursor, sink, progress, seen, sinceMs, days) {
   const readable = (n) => /rollout-.*\.jsonl$/.test(n) || hasZstd && /rollout-.*\.jsonl\.zst$/.test(n);
@@ -10593,42 +10832,27 @@ async function readCodex(home, cursor, sink, progress, seen, sinceMs, days) {
       byId.set(id, f);
   }
   const parents = new Map;
-  const forkKeys = (id) => {
-    if (!parents.has(id)) {
-      let keys = null;
-      const f = byId.get(id);
-      try {
-        if (f) {
-          const raw = readFileSync3(f);
-          const text = f.endsWith(".zst") ? zlib.zstdDecompressSync(raw).toString("utf8") : raw.toString("utf8");
-          keys = new Set;
-          for (const line of text.split(`
-`)) {
-            if (!line.includes('"token_count"'))
-              continue;
-            try {
-              const o = JSON.parse(line);
-              if (o?.payload?.type === "token_count" && o.payload.info)
-                keys.add(codexTokenKey(o.payload.info));
-            } catch {}
-          }
-        }
-      } catch {
-        keys = null;
-      }
-      parents.set(id, keys);
-    }
-    return parents.get(id);
+  const loadParent = async (id) => {
+    if (parents.has(id))
+      return;
+    const f = byId.get(id);
+    parents.set(id, f ? await readForkKeys(f) : null);
   };
+  const forkKeys = (id) => parents.get(id) ?? null;
   for (const f of files) {
     seen.add(f);
     const sid = f.match(UUID_RE)?.[1] ?? f;
     try {
+      const known = cursor[f]?.cx?.fork;
+      if (known)
+        await loadParent(known);
       await progress(await scanFile(f, cursor, (line, e) => {
         e.cx ??= { sid };
         const ev = parseCodexLine(line, e.cx, forkKeys);
         if (ev)
           sink(ev);
+        if (e.cx.fork && !parents.has(e.cx.fork))
+          return loadParent(e.cx.fork);
       }));
     } catch {}
   }
@@ -10814,7 +11038,7 @@ async function runActivityCycle(deps = {}) {
   };
   const scan = deps.scan !== false;
   if (scan) {
-    await scanAll(state, cursor, deps.roots ?? defaultRoots(), now(), save);
+    await scanAll(state, cursor, deps.roots ?? await defaultRoots(), now(), save);
     freeze(state, now());
   }
   const mid = await loadMachineId(deps.midPath ?? `${dirname2(daysPath)}/machine-id`).catch(() => {
@@ -10869,7 +11093,7 @@ function buildPresence(records) {
       continue;
     if (r.lastEvent !== "working" && r.lastEvent !== "needsAttention")
       continue;
-    coding.add(r.agent ?? "claude");
+    coding.add(agentKindOf(r.agent));
     if (r.lastEvent === "needsAttention")
       waiting = true;
   }
@@ -10881,7 +11105,7 @@ function presenceVersion(records, now) {
     const v = r.pluginVersion;
     if (typeof v !== "string" || v.length === 0)
       continue;
-    const agent = r.agent ?? "claude";
+    const agent = agentKindOf(r.agent);
     const held = best.get(agent);
     if (held === undefined || watchdogVersionOutranks(v, held))
       best.set(agent, v);
@@ -10985,7 +11209,7 @@ function startPresenceLoop(deps = {}) {
       sentKey = key;
     else if (result === "gone")
       sentKey = null;
-    await deps.onResult?.(result);
+    await deps.onResult?.(result, config.pairingId);
   };
   const tick = () => {
     if (busy)
@@ -11024,21 +11248,28 @@ function startPresenceLoop(deps = {}) {
 
 // src/core/courier.ts
 import { watch as watch2 } from "node:fs";
-import { mkdir as mkdir4, readdir as readdir13, readFile as readFile13, rename as rename4, stat as stat9, unlink as unlink8 } from "node:fs/promises";
+import { mkdir as mkdir4, readdir as readdir13, readFile as readFile13, rename as rename4, stat as stat8, unlink as unlink8 } from "node:fs/promises";
+import { basename as basename8, dirname as dirname3, join as join5 } from "node:path";
 
 // src/core/session-lock.ts
 import { createHash as createHash4, randomBytes as randomBytes2 } from "node:crypto";
-import { link, mkdir as mkdir3, open as open2, readdir as readdir12, readFile as readFile12, rename as rename3, stat as stat8, unlink as unlink7, writeFile as writeFile2 } from "node:fs/promises";
+import { constants as fsConstants3 } from "node:fs";
+import { link as link2, lstat as lstat3, mkdir as mkdir3, open as open3, readdir as readdir12, readFile as readFile12, rename as rename3, unlink as unlink7, writeFile as writeFile2 } from "node:fs/promises";
 var LOCK_NAME = /^[0-9a-f]{24}\.lock$/;
+var LEFTOVER_NAME = /^[0-9a-f]{24}\.lock\.\d+\.[0-9a-f]{16}(?:\.tmp|\.\d+\.broken)$/;
+var READ_NO_FOLLOW = fsConstants3.O_RDONLY | (fsConstants3.O_NOFOLLOW ?? 0) | (fsConstants3.O_NONBLOCK ?? 0);
 function sessionLockPath(lockDir, sessionId) {
   return `${lockDir}/${createHash4("sha1").update(sessionId).digest("hex").slice(0, 24)}.lock`;
 }
 async function readLock(path) {
   let fh;
   try {
-    fh = await open2(path, "r");
+    fh = await open3(path, READ_NO_FOLLOW);
+    const st = await fh.stat();
+    if (!st.isFile() || st.size > 256)
+      return;
     const text = await fh.readFile("utf8");
-    const { mtimeMs } = await fh.stat();
+    const { mtimeMs } = st;
     const [pid, token] = text.trim().split(/\s+/);
     return { text, pid: Number(pid), token: token ?? "", ageMs: Date.now() - mtimeMs };
   } catch {
@@ -11055,7 +11286,7 @@ async function breakLock(path, judged, breaker) {
     return;
   }
   if (await readFile12(moved, "utf8").catch(() => judged) !== judged)
-    await link(moved, path).catch(() => {});
+    await link2(moved, path).catch(() => {});
   await unlink7(moved).catch(() => {});
 }
 function createSessionLocks(lockDir, deps) {
@@ -11079,7 +11310,7 @@ function createSessionLocks(lockDir, deps) {
   async function refresh(path) {
     let fh;
     try {
-      fh = await open2(path, "r");
+      fh = await open3(path, READ_NO_FOLLOW);
       if ((await fh.readFile("utf8")).trim().split(/\s+/)[1] !== token)
         return false;
       const now = new Date;
@@ -11103,7 +11334,7 @@ function createSessionLocks(lockDir, deps) {
       const tmp = `${path}.${process.pid}.${token}.tmp`;
       try {
         await writeFile2(tmp, `${process.pid} ${token}`, { mode: 384 });
-        await link(tmp, path);
+        await link2(tmp, path);
         held.add(sessionId);
         foreign.delete(path);
         return true;
@@ -11159,8 +11390,8 @@ function createSessionLocks(lockDir, deps) {
           live.add(path);
         else
           await breakLock(path, lock.text, `${token}.${breaks++}`);
-      } else {
-        const st = await stat8(path).catch(() => {
+      } else if (LEFTOVER_NAME.test(name)) {
+        const st = await lstat3(path).catch(() => {
           return;
         });
         if (st && Date.now() - st.mtimeMs > OUTBOX_TMP_MAX_MS)
@@ -11178,6 +11409,7 @@ function createSessionLocks(lockDir, deps) {
 }
 
 // src/core/courier.ts
+var KNOWN_FALLBACKS = new Set(FALLBACK_REASONS);
 function isImportant(f) {
   return f.op !== "update" || f.prio === 1;
 }
@@ -11201,7 +11433,9 @@ function planOutbox(input) {
   for (const entry of input.entries) {
     const age = now - entry.writtenAt;
     if (!entry.frame) {
-      if (age > OUTBOX_UNKNOWN_MAX_MS)
+      if (entry.malformed)
+        drop.push({ entry, reason: "malformed" });
+      else if (age > OUTBOX_UNKNOWN_MAX_MS)
         drop.push({ entry, reason: "unknown" });
       continue;
     }
@@ -11300,6 +11534,8 @@ function createCourier(deps = {}) {
   let rescan = false;
   let scheduled = false;
   let stopped = false;
+  let stopping = null;
+  let fallbackReads = 0;
   let watcher = null;
   let stats = freshStats();
   let statsSince = clock();
@@ -11337,7 +11573,22 @@ function createCourier(deps = {}) {
     }
   };
   const unlinkQuiet = (name) => unlink8(`${paths.outboxDir}/${name}`).catch(() => {});
+  let untrustedTraced = false;
+  let malformedTraced = false;
+  const dirTrusted = async () => {
+    const problem = await outboxDirProblem(deps);
+    if (problem !== undefined && !untrustedTraced) {
+      untrustedTraced = true;
+      trace({ event: "outbox-untrusted", problem });
+    }
+    return problem === undefined;
+  };
   async function scanOnce() {
+    if (!await dirTrusted()) {
+      waiting = new Map;
+      heldCount = 0;
+      return;
+    }
     await locks.survey();
     let names;
     try {
@@ -11369,13 +11620,14 @@ function createCourier(deps = {}) {
         const parsed = parseOutboxName(name);
         if (!parsed)
           continue;
-        let frame = null;
+        let checked;
         try {
-          frame = parseOutboxFrame(await readFile13(`${paths.outboxDir}/${name}`, "utf8"));
+          checked = checkOutboxFrame(await readOutboxFrameText(`${paths.outboxDir}/${name}`));
         } catch {
           continue;
         }
-        entry = { name, writtenAt: parsed.writtenAt, held: parsed.held, frame };
+        const frame = typeof checked === "object" ? checked : null;
+        entry = { name, writtenAt: parsed.writtenAt, held: parsed.held, frame, ...checked === "malformed" ? { malformed: true } : {} };
         if (frame)
           cache.set(name, entry);
         if (frame && !parsed.held)
@@ -11402,6 +11654,10 @@ function createCourier(deps = {}) {
         stats.merged++;
       else
         stats.dropped[reason] = (stats.dropped[reason] ?? 0) + 1;
+      if (reason === "malformed" && !malformedTraced) {
+        malformedTraced = true;
+        trace({ event: "outbox-malformed", name: entry.name });
+      }
       const f = entry.frame;
       if (f && f.op !== "done" && f.op !== "end" && (reason === "expired" || reason === "pairing")) {
         await markUpdatePendingAt(paths.sessionsDir, f.sessionId, typeof f.body.blob === "string" ? f.body.blob : undefined);
@@ -11440,7 +11696,7 @@ function createCourier(deps = {}) {
         return;
       }
       try {
-        await stat9(`${paths.outboxDir}/${entry.name}`);
+        await stat8(`${paths.outboxDir}/${entry.name}`);
       } catch {
         cache.delete(entry.name);
         await sessionDone();
@@ -11481,32 +11737,43 @@ function createCourier(deps = {}) {
   }
   async function readFallbacks() {
     const counts = {};
-    const taken = `${paths.fallbacks}.${process.pid}.reading`;
-    let raw = "";
-    try {
-      await rename4(paths.fallbacks, taken);
-      raw = await readFile13(taken, "utf8");
-    } catch {
+    if (!await dirTrusted())
       return counts;
-    } finally {
-      await unlink8(taken).catch(() => {});
+    const take = () => `${paths.fallbacks}.${process.pid}.reading.${fallbackReads++}`;
+    const taken = [];
+    const mine = take();
+    if (await rename4(paths.fallbacks, mine).then(() => true, () => false))
+      taken.push(mine);
+    const dir = dirname3(paths.fallbacks);
+    const stale = new RegExp(`^${basename8(paths.fallbacks)}\\.(\\d+)\\.reading`);
+    for (const name of await readdir13(dir).catch(() => [])) {
+      const pid = Number(stale.exec(name)?.[1] ?? 0);
+      if (pid <= 0 || pid === process.pid || pidAlive(pid))
+        continue;
+      const claimed = take();
+      if (await rename4(join5(dir, name), claimed).then(() => true, () => false))
+        taken.push(claimed);
     }
-    for (const line of raw.split(`
+    for (const path of taken) {
+      const raw = await readFileNoFollow(path, FALLBACK_LOG_MAX_BYTES).catch(() => "");
+      await unlink8(path).catch(() => {});
+      for (const line of raw.split(`
 `)) {
-      const reason = line.trim();
-      if (reason.length > 0)
-        counts[reason] = (counts[reason] ?? 0) + 1;
+        const reason = line.trim();
+        if (KNOWN_FALLBACKS.has(reason))
+          counts[reason] = (counts[reason] ?? 0) + 1;
+      }
     }
     return counts;
   }
   function maybeEmitStats(now, force = false) {
     if (!force && now - statsSince < statsEveryMs)
-      return;
+      return Promise.resolve();
     const s = stats;
     const since = statsSince;
     stats = freshStats();
     statsSince = now;
-    track((async () => {
+    return track((async () => {
       const fallbacks = await readFallbacks();
       const traffic = s.seen + s.sent + s.failed + s.merged + Object.keys(s.dropped).length + Object.keys(fallbacks).length;
       if (traffic === 0)
@@ -11548,6 +11815,8 @@ function createCourier(deps = {}) {
     return scanning;
   }
   async function dropAll() {
+    if (!await dirTrusted())
+      return;
     let names = [];
     try {
       names = await readdir13(paths.outboxDir);
@@ -11565,7 +11834,8 @@ function createCourier(deps = {}) {
   }
   return {
     async start() {
-      await mkdir4(paths.outboxDir, { recursive: true, mode: 448 }).catch(() => {});
+      if (await dirTrusted())
+        await mkdir4(paths.outboxDir, { recursive: true, mode: 448 }).catch(() => {});
       ensureWatching();
       await scan();
     },
@@ -11598,14 +11868,15 @@ function createCourier(deps = {}) {
       }
     },
     stop() {
-      if (stopped)
-        return;
-      maybeEmitStats(clock(), true);
+      if (stopping)
+        return stopping;
+      stopping = maybeEmitStats(clock(), true).catch(() => {});
       stopped = true;
       try {
         watcher?.close();
       } catch {}
       watcher = null;
+      return stopping;
     }
   };
 }
@@ -11905,7 +12176,7 @@ function resolveCodexTuiOwner(record, candidates, alive = pidAlive) {
   const command = record.origin?.ppid_command;
   if (typeof command === "string") {
     const tokens = command.trim().split(/\s+/);
-    if (basename8(tokens[0] ?? "") === "codex" && tokens[1] !== "app-server" && !tokens.slice(1).includes("exec") && typeof record.pid === "number" && alive(record.pid)) {
+    if (basename9(tokens[0] ?? "") === "codex" && tokens[1] !== "app-server" && !tokens.slice(1).includes("exec") && typeof record.pid === "number" && alive(record.pid)) {
       return record.pid;
     }
   }
@@ -12617,7 +12888,7 @@ async function readAllRecordEntries() {
       if (!f.endsWith(".json"))
         continue;
       try {
-        out.push({ sessionId: basename8(f, ".json"), rec: JSON.parse(await readFile14(`${SESSIONS_DIR}/${f}`, "utf8")) });
+        out.push({ sessionId: basename9(f, ".json"), rec: JSON.parse(await readFile14(`${SESSIONS_DIR}/${f}`, "utf8")) });
       } catch {}
     }
     return out;
@@ -12723,7 +12994,7 @@ async function discoverLiveSessions(config, deps = {}) {
   }
 }
 function recordAgent(record) {
-  return record.agent ?? "claude";
+  return agentKindOf(record.agent);
 }
 function provisionalsCoveredByReal(entries, adapters = allAdapters) {
   const discoveryCapable = new Set(adapters.filter((a) => typeof a.discoverLive === "function").map((a) => a.kind));
@@ -12775,7 +13046,7 @@ function devinDbMtimeMs() {
   let m = 0;
   for (const p of [db, `${db}-wal`]) {
     try {
-      m = Math.max(m, statSync5(p).mtimeMs);
+      m = Math.max(m, statSync4(p).mtimeMs);
     } catch {}
   }
   return m;
@@ -12953,7 +13224,7 @@ var CLAUDE_AWAITING_PROMPT_REAP_MS = 20000;
 var CLAUDE_IDLE_REAP_MAX_ATTEMPTS = 5;
 function transcriptMtimeMsDefault(path) {
   try {
-    return statSync5(path).mtimeMs;
+    return statSync4(path).mtimeMs;
   } catch {
     return;
   }
@@ -13018,7 +13289,7 @@ async function antigravitySettleTick(config, deps = {}) {
     if (record.lastEvent !== "working" && record.lastEvent !== "sessionStart")
       continue;
     active++;
-    await (deps.reap ?? correctIdleClaude)(config, path, basename8(file, ".json"), record, (deps.now ?? Date.now)()).catch(() => "uncorrected");
+    await (deps.reap ?? correctIdleClaude)(config, path, basename9(file, ".json"), record, (deps.now ?? Date.now)()).catch(() => "uncorrected");
   }
   return active;
 }
@@ -13086,7 +13357,7 @@ async function correctIdleOnce(config, path, sessionId, record, now, deps) {
       const transcript = record.transcript;
       const active = deps.codexTurnActive ?? (async (_pid, path) => {
         const tail = await readSuffix(path, 8 * 1024);
-        return codexTurnActiveFromTail(tail, Date.now() - statSync5(path).mtimeMs);
+        return codexTurnActiveFromTail(tail, Date.now() - statSync4(path).mtimeMs);
       });
       try {
         if (await active(tuiPid, transcript))
@@ -13158,6 +13429,16 @@ function shouldPendingDoneCheck(record) {
 var activeCourier;
 function courierOwns(sessionId) {
   return activeCourier?.owns(sessionId) ?? false;
+}
+var COURIER_STOP_CAP_MS = 1000;
+async function shutdownCourier(courier = activeCourier) {
+  if (!courier)
+    return;
+  let cap;
+  await Promise.race([courier.stop(), new Promise((r) => {
+    cap = setTimeout(r, COURIER_STOP_CAP_MS);
+  })]);
+  clearTimeout(cap);
 }
 async function correctPendingDone(config, path, sessionId, record, now, deps = {}) {
   const post = deps.post ?? ((body, detail) => postEvent(config, body, { timeoutMs: PENDING_DONE_POST_TIMEOUT_MS, detail }));
@@ -13619,7 +13900,7 @@ async function pruneStaleDecisionHolds(files, deps = {}) {
   for (const file of files) {
     if (!file.endsWith(DECISION_HOLD_SUFFIX))
       continue;
-    const sessionId = basename8(file, DECISION_HOLD_SUFFIX);
+    const sessionId = basename9(file, DECISION_HOLD_SUFFIX);
     if (sessionId.length === 0)
       continue;
     let hold = null;
@@ -13669,7 +13950,7 @@ async function sweep(config, deps = {}) {
     if (!file.endsWith(".json"))
       continue;
     const path = `${SESSIONS_DIR}/${file}`;
-    const sessionId = basename8(file, ".json");
+    const sessionId = basename9(file, ".json");
     let record = null;
     try {
       record = JSON.parse(await readFile14(path, "utf8"));
@@ -13864,12 +14145,12 @@ async function sweep(config, deps = {}) {
     greetedPairingId = config.pairingId;
   return { revoked: false, remaining, delivered };
 }
-async function goneStrikeShouldTeardown(goneStrikesPath) {
-  return await recordGoneStrike(goneStrikesPath) >= GONE_STRIKE_LIMIT;
+async function goneStrikeShouldTeardown(pairingId, goneStrikesPath) {
+  return await recordGoneStrike(pairingId, goneStrikesPath) >= GONE_STRIKE_LIMIT;
 }
-async function settleGoneStrikes(gone, delivered, paths = {}) {
-  if (gone)
-    return await goneStrikeShouldTeardown(paths.goneStrikesPath) ? "teardown" : "retry";
+async function settleGoneStrikes(goneFor, delivered, paths = {}) {
+  if (goneFor !== null)
+    return await goneStrikeShouldTeardown(goneFor, paths.goneStrikesPath) ? "teardown" : "retry";
   if (delivered && !await isFreeMode(Date.now(), paths.freeModePath))
     await resetGoneStrikes(paths.goneStrikesPath);
   return "ok";
@@ -14059,7 +14340,7 @@ function createBridgeSupervisor(deps = {}) {
 async function claimSingleInstance() {
   const build = watchdogBuildStamp();
   try {
-    const holder = parseWatchdogPidfile(readFileSync4(WATCHDOG_PID_PATH, "utf8"));
+    const holder = parseWatchdogPidfile(readFileSync3(WATCHDOG_PID_PATH, "utf8"));
     if (holder && holder.pid !== process.pid && watchdogHolderIsLive(holder.pid) && (holder.version === PLUGIN_VERSION && !watchdogBuildDiffers(holder.build, build) || holder.version !== undefined && watchdogVersionOutranks(holder.version, PLUGIN_VERSION))) {
       return false;
     }
@@ -14070,7 +14351,7 @@ async function claimSingleInstance() {
 function isRightfulWatchdogOwner(deps = {}) {
   try {
     const pidPath = deps.pidPath ?? WATCHDOG_PID_PATH;
-    const holder = parseWatchdogPidfile((deps.readPidfile ?? (() => readFileSync4(pidPath, "utf8")))());
+    const holder = parseWatchdogPidfile((deps.readPidfile ?? (() => readFileSync3(pidPath, "utf8")))());
     return holder?.pid === (deps.pid ?? process.pid) && holder.version === (deps.version ?? PLUGIN_VERSION);
   } catch {
     return false;
@@ -14090,7 +14371,7 @@ function successorHoldsPidfile(deps = {}) {
 }
 function releaseSingleInstance() {
   try {
-    const holder = parseWatchdogPidfile(readFileSync4(WATCHDOG_PID_PATH, "utf8"));
+    const holder = parseWatchdogPidfile(readFileSync3(WATCHDOG_PID_PATH, "utf8"));
     if (holder && holder.pid === process.pid)
       unlinkSync(WATCHDOG_PID_PATH);
   } catch {}
@@ -14168,11 +14449,11 @@ async function run() {
   }, ANTIGRAVITY_SETTLE_TICK_MS);
   settleTimer.unref?.();
   const stopActivity = off.has("activity") ? () => {} : startActivityLoop();
-  let presenceGone = false;
+  let presenceGoneFor = null;
   const stopPresence = off.has("presence") ? async () => {} : startPresenceLoop({
-    onResult: async (r) => {
+    onResult: async (r, pairingId) => {
       if (r === "gone")
-        presenceGone = true;
+        presenceGoneFor = pairingId;
       else if (r !== null)
         await resetGoneStrikes();
     }
@@ -14206,14 +14487,14 @@ async function run() {
       });
       if (config)
         await enqueueDrainCommands(config);
-      const strikes = await settleGoneStrikes(result.revoked || presenceGone, !result.revoked && result.delivered);
-      presenceGone = false;
-      if (strikes === "teardown") {
-        await removeRevokedConfig();
+      const goneFor = result.revoked && config ? config.pairingId : presenceGoneFor;
+      const strikes = await settleGoneStrikes(goneFor, !result.revoked && result.delivered);
+      presenceGoneFor = null;
+      if (strikes === "teardown" && goneFor !== null && await removeRevokedConfig(goneFor)) {
         await courier.dropAll();
         return;
       }
-      if (strikes === "retry" || result.revoked) {
+      if (strikes !== "ok" || result.revoked) {
         if (!await pauseOrStop())
           return;
         continue;
@@ -14261,13 +14542,14 @@ async function run() {
     stopActivity();
     const presenceStopped = stopPresence(() => idleExit && !successorHoldsPidfile());
     shutdown();
+    const courierStopped = shutdownCourier(courier);
     activeBridgeShutdown = undefined;
     activeCodexInterrupt = undefined;
     activeLanShutdown = undefined;
     activeLanListener = undefined;
     activeCourier = undefined;
     releaseSingleInstance();
-    await presenceStopped;
+    await Promise.all([presenceStopped, courierStopped]);
   }
 }
 if (__require.main == __require.module) {
@@ -14282,8 +14564,7 @@ if (__require.main == __require.module) {
     try {
       activeLanShutdown?.();
     } catch {}
-    const exitTimer = setTimeout(() => process.exit(0), 250);
-    exitTimer.unref?.();
+    Promise.all([shutdownCourier(), new Promise((r) => setTimeout(r, 250))]).then(() => process.exit(0));
   };
   process.on("SIGTERM", onTerminate);
   process.on("SIGINT", onTerminate);
@@ -14300,6 +14581,7 @@ export {
   CODEX_TUI_SESSION_START_SKEW_MS,
   COMMAND_FUTURE_SKEW_MS,
   COMMAND_TTL_MS,
+  COURIER_STOP_CAP_MS,
   DEVIN_REJECT_SETTLE_S,
   IDLE_GRACE_MS,
   LAN_ANSWER_ECHO_DELAY_MS,
@@ -14401,6 +14683,7 @@ export {
   shouldRepairTitle,
   shouldReseal,
   shouldWaitingHeartbeat,
+  shutdownCourier,
   successorHoldsPidfile,
   tailShowsInterrupt,
   titleRepairedRecord,

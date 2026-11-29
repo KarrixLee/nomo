@@ -2,19 +2,21 @@
 // takes, the frame file, the monotonic envelope ts, and who holds the watchdog pidfile. Every test runs
 // against its own temp state dir; nothing touches ~/.config/cc-status or a real relay.
 
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 import {
-  deliverHookFrame, helperCanDrain, hookEventHeaders, nextEnvelopeTs, OUTBOX_MAX_FILES, OUTBOX_STUCK_MS, outboxPaths,
-  outboxStatus, parseOutboxFrame, parseOutboxName, sendHookFrame, writeOutboxFrame,
+  checkOutboxFrame, deliverHookFrame, helperCanDrain, hookEventHeaders, nextEnvelopeTs, noteFallback, OUTBOX_MAX_FILES, OUTBOX_STUCK_MS, outboxDirProblem,
+  OUTBOX_FRAME_MAX_BYTES, outboxPaths, outboxStatus, parseOutboxFrame, parseOutboxName, sendHookFrame, writeOutboxFrame,
 } from "./outbox";
 import type { HookFrame, OutboxEnv, OutboxFrame } from "./outbox";
-import { Config, PLUGIN_VERSION, SessionRecord } from "./shared";
+import { Config, PLUGIN_VERSION, removeRevokedConfig, SessionRecord } from "./shared";
 
 const CONFIG: Config = { url: "https://relay.test", pairingId: "pair-1", pcSecret: "secret-1", e2eKey: new Uint8Array(32).fill(3) };
 const SID = "11111111-2222-4333-8444-555555555555";
+/** One gone strike already on the books for CONFIG's pairing (the strike file's format). */
+const STRIKE_1 = JSON.stringify({ pairingId: CONFIG.pairingId, n: 1 });
 
 const dirs: string[] = [];
 afterEach(async () => { await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true }))); });
@@ -56,7 +58,7 @@ const timeoutError = (): Error => { const e = new Error("timed out"); e.name = "
 describe("deliverHookFrame — the hook's bookkeeping, shared by the direct path and the courier", () => {
   test("2xx: last-send written, gone strikes reset, a done confirmed, the free-mode marker cleared", async () => {
     const r = await rig();
-    await writeFile(r.paths.goneStrikes, "1");
+    await writeFile(r.paths.goneStrikes, STRIKE_1);
     await writeFile(r.paths.freeMode, String(Date.now() - 20 * 60_000)); // expired: sending allowed, marker still there
     await r.writeRecord({ op: "done", lastEvent: "done", sentDone: true, donePending: true, blob: "blob-done-0" });
     const result = await deliverHookFrame(CONFIG, frameOf(envelope("done")), { timeoutMs: 2000, by: "courier", queuedMs: 7 }, r.env);
@@ -71,9 +73,9 @@ describe("deliverHookFrame — the hook's bookkeeping, shared by the direct path
 
   test("404 then 404: one strike, then the local pairing is torn down", async () => {
     const r = await rig(async () => new Response("{}", { status: 404 }));
-    await writeFile(r.paths.config, JSON.stringify({ any: "config" }));
+    await writeFile(r.paths.config, JSON.stringify({ pairingId: CONFIG.pairingId }));
     expect((await deliverHookFrame(CONFIG, frameOf(envelope("update")), { timeoutMs: 2000, by: "courier" }, r.env)).outcome).toBe("gone");
-    expect(await readFile(r.paths.goneStrikes, "utf8")).toBe("1");
+    expect(JSON.parse(await readFile(r.paths.goneStrikes, "utf8"))).toEqual({ pairingId: CONFIG.pairingId, n: 1 });
     expect(await r.exists(r.paths.config)).toBe(true);
     r.setAnswer(async () => new Response("{}", { status: 410 }));
     expect((await deliverHookFrame(CONFIG, frameOf(envelope("update")), { timeoutMs: 2000, by: "courier" }, r.env)).outcome).toBe("teardown");
@@ -192,8 +194,8 @@ describe("deliverHookFrame — the hook's bookkeeping, shared by the direct path
     try {
       for (const agent of ["cursor", "devin", "antigravity", "claude"] as const) {
         const r = await rig(async () => new Response("{}", { status: 404 }));
-        await writeFile(r.paths.goneStrikes, "1");
-        await writeFile(r.paths.config, "{}");
+        await writeFile(r.paths.goneStrikes, STRIKE_1);
+        await writeFile(r.paths.config, JSON.stringify({ pairingId: CONFIG.pairingId }));
         expect(await sendHookFrame(CONFIG, envelope("update"), { agent, event: "x" }, r.env)).toBe("teardown");
         expect(await r.exists(r.paths.config)).toBe(false); // the teardown itself still happens
       }
@@ -201,6 +203,88 @@ describe("deliverHookFrame — the hook's bookkeeping, shared by the direct path
       process.stderr.write = original;
     }
     expect(written.filter((w) => w.includes("pairing gone"))).toHaveLength(1); // claude's only
+  });
+});
+
+// NOM-241: a gone strike belongs to the pairing whose request drew it. The unlocked strike write can land
+// AFTER a teardown (the helper's in-flight POST 404ing once the courier's 404s already removed the
+// pairing); that late strike must never count toward the next pairing, or its first transient 404 would
+// tear a healthy, fresh pairing down. Each case re-pairs by writing a new config straight to disk — no
+// completion-time cleanup — so the strike file's own pairing stamp is what is under test.
+describe("gone strikes never outlive their pairing (NOM-241)", () => {
+  const CONFIG_B: Config = { ...CONFIG, pairingId: "pair-2", pcSecret: "secret-2" };
+  const gone = async () => new Response("{}", { status: 404 });
+  const deliver = (r: Awaited<ReturnType<typeof rig>>, config: Config) =>
+    deliverHookFrame(config, frameOf(envelope("update")), { timeoutMs: 2000, by: "courier" }, r.env);
+  const repair = (r: Awaited<ReturnType<typeof rig>>, config: Config) =>
+    writeFile(r.paths.config, JSON.stringify({ url: config.url, pairingId: config.pairingId, pcSecret: config.pcSecret, e2eKeyB64: "x" }));
+
+  test("teardown, a late 404 of the old pairing, re-pair, then ONE 404 → the new pairing survives", async () => {
+    const r = await rig(gone);
+    await repair(r, CONFIG);
+    expect((await deliver(r, CONFIG)).outcome).toBe("gone");
+    expect((await deliver(r, CONFIG)).outcome).toBe("teardown");
+    expect(await r.exists(r.paths.config)).toBe(false);
+    expect((await deliver(r, CONFIG)).outcome).toBe("gone"); // the late in-flight 404, written after teardown
+    await repair(r, CONFIG_B);
+    expect((await deliver(r, CONFIG_B)).outcome).toBe("gone"); // strike 1 of pairing B, not strike 2
+    expect(await r.exists(r.paths.config)).toBe(true);
+    expect((await deliver(r, CONFIG_B)).outcome).toBe("teardown"); // a real revoke still takes two
+  });
+
+  test("a strike recorded while unpaired is ignored by the pairing made next", async () => {
+    const r = await rig(gone);
+    await rm(r.paths.config);
+    await deliver(r, CONFIG); // an old pairing's answer arriving with no config on disk
+    await repair(r, CONFIG_B);
+    expect((await deliver(r, CONFIG_B)).outcome).toBe("gone");
+    expect(await r.exists(r.paths.config)).toBe(true);
+  });
+
+  test("a strike file from pairing A doesn't count toward pairing B", async () => {
+    const r = await rig(gone);
+    await repair(r, CONFIG);
+    expect((await deliver(r, CONFIG)).outcome).toBe("gone"); // A: strike 1, file stays
+    await repair(r, CONFIG_B); // re-paired over A without a teardown
+    expect((await deliver(r, CONFIG_B)).outcome).toBe("gone");
+    expect(await r.exists(r.paths.config)).toBe(true);
+    // A pre-2.5.4 bare count is no pairing's strike either.
+    await writeFile(r.paths.goneStrikes, "1");
+    expect((await deliver(r, CONFIG_B)).outcome).toBe("gone");
+    expect(await r.exists(r.paths.config)).toBe(true);
+  });
+
+  test("strike 2 for pairing A arriving after pairing B's config was written → B's config survives", async () => {
+    const r = await rig(gone);
+    await repair(r, CONFIG);
+    expect((await deliver(r, CONFIG)).outcome).toBe("gone"); // A: strike 1
+    await repair(r, CONFIG_B); // the re-pair lands before A's next answer (strike file not yet cleared)
+    await writeFile(r.paths.freeMode, String(Date.now() - 20 * 60_000)); // B's tier marker (expired, so sends still go)
+    expect((await deliver(r, CONFIG)).outcome).toBe("gone"); // A's strike 2: no teardown of B
+    expect(JSON.parse(await readFile(r.paths.config, "utf8")).pairingId).toBe("pair-2");
+    expect(await r.exists(r.paths.freeMode)).toBe(true);
+    expect((await readdir(r.dir)).filter((n) => n.endsWith(".tmp"))).toEqual([]); // the claimed copy is gone
+  });
+
+  test("removeRevokedConfig deletes only the named pairing's config and file set", async () => {
+    const r = await rig();
+    await repair(r, CONFIG_B);
+    for (const f of [r.paths.lastSend, r.paths.goneStrikes, r.paths.freeMode]) await writeFile(f, String(Date.now()));
+    const args = [r.paths.config, r.paths.lastSend, r.paths.goneStrikes, r.paths.freeMode] as const;
+    expect(await removeRevokedConfig(CONFIG.pairingId, ...args)).toBe(false); // not A's config: untouched
+    for (const f of [r.paths.config, r.paths.lastSend, r.paths.goneStrikes, r.paths.freeMode]) expect(await r.exists(f)).toBe(true);
+    expect((await stat(r.paths.config)).mode & 0o777).toBe(0o644 & ~process.umask()); // restored, same file
+    expect(await removeRevokedConfig(CONFIG_B.pairingId, ...args)).toBe(true);
+    for (const f of [r.paths.config, r.paths.lastSend, r.paths.goneStrikes, r.paths.freeMode]) expect(await r.exists(f)).toBe(false);
+    expect(await removeRevokedConfig(CONFIG_B.pairingId, ...args)).toBe(false); // nothing left to remove
+    expect((await readdir(r.dir)).filter((n) => n.endsWith(".tmp"))).toEqual([]);
+  });
+
+  test("the strike file is 0600 and names its pairing", async () => {
+    const r = await rig(gone);
+    await deliver(r, CONFIG_B);
+    expect(JSON.parse(await readFile(r.paths.goneStrikes, "utf8"))).toEqual({ pairingId: "pair-2", n: 1 });
+    expect((await stat(r.paths.goneStrikes)).mode & 0o777).toBe(0o600);
   });
 });
 
@@ -305,10 +389,60 @@ describe("sendHookFrame: the outbox, or the fallback to a direct upload", () => 
     expect((await readFile(r.paths.fallbacks, "utf8")).trim()).toBe("full");
   });
 
+  test("the fallback log is appended never through a link", async () => {
+    const r = await rig();
+    const target = `${r.dir}-target`;
+    dirs.push(target);
+    await writeFile(target, "someone else's file\n");
+    await symlink(target, r.paths.fallbacks);
+    expect(await sendHookFrame(CONFIG, envelope("update"), { agent: "claude", event: "x", helper: { confirmed: false } }, r.env)).toBe("delivered");
+    expect(await readFile(target, "utf8")).toBe("someone else's file\n");
+    noteFallback("stuck", r.env);
+    expect(await readFile(target, "utf8")).toBe("someone else's file\n");
+  });
+
+  test("a state dir another user owns, or one reached through a link: no outbox file, no fallback line, a direct upload", async () => {
+    const r = await rig();
+    const foreign = { ...r.env, uid: (process.getuid?.() ?? 0) + 1 };
+    expect(await sendHookFrame(CONFIG, envelope("update"), { agent: "claude", event: "x", helper: live }, foreign)).toBe("delivered");
+    expect(r.calls).toHaveLength(1);
+    expect(await r.exists(r.paths.outboxDir)).toBe(false);
+    expect(await r.exists(r.paths.fallbacks)).toBe(false);
+
+    const link = `${r.dir}-link`;
+    dirs.push(link);
+    await symlink(r.dir, link);
+    expect(await sendHookFrame(CONFIG, envelope("update"), { agent: "claude", event: "x", helper: live }, { ...r.env, dir: link })).toBe("delivered");
+    expect(await r.exists(r.paths.outboxDir)).toBe(false);
+
+    await mkdir(`${r.dir}-elsewhere`);
+    dirs.push(`${r.dir}-elsewhere`);
+    await symlink(`${r.dir}-elsewhere`, r.paths.outboxDir);
+    expect(await sendHookFrame(CONFIG, envelope("update"), { agent: "claude", event: "x", helper: live }, r.env)).toBe("delivered");
+    expect(await readdir(`${r.dir}-elsewhere`)).toEqual([]);
+    expect(r.calls).toHaveLength(3);
+    expect(await r.exists(r.paths.fallbacks)).toBe(false);
+  });
+
+  test("outboxDirProblem names what is wrong, and nothing for our own dir", async () => {
+    const r = await rig();
+    expect(await outboxDirProblem(r.env)).toBeUndefined(); // outbox/ and outbox-locks/ may be absent
+    expect(await outboxDirProblem({ ...r.env, uid: (process.getuid?.() ?? 0) + 1 })).toBe("state:owner");
+    expect(await outboxDirProblem({ ...r.env, dir: join(r.dir, "missing") })).toBe("state:unreadable");
+    await writeFile(r.paths.lockDir, "a file");
+    expect(await outboxDirProblem(r.env)).toBe("locks:not-dir");
+  });
+
   test("the outbox write fails → direct upload", async () => {
     const r = await rig();
-    await writeFile(r.paths.outboxDir, "not a folder");
-    expect(await sendHookFrame(CONFIG, envelope("update"), { agent: "claude", event: "x", helper: live }, r.env)).toBe("delivered");
+    // Our own folder (so the outbox may be used), but not writable. (A FILE in its place is not "ours":
+    // outboxDirProblem refuses it before any write is tried.)
+    await mkdir(r.paths.outboxDir, { mode: 0o500 });
+    try {
+      expect(await sendHookFrame(CONFIG, envelope("update"), { agent: "claude", event: "x", helper: live }, r.env)).toBe("delivered");
+    } finally {
+      await chmod(r.paths.outboxDir, 0o700);
+    }
     expect(r.calls).toHaveLength(1);
     expect((await readFile(r.paths.fallbacks, "utf8")).trim()).toBe("write-failed");
   });
@@ -351,6 +485,28 @@ describe("frame + status helpers", () => {
     expect(parseOutboxFrame(JSON.stringify({ ...good, body: { ...good.body, sessionId: "other" } }))).toBeNull();
     expect(parseOutboxFrame(JSON.stringify({ ...good, body: { ...good.body, ts: "x" } }))).toBeNull();
     expect(parseOutboxFrame("{half")).toBeNull();
+  });
+
+  test("checkOutboxFrame: a frame claiming this format but wrong is MALFORMED (dropped at once); another format or half-written is left alone", () => {
+    const good: OutboxFrame = { v: 1, sessionId: SID, op: "update", prio: 0, pairingId: "p", agent: "claude", event: "e", version: "2.5.4", writtenAt: 1, body: envelope("update", 1, { startedAt: 5, attentionKind: "userInput" }) };
+    expect(checkOutboxFrame(JSON.stringify(good))).toEqual(good);
+    expect(checkOutboxFrame(JSON.stringify({ ...good, version: "0.0.0-dev+abc_1" }))).not.toBe("malformed");
+    expect(checkOutboxFrame(JSON.stringify({ ...good, body: { v: 2, sessionId: SID, op: "update", prio: 0, ts: 1 } }))).not.toBe("malformed"); // the `/clear` retire's shape
+    const bad: [string, unknown][] = [
+      ["an extra body key", { ...good, body: { ...good.body, pcSecret: "x" } }],
+      ["a body that is an array", { ...good, body: [] }],
+      ["blob not a string", { ...good, body: { ...good.body, blob: 1 } }],
+      ["startedAt not a number", { ...good, body: { ...good.body, startedAt: "soon" } }],
+      ["a header-breaking version", { ...good, version: "2.5.4\r\nx-cc-role: watchdog" }],
+      ["an empty version", { ...good, version: "" }],
+      ["a 65-char version", { ...good, version: "1".repeat(65) }],
+      ["no version", { ...good, version: undefined }],
+      ["a bad op", { ...good, op: "bogus" }],
+      ["oversized", { ...good, event: "e", pad: "x".repeat(OUTBOX_FRAME_MAX_BYTES) }],
+    ];
+    for (const [label, f] of bad) expect([label, checkOutboxFrame(JSON.stringify(f))]).toEqual([label, "malformed"]);
+    expect(checkOutboxFrame(JSON.stringify({ ...good, v: 2, body: { anything: true } }))).toBeNull(); // a newer helper's
+    expect(checkOutboxFrame("{half")).toBeNull();
   });
 
   test("names: plain, held, and everything else", () => {

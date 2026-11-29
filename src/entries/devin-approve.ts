@@ -5,7 +5,7 @@
 // including its own hard cap. All logic: core/devin-approval.ts. PORTABILITY: bun AND node >= 18.
 
 import { devinPluginStandsDown } from "../core/devin";
-import { DEVIN_ENTRY_CAP_MS, markDevinApprovalTerminated, runDevinApproval } from "../core/devin-approval";
+import { DEVIN_ENTRY_CAP_MS, runDevinApproval } from "../core/devin-approval";
 
 /** Exit from the write's own callback: stdout is a pipe and process.exit does not wait for it (see
  *  cc-permission.ts). The timer bounds a callback that never fires. An empty line is no write at all. */
@@ -19,15 +19,10 @@ if (import.meta.main) {
   let done = false;
   const finish = (line: string) => { if (!done) { done = true; printAndExit(line); } };
   setTimeout(() => finish(""), DEVIN_ENTRY_CAP_MS).unref();
-  // A closed terminal (SIGHUP) or a polite TERM: end the hold at its next round — which withdraws the
-  // phone's card — rather than die with it still up. Bounded by a hard exit. Devin's own give-up is a
-  // SIGKILL of our parent shell instead; the hold sees that as a parent-pid change.
-  for (const sig of ["SIGTERM", "SIGHUP"] as const) {
-    process.on(sig, () => {
-      markDevinApprovalTerminated();
-      setTimeout(() => process.exit(0), 10_000).unref();
-    });
-  }
+  // NO signal handler here. A closed terminal (SIGHUP) or a polite TERM is handled by the shared hold
+  // (permission.ts's defaultTrace): it withdraws the phone's card, then this exits. A second handler
+  // here would race it (NOM-234). Devin's own give-up is a SIGKILL of our parent shell instead; the hold
+  // sees that as a parent-pid change.
   const chunks: Buffer[] = [];
   try {
     for await (const chunk of process.stdin) chunks.push(chunk as Buffer);

@@ -53,7 +53,7 @@ import { resolveOnRelay } from "../core/codex-remote-input";
 import { CODEX_PROXY_STDOUT_ENDED } from "../core/codex-proxy-transport";
 import type { CodexAppServerSocketState, DecisionHold, PlanPickerTraceDecision } from "../core/shared";
 import {
-  AgentKind, AgentKindWire, appendCodexBridgeMarker, appendFittedPlanAndDebug, atomicWrite, CC_DIR, CCOp, CCStatus, codexAppServerSocketAvailable, codexAppServerSocketState, Config, completePendingPairing, DECISION_HOLD_SUFFIX, decisionHoldFileName, formatPlanPickerDebug, formatWatchdogPidfile,
+  AgentKind, AgentKindWire, agentKindOf, appendCodexBridgeMarker, appendFittedPlanAndDebug, atomicWrite, CC_DIR, CCOp, CCStatus, codexAppServerSocketAvailable, codexAppServerSocketState, Config, completePendingPairing, DECISION_HOLD_SUFFIX, decisionHoldFileName, formatPlanPickerDebug, formatWatchdogPidfile,
   startCodexAppServerDaemon,
   forgetDevinGrants, GONE_STRIKE_LIMIT, isFreeMode, lanBlockedByFreeMode, loadConfig, applyTierFromResponse, loadPendingConfig, localApprovalsState,
   PAIR_HTML_FILE, PairPollResult, parseWatchdogPidfile, PendingConfig, pidAlive, PLUGIN_VERSION, readDecisionHoldAt, readPrefix, readWatchdogPidfile, readSuffix, recordGoneStrike, removeRevokedConfig,
@@ -2002,11 +2002,11 @@ export async function discoverLiveSessions(config: Config, deps: DiscoverDeps = 
   }
 }
 
-/** The agent a record belongs to (absent → claude, the historical default). WIRE-wide: a record this
- *  daemon rebuilds may have been written by a NEWER peer install whose agent kinds this build does not
- *  know, and that literal must reach adapterFor intact rather than be flattened to claude here. */
+/** The agent a record belongs to — agentKindOf, the same rule adapterFor applies (missing or empty →
+ *  claude). WIRE-wide: a record this daemon rebuilds may have been written by a NEWER peer install whose
+ *  agent kinds this build does not know, and that literal must reach adapterFor intact. */
 function recordAgent(record: SessionRecord): AgentKindWire {
-  return record.agent ?? "claude";
+  return agentKindOf(record.agent);
 }
 
 /** The sentinel ids of PROVISIONAL records whose pid is now also held by a REAL (non-provisional) record
@@ -2973,6 +2973,20 @@ let activeCourier: Courier | undefined;
 /** Does the live courier still have a frame of this session waiting or on its way? */
 export function courierOwns(sessionId: string): boolean {
   return activeCourier?.owns(sessionId) ?? false;
+}
+
+/** The longest an exit waits for the courier's last stats line before it goes anyway. */
+export const COURIER_STOP_CAP_MS = 1000;
+
+/** Stop the courier and wait for its final outbox-stats line (and the fallback log it reads and deletes),
+ *  at most COURIER_STOP_CAP_MS. EVERY exit path awaits this before process.exit: run()'s `finally`
+ *  (normal, idle, unpaired, teardown, ownership loss) and the SIGTERM/SIGINT handler. An unawaited stop()
+ *  lost that line and leaked `outbox-fallbacks.<pid>.reading` on every exit (NOM-233). */
+export async function shutdownCourier(courier: Courier | undefined = activeCourier): Promise<void> {
+  if (!courier) return;
+  let cap: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([courier.stop(), new Promise<void>((r) => { cap = setTimeout(r, COURIER_STOP_CAP_MS); })]);
+  clearTimeout(cap);
 }
 
 /** Injectable seams for the undelivered-done net, mirroring IdleReapDeps. `now` clocks the re-POSTed
@@ -4123,15 +4137,15 @@ async function sweep(config: Config | null, deps: SweepDeps = {}): Promise<Sweep
  *  whether to tear the local pairing down NOW. Mirrors the hook's guard exactly — same counter file,
  *  same GONE_STRIKE_LIMIT — so a single transient gone from the watchdog behaves like a transient
  *  failure (retry next cycle, no teardown) and only a genuine revoke, which 404s every POST, reaches
- *  the limit. Returns true iff the caller should call removeRevokedConfig and exit. Exported so the
+ *  the limit. Returns true iff the caller should call removeRevokedConfig (and exit if it tore down). Exported so the
  *  strike-gate decision is unit-testable without driving the whole run() loop. Path injectable for
  *  tests. */
-export async function goneStrikeShouldTeardown(goneStrikesPath?: string): Promise<boolean> {
-  return (await recordGoneStrike(goneStrikesPath)) >= GONE_STRIKE_LIMIT;
+export async function goneStrikeShouldTeardown(pairingId: string, goneStrikesPath?: string): Promise<boolean> {
+  return (await recordGoneStrike(pairingId, goneStrikesPath)) >= GONE_STRIKE_LIMIT;
 }
 
-/** One watchdog cycle's verdict on the shared gone streak. `gone`: a /cc/event POST or a presence ping
- *  answered 404/410 → a strike via goneStrikeShouldTeardown ("teardown" at the limit, else "retry"). Do
+/** One watchdog cycle's verdict on the shared gone streak. `goneFor`: a /cc/event POST or a presence ping
+ *  answered 404/410 → a strike, against the pairingId that request was sent for, via goneStrikeShouldTeardown ("teardown" at the limit, else "retry"). Do
  *  NOT tear down on the first one — a single gone can be a transient/racing delete (worker redeploy, KV
  *  eventual consistency); a genuine revoke 404s every request, so the streak reaches GONE_STRIKE_LIMIT
  *  within a couple of cycles. Otherwise a delivered sweep proves the pairing alive and clears any stray
@@ -4139,9 +4153,9 @@ export async function goneStrikeShouldTeardown(goneStrikesPath?: string): Promis
  *  resetting on it would wipe every strike presence records, and a revoked free pairing would never
  *  tear down. Paths injectable for tests. */
 export async function settleGoneStrikes(
-  gone: boolean, delivered: boolean, paths: { goneStrikesPath?: string; freeModePath?: string } = {},
+  goneFor: string | null, delivered: boolean, paths: { goneStrikesPath?: string; freeModePath?: string } = {},
 ): Promise<"teardown" | "retry" | "ok"> {
-  if (gone) return (await goneStrikeShouldTeardown(paths.goneStrikesPath)) ? "teardown" : "retry";
+  if (goneFor !== null) return (await goneStrikeShouldTeardown(goneFor, paths.goneStrikesPath)) ? "teardown" : "retry";
   if (delivered && !(await isFreeMode(Date.now(), paths.freeModePath))) await resetGoneStrikes(paths.goneStrikesPath);
   return "ok";
 }
@@ -4690,7 +4704,7 @@ async function run(): Promise<void> {
   const shutdown = (): void => {
     bridges.shutdown();
     stopLan();
-    courier.stop(); // an ownerless daemon must not keep sending: a successor's courier owns the outbox
+    void courier.stop(); // an ownerless daemon must not keep sending; `finally` awaits its last stats line
   };
   activeLanShutdown = stopLan;
   // The Antigravity settle tick, between sweeps (see ANTIGRAVITY_SETTLE_TICK_MS). Skips a tick while the
@@ -4711,10 +4725,10 @@ async function run(): Promise<void> {
   // pairing to Pro). Its answer also feeds the gone-strike streak: a free pairing sends no events, so
   // presence is the only request that can learn the phone revoked it (a 404/410 counts as a strike, any
   // tier answer proves the pairing alive).
-  let presenceGone = false;
+  let presenceGoneFor: string | null = null; // the pairing the gone presence ping was sent for
   const stopPresence = off.has("presence") ? async () => {} : startPresenceLoop({
-    onResult: async (r) => {
-      if (r === "gone") presenceGone = true;
+    onResult: async (r, pairingId) => {
+      if (r === "gone") presenceGoneFor = pairingId;
       else if (r !== null) await resetGoneStrikes();
     },
   });
@@ -4774,19 +4788,20 @@ async function run(): Promise<void> {
       // Best-effort by construction — drainCommands swallows everything and returns a count.
       if (config) await enqueueDrainCommands(config);
       // A /cc/event POST or a presence ping came back gone (404/410) this sweep → one strike against the
-      // shared streak; teardown only at the limit (see settleGoneStrikes).
-      const strikes = await settleGoneStrikes(result.revoked || presenceGone, !result.revoked && result.delivered);
-      presenceGone = false;
-      if (strikes === "teardown") {
+      // shared streak; teardown only at the limit (see settleGoneStrikes). The sweep posted with `config`.
+      const goneFor = result.revoked && config ? config.pairingId : presenceGoneFor;
+      const strikes = await settleGoneStrikes(goneFor, !result.revoked && result.delivered);
+      presenceGoneFor = null;
+      if (strikes === "teardown" && goneFor !== null && await removeRevokedConfig(goneFor)) {
         // Confirmed gone: tear the stale config down so /status stops claiming "paired", then quit —
         // the next hook (if any) starts a fresh, unpaired-inert cycle. Frames sealed for the gone
-        // pairing can never be delivered, so the outbox goes with it.
-        await removeRevokedConfig();
+        // pairing can never be delivered, so the outbox goes with it. removeRevokedConfig declines when
+        // the config on disk is no longer the gone pairing (a re-pair landed in between): keep running.
         await courier.dropAll();
         return;
       }
-      if (strikes === "retry" || result.revoked) { // (a revoked sweep is always a strike; this narrows its type)
-        // First strike → treat as transient: retry next cycle instead of tearing down.
+      if (strikes !== "ok" || result.revoked) { // (a revoked sweep is always a strike; this narrows its type)
+        // First strike (or a teardown a re-pair overtook) → retry next cycle against the current config.
         if (!(await pauseOrStop())) return;
         continue;
       }
@@ -4848,6 +4863,7 @@ async function run(): Promise<void> {
     // the pidfile: it owns presence now (startPresenceLoop asks this right before the POST).
     const presenceStopped = stopPresence(() => idleExit && !successorHoldsPidfile());
     shutdown(); // bridge child AND the LAN socket — a retired daemon must leave no listener behind
+    const courierStopped = shutdownCourier(courier);
     activeBridgeShutdown = undefined;
     activeCodexInterrupt = undefined;
     activeLanShutdown = undefined;
@@ -4856,7 +4872,7 @@ async function run(): Promise<void> {
     releaseSingleInstance(); // auto-quit on empty: drop our pidfile so the next hook re-spawns
     // Retiring idle: one last presence clears a server copy that still says "coding" (only if it does).
     // After the pidfile release so a successor is never blocked on it; bounded by its 5 s timeout.
-    await presenceStopped;
+    await Promise.all([presenceStopped, courierStopped]);
   }
 }
 
@@ -4869,13 +4885,13 @@ if (import.meta.main) {
   // Graceful stop. ensureWatchdog SIGTERMs a version-mismatched incumbent so the new build can take over,
   // and default SIGTERM handling would skip run()'s `finally` — leaving the pidfile CLAIMED by a dead pid
   // (a stale lock the successor then has to `ps`-disprove). Release it here, kick the bridge's child off
-  // the same shutdown path, and give it a beat before exiting.
+  // the same shutdown path, and give it a beat before exiting — at least 250 ms, and until the courier's
+  // last stats line is written (shutdownCourier caps that at COURIER_STOP_CAP_MS).
   const onTerminate = (): void => {
     try { releaseSingleInstance(); } catch { /* nothing to release */ }
     try { activeBridgeShutdown?.(); } catch { /* best-effort */ }
     try { activeLanShutdown?.(); } catch { /* best-effort */ }
-    const exitTimer = setTimeout(() => process.exit(0), 250);
-    (exitTimer as unknown as { unref?: () => void }).unref?.();
+    void Promise.all([shutdownCourier(), new Promise((r) => setTimeout(r, 250))]).then(() => process.exit(0));
   };
   process.on("SIGTERM", onTerminate);
   process.on("SIGINT", onTerminate);

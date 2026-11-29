@@ -14,12 +14,19 @@
 // PORTABILITY: bun AND node >= 18 — node:fs only.
 
 import { createHash, randomBytes } from "node:crypto";
-import { link, mkdir, open, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import { link, lstat, mkdir, open, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { LOCK_STALE_MS, OUTBOX_TMP_MAX_MS } from "./outbox";
 import { pidAlive } from "./shared";
 
 const LOCK_NAME = /^[0-9a-f]{24}\.lock$/;
+/** The only other names this module ever leaves behind: acquire's temp file `<lock>.<pid>.<token>.tmp`
+ *  and breakLock's `<lock>.<pid>.<token>.<n>.broken`, when a crash interrupts them. survey() deletes
+ *  these (once old) and nothing else: whatever else is in the folder is not ours to remove. */
+const LEFTOVER_NAME = /^[0-9a-f]{24}\.lock\.\d+\.[0-9a-f]{16}(?:\.tmp|\.\d+\.broken)$/;
+/** Never through a link, and a FIFO under a lock's name cannot hang the read. */
+const READ_NO_FOLLOW = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
 
 /** Where the lock for one session lives (a hash: session ids are not all file-name safe). */
 export function sessionLockPath(lockDir: string, sessionId: string): string {
@@ -35,7 +42,8 @@ export interface SessionLocks {
   heldByOther(sessionId: string): boolean;
   /** Once per courier scan: note which locks other live couriers hold (heldByOther), and remove what
    *  crashed couriers left — locks whose owner is dead or wedged (the takeover rule, so a live owner's
-   *  lock is never touched) and temp files older than OUTBOX_TMP_MAX_MS. */
+   *  lock is never touched) and this module's own temp/broken files older than OUTBOX_TMP_MAX_MS
+   *  (LEFTOVER_NAME) — never any other file. */
   survey(): Promise<void>;
 }
 
@@ -50,9 +58,11 @@ interface LockFile {
 async function readLock(path: string): Promise<LockFile | undefined> {
   let fh: FileHandle | undefined;
   try {
-    fh = await open(path, "r");
+    fh = await open(path, READ_NO_FOLLOW);
+    const st = await fh.stat();
+    if (!st.isFile() || st.size > 256) return undefined; // `<pid> <token>` is ~30 bytes
     const text = await fh.readFile("utf8");
-    const { mtimeMs } = await fh.stat();
+    const { mtimeMs } = st;
     const [pid, token] = text.trim().split(/\s+/);
     return { text, pid: Number(pid), token: token ?? "", ageMs: Date.now() - mtimeMs };
   } catch {
@@ -108,7 +118,7 @@ export function createSessionLocks(lockDir: string, deps: { trace: (event: objec
   async function refresh(path: string): Promise<boolean> {
     let fh: FileHandle | undefined;
     try {
-      fh = await open(path, "r");
+      fh = await open(path, READ_NO_FOLLOW);
       if ((await fh.readFile("utf8")).trim().split(/\s+/)[1] !== token) return false;
       const now = new Date();
       await fh.utimes(now, now);
@@ -176,8 +186,8 @@ export function createSessionLocks(lockDir: string, deps: { trace: (event: objec
         if (!lock || lock.token === token) continue;
         if (lockLive(lock)) live.add(path);
         else await breakLock(path, lock.text, `${token}.${breaks++}`);
-      } else {
-        const st = await stat(path).catch(() => undefined);
+      } else if (LEFTOVER_NAME.test(name)) {
+        const st = await lstat(path).catch(() => undefined);
         if (st && Date.now() - st.mtimeMs > OUTBOX_TMP_MAX_MS) await unlink(path).catch(() => {});
       }
     }

@@ -134,6 +134,13 @@ describe("isClaudeIdleReapEligible (a resumed Claude session gone silent past th
     expect(isClaudeIdleReapEligible(rec({ lastEvent: "working", ts: now - REAP_MS + 1 }), now)).toBe(false);
   });
 
+  // adapterFor treats a missing/empty agent as claude (corrupt, not unknown — row AD-01); the reaper must
+  // agree, or an `agent: ""` row is never reaped and stays "working" until the worker's sweep (NOM-234).
+  test("an empty agent is claude here too: reaped exactly like a Claude row", () => {
+    expect(isClaudeIdleReapEligible(rec({ agent: "", lastEvent: "working", ts: now - REAP_MS }), now)).toBe(true);
+    expect(isClaudeIdleReapEligible(rec({ agent: "", lastEvent: "working", ts: now - REAP_MS + 1 }), now)).toBe(false);
+  });
+
   test("a resumed session (lastEvent sessionStart) idle past the grace → eligible", () => {
     expect(isClaudeIdleReapEligible(rec({ lastEvent: "sessionStart", ts: now - REAP_MS }), now)).toBe(true);
   });
@@ -1759,8 +1766,8 @@ describe("watchdog gone-strike gate (shared 2-strike teardown, not single-strike
     const { path, cleanup } = await tmpStrikes();
     try {
       // GONE_STRIKE_LIMIT is 2, so the first strike is below the teardown threshold.
-      expect(await goneStrikeShouldTeardown(path)).toBe(false);
-      expect(await readGoneStrikes(path)).toBe(1);
+      expect(await goneStrikeShouldTeardown("p", path)).toBe(false);
+      expect(await readGoneStrikes("p", path)).toBe(1);
     } finally {
       await cleanup();
     }
@@ -1769,9 +1776,9 @@ describe("watchdog gone-strike gate (shared 2-strike teardown, not single-strike
   test("a second consecutive watchdog gone response DOES tear down (reaches GONE_STRIKE_LIMIT)", async () => {
     const { path, cleanup } = await tmpStrikes();
     try {
-      expect(await goneStrikeShouldTeardown(path)).toBe(false); // strike 1
-      expect(await goneStrikeShouldTeardown(path)).toBe(true);   // strike 2 → teardown
-      expect(await readGoneStrikes(path)).toBe(GONE_STRIKE_LIMIT);
+      expect(await goneStrikeShouldTeardown("p", path)).toBe(false); // strike 1
+      expect(await goneStrikeShouldTeardown("p", path)).toBe(true);   // strike 2 → teardown
+      expect(await readGoneStrikes("p", path)).toBe(GONE_STRIKE_LIMIT);
     } finally {
       await cleanup();
     }
@@ -1780,10 +1787,10 @@ describe("watchdog gone-strike gate (shared 2-strike teardown, not single-strike
   test("a delivered sweep between two watchdog gones resets the streak → no false teardown", async () => {
     const { path, cleanup } = await tmpStrikes();
     try {
-      expect(await goneStrikeShouldTeardown(path)).toBe(false); // strike 1
-      await resetGoneStrikes(path);                              // a delivered POST cleared it
+      expect(await goneStrikeShouldTeardown("p", path)).toBe(false); // strike 1
+      await resetGoneStrikes(path);                                   // a delivered POST cleared it
       expect(await exists(path)).toBe(false);
-      expect(await goneStrikeShouldTeardown(path)).toBe(false); // strike 1 again — NOT 2
+      expect(await goneStrikeShouldTeardown("p", path)).toBe(false); // strike 1 again — NOT 2
     } finally {
       await cleanup();
     }
@@ -1795,17 +1802,30 @@ describe("watchdog gone-strike gate (shared 2-strike teardown, not single-strike
     try {
       // Revoked free pairing: presence 404s, the sweep's short-circuited posts report "delivered".
       await markFreeMode(freeModePath);
-      expect(await settleGoneStrikes(true, false, { goneStrikesPath: path, freeModePath })).toBe("retry"); // strike 1
-      expect(await settleGoneStrikes(false, true, { goneStrikesPath: path, freeModePath })).toBe("ok");   // free → no reset
-      expect(await readGoneStrikes(path)).toBe(1);
-      expect(await settleGoneStrikes(true, false, { goneStrikesPath: path, freeModePath })).toBe("teardown"); // strike 2
+      expect(await settleGoneStrikes("p", false, { goneStrikesPath: path, freeModePath })).toBe("retry"); // strike 1
+      expect(await settleGoneStrikes(null, true, { goneStrikesPath: path, freeModePath })).toBe("ok");   // free → no reset
+      expect(await readGoneStrikes("p", path)).toBe(1);
+      expect(await settleGoneStrikes("p", false, { goneStrikesPath: path, freeModePath })).toBe("teardown"); // strike 2
       // Pro: a real delivered sweep still breaks the streak (one transient 404 can't accumulate).
       await resetGoneStrikes(path);
       await rm(freeModePath, { force: true });
-      expect(await settleGoneStrikes(true, false, { goneStrikesPath: path, freeModePath })).toBe("retry");
-      expect(await settleGoneStrikes(false, true, { goneStrikesPath: path, freeModePath })).toBe("ok");
+      expect(await settleGoneStrikes("p", false, { goneStrikesPath: path, freeModePath })).toBe("retry");
+      expect(await settleGoneStrikes(null, true, { goneStrikesPath: path, freeModePath })).toBe("ok");
       expect(await exists(path)).toBe(false);
-      expect(await settleGoneStrikes(true, false, { goneStrikesPath: path, freeModePath })).toBe("retry"); // 1 again, not 2
+      expect(await settleGoneStrikes("p", false, { goneStrikesPath: path, freeModePath })).toBe("retry"); // 1 again, not 2
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("settleGoneStrikes: a gone for another pairing (a presence ping in flight across a re-pair) never counts toward this one", async () => {
+    const { path, cleanup } = await tmpStrikes();
+    const freeModePath = join(path, "..", "free-mode");
+    try {
+      expect(await settleGoneStrikes("old", false, { goneStrikesPath: path, freeModePath })).toBe("retry");
+      expect(await settleGoneStrikes("new", false, { goneStrikesPath: path, freeModePath })).toBe("retry"); // 1, not 2
+      expect(await readGoneStrikes("old", path)).toBe(0);
+      expect(await readGoneStrikes("new", path)).toBe(1);
     } finally {
       await cleanup();
     }
@@ -1815,9 +1835,9 @@ describe("watchdog gone-strike gate (shared 2-strike teardown, not single-strike
     const { path, cleanup } = await tmpStrikes();
     const dir = join(path, "..");
     try {
-      await writeFile(join(dir, "config.json"), "{}");
+      await writeFile(join(dir, "config.json"), JSON.stringify({ pairingId: "p" }));
       await markFreeMode(join(dir, "free-mode"));
-      await removeRevokedConfig(join(dir, "config.json"), join(dir, "last-send"), path);
+      expect(await removeRevokedConfig("p", join(dir, "config.json"), join(dir, "last-send"), path)).toBe(true);
       expect(await exists(join(dir, "config.json"))).toBe(false);
       expect(await exists(join(dir, "free-mode"))).toBe(false);
     } finally {
@@ -1829,12 +1849,12 @@ describe("watchdog gone-strike gate (shared 2-strike teardown, not single-strike
     const { path, cleanup } = await tmpStrikes();
     try {
       // The hook's POST path records a gone strike (recordGoneStrike) …
-      expect(await recordGoneStrike(path)).toBe(1);
+      expect(await recordGoneStrike("p", path)).toBe(1);
       // … and the watchdog's next gone response, counting the SAME file, hits the limit and tears down.
       // This is the designed semantic: both POST to the same /cc/event for the same pairing, so a
       // genuine revoke 404s BOTH — combining their strikes reaches teardown faster while a lone
       // transient blip from either never does.
-      expect(await goneStrikeShouldTeardown(path)).toBe(true);
+      expect(await goneStrikeShouldTeardown("p", path)).toBe(true);
     } finally {
       await cleanup();
     }

@@ -579,7 +579,7 @@ export function createLanListener(deps: LanListenerDeps = {}): LanListener {
         // phone's fallback is the same in all of them: render the copy already in the blob.
         const hit = await frames.readFull(request.sessionId, request.what);
         payload = hit
-          ? { ok: true, content: hit.content, complete: hit.complete }
+          ? { ok: true, content: hit.content, complete: hit.complete, ...(hit.requestId ? { requestId: hit.requestId } : {}) }
           : { ok: false, err: "not-found" };
       } else if (envelope.op === "answer-poll" && isLoopbackAddress(peerAddress(req))) {
         // LOOPBACK ONLY. This op exists for the blocked Claude hook — a separate short-lived process on

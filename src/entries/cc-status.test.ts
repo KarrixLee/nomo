@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { b64url, decryptBlob } from "../core/crypto";
 import {
   BLOB_FIT_CHARS, CC_DIR, DBG_BLOB_TEXT_MAX_CHARS, folderIdentity, folderKeyFromCwd, formatPlanPickerDebug, fullTextForRecord, parseConfig, PendingEventStash, PLAN_BLOB_TEXT_MAX_CHARS, PLAN_BLOB_TRUNCATION_MARKER, postFullText,
-  decisionHoldFileName, interruptFlagFileName, PLUGIN_VERSION, readDecisionHoldAt, readRecord, sealedBlobChars, SessionRecord, sessionBranch, writeDecisionHoldAt, writeInterruptFlagAt,
+  decisionHoldFileName, interruptFlagFileName, PLUGIN_VERSION, readDecisionHoldAt, readGoneStrikes, readRecord, sealedBlobChars, SessionRecord, sessionBranch, writeDecisionHoldAt, writeInterruptFlagAt,
 } from "../core/shared";
 import {
   aiTitle, buildBlob, buildEnvelope, buildPendingStash, cleanPromptTitle, clearsInterruptFlag, codexIndexTitle, codexSessionTitle,
@@ -1921,7 +1921,7 @@ await child.exited;
     const { home, ccDir, sessionsDir } = await setupHookHome(`http://127.0.0.1:${server.port}`);
     try {
       // One strike already on the books: if a 409 counted, this hook would reach GONE_STRIKE_LIMIT and unpair.
-      await writeFile(join(ccDir, "gone-strikes"), "1");
+      await writeFile(join(ccDir, "gone-strikes"), JSON.stringify({ pairingId: "p", n: 1 }));
       const sid = "f3f3f3f3-1111-4222-8333-444444444444";
       await spawnHook(claudeEntry, home, { session_id: sid, hook_event_name: "UserPromptSubmit", prompt: "hi", cwd: "/x/api-status" });
       await spawnHook(claudeEntry, home, { session_id: sid, hook_event_name: "PostToolUse", tool_name: "Bash", cwd: "/x/api-status" });
@@ -3576,7 +3576,7 @@ describe("runHook gone-strike teardown (revoked pairing stops POSTing forever)",
       await runOnce(home, "gone-a");
       // First 404 = one strike: config kept, marker at 1.
       expect(await fileExists(join(ccDir, "config.json"))).toBe(true);
-      expect((await readFile(join(ccDir, "gone-strikes"), "utf8")).trim()).toBe("1");
+      expect(await readGoneStrikes("p", join(ccDir, "gone-strikes"))).toBe(1);
 
       await runOnce(home, "gone-b");
       // Second consecutive 404 hits the limit: config removed, strikes marker cleaned up.
@@ -3593,7 +3593,7 @@ describe("runHook gone-strike teardown (revoked pairing stops POSTing forever)",
     const { home, ccDir } = await setupHome(srv.url);
     try {
       await runOnce(home, "reset-a"); // 404 → one strike
-      expect((await readFile(join(ccDir, "gone-strikes"), "utf8")).trim()).toBe("1");
+      expect(await readGoneStrikes("p", join(ccDir, "gone-strikes"))).toBe(1);
       await runOnce(home, "reset-b"); // 200 → streak broken
       expect(await fileExists(join(ccDir, "config.json"))).toBe(true);
       expect(await fileExists(join(ccDir, "gone-strikes"))).toBe(false);
@@ -3609,7 +3609,7 @@ describe("runHook gone-strike teardown (revoked pairing stops POSTing forever)",
     try {
       await runOnce(home, "gone410-a"); // first 410 = one strike
       expect(await fileExists(join(ccDir, "config.json"))).toBe(true);
-      expect((await readFile(join(ccDir, "gone-strikes"), "utf8")).trim()).toBe("1");
+      expect(await readGoneStrikes("p", join(ccDir, "gone-strikes"))).toBe(1);
 
       await runOnce(home, "gone410-b"); // second consecutive 410 hits the limit
       expect(await fileExists(join(ccDir, "config.json"))).toBe(false);
@@ -3626,12 +3626,12 @@ describe("runHook gone-strike teardown (revoked pairing stops POSTing forever)",
     const { home, ccDir } = await setupHome(srv.url);
     try {
       await runOnce(home, "reset5xx-a"); // 404 → strike 1
-      expect((await readFile(join(ccDir, "gone-strikes"), "utf8")).trim()).toBe("1");
+      expect(await readGoneStrikes("p", join(ccDir, "gone-strikes"))).toBe(1);
       await runOnce(home, "reset5xx-b"); // 500 → streak broken, marker cleared
       expect(await fileExists(join(ccDir, "gone-strikes"))).toBe(false);
       await runOnce(home, "reset5xx-c"); // 404 → strike 1 again (NOT 2 → no teardown)
       expect(await fileExists(join(ccDir, "config.json"))).toBe(true);
-      expect((await readFile(join(ccDir, "gone-strikes"), "utf8")).trim()).toBe("1");
+      expect(await readGoneStrikes("p", join(ccDir, "gone-strikes"))).toBe(1);
     } finally {
       srv.close();
       await rm(home, { recursive: true, force: true });
@@ -3644,7 +3644,7 @@ describe("runHook gone-strike teardown (revoked pairing stops POSTing forever)",
     try {
       await runOnce(home, "gone410");
       expect(await fileExists(join(ccDir, "config.json"))).toBe(true);
-      expect((await readFile(join(ccDir, "gone-strikes"), "utf8")).trim()).toBe("1");
+      expect(await readGoneStrikes("p", join(ccDir, "gone-strikes"))).toBe(1);
     } finally {
       srv.close();
       await rm(home, { recursive: true, force: true });

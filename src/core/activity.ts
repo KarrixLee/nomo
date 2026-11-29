@@ -31,8 +31,10 @@
 // skips that line/agent, never the watchdog. PORTABLE: runs under node or bun (no Bun.* globals).
 
 import { createHash, randomUUID } from "node:crypto";
-import { copyFileSync, createReadStream, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { readdir, readFile, realpath, stat } from "node:fs/promises";
+import { copyFileSync, createReadStream, existsSync, mkdtempSync, rmSync } from "node:fs";
+import type { Dirent } from "node:fs";
+import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
+import { pipeline } from "node:stream";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import * as zlib from "node:zlib";
@@ -341,8 +343,9 @@ const breathe = () => new Promise((r) => setTimeout(r, 5)); // low priority: let
 const hasZstd = typeof (zlib as any).zstdDecompressSync === "function";
 
 /** Read the unread tail of one JSONL (or a whole .jsonl.zst) and feed complete lines to `onLine`.
- *  Re-reads from 0 when the inode changed or the file shrank. Returns bytes read. */
-export async function scanFile(path: string, cursor: Cursor, onLine: (line: string, e: CursorEntry) => void): Promise<number> {
+ *  Re-reads from 0 when the inode changed or the file shrank. Returns bytes read. A promise `onLine`
+ *  returns is awaited before the next line (readCodex loads a fork's parent that way). */
+export async function scanFile(path: string, cursor: Cursor, onLine: (line: string, e: CursorEntry) => void | Promise<void>): Promise<number> {
   const st = await stat(path);
   const prev = cursor[path];
   const same = prev && prev.ino === st.ino && st.size >= prev.offset;
@@ -351,7 +354,7 @@ export async function scanFile(path: string, cursor: Cursor, onLine: (line: stri
     if (same && prev.offset === st.size) return 0;
     const text = (zlib as any).zstdDecompressSync(await readFile(path)).toString("utf8") as string;
     entry.offset = 0;
-    for (const line of text.split("\n")) if (line) onLine(line, entry);
+    for (const line of text.split("\n")) if (line) { const wait = onLine(line, entry); if (wait) await wait; }
     entry.offset = st.size;
     cursor[path] = entry;
     return st.size;
@@ -364,7 +367,7 @@ export async function scanFile(path: string, cursor: Cursor, onLine: (line: stri
     const buf: Buffer = carry.length ? Buffer.concat([carry, chunk]) : chunk;
     const nl = buf.lastIndexOf(10);
     if (nl < 0) { carry = buf; continue; }
-    for (const line of buf.subarray(0, nl).toString("utf8").split("\n")) if (line) onLine(line, entry);
+    for (const line of buf.subarray(0, nl).toString("utf8").split("\n")) if (line) { const wait = onLine(line, entry); if (wait) await wait; }
     consumed += nl + 1;
     carry = buf.subarray(nl + 1);
     await breathe();
@@ -425,22 +428,42 @@ export async function openReadOnly(path: string): Promise<RoDb | null> {
 /** claude: every Claude Code projects dir (missing ones are skipped by the reader). */
 export interface Roots { claude: string[]; codex: string; opencode: string; devin?: string; antigravity?: string /* ~/.gemini */ }
 
+/** How far below local-agent-mode-sessions a transcript dir can sit: `<uuid>/<uuid>/local_*` holds the
+ *  `.claude/projects`. Nothing deeper is listed. */
+const AGENT_MODE_DEPTH = 3;
+
+/** Claude Desktop's agent-mode transcript dirs (`.claude/projects`) under `root`. Walked async, through
+ *  real directories only — a link is never followed — and at most AGENT_MODE_DEPTH levels down, so a
+ *  planted link loop or a deep tree can neither stall the helper's event loop nor walk forever. */
+async function agentModeRoots(root: string): Promise<string[]> {
+  const found: string[] = [];
+  const isDir = async (path: string): Promise<boolean> => (await lstat(path).catch(() => null))?.isDirectory() === true;
+  const walk = async (dir: string, depth: number): Promise<void> => {
+    if (depth > 0 && await isDir(`${dir}/.claude/projects`) && await isDir(`${dir}/.claude`)) { found.push(`${dir}/.claude/projects`); return; }
+    if (depth === AGENT_MODE_DEPTH) return;
+    let entries: Dirent[];
+    try { entries = await readdir(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) if (e.isDirectory() && e.name !== ".claude") await walk(`${dir}/${e.name}`, depth + 1);
+  };
+  await walk(root, 0);
+  return found;
+}
+
 /** ~/.claude, ~/.config/claude, each CLAUDE_CONFIG_DIR entry (comma-separated, a second account) — all
- *  `<dir>/projects` — plus Claude Desktop's agent-mode transcripts (`.claude/projects` dirs nested under
- *  local-agent-mode-sessions). The same file reached twice (a symlink, a repeated dir) is read once. */
-export function claudeRoots(env = process.env): string[] {
+ *  `<dir>/projects` — plus Claude Desktop's agent-mode transcripts (agentModeRoots). The same file reached
+ *  twice (a symlink, a repeated dir) is read once. */
+export async function claudeRoots(env = process.env): Promise<string[]> {
   const home = env.HOME;
   const dirs = [`${home}/.claude`, `${home}/.config/claude`, ...(env.CLAUDE_CONFIG_DIR ?? "").split(",").map((d) => d.trim()).filter(Boolean)]
     .map((d) => `${d.replace(/\/+$/, "")}/projects`);
-  const agentMode = `${home}/Library/Application Support/Claude/local-agent-mode-sessions`;
-  try {
-    for (const n of readdirSync(agentMode, { recursive: true }) as string[]) if (n.endsWith(".claude/projects")) dirs.push(`${agentMode}/${n}`);
-  } catch { /* no Claude Desktop agent mode */ }
-  return [...new Set(dirs)].filter((d) => existsSync(d));
+  dirs.push(...await agentModeRoots(`${home}/Library/Application Support/Claude/local-agent-mode-sessions`));
+  const unique = [...new Set(dirs)];
+  const present = await Promise.all(unique.map((d) => stat(d).then(() => true, () => false)));
+  return unique.filter((_, i) => present[i]);
 }
 
-export const defaultRoots = (): Roots => ({
-  claude: claudeRoots(),
+export const defaultRoots = async (): Promise<Roots> => ({
+  claude: await claudeRoots(),
   codex: codexHome(),
   opencode: `${process.env.XDG_DATA_HOME || `${process.env.HOME}/.local/share`}/opencode/opencode.db`,
   devin: `${process.env.XDG_DATA_HOME || `${process.env.HOME}/.local/share`}/devin/cli/sessions.db`,
@@ -465,6 +488,43 @@ async function readClaude(roots: string[], cursor: Cursor, sink: Sink, progress:
   }
 }
 
+/** A fork's parent rollout is read at most this far (decompressed); past it the fork counts in full. Real
+ *  rollouts are a few MB: this only bounds a corrupt or hostile `.zst`. */
+export const FORK_PARENT_MAX_BYTES = 256 * 1024 * 1024;
+
+/** The codexTokenKey set of one rollout (`.jsonl` or `.jsonl.zst`), STREAMED — never the whole file in
+ *  memory, never more than `maxBytes` of (decompressed) text — or null when it can't be read in full. */
+export async function readForkKeys(path: string, maxBytes = FORK_PARENT_MAX_BYTES): Promise<Set<string> | null> {
+  const zst = path.endsWith(".zst");
+  if (zst && typeof (zlib as any).createZstdDecompress !== "function") return null;
+  const source = createReadStream(path);
+  const stream: NodeJS.ReadableStream = zst ? pipeline(source, (zlib as any).createZstdDecompress(), () => {}) : source;
+  const keys = new Set<string>();
+  const take = (line: string): void => {
+    if (!line.includes('"token_count"')) return;
+    try { const o = JSON.parse(line); if (o?.payload?.type === "token_count" && o.payload.info) keys.add(codexTokenKey(o.payload.info)); } catch { /* skip */ }
+  };
+  let total = 0;
+  let carry: Buffer = Buffer.alloc(0);
+  try {
+    for await (const chunk of stream as AsyncIterable<Buffer>) {
+      total += chunk.length;
+      if (total > maxBytes) return null; // leaving the loop destroys the stream (and the decompressor)
+      const buf: Buffer = carry.length ? Buffer.concat([carry, chunk]) : chunk;
+      const nl = buf.lastIndexOf(10);
+      if (nl < 0) { carry = buf; continue; }
+      for (const line of buf.subarray(0, nl).toString("utf8").split("\n")) take(line);
+      carry = buf.subarray(nl + 1);
+    }
+    take(carry.toString("utf8"));
+    return keys;
+  } catch {
+    return null;
+  } finally {
+    source.destroy();
+  }
+}
+
 const UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl(\.zst)?$/;
 
 async function readCodex(home: string, cursor: Cursor, sink: Sink, progress: Progress, seen: Set<string>, sinceMs: number, days: State): Promise<void> {
@@ -472,35 +532,27 @@ async function readCodex(home: string, cursor: Cursor, sink: Sink, progress: Pro
   const files = [...await listFiles(`${home}/sessions`, readable), ...await listFiles(`${home}/archived_sessions`, readable)];
   const byId = new Map<string, string>();
   for (const f of files) { const id = f.match(UUID_RE)?.[1]; if (id) byId.set(id, f); }
-  // Parent key sets, read only when a fork is met (rare) and once per scan. Sync: scanFile's callback is.
+  // Parent key sets, read only when a fork is met (rare) and once per scan, streamed (readForkKeys).
+  // parseCodexLine asks synchronously, so a parent is loaded BEFORE the lines that need it: a fork names
+  // its parent on its first line (session_meta), and a mid-file resume already knows it from the cursor.
   const parents = new Map<string, Set<string> | null>();
-  const forkKeys = (id: string) => {
-    if (!parents.has(id)) {
-      let keys: Set<string> | null = null;
-      const f = byId.get(id);
-      try {
-        if (f) {
-          const raw = readFileSync(f);
-          const text = f.endsWith(".zst") ? (zlib as any).zstdDecompressSync(raw).toString("utf8") as string : raw.toString("utf8");
-          keys = new Set();
-          for (const line of text.split("\n")) {
-            if (!line.includes('"token_count"')) continue;
-            try { const o = JSON.parse(line); if (o?.payload?.type === "token_count" && o.payload.info) keys.add(codexTokenKey(o.payload.info)); } catch { /* skip */ }
-          }
-        }
-      } catch { keys = null; }
-      parents.set(id, keys);
-    }
-    return parents.get(id)!;
+  const loadParent = async (id: string): Promise<void> => {
+    if (parents.has(id)) return;
+    const f = byId.get(id);
+    parents.set(id, f ? await readForkKeys(f) : null);
   };
+  const forkKeys = (id: string) => parents.get(id) ?? null;
   for (const f of files) {
     seen.add(f);
     const sid = f.match(UUID_RE)?.[1] ?? f;
     try {
+      const known = cursor[f]?.cx?.fork;
+      if (known) await loadParent(known);
       await progress(await scanFile(f, cursor, (line, e) => {
         e.cx ??= { sid };
         const ev = parseCodexLine(line, e.cx, forkKeys);
         if (ev) sink(ev);
+        if (e.cx.fork && !parents.has(e.cx.fork)) return loadParent(e.cx.fork);
       }));
     } catch { /* skip */ }
   }
@@ -668,7 +720,7 @@ export async function runActivityCycle(deps: CycleDeps = {}): Promise<ActivityOu
   };
   const scan = deps.scan !== false;
   if (scan) {
-    await scanAll(state, cursor, deps.roots ?? defaultRoots(), now(), save);
+    await scanAll(state, cursor, deps.roots ?? await defaultRoots(), now(), save);
     freeze(state, now());
   }
   const mid = await loadMachineId(deps.midPath ?? `${dirname(daysPath)}/machine-id`).catch(() => undefined);

@@ -10,7 +10,7 @@
 // and node >= 18 — no `Bun.*` APIs. File IO goes through node:fs/promises; base64 decode goes
 // through the portable crypto.ts helpers. Task 2.3 bundles these .ts files to a single .mjs.
 
-import { access, chmod, open, readdir, readFile, rename, stat, mkdir, unlink, writeFile } from "node:fs/promises";
+import { access, chmod, link, open, readdir, readFile, rename, stat, mkdir, unlink, writeFile } from "node:fs/promises";
 import { appendFileSync, existsSync, readFileSync, statSync, truncateSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -140,6 +140,9 @@ export function stateFilePaths(dir: string) {
     goneStrikes: `${dir}/gone-strikes`,
     noHold: `${dir}/no-hold`,
     freeMode: `${dir}/free-mode`,
+    // The hook outbox's folders (core/outbox.ts) — here so unpair can delete them without bundling the outbox.
+    outboxDir: `${dir}/outbox`,
+    lockDir: `${dir}/outbox-locks`,
   };
 }
 const LIVE_STATE = stateFilePaths(CC_DIR);
@@ -203,7 +206,8 @@ export const SEND_FAIL_PATH = LIVE_STATE.sendFail;
 /** Consecutive "pairing is gone" strike counter (small integer text), sitting next to LAST_SEND_PATH.
  *  The hook's POST path increments this on a 404/410 response and tears the pairing down at
  *  GONE_STRIKE_LIMIT, so a revoked pairing stops POSTing forever instead of 404ing on every tool use.
- *  Any success or non-gone status clears it, and removeRevokedConfig deletes it on teardown. */
+ *  Any success or non-gone status clears it, and removeRevokedConfig deletes it on teardown. Each
+ *  strike is stamped with its pairingId (NOM-241, see the gone-strike counter section). */
 export const GONE_STRIKES_PATH = LIVE_STATE.goneStrikes;
 /** How many CONSECUTIVE gone (404/410) responses the hook must see before it tears the local pairing
  *  down. Two, not one: a single 404 can be a transient/racing delete, so we require a second to confirm
@@ -464,7 +468,7 @@ export function recordFullTextIsComplete(value: string): boolean {
 
 /** What a full-text upload is a copy OF. Rides in the clear body (so the blind worker can key the
  *  record) AND inside the sealed plaintext (so the phone can check them against what it asked for). */
-export type FullTextKind = "plan" | "permission-detail";
+export type FullTextKind = "plan" | "permission-detail" | "permission-questions";
 
 /** The event/decision POSTs' 2 s idiom, widened for a payload that is up to ~350 KB of base64 rather
  *  than a ~3 KB frame. It never delays anything the user is waiting on: the upload rides in PARALLEL
@@ -518,6 +522,36 @@ export async function postFullText(
     await applyTierFromResponse(res);
   } catch (e) {
     trace?.({ event: "full-text", what, chars: content.length, status: 0, error: (e as { name?: string })?.name ?? "Error" });
+  }
+}
+
+/** What a full text is bound to — the labels the phone ASKED for. */
+export interface FullTextExpect { sessionId: string; what: FullTextKind; requestId?: string }
+
+/** THE VERIFY HELPER the phone mirrors (ClaudeCodeSessionsClient.fetchFullText; vectors in
+ *  full-text-vectors.json). Opens a parked full-text blob under the pairing key and returns
+ *  `{content, complete}` ONLY when the plaintext's own labels are exactly the ones asked for:
+ *  `sessionId` and `what` equal, and `requestId` equal — absent on both sides for a `plan` (no hold),
+ *  and REQUIRED for both permission kinds (a pull that names no hold, or a body that names none or
+ *  another, is refused: no lenient branch). Anything else — wrong key, tampered bytes, another
+ *  session's / field's / hold's text, a non-string or blank `content`, a `requestId: null` on a plan
+ *  (null is not absent) — is null, which every caller reads as "keep the inline preview". `complete`
+ *  counts only as the JSON boolean true: missing or non-boolean ("yes", 1) opens as complete:false,
+ *  never a rejection (the text is still the bound text; only the "whole" claim is withheld). Never throws. */
+export async function openFullText(
+  e2eKey: Bytes, blob: string, expect: FullTextExpect,
+): Promise<{ content: string; complete: boolean } | null> {
+  try {
+    const needsHold = expect.what !== "plan";
+    if (needsHold && !(typeof expect.requestId === "string" && expect.requestId.length > 0)) return null;
+    const p = await decryptBlob(e2eKey, blob) as Record<string, unknown> | null;
+    if (typeof p !== "object" || p === null) return null;
+    if (p.sessionId !== expect.sessionId || p.what !== expect.what) return null;
+    if (needsHold ? p.requestId !== expect.requestId : p.requestId !== undefined) return null;
+    if (typeof p.content !== "string" || p.content.trim().length === 0) return null;
+    return { content: p.content, complete: p.complete === true };
+  } catch {
+    return null;
   }
 }
 
@@ -620,6 +654,14 @@ export type AgentKind = "claude" | "codex" | "opencode" | "cursor" | "antigravit
  *  passthrough adapter. This mirrors iOS, where `CCAgent.from(blobValue:)` maps unknown → .claude for
  *  RENDERING only and never rewrites what it was sent. */
 export type AgentKindWire = AgentKind | (string & {});
+
+/** THE agent a record (or blob) names — the one rule every reader shares, adapterFor included. A
+ *  missing, empty or non-string value is CORRUPT, not unknown, and keeps the historical claude default;
+ *  any other literal passes through untouched (see AgentKindWire). NOM-234: the watchdog's own
+ *  `?? "claude"` let `agent: ""` through as an unknown agent, so such a row was never idle-reaped. */
+export function agentKindOf(agent: unknown): AgentKindWire {
+  return typeof agent === "string" && agent.length > 0 ? agent : "claude";
+}
 
 /** Codex's config home — `$CODEX_HOME` when set & non-empty, else `~/.codex`. Mirrors codex's own
  *  `find_codex_home` (codex-rs/utils/home-dir): the env var wins, otherwise the default dot-dir. Used
@@ -1371,6 +1413,16 @@ export interface SessionRecord {
    *  holds, and the courier's per-session ts order stays the order the hooks fired in. Written with the
    *  record (atomically, before the outbox file), so there is no separate counter to corrupt. */
   lastEnvTs?: number;
+  /** APPENDED LAST (NOM-239). The UNCUT AskUserQuestion / request_user_input question set, as the JSON
+   *  string the `permission-questions` pull serves — present ONLY when the decision card's
+   *  `permissionQuestions` had to be cut (the blob then carries `permissionQuestionsTruncated`). Patched
+   *  by stampPermissionDetailFullAt with `permissionDetailFull`, same lifetime: the next ordinary hook
+   *  rewrite drops it. */
+  permissionQuestionsFull?: string;
+  /** APPENDED LAST (NOM-239). The hold (`permissionRequestId`) the two permission full copies above
+   *  belong to. The LAN `read` reply echoes it, so the phone checks the binding on LAN exactly as it does
+   *  on the sealed worker copy. Present only while one of them is. */
+  permissionFullRequestId?: string;
 }
 
 /** The plaintext a pending-pairing flush needs to POST the pairing session the instant the shared key
@@ -1799,6 +1851,9 @@ export async function completePendingPairing(
   const freeModePath = freeModePathBeside(configPath);
   if (body.suspended === true) await markFreeMode(freeModePath);
   else await clearFreeMode(freeModePath);
+  // Likewise the new pairing starts with no gone strikes. A strike is already stamped with the pairing it
+  // was recorded against and never counts for another (NOM-241); this just leaves no stale file behind.
+  await resetGoneStrikes(stateFilePaths(dirname(configPath)).goneStrikes);
 
   // Belt-and-suspenders: lock down any pre-existing file ahead of the atomicWrite (which already
   // writes the replacement at 0600 regardless).
@@ -2155,22 +2210,42 @@ export async function readRecord(sessionId: string, sessionsDir: string = SESSIO
  *  a failed tee costs the phone the truncated copy it would have had anyway. */
 export async function stampPermissionDetailFullAt(
   sessionsDir: string, sessionId: string, permissionDetailFull: string | undefined,
+  permissionQuestionsFull?: string, requestId?: string,
 ): Promise<void> {
   try {
     const record = await readRecord(sessionId, sessionsDir);
     if (!record) return;
-    if (record.permissionDetailFull === permissionDetailFull) return; // nothing would change
-    await atomicWrite(`${sessionsDir}/${sessionId}.json`, JSON.stringify({ ...record, permissionDetailFull }), 0o600);
+    const patch = permissionFullPatch(permissionDetailFull, permissionQuestionsFull, requestId);
+    if (!permissionFullChanged(record, patch)) return; // nothing would change
+    await atomicWrite(`${sessionsDir}/${sessionId}.json`, JSON.stringify({ ...record, ...patch }), 0o600);
   } catch {
     // Bookkeeping is best-effort, exactly like trackSession's own write.
   }
 }
 
+/** The three record keys one hold's full copies own. `undefined` drops a key on stringify, which is
+ *  how a hold with nothing cut clears an earlier hold's copies; the request id rides only beside a copy. */
+export function permissionFullPatch(
+  permissionDetailFull: string | undefined, permissionQuestionsFull: string | undefined, requestId: string | undefined,
+): Pick<SessionRecord, "permissionDetailFull" | "permissionQuestionsFull" | "permissionFullRequestId"> {
+  const any = permissionDetailFull !== undefined || permissionQuestionsFull !== undefined;
+  return { permissionDetailFull, permissionQuestionsFull, permissionFullRequestId: any ? requestId : undefined };
+}
+
+/** Would writing `patch` change the record? The permission hook's no-IO fast path and the stamp share it. */
+export function permissionFullChanged(
+  record: Partial<SessionRecord>, patch: ReturnType<typeof permissionFullPatch>,
+): boolean {
+  return record.permissionDetailFull !== patch.permissionDetailFull
+    || record.permissionQuestionsFull !== patch.permissionQuestionsFull
+    || record.permissionFullRequestId !== patch.permissionFullRequestId;
+}
+
 /** Production wrapper for the fixed on-disk sessions root (tests inject a temp dir). */
 export async function stampPermissionDetailFull(
-  sessionId: string, permissionDetailFull: string | undefined,
+  sessionId: string, permissionDetailFull: string | undefined, permissionQuestionsFull?: string, requestId?: string,
 ): Promise<void> {
-  return stampPermissionDetailFullAt(SESSIONS_DIR, sessionId, permissionDetailFull);
+  return stampPermissionDetailFullAt(SESSIONS_DIR, sessionId, permissionDetailFull, permissionQuestionsFull, requestId);
 }
 
 // ---- the remote-approval HOLD marker (the LAN channel's decision-pending guard) ------------------
@@ -2497,64 +2572,99 @@ export async function atomicWrite(path: string, data: string, mode?: number): Pr
  *  marker, the gone-strike counter AND the free-mode marker, mirroring `unpair`, so /status stops reporting "paired" the
  *  moment the phone forgets this machine. Shared by the hook (its 2-strike gone path) and the watchdog
  *  (its revoke sweep) so the teardown stays identical. Paths are injectable so tests can point at a
- *  temp HOME; the defaults are the live locations. Tolerates already-gone files (ENOENT). */
+ *  temp HOME; the defaults are the live locations. Tolerates already-gone files (ENOENT).
+ *
+ *  ONLY THE REVOKED PAIRING (NOM-241): `pairingId` is the pairing whose requests collected the strikes.
+ *  A re-pair that landed in between (a new config.json) must survive, so nothing is deleted unless the
+ *  config on disk is still that pairing's. The check can't delete a config written after it: the config
+ *  is first CLAIMED with one atomic rename to a private temp name, and only that claimed copy is read and
+ *  judged. A match is deleted with its file set; anything else is put back with link(), which never
+ *  overwrites, so a config written meanwhile wins (it would have replaced the claimed one anyway). The
+ *  residual: while a non-matching config is claimed (microseconds, only in this race) config.json is
+ *  absent and a hook starting right then skips one event as unpaired. Also tolerated: the next pairing's
+ *  free-mode marker (written just BEFORE its config) can be cleared by a teardown of the old config,
+ *  which fails open to Pro until presence re-marks it within a minute. Returns true iff it tore down. */
 export async function removeRevokedConfig(
+  pairingId: string,
   configPath = LIVE_STATE.config,
   lastSendPath = LAST_SEND_PATH,
   goneStrikesPath = GONE_STRIKES_PATH,
   freeModePath = freeModePathBeside(configPath),
-): Promise<void> {
-  await unlink(configPath).catch(() => {});
+): Promise<boolean> {
+  const claimed = `${configPath}.${process.pid}.${atomicWriteSeq++}.tmp`; // `.tmp`: every reader skips it
+  try {
+    await rename(configPath, claimed);
+  } catch {
+    return false; // no config: already torn down or unpaired — and a pending pairing's files are not ours
+  }
+  let owner: unknown;
+  try { owner = (JSON.parse(await readFile(claimed, "utf8")) as { pairingId?: unknown } | null)?.pairingId; } catch { /* unreadable */ }
+  if (owner !== pairingId) {
+    await link(claimed, configPath).catch(() => {}); // EEXIST: a newer config is already in place
+    await unlink(claimed).catch(() => {});
+    return false;
+  }
+  await unlink(claimed).catch(() => {});
   await unlink(lastSendPath).catch(() => {});
   await unlink(goneStrikesPath).catch(() => {});
   await clearFreeMode(freeModePath); // the tier belonged to the gone pairing
+  return true;
 }
 
 // --- Shared consecutive-gone strike counter -------------------------------------------------
 //
-// ONE counter file (GONE_STRIKES_PATH), shared by BOTH POSTers to /v1/cc/event — the hook's tool-use
-// POST path AND the watchdog's sweep. A genuinely revoked pairing 404s (or 410s) EVERY POST from
-// either process, so the combined streak reaches GONE_STRIKE_LIMIT within a couple of events and the
-// pairing tears down; a single transient/racing 404 from either never tears down because the next
-// delivered event from either resets it. Counting hook + watchdog against one streak (rather than two
-// separate counters) is deliberate: they hit the same endpoint for the same pairing, so "gone" is a
-// property of the pairing, not of the process observing it — and it means the watchdog can no longer
-// nuke a healthy config on one transient 404 the way its old single-strike teardown did.
+// ONE counter file (GONE_STRIKES_PATH), shared by EVERY POSTer that can learn the pairing is gone — the
+// hook's upload (direct or through the courier, deliverHookFrame), the watchdog's sweep and its presence
+// ping. A genuinely revoked pairing 404s (or 410s) EVERY request from all of them, so the combined streak
+// reaches GONE_STRIKE_LIMIT within a couple of events and the pairing tears down; a single transient/
+// racing 404 from any of them never tears down because the next non-gone answer resets it. "Gone" is a
+// property of the pairing, not of the process observing it — hence one streak, not one per process.
+//
+// A STRIKE BELONGS TO ONE PAIRING (NOM-241). The file is `{"pairingId":…,"n":…}`: each strike is recorded
+// against the pairingId of the config the gone REQUEST was sent with, and a read counts it only for that
+// same pairingId. So a strike can never outlive its pairing, whatever the interleaving: the unlocked
+// read-then-write below can land AFTER removeRevokedConfig (an in-flight POST of the torn-down pairing
+// 404ing late) and recreate the file, but it is stamped with the dead pairingId, and the next pairing's
+// first 404 starts at 1 instead of tearing a healthy new pairing down. pairingIds are fresh per `pair`,
+// so a stale file is simply inert (pairing completion still deletes it; a pre-2.5.4 bare count reads 0).
 
-/** Read the consecutive-gone strike count. Missing / unparseable / non-positive → 0, so a corrupt or
- *  absent marker simply restarts the count rather than ever tearing a pairing down early. Path is
- *  injectable so tests can point at a temp dir. */
-export async function readGoneStrikes(goneStrikesPath = GONE_STRIKES_PATH): Promise<number> {
+/** Read the consecutive-gone strike count for `pairingId`. A file for another pairing, a pre-2.5.4 bare
+ *  count, missing / unparseable / non-positive → 0, so a stale or corrupt marker simply restarts the
+ *  count rather than ever tearing a pairing down early. Path is injectable so tests can point at a temp
+ *  dir. */
+export async function readGoneStrikes(pairingId: string, goneStrikesPath = GONE_STRIKES_PATH): Promise<number> {
   try {
-    const n = parseInt(await readFile(goneStrikesPath, "utf8"), 10);
-    return Number.isFinite(n) && n > 0 ? n : 0;
+    const f = JSON.parse(await readFile(goneStrikesPath, "utf8")) as { pairingId?: unknown; n?: unknown } | null;
+    return f?.pairingId === pairingId && Number.isInteger(f.n) && (f.n as number) > 0 ? f.n as number : 0;
   } catch {
     return 0;
   }
 }
 
-/** Clear the strike counter — any delivered event or non-gone status from EITHER POSTer breaks the
+/** Clear the strike counter — any delivered event or non-gone status from ANY POSTer breaks the
  *  consecutive-gone streak, so a later real revoke still needs its own GONE_STRIKE_LIMIT gone
  *  responses. Tolerates an already-absent file. */
 export async function resetGoneStrikes(goneStrikesPath = GONE_STRIKES_PATH): Promise<void> {
   await unlink(goneStrikesPath).catch(() => {});
 }
 
-/** Record one gone (404/410) response and return the NEW consecutive-strike count; the caller tears
- *  the pairing down when the return value is >= GONE_STRIKE_LIMIT.
+/** Record one gone (404/410) response to a request sent for `pairingId` and return that pairing's NEW
+ *  consecutive-strike count; the caller tears the pairing down when the return value is >=
+ *  GONE_STRIKE_LIMIT. A file left by another pairing counts as 0, so this writes 1 over it.
  *
  *  CONCURRENCY: this is a best-effort read-modify-write against the single counter file — NOT locked.
- *  Two POSTers (e.g. two parallel sessions' hooks, or a hook and the watchdog) that strike at the same
- *  instant can both read N and both write N+1, losing one increment. That is deliberately tolerated: a
- *  lost increment only DELAYS teardown by one further gone event, and the invariant that matters — a
- *  SINGLE transient 404 never tears a healthy pairing down — is unaffected (one strike is always < the
- *  limit). Two DIFFERENT transient blips can't silently accumulate either, because any delivered event
- *  between them calls resetGoneStrikes and zeroes the streak. Repeated genuine gones DO reach the limit
- *  within a few events. No file locking is used on purpose — the failure mode is bounded and benign. */
-export async function recordGoneStrike(goneStrikesPath = GONE_STRIKES_PATH): Promise<number> {
-  const next = (await readGoneStrikes(goneStrikesPath)) + 1;
-  await atomicWrite(goneStrikesPath, String(next));
-  return next;
+ *  Two POSTers that strike at the same instant can both read N and both write N+1, losing one
+ *  increment; a late strike of an old pairing can overwrite the current one's. Both are deliberately
+ *  tolerated: they only DELAY teardown by one further gone event, and the invariants that matter — a
+ *  SINGLE transient 404 never tears a healthy pairing down, and no strike ever counts toward a pairing
+ *  it was not recorded against — are unaffected. Two DIFFERENT transient blips can't silently accumulate
+ *  either, because any non-gone answer between them calls resetGoneStrikes. Repeated genuine gones DO
+ *  reach the limit within a few events. No file locking is used on purpose — the failure mode is
+ *  bounded and benign. */
+export async function recordGoneStrike(pairingId: string, goneStrikesPath = GONE_STRIKES_PATH): Promise<number> {
+  const n = (await readGoneStrikes(pairingId, goneStrikesPath)) + 1;
+  await atomicWrite(goneStrikesPath, JSON.stringify({ pairingId, n }), 0o600);
+  return n;
 }
 
 /** Liveness via signal 0: no signal is delivered, it's just an existence/permission probe.

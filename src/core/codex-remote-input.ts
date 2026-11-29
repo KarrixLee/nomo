@@ -16,11 +16,12 @@ import {
 import type { PollBudget } from "./decision-poll";
 import {
   answerExtrasAccepted, BLOB_FIT_CHARS, buildPermissionQuestions, buildPermissionSummary, capPermissionWireText,
-  extrasArray, fitPermissionDetail, PERMISSION_QUESTION_LABEL_MAX,
+  extrasArray, fitPermissionDetail, PERMISSION_QUESTION_LABEL_MAX, questionsFullText,
 } from "./permission";
 import {
-  clearDecisionHold, Config, DecisionHold, isFreeMode, localApprovalsState, applyTierFromResponse, PLUGIN_VERSION, readRecord, SessionRecord,
-  sessionBranch, settleDecisionHoldRecord, sidField, writeDecisionHold,
+  agentKindOf, clearDecisionHold, Config, DecisionHold, isFreeMode, localApprovalsState, applyTierFromResponse,
+  permissionFullChanged, permissionFullPatch, PLUGIN_VERSION, postFullText, readRecord, SessionRecord,
+  sessionBranch, settleDecisionHoldRecord, sidField, stampPermissionDetailFull, writeDecisionHold,
 } from "./shared";
 import { lanRunningUnderTest } from "./lan-wire";
 import type {
@@ -79,6 +80,8 @@ export interface CodexRemoteInputDeps {
     sessionId: string, pid: number, beforeUnlink?: () => Promise<void>,
   ) => Promise<boolean>;
   settleHoldRecordFn?: (sessionId: string, patch: Partial<SessionRecord>) => Promise<void>;
+  /** NOM-239: the record tee for the uncut question set (the LAN `read` op's copy). Inert under test. */
+  stampFullFn?: (sessionId: string, detailFull: undefined, questionsFull?: string, requestId?: string) => Promise<void>;
   holdPid?: number;
   /** Diagnostic seam. Failures here are never fatal, but they must not be silent either. */
   onError?: (error: Error) => void;
@@ -115,6 +118,10 @@ function defaultClearHold(): (
       return true;
     }
     : clearDecisionHold;
+}
+
+function defaultStampFull(): NonNullable<CodexRemoteInputDeps["stampFullFn"]> {
+  return lanRunningUnderTest() ? async () => { /* never touch live records from a test */ } : stampPermissionDetailFull;
 }
 
 function defaultSettleHoldRecord(): (sessionId: string, patch: Partial<SessionRecord>) => Promise<void> {
@@ -292,7 +299,7 @@ async function runRemoteInput(
     const toolInput = renderableCodexUserInput({ questions: request.questions });
     if (!toolInput) return "unsupported";
     const record = await (deps.readRecordFn ?? readRecord)(request.identity.threadId);
-    if (!record || (record.agent ?? "claude") !== "codex") return "unsupported";
+    if (!record || agentKindOf(record.agent) !== "codex") return "unsupported";
     if (signal.aborted) return "resolved-elsewhere";
 
     const questions = buildPermissionQuestions(toolInput);
@@ -310,10 +317,16 @@ async function runRemoteInput(
       permissionRequestId: requestId,
       permissionToolName: "request_user_input",
     };
-    const fitted = fitPermissionDetail(permissionBase, "", BLOB_FIT_CHARS, questions);
+    const questionsFull = buildPermissionQuestions(toolInput, false);
+    const fitted = fitPermissionDetail(permissionBase, "", BLOB_FIT_CHARS, questions, {}, questionsFull);
     // A label-only picker is still fully actionable; only fall back to Desktop when even that cannot fit.
     if (!fitted.questions || fitted.questions.length !== request.questions.length) return "unsupported";
-    const promptFrame = { ...permissionBase, permissionQuestions: fitted.questions };
+    // Same frame permissionFrame measured: the picker, then (NOM-239) the cut marker LAST.
+    const promptFrame = {
+      ...permissionBase, permissionQuestions: fitted.questions,
+      ...(fitted.questionsTruncated ? { permissionQuestionsTruncated: true } : {}),
+    };
+    const questionsFullTextValue = questionsFullText(questionsFull, fitted.questionsTruncated);
     const [blob, fallbackBlob, approvals] = await Promise.all([
       encryptBlob(deps.config.e2eKey, promptFrame),
       encryptBlob(deps.config.e2eKey, fallback),
@@ -330,6 +343,17 @@ async function runRemoteInput(
     if (signal.aborted) return "resolved-elsewhere";
 
     const fetchFn = deps.fetchFn ?? fetch;
+    // NOM-239: the uncut questions, teed for the LAN read and parked sealed for the remote pull — the
+    // permission hook's order: tee awaited (local), upload STARTED before the card's POST. Not awaited:
+    // this relay lives in the long-running watchdog, so nothing can exit under it, and the hold must not
+    // wait on it. Both no-op when nothing was cut; the upload never throws.
+    const threadId = request.identity.threadId;
+    if (permissionFullChanged(record, permissionFullPatch(undefined, questionsFullTextValue, requestId))) {
+      try {
+        await (deps.stampFullFn ?? defaultStampFull())(threadId, undefined, questionsFullTextValue, requestId);
+      } catch { /* best-effort, the phone keeps the preview */ }
+    }
+    void postFullText(deps.config, threadId, "permission-questions", questionsFullTextValue, fetchFn, undefined, requestId);
     const headers = {
       "x-cc-pairing": deps.config.pairingId,
       "x-cc-auth": deps.config.pcSecret,

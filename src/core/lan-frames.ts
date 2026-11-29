@@ -54,7 +54,7 @@ import { LAN_SESSION_ID_RE, lanRunningUnderTest } from "./lan-wire";
 import type { LanReadWhat } from "./lan-wire";
 import { computeSessionState, parseCcSessionFile } from "./session-state";
 import type { CcSessionFile, SessionState } from "./session-state";
-import { DECISION_HOLD_SUFFIX, decisionHoldFileName, pickCarriedKeys, pidAlive, recordFullTextIsComplete, SESSIONS_DIR } from "./shared";
+import { agentKindOf, DECISION_HOLD_SUFFIX, decisionHoldFileName, pickCarriedKeys, pidAlive, recordFullTextIsComplete, SESSIONS_DIR } from "./shared";
 import type { AgentKindWire, CCOp, DecisionHold, SessionRecord } from "./shared";
 import { scaled, timeScale } from "./test-seams";
 
@@ -164,6 +164,8 @@ export interface LanFramesSlice {
 export interface LanFullRead {
   content: string;
   complete: boolean;
+  /** NOM-239: the hold a permission copy belongs to (always present for both permission kinds). */
+  requestId?: string;
 }
 
 /** A frame's content — everything except the counter stamp. Built with a FIXED key order so
@@ -743,7 +745,7 @@ export function createLanFrameStore(deps: LanFrameStoreDeps = {}): LanFrameStore
         // another process's status. A provisional row's `pid` is likewise an immortal app-server rather
         // than a session process. Both stay on the record-only path, and say so on the wire via `/cx`.
         // Absent `agent` MEANS claude (the historical default), which is why this asks positively.
-        const askCc = (record.agent ?? "claude") === "claude" && record.provisional !== true;
+        const askCc = agentKindOf(record.agent) === "claude" && record.provisional !== true;
         let cc: CcSessionFile | null = null;
         let ccProcStartedAt: number | undefined;
         if (askCc && ccSessionsDir) {
@@ -929,9 +931,16 @@ export function createLanFrameStore(deps: LanFrameStoreDeps = {}): LanFrameStore
         if (pairingId === undefined || record.pairingId !== pairingId) return null;
         if (typeof record.ts !== "number" || !Number.isFinite(record.ts)) return null;
         if (now() - record.ts > LAN_FRAME_SESSION_STALE_MS) return null; // expired, like every other read of this store
-        const content = what === "plan" ? record.planFull : record.permissionDetailFull;
+        const content = what === "plan" ? record.planFull
+          : what === "permission-detail" ? record.permissionDetailFull : record.permissionQuestionsFull;
         if (typeof content !== "string" || content.length === 0) return null;
-        return { content, complete: recordFullTextIsComplete(content) };
+        if (what === "plan") return { content, complete: recordFullTextIsComplete(content) };
+        // NOM-239: a permission copy belongs to ONE hold, and the reply names it so the phone can check
+        // it against the request id its decision bar seals — the LAN twin of the sealed worker copy's
+        // binding. A copy with no hold on record (an older plugin's tee) is not served: no lenient branch.
+        const requestId = record.permissionFullRequestId;
+        if (typeof requestId !== "string" || requestId.length === 0) return null;
+        return { content, complete: recordFullTextIsComplete(content), requestId };
       } catch {
         return null; // a read is best-effort; the phone falls back to the truncated blob copy
       }

@@ -635,7 +635,7 @@ export async function trackSessionAt(
       prio,
       ...(blob ? { blob } : {}),
       // Same omit-for-claude rule as the blob's key above: absent MEANS claude on every reader
-      // (recordAgent/`record.agent ?? "claude"`), and any other kind is stored as its own literal.
+      // (agentKindOf in shared.ts), and any other kind is stored as its own literal.
       ...(agent === "claude" ? {} : { agent }),
       // 2.5.3: the version of the INTEGRATION writing this record (this hook / resident plugin), so a
       // watchdog of another version rebuilding the session's blob states the session's own version, never

@@ -196,8 +196,17 @@ overwrite (a whole-file write onto an existing file) the plugin reads that file 
 UTF-8 text file up to 2 MiB, never a device, FIFO or directory — so the diff also carries the current
 file's changed lines.
 
+**Long text.** A plan, command, diff or question set too long for one sealed card keeps a shortened
+copy in the card, and the whole text is sealed with the same pairing key and parked at `/v1/cc/full`
+(or read over the local network when the phone is on it). The relay sees only the session id, which
+kind of text it is (`plan`, `permission-detail`, `permission-questions`) and roughly how long it is.
+Inside the seal the text names its session, its kind and the approval request it belongs to, and the
+phone refuses a copy whose names don't match the card it is showing, so the relay can't swap one
+card's text for another's. A free pairing uploads none of it.
+
 **Daily activity summary — counts only, sealed.** While paired, the watchdog reads your agents' local
-history read-only — Claude Code transcripts (`~/.claude/projects`), Codex rollouts and its
+history read-only — Claude Code transcripts (`~/.claude/projects`, and Claude Desktop's agent-mode
+`.claude/projects` folders, found without following links and at most three folders deep), Codex rollouts and its
 `state_5.sqlite` / `thread_history_1.sqlite`, OpenCode's `opencode.db` — and builds one row per day per
 agent: session count, prompt count, which 5-minute slots had activity, and token totals per model. It
 **never** puts prompt or reply text, project names or paths into the summary. Rows are kept in
@@ -247,8 +256,11 @@ computer names from the app's own App Group container. It never leaves the devic
 | `~/.config/cc-status/sessions/<id>.oc-interrupt` (owner-only) | an OpenCode 2.x Interrupt waiting for the plugin (consumed within ~1 s; ignored after 2 minutes) | watchdog |
 | `~/.config/cc-status/hook-shim.sh` (`0700`) | version-stable hook launcher | `run.sh`, pair |
 | `~/.config/cc-status/activity-days.json`, `machine-id` | activity summary, per-computer id | watchdog |
-| `~/.config/cc-status/outbox/*.json` (`0600`, folder `0700`) | one sealed event per file, waiting for the watchdog to upload it (the same envelope the hook used to send; no keys or secrets); deleted once sent, tried, or older than 10 minutes, and all of them when the pairing ends | hooks (written), watchdog (sent) |
-| `~/.config/cc-status/outbox-locks/*.lock` (`0600`) | which watchdog is uploading a session's events right now (pid + random token), so two never send the same one while one hands over to the next; removed after each upload, and swept up if a crashed watchdog left one behind | watchdog |
+| `~/.config/cc-status/outbox/*.json` (`0600`, folder `0700`) | one sealed event per file, waiting for the watchdog to upload it (the same envelope the hook used to send; no keys or secrets); deleted once sent, tried, or older than 10 minutes, a malformed one at once, and all of them when the pairing ends; unpair deletes the folder | hooks (written), watchdog (sent) |
+| `~/.config/cc-status/outbox-locks/*.lock` (`0600`) | which watchdog is uploading a session's events right now (pid + random token), so two never send the same one while one hands over to the next; removed after each upload, and swept up if a crashed watchdog left one behind; unpair deletes the folder | watchdog |
+| `~/.config/cc-status/outbox-locks/*.lock.<pid>.<token>.tmp`, `….broken` (`0600`) | a lock being created or taken over, normally gone within milliseconds; one a crashed watchdog left is deleted by the next watchdog after a minute (the only names it deletes there besides stale locks) | watchdog |
+| `~/.config/cc-status/outbox-fallbacks` (`0600`) | one line per event a hook uploaded directly instead of through the outbox, naming only the reason (`no-helper`, `stuck`, …; at most 16 KB); the watchdog counts it into a local trace line every 10 minutes and on exit, then deletes it (while counting it is renamed `outbox-fallbacks.<pid>.reading.<n>`; one a crashed watchdog left is counted and deleted by the next) | hooks (written), watchdog (deleted) |
+| `~/.config/cc-status/outbox-stuck` | the time of the oldest stuck outbox file already reported, so one stuck episode is traced once; a few bytes, overwritten by the next episode, never deleted | hooks |
 | `~/.config/cc-status/no-outbox` | kill switch: while it exists, hooks upload directly instead of using the outbox (`touch` to turn on, delete to turn off) | you |
 | `~/.config/cc-status/free-mode` | time the relay last said this pairing is not Pro (counts for 15 minutes for sending; keeps the LAN listener off until the relay says Pro) | hooks, watchdog |
 | `~/.config/cc-status/short-command` | `1` or `0`: whether the short `nomo` command is installed, so status and reset name `nomo …` or `bunx nomo-ai …` | `bunx nomo-ai` |
@@ -278,6 +290,9 @@ real installs never set it, and anything that can set your agent's environment c
   misses gives up the same way. While the relay is reachable the hold has no ceiling of its own — it
   waits until you answer, the request expires or is superseded server-side, or the hook is killed (Esc
   at the terminal, or the agent's hook timeout).
+- **A signal never yields a decision.** Once the hook gets SIGTERM, SIGINT or SIGHUP it posts no card,
+  applies no answer (not even one already on its way back from the relay or over the LAN) and prints
+  nothing; a card already on the phone is withdrawn.
 - **Approvals switch.** One machine-wide flag pauses remote approvals for every agent; prompts then go
   straight to the computer.
 - **Free pairings never hold.** While the pairing is not Pro (see
@@ -546,7 +561,19 @@ whichever is installed); OpenCode loads one resident `.js` bundle. **Zero npm de
   the watchdog uploads it to the relay, which pushes via APNs. When no watchdog of 2.5.4 or newer is
   confirmed running, a file in the outbox is older than 15 s, the write fails, or `no-outbox` exists,
   the hook POSTs directly instead, as before. A POST that gets no answer marks the record
-  `updatePending`. Approval holds still wait for the phone.
+  `updatePending`. Every agent's upload, direct or through the outbox, counts the relay's "pairing
+  gone" answers the same way: two in a row (404/410) remove the local pairing. Since 2.5.4 that
+  includes Cursor, Devin and Antigravity, which used to ignore them, and each answer counts only
+  toward the pairing its request was sent for, so a late answer for a removed pairing can never
+  remove the next one. Approval holds still wait for the
+  phone.
+- **Outbox file safety.** The outbox is used only when `~/.config/cc-status`, `outbox/` and
+  `outbox-locks/` are real folders (not links) owned by the user the hook or watchdog runs as. If not —
+  say an agent started with `sudo` that keeps `HOME` — hooks upload directly and that watchdog never
+  touches the outbox. Outbox files are opened without following links and read only when they are
+  regular files: an event file is at most 64 KB, may carry only the envelope's own fields and a plain
+  version string, and is otherwise deleted unsent; only the known reasons in `outbox-fallbacks` are
+  counted, from its first 16 KB. The watchdog deletes only the outbox and lock files it writes itself.
 - **Liveness watchdog.** Closing a terminal kills the agent with no end event. Each event records
   `sessions/<id>.json` with the agent's pid; one detached `cc-watchdog.mjs` polls every 5 s and POSTs a
   corrective `end` once that pid is dead (Codex interrupts are read from the rollout transcript). It

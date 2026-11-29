@@ -120,23 +120,31 @@ describe("presence loop", () => {
     let records = initial;
     const sent: Presence[] = [];
     const results: PresenceResult[] = [];
+    const resultPairings: string[] = [];
     let tick = () => {};
     const stop = startPresenceLoop({
       load: async () => CONFIG,
       read: async () => records,
       send: async (_c, p) => { sent.push(p); return reply(); },
-      onResult: (r) => { results.push(r); },
+      onResult: (r, pairingId) => { results.push(r); resultPairings.push(pairingId); },
       now: () => clock,
       schedule: (t) => { tick = t; return () => { tick = () => {}; }; },
     });
     const flush = () => new Promise((r) => setTimeout(r, 5));
     return {
-      sent, results, stop,
+      sent, results, resultPairings, stop,
       set: (r: SessionRecord[]) => { records = r; },
       advance: async (ms: number) => { clock += ms; tick(); await flush(); },
       flush,
     };
   }
+
+  test("every answer names the pairing it was sent for (a gone strike must count toward that pairing only, NOM-241)", async () => {
+    const h = harness(() => "gone");
+    await h.flush();
+    expect(h.results).toEqual(["gone"]);
+    expect(h.resultPairings).toEqual([CONFIG.pairingId]);
+  });
 
   test("pings at once on a change (after the min gap), never more often, and heartbeats when idle", async () => {
     const h = harness();
