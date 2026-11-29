@@ -102,7 +102,7 @@ describe("event → state mapping", () => {
 });
 
 
-/** NOM-220: the frames the DEFAULT hand-over left in the run's outbox (the test preload's temp CC_DIR)
+/** The frames the DEFAULT hand-over left in the run's outbox (the test preload's temp CC_DIR)
  *  for one session — read, then removed so no other test sees them. */
 async function takeOutboxFrames(sessionId: string): Promise<Record<string, unknown>[]> {
   const dir = outboxPaths().outboxDir;
@@ -142,7 +142,7 @@ describe("runAntigravityHook", () => {
     return { dir, sessionsDir, posts, printed, deps, fire, flagged, now: () => clock, tick: (ms: number) => { clock += ms; } };
   }
 
-  test("NOM-220: with a live helper the frame goes into the outbox (agent antigravity), no upload", async () => {
+  test("with a live helper the frame goes into the outbox (agent antigravity), no upload", async () => {
     const h = await harness();
     await runAntigravityHook(JSON.stringify({ conversationId: CONV, workspacePaths: ["/w/proj"] }), "PreInvocation",
       { ...h.deps, send: undefined, ensureWatchdog: () => ({ confirmed: true, version: PLUGIN_VERSION }) });

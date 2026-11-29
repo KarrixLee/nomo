@@ -1319,11 +1319,11 @@ describe("statusCmd", () => {
     expect(out).toContain("2 tracked");
     // `ignore.tmp` is not a session record and must not be counted.
     expect(out).not.toContain("3 tracked");
-    // NOM-220: the hook outbox — on, nothing waiting.
+    // The hook outbox — on, nothing waiting.
     expect(out).toMatch(/Outbox\s+on, 0 waiting/);
   });
 
-  test("the Outbox row (NOM-220): what waits and for how long, and the kill switch", async () => {
+  test("the Outbox row: what waits and for how long, and the kill switch", async () => {
     await writeFile(configPath, JSON.stringify({
       url: WORKER, pairingId: "abcdef0123456789".repeat(2), pcSecret: "s", e2eKeyB64: b64url(new Uint8Array(32)),
     }));

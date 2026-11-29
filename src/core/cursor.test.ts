@@ -299,7 +299,7 @@ describe("planCursor — the state mapping", () => {
 });
 
 
-/** NOM-220: the frames the DEFAULT hand-over left in the run's outbox (the test preload's temp CC_DIR)
+/** The frames the DEFAULT hand-over left in the run's outbox (the test preload's temp CC_DIR)
  *  for one session — read, then removed so no other test sees them. */
 async function takeOutboxFrames(sessionId: string): Promise<Record<string, unknown>[]> {
   const dir = outboxPaths().outboxDir;
@@ -315,7 +315,7 @@ async function takeOutboxFrames(sessionId: string): Promise<Record<string, unkno
 }
 
 describe("runCursorHook — one event at a time", () => {
-  test("NOM-220: with a live helper the frame goes into the outbox (agent cursor), no upload", async () => {
+  test("with a live helper the frame goes into the outbox (agent cursor), no upload", async () => {
     const h = await harness();
     await h.fire(FIXTURES.beforeSubmitPrompt, { send: undefined, ensureWatchdog: () => ({ confirmed: true, version: PLUGIN_VERSION }) });
     const frames = await takeOutboxFrames(CONV);
@@ -548,7 +548,7 @@ describe("runCursorHook — one event at a time", () => {
     h.setRelay(async () => { attempts++; throw new Error("network down"); });
     await h.fire(FIXTURES.beforeSubmitPrompt);
     expect(attempts).toBe(1);
-    // NOM-220: the failed start is now OWED (it went through deliverHookFrame) instead of lost.
+    // The failed start is OWED (it went through deliverHookFrame), not lost.
     expect(await h.record()).toMatchObject({ agent: "cursor", op: "start", lastEvent: "sessionStart", turnId: GEN1, updatePending: true });
     // A failed done stays owed for the watchdog.
     h.setRelay(async () => new Response("{}", { status: 503 }));

@@ -221,7 +221,7 @@ describe("reset (end-to-end with injected seams)", () => {
     });
   });
 
-  test("#2 the outbox frames (and held ends) of every row it clears are dropped first; a live row's stay", async () => {
+  test("the outbox frames (and held ends) of every row it clears are dropped first; a live row's stay", async () => {
     const dir = await mkdtemp(join(tmpdir(), "nomo-reset-outbox-"));
     const sessions = join(dir, "sessions");
     const outbox = join(dir, "outbox");

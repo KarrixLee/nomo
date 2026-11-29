@@ -1,4 +1,4 @@
-// NOM-220 hook outbox — INTEGRATION (design §3.2). Real hook entries run as child processes, a real
+// The hook outbox, end to end (docs/hook-outbox-design.md §3.2). Real hook entries run as child processes, a real
 // courier runs in this test process, and a fake relay implements the server's real ordering rule
 // (isStaleCCEvent) and keeps the final stored state per session.
 //
@@ -63,8 +63,7 @@ function fakeRelay() {
       const sid = body.sessionId as string;
       if (!isStale(body as { ts: number; op: string }, stored.get(sid))) {
         // A blob-less end is the relay's HARD DELETE (server/src/cc.ts); a blob-bearing one is kept as
-        // terminal history. Anything accepted after a hard delete recreates the row — the resurrection
-        // the review found.
+        // terminal history. Anything accepted after a hard delete recreates the row: a phantom.
         if (body.op === "end" && typeof body.blob !== "string") stored.delete(sid);
         else stored.set(sid, { lastTs: body.ts as number, op: body.op as string, prio: body.prio as number, blob: body.blob ?? stored.get(sid)?.blob });
         accepted.push(body);
@@ -348,7 +347,7 @@ describe("hook outbox, end to end", () => {
     expect(s.relay.arrivals.map((a) => a.body.op)).toEqual(["start", "update"]);
   });
 
-  test("#2 /clear: the predecessor's end is queued BEHIND its waiting frames, even on the direct path", async () => {
+  test("/clear: the predecessor's end is queued BEHIND its waiting frames, even on the direct path", async () => {
     const s = await sandbox({ courier: false, force: false }); // no helper confirmed → this hook goes direct
     const oldId = "11111111-2222-4333-8444-555555555555";
     const newId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
@@ -423,7 +422,7 @@ describe("the live watchdog (spawned): reap vs the courier", () => {
     }
   }
 
-  test("#2 reap vs a frame ON ITS WAY: the hard end waits for it, and the row stays deleted", async () => {
+  test("reap vs a frame ON ITS WAY: the hard end waits for it, and the row stays deleted", async () => {
     const { relay } = await watchdogSandbox([{ prio: 1, ageMs: 1000 }]);
     await untilEndApplied(relay, 1);
     const order = relay.done.filter((a) => a.body.sessionId === SID).map((a) => a.body.op);
@@ -433,7 +432,7 @@ describe("the live watchdog (spawned): reap vs the courier", () => {
     expect(relay.arrivals.find((a) => a.body.op === "update")!.headers["x-cc-role"]).toBeUndefined();
   });
 
-  test("#2 reap vs a frame still QUEUED behind another: the hard end waits for both", async () => {
+  test("reap vs a frame still QUEUED behind another: the hard end waits for both", async () => {
     const { relay } = await watchdogSandbox([{ prio: 1, ageMs: 2000 }, { prio: 1, ageMs: 1000 }]);
     await untilEndApplied(relay, 2);
     const order = relay.done.filter((a) => a.body.sessionId === SID).map((a) => a.body.op);

@@ -117,7 +117,7 @@ async function harness(over: Partial<DevinHookDeps> = {}) {
 }
 
 
-/** NOM-220: the frames the DEFAULT hand-over left in the run's outbox (the test preload's temp CC_DIR)
+/** The frames the DEFAULT hand-over left in the run's outbox (the test preload's temp CC_DIR)
  *  for one session — read, then removed so no other test sees them. */
 async function takeOutboxFrames(sessionId: string): Promise<Record<string, unknown>[]> {
   const dir = outboxPaths().outboxDir;
@@ -133,7 +133,7 @@ async function takeOutboxFrames(sessionId: string): Promise<Record<string, unkno
 }
 
 describe("runDevinHook", () => {
-  test("NOM-220: with a live helper the frame goes into the outbox (agent devin), no upload", async () => {
+  test("with a live helper the frame goes into the outbox (agent devin), no upload", async () => {
     const h = await harness();
     await h.fire(ev("UserPromptSubmit", { prompt: "fix the login bug" }), { send: undefined, ensureWatchdog: () => ({ confirmed: true, version: PLUGIN_VERSION }) });
     const frames = await takeOutboxFrames(SID);
