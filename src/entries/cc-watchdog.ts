@@ -4824,10 +4824,9 @@ async function run(): Promise<void> {
   } finally {
     clearInterval(settleTimer);
     stopActivity();
-    // The idle clear is decided at the LAST moment, right before its POST (NOM-220): by then this daemon
-    // has handed its pidfile back and drained the outbox, and a successor that a hook spawned meanwhile
-    // owns presence — an empty presence from us would clobber its "coding".
-    const presenceStopped = stopPresence(idleExit ? () => !successorHoldsPidfile() : false);
+    // Only an idle exit clears presence, and not when a successor a hook spawned meanwhile already holds
+    // the pidfile: it owns presence now (startPresenceLoop asks this right before the POST).
+    const presenceStopped = stopPresence(() => idleExit && !successorHoldsPidfile());
     shutdown(); // bridge child AND the LAN socket — a retired daemon must leave no listener behind
     activeBridgeShutdown = undefined;
     activeCodexInterrupt = undefined;
