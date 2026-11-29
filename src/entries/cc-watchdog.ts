@@ -88,9 +88,6 @@ const SESSION_STALE_MS = 86_400_000; // 24h
  *  hook happens to re-spawn us. 30 min sits well above a short gap between turns/sessions yet still lets
  *  a truly idle machine's detached poller retire instead of polling forever. */
 export const IDLE_GRACE_MS = 1_800_000; // 30 min
-/** How long the idle-exiting daemon keeps draining the outbox after releasing its pidfile (NOM-220): far
- *  longer than a hook takes from confirming the helper to writing its frame (~5 ms). */
-const EXIT_DRAIN_GRACE_MS = 1000;
 
 // --- PID-gated staleness heartbeat ----------------------------------------------------------
 //
@@ -4811,14 +4808,13 @@ async function run(): Promise<void> {
         // discovery can surface the next freshly-opened Codex TUI, then retire once truly idle.
         if (!config) return;
         if (nowMs - lastActiveMs >= IDLE_GRACE_MS) {
-          // Hand the pidfile back FIRST, so every later hook sees no helper (uploads directly and spawns a
-          // fresh one), then drain: a hook that confirmed us just before may still be writing its frame.
-          // drainForExit keeps watching for that grace and finishes every upload. A frame written later
-          // than that is not stranded either: the hook re-checks the pidfile after writing and makes sure
-          // a successor runs (outbox.ts helperStillHolds), which drains at start-up. A successor running
-          // alongside this drain is safe: couriers take a per-session lock (courier.ts header).
+          // Hand the pidfile back FIRST, then read the outbox one last time. A hook that confirmed us
+          // checks the pidfile again only after writing its frame (outbox.ts ensureDrainerAfterWrite), so
+          // every frame is either on disk before this read or written by a hook that finds the pidfile
+          // gone and spawns a successor, which drains at start-up. A successor running alongside this
+          // drain is safe: couriers take a per-session lock (session-lock.ts).
           releaseSingleInstance();
-          await courier.drainForExit(EXIT_DRAIN_GRACE_MS);
+          await courier.drainForExit();
           idleExit = true;
           return;
         }

@@ -216,11 +216,10 @@ export interface Courier {
   dropAll(): Promise<void>;
   /** Test seam: resolves once no scan and no upload is running. */
   idle(): Promise<void>;
-  /** Before the watchdog exits: keep watching for `graceMs` (a hook that confirmed this helper just
-   *  before the pidfile went may still be writing), then read the folder and finish every upload.
-   *  Resolves with how many frame files are still left (a held end, or a frame that just arrived) —
-   *  the next helper drains those at start-up. */
-  drainForExit(graceMs: number): Promise<number>;
+  /** Before the watchdog exits, AFTER it has handed its pidfile back: read the folder once more and
+   *  finish every upload. A frame that lands later is the next helper's (see ensureDrainerAfterWrite);
+   *  so is a held end still waiting for its retry. */
+  drainForExit(): Promise<void>;
   /** Stop watching and scanning (uploads already on their way finish). Writes a final stats line. */
   stop(): void;
 }
@@ -514,11 +513,9 @@ export function createCourier(deps: CourierDeps = {}): Courier {
       // last scan. The watchdog scans right before its sweep asks, so the answer is fresh where it counts.
       return locks.heldByOther(sessionId);
     },
-    async drainForExit(graceMs) {
-      await new Promise((r) => setTimeout(r, graceMs));
+    async drainForExit() {
       await scan();
       await this.idle();
-      try { return (await readdir(paths.outboxDir)).filter((n) => parseOutboxName(n)).length; } catch { return 0; }
     },
     pending() {
       let n = inFlight.size + heldCount;

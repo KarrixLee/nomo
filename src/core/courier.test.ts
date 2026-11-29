@@ -516,13 +516,18 @@ describe("review fixes (courier)", () => {
     }
   });
 
-  test("#5 drainForExit: a frame written just before the exit is still delivered", async () => {
+  test("drainForExit sends what is on disk and resolves only once every upload has finished", async () => {
     const r = await courierRig({ watch: true });
+    const gates: (() => void)[] = [];
+    r.setAnswer(() => new Promise((resolve) => gates.push(() => resolve(new Response("{}")))));
     await r.courier.start();
-    const draining = r.courier.drainForExit(300);
-    await Bun.sleep(50);
     await r.put(frame("A", "done", 0, Date.now()));
-    expect(await draining).toBe(0); // nothing left behind
+    let drained = false;
+    const draining = r.courier.drainForExit().then(() => { drained = true; });
+    for (let i = 0; i < 100 && gates.length === 0; i++) await Bun.sleep(5);
+    expect(drained).toBe(false); // the upload is still on its way
+    gates.shift()!();
+    await draining;
     expect(r.seen).toHaveLength(1);
     expect(await r.list()).toEqual([]);
   });
@@ -616,7 +621,7 @@ describe("two couriers, one outbox (NOM-220 follow-up A/B)", () => {
     p.unhold();
     const old = p.make("old");
     await old.start();
-    const draining = old.drainForExit(200);
+    const draining = old.drainForExit();
     const successor = p.make("new");
     await successor.start();
     const t = Date.now();
