@@ -199,7 +199,12 @@ describe("hook outbox, end to end", () => {
     for (let i = 0; i < 100 && !s.relay.arrivals.some((a) => a.body.prio === 1); i++) await Bun.sleep(5);
     const needsYou = s.relay.arrivals.find((a) => a.body.prio === 1);
     expect(needsYou).toBeDefined();
-    expect(needsYou!.at - ask.exitedAt).toBeLessThan(100);
+    // It did not wait behind the slow plain upload: it reached the relay while that one was still on its
+    // way (1.5 s), well before it could have finished. (Measured ~25 ms after the hook exits; the bound
+    // only absorbs a loaded machine — waiting would cost ≥1.5 s.)
+    const slowPlain = s.relay.arrivals.find((a) => a.body.op === "update" && a.body.prio === 0)!;
+    expect(needsYou!.at).toBeLessThan(slowPlain.at + 1500);
+    expect(needsYou!.at - ask.exitedAt).toBeLessThan(750);
     expect((await decryptBlob(KEY, needsYou!.body.blob as string) as Record<string, unknown>).status).toBe("needsAttention");
     await s.settle();
     // It reached the relay and is the session's state (the merged plain frame never overtook it).
@@ -225,8 +230,12 @@ describe("hook outbox, end to end", () => {
   test("4b. fallback: a frame older than 15 s → direct upload, one outbox-stuck line", async () => {
     const s = await sandbox({ courier: false });
     await mkdir(join(s.ccDir, "outbox"), { recursive: true });
-    const stuck = `${Date.now() - 20_000}-1-0.json`;
-    await writeFile(join(s.ccDir, "outbox", stuck), "{}");
+    const stuckAt = Date.now() - 20_000;
+    const stuck = `${stuckAt}-1-0.json`;
+    await writeFile(join(s.ccDir, "outbox", stuck), JSON.stringify({
+      v: 1, sessionId: "another-session", op: "update", prio: 0, pairingId: "pair-it", agent: "claude", event: "e", version: "2.5.4",
+      writtenAt: stuckAt, body: { v: 2, sessionId: "another-session", op: "update", prio: 0, ts: stuckAt, blob: "b" },
+    }));
     await s.hook(EV.sessionStart);
     await s.hook(EV.prompt);
     expect(s.relay.arrivals.map((a) => a.body.op)).toEqual(["start", "update"]);
@@ -280,7 +289,7 @@ describe("hook outbox, end to end", () => {
     expect((await s.traces()).find((t) => t.event === "post-failed")).toMatchObject({ by: "courier", error: "timeout" });
   });
 
-  test("6. hook speed: with a 2.5 s relay every hook exits fast (design target: under 60 ms)", async () => {
+  test("6. hook speed: with a 2.5 s relay no hook waits on it (design target ~30 ms, measured by the bench)", async () => {
     const s = await sandbox();
     await s.hook(EV.sessionStart);
     await s.settle();
@@ -288,10 +297,11 @@ describe("hook outbox, end to end", () => {
     const times: number[] = [];
     for (const ev of [EV.prompt, EV.pre, EV.post, EV.pre, EV.post, EV.ask, EV.post, EV.stop]) times.push((await s.hook(ev)).ms);
     times.sort((a, b) => a - b);
-    // The median is the design's number; the ceiling only absorbs a loaded CI box (a direct upload here
-    // takes ~2000 ms, see 4a).
-    expect(times[Math.floor(times.length / 2)]!).toBeLessThan(60);
-    expect(times.at(-1)!).toBeLessThan(250);
+    // None of them waited on the 2.5 s relay (a direct upload here takes ~2000 ms, see 4a). The design's
+    // ~30 ms is measured by tools/bench-hook.ts; these bounds keep the test's meaning — "the network is
+    // off the hook's path" — while absorbing a loaded machine.
+    expect(times[Math.floor(times.length / 2)]!).toBeLessThan(150);
+    expect(times.at(-1)!).toBeLessThan(600);
     await s.settle();
     expect(s.relay.stored.get(SID)).toMatchObject({ op: "done" });
   });
