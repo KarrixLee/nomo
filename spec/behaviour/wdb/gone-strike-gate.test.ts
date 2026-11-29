@@ -2,10 +2,12 @@
 // shared with the hooks; the second in a row tears the pairing down, any proof of life resets it.
 import { expect } from "bun:test";
 import { rmSync } from "node:fs";
-import { type Sandbox, spec } from "../../harness";
+import { type Sandbox, spec, TEST_PAIRING } from "../../harness";
 
 const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
 const MIN = 60_000;
+/** The strike file's exact text: `n` strikes recorded against this sandbox's pairing (NOM-241). */
+const strike = (n: number) => JSON.stringify({ pairingId: TEST_PAIRING.pairingId, n });
 const torn = (sb: Sandbox) => ["config.json", "last-send", "gone-strikes", "free-mode"].filter((f) => sb.file(f).exists);
 
 /** A real hook's outbox frame for the courier, without the session record the hook also writes. */
@@ -38,7 +40,7 @@ spec("BS-WDB-25", "two gone answers in a row tear the pairing down and the helpe
   let gone = 1; // only s2's first end is refused
   sb.relay.on("POST /v1/cc/event", (req) => (req.json.sessionId === "s2" && gone-- > 0 ? { status: 404 } : undefined));
   await sb.helper.sweepOnce({ env: quiet });
-  expect(sb.file("gone-strikes").text.trim()).toBe("1");
+  expect(sb.file("gone-strikes").text).toBe(strike(1));
   await sb.helper.sweepOnce({ env: quiet });
   expect(sb.file("gone-strikes").exists).toBe(false);
   expect(sb.file("config.json").exists).toBe(true);
@@ -46,7 +48,7 @@ spec("BS-WDB-25", "two gone answers in a row tear the pairing down and the helpe
 
 spec("BS-WDB-36", "a free pairing sends no session events: nets settle locally, the LAN listener refuses, and the strike streak is never reset", async (sb) => {
   sb.write("free-mode", String(Date.now()));
-  sb.write("gone-strikes", "1");
+  sb.write("gone-strikes", strike(1));
   sb.record("s1", { ts: Date.now() - 31 * MIN });
   await sb.helper.start({ env: { NOMO_NO_SERVICES: "bridge,activity,presence", NOMO_POLL_MS: "100" } });
   await sb.waitFor(() => sb.file("sessions/s1.json").json().lastEvent === "done", { what: "the reap to pin s1 done locally" });
@@ -56,12 +58,12 @@ spec("BS-WDB-36", "a free pairing sends no session events: nets settle locally, 
   expect(lan).toMatchObject({ status: 400, reply: null }); // keyed off: no LAN answer path
   expect(sb.file("sessions/s1.json").json()).toMatchObject({ lastEvent: "done", op: "done", sentDone: true });
   expect(sb.relay.find("POST /v1/cc/event")).toEqual([]);
-  expect(sb.file("gone-strikes").text.trim()).toBe("1"); // a local "delivered" proves nothing
+  expect(sb.file("gone-strikes").text).toBe(strike(1)); // a local "delivered" proves nothing
 });
 
 spec("BS-WDB-37", "presence feeds the same streak: presence and events both gone tear down; a presence answer resets it", async (sb) => {
   const presence = { NOMO_NO_SERVICES: "lan,bridge,activity", NOMO_POLL_MS: "100", NOMO_TIME_SCALE: "0.01" };
-  sb.write("gone-strikes", "1");
+  sb.write("gone-strikes", strike(1));
   await sb.helper.start({ env: presence });
   await sb.waitFor(() => !sb.file("gone-strikes").exists, { what: "a presence answer to reset the streak" });
   expect(sb.relay.find("POST /v1/cc/presence").length).toBeGreaterThan(0);

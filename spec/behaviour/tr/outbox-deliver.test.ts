@@ -12,12 +12,12 @@ const direct = { NOMO_OUTBOX: "0" };
 const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
 
 /** A frame file the courier will send, sealed `blob` in its body; returns the file name. */
-async function writeFrame(sb: Sandbox, o: { sessionId: string; op?: string; blob: string; n?: number }) {
+async function writeFrame(sb: Sandbox, o: { sessionId: string; op?: string; blob: string; n?: number; pairingId?: string }) {
   const at = Date.now();
   const name = `${at}-1-${o.n ?? 0}.json`;
   const op = o.op ?? "update";
   sb.write(`outbox/${name}`, {
-    v: 1, sessionId: o.sessionId, op, prio: 0, pairingId: TEST_PAIRING.pairingId, agent: "claude", event: "PostToolUse",
+    v: 1, sessionId: o.sessionId, op, prio: 0, pairingId: o.pairingId ?? TEST_PAIRING.pairingId, agent: "claude", event: "PostToolUse",
     version: PLUGIN_VERSION, writtenAt: at, body: { v: 2, sessionId: o.sessionId, op, prio: 0, ts: at, blob: o.blob },
   });
   return name;
@@ -33,7 +33,7 @@ async function closedPortUrl(): Promise<string> {
 
 spec("BS-TR-02", "a direct upload carries exactly the hook headers, and a 2xx writes last-send, clears gone strikes and confirms the done", { env: direct }, async (sb) => {
   sb.record("s1", { lastEvent: "working" });
-  sb.write("gone-strikes", "1");
+  sb.write("gone-strikes", JSON.stringify({ pairingId: TEST_PAIRING.pairingId, n: 1 }));
   const t0 = Date.now();
   await sb.run("cc-status", { stdin: stop() });
 
@@ -64,7 +64,7 @@ spec("BS-TR-13", "two 404s in a row tear the pairing down (Claude says so on std
   arrange();
   const first = await sb.run("cc-status", { stdin: toolUse() });
   expect(first.stderr).toBe("");
-  expect(sb.file("gone-strikes").text.trim()).toBe("1");
+  expect(sb.file("gone-strikes").text).toBe(JSON.stringify({ pairingId: TEST_PAIRING.pairingId, n: 1 })); // stamped with its pairing (NOM-241)
   expect(pairing()).toEqual(["config.json", "last-send", "gone-strikes", "free-mode"]);
   const second = await sb.run("cc-status", { stdin: toolUse() });
   expect(second.stderr).toBe("[nomo-cc] pairing gone server-side (HTTP 404) — removed local pairing; re-pair with `nomo-cc pair` to reconnect\n");
@@ -85,6 +85,31 @@ spec("BS-TR-13", "two 404s in a row tear the pairing down (Claude says so on std
   await sb.helper.sweepOnce({ env: quiet });
   expect(sb.ls("outbox")).toEqual(["notes.txt"]);
   expect(pairing()).toEqual([]);
+
+  // NOM-241: the teardown is for the pairing that collected the strikes. Here the user re-pairs (B) while
+  // A's frames are 404ing: B's config survives, the courier does NOT drop every frame, and a frame queued
+  // for B meanwhile is still delivered under B.
+  arrange();
+  const B = { ...sb.pairing, pairingId: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", pcSecret: "pairing-b-secret-000000000000000" };
+  await sb.relay.addPairing(B.pairingId, B.pcSecret);
+  sb.write("gone-strikes", JSON.stringify({ pairingId: TEST_PAIRING.pairingId, n: 1 }));
+  for (const [n, sessionId] of ["a", "b", "c"].entries()) await writeFrame(sb, { sessionId, blob, n });
+  let repaired = false;
+  sb.relay.on("POST /v1/cc/event", (req) => {
+    if (req.headers["x-cc-pairing"] !== TEST_PAIRING.pairingId) return undefined; // B: the worker's normal answer
+    if (!repaired) {
+      repaired = true;
+      sb.write("config.json", B);
+      void writeFrame(sb, { sessionId: "d", blob, n: 9, pairingId: B.pairingId });
+    }
+    return { status: 404, json: { error: "not found" }, delayMs: 200 };
+  });
+  const seen = sb.relay.requests.length;
+  await sb.helper.sweepOnce({ env: quiet });
+  expect(sb.file("config.json").json<typeof B>()).toEqual(B);
+  expect(sb.file("last-send").exists).toBe(true);
+  expect(sb.relay.requests.slice(seen).filter((r) => r.headers["x-cc-pairing"] === B.pairingId).map((r) => [r.json.sessionId, r.status])).toEqual([["d", 200]]);
+  expect(sb.ls("outbox")).toEqual(["notes.txt"]);
 });
 
 spec("BS-TR-15", "a free pairing sends nothing and settles the done; a 403 'entitlement suspended' marks free mode, a 2xx clears it", { env: { NOMO_OUTBOX: "force" } }, async (sb) => {

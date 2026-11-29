@@ -1,7 +1,7 @@
 // WDB: Idle reap — a live session that went quiet is closed with one done (Claude / Cursor / Antigravity /
 // Devin clock, Codex needs proof). Age gates never scale, so records are back-dated instead.
 import { expect } from "bun:test";
-import { type Sandbox, spec } from "../../harness";
+import { type Sandbox, spec, TEST_PAIRING } from "../../harness";
 
 const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
 const MIN = 60_000;
@@ -100,7 +100,7 @@ spec("BS-WDB-05", "a hook that lands while the done is in flight wins: the recor
 
 spec("BS-WDB-06", "a failing done is retried on 5 sweeps, then pinned done locally; nothing counts as delivered", async (sb) => {
   sb.record("s1", { ts: Date.now() - 31 * MIN });
-  sb.write("gone-strikes", "1"); // a delivered sweep would clear it
+  sb.write("gone-strikes", JSON.stringify({ pairingId: TEST_PAIRING.pairingId, n: 1 })); // a delivered sweep would clear it
   sb.relay.on("POST /v1/cc/event", { status: 503 });
   for (let n = 1; n <= 5; n++) {
     await sb.helper.sweepOnce({ env: quiet });

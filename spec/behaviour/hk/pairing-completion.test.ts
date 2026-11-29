@@ -90,3 +90,14 @@ spec("BS-HK-59", "completion flushes the stashed event as a sealed POST and trac
   }
   expect(sb.relay.events()).toHaveLength(1);
 });
+
+spec("BS-HK-69", "pairing completion deletes the gone-strike file before the new config is written, whatever pairing it names", { paired: false }, async (sb) => {
+  for (const strike of ["old", "same", "bare"] as const) {
+    const pending = await startPairing(sb);
+    const text = strike === "bare" ? "1" : JSON.stringify({ pairingId: strike === "same" ? pending.pairingId : "ffffffffffffffffffffffffffffffff", n: 1 });
+    sb.write("gone-strikes", text);
+    await sb.phone.claim();
+    expect({ strike, exit: (await wait(sb)).exitCode }).toEqual({ strike, exit: 0 });
+    expect({ strike, left: sb.file("gone-strikes").exists, paired: sb.file("config.json").json().pairingId }).toEqual({ strike, left: false, paired: pending.pairingId });
+  }
+});
