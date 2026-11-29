@@ -59,18 +59,13 @@ spec("BS-AG-273", "a JSONC config is backed up byte for byte, then written back 
   expect(JSON.parse(text)).toMatchObject({ version: 1, devin: { org_id: "org_1" }, theme_mode: "dark", hooks: expect.any(Object) });
 });
 
-/* BS-AG-274 is HELD BACK (written as the checklist says; the TS installer disagrees on two variants):
-   a missing dist bundle prints "… is missing — run 'bun build.ts' from the repo root first" and a missing
-   scripts/run.sh "… does not look like a nomo plugin directory" — neither says "nothing was changed"
-   (plugin/scripts/devin-install.mjs:381-383). Every other refusal passes. Re-enable once the row or the
-   installer is settled.
-
-heldBack("BS-AG-274", "every unsafe config or checkout is refused with exit 1 and \"nothing was changed\", leaving the file as it was", async (sb) => {
+spec("BS-AG-274", "every unsafe config or checkout is refused with exit 1, leaving the file as it was; config and path refusals say \"nothing was changed\"", async (sb) => {
   const { root, install } = checkout(sb);
-  const refuse = async (what: string, run = install) => {
+  // A broken checkout (missing bundle or run.sh) is refused before the config is read, naming the fix instead.
+  const refuse = async (what: string, run = install, says = "nothing was changed") => {
     const before = sb.file(CONFIG).exists ? sb.file(CONFIG).text : null;
     const r = await run();
-    expect([what, r.exitCode, `${r.stdout}${r.stderr}`.includes("nothing was changed")]).toEqual([what, 1, true]);
+    expect([what, r.exitCode, `${r.stdout}${r.stderr}`.includes(says)]).toEqual([what, 1, true]);
     expect([what, sb.file(CONFIG).exists ? sb.file(CONFIG).text : null]).toEqual([what, before]);
     return r;
   };
@@ -94,11 +89,11 @@ heldBack("BS-AG-274", "every unsafe config or checkout is refused with exit 1 an
   rmSync(join(sb.root, "second-name.json"));
 
   rmSync(join(root, "dist/devin-approve.mjs"));
-  await refuse("missing bundle");
+  await refuse("missing bundle", install, "run 'bun build.ts' from the repo root first");
   expect(sb.file(CONFIG).exists).toBe(false);
   sb.write(join(root, "dist/devin-approve.mjs"), "");
   rmSync(join(root, "scripts/run.sh"));
-  await refuse("missing run.sh");
+  await refuse("missing run.sh", install, "does not look like a nomo plugin directory");
   sb.write(join(root, "scripts/run.sh"), "#!/bin/sh\n", { mode: 0o755 });
 
   for (const dir of ["it's/plugin", "a$b/plugin"]) await refuse(dir, checkout(sb, dir).install);
@@ -112,7 +107,6 @@ heldBack("BS-AG-274", "every unsafe config or checkout is refused with exit 1 an
     chmodSync(sb.path("~/.config/devin"), 0o700);
   }
 });
-*/
 
 spec("BS-AG-275", "a config.json that is a live symlink is updated through it and stays a symlink", async (sb) => {
   const { install } = checkout(sb);
