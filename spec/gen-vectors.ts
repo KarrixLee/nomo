@@ -9,11 +9,18 @@
 //
 // Adding a family: one entry in FAMILIES with its `source` and a `rows()` that calls the TS function.
 // Inputs must be deterministic (fixed keys, IVs, clocks, non-existent cwds so no git lookup happens).
+//
+// HAND-WRITTEN families (a planned difference, plan §5.6, where Rust must NOT copy TypeScript): `rows()`
+// returns literal expected values written here and only validates them, never calling the TS function.
+// Regeneration rewrites the same bytes, so `--check` passes. Their `note` says so; never swap in TS output.
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decryptBlob, encryptBlobWithIVForVectors } from "../src/core/crypto";
 import { buildEnvelope, planOp } from "../src/core/hook";
+import { markDoneDeliveredAt, markUpdatePendingAt } from "../src/core/outbox";
+import { stampPermissionDetailFullAt } from "../src/core/shared";
 
 const DIR = join(import.meta.dir, "vectors");
 const KEY_HEX = "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22"; // the `lan` vector's e2eKey
@@ -92,6 +99,66 @@ const FAMILIES: Record<string, Family> = {
         const opened = await decryptBlob(hex(KEY_HEX), env.blob as string);
         if (JSON.stringify(opened) !== JSON.stringify(plain)) throw new Error(`envelope ${name}: tee and sealed blob disagree`);
         rows.push({ name, input: { ...a, pluginVersion: "0.0.0-dev" }, expected: { envelopeText: JSON.stringify({ ...env, blob: "@blob" }), blobPlaintextText: JSON.stringify(plain) } });
+      }
+      return rows;
+    },
+  },
+
+  "record-roundtrip": {
+    source: "src/core/outbox.ts markDoneDeliveredAt, markUpdatePendingAt; src/core/shared.ts stampPermissionDetailFullAt (each: readRecord, then atomicWrite of JSON.stringify({...record, <key>}))",
+    note: "input.recordText is a session record as 2.5.3 writes it, with a key this engine does not know (fromAnotherVersion). input.call is the function and its arguments after (sessionsDir, sessionId); a missing argument is undefined. expected.recordText is the file afterwards: unknown keys keep their slot, a changed key keeps its slot, a new key goes last, a cleared marker is REMOVED (never null or false), a call that changes nothing leaves the file as it was, and the text is re-serialised as JSON.stringify does (escapes become raw UTF-8, 1.50 becomes 1.5).",
+    rows: async () => {
+      const fns = { markDoneDeliveredAt, markUpdatePendingAt, stampPermissionDetailFullAt } as Record<string, (dir: string, id: string, ...args: unknown[]) => Promise<void>>;
+      const rec = (fields: Record<string, unknown>) => JSON.stringify({
+        pid: 4242, machine: "Test Mac", label: "proj", fromAnotherVersion: { kept: [1, "two"] }, ts: 1795960992221,
+        transcript: "/nonexistent/t.jsonl", ...fields, pluginVersion: "2.5.3",
+      });
+      const done = rec({ lastEvent: "done", sentDone: true, donePending: true, op: "done", prio: 0, blob: "B1" });
+      const working = rec({ lastEvent: "working", sentDone: false, op: "update", prio: 0, blob: "B2" });
+      const cases: [string, string, string, unknown[]][] = [
+        ["a delivered done removes donePending; the unknown key keeps its slot", done, "markDoneDeliveredAt", ["B1"]],
+        ["a done delivered for another blob leaves the debt", done, "markDoneDeliveredAt", ["B0"]],
+        ["a failed update appends updatePending last", working, "markUpdatePendingAt", ["B2"]],
+        ["a new key goes last", working, "stampPermissionDetailFullAt", ["rm -rf build"]],
+        ["a changed key keeps its slot", rec({ permissionDetailFull: "old", op: "update", prio: 1, blob: "B3" }), "stampPermissionDetailFullAt", ["new"]],
+        ["an undefined value removes the key", rec({ permissionDetailFull: "old", op: "update", prio: 1, blob: "B3" }), "stampPermissionDetailFullAt", []],
+        ["re-serialised like JSON.stringify", `{"pid":4242,"title":"caf\\u00e9 \\ud83d\\ude80","n":1.50,"big":1795960992221,"op":"update","prio":0,"blob":"B4"}`, "markUpdatePendingAt", ["B4"]],
+      ];
+      const dir = mkdtempSync(join(tmpdir(), "nomo-vectors-"));
+      try {
+        const rows: Row[] = [];
+        for (const [name, recordText, fn, args] of cases) {
+          writeFileSync(join(dir, "s1.json"), recordText);
+          await fns[fn]!(dir, "s1", ...args);
+          rows.push({ name, input: { recordText, call: { fn, args } }, expected: { recordText: readFileSync(join(dir, "s1.json"), "utf8") } });
+        }
+        return rows;
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  },
+
+  "truncate-utf16": {
+    source: "HAND-WRITTEN for planned difference D1 (plan §5.6); NOT generated from TypeScript",
+    note: "HAND-WRITTEN: these expected values are what the Rust engine must do, not what TypeScript does. TypeScript cuts titles, models and branches at UTF-16 code units and can leave HALF a surrogate pair (src/core/adapter.ts:279 truncateOnWord, :2584 and :2721 titles, :2905 model, src/core/shared.ts:1017 branch). Rule: cut at `max` UTF-16 units; when the cut would split a surrogate pair, drop that whole character. mode \"slice\" = the hard cut (titles and model 80, branch 60); mode \"word\" = truncateOnWord (at or under max verbatim; else back off to the last space inside the cut, strip trailing [\\s,;:.!?-], append …). The generator only checks these rows (no lone surrogate, within max); it never computes them.",
+    rows: async () => {
+      const a = (n: number) => "a".repeat(n);
+      const rows: Row[] = [
+        { name: "slice: under the cap is verbatim", input: { mode: "slice", max: 80, text: "Fix the parser 🚀" }, expected: "Fix the parser 🚀" },
+        { name: "slice: an emoji ending exactly at the cap stays", input: { mode: "slice", max: 80, text: `${a(78)}🚀tail` }, expected: `${a(78)}🚀` },
+        { name: "slice: an emoji straddling the cap is dropped whole", input: { mode: "slice", max: 80, text: `${a(79)}🚀b` }, expected: a(79) },
+        { name: "slice: branch cap 60, emoji straddling", input: { mode: "slice", max: 60, text: `feat/${"x".repeat(54)}🌿-more` }, expected: `feat/${"x".repeat(54)}` },
+        { name: "slice: BMP characters (CJK) are single units, cut normally", input: { mode: "slice", max: 80, text: "修".repeat(85) }, expected: "修".repeat(80) },
+        { name: "slice: a cap inside the only character leaves nothing", input: { mode: "slice", max: 1, text: "🚀" }, expected: "" },
+        { name: "word: one long word straddling the cap drops the half emoji, then …", input: { mode: "word", max: 80, text: `${a(79)}🚀bbb` }, expected: `${a(79)}…` },
+        { name: "word: a space inside the cut still wins", input: { mode: "word", max: 80, text: `${a(70)} ${"b".repeat(8)}🚀c` }, expected: `${a(70)}…` },
+      ];
+      const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+      for (const { name, input, expected } of rows) {
+        const { mode, max } = input as { mode: string; max: number };
+        const e = expected as string;
+        if (lone.test(e) || e.length > max + (mode === "word" ? 1 : 0)) throw new Error(`truncate-utf16 ${name}: bad hand-written value`);
       }
       return rows;
     },

@@ -1,0 +1,79 @@
+{
+  "family": "truncate-utf16",
+  "source": "HAND-WRITTEN for planned difference D1 (plan §5.6); NOT generated from TypeScript",
+  "note": "HAND-WRITTEN: these expected values are what the Rust engine must do, not what TypeScript does. TypeScript cuts titles, models and branches at UTF-16 code units and can leave HALF a surrogate pair (src/core/adapter.ts:279 truncateOnWord, :2584 and :2721 titles, :2905 model, src/core/shared.ts:1017 branch). Rule: cut at `max` UTF-16 units; when the cut would split a surrogate pair, drop that whole character. mode \"slice\" = the hard cut (titles and model 80, branch 60); mode \"word\" = truncateOnWord (at or under max verbatim; else back off to the last space inside the cut, strip trailing [\\s,;:.!?-], append …). The generator only checks these rows (no lone surrogate, within max); it never computes them.",
+  "rows": [
+    {
+      "name": "slice: under the cap is verbatim",
+      "input": {
+        "mode": "slice",
+        "max": 80,
+        "text": "Fix the parser 🚀"
+      },
+      "expected": "Fix the parser 🚀"
+    },
+    {
+      "name": "slice: an emoji ending exactly at the cap stays",
+      "input": {
+        "mode": "slice",
+        "max": 80,
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa🚀tail"
+      },
+      "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa🚀"
+    },
+    {
+      "name": "slice: an emoji straddling the cap is dropped whole",
+      "input": {
+        "mode": "slice",
+        "max": 80,
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa🚀b"
+      },
+      "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "name": "slice: branch cap 60, emoji straddling",
+      "input": {
+        "mode": "slice",
+        "max": 60,
+        "text": "feat/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx🌿-more"
+      },
+      "expected": "feat/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    {
+      "name": "slice: BMP characters (CJK) are single units, cut normally",
+      "input": {
+        "mode": "slice",
+        "max": 80,
+        "text": "修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修"
+      },
+      "expected": "修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修修"
+    },
+    {
+      "name": "slice: a cap inside the only character leaves nothing",
+      "input": {
+        "mode": "slice",
+        "max": 1,
+        "text": "🚀"
+      },
+      "expected": ""
+    },
+    {
+      "name": "word: one long word straddling the cap drops the half emoji, then …",
+      "input": {
+        "mode": "word",
+        "max": 80,
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa🚀bbb"
+      },
+      "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…"
+    },
+    {
+      "name": "word: a space inside the cut still wins",
+      "input": {
+        "mode": "word",
+        "max": 80,
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbb🚀c"
+      },
+      "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…"
+    }
+  ]
+}
