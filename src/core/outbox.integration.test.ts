@@ -440,3 +440,80 @@ describe("the live watchdog (spawned): reap vs the courier", () => {
     expect(relay.stored.has(SID)).toBe(false);
   });
 });
+
+// ---- the real watchdog: every exit writes its last outbox-stats line and leaves no .reading (NOM-233) ----
+
+describe("the live watchdog (spawned): exit writes the final outbox-stats line", () => {
+  const WATCHDOG = process.env.NOMO_WATCHDOG_CMD?.split(" ").filter(Boolean) ?? ["bun", join(import.meta.dir, "../entries/cc-watchdog.ts")];
+
+  /** Unpaired, the watchdog takes its exit on the first sweep (the same `finally` an idle exit runs);
+   *  paired (fake relay), it lingers until signalled. */
+  async function exitSandbox(paired: boolean) {
+    const home = await mkdtemp(join(tmpdir(), "nomo-outbox-exit-"));
+    const ccDir = join(home, ".config", "cc-status");
+    await mkdir(join(ccDir, "sessions"), { recursive: true });
+    const relay = paired ? fakeRelay() : undefined;
+    if (relay) await writeFile(join(ccDir, "config.json"), JSON.stringify({ url: relay.url, pairingId: "pair-it", pcSecret: "secret-it", e2eKeyB64: b64url(KEY) }), { mode: 0o600 });
+    let proc: ReturnType<typeof spawnTestProcess> | undefined;
+    cleanups.push(async () => {
+      try { proc?.kill("SIGKILL"); } catch { /* gone */ }
+      relay?.stop();
+      await rm(home, { recursive: true, force: true });
+    });
+    const spawn = () => (proc = spawnTestProcess({ cmd: WATCHDOG, env: isolatedTestEnv(home, { NOMO_CC_DIR: ccDir }), stdout: "ignore", stderr: "ignore" }));
+    /** Exit code, or "hung" if it is still running after `ms`. */
+    const exited = async (ms: number) => Promise.race([proc!.exited, Bun.sleep(ms).then(() => "hung" as const)]);
+    /** Every fallback reason the outbox-stats lines reported, summed. */
+    const statsFallbacks = async () => {
+      const lines = (await readFile(join(ccDir, "session-trace.log"), "utf8").catch(() => "")).split("\n").filter(Boolean)
+        .map((l) => JSON.parse(l) as { event?: string; fallbacks?: Record<string, number> }).filter((l) => l.event === "outbox-stats");
+      const sum: Record<string, number> = {};
+      for (const l of lines) for (const [k, n] of Object.entries(l.fallbacks ?? {})) sum[k] = (sum[k] ?? 0) + n;
+      return sum;
+    };
+    const fallbackFiles = async () => (await readdir(ccDir)).filter((n) => n.startsWith("outbox-fallbacks")).sort();
+    return { ccDir, spawn, exited, statsFallbacks, fallbackFiles };
+  }
+
+  test("an exit with fallbacks pending writes them in one last stats line and leaves no .reading file", async () => {
+    const box = await exitSandbox(false);
+    await writeFile(join(box.ccDir, "outbox-fallbacks"), "timeout\ntimeout\nlocked\n", { mode: 0o600 });
+    box.spawn();
+    expect(await box.exited(15_000)).toBe(0);
+    expect(await box.statsFallbacks()).toEqual({ timeout: 2, locked: 1 });
+    expect(await box.fallbackFiles()).toEqual([]);
+  });
+
+  test("SIGTERM does the same, and still exits promptly", async () => {
+    const box = await exitSandbox(true);
+    const proc = box.spawn();
+    // Up = it holds the pidfile and its courier has made the outbox (the courier starts after the claim).
+    for (let i = 0; i < 300; i++) {
+      const pidfile = await readFile(join(box.ccDir, "watchdog.pid"), "utf8").catch(() => "");
+      const outbox = await readdir(join(box.ccDir, "outbox")).then(() => true, () => false);
+      if (pidfile.includes(String(proc.pid)) && outbox) break;
+      await Bun.sleep(50);
+    }
+    await writeFile(join(box.ccDir, "outbox-fallbacks"), "timeout\nlocked\nlocked\n", { mode: 0o600 });
+    const sentAt = performance.now();
+    proc.kill("SIGTERM");
+    expect(await box.exited(5_000)).toBe(0);
+    expect(performance.now() - sentAt).toBeLessThan(3_000);
+    expect(await box.statsFallbacks()).toEqual({ timeout: 1, locked: 2 });
+    expect(await box.fallbackFiles()).toEqual([]);
+  });
+
+  test("a stale .reading left by a dead pid is counted and deleted; a live pid's is left alone", async () => {
+    const box = await exitSandbox(false);
+    const dead = spawnTestProcess({ cmd: ["true"], stdout: "ignore" });
+    await dead.exited;
+    const live = process.pid; // this test runner: alive, and not the watchdog
+    await writeFile(join(box.ccDir, `outbox-fallbacks.${dead.pid}.reading`), "timeout\ntimeout\n", { mode: 0o600 });
+    await writeFile(join(box.ccDir, `outbox-fallbacks.${live}.reading`), "locked\n", { mode: 0o600 });
+    box.spawn();
+    expect(await box.exited(15_000)).toBe(0);
+    expect(await box.statsFallbacks()).toEqual({ timeout: 2 });
+    expect(await box.fallbackFiles()).toEqual([`outbox-fallbacks.${live}.reading`]);
+    expect(await readFile(join(box.ccDir, `outbox-fallbacks.${live}.reading`), "utf8")).toBe("locked\n");
+  });
+});

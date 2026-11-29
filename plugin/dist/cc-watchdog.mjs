@@ -5,7 +5,7 @@ var __require = /* @__PURE__ */ createRequire(import.meta.url);
 import { readdir as readdir14, readFile as readFile14, unlink as unlink9 } from "node:fs/promises";
 import { readFileSync as readFileSync4, statSync as statSync5, unlinkSync } from "node:fs";
 import { hostname as hostname6 } from "node:os";
-import { basename as basename8 } from "node:path";
+import { basename as basename9 } from "node:path";
 
 // src/core/crypto.ts
 var textEncoder = new TextEncoder;
@@ -10944,6 +10944,7 @@ function startPresenceLoop(deps = {}) {
 // src/core/courier.ts
 import { watch as watch2 } from "node:fs";
 import { mkdir as mkdir4, readdir as readdir13, readFile as readFile13, rename as rename4, stat as stat9, unlink as unlink8 } from "node:fs/promises";
+import { basename as basename8, dirname as dirname3, join as join5 } from "node:path";
 
 // src/core/session-lock.ts
 import { createHash as createHash4, randomBytes as randomBytes2 } from "node:crypto";
@@ -11219,6 +11220,8 @@ function createCourier(deps = {}) {
   let rescan = false;
   let scheduled = false;
   let stopped = false;
+  let stopping = null;
+  let fallbackReads = 0;
   let watcher = null;
   let stats = freshStats();
   let statsSince = clock();
@@ -11400,32 +11403,41 @@ function createCourier(deps = {}) {
   }
   async function readFallbacks() {
     const counts = {};
-    const taken = `${paths.fallbacks}.${process.pid}.reading`;
-    let raw = "";
-    try {
-      await rename4(paths.fallbacks, taken);
-      raw = await readFile13(taken, "utf8");
-    } catch {
-      return counts;
-    } finally {
-      await unlink8(taken).catch(() => {});
+    const take = () => `${paths.fallbacks}.${process.pid}.reading.${fallbackReads++}`;
+    const taken = [];
+    const mine = take();
+    if (await rename4(paths.fallbacks, mine).then(() => true, () => false))
+      taken.push(mine);
+    const dir = dirname3(paths.fallbacks);
+    const stale = new RegExp(`^${basename8(paths.fallbacks)}\\.(\\d+)\\.reading`);
+    for (const name of await readdir13(dir).catch(() => [])) {
+      const pid = Number(stale.exec(name)?.[1] ?? 0);
+      if (pid <= 0 || pid === process.pid || pidAlive(pid))
+        continue;
+      const claimed = take();
+      if (await rename4(join5(dir, name), claimed).then(() => true, () => false))
+        taken.push(claimed);
     }
-    for (const line of raw.split(`
+    for (const path of taken) {
+      const raw = await readFile13(path, "utf8").catch(() => "");
+      await unlink8(path).catch(() => {});
+      for (const line of raw.split(`
 `)) {
-      const reason = line.trim();
-      if (reason.length > 0)
-        counts[reason] = (counts[reason] ?? 0) + 1;
+        const reason = line.trim();
+        if (reason.length > 0)
+          counts[reason] = (counts[reason] ?? 0) + 1;
+      }
     }
     return counts;
   }
   function maybeEmitStats(now, force = false) {
     if (!force && now - statsSince < statsEveryMs)
-      return;
+      return Promise.resolve();
     const s = stats;
     const since = statsSince;
     stats = freshStats();
     statsSince = now;
-    track((async () => {
+    return track((async () => {
       const fallbacks = await readFallbacks();
       const traffic = s.seen + s.sent + s.failed + s.merged + Object.keys(s.dropped).length + Object.keys(fallbacks).length;
       if (traffic === 0)
@@ -11517,14 +11529,15 @@ function createCourier(deps = {}) {
       }
     },
     stop() {
-      if (stopped)
-        return;
-      maybeEmitStats(clock(), true);
+      if (stopping)
+        return stopping;
+      stopping = maybeEmitStats(clock(), true).catch(() => {});
       stopped = true;
       try {
         watcher?.close();
       } catch {}
       watcher = null;
+      return stopping;
     }
   };
 }
@@ -11823,7 +11836,7 @@ function resolveCodexTuiOwner(record, candidates, alive = pidAlive) {
   const command = record.origin?.ppid_command;
   if (typeof command === "string") {
     const tokens = command.trim().split(/\s+/);
-    if (basename8(tokens[0] ?? "") === "codex" && tokens[1] !== "app-server" && !tokens.slice(1).includes("exec") && typeof record.pid === "number" && alive(record.pid)) {
+    if (basename9(tokens[0] ?? "") === "codex" && tokens[1] !== "app-server" && !tokens.slice(1).includes("exec") && typeof record.pid === "number" && alive(record.pid)) {
       return record.pid;
     }
   }
@@ -12535,7 +12548,7 @@ async function readAllRecordEntries() {
       if (!f.endsWith(".json"))
         continue;
       try {
-        out.push({ sessionId: basename8(f, ".json"), rec: JSON.parse(await readFile14(`${SESSIONS_DIR}/${f}`, "utf8")) });
+        out.push({ sessionId: basename9(f, ".json"), rec: JSON.parse(await readFile14(`${SESSIONS_DIR}/${f}`, "utf8")) });
       } catch {}
     }
     return out;
@@ -12936,7 +12949,7 @@ async function antigravitySettleTick(config, deps = {}) {
     if (record.lastEvent !== "working" && record.lastEvent !== "sessionStart")
       continue;
     active++;
-    await (deps.reap ?? correctIdleClaude)(config, path, basename8(file, ".json"), record, (deps.now ?? Date.now)()).catch(() => "uncorrected");
+    await (deps.reap ?? correctIdleClaude)(config, path, basename9(file, ".json"), record, (deps.now ?? Date.now)()).catch(() => "uncorrected");
   }
   return active;
 }
@@ -13076,6 +13089,16 @@ function shouldPendingDoneCheck(record) {
 var activeCourier;
 function courierOwns(sessionId) {
   return activeCourier?.owns(sessionId) ?? false;
+}
+var COURIER_STOP_CAP_MS = 1000;
+async function shutdownCourier(courier = activeCourier) {
+  if (!courier)
+    return;
+  let cap;
+  await Promise.race([courier.stop(), new Promise((r) => {
+    cap = setTimeout(r, COURIER_STOP_CAP_MS);
+  })]);
+  clearTimeout(cap);
 }
 async function correctPendingDone(config, path, sessionId, record, now, deps = {}) {
   const post = deps.post ?? ((body, detail) => postEvent(config, body, { timeoutMs: PENDING_DONE_POST_TIMEOUT_MS, detail }));
@@ -13537,7 +13560,7 @@ async function pruneStaleDecisionHolds(files, deps = {}) {
   for (const file of files) {
     if (!file.endsWith(DECISION_HOLD_SUFFIX))
       continue;
-    const sessionId = basename8(file, DECISION_HOLD_SUFFIX);
+    const sessionId = basename9(file, DECISION_HOLD_SUFFIX);
     if (sessionId.length === 0)
       continue;
     let hold = null;
@@ -13587,7 +13610,7 @@ async function sweep(config, deps = {}) {
     if (!file.endsWith(".json"))
       continue;
     const path = `${SESSIONS_DIR}/${file}`;
-    const sessionId = basename8(file, ".json");
+    const sessionId = basename9(file, ".json");
     let record = null;
     try {
       record = JSON.parse(await readFile14(path, "utf8"));
@@ -14168,13 +14191,14 @@ async function run() {
     stopActivity();
     const presenceStopped = stopPresence(() => idleExit && !successorHoldsPidfile());
     shutdown();
+    const courierStopped = shutdownCourier(courier);
     activeBridgeShutdown = undefined;
     activeCodexInterrupt = undefined;
     activeLanShutdown = undefined;
     activeLanListener = undefined;
     activeCourier = undefined;
     releaseSingleInstance();
-    await presenceStopped;
+    await Promise.all([presenceStopped, courierStopped]);
   }
 }
 if (__require.main == __require.module) {
@@ -14189,8 +14213,7 @@ if (__require.main == __require.module) {
     try {
       activeLanShutdown?.();
     } catch {}
-    const exitTimer = setTimeout(() => process.exit(0), 250);
-    exitTimer.unref?.();
+    Promise.all([shutdownCourier(), new Promise((r) => setTimeout(r, 250))]).then(() => process.exit(0));
   };
   process.on("SIGTERM", onTerminate);
   process.on("SIGINT", onTerminate);
@@ -14207,6 +14230,7 @@ export {
   CODEX_TUI_SESSION_START_SKEW_MS,
   COMMAND_FUTURE_SKEW_MS,
   COMMAND_TTL_MS,
+  COURIER_STOP_CAP_MS,
   DEVIN_REJECT_SETTLE_S,
   IDLE_GRACE_MS,
   LAN_ANSWER_ECHO_DELAY_MS,
@@ -14308,6 +14332,7 @@ export {
   shouldRepairTitle,
   shouldReseal,
   shouldWaitingHeartbeat,
+  shutdownCourier,
   successorHoldsPidfile,
   tailShowsInterrupt,
   titleRepairedRecord,
