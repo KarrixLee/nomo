@@ -693,6 +693,8 @@ Each milestone is one or more Opus builder agents in their own worktree (`feedba
 
 **Rust style (owner rule, 30 Nov): do it the best way first, not the shortcut.** Every builder reads `engine/RUST-STYLE.md` before writing Rust, and every reviewer checks against its checklist. The rules: borrow instead of cloning to quiet the borrow checker, errors as values (no unwrap/expect/panic), newtypes and enums instead of bare strings and numbers, no shared-lock-by-default, bounded caches, no `unsafe`. `[lints]` in `engine/Cargo.toml` makes Clippy enforce the mechanical half, so `cargo clippy -- -D warnings` fails on `redundant_clone`, `unwrap_used`, `println!` and similar. A shortcut is allowed only as a written decision: `#[expect(..., reason = "...")]`.
 
+**Security gate (owner, 30 Nov: "security also a trust from user measure"):** no security property is traded for speed. `engine/RUST-STYLE.md` §6 lists the rules: byte-compatible audited crypto, constant-time secret compares, zeroized keys, no secrets in logs or `Debug`, typed and size-limited parsing of every input (above all LAN), file modes as today, no new endpoints, `cargo deny` and `cargo audit` in CI, fuzzing of every parser a stranger can reach, and signed, notarised CI builds. M12 adds an **independent security review** of the whole engine (fresh reviewer, code only) plus a clean fuzz run. A finding there blocks release like a failing case.
+
 Order: M0 → M1 → M2 → (M3, M4, M5 in parallel) → (M6, M7, M8 in parallel; M6 needs M3's record and envelope code) → (M9, M10, M11 in parallel) → M12 → M13.
 
 ### M0. Decisions, toolchain, spike

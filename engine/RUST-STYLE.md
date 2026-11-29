@@ -65,7 +65,35 @@ enforces the mechanical half (see `[lints]` in `Cargo.toml`).
   planners, crypto vectors.
 - **A case that disagrees with the Rust code gets reported, never weakened.**
 
-## 6. Review checklist (every Rust PR or milestone)
+## 6. Security: user trust is not traded for speed
+
+Owner, 30 Nov: "performance is important, but security also a trust from user measure." A security
+property is never given up for a faster number.
+
+- **Crypto stays byte-compatible and boring.** Use the same algorithms as today (see the facts doc)
+  from audited RustCrypto crates. No hand-rolled crypto. Compare secrets and MACs in constant time
+  (`subtle`). Keys and secrets live in `zeroize`-on-drop types, and never appear in logs, traces,
+  panics or `Debug` output (write a redacting `Debug` by hand).
+- **Every input is hostile until parsed:** hook stdin, env, files in the state folder, relay
+  responses, and above all LAN requests from the network. Parse into typed structs with size limits
+  first. Every rejected LAN request returns the same `400 {}`, so nothing leaks. No path built from
+  input without normalising and checking it.
+- **Files on disk:** 0600 files in a 0700 folder, atomic writes, exactly as today. Never follow a
+  symlink an attacker could plant where today's code doesn't. Never write a secret anywhere new.
+- **The network:** TLS by rustls, with certificate verification always on. No new endpoints, and
+  nothing new leaves the computer. The wire contract is frozen.
+- **Supply chain:**
+  - every dependency is justified in the plan, with as few as possible
+  - `Cargo.lock` is committed
+  - `cargo deny` (licences, advisories, duplicate and banned crates) and `cargo audit` run in CI
+  - a new crate needs a reason in its PR
+- **Fuzz the parsers** a stranger can reach: hook stdin JSON, LAN frames, relay replies, the state
+  files (`cargo fuzz`, run before release). A fuzz crash is a release blocker.
+- **The binary:** signed and notarised with hardened runtime, checksums published, and built by CI
+  from a tagged commit, never on a laptop for release.
+- **README security notes** are updated in the same PR as any security-relevant change.
+
+## 7. Review checklist (every Rust PR or milestone)
 
 - [ ] `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` all clean
 - [ ] Every `clone()`, `Arc`, `Mutex` and `#[expect]` has a reason a reviewer agrees with
@@ -73,3 +101,10 @@ enforces the mechanical half (see `[lints]` in `Cargo.toml`).
 - [ ] Hot-path allocations looked at for hook entries
 - [ ] Each long-lived collection has a bound and a test
 - [ ] Module and function names are honest, and comments explain why
+- [ ] Security (section 6):
+  - no secret in logs, traces or `Debug`
+  - constant-time compares on secrets
+  - inputs parsed with limits
+  - file modes as today
+  - no new network endpoints
+  - any new dependency justified, and `cargo deny` clean
