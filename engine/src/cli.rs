@@ -74,9 +74,7 @@ fn install_panic_hook(entry: &str) {
     std::panic::set_hook(Box::new(move |info| {
         let paths = StatePaths::from_env(&process_env);
         let now = Seams::from_env(&process_env).clock.now();
-        let at = info
-            .location()
-            .map(|l| format!("{}:{}", l.file(), l.line()));
+        let at = info.location().map(|l| panic_location(l.file(), l.line()));
         TraceFile::new(paths.session_trace()).write(
             now,
             &PanicTrace {
@@ -87,6 +85,18 @@ fn install_panic_hook(entry: &str) {
         );
         std::process::exit(0);
     }));
+}
+
+/// A panic location without any directory above the source tree: the last two path components and the
+/// line (`base/json.rs:42`). Dependencies' locations are absolute paths into the builder's cargo home, and
+/// the trace must not carry a home directory whatever flags the binary was built with (review N2).
+fn panic_location(file: &str, line: u32) -> String {
+    let mut parts = file.rsplit(['/', '\\']).filter(|p| !p.is_empty());
+    let name = parts.next().unwrap_or("?");
+    match parts.next() {
+        Some(dir) => format!("{dir}/{name}:{line}"),
+        None => format!("{name}:{line}"),
+    }
 }
 
 /// Write lines to stdout on purpose, ignoring a closed pipe. `println!` panics when the reader has
@@ -100,4 +110,23 @@ fn write_lines<'a>(lines: impl Iterator<Item = &'a str>) {
         }
     }
     let _ = out.flush();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::panic_location;
+
+    #[test]
+    fn panic_locations_carry_no_home_path() {
+        assert_eq!(
+            panic_location(
+                "/Users/someone/.cargo/registry/src/index.crates.io-x/serde_json-1.0.154/src/de.rs",
+                7
+            ),
+            "src/de.rs:7"
+        );
+        assert_eq!(panic_location("src/base/json.rs", 42), "base/json.rs:42");
+        assert_eq!(panic_location("main.rs", 1), "main.rs:1");
+        assert!(!panic_location("/home/ci/work/nomo/engine/src/cli.rs", 3).contains("home"));
+    }
 }
