@@ -1,0 +1,820 @@
+# Rust engine: plan for owner review (NOM-221)
+
+Status: plan only. No Rust has been written. Nothing here is decided until the owner approves section 10.
+Parent: NOM-218. Branch: `feat/2.5.4-rust-engine` (based on `feat/2.5.4-hook-outbox`).
+Companions: `docs/rust-parity-checklist.md` (1,232 jobs the engine does today; the release gate) and `docs/rust-engine-facts.md` (file formats, wire contract, constants and traps, collected for builders).
+
+---
+
+## 1. Summary in plain English
+
+### What this is
+
+Today the plugin's engine is TypeScript run by Bun or Node: 16 small programs in `plugin/dist/*.mjs` (the hooks, the background helper `cc-watchdog`, and the commands). This plan replaces all of them with **one Rust program**, `nomo`, in one release. The TypeScript engine is deleted in the same commit.
+
+Two things stay as they are, because they cannot move:
+
+- **The OpenCode plugin** (`dist/opencode.js`) runs inside OpenCode, so it stays JavaScript. It stops carrying its own copy of the engine and asks the Rust program to do the work (section 3.9).
+- **The installers** (`bunx nomo-ai`, `cursor-install.mjs`, `devin-install.mjs`, `antigravity-install.mjs`, `opencode-install.sh`) run under Node or a shell by nature. They are not the engine and are not rewritten.
+
+### What changes for users
+
+- Hooks get faster and the helper uses less memory. Nothing else should be noticeable.
+- No re-pair. Same files under `~/.config/cc-status/`. Same messages to the server. The phone app needs no update.
+- A Mac no longer needs Bun or Node for Claude, Codex, Cursor, Devin or Antigravity hooks. (OpenCode users and anyone running `bunx nomo-ai` still have one.)
+- **Codex re-trust: none, if the owner accepts recommendation Q1.** The hook command lines stay byte-identical, because `run.sh` stays the launcher. The alternative costs every Codex user one `/hooks` re-trust, and mirroring stops until they do it.
+- Going back to 2.5.3 keeps pairing and all state.
+
+### What changes for releases
+
+- A release now includes **three compiled files** (macOS universal, Linux x64, Linux arm64), about 10–14 MB in total, committed under `plugin/bin/`. They are built by CI, never by hand.
+- The macOS file must be **signed with a Developer ID certificate and notarised** by Apple. This needs the owner's Apple developer account once (certificate + an App Store Connect API key in CI secrets).
+- `bun build.ts` still exists, but only builds `dist/opencode.js` and the small forwarding files (section 4.2).
+- A Rust toolchain is needed to build. **None is installed on the owner's Mac today** (`cargo`, `rustc` not found). Installing it is step one of milestone M0 and is the owner's call.
+
+### Measured today (owner's Mac, 29 Nov, M3 Max, macOS 27.0.1, Bun 1.4.4)
+
+| What | Number | How |
+| -- | -- | -- |
+| Helper memory (footprint) | **43 MB** | `top -l 1 -pid 2063 -stats mem` |
+| Helper memory (RSS) | **174 MB** (178,304 KB) | `ps -o rss= -p 2063`, uptime 4 h 09 m, 27 threads, 0.0% CPU |
+| Status hook, outbox on | **29–32 ms** p50, 33 ms p90 | `bun tools/bench-hook.ts`, 20 runs per row, through `run.sh` |
+| Status hook, outbox off, relay 2.5 s | 2,040–2,049 ms | same |
+| Bare `bun -e ''` | 4.6 ms p50 | 30 spawns from Python |
+| Bare `/bin/sh -c :` | 3.3 ms p50 | same |
+| Bare `/usr/bin/true` | 2.1 ms p50 | same (this is the cost of starting any process, measured this way) |
+| `ps -axo pid=,ppid=,command=` | 36 ms p50 | same (the whole process table) |
+
+Two things to know about these numbers:
+
+- **The ticket's "54 MB" and today's "43 MB" are the same kind of number** (footprint, what Activity Monitor shows). RSS is 174 MB. RSS counts shared and compressed pages, so the plan tracks both, measured the same way before and after.
+- **`/usr/bin/true` costs 2.1 ms in this harness.** So "a 2–3 ms hook" means the Rust program itself adds about 1 ms. Through `run.sh` the honest expectation is **4–5 ms**, against 29–32 ms today. Getting under 3 ms end to end means the hook command line must start the binary directly, which is the re-trust alternative in Q1. Milestone M0 measures this with a ten-line Rust program before anything is built, so the target is set on evidence.
+
+### Targets
+
+| What | Today | Target | Stretch |
+| -- | -- | -- | -- |
+| Status hook through `run.sh`, p50 | 29–32 ms | **≤ 6 ms** | ≤ 4 ms |
+| Rust program alone (no `run.sh`), p50 | n/a | **≤ 3 ms** (within 1 ms of `/usr/bin/true`) | |
+| Helper footprint after 4 h | 43 MB | **≤ 12 MB** | ≤ 8 MB |
+| Helper RSS after 4 h | 174 MB | **≤ 25 MB** | ≤ 15 MB |
+| Helper idle CPU | 0.0% | 0.0% | |
+| Size of each compiled file | n/a | ≤ 5 MB per architecture | ≤ 3.5 MB |
+
+### Risks, in one line each (detail in section 9)
+
+1. The checklist has 1,232 jobs. A port that misses a guard fails silently in the field. The behaviour suite and the replay test exist to catch this.
+2. The sealed data must stay readable by the phone, byte for byte in places (key order, base64 flavour, integer formatting).
+3. During an update, old TypeScript hooks and the new Rust helper run side by side. They must recognise each other or they evict each other in a loop.
+4. macOS may show new permission prompts (Local Network, Automation, firewall) because the program asking is now `nomo`, not `bun`.
+5. Compiled files in git grow the repository by about 5–6 MB per release.
+
+### Effort by phase (rough)
+
+"Agent-days" means one Opus builder agent working a full day with review. Several milestones run in parallel, so calendar time is shorter.
+
+| Phase | Milestones | Agent-days | Calendar (3–4 builders) |
+| -- | -- | -- | -- |
+| A. Decide and measure | M0 | 1–2 | 1–2 days |
+| B. Write the behaviour suite against TypeScript | M1 | 7–10 | 3–4 days |
+| C. Rust foundation | M2 | 3–4 | 2 days |
+| D. Hooks and holds | M3, M4, M5 | 12–15 | 4–5 days |
+| E. Helper | M6, M7, M8 | 15–19 | 5–6 days |
+| F. Commands, OpenCode bridge, packaging | M9, M10, M11 | 10–13 | 4 days |
+| G. Parity gate, replay, shadow run, owner dogfood | M12 | 4–6 | 5–7 days (3 of them dogfood) |
+| H. Switch-over commit, upgrade test, PR | M13 | 1–2 | 1–2 days |
+| **Total** | | **53–71** | **about 4–5 weeks** |
+
+**Recommendation: this does not fit inside 2.5.4.** The outbox and token fixes are ready; the Rust engine is a month of work plus dogfood. Under the owner's all-or-nothing rule it should move whole to its own release (Q3).
+
+---
+
+## 2. Rules this plan follows
+
+From the owner (not negotiable):
+
+1. Complete rewrite in one release, one binary. The TypeScript engine is deleted in the same commit. No TypeScript fallback.
+2. "Works nicely": one obvious place per job, honest names, easy to debug at 3 am, idiomatic Rust.
+3. No risky workarounds for Codex hook trust.
+4. Users notice nothing but speed and memory. Frozen: pairing, every file under `~/.config/cc-status/`, the wire protocol. Rollback to 2.5.3 keeps pairing.
+5. The final PR is never merged by an agent.
+
+Added by this plan:
+
+6. **The suite comes first.** Every behaviour case passes against the TypeScript engine before the Rust equivalent is written.
+7. **Port the behaviour, not the bugs list.** Where today's behaviour looks wrong, the Rust engine still copies it, unless it is listed in section 5.6 ("Deliberate differences") and the owner approved it.
+8. **No argv sniffing for tests.** Today `lanRunningUnderTest()` turns features off when any argument is `test` or ends in `.test.ts` (`src/core/lan-wire.ts:175`). Rust has explicit, documented test switches instead (section 6.3).
+
+---
+
+## 3. Architecture
+
+### 3.1 One binary, dispatched by the frozen entry names
+
+The first argument is the entry name. The names are the ones that already exist as `dist/<name>.mjs` and in the `hook-shim.sh` whitelist (`plugin/scripts/hook-shim.sh:44`). They are already the stable public interface, so nothing is renamed.
+
+```
+nomo cc-status                      Claude status hook (JSON on stdin)
+nomo cc-permission [on|off|status]  Claude approval hold; with an argument, the approvals switch
+nomo codex-status                   Codex status hook
+nomo codex-permission [on|off|status]
+nomo codex-notify [-- prog args…] <json>   Codex notify backstop (payload is the last argument)
+nomo cursor-status                  Cursor hook
+nomo antigravity-status <Event>     Antigravity status hook
+nomo antigravity-approve            Antigravity approval hold
+nomo devin-status [--via=devin-plugin]
+nomo devin-approve
+nomo cc-watchdog [--sweep-once]     the background helper
+nomo pair [--show-code] | pair wait [--timeout s] | pair wire-notify [root]
+nomo unpair | reset | status-cmd [agent] [--plain]
+nomo opencode-update [--global] [--dry-run]
+nomo opencode-bridge                long-lived child of the OpenCode plugin (section 3.9)
+nomo --version | --check
+```
+
+- `main.rs` holds one `match` on that name and nothing else. No argument-parsing crate: a dozen arms and a handful of flags do not need one, and it keeps start-up small.
+- **The helper's entry must stay `cc-watchdog`.** Older hooks decide whether a pid is our helper by checking that its `ps` command line contains the text `cc-watchdog` (`src/core/shared.ts:1890`). With `nomo cc-watchdog` that stays true. Any other name starts an eviction loop (risk 3).
+- Unknown entry: exit 0 in silence (the hook contract). `--check` prints usage and exits 0, as each entry does today.
+
+### 3.2 Crate layout, mapped to today's files
+
+One crate, `engine/` at the repository root (`engine/Cargo.toml`). One crate is enough: a workspace would add ceremony with no second consumer.
+
+| Rust module (`engine/src/…`) | Job | Today's TypeScript |
+| -- | -- | -- |
+| `main.rs`, `cli.rs` | argv dispatch, the entry table | 16 files in `src/entries/` (each one a 20–40 line `main`) |
+| `base/paths.rs` | `CC_DIR`, every file path, env overrides | `core/shared.ts` (paths) |
+| `base/fsx.rs` | atomic write (temp + rename, mode), read prefix/suffix by bytes | `shared.ts` `atomicWrite`, `readSuffix` |
+| `base/config.rs` | `config.json` parse/write, pending vs completed | `shared.ts` `parseConfig`, `loadConfig`, `parsePendingConfig` |
+| `base/json.rs` | ordered JSON maps, "omit when absent", patch-in-place helpers | JS object spread semantics, everywhere |
+| `base/jsstr.rs` | JavaScript string rules: UTF-16 length and slice, code-point caps, JS `trim` | `.length`, `.slice`, `Array.from` uses, everywhere |
+| `base/trace.rs` | `session-trace.log`, `permission-trace.log`, 256 KB cap | `shared.ts` `traceSession`, `permission.ts:749` |
+| `base/version.rs` | `PLUGIN_VERSION`, numeric version compare, build stamp | `shared.ts` `versionCore`, `watchdogVersionOutranks` |
+| `base/tier.rs` | free-mode marker, gone strikes, `no-hold`, `no-outbox` | `shared.ts:199-302`, `:2522-2549` |
+| `base/procs.rs` (+ `procs/macos.rs`, `procs/linux.rs`) | one process: argv, parent, tty, start time, cwd, open files; liveness | `ps`/`lsof` calls in `shared.ts:2578-2602`, `adapter.ts:1193-1667`, `lan-frames.ts:388` |
+| `crypto/` (`blob.rs`, `kdf.rs`, `pairing.rs`, `b64.rs`) | AES-256-GCM blobs, HKDF, PBKDF2, ECDH P-256, base64 flavours | `core/crypto.ts`, `core/pair-code.ts` |
+| `wire/envelope.rs`, `wire/blob.rs` | envelope JSON, blob plaintext in frozen key order, fit to 3,008 chars | `hook.ts` `buildEnvelope`, `buildBlob`; `shared.ts:298-449` |
+| `wire/relay.rs` | the one HTTP client: headers, timeouts, status classes, tier marker | every `fetch` call; `outbox.ts:273`, `cc-watchdog.ts:1036-1134` |
+| `session/record.rs` | session record read/write/patch | `hook.ts` `trackSessionAt`, `shared.ts:2131-2310` |
+| `session/marker.rs` | `.hold`, `.interrupt`, `.devin-allow`, reply inbox and receipt files | `shared.ts:2198-2408`, `antigravity-inbox.ts` |
+| `session/state.rs` | display-state machine for LAN v2 | `core/session-state.ts` |
+| `session/folder.rs` | `folderKey`, git dir, branch | `shared.ts:909-1065` |
+| `agents/mod.rs` | `Agent` enum and the `AgentAdapter` trait (six implementations) | `core/adapter.ts` `AgentAdapter`, `adapterFor` |
+| `agents/claude.rs` | titles, model, interrupt marker, headless/desktop/daemon detection | `adapter.ts` (Claude parts) |
+| `agents/codex/` (`rollout.rs`, `plan_picker.rs`, `discover.rs`, `locate.rs`, `ghost.rs`) | Codex rollouts, turn state, discovery, TUI locate | `adapter.ts` (Codex parts) |
+| `agents/cursor.rs` | Cursor hook pipeline, owner pid, ignore markers | `core/cursor.ts`, `adapter.ts:2584-2705` |
+| `agents/antigravity/` (`hook.rs`, `approval.rs`, `inbox.rs`) | Antigravity status, approval, phone replies | `core/antigravity*.ts` |
+| `agents/devin/` (`hook.rs`, `approval.rs`) | Devin status, approval, grants | `core/devin*.ts` |
+| `hook/` (`run.rs`, `plan.rs`, `guards.rs`, `interrupt.rs`, `stash.rs`) | the Claude/Codex status pipeline | `core/hook.ts` |
+| `hook/notify.rs`, `hook/notify_wire.rs` | Codex notify backstop; `config.toml` notify line | `entries/codex-notify.ts`, `core/notify-wire.ts` |
+| `hold/` (`run.rs`, `card.rs`, `diff.rs`, `questions.rs`, `grant.rs`, `poll.rs`, `emit.rs`, `loopback.rs`, `local_answer.rs`, `codex_policy.rs`, `approvals.rs`) | the blocking approval hold | `core/permission.ts`, `core/decision-poll.ts` |
+| `outbox/` (`frame.rs`, `route.rs`, `deliver.rs`, `planner.rs`, `courier.rs`, `locks.rs`) | outbox, courier, session locks | `core/outbox.ts`, `core/courier.ts`, `core/session-lock.ts` |
+| `helper/run.rs`, `helper/ownership.rs` | lifecycle, pidfile, idle exit, signals | `cc-watchdog.ts:4502-4868` |
+| `helper/sweep.rs` | one pass, in the fixed order | `cc-watchdog.ts:3852-4115` |
+| `helper/nets/` (one file per net: `pending_done`, `pending_update`, `reseal`, `retire`, `idle_reap`, `interrupt`, `pending_approval`, `plan_picker`, `provisional`, `title_repair`, `heartbeat`, `hold_prune`, `antigravity_settle`) | each corrective and re-send net | `cc-watchdog.ts:464-3838` |
+| `helper/discover.rs`, `helper/commands.rs`, `helper/post.rs`, `helper/pairing_heal.rs` | live-session discovery, phone commands, watchdog-role posting, pending-pairing self-heal | `cc-watchdog.ts:1036-2060`, `:4599-4620` |
+| `lan/` (`listener.rs`, `ops.rs`, `frames.rs`, `answers.rs`, `hint.rs`, `wire.rs`) | LAN listener, frame store, answer store, sealed host hint | `core/lan-listener.ts`, `lan-frames.ts`, `lan-wire.ts` |
+| `codex_bridge/` (`transport.rs`, `client.rs`, `bridge.rs`, `remote_input.rs`, `supervisor.rs`, `shape.rs`) | Codex app-server over `codex app-server proxy`, question relay | `core/codex-proxy-transport.ts`, `codex-app-server-client.ts`, `codex-remote-input*.ts`, `codex-user-input-shape.ts`, `cc-watchdog.ts:4189-4330` |
+| `activity/` (`state.rs`, `scan.rs`, `claude.rs`, `codex.rs`, `opencode.rs`, `devin.rs`, `antigravity.rs`, `sqlite.rs`, `upload.rs`) | token and activity scanner | `core/activity*.ts`, SQLite helpers in `adapter.ts:2609-2924` |
+| `presence.rs` | presence ping | `core/presence.ts` |
+| `focus.rs` | "Open on Mac" | `core/terminal-focus.ts` |
+| `commands/` (`pair.rs`, `pair_page.rs`, `pair_code.rs`, `wordlist.rs`, `qr.rs`, `unpair.rs`, `reset.rs`, `status.rs`, `opencode_update.rs`) | the user commands | `entries/pair.ts`, `unpair.ts`, `reset.ts`, `status-cmd.ts`, `opencode-update.ts`, `core/pair-*.ts`, `qr/` |
+| `opencode_bridge.rs` | serves the OpenCode plugin over stdio | replaces the core code inlined into `dist/opencode.js` |
+
+Rules for builders:
+
+- **A hook never loads what it does not use.** The status hook's normal path (read stdin, plan, seal, write record, write outbox file, exit) builds no HTTP client, starts no async runtime, compiles no regular expression it does not need. This is what makes the 1 ms budget possible.
+- **Adapter logic lives in `agents/`,** not as `if agent == codex` branches in `hook/` or `helper/`. Same rule as today (`project_plugin_adapter_layout`).
+- **Every JSON written to disk or sealed goes through `base/json.rs`.** No `#[derive(Serialize)]` on a struct with `Option` fields unless every one has `skip_serializing_if`. A `null` where the server expects absence is a 400 (`server/src/cc.ts:181`).
+
+### 3.3 Async runtime: Tokio, single-threaded, helper and holds only
+
+- **Choice: `tokio` with the current-thread runtime** (`rt`, `net`, `time`, `process`, `signal`, `io-util`, `fs` off).
+- **Why Tokio:** the helper is many small I/O jobs at once (5 s sweep, outbox watcher, uploads on a warm connection, LAN requests, the Codex bridge child, timers). That is what an async runtime is for, and Tokio is the ordinary choice with the best library support.
+- **Why single-threaded:** the TypeScript helper is single-threaded, and its correctness depends on it. Examples: "the courier owns this session" is an in-memory check with no lock (`cc-watchdog.ts:2967`); command dedupe is check-then-insert with no `await` between (`cc-watchdog.ts:1536-1606`). One thread keeps those rules true without adding locks. It also keeps memory low.
+- **Where it is not used:** the status hooks are plain synchronous code. Only when a hook must upload directly (no helper, kill switch, stuck outbox) does it build a small runtime for that one request.
+- Blocking work in the helper (SQLite reads, the activity scan, `osascript`) runs on `spawn_blocking` so the sweep is never held up.
+
+### 3.4 Crate choices
+
+| Need | Crate | Why this one |
+| -- | -- | -- |
+| HTTP client | `reqwest` (no default features; `rustls-tls-webpki-roots`, `http2`, `json`) | The standard client. Keep-alive and HTTP/2 give the courier its warm connection. Bundled Mozilla roots match what Bun does today (it does not read the system keychain either). Honours `HTTPS_PROXY` like Bun's `fetch`. |
+| TLS | `rustls` with the `ring` provider (via reqwest) | No OpenSSL to cross-compile or link. |
+| LAN server | `hyper` 1 + `hyper-util` (already pulled in by reqwest) | The listener is one route, `POST /v1/lan`, plain HTTP. A web framework would be more code than the handler. |
+| WebSocket to Codex | `tungstenite` (protocol only) over the child's stdio | Today's transport is a hand-written WebSocket client over `codex app-server proxy` stdin/stdout (`codex-proxy-transport.ts`). `tungstenite` does the framing; our code keeps the 1 MiB / 16 KiB caps. |
+| AES-256-GCM | `aes-gcm` (RustCrypto) | 12-byte IV, 16-byte tag, no AAD: exactly today's layout. |
+| HKDF / SHA-256 / SHA-1 / PBKDF2 | `hkdf`, `sha2`, `sha1`, `pbkdf2` (RustCrypto) | Same algorithms as WebCrypto and `node:crypto` today. SHA-1 is only for lock names, activity ids and the WebSocket accept key. |
+| ECDH P-256 | `p256` (RustCrypto, `ecdh` + `pkcs8`) | The pending pairing stores the private key on disk as PKCS#8 (`pcEphPrivB64`), and a pairing started by the TypeScript `pair` may be completed by the Rust helper. `ring` cannot import or export an ECDH private key, so it is ruled out. |
+| Randomness | `getrandom` | OS randomness, as `crypto.getRandomValues` today. |
+| Base64 | `base64` | Explicit engines per field: standard padded for sealed blobs, URL-safe unpadded for config and QR, lenient decode where JS `atob` is lenient today. |
+| JSON | `serde_json` with `preserve_order` | Key order is a contract (section 5.3). `preserve_order` keeps insertion order like a JS object. |
+| SQLite | `rusqlite` with `bundled` | Today there are two ways (Bun/Node's built-in module in `activity.ts:383`, the `sqlite3` command line in `adapter.ts:2647`). Rust has one. `bundled` avoids depending on a system library on Linux. Opened read-only, with today's WAL rules (copy `db` + `-wal`, `immutable=1` only when no WAL). |
+| zstd (Codex `.jsonl.zst`) | `ruzstd` (decoder only, pure Rust) | Read-only use; no C library. |
+| Time zones | `jiff` (system tz database) | Day buckets use the IANA zone pinned in `activity-days.json`. `jiff` reads the OS database, so no 1 MB table in the binary. |
+| File watching | `notify` | FSEvents on macOS, inotify on Linux; replaces `fs.watch` on `outbox/` and `sessions/`. The 5 s sweep stays as the safety net, as today. |
+| Regular expressions | `regex`; `fancy-regex` only for user-written Antigravity `regex:` rules | Our own patterns are simple; the few that use look-ahead or back-references today are rewritten by hand (listed in the checklist: AG rows for Cursor owner detection, Devin lifecycle). User rules are JavaScript syntax, so they need the closer dialect. |
+| Process info | `libproc` + `libc` on macOS; `/proc` on Linux | Replaces `ps` and `lsof` child processes. One `ps -p` costs about 1.4 ms and the full table 36 ms; the hook cannot afford either. |
+| Signals, setsid | `libc` (via Tokio where async) | Detach the helper, handle SIGTERM/SIGINT/SIGHUP. |
+
+Not used, on purpose: `clap` (section 3.1), `anyhow` in library code (errors are small enums; hooks swallow them at one place), `chrono`, `sysinfo` (heavy, slow start), `openssl`, `prost` (the Antigravity protobuf reader is a 60-line varint walk today and stays one).
+
+Release profile: `opt-level = "s"`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`. `panic = "abort"` plus a panic hook that writes one trace line and exits 0 keeps the "hooks never fail loudly" contract.
+
+### 3.5 Hook pipeline (per agent)
+
+Same order of side effects as today. The order is the contract; the checklist rows HK-01…153 and the AG rows for Cursor, Devin and Antigravity carry every guard.
+
+1. Read stdin to the end. Bad JSON: exit 0, silent.
+2. Stand down if another host is calling (Cursor and Devin run Claude-shaped hooks).
+3. Write the liveness stamp `last-hook-<agent>`. Codex: repair the notify line.
+4. No completed pairing: stash the event if a pairing is pending; exit 0.
+5. Phone interrupt: print the exact line and continue (Claude, Devin); Antigravity prints its answer line first of all.
+6. Session-creation guards, in today's order (companion broker, `/clear` retire, fork alias, child ghost, adapter suppression, headless, desktop, clear-untitled).
+7. Plan the op (`start`/`update`/`done`/`end`, prio, status), build and seal the blob, build the envelope with a rising `ts`.
+8. Write the session record **before** anything is sent.
+9. `ensure_helper()`: read `watchdog.pid`, check the pid is alive and is ours, compare version and build; spawn `nomo cc-watchdog` (detached, own session, stdio closed) when needed. No child process is used for the check.
+10. Hand the frame to the outbox, or upload directly when the outbox rules say so.
+11. Exit 0. stdout carries nothing except the interrupt or decision line.
+
+### 3.6 Approval holds
+
+`hold/run.rs` is one state machine used by five callers: Claude, Codex, Devin, Antigravity entries, and the OpenCode bridge. It keeps today's structure: gates → card → `POST /v1/cc/decision` → poll `GET /v1/cc/decision/:id` (3 s + jitter, adaptive timeout) with the LAN loopback poller racing it → one decision line on stdout, or nothing.
+
+- It runs on a current-thread Tokio runtime (two timers and two sockets at once).
+- Fail-open is absolute: any error, timeout, signal or panic exits 0 with empty stdout.
+- Large stdout lines (an `ExitPlanMode` echo) are written and flushed fully before exit.
+
+### 3.7 The helper (`nomo cc-watchdog`)
+
+`helper/run.rs` mirrors `run()` step for step (start-up order, loop order and exit triggers are in the checklist under "run() lifecycle and process contract" and in `docs/rust-engine-facts.md`, "Sweep order"):
+
+- Start: claim the pidfile → Codex bridge supervisor → LAN listener → courier → Antigravity settle tick (10 s) → activity loop (hourly) → presence loop (60 s or on change).
+- Loop, every 5 s: ownership check → load config → courier scan → bridge sync → LAN sync → provisional reconcile → discovery → **sweep** → drain commands → gone-strike gate → unpaired handling → idle exit after 30 minutes.
+- The sweep visits each record and runs the nets **in the fixed order** (plan verification → pending done → retire → idle provisional → resolved plan picker → interrupt → pending approval → idle reap → title repair → reseal → pending update → heartbeat). The order is the guardrail; `helper/sweep.rs` is the only place it is written.
+- Every exit is code 0 with no output.
+- In-memory state that is module-global today (back-off clock, heartbeat throttles, nonce sets, command buffer) lives in one `HelperState` struct owned by the run loop. No statics.
+- `--sweep-once`: load config, run one loop iteration, drain the courier, exit. It is a test seam and a 3 am debugging tool. The TypeScript helper gains the same flag in M1 so the suite can drive both.
+
+### 3.8 Discovery and process facts without `ps`
+
+`base/procs.rs` exposes one function, `process(pid) -> Option<Proc>` with `{pid, ppid, args (argv joined by single spaces, as `ps -o args=` prints it), tty, started_at, cwd, open_files}` and `all_processes()`.
+
+- macOS: `sysctl KERN_PROCARGS2` for argv, `proc_pidinfo` for parent, tty, start time, cwd and open files.
+- Linux: `/proc/<pid>/{cmdline,stat,cwd,fd}`.
+- Every matcher (headless, daemon ring, desktop, Codex TUI, Cursor owner, watchdog identity) runs on the same joined string as today, so the patterns port unchanged.
+- M2 includes a check that, for every process on the owner's Mac, the native argv string equals `ps -o args=`.
+- `lstart` parsing (`Date.parse` of a locale string) goes away: the start time comes from the kernel in seconds. Tolerances that exist today (5 s) stay.
+
+### 3.9 The OpenCode plugin talks to the engine through a bridge
+
+Today `dist/opencode.js` inlines `core/hook`, `core/shared`, `core/permission`, `core/crypto` and `core/antigravity-inbox` (247 KB). If it kept them, the TypeScript engine would not be deleted, and every job would have two homes.
+
+**Design:** the plugin starts one child, `nomo opencode-bridge`, and talks JSON lines over its stdin/stdout. The plugin keeps what needs OpenCode's in-process objects: event parsing and translation (`v2.ts`), the session reducer and prompt registry (`state.ts`), the send chain, the reply transport (`client._client.post`, `ctx.permission.reply`), `ctx.session.prompt/interrupt`, and the `lsof` window watcher. Everything else is asked of the bridge:
+
+| Request (plugin → bridge) | Reply | Replaces |
+| -- | -- | -- |
+| `hello {pid, cwd, version}` | `{paired, machine, version}` | `loadConfig`, `PLUGIN_VERSION` |
+| `folder {dir}` | `{label, folderKey, …}` | `folderIdentity` |
+| `send {sessionId, op, prio, status, title, model, plan, detail, startedAt, turnStartedAt, extra, origin}` | `{delivered, sealed}` | `buildEnvelope`, `trackSession`, `postFullText`, `postOcEvent`, `markDoneDelivered`, liveness stamp, `ensureWatchdog` |
+| `hold {input, requestId, detail, grant, cardExtra}` | `{decisionLine or null, granted}` (later) | `runPermissionHook` in-process |
+| `cancel {requestId}` | — | abort a running hold |
+| `resolve {requestId}` | `{ok}` | `POST /v1/cc/decision/resolve` |
+| `receipt {sessionId, mid, state}` | `{ok}` | `writeReceipt` |
+| `trace {event…}` | — | `ocTrace` |
+
+| Event (bridge → plugin) | Meaning | Replaces |
+| -- | -- | -- |
+| `reply {sessionId, mid, text}` | a phone message for a session the plugin said it owns | the 1 s `SESSIONS_DIR` poll and `takeReplies` |
+| `interrupt {sessionId}` | phone asked to stop | `.oc-interrupt` poll |
+| `helper {ok}` | helper is running at this version or newer | the 15 s idle guard |
+
+- The bridge is one small process per OpenCode server (target under 5 MB). The session record's `pid` stays the OpenCode server's pid, sent in `hello`.
+- If the bridge dies, the plugin restarts it once per event; running holds fail open (no reply is posted, OpenCode's own prompt stays).
+- The plugin finds the binary through `../scripts/run.sh opencode-bridge`, the same launcher as everything else.
+- The bridge's argv does not contain `cc-watchdog`, so it is never mistaken for the helper.
+
+This is the one part of the plan that is a redesign, not a port. It gets its own milestone (M10) and its own cases.
+
+### 3.10 What stays shell
+
+| File | Change |
+| -- | -- |
+| `plugin/scripts/run.sh` | Keeps the hook-shim upkeep block unchanged. The runtime-resolution half (lines 164–283: PATH probe, fixed candidates, `runtime` cache, login-shell probe, Bun flags) is deleted. New tail: turn `$1` into an entry name, pick the binary, `exec` it (section 4.1). |
+| `plugin/scripts/hook-shim.sh` | Unchanged under Q1 option A (rev stays 4). |
+| `plugin/scripts/antigravity-hook.sh`, `antigravity-approve.sh` | Unchanged: they call `run.sh` beside them. |
+| `plugin/scripts/notify-chain.sh` | Unchanged (legacy path for configs written by ≤ 1.7.8). |
+| Installers and skills | Unchanged under Q1 option A. |
+
+---
+
+## 4. Launching, packaging, platforms, signing
+
+### 4.1 How hooks reach the binary
+
+Every launch today has the same shape: **`<root>/scripts/run.sh <root>/dist/<entry>.mjs [args]`**. That string, or a fallback to `hook-shim.sh <entry>`, is held in places a release cannot rewrite:
+
+| Holder | Who can change it | Version-pinned? |
+| -- | -- | -- |
+| Claude `hooks.json` (14 events) | ships in the plugin | resolved per session |
+| Codex `codex-hooks.json` (10 events) | ships in the plugin, **but each line is trust-gated** | resolved once by a daemon that lives for days |
+| Codex `notify` in `~/.codex/config.toml` | written at pairing; names `hook-shim.sh codex-notify` | stable path |
+| Installed `hook-shim.sh` (rev ≤ 4) in `~/.config/cc-status/` | only a newer `run.sh` that actually runs | checks `-x scripts/run.sh` **and** `-f dist/<entry>.mjs` |
+| Cursor `~/.cursor/hooks.json` | only `cursor-install.mjs` re-run | absolute path into `~/.nomo/plugin` |
+| Devin `~/.config/devin/config.json`, root `hooks.json` | only `devin-install.mjs` re-run / plugin update | absolute or run-time |
+| Antigravity `~/.gemini/config/hooks.json` → wrappers | wrappers ship in the plugin | absolute path to the wrappers |
+| Skills and slash commands (Claude, Codex, Cursor, Devin, Antigravity, OpenCode) | some ship in the plugin, some are copies in user config | mixed |
+| `nomo-ai` on npm (older copies, global installs) | the user | runs `run.sh dist/<entry>.mjs` and `node dist/opencode-update.mjs` |
+| Antigravity and Devin auto-approval of Nomo's own status command | compared **byte for byte** with `'<root>/scripts/run.sh' '<root>/dist/status-cmd.mjs' …` | — |
+
+Consequence: **in the first Rust release, `scripts/run.sh` must exist and `dist/<entry>.mjs` must exist for every entry, whatever else we choose.** A Codex-only user whose daemon holds a stale plugin path falls through to the installed rev-4 shim, which refuses a plugin folder without `dist/<entry>.mjs`. Without those files that user's hooks die silently until the daemon restarts, which is the eight-day-outage class from `reference_plugin_version_pinned_paths`.
+
+So the design is:
+
+- **`run.sh` stays the launcher.** It accepts both spellings of its first argument: an entry name (`cc-status`) or the old path form (`…/dist/cc-status.mjs`), which it reduces to the name with shell built-ins. Then:
+  - macOS (`[ -d /System/Library/CoreServices ]`): `exec "$root/bin/nomo-darwin" "$entry" "$@"` — a universal binary, so no `uname` fork.
+  - Linux: `exec "$root/bin/nomo-linux-$(uname -m)" "$entry" "$@"` — one `uname` fork, about 0.5 ms on Linux.
+  - No binary for this platform: exit 0 in silence for hooks; commands print `Nomo has no engine for this system (<os> <arch>).` and exit 1.
+- **`dist/<entry>.mjs` become forwarding files** (16 files, all generated from one 8-line template by `build.ts`). Run through `run.sh` they are never executed, only named. Run directly by a JavaScript runtime (old `nomo-ai` does `node dist/opencode-update.mjs`), the file `spawnSync`s `../scripts/run.sh <its own name> <args>` with inherited stdio and exits with its status. They contain no engine logic. They are a forwarding address, kept until the old holders have aged out (Q1).
+
+### 4.2 Do the hook command lines change? (Codex re-trust)
+
+Two clean options. The plan is written so that only M11 differs.
+
+**Option A (recommended): no command line changes in this release.** Every manifest, skill, installer and the shim stay byte-identical. `run.sh` is the documented launcher today and stays it; only what is behind it changes.
+
+- Codex: **no re-trust.** Cursor, Devin, Antigravity, OpenCode: no installer re-run needed, auto-approval of Nomo's own commands keeps matching.
+- The switch-over diff outside Rust is small: `run.sh` tail, `build.ts`, the OpenCode plugin, `README.md`.
+- Cost: hook lines keep naming `dist/cc-status.mjs`, a file that is now a forwarding file. That is a naming wart, not a trick: those files must exist anyway (section 4.1). And each hook pays one extra shell start (about 1.5 ms).
+- Follow-up issue, not this release: move manifests to `run.sh <entry>` (or to the binary directly) the next time a Codex re-trust is needed anyway, then drop the forwarding files two releases later.
+
+**Option B: change the lines now** to `exec "$NOMOR/scripts/run.sh" cc-status` (or straight to the binary).
+
+- Codex users must re-trust 10 hooks in `/hooks`. **Until they do, Codex sessions stop appearing on the phone** and approvals fall back to the terminal. Must be in the release notes, the What's New card and the docs, with one step: "Open Codex, type `/hooks`, approve the Nomo entries."
+- Installers, markers (`cursor-status.mjs`, `devin-status.mjs` substring checks in `status-cmd` and `nomo-ai`), ownership regexes, 30-odd skill command strings and the two byte-exact auto-approval tables all change, and must keep recognising the old shape. `NOMO_SHIM_REV` goes to 5 and the rev-5 shim must launch both layouts (needed for downgrade).
+- Still needs `run.sh` and the forwarding files for the stale-daemon case.
+- Gain: honest names in the manifests now, and (only if lines call the binary directly) about 1.5 ms per hook.
+
+Option A is not a workaround to dodge trust: it changes nothing a user or Codex can see, and it is what the owner's carve-out describes ("`run.sh` already being the documented launcher").
+
+### 4.3 Supported platforms and the build matrix
+
+Verified from the repository: "Developed and tested on **macOS** and **Linux**. **Windows is untested** … treat it as unsupported" (`README.md:28-29`). Every script is POSIX `sh`; there is no Windows branch anywhere; installers refuse paths containing `\`.
+
+| Target | File in `plugin/bin/` | Built on | Notes |
+| -- | -- | -- | -- |
+| `aarch64-apple-darwin` + `x86_64-apple-darwin` | `nomo-darwin` (universal, `lipo`) | GitHub Actions `macos-14` | Deployment target macOS 12. Signed and notarised. |
+| `x86_64-unknown-linux-musl` | `nomo-linux-x86_64` | `ubuntu-latest` with `cargo-zigbuild` | Static: no glibc version to match. |
+| `aarch64-unknown-linux-musl` | `nomo-linux-aarch64` | same | Static. |
+
+- The names after `nomo-linux-` are exactly what `uname -m` prints, so `run.sh` needs no mapping table.
+- Windows: not built. Same support statement as today.
+- A machine with no matching file behaves like an unpaired one (silent hooks, a clear line from commands and from `status-cmd`).
+
+### 4.4 Where the binaries live and how users get them
+
+Every host receives exactly the committed tree: Claude and Codex copy `./plugin` from a marketplace clone into a version-pinned cache; Devin and the installer route use a `git clone --depth 1` of the whole repository in `~/.nomo`. **Nothing is built or downloaded at install time today**, and `plugin/dist/` (3.3 MB of JavaScript) is committed for that reason (`README.md:733-735`).
+
+**Design: commit the three files under `plugin/bin/`, at release time only.**
+
+- Feature branches and `dev` do not carry them (`plugin/bin/` is in `.gitignore`; developers run `cargo build` and `tools/dev-bin.sh` copies the result in).
+- The release workflow builds from the release commit, signs, notarises, writes `plugin/bin/SHA256SUMS`, and commits the four files to `release/<ver>` with `git add -f`.
+- A CI check on every branch other than `release/*` and `main` fails if `plugin/bin/nomo-*` is in a diff, so a 4 MB file never slips into a feature commit.
+- `nomo-ai` and `status-cmd` report a missing or non-executable binary plainly.
+
+Cost: about 10–14 MB per release in the working tree and about 5–6 MB per release in git history (binaries compress to roughly half and do not delta). At 30 releases a year that is about 170 MB a year. The `~/.nomo` clone is shallow, so installer users never pay it; marketplace clones may. This is Q2.
+
+Rejected: downloading the binary on first run from GitHub Releases. It adds a network dependency and a second trust story to a plugin whose README promises "the only network peer is the relay"; it fails on offline or firewalled machines (the owner's rule: no machine needs a fallback); and the first hooks after an update would be lost while it downloads.
+
+### 4.5 Apple signing and notarisation
+
+Why it is required, not optional: an unsigned or ad-hoc-signed helper that listens on the LAN port triggers the macOS firewall prompt (Developer ID-signed software is allowed automatically; today the listener is `bun`, signed by its vendor). A stable Developer ID identity also lets macOS remember privacy grants across updates, where an ad-hoc signature changes with every build.
+
+Steps, run by the release workflow on the macOS runner (script: `tools/sign-macos.sh`):
+
+1. Build both architectures; `lipo -create -output nomo-darwin …`.
+2. `codesign --sign "Developer ID Application: <name> (<team id>)" --identifier gg.nomo.engine --options runtime --timestamp nomo-darwin`. No entitlements are needed (no JIT, no unsigned memory).
+3. `ditto -c -k --keepParent nomo-darwin nomo-darwin.zip`.
+4. `xcrun notarytool submit nomo-darwin.zip --key <AuthKey.p8> --key-id … --issuer … --wait`.
+5. A bare executable cannot be stapled. Gatekeeper looks the ticket up online the first time; files that arrive by `git clone` carry no quarantine flag and are not checked at all. The zip is discarded.
+6. Verify: `codesign --verify --strict --verbose=2 nomo-darwin`, `codesign -dv --verbose=4` shows the Team ID and `flags=0x10000(runtime)`, and `xcrun notarytool log` is clean.
+7. Sign **after** `lipo`, and never modify the file afterwards (no `strip`, no `chmod` beyond `+x`).
+
+Needed from the owner once: a "Developer ID Application" certificate exported as `.p12`, and an App Store Connect API key, both as GitHub Actions secrets on the `nomo` repository (protected to `release/*`). The repository is public, so the workflow must never run on pull requests from forks.
+
+Linux files are not signed; `SHA256SUMS` is committed beside them and `status-cmd` can print the hash.
+
+### 4.6 What `build.ts` becomes
+
+- Still reads the six manifests and refuses to build on disagreement.
+- Pass 1: write the 16 forwarding files from one template.
+- Pass 2: bundle `src/opencode/plugin.ts` to `dist/opencode.js` (now a few tens of KB).
+- Writes `engine/VERSION` from the manifest; `engine/build.rs` bakes it in as `PLUGIN_VERSION` together with a build stamp (first 7 characters of the base-36 FNV-1a of `git rev-parse HEAD` plus the dirty flag). The build stamp replaces hashing the helper bundle on every hook (a 0.5 ms read today).
+
+---
+
+## 5. Compatibility
+
+### 5.1 Every file on disk
+
+`CC_DIR` = `$NOMO_CC_DIR` if non-empty, else `$HOME/.config/cc-status` (no XDG branch; `shared.ts:124`). All formats below are **frozen**. "Atomic" = write `<path>.<pid>.<seq>.tmp`, then rename (`shared.ts:2473`).
+
+| Path (under `CC_DIR` unless noted) | Format | Mode | Written by today |
+| -- | -- | -- | -- |
+| `config.json` (completed) | `{"url","pairingId","pcSecret","e2eKeyB64","machineName"?}`; key is base64url, no padding | 0600, atomic | `completePendingPairing` `shared.ts:1805` |
+| `config.json` (pending) | `{"url","pairingId","pcSecret","qrSecretB64","pcEphPrivB64","codeIkmB64"?,"createdAt"}`; pending iff no `e2eKeyB64`; private key is WebCrypto PKCS#8 | 0600, atomic | `pairStart` `entries/pair.ts:300` |
+| `pair.html` | self-contained page with the QR | 0600, atomic | `pair.ts:341` |
+| `pair-qr.svg` | legacy leftover (July); never written now | — | leave alone |
+| `pending-event.json` | `{"sessionId","op","prio","blob":{plaintext},"stashedAt","pid"}` | 0600, atomic | `stashPendingEvent` `hook.ts:552` |
+| `sessions/<id>.json` | session record, 31 keys in a fixed order plus patch-appended keys (full list: `docs/rust-engine-facts.md`, "SessionRecord") | 0600, atomic | `trackSessionAt` `hook.ts:573`; patches in `outbox.ts`, `shared.ts:2151/2310`, `cc-watchdog.ts`, `cursor.ts:407` |
+| `sessions/codex-pid-<n>.json` | provisional record | 0600, atomic | `discoverLiveSessions` `cc-watchdog.ts:1964` |
+| `sessions/<id>.hold` | `{"blob","at","pid","holdId"?,"requestId"?}` | 0600, atomic | `writeDecisionHoldAt` `shared.ts:2238` |
+| `sessions/<id>.interrupt`, `.agy-interrupt`, `.oc-interrupt` | `{"at":<ms>}` | 0600, atomic | `writeInterruptFlagAt` `shared.ts:2374` |
+| `sessions/<id>.devin-allow` | JSON array of `{tool, prefix?}` / `{tool, exact?}` | 0600, atomic | `devin-approval.ts:274` |
+| `sessions/<conv>.<mid>.agy-inbox` (+ `.<pid>.take`, `.<pid>.cancel`) | `{"mid","text","ts"}` | 0600, atomic | `antigravity-inbox.ts:127` |
+| `sessions/<conv>.<mid>.agy-reply` | one letter `q|w|d|r|c|x` | 0600, atomic | `antigravity-inbox.ts:86` |
+| `sessions/<conv>.agy-nudge`, `.agy-resume` | epoch ms text / pid text | 0600, atomic | `antigravity-inbox.ts:182`, `:291` |
+| `sessions/agy-retry-<sha256>` | epoch ms text | 0600, **not** atomic | `antigravity-approval.ts:283` |
+| `cursor-ignored/<id>` | empty file | 0600, atomic | `cursor.ts:277` |
+| `outbox/<13 digits>-<pid>-<n>.json`, `….held.json` | `{"v":1,"sessionId","op","prio","pairingId","agent","event","version","writtenAt","body"}` | 0600, atomic; dir 0700 | `writeOutboxFrame` `outbox.ts:177`; held by `courier.ts:410` |
+| `outbox-locks/<sha1(sessionId)[0:24]>.lock` | `<pid> <16 hex>` | 0600, temp + hard link; dir 0700 | `session-lock.ts:135` |
+| `outbox-fallbacks` | one reason per line, capped 16,384 bytes | 0600, append | `outbox.ts:492` |
+| `outbox-stuck` | epoch ms text | 0600, atomic | `outbox.ts:485` |
+| `no-outbox`, `no-hold` | zero-byte flags | any / 0600 | user; `permission.ts:2739` |
+| `watchdog.pid` | `<pid> <version>[ <build>]`, no newline | umask default, atomic | `cc-watchdog.ts:4536` |
+| `lan.json` | `{"port","lid","createdAt"}` | 0600, atomic | `lan-listener.ts:692` |
+| `activity-days.json` | `{"v":1,"lastUpload","lastHash","lastPairing","lastVersion","tz","days":[…]}` | 0600, atomic | `activity.ts:664` |
+| `activity-cursor.json` | `{"<path>":{"ino","offset","cx"?,"fp"?}}` | 0600, atomic | `activity.ts:666` |
+| `machine-id` | lowercase v4 UUID, no newline | 0600, atomic | `activity.ts:72` |
+| `free-mode`, `gone-strikes`, `last-send`, `last-send-fail`, `last-hook-<agent>` | small text (epoch ms or an integer) | **umask default**, atomic | `shared.ts:269`, `:2549`; `outbox.ts:378`, `:255`; `hook.ts:887` |
+| `session-trace.log`, `permission-trace.log` | JSON lines `{"ts","pid",…}`; truncated once per process above 262,144 bytes | 0600, append | `shared.ts:148`; `permission.ts:749` |
+| `hook-shim.sh`, `hook-shim.stamp` | script copy; `<rev> <root>` | 0700 / 0600 | `run.sh:159-160` (stays shell) |
+| `runtime` | cached JS runtime path or `NONE:<s>` | 0600 | old `run.sh` only. **No longer written or read.** Left on disk for a downgrade. |
+| `short-command` | `1` / `0` | default | `bin/nomo-ai.mjs:1621` (stays JS) |
+| `cloud.json`, `cloud-back/`, `cloud-pair.html`, `command-cursor.json`, `handoff.log`, `parked/` | seen on the owner's Mac; **not written by anything in this branch** (cloud-box experiments) | — | the Rust engine never touches unknown files |
+| `~/.codex/config.toml` (+ `config.toml.bak-nomo`) | only the top-level `notify = […]` line | original mode kept | `notify-wire.ts:204`, `pair.ts:546` |
+
+Rules that make old files readable and new files acceptable to 2.5.3:
+
+- **No new files and no new record keys in this release.** (If a later milestone finds it needs one, it is append-last and goes to the owner.)
+- Records are read with a tolerant parser and rewritten **keeping unknown keys and their order**. Patches keep an existing key in its slot and append new keys at the end, exactly as `{...record, key}` does.
+- Clearing a marker means **removing the key**, never writing `null` (readers test `=== true` and `typeof === "number"`).
+- Files written with the umask default today stay that way (do not "fix" them to 0600 silently; it is listed in 5.6 as an option).
+- Readers skip anything in `sessions/` that does not end in `.json`.
+
+### 5.2 Wire: routes, headers, status handling
+
+The full contract with server line numbers is in `docs/rust-engine-facts.md`, part "Wire contract". The rules a port most easily breaks:
+
+| Rule | Where the server enforces it |
+| -- | -- |
+| Hook frames (direct or via the courier) send `content-type`, `x-cc-pairing`, `x-cc-auth`, `x-cc-version`, `x-cc-approvals`. **Never `x-cc-role`.** `x-cc-version` is the version stored in the outbox frame, not the helper's. | `server/src/cc.ts:2877`, `:3054`, `:3283` |
+| Only the helper's own posts send `x-cc-role: watchdog`. Without it, phone commands are never delivered and the LAN hint is never stored. | `cc.ts:2877-2912` |
+| `x-cc-approvals` is exactly `on` or `off`. | `cc.ts:2840` |
+| `x-cc-version` is plain dotted numbers (`2.5.4`). A suffix such as `-rust` passes the server but makes the phone hide interrupt, reply and `allow_mode`. | `ClaudeCodeSessionsClient.swift:948-1035` |
+| Absent means absent. `"blob":null` is a 400. A blob-less `end` deletes the row; `"blob":""` keeps an empty one. Presence rejects any extra key or `null`. | `cc.ts:181`, `:262`; `presence.ts:57` |
+| Keep-alives re-post the **stored** blob byte for byte. A fresh seal is a new frame and burns the push budget. | `cc.ts:2074`, `:736` |
+| 404 and 410 are "gone" strikes: two in a row delete the local pairing. 409, 429, 401, 403, 5xx never do. A 200 with `dropped` is success. | `pairing.ts:946-969` |
+| `ts` is epoch **milliseconds** and must rise per session. `at` and `turnStartedAt` inside the blob are epoch **seconds**. Decision-answer `ts` is seconds; command and LAN `ts` are milliseconds. | `cc.ts:245` |
+| The decision poll is the hold's heartbeat: 30 s of silence expires the hold. | `decision.ts:30`, `:706` |
+
+### 5.3 Crypto and bytes
+
+| Item | Exact rule |
+| -- | -- |
+| Blob | AES-256-GCM, random 12-byte IV, 16-byte tag, **no AAD**; wire = **standard base64 with padding** of `iv ‖ ciphertext ‖ tag`. The phone's decoder rejects URL-safe or unpadded input (`CCEnvelopeCrypto.swift:571`). |
+| Plaintext | UTF-8 of the JSON text. No whitespace. Keys in insertion order. Non-ASCII raw. `/` not escaped. Integers without `.0`. |
+| K0 | HKDF-SHA256(ikm = qrSecret 16 B or codeIkm 32 B, salt = phoneNonce, info = `nomo-cc-e2e-v1`) → 32 B |
+| codeIkm | PBKDF2-HMAC-SHA256(`w1-w2-w3-w4-w5-w6`, salt `nomo-pair-code-v2|<pairingId>`, 600,000 rounds, 32 B) |
+| K1 (the stored key) | HKDF-SHA256(ikm = ECDH P-256 shared X coordinate, salt = K0, info = `nomo-cc-ratchet-v1|<pairingId>`) → 32 B |
+| K_lan | HKDF-SHA256(ikm = K1, salt = **empty**, info = `nomo-lan-v1|<pairingId>`) → 32 B |
+| Keys on the wire | public: SEC1 uncompressed 65 bytes, base64url unpadded; private on disk: PKCS#8 DER as WebCrypto writes it, base64url |
+| Decoding leniency | where JS `atob` is used today, accept missing padding and embedded ASCII whitespace; `fromB64url` also accepts the standard alphabet |
+| Key order | **A contract.** The phone ignores order, but (a) the fit-to-3,008 arithmetic depends on the exact bytes, (b) tests and the repeat-frame throttle compare bytes, (c) `payloadHash` for activity hashes the JSON text. Blob order: `status, title, machine, label, detail?, agent?, turnStartedAt?, model?, at?, folderKey?, branch?, sid?, pluginVersion, <extra>, surface?, plan?, dbg?`. Envelope order: `v, sessionId, op, prio, ts, startedAt?, attentionKind?, blob` (heartbeat and needs-attention variants differ; see the checklist, "Envelope / blob builders"). |
+| Truncation units | Differ per field and are copied exactly: blob fit by UTF-8 bytes; `plan`, `dbg`, `detail`, full text by code points; `title`, `branch`, deny message, model by UTF-16 units. `base/jsstr.rs` has one function per rule. |
+| Test vectors | `src/core/cc-e2e-test-vectors.json` (HKDF, 7 GCM vectors with fixed IVs, the ratchet with PKCS#8 keys, LAN) and `src/qr/qr-fixtures.json` move to `spec/vectors/` and are loaded by Rust unit tests. The plugin's file is a superset of the app's copy. |
+
+### 5.4 Version strings
+
+- `PLUGIN_VERSION` comes from `plugin/.claude-plugin/plugin.json` through `build.ts` → `engine/VERSION` → `build.rs`. Unbuilt development runs report `0.0.0-dev` as today (the lowest version, so a dev build never evicts an installed helper).
+- Sent as `x-cc-version`, sealed as `pluginVersion` in blobs, written in session records, the pidfile and outbox frames, and printed by `status-cmd`. No `+rust` suffix anywhere.
+- Version compare is numeric per component, `+…` and `-…` stripped, unparseable means "do nothing" (`shared.ts:1958`). `NOMO_SHIM_REV` stays 4 under option A.
+
+### 5.5 Update, mixed versions, and downgrade
+
+Mixed versions are normal, not an edge case: Claude's plugin and Codex's plugin update separately; a Claude session started before the update keeps running the old plugin folder until it ends; the Codex daemon keeps old command lines for days.
+
+| Situation | What happens | Why it works |
+| -- | -- | -- |
+| 2.5.3 TypeScript hook, Rust helper running | The hook reads `watchdog.pid`, sees a live pid whose command line contains `cc-watchdog`, version newer than its own → leaves it alone. | `shared.ts:2112`; helper entry name kept |
+| Rust hook, 2.5.3 TypeScript helper running | Rust outranks it → SIGTERM, spawn `nomo cc-watchdog`. The old helper releases the pidfile on its normal shutdown path. | same rule, other direction |
+| Session running across the update | Its old hooks keep writing records in the same format; the Rust helper reads them, heartbeats, reaps. Its `done` keeps `donePending` until delivered by either side. | file formats frozen |
+| Approval hold open across the update | The old hold process keeps polling with its own code; the Rust helper sees its `.hold` marker (same format) and leaves the row alone. | `.hold` format frozen |
+| Outbox files left by a TypeScript 2.5.4 hook | The Rust courier sends them; frame format `v:1` is unchanged. | section 5.1 |
+| Pairing started by TypeScript `pair`, completed by the Rust helper (or the reverse) | Pending config carries the PKCS#8 private key; both sides import it. | `p256` + `pkcs8`; covered by a cross-engine case |
+| Codex daemon with a stale plugin path | Falls to the installed rev-4 shim → newest plugin folder → `run.sh dist/codex-status.mjs` → Rust. | forwarding files exist; `run.sh` accepts the path form |
+| Old npm `nomo-ai` runs `node dist/opencode-update.mjs` | The forwarding file relays to `run.sh opencode-update`. | section 4.1 |
+| Old plugin folders left in Claude's cache | Harmless; they still run their own JavaScript if a live session points at them. | nothing shared but `CC_DIR` |
+| **Downgrade to 2.5.3** | 2.5.3 hooks find the Rust helper alive and newer and leave it; it keeps working on the same files until its 30-minute idle exit, then 2.5.3 spawns its own. `/nomo-cc:reset` forces it at once. Pairing, records, activity files are untouched. 2.5.3 ignores `outbox/`. The `runtime` cache file is still there for old `run.sh`. | no format change; shim rev unchanged |
+| Same version, TypeScript and Rust (only on a developer Mac with a 2.5.4 TypeScript checkout wired) | Build stamps differ, so each side's hook would evict the other's helper on every event. | **Rule for M12:** the shadow run uses its own `NOMO_CC_DIR`; the owner's dogfood starts with `reset` and no TypeScript 2.5.4 checkout wired to any agent. |
+
+### 5.6 Deliberate differences (need the owner's yes; default is "copy today's behaviour")
+
+| # | Today | Proposed in Rust | Why |
+| -- | -- | -- | -- |
+| D1 | Cutting a title at 80 UTF-16 units can split an emoji; the sealed JSON then carries a lone surrogate escape. | Back off to the previous whole character. | Rust strings cannot hold half a character; the phone may fail to decode such a blob today. |
+| D2 | `ps`, `lsof` and `sqlite3` are child processes; behaviour depends on `PATH`. | Kernel calls and a built-in SQLite. | Speed, and no `PATH` dependence. Matchers see the same strings. |
+| D3 | Test mode is detected by sniffing argv for `test`. | Explicit switches (section 6.3). | Honest, and cannot fire by accident in production. |
+| D4 | A Codex `.jsonl.zst` rollout is unreadable on old Node, and the scanner back-fills such threads from SQLite as `cx:th:<id>`. | Rust can always read `.zst`. For a thread that already has a `cx:th` row in `activity-days.json`, keep that row and skip the rollout's token events. | Otherwise those threads count twice after the switch (AD row for BS-AD-41). |
+| D5 | The hook hashes the 487 KB helper bundle on every event to get the build stamp. | A stamp baked in at compile time. | Same purpose, no read. |
+| D6 | `renderQR` (terminal QR) exists but is never called. | Not ported. | Dead code. |
+| D7 | `codex-status.ts:13` says "SessionEnd is 8s"; the manifest says 3 s. Stale strings like this. | Comments are rewritten, behaviour unchanged. | — |
+
+Not changed, though they look odd (listed so nobody "fixes" them): re-pair drops `machineName`; `last-send`/`free-mode`/`gone-strikes` use the umask mode; the LAN listener binds IPv4 only but advertises IPv6 hosts; `codex-notify` stamps `ts` with the raw clock and takes no part in gone strikes; the free-mode file means two different things to sending (15-minute TTL) and to LAN (existence).
+
+---
+
+## 6. Testing
+
+### 6.1 Layers
+
+| Layer | What it proves | Size | Runs against |
+| -- | -- | -- | -- |
+| **Behaviour suite** (`spec/behaviour/`) | The engine as a black box: stdin, env, files in; stdout, exit code, files, relay requests, socket frames out. | 658 cases already specified in the checklist, plus about 40 new ones for launch and mixed versions | TypeScript first, then Rust, **identical files** |
+| **Golden vectors** (`spec/vectors/*.json`) | Pure functions: `planOp`, blob and envelope builders, fit arithmetic, title and model extraction, version compare, pidfile parse, outbox planner, courier ordering, session-state machine, card/diff/question builders, activity line parsers, QR matrices, crypto. | one JSON file per function family: `{input, expected}` rows | generated **from** the TypeScript functions, checked by a TS test until deletion, loaded by Rust `#[test]`s forever |
+| **Rust unit tests** | Internal rules that have no outside view (in-memory back-off, nonce sets, retry caps). | the 100 checklist rows marked `UNIT-ONLY` | Rust |
+| **Replay differential** (`tools/replay/`) | Real inputs from the owner's Mac give the same outputs in both engines. | days of recorded hooks | both, side by side |
+| **Shadow run** | The Rust helper behaves on a real machine. | owner's Mac | Rust, isolated |
+| **Upgrade test** | NOM-218's checklist. | 8 items, twice | real update from 2.5.3 |
+
+### 6.2 The behaviour suite
+
+- **Language-neutral means:** a case never imports engine code. It prepares a temp `HOME` and `NOMO_CC_DIR`, runs a command line, and looks at what came out.
+- **Runner:** `bun test` (Bun stays a development tool anyway, for the OpenCode plugin and the installer tests). One adapter decides how an entry is started:
+  - `NOMO_ENGINE=ts` → `plugin/scripts/run.sh plugin/dist/<entry>.mjs` from the TypeScript build;
+  - `NOMO_ENGINE=rust` → `plugin/scripts/run.sh <entry>` with the Rust binary in `plugin/bin/`.
+- **Harness** (`spec/harness/`, about 600 lines, no engine imports):
+  - `sandbox()` — temp HOME, `CC_DIR`, a paired `config.json` with a fixed test key and `machineName`, cleanup that kills every child it started.
+  - `relay()` — a fake server on `127.0.0.1` that implements the real ordering rule (`isStaleCCEvent`), records every request with headers, and can delay, fail, time out, return `commands`, answer decision polls and pairing routes.
+  - `phone` — seals answers, commands and LAN requests, opens blobs. It has **its own** 60 lines of WebCrypto, so it survives the deletion of `src/core/crypto.ts`.
+  - `proc()` — starts a real process with a chosen argv (`exec -a`) and parent chain, for every case that depends on who launched the hook. This works for both engines (TypeScript reads it through `ps`, Rust through the kernel) and needs no fake `ps`.
+  - `codexAppServer()` — a fake `codex` on `PATH` whose `app-server proxy` speaks the WebSocket handshake and scripted JSON-RPC.
+  - Fixture builders for transcripts, rollouts and the five SQLite databases (the harness uses `bun:sqlite` to create them).
+- **Comparing outputs:** sealed blobs are opened and compared as JSON **text** (order matters); `ts` fields are checked for order and range, not equality; random ids are matched by pattern.
+- **Case ids** are the ones in the checklist (`BS-HK-17`, `BS-WDB-03`, …). A case file names its id in the test title, and `tools/checklist-coverage.ts` fails if a checklist row cites a case that does not exist or does not pass.
+
+### 6.3 Seams the suite needs (added to TypeScript in M1, built into Rust from the start)
+
+Each one is small, documented in the README's development section, and inert unless set.
+
+| Seam | Purpose | Notes |
+| -- | -- | -- |
+| `cc-watchdog --sweep-once` | Run one loop iteration and exit. | Also useful by hand at 3 am. |
+| `NOMO_TEST_NOW_MS=<n>` | Fixed "now" for one process. | For TTL cases (30-minute reap, 75-minute retire, 24-hour stale) without waiting. Most cases use back-dated fixture files instead and do not need it. |
+| `NOMO_POLL_MS`, `NOMO_IDLE_GRACE_MS` | Shorten the 5 s sweep and the 30-minute idle exit. | Lifecycle cases. |
+| `NOMO_NO_SERVICES=lan,bridge,activity,presence` | Start the helper without the named services. | Replaces argv sniffing. |
+| Existing: `NOMO_CC_DIR`, `NOMO_WORKER_URL`, `NOMO_SKIP_WATCHDOG`, `NOMO_OUTBOX`, `NOMO_NO_OPEN`, `NOMO_NOTIFY_DEFER_MS`, `CODEX_HOME`, `CURSOR_CONFIG_DIR`, `XDG_*`, `CLAUDE_CONFIG_DIR` | unchanged | `NOMO_RUNTIME` disappears; cases that used it to stub the helper spawn use `NOMO_SKIP_WATCHDOG=1` or a real stub process named `cc-watchdog`. |
+
+Note: `hook-shim.sh` and the manifests hard-code `$HOME/.config/cc-status`, so launch cases set a temp `HOME`, not only `NOMO_CC_DIR`.
+
+### 6.4 Reusing the existing 2,718 tests
+
+The tests are the best written record of intent, but only five files start real processes; the rest call functions with injected dependencies. They cannot run against Rust as they are. M1 produces a **test ledger**, `spec/test-ledger.csv`, with one row per existing test:
+
+| Class | Meaning | Becomes |
+| -- | -- | -- |
+| **B** | The behaviour is visible from outside a process. | a behaviour case (most already have an id in the checklist) |
+| **V** | A pure function with an input and an output. | rows in a vector file |
+| **R** | An internal rule with no outside view. | a Rust unit test, written by hand from the TS test |
+| **K** | Tests code that stays (installers, `hook-shim.sh`, `run.sh` upkeep, OpenCode plugin). | kept as is |
+| **D** | Tests TypeScript plumbing only (a `deps` seam, a Bun quirk). | dropped, with the reason written in the row |
+
+A first guess, to be replaced by the ledger's real counts: installer, shell and OpenCode tests are **K** (OpenCode's are adapted to a fake bridge in M10); the rest split roughly 40% **B**, 45% **V**, 12% **R**, 3% **D**. The ledger is reviewed by the owner before M2 starts, because class **D** is where intent can be lost.
+
+The checklist marks 161 jobs with **no test today** (`NONE`). Each of those gets its behaviour case or vector written in M1, against TypeScript, before it is ported.
+
+### 6.5 Replay differential
+
+1. **Capture** (owner's Mac, opt-in by `touch ~/.config/cc-status/capture`): `run.sh` in the development checkout appends each hook's entry name, stdin, the relevant environment variables, parent argv and a timestamp to `~/.config/cc-status/capture/<day>.jsonl` (0600). It costs one `tee` per hook, exists only in the dev checkout, and is removed before the switch-over commit. The capture holds prompts and file paths in the clear, so it never leaves the Mac.
+2. **Replay** (`tools/replay/run.ts`): for each recorded event, in order, run both engines in two sandboxes that start from identical copies of `sessions/`, with a test key and the recording relay.
+3. **Diff**: stdout, exit code, session records, outbox frames and relay bodies (blobs opened), with clocks normalised. Any difference is a failed case with the event attached.
+4. The same tool runs `cc-watchdog --sweep-once` in both engines over a snapshot of the real `sessions/` directory and diffs the requests.
+5. Activity: both scanners run over the real `~/.claude`, `~/.codex`, OpenCode, Devin and Antigravity data (read-only) into two temp `CC_DIR`s; `activity-days.json` must be equal, and `tools/compare-ccusage.ts` must still match to the token.
+
+### 6.6 Shadow run, then dogfood
+
+- **Shadow (2 days):** the Rust helper runs on the owner's Mac with `NOMO_CC_DIR=~/.config/cc-status-shadow`, a copy of the real pairing replaced by a test pairing against a local recording relay, LAN on a different port. It reads the real agent data. Checked: memory after 4 h and 24 h, CPU, no crash, no macOS prompt it should not show.
+- **Dogfood (at least 3 days):** `reset`, then the owner's real agents run the Rust engine from a dev install at a version above any TypeScript build on the machine. `session-trace.log` and `outbox-stats` are read daily. Pass bar: no `post-failed` from hooks, no stuck rows, approvals answered from the phone in every agent, heatmap numbers unchanged, targets in section 7 met.
+
+### 6.7 Upgrade test (NOM-218), with the checks that prove each line
+
+Run once in a sandbox (a VM or a second user account with a 2.5.3 install and a test pairing) and once on the owner's Mac as a real update.
+
+| NOM-218 item | Proof |
+| -- | -- |
+| Pairing survives | `config.json` byte-identical before and after; the phone shows the computer; first event returns 200. |
+| A session running across the update | Start a Claude turn on 2.5.3, update mid-turn, finish: the phone shows working → done; record has no `donePending`. |
+| Approvals work right after | One approval each in Claude, Codex, Devin, Antigravity while the 2.5.3 helper is still alive, and one after the Rust helper took over (`watchdog.pid` version and `ps` checked). |
+| Token history kept | `activity-days.json`: rows older than 40 days byte-identical; `tz` unchanged; hot rows equal to the replay result. |
+| Codex re-trust | Option A: `codex` shows no trust prompt and `/hooks` lists the 10 entries as trusted. Option B: the prompt appears once and the release notes say so. |
+| macOS doesn't block anything | On Apple silicon and on an Intel Mac: first hook runs; no Gatekeeper, firewall, Local Network or Automation dialog. `codesign --verify --strict` output recorded. |
+| Old files are read | Every file in 5.1 present from 2.5.3 is parsed without rewrite-on-read; `status-cmd` output is the same lines. |
+| Downgrade | Reinstall 2.5.3: paired, hooks deliver, helper hands over within 30 minutes or at `reset`. |
+| Added: Codex daemon with a stale path | Update without restarting the daemon: the next Codex hook still delivers. |
+| Added: Linux | Same list on Ubuntu x64 (and arm64 if a machine is available). |
+
+---
+
+## 7. Measuring memory and speed
+
+All numbers are taken the same way before (TypeScript, section 1) and after, on the owner's Mac, and written into the PR.
+
+| Metric | Method | Pass |
+| -- | -- | -- |
+| Hook time through `run.sh` | `tools/bench-hook.ts` (already sandboxed), extended with `NOMO_ENGINE`; 40 runs per row; rows: outbox on, kill switch on with relay at 0 / 300 / 2,500 ms | p50 ≤ 6 ms, p90 ≤ 8 ms with the outbox on |
+| Binary alone | same script calling `plugin/bin/nomo-darwin cc-status` directly, and `/usr/bin/true` as the floor in the same run | within 1 ms of the floor |
+| Hold start-up | time from process start to the `POST /v1/cc/decision` reaching the fake relay | ≤ 10 ms |
+| Helper footprint | `top -l 1 -pid <pid> -stats mem` at start, 10 min, 4 h, 24 h | ≤ 12 MB at 4 h; no growth from 4 h to 24 h beyond 1 MB |
+| Helper RSS | `ps -o rss= -p <pid>` at the same times | ≤ 25 MB at 4 h |
+| Helper CPU | `ps -o %cpu=,time=` over 24 h | CPU time ≤ today's for the same day |
+| Wake-ups | `top -l 2 -pid <pid> -stats idlew` | not higher than today |
+| Courier latency | `outbox-stats` trace lines | wait p90 ≤ 60 ms (the outbox design's bar) |
+| File size | `ls -l plugin/bin` | ≤ 5 MB per architecture |
+| Activity scan | wall time of a full rescan of the owner's data with an empty cursor | not slower than today |
+
+M0 measures a do-nothing Rust binary through `run.sh` first. If that alone is above 5 ms, the hook target is revised before any building starts and the owner is told.
+
+---
+
+## 8. Build plan
+
+Each milestone is one or more Opus builder agents in their own worktree (`feedback_agents_separate_worktree`), with a reviewer agent, and ends with the listed checks green. Nothing merges to a release branch until M13. Builders never weaken a behaviour case to make it pass; a disagreement between the case and the TypeScript engine goes to the architect.
+
+Order: M0 → M1 → M2 → (M3, M4, M5 in parallel) → (M6, M7, M8 in parallel; M6 needs M3's record and envelope code) → (M9, M10, M11 in parallel) → M12 → M13.
+
+### M0. Decisions, toolchain, spike
+
+- **Scope:** owner answers section 10. Install Rust (`rustup`, stable, pinned in `rust-toolchain.toml`) with both macOS targets. A ten-line `nomo` that reads stdin and exits; the new `run.sh` tail; time it with `bench-hook.ts`. One signing and notarisation dry run of that binary. Check how Claude and Codex clone a marketplace (full or shallow) to size Q2.
+- **Files:** `engine/` skeleton, `rust-toolchain.toml`, `tools/sign-macos.sh`, a throwaway `run.sh` copy in a scratch directory.
+- **Done when:** hook floor measured and written into this document; a notarised test binary runs on the owner's Mac with no prompt; decisions recorded in NOM-221.
+
+### M1. Behaviour suite, vectors and ledger, all against TypeScript
+
+- **Scope:** the harness (6.2); the seams (6.3) added to the TypeScript engine; all 658 specified cases plus the launch and mixed-version cases; vector generators and vector files; the test ledger; `tools/checklist-coverage.ts`.
+- **Split:** seven builders, one per checklist part (HK, HD, AD, TR, WDA, WDB, AG), plus one for the harness, who starts a day earlier.
+- **Files:** `spec/harness/*`, `spec/behaviour/<part>/*.test.ts`, `spec/vectors/*.json`, `spec/gen-vectors.ts`, `spec/test-ledger.csv`, small edits in `src/entries/cc-watchdog.ts`, `src/core/lan-wire.ts`, `src/core/shared.ts` for the seams.
+- **Done when:** `NOMO_ENGINE=ts bun test spec/` is green three times in a row (no flakes); every checklist row cites a passing case, a vector file or `UNIT-ONLY`; the 161 `NONE` rows have a case or vector; the existing 2,718 tests still pass; the owner has read the class-D rows of the ledger.
+- **Note:** this milestone lands on the 2.5.4 TypeScript line and is useful even if the Rust work stops.
+
+### M2. Rust foundation
+
+- **Scope:** `main.rs`/`cli.rs` (every entry exits 0), `base/*`, `crypto/*`, `wire/envelope.rs`, `wire/blob.rs`, `wire/relay.rs`, `session/record.rs`, `session/marker.rs`, `session/folder.rs`, `base/procs.rs`.
+- **Tests:** all crypto, blob, envelope, fit, version, pidfile, config and record vectors pass in Rust. The `procs` comparison against `ps` passes on the owner's Mac and in Linux CI. A cross-engine case: Rust opens a blob TypeScript sealed and the reverse; Rust reads and rewrites every fixture record with no byte change.
+- **Done when:** `cargo test` green on macOS and Linux; `cargo clippy -- -D warnings`; binary under 2 MB at this stage.
+
+### M3. Claude and Codex status hooks
+
+- **Scope:** `hook/*`, `agents/claude.rs`, `agents/codex/*` (the parts hooks use), `outbox/frame.rs`, `outbox/route.rs`, `outbox/deliver.rs`, `ensure_helper`, `hook/notify.rs`, `hook/notify_wire.rs`.
+- **Checklist:** HK-01…153, AD rows for titles, model, interrupt, host/headless/desktop classification, TR rows for the outbox hook side.
+- **Done when:** `BS-HK-*`, the hook-side `BS-TR-*` and the matching `BS-AD-*` pass with `NOMO_ENGINE=rust`; `bench-hook` meets the target; replay of one captured day shows no difference for `cc-status`, `codex-status`, `codex-notify`.
+
+### M4. Approval holds
+
+- **Scope:** `hold/*`, the `on|off|status` switch, the Codex policy reader, the write-diff builder.
+- **Checklist:** HD rows from "Entries" through "approvalsCommand" (the hook side; the Codex relay, bridge, client and transport are M7).
+- **Done when:** `BS-HD-01…` for holds pass in Rust, including SIGTERM, parent death, closed stdout, and the large-line flush case; a mixed case passes where a TypeScript helper serves the LAN loopback to a Rust hold.
+
+### M5. Cursor, Devin, Antigravity
+
+- **Scope:** `agents/cursor.rs`, `agents/devin/*`, `agents/antigravity/*`, the SQLite title lookups in `activity/sqlite.rs`.
+- **Checklist:** the AG rows for these three agents' hooks and holds (not their installers), AD rows for agent-database lookups.
+- **Done when:** the matching `BS-AG-*` pass in Rust, including the byte-exact Antigravity answer lines through the unchanged wrappers and the byte-exact own-command auto-approval for Devin and Antigravity.
+
+### M6. Helper core
+
+- **Scope:** `helper/*`, `outbox/planner.rs`, `outbox/courier.rs`, `outbox/locks.rs`, discovery, phone command drain, pending-pairing self-heal, ownership and pidfile, idle exit.
+- **Checklist:** WDA and WDB rows except the bridge supervisor and the LAN sinks, TR rows for courier and locks.
+- **Done when:** `BS-WDA-*`, `BS-WDB-*`, courier `BS-TR-*` pass in Rust; the sweep differential over a snapshot of the owner's `sessions/` is empty; the mixed-version cases of section 5.5 pass in both directions.
+
+### M7. Helper services
+
+- **Scope:** `lan/*`, `codex_bridge/*`, `presence.rs`, `focus.rs`.
+- **Checklist:** TR rows for LAN, HD rows for the Codex relay, bridge, client and transport, AD rows for presence and terminal focus.
+- **Done when:** LAN cases pass with the harness phone (sealed ping, command, answer, frames long-poll, state, read, every rejection returning the same `400 {}`); bridge cases pass against the fake app-server; a manual check on the owner's Mac that "Open on Mac" focuses Ghostty, iTerm and Terminal (asked first; `feedback_no_phone_testing_without_ask`).
+
+### M8. Activity scanner
+
+- **Scope:** `activity/*`.
+- **Checklist:** AD rows "Activity — …".
+- **Done when:** activity cases pass; the differential over the owner's real data gives an identical `activity-days.json`; `compare-ccusage` matches to the token; a scan started from the owner's existing `activity-days.json` and `activity-cursor.json` adds nothing twice.
+
+### M9. Commands
+
+- **Scope:** `commands/*` (`pair`, `pair wait`, `pair wire-notify`, the pair page, QR, code words, `unpair`, `reset`, `status-cmd`, `opencode-update`).
+- **Checklist:** TR rows for commands, AG rows for `/nomo-update`.
+- **Done when:** command cases pass with output compared line for line (skills match on these strings); the QR matrices equal the fixtures, including the level-L fallback for the production URL (a new fixture pins it); a pairing started in one engine completes in the other.
+
+### M10. OpenCode bridge
+
+- **Scope:** `opencode_bridge.rs`; `src/opencode/*` rewritten to use the bridge and to import nothing from `src/core`; its tests moved onto a fake bridge; new end-to-end cases that drive the real `dist/opencode.js` (with `src/test/opencode-plugin-driver.ts`) against the real binary.
+- **Checklist:** AG rows for the OpenCode plugin.
+- **Done when:** `src/opencode/*.test.ts` pass; the end-to-end cases produce the same relay requests and the same OpenCode replies as the TypeScript build did in M1; 1.x and 2.x paths both covered; `dist/opencode.js` contains no `crypto.subtle` and no `fetch(`.
+
+### M11. Packaging and release tooling
+
+- **Scope:** the `run.sh` tail; forwarding files; `build.ts`; `.gitignore` and the CI guard for `plugin/bin`; the GitHub Actions workflow (build matrix, sign, notarise, checksums, commit to `release/*`); `status-cmd` rows for "engine: <path> <version> <signature>"; `nomo-ai` message for a missing binary; README sections (Runtime and launch, Files on your computer, Building, Releasing, security notes: `feedback_readme_security_updates`); `RELEASE.md`; the docs changelog text. Under option B, also the manifest, skill, installer and shim changes.
+- **Checklist:** AG rows for launcher, shim, manifests, build, versions.
+- **Done when:** launch cases pass for every holder in section 4.1 (both argument spellings, rev-4 shim, stale stamp, direct `node dist/x.mjs`); `hook-shim.test.ts` and `nomo-ai.test.ts` pass unchanged (option A); a release dry run on a scratch branch produces signed, notarised files whose hashes match `SHA256SUMS`.
+
+### M12. Parity gate
+
+- **Scope:** run everything; fix what it finds; no new features.
+- **Done when, all of:**
+  - every checklist row is ticked: its Rust code is merged and its case, vector or unit test passes;
+  - `NOMO_ENGINE=rust bun test spec/` green on macOS arm64, macOS x64 and Linux x64, three runs each;
+  - replay differential over at least three captured days: zero unexplained differences;
+  - shadow run and dogfood (6.6) pass;
+  - section 7 targets met, numbers in the PR;
+  - the upgrade test (6.7) passes in the sandbox.
+
+### M13. Switch-over
+
+- **One commit** on the release branch that: deletes `src/core/`, `src/entries/`, `src/qr/`, their tests, the TypeScript-only seams and the capture hook; shrinks `build.ts`; replaces `plugin/dist/*.mjs` with forwarding files; switches `run.sh`; updates `package.json` scripts, `tsconfig`, README. The Rust engine itself is already in the tree from earlier commits and is not part of this diff.
+- Then: release workflow adds the binaries; upgrade test on the owner's Mac; open the PR with the numbers, the checklist state and the list of deliberate differences. **Stop. The owner reviews and merges.**
+- **Done when:** the PR is open, CI green, and nothing else has been touched.
+
+---
+
+## 9. Risks
+
+| # | Risk | How likely | Guard |
+| -- | -- | -- | -- |
+| 1 | **A silent behaviour gap.** 1,232 jobs, 161 with no test today, many of them a guard added after a field incident. Hooks fail silently by design, so a missed guard shows up as "the phone is wrong sometimes". | High without the gate | M1 before any Rust; checklist coverage tool; replay over real days; dogfood. |
+| 2 | **Bytes the phone or server reject.** `null` for absent, the wrong base64 flavour, `1.0` for `1`, a different key order changing the 3,008 fit, re-sealing a heartbeat. One bad type blanks every session on the computer. | Medium | Vectors from TypeScript; cross-engine seal/open cases; the fake relay validates like the real one; one JSON module. |
+| 3 | **Old and new evict each other.** Helper identity is the text `cc-watchdog` in `ps`; versions decide ownership; equal versions with different build stamps flip-flop. | Medium | Entry name kept; mixed-version cases in both directions; dogfood rule in 5.5. |
+| 4 | **macOS prompts.** A new signed identity may trigger Local Network, Automation (`osascript` for Open on Mac) or firewall dialogs once. | Medium | Developer ID signing; M0 dry run; checked on macOS 14, 15 and the owner's 27; if one prompt is unavoidable it is documented before release. |
+| 5 | **Repository growth** from committed binaries (about 170 MB a year at today's release pace). | Certain | Release-only commits; size budget per file; Q2 fallback is a separate distribution repository. |
+| 6 | **The OpenCode bridge is new design.** A resident plugin talking to a child over stdio has failure modes the in-process version does not (child dies, pipe stalls). | Medium | Own milestone; restart-once rule; fail-open holds; end-to-end cases on both OpenCode generations. |
+| 7 | **Activity double counting** on the first Rust scan (id strings, `h12`, `ko` shapes, pinned time zone, `.zst`). The heatmap and streak are visible to every user. | Medium | Differential on real data; D4 decided explicitly; a scan from the owner's live files must add zero. |
+| 8 | **JavaScript semantics** that have no Rust default: UTF-16 lengths, `Date.parse`, regex look-ahead, integer-like object keys sorting first, `trim`. | Medium | `base/jsstr.rs`; vectors with non-BMP text; hand-rewritten patterns each with a vector file. |
+| 9 | **Process facts differ from `ps`.** A matcher that worked on `ps` output misses on kernel argv (truncation, encoding). | Low–medium | M2 comparison over every live process; real process trees in the suite. |
+| 10 | **Schedule.** 53–71 agent-days is large; pressure to cut the suite is where quality is lost. | Medium | M1 is useful on its own; no milestone is "done" without its checks; the all-or-nothing rule moves the release, not the bar. |
+| 11 | **Signing secrets on a public repository.** | Low | Environment-protected secrets, workflow limited to `release/*`, never on fork PRs. Alternative: sign on the owner's Mac. |
+| 12 | **Linux coverage.** No Linux machine is in the owner's daily use. | Medium | CI runs the whole suite on Linux x64; arm64 at least builds and runs the hook cases under emulation. |
+
+---
+
+## 10. Open questions for the owner
+
+Each has a recommendation. Q1–Q4 block M0; the rest can be answered by the milestone named.
+
+**Q1. Hook command lines: keep them (A) or change them now (B)?** (section 4.2)
+Recommendation: **A.** No Codex re-trust, no installer or skill changes, the smallest possible switch-over. The forwarding files are needed either way. Open a follow-up to tidy the lines at the next unavoidable re-trust.
+
+**Q2. Commit the compiled files in the plugin repository?** (section 4.4)
+Recommendation: **yes, at release only, built by CI.** It is how `dist/` already works, needs no network, and is transparent. Revisit with a distribution-only repository if clone size becomes a complaint. M0 checks whether hosts clone shallow.
+
+**Q3. Which release?**
+Recommendation: **not 2.5.4.** Ship 2.5.4 with the token fixes and the outbox (TypeScript). The Rust engine is its own release about a month later, and M1 (the suite) can land in 2.5.4's line straight away. Pick the version number per `feedback_plugin_version_matches_app`.
+
+**Q4. Install the Rust toolchain on the owner's Mac, and provide the Apple signing material?**
+Recommendation: **yes to both.** `rustup` (user-level, no sudo) with `aarch64-apple-darwin` and `x86_64-apple-darwin`; a Developer ID Application certificate and an App Store Connect API key as protected CI secrets. If the owner prefers not to put the certificate in CI, the alternative is `tools/sign-macos.sh` run locally at release.
+
+**Q5. OpenCode: bridge (section 3.9) or keep its TypeScript core?**
+Recommendation: **bridge.** Keeping the core means the TypeScript engine is not deleted and every crypto and hold rule lives twice. Decide before M10.
+
+**Q6. Replace `ps`, `lsof` and `sqlite3` child processes with kernel calls and built-in SQLite (D2)?**
+Recommendation: **yes.** It is most of the hook speed-up besides Bun itself, and removes a `PATH` dependence. Proven by the M2 comparison.
+
+**Q7. The capture hook for replay (section 6.5): acceptable on the owner's Mac for a few days?**
+Recommendation: **yes**, dev checkout only, opt-in by a flag file, data stays local in a 0600 folder and is deleted after M12.
+
+**Q8. Deliberate differences D1 and D4.**
+Recommendation: **accept both.** D1 (never split an emoji in a title) fixes a possible unreadable row. D4 (keep an existing `cx:th` back-fill row rather than re-reading the `.zst`) prevents double counting.
+
+**Q9. Is Intel Mac a must for the upgrade test on real hardware?**
+Recommendation: build and test the x64 half in CI (macOS x64 runner) and under Rosetta on the owner's Mac; a real Intel Mac only if one is at hand.
+
+**Q10. Minimum macOS version.**
+Recommendation: **macOS 12.** Nothing the engine uses needs newer. M0 confirms against the oldest macOS the owner still wants to support.
+
+**Q11. Keep `NOMO_RUNTIME`?**
+Recommendation: **remove it.** It selected the JavaScript runtime for the helper spawn; there is none now. Mention it in the changelog for anyone who set it by hand.
+
+**Q12. Found while reading, not part of this work — fix separately or leave?**
+- `codex-notify` uses the raw clock for `ts` and skips gone-strike handling (`codex-notify.ts:210`).
+- Re-pair drops `machineName` (`pair.ts:300`).
+- The LAN hint advertises IPv6 hosts while the listener binds IPv4 only (`lan-listener.ts:619`).
+- `acceptLanAnswer`'s `echo-failed` trace can never fire (`cc-watchdog.ts:1792`).
+- 161 jobs have no test today (list: checklist rows marked `NONE`).
+Recommendation: **leave all behaviour as is in the port** (rule 7), and open small issues for the first three after the Rust release.
+
+---
+
+## 11. Sources
+
+- Linear NOM-221 and NOM-218 (read 29 Nov).
+- Code: `/Users/karrix/nomo-rust-engine` at `dd1fbd4`; server `/Users/karrix/api-status/server/src`; app `/Users/karrix/api-status/Shared` and `api-status/ClaudeCode` (read-only).
+- Memory notes: `project_plugin_adapter_layout`, `reference_plugin_version_pinned_paths`, `reference_desktop_app_looks_headless`, `hub_codex`, `project_cc_pairing_e2e`, `project_lan_fast_path`, `reference_born_expired_records`.
+- `docs/hook-outbox-design.md`, `docs/plugin-versions-contract.md`, `docs/opencode-2x-remote-contract.md`, `README.md`, `RELEASE.md`.
+- Baseline: `ps`, `top` on pid 2063 (read-only); `bun tools/bench-hook.ts` (sandboxed: temp HOME, local fake relay).
