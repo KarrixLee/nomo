@@ -342,3 +342,21 @@ describe("monotonic envelope ts (lastEnvTs)", () => {
     expect(nextEnvelopeTs({ lastEnvTs: Number.NaN }, 5_000)).toBe(5_000);
   });
 });
+
+describe("review fixes", () => {
+  test("#4 atomicWrite: two overlapping in-process writes to one record never leave a mixed file", async () => {
+    const { atomicWrite } = await import("./shared");
+    const dir = await mkdtemp(join(tmpdir(), "nomo-atomic-"));
+    dirs.push(dir);
+    const path = join(dir, "rec.json");
+    const long = JSON.stringify({ who: "long", pad: "x".repeat(20_000) });
+    const short = JSON.stringify({ who: "short" });
+    for (let i = 0; i < 40; i++) {
+      const results = await Promise.allSettled([atomicWrite(path, long, 0o600), atomicWrite(path, short, 0o600)]);
+      expect(results.map((r) => r.status)).toEqual(["fulfilled", "fulfilled"]);
+      const text = await readFile(path, "utf8");
+      expect([long, short]).toContain(text);
+    }
+    expect((await readdir(dir)).filter((n) => n.endsWith(".tmp"))).toEqual([]);
+  });
+});

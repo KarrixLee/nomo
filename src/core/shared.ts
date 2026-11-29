@@ -2429,6 +2429,8 @@ export async function readSuffix(path: string, maxBytes: number): Promise<string
   }
 }
 
+let atomicWriteSeq = 0;
+
 /** Crash-safe write: a fully-written temp file renamed over the target, so a concurrent reader
  *  never sees a half-written pid/record (rename is atomic on the same filesystem).
  *
@@ -2439,9 +2441,20 @@ export async function readSuffix(path: string, maxBytes: number): Promise<string
  *  through atomicWrite). */
 export async function atomicWrite(path: string, data: string, mode?: number): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
-  const tmp = `${path}.${process.pid}.tmp`;
-  await writeFile(tmp, data, mode !== undefined ? { mode } : undefined);
-  await rename(tmp, path);
+  // Unique PER WRITE, not per process (NOM-220 review): the watchdog's courier rewrites a session record
+  // (markDoneDeliveredAt / markUpdatePendingAt) while the same process's sweep may be rewriting it too.
+  // With a per-pid name the two writes shared one temp file — both opened it truncating, both wrote from
+  // offset 0, and a shorter record over a longer one left a mixed, unparseable file the sweep then deleted
+  // as corrupt. Still `<path>.<pid>…tmp`, so every reader that skips `.tmp` (and the courier's temp
+  // cleanup) is unaffected. The last rename wins, which is the same lost-update rule as before.
+  const tmp = `${path}.${process.pid}.${atomicWriteSeq++}.tmp`;
+  try {
+    await writeFile(tmp, data, mode !== undefined ? { mode } : undefined);
+    await rename(tmp, path);
+  } catch (e) {
+    await unlink(tmp).catch(() => {}); // a unique name would otherwise be left behind forever
+    throw e;
+  }
 }
 
 /** Best-effort teardown of the local pairing after the server has DEFINITIVELY revoked it (a

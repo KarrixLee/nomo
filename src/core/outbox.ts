@@ -54,7 +54,7 @@ const FALLBACK_LOG_MAX_BYTES = 16 * 1024;
  *  `….held.json` so the hooks' stuck check (which only counts plain `.json`) never mistakes it for a
  *  stuck courier. */
 export const OUTBOX_NAME = /^(\d{13})-(\d+)-(\d+)(\.held)?\.json$/;
-/** atomicWrite's temp file (`<final name>.<pid>.tmp`): never read, deleted by the courier when old. */
+/** atomicWrite's temp file (`<final name>.<pid>.<n>.tmp`): never read, deleted by the courier when old. */
 export const OUTBOX_TMP_NAME = /^(\d{13})-.*\.tmp$/;
 
 export type FallbackReason = "switch" | "no-helper" | "old-helper" | "stuck" | "full" | "write-failed";
