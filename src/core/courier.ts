@@ -1,0 +1,460 @@
+// courier — the watchdog side of NOM-220: it drains the hook outbox (core/outbox.ts).
+//
+// The hook writes one file per update into `<CC_DIR>/outbox/` and exits. The courier, living inside the
+// long-running watchdog, notices the file (fs.watch on the folder, ~25 ms; the watchdog's 5 s sweep reads
+// the folder too, as the safety net), uploads it with deliverHookFrame on a warm connection with a 5 s
+// budget, and deletes it. Design: docs/hook-outbox-design.md §2.3–2.6, §2.10, §2.11.
+//
+// SENDING RULES (per session), all decided by the pure planOutbox below:
+//   1. oldest first, by the envelope's `ts` (never by file name: names use the raw clock);
+//   2. MERGE — a waiting prio-0 `update` is deleted unsent when a newer frame of the same session is
+//      waiting or on its way (each frame carries the whole session state, so the newest says it all);
+//   3. one at a time — at most one frame per session on its way;
+//   4. the one exception: an IMPORTANT frame (prio 1, start, done, end) does not wait behind a prio-0
+//      update already on its way. Safe: it is newer, and the relay drops the older one if it lands late;
+//   5. nothing ever overtakes an important frame on its way (the relay could drop it as older, and the
+//      buzz or the finish would be lost).
+//  Across sessions every session has its own line; sessions whose next frame is important start first.
+//
+// FAILURES go to the EXISTING nets — there is no second retry system. Each file is tried once and deleted:
+// a failed start/update has become `updatePending` inside deliverHookFrame (correctPendingUpdate re-sends
+// it), a failed done keeps its `donePending` (correctPendingDone). The one exception the owner approved:
+// a failed `end` — the only frame with no net, because its session file is already gone — is kept (renamed
+// `.held.json`) and retried on the watchdog's shared back-off clock for at most an hour.
+//
+// The watchdog's correctPendingDone / correctPendingUpdate ask `owns(sessionId)` and stand down while a
+// frame of that session is waiting or on its way, so the nets never race the courier.
+//
+// PORTABILITY: bun AND node >= 18 — node:fs only.
+
+import { watch } from "node:fs";
+import type { FSWatcher } from "node:fs";
+import { mkdir, readdir, readFile, rename, unlink } from "node:fs/promises";
+import { Config, parseConfig, traceSession } from "./shared";
+import {
+  COURIER_POST_TIMEOUT_MS, deliverHookFrame, markUpdatePendingAt, OUTBOX_TMP_NAME, OutboxEnv, OutboxFrame, outboxPaths,
+  parseOutboxFrame, parseOutboxName,
+} from "./outbox";
+
+/** A plain frame older than this is deleted unsent (and handed to the debt check): a downgrade-then-
+ *  upgrade, or a helper that was gone for a long time, must not replay stale state. */
+export const OUTBOX_EXPIRE_MS = 10 * 60_000;
+/** A held `end` is retried for at most this long after the hook wrote it. */
+export const OUTBOX_HELD_END_MAX_MS = 60 * 60_000;
+/** A file this build does not understand (another format version, foreign, corrupt) is left alone for
+ *  a newer helper — and deleted once it is this old. */
+export const OUTBOX_UNKNOWN_MAX_MS = 24 * 60 * 60_000;
+/** A temp file left by a hook killed mid-write is deleted once it is this old. */
+export const OUTBOX_TMP_MAX_MS = 60_000;
+/** One `outbox-stats` trace line per this long, while there was traffic. */
+export const OUTBOX_STATS_EVERY_MS = 10 * 60_000;
+
+// ---- the planner (pure) -----------------------------------------------------------------------
+
+/** One file in the outbox. `frame` is null for a file this build does not understand. */
+export interface PlanEntry {
+  name: string;
+  writtenAt: number;
+  held: boolean;
+  frame: OutboxFrame | null;
+}
+
+/** One frame on its way. */
+export interface InFlight {
+  name: string;
+  sessionId: string;
+  ts: number;
+  writtenAt: number;
+  important: boolean;
+}
+
+export type DropReason = "unpaired" | "pairing" | "expired" | "merged" | "superseded" | "unknown";
+
+export interface OutboxPlan {
+  send: PlanEntry[];
+  drop: { entry: PlanEntry; reason: DropReason }[];
+  /** Per session: plain (not held) frames still waiting after this plan, including the ones it sends. */
+  waiting: Map<string, number>;
+}
+
+/** prio 1, start, done and end are never skipped and never overtaken. */
+export function isImportant(f: { op: string; prio: number }): boolean {
+  return f.op !== "update" || f.prio === 1;
+}
+
+const tsOf = (e: PlanEntry): number => e.frame!.body.ts as number;
+
+/** Total order of a session's frames: `ts`, then write time, then name. */
+function compareKey(a: { ts: number; writtenAt: number; name: string }, b: { ts: number; writtenAt: number; name: string }): number {
+  return a.ts - b.ts || a.writtenAt - b.writtenAt || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+}
+
+const keyOf = (e: PlanEntry) => ({ ts: tsOf(e), writtenAt: e.writtenAt, name: e.name });
+
+/** Decide, for one look at the folder, which frames to start and which to delete unsent. Pure: files and
+ *  the in-flight set in, "send" and "drop" lists out. `retryAllowed` is the shared back-off clock's
+ *  answer for a held `end`. */
+export function planOutbox(input: {
+  entries: PlanEntry[];
+  inFlight: InFlight[];
+  pairingId: string | null;
+  now: number;
+  retryAllowed: boolean;
+}): OutboxPlan {
+  const { now } = input;
+  const drop: OutboxPlan["drop"] = [];
+  const bySession = new Map<string, PlanEntry[]>();
+  for (const entry of input.entries) {
+    const age = now - entry.writtenAt;
+    if (!entry.frame) {
+      // Unknown format: a newer helper may own it. Only an old one goes.
+      if (age > OUTBOX_UNKNOWN_MAX_MS) drop.push({ entry, reason: "unknown" });
+      continue;
+    }
+    if (input.pairingId === null) { drop.push({ entry, reason: "unpaired" }); continue; }
+    if (entry.frame.pairingId !== input.pairingId) { drop.push({ entry, reason: "pairing" }); continue; }
+    if (age > (entry.held ? OUTBOX_HELD_END_MAX_MS : OUTBOX_EXPIRE_MS)) { drop.push({ entry, reason: "expired" }); continue; }
+    const list = bySession.get(entry.frame.sessionId) ?? [];
+    list.push(entry);
+    bySession.set(entry.frame.sessionId, list);
+  }
+  const flightBySession = new Map<string, InFlight[]>();
+  for (const f of input.inFlight) {
+    const list = flightBySession.get(f.sessionId) ?? [];
+    list.push(f);
+    flightBySession.set(f.sessionId, list);
+  }
+
+  const send: PlanEntry[] = [];
+  const waiting = new Map<string, number>();
+  for (const [sessionId, list] of bySession) {
+    list.sort((a, b) => compareKey(keyOf(a), keyOf(b)));
+    const flying = flightBySession.get(sessionId) ?? [];
+    const keys = [...list.map(keyOf), ...flying];
+    const newerExists = (e: PlanEntry): boolean => {
+      const k = keyOf(e);
+      return keys.some((o) => compareKey(o, k) > 0);
+    };
+    const kept: PlanEntry[] = [];
+    for (const e of list) {
+      // A held end whose session has spoken again (a resume reused the id) is moot: the relay would drop
+      // it as older anyway, and retrying it must not hold the new frames back.
+      if (e.held && newerExists(e)) { drop.push({ entry: e, reason: "superseded" }); continue; }
+      // Rule 2: merge a plain "still working" frame into any newer one.
+      if (!isImportant(e.frame!) && newerExists(e)) { drop.push({ entry: e, reason: "merged" }); continue; }
+      kept.push(e);
+    }
+    const plain = kept.filter((e) => !e.held).length;
+    if (plain > 0) waiting.set(sessionId, plain);
+    const next = kept[0];
+    if (!next) continue;
+    if (next.held && !input.retryAllowed) continue; // the back-off clock says not yet
+    if (flying.length > 0) {
+      // Rule 5: nothing overtakes an important frame on its way. Rule 4: an important frame does not
+      // wait behind a plain one on its way.
+      if (flying.some((f) => f.important) || !isImportant(next.frame!)) continue;
+    }
+    send.push(next);
+  }
+  // Sessions whose next frame is important go first; then oldest first.
+  send.sort((a, b) => Number(isImportant(b.frame!)) - Number(isImportant(a.frame!)) || a.writtenAt - b.writtenAt);
+  return { send, drop, waiting };
+}
+
+// ---- the courier ------------------------------------------------------------------------------
+
+export interface CourierDeps extends OutboxEnv {
+  /** The current pairing, read before every batch (a re-pair or unpair takes effect at once). Defaults
+   *  to `<dir>/config.json`. */
+  loadConfig?: () => Promise<Config | null>;
+  /** The watchdog's shared long-timeout back-off clock (resendAllowed / noteResend), for held ends. */
+  retryAllowed?: (now: number) => boolean;
+  noteRetry?: (delivered: boolean, now: number) => void;
+  /** Upload budget; defaults to COURIER_POST_TIMEOUT_MS. */
+  timeoutMs?: number;
+  /** Watch the folder with fs.watch (default true). Off, only explicit scans read it. */
+  watch?: boolean;
+  statsEveryMs?: number;
+}
+
+export interface Courier {
+  /** Create the folder (0700), start watching it, and read it once (files a previous helper left). */
+  start(): Promise<void>;
+  /** Read the folder now and start whatever the rules allow. Serialized: a call during a scan makes that
+   *  scan go round once more. Resolves when this round of planning (not the uploads) is done. */
+  scan(): Promise<void>;
+  /** Re-create the watcher if it died (the folder was deleted and re-made). Called every sweep. */
+  ensureWatching(): void;
+  /** Is a frame of this session waiting or on its way? (The watchdog's nets stand down while it is.) */
+  owns(sessionId: string): boolean;
+  /** Files the courier still has work for — waiting, held or on their way. Keeps the watchdog alive. */
+  pending(): number;
+  /** Delete every frame file unsent (pairing torn down). */
+  dropAll(): Promise<void>;
+  /** Test seam: resolves once no scan and no upload is running. */
+  idle(): Promise<void>;
+  /** Stop watching and scanning (uploads already on their way finish). Writes a final stats line. */
+  stop(): void;
+}
+
+interface Stats {
+  seen: number;
+  sent: number;
+  failed: number;
+  merged: number;
+  dropped: Partial<Record<DropReason, number>>;
+  waits: number[];
+  uploads: number[];
+}
+
+const SAMPLE_CAP = 2000; // ponytail: keeps the first 2000 samples per stats window; a reservoir if windows ever get busier
+
+function freshStats(): Stats {
+  return { seen: 0, sent: 0, failed: 0, merged: 0, dropped: {}, waits: [], uploads: [] };
+}
+
+function pct(xs: number[], p: number): number | undefined {
+  if (xs.length === 0) return undefined;
+  const s = [...xs].sort((a, b) => a - b);
+  return s[Math.min(s.length - 1, Math.floor(p * (s.length - 1) + 0.5))];
+}
+
+export function createCourier(deps: CourierDeps = {}): Courier {
+  const paths = outboxPaths(deps);
+  const clock = deps.now ?? Date.now;
+  const loadConfig = deps.loadConfig ?? (async () => {
+    try { return parseConfig(await readFile(paths.config, "utf8")); } catch { return null; }
+  });
+  const retryAllowed = deps.retryAllowed ?? (() => true);
+  const noteRetry = deps.noteRetry ?? (() => {});
+  const timeoutMs = deps.timeoutMs ?? COURIER_POST_TIMEOUT_MS;
+  const statsEveryMs = deps.statsEveryMs ?? OUTBOX_STATS_EVERY_MS;
+  const trace = deps.trace ?? ((event: object) => traceSession(event, paths.trace));
+
+  /** Parsed files by name. Frame files are immutable once renamed in, so a name is read once. */
+  const cache = new Map<string, PlanEntry>();
+  const inFlight = new Map<string, InFlight>();
+  let waiting = new Map<string, number>();
+  let heldCount = 0;
+  const work = new Set<Promise<unknown>>();
+  let scanning: Promise<void> | null = null;
+  let rescan = false;
+  let scheduled = false;
+  let stopped = false;
+  let watcher: FSWatcher | null = null;
+  let stats = freshStats();
+  let statsSince = clock();
+
+  const track = <T>(p: Promise<T>): Promise<T> => {
+    work.add(p);
+    void p.finally(() => work.delete(p)).catch(() => {});
+    return p;
+  };
+
+  const schedule = (): void => {
+    if (scheduled || stopped) return;
+    scheduled = true;
+    setImmediate(() => { scheduled = false; void scan(); });
+  };
+
+  const ensureWatching = (): void => {
+    if (stopped || deps.watch === false || watcher) return;
+    try {
+      watcher = watch(paths.outboxDir, () => schedule());
+      const drop = (): void => { try { watcher?.close(); } catch { /* closed */ } watcher = null; };
+      watcher.on("error", drop);
+      watcher.on("close", () => { watcher = null; });
+    } catch {
+      watcher = null; // folder missing → the next sweep re-creates it and tries again
+    }
+  };
+
+  const unlinkQuiet = (name: string): Promise<void> => unlink(`${paths.outboxDir}/${name}`).catch(() => {});
+
+  async function scanOnce(): Promise<void> {
+    let names: string[];
+    try {
+      names = await readdir(paths.outboxDir);
+    } catch {
+      await mkdir(paths.outboxDir, { recursive: true, mode: 0o700 }).catch(() => {});
+      ensureWatching();
+      return;
+    }
+    const now = clock();
+    const present = new Set(names);
+    for (const name of [...cache.keys()]) if (!present.has(name)) cache.delete(name);
+    const entries: PlanEntry[] = [];
+    for (const name of names) {
+      const tmp = OUTBOX_TMP_NAME.exec(name);
+      if (tmp) {
+        if (now - Number(tmp[1]) > OUTBOX_TMP_MAX_MS) await unlinkQuiet(name);
+        continue;
+      }
+      if (inFlight.has(name)) continue;
+      let entry = cache.get(name);
+      if (!entry) {
+        const parsed = parseOutboxName(name);
+        if (!parsed) continue; // not ours — never touched
+        let frame: OutboxFrame | null = null;
+        try { frame = parseOutboxFrame(await readFile(`${paths.outboxDir}/${name}`, "utf8")); } catch {
+          continue; // vanished between the listing and the read (another courier sent it)
+        }
+        entry = { name, writtenAt: parsed.writtenAt, held: parsed.held, frame };
+        cache.set(name, entry);
+        if (frame && !parsed.held) stats.seen++;
+      }
+      entries.push(entry);
+    }
+    const config = await loadConfig();
+    const plan = planOutbox({
+      entries, inFlight: [...inFlight.values()], pairingId: config?.pairingId ?? null, now, retryAllowed: retryAllowed(now),
+    });
+    for (const { entry, reason } of plan.drop) {
+      await unlinkQuiet(entry.name);
+      cache.delete(entry.name);
+      if (reason === "merged") stats.merged++;
+      else stats.dropped[reason] = (stats.dropped[reason] ?? 0) + 1;
+      // A frame deleted unsent may leave the relay behind: hand it to the debt check, which only marks the
+      // session when its record still holds THIS frame's blob (so it never marks a newer state).
+      const f = entry.frame;
+      if (f && f.op !== "done" && f.op !== "end" && reason !== "unpaired") {
+        await markUpdatePendingAt(paths.sessionsDir, f.sessionId, typeof f.body.blob === "string" ? f.body.blob : undefined);
+      }
+    }
+    waiting = plan.waiting;
+    const dropped = new Set(plan.drop.map((d) => d.entry.name));
+    heldCount = entries.filter((e) => e.held && e.frame && !dropped.has(e.name)).length;
+    if (config && !stopped) for (const entry of plan.send) startSend(entry, config);
+    maybeEmitStats(now);
+  }
+
+  function startSend(entry: PlanEntry, config: Config): void {
+    const frame = entry.frame!;
+    const flight: InFlight = {
+      name: entry.name, sessionId: frame.sessionId, ts: frame.body.ts as number, writtenAt: entry.writtenAt,
+      important: frame.op !== "update" || frame.prio === 1,
+    };
+    inFlight.set(entry.name, flight);
+    track((async () => {
+      const startedAt = clock();
+      const queuedMs = Math.max(0, startedAt - entry.writtenAt);
+      const result = await deliverHookFrame(config, {
+        sessionId: frame.sessionId, op: frame.op, body: frame.body, agent: frame.agent, event: frame.event, version: frame.version,
+      }, { timeoutMs, by: "courier", queuedMs }, deps);
+      const delivered = result.outcome === "delivered" || result.outcome === "free";
+      if (stats.waits.length < SAMPLE_CAP && !entry.held) stats.waits.push(queuedMs);
+      if (stats.uploads.length < SAMPLE_CAP && result.outcome !== "free") stats.uploads.push(result.ms);
+      if (delivered) stats.sent++; else stats.failed++;
+      if (result.outcome === "teardown") {
+        await dropAll();
+      } else if (frame.op === "end" && !delivered && result.retryable) {
+        // The owner-approved exception: an end has no other net. Keep it (held) and retry on the shared
+        // back-off clock; planOutbox expires it an hour after the hook wrote it.
+        noteRetry(false, clock());
+        if (!entry.held) {
+          const heldName = entry.name.replace(/\.json$/, ".held.json");
+          await rename(`${paths.outboxDir}/${entry.name}`, `${paths.outboxDir}/${heldName}`).catch(() => unlinkQuiet(entry.name));
+        }
+      } else {
+        if (entry.held && delivered) noteRetry(true, clock());
+        await unlinkQuiet(entry.name);
+      }
+      cache.delete(entry.name);
+      inFlight.delete(entry.name);
+      schedule(); // the next frame of this session may go now
+    })().catch(() => { inFlight.delete(entry.name); }));
+  }
+
+  async function readFallbacks(): Promise<Record<string, number>> {
+    const counts: Record<string, number> = {};
+    let raw = "";
+    try { raw = await readFile(paths.fallbacks, "utf8"); await unlink(paths.fallbacks); } catch { return counts; }
+    for (const line of raw.split("\n")) {
+      const reason = line.trim();
+      if (reason.length > 0) counts[reason] = (counts[reason] ?? 0) + 1;
+    }
+    return counts;
+  }
+
+  function maybeEmitStats(now: number, force = false): void {
+    if (!force && now - statsSince < statsEveryMs) return;
+    const s = stats;
+    const since = statsSince;
+    stats = freshStats();
+    statsSince = now;
+    track((async () => {
+      const fallbacks = await readFallbacks();
+      const traffic = s.seen + s.sent + s.failed + s.merged + Object.keys(s.dropped).length + Object.keys(fallbacks).length;
+      if (traffic === 0) return;
+      trace({
+        event: "outbox-stats", windowMs: now - since,
+        written: s.seen, sent: s.sent, merged: s.merged, failed: s.failed, dropped: s.dropped,
+        waitP50: pct(s.waits, 0.5), waitP90: pct(s.waits, 0.9), waitMax: s.waits.length > 0 ? Math.max(...s.waits) : undefined,
+        uploadP50: pct(s.uploads, 0.5), uploadP90: pct(s.uploads, 0.9),
+        fallbacks,
+      });
+    })());
+  }
+
+  async function scan(): Promise<void> {
+    if (stopped) return;
+    if (scanning) { rescan = true; return scanning; }
+    scanning = track((async () => {
+      try {
+        do {
+          rescan = false;
+          await scanOnce().catch(() => {});
+        } while (rescan && !stopped);
+      } finally {
+        scanning = null;
+      }
+    })());
+    return scanning;
+  }
+
+  async function dropAll(): Promise<void> {
+    let names: string[] = [];
+    try { names = await readdir(paths.outboxDir); } catch { return; }
+    for (const name of names) {
+      if (!parseOutboxName(name)) continue;
+      await unlinkQuiet(name);
+      cache.delete(name);
+    }
+    waiting = new Map();
+    heldCount = 0;
+  }
+
+  return {
+    async start() {
+      await mkdir(paths.outboxDir, { recursive: true, mode: 0o700 }).catch(() => {});
+      ensureWatching();
+      await scan();
+    },
+    scan,
+    ensureWatching,
+    owns(sessionId) {
+      if ((waiting.get(sessionId) ?? 0) > 0) return true;
+      for (const f of inFlight.values()) if (f.sessionId === sessionId) return true;
+      return false;
+    },
+    pending() {
+      let n = inFlight.size + heldCount;
+      for (const c of waiting.values()) n += c;
+      return n;
+    },
+    dropAll,
+    async idle() {
+      while (work.size > 0 || scheduled) {
+        await Promise.allSettled([...work]);
+        if (scheduled) await new Promise((r) => setImmediate(r));
+      }
+    },
+    stop() {
+      if (stopped) return;
+      maybeEmitStats(clock(), true);
+      stopped = true;
+      try { watcher?.close(); } catch { /* closed */ }
+      watcher = null;
+    },
+  };
+}

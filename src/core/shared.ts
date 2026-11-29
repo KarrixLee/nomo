@@ -1344,6 +1344,12 @@ export interface SessionRecord {
    *  `pid` is then CURSOR_UNKNOWN_OWNER_PID). A negative cache: a prompt re-walks the process ancestry
    *  only once this is CURSOR_OWNER_RETRY_MS old. Absent once an owner is known. */
   ownerCheckedAt?: number;
+  /** APPENDED LAST (NOM-220). The `ts` of the newest envelope a hook sealed for this session — local
+   *  only, never in a blob. The next hook stamps `max(now, lastEnvTs + 1)` (nextEnvelopeTs), so a Mac
+   *  clock that jumps BACKWARDS cannot make the relay drop every later event as older than the one it
+   *  holds, and the courier's per-session ts order stays the order the hooks fired in. Written with the
+   *  record (atomically, before the outbox file), so there is no separate counter to corrupt. */
+  lastEnvTs?: number;
 }
 
 /** The plaintext a pending-pairing flush needs to POST the pairing session the instant the shared key
@@ -2025,18 +2031,33 @@ export interface EnsureWatchdogDeps extends WatchdogIdentityDeps {
  *
  *  RETURNS whether a live watchdog of an acceptable build was CONFIRMED already running — i.e. this
  *  call had nothing to do. Every other outcome is false: spawned, opted out, or the check itself threw.
- *  The one-shot hooks ignore it (their per-invocation cost is inherent). The RESIDENT OpenCode plugin
+ *  The one-shot hooks read it (through ensureWatchdogStatus) to decide whether a frame may be left in
+ *  the outbox for the helper or must be uploaded directly (core/outbox.ts). The RESIDENT OpenCode plugin
  *  uses it to cache that positive for a while, because the check costs a ~341 KB read+hash plus a `ps`
  *  fork and would otherwise run on every frame inside OpenCode's own event loop. Only the POSITIVE is
  *  cacheable: a false answer must be re-checked on the very next call, or a dead daemon — the thing
  *  that reaps rows when the editor dies — would never be respawned. */
 export function ensureWatchdog(deps: EnsureWatchdogDeps = {}): boolean {
+  return ensureWatchdogStatus(deps).confirmed;
+}
+
+/** ensureWatchdog's full answer: `confirmed` is exactly ensureWatchdog's boolean, and `version` is the
+ *  pidfile version of the live holder it confirmed (absent when nothing was confirmed, or the holder's
+ *  pidfile carried no version). The hook outbox (core/outbox.ts) reads both: a frame may only be left
+ *  for a helper that is running NOW and is new enough to drain the outbox. Same cost as ensureWatchdog —
+ *  it is the same check, it just stops throwing the holder's version away. */
+export interface WatchdogStatus {
+  confirmed: boolean;
+  version?: string;
+}
+
+export function ensureWatchdogStatus(deps: EnsureWatchdogDeps = {}): WatchdogStatus {
   try {
     // Real-entry E2E tests exercise the hook in a child process. They do not need a second, detached
     // daemon to validate hook behavior, and a detached child cannot be joined by Bun's test runner.
     // Keep the opt-out explicit (never inferred from NODE_ENV) so production behavior is unchanged
     // unless a caller deliberately requests it.
-    if (process.env.NOMO_SKIP_WATCHDOG === "1") return false;
+    if (process.env.NOMO_SKIP_WATCHDOG === "1") return { confirmed: false };
     const pidPath = deps.pidPath ?? WATCHDOG_PID_PATH;
     const version = deps.version ?? PLUGIN_VERSION;
     const build = "build" in deps ? deps.build : watchdogBuildStamp();
@@ -2056,22 +2077,22 @@ export function ensureWatchdog(deps: EnsureWatchdogDeps = {}): boolean {
       if (holder.version === version) {
         // Same VERSION: only the build stamp can tell us anything. Identical bundle → nothing to do;
         // the same version rebuilt in place (the dev loop) → retire the stale bundle. Unchanged.
-        if (!watchdogBuildDiffers(holder.build, build)) return true;
+        if (!watchdogBuildDiffers(holder.build, build)) return { confirmed: true, version: holder.version };
       } else if (!watchdogVersionOutranks(version, holder.version)) {
         // A DIFFERENT version we do not outrank: an equal-but-differently-spelled stamp, a NEWER peer
         // install (OpenCode vs Claude Code — see note (3) above), or a version we cannot parse. Leave
         // the running daemon alone and do not spawn a second one; the newest build owns the daemon.
-        return true;
+        return { confirmed: true, ...(holder.version !== undefined ? { version: holder.version } : {}) };
       }
       try { killPid(holder.pid, "SIGTERM"); } catch { /* raced its own exit — spawn anyway */ }
     }
     spawnWatchdog();
     // A spawn is NOT a confirmation: the daemon is detached and best-effort, so the next caller must
     // look again (and will then find it live, and only THEN may cache that).
-    return false;
+    return { confirmed: false };
   } catch {
     // Couldn't start it → the Worker's staleness eviction / the next hook still applies.
-    return false;
+    return { confirmed: false };
   }
 }
 
