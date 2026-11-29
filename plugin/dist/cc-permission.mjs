@@ -6180,12 +6180,15 @@ async function runPermissionHook(deps = {}, agent = "claude") {
     const pcHeaders = { "x-cc-pairing": config.pairingId, "x-cc-auth": config.pcSecret, "x-cc-version": PLUGIN_VERSION };
     const sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     let lastPostTs = 0;
-    const withdrawCard = () => fetchFn(`${config.url}/v1/cc/decision/resolve`, {
-      method: "POST",
-      headers: { ...pcHeaders, "content-type": "application/json" },
-      body: JSON.stringify({ requestId }),
-      signal: AbortSignal.timeout(3000)
-    }).then((res) => ({ resolveSent: res?.ok === true, status: res?.status }), (e) => ({ resolveSent: false, error: e?.name === "TimeoutError" ? "timeout" : "network" }));
+    const withdrawCard = async (tag) => {
+      const outcome = await fetchFn(`${config.url}/v1/cc/decision/resolve`, {
+        method: "POST",
+        headers: { ...pcHeaders, "content-type": "application/json" },
+        body: JSON.stringify({ requestId }),
+        signal: AbortSignal.timeout(3000)
+      }).then((res) => ({ resolveSent: res?.ok === true, status: res?.status }), (e) => ({ resolveSent: false, error: e?.name === "TimeoutError" ? "timeout" : "network" }));
+      trace({ event: "withdraw", ...tag, ...outcome });
+    };
     const postDecision = async (round, maxAttempts) => {
       let hold = false;
       let posted = false;
@@ -6244,12 +6247,11 @@ async function runPermissionHook(deps = {}, agent = "claude") {
       return { posted, hold, reason };
     };
     const exitOnSignal = async () => {
-      trace({
-        event: "exit",
-        reason: "abandoned",
-        seq: 0,
-        ...lastPostTs > 0 ? await withdrawCard() : { resolveSent: false, skipped: "no-card" }
-      });
+      trace({ event: "exit", reason: "abandoned", seq: 0 });
+      if (lastPostTs > 0)
+        await withdrawCard({ reason: "abandoned", seq: 0 });
+      else
+        trace({ event: "withdraw", reason: "abandoned", seq: 0, resolveSent: false, skipped: "no-card" });
     };
     const clock = deps.now ?? Date.now;
     const pollBudget = createPollBudget();
@@ -6376,7 +6378,8 @@ async function runPermissionHook(deps = {}, agent = "claude") {
       const answer = await decryptBlob(config.e2eKey, answerBlob);
       if (signalledNow()) {
         settleAsWorking = true;
-        trace({ event: "exit", reason: "abandoned", src, ...await withdrawCard() });
+        trace({ event: "exit", reason: "abandoned", src });
+        await withdrawCard({ reason: "abandoned", src });
         return "done";
       }
       const match = answer.requestId === requestId;
@@ -6413,18 +6416,21 @@ async function runPermissionHook(deps = {}, agent = "claude") {
       if (await answeredAtTheMac()) {
         settleAsWorking = true;
         trace({ event: "local-answer", seq });
-        trace({ event: "exit", reason: "local-answer", ...await withdrawCard() });
+        trace({ event: "exit", reason: "local-answer" });
+        await withdrawCard({ reason: "local-answer" });
         return;
       }
       if (signalledNow() || deps.abandoned?.()) {
         settleAsWorking = true;
-        trace({ event: "exit", reason: "abandoned", seq, ...await withdrawCard() });
+        trace({ event: "exit", reason: "abandoned", seq });
+        await withdrawCard({ reason: "abandoned", seq });
         return;
       }
       if (deps.stopRequested && await deps.stopRequested().catch(() => false)) {
         emit(denyLine(agent, deps.stopReason));
         settleAsWorking = true;
-        trace({ event: "exit", reason: "stopped", seq, ...await withdrawCard() });
+        trace({ event: "exit", reason: "stopped", seq });
+        await withdrawCard({ reason: "stopped", seq });
         return;
       }
       const { data, status: httpStatus } = await pollDecision(seq);
