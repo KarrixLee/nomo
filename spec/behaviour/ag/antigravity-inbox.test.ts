@@ -59,14 +59,16 @@ const published = async (sb: Sandbox) => {
 };
 const convFiles = (sb: Sandbox) => sb.ls("sessions").filter((n) => n.startsWith(`${CONV}.`) && n !== `${CONV}.json`);
 
-/** A fake `agy` that records its argv (NUL-separated) and cwd, then waits for `<out>/stop` (≤ 15 s). */
+/** A fake `agy` that records its cwd and argv (NUL-separated), then waits for `<out>/stop` (≤ 15 s). */
 function fakeAgy(sb: Sandbox, path: string): { out: string; runs: () => { pid: number; argv: string[]; cwd: string }[]; stop: () => void } {
   const out = join(sb.root, `agy-out-${Math.random().toString(36).slice(2)}`);
   mkdirSync(out, { recursive: true });
   sb.write(path, [
     "#!/bin/sh",
-    `for a in "$@"; do printf '%s\\0' "$a"; done > "${out}/argv.$$"`,
+    // cwd first, then argv renamed into place: argv.<pid> is the "it ran" marker runs() lists, so it must
+    // only appear once both files are whole.
     `pwd -P > "${out}/cwd.$$"`,
+    `for a in "$@"; do printf '%s\\0' "$a"; done > "${out}/.argv.$$" && mv "${out}/.argv.$$" "${out}/argv.$$"`,
     `i=0; while [ ! -e '${out}/stop' ] && [ $i -lt 150 ]; do sleep 0.1; i=$((i+1)); done`,
   ].join("\n"), { mode: 0o755 });
   return {
