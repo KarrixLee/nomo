@@ -54,7 +54,7 @@ import { LAN_SESSION_ID_RE, lanRunningUnderTest } from "./lan-wire";
 import type { LanReadWhat } from "./lan-wire";
 import { computeSessionState, parseCcSessionFile } from "./session-state";
 import type { CcSessionFile, SessionState } from "./session-state";
-import { DECISION_HOLD_SUFFIX, decisionHoldFileName, pickCarriedKeys, pidAlive, recordFullTextIsComplete, SESSIONS_DIR } from "./shared";
+import { agentKindOf, DECISION_HOLD_SUFFIX, decisionHoldFileName, pickCarriedKeys, pidAlive, recordFullTextIsComplete, SESSIONS_DIR } from "./shared";
 import type { AgentKindWire, CCOp, DecisionHold, SessionRecord } from "./shared";
 
 const execFileP = promisify(execFile);
@@ -742,7 +742,7 @@ export function createLanFrameStore(deps: LanFrameStoreDeps = {}): LanFrameStore
         // another process's status. A provisional row's `pid` is likewise an immortal app-server rather
         // than a session process. Both stay on the record-only path, and say so on the wire via `/cx`.
         // Absent `agent` MEANS claude (the historical default), which is why this asks positively.
-        const askCc = (record.agent ?? "claude") === "claude" && record.provisional !== true;
+        const askCc = agentKindOf(record.agent) === "claude" && record.provisional !== true;
         let cc: CcSessionFile | null = null;
         let ccProcStartedAt: number | undefined;
         if (askCc && ccSessionsDir) {

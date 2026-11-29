@@ -18,7 +18,7 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import { promisify } from "node:util";
 import { basename, isAbsolute, join, resolve } from "node:path";
-import { AgentKind, AgentKindWire, CC_DIR, codexHome, cursorHome, folderKeyFromCwd, isRealTty, lastHookPath, pidAlive, pidAncestors, pidCommand, readPrefix, readSuffix, SessionRecord } from "./shared";
+import { AgentKind, AgentKindWire, agentKindOf, CC_DIR, codexHome, cursorHome, folderKeyFromCwd, isRealTty, lastHookPath, pidAlive, pidAncestors, pidCommand, readPrefix, readSuffix, SessionRecord } from "./shared";
 import { ancestryContainsHerdr, owningTerminalApp } from "./terminal-focus";
 
 const execFileP = promisify(execFile);
@@ -1935,7 +1935,7 @@ export function claudeClearPredecessor(
 ): string | undefined {
   return tracked
     .filter((t) =>
-      t.sessionId !== sessionId && t.provisional !== true && (t.agent ?? "claude") === "claude" &&
+      t.sessionId !== sessionId && t.provisional !== true && agentKindOf(t.agent) === "claude" &&
       typeof t.pid === "number" && Number.isFinite(t.pid) && t.pid === hookPid)
     .sort((a, b) => (b.ts ?? 0) - (a.ts ?? 0))[0]?.sessionId;
 }
@@ -2996,14 +2996,15 @@ export function unknownAgentAdapter(kind: string): AgentAdapter {
  *  corruption that coercion caused. A missing/empty/non-string value is NOT an unknown agent, it is a
  *  corrupt one, and keeps the historical claude default. */
 export function adapterFor(agent: AgentKindWire): AgentAdapter {
-  switch (agent) {
+  const kind = agentKindOf(agent);
+  switch (kind) {
     case "codex": return codexAdapter;
     case "opencode": return opencodeAdapter;
     case "cursor": return cursorAdapter;
     case "antigravity": return antigravityAdapter;
     case "devin": return devinAdapter;
     case "claude": return claudeAdapter;
-    default: return typeof agent === "string" && agent.length > 0 ? unknownAgentAdapter(agent) : claudeAdapter;
+    default: return unknownAgentAdapter(kind);
   }
 }
 

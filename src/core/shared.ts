@@ -616,6 +616,14 @@ export type AgentKind = "claude" | "codex" | "opencode" | "cursor" | "antigravit
  *  RENDERING only and never rewrites what it was sent. */
 export type AgentKindWire = AgentKind | (string & {});
 
+/** THE agent a record (or blob) names — the one rule every reader shares, adapterFor included. A
+ *  missing, empty or non-string value is CORRUPT, not unknown, and keeps the historical claude default;
+ *  any other literal passes through untouched (see AgentKindWire). NOM-234: the watchdog's own
+ *  `?? "claude"` let `agent: ""` through as an unknown agent, so such a row was never idle-reaped. */
+export function agentKindOf(agent: unknown): AgentKindWire {
+  return typeof agent === "string" && agent.length > 0 ? agent : "claude";
+}
+
 /** Codex's config home — `$CODEX_HOME` when set & non-empty, else `~/.codex`. Mirrors codex's own
  *  `find_codex_home` (codex-rs/utils/home-dir): the env var wins, otherwise the default dot-dir. Used
  *  by status-cmd (to read config.toml plugin/trust state and probe legacy hooks.json entries). */

@@ -10,7 +10,7 @@
 
 import { readdir, readFile } from "node:fs/promises";
 import {
-  AgentKindWire, clearFreeMode, Config, FREE_MODE_PATH, isNotProResponse, loadConfig, markFreeMode,
+  AgentKindWire, agentKindOf, clearFreeMode, Config, FREE_MODE_PATH, isNotProResponse, loadConfig, markFreeMode,
   PLUGIN_VERSION, SessionRecord, SESSIONS_DIR, watchdogVersionOutranks,
 } from "./shared";
 
@@ -36,7 +36,7 @@ export function buildPresence(records: SessionRecord[]): Presence {
   for (const r of records) {
     if (r.op === "done" || r.op === "end") continue;
     if (r.lastEvent !== "working" && r.lastEvent !== "needsAttention") continue;
-    coding.add(r.agent ?? "claude");
+    coding.add(agentKindOf(r.agent));
     if (r.lastEvent === "needsAttention") waiting = true;
   }
   return { coding: [...coding].slice(0, MAX_CODING), waiting };
@@ -55,7 +55,7 @@ export function presenceVersion(records: SessionRecord[], now: number): Presence
   for (const r of records) {
     const v = r.pluginVersion;
     if (typeof v !== "string" || v.length === 0) continue;
-    const agent = r.agent ?? "claude";
+    const agent = agentKindOf(r.agent);
     const held = best.get(agent);
     if (held === undefined || watchdogVersionOutranks(v, held)) best.set(agent, v);
   }

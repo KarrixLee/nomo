@@ -53,7 +53,7 @@ import { resolveOnRelay } from "../core/codex-remote-input";
 import { CODEX_PROXY_STDOUT_ENDED } from "../core/codex-proxy-transport";
 import type { CodexAppServerSocketState, DecisionHold, PlanPickerTraceDecision } from "../core/shared";
 import {
-  AgentKind, AgentKindWire, appendCodexBridgeMarker, appendFittedPlanAndDebug, atomicWrite, CC_DIR, CCOp, CCStatus, codexAppServerSocketAvailable, codexAppServerSocketState, Config, completePendingPairing, DECISION_HOLD_SUFFIX, decisionHoldFileName, formatPlanPickerDebug, formatWatchdogPidfile,
+  AgentKind, AgentKindWire, agentKindOf, appendCodexBridgeMarker, appendFittedPlanAndDebug, atomicWrite, CC_DIR, CCOp, CCStatus, codexAppServerSocketAvailable, codexAppServerSocketState, Config, completePendingPairing, DECISION_HOLD_SUFFIX, decisionHoldFileName, formatPlanPickerDebug, formatWatchdogPidfile,
   startCodexAppServerDaemon,
   forgetDevinGrants, GONE_STRIKE_LIMIT, isFreeMode, lanBlockedByFreeMode, loadConfig, applyTierFromResponse, loadPendingConfig, localApprovalsState,
   PAIR_HTML_FILE, PairPollResult, parseWatchdogPidfile, PendingConfig, pidAlive, PLUGIN_VERSION, readDecisionHoldAt, readPrefix, readWatchdogPidfile, readSuffix, recordGoneStrike, removeRevokedConfig,
@@ -1998,11 +1998,11 @@ export async function discoverLiveSessions(config: Config, deps: DiscoverDeps = 
   }
 }
 
-/** The agent a record belongs to (absent → claude, the historical default). WIRE-wide: a record this
- *  daemon rebuilds may have been written by a NEWER peer install whose agent kinds this build does not
- *  know, and that literal must reach adapterFor intact rather than be flattened to claude here. */
+/** The agent a record belongs to — agentKindOf, the same rule adapterFor applies (missing or empty →
+ *  claude). WIRE-wide: a record this daemon rebuilds may have been written by a NEWER peer install whose
+ *  agent kinds this build does not know, and that literal must reach adapterFor intact. */
 function recordAgent(record: SessionRecord): AgentKindWire {
-  return record.agent ?? "claude";
+  return agentKindOf(record.agent);
 }
 
 /** The sentinel ids of PROVISIONAL records whose pid is now also held by a REAL (non-provisional) record
