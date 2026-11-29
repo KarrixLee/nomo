@@ -6,6 +6,8 @@
 // initialization, subscription, exact request identity, one response per request, stale-request
 // rejection, and fail-open disconnect handling.
 
+import { scaled, timeScale } from "./test-seams";
+
 export type CodexRequestId = string | number;
 
 export interface CodexUserInputOption {
@@ -157,8 +159,9 @@ interface PendingUserInput {
   expiryTimer: unknown;
 }
 
-const DEFAULT_RECONNECT_DELAY_MS = 1_000;
-const DEFAULT_MAX_RECONNECT_DELAY_MS = 300_000;
+// NOMO_TIME_SCALE (test seam, test-seams.ts) shortens the back-off; never the request timeout.
+const DEFAULT_RECONNECT_DELAY_MS = scaled(1_000, timeScale());
+const DEFAULT_MAX_RECONNECT_DELAY_MS = scaled(300_000, timeScale());
 const DEFAULT_MAX_RECONNECT_ATTEMPTS = 10;
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
 

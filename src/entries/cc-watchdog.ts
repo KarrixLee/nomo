@@ -48,7 +48,7 @@ import type { CodexTurnInterruptResult } from "../core/codex-app-server-client";
 import { createLanHintPublisher, createLanListener, lanAnswerStore } from "../core/lan-listener";
 import type { LanAnswerDelivery, LanAnswerStore, LanCommand, LanListener } from "../core/lan-listener";
 import { lanRunningUnderTest } from "../core/lan-wire";
-import { disabledServices, envMs } from "../core/test-seams";
+import { disabledServices, envMs, scaled, timeScale } from "../core/test-seams";
 import { stateHoldLive } from "../core/session-state";
 import { resolveOnRelay } from "../core/codex-remote-input";
 import { CODEX_PROXY_STDOUT_ENDED } from "../core/codex-proxy-transport";
@@ -1779,7 +1779,7 @@ export function acceptLanCommand(command: LanCommand, deps: DrainCommandsDeps = 
 /** How long the echo waits for the phone's own worker leg to settle the record honestly before it steps
  *  in. Comfortably past a normal answer POST plus its first bounded retry, and far inside the worker's
  *  ~30 s poll-liveness sweep (the backstop's own backstop, for a watchdog that dies mid-wait). */
-export const LAN_ANSWER_ECHO_DELAY_MS = 5_000;
+export const LAN_ANSWER_ECHO_DELAY_MS = scaled(5_000, timeScale()); // NOMO_TIME_SCALE: test seam
 
 /** The listener's answer sink. Fire-and-forget: the returned promise is for TESTS ONLY (the listener
  *  wires this in as a void-returning `onAnswer`) and always resolves. */
@@ -2669,7 +2669,7 @@ export async function antigravityTurnContinuing(sessionId: string, now: number, 
 
 /** How often working Antigravity rows get their DB-IDLE settle check between sweeps. A sweep that POSTs
  *  for several sessions can take a minute (each POST ~2 s), so an app Stop otherwise waited that long. */
-export const ANTIGRAVITY_SETTLE_TICK_MS = 10_000;
+export const ANTIGRAVITY_SETTLE_TICK_MS = scaled(10_000, timeScale()); // NOMO_TIME_SCALE: test seam
 
 /** One settle tick: every working Antigravity row runs the SAME idle reap the sweep runs (every guard
  *  included). No working row → one readdir and nothing else; the run-status read behind it is one stat

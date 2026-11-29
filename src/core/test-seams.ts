@@ -4,11 +4,22 @@
 // unset or empty. No real install sets any of them; the behaviour suite (spec/) sets them per process.
 // The Rust engine reads the same names, so the suite runs unchanged against both engines.
 //
-//   NOMO_TEST_NOW_MS=<ms>        "now" starts at <ms> for this process and then advances in real time
-//   NOMO_POLL_MS=<ms>            the helper's sweep interval (default 5000)
-//   NOMO_IDLE_GRACE_MS=<ms>      the helper's idle exit (default 1_800_000)
-//   NOMO_NO_SERVICES=a,b         start the helper without: lan, bridge, activity, presence
-//   cc-watchdog --sweep-once     (argv, not env) one loop iteration, drain the outbox, exit 0
+//   NOMO_TEST_NOW_MS=<ms>            "now" starts at <ms> for this process and then advances in real time
+//   NOMO_POLL_MS=<ms>                the helper's sweep interval (default 5000)
+//   NOMO_IDLE_GRACE_MS=<ms>          the helper's idle exit (default 1_800_000)
+//   NOMO_NO_SERVICES=a,b             start the helper without: lan, bridge, activity, presence
+//   NOMO_HOLD_POLL_MS=<ms>           a hold's decision poll (default 3000); the hold's other waits scale with
+//                                    it: poll jitter 500, re-ask delay 4000, POST retry pause 1000
+//   NOMO_TIME_SCALE=<0..1>           multiplies the helper's background intervals (default 1): presence
+//                                    check 5 s / refresh 60 s / min gap 27 s, activity kick 1 h / re-pair
+//                                    tick 60 s, LAN answer echo 5 s, Antigravity settle tick 10 s, Codex
+//                                    reconnect back-off (bridge 5 s base, 300 s cap)
+//   NOMO_CODEX_REQUIREMENTS_PATH=<p> the Codex requirements.toml the prompt-user gate reads
+//                                    (default /etc/codex/requirements.toml)
+//   cc-watchdog --sweep-once         (argv, not env) one loop iteration, drain the outbox, exit 0
+//
+// Scaling seams only ever shorten WAITS (intervals, back-offs, delays). Request timeouts and age gates
+// (24 h stale, 30 min idle reap, 6 h upload) are never scaled; cases back-date fixture files for those.
 //
 // PORTABILITY: no Bun APIs (the bundle also runs under node).
 
@@ -20,6 +31,24 @@ export function envMs(name: string, fallback: number, env: Env = process.env): n
   if (raw === undefined || raw.trim() === "") return fallback;
   const n = Number(raw);
   return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+/** NOMO_HOLD_POLL_MS as a factor of the production 3000 ms poll (1 when unset or invalid). */
+export function holdScale(env: Env = process.env): number {
+  const ms = envMs("NOMO_HOLD_POLL_MS", 3000, env);
+  return ms > 0 ? ms / 3000 : 1;
+}
+
+/** NOMO_TIME_SCALE: a factor in (0, 1], 1 when unset or out of range (it can only speed things up). */
+export function timeScale(env: Env = process.env): number {
+  const raw = env.NOMO_TIME_SCALE;
+  const n = raw === undefined || raw.trim() === "" ? NaN : Number(raw);
+  return n > 0 && n <= 1 ? n : 1;
+}
+
+/** `ms` times a factor, whole and at least 1 ms. With factor 1 it is `ms` exactly. */
+export function scaled(ms: number, factor: number): number {
+  return factor === 1 ? ms : Math.max(1, Math.round(ms * factor));
 }
 
 /** The helper services NOMO_NO_SERVICES switches off (lower-cased names; empty when unset). */

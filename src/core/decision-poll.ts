@@ -9,8 +9,8 @@
 // give-up rule that drifts apart means one channel abandons a request the other is still holding open.
 // These constants lived verbatim in two files before; this is their single home.
 //
-// Everything here is PURE — constants plus one IO-free latency estimator (createPollBudget), no imports,
-// no clock of its own — so a short-lived hook can pull it in without dragging any transport machinery
+// Everything here is PURE — constants plus one IO-free latency estimator (createPollBudget), no clock of
+// its own, and one import: the NOMO_HOLD_POLL_MS test seam, which scales the waits (never the timeouts) — so a short-lived hook can pull it in without dragging any transport machinery
 // along.
 //
 // WHAT IS DELIBERATELY *NOT* HERE: the FIRST-CONTACT POST ceiling. The two callers block different
@@ -20,14 +20,16 @@
 // each stays documented where its blocking cost is paid. The first-contact ceiling for the poll GETs
 // IS here (POLL_FIRST_CONTACT_TIMEOUT_MS) — both callers pay it on the same fetch, the first one.
 
+import { holdScale, scaled } from "./test-seams";
+
 /** How often a granted hold re-reads its decision record (ms). Callers add their own jitter. Also the
  *  cadence the LAN loopback poller re-checks the ABSENCE of lan.json at, so a watchdog that comes up
  *  mid-hold is discovered within one worker cycle. */
-export const POLL_INTERVAL_MS = 3_000;
+export const POLL_INTERVAL_MS = scaled(3_000, holdScale());
 /** The widest jitter a caller may add to POLL_INTERVAL_MS. Declared here — not left implicit in the
  *  permission hook's `Math.random() * 500` — because it is a term in the cadence-vs-expiry arithmetic
  *  below, and an arithmetic bound may not depend on a magic number hiding in another file. */
-export const POLL_JITTER_MAX_MS = 500;
+export const POLL_JITTER_MAX_MS = scaled(500, holdScale());
 /** FLOOR for the STEADY-STATE poll GETs, and the value a healthy network keeps forever. The permission
  *  hook's "every fetch is bounded" contract survives on both channels; only the TOTAL wait is unbounded.
  *
@@ -146,7 +148,7 @@ export function createPollBudget(): PollBudget {
  *  actually landed is safe. */
 export const POST_MAX_ATTEMPTS = 2;
 /** Pause before that single POST retry. */
-export const POST_RETRY_PAUSE_MS = 1_000;
+export const POST_RETRY_PAUSE_MS = scaled(1_000, holdScale());
 /** Give-up CEILING: this many CONSECUTIVE polls without a usable 2xx (~5 min at the interval above)
  *  means the worker is unreachable → stop waiting and fail open. The "~5 min" survives the adaptive
  *  budget on purpose: createPollBudget is fed COMPLETED round trips only, so a network that produces

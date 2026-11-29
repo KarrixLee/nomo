@@ -50,7 +50,7 @@ spec("BS-HD-21", "an Allow from the phone prints the exact decision line (Claude
   };
   let n = 0;
   for (const [entry, line] of Object.entries(lines)) {
-    const hold = sb.start(entry, { stdin: inputs[entry] });
+    const hold = sb.start(entry, { stdin: inputs[entry], env: { NOMO_HOLD_POLL_MS: "100" } });
     await sb.phone.answerNextDecision({ decision: "allow" }, { count: ++n });
     const r = await hold.done;
 

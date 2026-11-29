@@ -9,20 +9,21 @@
 // how the plugin learns a free → Pro flip (live sessions resume within a minute) or Pro → free.
 
 import { readdir, readFile } from "node:fs/promises";
+import { scaled, timeScale } from "./test-seams";
 import {
   AgentKindWire, clearFreeMode, Config, FREE_MODE_PATH, isNotProResponse, loadConfig, markFreeMode,
   PLUGIN_VERSION, SessionRecord, SESSIONS_DIR, watchdogVersionOutranks,
 } from "./shared";
 
 /** Heartbeat while nothing changes (the server forgets a presence 180 s after the last one). */
-export const PRESENCE_EVERY_MS = 60_000;
+export const PRESENCE_EVERY_MS = scaled(60_000, timeScale());
 /** How often the loop re-reads the local session records. Local only: no request unless the state changed
  *  or the heartbeat is due. */
-export const PRESENCE_CHECK_MS = 5_000;
+export const PRESENCE_CHECK_MS = scaled(5_000, timeScale());
 /** Minimum gap between two presence POSTs, change or not. The server refuses (429) a POST within 25 s of
  *  the last one it stored (server/src/presence.ts PRESENCE_MIN_INTERVAL_MS); +2 s covers latency skew.
  *  Also what keeps state flapping from turning into a POST burst (workers.dev bans those silently). */
-export const PRESENCE_MIN_GAP_MS = 27_000;
+export const PRESENCE_MIN_GAP_MS = scaled(27_000, timeScale()); // all three: NOMO_TIME_SCALE (test-seams.ts)
 /** The server accepts at most 8 distinct agent ids. */
 const MAX_CODING = 8;
 

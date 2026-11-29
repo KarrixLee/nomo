@@ -105,6 +105,18 @@ function envMs(name, fallback, env = process.env) {
   const n = Number(raw);
   return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
+function holdScale(env = process.env) {
+  const ms = envMs("NOMO_HOLD_POLL_MS", 3000, env);
+  return ms > 0 ? ms / 3000 : 1;
+}
+function timeScale(env = process.env) {
+  const raw = env.NOMO_TIME_SCALE;
+  const n = raw === undefined || raw.trim() === "" ? NaN : Number(raw);
+  return n > 0 && n <= 1 ? n : 1;
+}
+function scaled(ms, factor) {
+  return factor === 1 ? ms : Math.max(1, Math.round(ms * factor));
+}
 function disabledServices(env = process.env) {
   return new Set((env.NOMO_NO_SERVICES ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
 }

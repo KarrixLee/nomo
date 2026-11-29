@@ -138,6 +138,18 @@ function envMs(name, fallback, env = process.env) {
   const n = Number(raw);
   return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
+function holdScale(env = process.env) {
+  const ms = envMs("NOMO_HOLD_POLL_MS", 3000, env);
+  return ms > 0 ? ms / 3000 : 1;
+}
+function timeScale(env = process.env) {
+  const raw = env.NOMO_TIME_SCALE;
+  const n = raw === undefined || raw.trim() === "" ? NaN : Number(raw);
+  return n > 0 && n <= 1 ? n : 1;
+}
+function scaled(ms, factor) {
+  return factor === 1 ? ms : Math.max(1, Math.round(ms * factor));
+}
 function disabledServices(env = process.env) {
   return new Set((env.NOMO_NO_SERVICES ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
 }
@@ -5444,8 +5456,8 @@ import { homedir, hostname as hostname4 } from "node:os";
 import { basename as basename6, isAbsolute as isAbsolute4, relative, resolve as resolve3 } from "node:path";
 
 // src/core/decision-poll.ts
-var POLL_INTERVAL_MS = 3000;
-var POLL_JITTER_MAX_MS = 500;
+var POLL_INTERVAL_MS = scaled(3000, holdScale());
+var POLL_JITTER_MAX_MS = scaled(500, holdScale());
 var POLL_TIMEOUT_MS = 2000;
 var POLL_TIMEOUT_CEILING_MS = 8000;
 var POLL_BUDGET_LATENCY_FACTOR = 3;
@@ -5472,7 +5484,7 @@ function createPollBudget() {
   };
 }
 var POST_MAX_ATTEMPTS = 2;
-var POST_RETRY_PAUSE_MS = 1000;
+var POST_RETRY_PAUSE_MS = scaled(1000, holdScale());
 var MAX_CONSECUTIVE_MISSES = 100;
 var DEFINITIVE_POLL_STATUSES = new Set([401, 403, 404, 410]);
 var MAX_DEFINITIVE_POLL_FAILURES = 2;
@@ -5589,7 +5601,7 @@ function localAnswerProbe(agent, toolName, transcriptPath, readTail) {
     return sawPending;
   };
 }
-var HOLD_RETRY_DELAY_MS = 4000;
+var HOLD_RETRY_DELAY_MS = scaled(4000, holdScale());
 var FRESH_SESSION_MS = 60000;
 var MAX_UNKNOWN_ANSWER_READS = 3;
 var CODEX_POLICY_TAIL_BYTES = 8 * 1024 * 1024;
@@ -5682,7 +5694,7 @@ function codexPassThroughReason(policy) {
     return;
   return "codex-context-unknown";
 }
-var CODEX_REQUIREMENTS_PATH = "/etc/codex/requirements.toml";
+var CODEX_REQUIREMENTS_PATH = process.env.NOMO_CODEX_REQUIREMENTS_PATH || "/etc/codex/requirements.toml";
 async function codexPromptUserRuleMatches(command, path = CODEX_REQUIREMENTS_PATH) {
   let text;
   try {

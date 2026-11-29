@@ -39,6 +39,7 @@ import * as zlib from "node:zlib";
 import { readAntigravity } from "./activity-antigravity";
 import { readDevin } from "./activity-devin";
 import { encryptBlob } from "./crypto";
+import { scaled, timeScale } from "./test-seams";
 import { atomicWrite, CC_DIR, codexHome, Config, loadConfig, PLUGIN_VERSION } from "./shared";
 
 export type ActivityAgent = "claude" | "codex" | "opencode" | "devin" | "antigravity";
@@ -696,7 +697,8 @@ export function startActivityLoop(load = loadConfig, cycle: (deps: CycleDeps) =>
     // First pairing (seen "") needs the scan anyway; a re-pair just re-sends the rows on disk.
     if (config && config.pairingId !== seen) run({ config, scan: seen === "" });
   };
-  const timers = [setInterval(() => void kick(), HOUR_MS), setInterval(() => void tick(), 60_000)];
+  // NOMO_TIME_SCALE (test seam) shortens both intervals; the 6 h / 7 d upload gates are not scaled.
+  const timers = [setInterval(() => void kick(), scaled(HOUR_MS, timeScale())), setInterval(() => void tick(), scaled(60_000, timeScale()))];
   for (const t of timers) (t as unknown as { unref?: () => void }).unref?.();
   void kick();
   return () => timers.forEach(clearInterval);

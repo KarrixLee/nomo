@@ -340,14 +340,6 @@ async function sha256Hex(s) {
   return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-// src/core/shared.ts
-import { access, chmod, open, readdir as readdir2, readFile, rename, stat as stat2, mkdir, unlink, writeFile } from "node:fs/promises";
-import { appendFileSync, existsSync, readFileSync, statSync, truncateSync } from "node:fs";
-import { execFileSync, spawn } from "node:child_process";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { createHash } from "node:crypto";
-import { fileURLToPath } from "node:url";
-
 // src/core/test-seams.ts
 function envMs(name, fallback, env = process.env) {
   const raw = env[name];
@@ -355,6 +347,18 @@ function envMs(name, fallback, env = process.env) {
     return fallback;
   const n = Number(raw);
   return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+function holdScale(env = process.env) {
+  const ms = envMs("NOMO_HOLD_POLL_MS", 3000, env);
+  return ms > 0 ? ms / 3000 : 1;
+}
+function timeScale(env = process.env) {
+  const raw = env.NOMO_TIME_SCALE;
+  const n = raw === undefined || raw.trim() === "" ? NaN : Number(raw);
+  return n > 0 && n <= 1 ? n : 1;
+}
+function scaled(ms, factor) {
+  return factor === 1 ? ms : Math.max(1, Math.round(ms * factor));
 }
 function disabledServices(env = process.env) {
   return new Set((env.NOMO_NO_SERVICES ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
@@ -373,6 +377,12 @@ function installTestClock(env = process.env, clock = Date) {
 }
 
 // src/core/shared.ts
+import { access, chmod, open, readdir as readdir2, readFile, rename, stat as stat2, mkdir, unlink, writeFile } from "node:fs/promises";
+import { appendFileSync, existsSync, readFileSync, statSync, truncateSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { fileURLToPath } from "node:url";
 installTestClock();
 var PLUGIN_VERSION = "2.5.4";
 var DBG_BLOB_TEXT_MAX_CHARS = 200;
@@ -2187,7 +2197,7 @@ function startActivityLoop(load = loadConfig, cycle = runActivityCycle) {
     if (config && config.pairingId !== seen)
       run({ config, scan: seen === "" });
   };
-  const timers = [setInterval(() => void kick(), HOUR_MS), setInterval(() => void tick(), 60000)];
+  const timers = [setInterval(() => void kick(), scaled(HOUR_MS, timeScale())), setInterval(() => void tick(), scaled(60000, timeScale()))];
   for (const t of timers)
     t.unref?.();
   kick();

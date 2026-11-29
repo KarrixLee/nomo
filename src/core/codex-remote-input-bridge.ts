@@ -22,6 +22,7 @@ import {
   startCodexRemoteInput,
 } from "./codex-remote-input";
 import { Config, PLUGIN_VERSION } from "./shared";
+import { scaled, timeScale } from "./test-seams";
 
 // NO CROSS-PROCESS ARBITRATION LIVES HERE ANY MORE (removed 2026-08-04). This bridge used to publish a
 // per-thread readiness lease and consult a hook-written fallback fingerprint, so that a blocking
@@ -32,7 +33,7 @@ import { Config, PLUGIN_VERSION } from "./shared";
 // top of core/permission before reintroducing either side.
 
 const LOADED_PAGE_SIZE = 100;
-const RECONNECT_DELAY_MS = 5_000;
+const RECONNECT_DELAY_MS = scaled(5_000, timeScale()); // NOMO_TIME_SCALE: test seam (test-seams.ts)
 
 interface BridgeClient {
   readonly state: CodexAppServerState;

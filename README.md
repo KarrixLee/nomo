@@ -732,6 +732,11 @@ unless set, and no real install sets them:
 | `NOMO_IDLE_GRACE_MS=<ms>` | the helper's idle exit (default 30 minutes) |
 | `NOMO_NO_SERVICES=lan,bridge,activity,presence` | start the helper without the named services |
 | `NOMO_TEST_NOW_MS=<ms>` | the process clock starts at `<ms>` and then advances normally |
+| `NOMO_HOLD_POLL_MS=<ms>` | an approval hold's decision poll (default 3000); its jitter, re-ask delay and POST retry pause scale with it |
+| `NOMO_TIME_SCALE=<0..1>` | multiplies the helper's background intervals: presence, activity ticks, the LAN answer echo, the Antigravity settle tick, Codex reconnect back-off (default 1) |
+| `NOMO_CODEX_REQUIREMENTS_PATH=<path>` | the Codex `requirements.toml` the approval gate reads (default `/etc/codex/requirements.toml`) |
+
+The scaling switches only shorten waits; request timeouts and age limits (24 h, 30 min, 6 h) never change.
 
 ### Building the plugin bundle
 
