@@ -6,7 +6,7 @@
 // to every process is built from scratch, not inherited.
 
 import { spawnSync } from "node:child_process";
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { b64url, fromHex } from "./crypto";
 import { ENGINE, entryArgv, PLUGIN, PLUGIN_VERSION, REPO } from "./engine";
@@ -443,7 +443,14 @@ export class Sandbox {
     let sent = 0;
     return {
       log, received,
-      send: (msg: unknown): void => { this.write(join(dir, "send", `${String(++sent).padStart(4, "0")}.json`), msg); },
+      // Written beside the inbox, then renamed in: the proxy polls send/ every 20 ms and reads, deletes and
+      // forwards whatever it finds, so a file written in place could be read half-written or deleted
+      // between the write and its chmod.
+      send: (msg: unknown): void => {
+        const name = `${String(++sent).padStart(4, "0")}.json`;
+        mkdirSync(join(dir, "send"), { recursive: true });
+        renameSync(this.write(join(dir, `send-${name}.tmp`), msg), join(dir, "send", name));
+      },
       waitFor: (what: string, pred: (msg: any) => boolean): Promise<any> =>
         this.waitFor(() => received().find(pred), { what: `the app-server to receive ${what}`, timeoutMs: 15_000 }),
       /** Stop the daemon: its socket goes away (connected proxies stay until you `send({$endStdout: true})`). */
