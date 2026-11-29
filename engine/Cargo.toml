@@ -58,6 +58,9 @@ zeroize = { version = "1", default-features = false, features = ["alloc"] }
 # HTTP/1.1 connection; owner decision, NOM-227) and no `json` feature (request bodies are the exact
 # JSON text the engine built, never re-serialised).
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots"] }
+# The request body type reqwest takes: shared immutable bytes, so a retried frame is never copied.
+# Already in the tree under reqwest; no new crate.
+bytes = { version = "1", default-features = false, features = ["std"] }
 # The runtime reqwest needs, current-thread only (plan 3.3). A hook builds one only when it must upload
 # directly; the normal hook path never starts it.
 tokio = { version = "1", default-features = false, features = ["rt", "time"] }

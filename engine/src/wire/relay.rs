@@ -61,7 +61,8 @@ pub struct Request {
     pub method: Method,
     pub url: String,
     pub headers: Vec<(&'static str, HeaderValue)>,
-    pub body: Option<String>,
+    /// Shared, immutable bytes: a retry re-sends the same buffer (a reference-count bump, no copy).
+    pub body: Option<bytes::Bytes>,
     pub timeout: Duration,
 }
 
@@ -135,7 +136,7 @@ pub fn event_request(
         method: Method::Post,
         url: format!("{base_url}/v1/cc/event"),
         headers,
-        body: Some(envelope_json),
+        body: Some(bytes::Bytes::from(envelope_json)),
         timeout: HOOK_POST_TIMEOUT,
     }
 }
@@ -154,7 +155,7 @@ pub fn full_text_request(
         method: Method::Post,
         url: format!("{base_url}/v1/cc/full"),
         headers,
-        body: Some(body_json),
+        body: Some(bytes::Bytes::from(body_json)),
         timeout: FULL_TEXT_POST_TIMEOUT,
     }
 }
@@ -291,9 +292,9 @@ impl RelayClient {
             builder = builder.header(*name, value);
         }
         if let Some(body) = &request.body {
-            // reqwest takes the body by value, and the caller keeps the request (the courier retries the
-            // same frame): one copy of a few kilobytes per send, on purpose.
-            builder = builder.body(body.clone());
+            // reqwest takes the body by value and the caller keeps the request for a retry: `Bytes` is
+            // shared, so this is a reference-count bump, never a copy of the frame.
+            builder = builder.body(bytes::Bytes::clone(body));
         }
         let exchange = async {
             let mut response = builder.send().await.map_err(|_| RelayError::Transport)?;
@@ -480,6 +481,29 @@ mod tests {
             let wire = value.to_reqwest().unwrap();
             assert_eq!(wire.is_sensitive(), *name == "x-cc-auth", "{name}");
         }
+    }
+
+    #[test]
+    fn a_retry_shares_the_body_instead_of_copying_it() {
+        let (pid, secret) = auth_parts();
+        let request = event_request(
+            "u",
+            Auth {
+                pairing_id: &pid,
+                pc_secret: &secret,
+            },
+            "2.5.4",
+            Approvals::On,
+            Role::Hook,
+            "{\"v\":2}".into(),
+        );
+        let body = request.body.as_ref().unwrap();
+        let resent = bytes::Bytes::clone(body);
+        assert_eq!(
+            resent.as_ptr(),
+            body.as_ptr(),
+            "the same buffer, not a copy"
+        );
     }
 
     #[test]
