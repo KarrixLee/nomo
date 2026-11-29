@@ -3,13 +3,13 @@ var __require = /* @__PURE__ */ createRequire(import.meta.url);
 
 // src/entries/opencode-update.ts
 import { spawnSync } from "node:child_process";
-import { existsSync as existsSync2, readFileSync as readFileSync2 } from "node:fs";
+import { existsSync as existsSync3, readFileSync as readFileSync2 } from "node:fs";
 import { dirname as dirname2, isAbsolute as isAbsolute2, join as join2 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // src/core/shared.ts
 import { access, chmod, open, readdir, readFile, rename, stat, mkdir, unlink, writeFile } from "node:fs/promises";
-import { appendFileSync, existsSync, readFileSync, statSync, truncateSync } from "node:fs";
+import { appendFileSync, existsSync as existsSync2, readFileSync, statSync, truncateSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
@@ -100,6 +100,8 @@ async function sha256Hex(s) {
 }
 
 // src/core/test-seams.ts
+import { existsSync, writeFileSync } from "node:fs";
+import { hostname as osHostname } from "node:os";
 function envMs(name, fallback, env = process.env) {
   const raw = env[name];
   if (raw === undefined || raw.trim() === "")
@@ -118,6 +120,27 @@ function timeScale(env = process.env) {
 }
 function scaled(ms, factor) {
   return factor === 1 ? ms : Math.max(1, Math.round(ms * factor));
+}
+function lowerOnlyMs(name, fallback, env = process.env) {
+  return Math.min(envMs(name, fallback, env), fallback);
+}
+function platform(env = process.env) {
+  return env.NOMO_TEST_PLATFORM?.trim() || process.platform;
+}
+var HOSTNAME_OVERRIDE = process.env.NOMO_TEST_HOSTNAME?.trim();
+function hostname() {
+  return HOSTNAME_OVERRIDE || osHostname();
+}
+async function writeGate(file = process.env.NOMO_TEST_WRITE_GATE) {
+  if (!file)
+    return;
+  try {
+    writeFileSync(file, "");
+  } catch {
+    return;
+  }
+  for (const until = Date.now() + 1e4;existsSync(file) && Date.now() < until; )
+    await new Promise((r) => setTimeout(r, 20));
 }
 function disabledServices(env = process.env) {
   return new Set((env.NOMO_NO_SERVICES ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
@@ -414,7 +437,7 @@ var PENDING_STASH_PATH = `${CC_DIR}/${PENDING_STASH_FILE}`;
 var PAIR_HTML_FILE = "pair.html";
 var PAIR_HTML_PATH = `${CC_DIR}/${PAIR_HTML_FILE}`;
 var HERE = dirname(fileURLToPath(import.meta.url));
-var WATCHDOG_PATH = existsSync(`${HERE}/cc-watchdog.mjs`) ? `${HERE}/cc-watchdog.mjs` : `${HERE}/../entries/cc-watchdog.ts`;
+var WATCHDOG_PATH = existsSync2(`${HERE}/cc-watchdog.mjs`) ? `${HERE}/cc-watchdog.mjs` : `${HERE}/../entries/cc-watchdog.ts`;
 function codexHome() {
   const env = process.env.CODEX_HOME;
   return env && env.length > 0 ? env : `${process.env.HOME}/.codex`;
@@ -1343,7 +1366,7 @@ function checkUpdate(deps = {}) {
       hint: `move it aside, then: ${installer}`
     };
   }
-  if (!existsSync2(target)) {
+  if (!existsSync3(target)) {
     return {
       state: "blocked",
       line: `${stub} points at ${target}, which is gone — the checkout was moved or deleted.`,

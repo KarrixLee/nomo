@@ -63,10 +63,12 @@ import { fileURLToPath } from "node:url";
 import { DEVIN_ASK_TOOL, runDevinHook } from "./devin";
 import { grantEntry, runPermissionHook, type PermissionHookDeps } from "./permission";
 import { atomicWrite, devinGrantsPath, loadConfig, SESSIONS_DIR } from "./shared";
+import { lowerOnlyMs } from "./test-seams";
 
 export const DEVIN_APPROVAL_TIMEOUT_S = 86_400;
-export const DEVIN_HOLD_DEADLINE_MS = (DEVIN_APPROVAL_TIMEOUT_S - 600) * 1000;
-export const DEVIN_ENTRY_CAP_MS = (DEVIN_APPROVAL_TIMEOUT_S - 300) * 1000;
+// NOMO_APPROVE_HOLD_DEADLINE_MS / NOMO_APPROVE_ENTRY_CAP_MS (test seams, test-seams.ts) can only lower these.
+export const DEVIN_HOLD_DEADLINE_MS = lowerOnlyMs("NOMO_APPROVE_HOLD_DEADLINE_MS", (DEVIN_APPROVAL_TIMEOUT_S - 600) * 1000);
+export const DEVIN_ENTRY_CAP_MS = lowerOnlyMs("NOMO_APPROVE_ENTRY_CAP_MS", (DEVIN_APPROVAL_TIMEOUT_S - 300) * 1000);
 
 /** Devin tool → the card name the phone already draws (CCShellCommandDisplay for `shell`, the file for
  *  Write/Edit/Read, the URL for WebFetch). Every other tool keeps its raw name. */

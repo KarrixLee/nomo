@@ -22,8 +22,8 @@
  */
 
 import { execFile, spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { hostname } from "node:os";
+import { appendFileSync, readFileSync } from "node:fs";
+import { hostname, scaled, timeScale } from "../core/test-seams"; // hostname: os.hostname(), or NOMO_TEST_HOSTNAME (test seam)
 import { readReceipts } from "../core/antigravity-inbox";
 import { buildEnvelope, markDoneDelivered, trackSession } from "../core/hook";
 import {
@@ -98,7 +98,7 @@ function spawnWatchdog(): void {
  *  runs its own server on. A minute of trust turns steady-state frames into no syscalls at all while
  *  still re-verifying often enough that a daemon killed mid-session is respawned long before the
  *  worker's one-hour eviction would matter. */
-const WATCHDOG_TRUST_MS = 60_000;
+const WATCHDOG_TRUST_MS = scaled(60_000, timeScale()); // NOMO_TIME_SCALE: test seam (test-seams.ts)
 /** When that trust expires. Only a POSITIVE verdict extends it (ensureWatchdog's return): a spawn, a
  *  failure, or the test opt-out leaves it in the past, so the very next frame checks again. */
 let watchdogTrustedUntil = 0;
@@ -113,13 +113,17 @@ function ensureWatchdogCached(now: number): void {
  *  older daemon before spawning, and with no runtime that left no daemon at all until some hook started
  *  the older one again — over and over (the 2.5.3 field churn, a new watchdog every ~20 s). */
 function ensureWatchdogIfSpawnable(): boolean {
-  return resolveRuntime() !== undefined && ensureWatchdog({ spawnWatchdog });
+  if (resolveRuntime() === undefined) return false;
+  if (CHECK_LOG) try { appendFileSync(CHECK_LOG, "check\n"); } catch { /* test log only */ }
+  return ensureWatchdog({ spawnWatchdog });
 }
+/** NOMO_TEST_WATCHDOG_CHECK_LOG (test seam, test-seams.ts): a line per full check above; unset, no log. */
+const CHECK_LOG = process.env.NOMO_TEST_WATCHDOG_CHECK_LOG;
 
 /** How often the idle guard looks. A phone command an OLDER daemon receives is dropped (it does not know
  *  OpenCode's Reply/Interrupt), so this bounds that window; the phone re-sends a reply until it sees a
  *  receipt, so a reply lands within about one interval of the older daemon being replaced. */
-const WATCHDOG_GUARD_MS = 15_000;
+const WATCHDOG_GUARD_MS = scaled(15_000, timeScale()); // NOMO_TIME_SCALE: test seam (test-seams.ts)
 
 /** NOM-213 field bug: an idle OpenCode 2.x session posts no frames, so the per-frame ensureWatchdog never
  *  ran, and a watchdog spawned meanwhile by an OLDER plugin (Claude Code's marketplace copy often lags)

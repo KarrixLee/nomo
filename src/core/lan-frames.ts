@@ -56,6 +56,7 @@ import { computeSessionState, parseCcSessionFile } from "./session-state";
 import type { CcSessionFile, SessionState } from "./session-state";
 import { DECISION_HOLD_SUFFIX, decisionHoldFileName, pickCarriedKeys, pidAlive, recordFullTextIsComplete, SESSIONS_DIR } from "./shared";
 import type { AgentKindWire, CCOp, DecisionHold, SessionRecord } from "./shared";
+import { scaled, timeScale } from "./test-seams";
 
 const execFileP = promisify(execFile);
 
@@ -64,7 +65,7 @@ const execFileP = promisify(execFile);
  *  instant retirement is observed; the grace exists so a phone that reconnects (or long-polls with an
  *  older cursor) a moment later still learns the session ended instead of seeing it silently vanish —
  *  the "no silent destructive UI" rule, applied to the wire. */
-export const LAN_FRAME_RETIRE_GRACE_MS = 60_000;
+export const LAN_FRAME_RETIRE_GRACE_MS = scaled(60_000, timeScale()); // NOMO_TIME_SCALE: test seam (test-seams.ts)
 /** Debounce on the fs.watch feed. Long enough that a hook's write burst (record rewrite + the watchdog's
  *  own rewrite of the same file) collapses into ONE reload, short enough to stay far under the sub-second
  *  target. */

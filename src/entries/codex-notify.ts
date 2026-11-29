@@ -21,7 +21,7 @@
 // program). The shim — not a path inside the version-pinned plugin root — is what config.toml's
 // `notify` names, because that file is written once at pairing and never rewritten; see core/notify-wire.
 
-import { hostname } from "node:os";
+import { hostname } from "../core/test-seams"; // os.hostname(), or NOMO_TEST_HOSTNAME (test seam)
 import { cleanPromptTitle, codexAdapter } from "../core/adapter";
 import { buildEnvelope, markDoneDelivered, sessionOrigin, trackSession } from "../core/hook";
 import { atomicWrite, ensureWatchdog, folderIdentity, formatPlanPickerDebug, fullTextForRecord, isFreeMode, LAST_SEND_PATH, loadConfig, localApprovalsState, applyTierFromResponse, pidCommand, PLUGIN_VERSION, readRecord, tracePlanPickerDecision } from "../core/shared";

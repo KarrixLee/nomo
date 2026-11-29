@@ -117,6 +117,7 @@ import { createLanFrameStore } from "./lan-frames";
 import type { LanFrameStore } from "./lan-frames";
 import { rememberBounded } from "./bounded-set";
 import { atomicWrite, Config, traceSession } from "./shared";
+import { scaled, timeScale } from "./test-seams";
 import {
   isLoopbackAddress, LAN_ANSWER_BLOB_MAX_CHARS, LAN_COMMAND_BLOB_MAX_CHARS, LAN_ENVELOPE_VERSION,
   LAN_PATH, LAN_REQUEST_ID_RE, LAN_STATE_PATH, lanEnvelopeIsFresh, lanRunningUnderTest,
@@ -155,7 +156,7 @@ const LAN_REQUEST_TIMEOUT_MS = 10_000;
 
 /** How long a LAN-delivered answer stays consumable. Sized like LAN_TTL_MS: past two minutes the hold it
  *  belongs to is gone (worker-expired, released, or the terminal was killed) and the entry is garbage. */
-export const LAN_ANSWER_TTL_MS = 120_000;
+export const LAN_ANSWER_TTL_MS = scaled(120_000, timeScale()); // NOMO_TIME_SCALE: test seam (test-seams.ts)
 /** Bound on the answer store, FIFO-evicted. One entry per LIVE permission prompt on this machine;
  *  64 concurrent holds is already implausible, and the bound is what stops a K_lan holder from growing
  *  this daemon's heap with answers no hold will ever read. */
@@ -796,7 +797,7 @@ export function createLanListener(deps: LanListenerDeps = {}): LanListener {
 
 /** Refresh cadence for an UNCHANGED hint. A change publishes immediately; this only keeps a phone that
  *  missed the change (worker record rewritten, app reinstalled) from being stuck with a stale endpoint. */
-export const LAN_HINT_REFRESH_MS = 300_000;
+export const LAN_HINT_REFRESH_MS = scaled(300_000, timeScale()); // NOMO_TIME_SCALE: test seam (test-seams.ts)
 /** Sealed-hint ceiling. A many-homed machine (VPN + docker bridges + IPv6) could otherwise produce an
  *  unbounded list; past this the host list is trimmed from the END (see the ordering note below). */
 export const LAN_HINT_MAX_CHARS = 2048;

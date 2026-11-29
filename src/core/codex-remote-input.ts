@@ -2,7 +2,7 @@
 // blind remote-decision relay. The app-server transport owns request identity; this module owns the
 // E2E question frame, phone poll, answer validation, and "resolved elsewhere" cleanup.
 
-import { hostname } from "node:os";
+import { hostname } from "./test-seams"; // os.hostname(), or NOMO_TEST_HOSTNAME (test seam)
 import { Bytes, decryptBlob, encryptBlob } from "./crypto";
 import { codexAdapter, requestUserInputDetail } from "./adapter";
 import { lanAnswerStore } from "./lan-listener";

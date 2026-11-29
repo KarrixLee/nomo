@@ -1013,7 +1013,8 @@ function chooseArrows(selected) {
 
 /** @param {Set<string>} selected @returns {Promise<"install"|"quit"|"interrupt">} */
 async function choose(selected) {
-  if (interactive() && typeof process.stdin.setRawMode === "function") {
+  // NOMO_TEST_NUMBERED_PROMPT=1 (test seam, src/core/test-seams.ts): the numbered prompt, as if raw mode threw.
+  if (interactive() && process.env.NOMO_TEST_NUMBERED_PROMPT !== "1" && typeof process.stdin.setRawMode === "function") {
     const result = await chooseArrows(selected);
     if (result !== "fallback") return result;
   }

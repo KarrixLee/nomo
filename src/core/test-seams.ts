@@ -13,7 +13,29 @@
 //   NOMO_TIME_SCALE=<0..1>           multiplies the helper's background intervals (default 1): presence
 //                                    check 5 s / refresh 60 s / min gap 27 s, activity kick 1 h / re-pair
 //                                    tick 60 s, LAN answer echo 5 s, Antigravity settle tick 10 s, Codex
-//                                    reconnect back-off (bridge 5 s base, 300 s cap)
+//                                    reconnect back-off (bridge 5 s base, 300 s cap), LAN answer TTL 120 s,
+//                                    LAN finished-session frame grace 60 s, LAN host-hint refresh 300 s,
+//                                    resend/heartbeat back-off cap 60 s, waiting-beat clock 5 s, Codex
+//                                    daemon-start cooldown 300 s; in the OpenCode plugin: watchdog trust
+//                                    window 60 s, idle-guard interval 15 s, window-watcher poll 10 s
+//   NOMO_TEST_PLATFORM=<platform>    terminal focus's platform gate reads <platform> instead of
+//                                    process.platform (default: process.platform)
+//   NOMO_RUNTIME_CANDIDATES=<a:b:…>  the fixed runtime candidates tried after PATH, colon-separated, in
+//                                    plugin/scripts/run.sh and the OpenCode plugin's resolveRuntime (default
+//                                    ~/.bun/bin/bun, /opt/homebrew/bin/bun, /usr/local/bin/bun,
+//                                    /opt/homebrew/bin/node, /usr/local/bin/node, /usr/bin/node). A path
+//                                    that does not exist means "none"
+//   NOMO_TEST_NUMBERED_PROMPT=1      the installer (bin/nomo-ai.mjs) picks with its numbered fallback prompt,
+//                                    as on a terminal that cannot go raw (default: the arrow picker)
+//   NOMO_APPROVE_HOLD_DEADLINE_MS=<ms> the Antigravity / Devin approve hold's deadline (default 85_800_000);
+//   NOMO_APPROVE_ENTRY_CAP_MS=<ms>   …and the approve entry's own hard cap (default 86_100_000). Both can
+//                                    only be lowered
+//   NOMO_TEST_WATCHDOG_CHECK_LOG=<f> the OpenCode plugin appends one line to <f> per full watchdog check
+//                                    (ensureWatchdog: pidfile + identity); default: no log
+//   NOMO_TEST_HOSTNAME=<name>        os.hostname() for the machine-name fallback (default os.hostname())
+//   NOMO_TEST_WRITE_GATE=<file>      a hook that confirmed a helper and is about to write its outbox frame
+//                                    creates <file>, then waits while it exists (at most 10 s) — so a case
+//                                    can stop the helper in that window (default: no pause)
 //   NOMO_CODEX_REQUIREMENTS_PATH=<p> the Codex requirements.toml the prompt-user gate reads
 //                                    (default /etc/codex/requirements.toml)
 //   NOMO_TEST_PROC_ROOT=<pid>        whole-process-table scans (Codex TUI discovery and locate, the Codex
@@ -22,9 +44,13 @@
 //   cc-watchdog --sweep-once         (argv, not env) one loop iteration, drain the outbox, exit 0
 //
 // Scaling seams only ever shorten WAITS (intervals, back-offs, delays). Request timeouts and age gates
-// (24 h stale, 30 min idle reap, 6 h upload) are never scaled; cases back-date fixture files for those.
+// (24 h stale, 30 min idle reap, 6 h upload, 2 s POST timeout) are never scaled; cases back-date fixture
+// files for those.
 //
 // PORTABILITY: no Bun APIs (the bundle also runs under node).
+
+import { existsSync, writeFileSync } from "node:fs";
+import { hostname as osHostname } from "node:os";
 
 type Env = Record<string, string | undefined>;
 
@@ -52,6 +78,35 @@ export function timeScale(env: Env = process.env): number {
 /** `ms` times a factor, whole and at least 1 ms. With factor 1 it is `ms` exactly. */
 export function scaled(ms: number, factor: number): number {
   return factor === 1 ? ms : Math.max(1, Math.round(ms * factor));
+}
+
+/** A deadline that a seam may only LOWER: `envMs(name, fallback)` capped at `fallback`. */
+export function lowerOnlyMs(name: string, fallback: number, env: Env = process.env): number {
+  return Math.min(envMs(name, fallback, env), fallback);
+}
+
+/** NOMO_TEST_PLATFORM, else `process.platform`. */
+export function platform(env: Env = process.env): string {
+  return env.NOMO_TEST_PLATFORM?.trim() || process.platform;
+}
+
+/** NOMO_RUNTIME_CANDIDATES split on ":", else `fallback` (the production list). */
+export function runtimeCandidates(fallback: string[], env: Env = process.env): string[] {
+  const raw = env.NOMO_RUNTIME_CANDIDATES;
+  return raw === undefined || raw.trim() === "" ? fallback : raw.split(":").filter(Boolean);
+}
+
+const HOSTNAME_OVERRIDE = process.env.NOMO_TEST_HOSTNAME?.trim();
+/** `os.hostname()`, or NOMO_TEST_HOSTNAME when set. Same signature, so call sites only swap the import. */
+export function hostname(): string {
+  return HOSTNAME_OVERRIDE || osHostname();
+}
+
+/** NOMO_TEST_WRITE_GATE: when `file` is set, create it and wait while it exists (at most 10 s). */
+export async function writeGate(file: string | undefined = process.env.NOMO_TEST_WRITE_GATE): Promise<void> {
+  if (!file) return;
+  try { writeFileSync(file, ""); } catch { return; }
+  for (const until = Date.now() + 10_000; existsSync(file) && Date.now() < until;) await new Promise((r) => setTimeout(r, 20));
 }
 
 /** The helper services NOMO_NO_SERVICES switches off (lower-cased names; empty when unset). */

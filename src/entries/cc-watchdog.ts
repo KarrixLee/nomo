@@ -30,7 +30,6 @@
 
 import { readdir, readFile, unlink } from "node:fs/promises";
 import { readFileSync, statSync, unlinkSync } from "node:fs";
-import { hostname } from "node:os";
 import { basename } from "node:path";
 import { Bytes, decryptBlob, encryptBlob } from "../core/crypto";
 import {
@@ -48,7 +47,7 @@ import type { CodexTurnInterruptResult } from "../core/codex-app-server-client";
 import { createLanHintPublisher, createLanListener, lanAnswerStore } from "../core/lan-listener";
 import type { LanAnswerDelivery, LanAnswerStore, LanCommand, LanListener } from "../core/lan-listener";
 import { lanRunningUnderTest } from "../core/lan-wire";
-import { disabledServices, envMs, scaled, timeScale } from "../core/test-seams";
+import { disabledServices, envMs, hostname, scaled, timeScale } from "../core/test-seams"; // hostname: os.hostname(), or NOMO_TEST_HOSTNAME
 import { stateHoldLive } from "../core/session-state";
 import { resolveOnRelay } from "../core/codex-remote-input";
 import { CODEX_PROXY_STDOUT_ENDED } from "../core/codex-proxy-transport";
@@ -3146,7 +3145,7 @@ export const PENDING_UPDATE_POST_TIMEOUT_MS = PENDING_DONE_POST_TIMEOUT_MS;
 
 /** Ceiling on the shared back-off. Well inside the island's 600 s stale-date, so a network that comes
  *  back is noticed long before the row would read disconnected. */
-export const RESEND_BACKOFF_MAX_MS = 60_000;
+export const RESEND_BACKOFF_MAX_MS = scaled(60_000, timeScale()); // NOMO_TIME_SCALE: test seam (test-seams.ts)
 
 /** How long to stand down after `failures` consecutive failed long-timeout sends. Pure. */
 export function resendBackoffMs(failures: number): number {
@@ -3668,7 +3667,7 @@ export function shouldHeartbeat(record: SessionRecord, now: number, lastHeartbea
  *  worker's 300-per-60-s-per-pairing /cc/event limit: because the throttle clock is per-PAIRING,
  *  this adds at most 12 POSTs per minute in total (4 % of the budget) no matter how many sessions
  *  wait. Non-waiting sessions are untouched — they keep the 5-minute cadence exactly. */
-export const WAITING_HEARTBEAT_AFTER_MS = 5_000;
+export const WAITING_HEARTBEAT_AFTER_MS = scaled(5_000, timeScale()); // NOMO_TIME_SCALE: test seam (test-seams.ts)
 
 /** Is this session parked on the USER — a permission hold, a question, or the Codex plan picker?
  *  Pure, and the only thing the fast beat keys on:
@@ -4256,7 +4255,7 @@ function isDaemonDownError(error: Error): boolean {
  *  forever, short enough that a user who fixes their install sees the bridge come back within one coffee
  *  refill. It is NOT a retry budget — there is no cap on total attempts, because the honest recovery for
  *  a daemon that died hours ago is exactly "try again periodically". */
-const BRIDGE_DAEMON_START_COOLDOWN_MS = 300_000;
+const BRIDGE_DAEMON_START_COOLDOWN_MS = scaled(300_000, timeScale()); // NOMO_TIME_SCALE: test seam (test-seams.ts)
 
 /** Is the Codex app-server control socket missing as of the most recent sweep? Module-level because the
  *  blob builders below are pure functions called from a dozen places and threading a flag through all of

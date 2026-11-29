@@ -29,6 +29,10 @@ import {
   localApprovalsState, PLUGIN_VERSION, readRecord, readWatchdogPidfile, recordGoneStrike, removeRevokedConfig, resetGoneStrikes, SESSIONS_DIR,
   SessionRecord, stateFilePaths, traceSession, versionCore, watchdogHolderIsLive, WatchdogStatus,
 } from "./shared";
+import { writeGate } from "./test-seams";
+
+/** NOMO_TEST_WRITE_GATE (test seam, test-seams.ts): unset, no pause before an outbox write. */
+const WRITE_GATE = process.env.NOMO_TEST_WRITE_GATE;
 
 // ---- constants --------------------------------------------------------------------------------
 
@@ -568,6 +572,7 @@ export async function sendHookFrame(
       if (!route.ok && meta.queueBehindSession && (await sessionFrameFiles(frame.sessionId, env)).length > 0) route = { ok: true };
       if (route.ok) {
         try {
+          await writeGate(WRITE_GATE);
           await writeOutboxFrame({ ...frame, writtenAt: clock() }, env);
           ensureDrainerAfterWrite(meta.helper, paths, env);
           return "queued";

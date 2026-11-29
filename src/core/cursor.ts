@@ -27,7 +27,7 @@
 // built from a fresh allow-listed object rather than the payload, so a new personal field upstream
 // cannot leak by default either.
 
-import { hostname } from "node:os";
+import { hostname } from "./test-seams"; // os.hostname(), or NOMO_TEST_HOSTNAME (test seam)
 import { realpathSync } from "node:fs";
 import { readdir, stat, unlink } from "node:fs/promises";
 import { cursorAdapter, cursorChatTitle, cursorHostInvocation, cursorModel } from "./adapter";

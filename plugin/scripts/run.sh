@@ -179,16 +179,27 @@ nomo_exec() {
 if command -v bun >/dev/null 2>&1; then nomo_exec bun "$@"; fi
 if command -v node >/dev/null 2>&1; then nomo_exec node "$@"; fi
 
-for rt in \
-  "$HOME/.bun/bin/bun" \
-  "/opt/homebrew/bin/bun" \
-  "/usr/local/bin/bun" \
-  "/opt/homebrew/bin/node" \
-  "/usr/local/bin/node" \
-  "/usr/bin/node"
-do
-  if [ -x "$rt" ]; then nomo_exec "$rt" "$@"; fi
-done
+# NOMO_RUNTIME_CANDIDATES (test seam, src/core/test-seams.ts): a colon-separated list that replaces the
+# fixed candidates below, so the behaviour suite can reach the cache and the probe on a machine that has
+# them. Unset or empty (every real install), the fixed list runs exactly as before.
+if [ -n "$NOMO_RUNTIME_CANDIDATES" ]; then
+  _ifs=$IFS; IFS=:; set -f
+  for rt in $NOMO_RUNTIME_CANDIDATES; do
+    if [ -x "$rt" ]; then IFS=$_ifs; set +f; nomo_exec "$rt" "$@"; fi
+  done
+  IFS=$_ifs; set +f
+else
+  for rt in \
+    "$HOME/.bun/bin/bun" \
+    "/opt/homebrew/bin/bun" \
+    "/usr/local/bin/bun" \
+    "/opt/homebrew/bin/node" \
+    "/usr/local/bin/node" \
+    "/usr/bin/node"
+  do
+    if [ -x "$rt" ]; then nomo_exec "$rt" "$@"; fi
+  done
+fi
 
 # CACHED RESULT of the login-shell probe below. Checked before the probe, never before PATH or the
 # fixed candidates — so installing bun later still takes effect immediately, and the cache can only

@@ -1,14 +1,92 @@
 import { createRequire } from "node:module";
 var __require = /* @__PURE__ */ createRequire(import.meta.url);
 
+// src/core/test-seams.ts
+import { existsSync, writeFileSync } from "node:fs";
+import { hostname as osHostname } from "node:os";
+function envMs(name, fallback, env = process.env) {
+  const raw = env[name];
+  if (raw === undefined || raw.trim() === "")
+    return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+function holdScale(env = process.env) {
+  const ms = envMs("NOMO_HOLD_POLL_MS", 3000, env);
+  return ms > 0 ? ms / 3000 : 1;
+}
+function timeScale(env = process.env) {
+  const raw = env.NOMO_TIME_SCALE;
+  const n = raw === undefined || raw.trim() === "" ? NaN : Number(raw);
+  return n > 0 && n <= 1 ? n : 1;
+}
+function scaled(ms, factor) {
+  return factor === 1 ? ms : Math.max(1, Math.round(ms * factor));
+}
+function lowerOnlyMs(name, fallback, env = process.env) {
+  return Math.min(envMs(name, fallback, env), fallback);
+}
+function platform(env = process.env) {
+  return env.NOMO_TEST_PLATFORM?.trim() || process.platform;
+}
+var HOSTNAME_OVERRIDE = process.env.NOMO_TEST_HOSTNAME?.trim();
+function hostname() {
+  return HOSTNAME_OVERRIDE || osHostname();
+}
+async function writeGate(file = process.env.NOMO_TEST_WRITE_GATE) {
+  if (!file)
+    return;
+  try {
+    writeFileSync(file, "");
+  } catch {
+    return;
+  }
+  for (const until = Date.now() + 1e4;existsSync(file) && Date.now() < until; )
+    await new Promise((r) => setTimeout(r, 20));
+}
+function disabledServices(env = process.env) {
+  return new Set((env.NOMO_NO_SERVICES ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
+}
+function procScopeRoot(env = process.env) {
+  const n = Number(env.NOMO_TEST_PROC_ROOT ?? "");
+  return Number.isInteger(n) && n > 1 ? n : undefined;
+}
+function scopeProcessTable(table, root, parentOf) {
+  if (root === undefined)
+    return table;
+  const inScope = (pid) => {
+    for (let p = parentOf.get(pid), hops = 0;p !== undefined && p > 1 && hops < 64; p = parentOf.get(p), hops++)
+      if (p === root)
+        return true;
+    return false;
+  };
+  return table.split(`
+`).filter((line) => {
+    const m = /^\s*(\d+)\s/.exec(line);
+    return !!m && inScope(Number(m[1]));
+  }).join(`
+`);
+}
+function installTestClock(env = process.env, clock = Date) {
+  const raw = env.NOMO_TEST_NOW_MS;
+  if (raw === undefined || raw.trim() === "")
+    return false;
+  const start = Number(raw);
+  if (!Number.isFinite(start) || start <= 0)
+    return false;
+  const realNow = clock.now.bind(clock);
+  const offset = start - realNow();
+  clock.now = () => realNow() + offset;
+  return true;
+}
+
 // src/core/cursor.ts
-import { hostname as hostname2 } from "node:os";
 import { realpathSync } from "node:fs";
 import { readdir as readdir5, stat as stat4, unlink as unlink4 } from "node:fs/promises";
 
 // src/core/adapter.ts
 import { execFile as execFile2, execFileSync as execFileSync2 } from "node:child_process";
-import { copyFileSync, existsSync as existsSync2, mkdtempSync, rmSync, statSync as statSync2 } from "node:fs";
+import { copyFileSync, existsSync as existsSync3, mkdtempSync, rmSync, statSync as statSync2 } from "node:fs";
 import { readdir as readdir2, readFile as readFile2, stat as stat2 } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import { promisify as promisify2 } from "node:util";
@@ -16,7 +94,7 @@ import { basename as basename2, isAbsolute as isAbsolute2, join as join2, resolv
 
 // src/core/shared.ts
 import { access, chmod, open, readdir, readFile, rename, stat, mkdir, unlink, writeFile } from "node:fs/promises";
-import { appendFileSync, existsSync, readFileSync, statSync, truncateSync } from "node:fs";
+import { appendFileSync, existsSync as existsSync2, readFileSync, statSync, truncateSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
@@ -104,62 +182,6 @@ async function decryptBlob(key, blob) {
 async function sha256Hex(s) {
   const digest = await crypto.subtle.digest("SHA-256", textEncoder.encode(s));
   return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-// src/core/test-seams.ts
-function envMs(name, fallback, env = process.env) {
-  const raw = env[name];
-  if (raw === undefined || raw.trim() === "")
-    return fallback;
-  const n = Number(raw);
-  return Number.isFinite(n) && n >= 0 ? n : fallback;
-}
-function holdScale(env = process.env) {
-  const ms = envMs("NOMO_HOLD_POLL_MS", 3000, env);
-  return ms > 0 ? ms / 3000 : 1;
-}
-function timeScale(env = process.env) {
-  const raw = env.NOMO_TIME_SCALE;
-  const n = raw === undefined || raw.trim() === "" ? NaN : Number(raw);
-  return n > 0 && n <= 1 ? n : 1;
-}
-function scaled(ms, factor) {
-  return factor === 1 ? ms : Math.max(1, Math.round(ms * factor));
-}
-function disabledServices(env = process.env) {
-  return new Set((env.NOMO_NO_SERVICES ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
-}
-function procScopeRoot(env = process.env) {
-  const n = Number(env.NOMO_TEST_PROC_ROOT ?? "");
-  return Number.isInteger(n) && n > 1 ? n : undefined;
-}
-function scopeProcessTable(table, root, parentOf) {
-  if (root === undefined)
-    return table;
-  const inScope = (pid) => {
-    for (let p = parentOf.get(pid), hops = 0;p !== undefined && p > 1 && hops < 64; p = parentOf.get(p), hops++)
-      if (p === root)
-        return true;
-    return false;
-  };
-  return table.split(`
-`).filter((line) => {
-    const m = /^\s*(\d+)\s/.exec(line);
-    return !!m && inScope(Number(m[1]));
-  }).join(`
-`);
-}
-function installTestClock(env = process.env, clock = Date) {
-  const raw = env.NOMO_TEST_NOW_MS;
-  if (raw === undefined || raw.trim() === "")
-    return false;
-  const start = Number(raw);
-  if (!Number.isFinite(start) || start <= 0)
-    return false;
-  const realNow = clock.now.bind(clock);
-  const offset = start - realNow();
-  clock.now = () => realNow() + offset;
-  return true;
 }
 
 // src/core/shared.ts
@@ -421,7 +443,7 @@ var PENDING_STASH_PATH = `${CC_DIR}/${PENDING_STASH_FILE}`;
 var PAIR_HTML_FILE = "pair.html";
 var PAIR_HTML_PATH = `${CC_DIR}/${PAIR_HTML_FILE}`;
 var HERE = dirname(fileURLToPath(import.meta.url));
-var WATCHDOG_PATH = existsSync(`${HERE}/cc-watchdog.mjs`) ? `${HERE}/cc-watchdog.mjs` : `${HERE}/../entries/cc-watchdog.ts`;
+var WATCHDOG_PATH = existsSync2(`${HERE}/cc-watchdog.mjs`) ? `${HERE}/cc-watchdog.mjs` : `${HERE}/../entries/cc-watchdog.ts`;
 function codexHome() {
   const env = process.env.CODEX_HOME;
   return env && env.length > 0 ? env : `${process.env.HOME}/.codex`;
@@ -1292,6 +1314,7 @@ function codexCompanionBrokerEvidence(pid, ancestorsOf = pidAncestors, commandOf
 // src/core/terminal-focus.ts
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+var PLATFORM = platform();
 var execFileP = promisify(execFile);
 var OSASCRIPT_TIMEOUT_MS = 4000;
 var HERDR_TIMEOUT_MS = 4000;
@@ -1557,7 +1580,7 @@ async function focusHerdr(pid, deps, ancestorsOf, commandOf) {
 }
 async function focusTerminalForPid(pid, deps = {}) {
   try {
-    if ((deps.platform ?? process.platform) !== "darwin") {
+    if ((deps.platform ?? PLATFORM) !== "darwin") {
       note(deps, { event: "terminal-focus", pid, result: "unsupported", why: "not-darwin" });
       return { ok: false, reason: "unsupported" };
     }
@@ -3071,10 +3094,10 @@ function sqliteOneTitle(db, sql, env = process.env, copyFallback = false) {
   return cleaned ? truncateOnWord(cleaned) : undefined;
 }
 function sqliteOne(db, sql, env = process.env, copyFallback = false) {
-  if (!existsSync2(db))
+  if (!existsSync3(db))
     return;
   try {
-    const bin = process.platform === "darwin" && existsSync2("/usr/bin/sqlite3") ? "/usr/bin/sqlite3" : "sqlite3";
+    const bin = process.platform === "darwin" && existsSync3("/usr/bin/sqlite3") ? "/usr/bin/sqlite3" : "sqlite3";
     const run = (target, readonly = true) => execFileSync2(bin, ["-init", devNull, "-batch", "-noheader", "-list", ...readonly ? ["-readonly"] : [], target, sql], { timeout: CURSOR_TITLE_TIMEOUT_MS, encoding: "utf8", maxBuffer: 65536, stdio: ["ignore", "pipe", "ignore"], env });
     let out;
     try {
@@ -3085,7 +3108,7 @@ function sqliteOne(db, sql, env = process.env, copyFallback = false) {
       const tmp = mkdtempSync(join2(tmpdir(), "nomo-sql-"));
       try {
         for (const ext of ["", "-wal"])
-          if (existsSync2(db + ext))
+          if (existsSync3(db + ext))
             copyFileSync(db + ext, join2(tmp, `c.db${ext}`));
         out = run(join2(tmp, "c.db"), false);
       } catch {
@@ -3152,7 +3175,7 @@ function antigravityRunStates(db, now) {
   let key;
   try {
     const main = statSync2(db);
-    const wal = existsSync2(`${db}-wal`) ? statSync2(`${db}-wal`) : undefined;
+    const wal = existsSync3(`${db}-wal`) ? statSync2(`${db}-wal`) : undefined;
     key = `${main.mtimeMs}:${main.size}|${wal?.mtimeMs ?? "-"}:${wal?.size ?? "-"}`;
   } catch {
     return;
@@ -3165,9 +3188,9 @@ function antigravityRunStates(db, now) {
   const tmp = mkdtempSync(join2(tmpdir(), "nomo-agy-"));
   try {
     for (const ext of ["", "-wal"])
-      if (existsSync2(db + ext))
+      if (existsSync3(db + ext))
         copyFileSync(db + ext, join2(tmp, `c.db${ext}`));
-    const bin = process.platform === "darwin" && existsSync2("/usr/bin/sqlite3") ? "/usr/bin/sqlite3" : "sqlite3";
+    const bin = process.platform === "darwin" && existsSync3("/usr/bin/sqlite3") ? "/usr/bin/sqlite3" : "sqlite3";
     const ms = (col) => `coalesce(cast((julianday(${col}) - 2440587.5) * 86400000 as integer), '')`;
     const query = (cols) => execFileSync2(bin, [
       "-init",
@@ -3335,7 +3358,6 @@ var allAdapters = [claudeAdapter, codexAdapter];
 
 // src/core/hook.ts
 import { readdir as readdir4, readFile as readFile5, unlink as unlink3 } from "node:fs/promises";
-import { hostname } from "node:os";
 import { basename as basename3 } from "node:path";
 
 // src/core/notify-wire.ts
@@ -3664,6 +3686,7 @@ function computeSessionState(input) {
 // src/core/outbox.ts
 import { appendFileSync as appendFileSync2, statSync as statSync3 } from "node:fs";
 import { mkdir as mkdir2, readdir as readdir3, readFile as readFile4, unlink as unlink2 } from "node:fs/promises";
+var WRITE_GATE = process.env.NOMO_TEST_WRITE_GATE;
 var OUTBOX_FRAME_VERSION = 1;
 var OUTBOX_MAX_FILES = 200;
 var OUTBOX_MIN_HELPER_VERSION = "2.5.4";
@@ -3988,6 +4011,7 @@ async function sendHookFrame(config, envelope, meta, env = {}) {
         route = { ok: true };
       if (route.ok) {
         try {
+          await writeGate(WRITE_GATE);
           await writeOutboxFrame({ ...frame, writtenAt: clock() }, env);
           ensureDrainerAfterWrite(meta.helper, paths, env);
           return "queued";
@@ -4875,7 +4899,7 @@ async function runCursorHook(raw, deps = {}) {
       return;
     if (!record && await isIgnored(ignoredDir, ids))
       return;
-    const machine = config.machineName ?? hostname2().replace(/\.local$/, "");
+    const machine = config.machineName ?? hostname().replace(/\.local$/, "");
     const roots = Array.isArray(input.workspace_roots) ? input.workspace_roots : [];
     const cwd = str(roots[0]) ?? str(input.cwd);
     const folder = folderIdentity(cwd, record);

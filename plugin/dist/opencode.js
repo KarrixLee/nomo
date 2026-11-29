@@ -1,7 +1,83 @@
 // src/opencode/plugin.ts
 import { execFile as execFile3, spawn as spawn2 } from "node:child_process";
-import { readFileSync as readFileSync4 } from "node:fs";
-import { hostname as hostname3 } from "node:os";
+import { appendFileSync as appendFileSync5, readFileSync as readFileSync4 } from "node:fs";
+
+// src/core/test-seams.ts
+import { existsSync, writeFileSync } from "node:fs";
+import { hostname as osHostname } from "node:os";
+function envMs(name, fallback, env = process.env) {
+  const raw = env[name];
+  if (raw === undefined || raw.trim() === "")
+    return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+function holdScale(env = process.env) {
+  const ms = envMs("NOMO_HOLD_POLL_MS", 3000, env);
+  return ms > 0 ? ms / 3000 : 1;
+}
+function timeScale(env = process.env) {
+  const raw = env.NOMO_TIME_SCALE;
+  const n = raw === undefined || raw.trim() === "" ? NaN : Number(raw);
+  return n > 0 && n <= 1 ? n : 1;
+}
+function scaled(ms, factor) {
+  return factor === 1 ? ms : Math.max(1, Math.round(ms * factor));
+}
+function platform(env = process.env) {
+  return env.NOMO_TEST_PLATFORM?.trim() || process.platform;
+}
+function runtimeCandidates(fallback, env = process.env) {
+  const raw = env.NOMO_RUNTIME_CANDIDATES;
+  return raw === undefined || raw.trim() === "" ? fallback : raw.split(":").filter(Boolean);
+}
+var HOSTNAME_OVERRIDE = process.env.NOMO_TEST_HOSTNAME?.trim();
+function hostname() {
+  return HOSTNAME_OVERRIDE || osHostname();
+}
+async function writeGate(file = process.env.NOMO_TEST_WRITE_GATE) {
+  if (!file)
+    return;
+  try {
+    writeFileSync(file, "");
+  } catch {
+    return;
+  }
+  for (const until = Date.now() + 1e4;existsSync(file) && Date.now() < until; )
+    await new Promise((r) => setTimeout(r, 20));
+}
+function procScopeRoot(env = process.env) {
+  const n = Number(env.NOMO_TEST_PROC_ROOT ?? "");
+  return Number.isInteger(n) && n > 1 ? n : undefined;
+}
+function scopeProcessTable(table, root, parentOf) {
+  if (root === undefined)
+    return table;
+  const inScope = (pid) => {
+    for (let p = parentOf.get(pid), hops = 0;p !== undefined && p > 1 && hops < 64; p = parentOf.get(p), hops++)
+      if (p === root)
+        return true;
+    return false;
+  };
+  return table.split(`
+`).filter((line) => {
+    const m = /^\s*(\d+)\s/.exec(line);
+    return !!m && inScope(Number(m[1]));
+  }).join(`
+`);
+}
+function installTestClock(env = process.env, clock = Date) {
+  const raw = env.NOMO_TEST_NOW_MS;
+  if (raw === undefined || raw.trim() === "")
+    return false;
+  const start = Number(raw);
+  if (!Number.isFinite(start) || start <= 0)
+    return false;
+  const realNow = clock.now.bind(clock);
+  const offset = start - realNow();
+  clock.now = () => realNow() + offset;
+  return true;
+}
 
 // src/core/antigravity-inbox.ts
 import { readdir as readdir2, readFile as readFile2, rename as rename2, stat as stat2, unlink as unlink2 } from "node:fs/promises";
@@ -9,7 +85,7 @@ import { delimiter, isAbsolute as isAbsolute2, join as join2 } from "node:path";
 
 // src/core/shared.ts
 import { access, chmod, open, readdir, readFile, rename, stat, mkdir, unlink, writeFile } from "node:fs/promises";
-import { appendFileSync, existsSync, readFileSync, statSync, truncateSync } from "node:fs";
+import { appendFileSync, existsSync as existsSync2, readFileSync, statSync, truncateSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
@@ -71,54 +147,6 @@ async function decryptBlob(key, blob) {
   const cryptoKey = await crypto.subtle.importKey("raw", key, "AES-GCM", false, ["decrypt"]);
   const plaintext = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, cryptoKey, ciphertext);
   return JSON.parse(textDecoder.decode(plaintext));
-}
-
-// src/core/test-seams.ts
-function envMs(name, fallback, env = process.env) {
-  const raw = env[name];
-  if (raw === undefined || raw.trim() === "")
-    return fallback;
-  const n = Number(raw);
-  return Number.isFinite(n) && n >= 0 ? n : fallback;
-}
-function holdScale(env = process.env) {
-  const ms = envMs("NOMO_HOLD_POLL_MS", 3000, env);
-  return ms > 0 ? ms / 3000 : 1;
-}
-function scaled(ms, factor) {
-  return factor === 1 ? ms : Math.max(1, Math.round(ms * factor));
-}
-function procScopeRoot(env = process.env) {
-  const n = Number(env.NOMO_TEST_PROC_ROOT ?? "");
-  return Number.isInteger(n) && n > 1 ? n : undefined;
-}
-function scopeProcessTable(table, root, parentOf) {
-  if (root === undefined)
-    return table;
-  const inScope = (pid) => {
-    for (let p = parentOf.get(pid), hops = 0;p !== undefined && p > 1 && hops < 64; p = parentOf.get(p), hops++)
-      if (p === root)
-        return true;
-    return false;
-  };
-  return table.split(`
-`).filter((line) => {
-    const m = /^\s*(\d+)\s/.exec(line);
-    return !!m && inScope(Number(m[1]));
-  }).join(`
-`);
-}
-function installTestClock(env = process.env, clock = Date) {
-  const raw = env.NOMO_TEST_NOW_MS;
-  if (raw === undefined || raw.trim() === "")
-    return false;
-  const start = Number(raw);
-  if (!Number.isFinite(start) || start <= 0)
-    return false;
-  const realNow = clock.now.bind(clock);
-  const offset = start - realNow();
-  clock.now = () => realNow() + offset;
-  return true;
 }
 
 // src/core/shared.ts
@@ -335,7 +363,7 @@ var PENDING_STASH_PATH = `${CC_DIR}/${PENDING_STASH_FILE}`;
 var PAIR_HTML_FILE = "pair.html";
 var PAIR_HTML_PATH = `${CC_DIR}/${PAIR_HTML_FILE}`;
 var HERE = dirname(fileURLToPath(import.meta.url));
-var WATCHDOG_PATH = existsSync(`${HERE}/cc-watchdog.mjs`) ? `${HERE}/cc-watchdog.mjs` : `${HERE}/../entries/cc-watchdog.ts`;
+var WATCHDOG_PATH = existsSync2(`${HERE}/cc-watchdog.mjs`) ? `${HERE}/cc-watchdog.mjs` : `${HERE}/../entries/cc-watchdog.ts`;
 function codexHome() {
   const env = process.env.CODEX_HOME;
   return env && env.length > 0 ? env : `${process.env.HOME}/.codex`;
@@ -983,12 +1011,11 @@ var resumingNow = new Set;
 
 // src/core/hook.ts
 import { readdir as readdir5, readFile as readFile6, unlink as unlink4 } from "node:fs/promises";
-import { hostname } from "node:os";
 import { basename as basename3 } from "node:path";
 
 // src/core/adapter.ts
 import { execFile as execFile2, execFileSync as execFileSync2 } from "node:child_process";
-import { copyFileSync, existsSync as existsSync2, mkdtempSync, rmSync, statSync as statSync2 } from "node:fs";
+import { copyFileSync, existsSync as existsSync3, mkdtempSync, rmSync, statSync as statSync2 } from "node:fs";
 import { readdir as readdir3, readFile as readFile3, stat as stat3 } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import { promisify as promisify2 } from "node:util";
@@ -997,6 +1024,7 @@ import { basename as basename2, isAbsolute as isAbsolute3, join as join3, resolv
 // src/core/terminal-focus.ts
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+var PLATFORM = platform();
 var execFileP = promisify(execFile);
 function commandTokens(command) {
   return command.trim().split(/\s+/).filter(Boolean);
@@ -2515,10 +2543,10 @@ function sqliteOneTitle(db, sql, env = process.env, copyFallback = false) {
   return cleaned ? truncateOnWord(cleaned) : undefined;
 }
 function sqliteOne(db, sql, env = process.env, copyFallback = false) {
-  if (!existsSync2(db))
+  if (!existsSync3(db))
     return;
   try {
-    const bin = process.platform === "darwin" && existsSync2("/usr/bin/sqlite3") ? "/usr/bin/sqlite3" : "sqlite3";
+    const bin = process.platform === "darwin" && existsSync3("/usr/bin/sqlite3") ? "/usr/bin/sqlite3" : "sqlite3";
     const run = (target, readonly = true) => execFileSync2(bin, ["-init", devNull, "-batch", "-noheader", "-list", ...readonly ? ["-readonly"] : [], target, sql], { timeout: CURSOR_TITLE_TIMEOUT_MS, encoding: "utf8", maxBuffer: 65536, stdio: ["ignore", "pipe", "ignore"], env });
     let out;
     try {
@@ -2529,7 +2557,7 @@ function sqliteOne(db, sql, env = process.env, copyFallback = false) {
       const tmp = mkdtempSync(join3(tmpdir(), "nomo-sql-"));
       try {
         for (const ext of ["", "-wal"])
-          if (existsSync2(db + ext))
+          if (existsSync3(db + ext))
             copyFileSync(db + ext, join3(tmp, `c.db${ext}`));
         out = run(join3(tmp, "c.db"), false);
       } catch {
@@ -2861,6 +2889,7 @@ function stateHoldLive(hold, holdPidAlive, now) {
 // src/core/outbox.ts
 import { appendFileSync as appendFileSync2, statSync as statSync3 } from "node:fs";
 import { mkdir as mkdir2, readdir as readdir4, readFile as readFile5, unlink as unlink3 } from "node:fs/promises";
+var WRITE_GATE = process.env.NOMO_TEST_WRITE_GATE;
 var OUTBOX_FRAME_VERSION = 1;
 var OUTBOX_MAX_FILES = 200;
 var OUTBOX_MIN_HELPER_VERSION = "2.5.4";
@@ -3171,6 +3200,7 @@ async function sendHookFrame(config, envelope, meta, env = {}) {
         route = { ok: true };
       if (route.ok) {
         try {
+          await writeGate(WRITE_GATE);
           await writeOutboxFrame({ ...frame, writtenAt: clock() }, env);
           ensureDrainerAfterWrite(meta.helper, paths, env);
           return "queued";
@@ -3866,7 +3896,7 @@ import { appendFileSync as appendFileSync4, statSync as statSync5, truncateSync 
 // src/core/permission.ts
 import { readFile as readFile7, realpath, unlink as unlink5 } from "node:fs/promises";
 import { appendFileSync as appendFileSync3, closeSync, constants as fsConstants, fstatSync, openSync, readFileSync as readFileSync2, statSync as statSync4, truncateSync as truncateSync2 } from "node:fs";
-import { homedir, hostname as hostname2 } from "node:os";
+import { homedir } from "node:os";
 import { basename as basename4, isAbsolute as isAbsolute4, relative, resolve as resolve3 } from "node:path";
 
 // src/core/decision-poll.ts
@@ -5216,7 +5246,7 @@ async function runPermissionHook(deps = {}, agent = "claude") {
     const now = (deps.now ?? Date.now)();
     const fetchFn = deps.fetchFn ?? fetch;
     const record = await (deps.readRecordFn ?? readRecord)(sessionId);
-    const machine = config.machineName ?? hostname2().replace(/\.local$/, "");
+    const machine = config.machineName ?? hostname().replace(/\.local$/, "");
     const plan = { op: "update", prio: 1, status: "needsAttention" };
     const at = Math.floor(now / 1000);
     const base = buildBlob(input, machine, record?.title, plan, agent, record?.turnStartedAt, record, record?.model, at);
@@ -6549,7 +6579,7 @@ function ocWatchClients(o) {
     }).finally(() => {
       polling = false;
     });
-  }, o.intervalMs ?? 1e4);
+  }, o.intervalMs ?? scaled(1e4, timeScale()));
   timer.unref?.();
   return () => clearInterval(timer);
 }
@@ -6573,14 +6603,14 @@ function resolveRuntime(env = process.env, ccDir = CC_DIR) {
         return join5(d, name);
   }
   const home = env.HOME ?? "";
-  for (const candidate of [
+  for (const candidate of runtimeCandidates([
     ...home ? [`${home}/.bun/bin/bun`] : [],
     "/opt/homebrew/bin/bun",
     "/usr/local/bin/bun",
     "/opt/homebrew/bin/node",
     "/usr/local/bin/node",
     "/usr/bin/node"
-  ])
+  ], env))
     if (isExecutable(candidate))
       return candidate;
   return;
@@ -6601,7 +6631,7 @@ function spawnWatchdog() {
     return;
   spawn2(runtime, runtimeArgs(runtime, [WATCHDOG_PATH]), { detached: true, stdio: "ignore" }).unref();
 }
-var WATCHDOG_TRUST_MS = 60000;
+var WATCHDOG_TRUST_MS = scaled(60000, timeScale());
 var watchdogTrustedUntil = 0;
 function ensureWatchdogCached(now) {
   if (now < watchdogTrustedUntil)
@@ -6609,9 +6639,17 @@ function ensureWatchdogCached(now) {
   watchdogTrustedUntil = ensureWatchdogIfSpawnable() ? now + WATCHDOG_TRUST_MS : 0;
 }
 function ensureWatchdogIfSpawnable() {
-  return resolveRuntime() !== undefined && ensureWatchdog({ spawnWatchdog });
+  if (resolveRuntime() === undefined)
+    return false;
+  if (CHECK_LOG)
+    try {
+      appendFileSync5(CHECK_LOG, `check
+`);
+    } catch {}
+  return ensureWatchdog({ spawnWatchdog });
 }
-var WATCHDOG_GUARD_MS = 15000;
+var CHECK_LOG = process.env.NOMO_TEST_WATCHDOG_CHECK_LOG;
+var WATCHDOG_GUARD_MS = scaled(15000, timeScale());
 function guardWatchdog() {
   const timer = setInterval(() => {
     try {
@@ -6685,7 +6723,7 @@ var server = async (input) => {
     const directory = typeof input?.directory === "string" && input.directory.length > 0 ? input.directory : typeof input?.worktree === "string" ? input.worktree : undefined;
     const ctx = {
       config,
-      machine: config.machineName ?? hostname3().replace(/\.local$/, ""),
+      machine: config.machineName ?? hostname().replace(/\.local$/, ""),
       folder: folderIdentity(directory),
       origin: { hook_event_name: "opencode", ...directory ? { cwd: directory } : {}, ppid: process.ppid },
       state: newOcState(input?.controls !== undefined),

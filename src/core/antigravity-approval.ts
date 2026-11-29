@@ -40,6 +40,7 @@ import {
 } from "./antigravity";
 import { runPermissionHook, type PermissionHookDeps } from "./permission";
 import { CC_DIR, Config, loadConfig, SESSIONS_DIR } from "./shared";
+import { lowerOnlyMs } from "./test-seams";
 
 /** The plugin checkout this bundle runs from (`<root>/dist/antigravity-approve.mjs` → `<root>`). */
 export const ANTIGRAVITY_PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -82,8 +83,9 @@ export const ANTIGRAVITY_APPROVAL_MATCHER = `^(${Object.keys(CARD_TOOL).join("|"
  *  tool — is never reached: hold deadline (T−600 s) < the entry's print-fallback cap (T−300 s) < the
  *  shell wrapper's kill guard (T−120 s) < T. */
 export const ANTIGRAVITY_APPROVAL_TIMEOUT_S = 86_400;
-export const ANTIGRAVITY_HOLD_DEADLINE_MS = (ANTIGRAVITY_APPROVAL_TIMEOUT_S - 600) * 1000;
-export const ANTIGRAVITY_ENTRY_CAP_MS = (ANTIGRAVITY_APPROVAL_TIMEOUT_S - 300) * 1000;
+// NOMO_APPROVE_HOLD_DEADLINE_MS / NOMO_APPROVE_ENTRY_CAP_MS (test seams, test-seams.ts) can only lower these.
+export const ANTIGRAVITY_HOLD_DEADLINE_MS = lowerOnlyMs("NOMO_APPROVE_HOLD_DEADLINE_MS", (ANTIGRAVITY_APPROVAL_TIMEOUT_S - 600) * 1000);
+export const ANTIGRAVITY_ENTRY_CAP_MS = lowerOnlyMs("NOMO_APPROVE_ENTRY_CAP_MS", (ANTIGRAVITY_APPROVAL_TIMEOUT_S - 300) * 1000);
 
 const str = (v: unknown): string | undefined => (typeof v === "string" && v.length > 0 ? v : undefined);
 

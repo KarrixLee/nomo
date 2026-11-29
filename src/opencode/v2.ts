@@ -37,6 +37,7 @@
 import { accessSync, constants, readFileSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 import { CC_DIR, parseWatchdogPidfile, pidAlive, PLUGIN_VERSION, watchdogVersionOutranks } from "../core/shared";
+import { runtimeCandidates, scaled, timeScale } from "../core/test-seams";
 
 /** A SessionError (`{type, message}`) as a short, single-line reason for the sealed `outcomeReason`:
  *  the message (else the type), control characters folded to spaces, capped at 160 characters. */
@@ -341,7 +342,7 @@ export function ocWatchClients(o: {
       misses = n === 0 ? misses + 1 : 0;
       if (misses >= 2) { misses = 0; o.close(); }
     }).catch(() => { misses = 0; }).finally(() => { polling = false; }); // never throws into OpenCode
-  }, o.intervalMs ?? 10_000);
+  }, o.intervalMs ?? scaled(10_000, timeScale())); // NOMO_TIME_SCALE: test seam (test-seams.ts)
   (timer as { unref?: () => void }).unref?.();
   return () => clearInterval(timer);
 }
@@ -378,10 +379,11 @@ export function resolveRuntime(env: NodeJS.ProcessEnv = process.env, ccDir: stri
     for (const d of dirs) if (isExecutable(join(d, name))) return join(d, name);
   }
   const home = env.HOME ?? "";
-  for (const candidate of [
+  // NOMO_RUNTIME_CANDIDATES (test seam, test-seams.ts) replaces this list; unset, it is run.sh's.
+  for (const candidate of runtimeCandidates([
     ...(home ? [`${home}/.bun/bin/bun`] : []), "/opt/homebrew/bin/bun", "/usr/local/bin/bun",
     "/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node",
-  ]) if (isExecutable(candidate)) return candidate;
+  ], env)) if (isExecutable(candidate)) return candidate;
   return undefined;
 }
 

@@ -23,7 +23,7 @@
 
 import { readFile, realpath, unlink } from "node:fs/promises";
 import { appendFileSync, closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readFileSync, statSync, truncateSync } from "node:fs";
-import { homedir, hostname } from "node:os";
+import { homedir } from "node:os";
 import { basename, isAbsolute, relative, resolve } from "node:path";
 import { runHook, buildBlob, OpPlan } from "./hook";
 import {
@@ -38,7 +38,7 @@ import { b64url, Bytes, decryptBlob, deriveLanKey, encryptBlob } from "./crypto"
 // The ONE transcript classifier for "is Claude still parked on a user-blocking tool" — the watchdog's
 // dropped-PreToolUse backstop (adapter.ts) and this hold's local-answer watch must never drift apart.
 import { adapterFor, claudeTailPendingApproval, cursorHostInvocation, devinHostInvocation } from "./adapter";
-import { holdScale, scaled } from "./test-seams";
+import { holdScale, hostname, scaled } from "./test-seams"; // hostname: os.hostname(), or NOMO_TEST_HOSTNAME
 // The relay's timing/give-up rules, shared verbatim with the Codex relay (codex-remote-input.ts) that
 // polls the SAME route with the same credentials. See decision-poll.ts for what is deliberately NOT
 // shared — the first-contact POST ceiling, which each caller bounds by what IT blocks.

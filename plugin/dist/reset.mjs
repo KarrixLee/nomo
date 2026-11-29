@@ -8,7 +8,7 @@ import { basename as basename2, dirname as dirname3 } from "node:path";
 
 // src/core/activity.ts
 import { createHash as createHash2, randomUUID } from "node:crypto";
-import { copyFileSync, createReadStream, existsSync as existsSync2, mkdtempSync, readdirSync, readFileSync as readFileSync2, rmSync } from "node:fs";
+import { copyFileSync, createReadStream, existsSync as existsSync3, mkdtempSync, readdirSync, readFileSync as readFileSync2, rmSync } from "node:fs";
 import { readdir as readdir3, readFile as readFile2, realpath, stat as stat3 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname as dirname2, join as join2 } from "node:path";
@@ -341,6 +341,8 @@ async function sha256Hex(s) {
 }
 
 // src/core/test-seams.ts
+import { existsSync, writeFileSync } from "node:fs";
+import { hostname as osHostname } from "node:os";
 function envMs(name, fallback, env = process.env) {
   const raw = env[name];
   if (raw === undefined || raw.trim() === "")
@@ -359,6 +361,27 @@ function timeScale(env = process.env) {
 }
 function scaled(ms, factor) {
   return factor === 1 ? ms : Math.max(1, Math.round(ms * factor));
+}
+function lowerOnlyMs(name, fallback, env = process.env) {
+  return Math.min(envMs(name, fallback, env), fallback);
+}
+function platform(env = process.env) {
+  return env.NOMO_TEST_PLATFORM?.trim() || process.platform;
+}
+var HOSTNAME_OVERRIDE = process.env.NOMO_TEST_HOSTNAME?.trim();
+function hostname() {
+  return HOSTNAME_OVERRIDE || osHostname();
+}
+async function writeGate(file = process.env.NOMO_TEST_WRITE_GATE) {
+  if (!file)
+    return;
+  try {
+    writeFileSync(file, "");
+  } catch {
+    return;
+  }
+  for (const until = Date.now() + 1e4;existsSync(file) && Date.now() < until; )
+    await new Promise((r) => setTimeout(r, 20));
 }
 function disabledServices(env = process.env) {
   return new Set((env.NOMO_NO_SERVICES ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
@@ -398,7 +421,7 @@ function installTestClock(env = process.env, clock = Date) {
 
 // src/core/shared.ts
 import { access, chmod, open, readdir as readdir2, readFile, rename, stat as stat2, mkdir, unlink, writeFile } from "node:fs/promises";
-import { appendFileSync, existsSync, readFileSync, statSync, truncateSync } from "node:fs";
+import { appendFileSync, existsSync as existsSync2, readFileSync, statSync, truncateSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
@@ -661,7 +684,7 @@ var PENDING_STASH_PATH = `${CC_DIR}/${PENDING_STASH_FILE}`;
 var PAIR_HTML_FILE = "pair.html";
 var PAIR_HTML_PATH = `${CC_DIR}/${PAIR_HTML_FILE}`;
 var HERE = dirname(fileURLToPath(import.meta.url));
-var WATCHDOG_PATH = existsSync(`${HERE}/cc-watchdog.mjs`) ? `${HERE}/cc-watchdog.mjs` : `${HERE}/../entries/cc-watchdog.ts`;
+var WATCHDOG_PATH = existsSync2(`${HERE}/cc-watchdog.mjs`) ? `${HERE}/cc-watchdog.mjs` : `${HERE}/../entries/cc-watchdog.ts`;
 function codexHome() {
   const env = process.env.CODEX_HOME;
   return env && env.length > 0 ? env : `${process.env.HOME}/.codex`;
@@ -1884,7 +1907,7 @@ async function listFiles(dir, match) {
   }
 }
 async function openReadOnly(path) {
-  if (!existsSync2(path))
+  if (!existsSync3(path))
     return null;
   const isBun = typeof globalThis.Bun !== "undefined";
   const spec = isBun ? "bun:sqlite" : "node:sqlite";
@@ -1904,7 +1927,7 @@ async function openReadOnly(path) {
       }
     } };
   };
-  const wal = existsSync2(`${path}-wal`);
+  const wal = existsSync3(`${path}-wal`);
   for (const opt of wal ? ["mode=ro"] : ["mode=ro", "immutable=1"]) {
     try {
       return wrap(isBun ? new mod.Database(`file:${path}?${opt}`, { readonly: true }) : new mod.DatabaseSync(new URL(`file://${path}?${opt}`), { readOnly: true }));
@@ -1935,7 +1958,7 @@ function claudeRoots(env = process.env) {
       if (n.endsWith(".claude/projects"))
         dirs.push(`${agentMode}/${n}`);
   } catch {}
-  return [...new Set(dirs)].filter((d) => existsSync2(d));
+  return [...new Set(dirs)].filter((d) => existsSync3(d));
 }
 var defaultRoots = () => ({
   claude: claudeRoots(),
@@ -2028,7 +2051,7 @@ async function readCodex(home, cursor, sink, progress, seen, sinceMs, days) {
     for (const t of state.all("select id, rollout_path, created_at, tokens_used, model, source from threads where created_at >= ?", Math.floor(sinceMs / 1000))) {
       const p = String(t.rollout_path ?? "");
       const base = p.replace(/\.zst$/, "");
-      if (existsSync2(base) || hasZstd && existsSync2(`${base}.zst`))
+      if (existsSync3(base) || hasZstd && existsSync3(`${base}.zst`))
         continue;
       orphans.set(t.id, t);
       if (counted(t))
@@ -2254,6 +2277,7 @@ function terminalCommand(cmd, recordPath = SHORT_COMMAND_PATH) {
 // src/core/outbox.ts
 import { appendFileSync as appendFileSync2, statSync as statSync2 } from "node:fs";
 import { mkdir as mkdir2, readdir as readdir4, readFile as readFile3, unlink as unlink2 } from "node:fs/promises";
+var WRITE_GATE = process.env.NOMO_TEST_WRITE_GATE;
 var OUTBOX_FRAME_VERSION = 1;
 var OUTBOX_MAX_FILES = 200;
 var OUTBOX_MIN_HELPER_VERSION = "2.5.4";
@@ -2578,6 +2602,7 @@ async function sendHookFrame(config, envelope, meta, env = {}) {
         route = { ok: true };
       if (route.ok) {
         try {
+          await writeGate(WRITE_GATE);
           await writeOutboxFrame({ ...frame, writtenAt: clock() }, env);
           ensureDrainerAfterWrite(meta.helper, paths, env);
           return "queued";

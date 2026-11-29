@@ -22,7 +22,7 @@
 // this (inlined into each entry) to a .mjs.
 
 import { readdir, readFile, unlink } from "node:fs/promises";
-import { hostname } from "node:os";
+import { hostname } from "./test-seams"; // os.hostname(), or NOMO_TEST_HOSTNAME (test seam)
 import { basename } from "node:path";
 import { Bytes, decryptBlob, encryptBlob } from "./crypto";
 import {

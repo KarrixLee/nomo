@@ -32,7 +32,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { unlink } from "node:fs/promises";
-import { hostname } from "node:os";
+import { hostname } from "./test-seams"; // os.hostname(), or NOMO_TEST_HOSTNAME (test seam)
 import { devinAdapter, devinSessionMeta } from "./adapter";
 import { CURSOR_KEEPALIVE_MS, CURSOR_UNKNOWN_OWNER_PID } from "./cursor";
 import { buildEnvelope, INTERRUPT_STOP_REASON, OpPlan, trackSessionAt } from "./hook";

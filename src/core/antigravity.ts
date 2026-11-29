@@ -32,7 +32,7 @@
 // (file contents, commands) is never read.
 
 import { readdir } from "node:fs/promises";
-import { hostname } from "node:os";
+import { hostname } from "./test-seams"; // os.hostname(), or NOMO_TEST_HOSTNAME (test seam)
 import { basename } from "node:path";
 import { antigravityChatTitle, antigravityFirstPrompt, antigravityModel } from "./adapter";
 import {

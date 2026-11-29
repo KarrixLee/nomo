@@ -1,5 +1,16 @@
 import { describe, expect, test } from "bun:test";
-import { disabledServices, envMs, holdScale, installTestClock, procScopeRoot, scaled, scopeProcessTable, timeScale } from "./test-seams";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { hostname as osHostname, tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  disabledServices, envMs, holdScale, hostname, installTestClock, lowerOnlyMs, platform, procScopeRoot, runtimeCandidates, scaled,
+  scopeProcessTable, timeScale, writeGate,
+} from "./test-seams";
+import { RESEND_BACKOFF_MAX_MS, WAITING_HEARTBEAT_AFTER_MS } from "../entries/cc-watchdog";
+import { LAN_ANSWER_TTL_MS, LAN_HINT_REFRESH_MS } from "./lan-listener";
+import { LAN_FRAME_RETIRE_GRACE_MS } from "./lan-frames";
+import { ANTIGRAVITY_ENTRY_CAP_MS, ANTIGRAVITY_HOLD_DEADLINE_MS } from "./antigravity-approval";
+import { DEVIN_ENTRY_CAP_MS, DEVIN_HOLD_DEADLINE_MS } from "./devin-approval";
 import { ANTIGRAVITY_SETTLE_TICK_MS, IDLE_GRACE_MS, LAN_ANSWER_ECHO_DELAY_MS, POLL_MS } from "../entries/cc-watchdog";
 import { POLL_INTERVAL_MS, POLL_JITTER_MAX_MS, POST_RETRY_PAUSE_MS } from "./decision-poll";
 import { PRESENCE_CHECK_MS, PRESENCE_EVERY_MS, PRESENCE_MIN_GAP_MS } from "./presence";
@@ -70,6 +81,50 @@ describe("test seams are inert by default", () => {
     const parentOf = new Map([[10, 5], [5, 4242], [4242, 1], [11, 1], [12, 10]]);
     expect(scopeProcessTable(table, undefined, parentOf)).toBe(table);
     expect(scopeProcessTable(table, 4242, parentOf)).toBe("  10 ttys001 codex\n  12 ?? other");
+  });
+
+  test("the waits NOMO_TIME_SCALE now also covers keep their production values when unset", () => {
+    expect([LAN_ANSWER_TTL_MS, LAN_HINT_REFRESH_MS, LAN_FRAME_RETIRE_GRACE_MS]).toEqual([120_000, 300_000, 60_000]);
+    expect([RESEND_BACKOFF_MAX_MS, WAITING_HEARTBEAT_AFTER_MS]).toEqual([60_000, 5_000]);
+  });
+
+  test("approve hold deadline / entry cap keep production values unset, and a seam can only lower them", () => {
+    for (const v of ["NOMO_APPROVE_HOLD_DEADLINE_MS", "NOMO_APPROVE_ENTRY_CAP_MS"]) expect(process.env[v]).toBeUndefined();
+    expect([ANTIGRAVITY_HOLD_DEADLINE_MS, ANTIGRAVITY_ENTRY_CAP_MS]).toEqual([85_800_000, 86_100_000]);
+    expect([DEVIN_HOLD_DEADLINE_MS, DEVIN_ENTRY_CAP_MS]).toEqual([85_800_000, 86_100_000]);
+    expect(lowerOnlyMs("X", 100, {})).toBe(100);
+    expect(lowerOnlyMs("X", 100, { X: "999" })).toBe(100);
+    expect(lowerOnlyMs("X", 100, { X: "40" })).toBe(40);
+  });
+
+  test("platform, runtime candidates and hostname are the real ones unless set", () => {
+    for (const v of ["NOMO_TEST_PLATFORM", "NOMO_RUNTIME_CANDIDATES", "NOMO_TEST_HOSTNAME", "NOMO_TEST_WRITE_GATE", "NOMO_TEST_WATCHDOG_CHECK_LOG", "NOMO_TEST_NUMBERED_PROMPT"]) {
+      expect(process.env[v]).toBeUndefined();
+    }
+    expect(platform({})).toBe(process.platform);
+    expect(platform({ NOMO_TEST_PLATFORM: "" })).toBe(process.platform);
+    expect(platform({ NOMO_TEST_PLATFORM: "linux" })).toBe("linux");
+    const fixed = ["/a/bun", "/b/node"];
+    expect(runtimeCandidates(fixed, {})).toBe(fixed);
+    expect(runtimeCandidates(fixed, { NOMO_RUNTIME_CANDIDATES: " " })).toBe(fixed);
+    expect(runtimeCandidates(fixed, { NOMO_RUNTIME_CANDIDATES: "/x/bun::/y/node" })).toEqual(["/x/bun", "/y/node"]);
+    expect(hostname()).toBe(osHostname());
+  });
+
+  test("NOMO_TEST_WRITE_GATE unset does not pause; set, it waits while its file exists", async () => {
+    const t0 = Date.now();
+    await writeGate(undefined);
+    expect(Date.now() - t0).toBeLessThan(50);
+    const dir = mkdtempSync(join(tmpdir(), "gate-"));
+    const file = join(dir, "gate");
+    let open = true;
+    const waiting = writeGate(file).then(() => { open = false; });
+    await new Promise((r) => setTimeout(r, 60));
+    expect([existsSync(file), open]).toEqual([true, true]);
+    rmSync(file);
+    await waiting;
+    expect(open).toBe(false);
+    rmSync(dir, { recursive: true });
   });
 
   test("this process's real clock was not shifted by importing the engine", () => {

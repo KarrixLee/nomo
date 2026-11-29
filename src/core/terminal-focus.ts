@@ -29,6 +29,10 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { isRealTty, pidAncestors, pidCommand, testScopedProcessTable } from "./shared";
 import type { AgentKind, AgentKindWire, SessionRecord } from "./shared";
+import { platform } from "./test-seams";
+
+/** process.platform, or NOMO_TEST_PLATFORM (test seam, test-seams.ts). */
+const PLATFORM = platform();
 
 const execFileP = promisify(execFile);
 
@@ -518,7 +522,7 @@ async function focusHerdr(
  *  strategy. Never throws; every refusal is a typed {ok:false} result. */
 export async function focusTerminalForPid(pid: number, deps: FocusDeps = {}): Promise<FocusResult> {
   try {
-    if ((deps.platform ?? process.platform) !== "darwin") {
+    if ((deps.platform ?? PLATFORM) !== "darwin") {
       note(deps, { event: "terminal-focus", pid, result: "unsupported", why: "not-darwin" });
       return { ok: false, reason: "unsupported" };
     }
