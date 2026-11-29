@@ -1,6 +1,6 @@
 # Rust engine: plan for owner review (NOM-221)
 
-Status: plan only. No Rust has been written. Nothing here is decided until the owner approves section 10.
+Status: plan, plus the M0 spike (toolchain, `engine/` skeleton, a do-nothing `nomo`, the hook floor). Nothing here is decided until the owner approves section 10.
 Parent: NOM-218. Branch: `feat/2.5.4-rust-engine` (based on `feat/2.5.4-hook-outbox`).
 Companions: `docs/rust-parity-checklist.md` (1,232 jobs the engine does today; the release gate) and `docs/rust-engine-facts.md` (file formats, wire contract, constants and traps, collected for builders).
 
@@ -30,7 +30,7 @@ Two things stay as they are, because they cannot move:
 - A release now includes **three compiled files** (macOS universal, Linux x64, Linux arm64), about 10–14 MB in total, committed under `plugin/bin/`. They are built by CI, never by hand.
 - The macOS file must be **signed with a Developer ID certificate and notarised** by Apple. This needs the owner's Apple developer account once (certificate + an App Store Connect API key in CI secrets).
 - `bun build.ts` still exists, but only builds `dist/opencode.js` and the small forwarding files (section 4.2).
-- A Rust toolchain is needed to build. **None is installed on the owner's Mac today** (`cargo`, `rustc` not found). Installing it is step one of milestone M0 and is the owner's call.
+- A Rust toolchain is needed to build. Installed on the owner's Mac on 29 Nov (rustc 1.100.1 with both macOS targets, in `~/.cargo`, shell files untouched) and pinned in `rust-toolchain.toml` (M0).
 
 ### Measured today (owner's Mac, 29 Nov, M3 Max, macOS 27.0.1, Bun 1.4.4)
 
@@ -48,18 +48,46 @@ Two things stay as they are, because they cannot move:
 Two things to know about these numbers:
 
 - **The ticket's "54 MB" and today's "43 MB" are the same kind of number** (footprint, what Activity Monitor shows). RSS is 174 MB. RSS counts shared and compressed pages, so the plan tracks both, measured the same way before and after.
-- **`/usr/bin/true` costs 2.1 ms in this harness.** So "a 2–3 ms hook" means the Rust program itself adds about 1 ms. Through `run.sh` the honest expectation is **4–5 ms**, against 29–32 ms today. Getting under 3 ms end to end means the hook command line must start the binary directly, which is the re-trust alternative in Q1. Milestone M0 measures this with a ten-line Rust program before anything is built, so the target is set on evidence.
+- **`/usr/bin/true` costs 2.1 ms in this harness** (Python `subprocess`), and 1.0 ms in the Bun harness below. Compare rows only within one harness.
+
+### Measured in M0 (owner's Mac, 29 Nov, same machine, Bun harness)
+
+A do-nothing `nomo` (reads stdin to the end, exits 0; release profile of section 3.4) and the planned `run.sh` tail (section 4.1) in a scratch plugin root. `bun tools/bench-spike.ts --runs 40`: spawned and timed exactly like `bench-hook.ts` (hook JSON on stdin, wall time to exit), rows interleaved, 40 runs each, two full runs agreeing within 0.15 ms. Today's hook from `bun tools/bench-hook.ts --runs 40` in the same session.
+
+| What | p50 | p90 |
+| -- | -- | -- |
+| `/usr/bin/true` (floor: starting any process) | 1.0 ms | 1.1 ms |
+| `/bin/sh -c :` | 3.4 ms | 3.8 ms |
+| `bun -e ''` | 3.7 ms | 4.0 ms |
+| **(a) `nomo cc-status` direct** | **1.7 ms** | **1.9 ms** |
+| **(b) scratch `run.sh` `…/dist/cc-status.mjs` → `nomo`** | **5.4–5.6 ms** | **6.0–6.2 ms** |
+| (b′) same, with the bare entry name `cc-status` | 5.4–5.5 ms | 6.1–6.2 ms |
+| **(c) today's TypeScript hook through `run.sh`** (outbox on, relay 0 ms) | **31 ms** | **32 ms** |
+| Diagnostic: the tail alone, no hook-shim upkeep block | 4.9 ms | 5.4 ms |
+| Diagnostic: `/bin/dash -c :` | 1.1 ms | 1.2 ms |
+| Diagnostic: (b) run by `/bin/dash` instead of `/bin/sh` | 2.8 ms | 3.1 ms |
+
+Compiled sizes (release profile, nothing linked but `std`): arm64 **286 KB**, x86_64 **280 KB**, universal (`lipo`) **581 KB**. These are the floor; the real engine's size is measured in M2 and M11.
+
+What the numbers say:
+
+- **The Rust program costs 0.7 ms over the process floor.** Target "within 1 ms of `/usr/bin/true`" holds with room for the real work.
+- **(b) is above 5 ms, and the reason is `/bin/sh` itself, not the tail or the binary.** On macOS `/bin/sh` is a small launcher that re-executes `/var/select/sh`, which is bash: two `exec`s and a bash start, 3.4 ms. `dash` does the same job in 1.1 ms. The hook-shim upkeep block adds about 0.5 ms, the `exec` into `nomo` about 1.7 ms. Today's TypeScript hook pays the same 3.4 ms inside its 31 ms.
+- `run.sh` cannot pick a faster shell for itself: its `#!/bin/sh` line (and Devin's explicit `/bin/sh run.sh`) has already started bash before the first line runs, and `/bin/dash` is not on every Linux. The only ways under 3 ms end to end are a hook command line that starts the binary directly (Q1 option B, a Codex re-trust) or a `#!/bin/dash` line on macOS only, which needs a per-platform `run.sh`. Neither is worth it for 2.7 ms against today's 31 ms; the revised targets below keep Q1 option A.
 
 ### Targets
 
 | What | Today | Target | Stretch |
 | -- | -- | -- | -- |
-| Status hook through `run.sh`, p50 | 29–32 ms | **≤ 6 ms** | ≤ 4 ms |
-| Rust program alone (no `run.sh`), p50 | n/a | **≤ 3 ms** (within 1 ms of `/usr/bin/true`) | |
+| Status hook through `run.sh`, p50 | 29–32 ms (31 ms in M0) | **≤ 7 ms** (revised in M0, was ≤ 6 ms) | ≤ 6 ms |
+| Status hook through `run.sh`, p90 | 33 ms (32 ms in M0) | **≤ 9 ms** (revised in M0, was ≤ 8 ms) | |
+| Rust program alone (no `run.sh`), p50 | n/a (spike: 1.7 ms) | **≤ 3 ms** (within 1 ms of `/usr/bin/true`) | |
 | Helper footprint after 4 h | 43 MB | **≤ 12 MB** | ≤ 8 MB |
 | Helper RSS after 4 h | 174 MB | **≤ 25 MB** | ≤ 15 MB |
 | Helper idle CPU | 0.0% | 0.0% | |
-| Size of each compiled file | n/a | ≤ 5 MB per architecture | ≤ 3.5 MB |
+| Size of each compiled file | n/a (spike: 0.29 MB) | ≤ 5 MB per architecture | ≤ 3.5 MB |
+
+**Why the hook target moved (M0).** The do-nothing binary through the new `run.sh` tail is already 5.4–5.6 ms p50 and 6.0–6.2 ms p90, because macOS `/bin/sh` (bash behind a launcher) costs 3.4 ms before `run.sh`'s first line. The old ≤ 6 ms target left about 0.5 ms for the real work (read config, seal, write the record and the outbox file, check the helper's pidfile), which is too tight to be a pass/fail line. ≤ 7 ms p50 / ≤ 9 ms p90 leaves about 1.5 ms for that work and is still 4–5 times faster than today. The Rust-alone target is unchanged.
 
 ### Risks, in one line each (detail in section 9)
 
@@ -67,7 +95,7 @@ Two things to know about these numbers:
 2. The sealed data must stay readable by the phone, byte for byte in places (key order, base64 flavour, integer formatting).
 3. During an update, old TypeScript hooks and the new Rust helper run side by side. They must recognise each other or they evict each other in a loop.
 4. macOS may show new permission prompts (Local Network, Automation, firewall) because the program asking is now `nomo`, not `bun`.
-5. Compiled files in git grow the repository by about 5–6 MB per release.
+5. Compiled files in git grow the repository by about 5–6 MB per release. Codex `git` marketplaces clone the full history on add and on every upgrade (M0), so they pay it; Claude Code clones depth 1 and does not.
 
 ### Effort by phase (rough)
 
@@ -382,7 +410,14 @@ Every host receives exactly the committed tree: Claude and Codex copy `./plugin`
 - A CI check on every branch other than `release/*` and `main` fails if `plugin/bin/nomo-*` is in a diff, so a 4 MB file never slips into a feature commit.
 - `nomo-ai` and `status-cmd` report a missing or non-executable binary plainly.
 
-Cost: about 10–14 MB per release in the working tree and about 5–6 MB per release in git history (binaries compress to roughly half and do not delta). At 30 releases a year that is about 170 MB a year. The `~/.nomo` clone is shallow, so installer users never pay it; marketplace clones may. This is Q2.
+Cost: about 10–14 MB per release in the working tree and about 5–6 MB per release in git history (binaries compress to roughly half and do not delta). At 30 releases a year that is about 170 MB a year. This is Q2.
+
+Who pays the history, measured in M0 (29 Nov):
+
+- **Claude Code: depth 1.** Every GitHub marketplace in `~/.claude/plugins/marketplaces/` and every git plugin source in `~/.claude/plugins/cache/temp_git_*` on the owner's Mac is a shallow, single-branch clone (`.git/shallow` present, `rev-list --count` = 1), including marketplaces updated many times. Only the current tree is downloaded, so history never costs a Claude user anything.
+- **Codex (codex-cli 0.172.0), `git` marketplace: full history, every time.** Observed with `GIT_TRACE` in a throwaway `CODEX_HOME`: `codex plugin marketplace add KarrixLee/nomo` runs a plain `git clone <url>` (no depth, no filter, all branches and tags), and `codex plugin marketplace upgrade` runs a fresh `git clone -- <url>` again. Today that is 569 commits, an 8.5 MiB pack. Every binary ever committed on any branch or tag is downloaded on each add and each upgrade, forever.
+- **Codex with `--sparse`: history blobs are never downloaded.** `codex plugin marketplace add KarrixLee/nomo --sparse .agents --sparse plugin` runs `git clone --filter=blob:none --no-checkout` plus a sparse checkout: a 1.95 MiB pack today, and old binaries are not fetched. (Not yet checked: that `codex plugin add` installs correctly from a sparse marketplace.)
+- **Codex `local` marketplace** (the common case per `README.md`, pointing at `~/.nomo`) and the **installer route** (`~/.nomo`, `git clone --depth 1`): depth 1, no history cost.
 
 Rejected: downloading the binary on first run from GitHub Releases. It adds a network dependency and a second trust story to a plugin whose README promises "the only network peer is the relay"; it fails on offline or firewalled machines (the owner's rule: no machine needs a fallback); and the first hooks after an update would be lost while it downloads.
 
@@ -631,8 +666,8 @@ All numbers are taken the same way before (TypeScript, section 1) and after, on 
 
 | Metric | Method | Pass |
 | -- | -- | -- |
-| Hook time through `run.sh` | `tools/bench-hook.ts` (already sandboxed), extended with `NOMO_ENGINE`; 40 runs per row; rows: outbox on, kill switch on with relay at 0 / 300 / 2,500 ms | p50 ≤ 6 ms, p90 ≤ 8 ms with the outbox on |
-| Binary alone | same script calling `plugin/bin/nomo-darwin cc-status` directly, and `/usr/bin/true` as the floor in the same run | within 1 ms of the floor |
+| Hook time through `run.sh` | `tools/bench-hook.ts` (already sandboxed), extended with `NOMO_ENGINE`; 40 runs per row; rows: outbox on, kill switch on with relay at 0 / 300 / 2,500 ms | p50 ≤ 7 ms, p90 ≤ 9 ms with the outbox on (revised in M0; the do-nothing floor is 5.4–5.6 / 6.0–6.2 ms) |
+| Binary alone | same script calling `plugin/bin/nomo-darwin cc-status` directly, and `/usr/bin/true` as the floor in the same run (`tools/bench-spike.ts` does this today) | within 1 ms of the floor (spike: 0.7 ms) |
 | Hold start-up | time from process start to the `POST /v1/cc/decision` reaching the fake relay | ≤ 10 ms |
 | Helper footprint | `top -l 1 -pid <pid> -stats mem` at start, 10 min, 4 h, 24 h | ≤ 12 MB at 4 h; no growth from 4 h to 24 h beyond 1 MB |
 | Helper RSS | `ps -o rss= -p <pid>` at the same times | ≤ 25 MB at 4 h |
@@ -642,7 +677,7 @@ All numbers are taken the same way before (TypeScript, section 1) and after, on 
 | File size | `ls -l plugin/bin` | ≤ 5 MB per architecture |
 | Activity scan | wall time of a full rescan of the owner's data with an empty cursor | not slower than today |
 
-M0 measures a do-nothing Rust binary through `run.sh` first. If that alone is above 5 ms, the hook target is revised before any building starts and the owner is told.
+M0 measured a do-nothing Rust binary through `run.sh` first: 5.4–5.6 ms p50, above 5 ms, so the hook target was revised to p50 ≤ 7 ms / p90 ≤ 9 ms (section 1, "Why the hook target moved").
 
 ---
 
@@ -657,6 +692,7 @@ Order: M0 → M1 → M2 → (M3, M4, M5 in parallel) → (M6, M7, M8 in parallel
 - **Scope:** owner answers section 10. Install Rust (`rustup`, stable, pinned in `rust-toolchain.toml`) with both macOS targets. A ten-line `nomo` that reads stdin and exits; the new `run.sh` tail; time it with `bench-hook.ts`. One signing and notarisation dry run of that binary. Check how Claude and Codex clone a marketplace (full or shallow) to size Q2.
 - **Files:** `engine/` skeleton, `rust-toolchain.toml`, `tools/sign-macos.sh`, a throwaway `run.sh` copy in a scratch directory.
 - **Done when:** hook floor measured and written into this document; a notarised test binary runs on the owner's Mac with no prompt; decisions recorded in NOM-221.
+- **Status (29 Nov):** toolchain pinned; `engine/` skeleton with every module of section 3.2 as an empty file; spike `nomo` built; hook floor measured (section 1, "Measured in M0") and the target revised; marketplace clone depth checked (section 4.4). `tools/sign-macos.sh` is written and checked as far as an ad-hoc signature (it correctly stops at the Developer ID check); the notarised run waits for the owner's certificate and API key, so it may move to M11.
 
 ### M1. Behaviour suite, vectors and ledger, all against TypeScript
 
@@ -772,13 +808,13 @@ Each has a recommendation. Q1–Q4 block M0; the rest can be answered by the mil
 Recommendation: **A.** No Codex re-trust, no installer or skill changes, the smallest possible switch-over. The forwarding files are needed either way. Open a follow-up to tidy the lines at the next unavoidable re-trust.
 
 **Q2. Commit the compiled files in the plugin repository?** (section 4.4)
-Recommendation: **yes, at release only, built by CI.** It is how `dist/` already works, needs no network, and is transparent. Revisit with a distribution-only repository if clone size becomes a complaint. M0 checks whether hosts clone shallow.
+Recommendation: **yes, at release only, built by CI.** It is how `dist/` already works, needs no network, and is transparent. M0 found Claude Code clones depth 1 (no history cost) but a Codex `git` marketplace clones the full history on add and on every upgrade, so those users pay about 5–6 MB more per release, for good. Cheapest mitigation: make the documented Codex `git` install use `--sparse .agents --sparse plugin` (a blobless clone that never fetches old binaries; confirm in M11 that the plugin installs from it). If that does not hold, move the binaries to a distribution-only repository whose history is reset each release.
 
 **Q3. Which release?**
 Recommendation: **not 2.5.4.** Ship 2.5.4 with the token fixes and the outbox (TypeScript). The Rust engine is its own release about a month later, and M1 (the suite) can land in 2.5.4's line straight away. Pick the version number per `feedback_plugin_version_matches_app`.
 
 **Q4. Install the Rust toolchain on the owner's Mac, and provide the Apple signing material?**
-Recommendation: **yes to both.** `rustup` (user-level, no sudo) with `aarch64-apple-darwin` and `x86_64-apple-darwin`; a Developer ID Application certificate and an App Store Connect API key as protected CI secrets. If the owner prefers not to put the certificate in CI, the alternative is `tools/sign-macos.sh` run locally at release.
+Toolchain: done 29 Nov. Signing material: still needed (what exactly is in the header of `tools/sign-macos.sh`). Recommendation: **yes to both.** `rustup` (user-level, no sudo) with `aarch64-apple-darwin` and `x86_64-apple-darwin`; a Developer ID Application certificate and an App Store Connect API key as protected CI secrets. If the owner prefers not to put the certificate in CI, the alternative is `tools/sign-macos.sh` run locally at release.
 
 **Q5. OpenCode: bridge (section 3.9) or keep its TypeScript core?**
 Recommendation: **bridge.** Keeping the core means the TypeScript engine is not deleted and every crypto and hold rule lives twice. Decide before M10.
