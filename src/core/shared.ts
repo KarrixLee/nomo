@@ -462,7 +462,7 @@ export function recordFullTextIsComplete(value: string): boolean {
 
 /** What a full-text upload is a copy OF. Rides in the clear body (so the blind worker can key the
  *  record) AND inside the sealed plaintext (so the phone can check them against what it asked for). */
-export type FullTextKind = "plan" | "permission-detail";
+export type FullTextKind = "plan" | "permission-detail" | "permission-questions";
 
 /** The event/decision POSTs' 2 s idiom, widened for a payload that is up to ~350 KB of base64 rather
  *  than a ~3 KB frame. It never delays anything the user is waiting on: the upload rides in PARALLEL
@@ -516,6 +516,36 @@ export async function postFullText(
     await applyTierFromResponse(res);
   } catch (e) {
     trace?.({ event: "full-text", what, chars: content.length, status: 0, error: (e as { name?: string })?.name ?? "Error" });
+  }
+}
+
+/** What a full text is bound to — the labels the phone ASKED for. */
+export interface FullTextExpect { sessionId: string; what: FullTextKind; requestId?: string }
+
+/** THE VERIFY HELPER the phone mirrors (ClaudeCodeSessionsClient.fetchFullText; vectors in
+ *  full-text-vectors.json). Opens a parked full-text blob under the pairing key and returns
+ *  `{content, complete}` ONLY when the plaintext's own labels are exactly the ones asked for:
+ *  `sessionId` and `what` equal, and `requestId` equal — absent on both sides for a `plan` (no hold),
+ *  and REQUIRED for both permission kinds (a pull that names no hold, or a body that names none or
+ *  another, is refused: no lenient branch). Anything else — wrong key, tampered bytes, another
+ *  session's / field's / hold's text, a non-string or blank `content`, a `requestId: null` on a plan
+ *  (null is not absent) — is null, which every caller reads as "keep the inline preview". `complete`
+ *  counts only as the JSON boolean true: missing or non-boolean ("yes", 1) opens as complete:false,
+ *  never a rejection (the text is still the bound text; only the "whole" claim is withheld). Never throws. */
+export async function openFullText(
+  e2eKey: Bytes, blob: string, expect: FullTextExpect,
+): Promise<{ content: string; complete: boolean } | null> {
+  try {
+    const needsHold = expect.what !== "plan";
+    if (needsHold && !(typeof expect.requestId === "string" && expect.requestId.length > 0)) return null;
+    const p = await decryptBlob(e2eKey, blob) as Record<string, unknown> | null;
+    if (typeof p !== "object" || p === null) return null;
+    if (p.sessionId !== expect.sessionId || p.what !== expect.what) return null;
+    if (needsHold ? p.requestId !== expect.requestId : p.requestId !== undefined) return null;
+    if (typeof p.content !== "string" || p.content.trim().length === 0) return null;
+    return { content: p.content, complete: p.complete === true };
+  } catch {
+    return null;
   }
 }
 
@@ -1377,6 +1407,16 @@ export interface SessionRecord {
    *  holds, and the courier's per-session ts order stays the order the hooks fired in. Written with the
    *  record (atomically, before the outbox file), so there is no separate counter to corrupt. */
   lastEnvTs?: number;
+  /** APPENDED LAST (NOM-239). The UNCUT AskUserQuestion / request_user_input question set, as the JSON
+   *  string the `permission-questions` pull serves — present ONLY when the decision card's
+   *  `permissionQuestions` had to be cut (the blob then carries `permissionQuestionsTruncated`). Patched
+   *  by stampPermissionDetailFullAt with `permissionDetailFull`, same lifetime: the next ordinary hook
+   *  rewrite drops it. */
+  permissionQuestionsFull?: string;
+  /** APPENDED LAST (NOM-239). The hold (`permissionRequestId`) the two permission full copies above
+   *  belong to. The LAN `read` reply echoes it, so the phone checks the binding on LAN exactly as it does
+   *  on the sealed worker copy. Present only while one of them is. */
+  permissionFullRequestId?: string;
 }
 
 /** The plaintext a pending-pairing flush needs to POST the pairing session the instant the shared key
@@ -2161,22 +2201,42 @@ export async function readRecord(sessionId: string, sessionsDir: string = SESSIO
  *  a failed tee costs the phone the truncated copy it would have had anyway. */
 export async function stampPermissionDetailFullAt(
   sessionsDir: string, sessionId: string, permissionDetailFull: string | undefined,
+  permissionQuestionsFull?: string, requestId?: string,
 ): Promise<void> {
   try {
     const record = await readRecord(sessionId, sessionsDir);
     if (!record) return;
-    if (record.permissionDetailFull === permissionDetailFull) return; // nothing would change
-    await atomicWrite(`${sessionsDir}/${sessionId}.json`, JSON.stringify({ ...record, permissionDetailFull }), 0o600);
+    const patch = permissionFullPatch(permissionDetailFull, permissionQuestionsFull, requestId);
+    if (!permissionFullChanged(record, patch)) return; // nothing would change
+    await atomicWrite(`${sessionsDir}/${sessionId}.json`, JSON.stringify({ ...record, ...patch }), 0o600);
   } catch {
     // Bookkeeping is best-effort, exactly like trackSession's own write.
   }
 }
 
+/** The three record keys one hold's full copies own. `undefined` drops a key on stringify, which is
+ *  how a hold with nothing cut clears an earlier hold's copies; the request id rides only beside a copy. */
+export function permissionFullPatch(
+  permissionDetailFull: string | undefined, permissionQuestionsFull: string | undefined, requestId: string | undefined,
+): Pick<SessionRecord, "permissionDetailFull" | "permissionQuestionsFull" | "permissionFullRequestId"> {
+  const any = permissionDetailFull !== undefined || permissionQuestionsFull !== undefined;
+  return { permissionDetailFull, permissionQuestionsFull, permissionFullRequestId: any ? requestId : undefined };
+}
+
+/** Would writing `patch` change the record? The permission hook's no-IO fast path and the stamp share it. */
+export function permissionFullChanged(
+  record: Partial<SessionRecord>, patch: ReturnType<typeof permissionFullPatch>,
+): boolean {
+  return record.permissionDetailFull !== patch.permissionDetailFull
+    || record.permissionQuestionsFull !== patch.permissionQuestionsFull
+    || record.permissionFullRequestId !== patch.permissionFullRequestId;
+}
+
 /** Production wrapper for the fixed on-disk sessions root (tests inject a temp dir). */
 export async function stampPermissionDetailFull(
-  sessionId: string, permissionDetailFull: string | undefined,
+  sessionId: string, permissionDetailFull: string | undefined, permissionQuestionsFull?: string, requestId?: string,
 ): Promise<void> {
-  return stampPermissionDetailFullAt(SESSIONS_DIR, sessionId, permissionDetailFull);
+  return stampPermissionDetailFullAt(SESSIONS_DIR, sessionId, permissionDetailFull, permissionQuestionsFull, requestId);
 }
 
 // ---- the remote-approval HOLD marker (the LAN channel's decision-pending guard) ------------------

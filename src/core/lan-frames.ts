@@ -163,6 +163,8 @@ export interface LanFramesSlice {
 export interface LanFullRead {
   content: string;
   complete: boolean;
+  /** NOM-239: the hold a permission copy belongs to (always present for both permission kinds). */
+  requestId?: string;
 }
 
 /** A frame's content — everything except the counter stamp. Built with a FIXED key order so
@@ -928,9 +930,16 @@ export function createLanFrameStore(deps: LanFrameStoreDeps = {}): LanFrameStore
         if (pairingId === undefined || record.pairingId !== pairingId) return null;
         if (typeof record.ts !== "number" || !Number.isFinite(record.ts)) return null;
         if (now() - record.ts > LAN_FRAME_SESSION_STALE_MS) return null; // expired, like every other read of this store
-        const content = what === "plan" ? record.planFull : record.permissionDetailFull;
+        const content = what === "plan" ? record.planFull
+          : what === "permission-detail" ? record.permissionDetailFull : record.permissionQuestionsFull;
         if (typeof content !== "string" || content.length === 0) return null;
-        return { content, complete: recordFullTextIsComplete(content) };
+        if (what === "plan") return { content, complete: recordFullTextIsComplete(content) };
+        // NOM-239: a permission copy belongs to ONE hold, and the reply names it so the phone can check
+        // it against the request id its decision bar seals — the LAN twin of the sealed worker copy's
+        // binding. A copy with no hold on record (an older plugin's tee) is not served: no lenient branch.
+        const requestId = record.permissionFullRequestId;
+        if (typeof requestId !== "string" || requestId.length === 0) return null;
+        return { content, complete: recordFullTextIsComplete(content), requestId };
       } catch {
         return null; // a read is best-effort; the phone falls back to the truncated blob copy
       }

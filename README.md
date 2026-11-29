@@ -196,6 +196,14 @@ overwrite (a whole-file write onto an existing file) the plugin reads that file 
 UTF-8 text file up to 2 MiB, never a device, FIFO or directory — so the diff also carries the current
 file's changed lines.
 
+**Long text.** A plan, command, diff or question set too long for one sealed card keeps a shortened
+copy in the card, and the whole text is sealed with the same pairing key and parked at `/v1/cc/full`
+(or read over the local network when the phone is on it). The relay sees only the session id, which
+kind of text it is (`plan`, `permission-detail`, `permission-questions`) and roughly how long it is.
+Inside the seal the text names its session, its kind and the approval request it belongs to, and the
+phone refuses a copy whose names don't match the card it is showing, so the relay can't swap one
+card's text for another's. A free pairing uploads none of it.
+
 **Daily activity summary — counts only, sealed.** While paired, the watchdog reads your agents' local
 history read-only — Claude Code transcripts (`~/.claude/projects`, and Claude Desktop's agent-mode
 `.claude/projects` folders, found without following links and at most three folders deep), Codex rollouts and its
