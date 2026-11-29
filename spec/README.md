@@ -190,8 +190,15 @@ one place they are defined, also listed in the main README):
 | `NOMO_POLL_MS`, `NOMO_IDLE_GRACE_MS` | multi-sweep and idle-exit cases |
 | `NOMO_NO_SERVICES=lan,bridge,activity,presence` | a helper with only what the case needs |
 | `NOMO_HOLD_POLL_MS=100` | any hold that polls (the 3 s poll, 4 s re-ask, 1 s POST pause and jitter scale together) |
-| `NOMO_TIME_SCALE=0.01` | presence, activity ticks, LAN answer echo, Antigravity settle tick, Codex reconnect back-off |
+| `NOMO_TIME_SCALE=0.01` | presence, activity ticks, LAN answer echo / TTL / frame grace / hint refresh, Antigravity settle tick, Codex reconnect back-off and daemon cooldown, resend back-off cap, waiting-beat clock, the OpenCode plugin's trust window / idle guard / window watcher |
 | `NOMO_CODEX_REQUIREMENTS_PATH` | the prompt-user gate's `requirements.toml` |
+| `NOMO_TEST_PLATFORM=linux` | terminal focus on a non-macOS machine (BS-AD-24) |
+| `NOMO_RUNTIME_CANDIDATES=/nope` | run.sh's / the OpenCode plugin's fixed runtime paths (a missing path = none), to reach the cache and the login-shell probe (BS-AG-04…08, -322) |
+| `NOMO_TEST_NUMBERED_PROMPT=1` | the installer's numbered fallback prompt (BS-AG-72) |
+| `NOMO_APPROVE_HOLD_DEADLINE_MS`, `NOMO_APPROVE_ENTRY_CAP_MS` | an Antigravity / Devin approval hold that ends unanswered (BS-AG-204, -268) |
+| `NOMO_TEST_WATCHDOG_CHECK_LOG=<file>` | count the OpenCode plugin's full helper checks (BS-AG-323) |
+| `NOMO_TEST_HOSTNAME=<name>` | the machine-name fallback (BS-AG-329) |
+| `NOMO_TEST_WRITE_GATE=<file>` | a hook waits between helper-confirm and its frame write while `<file>` exists (BS-TR-10) |
 | `NOMO_TEST_NOW_MS` | a process clock that starts elsewhere (prefer back-dated fixture files) |
 | `NOMO_TEST_PROC_ROOT` | set by the harness (the sandbox's `spec-sandbox` pid): process-table scans see only this sandbox. Never set it in a case |
 

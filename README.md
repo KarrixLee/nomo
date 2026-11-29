@@ -733,10 +733,18 @@ unless set, and no real install sets them:
 | `NOMO_NO_SERVICES=lan,bridge,activity,presence` | start the helper without the named services |
 | `NOMO_TEST_NOW_MS=<ms>` | the process clock starts at `<ms>` and then advances normally |
 | `NOMO_HOLD_POLL_MS=<ms>` | an approval hold's decision poll (default 3000); its jitter, re-ask delay and POST retry pause scale with it |
-| `NOMO_TIME_SCALE=<0..1>` | multiplies the helper's background intervals: presence, activity ticks, the LAN answer echo, the Antigravity settle tick, Codex reconnect back-off (default 1) |
+| `NOMO_TIME_SCALE=<0..1>` | multiplies background waits (default 1): presence, activity ticks, the LAN answer echo, TTL, frame grace and hint refresh, the Antigravity settle tick, Codex reconnect back-off and daemon cooldown, the resend back-off cap, the waiting-beat clock, and the OpenCode plugin's trust window, idle guard and window watcher. The full list is in `src/core/test-seams.ts` |
 | `NOMO_CODEX_REQUIREMENTS_PATH=<path>` | the Codex `requirements.toml` the approval gate reads (default `/etc/codex/requirements.toml`) |
+| `NOMO_TEST_PLATFORM=<platform>` | terminal focus treats the machine as `<platform>` |
+| `NOMO_RUNTIME_CANDIDATES=<a:b:…>` | the fixed runtime paths `run.sh` and the OpenCode plugin try after `PATH` |
+| `NOMO_TEST_NUMBERED_PROMPT=1` | the installer uses its numbered fallback prompt instead of the arrow picker |
+| `NOMO_APPROVE_HOLD_DEADLINE_MS`, `NOMO_APPROVE_ENTRY_CAP_MS` | lower the Antigravity / Devin approval hold's deadline and entry cap |
+| `NOMO_TEST_WATCHDOG_CHECK_LOG=<file>` | the OpenCode plugin logs each full helper check to `<file>` |
+| `NOMO_TEST_HOSTNAME=<name>` | the hostname used when `config.json` has no machine name |
+| `NOMO_TEST_WRITE_GATE=<file>` | a hook pauses between confirming the helper and writing its outbox frame while `<file>` exists |
+| `NOMO_TEST_PROC_ROOT=<pid>` | process-table scans (Codex discovery and locate, herdr clients) see only descendants of `<pid>` |
 
-The scaling switches only shorten waits; request timeouts and age limits (24 h, 30 min, 6 h) never change.
+The scaling switches only shorten waits; request timeouts and age limits (24 h, 30 min, 6 h, the 2 s POST timeout) never change.
 
 ### Building the plugin bundle
 
