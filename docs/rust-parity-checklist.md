@@ -269,7 +269,7 @@ These jobs do not exist in TypeScript. They come from the design in the plan and
 | NEW-14 | `base/procs`: for every live process, the argv string equals `ps -o args= -p <pid>`; parent, tty, start time (±1 s) and cwd equal `ps`/`lsof`. | 3.8 | Rust test `procs_matches_ps` (macOS, Linux) | ☐ |
 | NEW-15 | A panic anywhere writes one trace line and exits 0 with empty stdout. | 3.4 | BS-NEW-14 | ☐ |
 | NEW-16 | The status hook's outbox path opens no socket and starts no child process. | 3.2 | BS-NEW-15 (fake relay sees nothing; `dtruss`/`strace` spot check in M3) | ☐ |
-| NEW-17 | `nomo opencode-bridge`: every request and event in the plan's table; bridge exit is survived (restart once, holds fail open); the record's `pid` is the OpenCode server's. | 3.9 | BS-NEW-16…22 | ☐ |
+| NEW-17 | `nomo opencode-bridge`: every request and event in the plan's table; bridge exit is survived (restart once, holds fail open); the record's `pid` is the OpenCode server's. | 3.9 | DEFERRED (M10: needs the bridge's JSON-lines framing spec, a plugin-driver harness and a recorded TS run; the bridge only exists in Rust) BS-NEW-16…22 | ☐ |
 | NEW-18 | `dist/opencode.js` imports nothing from the deleted engine: no sealing, no relay requests, no record writes of its own. | 3.9 | build check in M10 | ☐ |
 | NEW-19 | macOS binary is universal, Developer ID signed with hardened runtime, notarised; Linux binaries are static; `SHA256SUMS` matches. | 4.3–4.5 | release workflow checks | ☐ |
 | NEW-20 | `status-cmd` shows which engine binary ran and its version; a missing binary is reported in plain words. | M11 | BS-NEW-23 | ☐ |

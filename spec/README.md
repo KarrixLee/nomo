@@ -296,7 +296,7 @@ passes a few minutes (options: a `.spec.ts` suffix with its own script, or a CI-
 `bun spec/gen-vectors.ts` writes `vectors/<family>.json` from the TypeScript functions; `--check` fails on
 drift, and `vectors/vectors.test.ts` runs that check in the suite. File shape:
 `{family, source, note?, rows: [{name, input, expected}]}`. Byte-exact outputs (sealed JSON, envelope text)
-are stored as strings. Families so far: `blob-seal`, `plan-op`, `envelope`. Add one by adding an entry to
+are stored as strings. Families so far: `blob-seal`, `plan-op`, `envelope`, `record-roundtrip`, and `truncate-utf16`, whose expected values are hand-written (planned difference D1: what Rust must do, not what TypeScript does) and only checked by the generator. Add one by adding an entry to
 `FAMILIES` in `gen-vectors.ts` with deterministic inputs (fixed keys, IVs, clocks; cwds that do not exist).
 
 ## Test ledger
