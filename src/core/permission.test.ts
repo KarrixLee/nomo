@@ -539,6 +539,67 @@ const baseDeps = (over: Record<string, unknown>) => ({
   ...over,
 });
 
+describe("runPermissionHook — a signal never yields a decision (NOM-235)", () => {
+  const decisionPosts = (calls: Array<{ url: string; method: string }>) => calls.filter((c) => c.method === "POST" && c.url.endsWith("/v1/cc/decision"));
+  const resolves = (calls: Array<{ url: string }>) => calls.filter((c) => c.url.endsWith("/v1/cc/decision/resolve"));
+
+  test("signalled before the card POST: no card goes up, nothing to withdraw, nothing printed", async () => {
+    const emitted: string[] = [];
+    const events: Array<Record<string, unknown>> = [];
+    const { fn, calls } = scriptFetch(true, [{ status: "answered", answerBlob: "never-read" }]);
+    await runPermissionHook(baseDeps({
+      fetchFn: fn, emit: (l: string) => emitted.push(l), trace: (e: object) => events.push(e as Record<string, unknown>),
+      signalled: () => true,
+    }) as never);
+    expect(decisionPosts(calls)).toEqual([]);
+    expect(resolves(calls)).toEqual([]);
+    expect(emitted).toEqual([]);
+    expect(events.find((e) => e.event === "exit")).toEqual({ event: "exit", reason: "abandoned", seq: 0 });
+  });
+
+  test("signalled between the two POST attempts: the retry is not sent, and the first one's card is withdrawn", async () => {
+    let signalled = false;
+    const emitted: string[] = [];
+    const calls: string[] = [];
+    const fetchFn = (async (url: string, init?: { method?: string }) => {
+      calls.push(`${init?.method ?? "GET"} ${url}`);
+      if (url.endsWith("/v1/cc/decision")) { signalled = true; throw new Error("network"); } // a fast failure: one retry is due
+      return new Response("{}");
+    }) as unknown as typeof fetch;
+    await runPermissionHook(baseDeps({ fetchFn, emit: (l: string) => emitted.push(l), signalled: () => signalled }) as never);
+    expect(calls.filter((c) => c === `POST ${CONFIG.url}/v1/cc/decision`)).toHaveLength(1);
+    expect(calls).toContain(`POST ${CONFIG.url}/v1/cc/decision/resolve`);
+    expect(emitted).toEqual([]);
+  });
+
+  test("a poll answer that comes back after the signal is not printed; the card is withdrawn", async () => {
+    let signalled = false;
+    const emitted: string[] = [];
+    const answerBlob = await encryptBlob(KEY, { requestId: "req-fixed", decision: "allow" });
+    const worker = scriptFetch(true, [{ status: "answered", answerBlob }]);
+    const fetchFn = (async (url: string, init?: RequestInit) => {
+      const res = await worker.fn(url, init);
+      if (url.includes("/v1/cc/decision/req-fixed")) signalled = true; // arrived while this poll was in flight
+      return res;
+    }) as unknown as typeof fetch;
+    await runPermissionHook(baseDeps({ fetchFn, emit: (l: string) => emitted.push(l), signalled: () => signalled }) as never);
+    expect(emitted).toEqual([]);
+    expect(resolves(worker.calls)).toHaveLength(1);
+  });
+
+  test("a phone Stop that is read as the signal arrives prints no deny", async () => {
+    let signalled = false;
+    const emitted: string[] = [];
+    const { fn, calls } = scriptFetch(true, [{ status: "pending" }]);
+    await runPermissionHook(baseDeps({
+      fetchFn: fn, emit: (l: string) => emitted.push(l), signalled: () => signalled,
+      stopRequested: async () => { signalled = true; return true; },
+    }) as never);
+    expect(emitted).toEqual([]);
+    expect(resolves(calls)).toHaveLength(1);
+  });
+});
+
 describe("runPermissionHook — hold state machine", () => {
   // 2.5.0 free pairing: a free pairing never holds for the phone. The prompt falls through to the
   // agent's own terminal dialog at once (no decision line), and the delegate tracks it locally.
@@ -3140,6 +3201,33 @@ describe("runPermissionHook — LAN loopback answer poll", () => {
     expect(lanCalls).toBe(1);                     // …and the poller retires after ONE delivery
     expect(events.some((e) => e.event === "answered" && e.src === "lan")).toBe(true);
     expect(sleeps.every((ms) => ms === 3_000)).toBe(true); // the worker cadence itself is untouched
+  });
+
+  test("a LAN answer that lands as a signal arrives is not printed; the card is withdrawn (NOM-235)", async () => {
+    const store = createLanAnswerStore();
+    const statePath = await listenerFor(store);
+    store.put("req-fixed", await encryptBlob(KEY, { requestId: "req-fixed", decision: "allow" }), Date.now());
+    let signalled = false;
+    const emitted: string[] = [];
+    const events: Array<Record<string, unknown>> = [];
+    const worker = scriptFetch(true, [{ status: "pending" }]);
+    await runPermissionHook(baseDeps({
+      fetchFn: worker.fn,
+      emit: (l: string) => emitted.push(l),
+      sleep: (ms: number) => new Promise<void>((r) => { setTimeout(r, Math.min(ms, 200)); }),
+      trace: (e: object) => events.push(e as Record<string, unknown>),
+      now: () => Date.now(),
+      lanStatePath: statePath,
+      // The answer is on its way back over loopback when the signal arrives.
+      lanFetchFn: (async (url: string, init: RequestInit) => { const res = await fetch(url, init); signalled = true; return res; }) as unknown as typeof fetch,
+      lanSleep: (ms: number) => new Promise<void>((r) => { setTimeout(r, Math.min(ms, 2)); }),
+      lanIntervalMs: 2,
+      signalled: () => signalled,
+    }) as never);
+    expect(emitted).toEqual([]);
+    expect(worker.calls.some((c) => c.url.endsWith("/v1/cc/decision/resolve"))).toBe(true);
+    expect(events.some((e) => e.event === "answered")).toBe(false);
+    expect(events.some((e) => e.event === "exit" && e.reason === "abandoned")).toBe(true);
   });
 
   // NOM-47 / field report R3 (session a51208e8, 2026-08-02). The split-brain backstop makes a worker

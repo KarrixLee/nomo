@@ -100,7 +100,9 @@ function stateFilePaths(dir) {
     sendFail: `${dir}/last-send-fail`,
     goneStrikes: `${dir}/gone-strikes`,
     noHold: `${dir}/no-hold`,
-    freeMode: `${dir}/free-mode`
+    freeMode: `${dir}/free-mode`,
+    outboxDir: `${dir}/outbox`,
+    lockDir: `${dir}/outbox-locks`
   };
 }
 var LIVE_STATE = stateFilePaths(CC_DIR);
@@ -2802,8 +2804,8 @@ function stateHoldLive(hold, holdPidAlive, now) {
 }
 
 // src/core/outbox.ts
-import { appendFileSync as appendFileSync2, statSync as statSync3 } from "node:fs";
-import { mkdir as mkdir2, readdir as readdir4, readFile as readFile5, unlink as unlink3 } from "node:fs/promises";
+import { closeSync, constants as fsConstants, fstatSync, openSync, writeSync } from "node:fs";
+import { lstat, mkdir as mkdir2, open as open2, readdir as readdir4, readFile as readFile5, unlink as unlink3 } from "node:fs/promises";
 var OUTBOX_FRAME_VERSION = 1;
 var OUTBOX_MAX_FILES = 200;
 var OUTBOX_MIN_HELPER_VERSION = "2.5.4";
@@ -2822,8 +2824,6 @@ function outboxPaths(env = {}) {
     ...state,
     dir,
     sessionsDir: env.sessionsDir ?? state.sessionsDir,
-    outboxDir: `${dir}/outbox`,
-    lockDir: `${dir}/outbox-locks`,
     killSwitch: `${dir}/no-outbox`,
     fallbacks: `${dir}/outbox-fallbacks`,
     stuckMarker: `${dir}/outbox-stuck`
@@ -2832,8 +2832,53 @@ function outboxPaths(env = {}) {
 function traceFor(env, paths) {
   return env.trace ?? ((event) => traceSession(event, paths.trace));
 }
+var NO_FOLLOW = (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+async function readFileNoFollow(path, maxBytes) {
+  const fh = await open2(path, fsConstants.O_RDONLY | NO_FOLLOW);
+  try {
+    const st = await fh.stat();
+    if (!st.isFile())
+      throw new Error("not a regular file");
+    const buf = Buffer.alloc(Math.min(st.size, maxBytes));
+    let n = 0;
+    while (n < buf.length) {
+      const { bytesRead } = await fh.read(buf, n, buf.length - n, n);
+      if (bytesRead === 0)
+        break;
+      n += bytesRead;
+    }
+    return buf.toString("utf8", 0, n);
+  } finally {
+    await fh.close().catch(() => {});
+  }
+}
+async function outboxDirProblem(env = {}) {
+  const paths = outboxPaths(env);
+  const uid = env.uid ?? process.getuid?.();
+  const check = async (name, path, mayBeAbsent) => {
+    try {
+      const st = await lstat(path);
+      if (st.isSymbolicLink())
+        return `${name}:link`;
+      if (!st.isDirectory())
+        return `${name}:not-dir`;
+      return uid !== undefined && st.uid !== uid ? `${name}:owner` : undefined;
+    } catch (e) {
+      return mayBeAbsent && e?.code === "ENOENT" ? undefined : `${name}:unreadable`;
+    }
+  };
+  const found = await Promise.all([check("state", paths.dir, false), check("outbox", paths.outboxDir, true), check("locks", paths.lockDir, true)]);
+  return found.find((p) => p !== undefined);
+}
 var OPS = new Set(["start", "update", "done", "end"]);
-function parseOutboxFrame(raw) {
+var OUTBOX_FRAME_MAX_BYTES = 64 * 1024;
+var BODY_KEYS = new Set(["v", "sessionId", "op", "prio", "ts", "blob", "startedAt", "attentionKind"]);
+var VERSION_RE = /^[\w.+-]{1,64}$/;
+var finite2 = (x) => typeof x === "number" && Number.isFinite(x);
+var shortString = (x) => typeof x === "string" && x.length > 0 && x.length <= 64;
+function checkOutboxFrame(raw) {
+  if (Buffer.byteLength(raw) > OUTBOX_FRAME_MAX_BYTES)
+    return "malformed";
   let f;
   try {
     f = JSON.parse(raw);
@@ -2844,17 +2889,28 @@ function parseOutboxFrame(raw) {
     return null;
   const body = f.body;
   if (typeof f.sessionId !== "string" || f.sessionId.length === 0)
-    return null;
+    return "malformed";
   if (typeof f.op !== "string" || !OPS.has(f.op) || f.prio !== 0 && f.prio !== 1)
-    return null;
-  if (typeof f.pairingId !== "string" || typeof f.writtenAt !== "number" || !Number.isFinite(f.writtenAt))
-    return null;
-  if (typeof body !== "object" || body === null || body.sessionId !== f.sessionId || body.op !== f.op)
-    return null;
-  if (typeof body.ts !== "number" || !Number.isFinite(body.ts))
-    return null;
+    return "malformed";
+  if (typeof f.pairingId !== "string" || !finite2(f.writtenAt))
+    return "malformed";
+  if (typeof f.version !== "string" || !VERSION_RE.test(f.version) || !shortString(f.agent) || typeof f.event !== "string" || f.event.length > 64)
+    return "malformed";
+  if (typeof body !== "object" || body === null || Array.isArray(body) || body.sessionId !== f.sessionId || body.op !== f.op)
+    return "malformed";
+  if (Object.keys(body).some((k) => !BODY_KEYS.has(k)) || !finite2(body.v) || !finite2(body.ts))
+    return "malformed";
+  if (body.prio !== undefined && body.prio !== 0 && body.prio !== 1 || body.blob !== undefined && typeof body.blob !== "string")
+    return "malformed";
+  if (body.startedAt !== undefined && !finite2(body.startedAt) || body.attentionKind !== undefined && !shortString(body.attentionKind))
+    return "malformed";
   return f;
 }
+function parseOutboxFrame(raw) {
+  const checked = checkOutboxFrame(raw);
+  return typeof checked === "object" ? checked : null;
+}
+var readOutboxFrameText = (path) => readFileNoFollow(path, OUTBOX_FRAME_MAX_BYTES + 1);
 function parseOutboxName(name) {
   const m = OUTBOX_NAME.exec(name);
   return m ? { writtenAt: Number(m[1]), held: m[4] !== undefined } : null;
@@ -3039,7 +3095,7 @@ async function outboxRoute(helper, env = {}) {
       continue;
     files++;
     if (!parsed.held && now - parsed.writtenAt > OUTBOX_STUCK_MS) {
-      if (!parseOutboxFrame(await readFile5(`${paths.outboxDir}/${name}`, "utf8").catch(() => "")))
+      if (!parseOutboxFrame(await readOutboxFrameText(`${paths.outboxDir}/${name}`).catch(() => "")))
         continue;
       stuckCount++;
       if (oldestStuck === undefined || parsed.writtenAt < oldestStuck)
@@ -3065,14 +3121,19 @@ async function traceStuckOnce(oldest, stuck, files, now, paths, trace) {
 }
 function noteFallback(reason, env = {}) {
   const paths = outboxPaths(env);
+  let fd;
   try {
-    try {
-      if (statSync3(paths.fallbacks).size >= FALLBACK_LOG_MAX_BYTES)
-        return;
-    } catch {}
-    appendFileSync2(paths.fallbacks, `${reason}
-`, { mode: 384 });
-  } catch {}
+    fd = openSync(paths.fallbacks, fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | NO_FOLLOW, 384);
+    const st = fstatSync(fd);
+    if (st.isFile() && st.size < FALLBACK_LOG_MAX_BYTES)
+      writeSync(fd, `${reason}
+`);
+  } catch {} finally {
+    if (fd !== undefined)
+      try {
+        closeSync(fd);
+      } catch {}
+  }
 }
 async function sessionFrameFiles(sessionId, env = {}) {
   const paths = outboxPaths(env);
@@ -3086,7 +3147,7 @@ async function sessionFrameFiles(sessionId, env = {}) {
   for (const name of names) {
     if (!parseOutboxName(name))
       continue;
-    const frame = parseOutboxFrame(await readFile5(`${paths.outboxDir}/${name}`, "utf8").catch(() => ""));
+    const frame = parseOutboxFrame(await readOutboxFrameText(`${paths.outboxDir}/${name}`).catch(() => ""));
     if (frame?.sessionId === sessionId)
       mine.push(name);
   }
@@ -3108,7 +3169,7 @@ async function sendHookFrame(config, envelope, meta, env = {}) {
       writtenAt: clock(),
       body: envelope
     };
-    if (!await isFreeMode(clock(), paths.freeMode)) {
+    if (!await isFreeMode(clock(), paths.freeMode) && await outboxDirProblem(env) === undefined) {
       let route = await outboxRoute(meta.helper, env);
       if (!route.ok && meta.queueBehindSession && (await sessionFrameFiles(frame.sessionId, env)).length > 0)
         route = { ok: true };
@@ -3804,11 +3865,11 @@ async function runHook(agent) {
 }
 
 // src/opencode/approvals.ts
-import { appendFileSync as appendFileSync4, statSync as statSync5, truncateSync as truncateSync3 } from "node:fs";
+import { appendFileSync as appendFileSync3, statSync as statSync4, truncateSync as truncateSync3 } from "node:fs";
 
 // src/core/permission.ts
 import { readFile as readFile7, realpath, unlink as unlink5 } from "node:fs/promises";
-import { appendFileSync as appendFileSync3, closeSync, constants as fsConstants, fstatSync, openSync, readFileSync as readFileSync2, statSync as statSync4, truncateSync as truncateSync2 } from "node:fs";
+import { appendFileSync as appendFileSync2, closeSync as closeSync2, constants as fsConstants2, fstatSync as fstatSync2, openSync as openSync2, readFileSync as readFileSync2, statSync as statSync3, truncateSync as truncateSync2 } from "node:fs";
 import { homedir, hostname as hostname2 } from "node:os";
 import { basename as basename4, isAbsolute as isAbsolute4, relative, resolve as resolve3 } from "node:path";
 
@@ -4259,7 +4320,7 @@ function parseErrorPosition(e) {
 }
 function appendTrace(path, event) {
   try {
-    appendFileSync3(path, `${JSON.stringify({ ts: Date.now(), pid: process.pid, ...event })}
+    appendFileSync2(path, `${JSON.stringify({ ts: Date.now(), pid: process.pid, ...event })}
 `, { mode: 384 });
   } catch {}
 }
@@ -4269,7 +4330,7 @@ function rotateTraceOnce(path) {
     return;
   traceRotated = true;
   try {
-    if (statSync4(path).size > TRACE_MAX_BYTES)
+    if (statSync3(path).size > TRACE_MAX_BYTES)
       truncateSync2(path, 0);
   } catch {}
 }
@@ -4565,11 +4626,11 @@ var OVERWRITE_DIFF_MAX_BYTES = 2 << 20;
 function readOverwrittenText(path) {
   let fd;
   try {
-    const st = statSync4(path);
+    const st = statSync3(path);
     if (!st.isFile() || st.size > OVERWRITE_DIFF_MAX_BYTES)
       return;
-    fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
-    const fst = fstatSync(fd);
+    fd = openSync2(path, fsConstants2.O_RDONLY | fsConstants2.O_NONBLOCK);
+    const fst = fstatSync2(fd);
     if (!fst.isFile() || fst.size > OVERWRITE_DIFF_MAX_BYTES)
       return;
     const bytes = readFileSync2(fd);
@@ -4582,7 +4643,7 @@ function readOverwrittenText(path) {
   } finally {
     if (fd !== undefined)
       try {
-        closeSync(fd);
+        closeSync2(fd);
       } catch {}
   }
 }
@@ -5085,6 +5146,7 @@ async function readStdin2() {
 async function runPermissionHook(deps = {}, agent = "claude") {
   const noHoldPath = deps.noHoldPath ?? NO_HOLD_PATH;
   const trace = deps.trace ?? defaultTrace();
+  const signalledNow = deps.signalled ?? (() => signalled);
   let loopback;
   let heldSessionId;
   let settleAsWorking = false;
@@ -5196,11 +5258,19 @@ async function runPermissionHook(deps = {}, agent = "claude") {
     const pcHeaders = { "x-cc-pairing": config.pairingId, "x-cc-auth": config.pcSecret, "x-cc-version": PLUGIN_VERSION };
     const sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     let lastPostTs = 0;
+    const withdrawCard = () => fetchFn(`${config.url}/v1/cc/decision/resolve`, {
+      method: "POST",
+      headers: { ...pcHeaders, "content-type": "application/json" },
+      body: JSON.stringify({ requestId }),
+      signal: AbortSignal.timeout(3000)
+    }).then(() => {}, () => {});
     const postDecision = async (round, maxAttempts) => {
       let hold = false;
       let posted = false;
       let reason;
       for (let attempt = 1;attempt <= maxAttempts; attempt += 1) {
+        if (signalledNow())
+          return { posted, hold, reason, signalled: true };
         const ts = Math.max((deps.now ?? Date.now)(), lastPostTs + 1);
         lastPostTs = ts;
         try {
@@ -5251,6 +5321,11 @@ async function runPermissionHook(deps = {}, agent = "claude") {
       }
       return { posted, hold, reason };
     };
+    const exitOnSignal = async () => {
+      trace({ event: "exit", reason: "abandoned", seq: 0 });
+      if (lastPostTs > 0)
+        await withdrawCard();
+    };
     const clock = deps.now ?? Date.now;
     const pollBudget = createPollBudget();
     const pollDecision = async (seq) => {
@@ -5293,8 +5368,14 @@ async function runPermissionHook(deps = {}, agent = "claude") {
         await (deps.settleHoldRecordFn ?? defaultSettleHoldRecord())(sessionId, await stalledPatch(at));
       } catch {}
     };
-    let { posted, hold, reason: holdReason } = await postDecision(1, POST_MAX_ATTEMPTS);
+    const first = await postDecision(1, POST_MAX_ATTEMPTS);
+    let { posted, hold } = first;
+    let holdReason = first.reason;
     await fullUpload;
+    if (first.signalled) {
+      await exitOnSignal();
+      return;
+    }
     if (!posted) {
       const probe = await pollDecision(0);
       const live = probe.data?.status === "pending" || probe.data?.status === "answered";
@@ -5318,6 +5399,10 @@ async function runPermissionHook(deps = {}, agent = "claude") {
       trace({ event: "hold-retry-wait", delayMs: HOLD_RETRY_DELAY_MS });
       await sleep(HOLD_RETRY_DELAY_MS);
       const retry = await postDecision(2, 1);
+      if (retry.signalled) {
+        await exitOnSignal();
+        return;
+      }
       if (!retry.posted) {
         await markAttentionStalled();
         trace({ event: "exit", reason: "hold-false", stalled: true });
@@ -5355,11 +5440,21 @@ async function runPermissionHook(deps = {}, agent = "claude") {
     };
     const jitter = deps.jitter ?? (() => Math.floor(Math.random() * POLL_JITTER_MAX_MS));
     const interval = deps.pollIntervalMs ?? POLL_INTERVAL_MS;
-    const emit = deps.emit ?? ((line) => process.stdout.write(`${line}
+    const writeLine = deps.emit ?? ((line) => process.stdout.write(`${line}
 `));
+    const emit = (line) => {
+      if (!signalledNow())
+        writeLine(line);
+    };
     const answeredAtTheMac = localAnswerProbe(agent, toolName, transcriptPath, deps.readTailFn ?? readSuffix);
     const applyAnswerBlob = async (answerBlob, src) => {
       const answer = await decryptBlob(config.e2eKey, answerBlob);
+      if (signalledNow()) {
+        settleAsWorking = true;
+        trace({ event: "exit", reason: "abandoned", src });
+        await withdrawCard();
+        return "done";
+      }
       const match = answer.requestId === requestId;
       const outcome = match ? emitDecision(agent, answer, toolName, toolInput, suggestions, emit, trace) : "released";
       if (outcome === "emitted")
@@ -5385,12 +5480,6 @@ async function runPermissionHook(deps = {}, agent = "claude") {
     let unknownBlob;
     let unknownReads = 0;
     let seq = 0;
-    const withdrawCard = () => fetchFn(`${config.url}/v1/cc/decision/resolve`, {
-      method: "POST",
-      headers: { ...pcHeaders, "content-type": "application/json" },
-      body: JSON.stringify({ requestId }),
-      signal: AbortSignal.timeout(3000)
-    }).then(() => {}, () => {});
     for (;; ) {
       seq += 1;
       if (deps.deadlineAt !== undefined && clock() >= deps.deadlineAt) {
@@ -5404,7 +5493,7 @@ async function runPermissionHook(deps = {}, agent = "claude") {
         trace({ event: "exit", reason: "local-answer", resolveSent: true });
         return;
       }
-      if (signalled || deps.abandoned?.()) {
+      if (signalledNow() || deps.abandoned?.()) {
         settleAsWorking = true;
         trace({ event: "exit", reason: "abandoned", seq });
         await withdrawCard();
@@ -5460,7 +5549,7 @@ async function runPermissionHook(deps = {}, agent = "claude") {
       }
       const lanBlob = await loopback.wait(Promise.race([sleep(interval + jitter()), new Promise((r) => {
         wakeHold = r;
-        if (signalled)
+        if (signalledNow())
           r();
       })]));
       if (lanBlob !== undefined) {
@@ -5645,11 +5734,11 @@ function ocTrace(event) {
     if (!rotated) {
       rotated = true;
       try {
-        if (statSync5(TRACE_PATH).size > TRACE_MAX_BYTES2)
+        if (statSync4(TRACE_PATH).size > TRACE_MAX_BYTES2)
           truncateSync3(TRACE_PATH, 0);
       } catch {}
     }
-    appendFileSync4(TRACE_PATH, `${JSON.stringify({ ts: Date.now(), pid: process.pid, ...event, agent: "opencode" })}
+    appendFileSync3(TRACE_PATH, `${JSON.stringify({ ts: Date.now(), pid: process.pid, ...event, agent: "opencode" })}
 `, { mode: 384 });
   } catch {}
 }

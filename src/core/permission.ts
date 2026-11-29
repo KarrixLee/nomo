@@ -1967,6 +1967,9 @@ export interface PermissionHookDeps {
    *  card and exits with NO decision line. Absent = never (the other agents' hooks die with their parent).
    *  A catchable signal takes the same exit for every agent, without this seam (see defaultTrace). */
   abandoned?: () => boolean;
+  /** Has a catchable signal arrived (SIGTERM/SIGINT/SIGHUP)? Test seam only: production reads the flag
+   *  defaultTrace's handler sets. */
+  signalled?: () => boolean;
 }
 
 async function readStdin(): Promise<string> {
@@ -1988,6 +1991,9 @@ export async function runPermissionHook(
 ): Promise<void> {
   const noHoldPath = deps.noHoldPath ?? NO_HOLD_PATH;
   const trace = deps.trace ?? defaultTrace();
+  /** THE INVARIANT (NOM-234/235): a signal never yields a decision. After one, no card is posted, no
+   *  answer is applied, nothing reaches stdout; a card already up is withdrawn. */
+  const signalledNow = deps.signalled ?? ((): boolean => signalled);
   /** The hold's LAN loopback poller, once a hold is granted. Function-scoped ONLY so the `finally` below
    *  can stop its detached ticker no matter which of the loop's many exits fired. */
   let loopback: LoopbackAnswerPoller | undefined;
@@ -2268,13 +2274,21 @@ export async function runPermissionHook(
     // session's first prompt from the island auto-add race — could never succeed. `lastPostTs + 1` also
     // covers a coarse/frozen clock, where two reads inside the retry window can return the same ms.
     let lastPostTs = 0;
+    // Retire THIS hold's worker record (never "the session's active one" — a newer hold has its own
+    // requestId). Best-effort: 3 s cap, errors swallowed, so no exit can hang or throw on it.
+    const withdrawCard = () => fetchFn(`${config.url}/v1/cc/decision/resolve`, {
+      method: "POST", headers: { ...pcHeaders, "content-type": "application/json" },
+      body: JSON.stringify({ requestId }), signal: AbortSignal.timeout(3_000),
+    }).then(() => {}, () => {});
+    /** `signalled`: a signal arrived before this attempt, so no card was POSTed by it (see signalledNow). */
     const postDecision = async (
       round: number, maxAttempts: number,
-    ): Promise<{ posted: boolean; hold: boolean; reason?: string }> => {
+    ): Promise<{ posted: boolean; hold: boolean; reason?: string; signalled?: true }> => {
       let hold = false;
       let posted = false;
       let reason: string | undefined;
       for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        if (signalledNow()) return { posted, hold, reason, signalled: true };
         const ts = Math.max((deps.now ?? Date.now)(), lastPostTs + 1);
         lastPostTs = ts;
         try {
@@ -2315,6 +2329,12 @@ export async function runPermissionHook(
         }
       }
       return { posted, hold, reason };
+    };
+    /** A signal stopped this hook before its hold began: nothing is printed, and a card one of our POSTs
+     *  may have put up (any attempt so far — a timed-out POST can still have landed) is withdrawn. */
+    const exitOnSignal = async (): Promise<void> => {
+      trace({ event: "exit", reason: "abandoned", seq: 0 });
+      if (lastPostTs > 0) await withdrawCard();
     };
 
     // The wall clock this hold measures its own round trips with. Wall, not monotonic, because `deps.now`
@@ -2404,11 +2424,14 @@ export async function runPermissionHook(
       } catch { /* best-effort, exactly like every other settle */ }
     };
 
-    let { posted, hold, reason: holdReason } = await postDecision(1, POST_MAX_ATTEMPTS);
+    const first = await postDecision(1, POST_MAX_ATTEMPTS);
+    let { posted, hold } = first;
+    let holdReason = first.reason;
     // Settle the full-text upload started above. It has been in flight for the whole POST, so this is
     // almost always already resolved; it exists so a hook that exits immediately (hold:false) cannot kill
     // the request mid-upload. postFullText never rejects, so there is nothing to catch.
     await fullUpload;
+    if (first.signalled) { await exitOnSignal(); return; }
     if (!posted) {
       // Both POSTs failed at the TRANSPORT layer — but a client-side timeout says nothing about whether
       // the request LANDED. If the first one did, the worker is holding a real record and the phone is
@@ -2448,6 +2471,7 @@ export async function runPermissionHook(
       trace({ event: "hold-retry-wait", delayMs: HOLD_RETRY_DELAY_MS });
       await sleep(HOLD_RETRY_DELAY_MS);
       const retry = await postDecision(2, 1);
+      if (retry.signalled) { await exitOnSignal(); return; } // signalled during the wait: no second card
       if (!retry.posted) {
         // The re-ask failed at TRANSPORT → fall open. Round 1 already succeeded, which means the worker
         // stored and pushed the fallback attention frame — the phone IS showing a yellow row — and the
@@ -2541,7 +2565,9 @@ export async function runPermissionHook(
     // tolerated (keep polling). A decrypt failure or requestId mismatch exits silently (fail open).
     const jitter = deps.jitter ?? (() => Math.floor(Math.random() * POLL_JITTER_MAX_MS));
     const interval = deps.pollIntervalMs ?? POLL_INTERVAL_MS;
-    const emit = deps.emit ?? ((line: string) => process.stdout.write(`${line}\n`));
+    const writeLine = deps.emit ?? ((line: string) => process.stdout.write(`${line}\n`));
+    // The one way a decision reaches stdout, so the invariant holds on every path that prints one.
+    const emit = (line: string): void => { if (!signalledNow()) writeLine(line); };
     // …and the FOURTH way a hold ends: the user answered it at the Mac. See localAnswerProbe.
     const answeredAtTheMac = localAnswerProbe(agent, toolName, transcriptPath, deps.readTailFn ?? readSuffix);
 
@@ -2554,6 +2580,15 @@ export async function runPermissionHook(
     const applyAnswerBlob = async (answerBlob: string, src: "worker" | "lan"): Promise<"done" | "keep-polling"> => {
       const answer = (await decryptBlob(config.e2eKey, answerBlob)) as
         { requestId?: unknown; decision?: unknown; message?: unknown; answers?: unknown; mode?: unknown; other?: unknown; notes?: unknown };
+      // A signal that arrived while this answer was on its way (a poll in flight, the LAN loopback, the
+      // decrypt above) wins: it is the abandoned exit, not a decision. Checked after the last await, so
+      // nothing can slip in between this and the emit.
+      if (signalledNow()) {
+        settleAsWorking = true;
+        trace({ event: "exit", reason: "abandoned", src });
+        await withdrawCard();
+        return "done";
+      }
       const match = answer.requestId === requestId;
       // A matched, KNOWN decision either emits one line ("emitted") or deliberately emits nothing and
       // lets the hold go ("released" — THE RELEASE RULE); both are DONE. A requestId MISMATCH is a
@@ -2592,12 +2627,6 @@ export async function runPermissionHook(
     let unknownBlob: string | undefined;
     let unknownReads = 0;
     let seq = 0;
-    // Retire THIS hold's worker record (never "the session's active one" — a newer hold has its own
-    // requestId). Best-effort: 3 s cap, errors swallowed, so no exit can hang or throw on it.
-    const withdrawCard = () => fetchFn(`${config.url}/v1/cc/decision/resolve`, {
-      method: "POST", headers: { ...pcHeaders, "content-type": "application/json" },
-      body: JSON.stringify({ requestId }), signal: AbortSignal.timeout(3_000),
-    }).then(() => {}, () => {});
     for (;;) {
       seq += 1;
       if (deps.deadlineAt !== undefined && clock() >= deps.deadlineAt) {
@@ -2619,7 +2648,7 @@ export async function runPermissionHook(
       }
       // ABANDONED: the agent gave up on this hook, or a signal arrived (defaultTrace). Nobody will read
       // a decision — withdraw the card and exit silent.
-      if (signalled || deps.abandoned?.()) {
+      if (signalledNow() || deps.abandoned?.()) {
         // Settled as WORKING (the `finally`): the tool call was cancelled, not necessarily the turn.
         settleAsWorking = true;
         trace({ event: "exit", reason: "abandoned", seq });
@@ -2705,7 +2734,7 @@ export async function runPermissionHook(
       // THE WORKER CADENCE IS THIS LINE, UNCHANGED: `sleep(interval + jitter())` is still what paces the
       // loop. The race only lets a LAN-delivered answer cut the wait SHORT — it can never extend it, and
       // the loopback ticker runs on its own stack, so a wedged listener cannot delay the next poll.
-      const lanBlob = await loopback.wait(Promise.race([sleep(interval + jitter()), new Promise<void>((r) => { wakeHold = r; if (signalled) r(); })]));
+      const lanBlob = await loopback.wait(Promise.race([sleep(interval + jitter()), new Promise<void>((r) => { wakeHold = r; if (signalledNow()) r(); })]));
       if (lanBlob !== undefined) {
         // Same code path as a worker-delivered answer, by construction. An unrecognized verb here does
         // NOT keep the LAN channel open (the poller retires itself after one delivery): the worker poll

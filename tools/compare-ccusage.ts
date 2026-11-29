@@ -8,7 +8,7 @@ import { scanAll, defaultRoots, emptyState, localDate, type Cursor } from "../sr
 const days = Number(process.argv[2] ?? 30);
 const state = emptyState();
 const cursor: Cursor = {};
-await scanAll(state, cursor, defaultRoots(), Date.now());
+await scanAll(state, cursor, await defaultRoots(), Date.now());
 
 const tz = state.tz;
 const end = localDate(Date.now() - 86_400_000, tz); // yesterday: today is still moving

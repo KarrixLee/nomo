@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 import { createProcessHygiene, isolatedTestEnv } from "../test/process-hygiene";
+import { encryptBlob } from "./crypto";
 
 const { spawnTestProcess } = createProcessHygiene();
 const DIST = join(import.meta.dir, "../../plugin/dist");
@@ -73,4 +74,73 @@ describe("SIGTERM mid-hold withdraws the card, then exits 0 with no phone decisi
       }
     }, 20_000);
   }
+});
+
+// THE INVARIANT (NOM-235 L2): a signal never yields a decision — not a card posted after it, not an answer
+// that was already on its way when it arrived. Real cc-permission bundle, fake worker, temp HOME.
+describe("a signal never yields a decision", () => {
+  async function sandbox(handle: (req: Request, path: string, body: Record<string, unknown>) => Promise<Response>) {
+    const home = await realpath(await mkdtemp(join(tmpdir(), "nomo-hold-signal-race-")));
+    tmps.push(home);
+    const calls: string[] = [];
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+      const path = new URL(req.url).pathname;
+      calls.push(`${req.method} ${path}`);
+      const body = req.method === "POST" ? await req.json().catch(() => ({})) as Record<string, unknown> : {};
+      return handle(req, path, body);
+    } });
+    const cc = join(home, ".config", "cc-status");
+    await mkdir(join(cc, "sessions"), { recursive: true });
+    await writeFile(join(cc, "config.json"), JSON.stringify({
+      url: `http://127.0.0.1:${server.port}`, pairingId: "p", pcSecret: "s", e2eKeyB64: Buffer.from(KEY).toString("base64url"),
+    }), { mode: 0o600 });
+    // A record younger than a minute: a hold:false answer is re-asked once (the hold-retry wait).
+    await writeFile(join(cc, "sessions", `${SID}.json`), JSON.stringify({
+      op: "update", prio: 0, lastEvent: "working", ts: Date.now(), agent: "claude", pid: 1, sentDone: false,
+    }), { mode: 0o600 });
+    const proc = spawnTestProcess({
+      cmd: [process.execPath, join(DIST, "cc-permission.mjs")],
+      env: isolatedTestEnv(home), stdin: new Blob([JSON.stringify(claudeLike)]), stdout: "pipe", stderr: "pipe",
+    });
+    return { proc, calls, stop: () => server.stop(true) };
+  }
+
+  test("signalled during the hold-retry wait: no second card is posted, nothing is printed", async () => {
+    let signal = (): void => {};
+    const box = await sandbox(async (_req, path) => {
+      if (path === "/v1/cc/decision") { signal(); return Response.json({ hold: false }); } // round 1 lands, then the signal
+      return Response.json({ ok: true });
+    });
+    signal = () => { setTimeout(() => box.proc.kill("SIGTERM"), 50); signal = () => {}; };
+    try {
+      const stdout = await new Response(box.proc.stdout).text();
+      expect(await box.proc.exited).toBe(0);
+      expect(stdout).toBe("");
+      expect(box.calls.filter((c) => c === "POST /v1/cc/decision")).toHaveLength(1);
+    } finally {
+      box.stop();
+    }
+  }, 20_000);
+
+  test("signalled while the poll that carries the answer is in flight: the answer is not printed, the card is withdrawn", async () => {
+    let requestId = "";
+    const box = await sandbox(async (_req, path, body) => {
+      if (path === "/v1/cc/decision") { requestId = String(body.requestId); return Response.json({ hold: true }); }
+      if (path.startsWith("/v1/cc/decision/") && path !== "/v1/cc/decision/resolve") {
+        box.proc.kill("SIGTERM"); // the signal arrives while this GET is still unanswered…
+        await Bun.sleep(300);
+        // …and the phone's Allow comes back on it anyway.
+        return Response.json({ status: "answered", answerBlob: await encryptBlob(KEY, { requestId, decision: "allow" }) });
+      }
+      return Response.json({ ok: true });
+    });
+    try {
+      const stdout = await new Response(box.proc.stdout).text();
+      expect(await box.proc.exited).toBe(0);
+      expect(stdout).toBe("");
+      expect(box.calls).toContain("POST /v1/cc/decision/resolve");
+    } finally {
+      box.stop();
+    }
+  }, 20_000);
 });

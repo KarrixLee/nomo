@@ -22,8 +22,8 @@
 //
 // PORTABILITY: bun AND node >= 18 — node:fs only, no Bun.* APIs.
 
-import { appendFileSync, statSync } from "node:fs";
-import { mkdir, readdir, readFile, unlink } from "node:fs/promises";
+import { closeSync, constants as fsConstants, fstatSync, openSync, writeSync } from "node:fs";
+import { lstat, mkdir, open, readdir, readFile, unlink } from "node:fs/promises";
 import {
   AgentKindWire, applyTierFromResponse, atomicWrite, CC_DIR, CCOp, Config, ensureWatchdog, flagExists, GONE_STRIKE_LIMIT, isFreeMode, pidAlive,
   localApprovalsState, PLUGIN_VERSION, readRecord, readWatchdogPidfile, recordGoneStrike, removeRevokedConfig, resetGoneStrikes, SESSIONS_DIR,
@@ -39,8 +39,9 @@ export const OUTBOX_MAX_FILES = 200;
 /** The oldest helper build that drains the outbox. An older helper (or one whose version cannot be
  *  read) would leave frames sitting until the stuck check, so hooks upload directly instead. */
 export const OUTBOX_MIN_HELPER_VERSION = "2.5.4";
-/** The fallback-reason log stops growing past this (it is drained by the courier's stats line). */
-const FALLBACK_LOG_MAX_BYTES = 16 * 1024;
+/** The fallback-reason log stops growing past this (it is drained by the courier's stats line), and the
+ *  courier never reads more of it than this. */
+export const FALLBACK_LOG_MAX_BYTES = 16 * 1024;
 
 // ---- timing: every clock of the hook and the courier, and how they relate ----------------------
 //
@@ -78,7 +79,9 @@ export const OUTBOX_NAME = /^(\d{13})-(\d+)-(\d+)(\.held)?\.json$/;
 /** atomicWrite's temp file (`<final name>.<pid>.<n>.tmp`): never read, deleted by the courier when old. */
 export const OUTBOX_TMP_NAME = /^(\d{13})-.*\.tmp$/;
 
-export type FallbackReason = "switch" | "no-helper" | "old-helper" | "stuck" | "full" | "write-failed";
+/** Why a hook uploaded directly. The courier counts only these lines of the fallback log. */
+export const FALLBACK_REASONS = ["switch", "no-helper", "old-helper", "stuck", "full", "write-failed"] as const;
+export type FallbackReason = typeof FALLBACK_REASONS[number];
 
 // ---- paths + environment ----------------------------------------------------------------------
 
@@ -97,6 +100,9 @@ export interface OutboxEnv {
   mode?: string;
   /** Makes sure a helper runs (spawns one if none does). Defaults to ensureWatchdog. */
   ensureHelper?: () => void;
+  /** The user the state dir must belong to (outboxDirProblem). Defaults to process.getuid(); tests pass
+   *  another uid to stand for a state dir someone else owns. */
+  uid?: number;
 }
 
 /** Every path the outbox code touches, under one state root: shared.ts's state files plus the outbox's own. */
@@ -107,8 +113,6 @@ export function outboxPaths(env: OutboxEnv = {}) {
     ...state,
     dir,
     sessionsDir: env.sessionsDir ?? state.sessionsDir,
-    outboxDir: `${dir}/outbox`,
-    lockDir: `${dir}/outbox-locks`,
     // The kill switch: a zero-byte file, same pattern as `no-hold`. Survives a re-pair (config.json does not).
     killSwitch: `${dir}/no-outbox`,
     fallbacks: `${dir}/outbox-fallbacks`,
@@ -120,6 +124,60 @@ export type OutboxPaths = ReturnType<typeof outboxPaths>;
 
 function traceFor(env: OutboxEnv, paths: OutboxPaths): (event: object) => void {
   return env.trace ?? ((event) => traceSession(event, paths.trace));
+}
+
+// ---- file safety: a state dir that is ours, and no file reached through a link ------------------
+//
+// The helper can run as a different user from the one who owns the state dir — an agent started with
+// `sudo` that keeps HOME. Then everything in that dir belongs to someone else, who could plant a link
+// or a FIFO under any name the outbox uses. Two rules:
+//   - outboxDirProblem: the state dir, outbox/ and outbox-locks/ must be real folders (not links) owned
+//     by this user, or hooks upload directly and the courier stands down (the owner's own helper drains
+//     the outbox). Checked by both sides, here only;
+//   - every outbox-side read or append opens with O_NOFOLLOW (a link fails instead of being followed)
+//     and O_NONBLOCK (a FIFO cannot hang the reader), and reads only a regular file, capped.
+
+/** O_NOFOLLOW | O_NONBLOCK where the platform has them (Windows has neither, nor FIFOs to plant). */
+const NO_FOLLOW = (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+
+/** At most `maxBytes` of a regular file, never through a link. Throws when the file is missing, a link,
+ *  or not a regular file. */
+export async function readFileNoFollow(path: string, maxBytes: number): Promise<string> {
+  const fh = await open(path, fsConstants.O_RDONLY | NO_FOLLOW);
+  try {
+    const st = await fh.stat();
+    if (!st.isFile()) throw new Error("not a regular file");
+    const buf = Buffer.alloc(Math.min(st.size, maxBytes));
+    let n = 0;
+    while (n < buf.length) {
+      const { bytesRead } = await fh.read(buf, n, buf.length - n, n);
+      if (bytesRead === 0) break;
+      n += bytesRead;
+    }
+    return buf.toString("utf8", 0, n);
+  } finally {
+    await fh.close().catch(() => {});
+  }
+}
+
+/** Why this state dir must not hold an outbox — e.g. `"state:owner"`, `"outbox:link"` — or undefined
+ *  when it may. outbox/ and outbox-locks/ may be absent (whoever needs one creates it 0700). Three lstats
+ *  in parallel: cheap enough for every hook. Never throws. */
+export async function outboxDirProblem(env: OutboxEnv = {}): Promise<string | undefined> {
+  const paths = outboxPaths(env);
+  const uid = env.uid ?? process.getuid?.();
+  const check = async (name: string, path: string, mayBeAbsent: boolean): Promise<string | undefined> => {
+    try {
+      const st = await lstat(path);
+      if (st.isSymbolicLink()) return `${name}:link`;
+      if (!st.isDirectory()) return `${name}:not-dir`;
+      return uid !== undefined && st.uid !== uid ? `${name}:owner` : undefined;
+    } catch (e) {
+      return mayBeAbsent && (e as { code?: string } | null)?.code === "ENOENT" ? undefined : `${name}:unreadable`;
+    }
+  };
+  const found = await Promise.all([check("state", paths.dir, false), check("outbox", paths.outboxDir, true), check("locks", paths.lockDir, true)]);
+  return found.find((p) => p !== undefined);
 }
 
 // ---- the frame file ---------------------------------------------------------------------------
@@ -142,21 +200,50 @@ export interface OutboxFrame {
 }
 
 const OPS = new Set<string>(["start", "update", "done", "end"]);
+/** A frame file is never bigger than this: the sealed blob is ≤ 3 KB (BLOB_FIT_CHARS) and the rest is a
+ *  few short fields. Nothing past it is ever read. */
+export const OUTBOX_FRAME_MAX_BYTES = 64 * 1024;
+/** Every key a hook envelope can carry (buildEnvelope, and the `/clear` retire's blob-less end). The
+ *  courier sends the body as-is, so it must never carry anything else. */
+const BODY_KEYS = new Set<string>(["v", "sessionId", "op", "prio", "ts", "blob", "startedAt", "attentionKind"]);
+/** x-cc-version is sent from the frame: only a plain version string may get there. */
+const VERSION_RE = /^[\w.+-]{1,64}$/;
 
-/** Parse a frame file's text. Null for anything this build does not understand — another format
- *  version, a malformed or foreign file — which the courier then leaves alone (deleted after 24 h). */
-export function parseOutboxFrame(raw: string): OutboxFrame | null {
+const finite = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x);
+const shortString = (x: unknown): x is string => typeof x === "string" && x.length > 0 && x.length <= 64;
+
+/** Judge a frame file's text:
+ *   - the frame, when this build would send it;
+ *   - "malformed": it claims this build's format (`v`) but is not a valid frame, or is too big. It is
+ *     dropped at once, never sent, never retried;
+ *   - null: not JSON, or another format version — a newer helper's, or a writer caught mid-write. Left
+ *     alone (deleted after 24 h). */
+export function checkOutboxFrame(raw: string): OutboxFrame | "malformed" | null {
+  if (Buffer.byteLength(raw) > OUTBOX_FRAME_MAX_BYTES) return "malformed";
   let f: Record<string, unknown>;
   try { f = JSON.parse(raw) as Record<string, unknown>; } catch { return null; }
   if (typeof f !== "object" || f === null || f.v !== OUTBOX_FRAME_VERSION) return null;
   const body = f.body as Record<string, unknown> | null;
-  if (typeof f.sessionId !== "string" || f.sessionId.length === 0) return null;
-  if (typeof f.op !== "string" || !OPS.has(f.op) || (f.prio !== 0 && f.prio !== 1)) return null;
-  if (typeof f.pairingId !== "string" || typeof f.writtenAt !== "number" || !Number.isFinite(f.writtenAt)) return null;
-  if (typeof body !== "object" || body === null || body.sessionId !== f.sessionId || body.op !== f.op) return null;
-  if (typeof body.ts !== "number" || !Number.isFinite(body.ts)) return null;
+  if (typeof f.sessionId !== "string" || f.sessionId.length === 0) return "malformed";
+  if (typeof f.op !== "string" || !OPS.has(f.op) || (f.prio !== 0 && f.prio !== 1)) return "malformed";
+  if (typeof f.pairingId !== "string" || !finite(f.writtenAt)) return "malformed";
+  if (typeof f.version !== "string" || !VERSION_RE.test(f.version) || !shortString(f.agent) || typeof f.event !== "string" || f.event.length > 64) return "malformed";
+  if (typeof body !== "object" || body === null || Array.isArray(body) || body.sessionId !== f.sessionId || body.op !== f.op) return "malformed";
+  if (Object.keys(body).some((k) => !BODY_KEYS.has(k)) || !finite(body.v) || !finite(body.ts)) return "malformed";
+  if ((body.prio !== undefined && body.prio !== 0 && body.prio !== 1) || (body.blob !== undefined && typeof body.blob !== "string")) return "malformed";
+  if ((body.startedAt !== undefined && !finite(body.startedAt)) || (body.attentionKind !== undefined && !shortString(body.attentionKind))) return "malformed";
   return f as unknown as OutboxFrame;
 }
+
+/** The frame in a frame file's text, or null for anything this build would not send. */
+export function parseOutboxFrame(raw: string): OutboxFrame | null {
+  const checked = checkOutboxFrame(raw);
+  return typeof checked === "object" ? checked : null;
+}
+
+/** A frame file's text: never through a link, never more than one byte past OUTBOX_FRAME_MAX_BYTES (so an
+ *  oversized file still reads as oversized). Throws when it is gone. */
+export const readOutboxFrameText = (path: string): Promise<string> => readFileNoFollow(path, OUTBOX_FRAME_MAX_BYTES + 1);
 
 /** `writtenAt` and the held mark from a frame file's NAME (no stat, no read). Null for any other name. */
 export function parseOutboxName(name: string): { writtenAt: number; held: boolean } | null {
@@ -460,7 +547,7 @@ export async function outboxRoute(helper: WatchdogStatus | undefined, env: Outbo
       // Only a frame the courier WOULD send counts: it deliberately leaves a file it cannot read (a newer
       // format, a foreign writer) for up to 24 h, and that must not force every hook direct for a day.
       // Read only for files already past the stuck age, which a healthy outbox never has.
-      if (!parseOutboxFrame(await readFile(`${paths.outboxDir}/${name}`, "utf8").catch(() => ""))) continue;
+      if (!parseOutboxFrame(await readOutboxFrameText(`${paths.outboxDir}/${name}`).catch(() => ""))) continue;
       stuckCount++;
       if (oldestStuck === undefined || parsed.writtenAt < oldestStuck) oldestStuck = parsed.writtenAt;
     }
@@ -491,10 +578,15 @@ async function traceStuckOnce(
  *  0600; capped). Best-effort, and only ever on a path that is about to make a network call anyway. */
 export function noteFallback(reason: FallbackReason, env: OutboxEnv = {}): void {
   const paths = outboxPaths(env);
+  let fd: number | undefined;
   try {
-    try { if (statSync(paths.fallbacks).size >= FALLBACK_LOG_MAX_BYTES) return; } catch { /* absent */ }
-    appendFileSync(paths.fallbacks, `${reason}\n`, { mode: 0o600 });
-  } catch { /* best-effort */ }
+    // Never through a link, never into anything but a regular file (see "file safety" above).
+    fd = openSync(paths.fallbacks, fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | NO_FOLLOW, 0o600);
+    const st = fstatSync(fd);
+    if (st.isFile() && st.size < FALLBACK_LOG_MAX_BYTES) writeSync(fd, `${reason}\n`);
+  } catch { /* best-effort */ } finally {
+    if (fd !== undefined) try { closeSync(fd); } catch { /* closed */ }
+  }
 }
 
 // ---- per-session queue helpers: a hard end must never overtake its session's queued frames -------
@@ -508,7 +600,7 @@ export async function sessionFrameFiles(sessionId: string, env: OutboxEnv = {}):
   const mine: string[] = [];
   for (const name of names) {
     if (!parseOutboxName(name)) continue;
-    const frame = parseOutboxFrame(await readFile(`${paths.outboxDir}/${name}`, "utf8").catch(() => ""));
+    const frame = parseOutboxFrame(await readOutboxFrameText(`${paths.outboxDir}/${name}`).catch(() => ""));
     if (frame?.sessionId === sessionId) mine.push(name);
   }
   return mine;
@@ -546,7 +638,8 @@ export type SendResult = "queued" | DeliverOutcome;
 
 /** Hand one sealed frame over. In order:
  *   1. A free pairing: no file — nothing would ever leave the computer. Step 4's deliverHookFrame sends
- *      nothing either and settles a done on the spot.
+ *      nothing either and settles a done on the spot. Nor a state dir this user does not own
+ *      (outboxDirProblem): no file, no fallback line, a direct upload.
  *   2. The route: outboxRoute's verdict. A frame that must never overtake its session's earlier frames
  *      (queueBehindSession) goes into the outbox whenever one of those is still there, whatever the verdict.
  *   3. Outbox: write the frame file, make sure a helper will drain it (ensureDrainerAfterWrite) → "queued".
@@ -563,7 +656,9 @@ export async function sendHookFrame(
       v: OUTBOX_FRAME_VERSION, sessionId: envelope.sessionId as string, op: envelope.op as CCOp, prio: envelope.prio === 1 ? 1 : 0,
       pairingId: config.pairingId, agent: meta.agent, event: meta.event, version: PLUGIN_VERSION, writtenAt: clock(), body: envelope,
     };
-    if (!(await isFreeMode(clock(), paths.freeMode))) {
+    // A state dir this user does not own (or reached through a link) gets no outbox file and no fallback
+    // line: the upload goes direct, exactly as before the outbox existed (see "file safety").
+    if (!(await isFreeMode(clock(), paths.freeMode)) && (await outboxDirProblem(env)) === undefined) {
       let route = await outboxRoute(meta.helper, env);
       if (!route.ok && meta.queueBehindSession && (await sessionFrameFiles(frame.sessionId, env)).length > 0) route = { ok: true };
       if (route.ok) {

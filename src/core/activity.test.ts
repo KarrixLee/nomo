@@ -4,11 +4,12 @@ import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { PLUGIN_VERSION } from "./shared";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import * as zlib from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   addEvent, buildPayload, claudeRoots, Cursor, emptyState, freeze, loadMachineId, localDate, maybeUpload, parseClaudeLine, parseCodexLine,
-  parseState, runActivityCycle, scanAll, serializeState, startActivityLoop, State,
+  parseState, readForkKeys, runActivityCycle, scanAll, serializeState, startActivityLoop, State,
 } from "./activity";
 
 const asst = (id: string, req: string, ts: string, out = 10, sid = "s1", thinking?: number) => JSON.stringify({
@@ -560,6 +561,28 @@ describe("NOM-219 token parity", () => {
     expect(codexIn(st)).toBe(300);
   });
 
+  test("Codex fork whose parent is a .zst: streamed, and a parent past the cap counts the fork in full", async () => {
+    if (typeof (zlib as any).zstdCompressSync !== "function") return; // runtime without zstd: not read at all
+    const day = codexDay();
+    const parentPath = join(day, `rollout-2026-11-03T00-00-00-${PARENT}.jsonl.zst`);
+    const body = [meta(), tc(100, 100), tc(300, 200), ""].join("\n");
+    writeFileSync(parentPath, (zlib as any).zstdCompressSync(Buffer.from(body)));
+    expect((await readForkKeys(parentPath))!.size).toBe(2);
+    expect(await readForkKeys(parentPath, body.length - 1)).toBeNull(); // decompressed output is capped
+    // A zstd bomb: a few KB on disk, far past the cap once inflated — refused without inflating it all.
+    const bomb = join(dir, "bomb.jsonl.zst");
+    writeFileSync(bomb, (zlib as any).zstdCompressSync(Buffer.alloc(64 * 1024 * 1024, 0x20)));
+    const started = performance.now();
+    expect(await readForkKeys(bomb, 1024 * 1024)).toBeNull();
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(await readForkKeys(join(dir, "missing.jsonl"))).toBeNull();
+    // Through the scan: the child's copied head is skipped against the streamed parent.
+    writeFileSync(join(day, `rollout-2026-11-03T01-00-00-${CHILD}.jsonl`), [meta(PARENT), tc(100, 100), tc(300, 200), tc(350, 50), ""].join("\n"));
+    const st = emptyState();
+    await scanAll(st, {}, roots, NOW);
+    expect(codexIn(st)).toBe(300 + 50); // the parent's 300, the child's own 50
+  });
+
   test("days use the zone pinned in the state, not the Mac's current one", () => {
     const st = emptyState();
     expect(st.tz).toBe("Asia/Tokyo");
@@ -589,7 +612,7 @@ describe("NOM-219 token parity", () => {
     const home = join(dir, "home");
     const agent = join(home, "Library/Application Support/Claude/local-agent-mode-sessions/a/b/.claude/projects");
     for (const d of [join(home, ".claude/projects"), join(dir, "acct2/projects"), agent]) mkdirSync(d, { recursive: true });
-    const found = claudeRoots({ HOME: home, CLAUDE_CONFIG_DIR: ` ${join(dir, "acct2")}/ ,${join(dir, "missing")},` });
+    const found = await claudeRoots({ HOME: home, CLAUDE_CONFIG_DIR: ` ${join(dir, "acct2")}/ ,${join(dir, "missing")},` });
     expect(found).toEqual([join(home, ".claude/projects"), join(dir, "acct2/projects"), agent]);
     symlinkSync(join(dir, "projects"), join(dir, "alias"));
     writeFileSync(join(roots.claude[0], "p", "a.jsonl"), user("u1", "2026-11-03T01:00:00Z") + "\n");
@@ -599,5 +622,24 @@ describe("NOM-219 token parity", () => {
     await scanAll(st, cur, { ...roots, claude: [...roots.claude, join(dir, "alias"), agent] }, NOW);
     expect(row(st, "2026-11-03")!.t).toBe(2);
     expect(Object.keys(cur)).toHaveLength(2);
+  });
+
+  test("agent-mode roots: async, real directories only, bounded — a link loop or a deep tree neither hangs nor hides the real dir", async () => {
+    const home = join(dir, "home2");
+    const base = join(home, "Library/Application Support/Claude/local-agent-mode-sessions");
+    const real = join(base, "u1/u2/local_3/.claude/projects"); // the shape Claude Desktop writes
+    mkdirSync(real, { recursive: true });
+    mkdirSync(join(base, "u1/u2/local_4"), { recursive: true });
+    symlinkSync(base, join(base, "u1/u2/local_4/loop")); // a loop back to the top
+    symlinkSync(join(base, "u1"), join(base, "u1/u2/again"));
+    const elsewhere = join(dir, "elsewhere/.claude/projects");
+    mkdirSync(elsewhere, { recursive: true });
+    symlinkSync(join(dir, "elsewhere"), join(base, "linked")); // a link out of the tree: never followed
+    mkdirSync(join(base, "u1/u2/local_5/.claude"), { recursive: true });
+    symlinkSync(elsewhere, join(base, "u1/u2/local_5/.claude/projects")); // a linked projects dir: not a root
+    mkdirSync(join(base, "d1/d2/d3/d4/.claude/projects"), { recursive: true }); // deeper than the shape
+    const pending = claudeRoots({ HOME: home });
+    expect(pending).toBeInstanceOf(Promise); // never a synchronous walk on the helper's event loop
+    expect(await pending).toEqual([real]);
   });
 });

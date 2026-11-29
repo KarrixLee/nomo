@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 var __require = /* @__PURE__ */ createRequire(import.meta.url);
 
 // src/entries/unpair.ts
-import { readFile as readFile2, unlink as unlink2 } from "node:fs/promises";
+import { readFile as readFile2, rm, unlink as unlink2 } from "node:fs/promises";
 import { dirname as dirname2, join as join2 } from "node:path";
 
 // src/core/shared.ts
@@ -134,7 +134,9 @@ function stateFilePaths(dir) {
     sendFail: `${dir}/last-send-fail`,
     goneStrikes: `${dir}/gone-strikes`,
     noHold: `${dir}/no-hold`,
-    freeMode: `${dir}/free-mode`
+    freeMode: `${dir}/free-mode`,
+    outboxDir: `${dir}/outbox`,
+    lockDir: `${dir}/outbox-locks`
   };
 }
 var LIVE_STATE = stateFilePaths(CC_DIR);
@@ -1232,10 +1234,16 @@ async function unpair(deps = {}) {
   const htmlPath = deps.htmlPath ?? PAIR_HTML_PATH;
   const revokeTimeoutMs = deps.revokeTimeoutMs ?? 5000;
   await forgetAllDevinGrants(deps.sessionsDir ?? join2(dirname2(configPath), "sessions"));
+  const { outboxDir, lockDir } = stateFilePaths(dirname2(configPath));
+  const dropOutbox = async () => {
+    await rm(outboxDir, { recursive: true, force: true }).catch(() => {});
+    await rm(lockDir, { recursive: true, force: true }).catch(() => {});
+  };
   let raw;
   try {
     raw = await readFile2(configPath, "utf8");
   } catch {
+    await dropOutbox();
     print("Not paired.");
     return 0;
   }
@@ -1261,6 +1269,7 @@ async function unpair(deps = {}) {
     print("Local config is not a valid pairing — removing it.");
   }
   await unlink2(configPath).catch(() => {});
+  await dropOutbox();
   await unlink2(lastSendPath).catch(() => {});
   await clearFreeMode(freeModePathBeside(configPath));
   await unlink2(htmlPath).catch(() => {});
