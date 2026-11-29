@@ -39,7 +39,8 @@
 import { watch } from "node:fs";
 import type { FSWatcher } from "node:fs";
 import { mkdir, readdir, readFile, rename, stat, unlink } from "node:fs/promises";
-import { Config, parseConfig, traceSession } from "./shared";
+import { basename, dirname, join } from "node:path";
+import { Config, parseConfig, pidAlive, traceSession } from "./shared";
 import { createSessionLocks } from "./session-lock";
 import {
   COURIER_POST_TIMEOUT_MS, deliverHookFrame, HELD_RETRY_GAP_MS, heldName, markUpdatePendingAt, OUTBOX_EXPIRE_MS, OUTBOX_HELD_END_MAX_MS,
@@ -210,8 +211,10 @@ export interface Courier {
    *  finish every upload. A frame that lands later is the next helper's (see ensureDrainerAfterWrite);
    *  so is a held end still waiting for its retry. */
   drainForExit(): Promise<void>;
-  /** Stop watching and scanning (uploads already on their way finish). Writes a final stats line. */
-  stop(): void;
+  /** Stop watching and scanning (uploads already on their way finish). Writes a final stats line; the
+   *  promise resolves once it is written and the fallback log it read is deleted (not the uploads).
+   *  Idempotent: every call returns the same promise. The watchdog awaits it before it exits. */
+  stop(): Promise<void>;
 }
 
 interface Stats {
@@ -267,6 +270,8 @@ export function createCourier(deps: CourierDeps = {}): Courier {
   let rescan = false;
   let scheduled = false;
   let stopped = false;
+  let stopping: Promise<void> | null = null;
+  let fallbackReads = 0;
   let watcher: FSWatcher | null = null;
   let stats = freshStats();
   let statsSince = clock();
@@ -418,27 +423,44 @@ export function createCourier(deps: CourierDeps = {}): Courier {
     })().catch(async () => { await sessionDone().catch(() => {}); }));
   }
 
+  /** Count the fallback log's reasons and delete it. Rename first, then read: a hook appending between a
+   *  read and an unlink would be lost; after the rename it simply starts a fresh file. A `.reading` file
+   *  whose pid is dead is a reader that died mid-read (SIGKILL, power loss): it is claimed (renamed to
+   *  ours, so two couriers never count it twice), counted here and deleted. A live pid's is never touched.
+   *  Every name this process takes is unique (`<log>.<pid>.reading.<n>`), so two reads in flight at once
+   *  (a periodic line racing stop's) never rename onto each other's file. */
   async function readFallbacks(): Promise<Record<string, number>> {
     const counts: Record<string, number> = {};
-    // Rename first, then read: a hook appending between a read and an unlink would be lost; after the
-    // rename it simply starts a fresh file.
-    const taken = `${paths.fallbacks}.${process.pid}.reading`;
-    let raw = "";
-    try { await rename(paths.fallbacks, taken); raw = await readFile(taken, "utf8"); } catch { return counts; } finally { await unlink(taken).catch(() => {}); }
-    for (const line of raw.split("\n")) {
-      const reason = line.trim();
-      if (reason.length > 0) counts[reason] = (counts[reason] ?? 0) + 1;
+    const take = (): string => `${paths.fallbacks}.${process.pid}.reading.${fallbackReads++}`;
+    const taken: string[] = [];
+    const mine = take();
+    if (await rename(paths.fallbacks, mine).then(() => true, () => false)) taken.push(mine);
+    const dir = dirname(paths.fallbacks);
+    const stale = new RegExp(`^${basename(paths.fallbacks)}\\.(\\d+)\\.reading`);
+    for (const name of await readdir(dir).catch(() => [] as string[])) {
+      const pid = Number(stale.exec(name)?.[1] ?? 0);
+      if (pid <= 0 || pid === process.pid || pidAlive(pid)) continue;
+      const claimed = take();
+      if (await rename(join(dir, name), claimed).then(() => true, () => false)) taken.push(claimed);
+    }
+    for (const path of taken) {
+      const raw = await readFile(path, "utf8").catch(() => "");
+      await unlink(path).catch(() => {});
+      for (const line of raw.split("\n")) {
+        const reason = line.trim();
+        if (reason.length > 0) counts[reason] = (counts[reason] ?? 0) + 1;
+      }
     }
     return counts;
   }
 
-  function maybeEmitStats(now: number, force = false): void {
-    if (!force && now - statsSince < statsEveryMs) return;
+  function maybeEmitStats(now: number, force = false): Promise<void> {
+    if (!force && now - statsSince < statsEveryMs) return Promise.resolve();
     const s = stats;
     const since = statsSince;
     stats = freshStats();
     statsSince = now;
-    track((async () => {
+    return track((async () => {
       const fallbacks = await readFallbacks();
       const traffic = s.seen + s.sent + s.failed + s.merged + Object.keys(s.dropped).length + Object.keys(fallbacks).length;
       if (traffic === 0) return;
@@ -512,11 +534,12 @@ export function createCourier(deps: CourierDeps = {}): Courier {
       }
     },
     stop() {
-      if (stopped) return;
-      maybeEmitStats(clock(), true);
+      if (stopping) return stopping;
+      stopping = maybeEmitStats(clock(), true).catch(() => {});
       stopped = true;
       try { watcher?.close(); } catch { /* closed */ }
       watcher = null;
+      return stopping;
     },
   };
 }

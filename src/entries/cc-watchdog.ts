@@ -2971,6 +2971,20 @@ export function courierOwns(sessionId: string): boolean {
   return activeCourier?.owns(sessionId) ?? false;
 }
 
+/** The longest an exit waits for the courier's last stats line before it goes anyway. */
+export const COURIER_STOP_CAP_MS = 1000;
+
+/** Stop the courier and wait for its final outbox-stats line (and the fallback log it reads and deletes),
+ *  at most COURIER_STOP_CAP_MS. EVERY exit path awaits this before process.exit: run()'s `finally`
+ *  (normal, idle, unpaired, teardown, ownership loss) and the SIGTERM/SIGINT handler. An unawaited stop()
+ *  lost that line and leaked `outbox-fallbacks.<pid>.reading` on every exit (NOM-233). */
+export async function shutdownCourier(courier: Courier | undefined = activeCourier): Promise<void> {
+  if (!courier) return;
+  let cap: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([courier.stop(), new Promise<void>((r) => { cap = setTimeout(r, COURIER_STOP_CAP_MS); })]);
+  clearTimeout(cap);
+}
+
 /** Injectable seams for the undelivered-done net, mirroring IdleReapDeps. `now` clocks the re-POSTed
  *  envelope's ts (its blob `at` stays FROZEN at the record's real done time — see below). */
 export interface PendingDoneDeps extends DecisionHoldGateDeps {
@@ -4680,7 +4694,7 @@ async function run(): Promise<void> {
   const shutdown = (): void => {
     bridges.shutdown();
     stopLan();
-    courier.stop(); // an ownerless daemon must not keep sending: a successor's courier owns the outbox
+    void courier.stop(); // an ownerless daemon must not keep sending; `finally` awaits its last stats line
   };
   activeLanShutdown = stopLan;
   // The Antigravity settle tick, between sweeps (see ANTIGRAVITY_SETTLE_TICK_MS). Skips a tick while the
@@ -4828,6 +4842,7 @@ async function run(): Promise<void> {
     // the pidfile: it owns presence now (startPresenceLoop asks this right before the POST).
     const presenceStopped = stopPresence(() => idleExit && !successorHoldsPidfile());
     shutdown(); // bridge child AND the LAN socket — a retired daemon must leave no listener behind
+    const courierStopped = shutdownCourier(courier);
     activeBridgeShutdown = undefined;
     activeCodexInterrupt = undefined;
     activeLanShutdown = undefined;
@@ -4836,7 +4851,7 @@ async function run(): Promise<void> {
     releaseSingleInstance(); // auto-quit on empty: drop our pidfile so the next hook re-spawns
     // Retiring idle: one last presence clears a server copy that still says "coding" (only if it does).
     // After the pidfile release so a successor is never blocked on it; bounded by its 5 s timeout.
-    await presenceStopped;
+    await Promise.all([presenceStopped, courierStopped]);
   }
 }
 
@@ -4849,13 +4864,13 @@ if (import.meta.main) {
   // Graceful stop. ensureWatchdog SIGTERMs a version-mismatched incumbent so the new build can take over,
   // and default SIGTERM handling would skip run()'s `finally` — leaving the pidfile CLAIMED by a dead pid
   // (a stale lock the successor then has to `ps`-disprove). Release it here, kick the bridge's child off
-  // the same shutdown path, and give it a beat before exiting.
+  // the same shutdown path, and give it a beat before exiting — at least 250 ms, and until the courier's
+  // last stats line is written (shutdownCourier caps that at COURIER_STOP_CAP_MS).
   const onTerminate = (): void => {
     try { releaseSingleInstance(); } catch { /* nothing to release */ }
     try { activeBridgeShutdown?.(); } catch { /* best-effort */ }
     try { activeLanShutdown?.(); } catch { /* best-effort */ }
-    const exitTimer = setTimeout(() => process.exit(0), 250);
-    (exitTimer as unknown as { unref?: () => void }).unref?.();
+    void Promise.all([shutdownCourier(), new Promise((r) => setTimeout(r, 250))]).then(() => process.exit(0));
   };
   process.on("SIGTERM", onTerminate);
   process.on("SIGINT", onTerminate);
