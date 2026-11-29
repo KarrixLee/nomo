@@ -68,6 +68,12 @@ impl<'a> HookInput<'a> {
         from_object_text(stdin)
     }
 
+    /// The session id, parsed at the boundary: `None` when absent, empty, or unsafe as a file name (too
+    /// long, a `/`, a NUL, `.`/`..`), and such an event produces no frame and no file.
+    pub fn session(&self) -> Option<crate::session::SessionId> {
+        crate::session::SessionId::parse(self.session_id.get()?)
+    }
+
     /// `hook_event_name`, `""` when absent.
     pub fn event(&self) -> &str {
         self.hook_event_name.get().unwrap_or("")

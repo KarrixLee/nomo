@@ -11,6 +11,7 @@ use super::HookInput;
 use crate::agents::{self, Agent, claude, codex};
 use crate::base::clock::{UnixMillis, UnixSeconds};
 use crate::base::json::{JsonError, JsonObject, LenientStr, from_object_text};
+use crate::session::SessionId;
 use crate::session::folder::{FolderIdentity, FolderPin, folder_identity, session_branch};
 use crate::wire::blob::{
     BlobFields, BlobPlaintext, DaemonDisposition, DaemonQuery, DebugActor, DebugMarker,
@@ -202,6 +203,8 @@ pub struct HookEvent<'a> {
 /// A composed frame before sealing: what to seal, and the clear facts the envelope and record need.
 #[derive(Debug, Clone)]
 pub struct HookFrame {
+    /// The session, parsed and safe as a file name.
+    pub session: SessionId,
     pub plan: OpPlan,
     pub blob: BlobPlaintext,
     pub folder: FolderIdentity,
@@ -215,7 +218,7 @@ pub struct HookFrame {
 /// Only if the blob cannot be serialised (see [`build_blob`]).
 pub fn compose_frame(e: &HookEvent<'_>) -> Result<Option<HookFrame>, JsonError> {
     let input = e.input;
-    let Some(session_id) = input.session_id.non_empty() else {
+    let Some(session) = input.session() else {
         return Ok(None);
     };
     let Some(plan) = e.plan_override.or_else(|| plan_op(input, e.sent_done)) else {
@@ -263,7 +266,7 @@ pub fn compose_frame(e: &HookEvent<'_>) -> Result<Option<HookFrame>, JsonError> 
         at: Some(e.now.to_seconds()),
         folder_key: folder.folder_key.as_deref(),
         branch: branch.as_deref(),
-        sid: Some(session_id),
+        sid: Some(session.as_str()),
         extra: e.extra,
         plan: e.proposed_plan,
         dbg: dbg.as_deref(),
@@ -283,6 +286,7 @@ pub fn compose_frame(e: &HookEvent<'_>) -> Result<Option<HookFrame>, JsonError> 
         .then_some(AttentionKind::UserInput)
     });
     Ok(Some(HookFrame {
+        session,
         plan,
         blob,
         folder,
@@ -293,15 +297,14 @@ pub fn compose_frame(e: &HookEvent<'_>) -> Result<Option<HookFrame>, JsonError> 
 impl HookFrame {
     /// The hook-shaped envelope for this frame around an already sealed blob.
     pub fn envelope<'a>(
-        &self,
-        session_id: &'a str,
+        &'a self,
         now: UnixMillis,
         started_at: Option<UnixMillis>,
         sealed: &'a str,
     ) -> Envelope<'a> {
         Envelope {
             shape: Shape::Hook,
-            session_id,
+            session_id: self.session.as_str(),
             op: self.plan.op,
             prio: self.plan.prio,
             ts: now,
@@ -375,12 +378,7 @@ mod tests {
                 str_at(&r, "/expected/blobPlaintextText"),
                 "{name}: blob"
             );
-            let envelope = frame.envelope(
-                input.session_id.get().unwrap(),
-                now,
-                event.started_at,
-                "@blob",
-            );
+            let envelope = frame.envelope(now, event.started_at, "@blob");
             assert_eq!(
                 envelope.to_json().unwrap(),
                 str_at(&r, "/expected/envelopeText"),
@@ -461,6 +459,26 @@ mod tests {
             "{}",
             frame.blob.text
         );
+        for unsafe_id in [
+            r#""/etc/passwd""#,
+            r#""..""#,
+            r#""a/b""#,
+            r#""a\u0000b""#,
+            r#""""#,
+        ] {
+            let text = format!(r#"{{"session_id":{unsafe_id},"hook_event_name":"Stop"}}"#);
+            let input = HookInput::parse(&text).unwrap();
+            assert!(input.session().is_none(), "{unsafe_id}");
+            assert!(
+                compose_frame(&HookEvent {
+                    input: &input,
+                    ..event
+                })
+                .unwrap()
+                .is_none(),
+                "no frame for {unsafe_id}"
+            );
+        }
         let no_id = HookInput::parse(r#"{"hook_event_name":"Stop"}"#).unwrap();
         assert!(
             compose_frame(&HookEvent {

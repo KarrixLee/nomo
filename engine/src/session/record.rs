@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use super::SessionId;
 use super::folder::{FolderIdentity, FolderPin};
 use crate::agents::Agent;
 use crate::base::clock::{UnixMillis, UnixSeconds};
@@ -31,8 +32,8 @@ use crate::wire::envelope::{AttentionKind, Op, Prio};
 const RECORD_READ_LIMIT: usize = 4 * 1024 * 1024 + 64 * 1024;
 
 /// The record file of a session (`<dir>/<id>.json`).
-pub fn record_path(sessions_dir: &Path, session_id: &str) -> PathBuf {
-    sessions_dir.join(format!("{session_id}.json"))
+pub fn record_path(sessions_dir: &Path, session_id: &SessionId) -> PathBuf {
+    sessions_dir.join(format!("{}.json", session_id.as_str()))
 }
 
 /// An existing record, keys in their on-disk order.
@@ -58,7 +59,7 @@ impl Record {
 
     /// `readRecord`: the record of `session_id`, or `None` when absent, unreadable, oversized or not a
     /// JSON object.
-    pub fn read(sessions_dir: &Path, session_id: &str) -> Option<Record> {
+    pub fn read(sessions_dir: &Path, session_id: &SessionId) -> Option<Record> {
         Record::parse(
             &fsx::read_limited(&record_path(sessions_dir, session_id), RECORD_READ_LIMIT).ok()?,
         )
@@ -78,7 +79,7 @@ impl Record {
     /// # Errors
     ///
     /// The atomic write's I/O error.
-    pub fn write(&self, sessions_dir: &Path, session_id: &str) -> io::Result<()> {
+    pub fn write(&self, sessions_dir: &Path, session_id: &SessionId) -> io::Result<()> {
         let text = self.to_json().map_err(io::Error::other)?;
         fsx::atomic_write(
             &record_path(sessions_dir, session_id),
@@ -382,7 +383,7 @@ impl Track<'_> {
 /// The write's I/O error; removals on `End` never fail.
 pub fn track_session_at(
     sessions_dir: &Path,
-    session_id: &str,
+    session_id: &SessionId,
     track: &Track<'_>,
 ) -> io::Result<()> {
     if track.op == Op::End {
@@ -413,7 +414,7 @@ pub fn track_session_at(
 /// Read-modify-write of one record; `edit` returns whether anything changed (no change, no write).
 fn patch_at(
     sessions_dir: &Path,
-    session_id: &str,
+    session_id: &SessionId,
     edit: impl FnOnce(&mut Record) -> bool,
 ) -> io::Result<bool> {
     let Some(mut record) = Record::read(sessions_dir, session_id) else {
@@ -434,7 +435,7 @@ fn patch_at(
 /// The rewrite's I/O error. An absent or unreadable record is `Ok(false)`.
 pub fn mark_done_delivered_at(
     sessions_dir: &Path,
-    session_id: &str,
+    session_id: &SessionId,
     blob: Option<&str>,
 ) -> io::Result<bool> {
     patch_at(sessions_dir, session_id, |r| {
@@ -454,7 +455,7 @@ pub fn mark_done_delivered_at(
 /// The rewrite's I/O error. An absent or unreadable record is `Ok(false)`.
 pub fn mark_update_pending_at(
     sessions_dir: &Path,
-    session_id: &str,
+    session_id: &SessionId,
     blob: Option<&str>,
 ) -> io::Result<bool> {
     patch_at(sessions_dir, session_id, |r| {
@@ -477,7 +478,7 @@ pub fn mark_update_pending_at(
 /// The rewrite's I/O error. An absent or unreadable record is `Ok(false)`.
 pub fn stamp_permission_detail_full_at(
     sessions_dir: &Path,
-    session_id: &str,
+    session_id: &SessionId,
     full: Option<&str>,
 ) -> io::Result<bool> {
     patch_at(sessions_dir, session_id, |r| {
@@ -501,7 +502,7 @@ pub fn stamp_permission_detail_full_at(
 /// The rewrite's I/O error. An absent or unreadable record is `Ok(false)`.
 pub fn settle_decision_hold_record_at(
     sessions_dir: &Path,
-    session_id: &str,
+    session_id: &SessionId,
     patch: &[(&str, FieldValue<'_>)],
     held_since: Option<f64>,
 ) -> io::Result<bool> {
@@ -521,6 +522,10 @@ pub fn settle_decision_hold_record_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sid(id: &str) -> SessionId {
+        SessionId::parse(id).unwrap()
+    }
     use crate::base::fsx::testdir::TestDir;
     use crate::crypto::vectors::{rows, str_at};
 
@@ -539,7 +544,7 @@ mod tests {
             let dir = TestDir::new("track");
             let sessions = dir.path().join("sessions");
             std::fs::create_dir_all(&sessions).unwrap();
-            let id = a["sessionId"].as_str().unwrap();
+            let id = &sid(a["sessionId"].as_str().unwrap());
             if let Some(seed) = a["seedLastEnvTs"].as_f64() {
                 std::fs::write(
                     record_path(&sessions, id),
@@ -549,7 +554,7 @@ mod tests {
             }
             if a["op"] == "end" {
                 for ext in [".json", ".hold", ".interrupt", ".devin-allow"] {
-                    std::fs::write(sessions.join(format!("{id}{ext}")), "{}").unwrap();
+                    std::fs::write(sessions.join(format!("{}{ext}", id.as_str())), "{}").unwrap();
                 }
             }
             let folder = match &a["folder"] {
@@ -617,7 +622,7 @@ mod tests {
             assert_eq!(text.as_deref(), r["expected"]["text"].as_str(), "{name}");
             let left: Vec<String> = ["json", "hold", "interrupt", "devin-allow"]
                 .iter()
-                .filter(|e| sessions.join(format!("{id}.{e}")).exists())
+                .filter(|e| sessions.join(format!("{}.{e}", id.as_str())).exists())
                 .map(|e| (*e).to_owned())
                 .collect();
             let want: Vec<String> = r["expected"]["left"]
@@ -638,15 +643,19 @@ mod tests {
         {
             let name = str_at(r, "/name");
             let dir = TestDir::new("patch");
-            std::fs::write(record_path(dir.path(), "r"), str_at(r, "/input/before")).unwrap();
+            std::fs::write(
+                record_path(dir.path(), &sid("r")),
+                str_at(r, "/input/before"),
+            )
+            .unwrap();
             let args = &r["input"]["args"];
             let d = dir.path();
             if name.contains("markDoneDelivered") {
-                mark_done_delivered_at(d, "r", args["blob"].as_str()).unwrap();
+                mark_done_delivered_at(d, &sid("r"), args["blob"].as_str()).unwrap();
             } else if name.contains("markUpdatePending") {
-                mark_update_pending_at(d, "r", args["blob"].as_str()).unwrap();
+                mark_update_pending_at(d, &sid("r"), args["blob"].as_str()).unwrap();
             } else if name.contains("stampPermissionDetailFull") {
-                stamp_permission_detail_full_at(d, "r", args["value"].as_str()).unwrap();
+                stamp_permission_detail_full_at(d, &sid("r"), args["value"].as_str()).unwrap();
             } else if name.contains("settle") {
                 let fields: Vec<(String, serde_json::Value)> = args["patch"]
                     .as_object()
@@ -666,12 +675,13 @@ mod tests {
                         )
                     })
                     .collect();
-                settle_decision_hold_record_at(d, "r", &patch, args["heldSince"].as_f64()).unwrap();
+                settle_decision_hold_record_at(d, &sid("r"), &patch, args["heldSince"].as_f64())
+                    .unwrap();
             } else {
                 panic!("unhandled patch row {name}");
             }
             assert_eq!(
-                std::fs::read_to_string(record_path(d, "r")).unwrap(),
+                std::fs::read_to_string(record_path(d, &sid("r"))).unwrap(),
                 str_at(r, "/expected/text"),
                 "{name}"
             );
@@ -710,6 +720,26 @@ mod tests {
             }
         }
         assert!(checked > 20, "{checked}");
+    }
+
+    #[test]
+    fn every_file_a_session_id_names_stays_in_the_sessions_dir() {
+        use crate::session::marker::{
+            InterruptFlag, devin_grants_path, hold_file_name, interrupt_file_name,
+        };
+        let dir = Path::new("/state/sessions");
+        for id in ["s1", "a.b", "...", &"x".repeat(128)] {
+            let id = sid(id);
+            let names = [
+                record_path(dir, &id),
+                dir.join(hold_file_name(&id)),
+                dir.join(interrupt_file_name(&id, InterruptFlag::OpenCode)),
+                devin_grants_path(dir, &id),
+            ];
+            for path in names {
+                assert_eq!(path.parent(), Some(dir), "{}", path.display());
+            }
+        }
     }
 
     #[test]

@@ -18,14 +18,16 @@ use crate::base::fsx::{self, MODE_OWNER_ONLY};
 use crate::base::json::{LenientNumber, LenientStr, from_object_text, to_js_json};
 use crate::base::procs::Pid;
 
+use super::{ConversationId, SessionId};
+
 /// Markers are small; a sealed hold card is at most ~3 KB.
 const MARKER_READ_LIMIT: usize = 64 * 1024;
 
 pub const DECISION_HOLD_SUFFIX: &str = ".hold";
 
 /// `<id>.hold`.
-pub fn hold_file_name(session_id: &str) -> String {
-    format!("{session_id}{DECISION_HOLD_SUFFIX}")
+pub fn hold_file_name(session_id: &SessionId) -> String {
+    format!("{}{DECISION_HOLD_SUFFIX}", session_id.as_str())
 }
 
 /// One live remote-approval hold (`DecisionHold`): the record channel's copy of the decision card, so the
@@ -71,7 +73,7 @@ pub struct HoldMarker<'a> {
 /// The atomic write's I/O error.
 pub fn write_decision_hold(
     sessions_dir: &Path,
-    session_id: &str,
+    session_id: &SessionId,
     hold: &DecisionHold,
 ) -> io::Result<()> {
     let text = to_js_json(hold).map_err(io::Error::other)?;
@@ -84,7 +86,7 @@ pub fn write_decision_hold(
 
 /// The marker's text, or `None` when there is none (the overwhelmingly common case) or it is unreadable.
 /// Parse it with [`parse_hold`].
-pub fn read_decision_hold_text(sessions_dir: &Path, session_id: &str) -> Option<String> {
+pub fn read_decision_hold_text(sessions_dir: &Path, session_id: &SessionId) -> Option<String> {
     fsx::read_limited(
         &sessions_dir.join(hold_file_name(session_id)),
         MARKER_READ_LIMIT,
@@ -105,7 +107,7 @@ pub fn parse_hold(text: &str) -> Option<HoldMarker<'_>> {
 /// whether this caller owned the marker.
 pub fn clear_decision_hold(
     sessions_dir: &Path,
-    session_id: &str,
+    session_id: &SessionId,
     pid: Pid,
     hold_id: Option<&str>,
     before_unlink: impl FnOnce(),
@@ -154,8 +156,8 @@ impl InterruptFlag {
 /// one behind (`INTERRUPT_FLAG_MAX_AGE_MS`).
 pub const INTERRUPT_FLAG_MAX_AGE_MS: u32 = 3_600_000;
 
-pub fn interrupt_file_name(session_id: &str, flag: InterruptFlag) -> String {
-    format!("{session_id}{}", flag.suffix())
+pub fn interrupt_file_name(session_id: &SessionId, flag: InterruptFlag) -> String {
+    format!("{}{}", session_id.as_str(), flag.suffix())
 }
 
 #[derive(Serialize)]
@@ -170,7 +172,7 @@ struct InterruptStamp {
 /// The atomic write's I/O error.
 pub fn write_interrupt_flag(
     sessions_dir: &Path,
-    session_id: &str,
+    session_id: &SessionId,
     now: UnixMillis,
     flag: InterruptFlag,
 ) -> io::Result<()> {
@@ -186,7 +188,7 @@ pub fn write_interrupt_flag(
 /// same assistant message must be denied too.
 pub fn interrupt_flag_set(
     sessions_dir: &Path,
-    session_id: &str,
+    session_id: &SessionId,
     now: UnixMillis,
     flag: InterruptFlag,
 ) -> bool {
@@ -213,15 +215,15 @@ pub fn interrupt_flag_set(
         })
 }
 
-pub fn clear_interrupt_flag(sessions_dir: &Path, session_id: &str, flag: InterruptFlag) {
+pub fn clear_interrupt_flag(sessions_dir: &Path, session_id: &SessionId, flag: InterruptFlag) {
     fsx::remove_if_present(&sessions_dir.join(interrupt_file_name(session_id, flag)));
 }
 
 pub const DEVIN_GRANTS_SUFFIX: &str = ".devin-allow";
 
 /// A Devin session's grants file.
-pub fn devin_grants_path(sessions_dir: &Path, session_id: &str) -> std::path::PathBuf {
-    sessions_dir.join(format!("{session_id}{DEVIN_GRANTS_SUFFIX}"))
+pub fn devin_grants_path(sessions_dir: &Path, session_id: &SessionId) -> std::path::PathBuf {
+    sessions_dir.join(format!("{}{DEVIN_GRANTS_SUFFIX}", session_id.as_str()))
 }
 
 /// Forget the grants of the session whose RECORD is at `record_path` (`<dir>/<id>.json`): a grant never
@@ -331,11 +333,11 @@ impl Receipt {
 
 fn reply_file(
     sessions_dir: &Path,
-    conv: &str,
+    conv: &ConversationId,
     mid: &MessageId,
     suffix: &str,
 ) -> std::path::PathBuf {
-    sessions_dir.join(format!("{conv}.{}{suffix}", mid.as_str()))
+    sessions_dir.join(format!("{}.{}{suffix}", conv.as_str(), mid.as_str()))
 }
 
 ///
@@ -344,7 +346,7 @@ fn reply_file(
 /// The atomic write's I/O error.
 pub fn write_receipt(
     sessions_dir: &Path,
-    conv: &str,
+    conv: &ConversationId,
     mid: &MessageId,
     receipt: Receipt,
 ) -> io::Result<()> {
@@ -355,7 +357,11 @@ pub fn write_receipt(
     )
 }
 
-pub fn read_receipt(sessions_dir: &Path, conv: &str, mid: &MessageId) -> Option<Receipt> {
+pub fn read_receipt(
+    sessions_dir: &Path,
+    conv: &ConversationId,
+    mid: &MessageId,
+) -> Option<Receipt> {
     Receipt::parse(
         &fsx::read_limited(
             &reply_file(sessions_dir, conv, mid, AGY_RECEIPT_SUFFIX),
@@ -373,7 +379,7 @@ pub fn read_receipt(sessions_dir: &Path, conv: &str, mid: &MessageId) -> Option<
 /// The first write's I/O error (no message file is written without its receipt).
 pub fn enqueue_reply(
     sessions_dir: &Path,
-    conv: &str,
+    conv: &ConversationId,
     mid: &MessageId,
     reply: &QueuedReply<'_>,
 ) -> io::Result<()> {
@@ -391,9 +397,9 @@ pub fn enqueue_reply(
 /// # Errors
 ///
 /// The atomic write's I/O error.
-pub fn write_nudge(sessions_dir: &Path, conv: &str, now: UnixMillis) -> io::Result<()> {
+pub fn write_nudge(sessions_dir: &Path, conv: &ConversationId, now: UnixMillis) -> io::Result<()> {
     fsx::atomic_write(
-        &sessions_dir.join(format!("{conv}{AGY_NUDGE_SUFFIX}")),
+        &sessions_dir.join(format!("{}{AGY_NUDGE_SUFFIX}", conv.as_str())),
         now.0.to_string().as_bytes(),
         Some(MODE_OWNER_ONLY),
     )
@@ -404,9 +410,9 @@ pub fn write_nudge(sessions_dir: &Path, conv: &str, now: UnixMillis) -> io::Resu
 /// # Errors
 ///
 /// The atomic write's I/O error.
-pub fn write_resume(sessions_dir: &Path, conv: &str, pid: Pid) -> io::Result<()> {
+pub fn write_resume(sessions_dir: &Path, conv: &ConversationId, pid: Pid) -> io::Result<()> {
     fsx::atomic_write(
-        &sessions_dir.join(format!("{conv}{AGY_RESUME_SUFFIX}")),
+        &sessions_dir.join(format!("{}{AGY_RESUME_SUFFIX}", conv.as_str())),
         pid.0.to_string().as_bytes(),
         Some(MODE_OWNER_ONLY),
     )
@@ -415,6 +421,14 @@ pub fn write_resume(sessions_dir: &Path, conv: &str, pid: Pid) -> io::Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sid(id: &str) -> SessionId {
+        SessionId::parse(id).unwrap()
+    }
+
+    fn conv(id: &str) -> ConversationId {
+        ConversationId::parse(id).unwrap()
+    }
     use crate::base::fsx::testdir::TestDir;
     use crate::crypto::vectors::{rows, str_at};
 
@@ -434,7 +448,7 @@ mod tests {
                     hold_id: h["holdId"].as_str().map(str::to_owned),
                     request_id: h["requestId"].as_str().map(str::to_owned),
                 };
-                write_decision_hold(d, "s1", &hold).unwrap();
+                write_decision_hold(d, &sid("s1"), &hold).unwrap();
                 assert_eq!(
                     std::fs::read_to_string(d.join(str_at(&r, "/expected/file"))).unwrap(),
                     str_at(&r, "/expected/text"),
@@ -447,7 +461,7 @@ mod tests {
                     _ => InterruptFlag::Claude,
                 };
                 let now = UnixMillis(input["now"].as_i64().unwrap());
-                write_interrupt_flag(d, "s1", now, flag).unwrap();
+                write_interrupt_flag(d, &sid("s1"), now, flag).unwrap();
                 assert_eq!(
                     std::fs::read_to_string(d.join(str_at(&r, "/expected/file"))).unwrap(),
                     str_at(&r, "/expected/text"),
@@ -455,13 +469,13 @@ mod tests {
                 );
                 assert!(interrupt_flag_set(
                     d,
-                    "s1",
+                    &sid("s1"),
                     UnixMillis(now.0 + i64::from(INTERRUPT_FLAG_MAX_AGE_MS)),
                     flag
                 ));
                 assert!(!interrupt_flag_set(
                     d,
-                    "s1",
+                    &sid("s1"),
                     UnixMillis(now.0 + i64::from(INTERRUPT_FLAG_MAX_AGE_MS) + 1),
                     flag
                 ));
@@ -473,7 +487,7 @@ mod tests {
                     text: reply["text"].as_str().unwrap(),
                     ts: reply["ts"].as_i64().unwrap(),
                 };
-                enqueue_reply(d, input["conv"].as_str().unwrap(), &mid, &q).unwrap();
+                enqueue_reply(d, &conv(input["conv"].as_str().unwrap()), &mid, &q).unwrap();
                 assert_eq!(
                     std::fs::read_to_string(d.join(str_at(&r, "/expected/inboxFile"))).unwrap(),
                     str_at(&r, "/expected/inboxText")
@@ -486,13 +500,14 @@ mod tests {
                 let mid = MessageId::parse(input["mid"].as_str().unwrap()).unwrap();
                 write_receipt(
                     d,
-                    input["conv"].as_str().unwrap(),
+                    &conv(input["conv"].as_str().unwrap()),
                     &mid,
                     Receipt::parse(input["state"].as_str().unwrap()).unwrap(),
                 )
                 .unwrap();
                 assert_eq!(
-                    read_receipt(d, input["conv"].as_str().unwrap(), &mid).map(Receipt::letter),
+                    read_receipt(d, &conv(input["conv"].as_str().unwrap()), &mid)
+                        .map(Receipt::letter),
                     Some(str_at(&r, "/expected/receiptText"))
                 );
             } else {
@@ -512,31 +527,32 @@ mod tests {
             hold_id: hold_id.map(str::to_owned),
             request_id: None,
         };
-        write_decision_hold(d, "s", &hold(7, None)).unwrap();
+        write_decision_hold(d, &sid("s"), &hold(7, None)).unwrap();
         let mut ran = false;
         assert!(
-            !clear_decision_hold(d, "s", Pid(8), None, || ran = true),
+            !clear_decision_hold(d, &sid("s"), Pid(8), None, || ran = true),
             "another pid owns it"
         );
         assert!(!ran);
         assert!(d.join("s.hold").exists());
-        write_decision_hold(d, "s", &hold(7, Some("h1"))).unwrap();
+        write_decision_hold(d, &sid("s"), &hold(7, Some("h1"))).unwrap();
         assert!(
-            !clear_decision_hold(d, "s", Pid(7), Some("h2"), || ()),
+            !clear_decision_hold(d, &sid("s"), Pid(7), Some("h2"), || ()),
             "sibling decision in the same process"
         );
         assert!(
-            clear_decision_hold(d, "s", Pid(7), None, || ()),
+            clear_decision_hold(d, &sid("s"), Pid(7), None, || ()),
             "no holdId on our side: pid alone decides"
         );
         assert!(!d.join("s.hold").exists());
         std::fs::write(d.join("s.hold"), "garbage").unwrap();
         let mut order = Vec::new();
-        assert!(clear_decision_hold(d, "s", Pid(1), Some("x"), || order
-            .push(d.join("s.hold").exists())));
+        assert!(clear_decision_hold(d, &sid("s"), Pid(1), Some("x"), || {
+            order.push(d.join("s.hold").exists());
+        }));
         assert_eq!(order, vec![true], "before_unlink runs before the unlink");
         assert!(
-            clear_decision_hold(d, "s", Pid(1), None, || ()),
+            clear_decision_hold(d, &sid("s"), Pid(1), None, || ()),
             "no marker: nothing to do, still ours"
         );
     }
@@ -546,12 +562,14 @@ mod tests {
         let dir = TestDir::new("grants");
         let d = dir.path();
         for id in ["a", "b"] {
-            std::fs::write(devin_grants_path(d, id), "[]").unwrap();
+            std::fs::write(devin_grants_path(d, &sid(id)), "[]").unwrap();
         }
         forget_devin_grants(&d.join("a.json"));
-        assert!(!devin_grants_path(d, "a").exists() && devin_grants_path(d, "b").exists());
+        assert!(
+            !devin_grants_path(d, &sid("a")).exists() && devin_grants_path(d, &sid("b")).exists()
+        );
         forget_all_devin_grants(d);
-        assert!(!devin_grants_path(d, "b").exists());
+        assert!(!devin_grants_path(d, &sid("b")).exists());
         assert!(MessageId::parse("mid_ABC-1").is_some());
         for bad in [
             "short",
@@ -565,8 +583,8 @@ mod tests {
         for bad in ["", "  ", "tab\there", &"x".repeat(4001)] {
             assert!(reply_text(bad).is_none());
         }
-        write_nudge(d, "c", UnixMillis(5)).unwrap();
-        write_resume(d, "c", Pid(9)).unwrap();
+        write_nudge(d, &conv("c"), UnixMillis(5)).unwrap();
+        write_resume(d, &conv("c"), Pid(9)).unwrap();
         assert_eq!(std::fs::read_to_string(d.join("c.agy-nudge")).unwrap(), "5");
         assert_eq!(
             std::fs::read_to_string(d.join("c.agy-resume")).unwrap(),
