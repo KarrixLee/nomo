@@ -5752,6 +5752,8 @@ function questionsFullText(full, truncated) {
   if (!truncated || full.length === 0)
     return;
   const json = JSON.stringify(full);
+  if (json.length <= RECORD_FULL_TEXT_MAX_CHARS)
+    return json;
   return Array.from(json).length <= RECORD_FULL_TEXT_MAX_CHARS ? json : undefined;
 }
 var MAX_DETAIL_CHARS = 20000;
