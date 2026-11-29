@@ -427,8 +427,18 @@ mod tests {
     /// session on the phone. The Rust tables are closed matches: such a name has no detail (plan 5.6 D12).
     #[test]
     fn prototype_named_tools_have_no_detail() {
-        for tool in ["__proto__", "constructor", "toString", "hasOwnProperty", "valueOf"] {
-            assert_eq!(detail_for_hook("PreToolUse", Some(tool), None), None, "{tool}");
+        for tool in [
+            "__proto__",
+            "constructor",
+            "toString",
+            "hasOwnProperty",
+            "valueOf",
+        ] {
+            assert_eq!(
+                detail_for_hook("PreToolUse", Some(tool), None),
+                None,
+                "{tool}"
+            );
         }
     }
 
