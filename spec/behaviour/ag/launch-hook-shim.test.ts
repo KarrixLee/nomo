@@ -140,3 +140,12 @@ spec("BS-AG-29", "a chained notify program that no longer exists is skipped sile
   const got = await sb.waitFor(() => ran(sb)[0], { what: "the codex-notify bundle to run" });
   expect(got.args).toEqual([payload]);
 });
+
+spec("BS-AG-19", "the shim refuses entry names outside its whitelist", async (sb) => {
+  for (const name of ["../x", "cc-status;id", "cursor-status", ""]) {
+    const r = await sb.exec([sb.path("hook-shim.sh"), name], { stdin: prompt });
+    expect([name, r.exitCode, r.stdout, r.stderr]).toEqual([name, 0, "", ""]);
+  }
+  expect(sb.relay.requests).toEqual([]);
+  expect(sb.ls().filter((f) => f.startsWith("last-hook-"))).toEqual([]);
+});

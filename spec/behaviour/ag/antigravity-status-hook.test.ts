@@ -191,3 +191,19 @@ spec("BS-AG-186", "the model is modelName trimmed and cut to 80 characters", AGY
   await sb.run("antigravity-status", { args: ["PreInvocation"], stdin: payload({ modelName: `  ${"m".repeat(100)} ` }) });
   expect((await sb.phone.open(sb.relay.events()[0].blob)).model).toBe("m".repeat(80));
 });
+
+spec("BS-AG-157", "an Antigravity PreInvocation creates a working row and posts it", { machineName: "M", env: { NOMO_OUTBOX: "0" } }, async (sb) => {
+  const conv = "c0ffee00-0000-4000-8000-000000000001";
+  const t0 = Date.now();
+  const r = await sb.run("antigravity-status", {
+    args: ["PreInvocation"], stdin: { conversationId: conv, workspacePaths: ["/w/proj"], modelName: "gemini-3-pro" },
+  });
+
+  expect(r.exitCode).toBe(0);
+  expect(r.stdout).toBe("");
+  expect(sb.file(`sessions/${conv}.json`).json()).toMatchObject({ agent: "antigravity", op: "start", lastEvent: "sessionStart", pid: expect.any(Number) });
+  const events = sb.relay.events();
+  expect(events).toHaveLength(1);
+  expect(await sb.phone.open(events[0].blob)).toMatchObject({ status: "working", agent: "antigravity", model: "gemini-3-pro", machine: "M" });
+  expect(Number(sb.file("last-hook-antigravity").text)).toBeGreaterThanOrEqual(t0);
+});

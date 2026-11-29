@@ -1,7 +1,7 @@
 // AG: Launcher: plugin/scripts/run.sh (hook-shim upkeep). Engine-independent shell (kept under option A).
 // BS-AG-09 (the fresh install) is the exemplar in launch-and-agents.test.ts.
 import { expect } from "bun:test";
-import { copyFileSync, rmSync, statSync, utimesSync } from "node:fs";
+import { copyFileSync, readFileSync, rmSync, statSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { PLUGIN, spec } from "../../harness";
 import { HOOK_SHIM, ran, SHIM_REV, standinRoot } from "./launch-kit";
@@ -116,4 +116,19 @@ spec("BS-AG-18", "under NOMO_CC_DIR run.sh writes the shim there, so a manifest'
   const r = await sb.exec(["/bin/sh", "-c", cmd], { env: { NOMO_CC_DIR: cc, CLAUDE_PLUGIN_ROOT: join(sb.root, "deleted", "2.5.3") }, stdin: "{}" });
   expect([r.exitCode, r.stdout, r.stderr]).toEqual([0, "", ""]);
   expect(ran(sb)).toHaveLength(before);
+});
+
+spec("BS-AG-09", "the first hook from a fresh plugin root installs the version-stable shim", { installShim: false, env: { NOMO_OUTBOX: "0" } }, async (sb) => {
+  const root = sb.pluginCopy();
+  const r = await sb.exec([join(root, "scripts/run.sh"), join(root, "dist/cc-status.mjs")], { stdin: { session_id: "s1", hook_event_name: "UserPromptSubmit", prompt: "hi", cwd: "/tmp/p", transcript_path: "" } });
+
+  expect(r.exitCode).toBe(0);
+  const shim = sb.file("hook-shim.sh");
+  expect(shim.mode).toBe("0700");
+  expect(shim.text).toBe(readFileSync(join(root, "scripts/hook-shim.sh"), "utf8"));
+  const stamp = sb.file("hook-shim.stamp");
+  expect(stamp.text).toBe(`4 ${root}\n`);
+  expect(stamp.mode).toBe("0600");
+  expect(sb.file("").mode).toBe("0700");
+  expect(sb.relay.events()).toHaveLength(1); // the bundle ran
 });

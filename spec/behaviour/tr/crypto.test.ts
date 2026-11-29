@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { crypto, expectJson, REPO, spec, TEST_PAIRING } from "../../harness";
 
 // The cross-platform vectors the phone is tested against too. Data, not engine code.
-const VECTORS = JSON.parse(readFileSync(join(REPO, "src", "core", "cc-e2e-test-vectors.json"), "utf8")) as {
+const VECTORS = JSON.parse(readFileSync(join(REPO, "spec", "fixtures", "cc-e2e-test-vectors.json"), "utf8")) as {
   gcm: { keyHex: string; blobB64: string; plaintextJson: unknown }[];
 };
 
