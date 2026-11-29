@@ -16,7 +16,7 @@ import {
 import type { PollBudget } from "./decision-poll";
 import {
   answerExtrasAccepted, BLOB_FIT_CHARS, buildPermissionQuestions, buildPermissionSummary, capPermissionWireText,
-  extrasArray, fitPermissionDetail, PERMISSION_QUESTION_LABEL_MAX, questionsFullText,
+  extrasArray, fitPermissionDetail, PERMISSION_QUESTION_LABEL_MAX, permissionFrame, questionsFullText,
 } from "./permission";
 import {
   agentKindOf, clearDecisionHold, Config, DecisionHold, isFreeMode, localApprovalsState, applyTierFromResponse,
@@ -321,11 +321,8 @@ async function runRemoteInput(
     const fitted = fitPermissionDetail(permissionBase, "", BLOB_FIT_CHARS, questions, {}, questionsFull);
     // A label-only picker is still fully actionable; only fall back to Desktop when even that cannot fit.
     if (!fitted.questions || fitted.questions.length !== request.questions.length) return "unsupported";
-    // Same frame permissionFrame measured: the picker, then (NOM-239) the cut marker LAST.
-    const promptFrame = {
-      ...permissionBase, permissionQuestions: fitted.questions,
-      ...(fitted.questionsTruncated ? { permissionQuestionsTruncated: true } : {}),
-    };
+    // THE frame the fit measured (built by the one shared builder, so it can never drift from it).
+    const promptFrame = permissionFrame(permissionBase, "", 0, fitted.questions, {}, fitted.questionsTruncated === true);
     const questionsFullTextValue = questionsFullText(questionsFull, fitted.questionsTruncated);
     const [blob, fallbackBlob, approvals] = await Promise.all([
       encryptBlob(deps.config.e2eKey, promptFrame),
