@@ -175,6 +175,20 @@ mod tests {
         Ok(())
     }
 
+    /// A WebCrypto PKCS#8 key re-encodes to the exact same bytes: what Rust writes into a pending
+    /// config is byte-for-byte what TypeScript would have written for that key.
+    #[test]
+    fn webcrypto_pkcs8_round_trips_exactly() -> Result<(), CryptoError> {
+        let r = ratchet();
+        for field in ["/input/dPC_pkcs8", "/input/dPh_pkcs8"] {
+            let der = b64::decode_forgiving(str_at(&r, field))?;
+            let key = SecretKey::from_pkcs8_der(&der).map_err(|_| CryptoError::Key)?;
+            let again = key.to_pkcs8_der().map_err(|_| CryptoError::Key)?;
+            assert_eq!(again.as_bytes(), &der[..], "{field}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn generated_keys_have_the_webcrypto_shape() -> Result<(), CryptoError> {
         let pair = EphemeralKeyPair::generate()?;

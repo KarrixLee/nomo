@@ -7,7 +7,10 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use nomo::base::config::{PairingId, PcSecret, completed_config_json};
+use nomo::base::config::{
+    ClaimPath, PairingId, PcSecret, PhoneClaim, complete_claim, completed_config_json,
+    parse_pending_config,
+};
 use nomo::crypto::pairing::{EphemeralKeyPair, derive_ratchet_key};
 use nomo::crypto::{SymmetricKey, b64, blob, from_hex, hex};
 use serde_json::{Value, json};
@@ -148,4 +151,26 @@ fn rust_and_typescript_interoperate() {
         answer["config"],
         json!({ "url": "https://relay.test", "pairingId": PAIRING_ID, "e2eKeyHex": KEY_HEX, "machineName": "Mac 修正" })
     );
+    // A pending config TypeScript's `pair` wrote, completed by Rust on both claim paths.
+    let pending = parse_pending_config(answer["pending"]["text"].as_str().unwrap())
+        .expect("TS pending config parses");
+    for claim in answer["pending"]["claims"].as_array().unwrap() {
+        let done = complete_claim(
+            &pending,
+            &PhoneClaim {
+                phone_nonce: claim["phoneNonce"].as_str().unwrap(),
+                phone_eph_pub: claim["phoneEphPub"].as_str().unwrap(),
+                device_name_enc: claim["deviceNameEnc"].as_str().unwrap(),
+                path: ClaimPath::from_wire(claim["path"].as_str()),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            hex(done.e2e_key.expose()),
+            claim["k1Hex"].as_str().unwrap(),
+            "K1 on the {} path",
+            claim["path"]
+        );
+        assert_eq!(done.device_name, claim["deviceName"].as_str().unwrap());
+    }
 }

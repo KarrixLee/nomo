@@ -520,6 +520,20 @@ mod tests {
         }
     }
 
+    /// spec/vectors/m2-json.json: `JSON.stringify(JSON.parse(text))` for every number and string trap.
+    #[test]
+    fn json_vectors() {
+        for r in crate::crypto::vectors::rows("m2-json.json") {
+            let text = r["input"]["text"].as_str().unwrap();
+            let value: serde_json::Value = serde_json::from_str(&prepare(text)).unwrap();
+            assert_eq!(
+                to_js_json(&value).unwrap(),
+                r["expected"]["text"].as_str().unwrap(),
+                "{text}"
+            );
+        }
+    }
+
     #[test]
     fn unsafe_integers_round_like_a_double() {
         let v: serde_json::Value =

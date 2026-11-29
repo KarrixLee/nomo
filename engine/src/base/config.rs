@@ -199,6 +199,71 @@ pub fn load_pending_config(paths: &StatePaths) -> Option<PendingConfig> {
     ))
 }
 
+/// Which secret the phone used as K0's input: the QR's `qrSecret`, or the six-word code's `codeIkm`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimPath {
+    Qr,
+    Code,
+}
+
+impl ClaimPath {
+    /// The claim's `path` field: `"code"` is the code path; anything else (absent included) is the QR,
+    /// the historical default.
+    pub fn from_wire(path: Option<&str>) -> Self {
+        if path == Some("code") {
+            ClaimPath::Code
+        } else {
+            ClaimPath::Qr
+        }
+    }
+}
+
+/// The phone's claim as `/pair/status` reports it (base64url fields as sent).
+#[derive(Debug, Clone, Copy)]
+pub struct PhoneClaim<'a> {
+    pub phone_nonce: &'a str,
+    pub phone_eph_pub: &'a str,
+    pub device_name_enc: &'a str,
+    pub path: ClaimPath,
+}
+
+/// A completed claim: the durable key to persist and the phone's name.
+#[derive(Debug)]
+pub struct Completion {
+    pub e2e_key: SymmetricKey,
+    pub device_name: String,
+}
+
+/// The key half of `completePendingPairing`, for a pairing either engine started (plan 5.5): K0 from the
+/// claim's path secret and the phone's nonce, the ratchet to K1 with our stored PKCS#8 key and the
+/// phone's public key, and the device-name tamper gate. A missing secret or key, or a gate that does
+/// not open, is [`crate::crypto::CryptoError`]: the caller reports "tampered" and persists nothing.
+///
+/// # Errors
+///
+/// [`crate::crypto::CryptoError::Key`] when the path's secret or the ephemeral key is missing or
+/// malformed, [`crate::crypto::CryptoError::Base64`] for a malformed nonce, and
+/// [`crate::crypto::CryptoError::Open`] when the device name does not open under the derived key.
+pub fn complete_claim(
+    pending: &PendingConfig,
+    claim: &PhoneClaim<'_>,
+) -> Result<Completion, crate::crypto::CryptoError> {
+    use crate::crypto::{CryptoError, kdf, pairing};
+    let ikm: &[u8] = match claim.path {
+        ClaimPath::Code => pending.code_ikm.as_ref().ok_or(CryptoError::Key)?.expose(),
+        ClaimPath::Qr => pending.qr_secret.expose(),
+    };
+    let k0 = kdf::derive_e2e_key(ikm, &b64::decode_url(claim.phone_nonce)?)?;
+    let own = pending.pc_eph_priv.as_ref().ok_or(CryptoError::Key)?;
+    let phone_pub = b64::decode_url(claim.phone_eph_pub)?;
+    let e2e_key = pairing::derive_ratchet_key(own, &phone_pub, &k0, pending.pairing_id.as_str())?;
+    let device_name = pairing::decrypt_device_name(&e2e_key, claim.device_name_enc)?;
+    Ok(Completion {
+        e2e_key,
+        device_name,
+    })
+}
+
 /// The completed config's exact text, `{"url","pairingId","pcSecret","e2eKeyB64","machineName"?}` in that
 /// order, key as base64url without padding. Returned wiped-on-drop: it holds the key and the secret.
 ///
@@ -378,6 +443,37 @@ mod tests {
                 .is_symlink()
         );
         assert!(load_config(&paths).is_some());
+    }
+
+    #[test]
+    fn a_claim_that_cannot_be_completed_is_refused() {
+        use crate::crypto::CryptoError;
+        let pending = parse_pending_config(
+            r#"{"url":"u","pairingId":"p","pcSecret":"s","qrSecretB64":"AAAAAAAAAAAAAAAAAAAAAA"}"#,
+        )
+        .unwrap();
+        let claim = |path| PhoneClaim {
+            phone_nonce: "AAAA",
+            phone_eph_pub: "AAAA",
+            device_name_enc: "AAAA",
+            path,
+        };
+        assert_eq!(
+            complete_claim(&pending, &claim(ClaimPath::Code))
+                .map(|_| ())
+                .unwrap_err(),
+            CryptoError::Key,
+            "no codeIkm stored"
+        );
+        assert_eq!(
+            complete_claim(&pending, &claim(ClaimPath::Qr))
+                .map(|_| ())
+                .unwrap_err(),
+            CryptoError::Key,
+            "no ephemeral key stored"
+        );
+        assert_eq!(ClaimPath::from_wire(Some("code")), ClaimPath::Code);
+        assert_eq!(ClaimPath::from_wire(None), ClaimPath::Qr);
     }
 
     #[test]

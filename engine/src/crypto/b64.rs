@@ -132,6 +132,29 @@ mod tests {
         assert_eq!(decode_forgiving_plain(""), Ok(vec![]));
     }
 
+    /// m2-crypto.json `fromB64url` and `b64url` rows: TypeScript's leniency and encodings exactly.
+    #[test]
+    fn base64_vectors() {
+        use crate::crypto::vectors::{rows, str_at};
+        let mut seen = 0;
+        for r in rows("m2-crypto.json") {
+            let name = str_at(&r, "/name");
+            if name.starts_with("fromB64url") {
+                let got = decode_url(str_at(&r, "/input/text"))
+                    .ok()
+                    .map(|b| crate::crypto::hex(&b));
+                assert_eq!(got.as_deref(), r["expected"]["hex"].as_str(), "{name}");
+                seen += 1;
+            } else if name.starts_with("b64url") {
+                let bytes = crate::crypto::from_hex(str_at(&r, "/input/hex")).unwrap();
+                assert_eq!(encode_url(&bytes), str_at(&r, "/expected/url"), "{name}");
+                assert_eq!(encode_std(&bytes), str_at(&r, "/expected/std"), "{name}");
+                seen += 1;
+            }
+        }
+        assert!(seen >= 18, "{seen}");
+    }
+
     #[test]
     fn decoded_bytes_are_wiped_on_drop() {
         // The type is the guarantee: a decoded key never lives in a plain Vec.
