@@ -219,7 +219,15 @@ fn kernel_argv_matches_ps_for_every_same_uid_process() {
             );
         } else if let Some(kernel) = kernel {
             same += 1;
-            if kernel.is_ascii() {
+            // D17: for an empty argv[0], ps shifts the arguments and appends the first environment
+            // string; the kernel reader does not. That one shape is the only allowed difference.
+            let d17 = ps_args
+                .strip_prefix(kernel.as_str())
+                .and_then(|t| t.strip_prefix(' '))
+                .is_some_and(|t| !t.contains(' ') && t.contains('='));
+            if d17 {
+                eprintln!("pid {pid}: empty argv[0], ps leaks an environment string (D17)");
+            } else if kernel.is_ascii() {
                 if kernel != ps_args {
                     mismatches.push(format!(
                         "pid {pid}:\n  kernel {kernel:?}\n  ps     {ps_args:?}"

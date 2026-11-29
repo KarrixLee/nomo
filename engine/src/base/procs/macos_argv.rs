@@ -115,12 +115,20 @@ fn sysctl_procargs2(pid: u32, buf: &mut [u8]) -> io::Result<usize> {
     Ok(len.min(buf.len()))
 }
 
+/// XNU writes the exec path and its NUL, then pads the string area to a pointer boundary before argv[0]
+/// (measured on every readable process of the owner's Mac, NOM-227: argv[0] is always at
+/// `round_up(len(exec_path) + 1, 8)` from the start of the string area).
+const STRING_AREA_ALIGN: usize = 8;
+
 /// Parse a `KERN_PROCARGS2` answer into exactly its `argc` arguments (empty ones kept), as slices of
-/// `data`. `None` for a negative or implausible `argc`, an exec path with no terminating NUL, or an
-/// answer cut before the last argument's NUL. The environment after argv is never touched.
+/// `data`. `None` for a negative or implausible `argc`, an exec path with no terminating NUL, padding
+/// that is not all NUL, or an answer cut before the last argument's NUL. The environment after argv is
+/// never touched.
 ///
-/// The exec path is followed by NUL padding, and `ps` skips ALL of it before argv[0]: an empty argv[0]
-/// is therefore indistinguishable from padding, here exactly as in `ps`.
+/// argv[0] is taken at the ALIGNED offset after the exec path, not after "every NUL that follows it" as
+/// `ps` does: with an empty argv[0] (`exec -a ""`) that rule swallows argv[0]'s own NUL as padding,
+/// shifts every argument by one and returns the first environment string as the last argument, which
+/// could put a secret into a record or a trace (plan 5.6 D17; `ps` leaks the same way).
 pub fn parse_procargs2(data: &[u8]) -> Option<Vec<&[u8]>> {
     let declared = i32::from_ne_bytes(data.get(..4)?.try_into().ok()?);
     let count = usize::try_from(declared).ok()?;
@@ -130,9 +138,15 @@ pub fn parse_procargs2(data: &[u8]) -> Option<Vec<&[u8]>> {
         return None;
     }
     let path_end = rest.iter().position(|b| *b == 0)?;
-    let after_path = rest.get(path_end..)?;
-    let padding = after_path.iter().take_while(|b| **b == 0).count();
-    let mut cursor = after_path.get(padding..)?;
+    if count == 0 {
+        return Some(Vec::new());
+    }
+    let argv_start = (path_end + 1).checked_next_multiple_of(STRING_AREA_ALIGN)?;
+    // Everything between the exec path and argv[0] must be NUL padding; any other layout is refused.
+    if !rest.get(path_end..argv_start)?.iter().all(|b| *b == 0) {
+        return None;
+    }
+    let mut cursor = rest.get(argv_start..)?;
     let mut args = Vec::with_capacity(count);
     for _ in 0..count {
         let end = cursor.iter().position(|b| *b == 0)?;
@@ -156,7 +170,10 @@ mod tests {
     fn exact_argc_with_empties_and_never_the_environment() {
         let data = answer(
             4,
-            b"/bin/sh\0\0\0\0sh\0-c\0\0x y\0HOME=/secret\0PATH=/p\0ptr_munge=\0",
+            &body(
+                b"/bin/sh",
+                b"sh\0-c\0\0x y\0HOME=/secret\0PATH=/p\0ptr_munge=\0",
+            ),
         );
         let args = parse_procargs2(&data).unwrap();
         assert_eq!(args, [&b"sh"[..], b"-c", b"", b"x y"]);
@@ -170,17 +187,59 @@ mod tests {
         }
     }
 
+    /// The exec path and its NUL are padded to an 8-byte boundary of the string area; argv[0] starts there.
+    fn body(exec_path: &[u8], argv_and_env: &[u8]) -> Vec<u8> {
+        let mut v = exec_path.to_vec();
+        v.push(0);
+        while !v.len().is_multiple_of(8) {
+            v.push(0);
+        }
+        v.extend_from_slice(argv_and_env);
+        v
+    }
+
     #[test]
-    fn padding_variants() {
-        for pad in [&b""[..], b"\0", b"\0\0\0\0\0\0\0"] {
-            let mut body = b"/x\0".to_vec();
-            body.extend_from_slice(pad);
-            body.extend_from_slice(b"a\0b\0");
+    fn argv0_is_taken_at_the_aligned_offset() {
+        for path in [
+            &b"/x"[..],
+            b"/bin/sleep",
+            b"/bin/slee",
+            b"/1234567",
+            b"/12345678",
+        ] {
             assert_eq!(
-                parse_procargs2(&answer(2, &body)).unwrap(),
-                [&b"a"[..], b"b"]
+                parse_procargs2(&answer(2, &body(path, b"a\0b\0ENV=1\0"))).unwrap(),
+                [&b"a"[..], b"b"],
+                "{path:?}"
             );
         }
+    }
+
+    /// The live leak (review re-check): `exec -a "" /bin/sleep 9` with `SECRETX=hunter2` in the
+    /// environment. Skipping every NUL after the path swallows argv[0]'s NUL, shifts the arguments and
+    /// returns the first environment string as the last argument. ps does exactly that (plan 5.6 D17).
+    #[test]
+    fn an_empty_argv0_never_shifts_the_environment_into_argv() {
+        let data = answer(2, &body(b"/bin/sleep", b"\0" /* argv[0] = "" */));
+        let mut data = data;
+        data.extend_from_slice(b"9\0SECRETX=hunter2\0");
+        assert_eq!(parse_procargs2(&data).unwrap(), [&b""[..], b"9"]);
+    }
+
+    #[test]
+    fn anything_but_nul_padding_before_argv0_is_refused() {
+        let mut bad = b"/x\0\0\0Q\0\0".to_vec();
+        bad.extend_from_slice(b"a\0");
+        assert_eq!(
+            parse_procargs2(&answer(1, &bad)),
+            None,
+            "non-NUL byte in the padding"
+        );
+        assert_eq!(
+            parse_procargs2(&answer(1, b"/x\0\0\0")),
+            None,
+            "cut inside the padding"
+        );
     }
 
     #[test]
@@ -202,12 +261,12 @@ mod tests {
             "no NUL after exec path"
         );
         assert_eq!(
-            parse_procargs2(&answer(2, b"/x\0a\0b")),
+            parse_procargs2(&answer(2, &body(b"/x", b"a\0b"))),
             None,
             "cut inside the last argument"
         );
         assert_eq!(
-            parse_procargs2(&answer(2, b"/x\0a\0")),
+            parse_procargs2(&answer(2, &body(b"/x", b"a\0"))),
             None,
             "fewer strings than argc"
         );
@@ -231,6 +290,75 @@ mod tests {
         );
         let capped = reader.command_line(Pid::current(), 5).unwrap();
         assert!(capped.len() <= 5);
+    }
+
+    /// A live process started with an empty argv[0] and a secret in its environment: the secret never
+    /// reaches the command line, and the real arguments are all there.
+    #[test]
+    fn a_live_empty_argv0_does_not_leak_the_environment() {
+        use std::os::unix::process::CommandExt;
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg0("")
+            .arg("9")
+            .env_clear()
+            .env("SECRETX", "hunter2")
+            .spawn()
+            .unwrap();
+        let mut named = std::process::Command::new("/bin/sleep")
+            .arg0("sleepy")
+            .arg("9")
+            .env_clear()
+            .env("SECRETX", "hunter2")
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let mut reader = ArgvReader::new();
+        let empty = reader.command_line(Pid(child.id()), ARGS_TEXT_MAX);
+        let normal = reader.command_line(Pid(named.id()), ARGS_TEXT_MAX);
+        let _ = (child.kill(), named.kill(), child.wait(), named.wait());
+        assert_eq!(
+            empty.as_deref(),
+            Some(" 9"),
+            "an empty argv[0], then 9; never SECRETX"
+        );
+        assert_eq!(normal.as_deref(), Some("sleepy 9"));
+    }
+
+    /// Whole table: wherever argv[0] is non-empty, the aligned rule and `ps`'s skip-every-NUL rule read
+    /// the same arguments (they can only differ when argv[0] is empty, which is the leak D17 closes).
+    #[test]
+    fn the_aligned_rule_agrees_with_the_skip_rule_whenever_argv0_is_set() {
+        fn skip_all_rule(data: &[u8]) -> Option<Vec<&[u8]>> {
+            let count =
+                usize::try_from(i32::from_ne_bytes(data.get(..4)?.try_into().ok()?)).ok()?;
+            let rest = data.get(4..)?;
+            let path_end = rest.iter().position(|b| *b == 0)?;
+            let mut cursor = rest.get(path_end..)?;
+            cursor = cursor.get(cursor.iter().take_while(|b| **b == 0).count()..)?;
+            let mut args = Vec::new();
+            for _ in 0..count {
+                let end = cursor.iter().position(|b| *b == 0)?;
+                args.push(cursor.get(..end)?);
+                cursor = cursor.get(end + 1..)?;
+            }
+            Some(args)
+        }
+        let mut buf = vec![0u8; PROCARGS_BUF_LEN];
+        let mut compared = 0;
+        for proc in crate::base::procs::all_processes() {
+            let Ok(len) = sysctl_procargs2(proc.pid.0, &mut buf) else {
+                continue;
+            };
+            let data = &buf[..len];
+            let Some(aligned) = parse_procargs2(data) else {
+                panic!("pid {}: the aligned rule refused a real answer", proc.pid.0)
+            };
+            if aligned.first().is_some_and(|a0| !a0.is_empty()) {
+                assert_eq!(Some(aligned), skip_all_rule(data), "pid {}", proc.pid.0);
+                compared += 1;
+            }
+        }
+        assert!(compared > 10, "{compared}");
     }
 
     #[test]
