@@ -21,6 +21,7 @@ use serde::Deserialize;
 use crate::base::config::{PairingId, PcSecret};
 use crate::base::json::{LenientStr, from_object_text, prepare};
 use crate::base::tier::Approvals;
+use crate::base::version::PluginVersion;
 
 /// A direct hook POST gives up after 2 s: a dead network must never stall a session.
 pub const HOOK_POST_TIMEOUT: Duration = Duration::from_millis(2000);
@@ -120,14 +121,14 @@ fn auth_headers(auth: Auth<'_>) -> [(&'static str, HeaderValue); 2] {
 pub fn event_request(
     base_url: &str,
     auth: Auth<'_>,
-    version: &str,
+    version: &PluginVersion,
     approvals: Approvals,
     role: Role,
     envelope_json: String,
 ) -> Request {
     let mut headers = vec![("content-type", plain("application/json"))];
     headers.extend(auth_headers(auth));
-    headers.push(("x-cc-version", plain(version)));
+    headers.push(("x-cc-version", plain(version.as_str())));
     headers.push(("x-cc-approvals", plain(approvals.header_value())));
     if role == Role::Watchdog {
         headers.push(("x-cc-role", plain("watchdog")));
@@ -145,12 +146,12 @@ pub fn event_request(
 pub fn full_text_request(
     base_url: &str,
     auth: Auth<'_>,
-    version: &str,
+    version: &PluginVersion,
     body_json: String,
 ) -> Request {
     let mut headers = vec![("content-type", plain("application/json"))];
     headers.extend(auth_headers(auth));
-    headers.push(("x-cc-version", plain(version)));
+    headers.push(("x-cc-version", plain(version.as_str())));
     Request {
         method: Method::Post,
         url: format!("{base_url}/v1/cc/full"),
@@ -179,11 +180,11 @@ pub fn pair_status_request(base_url: &str, auth: Auth<'_>, timeout: Duration) ->
 pub fn pair_ack_request(
     base_url: &str,
     auth: Auth<'_>,
-    version: &str,
+    version: &PluginVersion,
     timeout: Duration,
 ) -> Request {
     let mut headers: Vec<_> = auth_headers(auth).into();
-    headers.push(("x-cc-version", plain(version)));
+    headers.push(("x-cc-version", plain(version.as_str())));
     Request {
         method: Method::Post,
         url: format!("{base_url}/v1/cc/pair/ack"),
@@ -334,6 +335,10 @@ pub fn send_blocking(request: &Request) -> Result<Response, RelayError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn v(version: &str) -> PluginVersion {
+        PluginVersion::parse(version).unwrap()
+    }
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
 
@@ -395,7 +400,7 @@ mod tests {
                 pairing_id: &pid,
                 pc_secret: &secret,
             },
-            "2.5.4",
+            &v("2.5.4"),
             Approvals::Off,
             Role::Hook,
             "{\"v\":2}".into(),
@@ -442,14 +447,14 @@ mod tests {
         let wd = event_request(
             "u",
             auth,
-            "2.5.4",
+            &v("2.5.4"),
             Approvals::On,
             Role::Watchdog,
             String::new(),
         );
         assert_eq!(names(&wd).last(), Some(&"x-cc-role"));
         assert_eq!(
-            names(&full_text_request("u", auth, "2.5.4", String::new())),
+            names(&full_text_request("u", auth, &v("2.5.4"), String::new())),
             ["content-type", "x-cc-pairing", "x-cc-auth", "x-cc-version"]
         );
         let status = pair_status_request("https://r", auth, PAIR_POLL_TIMEOUT);
@@ -458,7 +463,7 @@ mod tests {
             ("https://r/v1/cc/pair/status?p=0123abcd", vec!["x-cc-auth"])
         );
         assert_eq!(
-            names(&pair_ack_request("u", auth, "2.5.4", PAIR_POLL_TIMEOUT)),
+            names(&pair_ack_request("u", auth, &v("2.5.4"), PAIR_POLL_TIMEOUT)),
             ["x-cc-pairing", "x-cc-auth", "x-cc-version"]
         );
     }
@@ -472,7 +477,7 @@ mod tests {
                 pairing_id: &pid,
                 pc_secret: &secret,
             },
-            "2.5.4",
+            &v("2.5.4"),
             Approvals::On,
             Role::Hook,
             String::new(),
@@ -492,7 +497,7 @@ mod tests {
                 pairing_id: &pid,
                 pc_secret: &secret,
             },
-            "2.5.4",
+            &v("2.5.4"),
             Approvals::On,
             Role::Hook,
             "{\"v\":2}".into(),
@@ -533,7 +538,7 @@ mod tests {
                 pairing_id: &pid,
                 pc_secret: &secret,
             },
-            "2.5.4",
+            &v("2.5.4"),
             Approvals::On,
             Role::Hook,
             "{}".into(),
@@ -548,7 +553,7 @@ mod tests {
                 pairing_id: &pid,
                 pc_secret: &secret,
             },
-            "2.5.4",
+            &v("2.5.4"),
             Approvals::On,
             Role::Hook,
             "{}".into(),

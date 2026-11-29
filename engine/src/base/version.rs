@@ -12,6 +12,30 @@ pub const PLUGIN_VERSION: &str = env!("NOMO_PLUGIN_VERSION");
 /// an unchanged version still replaces a helper running the old code.
 pub const BUILD_STAMP: &str = env!("NOMO_BUILD_STAMP");
 
+/// A plugin version as it goes into `x-cc-version`: this build's, or the one stored in an outbox frame by
+/// whichever hook wrote it. Validated once (1–64 of `[A-Za-z0-9_.+-]`, the frame rule from NOM-235 L3),
+/// so no header can ever carry a space, a newline or an injected field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginVersion(String);
+
+impl PluginVersion {
+    pub fn parse(v: &str) -> Option<Self> {
+        let ok = (1..=64).contains(&v.len())
+            && v.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'+' | b'-'));
+        ok.then(|| Self(v.to_owned()))
+    }
+
+    /// This build's [`PLUGIN_VERSION`] (plain dotted numbers or `0.0.0-dev`, checked by `build.rs`).
+    pub fn current() -> Self {
+        Self(PLUGIN_VERSION.to_owned())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// A version's numeric core (`"2.5.4+codex.1"` and `"0.0.0-dev"` → `[2,5,4]` and `[0,0,0]`), or `None`
 /// when it is not plain dotted numbers. Components are JS numbers (f64), so a component past 2^53 rounds
 /// exactly as TypeScript's `Number(p)` did.
@@ -128,6 +152,26 @@ mod tests {
                 assert_eq!(got.as_deref(), expected["stamp"].as_str(), "{name}");
             }
         }
+    }
+
+    #[test]
+    fn header_versions_are_validated() {
+        for ok in ["2.5.4", "0.0.0-dev", "2.5.4+codex.1", "1_2"] {
+            assert_eq!(
+                PluginVersion::parse(ok).map(|v| v.as_str().to_owned()),
+                Some(ok.to_owned())
+            );
+        }
+        for bad in [
+            "",
+            "2.5.4\r\nx-cc-role: watchdog",
+            "2.5 4",
+            "v/2",
+            &"9".repeat(65),
+        ] {
+            assert!(PluginVersion::parse(bad).is_none(), "{bad:?}");
+        }
+        assert_eq!(PluginVersion::current().as_str(), PLUGIN_VERSION);
     }
 
     #[test]
