@@ -114,8 +114,9 @@ pub fn resolve_git_dir(cwd: &str) -> Option<String> {
                 return Some(candidate);
             }
             if meta.is_file() {
-                let content = fsx::read_limited(Path::new(&candidate), GIT_FILE_READ_LIMIT)
-                    .unwrap_or_default();
+                let content =
+                    fsx::read_limited_following(Path::new(&candidate), GIT_FILE_READ_LIMIT)
+                        .unwrap_or_default();
                 return git_dir_pointer(&content, &dir);
             }
         }
@@ -134,7 +135,8 @@ pub fn branch_from_head(git_dir: &str) -> Option<String> {
     if git_dir.is_empty() {
         return None;
     }
-    let head = fsx::read_limited(&Path::new(git_dir).join("HEAD"), GIT_FILE_READ_LIMIT).ok()?;
+    let head =
+        fsx::read_limited_following(&Path::new(git_dir).join("HEAD"), GIT_FILE_READ_LIMIT).ok()?;
     let first = js_trim(head.split('\n').next().unwrap_or(""));
     if first.is_empty() {
         return None;

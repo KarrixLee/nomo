@@ -45,13 +45,18 @@ impl TraceFile {
     }
 
     fn try_write<E: Serialize + ?Sized>(&self, now: UnixMillis, event: &E) -> Option<()> {
+        // Neither the size check, the truncate nor the append follows a link planted at the log's path
+        // (NOM-235): the engine must never empty or write into a file somewhere else. `O_NONBLOCK` keeps a
+        // planted FIFO from hanging the append; it is refused as not a regular file.
         if !self.rotated.replace(true)
-            && let Ok(meta) = std::fs::metadata(&self.path)
+            && let Ok(meta) = std::fs::symlink_metadata(&self.path)
+            && meta.is_file()
             && meta.len() > TRACE_MAX_BYTES
         {
             let _ = OpenOptions::new()
                 .write(true)
                 .truncate(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
                 .open(&self.path);
         }
         let mut line = JsonObject::new();
@@ -68,8 +73,12 @@ impl TraceFile {
             .append(true)
             .create(true)
             .mode(MODE_OWNER_ONLY)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(&self.path)
             .ok()?;
+        if !file.metadata().ok()?.is_file() {
+            return None;
+        }
         file.write_all(text.as_bytes()).ok()
     }
 }
@@ -86,6 +95,40 @@ mod tests {
         #[serde(rename = "sessionId")]
         session_id: &'a str,
         pid: u32,
+    }
+
+    #[test]
+    fn a_planted_link_or_fifo_is_never_written_or_emptied() {
+        let dir = TestDir::new("trace-link");
+        let victim = dir.path().join("victim");
+        std::fs::write(
+            &victim,
+            vec![b'v'; usize::try_from(TRACE_MAX_BYTES).unwrap() + 10],
+        )
+        .unwrap();
+        let path = dir.path().join("session-trace.log");
+        std::os::unix::fs::symlink(&victim, &path).unwrap();
+        TraceFile::new(path).write(UnixMillis(1), &serde_json::json!({ "event": "x" }));
+        let after = std::fs::read(&victim).unwrap();
+        assert_eq!(
+            after.len(),
+            usize::try_from(TRACE_MAX_BYTES).unwrap() + 10,
+            "not truncated, not appended"
+        );
+        let fifo = dir.path().join("permission-trace.log");
+        assert!(
+            std::process::Command::new("/usr/bin/mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let started = std::time::Instant::now();
+        TraceFile::new(fifo).write(UnixMillis(1), &serde_json::json!({ "event": "x" }));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "a FIFO never blocks the trace"
+        );
     }
 
     #[test]

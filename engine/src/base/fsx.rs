@@ -68,6 +68,37 @@ fn write_new(tmp: &Path, data: &[u8], mode: Option<u32>) -> io::Result<()> {
     file.write_all(data)
 }
 
+/// Whether a read may follow a symbolic link at the final path component.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Links {
+    /// State files under `CC_DIR`: never follow a link planted where the engine reads (NOM-235).
+    Refuse,
+    /// Files owned by the agents or the user's repository (transcripts, `.git`, `HEAD`), which may
+    /// legitimately be links (an old git writes a symlinked `HEAD`).
+    Follow,
+}
+
+/// Open a file for reading only if it is a REGULAR file. `O_NONBLOCK` keeps a FIFO planted at the path
+/// from blocking the open (a hook must never hang), and the `fstat` check refuses it, a directory or a
+/// device before a byte is read; `O_NOFOLLOW` refuses a link when asked.
+fn open_regular(path: &Path, links: Links) -> io::Result<File> {
+    let mut flags = libc::O_NONBLOCK;
+    if links == Links::Refuse {
+        flags |= libc::O_NOFOLLOW;
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(flags)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    Ok(file)
+}
+
 /// Up to `max_bytes` from the START of a file, UTF-8 decoded with replacement characters (a transcript's
 /// title lines sit near the top; one small read instead of a multi-MB file).
 ///
@@ -75,7 +106,7 @@ fn write_new(tmp: &Path, data: &[u8], mode: Option<u32>) -> io::Result<()> {
 ///
 /// The I/O error when the file cannot be opened or read.
 pub fn read_prefix(path: &Path, max_bytes: usize) -> io::Result<String> {
-    let file = File::open(path)?;
+    let file = open_regular(path, Links::Follow)?;
     let mut buf = Vec::with_capacity(max_bytes.min(1 << 20));
     file.take(u64::try_from(max_bytes).unwrap_or(u64::MAX))
         .read_to_end(&mut buf)?;
@@ -89,7 +120,7 @@ pub fn read_prefix(path: &Path, max_bytes: usize) -> io::Result<String> {
 ///
 /// The I/O error when the file cannot be opened, measured or read.
 pub fn read_suffix(path: &Path, max_bytes: usize) -> io::Result<String> {
-    let mut file = File::open(path)?;
+    let mut file = open_regular(path, Links::Follow)?;
     let size = file.metadata()?.len();
     let want = u64::try_from(max_bytes).unwrap_or(u64::MAX).min(size);
     if want == 0 {
@@ -111,14 +142,29 @@ pub enum ReadError {
     TooLarge { limit: usize },
 }
 
-/// A whole state file as text, refused when larger than `limit`. TypeScript read these files whole;
-/// a limit far above any real file keeps a corrupted or planted giant from being loaded into memory.
+/// A whole STATE file (under `CC_DIR`) as text, refused when larger than `limit`, when it is a symbolic
+/// link, or when it is not a regular file (see [`open_regular`]). TypeScript read these files whole; a
+/// limit far above any real file keeps a corrupted or planted giant from being loaded into memory.
 ///
 /// # Errors
 ///
-/// [`ReadError::Io`] when the file cannot be opened or read, [`ReadError::TooLarge`] past `limit`.
+/// [`ReadError::Io`] when the file cannot be opened or read (a link or a non-regular file is an
+/// error), [`ReadError::TooLarge`] past `limit`.
 pub fn read_limited(path: &Path, limit: usize) -> Result<String, ReadError> {
-    let file = File::open(path)?;
+    read_limited_at(path, limit, Links::Refuse)
+}
+
+/// [`read_limited`] for a file owned by an agent or the user's repository, which may be a link.
+///
+/// # Errors
+///
+/// As [`read_limited`], except that a link is followed.
+pub fn read_limited_following(path: &Path, limit: usize) -> Result<String, ReadError> {
+    read_limited_at(path, limit, Links::Follow)
+}
+
+fn read_limited_at(path: &Path, limit: usize, links: Links) -> Result<String, ReadError> {
+    let file = open_regular(path, links)?;
     let mut buf = Vec::new();
     file.take(u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1))
         .read_to_end(&mut buf)?;
@@ -126,6 +172,14 @@ pub fn read_limited(path: &Path, limit: usize) -> Result<String, ReadError> {
         return Err(ReadError::TooLarge { limit });
     }
     Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// Is `path` a real directory (not a link) owned by `euid`? The guard the helper's outbox and courier
+/// apply before touching a state dir (NOM-235 L1): a root helper run with someone else's HOME, or a
+/// planted link, must not make it move or delete files there.
+pub fn is_own_real_dir(path: &Path, euid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && m.uid() == euid)
 }
 
 /// `fs.access(path)` succeeds: the zero-byte flag files (`no-hold`, `no-outbox`). Any error, including a
@@ -212,6 +266,60 @@ mod tests {
         atomic_write(&target, b"new", Some(MODE_OWNER_ONLY))?;
         assert_eq!(fs::read(&victim)?, b"keep");
         assert_eq!(fs::read(&target)?, b"new");
+        Ok(())
+    }
+
+    #[test]
+    fn state_reads_refuse_links_and_fifos() -> io::Result<()> {
+        let dir = TestDir::new("fsx-safe");
+        let target = dir.path().join("secret");
+        fs::write(&target, b"{\"planted\":true}")?;
+        let link = dir.path().join("config.json");
+        std::os::unix::fs::symlink(&target, &link)?;
+        assert!(
+            read_limited(&link, 100).is_err(),
+            "a planted link is not followed"
+        );
+        assert_eq!(
+            read_limited_following(&link, 100).map_err(|e| io::Error::other(e.to_string()))?,
+            "{\"planted\":true}"
+        );
+        let fifo = dir.path().join("free-mode");
+        assert!(
+            std::process::Command::new("/usr/bin/mkfifo")
+                .arg(&fifo)
+                .status()?
+                .success()
+        );
+        let started = std::time::Instant::now();
+        assert!(read_limited(&fifo, 100).is_err(), "a FIFO is refused");
+        assert!(read_prefix(&fifo, 100).is_err());
+        assert!(read_suffix(&fifo, 100).is_err());
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "and never blocks the open"
+        );
+        assert!(
+            read_limited(dir.path(), 100).is_err(),
+            "a directory is refused"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn own_real_dir_guard() -> io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let dir = TestDir::new("fsx-own");
+        let me = fs::metadata(dir.path())?.uid();
+        assert!(is_own_real_dir(dir.path(), me));
+        assert!(!is_own_real_dir(dir.path(), me + 1), "another user's dir");
+        let link = dir.path().join("state");
+        std::os::unix::fs::symlink(dir.path(), &link)?;
+        assert!(
+            !is_own_real_dir(&link, me),
+            "a link to a dir is not a real dir"
+        );
+        assert!(!is_own_real_dir(&dir.path().join("absent"), me));
         Ok(())
     }
 

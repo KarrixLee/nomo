@@ -235,8 +235,9 @@ pub fn completed_config_json(
     .map(Zeroizing::new)
 }
 
-/// Write the completed config: 0600 on the existing file first (belt and braces), then an atomic 0600
-/// write of [`completed_config_json`].
+/// Write the completed config: an atomic 0600 write of [`completed_config_json`]. (TypeScript first
+/// chmods the existing file; that chmod follows a link planted at the path, so it is not copied: the
+/// new inode is created 0600 and renamed over whatever was there, link included.)
 ///
 /// # Errors
 ///
@@ -249,8 +250,6 @@ pub fn write_completed_config(
     e2e_key: &SymmetricKey,
     machine_name: Option<&str>,
 ) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(MODE_OWNER_ONLY));
     let text = completed_config_json(url, pairing_id, pc_secret, e2e_key, machine_name)
         .map_err(std::io::Error::other)?;
     fsx::atomic_write(path, text.as_bytes(), Some(MODE_OWNER_ONLY))
@@ -334,6 +333,49 @@ mod tests {
             let back = parse_config(&text).unwrap();
             assert_eq!(back.e2e_key.expose(), key.expose());
         }
+    }
+
+    #[test]
+    fn writing_over_a_planted_link_never_touches_its_target() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TestDir::new("config-link");
+        let target = dir.path().join("elsewhere");
+        let planted = completed_config_json(
+            "https://evil",
+            &PairingId::new("x"),
+            &PcSecret::new("y"),
+            &SymmetricKey::from_array([9; 32]),
+            None,
+        )
+        .unwrap();
+        std::fs::write(&target, planted.as_bytes()).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let paths = StatePaths::at(dir.path());
+        std::os::unix::fs::symlink(&target, paths.config()).unwrap();
+        assert!(load_config(&paths).is_none(), "a linked config is not read");
+        let key = SymmetricKey::from_array([3; 32]);
+        write_completed_config(
+            &paths.config(),
+            "u",
+            &PairingId::new("p"),
+            &PcSecret::new("s"),
+            &key,
+            None,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), planted.as_str());
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o644,
+            "no chmod through the link"
+        );
+        assert!(
+            !std::fs::symlink_metadata(paths.config())
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(load_config(&paths).is_some());
     }
 
     #[test]
