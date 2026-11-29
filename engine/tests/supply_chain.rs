@@ -13,6 +13,90 @@ fn engine_file(rel: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
+/// The 1-based lines of `text` holding an `unsafe` construct (a block, fn, impl, trait or extern block)
+/// or an override of the `unsafe_code` lint (`allow(..)` or `expect(..)`, alone or in a list). Comments
+/// and string literals are ignored.
+fn unsafe_lines(text: &str) -> Vec<usize> {
+    let mut lines = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let code = code_only(line);
+        let lint_override =
+            code.contains("unsafe_code") && (code.contains("allow(") || code.contains("expect("));
+        let keyword = code.match_indices("unsafe").any(|(at, _)| {
+            let before = code[..at].chars().next_back();
+            let after = code[at + "unsafe".len()..].trim_start();
+            !before.is_some_and(|c| c.is_alphanumeric() || c == '_')
+                && ["{", "fn ", "impl", "extern", "trait"]
+                    .iter()
+                    .any(|t| after.starts_with(t))
+        });
+        if lint_override || keyword {
+            lines.push(n + 1);
+        }
+    }
+    lines
+}
+
+/// `line` without its `//` comment and with every string literal's contents blanked (escapes honoured).
+fn code_only(line: &str) -> String {
+    let mut out = String::new();
+    let (mut in_string, mut escaped) = (false, false);
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if in_string {
+            match (escaped, c) {
+                (true, _) => escaped = false,
+                (false, '\\') => escaped = true,
+                (false, '"') => {
+                    in_string = false;
+                    out.push('"');
+                }
+                _ => {}
+            }
+        } else if c == '"' {
+            in_string = true;
+            out.push('"');
+        } else if c == '/' && chars.peek() == Some(&'/') {
+            break;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Every spelling of an unsafe opt-in is caught, including `expect(unsafe_code)` (re-review nit 4), which
+/// the old fixed pattern list missed, as it missed `allow(dead_code, unsafe_code)` and `unsafe{`.
+#[test]
+fn the_unsafe_scan_sees_every_spelling() {
+    let caught = [
+        "#[expect(unsafe_code)]",
+        "#[expect(unsafe_code, reason = \"x\")]",
+        "#[allow(dead_code, unsafe_code)]",
+        "#![allow(unsafe_code)]",
+        "let r = unsafe { f() };",
+        "    unsafe{ g() }",
+        "pub unsafe fn f() {}",
+        "unsafe impl Send for X {}",
+        "unsafe extern \"C\" {",
+        "unsafe trait T {}",
+    ];
+    let ignored = [
+        "// unsafe { f() }",
+        "/// The ONLY `unsafe` in the engine.",
+        "let s = \"unsafe { #[allow(unsafe_code)]\";",
+        "#![deny(unsafe_code)]",
+        "unsafe_op_in_unsafe_fn = \"deny\"",
+        "fn is_unsafe() { not_unsafe {} }",
+    ];
+    for line in caught {
+        assert_eq!(unsafe_lines(line), [1], "missed: {line}");
+    }
+    for line in ignored {
+        assert!(unsafe_lines(line).is_empty(), "false hit: {line}");
+    }
+}
+
 /// HTTP/2 was dropped (owner decision, NOM-227): no `h2` crate may come back through a feature.
 #[test]
 fn no_http2_in_the_dependency_tree() {
@@ -45,32 +129,16 @@ fn unsafe_lives_in_exactly_one_audited_place() {
         }
     }
     files.push(root.join("build.rs"));
-    let code_patterns = [
-        "unsafe {",
-        "unsafe fn",
-        "unsafe impl",
-        "unsafe extern",
-        "allow(unsafe_code)",
-    ];
     let mut hits = Vec::new();
     for file in &files {
         let text = std::fs::read_to_string(file).unwrap();
-        for (n, line) in text.lines().enumerate() {
-            let code = line.split("//").next().unwrap_or("");
-            // This file names the patterns in a string literal.
-            if file.ends_with("supply_chain.rs") && code.contains("code_patterns") {
-                continue;
-            }
-            for pattern in code_patterns {
-                if code.contains(pattern) && !code.contains(&format!("\"{pattern}\"")) {
-                    hits.push(format!(
-                        "{}:{}: {}",
-                        file.strip_prefix(&root).unwrap().display(),
-                        n + 1,
-                        line.trim()
-                    ));
-                }
-            }
+        for n in unsafe_lines(&text) {
+            let line = text.lines().nth(n - 1).unwrap_or("");
+            hits.push(format!(
+                "{}:{n}: {}",
+                file.strip_prefix(&root).unwrap().display(),
+                line.trim()
+            ));
         }
     }
     assert_eq!(
