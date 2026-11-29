@@ -563,7 +563,9 @@ whichever is installed); OpenCode loads one resident `.js` bundle. **Zero npm de
   the hook POSTs directly instead, as before. A POST that gets no answer marks the record
   `updatePending`. Every agent's upload, direct or through the outbox, counts the relay's "pairing
   gone" answers the same way: two in a row (404/410) remove the local pairing. Since 2.5.4 that
-  includes Cursor, Devin and Antigravity, which used to ignore them. Approval holds still wait for the
+  includes Cursor, Devin and Antigravity, which used to ignore them, and each answer counts only
+  toward the pairing its request was sent for, so a late answer for a removed pairing can never
+  remove the next one. Approval holds still wait for the
   phone.
 - **Outbox file safety.** The outbox is used only when `~/.config/cc-status`, `outbox/` and
   `outbox-locks/` are real folders (not links) owned by the user the hook or watchdog runs as. If not —

@@ -4136,12 +4136,12 @@ async function sweep(config: Config | null, deps: SweepDeps = {}): Promise<Sweep
  *  the limit. Returns true iff the caller should call removeRevokedConfig and exit. Exported so the
  *  strike-gate decision is unit-testable without driving the whole run() loop. Path injectable for
  *  tests. */
-export async function goneStrikeShouldTeardown(goneStrikesPath?: string): Promise<boolean> {
-  return (await recordGoneStrike(goneStrikesPath)) >= GONE_STRIKE_LIMIT;
+export async function goneStrikeShouldTeardown(pairingId: string, goneStrikesPath?: string): Promise<boolean> {
+  return (await recordGoneStrike(pairingId, goneStrikesPath)) >= GONE_STRIKE_LIMIT;
 }
 
-/** One watchdog cycle's verdict on the shared gone streak. `gone`: a /cc/event POST or a presence ping
- *  answered 404/410 → a strike via goneStrikeShouldTeardown ("teardown" at the limit, else "retry"). Do
+/** One watchdog cycle's verdict on the shared gone streak. `goneFor`: a /cc/event POST or a presence ping
+ *  answered 404/410 → a strike, against the pairingId that request was sent for, via goneStrikeShouldTeardown ("teardown" at the limit, else "retry"). Do
  *  NOT tear down on the first one — a single gone can be a transient/racing delete (worker redeploy, KV
  *  eventual consistency); a genuine revoke 404s every request, so the streak reaches GONE_STRIKE_LIMIT
  *  within a couple of cycles. Otherwise a delivered sweep proves the pairing alive and clears any stray
@@ -4149,9 +4149,9 @@ export async function goneStrikeShouldTeardown(goneStrikesPath?: string): Promis
  *  resetting on it would wipe every strike presence records, and a revoked free pairing would never
  *  tear down. Paths injectable for tests. */
 export async function settleGoneStrikes(
-  gone: boolean, delivered: boolean, paths: { goneStrikesPath?: string; freeModePath?: string } = {},
+  goneFor: string | null, delivered: boolean, paths: { goneStrikesPath?: string; freeModePath?: string } = {},
 ): Promise<"teardown" | "retry" | "ok"> {
-  if (gone) return (await goneStrikeShouldTeardown(paths.goneStrikesPath)) ? "teardown" : "retry";
+  if (goneFor !== null) return (await goneStrikeShouldTeardown(goneFor, paths.goneStrikesPath)) ? "teardown" : "retry";
   if (delivered && !(await isFreeMode(Date.now(), paths.freeModePath))) await resetGoneStrikes(paths.goneStrikesPath);
   return "ok";
 }
@@ -4715,10 +4715,10 @@ async function run(): Promise<void> {
   // pairing to Pro). Its answer also feeds the gone-strike streak: a free pairing sends no events, so
   // presence is the only request that can learn the phone revoked it (a 404/410 counts as a strike, any
   // tier answer proves the pairing alive).
-  let presenceGone = false;
+  let presenceGoneFor: string | null = null; // the pairing the gone presence ping was sent for
   const stopPresence = startPresenceLoop({
-    onResult: async (r) => {
-      if (r === "gone") presenceGone = true;
+    onResult: async (r, pairingId) => {
+      if (r === "gone") presenceGoneFor = pairingId;
       else if (r !== null) await resetGoneStrikes();
     },
   });
@@ -4768,9 +4768,10 @@ async function run(): Promise<void> {
       // Best-effort by construction — drainCommands swallows everything and returns a count.
       if (config) await enqueueDrainCommands(config);
       // A /cc/event POST or a presence ping came back gone (404/410) this sweep → one strike against the
-      // shared streak; teardown only at the limit (see settleGoneStrikes).
-      const strikes = await settleGoneStrikes(result.revoked || presenceGone, !result.revoked && result.delivered);
-      presenceGone = false;
+      // shared streak; teardown only at the limit (see settleGoneStrikes). The sweep posted with `config`.
+      const goneFor = result.revoked && config ? config.pairingId : presenceGoneFor;
+      const strikes = await settleGoneStrikes(goneFor, !result.revoked && result.delivered);
+      presenceGoneFor = null;
       if (strikes === "teardown") {
         // Confirmed gone: tear the stale config down so /status stops claiming "paired", then quit —
         // the next hook (if any) starts a fresh, unpaired-inert cycle. Frames sealed for the gone

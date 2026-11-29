@@ -826,6 +826,7 @@ async function completePendingPairing(pending, configPath, opts = {}) {
     await markFreeMode(freeModePath);
   else
     await clearFreeMode(freeModePath);
+  await resetGoneStrikes(stateFilePaths(dirname(configPath)).goneStrikes);
   try {
     await chmod(configPath, CONFIG_MODE);
   } catch {}
@@ -1141,10 +1142,10 @@ async function removeRevokedConfig(configPath = LIVE_STATE.config, lastSendPath 
   await unlink(goneStrikesPath).catch(() => {});
   await clearFreeMode(freeModePath);
 }
-async function readGoneStrikes(goneStrikesPath = GONE_STRIKES_PATH) {
+async function readGoneStrikes(pairingId, goneStrikesPath = GONE_STRIKES_PATH) {
   try {
-    const n = parseInt(await readFile(goneStrikesPath, "utf8"), 10);
-    return Number.isFinite(n) && n > 0 ? n : 0;
+    const f = JSON.parse(await readFile(goneStrikesPath, "utf8"));
+    return f?.pairingId === pairingId && Number.isInteger(f.n) && f.n > 0 ? f.n : 0;
   } catch {
     return 0;
   }
@@ -1152,10 +1153,10 @@ async function readGoneStrikes(goneStrikesPath = GONE_STRIKES_PATH) {
 async function resetGoneStrikes(goneStrikesPath = GONE_STRIKES_PATH) {
   await unlink(goneStrikesPath).catch(() => {});
 }
-async function recordGoneStrike(goneStrikesPath = GONE_STRIKES_PATH) {
-  const next = await readGoneStrikes(goneStrikesPath) + 1;
-  await atomicWrite(goneStrikesPath, String(next));
-  return next;
+async function recordGoneStrike(pairingId, goneStrikesPath = GONE_STRIKES_PATH) {
+  const n = await readGoneStrikes(pairingId, goneStrikesPath) + 1;
+  await atomicWrite(goneStrikesPath, JSON.stringify({ pairingId, n }), 384);
+  return n;
 }
 function pidAlive(pid) {
   try {
@@ -4147,7 +4148,7 @@ async function deliverHookFrame(config, frame, opts, env = {}) {
       return { outcome: "delivered", status: res.status, ms, retryable: false };
     }
     if (res.status === 404 || res.status === 410) {
-      const strikes = await recordGoneStrike(paths.goneStrikes);
+      const strikes = await recordGoneStrike(config.pairingId, paths.goneStrikes);
       if (strikes >= GONE_STRIKE_LIMIT) {
         await removeRevokedConfig(paths.config, paths.lastSend, paths.goneStrikes, paths.freeMode);
         if (opts.stderr ?? opts.by === "hook") {
@@ -11112,7 +11113,7 @@ function startPresenceLoop(deps = {}) {
       sentKey = key;
     else if (result === "gone")
       sentKey = null;
-    await deps.onResult?.(result);
+    await deps.onResult?.(result, config.pairingId);
   };
   const tick = () => {
     if (busy)
@@ -14047,12 +14048,12 @@ async function sweep(config, deps = {}) {
     greetedPairingId = config.pairingId;
   return { revoked: false, remaining, delivered };
 }
-async function goneStrikeShouldTeardown(goneStrikesPath) {
-  return await recordGoneStrike(goneStrikesPath) >= GONE_STRIKE_LIMIT;
+async function goneStrikeShouldTeardown(pairingId, goneStrikesPath) {
+  return await recordGoneStrike(pairingId, goneStrikesPath) >= GONE_STRIKE_LIMIT;
 }
-async function settleGoneStrikes(gone, delivered, paths = {}) {
-  if (gone)
-    return await goneStrikeShouldTeardown(paths.goneStrikesPath) ? "teardown" : "retry";
+async function settleGoneStrikes(goneFor, delivered, paths = {}) {
+  if (goneFor !== null)
+    return await goneStrikeShouldTeardown(goneFor, paths.goneStrikesPath) ? "teardown" : "retry";
   if (delivered && !await isFreeMode(Date.now(), paths.freeModePath))
     await resetGoneStrikes(paths.goneStrikesPath);
   return "ok";
@@ -14351,11 +14352,11 @@ async function run() {
   }, ANTIGRAVITY_SETTLE_TICK_MS);
   settleTimer.unref?.();
   const stopActivity = startActivityLoop();
-  let presenceGone = false;
+  let presenceGoneFor = null;
   const stopPresence = startPresenceLoop({
-    onResult: async (r) => {
+    onResult: async (r, pairingId) => {
       if (r === "gone")
-        presenceGone = true;
+        presenceGoneFor = pairingId;
       else if (r !== null)
         await resetGoneStrikes();
     }
@@ -14381,8 +14382,9 @@ async function run() {
       });
       if (config)
         await enqueueDrainCommands(config);
-      const strikes = await settleGoneStrikes(result.revoked || presenceGone, !result.revoked && result.delivered);
-      presenceGone = false;
+      const goneFor = result.revoked && config ? config.pairingId : presenceGoneFor;
+      const strikes = await settleGoneStrikes(goneFor, !result.revoked && result.delivered);
+      presenceGoneFor = null;
       if (strikes === "teardown") {
         await removeRevokedConfig();
         await courier.dropAll();

@@ -430,7 +430,7 @@ describe("courier: failures go to the existing nets", () => {
 
   test("a gone teardown deletes every frame", async () => {
     const r = await courierRig();
-    await writeFile(r.paths.goneStrikes, "1");
+    await writeFile(r.paths.goneStrikes, JSON.stringify({ pairingId: PAIR, n: 1 })); // one strike for this pairing already
     r.setAnswer(async () => new Response("{}", { status: 404 }));
     const t = Date.now();
     await r.put(frame("A", "update", 1, t));

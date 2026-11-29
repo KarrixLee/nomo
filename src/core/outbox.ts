@@ -472,8 +472,9 @@ export async function deliverHookFrame(
     if (res.status === 404 || res.status === 410) {
       // The pairing is GONE server-side (404 = deleted, 410 = dormant-GC'd once). A single gone response
       // can be a transient/racing delete, so require GONE_STRIKE_LIMIT CONSECUTIVE ones before deleting
-      // the credential-bearing config; the watchdog counts against the SAME shared streak.
-      const strikes = await recordGoneStrike(paths.goneStrikes);
+      // the credential-bearing config; the watchdog counts against the SAME shared streak. The strike
+      // is for the pairing this frame was SENT with, so a late answer can never count toward the next one.
+      const strikes = await recordGoneStrike(config.pairingId, paths.goneStrikes);
       if (strikes >= GONE_STRIKE_LIMIT) {
         await removeRevokedConfig(paths.config, paths.lastSend, paths.goneStrikes, paths.freeMode);
         if (opts.stderr ?? (opts.by === "hook")) {
