@@ -47,5 +47,14 @@ spec("BS-AG-263", "no hold, an expired card, or an unreachable relay all end wit
 // {"event":"signal"} and calls process.exit(0) before the entry's markDevinApprovalTerminated path can end
 // the hold and POST /v1/cc/decision/resolve (AG-321). Handed to the coordinator.
 
-// BS-AG-268 (the entry's own 86 100 000 ms cap) is held back: neither the hold deadline nor the entry cap
-// has a test switch (src/core/test-seams.ts), so it cannot be reached black-box. Needs a seam.
+spec("BS-AG-268", "the entry's own cap (shortened by a test seam) ends a hold the phone never answers with no opinion", S0, async (sb) => {
+  sb.relay.on("POST /v1/cc/decision", () => undefined); // held, never answered
+  for (const env of [{ NOMO_APPROVE_ENTRY_CAP_MS: "1500" }, { NOMO_APPROVE_HOLD_DEADLINE_MS: "1500" }]) {
+    const polls = sb.relay.find("GET /v1/cc/decision/:id").length;
+    const r = await sb.run("devin-approve", { stdin: exec("rm -rf build"), env });
+    expect([Object.keys(env)[0], r.exitCode, r.stdout]).toEqual([Object.keys(env)[0], 0, ""]);
+    expect(r.ms).toBeGreaterThanOrEqual(1500);
+    expect(r.ms).toBeLessThan(8000);
+    expect(sb.relay.find("GET /v1/cc/decision/:id").length).toBeGreaterThan(polls); // it was holding
+  }
+});

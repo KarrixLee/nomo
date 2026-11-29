@@ -197,3 +197,20 @@ spec("BS-AG-202", "the wrapper SIGKILLed mid-hold: the bundle withdraws the card
   await sb.waitFor(() => kids.every((k) => !alive(k)), { what: "bundle and guard exit", timeoutMs: 8_000 });
   expect(sb.relay.events().filter((e) => e.op === "done")).toEqual([]);
 });
+
+spec("BS-AG-204", "an unanswered hold ends with the fallback at its deadline; the entry's own cap prints the fallback even mid-hold (both shortened by test seams)", async (sb) => {
+  established(sb);
+  sb.relay.on("POST /v1/cc/decision", () => undefined); // held, and the phone never answers
+  const deadline = await sb.run("antigravity-approve", { stdin: RUN, env: { ...fast, NOMO_APPROVE_HOLD_DEADLINE_MS: "1500" } });
+  expect([deadline.exitCode, deadline.stdout]).toEqual([0, FALLBACK]);
+  expect(deadline.ms).toBeGreaterThanOrEqual(1500);
+  expect(deadline.ms).toBeLessThan(8000);
+  expect(sb.relay.find("GET /v1/cc/decision/:id").length).toBeGreaterThanOrEqual(1); // it really held
+
+  const polls = sb.relay.find("GET /v1/cc/decision/:id").length;
+  const capped = await sb.run("antigravity-approve", { stdin: RUN, env: { ...fast, NOMO_APPROVE_ENTRY_CAP_MS: "1500" } });
+  expect([capped.exitCode, capped.stdout]).toEqual([0, FALLBACK]);
+  expect(capped.ms).toBeGreaterThanOrEqual(1500);
+  expect(capped.ms).toBeLessThan(8000);
+  expect(sb.relay.find("GET /v1/cc/decision/:id").length).toBeGreaterThan(polls); // the cap cut a live hold
+});
