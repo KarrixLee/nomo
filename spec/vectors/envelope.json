@@ -1,0 +1,121 @@
+{
+  "family": "envelope",
+  "source": "src/core/hook.ts buildEnvelope → buildBlob",
+  "note": "envelopeText has the sealed blob replaced by \"@blob\"; blobPlaintextText is the exact sealed JSON. pluginVersion is the unbundled sentinel 0.0.0-dev, which a port passes in as the version. cwds do not exist, so no git branch is read.",
+  "rows": [
+    {
+      "name": "claude prompt",
+      "input": {
+        "hook": {
+          "session_id": "s1",
+          "cwd": "/nonexistent/proj",
+          "transcript_path": "",
+          "hook_event_name": "UserPromptSubmit",
+          "prompt": "hi"
+        },
+        "machine": "Test Mac",
+        "now": 1795960992221,
+        "title": "Fix the parser",
+        "sentDone": false,
+        "agent": "claude",
+        "pluginVersion": "0.0.0-dev"
+      },
+      "expected": {
+        "envelopeText": "{\"v\":2,\"sessionId\":\"s1\",\"op\":\"update\",\"prio\":0,\"ts\":1795960992221,\"blob\":\"@blob\"}",
+        "blobPlaintextText": "{\"status\":\"working\",\"title\":\"Fix the parser\",\"machine\":\"Test Mac\",\"label\":\"proj\",\"at\":1795960992,\"folderKey\":\"be0a9c7890bb\",\"sid\":\"s1\",\"pluginVersion\":\"0.0.0-dev\"}"
+      }
+    },
+    {
+      "name": "claude tool use with model, turn and start",
+      "input": {
+        "hook": {
+          "session_id": "s1",
+          "cwd": "/nonexistent/proj",
+          "transcript_path": "",
+          "hook_event_name": "PreToolUse",
+          "tool_name": "Bash",
+          "tool_input": {
+            "command": "ls"
+          }
+        },
+        "machine": "Test Mac",
+        "now": 1795960992221,
+        "title": "修正 /parser 🚀",
+        "sentDone": false,
+        "agent": "claude",
+        "startedAt": 1795960000000,
+        "turnStartedAt": 1795960990,
+        "model": "claude-test-1",
+        "pluginVersion": "0.0.0-dev"
+      },
+      "expected": {
+        "envelopeText": "{\"v\":2,\"sessionId\":\"s1\",\"op\":\"update\",\"prio\":0,\"ts\":1795960992221,\"startedAt\":1795960000000,\"blob\":\"@blob\"}",
+        "blobPlaintextText": "{\"status\":\"working\",\"title\":\"修正 /parser 🚀\",\"machine\":\"Test Mac\",\"label\":\"proj\",\"detail\":\"running\",\"turnStartedAt\":1795960990,\"model\":\"claude-test-1\",\"at\":1795960992,\"folderKey\":\"be0a9c7890bb\",\"sid\":\"s1\",\"pluginVersion\":\"0.0.0-dev\"}"
+      }
+    },
+    {
+      "name": "codex request_user_input carries attentionKind",
+      "input": {
+        "hook": {
+          "session_id": "s1",
+          "cwd": "/nonexistent/proj",
+          "transcript_path": "",
+          "hook_event_name": "PreToolUse",
+          "tool_name": "request_user_input",
+          "turn_id": "t1"
+        },
+        "machine": "Test Mac",
+        "now": 1795960992221,
+        "title": "Plan",
+        "sentDone": false,
+        "agent": "codex",
+        "pluginVersion": "0.0.0-dev"
+      },
+      "expected": {
+        "envelopeText": "{\"v\":2,\"sessionId\":\"s1\",\"op\":\"update\",\"prio\":1,\"ts\":1795960992221,\"attentionKind\":\"userInput\",\"blob\":\"@blob\"}",
+        "blobPlaintextText": "{\"status\":\"needsAttention\",\"title\":\"Plan\",\"machine\":\"Test Mac\",\"label\":\"proj\",\"agent\":\"codex\",\"at\":1795960992,\"folderKey\":\"be0a9c7890bb\",\"sid\":\"s1\",\"pluginVersion\":\"0.0.0-dev\",\"dbg\":\"0.0.0-dev ev:pretooluse cls:attn mk:0 dq:na(na) ttl:- by:h\"}"
+      }
+    },
+    {
+      "name": "claude stop is done",
+      "input": {
+        "hook": {
+          "session_id": "s1",
+          "cwd": "/nonexistent/proj",
+          "transcript_path": "",
+          "hook_event_name": "Stop"
+        },
+        "machine": "Test Mac",
+        "now": 1795960992221,
+        "title": "T",
+        "sentDone": false,
+        "agent": "claude",
+        "pluginVersion": "0.0.0-dev"
+      },
+      "expected": {
+        "envelopeText": "{\"v\":2,\"sessionId\":\"s1\",\"op\":\"done\",\"prio\":0,\"ts\":1795960992221,\"blob\":\"@blob\"}",
+        "blobPlaintextText": "{\"status\":\"done\",\"title\":\"T\",\"machine\":\"Test Mac\",\"label\":\"proj\",\"at\":1795960992,\"folderKey\":\"be0a9c7890bb\",\"sid\":\"s1\",\"pluginVersion\":\"0.0.0-dev\"}"
+      }
+    },
+    {
+      "name": "claude session end keeps a done blob",
+      "input": {
+        "hook": {
+          "session_id": "s1",
+          "cwd": "/nonexistent/proj",
+          "transcript_path": "",
+          "hook_event_name": "SessionEnd"
+        },
+        "machine": "Test Mac",
+        "now": 1795960992221,
+        "sentDone": true,
+        "agent": "claude",
+        "pluginVersion": "0.0.0-dev"
+      },
+      "expected": {
+        "envelopeText": "{\"v\":2,\"sessionId\":\"s1\",\"op\":\"end\",\"prio\":0,\"ts\":1795960992221,\"blob\":\"@blob\"}",
+        "blobPlaintextText": "{\"status\":\"done\",\"title\":\"\",\"machine\":\"Test Mac\",\"label\":\"proj\",\"at\":1795960992,\"folderKey\":\"be0a9c7890bb\",\"sid\":\"s1\",\"pluginVersion\":\"0.0.0-dev\"}"
+      }
+    }
+  ]
+}

@@ -1,0 +1,229 @@
+{
+  "family": "plan-op",
+  "source": "src/core/hook.ts planOp(hookName, input, sentDone)",
+  "note": "expected null = the event sends nothing.",
+  "rows": [
+    {
+      "name": "session start",
+      "input": {
+        "hookName": "SessionStart",
+        "input": {
+          "hook_event_name": "SessionStart",
+          "source": "startup"
+        },
+        "sentDone": false
+      },
+      "expected": {
+        "op": "start",
+        "prio": 0,
+        "status": "working"
+      }
+    },
+    {
+      "name": "start after a done re-arms as update",
+      "input": {
+        "hookName": "SessionStart",
+        "input": {
+          "hook_event_name": "SessionStart",
+          "source": "startup"
+        },
+        "sentDone": true
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working"
+      }
+    },
+    {
+      "name": "compact after a done sends nothing",
+      "input": {
+        "hookName": "SessionStart",
+        "input": {
+          "hook_event_name": "SessionStart",
+          "source": "compact"
+        },
+        "sentDone": true
+      },
+      "expected": null
+    },
+    {
+      "name": "prompt",
+      "input": {
+        "hookName": "UserPromptSubmit",
+        "input": {
+          "hook_event_name": "UserPromptSubmit",
+          "prompt": "hi"
+        },
+        "sentDone": false
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working"
+      }
+    },
+    {
+      "name": "tool use",
+      "input": {
+        "hookName": "PreToolUse",
+        "input": {
+          "hook_event_name": "PreToolUse",
+          "tool_name": "Bash"
+        },
+        "sentDone": false
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working"
+      }
+    },
+    {
+      "name": "AskUserQuestion needs attention",
+      "input": {
+        "hookName": "PreToolUse",
+        "input": {
+          "hook_event_name": "PreToolUse",
+          "tool_name": "AskUserQuestion"
+        },
+        "sentDone": false
+      },
+      "expected": {
+        "op": "update",
+        "prio": 1,
+        "status": "needsAttention"
+      }
+    },
+    {
+      "name": "interrupted tool failure sends nothing",
+      "input": {
+        "hookName": "PostToolUseFailure",
+        "input": {
+          "hook_event_name": "PostToolUseFailure",
+          "is_interrupt": true
+        },
+        "sentDone": false
+      },
+      "expected": null
+    },
+    {
+      "name": "idle notification sends nothing",
+      "input": {
+        "hookName": "Notification",
+        "input": {
+          "hook_event_name": "Notification",
+          "notification_type": "idle_prompt",
+          "message": "please allow"
+        },
+        "sentDone": false
+      },
+      "expected": null
+    },
+    {
+      "name": "permission notification",
+      "input": {
+        "hookName": "Notification",
+        "input": {
+          "hook_event_name": "Notification",
+          "notification_type": "permission_prompt"
+        },
+        "sentDone": false
+      },
+      "expected": {
+        "op": "update",
+        "prio": 1,
+        "status": "needsAttention"
+      }
+    },
+    {
+      "name": "manual compact sends nothing",
+      "input": {
+        "hookName": "PreCompact",
+        "input": {
+          "hook_event_name": "PreCompact",
+          "trigger": "manual"
+        },
+        "sentDone": false
+      },
+      "expected": null
+    },
+    {
+      "name": "stop",
+      "input": {
+        "hookName": "Stop",
+        "input": {
+          "hook_event_name": "Stop"
+        },
+        "sentDone": false
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done"
+      }
+    },
+    {
+      "name": "stop with a running subagent stays working",
+      "input": {
+        "hookName": "Stop",
+        "input": {
+          "hook_event_name": "Stop",
+          "background_tasks": [
+            {
+              "type": "subagent",
+              "status": "running"
+            }
+          ]
+        },
+        "sentDone": false
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working"
+      }
+    },
+    {
+      "name": "stop failure",
+      "input": {
+        "hookName": "StopFailure",
+        "input": {
+          "hook_event_name": "StopFailure"
+        },
+        "sentDone": false
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done"
+      }
+    },
+    {
+      "name": "session end",
+      "input": {
+        "hookName": "SessionEnd",
+        "input": {
+          "hook_event_name": "SessionEnd"
+        },
+        "sentDone": false
+      },
+      "expected": {
+        "op": "end",
+        "prio": 0,
+        "status": "done"
+      }
+    },
+    {
+      "name": "unknown event",
+      "input": {
+        "hookName": "Bogus",
+        "input": {
+          "hook_event_name": "Bogus"
+        },
+        "sentDone": false
+      },
+      "expected": null
+    }
+  ]
+}
