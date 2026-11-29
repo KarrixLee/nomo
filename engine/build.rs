@@ -66,11 +66,22 @@ fn main() {
     println!("cargo:rustc-env=NOMO_BUILD_STAMP={}", base36(hash));
 }
 
-fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
+/// Every file under `dir` except Finder and editor droppings (`.DS_Store` and any other dotfile or
+/// dot-directory, vim's `.x.swp`, emacs's `x~` and `#x#`): they do not change the build, and a changed
+/// stamp would evict the installed helper.
+pub fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.')
+            || name.ends_with('~')
+            || (name.starts_with('#') && name.ends_with('#'))
+        {
+            continue;
+        }
         let path = entry.path();
         if path.is_dir() {
             collect(&path, out);

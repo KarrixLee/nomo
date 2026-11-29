@@ -2,6 +2,12 @@
 
 use std::path::PathBuf;
 
+/// build.rs compiled as a module, so its file walk is tested as written, not as re-typed here.
+#[path = "../build.rs"]
+#[allow(dead_code, reason = "only collect() is used here")]
+#[allow(clippy::print_stdout, reason = "build.rs talks to cargo on stdout")]
+mod build_script;
+
 fn engine_file(rel: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(rel);
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
@@ -133,4 +139,37 @@ fn build_stamp_inputs_are_complete() {
         !script.contains("extension().is_some_and(|e| e == \"rs\")"),
         "only .rs files are stamped"
     );
+}
+
+/// Finder and editor droppings (`.DS_Store`, vim's `.x.rs.swp`, emacs's `x.rs~` and `#x.rs#`) do not
+/// change what the binary does, so they must not change the stamp (a changed stamp evicts the installed
+/// helper: re-review nit 3).
+#[test]
+fn build_stamp_ignores_finder_and_editor_files() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("stamp-walk-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("sub/.hidden")).unwrap();
+    for name in [
+        "a.rs",
+        "sub/b.rs",
+        "sub/asset.txt",
+        ".DS_Store",
+        "sub/.DS_Store",
+        "sub/.b.rs.swp",
+        "a.rs~",
+        "#a.rs#",
+        "sub/.hidden/c.rs",
+    ] {
+        std::fs::write(dir.join(name), "x").unwrap();
+    }
+    let mut found = Vec::new();
+    build_script::collect(&dir, &mut found);
+    let mut found: Vec<String> = found
+        .iter()
+        .map(|p| p.strip_prefix(&dir).unwrap().display().to_string())
+        .collect();
+    found.sort();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(found, ["a.rs", "sub/asset.txt", "sub/b.rs"]);
 }
