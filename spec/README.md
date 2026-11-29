@@ -175,7 +175,10 @@ the test runner (its parent is launchd). Every process a case starts is forked b
 - `NOMO_TEST_PROC_ROOT` = its pid: the engine's whole-process-table scans (Codex TUI discovery and locate,
   the Codex desktop-app lookup, herdr clients) only see this sandbox's processes. Three copies of the suite
   can run at once;
-- close() kills what is left; if the test runner dies, the spawner kills its process group and exits.
+- close() kills what is left, then every helper of the sandbox (`harness/helpers.ts`: started from this
+  checkout's or a sandbox copy's plugin and running in the sandbox), and fails the case if one survives; a
+  preload `afterAll` fails the run if any sandbox it made still has a helper (and removes it). If the test
+  runner dies, the spawner kills its process group and exits.
 
 A process's stdout and stderr go to files under `<root>/procs/` and are read when it exits (a background
 grandchild holding them never delays `done`).
