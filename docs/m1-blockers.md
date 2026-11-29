@@ -30,7 +30,7 @@
 - POSSIBLE ENGINE BUG (no case depends): watchdog `record.agent ?? "claude"` (cc-watchdog.ts:2010) treats agent:"" as unknown, adapterFor treats "" as Claude → an agent:"" row is never idle-reaped. File a Linear issue.
 
 ## From TR (spec/m1-tr 350e976..846921f; 150/153 covered)
-- REAL 2.5.4 BUG (BS-TR-09, rows TR-16/TR-51): helper exit writes no final outbox-stats line and leaves outbox-fallbacks.<pid>.reading behind (renamed, never read/deleted) — leaks one file per exit. courier.stop() stats async (courier.ts:421-450) not awaited before process.exit(0) (cc-watchdog.ts:4888); SIGTERM path never calls courier.stop(). → fixed in 2.5.4 (NOM-233). Draft case: scratchpad/BS-TR-09.blocked.ts — land after fix.
+- REAL 2.5.4 BUG (BS-TR-09, rows TR-16/TR-51): helper exit writes no final outbox-stats line and leaves outbox-fallbacks.<pid>.reading behind (renamed, never read/deleted) — leaks one file per exit. courier.stop() stats async (courier.ts:421-450) not awaited before process.exit(0) (cc-watchdog.ts:4888); SIGTERM path never calls courier.stop(). → fixed in 2.5.4 (NOM-233). Draft case: scratchpad/BS-TR-09.blocked.ts — land after fix. **Resolved:** fixed by NOM-233 (nomo #60), merged into this line at efc21da; BS-TR-09 landed.
 - BS-TR-10 (TR-17): seam to pause the hook between helper-confirm and frame write (or make post-write check see no helper).
 - Scale with NOMO_TIME_SCALE: answer TTL 120 s (TR-86), 60 s finished-session frame grace (TR-96), 5-min hint refresh (TR-90) → then assert them.
 - BS-TR-45 case text reword (no greet with zero sessions; cc-watchdog.ts:4117).
@@ -66,8 +66,8 @@
 - Installer sandbox hazards to bake into harness: sb.fakeBin("bun") wrote THROUGH the symlink to the real bun (harness bin symlinks!) → harness must never symlink real runtimes where fakeBin can overwrite; refusing fake git; remove empty ~/.codex.
 
 ## From AG agents half (spec/m1-ag-agents 77f4b61..d14f94d; 380/395 of its rows)
-- ENGINE BUG (BS-AG-265 / AG-321): SIGTERM mid Devin hold exits without POST /v1/cc/decision/resolve — permission.ts:777-778 trace setup's own handler process.exit(0) runs before markDevinApprovalTerminated. → Linear issue.
-- ENGINE BUG minor (BS-AG-313 / AG-465,469): OpenCode hold start trace has "agent":false — permission.ts:2031 traces agent: agentId.length>0 and ocTrace spread lets the boolean win. → Linear issue.
+- ENGINE BUG (BS-AG-265 / AG-321): SIGTERM mid Devin hold exits without POST /v1/cc/decision/resolve — permission.ts:777-778 trace setup's own handler process.exit(0) runs before markDevinApprovalTerminated. → Linear issue. **Resolved:** NOM-234 (nomo #61, one signal path in defaultTrace), merged at efc21da; BS-AG-265 landed, BS-HD-59 covers all four entries.
+- ENGINE BUG minor (BS-AG-313 / AG-465,469): OpenCode hold start trace has "agent":false — permission.ts:2031 traces agent: agentId.length>0 and ocTrace spread lets the boolean win. → Linear issue. **Resolved:** NOM-234 (`hasAgentId`, ocTrace writes its tag last), merged at efc21da; BS-AG-313 landed.
 - Row vs engine: BS-AG-241 (Devin label "session" sticks via folderIdentity shared.ts:1096), BS-AG-274 (two Devin installer refusals don't say "nothing was changed", devin-install.mjs:381-383) → architect decides row vs engine.
 - Seams: AGY/Devin hold deadline 85,800 s + entry cap 86,100 s (BS-AG-204, -268); watchdog identity check count + 60 s trust window (BS-AG-323); os.hostname() override (BS-AG-329).
 - Harness: promote opencode-driver.mjs + oc() into sb.opencode(scenario) (45 cases duplicate a 10-line wrapper).

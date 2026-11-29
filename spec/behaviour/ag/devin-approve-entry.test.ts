@@ -42,11 +42,22 @@ spec("BS-AG-263", "no hold, an expired card, or an unreachable relay all end wit
   await once("relay closed");
 });
 
-// BS-AG-265 is held back: SIGTERM mid-hold exits at once with no withdraw. permission.ts's trace sink
-// (defaultTrace, src/core/permission.ts:777-778) installs its own SIGTERM/SIGHUP handler that traces
-// {"event":"signal"} and calls process.exit(0) before the entry's markDevinApprovalTerminated path can end
-// the hold and POST /v1/cc/decision/resolve (AG-321). Engine fix: NOM-234 (release/2.5.4); land the case once
-// that branch is merged here.
+spec("BS-AG-265", "SIGTERM or SIGHUP mid Devin hold withdraws the card, exits 0 within the 10 s grace, prints nothing", S0, async (sb) => {
+  for (const signal of ["SIGTERM", "SIGHUP"] as const) {
+    const posts = sb.relay.find("POST /v1/cc/decision").length;
+    const polls = sb.relay.find("GET /v1/cc/decision/:id").length;
+    const resolves = sb.relay.find("POST /v1/cc/decision/resolve").length;
+    const hold = sb.start("devin-approve", { stdin: exec("rm -rf build") });
+    const post = await sb.relay.waitFor("POST /v1/cc/decision", { count: posts + 1 });
+    await sb.relay.waitFor("GET /v1/cc/decision/:id", { count: polls + 1 }); // the hold is polling
+    const at = Date.now();
+    hold.kill(signal);
+    const r = await hold.done;
+    expect({ signal, exit: r.exitCode, stdout: r.stdout }).toEqual({ signal, exit: 0, stdout: "" });
+    expect(Date.now() - at).toBeLessThan(10_000);
+    expect(sb.relay.find("POST /v1/cc/decision/resolve").slice(resolves).map((q) => q.json)).toEqual([{ requestId: post.json.requestId }]);
+  }
+});
 
 spec("BS-AG-268", "the entry's own cap (shortened by a test seam) ends a hold the phone never answers with no opinion", S0, async (sb) => {
   sb.relay.on("POST /v1/cc/decision", () => undefined); // held, never answered

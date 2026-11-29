@@ -176,6 +176,47 @@ spec("BS-TR-10", "a helper confirmed before the write but gone by then (pidfile 
   expect(sb.file(spawns).text.trim()).toMatch(/cc-watchdog\.mjs$/);
 });
 
-// BS-TR-09 (rows TR-16, TR-51) is held back: a helper exit writes no final outbox-stats line and leaves
-// outbox-fallbacks.<pid>.reading behind (courier.stop() is not awaited before exit; SIGTERM never calls it).
-// Engine fix: NOM-233 (release/2.5.4); land the case once that branch is merged here.
+spec("BS-TR-09", "every helper exit writes its last outbox-stats line, counting its traffic and the hooks' fallbacks, and drains the capped fallback log", async (sb) => {
+  const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
+  const leftovers = () => sb.ls().filter((n) => n.startsWith("outbox-fallbacks"));
+  // The hooks' log, appended once per direct upload; a one-sweep helper's exit writes the line.
+  sb.write("outbox-fallbacks", "switch\nstuck\n");
+  await writeFrame(sb, { sessionId: "a", writtenAt: Date.now() });
+  await sb.helper.sweepOnce({ env: quiet });
+  const [line, ...more] = sb.trace("outbox-stats");
+  expect(more).toEqual([]);
+  expect(line).toMatchObject({
+    event: "outbox-stats", windowMs: expect.any(Number), written: 1, sent: 1, merged: 0, failed: 0, dropped: {},
+    waitP50: expect.any(Number), waitP90: expect.any(Number), waitMax: expect.any(Number),
+    uploadP50: expect.any(Number), uploadP90: expect.any(Number), fallbacks: { switch: 1, stuck: 1 },
+  });
+  expect(leftovers()).toEqual([]);
+
+  // A quiet window writes no line at all.
+  await sb.helper.sweepOnce({ env: quiet });
+  expect(sb.trace("outbox-stats")).toHaveLength(1);
+
+  // A SIGTERMed helper writes its line too, and leaves no `.reading` file behind (NOM-233).
+  await sb.helper.start({ env: { ...quiet, NOMO_POLL_MS: "100" } });
+  sb.write("outbox-fallbacks", "full\n");
+  await writeFrame(sb, { sessionId: "b", writtenAt: Date.now() });
+  await sb.waitFor(() => sb.ls("outbox").length === 0 || null, { what: "the frame delivered" });
+  await sb.helper.stop();
+  expect(sb.trace("outbox-stats").slice(1)).toEqual([expect.objectContaining({ sent: 1, fallbacks: { full: 1 } })]);
+  expect(leftovers()).toEqual([]);
+
+  // A `.reading` left by a reader that died mid-read is adopted, counted and deleted; a live reader's is not touched.
+  const dead = `outbox-fallbacks.${await sb.deadPid()}.reading`;
+  const live = `outbox-fallbacks.${sb.livePid()}.reading`;
+  sb.write(dead, "no-helper\n");
+  sb.write(live, "old-helper\n");
+  await sb.helper.sweepOnce({ env: quiet });
+  expect(sb.trace("outbox-stats").slice(2)).toEqual([expect.objectContaining({ sent: 0, fallbacks: { "no-helper": 1 } })]);
+  expect(leftovers()).toEqual([live]);
+
+  // A full log (≥ 16 384 bytes) takes no more lines.
+  const full = "switch\n".repeat(2341) + "x"; // 16 388 bytes
+  sb.write("outbox-fallbacks", full);
+  await sb.run("cc-status", { stdin: toolUse(), env: { NOMO_OUTBOX: "0" } });
+  expect(sb.file("outbox-fallbacks").text).toBe(full);
+});

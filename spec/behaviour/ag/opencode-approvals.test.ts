@@ -1,5 +1,6 @@
 // AG: OpenCode approvals (src/opencode/approvals.ts) — the built plugin driven by `sb.opencode` (harness/opencode-driver.mjs).
 import { expect } from "bun:test";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { spec } from "../../harness";
 
@@ -58,7 +59,22 @@ spec("BS-AG-303", "a 1.x question is a `question` card; the phone's answer, deny
   ]);
 });
 
-// BS-AG-313 is not landed: the row says every permission-trace line carries agent:"opencode", but the hold's
-// own `start` line is {event:"start", …, agent:false} — runPermissionHook traces `agent: agentId.length > 0`
-// (src/core/permission.ts:2031) and ocTrace spreads the event after its own agent key. Engine fix: NOM-234
-// (release/2.5.4); land the case once that branch is merged here.
+spec("BS-AG-313", "the OpenCode hold trace: rotated once past 256 KiB, created 0600, every line JSON with ts, pid and agent:\"opencode\"", FAST, async (sb) => {
+  for (const fresh of [false, true]) {
+    const S = fresh ? "ses_313b" : "ses_313";
+    if (fresh) rmSync(sb.path("permission-trace.log")); // a fresh install: the hold creates it
+    else sb.write("permission-trace.log", `${"x".repeat(300 * 1024)}\n`);
+    const posts = sb.relay.find("POST /v1/cc/decision").length;
+    const run = sb.opencode({ mode: "v1", client: {}, steps: [...opened(S), bash("per_1", S), { waitCall: "post" }] });
+    await sb.phone.answerNextDecision({ decision: "allow" }, { count: posts + 1 });
+    const { r } = await run;
+    expect(r.exitCode).toBe(0);
+    const f = sb.file("permission-trace.log");
+    expect({ fresh, mode: f.mode }).toEqual({ fresh, mode: "0600" });
+    expect(f.size).toBeLessThan(300 * 1024); // the old 300 KiB was truncated before this process's first line
+    const lines = f.text.split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    expect(lines.some((l) => l.event === "start")).toBe(true);
+    expect(new Set(lines.map((l) => l.pid)).size).toBe(1); // only this process's lines
+    for (const l of lines) expect({ event: l.event, ts: typeof l.ts, pid: typeof l.pid, agent: l.agent }).toEqual({ event: l.event, ts: "number", pid: "number", agent: "opencode" });
+  }
+});
