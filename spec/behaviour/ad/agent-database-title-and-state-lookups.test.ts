@@ -7,6 +7,9 @@ import { dirname, join } from "node:path";
 import { spec, type Sandbox } from "../../harness";
 
 const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
+// Discovery reads the whole Mac's process table, so a Codex TUI from another case (or the developer's own)
+// can surface as a codex-pid-* row on this sweep. Only this case's sessions count.
+const ours = (sb: Sandbox) => sb.relay.events().filter((e) => !String(e.sessionId).startsWith("codex-pid-"));
 
 /** A real SQLite file at `path` (dirs created), built by `fill`. */
 function sqlite(path: string, fill: (db: Database) => void): string {
@@ -18,7 +21,7 @@ function sqlite(path: string, fill: (db: Database) => void): string {
 
 /** The sealed blob of every event POST for `sessionId`, opened, in order. */
 async function blobs(sb: Sandbox, sessionId: string): Promise<Record<string, any>[]> {
-  return Promise.all(sb.relay.events().filter((e) => e.sessionId === sessionId).map((e) => sb.phone.open(e.blob)));
+  return Promise.all(ours(sb).filter((e) => e.sessionId === sessionId).map((e) => sb.phone.open(e.blob)));
 }
 
 spec("BS-AD-30", "Cursor's own chat name comes from state.vscdb read-only: on the stop, by title repair, never by a spliced id", { env: { NOMO_OUTBOX: "0", CURSOR_VERSION: "1" } }, async (sb) => {
@@ -53,10 +56,10 @@ spec("BS-AD-30", "Cursor's own chat name comes from state.vscdb read-only: on th
   sb.record("c2", done(Date.now() - 5_000));
   sb.record("c3", done(Date.now() - 180_000));
   sb.record("x' or '1'='1", done(Date.now() - 5_000));
-  const before = sb.relay.events().length;
+  const before = ours(sb).length;
   await sb.helper.sweepOnce({ env: quiet });
 
-  const repaired = sb.relay.events().slice(before);
+  const repaired = ours(sb).slice(before);
   expect(repaired.map((e) => e.sessionId)).toEqual(["c2"]);
   expect(await sb.phone.open(repaired[0].blob)).toMatchObject({ status: "done", title: "Flaky retry test fix", agent: "cursor" });
   expect(sb.file("sessions/c2.json").json().title).toBe("Flaky retry test fix");
@@ -96,7 +99,7 @@ spec("BS-AD-31", "Antigravity's title and IDLE status are read from a WAL-only s
     chmodSync(dir, 0o755);
   }
 
-  const [start, settled, ...more] = sb.relay.events();
+  const [start, settled, ...more] = ours(sb);
   expect(more).toEqual([]);
   expect(start).toMatchObject({ sessionId: id, op: "start" });
   expect(await sb.phone.open(start.blob)).toMatchObject({ status: "working", title: "Sum the parts", agent: "antigravity" });
@@ -151,7 +154,7 @@ spec("BS-AD-33", "a tool rejected at Devin's own prompt (main-chain head, intera
   });
   await sb.helper.sweepOnce({ env: quiet });
 
-  const events = sb.relay.events();
+  const events = ours(sb);
   expect(events.map((e) => `${e.sessionId}/${e.op}`)).toEqual(["brave-otter/done"]);
   expect(await sb.phone.open(events[0].blob)).toMatchObject({ status: "done", title: "T", agent: "devin" });
   expect(sb.file("sessions/brave-otter.json").json()).toMatchObject({ lastEvent: "done", op: "done" });
