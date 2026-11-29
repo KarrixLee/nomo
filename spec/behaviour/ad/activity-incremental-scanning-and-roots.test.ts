@@ -1,0 +1,77 @@
+// AD: Activity — incremental scanning and roots (the cursor, re-reads, scan roots, Codex backfill).
+import { Database } from "bun:sqlite";
+import { expect } from "bun:test";
+import { createHash } from "node:crypto";
+import { appendFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { spec } from "../../harness";
+
+const at = (s: number) => new Date(Date.now() - 3_600_000 + s * 1000).toISOString();
+const reply = (id: string, s: number, output: number) => JSON.stringify({
+  type: "assistant", sessionId: "s", requestId: `r-${id}`, timestamp: at(s),
+  message: { id, model: "claude-test-1", usage: { input_tokens: 2, output_tokens: output, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } },
+}) + "\n";
+
+spec("BS-AD-35", "a re-scan reads only appended lines, a replaced file never counts twice, a partial last line waits", async (sb) => {
+  const path = sb.write("~/.claude/projects/p/s.jsonl", reply("m1", 0, 10));
+  const tokens = async () => {
+    const full = sb.relay.find("POST /v1/cc/full").at(-1)!;
+    return (await sb.phone.open(full.json.blob)).days[0].u;
+  };
+  const cursorFor = () => Object.entries(sb.file("activity-cursor.json").json<Record<string, { ino: number; offset: number }>>())
+    .find(([p]) => p.endsWith("/p/s.jsonl"))![1];
+
+  await sb.run("reset");
+  expect(await tokens()).toEqual([{ m: "claude-test-1", i: 2, o: 10, cw: 0, cr: 0 }]);
+
+  appendFileSync(path, reply("m2", 1, 7));
+  await sb.run("reset");
+  expect(await tokens()).toEqual([{ m: "claude-test-1", i: 4, o: 17, cw: 0, cr: 0 }]);
+
+  // Replaced by a shorter file (new inode) holding a line already counted: read from 0, counted once.
+  rmSync(path);
+  writeFileSync(path, reply("m1", 0, 10), { mode: 0o600 });
+  await sb.run("reset");
+  expect(await tokens()).toEqual([{ m: "claude-test-1", i: 4, o: 17, cw: 0, cr: 0 }]);
+  expect(cursorFor()).toMatchObject({ ino: statSync(path).ino, offset: statSync(path).size });
+
+  // A line still being written (no newline yet) is not consumed: the offset stays after the last newline.
+  const complete = statSync(path).size;
+  appendFileSync(path, reply("m3", 2, 5).trimEnd());
+  await sb.run("reset");
+  expect(await tokens()).toEqual([{ m: "claude-test-1", i: 4, o: 17, cw: 0, cr: 0 }]);
+  expect(cursorFor().offset).toBe(complete);
+  appendFileSync(path, "\n");
+  await sb.run("reset");
+  expect(await tokens()).toEqual([{ m: "claude-test-1", i: 6, o: 22, cw: 0, cr: 0 }]);
+});
+
+spec("BS-AD-41", "Codex threads whose rollout is gone are backfilled from state_5.sqlite + thread_history_1.sqlite, unless already counted", async (sb) => {
+  const id = "019abcde-0000-7000-8000-000000000041";
+  const created = Math.floor(Date.now() / 1000) - 3600;
+  const sqlite = (name: string, table: string, row: (string | number)[]) => {
+    const db = new Database(`${sb.codexHome}/${name}`);
+    try { db.exec(`create table ${table}`); db.run(`insert into ${table.split(" ")[0]} values (${row.map(() => "?").join(", ")})`, row); } finally { db.close(); }
+  };
+  // rollout_path points nowhere (deleted / moved): neither it nor a .zst of it exists.
+  sqlite("state_5.sqlite", "threads (id text primary key, rollout_path text, created_at integer, tokens_used integer, model text, source text)",
+    [id, `${sb.codexHome}/sessions/2026/01/01/rollout-2026-01-01T00-00-00-${id}.jsonl`, created, 500, "gpt-5", "cli"]);
+  sqlite("thread_history_1.sqlite", "thread_turns (thread_id text, turn_id text, started_at integer)", [id, "turn-1", created + 5]);
+  const codexRow = async () => {
+    await sb.run("reset");
+    const days = (await sb.phone.open(sb.relay.find("POST /v1/cc/full").at(-1)!.json.blob)).days;
+    return days.find((d: { a: string }) => d.a === "codex");
+  };
+
+  expect(await codexRow()).toMatchObject({ s: 1, t: 1, u: [{ m: "gpt-5", i: 500, o: 0, cw: 0, cr: 0 }] });
+
+  // A hot codex row already holding the rollout's last total (cx:u:<id>:<tokens_used>) means the tokens
+  // were counted from the rollout before it became unreadable: no second 500.
+  const h12 = (s: string) => createHash("sha1").update(s).digest("base64").slice(0, 12);
+  for (const f of ["activity-days.json", "activity-cursor.json"]) rmSync(sb.path(f), { force: true });
+  sb.write("activity-days.json", {
+    v: 1, lastUpload: 0, lastHash: "", lastPairing: "", lastVersion: "", tz: "UTC",
+    days: [{ d: new Date(created * 1000).toISOString().slice(0, 10), a: "codex", s: 1, t: 0, b: Buffer.alloc(36).toString("base64"),
+      u: { "gpt-5": { i: 300, o: 0, cw: 0, cr: 0 } }, k: [h12(`cx:u:${id}:500`)], ss: [], ko: {} }],
+  });
+  expect((await codexRow()).u).toEqual([{ m: "gpt-5", i: 300, o: 0, cw: 0, cr: 0 }]);
+});
