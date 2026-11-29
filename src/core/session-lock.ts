@@ -2,8 +2,14 @@
 //
 // An idle-exiting watchdog hands its pidfile back and then drains the outbox; a hook can spawn the
 // successor meanwhile, so for a moment two couriers (two processes, each with its own in-flight set)
-// read the same folder. A courier sends a frame of a session only while it holds that session's lock,
-// `<lockDir>/<hash(sessionId)>.lock`, whose text is the owner's `<pid> <token>`.
+// read the same folder. A courier sends a frame of a session only while it holds that session's lock:
+//   - `<lockDir>/<hash(sessionId)>.lock`, text `<pid> <token>` (the token tells two couriers of one
+//     process apart);
+//   - created complete in one step: a written temp file hard-linked into place (EEXIST when held);
+//   - refreshed at every send start, through the handle its token was read from;
+//   - taken over when its owner is dead or it went LOCK_STALE_MS without a refresh (breakLock);
+//   - deleted by its owner, or by survey() once a crash has left it behind.
+// When no lock can be made at all, the courier sends unlocked: a lone courier is the normal case.
 //
 // PORTABILITY: bun AND node >= 18 — node:fs only.
 
@@ -77,8 +83,9 @@ export function createSessionLocks(lockDir: string, deps: { trace: (event: objec
   const held = new Set<string>();
   let unavailableTraced = false;
   /** Lock paths another live courier held at the last survey (or acquire attempt) — what heldByOther
-   *  answers from, so the watchdog's per-session gates cost no file read. */
-  const foreign = new Set<string>();
+   *  answers from, so the watchdog's per-session gates cost no file read. Replaced whole at the end of a
+   *  survey, never emptied mid-way: a gate asked during a survey still gets the last full answer. */
+  let foreign = new Set<string>();
   /** Makes every breakLock name unique, so a survey and an acquire breaking one lock never collide. */
   let breaks = 0;
   /** Per session, the tail of its acquire/release queue. Two sends of one session can overlap (rule 4),
@@ -159,21 +166,22 @@ export function createSessionLocks(lockDir: string, deps: { trace: (event: objec
   }
 
   async function survey(): Promise<void> {
-    foreign.clear();
     let names: string[];
-    try { names = await readdir(lockDir); } catch { return; } // none yet
+    try { names = await readdir(lockDir); } catch { foreign = new Set(); return; } // none yet
+    const live = new Set<string>();
     for (const name of names) {
       const path = `${lockDir}/${name}`;
       if (LOCK_NAME.test(name)) {
         const lock = await readLock(path);
         if (!lock || lock.token === token) continue;
-        if (lockLive(lock)) foreign.add(path);
+        if (lockLive(lock)) live.add(path);
         else await breakLock(path, lock.text, `${token}.${breaks++}`);
       } else {
         const st = await stat(path).catch(() => undefined);
         if (st && Date.now() - st.mtimeMs > OUTBOX_TMP_MAX_MS) await unlink(path).catch(() => {});
       }
     }
+    foreign = live;
   }
 
   return {
