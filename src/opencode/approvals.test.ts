@@ -1,16 +1,17 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decryptBlob, encryptBlob } from "../core/crypto";
 import type { Config } from "../core/shared";
 import {
   buildPermissionDetail, buildPermissionQuestions, buildPermissionSummary, isQuestionTool,
-  OPENCODE_QUESTION_TOOL,
+  OPENCODE_QUESTION_TOOL, TRACE_PATH,
 } from "../core/permission";
 import type { PermissionHookDeps } from "../core/permission";
 import {
   ocAnswers, ocDecisionRequest, ocGrantText, ocPost, ocReplyFor, ocResolvedRequestId, ocResolveOnRelay,
-  runOcApproval,
+  ocTrace, runOcApproval,
 } from "./approvals";
 import type { OcDecisionRequest } from "./approvals";
 
@@ -324,6 +325,16 @@ describe("no process handlers are ever installed", () => {
     expect(answered).toEqual({ answered: true, granted: true });
     // "Always allow" on the phone is `always` on the wire, on the verified reply route.
     expect(calls).toContain('POST http://127.0.0.1:4396/permission/per_01638472f0016YZI7giyZgEWE6/reply {"reply":"always"}');
+  });
+});
+
+describe("ocTrace", () => {
+  // TRACE_PATH lives under the preload's temp NOMO_CC_DIR, never the real ~/.config/cc-status.
+  test("every line is tagged agent:\"opencode\" — an event's own `agent` key can never overwrite it", () => {
+    ocTrace({ event: "probe-agent-tag", agent: false });
+    const line = readFileSync(TRACE_PATH, "utf8").trim().split("\n").map((l) => JSON.parse(l) as { event?: string })
+      .filter((l) => l.event === "probe-agent-tag").at(-1);
+    expect(line).toMatchObject({ event: "probe-agent-tag", agent: "opencode" });
   });
 });
 

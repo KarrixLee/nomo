@@ -22,7 +22,7 @@
 // the decay, i.e. two numbers about the transport and nothing about the status.
 
 import { adapterFor } from "./adapter";
-import { appendFittedPlanAndDebug, formatPlanPickerDebug, sessionBranch, recordVersionField, sidField } from "./shared";
+import { agentKindOf, appendFittedPlanAndDebug, formatPlanPickerDebug, sessionBranch, recordVersionField, sidField } from "./shared";
 import type { AgentKindWire, CCStatus, DecisionHold, SessionRecord } from "./shared";
 
 /** The 24 h abandonment cap — cc-watchdog's SESSION_STALE_MS, mirrored (an entry module must not be
@@ -342,7 +342,7 @@ export function buildStatePlaintext(
   /** APPEND-LAST. The session's id, sealed as `sid` (NOM-125). */
   sessionId?: string,
 ): Record<string, unknown> {
-  const agent: AgentKindWire = record.agent ?? "claude";
+  const agent: AgentKindWire = agentKindOf(record.agent);
   // The folder's LIVE branch, re-read from the record's pinned paths — the same thing the watchdog's
   // corrective builders do for the worker leg, so the two frames stay textually identical.
   const branch = sessionBranch(record);
@@ -439,7 +439,7 @@ export function computeSessionState(input: SessionStateInput): SessionState | nu
   // with no pairingId is UNKNOWN, never assumed — same rule.
   if (pairingId === undefined || record.pairingId !== pairingId) return null;
 
-  const agent: AgentKindWire = record.agent ?? "claude";
+  const agent: AgentKindWire = agentKindOf(record.agent);
   const ts = finite(record.ts) ? record.ts : now;
   const startedAt = finite(record.sessionStartedAt) ? { startedAt: record.sessionStartedAt } : {};
   const sealed = { kind: "sealed" as const, value: record.blob };

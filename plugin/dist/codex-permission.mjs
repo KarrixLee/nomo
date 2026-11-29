@@ -369,6 +369,9 @@ var PAIR_HTML_FILE = "pair.html";
 var PAIR_HTML_PATH = `${CC_DIR}/${PAIR_HTML_FILE}`;
 var HERE = dirname(fileURLToPath(import.meta.url));
 var WATCHDOG_PATH = existsSync(`${HERE}/cc-watchdog.mjs`) ? `${HERE}/cc-watchdog.mjs` : `${HERE}/../entries/cc-watchdog.ts`;
+function agentKindOf(agent) {
+  return typeof agent === "string" && agent.length > 0 ? agent : "claude";
+}
 function codexHome() {
   const env = process.env.CODEX_HOME;
   return env && env.length > 0 ? env : `${process.env.HOME}/.codex`;
@@ -2709,7 +2712,7 @@ async function claudeLocateTuiPid(ctx, deps = {}) {
   }
 }
 function claudeClearPredecessor(sessionId, hookPid, tracked) {
-  return tracked.filter((t) => t.sessionId !== sessionId && t.provisional !== true && (t.agent ?? "claude") === "claude" && typeof t.pid === "number" && Number.isFinite(t.pid) && t.pid === hookPid).sort((a, b) => (b.ts ?? 0) - (a.ts ?? 0))[0]?.sessionId;
+  return tracked.filter((t) => t.sessionId !== sessionId && t.provisional !== true && agentKindOf(t.agent) === "claude" && typeof t.pid === "number" && Number.isFinite(t.pid) && t.pid === hookPid).sort((a, b) => (b.ts ?? 0) - (a.ts ?? 0))[0]?.sessionId;
 }
 function codexChildSessionGhost(sessionId, transcriptPrefix, hookPid, tracked) {
   if (transcriptPrefix.trim().length > 0)
@@ -3249,7 +3252,8 @@ function unknownAgentAdapter(kind) {
   };
 }
 function adapterFor(agent) {
-  switch (agent) {
+  const kind = agentKindOf(agent);
+  switch (kind) {
     case "codex":
       return codexAdapter;
     case "opencode":
@@ -3263,7 +3267,7 @@ function adapterFor(agent) {
     case "claude":
       return claudeAdapter;
     default:
-      return typeof agent === "string" && agent.length > 0 ? unknownAgentAdapter(agent) : claudeAdapter;
+      return unknownAgentAdapter(kind);
   }
 }
 var allAdapters = [claudeAdapter, codexAdapter];
@@ -3499,7 +3503,7 @@ function ccOpinion(file, join, now) {
 var finite = (value) => typeof value === "number" && Number.isFinite(value);
 var filled = (value) => typeof value === "string" && value.length > 0;
 function buildStatePlaintext(record, status, at, titleFallback, sessionId) {
-  const agent = record.agent ?? "claude";
+  const agent = agentKindOf(record.agent);
   const branch = sessionBranch(record);
   const base = {
     status,
@@ -3543,7 +3547,7 @@ function computeSessionState(input) {
     return null;
   if (pairingId === undefined || record.pairingId !== pairingId)
     return null;
-  const agent = record.agent ?? "claude";
+  const agent = agentKindOf(record.agent);
   const ts = finite(record.ts) ? record.ts : now;
   const startedAt = finite(record.sessionStartedAt) ? { startedAt: record.sessionStartedAt } : {};
   const sealed = { kind: "sealed", value: record.blob };
@@ -5147,6 +5151,9 @@ function rotateTraceOnce(path) {
   } catch {}
 }
 var signalHandlersInstalled = false;
+var signalled = false;
+var wakeHold = () => {};
+var SIGNAL_EXIT_GRACE_MS = 1e4;
 function defaultTrace() {
   rotateTraceOnce(TRACE_PATH);
   const trace = (event) => appendTrace(TRACE_PATH, event);
@@ -5155,7 +5162,9 @@ function defaultTrace() {
     for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) {
       process.on(sig, () => {
         trace({ event: "signal", signal: sig });
-        process.exit(0);
+        signalled = true;
+        wakeHold();
+        setTimeout(() => process.exit(0), SIGNAL_EXIT_GRACE_MS).unref();
       });
     }
     process.on("uncaughtException", (e) => {
@@ -5993,7 +6002,7 @@ async function runPermissionHook(deps = {}, agent = "claude") {
     const agentId = typeof input.agent_id === "string" ? input.agent_id : "";
     const transcriptPath = typeof input.transcript_path === "string" ? input.transcript_path : "";
     const permissionMode = typeof input.permission_mode === "string" ? input.permission_mode : undefined;
-    trace({ event: "start", session_id: sessionId, tool_name: toolName, permission_mode: permissionMode, agent: agentId.length > 0 });
+    trace({ event: "start", session_id: sessionId, tool_name: toolName, permission_mode: permissionMode, hasAgentId: agentId.length > 0 });
     if (agentId.length > 0) {
       const agentType = typeof input.agent_type === "string" ? input.agent_type : undefined;
       trace({ event: "exit", reason: "subagent", agent_type: agentType });
@@ -6272,7 +6281,7 @@ async function runPermissionHook(deps = {}, agent = "claude") {
         trace({ event: "exit", reason: "local-answer", resolveSent: true });
         return;
       }
-      if (deps.abandoned?.()) {
+      if (signalled || deps.abandoned?.()) {
         settleAsWorking = true;
         trace({ event: "exit", reason: "abandoned", seq });
         await withdrawCard();
@@ -6326,7 +6335,11 @@ async function runPermissionHook(deps = {}, agent = "claude") {
           return;
         }
       }
-      const lanBlob = await loopback.wait(sleep(interval + jitter()));
+      const lanBlob = await loopback.wait(Promise.race([sleep(interval + jitter()), new Promise((r) => {
+        wakeHold = r;
+        if (signalled)
+          r();
+      })]));
       if (lanBlob !== undefined) {
         if (await applyAnswerBlob(lanBlob, "lan") === "done")
           return;

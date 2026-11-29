@@ -19,7 +19,7 @@ import {
   extrasArray, fitPermissionDetail, PERMISSION_QUESTION_LABEL_MAX,
 } from "./permission";
 import {
-  clearDecisionHold, Config, DecisionHold, isFreeMode, localApprovalsState, applyTierFromResponse, PLUGIN_VERSION, readRecord, SessionRecord,
+  agentKindOf, clearDecisionHold, Config, DecisionHold, isFreeMode, localApprovalsState, applyTierFromResponse, PLUGIN_VERSION, readRecord, SessionRecord,
   sessionBranch, settleDecisionHoldRecord, sidField, writeDecisionHold,
 } from "./shared";
 import { lanRunningUnderTest } from "./lan-wire";
@@ -292,7 +292,7 @@ async function runRemoteInput(
     const toolInput = renderableCodexUserInput({ questions: request.questions });
     if (!toolInput) return "unsupported";
     const record = await (deps.readRecordFn ?? readRecord)(request.identity.threadId);
-    if (!record || (record.agent ?? "claude") !== "codex") return "unsupported";
+    if (!record || agentKindOf(record.agent) !== "codex") return "unsupported";
     if (signal.aborted) return "resolved-elsewhere";
 
     const questions = buildPermissionQuestions(toolInput);

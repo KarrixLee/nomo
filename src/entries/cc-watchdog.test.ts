@@ -134,6 +134,13 @@ describe("isClaudeIdleReapEligible (a resumed Claude session gone silent past th
     expect(isClaudeIdleReapEligible(rec({ lastEvent: "working", ts: now - REAP_MS + 1 }), now)).toBe(false);
   });
 
+  // adapterFor treats a missing/empty agent as claude (corrupt, not unknown — row AD-01); the reaper must
+  // agree, or an `agent: ""` row is never reaped and stays "working" until the worker's sweep (NOM-234).
+  test("an empty agent is claude here too: reaped exactly like a Claude row", () => {
+    expect(isClaudeIdleReapEligible(rec({ agent: "", lastEvent: "working", ts: now - REAP_MS }), now)).toBe(true);
+    expect(isClaudeIdleReapEligible(rec({ agent: "", lastEvent: "working", ts: now - REAP_MS + 1 }), now)).toBe(false);
+  });
+
   test("a resumed session (lastEvent sessionStart) idle past the grace → eligible", () => {
     expect(isClaudeIdleReapEligible(rec({ lastEvent: "sessionStart", ts: now - REAP_MS }), now)).toBe(true);
   });
