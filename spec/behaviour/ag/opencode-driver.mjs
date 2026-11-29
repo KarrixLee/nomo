@@ -1,0 +1,119 @@
+// A stand-in OpenCode server for the opencode-*.test.ts cases (checklist "Harness terms", OC1/OC2).
+// Run as its own process in the sandbox env, never imported:   bun opencode-driver.mjs <scenario.json> [extra argv…]
+// (extra argv lands in process.argv, e.g. `serve` for the shared-server cases).
+//
+// It imports the BUILT plugin (scenario.dist), plays OpenCode — 1.x `server()` + `hooks.event()` fired
+// without awaiting, or 2.x `setup(ctx)` with a scripted `ctx.event.subscribe` stream — and appends every
+// call the plugin makes on its host to scenario.log as JSON lines: {call: "post"|"get"|"prompt"|
+// "interrupt"|"reply"|"subscribe"|"aborted"|"init"|"listeners"|"sigint"|"exit", …}.
+//
+// Scenario: { dist, log, mode: "import"|"v1"|"v2", directory?, steps: Step[],
+//   v1:  client?: {status?: number}  (a fake `_client.post`; omitted = no client), serverUrl?
+//   v2:  setupArg?: "empty"|"undefined", ctx?: { get?: false | {[sid]: info | "throw"}, wrap?: true (get → {data}),
+//        prompt?: false|"ok"|"conflict"|"error", interrupt?: boolean, reply?: boolean, subscribe?: "ok"|"throwFirst" } }
+// Steps: {ev} · {sleep: ms} · {waitCall: name, count?} (until the log has that many) · {waitFile: path}
+//        · {listeners: label} · {sigint: true}
+// After the last step it disposes (1.x `hooks.dispose()`, 2.x the returned cleanup), logs `exit`, exits 0.
+
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
+
+const s = JSON.parse(readFileSync(process.argv[2], "utf8"));
+const calls = [];
+const log = (entry) => { calls.push(entry); appendFileSync(s.log, `${JSON.stringify(entry)}\n`); };
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const SIGNALS = ["SIGTERM", "SIGINT", "SIGHUP", "uncaughtException", "unhandledRejection", "exit"];
+process.on("SIGINT", () => log({ call: "sigint" })); // the host's own handler; the plugin must not add one
+
+const listeners = (label) => log({ call: "listeners", label, counts: Object.fromEntries(SIGNALS.map((n) => [n, process.listenerCount(n)])) });
+listeners("boot"); // before the plugin is even imported
+
+const mod = await import(s.dist);
+const plugin = mod.default;
+if (s.mode === "import") {
+  log({ call: "init", exportKeys: Object.keys(mod), id: plugin.id, server: typeof plugin.server, setup: typeof plugin.setup, defaultKeys: Object.keys(plugin) });
+}
+
+// 2.x: a queue the steps push into, read by the plugin's own `for await`.
+const queue = [];
+let wake = () => {};
+let subscribes = 0;
+function stream(signal) {
+  subscribes += 1;
+  if (s.ctx?.subscribe === "throwFirst" && subscribes === 1) {
+    return { [Symbol.asyncIterator]: () => ({ next: async () => { throw new Error("stream down"); } }) };
+  }
+  signal.addEventListener("abort", () => { log({ call: "aborted", at: Date.now() }); wake(); }, { once: true });
+  return (async function* () {
+    while (!signal.aborted) {
+      while (queue.length > 0) yield queue.shift();
+      await new Promise((resolve) => { wake = resolve; });
+    }
+  })();
+}
+
+function v2ctx() {
+  const c = s.ctx ?? {};
+  const ctx = {
+    location: { directory: s.directory },
+    event: { subscribe: ({ types, signal }) => { log({ call: "subscribe", types, n: subscribes + 1, at: Date.now() }); return stream(signal); } },
+    session: {},
+    permission: {},
+  };
+  if (c.get !== false) {
+    ctx.session.get = async ({ sessionID }) => {
+      log({ call: "get", sessionID });
+      const info = c.get?.[sessionID];
+      if (info === undefined || info === "throw") throw new Error("Session.NotFoundError");
+      return c.wrap ? { data: info } : info;
+    };
+  }
+  if (c.prompt !== false) {
+    ctx.session.prompt = async (input) => {
+      log({ call: "prompt", input });
+      if (c.prompt === "conflict") throw Object.assign(new Error("conflict"), { _tag: "Session.PromptConflictError" });
+      if (c.prompt === "error") throw new Error("boom");
+      return {};
+    };
+  }
+  if (c.interrupt !== false) ctx.session.interrupt = async (input) => { log({ call: "interrupt", input }); return { interrupted: true }; };
+  if (c.reply !== false) ctx.permission.reply = async (input) => { log({ call: "reply", input }); };
+  return ctx;
+}
+
+let hooks = {};
+let cleanup;
+if (s.mode === "v1") {
+  const input = { directory: s.directory };
+  if (s.client) input.client = { _client: { post: async (o) => { log({ call: "post", url: o.url, body: o.body }); return { response: { status: s.client.status ?? 200 } }; } } };
+  if (s.serverUrl !== undefined) input.serverUrl = s.serverUrl;
+  hooks = await plugin.server(input);
+  log({ call: "init", hookKeys: Object.keys(hooks ?? {}) });
+} else if (s.mode === "v2") {
+  const arg = s.setupArg === "empty" ? {} : s.setupArg === "undefined" ? undefined : v2ctx();
+  cleanup = await plugin.setup(arg);
+  log({ call: "init", setupReturns: typeof cleanup });
+}
+
+for (const step of s.steps ?? []) {
+  if ("ev" in step) {
+    if (s.mode === "v2") { queue.push(step.ev); wake(); } else void hooks.event?.({ event: step.ev }); // OpenCode never awaits it
+    await sleep(20);
+  } else if ("sleep" in step) {
+    await sleep(step.sleep);
+  } else if ("waitCall" in step) {
+    const deadline = Date.now() + 15_000;
+    while (calls.filter((c) => c.call === step.waitCall).length < (step.count ?? 1) && Date.now() < deadline) await sleep(20);
+  } else if ("waitFile" in step) {
+    const deadline = Date.now() + 15_000;
+    while (!existsSync(step.waitFile) && Date.now() < deadline) await sleep(20);
+  } else if ("listeners" in step) {
+    listeners(step.listeners);
+  } else if ("sigint" in step) {
+    process.kill(process.pid, "SIGINT");
+    await sleep(100);
+  }
+}
+await hooks.dispose?.();
+await cleanup?.();
+log({ call: "exit" });
+process.exit(0);
