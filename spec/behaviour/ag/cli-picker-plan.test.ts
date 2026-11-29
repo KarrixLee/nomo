@@ -1,8 +1,6 @@
 // AG: Picker (interactive) and plan rendering (bin/nomo-ai.mjs). Engine-independent: the installer stays JS.
-// Driven on a real terminal (cli.pty). The non-interactive plan render is BS-AG-52.
-//
-// Not here: BS-AG-72 (the numbered fallback prompt). It runs only when stdin.setRawMode is missing or throws
-// on a real terminal, and nothing can make it do that from outside (needs a seam, AG seams: Installer).
+// Driven on a real terminal (cli.pty). The non-interactive plan render is BS-AG-52. BS-AG-72's numbered fallback
+// prompt (stdin.setRawMode missing or throwing) is forced with NOMO_TEST_NUMBERED_PROMPT=1 (test seam).
 import { expect } from "bun:test";
 import { type Sandbox, spec } from "../../harness";
 import { fakeCopy, INSTALLER, installer, plain, type PtyStep } from "./cli-kit";
@@ -130,4 +128,28 @@ spec("BS-AG-73", "installer (engine-independent): Ctrl-D at the pair question is
   expect(r.exitCode).toBe(0);
   expect(plain(r.out)).toContain("What's left:\n  1. Pair your phone: run `bunx nomo-ai pair` from any folder");
   expect(copy.calls()).toBe("");
+});
+
+spec("BS-AG-72", "installer (engine-independent): a terminal that cannot go raw gets the numbered prompt; junk is named, numbers toggle, Enter installs, EOF is a no", INSTALLER, async (sb) => {
+  const cli = claudeOnly(sb);
+  const PROMPT = "q to quit: ";
+  const numbered = { env: { NOMO_TEST_NUMBERED_PROMPT: "1" } };
+  // "1,3" toggles both ways: Claude off, OpenCode on (its dry run needs no CLI on PATH).
+  const r = await cli.pty(["--dry-run", "--no-global"], [[PROMPT, "9\r"], ["not a choice: 9", "1,3\r"], ["[*] OpenCode", "\r"]], numbered);
+
+  expect(r.exitCode).toBe(0);
+  const out = plain(r.out);
+  expect(out).toContain("  1. [*] Claude Code\n");
+  expect(out).toContain("\nEnter to install the ticked agents, a number to tick/untick, q to quit: ");
+  expect(out).toContain("\n  not a choice: 9\n");
+  expect(out).toContain("  1. [ ] Claude Code\n");
+  expect(out).toContain("  3. [*] OpenCode  (not detected)\n");
+  expect(out).not.toContain(HINT); // never the arrow picker
+  expect(out).not.toContain("would run: claude");
+  expect(out).toContain("would run: git clone --depth 1 https://github.com/KarrixLee/nomo.git");
+
+  const eof = await cli.pty([], [[PROMPT, "\x04"]], numbered);
+  expect(eof.exitCode).toBe(0);
+  expect(plain(eof.out)).not.toContain("would run:");
+  expect(sb.fakeCalls("claude")).toEqual([]);
 });
