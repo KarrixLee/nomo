@@ -76,23 +76,13 @@ spec("BS-NEW-09", "a pairing started by one version is completed by the other's 
   // --sweep-once, so it runs until the config is complete and is then stopped).
   expect((await sb.run("pair")).exitCode).toBe(0);
   expect(sb.file("config.json").json()).toHaveProperty("pcEphPrivB64");
-  await claimLatest(sb, "Phone B");
+  await sb.phone.claim({ deviceName: "Phone B" });
   const helper = old.start("cc-watchdog", { timeoutMs: 60_000 });
   await sb.waitFor(() => (sb.file("config.json").json().e2eKeyB64 ? true : null), { what: "the 2.5.3 helper to complete the pairing", timeoutMs: 15_000 });
   helper.kill("SIGTERM");
   await helper.done;
   await expectCompleted(2);
 });
-
-/** The phone's side of a claim for the LATEST /pair/start (sb.phone.claim answers the first one). */
-async function claimLatest(sb: Sandbox, deviceName: string): Promise<void> {
-  const start = await sb.relay.waitFor("POST /v1/cc/pair/start", { count: sb.relay.find("POST /v1/cc/pair/start").length });
-  const pending = sb.file("config.json").json();
-  const c = await crypto.phoneClaim({ pairingId: start.json.pairingId, pcEphPubB64url: start.json.pcEphPub, ikm: crypto.fromB64url(pending.qrSecretB64), deviceName });
-  sb.relay.setClaim(start.json.pairingId, { phoneNonce: c.phoneNonce, deviceNameEnc: c.deviceNameEnc, phoneEphPub: c.phoneEphPub, path: "qr" });
-  sb.phone.key = c.k1;
-  sb.phone.pairingId = start.json.pairingId;
-}
 
 spec("BS-NEW-10", "outbox frames a TypeScript 2.5.4 hook left are sent byte for byte under their own version", async (sb) => {
   // Frames exactly as the 2.5.4 hook writes them (outbox.ts:562): one update, one done.

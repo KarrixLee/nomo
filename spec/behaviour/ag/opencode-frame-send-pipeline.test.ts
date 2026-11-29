@@ -1,24 +1,9 @@
 // AG: OpenCode frame send pipeline (src/opencode/plugin.ts `send`, `ocExtraFields`) — the built plugin driven
 // by opencode-driver.mjs (a stand-in OpenCode server process).
 import { expect } from "bun:test";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { PLUGIN, spec, type Env, type Sandbox } from "../../harness";
+import { spec, type Sandbox } from "../../harness";
 
-const DRIVER = join(import.meta.dir, "opencode-driver.mjs");
-let seq = 0;
-/** Run one OpenCode scenario (see opencode-driver.mjs) and return its exit and the host calls it logged. */
-async function oc(sb: Sandbox, scenario: Record<string, unknown>, opts: { env?: Env; argv?: string[] } = {}) {
-  const n = ++seq;
-  const dir = join(sb.root, "tmp");
-  const log = join(dir, `oc-${n}.calls.jsonl`);
-  const directory = join(sb.root, "work", "api");
-  mkdirSync(directory, { recursive: true });
-  sb.write(join(dir, `oc-${n}.json`), { dist: join(PLUGIN, "dist", "opencode.js"), log, directory, ...scenario });
-  const r = await sb.exec([process.execPath, DRIVER, join(dir, `oc-${n}.json`), ...(opts.argv ?? [])], { env: { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", ...opts.env }, timeoutMs: 60_000 });
-  const calls: any[] = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
-  return { r, calls, directory };
-}
 const ev = (type: string, properties: Record<string, unknown>) => ({ ev: { type, properties } });
 const busy = (sessionID: string) => ev("session.status", { sessionID, status: { type: "busy" } });
 const opened = (sessionID: string) => [ev("session.created", { info: { id: sessionID, title: "Work" } }), busy(sessionID)];
@@ -34,7 +19,7 @@ spec("BS-AG-294", "a todo list renders as a markdown plan, is parked whole on th
     { content: "c", status: "cancelled" }, { content: "d", status: "pending" }, { content: long, status: "pending" },
   ];
   const go = join(sb.root, "tmp", "go");
-  const run = oc(sb, { mode: "v1", steps: [...opened(S), ev("todo.updated", { sessionID: S, todos }), ev("todo.updated", { sessionID: S, todos }), { waitFile: go }] });
+  const run = sb.opencode({ mode: "v1", steps: [...opened(S), ev("todo.updated", { sessionID: S, todos }), ev("todo.updated", { sessionID: S, todos }), { waitFile: go }] });
   await sb.relay.waitFor("POST /v1/cc/event", { count: 2 });
   await Bun.sleep(200);
   const rec = sb.file(`sessions/${S}.json`).json();
@@ -50,7 +35,7 @@ spec("BS-AG-294", "a todo list renders as a markdown plan, is parked whole on th
 
   const T = "ses_294b";
   const big = Array.from({ length: 60 }, (_, i) => ({ content: `step ${i} ${"x".repeat(110)}`, status: "pending" }));
-  await oc(sb, { mode: "v1", steps: [...opened(T), ev("todo.updated", { sessionID: T, todos: big }), { sleep: 200 }] });
+  await sb.opencode({ mode: "v1", steps: [...opened(T), ev("todo.updated", { sessionID: T, todos: big }), { sleep: 200 }] });
   const full = sb.relay.find("POST /v1/cc/full");
   expect(full.length).toBeGreaterThan(0); // the cut update (and the end frame at dispose, which carries the plan too)
   for (const q of full) expect([q.json.sessionId, q.json.what]).toEqual([T, "plan"]);
@@ -62,7 +47,7 @@ spec("BS-AG-288", "an update the relay refused is sent again on the next identic
   const S = "ses_288";
   let refused = false;
   sb.relay.on("POST /v1/cc/event", (q) => (q.json.op === "update" && !refused ? ((refused = true), { status: 500, json: { error: "boom" } }) : undefined));
-  await oc(sb, { mode: "v1", steps: [...opened(S), ev("session.updated", { info: { id: S, title: "Renamed" } }), busy(S), busy(S), busy(S), { sleep: 100 }] });
+  await sb.opencode({ mode: "v1", steps: [...opened(S), ev("session.updated", { info: { id: S, title: "Renamed" } }), busy(S), busy(S), busy(S), { sleep: 100 }] });
   const sent = sb.relay.find("POST /v1/cc/event").filter((q) => q.json.sessionId === S);
   expect(sent.map((q) => [q.json.op, q.status])).toEqual([["start", 200], ["update", 500], ["update", 200], ["end", 200]]);
 });
@@ -73,7 +58,7 @@ spec("BS-AG-289", "a done the relay refused is owed: the next idle sends it agai
   sb.relay.on("POST /v1/cc/event", (q) => (q.json.op === "done" && !refused ? ((refused = true), { status: 500, json: { error: "boom" } }) : undefined));
   const go = join(sb.root, "tmp", "go");
   const idle = ev("session.status", { sessionID: S, status: { type: "idle" } });
-  const run = oc(sb, { mode: "v1", steps: [...opened(S), ev("session.idle", { sessionID: S }), idle, idle, { sleep: 200 }, { waitFile: go }] });
+  const run = sb.opencode({ mode: "v1", steps: [...opened(S), ev("session.idle", { sessionID: S }), idle, idle, { sleep: 200 }, { waitFile: go }] });
   await sb.relay.waitFor("POST /v1/cc/event", { count: 3 });
   await Bun.sleep(300);
   const rec = sb.file(`sessions/${S}.json`).json();
@@ -89,7 +74,7 @@ spec("BS-AG-315", "2.x honest states ride append-last blob keys in a fixed order
   const D = join(sb.root, "work", "api");
   const S = "ses_315";
   sb.write(`sessions/${S}.abcd1234.agy-reply`, "d"); // a receipt, so every frame also carries `replies`
-  await oc(sb, {
+  await sb.opencode({
     mode: "v2",
     steps: [
       v2ev("session.created", { sessionID: S, title: "T" }, D),
@@ -136,7 +121,7 @@ spec("BS-AG-320", "a phone reply in the inbox is prompted into the 2.x session a
   for (const v of variants) {
     sb.write(`sessions/${v.sid}.abcd1234.agy-reply`, "q");
     sb.write(`sessions/${v.sid}.abcd1234.agy-inbox`, '{"mid":"abcd1234","text":"also run lint","ts":1}');
-    const { calls } = await oc(sb, {
+    const { calls } = await sb.opencode({
       mode: "v2", ctx: { prompt: v.prompt },
       steps: [v2ev("session.created", { sessionID: v.sid, title: "T" }, D), v2ev("session.execution.started", { sessionID: v.sid }), ...(v.prompt ? [{ waitCall: "prompt" }] : []), { sleep: 1800 }],
     });

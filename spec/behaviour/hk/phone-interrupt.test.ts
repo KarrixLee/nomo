@@ -1,8 +1,7 @@
 // HK: Phone interrupt (Claude hook-flag) — a fresh `sessions/<id>.interrupt` makes the next tool hook
 // print the stop line, report the turn as done, and keep the flag for the rest of the message.
 import { expect } from "bun:test";
-import { join } from "node:path";
-import { ENGINE, PLUGIN, type Sandbox, spec } from "../../harness";
+import { type Sandbox, spec } from "../../harness";
 
 const PRE_LINE = '{"continue":false,"stopReason":"Interrupted from Nomo","hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Interrupted from Nomo"}}\n';
 const POST_LINE = '{"continue":false,"stopReason":"Interrupted from Nomo"}\n';
@@ -75,16 +74,10 @@ spec("BS-HK-16", "a flag older than one hour is ignored: no line, an ordinary wo
 });
 
 // The read end of the hook's stdout is closed before the entry starts, so its one write meets EPIPE.
-// ponytail: the argv mirrors spec/harness/engine.ts entryArgv (not exported); export it to drop this.
-const entryArgv = (entry: string) => ENGINE === "ts"
-  ? [join(PLUGIN, "scripts", "run.sh"), join(PLUGIN, "dist", `${entry}.mjs`)]
-  : [join(PLUGIN, "scripts", "run.sh"), entry];
-const CLOSED_STDOUT = "pipe(R, W) or exit 120; close R; open(STDOUT, '>&', \\*W) or exit 121; close W; exec { $ARGV[0] } @ARGV; exit 122";
-
-spec("BS-HK-17", "with the stdout reader gone (EPIPE) the interrupted hook still exits 0 and records the done", { ...opts, entries: ["cc-status"] }, async (sb) => {
+spec("BS-HK-17", "with the stdout reader gone (EPIPE) the interrupted hook still exits 0 and records the done", { ...opts }, async (sb) => {
   sb.record("s1");
   setFlag(sb);
-  const r = await sb.exec(["/usr/bin/perl", "-e", CLOSED_STDOUT, ...entryArgv("cc-status")], { stdin: tool("PreToolUse") });
+  const r = await sb.run("cc-status", { stdin: tool("PreToolUse"), stdout: "closed" });
 
   expect(r.exitCode).toBe(0);
   expect((await lastEvent(sb)).env.op).toBe("done");

@@ -2,38 +2,17 @@
 // becomes a phone question card, and the phone's answer (or deny) goes back to the app-server. The
 // app-server is a stand-in (fake-codex.ts) behind a fake `codex` on PATH; the helper is the real one.
 import { expect } from "bun:test";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
 import { spec, type Sandbox } from "../../harness";
 
-const FAKE = join(import.meta.dir, "fake-codex.ts");
 const T = "thread-1";
 
-/** The stand-in app-server (see fake-codex.ts): its daemon socket under a short CODEX_HOME (a unix socket
- *  path must stay under 104 bytes), a fake `codex` running its proxy, and what the helper sent it. */
-async function codexAppServer(sb: Sandbox, script: Record<string, unknown>) {
-  const dir = sb.path("~/fake-codex");
-  sb.write(`${dir}/script.json`, script);
-  const codexHome = `/tmp/nomo-cx-${Math.random().toString(36).slice(2, 10)}`;
-  sb.fakeBin("codex", `[ "$1 $2" = "app-server proxy" ] && exec bun '${FAKE}' proxy\nexit 1`);
-  void sb.exec([process.execPath, FAKE, "daemon", codexHome], { env: { NOMO_SPEC_FAKE_CODEX: dir }, timeoutMs: 600_000 });
-  await sb.waitFor(() => existsSync(`${codexHome}/app-server-control/app-server-control.sock`) || null, { what: "the fake app-server socket" });
-  const log = () => sb.file(`${dir}/log.jsonl`).text.split("\n").filter(Boolean).map((l) => JSON.parse(l));
-  const received = () => log().filter((e) => e.kind === "recv").map((e) => e.msg);
-  let sent = 0;
-  return {
-    env: { CODEX_HOME: codexHome, NOMO_SPEC_FAKE_CODEX: dir }, log, received,
-    send: (msg: unknown) => { sb.write(`${dir}/send/${String(++sent).padStart(4, "0")}.json`, msg); },
-    waitFor: (what: string, pred: (msg: any) => boolean) => sb.waitFor(() => received().find(pred), { what: `the app-server to receive ${what}`, timeoutMs: 15_000 }),
-  };
-}
 
 /** A codex session row (op update, prio 1 — what a needsAttention leaves, so a settle may move it), the
  *  stand-in app-server with that thread loaded, and a helper with the bridge and fast relay polls. */
 async function bridgeUp(sb: Sandbox, opts: { services?: string; pollMs?: string } = {}) {
   sb.record(T, { agent: "codex", label: "proj", title: "Speed run", op: "update", prio: 1, lastEvent: "needsAttention" });
-  const app = await codexAppServer(sb, { loaded: [[T]] });
-  const helper = await sb.helper.start({ env: { ...app.env, NOMO_NO_SERVICES: opts.services ?? "lan,activity,presence", NOMO_HOLD_POLL_MS: opts.pollMs ?? "100" } });
+  const app = await sb.codexAppServer({ loaded: [[T]] });
+  const helper = await sb.helper.start({ env: { NOMO_NO_SERVICES: opts.services ?? "lan,activity,presence", NOMO_HOLD_POLL_MS: opts.pollMs ?? "100" } });
   await app.waitFor(`thread/resume ${T}`, (m) => m.method === "thread/resume" && m.params?.threadId === T);
   return { app, helper };
 }
@@ -166,60 +145,29 @@ spec("BS-HD-52", "questions the phone cannot render honestly are never sent", { 
 });
 
 spec("BS-HD-57", "a worker the relay cannot reach: two attempts, a resolve, a reconnecting row; two 404 polls end the relay", { timeoutMs: 45_000 }, async (sb) => {
-  // A front for the relay that drops the connection on decision POSTs while `dropPosts` (a fast transport
-  // failure) and forwards everything else, one request per connection.
+  // A fast transport failure: while `dropPosts` the relay resets decision POSTs without answering.
   let dropPosts = true;
-  const attempts: number[] = [];
-  const front = Bun.listen<{ buf: Buffer; done: boolean }>({
-    hostname: "127.0.0.1", port: 0,
-    socket: {
-      open(s) { s.data = { buf: Buffer.alloc(0), done: false }; },
-      data(s, chunk) {
-        if (s.data.done) return;
-        s.data.buf = Buffer.concat([s.data.buf, chunk]);
-        const end = s.data.buf.indexOf("\r\n\r\n");
-        if (end < 0) return;
-        const head = s.data.buf.subarray(0, end).toString("latin1");
-        const length = Number(/^content-length:\s*(\d+)/im.exec(head)?.[1] ?? 0);
-        if (s.data.buf.length < end + 4 + length) return;
-        s.data.done = true;
-        const [method, path] = head.split(" ") as [string, string];
-        if (dropPosts && method === "POST" && path === "/v1/cc/decision") { attempts.push(Date.now()); s.end(); return; }
-        const headers = Object.fromEntries(head.split("\r\n").slice(1).map((l) => [l.slice(0, l.indexOf(":")).trim().toLowerCase(), l.slice(l.indexOf(":") + 1).trim()])
-          .filter(([k]) => !["host", "connection", "content-length", "transfer-encoding"].includes(k!)));
-        void fetch(`${sb.relay.url}${path}`, { method, headers, body: length ? s.data.buf.subarray(end + 4, end + 4 + length) : undefined }).then(async (res) => {
-          const body = Buffer.from(await res.arrayBuffer());
-          s.write(`HTTP/1.1 ${res.status} OK\r\ncontent-type: application/json\r\ncontent-length: ${body.length}\r\nconnection: close\r\n\r\n`);
-          s.write(body);
-          s.end();
-        });
-      },
-    },
-  });
-  try {
-    sb.write("config.json", { ...sb.pairing, url: `http://127.0.0.1:${front.port}` });
-    const { app } = await bridgeUp(sb, { pollMs: "300" }); // the 1 s retry pause becomes 100 ms
-    app.send(userInput(7));
-    const resolve = await sb.relay.waitFor("POST /v1/cc/decision/resolve");
-    expect(attempts).toHaveLength(2);
-    expect(attempts[1]! - attempts[0]!).toBeGreaterThanOrEqual(1_000 * (300 / 3000) - 5);
-    expect(resolve.json).toEqual({ requestId: expect.stringMatching(/^[0-9a-f-]{36}$/) });
-    const record = await sb.waitFor(() => { const r = sb.file(`sessions/${T}.json`).json(); return r.attentionStalledAt ? r : null; }, { what: "the stall stamp" });
-    expect(record.ts).toBe(record.attentionStalledAt);
-    expect(await sb.phone.open(record.blob)).toMatchObject({ status: "needsAttention", agent: "codex", reconnecting: Math.floor(record.attentionStalledAt / 1000) });
+  sb.relay.on("POST /v1/cc/decision", () => (dropPosts ? { drop: true } : undefined));
+  const attempts = () => sb.relay.find("POST /v1/cc/decision").filter((r) => r.dropped).map((r) => r.at);
+  const { app } = await bridgeUp(sb, { pollMs: "300" }); // the 1 s retry pause becomes 100 ms
+  app.send(userInput(7));
+  const resolve = await sb.relay.waitFor("POST /v1/cc/decision/resolve");
+  expect(attempts()).toHaveLength(2);
+  expect(attempts()[1]! - attempts()[0]!).toBeGreaterThanOrEqual(1_000 * (300 / 3000) - 5);
+  expect(resolve.json).toEqual({ requestId: expect.stringMatching(/^[0-9a-f-]{36}$/) });
+  const record = await sb.waitFor(() => { const r = sb.file(`sessions/${T}.json`).json(); return r.attentionStalledAt ? r : null; }, { what: "the stall stamp" });
+  expect(record.ts).toBe(record.attentionStalledAt);
+  expect(await sb.phone.open(record.blob)).toMatchObject({ status: "needsAttention", agent: "codex", reconnecting: Math.floor(record.attentionStalledAt / 1000) });
 
-    // The worker is reachable again and grants the next hold, but its record cannot be read (404, twice).
-    dropPosts = false;
-    sb.relay.on("GET /v1/cc/decision/:id", { status: 404, json: { error: "unknown" } });
-    app.send(userInput(8));
-    const post = await sb.relay.waitFor("POST /v1/cc/decision");
-    await sb.waitFor(() => sb.relay.find(`GET /v1/cc/decision/${post.json.requestId}`).length >= 2 || null, { what: "two polls" });
-    await sb.waitFor(() => !sb.file(`sessions/${T}.hold`).exists || null, { what: "the relay task to stop" });
-    await Bun.sleep(500);
-    expect(sb.relay.find(`GET /v1/cc/decision/${post.json.requestId}`)).toHaveLength(2);
-  } finally {
-    front.stop(true);
-  }
+  // The worker is reachable again and grants the next hold, but its record cannot be read (404, twice).
+  dropPosts = false;
+  sb.relay.on("GET /v1/cc/decision/:id", { status: 404, json: { error: "unknown" } });
+  app.send(userInput(8));
+  const post = await sb.relay.waitFor("POST /v1/cc/decision", { count: 3 });
+  await sb.waitFor(() => sb.relay.find(`GET /v1/cc/decision/${post.json.requestId}`).length >= 2 || null, { what: "two polls" });
+  await sb.waitFor(() => !sb.file(`sessions/${T}.hold`).exists || null, { what: "the relay task to stop" });
+  await Bun.sleep(500);
+  expect(sb.relay.find(`GET /v1/cc/decision/${post.json.requestId}`)).toHaveLength(2);
 });
 
 spec("BS-HD-58", "an answer delivered over the LAN reaches the app-server without waiting for the worker poll", { timeoutMs: 45_000 }, async (sb) => {

@@ -2,8 +2,7 @@
 // event POST (or straight over LAN); each is authenticated, validated and de-duplicated before it
 // interrupts a turn, focuses a terminal or answers a reply. One trace line per command says what happened.
 import { expect } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, unlinkSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { unlinkSync } from "node:fs";
 import { expectJson, type Sandbox, spec } from "../../harness";
 
 const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
@@ -109,7 +108,7 @@ spec("BS-WDA-16", "an unknown kind, an untracked session and a non-command paylo
   ]);
 
   expect(traces(sb).map((t) => [t.id, t.result])).toEqual([["c1", "bad-kind"], ["c2", "unknown-session"], ["c3", "malformed"]]);
-  expect(sb.ls("sessions").filter((n) => !n.startsWith("codex-pid-"))).toEqual(["s1.json"]); // (a foreign TUI may be discovered)
+  expect(sb.ls("sessions")).toEqual(["s1.json"]);
 });
 
 spec("BS-WDA-17", "an interrupt for a turn that is already done raises no flag (it would stop the next turn)", async (sb) => {
@@ -126,7 +125,7 @@ spec("BS-WDA-18", "at most 8 commands are taken from one response", async (sb) =
     sb.record(`s${i}`, { lastEvent: "working", op: "update" });
     commands.push({ id: `c${i}`, blob: await interrupt(sb, `s${i}`) });
   }
-  // Only the trigger's POST carries them (a foreign Codex TUI may add a discovery POST to the sweep).
+  // Only the trigger's POST carries them (the nine live rows may post on the same sweep).
   const id = await trigger(sb);
   sb.relay.on("POST /v1/cc/event", (req) => (req.json.sessionId === id ? { json: { ok: true, commands } } : undefined));
   await sb.helper.sweepOnce({ env: quiet });
@@ -202,44 +201,58 @@ spec("BS-WDA-22", "a reply to a non-reply agent is refused honestly (receipt x);
 });
 
 spec("BS-WDA-45", "a Codex interrupt goes to the app-server as turn/interrupt; no turn id or no daemon is reported, not sent", async (sb) => {
-  // The daemon: a websocket JSON-RPC server on Codex's control socket. Unix socket paths are capped at
-  // 104 bytes and the sandbox path is longer, so this CODEX_HOME lives in a short /tmp dir.
-  const codexHome = mkdtempSync("/tmp/nomo-cx-");
-  const sock = join(codexHome, "app-server-control", "app-server-control.sock");
-  mkdirSync(dirname(sock));
-  const frames: any[] = [];
-  const daemon = Bun.serve({
-    unix: sock,
-    fetch: (req, server) => (server.upgrade(req) ? undefined : new Response("upgrade only", { status: 400 })),
-    websocket: {
-      message(ws, data) {
-        const m = JSON.parse(String(data));
-        frames.push(m);
-        if (m.id !== undefined) ws.send(JSON.stringify({ id: m.id, result: m.method === "thread/loaded/list" ? { data: [], nextCursor: null } : {} }));
-      },
-    },
-  });
-  try {
-    // `codex app-server proxy` relays stdio to that socket — exactly what nc -U does.
-    sb.fakeBin("codex", `[ "$1 $2" = "app-server proxy" ] && exec /usr/bin/nc -U "$CODEX_HOME/app-server-control/app-server-control.sock"\nexit 1`);
-    sb.record("s1", { agent: "codex", title: "T", lastEvent: "working", turnId: "t1" });
-    sb.record("s2", { agent: "codex", title: "T", lastEvent: "working" });
-    await sb.helper.start({ env: { NOMO_NO_SERVICES: "lan,activity,presence", NOMO_POLL_MS: "100", CODEX_HOME: codexHome } });
-    await sb.waitFor(() => frames.some((f) => f.method === "thread/loaded/list"), { what: "the bridge to finish its handshake" });
+  const app = await sb.codexAppServer();
+  sb.record("s1", { agent: "codex", title: "T", lastEvent: "working", turnId: "t1" });
+  sb.record("s2", { agent: "codex", title: "T", lastEvent: "working" });
+  await sb.helper.start({ env: { NOMO_NO_SERVICES: "lan,activity,presence", NOMO_POLL_MS: "100" } });
+  await app.waitFor("the bridge's handshake", (m) => m.method === "thread/loaded/list");
 
-    await deliverLive(sb, [["c1", await interrupt(sb, "s1")], ["c2", await interrupt(sb, "s2")]], 2);
-    expect(frames.filter((f) => f.method === "turn/interrupt").map((f) => f.params)).toEqual([{ threadId: "s1", turnId: "t1" }]);
-    expect(traces(sb).map((t) => [t.id, t.result])).toEqual([["c1", "interrupt-sent"], ["c2", "no-turn"]]);
+  await deliverLive(sb, [["c1", await interrupt(sb, "s1")], ["c2", await interrupt(sb, "s2")]], 2);
+  const interrupts = () => app.received().filter((m) => m.method === "turn/interrupt");
+  expect(interrupts().map((m) => m.params)).toEqual([{ threadId: "s1", turnId: "t1" }]);
+  expect(traces(sb).map((t) => [t.id, t.result])).toEqual([["c1", "interrupt-sent"], ["c2", "no-turn"]]);
 
-    daemon.stop(true);
-    rmSync(sock, { force: true });
-    await sb.waitFor(() => sb.trace("codex-bridge-down").length > 0, { what: "the helper to notice the daemon is gone" });
-    await deliverLive(sb, [["c3", await interrupt(sb, "s1")]], 3);
-    expect(traces(sb)[2]).toMatchObject({ id: "c3", result: "bridge-unavailable" });
-    expect(frames.filter((f) => f.method === "turn/interrupt")).toHaveLength(1);
-  } finally {
-    await sb.helper.stop();
-    daemon.stop(true);
-    rmSync(codexHome, { recursive: true, force: true });
+  app.send({ $endStdout: true }); // the daemon goes away: its proxy's stdout ends, its socket is gone
+  await app.stop();
+  await sb.waitFor(() => sb.trace("codex-bridge-down").length > 0, { what: "the helper to notice the daemon is gone" });
+  await deliverLive(sb, [["c3", await interrupt(sb, "s1")]], 3);
+  expect(traces(sb)[2]).toMatchObject({ id: "c3", result: "bridge-unavailable" });
+  expect(interrupts()).toHaveLength(1);
+});
+
+spec("BS-WDA-44", "Open on Mac focuses the TUI's terminal, and releases only a live Codex request_user_input hold", async (sb) => {
+  // A real TUI per session; its command line names the terminal app (kitty) so focus is deterministic.
+  const claude = await sb.tty("/Applications/kitty.app/Contents/MacOS/claude");
+  const picker = await sb.tty("/Applications/kitty.app/Contents/MacOS/codex");
+  const asked = await sb.tty("/Applications/kitty.app/Contents/MacOS/codex");
+  sb.record("s1", { pid: claude.pid, lastEvent: "needsAttention", op: "update", prio: 1 });
+  const card = { status: "decisionPending", title: "T", agent: "codex", permissionToolName: "request_user_input" };
+  for (const [id, pid, extra] of [["s2", picker.pid, { permissionRequestId: "req-44" }], ["s3", asked.pid, { permissionRequestId: "req-45", permissionQuestions: [{ question: "Which?" }] }]] as const) {
+    sb.record(id, { agent: "codex", title: "T", pid, lastEvent: "needsAttention", op: "update", prio: 1 });
+    sb.write(`sessions/${id}.hold`, { blob: await sb.phone.seal({ ...card, ...extra }), at: Date.now(), pid: sb.livePid() });
   }
+  await sb.helper.start({ env: { ...withLan, NOMO_POLL_MS: "100" } });
+  await sb.waitFor(() => sb.file("lan.json").exists, { what: "lan.json (listener bound)" });
+  const focus = (sessionId: string) => sb.phone.command({ kind: "focus-terminal", sessionId });
+  const t0 = Math.floor(Date.now() / 1000);
+  await deliverLive(sb, [["c1", await focus("s1")], ["c2", await focus("s2")], ["c3", await focus("s3")]], 3);
+
+  const byId = Object.fromEntries(traces(sb).map((t) => [t.id, t]));
+  expect(byId.c1).toMatchObject({ result: "focused", pid: claude.pid, agent: "claude", via: "app-activate" });
+  expect(byId.c2).toMatchObject({ result: "focused", pid: picker.pid, agent: "codex", releasedTuiInput: true });
+  expect(byId.c3).toMatchObject({ result: "focused", pid: asked.pid, agent: "codex" });
+  expect(byId.c3).not.toHaveProperty("releasedTuiInput");
+  const calls = sb.fakeCalls("osascript");
+  expect(calls).toHaveLength(3);
+  for (const argv of calls) expect(argv.join(" ")).toContain("net.kovidgoyal.kitty");
+
+  const released = await sb.phone.lan("answer-poll", { requestId: "req-44" });
+  expect(released.reply?.payload.status).toBe("answered");
+  const answer = await sb.phone.open(released.reply!.payload.answerBlob);
+  expectJson(answer, { requestId: "req-44", decision: "allow", ts: expect.any(Number) });
+  expect(answer.ts).toBeGreaterThanOrEqual(t0); // epoch SECONDS
+  expect(answer.ts).toBeLessThanOrEqual(Math.floor(Date.now() / 1000));
+  expect((await sb.relay.waitFor("POST /v1/cc/decision/resolve")).json).toEqual({ requestId: "req-44" });
+  expect((await sb.phone.lan("answer-poll", { requestId: "req-45" })).reply?.payload).toEqual({ status: "pending" });
+  expect(sb.relay.find("POST /v1/cc/decision/resolve").map((r) => r.json.requestId)).toEqual(["req-44"]);
 });

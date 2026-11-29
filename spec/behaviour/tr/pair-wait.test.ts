@@ -16,24 +16,12 @@ const pending = (createdAt: number) => ({
 const wait = (sb: Sandbox, args: string[] = []) => sb.run("pair", { args: ["wait", ...args], timeoutMs: 30_000 });
 const lines = (stdout: string) => stdout.split("\n").filter(Boolean);
 
-/** The phone claims the LATEST `pair` start (QR path), optionally with a swapped ephemeral key (a relay
- *  that tampered with the exchange). Returns the key the phone now holds. */
-async function claimLatest(sb: Sandbox, opts: { deviceName?: string; suspended?: boolean; tamper?: boolean } = {}): Promise<Uint8Array> {
-  const start = sb.relay.find("POST /v1/cc/pair/start").at(-1)!.json;
-  const config = sb.file("config.json").json();
-  const claim = () => crypto.phoneClaim({ pairingId: start.pairingId, pcEphPubB64url: start.pcEphPub, ikm: crypto.fromB64url(config.qrSecretB64), deviceName: opts.deviceName ?? "Test iPhone" });
-  const c = await claim();
-  const phoneEphPub = opts.tamper ? (await claim()).phoneEphPub : c.phoneEphPub;
-  sb.relay.setClaim(start.pairingId, { phoneNonce: c.phoneNonce, deviceNameEnc: c.deviceNameEnc, phoneEphPub, path: "qr" }, opts.suspended ?? false);
-  return c.k1;
-}
-
 spec("BS-TR-50", "pair wait completes a claimed pairing with the ratcheted key, acks once, and refuses a tampered claim", { paired: false }, async (sb) => {
   expect((await sb.run("pair")).exitCode).toBe(0);
   sb.write("sessions/s1.devin-allow", "{}");
 
   // A claim whose ephemeral key was swapped fails the K1 tamper gate: nothing is written.
-  await claimLatest(sb, { tamper: true });
+  await sb.phone.claim({ swapEphemeralKey: true });
   const before = sb.file("config.json").text;
   let r = await wait(sb);
   expect(r.exitCode).toBe(1);
@@ -72,7 +60,8 @@ spec("BS-TR-52", "pair wait: no pairing → exit 1, already paired → no reques
 
   // The worker is reached through a proxy that drops the first two connections (network errors).
   expect((await sb.run("pair")).exitCode).toBe(0);
-  const k1 = await claimLatest(sb, { deviceName: "Pixel" });
+  await sb.phone.claim({ deviceName: "Pixel" });
+  const k1 = sb.phone.key;
   const proxy = await flakyProxy(sb.relay.port, 2);
   try {
     sb.write("config.json", { ...sb.file("config.json").json<object>(), url: proxy.url });
@@ -131,7 +120,8 @@ spec("BS-TR-54", "completion flushes a fresh live stash as a sealed event and a 
   const pairWithStash = async (stash: Record<string, unknown>): Promise<Uint8Array> => {
     expect((await sb.run("pair")).exitCode).toBe(0);
     sb.write("pending-event.json", { sessionId: "s1", op: "update", prio: 0, blob: stashBlob, ...stash });
-    const k1 = await claimLatest(sb);
+    await sb.phone.claim();
+    const k1 = sb.phone.key;
     expect((await wait(sb)).exitCode).toBe(0);
     expect(sb.file("pending-event.json").exists).toBe(false);
     return k1;

@@ -1,23 +1,8 @@
-// AG: OpenCode 2.x entry `setup()` (src/opencode/plugin.ts) — the built plugin driven by opencode-driver.mjs.
+// AG: OpenCode 2.x entry `setup()` (src/opencode/plugin.ts) — the built plugin driven by `sb.opencode` (harness/opencode-driver.mjs).
 import { expect } from "bun:test";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { PLUGIN, spec, type Env, type Sandbox } from "../../harness";
+import { spec } from "../../harness";
 
-const DRIVER = join(import.meta.dir, "opencode-driver.mjs");
-let seq = 0;
-/** Run one OpenCode scenario (see opencode-driver.mjs) and return its exit and the host calls it logged. */
-async function oc(sb: Sandbox, scenario: Record<string, unknown>, opts: { env?: Env; argv?: string[] } = {}) {
-  const n = ++seq;
-  const dir = join(sb.root, "tmp");
-  const log = join(dir, `oc-${n}.calls.jsonl`);
-  const directory = join(sb.root, "work", "api");
-  mkdirSync(directory, { recursive: true });
-  sb.write(join(dir, `oc-${n}.json`), { dist: join(PLUGIN, "dist", "opencode.js"), log, directory, ...scenario });
-  const r = await sb.exec([process.execPath, DRIVER, join(dir, `oc-${n}.json`), ...(opts.argv ?? [])], { env: { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", ...opts.env }, timeoutMs: 60_000 });
-  const calls: any[] = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
-  return { r, calls, directory };
-}
 const ev = (type: string, properties: Record<string, unknown>) => ({ ev: { type, properties } });
 const busy = (sessionID: string) => ev("session.status", { sessionID, status: { type: "busy" } });
 const v2ev = (type: string, data: Record<string, unknown>, directory?: string) =>
@@ -32,7 +17,7 @@ spec("BS-AG-318", "a session first met mid-flight is looked up once: ours opens 
   };
   const started = (sid: string) => v2ev("session.execution.started", { sessionID: sid });
   for (const wrap of [false, true]) {
-    const { calls } = await oc(sb, {
+    const { calls } = await sb.opencode({
       mode: "v2", ctx: { get: infos, wrap },
       steps: [started("ses_ours"), started("ses_sub"), started("ses_far"), started("ses_nope"), started("ses_ours"), started("ses_sub"), started("ses_far"), { sleep: 200 }],
     });
@@ -51,7 +36,7 @@ spec("BS-AG-318", "a session first met mid-flight is looked up once: ours opens 
 spec("BS-AG-319", "a stream that fails is subscribed again after a second; cleanup aborts it and still ends the rows", async (sb) => {
   const D = join(sb.root, "work", "api");
   const S = "ses_319";
-  const { calls } = await oc(sb, {
+  const { calls } = await sb.opencode({
     mode: "v2", ctx: { subscribe: "throwFirst" },
     steps: [{ sleep: 1400 }, v2ev("session.created", { sessionID: S, title: "T" }, D), v2ev("session.execution.started", { sessionID: S }), { sleep: 200 }],
   });
@@ -70,11 +55,11 @@ spec("BS-AG-321", "a phone Interrupt flag is consumed: fresh interrupts once, st
   sb.write("sessions/ses_fresh.oc-interrupt", { at: Date.now() });
   sb.write("sessions/ses_stale.oc-interrupt", { at: Date.now() - 121_000 });
   sb.write("sessions/ses_junk.oc-interrupt", "nope");
-  const { calls } = await oc(sb, { mode: "v2", steps: [...opened("ses_fresh"), ...opened("ses_stale"), ...opened("ses_junk"), { sleep: 2500 }] });
+  const { calls } = await sb.opencode({ mode: "v2", steps: [...opened("ses_fresh"), ...opened("ses_stale"), ...opened("ses_junk"), { sleep: 2500 }] });
   expect(calls.filter((c) => c.call === "interrupt").map((c) => c.input)).toEqual([{ sessionID: "ses_fresh" }]);
 
   sb.write("sessions/ses_noint.oc-interrupt", { at: Date.now() });
-  const without = await oc(sb, { mode: "v2", ctx: { interrupt: false }, steps: [...opened("ses_noint"), { sleep: 2500 }] });
+  const without = await sb.opencode({ mode: "v2", ctx: { interrupt: false }, steps: [...opened("ses_noint"), { sleep: 2500 }] });
   expect(without.calls.filter((c) => c.call === "interrupt")).toEqual([]);
 
   expect(sb.ls("sessions").filter((n) => n.endsWith(".oc-interrupt"))).toEqual([]);

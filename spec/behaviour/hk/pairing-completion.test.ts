@@ -10,16 +10,6 @@ async function startPairing(sb: Sandbox) {
   expect(pending).toHaveProperty("qrSecretB64");
   return pending;
 }
-/** The phone claims the LATEST pending pairing by scripting /pair/status (`phone.claim` only knows the
- *  first /pair/start of a sandbox). `wrongKey` seals the claim under a secret other than the QR's. */
-async function claimLatest(sb: Sandbox, o: { suspended?: boolean; wrongKey?: boolean } = {}) {
-  const start = sb.relay.find("POST /v1/cc/pair/start").at(-1)!.json;
-  const ikm = o.wrongKey ? crypto.randomBytes(16) : crypto.fromB64url(sb.file("config.json").json().qrSecretB64);
-  const c = await crypto.phoneClaim({ pairingId: start.pairingId, pcEphPubB64url: start.pcEphPub, ikm, deviceName: "Test iPhone" });
-  sb.relay.on("GET /v1/cc/pair/status", {
-    json: { state: "claimed", phoneNonce: c.phoneNonce, deviceNameEnc: c.deviceNameEnc, phoneEphPub: c.phoneEphPub, path: "qr", suspended: o.suspended ?? false },
-  });
-}
 const wait = (sb: Sandbox) => sb.run("pair", { args: ["wait", "--timeout", "5"] });
 const lastLine = (s: string) => s.trim().split("\n").at(-1);
 
@@ -48,13 +38,13 @@ spec("BS-HK-58", "a claimed pairing completes config.json (0600), clears pair.ht
 
   // A free (suspended) claim marks free mode from the very first hook.
   await startPairing(sb);
-  await claimLatest(sb, { suspended: true });
+  await sb.phone.claim({ suspended: true });
   expect((await wait(sb)).exitCode).toBe(0);
   expect(Number(sb.file("free-mode").text)).toBeGreaterThan(0);
 
   // A claim sealed under the wrong key fails the device-name gate: tampered, nothing written.
   const tampered = await startPairing(sb);
-  await claimLatest(sb, { wrongKey: true });
+  await sb.phone.claim({ qrSecret: crypto.randomBytes(16) });
   const refused = await wait(sb);
   expect(refused.exitCode).toBe(1);
   expect(lastLine(refused.stdout)).toContain("could not be decrypted");
@@ -74,7 +64,7 @@ spec("BS-HK-59", "completion flushes the stashed event as a sealed POST and trac
   await startPairing(sb);
   await sb.run("codex-status", { stdin: { session_id: "c1", turn_id: "t1", hook_event_name: "UserPromptSubmit", prompt: "Fix the parser", cwd: "/tmp/p", transcript_path: "" } });
   const stash = sb.file("pending-event.json").json();
-  expect(stash).toMatchObject({ sessionId: "c1", op: "update", pid: process.pid, blob: { agent: "codex", title: "Fix the parser" } });
+  expect(stash).toMatchObject({ sessionId: "c1", op: "update", pid: sb.parentPid, blob: { agent: "codex", title: "Fix the parser" } });
   await sb.phone.claim();
   expect((await wait(sb)).exitCode).toBe(0);
 
@@ -84,7 +74,7 @@ spec("BS-HK-59", "completion flushes the stashed event as a sealed POST and trac
   const rec = sb.file("sessions/c1.json");
   expect(rec.mode).toBe("0600");
   expectJson(rec.json(), {
-    pid: process.pid, machine: stash.blob.machine, label: "p", ts: expect.any(Number), lastEvent: "working", sentDone: false,
+    pid: sb.parentPid, machine: stash.blob.machine, label: "p", ts: expect.any(Number), lastEvent: "working", sentDone: false,
     op: "update", prio: 0, blob: env.blob, agent: "codex", title: "Fix the parser", pairingId: sb.phone.pairingId,
   });
   expect(sb.file("pending-event.json").exists).toBe(false);
@@ -93,7 +83,7 @@ spec("BS-HK-59", "completion flushes the stashed event as a sealed POST and trac
   for (const stale of [{ stashedAt: Date.now() - 600_000 }, { pid: await sb.deadPid() }]) {
     await startPairing(sb);
     sb.write("pending-event.json", { ...stash, sessionId: "ghost", stashedAt: Date.now(), ...stale });
-    await claimLatest(sb);
+    await sb.phone.claim();
     expect((await wait(sb)).exitCode).toBe(0);
     expect(sb.file("pending-event.json").exists).toBe(false);
     expect(sb.file("sessions/ghost.json").exists).toBe(false);

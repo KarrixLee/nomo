@@ -1,31 +1,9 @@
 // HD: Codex proxy transport — the websocket the helper speaks over `codex app-server proxy`'s stdio: the
 // exact upgrade request, masked client frames, and dropping a connection that breaks the protocol.
 import { expect } from "bun:test";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
-import { spec, type Sandbox } from "../../harness";
+import { spec } from "../../harness";
 
-const FAKE = join(import.meta.dir, "fake-codex.ts");
 
-// The same stand-in as codex-question-relay.test.ts (cases import only the harness, so it is repeated).
-/** The stand-in app-server (see fake-codex.ts): its daemon socket under a short CODEX_HOME (a unix socket
- *  path must stay under 104 bytes), a fake `codex` running its proxy, and what the helper sent it. */
-async function codexAppServer(sb: Sandbox, script: Record<string, unknown>) {
-  const dir = sb.path("~/fake-codex");
-  sb.write(`${dir}/script.json`, script);
-  const codexHome = `/tmp/nomo-cx-${Math.random().toString(36).slice(2, 10)}`;
-  sb.fakeBin("codex", `[ "$1 $2" = "app-server proxy" ] && exec bun '${FAKE}' proxy\nexit 1`);
-  void sb.exec([process.execPath, FAKE, "daemon", codexHome], { env: { NOMO_SPEC_FAKE_CODEX: dir }, timeoutMs: 600_000 });
-  await sb.waitFor(() => existsSync(`${codexHome}/app-server-control/app-server-control.sock`) || null, { what: "the fake app-server socket" });
-  const log = () => sb.file(`${dir}/log.jsonl`).text.split("\n").filter(Boolean).map((l) => JSON.parse(l));
-  const received = () => log().filter((e) => e.kind === "recv").map((e) => e.msg);
-  let sent = 0;
-  return {
-    env: { CODEX_HOME: codexHome, NOMO_SPEC_FAKE_CODEX: dir }, log, received,
-    send: (msg: unknown) => { sb.write(`${dir}/send/${String(++sent).padStart(4, "0")}.json`, msg); },
-    waitFor: (what: string, pred: (msg: any) => boolean) => sb.waitFor(() => received().find(pred), { what: `the app-server to receive ${what}`, timeoutMs: 15_000 }),
-  };
-}
 /** One unmasked server frame, or a masked one (which a server must never send), as base64 for the stand-in. */
 function serverFrame(opcode: number, payload: string, masked = false): { $raw: string } {
   const body = Buffer.from(payload);
@@ -36,8 +14,8 @@ function serverFrame(opcode: number, payload: string, masked = false): { $raw: s
 
 spec("BS-HD-54", "the upgrade request is exact, client frames are masked, and a broken handshake or frame drops the connection", { timeoutMs: 45_000 }, async (sb) => {
   // Connection 1 answers with a wrong Sec-WebSocket-Accept; the rest complete the handshake.
-  const app = await codexAppServer(sb, { connections: ["bad-accept", "ok"] });
-  await sb.helper.start({ env: { ...app.env, NOMO_NO_SERVICES: "lan,activity,presence", NOMO_TIME_SCALE: "0.01" } });
+  const app = await sb.codexAppServer({ connections: ["bad-accept", "ok"] });
+  await sb.helper.start({ env: { NOMO_NO_SERVICES: "lan,activity,presence", NOMO_TIME_SCALE: "0.01" } });
   const spawned = () => app.log().filter((e) => e.kind === "spawn").map((e) => e.pid as number);
   const connected = (k: number) => sb.waitFor(() => {
     const pid = spawned()[k - 1];

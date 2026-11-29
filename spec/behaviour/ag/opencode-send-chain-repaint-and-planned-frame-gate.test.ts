@@ -1,24 +1,9 @@
 // AG: OpenCode send chain, repaint and planned-frame gate (src/opencode/plugin.ts) — the built plugin driven
 // by opencode-driver.mjs (a stand-in OpenCode server process).
 import { expect } from "bun:test";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { PLUGIN, PLUGIN_VERSION, TEST_PAIRING, spec, type Env, type Sandbox } from "../../harness";
+import { PLUGIN_VERSION, TEST_PAIRING, spec, type Sandbox } from "../../harness";
 
-const DRIVER = join(import.meta.dir, "opencode-driver.mjs");
-let seq = 0;
-/** Run one OpenCode scenario (see opencode-driver.mjs) and return its exit and the host calls it logged. */
-async function oc(sb: Sandbox, scenario: Record<string, unknown>, opts: { env?: Env; argv?: string[] } = {}) {
-  const n = ++seq;
-  const dir = join(sb.root, "tmp");
-  const log = join(dir, `oc-${n}.calls.jsonl`);
-  const directory = join(sb.root, "work", "api");
-  mkdirSync(directory, { recursive: true });
-  sb.write(join(dir, `oc-${n}.json`), { dist: join(PLUGIN, "dist", "opencode.js"), log, directory, ...scenario });
-  const r = await sb.exec([process.execPath, DRIVER, join(dir, `oc-${n}.json`), ...(opts.argv ?? [])], { env: { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", ...opts.env }, timeoutMs: 60_000 });
-  const calls: any[] = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
-  return { r, calls, directory };
-}
 const ev = (type: string, properties: Record<string, unknown>) => ({ ev: { type, properties } });
 const busy = (sessionID: string) => ev("session.status", { sessionID, status: { type: "busy" } });
 const opened = (sessionID: string) => [ev("session.created", { info: { id: sessionID, title: "Work" } }), busy(sessionID)];
@@ -44,7 +29,7 @@ spec("BS-AG-308", "a working frame queued behind a slow POST never lands on the 
   sb.relay.on("POST /v1/cc/event", async () => { if (first) { first = false; await parked; } return undefined; });
   const todo = ev("todo.updated", { sessionID: S, todos: [{ content: "a", status: "pending" }] });
   const go = join(sb.root, "tmp", "go");
-  const run = oc(sb, { mode: "v1", client: {}, steps: [...opened(S), todo, asked("per_1", S), { waitFile: go }] });
+  const run = sb.opencode({ mode: "v1", client: {}, steps: [...opened(S), todo, asked("per_1", S), { waitFile: go }] });
   await sb.relay.waitFor("POST /v1/cc/decision");
   release();
   await Bun.sleep(400);
@@ -60,7 +45,7 @@ spec("BS-AG-308", "a working frame queued behind a slow POST never lands on the 
   let releaseT!: () => void;
   const parkedT = new Promise<void>((r) => { releaseT = r; });
   sb.relay.on("POST /v1/cc/event", async (q) => { if (firstT && q.json.sessionId === T) { firstT = false; await parkedT; } return undefined; });
-  const runT = oc(sb, { mode: "v1", client: {}, steps: [...opened(T), ev("todo.updated", { sessionID: T, todos: [{ content: "a", status: "pending" }] }), { sleep: 300 }] });
+  const runT = sb.opencode({ mode: "v1", client: {}, steps: [...opened(T), ev("todo.updated", { sessionID: T, todos: [{ content: "a", status: "pending" }] }), { sleep: 300 }] });
   await sb.waitFor(() => sb.relay.events().some((e) => e.sessionId === T), { what: "the parked start" });
   await Bun.sleep(150); // the todo's working update is queued behind it by now
   releaseT();
@@ -71,7 +56,7 @@ spec("BS-AG-308", "a working frame queued behind a slow POST never lands on the 
 spec("BS-AG-305", "an ask answered at the computer resolves the phone card, then the row goes back to working", FAST, async (sb) => {
   const S = "ses_305";
   const go = join(sb.root, "tmp", "go");
-  const run = oc(sb, { mode: "v1", client: {}, steps: [...opened(S), asked("per_1", S), { waitFile: go }, ev("permission.replied", { sessionID: S, requestID: "per_1", reply: "once" }), { sleep: 500 }] });
+  const run = sb.opencode({ mode: "v1", client: {}, steps: [...opened(S), asked("per_1", S), { waitFile: go }, ev("permission.replied", { sessionID: S, requestID: "per_1", reply: "once" }), { sleep: 500 }] });
   const decision = await sb.relay.waitFor("POST /v1/cc/decision");
   sb.write(go, "");
   await run;
@@ -90,7 +75,7 @@ spec("BS-AG-305", "an ask answered at the computer resolves the phone card, then
 spec("BS-AG-307", "only a finished tool takes a held card down; a turn that merely ends leaves it", FAST, async (sb) => {
   const [A, B] = ["ses_307a", "ses_307b"];
   const go = join(sb.root, "tmp", "go");
-  const run = oc(sb, {
+  const run = sb.opencode({
     mode: "v1", client: {},
     steps: [
       ...opened(A), ...opened(B),
@@ -115,7 +100,7 @@ spec("BS-AG-307", "only a finished tool takes a held card down; a turn that mere
 
 spec("BS-AG-297", "a deleted session ends its row; dispose ends every other live row exactly once", async (sb) => {
   const [S, T] = ["ses_297", "ses_297t"];
-  await oc(sb, { mode: "v1", steps: [...opened(S), ev("session.deleted", { info: { id: S } }), ...opened(T), { sleep: 100 }] });
+  await sb.opencode({ mode: "v1", steps: [...opened(S), ev("session.deleted", { info: { id: S } }), ...opened(T), { sleep: 100 }] });
   const s = sb.relay.events().filter((e) => e.sessionId === S);
   expect(s.map((e) => e.op)).toEqual(["start", "end"]);
   expect((await sb.phone.open(s[1].blob)).status).toBe("done");
@@ -125,7 +110,7 @@ spec("BS-AG-297", "a deleted session ends its row; dispose ends every other live
 spec("BS-AG-309", "dispose takes a pending hold's card down, then sends the end frames", FAST, async (sb) => {
   const S = "ses_309";
   const go = join(sb.root, "tmp", "go");
-  const run = oc(sb, { mode: "v1", client: {}, steps: [...opened(S), asked("per_1", S), { waitFile: go }] });
+  const run = sb.opencode({ mode: "v1", client: {}, steps: [...opened(S), asked("per_1", S), { waitFile: go }] });
   const decision = await sb.relay.waitFor("POST /v1/cc/decision");
   sb.write(go, "");
   await run;

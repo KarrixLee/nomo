@@ -1,23 +1,8 @@
-// AG: OpenCode approvals (src/opencode/approvals.ts) — the built plugin driven by opencode-driver.mjs.
+// AG: OpenCode approvals (src/opencode/approvals.ts) — the built plugin driven by `sb.opencode` (harness/opencode-driver.mjs).
 import { expect } from "bun:test";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { PLUGIN, spec, type Env, type Sandbox } from "../../harness";
+import { spec } from "../../harness";
 
-const DRIVER = join(import.meta.dir, "opencode-driver.mjs");
-let seq = 0;
-/** Run one OpenCode scenario (see opencode-driver.mjs) and return its exit and the host calls it logged. */
-async function oc(sb: Sandbox, scenario: Record<string, unknown>, opts: { env?: Env; argv?: string[] } = {}) {
-  const n = ++seq;
-  const dir = join(sb.root, "tmp");
-  const log = join(dir, `oc-${n}.calls.jsonl`);
-  const directory = join(sb.root, "work", "api");
-  mkdirSync(directory, { recursive: true });
-  sb.write(join(dir, `oc-${n}.json`), { dist: join(PLUGIN, "dist", "opencode.js"), log, directory, ...scenario });
-  const r = await sb.exec([process.execPath, DRIVER, join(dir, `oc-${n}.json`), ...(opts.argv ?? [])], { env: { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", ...opts.env }, timeoutMs: 60_000 });
-  const calls: any[] = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
-  return { r, calls, directory };
-}
 const ev = (type: string, properties: Record<string, unknown>) => ({ ev: { type, properties } });
 const busy = (sessionID: string) => ev("session.status", { sessionID, status: { type: "busy" } });
 const opened = (sessionID: string) => [ev("session.created", { info: { id: sessionID, title: "Work" } }), busy(sessionID)];
@@ -27,7 +12,7 @@ const bash = (id: string, sessionID: string) =>
 
 spec("BS-AG-301", "Always-allow replies `always`; a 1.x deny replies `reject` and drops the phone's note", FAST, async (sb) => {
   const S = "ses_301";
-  const run = oc(sb, { mode: "v1", client: {}, steps: [...opened(S), bash("per_1", S), { waitCall: "post" }, bash("per_2", S), { waitCall: "post", count: 2 }] });
+  const run = sb.opencode({ mode: "v1", client: {}, steps: [...opened(S), bash("per_1", S), { waitCall: "post" }, bash("per_2", S), { waitCall: "post", count: 2 }] });
   await sb.phone.answerNextDecision({ decision: "allow_always" });
   await sb.phone.answerNextDecision({ decision: "deny", message: "use x" }, { count: 2 });
   const { calls } = await run;
@@ -39,7 +24,7 @@ spec("BS-AG-301", "Always-allow replies `always`; a 1.x deny replies `reject` an
 
 spec("BS-AG-311", "an unmapped permission names its patterns on the card; one with no patterns has no detail", FAST, async (sb) => {
   const S = "ses_311";
-  await oc(sb, {
+  await sb.opencode({
     mode: "v1", client: {},
     steps: [
       ...opened(S),
@@ -58,7 +43,7 @@ spec("BS-AG-303", "a 1.x question is a `question` card; the phone's answer, deny
   const S = "ses_303";
   const q = (id: string) => ev("question.asked", { id, sessionID: S, questions: [{ question: "Pick a color", options: [{ label: "Red" }, { label: "Blue" }] }] });
   const go = join(sb.root, "tmp", "go");
-  const run = oc(sb, { mode: "v1", client: {}, steps: [...opened(S), q("que_1"), { waitCall: "post" }, q("que_2"), { waitCall: "post", count: 2 }, q("que_3"), { waitFile: go }] });
+  const run = sb.opencode({ mode: "v1", client: {}, steps: [...opened(S), q("que_1"), { waitCall: "post" }, q("que_2"), { waitCall: "post", count: 2 }, q("que_3"), { waitFile: go }] });
   const card = await sb.phone.open((await sb.phone.answerNextDecision({ decision: "answer", answers: ["Red"] })).blob);
   await sb.phone.answerNextDecision({ decision: "deny" }, { count: 2 });
   await sb.phone.answerNextDecision({ decision: "allow" }, { count: 3 });

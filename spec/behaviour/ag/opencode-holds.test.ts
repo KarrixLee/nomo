@@ -1,24 +1,9 @@
-// AG: OpenCode holds: start, settle, retire (src/opencode/plugin.ts) — driven through the built plugin by
-// opencode-driver.mjs (a stand-in OpenCode server process).
+// AG: OpenCode holds: start, settle, retire (src/opencode/plugin.ts) — the built plugin driven by
+// `sb.opencode` (a stand-in OpenCode server process).
 import { expect } from "bun:test";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { PLUGIN, spec, type Env, type Sandbox } from "../../harness";
+import { spec, type Sandbox } from "../../harness";
 
-const DRIVER = join(import.meta.dir, "opencode-driver.mjs");
-let seq = 0;
-/** Run one OpenCode scenario (see opencode-driver.mjs) and return its exit and the host calls it logged. */
-async function oc(sb: Sandbox, scenario: Record<string, unknown>, opts: { env?: Env; argv?: string[] } = {}) {
-  const n = ++seq;
-  const dir = join(sb.root, "tmp");
-  const log = join(dir, `oc-${n}.calls.jsonl`);
-  const directory = join(sb.root, "work", "api");
-  mkdirSync(directory, { recursive: true });
-  sb.write(join(dir, `oc-${n}.json`), { dist: join(PLUGIN, "dist", "opencode.js"), log, directory, ...scenario });
-  const r = await sb.exec([process.execPath, DRIVER, join(dir, `oc-${n}.json`), ...(opts.argv ?? [])], { env: { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", ...opts.env }, timeoutMs: 60_000 });
-  const calls: any[] = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
-  return { r, calls, directory };
-}
 const ev = (type: string, properties: Record<string, unknown>) => ({ ev: { type, properties } });
 const busy = (sessionID: string) => ev("session.status", { sessionID, status: { type: "busy" } });
 const opened = (sessionID: string) => [ev("session.created", { info: { id: sessionID, title: "Work" } }), busy(sessionID)];
@@ -27,8 +12,10 @@ const FAST = { NOMO_HOLD_POLL_MS: "100" };
 spec("BS-AG-300", "a 1.x permission is held on the phone and the phone's Allow answers OpenCode through its client", async (sb) => {
   const S = "ses_300";
   const ask = ev("permission.asked", { id: "per_1", sessionID: S, permission: "bash", patterns: ["ls -la"], metadata: { command: "ls -la" }, always: ["ls *"] });
-  const run = oc(sb, { mode: "v1", client: {}, steps: [...opened(S), ask, ask, { waitCall: "post" }, { sleep: 200 }] }, { env: FAST });
-  const post = await sb.phone.answerNextDecision({ decision: "allow" });
+  // Stays up until the reply's trace line is written (not a fixed sleep: under load that write can lag).
+  const replied = { waitText: [sb.path("permission-trace.log"), '"event":"oc-replied"'] };
+  const run = sb.opencode({ mode: "v1", client: {}, steps: [...opened(S), ask, ask, { waitCall: "post" }, replied] }, { env: FAST });
+  const post = await sb.phone.answerNextDecision({ decision: "allow" }, { timeoutMs: 20_000 });
   const { r, calls } = await run;
 
   expect(r.exitCode).toBe(0);
@@ -47,7 +34,7 @@ const attention = async (sb: Sandbox, sid: string) => (await blobsOf(sb, sid)).f
 
 spec("BS-AG-295", "a subagent's lifecycle is silent and its prompt raises attention on the root row without a hold", { env: FAST }, async (sb) => {
   const [S, C] = ["ses_295", "ses_295c"];
-  await oc(sb, {
+  await sb.opencode({
     mode: "v1", client: {},
     steps: [
       ...opened(S), ev("session.created", { info: { id: C, parentID: S, title: "child" } }),
@@ -63,7 +50,7 @@ spec("BS-AG-295", "a subagent's lifecycle is silent and its prompt raises attent
 spec("BS-AG-317", "a 2.x form is never held: it paints needsAttention, and its reply paints working again", async (sb) => {
   const D = join(sb.root, "work", "api");
   const S = "ses_317";
-  await oc(sb, {
+  await sb.opencode({
     mode: "v2",
     steps: [
       v2ev("session.created", { sessionID: S, title: "T" }, D), v2ev("session.execution.started", { sessionID: S }),
@@ -85,7 +72,7 @@ spec("BS-AG-316", "a 2.x permission card carries the project grant and controls,
     { decision: "allow" }, { decision: "allow_always" }, { decision: "deny" }, { decision: "deny", message: "use bun" },
   ];
   const ids = ["per_a", "per_b", "per_c", "per_d"];
-  const run = oc(sb, {
+  const run = sb.opencode({
     mode: "v2",
     steps: [
       v2ev("session.created", { sessionID: S, title: "T" }, D), v2ev("session.execution.started", { sessionID: S }),
@@ -115,7 +102,7 @@ spec("BS-AG-316", "a 2.x permission card carries the project grant and controls,
 spec("BS-AG-310", "with the local no-hold switch on, a permission paints needsAttention and is never sent as a card", { env: FAST }, async (sb) => {
   const S = "ses_310";
   sb.write("no-hold", "");
-  await oc(sb, { mode: "v1", client: {}, steps: [...opened(S), asked("per_1", S), { sleep: 400 }] });
+  await sb.opencode({ mode: "v1", client: {}, steps: [...opened(S), asked("per_1", S), { sleep: 400 }] });
   expect(sb.relay.find("POST /v1/cc/decision")).toEqual([]);
   expect(await attention(sb, S)).toEqual(["update needsAttention"]);
 });
@@ -123,7 +110,7 @@ spec("BS-AG-310", "with the local no-hold switch on, a permission paints needsAt
 spec("BS-AG-304", "a hold the relay did not grant falls back to the plain needsAttention row", { env: FAST }, async (sb) => {
   const S = "ses_304";
   sb.relay.on("POST /v1/cc/decision", { json: { hold: false, reason: "toggle-off" } }); // every ask, re-asks too
-  await oc(sb, { mode: "v1", client: {}, steps: [...opened(S), asked("per_1", S), { sleep: 400 }] });
+  await sb.opencode({ mode: "v1", client: {}, steps: [...opened(S), asked("per_1", S), { sleep: 400 }] });
   const decision = sb.relay.find("POST /v1/cc/decision");
   expect(decision.length).toBeGreaterThan(0);
   const after = sb.relay.find("POST /v1/cc/event").filter((q) => q.n > decision[0]!.n && q.json.prio === 1);
@@ -135,7 +122,7 @@ spec("BS-AG-306", "two held prompts in one session keep their own card marker un
   const S = "ses_306";
   const [go1, go2] = [join(sb.root, "tmp", "go1"), join(sb.root, "tmp", "go2")];
   const replied = (id: string) => ev("permission.replied", { sessionID: S, requestID: id, reply: "reject" });
-  const run = oc(sb, {
+  const run = sb.opencode({
     mode: "v1", client: {},
     steps: [
       ...opened(S), asked("per_1", S), { waitFile: sb.path(`sessions/${S}.hold`) }, // per_2's marker is written last
