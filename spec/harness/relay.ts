@@ -163,8 +163,9 @@ export class FakeRelay {
     }
     if (reply.drop) {
       r.dropped = true;
-      // A body that fails before its first byte: bun resets the connection and sends nothing.
-      return new Response(new ReadableStream({ type: "direct", pull() { throw new Error("relay: dropped"); } } as any));
+      // A body that fails before its first byte: bun resets the connection and sends nothing. (bun logs the
+      // error; it cannot be silenced, so it says what it is.)
+      return new Response(new ReadableStream({ type: "direct", pull() { throw new Error(`fake relay: ${r.route} #${r.n} dropped on purpose ({ drop: true })`); } } as any));
     }
     r.status = reply.status ?? 200;
     r.reply = reply.json ?? reply.text;

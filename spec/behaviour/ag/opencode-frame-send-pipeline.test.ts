@@ -45,9 +45,17 @@ spec("BS-AG-294", "a todo list renders as a markdown plan, is parked whole on th
 
 spec("BS-AG-288", "an update the relay refused is sent again on the next identical busy; a delivered one is not", async (sb) => {
   const S = "ses_288";
-  let refused = false;
-  sb.relay.on("POST /v1/cc/event", (q) => (q.json.op === "update" && !refused ? ((refused = true), { status: 500, json: { error: "boom" } }) : undefined));
-  await sb.opencode({ mode: "v1", steps: [...opened(S), ev("session.updated", { info: { id: S, title: "Renamed" } }), busy(S), busy(S), busy(S), { sleep: 100 }] });
+  // Each next busy waits until the relay has answered the update before it (a marker file), so the plugin
+  // has seen the 500 / the 200 — not a race between back-to-back events and the POST.
+  const [refused, delivered] = [sb.path("~/refused"), sb.path("~/delivered")];
+  sb.relay.on("POST /v1/cc/event", (q) => {
+    if (q.json.op !== "update") return undefined;
+    if (!sb.file(refused).exists) { sb.write(refused, ""); return { status: 500, json: { error: "boom" } }; }
+    sb.write(delivered, "");
+    return undefined;
+  });
+  const settle = (marker: string) => [{ waitFile: marker }, { sleep: 200 }];
+  await sb.opencode({ mode: "v1", steps: [...opened(S), ev("session.updated", { info: { id: S, title: "Renamed" } }), busy(S), ...settle(refused), busy(S), ...settle(delivered), busy(S), { sleep: 100 }] });
   const sent = sb.relay.find("POST /v1/cc/event").filter((q) => q.json.sessionId === S);
   expect(sent.map((q) => [q.json.op, q.status])).toEqual([["start", 200], ["update", 500], ["update", 200], ["end", 200]]);
 });
