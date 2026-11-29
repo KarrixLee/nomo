@@ -73,6 +73,17 @@ export function createSessionLocks(lockDir: string, deps: { trace: (event: objec
   /** Sessions whose lock this courier holds. */
   const held = new Set<string>();
   let unavailableTraced = false;
+  /** Per session, the tail of its acquire/release queue. Two sends of one session can overlap (rule 4),
+   *  and a send can start while the previous one's release is still deleting the file; interleaved, they
+   *  shared one temp path and took their own lock for a foreign one — the important frame stood off. */
+  const queues = new Map<string, Promise<unknown>>();
+  function oneAtATime<T>(sessionId: string, job: () => Promise<T>): Promise<T> {
+    const run = (queues.get(sessionId) ?? Promise.resolve()).then(job, job);
+    const tail = run.catch(() => {});
+    queues.set(sessionId, tail);
+    void tail.then(() => { if (queues.get(sessionId) === tail) queues.delete(sessionId); });
+    return run;
+  }
 
   const lockLive = (l: LockFile): boolean => Number.isFinite(l.pid) && l.pid > 0 && pidAlive(l.pid) && l.ageMs < LOCK_STALE_MS;
 
@@ -94,7 +105,7 @@ export function createSessionLocks(lockDir: string, deps: { trace: (event: objec
     }
   }
 
-  async function acquire(sessionId: string): Promise<boolean> {
+  async function acquireNow(sessionId: string): Promise<boolean> {
     const path = sessionLockPath(lockDir, sessionId);
     if (held.has(sessionId)) {
       if (await refresh(path)) return true;
@@ -122,6 +133,7 @@ export function createSessionLocks(lockDir: string, deps: { trace: (event: objec
           return true;
         }
         const lock = await readLock(path);
+        if (lock?.token === token && await refresh(path)) { held.add(sessionId); return true; } // left by our own release
         if (lock && lockLive(lock)) return false;
         if (lock) await breakLock(path, lock.text, token); // a dead or wedged owner's lock: take it over
       } finally {
@@ -131,7 +143,7 @@ export function createSessionLocks(lockDir: string, deps: { trace: (event: objec
     return false;
   }
 
-  async function release(sessionId: string): Promise<void> {
+  async function releaseNow(sessionId: string): Promise<void> {
     if (!held.delete(sessionId)) return;
     const path = sessionLockPath(lockDir, sessionId);
     if ((await readLock(path))?.token === token) await unlink(path).catch(() => {});
@@ -148,5 +160,9 @@ export function createSessionLocks(lockDir: string, deps: { trace: (event: objec
     }
   }
 
-  return { acquire, release, heldByOther };
+  return {
+    acquire: (sessionId) => oneAtATime(sessionId, () => acquireNow(sessionId)),
+    release: (sessionId) => oneAtATime(sessionId, () => releaseNow(sessionId)),
+    heldByOther,
+  };
 }

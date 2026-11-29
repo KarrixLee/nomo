@@ -2,6 +2,7 @@
 // against a temp outbox and a fake relay, and the watchdog's debt nets standing down while the courier
 // owns a session. Temp dirs only; no real relay, no real ~/.config/cc-status.
 
+import { renameSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -646,6 +647,27 @@ describe("two couriers, one outbox (NOM-220 follow-up A/B)", () => {
     await c.scan();
     await c.idle();
     expect(p.seen.map((x) => x.ts)).toEqual([t, t + 5]);
+  });
+});
+
+describe("one courier, overlapping sends of one session", () => {
+  test("a needs-you planned while the plain frame before it is still taking the lock goes at once", async () => {
+    const r = await courierRig();
+    const gates: (() => void)[] = [];
+    r.setAnswer(() => new Promise((resolve) => gates.push(() => resolve(new Response("{}")))));
+    const t = Date.now();
+    await r.put(frame("A", "update", 0, t));
+    // The needs-you is staged under a name the courier ignores, then renamed in WITHOUT an await right
+    // after the plan that started the plain frame — while that send is still taking its lock.
+    const needsYou = `${t + 1}-${process.pid}-99.json`;
+    await writeFile(join(r.paths.outboxDir, `${needsYou}.1.tmp`), JSON.stringify(frame("A", "update", 1, t + 1)));
+    await r.courier.scan();
+    renameSync(join(r.paths.outboxDir, `${needsYou}.1.tmp`), join(r.paths.outboxDir, needsYou));
+    await r.courier.scan();
+    for (let i = 0; i < 100 && r.seen.length < 2; i++) await Bun.sleep(5);
+    expect(r.seen.map((x) => x.body.ts).sort()).toEqual([t, t + 1]);
+    gates.splice(0).forEach((g) => g());
+    await r.courier.idle();
   });
 });
 

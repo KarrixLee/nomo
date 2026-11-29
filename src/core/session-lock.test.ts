@@ -94,4 +94,30 @@ describe("session locks", () => {
     await breakLock(path, fastText.replace(/\d+/, "1"), "slow"); // any text but the live one: still put back
     expect(await readFile(path, "utf8")).toBe(fastText);
   });
+
+  test("one courier acquiring a session twice at once holds it both times (a second send while the first is still acquiring)", async () => {
+    const r = await rig();
+    const a = r.make();
+    expect(await Promise.all([a.acquire("S"), a.acquire("S")])).toEqual([true, true]);
+    expect(await r.make().acquire("S")).toBe(false);
+  });
+
+  test("an acquire right behind a release of the same session holds a real lock", async () => {
+    const r = await rig();
+    const a = r.make();
+    await a.acquire("S");
+    const [, got] = await Promise.all([a.release("S"), a.acquire("S")]);
+    expect(got).toBe(true);
+    expect(await r.make().acquire("S")).toBe(false);
+  });
+
+  test("a lock file with our own token is ours (a release that could not delete it, say)", async () => {
+    const r = await rig();
+    const a = r.make();
+    await a.acquire("S");
+    const text = await readFile(sessionLockPath(r.lockDir, "S"), "utf8");
+    await a.release("S");
+    await writeFile(sessionLockPath(r.lockDir, "S"), text);
+    expect(await a.acquire("S")).toBe(true);
+  });
 });
