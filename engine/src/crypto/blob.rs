@@ -29,7 +29,7 @@ fn seal_with_iv(
     let cipher = Aes256Gcm::new_from_slice(key.expose()).map_err(|_| CryptoError::Key)?;
     let sealed = cipher
         .encrypt(&Nonce::from(*iv), plaintext)
-        .map_err(|_| CryptoError::Open)?;
+        .map_err(|_| CryptoError::Seal)?;
     let mut combined = Vec::with_capacity(IV_LEN + sealed.len());
     combined.extend_from_slice(iv);
     combined.extend_from_slice(&sealed);

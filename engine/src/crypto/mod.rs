@@ -25,6 +25,10 @@ pub enum CryptoError {
     Length,
     #[error("crypto: authentication failed")]
     Open,
+    /// Sealing itself failed (AES-GCM refuses only a plaintext beyond its 64 GiB limit); kept apart from
+    /// `Open` so a trace never reads a sealing problem as a tampered blob.
+    #[error("crypto: sealing failed")]
+    Seal,
     #[error("crypto: malformed key")]
     Key,
 }
@@ -143,6 +147,12 @@ pub(crate) mod vectors {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sealing_failure_is_not_reported_as_tampering() {
+        assert_ne!(CryptoError::Seal, CryptoError::Open);
+        assert_ne!(CryptoError::Seal.to_string(), CryptoError::Open.to_string());
+    }
 
     #[test]
     fn hex_round_trip_and_key_redaction() {
