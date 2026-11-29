@@ -938,6 +938,22 @@ describe("completePendingPairing", () => {
     await expect(stat(grant)).rejects.toBeDefined(); // new pairing → grants gone
   });
 
+  test("a new pairing starts with no gone strikes; a failed pairing leaves the file alone (NOM-241)", async () => {
+    const strikes = join(dir, "gone-strikes"); // beside config.json, like the live GONE_STRIKES_PATH
+    await writeFile(strikes, JSON.stringify({ pairingId: "old", n: 1 }));
+    const failed = scriptedFetch([() => json({ state: "pending" })]);
+    expect((await completePendingPairing(pending(), configPath, { fetchFn: failed.fn })).state).toBe("pending");
+    expect(await readFile(strikes, "utf8")).toContain("old");
+    const phoneKey = await ratchetK1(QR_SECRET);
+    const deviceNameEnc = await seal(phoneKey, new TextEncoder().encode(JSON.stringify("P")));
+    const { fn } = scriptedFetch([
+      () => json({ state: "claimed", phoneNonce: b64url(PHONE_NONCE), deviceNameEnc, phoneEphPub: phoneEphPubB64() }),
+      () => json({ ok: true }),
+    ]);
+    expect((await completePendingPairing(pending(), configPath, { fetchFn: fn, ackAttempts: 1 })).state).toBe("completed");
+    await expect(stat(strikes)).rejects.toBeDefined();
+  });
+
   test("deletes the transient pairing page on completion (covers the watchdog self-heal path)", async () => {
     const htmlPath = join(dir, PAIR_HTML_FILE);
     await writeFile(htmlPath, "<html>the pairing QR secret + code</html>"); // what pair left next to config

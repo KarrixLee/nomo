@@ -155,8 +155,8 @@ export interface PresenceLoopDeps {
   load?: () => Promise<Config | null>;
   read?: () => Promise<SessionRecord[]>;
   send?: (config: Config, presence: Presence, version?: PresenceVersion) => Promise<PresenceResult>;
-  /** Every answer, for the watchdog's gone-strike bookkeeping. */
-  onResult?: (result: PresenceResult) => void | Promise<void>;
+  /** Every answer, with the pairing it was sent for, for the watchdog's gone-strike bookkeeping. */
+  onResult?: (result: PresenceResult, pairingId: string) => void | Promise<void>;
   now?: () => number;
   /** Manual ticks for tests; the default is a PRESENCE_CHECK_MS interval. */
   schedule?: (tick: () => void) => () => void;
@@ -181,7 +181,7 @@ export function startPresenceLoop(deps: PresenceLoopDeps = {}): (shouldClear?: (
     const result = await send(config, p, v);
     if (result === "pro" || result === "free") sentKey = key;
     else if (result === "gone") sentKey = null; // retry at the gap: a real revoke reaches its 2nd strike fast
-    await deps.onResult?.(result);
+    await deps.onResult?.(result, config.pairingId);
   };
   const tick = () => {
     if (busy) return;

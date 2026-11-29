@@ -4133,15 +4133,15 @@ async function sweep(config: Config | null, deps: SweepDeps = {}): Promise<Sweep
  *  whether to tear the local pairing down NOW. Mirrors the hook's guard exactly — same counter file,
  *  same GONE_STRIKE_LIMIT — so a single transient gone from the watchdog behaves like a transient
  *  failure (retry next cycle, no teardown) and only a genuine revoke, which 404s every POST, reaches
- *  the limit. Returns true iff the caller should call removeRevokedConfig and exit. Exported so the
+ *  the limit. Returns true iff the caller should call removeRevokedConfig (and exit if it tore down). Exported so the
  *  strike-gate decision is unit-testable without driving the whole run() loop. Path injectable for
  *  tests. */
-export async function goneStrikeShouldTeardown(goneStrikesPath?: string): Promise<boolean> {
-  return (await recordGoneStrike(goneStrikesPath)) >= GONE_STRIKE_LIMIT;
+export async function goneStrikeShouldTeardown(pairingId: string, goneStrikesPath?: string): Promise<boolean> {
+  return (await recordGoneStrike(pairingId, goneStrikesPath)) >= GONE_STRIKE_LIMIT;
 }
 
-/** One watchdog cycle's verdict on the shared gone streak. `gone`: a /cc/event POST or a presence ping
- *  answered 404/410 → a strike via goneStrikeShouldTeardown ("teardown" at the limit, else "retry"). Do
+/** One watchdog cycle's verdict on the shared gone streak. `goneFor`: a /cc/event POST or a presence ping
+ *  answered 404/410 → a strike, against the pairingId that request was sent for, via goneStrikeShouldTeardown ("teardown" at the limit, else "retry"). Do
  *  NOT tear down on the first one — a single gone can be a transient/racing delete (worker redeploy, KV
  *  eventual consistency); a genuine revoke 404s every request, so the streak reaches GONE_STRIKE_LIMIT
  *  within a couple of cycles. Otherwise a delivered sweep proves the pairing alive and clears any stray
@@ -4149,9 +4149,9 @@ export async function goneStrikeShouldTeardown(goneStrikesPath?: string): Promis
  *  resetting on it would wipe every strike presence records, and a revoked free pairing would never
  *  tear down. Paths injectable for tests. */
 export async function settleGoneStrikes(
-  gone: boolean, delivered: boolean, paths: { goneStrikesPath?: string; freeModePath?: string } = {},
+  goneFor: string | null, delivered: boolean, paths: { goneStrikesPath?: string; freeModePath?: string } = {},
 ): Promise<"teardown" | "retry" | "ok"> {
-  if (gone) return (await goneStrikeShouldTeardown(paths.goneStrikesPath)) ? "teardown" : "retry";
+  if (goneFor !== null) return (await goneStrikeShouldTeardown(goneFor, paths.goneStrikesPath)) ? "teardown" : "retry";
   if (delivered && !(await isFreeMode(Date.now(), paths.freeModePath))) await resetGoneStrikes(paths.goneStrikesPath);
   return "ok";
 }
@@ -4715,10 +4715,10 @@ async function run(): Promise<void> {
   // pairing to Pro). Its answer also feeds the gone-strike streak: a free pairing sends no events, so
   // presence is the only request that can learn the phone revoked it (a 404/410 counts as a strike, any
   // tier answer proves the pairing alive).
-  let presenceGone = false;
+  let presenceGoneFor: string | null = null; // the pairing the gone presence ping was sent for
   const stopPresence = startPresenceLoop({
-    onResult: async (r) => {
-      if (r === "gone") presenceGone = true;
+    onResult: async (r, pairingId) => {
+      if (r === "gone") presenceGoneFor = pairingId;
       else if (r !== null) await resetGoneStrikes();
     },
   });
@@ -4768,19 +4768,20 @@ async function run(): Promise<void> {
       // Best-effort by construction — drainCommands swallows everything and returns a count.
       if (config) await enqueueDrainCommands(config);
       // A /cc/event POST or a presence ping came back gone (404/410) this sweep → one strike against the
-      // shared streak; teardown only at the limit (see settleGoneStrikes).
-      const strikes = await settleGoneStrikes(result.revoked || presenceGone, !result.revoked && result.delivered);
-      presenceGone = false;
-      if (strikes === "teardown") {
+      // shared streak; teardown only at the limit (see settleGoneStrikes). The sweep posted with `config`.
+      const goneFor = result.revoked && config ? config.pairingId : presenceGoneFor;
+      const strikes = await settleGoneStrikes(goneFor, !result.revoked && result.delivered);
+      presenceGoneFor = null;
+      if (strikes === "teardown" && goneFor !== null && await removeRevokedConfig(goneFor)) {
         // Confirmed gone: tear the stale config down so /status stops claiming "paired", then quit —
         // the next hook (if any) starts a fresh, unpaired-inert cycle. Frames sealed for the gone
-        // pairing can never be delivered, so the outbox goes with it.
-        await removeRevokedConfig();
+        // pairing can never be delivered, so the outbox goes with it. removeRevokedConfig declines when
+        // the config on disk is no longer the gone pairing (a re-pair landed in between): keep running.
         await courier.dropAll();
         return;
       }
-      if (strikes === "retry" || result.revoked) { // (a revoked sweep is always a strike; this narrows its type)
-        // First strike → treat as transient: retry next cycle instead of tearing down.
+      if (strikes !== "ok" || result.revoked) { // (a revoked sweep is always a strike; this narrows its type)
+        // First strike (or a teardown a re-pair overtook) → retry next cycle against the current config.
         await new Promise((r) => setTimeout(r, POLL_MS));
         continue;
       }
