@@ -555,6 +555,7 @@ describe("runPermissionHook — a signal never yields a decision (NOM-235)", () 
     expect(resolves(calls)).toEqual([]);
     expect(emitted).toEqual([]);
     expect(events.find((e) => e.event === "exit")).toEqual({ event: "exit", reason: "abandoned", seq: 0 });
+    expect(events.find((e) => e.event === "withdraw")).toEqual({ event: "withdraw", reason: "abandoned", seq: 0, resolveSent: false, skipped: "no-card" });
   });
 
   test("signalled between the two POST attempts: the retry is not sent, and the first one's card is withdrawn", async () => {
@@ -566,9 +567,15 @@ describe("runPermissionHook — a signal never yields a decision (NOM-235)", () 
       if (url.endsWith("/v1/cc/decision")) { signalled = true; throw new Error("network"); } // a fast failure: one retry is due
       return new Response("{}");
     }) as unknown as typeof fetch;
-    await runPermissionHook(baseDeps({ fetchFn, emit: (l: string) => emitted.push(l), signalled: () => signalled }) as never);
+    const events: Array<Record<string, unknown>> = [];
+    await runPermissionHook(baseDeps({
+      fetchFn, emit: (l: string) => emitted.push(l), signalled: () => signalled,
+      trace: (e: object) => events.push(e as Record<string, unknown>),
+    }) as never);
     expect(calls.filter((c) => c === `POST ${CONFIG.url}/v1/cc/decision`)).toHaveLength(1);
     expect(calls).toContain(`POST ${CONFIG.url}/v1/cc/decision/resolve`);
+    expect(events.find((e) => e.event === "exit")).toEqual({ event: "exit", reason: "abandoned", seq: 0 });
+    expect(events.find((e) => e.event === "withdraw")).toEqual({ event: "withdraw", reason: "abandoned", seq: 0, resolveSent: true, status: 200 });
     expect(emitted).toEqual([]);
   });
 
@@ -582,9 +589,17 @@ describe("runPermissionHook — a signal never yields a decision (NOM-235)", () 
       if (url.includes("/v1/cc/decision/req-fixed")) signalled = true; // arrived while this poll was in flight
       return res;
     }) as unknown as typeof fetch;
-    await runPermissionHook(baseDeps({ fetchFn, emit: (l: string) => emitted.push(l), signalled: () => signalled }) as never);
+    const events: Array<Record<string, unknown>> = [];
+    await runPermissionHook(baseDeps({
+      fetchFn, emit: (l: string) => emitted.push(l), signalled: () => signalled,
+      trace: (e: object) => events.push(e as Record<string, unknown>),
+    }) as never);
     expect(emitted).toEqual([]);
     expect(resolves(worker.calls)).toHaveLength(1);
+    expect(events.find((e) => e.event === "exit")).toEqual({ event: "exit", reason: "abandoned", src: "worker" });
+    expect(events.find((e) => e.event === "withdraw")).toEqual({
+      event: "withdraw", reason: "abandoned", src: "worker", resolveSent: true, status: 200,
+    });
   });
 
   test("a phone Stop that is read as the signal arrives prints no deny", async () => {
@@ -597,6 +612,83 @@ describe("runPermissionHook — a signal never yields a decision (NOM-235)", () 
     }) as never);
     expect(emitted).toEqual([]);
     expect(resolves(calls)).toHaveLength(1);
+  });
+});
+
+// Hold exit trace: every exit that withdraws the phone card writes its `exit` line FIRST (unchanged, so a
+// SIGKILL inside the withdraw's 3 s window still leaves it), then a separate `withdraw` line carrying the
+// OUTCOME — a missing/false resolveSent must never be guessed at.
+describe("runPermissionHook — exit line, then a withdraw line with the outcome", () => {
+  type Relay = "ok" | "timeout" | 500 | "hang";
+  const start = (path: "abandoned" | "stopped", relay: Relay) => {
+    const worker = scriptFetch(true, [{ status: "pending" }]);
+    const fetchFn = (async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/v1/cc/decision/resolve") && relay !== "ok") {
+        await worker.fn(url, init); // record the call
+        if (relay === "hang") return new Promise(() => {}); // the process "dies" mid-withdraw
+        if (relay === "timeout") throw new DOMException("The operation timed out.", "TimeoutError");
+        return new Response("{}", { status: relay });
+      }
+      return worker.fn(url, init);
+    }) as unknown as typeof fetch;
+    const events: Array<Record<string, unknown>> = [];
+    const emitted: string[] = [];
+    const done = runPermissionHook(baseDeps({
+      fetchFn, emit: (l: string) => emitted.push(l), trace: (e: object) => events.push(e as Record<string, unknown>),
+      // abandoned: the signal lands once the hold is up; stopped: a phone Stop with no signal.
+      ...(path === "abandoned"
+        ? { signalled: () => worker.calls.some((c) => c.method === "GET") } // after the first poll
+        : { stopRequested: async () => true }),
+    }) as never);
+    const lines = () => ({
+      exitIdx: events.findIndex((e) => e.event === "exit"),
+      withdrawIdx: events.findIndex((e) => e.event === "withdraw"),
+      exit: events.find((e) => e.event === "exit"),
+      withdraw: events.find((e) => e.event === "withdraw"),
+    });
+    return { done, events, emitted, worker, lines };
+  };
+  const run = async (path: "abandoned" | "stopped", relay: Relay) => {
+    const h = start(path, relay);
+    await h.done;
+    expect(h.worker.calls.some((c) => c.url.endsWith("/v1/cc/decision/resolve"))).toBe(true);
+    const l = h.lines();
+    const seq = path === "abandoned" ? 2 : 1; // the in-hold exits, not the pre-hold one
+    expect(l.exit).toEqual({ event: "exit", reason: path, seq }); // exit fields unchanged
+    expect(l.exitIdx).toBeLessThan(l.withdrawIdx);                // exit written BEFORE the attempt
+    expect(l.withdraw).toMatchObject({ reason: path, seq });
+    return { withdraw: l.withdraw!, emitted: h.emitted };
+  };
+
+  for (const path of ["abandoned", "stopped"] as const) {
+    test(`${path}: a 2xx withdraw → withdraw line resolveSent:true with the status`, async () => {
+      const { withdraw } = await run(path, "ok");
+      expect(withdraw).toEqual({ event: "withdraw", reason: path, seq: path === "abandoned" ? 2 : 1, resolveSent: true, status: 200 });
+    });
+    test(`${path}: a relay timeout → withdraw line resolveSent:false, error:"timeout"`, async () => {
+      const { withdraw } = await run(path, "timeout");
+      expect(withdraw).toMatchObject({ resolveSent: false, error: "timeout" });
+      expect(withdraw.status).toBeUndefined();
+    });
+    test(`${path}: a relay 500 → withdraw line resolveSent:false, status:500`, async () => {
+      const { withdraw } = await run(path, 500);
+      expect(withdraw).toMatchObject({ resolveSent: false, status: 500 });
+      expect(withdraw.error).toBeUndefined();
+    });
+    test(`${path}: killed mid-withdraw → the exit line is already there, no withdraw line`, async () => {
+      const h = start(path, "hang");
+      for (let i = 0; i < 200 && !h.worker.calls.some((c) => c.url.endsWith("/v1/cc/decision/resolve")); i += 1) {
+        await new Promise((r) => setTimeout(r, 1));
+      }
+      expect(h.lines().exit).toMatchObject({ event: "exit", reason: path });
+      expect(h.lines().withdraw).toBeUndefined();
+      // (h.done never settles: the hung POST stands in for a SIGKILL inside the 3 s window.)
+    });
+  }
+
+  test("stopped still denies whatever the withdraw outcome; abandoned still prints nothing", async () => {
+    expect((await run("stopped", 500)).emitted).toHaveLength(1);
+    expect((await run("abandoned", "timeout")).emitted).toEqual([]);
   });
 });
 
@@ -3655,7 +3747,8 @@ describe("runPermissionHook — answered at the Mac", () => {
     expect(resolves[0]!.headers?.["x-cc-pairing"]).toBe("p1");
     expect(resolves[0]!.headers?.["x-cc-auth"]).toBe("s1");
     expect(resolves[0]!.headers?.["x-cc-version"]).toBeTruthy();
-    expect(traced.find((e) => e.event === "exit")?.resolveSent).toBe(true);
+    expect(traced.find((e) => e.event === "exit")).toEqual({ event: "exit", reason: "local-answer" });
+    expect(traced.find((e) => e.event === "withdraw")).toEqual({ event: "withdraw", reason: "local-answer", resolveSent: true, status: 200 });
   });
 
   for (const failure of ["throw", "timeout"] as const) {
@@ -3677,7 +3770,10 @@ describe("runPermissionHook — answered at the Mac", () => {
         settleHoldRecordFn: async (_id: string, patch: Record<string, unknown>) => { patches.push(patch); },
         readTailFn: async () => (reads++ === 0 ? TAIL_PENDING : TAIL_ANSWERED),
       }) as never);
-      expect(traced.find((e) => e.event === "exit")?.reason).toBe("local-answer");
+      expect(traced.find((e) => e.event === "exit")).toEqual({ event: "exit", reason: "local-answer" });
+      expect(traced.find((e) => e.event === "withdraw")).toEqual({
+        event: "withdraw", reason: "local-answer", resolveSent: false, error: failure === "throw" ? "network" : "timeout",
+      });
       expect(traced.some((e) => e.reason === "exception")).toBe(false);
       expect(patches).toHaveLength(1);
       expect(patches[0]!.lastEvent).toBe("working");
