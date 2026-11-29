@@ -1083,11 +1083,17 @@ async function readSuffix(path, maxBytes) {
     await fh.close();
   }
 }
+var atomicWriteSeq = 0;
 async function atomicWrite(path, data, mode) {
   await mkdir(dirname(path), { recursive: true });
-  const tmp = `${path}.${process.pid}.tmp`;
-  await writeFile(tmp, data, mode !== undefined ? { mode } : undefined);
-  await rename(tmp, path);
+  const tmp = `${path}.${process.pid}.${atomicWriteSeq++}.tmp`;
+  try {
+    await writeFile(tmp, data, mode !== undefined ? { mode } : undefined);
+    await rename(tmp, path);
+  } catch (e) {
+    await unlink(tmp).catch(() => {});
+    throw e;
+  }
 }
 async function removeRevokedConfig(configPath = `${CC_DIR}/config.json`, lastSendPath = LAST_SEND_PATH, goneStrikesPath = GONE_STRIKES_PATH, freeModePath = freeModePathBeside(configPath)) {
   await unlink(configPath).catch(() => {});

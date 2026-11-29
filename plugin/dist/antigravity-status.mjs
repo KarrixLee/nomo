@@ -1092,11 +1092,17 @@ async function readSuffix(path, maxBytes) {
     await fh.close();
   }
 }
+var atomicWriteSeq = 0;
 async function atomicWrite(path, data, mode) {
   await mkdir(dirname(path), { recursive: true });
-  const tmp = `${path}.${process.pid}.tmp`;
-  await writeFile(tmp, data, mode !== undefined ? { mode } : undefined);
-  await rename(tmp, path);
+  const tmp = `${path}.${process.pid}.${atomicWriteSeq++}.tmp`;
+  try {
+    await writeFile(tmp, data, mode !== undefined ? { mode } : undefined);
+    await rename(tmp, path);
+  } catch (e) {
+    await unlink(tmp).catch(() => {});
+    throw e;
+  }
 }
 async function removeRevokedConfig(configPath = `${CC_DIR}/config.json`, lastSendPath = LAST_SEND_PATH, goneStrikesPath = GONE_STRIKES_PATH, freeModePath = freeModePathBeside(configPath)) {
   await unlink(configPath).catch(() => {});
@@ -3534,10 +3540,10 @@ async function handleReplyCommand(kind, conv, record, payload, deps) {
 // src/core/cursor.ts
 import { hostname as hostname2 } from "node:os";
 import { realpathSync } from "node:fs";
-import { readdir as readdir6, stat as stat5, unlink as unlink4 } from "node:fs/promises";
+import { readdir as readdir6, stat as stat5, unlink as unlink5 } from "node:fs/promises";
 
 // src/core/hook.ts
-import { readdir as readdir5, readFile as readFile6, unlink as unlink3 } from "node:fs/promises";
+import { readdir as readdir5, readFile as readFile6, unlink as unlink4 } from "node:fs/promises";
 import { hostname } from "node:os";
 import { basename as basename3 } from "node:path";
 
@@ -3866,7 +3872,7 @@ function computeSessionState(input) {
 
 // src/core/outbox.ts
 import { appendFileSync as appendFileSync2, statSync as statSync3 } from "node:fs";
-import { mkdir as mkdir2, readdir as readdir4, readFile as readFile5 } from "node:fs/promises";
+import { mkdir as mkdir2, readdir as readdir4, readFile as readFile5, unlink as unlink3 } from "node:fs/promises";
 var OUTBOX_FRAME_VERSION = 1;
 var HOOK_POST_TIMEOUT_MS = 2000;
 var COURIER_POST_TIMEOUT_MS = 5000;
@@ -3936,10 +3942,12 @@ function nextEnvelopeTs(record, now) {
   const last = record?.lastEnvTs;
   return typeof last === "number" && Number.isFinite(last) ? Math.max(now, Math.floor(last) + 1) : now;
 }
-async function markDoneDeliveredAt(sessionsDir, sessionId) {
+async function markDoneDeliveredAt(sessionsDir, sessionId, blob) {
   try {
     const record = await readRecord(sessionId, sessionsDir);
     if (!record || record.donePending !== true)
+      return;
+    if (blob !== undefined && record.blob !== blob)
       return;
     await atomicWrite(`${sessionsDir}/${sessionId}.json`, JSON.stringify({ ...record, donePending: undefined }), 384);
   } catch {}
@@ -3996,7 +4004,7 @@ async function deliverHookFrame(config, frame, opts, env = {}) {
   try {
     if (await isFreeMode(clock(), paths.freeMode)) {
       if (frame.op === "done")
-        await markDoneDeliveredAt(paths.sessionsDir, frame.sessionId);
+        await markDoneDeliveredAt(paths.sessionsDir, frame.sessionId, blob);
       return { outcome: "free", ms: 0, retryable: false };
     }
     const failure = {
@@ -4034,14 +4042,14 @@ async function deliverHookFrame(config, frame, opts, env = {}) {
       await atomicWrite(paths.lastSend, String(Date.now())).catch(() => {});
       await resetGoneStrikes(paths.goneStrikes);
       if (frame.op === "done")
-        await markDoneDeliveredAt(paths.sessionsDir, frame.sessionId);
+        await markDoneDeliveredAt(paths.sessionsDir, frame.sessionId, blob);
       return { outcome: "delivered", status: res.status, ms, retryable: false };
     }
     if (res.status === 404 || res.status === 410) {
       const strikes = await recordGoneStrike(paths.goneStrikes);
       if (strikes >= GONE_STRIKE_LIMIT) {
         await removeRevokedConfig(paths.config, paths.lastSend, paths.goneStrikes, paths.freeMode);
-        if (opts.by === "hook") {
+        if (opts.stderr ?? opts.by === "hook") {
           process.stderr.write(`[nomo-cc] pairing gone server-side (HTTP ${res.status}) — removed local pairing; re-pair with \`nomo-cc pair\` to reconnect
 `);
         }
@@ -4109,6 +4117,8 @@ async function outboxRoute(helper, env = {}) {
       continue;
     files++;
     if (!parsed.held && now - parsed.writtenAt > OUTBOX_STUCK_MS) {
+      if (!parseOutboxFrame(await readFile5(`${paths.outboxDir}/${name}`, "utf8").catch(() => "")))
+        continue;
       stuckCount++;
       if (oldestStuck === undefined || parsed.writtenAt < oldestStuck)
         oldestStuck = parsed.writtenAt;
@@ -4142,6 +4152,31 @@ function noteFallback(reason, env = {}) {
 `, { mode: 384 });
   } catch {}
 }
+async function sessionFrameFiles(sessionId, env = {}) {
+  const paths = outboxPaths(env);
+  let names;
+  try {
+    names = await readdir4(paths.outboxDir);
+  } catch {
+    return [];
+  }
+  const mine = [];
+  for (const name of names) {
+    if (!parseOutboxName(name))
+      continue;
+    const frame = parseOutboxFrame(await readFile5(`${paths.outboxDir}/${name}`, "utf8").catch(() => ""));
+    if (frame?.sessionId === sessionId)
+      mine.push(name);
+  }
+  return mine;
+}
+async function dropSessionFrames(sessionId, env = {}) {
+  const paths = outboxPaths(env);
+  const names = await sessionFrameFiles(sessionId, env);
+  for (const name of names)
+    await unlink3(`${paths.outboxDir}/${name}`).catch(() => {});
+  return names.length;
+}
 async function sendHookFrame(config, envelope, meta, env = {}) {
   try {
     const paths = outboxPaths(env);
@@ -4155,7 +4190,9 @@ async function sendHookFrame(config, envelope, meta, env = {}) {
       version: PLUGIN_VERSION
     };
     if (!await isFreeMode(clock(), paths.freeMode)) {
-      const route = await outboxRoute(meta.helper, env);
+      let route = await outboxRoute(meta.helper, env);
+      if (!route.ok && meta.queueBehindSession && (await sessionFrameFiles(frame.sessionId, env)).length > 0)
+        route = { ok: true };
       if (route.ok) {
         try {
           await writeOutboxFrame({
@@ -4180,7 +4217,11 @@ async function sendHookFrame(config, envelope, meta, env = {}) {
     }
     if (meta.beforeDirect)
       await meta.beforeDirect().catch(() => {});
-    return (await deliverHookFrame(config, frame, { timeoutMs: HOOK_POST_TIMEOUT_MS, by: "hook" }, env)).outcome;
+    return (await deliverHookFrame(config, frame, {
+      timeoutMs: HOOK_POST_TIMEOUT_MS,
+      by: "hook",
+      stderr: meta.agent === "claude" || meta.agent === "codex"
+    }, env)).outcome;
   } catch {
     return "failed";
   }
@@ -4439,10 +4480,12 @@ async function stashPendingEvent(input, machine, title, now, stashPath = PENDING
 async function trackSessionAt(sessionsDir, sessionId, op, prio, status, blob, machine, folder, transcript, agent = "claude", sessionStartedAt, turnStartedAt, turnId, title, pairingId, model, pendingPlanPicker = false, pid = process.ppid, origin, planPickerVerificationPending = false, dbg, attentionKind, planFull, awaitingPrompt = false, lastEnvTs) {
   try {
     const path = `${sessionsDir}/${sessionId}.json`;
+    if (lastEnvTs === undefined && op !== "end")
+      lastEnvTs = (await readRecord(sessionId, sessionsDir))?.lastEnvTs;
     if (op === "end") {
-      await unlink3(path).catch(() => {});
-      await unlink3(`${sessionsDir}/${decisionHoldFileName(sessionId)}`).catch(() => {});
-      await unlink3(`${sessionsDir}/${interruptFlagFileName(sessionId)}`).catch(() => {});
+      await unlink4(path).catch(() => {});
+      await unlink4(`${sessionsDir}/${decisionHoldFileName(sessionId)}`).catch(() => {});
+      await unlink4(`${sessionsDir}/${interruptFlagFileName(sessionId)}`).catch(() => {});
       return;
     }
     const recordedAt = Date.now();
@@ -4528,7 +4571,7 @@ async function reconcileProvisional(config, hookPid) {
       }
     traceSession({ event: "provisional-end", sessionId: sentinel, by: "hook", hookPid, delivered, status, error, ms: Date.now() - started });
     if (delivered)
-      await unlink3(`${SESSIONS_DIR}/${sentinel}.json`).catch(() => {});
+      await unlink4(`${SESSIONS_DIR}/${sentinel}.json`).catch(() => {});
   } catch {}
 }
 async function readTrackedSessions() {
@@ -4548,9 +4591,10 @@ async function retireLineageSession(config, sessionId, agent, input, reason, hel
   const result = await sendHookFrame(config, { v: 2, sessionId, op: "end", prio: 0, ts: Date.now() }, {
     agent,
     event: typeof input.hook_event_name === "string" ? input.hook_event_name : "",
-    helper: helper()
+    helper: helper(),
+    queueBehindSession: true
   });
-  await unlink3(`${SESSIONS_DIR}/${sessionId}.json`).catch(() => {});
+  await unlink4(`${SESSIONS_DIR}/${sessionId}.json`).catch(() => {});
   traceSession({
     event: "retire",
     sessionId,
@@ -4985,7 +5029,7 @@ async function markIgnored(dir, ids, now) {
     const path = `${dir}/${name}`;
     const s = await stat5(path).catch(() => null);
     if (s && now - s.mtimeMs > IGNORED_TTL_MS)
-      await unlink4(path).catch(() => {});
+      await unlink5(path).catch(() => {});
   }
 }
 async function isIgnored(dir, ids) {

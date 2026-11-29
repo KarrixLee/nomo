@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 var __require = /* @__PURE__ */ createRequire(import.meta.url);
 
 // src/entries/cc-watchdog.ts
-import { readdir as readdir13, readFile as readFile13, unlink as unlink7 } from "node:fs/promises";
+import { readdir as readdir13, readFile as readFile13, unlink as unlink8 } from "node:fs/promises";
 import { readFileSync as readFileSync4, statSync as statSync5, unlinkSync } from "node:fs";
 import { hostname as hostname6 } from "node:os";
 import { basename as basename8 } from "node:path";
@@ -1089,11 +1089,17 @@ async function readSuffix(path, maxBytes) {
     await fh.close();
   }
 }
+var atomicWriteSeq = 0;
 async function atomicWrite(path, data, mode) {
   await mkdir(dirname(path), { recursive: true });
-  const tmp = `${path}.${process.pid}.tmp`;
-  await writeFile(tmp, data, mode !== undefined ? { mode } : undefined);
-  await rename(tmp, path);
+  const tmp = `${path}.${process.pid}.${atomicWriteSeq++}.tmp`;
+  try {
+    await writeFile(tmp, data, mode !== undefined ? { mode } : undefined);
+    await rename(tmp, path);
+  } catch (e) {
+    await unlink(tmp).catch(() => {});
+    throw e;
+  }
 }
 async function removeRevokedConfig(configPath = `${CC_DIR}/config.json`, lastSendPath = LAST_SEND_PATH, goneStrikesPath = GONE_STRIKES_PATH, freeModePath = freeModePathBeside(configPath)) {
   await unlink(configPath).catch(() => {});
@@ -3540,10 +3546,10 @@ import { basename as basename5 } from "node:path";
 // src/core/cursor.ts
 import { hostname as hostname2 } from "node:os";
 import { realpathSync } from "node:fs";
-import { readdir as readdir6, stat as stat5, unlink as unlink4 } from "node:fs/promises";
+import { readdir as readdir6, stat as stat5, unlink as unlink5 } from "node:fs/promises";
 
 // src/core/hook.ts
-import { readdir as readdir5, readFile as readFile6, unlink as unlink3 } from "node:fs/promises";
+import { readdir as readdir5, readFile as readFile6, unlink as unlink4 } from "node:fs/promises";
 import { hostname } from "node:os";
 import { basename as basename3 } from "node:path";
 
@@ -3872,7 +3878,7 @@ function computeSessionState(input) {
 
 // src/core/outbox.ts
 import { appendFileSync as appendFileSync2, statSync as statSync3 } from "node:fs";
-import { mkdir as mkdir2, readdir as readdir4, readFile as readFile5 } from "node:fs/promises";
+import { mkdir as mkdir2, readdir as readdir4, readFile as readFile5, unlink as unlink3 } from "node:fs/promises";
 var OUTBOX_FRAME_VERSION = 1;
 var HOOK_POST_TIMEOUT_MS = 2000;
 var COURIER_POST_TIMEOUT_MS = 5000;
@@ -3942,10 +3948,12 @@ function nextEnvelopeTs(record, now) {
   const last = record?.lastEnvTs;
   return typeof last === "number" && Number.isFinite(last) ? Math.max(now, Math.floor(last) + 1) : now;
 }
-async function markDoneDeliveredAt(sessionsDir, sessionId) {
+async function markDoneDeliveredAt(sessionsDir, sessionId, blob) {
   try {
     const record = await readRecord(sessionId, sessionsDir);
     if (!record || record.donePending !== true)
+      return;
+    if (blob !== undefined && record.blob !== blob)
       return;
     await atomicWrite(`${sessionsDir}/${sessionId}.json`, JSON.stringify({ ...record, donePending: undefined }), 384);
   } catch {}
@@ -4002,7 +4010,7 @@ async function deliverHookFrame(config, frame, opts, env = {}) {
   try {
     if (await isFreeMode(clock(), paths.freeMode)) {
       if (frame.op === "done")
-        await markDoneDeliveredAt(paths.sessionsDir, frame.sessionId);
+        await markDoneDeliveredAt(paths.sessionsDir, frame.sessionId, blob);
       return { outcome: "free", ms: 0, retryable: false };
     }
     const failure = {
@@ -4040,14 +4048,14 @@ async function deliverHookFrame(config, frame, opts, env = {}) {
       await atomicWrite(paths.lastSend, String(Date.now())).catch(() => {});
       await resetGoneStrikes(paths.goneStrikes);
       if (frame.op === "done")
-        await markDoneDeliveredAt(paths.sessionsDir, frame.sessionId);
+        await markDoneDeliveredAt(paths.sessionsDir, frame.sessionId, blob);
       return { outcome: "delivered", status: res.status, ms, retryable: false };
     }
     if (res.status === 404 || res.status === 410) {
       const strikes = await recordGoneStrike(paths.goneStrikes);
       if (strikes >= GONE_STRIKE_LIMIT) {
         await removeRevokedConfig(paths.config, paths.lastSend, paths.goneStrikes, paths.freeMode);
-        if (opts.by === "hook") {
+        if (opts.stderr ?? opts.by === "hook") {
           process.stderr.write(`[nomo-cc] pairing gone server-side (HTTP ${res.status}) — removed local pairing; re-pair with \`nomo-cc pair\` to reconnect
 `);
         }
@@ -4115,6 +4123,8 @@ async function outboxRoute(helper, env = {}) {
       continue;
     files++;
     if (!parsed.held && now - parsed.writtenAt > OUTBOX_STUCK_MS) {
+      if (!parseOutboxFrame(await readFile5(`${paths.outboxDir}/${name}`, "utf8").catch(() => "")))
+        continue;
       stuckCount++;
       if (oldestStuck === undefined || parsed.writtenAt < oldestStuck)
         oldestStuck = parsed.writtenAt;
@@ -4148,6 +4158,31 @@ function noteFallback(reason, env = {}) {
 `, { mode: 384 });
   } catch {}
 }
+async function sessionFrameFiles(sessionId, env = {}) {
+  const paths = outboxPaths(env);
+  let names;
+  try {
+    names = await readdir4(paths.outboxDir);
+  } catch {
+    return [];
+  }
+  const mine = [];
+  for (const name of names) {
+    if (!parseOutboxName(name))
+      continue;
+    const frame = parseOutboxFrame(await readFile5(`${paths.outboxDir}/${name}`, "utf8").catch(() => ""));
+    if (frame?.sessionId === sessionId)
+      mine.push(name);
+  }
+  return mine;
+}
+async function dropSessionFrames(sessionId, env = {}) {
+  const paths = outboxPaths(env);
+  const names = await sessionFrameFiles(sessionId, env);
+  for (const name of names)
+    await unlink3(`${paths.outboxDir}/${name}`).catch(() => {});
+  return names.length;
+}
 async function sendHookFrame(config, envelope, meta, env = {}) {
   try {
     const paths = outboxPaths(env);
@@ -4161,7 +4196,9 @@ async function sendHookFrame(config, envelope, meta, env = {}) {
       version: PLUGIN_VERSION
     };
     if (!await isFreeMode(clock(), paths.freeMode)) {
-      const route = await outboxRoute(meta.helper, env);
+      let route = await outboxRoute(meta.helper, env);
+      if (!route.ok && meta.queueBehindSession && (await sessionFrameFiles(frame.sessionId, env)).length > 0)
+        route = { ok: true };
       if (route.ok) {
         try {
           await writeOutboxFrame({
@@ -4186,7 +4223,11 @@ async function sendHookFrame(config, envelope, meta, env = {}) {
     }
     if (meta.beforeDirect)
       await meta.beforeDirect().catch(() => {});
-    return (await deliverHookFrame(config, frame, { timeoutMs: HOOK_POST_TIMEOUT_MS, by: "hook" }, env)).outcome;
+    return (await deliverHookFrame(config, frame, {
+      timeoutMs: HOOK_POST_TIMEOUT_MS,
+      by: "hook",
+      stderr: meta.agent === "claude" || meta.agent === "codex"
+    }, env)).outcome;
   } catch {
     return "failed";
   }
@@ -4445,10 +4486,12 @@ async function stashPendingEvent(input, machine, title, now, stashPath = PENDING
 async function trackSessionAt(sessionsDir, sessionId, op, prio, status, blob, machine, folder, transcript, agent = "claude", sessionStartedAt, turnStartedAt, turnId, title, pairingId, model, pendingPlanPicker = false, pid = process.ppid, origin, planPickerVerificationPending = false, dbg, attentionKind, planFull, awaitingPrompt = false, lastEnvTs) {
   try {
     const path = `${sessionsDir}/${sessionId}.json`;
+    if (lastEnvTs === undefined && op !== "end")
+      lastEnvTs = (await readRecord(sessionId, sessionsDir))?.lastEnvTs;
     if (op === "end") {
-      await unlink3(path).catch(() => {});
-      await unlink3(`${sessionsDir}/${decisionHoldFileName(sessionId)}`).catch(() => {});
-      await unlink3(`${sessionsDir}/${interruptFlagFileName(sessionId)}`).catch(() => {});
+      await unlink4(path).catch(() => {});
+      await unlink4(`${sessionsDir}/${decisionHoldFileName(sessionId)}`).catch(() => {});
+      await unlink4(`${sessionsDir}/${interruptFlagFileName(sessionId)}`).catch(() => {});
       return;
     }
     const recordedAt = Date.now();
@@ -4534,7 +4577,7 @@ async function reconcileProvisional(config, hookPid) {
       }
     traceSession({ event: "provisional-end", sessionId: sentinel, by: "hook", hookPid, delivered, status, error, ms: Date.now() - started });
     if (delivered)
-      await unlink3(`${SESSIONS_DIR}/${sentinel}.json`).catch(() => {});
+      await unlink4(`${SESSIONS_DIR}/${sentinel}.json`).catch(() => {});
   } catch {}
 }
 async function readTrackedSessions() {
@@ -4554,9 +4597,10 @@ async function retireLineageSession(config, sessionId, agent, input, reason, hel
   const result = await sendHookFrame(config, { v: 2, sessionId, op: "end", prio: 0, ts: Date.now() }, {
     agent,
     event: typeof input.hook_event_name === "string" ? input.hook_event_name : "",
-    helper: helper()
+    helper: helper(),
+    queueBehindSession: true
   });
-  await unlink3(`${SESSIONS_DIR}/${sessionId}.json`).catch(() => {});
+  await unlink4(`${SESSIONS_DIR}/${sessionId}.json`).catch(() => {});
   traceSession({
     event: "retire",
     sessionId,
@@ -4991,7 +5035,7 @@ async function markIgnored(dir, ids, now) {
     const path = `${dir}/${name}`;
     const s = await stat5(path).catch(() => null);
     if (s && now - s.mtimeMs > IGNORED_TTL_MS)
-      await unlink4(path).catch(() => {});
+      await unlink5(path).catch(() => {});
   }
 }
 async function isIgnored(dir, ids) {
@@ -7472,7 +7516,7 @@ var DEFINITIVE_POLL_STATUSES = new Set([401, 403, 404, 410]);
 var MAX_DEFINITIVE_POLL_FAILURES = 2;
 
 // src/core/permission.ts
-import { readFile as readFile9, realpath, unlink as unlink5 } from "node:fs/promises";
+import { readFile as readFile9, realpath, unlink as unlink6 } from "node:fs/promises";
 import { appendFileSync as appendFileSync3, closeSync, constants as fsConstants, fstatSync, openSync, readFileSync as readFileSync2, statSync as statSync4, truncateSync as truncateSync2 } from "node:fs";
 import { homedir, hostname as hostname4 } from "node:os";
 import { basename as basename7, isAbsolute as isAbsolute4, relative, resolve as resolve3 } from "node:path";
@@ -9086,7 +9130,7 @@ async function approvalsCommand(sub, deps = {}) {
     return 0;
   }
   if (sub === "on") {
-    await unlink5(path).catch(() => {});
+    await unlink6(path).catch(() => {});
     print("Remote approvals are ON for this computer — when a session is on your phone's Live Activity, its permission prompts are sent to the phone to Allow or Deny.");
     return 0;
   }
@@ -10874,7 +10918,7 @@ function startPresenceLoop(deps = {}) {
 
 // src/core/courier.ts
 import { watch as watch2 } from "node:fs";
-import { mkdir as mkdir3, readdir as readdir12, readFile as readFile12, rename as rename3, unlink as unlink6 } from "node:fs/promises";
+import { mkdir as mkdir3, readdir as readdir12, readFile as readFile12, rename as rename3, unlink as unlink7 } from "node:fs/promises";
 var OUTBOX_EXPIRE_MS = 10 * 60000;
 var OUTBOX_HELD_END_MAX_MS = 60 * 60000;
 var OUTBOX_UNKNOWN_MAX_MS = 24 * 60 * 60000;
@@ -10945,7 +10989,8 @@ function planOutbox(input) {
     }
     const plain = kept.filter((e) => !e.held).length;
     const next = kept[0];
-    const go = next !== undefined && !(next.held && !input.retryAllowed) && !(flying.length > 0 && (flying.some((f) => f.important) || !isImportant(next.frame)));
+    const hardEnd = next !== undefined && next.frame.op === "end" && typeof next.frame.body.blob !== "string";
+    const go = next !== undefined && !(next.held && !input.retryAllowed) && !(flying.length > 0 && (hardEnd || flying.some((f) => f.important) || !isImportant(next.frame)));
     if (go)
       send.push(next);
     const left = plain - (go && !next.held ? 1 : 0);
@@ -10955,6 +11000,7 @@ function planOutbox(input) {
   send.sort((a, b) => Number(isImportant(b.frame)) - Number(isImportant(a.frame)) || a.writtenAt - b.writtenAt);
   return { send, drop, waiting };
 }
+var HELD_RETRY_GAP_MS = 5000;
 var SAMPLE_CAP = 2000;
 function freshStats() {
   return { seen: 0, sent: 0, failed: 0, merged: 0, dropped: {}, waits: [], uploads: [] };
@@ -10969,12 +11015,16 @@ function createCourier(deps = {}) {
   const paths = outboxPaths(deps);
   const clock = deps.now ?? Date.now;
   const loadConfig = deps.loadConfig ?? (async () => {
+    let raw;
     try {
-      return parseConfig(await readFile12(paths.config, "utf8"));
-    } catch {
-      return null;
+      raw = await readFile12(paths.config, "utf8");
+    } catch (e) {
+      return e?.code === "ENOENT" ? null : "unknown";
     }
+    return parseConfig(raw) ?? "unknown";
   });
+  const heldRetryGapMs = deps.heldRetryGapMs ?? HELD_RETRY_GAP_MS;
+  const heldAttemptAt = new Map;
   const retryAllowed = deps.retryAllowed ?? (() => true);
   const noteRetry = deps.noteRetry ?? (() => {});
   const timeoutMs = deps.timeoutMs ?? COURIER_POST_TIMEOUT_MS;
@@ -11025,12 +11075,14 @@ function createCourier(deps = {}) {
       watcher = null;
     }
   };
-  const unlinkQuiet = (name) => unlink6(`${paths.outboxDir}/${name}`).catch(() => {});
+  const unlinkQuiet = (name) => unlink7(`${paths.outboxDir}/${name}`).catch(() => {});
   async function scanOnce() {
     let names;
     try {
       names = await readdir12(paths.outboxDir);
     } catch {
+      waiting = new Map;
+      heldCount = 0;
       await mkdir3(paths.outboxDir, { recursive: true, mode: 448 }).catch(() => {});
       ensureWatching();
       return;
@@ -11069,9 +11121,13 @@ function createCourier(deps = {}) {
       }
       entries.push(entry);
     }
-    const config = await loadConfig();
+    const loaded = await loadConfig();
+    if (loaded === "unknown")
+      return;
+    const config = loaded;
+    const plannable = entries.filter((e) => !e.held || now - (heldAttemptAt.get(e.name.replace(/\.held\.json$/, ".json")) ?? -Infinity) >= heldRetryGapMs);
     const plan = planOutbox({
-      entries,
+      entries: plannable,
       inFlight: [...inFlight.values()],
       pairingId: config?.pairingId ?? null,
       now,
@@ -11085,13 +11141,16 @@ function createCourier(deps = {}) {
       else
         stats.dropped[reason] = (stats.dropped[reason] ?? 0) + 1;
       const f = entry.frame;
-      if (f && f.op !== "done" && f.op !== "end" && reason !== "unpaired") {
+      if (f && f.op !== "done" && f.op !== "end" && (reason === "expired" || reason === "pairing")) {
         await markUpdatePendingAt(paths.sessionsDir, f.sessionId, typeof f.body.blob === "string" ? f.body.blob : undefined);
       }
     }
     waiting = plan.waiting;
     const dropped = new Set(plan.drop.map((d) => d.entry.name));
     heldCount = entries.filter((e) => e.held && e.frame && !dropped.has(e.name)).length;
+    for (const key of [...heldAttemptAt.keys()])
+      if (!present.has(key.replace(/\.json$/, ".held.json")) && !present.has(key))
+        heldAttemptAt.delete(key);
     if (config && !stopped)
       for (const entry of plan.send)
         startSend(entry, config);
@@ -11119,6 +11178,10 @@ function createCourier(deps = {}) {
         version: frame.version
       }, { timeoutMs, by: "courier", queuedMs }, deps);
       const delivered = result.outcome === "delivered" || result.outcome === "free";
+      if (entry.held)
+        noteRetry(delivered, clock());
+      else if (result.outcome === "delivered")
+        noteRetry(true, clock());
       if (stats.waits.length < SAMPLE_CAP && !entry.held)
         stats.waits.push(queuedMs);
       if (stats.uploads.length < SAMPLE_CAP && result.outcome !== "free")
@@ -11130,14 +11193,12 @@ function createCourier(deps = {}) {
       if (result.outcome === "teardown") {
         await dropAll();
       } else if (frame.op === "end" && !delivered && result.retryable) {
-        noteRetry(false, clock());
+        heldAttemptAt.set(entry.name.replace(/\.held\.json$/, ".json"), clock());
         if (!entry.held) {
           const heldName = entry.name.replace(/\.json$/, ".held.json");
           await rename3(`${paths.outboxDir}/${entry.name}`, `${paths.outboxDir}/${heldName}`).catch(() => unlinkQuiet(entry.name));
         }
       } else {
-        if (entry.held && delivered)
-          noteRetry(true, clock());
         await unlinkQuiet(entry.name);
       }
       cache.delete(entry.name);
@@ -11149,12 +11210,15 @@ function createCourier(deps = {}) {
   }
   async function readFallbacks() {
     const counts = {};
+    const taken = `${paths.fallbacks}.${process.pid}.reading`;
     let raw = "";
     try {
-      raw = await readFile12(paths.fallbacks, "utf8");
-      await unlink6(paths.fallbacks);
+      await rename3(paths.fallbacks, taken);
+      raw = await readFile12(taken, "utf8");
     } catch {
       return counts;
+    } finally {
+      await unlink7(taken).catch(() => {});
     }
     for (const line of raw.split(`
 `)) {
@@ -11244,6 +11308,16 @@ function createCourier(deps = {}) {
           return true;
       return false;
     },
+    async drainForExit(graceMs) {
+      await new Promise((r) => setTimeout(r, graceMs));
+      await scan();
+      await this.idle();
+      try {
+        return (await readdir12(paths.outboxDir)).filter((n) => parseOutboxName(n)).length;
+      } catch {
+        return 0;
+      }
+    },
     pending() {
       let n = inFlight.size + heldCount;
       for (const c of waiting.values())
@@ -11275,6 +11349,7 @@ var POLL_MS = 5000;
 var PAIRING_TTL_MS = 600000;
 var SESSION_STALE_MS = 86400000;
 var IDLE_GRACE_MS = 1800000;
+var EXIT_DRAIN_GRACE_MS = 1000;
 var HEARTBEAT_AFTER_MS = 300000;
 var heartbeatAt = new Map;
 var doneAttemptsMem = new Map;
@@ -12393,7 +12468,7 @@ function provisionalsCoveredByReal(entries, adapters = allAdapters) {
 async function reconcileProvisionalsSweep(config, deps = {}) {
   const post = deps.post ?? ((body, detail) => postEvent(config, body, { detail }));
   const readEntries = deps.readEntries ?? readAllRecordEntries;
-  const deleteRecord = deps.deleteRecord ?? ((sessionId) => unlink7(`${SESSIONS_DIR}/${sessionId}.json`).catch(() => {}));
+  const deleteRecord = deps.deleteRecord ?? ((sessionId) => unlink8(`${SESSIONS_DIR}/${sessionId}.json`).catch(() => {}));
   const now = deps.now ?? Date.now;
   const entries = await readEntries();
   for (const sessionId of provisionalsCoveredByReal(entries, deps.adapters ?? allAdapters)) {
@@ -13037,7 +13112,7 @@ function isRetireEligible(record, now) {
 }
 async function retireDoneStale(config, path, sessionId, record, now, deps = {}) {
   const post = deps.post ?? ((body) => postEvent(config, body));
-  const deleteRecord = deps.deleteRecord ?? ((p) => unlink7(p).catch(() => {}));
+  const deleteRecord = deps.deleteRecord ?? ((p) => unlink8(p).catch(() => {}));
   const writeRecord = deps.writeRecord ?? ((p, rec) => atomicWrite(p, JSON.stringify(rec), 384));
   const alive = deps.pidAlive ?? pidAlive;
   const locateTuiPid = deps.locateTuiPid ?? locateCodexOwnedTui;
@@ -13272,7 +13347,7 @@ async function pruneStaleDecisionHolds(files, deps = {}) {
     return 0;
   const readHold = deps.readHold ?? (inert ? async () => null : (id) => readDecisionHoldAt(SESSIONS_DIR, id));
   const removeHold = deps.removeHold ?? (inert ? async () => {} : async (id) => {
-    await unlink7(`${SESSIONS_DIR}/${decisionHoldFileName(id)}`).catch(() => {});
+    await unlink8(`${SESSIONS_DIR}/${decisionHoldFileName(id)}`).catch(() => {});
   });
   const isAlive = deps.isAlive ?? pidAlive;
   let removed = 0;
@@ -13377,7 +13452,7 @@ async function sweep(config, deps = {}) {
           delivered = true;
         pendingDoneHandled = pendingDone === "corrected" || pendingDone === "pending";
       }
-      if (config && record && !pendingDoneHandled) {
+      if (config && record && !pendingDoneHandled && !courierOwns(sessionId)) {
         const retire = await retireDoneStale(config, path, sessionId, record, now);
         if (retire === "revoked")
           return { revoked: true };
@@ -13488,6 +13563,10 @@ async function sweep(config, deps = {}) {
       }
       continue;
     }
+    if ((verdict === "end" || verdict === "stale") && config && record && courierOwns(sessionId)) {
+      remaining++;
+      continue;
+    }
     if (verdict === "end" && config && record) {
       const detail = {};
       const outcome = await postEvent(config, buildEndEnvelope(sessionId, now, record), { detail });
@@ -13512,7 +13591,7 @@ async function sweep(config, deps = {}) {
     heartbeatAt.delete(sessionId);
     clearDoneAttempts(sessionId);
     try {
-      await unlink7(path);
+      await unlink8(path);
     } catch {}
     await forgetDevinGrants(path);
   }
@@ -13753,9 +13832,9 @@ function pendingPairingExpired(pending, now, fallbackDeadline) {
 }
 async function removePendingConfig() {
   try {
-    await unlink7(`${CC_DIR}/config.json`);
+    await unlink8(`${CC_DIR}/config.json`);
   } catch {}
-  await unlink7(`${CC_DIR}/${PAIR_HTML_FILE}`).catch(() => {});
+  await unlink8(`${CC_DIR}/${PAIR_HTML_FILE}`).catch(() => {});
 }
 async function selfHealPairing(pending) {
   let result;
@@ -13889,6 +13968,8 @@ async function run() {
         if (!config)
           return;
         if (nowMs - lastActiveMs >= IDLE_GRACE_MS) {
+          releaseSingleInstance();
+          await courier.drainForExit(EXIT_DRAIN_GRACE_MS);
           idleExit = true;
           return;
         }
