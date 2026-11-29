@@ -1,0 +1,133 @@
+// A stand-in Codex app-server for the HD bridge cases. Not a test file and never imported: cases run it.
+//
+//   bun fake-codex.ts daemon <codexHome>   listen on <codexHome>/app-server-control/app-server-control.sock
+//                                          (the helper only builds its bridge when that socket accepts);
+//                                          removes <codexHome> when stopped
+//   bun fake-codex.ts proxy                what the helper spawns as `codex app-server proxy`: the websocket
+//                                          server side of the upgrade + JSON-RPC, on stdin/stdout
+//
+// $NOMO_SPEC_FAKE_CODEX is a directory shared with the case:
+//   script.json   { connections?: ("ok" | "bad-accept" | "exit")[]  (the n-th spawn's handshake, the last one
+//                   repeats; default ["ok"]),
+//                   loaded?: string[][]  (thread/loaded/list pages) }
+//   log.jsonl     appended: {at, pid, kind: spawn | upgrade | frame | recv | sent | stdin-end, …}
+//   send/*.json   the case drops messages here; a connected proxy sends each one (in name order) and deletes
+//                 it. A JSON-RPC object goes out as a text frame; {"$raw": base64} as raw bytes;
+//                 {"$endStdout": true} closes stdout (the proxy's "daemon went away" signal).
+
+import { createHash } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
+
+const [mode, arg] = process.argv.slice(2);
+const dir = process.env.NOMO_SPEC_FAKE_CODEX ?? "";
+const log = (entry: Record<string, unknown>): void => {
+  appendFileSync(join(dir, "log.jsonl"), `${JSON.stringify({ at: Date.now(), pid: process.pid, ...entry })}\n`);
+};
+
+if (mode === "daemon") {
+  const home = arg!;
+  mkdirSync(join(home, "app-server-control"), { recursive: true });
+  const server = Bun.listen({ unix: join(home, "app-server-control", "app-server-control.sock"), socket: { data() {} } });
+  const cleanup = (): void => { server.stop(true); rmSync(home, { recursive: true, force: true }); };
+  process.on("exit", cleanup);
+  for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => process.exit(0));
+  setInterval(() => {}, 1 << 30);
+} else if (mode === "proxy") {
+  proxy();
+} else {
+  process.exit(1);
+}
+
+function proxy(): void {
+  const script = JSON.parse(readFileSync(join(dir, "script.json"), "utf8")) as { connections?: string[]; loaded?: string[][] };
+  const logPath = join(dir, "log.jsonl");
+  const index = existsSync(logPath) ? readFileSync(logPath, "utf8").split("\n").filter((l) => l.includes('"kind":"spawn"')).length : 0;
+  const plan = script.connections ?? ["ok"];
+  const handshake = plan[Math.min(index, plan.length - 1)];
+  log({ kind: "spawn", argv: process.argv.slice(2), index });
+  if (handshake === "exit") process.exit(1);
+
+  let buf = Buffer.alloc(0);
+  let upgraded = false;
+  const write = (bytes: Uint8Array | string): void => { process.stdout.write(bytes); };
+  /** One unmasked server frame. */
+  const frame = (opcode: number, payload: Buffer): Buffer => {
+    const n = payload.length;
+    const head = n < 126 ? Buffer.from([0x80 | opcode, n])
+      : n <= 0xffff ? Buffer.from([0x80 | opcode, 126, n >> 8, n & 0xff])
+        : Buffer.concat([Buffer.from([0x80 | opcode, 127]), (() => { const b = Buffer.alloc(8); b.writeBigUInt64BE(BigInt(n)); return b; })()]);
+    return Buffer.concat([head, payload]);
+  };
+  const sendJson = (msg: unknown): void => write(frame(0x1, Buffer.from(JSON.stringify(msg))));
+
+  const answer = (msg: { method: string; id: unknown; params?: Record<string, any> }): void => {
+    const p = msg.params ?? {};
+    const pages = script.loaded ?? [[]];
+    const page = typeof p.cursor === "string" ? Number(p.cursor.slice(1)) : 0;
+    const results: Record<string, unknown> = {
+      initialize: { userAgent: "codex-fake/0.167.0" },
+      "thread/loaded/list": { data: pages[page] ?? [], nextCursor: page + 1 < pages.length ? `p${page + 1}` : null },
+      "thread/resume": { thread: { id: p.threadId } },
+      "thread/read": { thread: { id: p.threadId, status: { type: "idle" } } },
+      "turn/interrupt": {},
+    };
+    sendJson(msg.method in results ? { id: msg.id, result: results[msg.method] } : { id: msg.id, error: { code: -32601, message: "unknown method" } });
+  };
+
+  const pump = (): void => {
+    if (!upgraded) {
+      const end = buf.indexOf("\r\n\r\n");
+      if (end < 0) return;
+      const text = buf.subarray(0, end + 4).toString("latin1");
+      buf = buf.subarray(end + 4);
+      log({ kind: "upgrade", text });
+      const key = /^sec-websocket-key:\s*(\S+)/im.exec(text)?.[1] ?? "";
+      const accept = handshake === "bad-accept"
+        ? "d3Jvbmctd3Jvbmctd3Jvbmc="
+        : createHash("sha1").update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
+      write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+      upgraded = true;
+    }
+    for (;;) {
+      if (buf.length < 2) return;
+      const b0 = buf[0]!;
+      const masked = (buf[1]! & 0x80) !== 0;
+      let len = buf[1]! & 0x7f;
+      let off = 2;
+      if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); off = 4; }
+      else if (len === 127) { if (buf.length < 10) return; len = Number(buf.readBigUInt64BE(2)); off = 10; }
+      const maskLen = masked ? 4 : 0;
+      if (buf.length < off + maskLen + len) return;
+      const mask = buf.subarray(off, off + maskLen);
+      const payload = Buffer.from(buf.subarray(off + maskLen, off + maskLen + len));
+      if (masked) for (let i = 0; i < len; i++) payload[i] = payload[i]! ^ mask[i % 4]!;
+      const opcode = b0 & 0x0f;
+      buf = buf.subarray(off + maskLen + len);
+      log({ kind: "frame", opcode, fin: (b0 & 0x80) !== 0, masked, len, ...(opcode >= 0x8 ? { payload: payload.toString("hex") } : {}) });
+      if (opcode === 0x8) { write(frame(0x8, payload)); continue; }
+      if (opcode === 0x9) { write(frame(0xa, payload)); continue; }
+      if (opcode !== 0x1) continue;
+      const msg = JSON.parse(payload.toString("utf8"));
+      log({ kind: "recv", msg });
+      if (typeof msg.method === "string" && msg.id !== undefined) answer(msg);
+    }
+  };
+
+  process.stdin.on("data", (chunk: Buffer) => { buf = Buffer.concat([buf, chunk]); pump(); });
+  process.stdin.on("end", () => { log({ kind: "stdin-end" }); process.exit(0); });
+
+  const inbox = join(dir, "send");
+  setInterval(() => {
+    if (!upgraded || !existsSync(inbox)) return;
+    for (const name of readdirSync(inbox).sort()) {
+      const path = join(inbox, name);
+      const item = JSON.parse(readFileSync(path, "utf8"));
+      unlinkSync(path);
+      log({ kind: "sent", item });
+      if (item.$raw) write(Buffer.from(item.$raw, "base64"));
+      else if (item.$endStdout) process.stdout.end();
+      else sendJson(item);
+    }
+  }, 20);
+}
