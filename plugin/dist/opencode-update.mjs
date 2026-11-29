@@ -899,9 +899,12 @@ function watchdogHolderIsLive(pid, deps = {}) {
   return isWatchdogCommand(cmd);
 }
 function ensureWatchdog(deps = {}) {
+  return ensureWatchdogStatus(deps).confirmed;
+}
+function ensureWatchdogStatus(deps = {}) {
   try {
     if (process.env.NOMO_SKIP_WATCHDOG === "1")
-      return false;
+      return { confirmed: false };
     const pidPath = deps.pidPath ?? WATCHDOG_PID_PATH;
     const version = deps.version ?? PLUGIN_VERSION;
     const build = "build" in deps ? deps.build : watchdogBuildStamp();
@@ -922,18 +925,18 @@ function ensureWatchdog(deps = {}) {
     if (holder && watchdogHolderIsLive(holder.pid, deps)) {
       if (holder.version === version) {
         if (!watchdogBuildDiffers(holder.build, build))
-          return true;
+          return { confirmed: true, version: holder.version };
       } else if (!watchdogVersionOutranks(version, holder.version)) {
-        return true;
+        return { confirmed: true, ...holder.version !== undefined ? { version: holder.version } : {} };
       }
       try {
         killPid(holder.pid, "SIGTERM");
       } catch {}
     }
     spawnWatchdog();
-    return false;
+    return { confirmed: false };
   } catch {
-    return false;
+    return { confirmed: false };
   }
 }
 async function readRecord(sessionId, sessionsDir = SESSIONS_DIR) {

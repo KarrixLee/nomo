@@ -2,8 +2,8 @@ import { createRequire } from "node:module";
 var __require = /* @__PURE__ */ createRequire(import.meta.url);
 
 // src/entries/cc-watchdog.ts
-import { readdir as readdir11, readFile as readFile11, unlink as unlink6 } from "node:fs/promises";
-import { readFileSync as readFileSync4, statSync as statSync4, unlinkSync } from "node:fs";
+import { readdir as readdir13, readFile as readFile13, unlink as unlink7 } from "node:fs/promises";
+import { readFileSync as readFileSync4, statSync as statSync5, unlinkSync } from "node:fs";
 import { hostname as hostname6 } from "node:os";
 import { basename as basename8 } from "node:path";
 
@@ -903,9 +903,12 @@ function watchdogHolderIsLive(pid, deps = {}) {
   return isWatchdogCommand(cmd);
 }
 function ensureWatchdog(deps = {}) {
+  return ensureWatchdogStatus(deps).confirmed;
+}
+function ensureWatchdogStatus(deps = {}) {
   try {
     if (process.env.NOMO_SKIP_WATCHDOG === "1")
-      return false;
+      return { confirmed: false };
     const pidPath = deps.pidPath ?? WATCHDOG_PID_PATH;
     const version = deps.version ?? PLUGIN_VERSION;
     const build = "build" in deps ? deps.build : watchdogBuildStamp();
@@ -926,18 +929,18 @@ function ensureWatchdog(deps = {}) {
     if (holder && watchdogHolderIsLive(holder.pid, deps)) {
       if (holder.version === version) {
         if (!watchdogBuildDiffers(holder.build, build))
-          return true;
+          return { confirmed: true, version: holder.version };
       } else if (!watchdogVersionOutranks(version, holder.version)) {
-        return true;
+        return { confirmed: true, ...holder.version !== undefined ? { version: holder.version } : {} };
       }
       try {
         killPid(holder.pid, "SIGTERM");
       } catch {}
     }
     spawnWatchdog();
-    return false;
+    return { confirmed: false };
   } catch {
-    return false;
+    return { confirmed: false };
   }
 }
 async function readRecord(sessionId, sessionsDir = SESSIONS_DIR) {
@@ -3530,17 +3533,17 @@ function adapterFor(agent) {
 var allAdapters = [claudeAdapter, codexAdapter];
 
 // src/core/antigravity.ts
-import { readdir as readdir6 } from "node:fs/promises";
+import { readdir as readdir7 } from "node:fs/promises";
 import { hostname as hostname3 } from "node:os";
 import { basename as basename5 } from "node:path";
 
 // src/core/cursor.ts
 import { hostname as hostname2 } from "node:os";
 import { realpathSync } from "node:fs";
-import { readdir as readdir5, stat as stat5, unlink as unlink4 } from "node:fs/promises";
+import { readdir as readdir6, stat as stat5, unlink as unlink4 } from "node:fs/promises";
 
 // src/core/hook.ts
-import { readdir as readdir4, readFile as readFile5, unlink as unlink3 } from "node:fs/promises";
+import { readdir as readdir5, readFile as readFile6, unlink as unlink3 } from "node:fs/promises";
 import { hostname } from "node:os";
 import { basename as basename3 } from "node:path";
 
@@ -3867,6 +3870,349 @@ function computeSessionState(input) {
   return of("working", busy ? "work+cc" : suffix("work"), recordDone ? authored(buildStatePlaintext(record, "working", opinion?.statusUpdatedAt ?? ts, opinion?.name, sessionId)) : sealed, ts, false);
 }
 
+// src/core/outbox.ts
+import { appendFileSync as appendFileSync2, statSync as statSync3 } from "node:fs";
+import { mkdir as mkdir2, readdir as readdir4, readFile as readFile5 } from "node:fs/promises";
+var OUTBOX_FRAME_VERSION = 1;
+var HOOK_POST_TIMEOUT_MS = 2000;
+var COURIER_POST_TIMEOUT_MS = 5000;
+var OUTBOX_STUCK_MS = 15000;
+var OUTBOX_MAX_FILES = 200;
+var OUTBOX_MIN_HELPER_VERSION = "2.5.4";
+var FALLBACK_LOG_MAX_BYTES = 16 * 1024;
+var OUTBOX_NAME = /^(\d{13})-(\d+)-(\d+)(\.held)?\.json$/;
+var OUTBOX_TMP_NAME = /^(\d{13})-.*\.tmp$/;
+function outboxPaths(env = {}) {
+  const dir = env.dir ?? CC_DIR;
+  return {
+    dir,
+    sessionsDir: env.sessionsDir ?? (env.dir === undefined ? SESSIONS_DIR : `${dir}/sessions`),
+    outboxDir: `${dir}/outbox`,
+    killSwitch: `${dir}/no-outbox`,
+    fallbacks: `${dir}/outbox-fallbacks`,
+    stuckMarker: `${dir}/outbox-stuck`,
+    config: `${dir}/config.json`,
+    lastSend: `${dir}/last-send`,
+    sendFail: `${dir}/last-send-fail`,
+    goneStrikes: `${dir}/gone-strikes`,
+    freeMode: `${dir}/free-mode`,
+    noHold: `${dir}/no-hold`,
+    trace: `${dir}/session-trace.log`
+  };
+}
+function traceFor(env, paths) {
+  return env.trace ?? ((event) => traceSession(event, paths.trace));
+}
+var OPS = new Set(["start", "update", "done", "end"]);
+function parseOutboxFrame(raw) {
+  let f;
+  try {
+    f = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof f !== "object" || f === null || f.v !== OUTBOX_FRAME_VERSION)
+    return null;
+  const body = f.body;
+  if (typeof f.sessionId !== "string" || f.sessionId.length === 0)
+    return null;
+  if (typeof f.op !== "string" || !OPS.has(f.op) || f.prio !== 0 && f.prio !== 1)
+    return null;
+  if (typeof f.pairingId !== "string" || typeof f.writtenAt !== "number" || !Number.isFinite(f.writtenAt))
+    return null;
+  if (typeof body !== "object" || body === null || body.sessionId !== f.sessionId || body.op !== f.op)
+    return null;
+  if (typeof body.ts !== "number" || !Number.isFinite(body.ts))
+    return null;
+  return f;
+}
+function parseOutboxName(name) {
+  const m = OUTBOX_NAME.exec(name);
+  return m ? { writtenAt: Number(m[1]), held: m[4] !== undefined } : null;
+}
+var frameCounter = 0;
+async function writeOutboxFrame(frame, env = {}) {
+  const paths = outboxPaths(env);
+  await mkdir2(paths.outboxDir, { recursive: true, mode: 448 });
+  const name = `${String(Math.max(0, Math.floor(frame.writtenAt))).padStart(13, "0")}-${process.pid}-${frameCounter++}.json`;
+  await atomicWrite(`${paths.outboxDir}/${name}`, JSON.stringify(frame), 384);
+  return name;
+}
+function nextEnvelopeTs(record, now) {
+  const last = record?.lastEnvTs;
+  return typeof last === "number" && Number.isFinite(last) ? Math.max(now, Math.floor(last) + 1) : now;
+}
+async function markDoneDeliveredAt(sessionsDir, sessionId) {
+  try {
+    const record = await readRecord(sessionId, sessionsDir);
+    if (!record || record.donePending !== true)
+      return;
+    await atomicWrite(`${sessionsDir}/${sessionId}.json`, JSON.stringify({ ...record, donePending: undefined }), 384);
+  } catch {}
+}
+async function markDoneDelivered(sessionId) {
+  return markDoneDeliveredAt(SESSIONS_DIR, sessionId);
+}
+async function markUpdatePendingAt(sessionsDir, sessionId, blob) {
+  try {
+    const record = await readRecord(sessionId, sessionsDir);
+    if (!record || !blob || record.blob !== blob || record.op === "done" || record.updatePending === true)
+      return;
+    await atomicWrite(`${sessionsDir}/${sessionId}.json`, JSON.stringify({ ...record, updatePending: true }), 384);
+  } catch {}
+}
+async function traceSendFailure(event, failPath = outboxPaths().sendFail, lastSendPath = outboxPaths().lastSend, trace = traceSession) {
+  try {
+    const stamp = async (path) => {
+      try {
+        return Number.parseInt((await readFile5(path, "utf8")).trim(), 10) || 0;
+      } catch {
+        return 0;
+      }
+    };
+    const streakStart = await stamp(failPath);
+    if (streakStart > 0 && streakStart > await stamp(lastSendPath))
+      return false;
+    await atomicWrite(failPath, String(Date.now()));
+    trace({ event: "post-failed", ...event });
+    return true;
+  } catch {
+    return false;
+  }
+}
+function hookEventHeaders(config, approvals, version = PLUGIN_VERSION) {
+  return {
+    "content-type": "application/json",
+    "x-cc-pairing": config.pairingId,
+    "x-cc-auth": config.pcSecret,
+    "x-cc-version": version,
+    "x-cc-approvals": approvals
+  };
+}
+function retryableStatus(status) {
+  return status === 409 || status === 429 || status >= 500;
+}
+async function deliverHookFrame(config, frame, opts, env = {}) {
+  const paths = outboxPaths(env);
+  const clock = env.now ?? Date.now;
+  const trace = traceFor(env, paths);
+  const started = clock();
+  const owesUpdate = frame.op !== "done" && frame.op !== "end";
+  const blob = typeof frame.body.blob === "string" ? frame.body.blob : undefined;
+  try {
+    if (await isFreeMode(clock(), paths.freeMode)) {
+      if (frame.op === "done")
+        await markDoneDeliveredAt(paths.sessionsDir, frame.sessionId);
+      return { outcome: "free", ms: 0, retryable: false };
+    }
+    const failure = {
+      sessionId: frame.sessionId,
+      agent: frame.agent,
+      hook_event_name: frame.event,
+      op: frame.op,
+      by: opts.by,
+      ...typeof opts.queuedMs === "number" ? { queuedMs: opts.queuedMs } : {}
+    };
+    let res;
+    try {
+      res = await (env.fetch ?? fetch)(`${config.url}/v1/cc/event`, {
+        method: "POST",
+        headers: hookEventHeaders(config, await localApprovalsState(paths.noHold), frame.version ?? PLUGIN_VERSION),
+        body: JSON.stringify(frame.body),
+        signal: AbortSignal.timeout(opts.timeoutMs)
+      });
+    } catch (e) {
+      const error = e?.name === "TimeoutError" ? "timeout" : "network";
+      const ms = clock() - started;
+      if (owesUpdate)
+        await markUpdatePendingAt(paths.sessionsDir, frame.sessionId, blob);
+      await traceSendFailure({ ...failure, ms, error }, paths.sendFail, paths.lastSend, trace);
+      return { outcome: "failed", error, ms, retryable: true };
+    }
+    const ms = clock() - started;
+    if (!res.ok)
+      await traceSendFailure({ ...failure, status: res.status, ms }, paths.sendFail, paths.lastSend, trace);
+    await applyTierFromResponse(res, paths.freeMode);
+    await res.arrayBuffer().catch(() => {
+      return;
+    });
+    if (res.ok) {
+      await atomicWrite(paths.lastSend, String(Date.now())).catch(() => {});
+      await resetGoneStrikes(paths.goneStrikes);
+      if (frame.op === "done")
+        await markDoneDeliveredAt(paths.sessionsDir, frame.sessionId);
+      return { outcome: "delivered", status: res.status, ms, retryable: false };
+    }
+    if (res.status === 404 || res.status === 410) {
+      const strikes = await recordGoneStrike(paths.goneStrikes);
+      if (strikes >= GONE_STRIKE_LIMIT) {
+        await removeRevokedConfig(paths.config, paths.lastSend, paths.goneStrikes, paths.freeMode);
+        if (opts.by === "hook") {
+          process.stderr.write(`[nomo-cc] pairing gone server-side (HTTP ${res.status}) — removed local pairing; re-pair with \`nomo-cc pair\` to reconnect
+`);
+        }
+        return { outcome: "teardown", status: res.status, ms, retryable: false };
+      }
+      return { outcome: "gone", status: res.status, ms, retryable: false };
+    }
+    await resetGoneStrikes(paths.goneStrikes);
+    const retryable = retryableStatus(res.status);
+    if (retryable && owesUpdate)
+      await markUpdatePendingAt(paths.sessionsDir, frame.sessionId, blob);
+    return { outcome: "failed", status: res.status, ms, retryable };
+  } catch {
+    return { outcome: "failed", ms: clock() - started, retryable: false };
+  }
+}
+function versionCore(v) {
+  const core = v.trim().split("+")[0].split("-")[0];
+  if (core.length === 0)
+    return;
+  const parts = core.split(".").map((p) => /^\d+$/.test(p) ? Number(p) : Number.NaN);
+  return parts.some((n) => !Number.isFinite(n)) ? undefined : parts;
+}
+function helperCanDrain(version, mine = PLUGIN_VERSION) {
+  if (version === undefined)
+    return false;
+  if (version === mine)
+    return true;
+  const a = versionCore(version), b = versionCore(OUTBOX_MIN_HELPER_VERSION);
+  if (a === undefined || b === undefined)
+    return false;
+  for (let i = 0;i < Math.max(a.length, b.length); i++) {
+    const x = a[i] ?? 0, y = b[i] ?? 0;
+    if (x !== y)
+      return x > y;
+  }
+  return true;
+}
+async function outboxRoute(helper, env = {}) {
+  const paths = outboxPaths(env);
+  const mode = env.mode ?? process.env.NOMO_OUTBOX ?? "";
+  if (mode === "0")
+    return { ok: false, reason: "switch" };
+  if (await flagExists(paths.killSwitch))
+    return { ok: false, reason: "switch" };
+  if (mode !== "force") {
+    if (!helper?.confirmed)
+      return { ok: false, reason: "no-helper" };
+    if (!helperCanDrain(helper.version))
+      return { ok: false, reason: "old-helper" };
+  }
+  let names;
+  try {
+    names = await readdir4(paths.outboxDir);
+  } catch {
+    names = [];
+  }
+  const now = (env.now ?? Date.now)();
+  let files = 0;
+  let oldestStuck;
+  let stuckCount = 0;
+  for (const name of names) {
+    const parsed = parseOutboxName(name);
+    if (!parsed)
+      continue;
+    files++;
+    if (!parsed.held && now - parsed.writtenAt > OUTBOX_STUCK_MS) {
+      stuckCount++;
+      if (oldestStuck === undefined || parsed.writtenAt < oldestStuck)
+        oldestStuck = parsed.writtenAt;
+    }
+  }
+  if (files >= OUTBOX_MAX_FILES)
+    return { ok: false, reason: "full" };
+  if (oldestStuck !== undefined) {
+    await traceStuckOnce(oldestStuck, stuckCount, files, now, paths, traceFor(env, paths));
+    return { ok: false, reason: "stuck" };
+  }
+  return { ok: true };
+}
+async function traceStuckOnce(oldest, stuck, files, now, paths, trace) {
+  try {
+    const marked = Number.parseInt((await readFile5(paths.stuckMarker, "utf8").catch(() => "")).trim(), 10);
+    if (Number.isFinite(marked) && marked >= oldest)
+      return;
+    await atomicWrite(paths.stuckMarker, String(oldest), 384);
+    trace({ event: "outbox-stuck", stuck, files, oldestMs: now - oldest });
+  } catch {}
+}
+function noteFallback(reason, env = {}) {
+  const paths = outboxPaths(env);
+  try {
+    try {
+      if (statSync3(paths.fallbacks).size >= FALLBACK_LOG_MAX_BYTES)
+        return;
+    } catch {}
+    appendFileSync2(paths.fallbacks, `${reason}
+`, { mode: 384 });
+  } catch {}
+}
+async function sendHookFrame(config, envelope, meta, env = {}) {
+  try {
+    const paths = outboxPaths(env);
+    const clock = env.now ?? Date.now;
+    const frame = {
+      sessionId: envelope.sessionId,
+      op: envelope.op,
+      body: envelope,
+      agent: meta.agent,
+      event: meta.event,
+      version: PLUGIN_VERSION
+    };
+    if (!await isFreeMode(clock(), paths.freeMode)) {
+      const route = await outboxRoute(meta.helper, env);
+      if (route.ok) {
+        try {
+          await writeOutboxFrame({
+            v: OUTBOX_FRAME_VERSION,
+            sessionId: frame.sessionId,
+            op: frame.op,
+            prio: envelope.prio === 1 ? 1 : 0,
+            pairingId: config.pairingId,
+            agent: meta.agent,
+            event: meta.event,
+            version: PLUGIN_VERSION,
+            writtenAt: clock(),
+            body: envelope
+          }, env);
+          return "queued";
+        } catch {
+          noteFallback("write-failed", env);
+        }
+      } else {
+        noteFallback(route.reason, env);
+      }
+    }
+    if (meta.beforeDirect)
+      await meta.beforeDirect().catch(() => {});
+    return (await deliverHookFrame(config, frame, { timeoutMs: HOOK_POST_TIMEOUT_MS, by: "hook" }, env)).outcome;
+  } catch {
+    return "failed";
+  }
+}
+async function outboxStatus(env = {}) {
+  const paths = outboxPaths(env);
+  const now = (env.now ?? Date.now)();
+  const mode = env.mode ?? process.env.NOMO_OUTBOX ?? "";
+  const off = mode === "0" ? "env" : await flagExists(paths.killSwitch) ? "file" : undefined;
+  let names = [];
+  try {
+    names = await readdir4(paths.outboxDir);
+  } catch {}
+  let waiting = 0;
+  let oldest;
+  for (const name of names) {
+    const parsed = parseOutboxName(name);
+    if (!parsed)
+      continue;
+    waiting++;
+    if (oldest === undefined || parsed.writtenAt < oldest)
+      oldest = parsed.writtenAt;
+  }
+  return { on: off === undefined, ...off ? { off } : {}, waiting, ...oldest !== undefined ? { oldestMs: Math.max(0, now - oldest) } : {} };
+}
+
 // src/core/hook.ts
 var TOOL_DETAIL = { ...claudeToolDetail, ...codexToolDetail };
 function sessionOrigin(input, ppid = process.ppid, command = pidCommand(ppid)) {
@@ -4096,7 +4442,7 @@ async function stashPendingEvent(input, machine, title, now, stashPath = PENDING
     await atomicWrite(stashPath, JSON.stringify(stash), 384);
   } catch {}
 }
-async function trackSessionAt(sessionsDir, sessionId, op, prio, status, blob, machine, folder, transcript, agent = "claude", sessionStartedAt, turnStartedAt, turnId, title, pairingId, model, pendingPlanPicker = false, pid = process.ppid, origin, planPickerVerificationPending = false, dbg, attentionKind, planFull, awaitingPrompt = false) {
+async function trackSessionAt(sessionsDir, sessionId, op, prio, status, blob, machine, folder, transcript, agent = "claude", sessionStartedAt, turnStartedAt, turnId, title, pairingId, model, pendingPlanPicker = false, pid = process.ppid, origin, planPickerVerificationPending = false, dbg, attentionKind, planFull, awaitingPrompt = false, lastEnvTs) {
   try {
     const path = `${sessionsDir}/${sessionId}.json`;
     if (op === "end") {
@@ -4137,62 +4483,25 @@ async function trackSessionAt(sessionsDir, sessionId, op, prio, status, blob, ma
       ...origin ? { origin } : {},
       ...attentionKind ? { attentionKind } : {},
       ...typeof planFull === "string" && planFull.length > 0 ? { planFull } : {},
-      ...awaitingPrompt ? { awaitingPrompt: true } : {}
+      ...awaitingPrompt ? { awaitingPrompt: true } : {},
+      ...typeof lastEnvTs === "number" && Number.isFinite(lastEnvTs) ? { lastEnvTs } : {}
     };
     await atomicWrite(path, JSON.stringify(record), 384);
   } catch {}
 }
-async function trackSession(sessionId, op, prio, status, blob, machine, folder, transcript, agent = "claude", sessionStartedAt, turnStartedAt, turnId, title, pairingId, model, pendingPlanPicker = false, pid = process.ppid, origin, planPickerVerificationPending = false, dbg, attentionKind, planFull, awaitingPrompt = false) {
-  return trackSessionAt(SESSIONS_DIR, sessionId, op, prio, status, blob, machine, folder, transcript, agent, sessionStartedAt, turnStartedAt, turnId, title, pairingId, model, pendingPlanPicker, pid, origin, planPickerVerificationPending, dbg, attentionKind, planFull, awaitingPrompt);
-}
-async function markDoneDeliveredAt(sessionsDir, sessionId) {
-  try {
-    const record = await readRecord(sessionId, sessionsDir);
-    if (!record || record.donePending !== true)
-      return;
-    await atomicWrite(`${sessionsDir}/${sessionId}.json`, JSON.stringify({ ...record, donePending: undefined }), 384);
-  } catch {}
-}
-async function markDoneDelivered(sessionId) {
-  return markDoneDeliveredAt(SESSIONS_DIR, sessionId);
-}
-async function markUpdatePendingAt(sessionsDir, sessionId, blob) {
-  try {
-    const record = await readRecord(sessionId, sessionsDir);
-    if (!record || !blob || record.blob !== blob || record.op === "done" || record.updatePending === true)
-      return;
-    await atomicWrite(`${sessionsDir}/${sessionId}.json`, JSON.stringify({ ...record, updatePending: true }), 384);
-  } catch {}
-}
-async function traceSendFailure(event, failPath = SEND_FAIL_PATH, lastSendPath = LAST_SEND_PATH, trace = traceSession) {
-  try {
-    const stamp = async (path) => {
-      try {
-        return Number.parseInt((await readFile5(path, "utf8")).trim(), 10) || 0;
-      } catch {
-        return 0;
-      }
-    };
-    const streakStart = await stamp(failPath);
-    if (streakStart > 0 && streakStart > await stamp(lastSendPath))
-      return false;
-    await atomicWrite(failPath, String(Date.now()));
-    trace({ event: "post-failed", ...event });
-    return true;
-  } catch {
-    return false;
-  }
+async function trackSession(sessionId, op, prio, status, blob, machine, folder, transcript, agent = "claude", sessionStartedAt, turnStartedAt, turnId, title, pairingId, model, pendingPlanPicker = false, pid = process.ppid, origin, planPickerVerificationPending = false, dbg, attentionKind, planFull, awaitingPrompt = false, lastEnvTs) {
+  return trackSessionAt(SESSIONS_DIR, sessionId, op, prio, status, blob, machine, folder, transcript, agent, sessionStartedAt, turnStartedAt, turnId, title, pairingId, model, pendingPlanPicker, pid, origin, planPickerVerificationPending, dbg, attentionKind, planFull, awaitingPrompt, lastEnvTs);
 }
 async function reconcileProvisional(config, hookPid) {
   try {
-    const files = await readdir4(SESSIONS_DIR).catch(() => []);
+    const files = await readdir5(SESSIONS_DIR).catch(() => []);
     const provisionals = [];
     for (const f of files) {
       if (!f.endsWith(".json"))
         continue;
       let r;
       try {
-        r = JSON.parse(await readFile5(`${SESSIONS_DIR}/${f}`, "utf8"));
+        r = JSON.parse(await readFile6(`${SESSIONS_DIR}/${f}`, "utf8"));
       } catch {
         continue;
       }
@@ -4229,36 +4538,24 @@ async function reconcileProvisional(config, hookPid) {
   } catch {}
 }
 async function readTrackedSessions() {
-  const files = await readdir4(SESSIONS_DIR).catch(() => []);
+  const files = await readdir5(SESSIONS_DIR).catch(() => []);
   const out = [];
   for (const f of files) {
     if (!f.endsWith(".json"))
       continue;
     try {
-      const r = JSON.parse(await readFile5(`${SESSIONS_DIR}/${f}`, "utf8"));
+      const r = JSON.parse(await readFile6(`${SESSIONS_DIR}/${f}`, "utf8"));
       out.push({ sessionId: basename3(f, ".json"), pid: r.pid, provisional: r.provisional, agent: r.agent, ts: r.ts });
     } catch {}
   }
   return out;
 }
-async function retireLineageSession(config, sessionId, agent, input, reason) {
-  let delivered = false;
-  if (!await isFreeMode())
-    try {
-      const res = await fetch(`${config.url}/v1/cc/event`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "x-cc-pairing": config.pairingId,
-          "x-cc-auth": config.pcSecret,
-          "x-cc-version": PLUGIN_VERSION,
-          "x-cc-approvals": await localApprovalsState()
-        },
-        body: JSON.stringify({ v: 2, sessionId, op: "end", prio: 0, ts: Date.now() }),
-        signal: AbortSignal.timeout(2000)
-      });
-      delivered = res.ok;
-    } catch {}
+async function retireLineageSession(config, sessionId, agent, input, reason, helper) {
+  const result = await sendHookFrame(config, { v: 2, sessionId, op: "end", prio: 0, ts: Date.now() }, {
+    agent,
+    event: typeof input.hook_event_name === "string" ? input.hook_event_name : "",
+    helper: helper()
+  });
   await unlink3(`${SESSIONS_DIR}/${sessionId}.json`).catch(() => {});
   traceSession({
     event: "retire",
@@ -4267,7 +4564,8 @@ async function retireLineageSession(config, sessionId, agent, input, reason) {
     hook_event_name: input.hook_event_name,
     source: input.source,
     reason,
-    delivered
+    delivered: result === "delivered" || result === "free",
+    ...result === "queued" ? { queued: true } : {}
   });
 }
 async function readStdin() {
@@ -4320,6 +4618,8 @@ async function runHook(agent) {
     }
     const machine = config.machineName ?? hostname().replace(/\.local$/, "");
     const reportedSessionId = input.session_id;
+    let helperStatus;
+    const helper = () => helperStatus ??= ensureWatchdogStatus();
     const hookName = typeof input.hook_event_name === "string" ? input.hook_event_name : "";
     let interrupted = false;
     if (adapter2.interrupt === "hook-flag") {
@@ -4369,7 +4669,7 @@ async function runHook(agent) {
     if (companionBroker) {
       const reason = `broker ancestry proven by ${companionBroker.matchedBy}`;
       if (existingRecord) {
-        await retireLineageSession(config, reportedSessionId, agent, input, `codex companion ${reason}`);
+        await retireLineageSession(config, reportedSessionId, agent, input, `codex companion ${reason}`, helper);
       }
       suppress({
         guard: "codex-companion-broker",
@@ -4388,7 +4688,7 @@ async function runHook(agent) {
         tracked: await trackedSessions()
       });
       if (predecessor) {
-        await retireLineageSession(config, predecessor, agent, input, "claude SessionStart source:clear");
+        await retireLineageSession(config, predecessor, agent, input, "claude SessionStart source:clear", helper);
         trackedCache = trackedCache?.filter((t) => t.sessionId !== predecessor);
       }
     }
@@ -4512,7 +4812,8 @@ async function runHook(agent) {
     }) : undefined;
     let planFull;
     const keptDetail = hookName === "Notification" && plan.status === "needsAttention" ? await attentionDetailOf(existingRecord, config.e2eKey) : undefined;
-    const envelope = await buildEnvelope(eventInput, machine, Date.now(), title, config.e2eKey, sentDone, agent, startedAt, turnStartedAt, folder, model, plan, attentionKind, proposedPlan, dbg, (plaintext) => {
+    const envelopeTs = nextEnvelopeTs(existingRecord, Date.now());
+    const envelope = await buildEnvelope(eventInput, machine, envelopeTs, title, config.e2eKey, sentDone, agent, startedAt, turnStartedAt, folder, model, plan, attentionKind, proposedPlan, dbg, (plaintext) => {
       planFull = fullTextForRecord(proposedPlan, plaintext.plan);
     }, keptDetail);
     if (!envelope)
@@ -4523,7 +4824,7 @@ async function runHook(agent) {
     const origin = existingRecord?.origin ?? sessionOrigin(input, hookPid, hookCommand);
     const recordPid = reusedForkPredecessor ? existingRecord.pid : hookPid;
     const recordTranscript = reusedForkPredecessor ? existingRecord.transcript ?? transcriptPath : transcriptPath;
-    await trackSession(sessionId, plan.op, plan.prio, plan.status, envelope.blob, machine, folder, recordTranscript, agent, startedAt, turnStartedAt, turnId, title, config.pairingId, model, pendingPlanPicker, recordPid, origin, planPickerVerificationPending, dbg, envelope.attentionKind, planFull, awaitingPrompt);
+    await trackSession(sessionId, plan.op, plan.prio, plan.status, envelope.blob, machine, folder, recordTranscript, agent, startedAt, turnStartedAt, turnId, title, config.pairingId, model, pendingPlanPicker, recordPid, origin, planPickerVerificationPending, dbg, envelope.attentionKind, planFull, awaitingPrompt, envelopeTs);
     const clearedPickerMarker = pendingPlanPicker === false && planPickerVerificationPending === false && (existingRecord?.pendingPlanPicker === true || existingRecord?.planPickerVerificationPending === true || existingRecord?.planPickerSettled === true);
     if (agent === "codex" && (hookName === "Stop" || pendingPlanPicker || planPickerVerificationPending || clearedPickerMarker)) {
       tracePlanPickerDecision(sessionId, {
@@ -4553,89 +4854,14 @@ async function runHook(agent) {
         reason: "hook op:end"
       });
     }
-    ensureWatchdog();
-    if (agent === "codex")
-      await reconcileProvisional(config, hookPid);
-    if (await isFreeMode()) {
-      if (plan.op === "done")
-        await markDoneDelivered(sessionId);
-      return;
-    }
-    const failure = { sessionId, agent, hook_event_name: hookName, op: plan.op };
-    const postStarted = Date.now();
-    let res;
-    try {
-      res = await fetch(`${config.url}/v1/cc/event`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "x-cc-pairing": config.pairingId,
-          "x-cc-auth": config.pcSecret,
-          "x-cc-version": PLUGIN_VERSION,
-          "x-cc-approvals": await localApprovalsState()
-        },
-        body: JSON.stringify(envelope),
-        signal: AbortSignal.timeout(2000)
-      });
-    } catch (e) {
-      if (plan.op !== "done" && plan.op !== "end")
-        await markUpdatePendingAt(SESSIONS_DIR, sessionId, envelope.blob);
-      await traceSendFailure({
-        ...failure,
-        ms: Date.now() - postStarted,
-        error: e?.name === "TimeoutError" ? "timeout" : "network"
-      });
-      return;
-    }
-    if (!res.ok)
-      await traceSendFailure({ ...failure, status: res.status, ms: Date.now() - postStarted });
-    await applyTierFromResponse(res);
-    if (res.ok) {
-      await atomicWrite(LAST_SEND_PATH, String(Date.now()));
-      await resetGoneStrikes();
-      if (plan.op === "done")
-        await markDoneDelivered(sessionId);
-    } else if (res.status === 404 || res.status === 410) {
-      const strikes = await recordGoneStrike();
-      if (strikes >= GONE_STRIKE_LIMIT) {
-        await removeRevokedConfig();
-        process.stderr.write(`[nomo-cc] pairing gone server-side (HTTP ${res.status}) — removed local pairing; re-pair with \`nomo-cc pair\` to reconnect
-`);
-      }
-    } else {
-      await resetGoneStrikes();
-      if (res.status === 409 && plan.op !== "done" && plan.op !== "end")
-        await markUpdatePendingAt(SESSIONS_DIR, sessionId, envelope.blob);
-    }
+    await sendHookFrame(config, envelope, {
+      agent,
+      event: hookName,
+      helper: helper(),
+      ...agent === "codex" ? { beforeDirect: () => reconcileProvisional(config, hookPid) } : {}
+    });
   } catch {} finally {
     await fullUpload;
-  }
-}
-
-// src/opencode/state.ts
-async function postOcEvent(config, envelope) {
-  if (await isFreeMode())
-    return true;
-  try {
-    const res = await fetch(`${config.url}/v1/cc/event`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-cc-pairing": config.pairingId,
-        "x-cc-auth": config.pcSecret,
-        "x-cc-version": PLUGIN_VERSION,
-        "x-cc-approvals": await localApprovalsState()
-      },
-      body: JSON.stringify(envelope),
-      signal: AbortSignal.timeout(2000)
-    });
-    await applyTierFromResponse(res);
-    if (!res.ok)
-      return false;
-    await atomicWrite(LAST_SEND_PATH, String(Date.now())).catch(() => {});
-    return true;
-  } catch {
-    return false;
   }
 }
 
@@ -4761,7 +4987,7 @@ var IGNORED_TTL_MS = 86400000;
 async function markIgnored(dir, ids, now) {
   for (const id of ids)
     await atomicWrite(`${dir}/${id}`, "", 384);
-  for (const name of await readdir5(dir).catch(() => [])) {
+  for (const name of await readdir6(dir).catch(() => [])) {
     const path = `${dir}/${name}`;
     const s = await stat5(path).catch(() => null);
     if (s && now - s.mtimeMs > IGNORED_TTL_MS)
@@ -4835,7 +5061,8 @@ async function runCursorHook(raw, deps = {}) {
     }
     if (pid !== CURSOR_UNKNOWN_OWNER_PID)
       ownerCheckedAt = undefined;
-    const envelope = await buildEnvelope({ session_id: sessionId, ...cwd ? { cwd } : {} }, machine, now, title, config.e2eKey, false, "cursor", startedAt, plan.turnStartedAt, folder, model, { op: plan.op, prio: plan.prio, status: plan.status });
+    const envelopeTs = nextEnvelopeTs(record, now);
+    const envelope = await buildEnvelope({ session_id: sessionId, ...cwd ? { cwd } : {} }, machine, envelopeTs, title, config.e2eKey, false, "cursor", startedAt, plan.turnStartedAt, folder, model, { op: plan.op, prio: plan.prio, status: plan.status });
     if (!envelope)
       return;
     const origin = record?.origin ?? {
@@ -4843,7 +5070,7 @@ async function runCursorHook(raw, deps = {}) {
       ...cwd ? { cwd } : {},
       ppid: process.ppid
     };
-    await trackSessionAt(sessionsDir, sessionId, plan.op, plan.prio, plan.status, envelope.blob, machine, folder, transcript, "cursor", startedAt, plan.turnStartedAt, plan.generation, title, config.pairingId, model, false, pid, origin);
+    await trackSessionAt(sessionsDir, sessionId, plan.op, plan.prio, plan.status, envelope.blob, machine, folder, transcript, "cursor", startedAt, plan.turnStartedAt, plan.generation, title, config.pairingId, model, false, pid, origin, false, undefined, undefined, undefined, false, envelopeTs);
     const stoppedGeneration = plan.stoppedGeneration ?? (kind === "prompt" ? undefined : record?.stoppedGeneration);
     if (plan.op !== "end" && (stoppedGeneration !== undefined || ownerCheckedAt !== undefined)) {
       const written = await readRecord(sessionId, sessionsDir);
@@ -4856,10 +5083,9 @@ async function runCursorHook(raw, deps = {}) {
       trace({ event: "create", sessionId, agent: "cursor", hook_event_name: origin.hook_event_name, origin });
     else if (plan.op === "end")
       trace({ event: "retire", sessionId, agent: "cursor", reason: "hook op:end" });
-    (deps.ensureWatchdog ?? ensureWatchdog)();
-    const delivered = await (deps.post ?? postOcEvent)(config, envelope);
-    if (delivered && plan.op === "done")
-      await markDoneDeliveredAt(sessionsDir, sessionId);
+    const helper = (deps.ensureWatchdog ?? ensureWatchdogStatus)() ?? undefined;
+    const frameMeta = { agent: "cursor", event: String(origin.hook_event_name ?? ""), ...helper ? { helper } : {} };
+    await (deps.send ?? ((c, e, m) => sendHookFrame(c, e, m, { sessionsDir })))(config, envelope, frameMeta);
   } catch {}
 }
 
@@ -4938,7 +5164,7 @@ var clearStop = (sessionsDir, sessionId) => clearInterruptFlagAt(sessionsDir, se
 async function pruneStaleAntigravityStops(sessionsDir, now) {
   let names = [];
   try {
-    names = await readdir6(sessionsDir);
+    names = await readdir7(sessionsDir);
   } catch {
     return;
   }
@@ -5080,17 +5306,17 @@ async function runAntigravityHook(raw, eventName, deps = {}) {
     }
     const surface = antigravitySurface(transcript) ?? antigravitySurface(input.artifactDirectoryPath);
     const replies = await readReceipts(sessionsDir, sessionId);
-    const envelope = await buildEnvelope({ session_id: sessionId, ...cwd ? { cwd } : {} }, machine, now, title, config.e2eKey, false, "antigravity", startedAt, plan.turnStartedAt, folder, model, { op: plan.op, prio: plan.prio, status: plan.status }, undefined, undefined, undefined, undefined, undefined, { ...surface ? { surface } : {}, ...Object.keys(replies).length > 0 ? { replies } : {} });
+    const envelopeTs = nextEnvelopeTs(record, now);
+    const envelope = await buildEnvelope({ session_id: sessionId, ...cwd ? { cwd } : {} }, machine, envelopeTs, title, config.e2eKey, false, "antigravity", startedAt, plan.turnStartedAt, folder, model, { op: plan.op, prio: plan.prio, status: plan.status }, undefined, undefined, undefined, undefined, undefined, { ...surface ? { surface } : {}, ...Object.keys(replies).length > 0 ? { replies } : {} });
     if (!envelope)
       return;
     const origin = record?.origin ?? { hook_event_name: eventName ?? kind, ...cwd ? { cwd } : {}, ppid: process.ppid };
-    await trackSessionAt(sessionsDir, sessionId, plan.op, plan.prio, plan.status, envelope.blob, machine, folder, transcript, "antigravity", startedAt, plan.turnStartedAt, undefined, title, config.pairingId, model, false, pid, origin);
+    await trackSessionAt(sessionsDir, sessionId, plan.op, plan.prio, plan.status, envelope.blob, machine, folder, transcript, "antigravity", startedAt, plan.turnStartedAt, undefined, title, config.pairingId, model, false, pid, origin, false, undefined, undefined, undefined, false, envelopeTs);
     if (!record)
       (deps.trace ?? traceSession)({ event: "create", sessionId, agent: "antigravity", hook_event_name: origin.hook_event_name, origin });
-    (deps.ensureWatchdog ?? ensureWatchdog)();
-    const delivered = await (deps.post ?? postOcEvent)(config, envelope);
-    if (delivered && plan.op === "done")
-      await markDoneDeliveredAt(sessionsDir, sessionId);
+    const helper = (deps.ensureWatchdog ?? ensureWatchdogStatus)() ?? undefined;
+    const frameMeta = { agent: "antigravity", event: String(origin.hook_event_name ?? ""), ...helper ? { helper } : {} };
+    await (deps.send ?? ((c, e, m) => sendHookFrame(c, e, m, { sessionsDir })))(config, envelope, frameMeta);
   } catch {}
 }
 
@@ -6007,13 +6233,13 @@ import { hostname as hostname5 } from "node:os";
 
 // src/core/lan-listener.ts
 import { createServer } from "node:http";
-import { readFile as readFile7 } from "node:fs/promises";
+import { readFile as readFile8 } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 
 // src/core/lan-frames.ts
 import { execFile as execFile3 } from "node:child_process";
 import { watch } from "node:fs";
-import { readdir as readdir7, readFile as readFile6 } from "node:fs/promises";
+import { readdir as readdir8, readFile as readFile7 } from "node:fs/promises";
 import { basename as basename6 } from "node:path";
 import { promisify as promisify3 } from "node:util";
 
@@ -6296,7 +6522,7 @@ function createLanFrameStore(deps = {}) {
     if (typeof pid !== "number" || !Number.isFinite(pid))
       return null;
     try {
-      return parseCcSessionFile(await readFile6(`${ccSessionsDir}/${pid}.json`, "utf8"));
+      return parseCcSessionFile(await readFile7(`${ccSessionsDir}/${pid}.json`, "utf8"));
     } catch {
       return null;
     }
@@ -6358,7 +6584,7 @@ function createLanFrameStore(deps = {}) {
     const at = now();
     let files = [];
     try {
-      files = await readdir7(sessionsDir);
+      files = await readdir8(sessionsDir);
     } catch {
       files = [];
     }
@@ -6392,7 +6618,7 @@ function createLanFrameStore(deps = {}) {
       const v2Retired = stateEntries.get(sessionId)?.retiredAt !== undefined;
       let record = null;
       try {
-        record = JSON.parse(await readFile6(`${sessionsDir}/${file}`, "utf8"));
+        record = JSON.parse(await readFile7(`${sessionsDir}/${file}`, "utf8"));
       } catch {
         continue;
       }
@@ -6403,7 +6629,7 @@ function createLanFrameStore(deps = {}) {
       let hold = null;
       if (held.has(sessionId)) {
         try {
-          hold = JSON.parse(await readFile6(`${sessionsDir}/${decisionHoldFileName(sessionId)}`, "utf8"));
+          hold = JSON.parse(await readFile7(`${sessionsDir}/${decisionHoldFileName(sessionId)}`, "utf8"));
         } catch {
           hold = null;
         }
@@ -6558,7 +6784,7 @@ function createLanFrameStore(deps = {}) {
           return null;
         let record;
         try {
-          record = JSON.parse(await readFile6(`${sessionsDir}/${sessionId}.json`, "utf8"));
+          record = JSON.parse(await readFile7(`${sessionsDir}/${sessionId}.json`, "utf8"));
         } catch {
           return null;
         }
@@ -6975,7 +7201,7 @@ function createLanListener(deps = {}) {
   const bind = async () => {
     let persisted = null;
     try {
-      persisted = parseLanState(await readFile7(statePath, "utf8"));
+      persisted = parseLanState(await readFile8(statePath, "utf8"));
     } catch {
       persisted = null;
     }
@@ -7246,8 +7472,8 @@ var DEFINITIVE_POLL_STATUSES = new Set([401, 403, 404, 410]);
 var MAX_DEFINITIVE_POLL_FAILURES = 2;
 
 // src/core/permission.ts
-import { readFile as readFile8, realpath, unlink as unlink5 } from "node:fs/promises";
-import { appendFileSync as appendFileSync2, closeSync, constants as fsConstants, fstatSync, openSync, readFileSync as readFileSync2, statSync as statSync3, truncateSync as truncateSync2 } from "node:fs";
+import { readFile as readFile9, realpath, unlink as unlink5 } from "node:fs/promises";
+import { appendFileSync as appendFileSync3, closeSync, constants as fsConstants, fstatSync, openSync, readFileSync as readFileSync2, statSync as statSync4, truncateSync as truncateSync2 } from "node:fs";
 import { homedir, hostname as hostname4 } from "node:os";
 import { basename as basename7, isAbsolute as isAbsolute4, relative, resolve as resolve3 } from "node:path";
 var POST_FIRST_CONTACT_TIMEOUT_MS = 6000;
@@ -7377,7 +7603,7 @@ var CODEX_REQUIREMENTS_PATH = "/etc/codex/requirements.toml";
 async function codexPromptUserRuleMatches(command, path = CODEX_REQUIREMENTS_PATH) {
   let text;
   try {
-    text = await readFile8(path, "utf8");
+    text = await readFile9(path, "utf8");
   } catch {
     return false;
   }
@@ -7638,7 +7864,7 @@ function parseErrorPosition(e) {
 }
 function appendTrace(path, event) {
   try {
-    appendFileSync2(path, `${JSON.stringify({ ts: Date.now(), pid: process.pid, ...event })}
+    appendFileSync3(path, `${JSON.stringify({ ts: Date.now(), pid: process.pid, ...event })}
 `, { mode: 384 });
   } catch {}
 }
@@ -7648,7 +7874,7 @@ function rotateTraceOnce(path) {
     return;
   traceRotated = true;
   try {
-    if (statSync3(path).size > TRACE_MAX_BYTES)
+    if (statSync4(path).size > TRACE_MAX_BYTES)
       truncateSync2(path, 0);
   } catch {}
 }
@@ -7939,7 +8165,7 @@ var OVERWRITE_DIFF_MAX_BYTES = 2 << 20;
 function readOverwrittenText(path) {
   let fd;
   try {
-    const st = statSync3(path);
+    const st = statSync4(path);
     if (!st.isFile() || st.size > OVERWRITE_DIFF_MAX_BYTES)
       return;
     fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
@@ -8311,7 +8537,7 @@ function createLoopbackAnswerPoller(config, requestId, deps) {
     if (deps.statePath === undefined)
       return;
     try {
-      return parseLanState(await readFile8(deps.statePath, "utf8"))?.port;
+      return parseLanState(await readFile9(deps.statePath, "utf8"))?.port;
     } catch {
       return;
     }
@@ -9525,13 +9751,13 @@ class CodexRemoteInputBridge {
 // src/core/activity.ts
 import { createHash as createHash3, randomUUID } from "node:crypto";
 import { copyFileSync as copyFileSync2, createReadStream, existsSync as existsSync5, mkdtempSync as mkdtempSync2, readdirSync, readFileSync as readFileSync3, rmSync as rmSync2 } from "node:fs";
-import { readdir as readdir9, readFile as readFile9, realpath as realpath2, stat as stat7 } from "node:fs/promises";
+import { readdir as readdir10, readFile as readFile10, realpath as realpath2, stat as stat7 } from "node:fs/promises";
 import { tmpdir as tmpdir2 } from "node:os";
 import { dirname as dirname2, join as join4 } from "node:path";
 import * as zlib from "node:zlib";
 
 // src/core/activity-antigravity.ts
-import { readdir as readdir8, stat as stat6 } from "node:fs/promises";
+import { readdir as readdir9, stat as stat6 } from "node:fs/promises";
 function varint(b, p) {
   let v = 0;
   let m = 1;
@@ -9684,7 +9910,7 @@ var UUID_DB = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.
 async function readAntigravity(gemini, cursor, sink, seen, open) {
   for (const app of AG_APPS) {
     const dir = `${gemini}/${app}/conversations`;
-    const names = await readdir8(dir).catch(() => []);
+    const names = await readdir9(dir).catch(() => []);
     for (const name of names) {
       const uuid = name.match(UUID_DB)?.[1];
       if (!uuid)
@@ -9785,7 +10011,7 @@ var ACTIVITY_DAYS_PATH = `${CC_DIR}/activity-days.json`;
 var ACTIVITY_CURSOR_PATH = `${CC_DIR}/activity-cursor.json`;
 var UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 async function loadMachineId(path) {
-  const have = (await readFile9(path, "utf8").catch(() => "")).trim();
+  const have = (await readFile10(path, "utf8").catch(() => "")).trim();
   if (UUID_SHAPE.test(have))
     return have;
   const mid = randomUUID();
@@ -10082,7 +10308,7 @@ async function scanFile(path, cursor, onLine) {
   if (path.endsWith(".zst")) {
     if (same && prev.offset === st.size)
       return 0;
-    const text = zlib.zstdDecompressSync(await readFile9(path)).toString("utf8");
+    const text = zlib.zstdDecompressSync(await readFile10(path)).toString("utf8");
     entry.offset = 0;
     for (const line of text.split(`
 `))
@@ -10120,7 +10346,7 @@ async function scanFile(path, cursor, onLine) {
 }
 async function listFiles(dir, match) {
   try {
-    const names = await readdir9(dir, { recursive: true });
+    const names = await readdir10(dir, { recursive: true });
     return names.filter(match).map((n) => `${dir}/${n}`);
   } catch {
     return [];
@@ -10427,10 +10653,10 @@ async function runActivityCycle(deps = {}) {
   const daysPath = deps.daysPath ?? ACTIVITY_DAYS_PATH;
   const cursorPath = deps.cursorPath ?? ACTIVITY_CURSOR_PATH;
   const now = deps.now ?? Date.now;
-  const state = parseState(await readFile9(daysPath, "utf8").catch(() => ""));
+  const state = parseState(await readFile10(daysPath, "utf8").catch(() => ""));
   let cursor = {};
   try {
-    cursor = JSON.parse(await readFile9(cursorPath, "utf8")) ?? {};
+    cursor = JSON.parse(await readFile10(cursorPath, "utf8")) ?? {};
   } catch {}
   const save = async () => {
     await atomicWrite(daysPath, serializeState(state), 384);
@@ -10480,7 +10706,7 @@ function startActivityLoop(load = loadConfig, cycle = runActivityCycle) {
 }
 
 // src/core/presence.ts
-import { readdir as readdir10, readFile as readFile10 } from "node:fs/promises";
+import { readdir as readdir11, readFile as readFile11 } from "node:fs/promises";
 var PRESENCE_EVERY_MS = 60000;
 var PRESENCE_CHECK_MS = 5000;
 var PRESENCE_MIN_GAP_MS = 27000;
@@ -10519,13 +10745,13 @@ function presenceVersion(records, now) {
 var versionKeysRefusedUntil = 0;
 var PRESENCE_VERSION_REPROBE_MS = 6 * 60 * 60000;
 async function readRecords(dir) {
-  const files = await readdir10(dir).catch(() => []);
+  const files = await readdir11(dir).catch(() => []);
   const out = [];
   for (const f of files) {
     if (!f.endsWith(".json"))
       continue;
     try {
-      out.push(JSON.parse(await readFile10(`${dir}/${f}`, "utf8")));
+      out.push(JSON.parse(await readFile11(`${dir}/${f}`, "utf8")));
     } catch {}
   }
   return out;
@@ -10645,6 +10871,405 @@ function startPresenceLoop(deps = {}) {
     } catch {}
   };
 }
+
+// src/core/courier.ts
+import { watch as watch2 } from "node:fs";
+import { mkdir as mkdir3, readdir as readdir12, readFile as readFile12, rename as rename3, unlink as unlink6 } from "node:fs/promises";
+var OUTBOX_EXPIRE_MS = 10 * 60000;
+var OUTBOX_HELD_END_MAX_MS = 60 * 60000;
+var OUTBOX_UNKNOWN_MAX_MS = 24 * 60 * 60000;
+var OUTBOX_TMP_MAX_MS = 60000;
+var OUTBOX_STATS_EVERY_MS = 10 * 60000;
+function isImportant(f) {
+  return f.op !== "update" || f.prio === 1;
+}
+var tsOf = (e) => e.frame.body.ts;
+function compareKey(a, b) {
+  return a.ts - b.ts || a.writtenAt - b.writtenAt || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+}
+var keyOf = (e) => ({ ts: tsOf(e), writtenAt: e.writtenAt, name: e.name });
+function planOutbox(input) {
+  const { now } = input;
+  const drop = [];
+  const bySession = new Map;
+  for (const entry of input.entries) {
+    const age = now - entry.writtenAt;
+    if (!entry.frame) {
+      if (age > OUTBOX_UNKNOWN_MAX_MS)
+        drop.push({ entry, reason: "unknown" });
+      continue;
+    }
+    if (input.pairingId === null) {
+      drop.push({ entry, reason: "unpaired" });
+      continue;
+    }
+    if (entry.frame.pairingId !== input.pairingId) {
+      drop.push({ entry, reason: "pairing" });
+      continue;
+    }
+    if (age > (entry.held ? OUTBOX_HELD_END_MAX_MS : OUTBOX_EXPIRE_MS)) {
+      drop.push({ entry, reason: "expired" });
+      continue;
+    }
+    const list = bySession.get(entry.frame.sessionId) ?? [];
+    list.push(entry);
+    bySession.set(entry.frame.sessionId, list);
+  }
+  const flightBySession = new Map;
+  for (const f of input.inFlight) {
+    const list = flightBySession.get(f.sessionId) ?? [];
+    list.push(f);
+    flightBySession.set(f.sessionId, list);
+  }
+  const send = [];
+  const waiting = new Map;
+  for (const [sessionId, list] of bySession) {
+    list.sort((a, b) => compareKey(keyOf(a), keyOf(b)));
+    const flying = flightBySession.get(sessionId) ?? [];
+    const keys = [...list.map(keyOf), ...flying];
+    const newerExists = (e) => {
+      const k = keyOf(e);
+      return keys.some((o) => compareKey(o, k) > 0);
+    };
+    const kept = [];
+    for (const e of list) {
+      if (e.held && newerExists(e)) {
+        drop.push({ entry: e, reason: "superseded" });
+        continue;
+      }
+      if (!isImportant(e.frame) && newerExists(e)) {
+        drop.push({ entry: e, reason: "merged" });
+        continue;
+      }
+      kept.push(e);
+    }
+    const plain = kept.filter((e) => !e.held).length;
+    const next = kept[0];
+    const go = next !== undefined && !(next.held && !input.retryAllowed) && !(flying.length > 0 && (flying.some((f) => f.important) || !isImportant(next.frame)));
+    if (go)
+      send.push(next);
+    const left = plain - (go && !next.held ? 1 : 0);
+    if (left > 0)
+      waiting.set(sessionId, left);
+  }
+  send.sort((a, b) => Number(isImportant(b.frame)) - Number(isImportant(a.frame)) || a.writtenAt - b.writtenAt);
+  return { send, drop, waiting };
+}
+var SAMPLE_CAP = 2000;
+function freshStats() {
+  return { seen: 0, sent: 0, failed: 0, merged: 0, dropped: {}, waits: [], uploads: [] };
+}
+function pct(xs, p) {
+  if (xs.length === 0)
+    return;
+  const s = [...xs].sort((a, b) => a - b);
+  return s[Math.min(s.length - 1, Math.floor(p * (s.length - 1) + 0.5))];
+}
+function createCourier(deps = {}) {
+  const paths = outboxPaths(deps);
+  const clock = deps.now ?? Date.now;
+  const loadConfig = deps.loadConfig ?? (async () => {
+    try {
+      return parseConfig(await readFile12(paths.config, "utf8"));
+    } catch {
+      return null;
+    }
+  });
+  const retryAllowed = deps.retryAllowed ?? (() => true);
+  const noteRetry = deps.noteRetry ?? (() => {});
+  const timeoutMs = deps.timeoutMs ?? COURIER_POST_TIMEOUT_MS;
+  const statsEveryMs = deps.statsEveryMs ?? OUTBOX_STATS_EVERY_MS;
+  const trace = deps.trace ?? ((event) => traceSession(event, paths.trace));
+  const cache = new Map;
+  const inFlight = new Map;
+  let waiting = new Map;
+  let heldCount = 0;
+  const work = new Set;
+  let scanning = null;
+  let rescan = false;
+  let scheduled = false;
+  let stopped = false;
+  let watcher = null;
+  let stats = freshStats();
+  let statsSince = clock();
+  const track = (p) => {
+    work.add(p);
+    p.finally(() => work.delete(p)).catch(() => {});
+    return p;
+  };
+  const schedule = () => {
+    if (scheduled || stopped)
+      return;
+    scheduled = true;
+    setImmediate(() => {
+      scheduled = false;
+      scan();
+    });
+  };
+  const ensureWatching = () => {
+    if (stopped || deps.watch === false || watcher)
+      return;
+    try {
+      watcher = watch2(paths.outboxDir, () => schedule());
+      const drop = () => {
+        try {
+          watcher?.close();
+        } catch {}
+        watcher = null;
+      };
+      watcher.on("error", drop);
+      watcher.on("close", () => {
+        watcher = null;
+      });
+    } catch {
+      watcher = null;
+    }
+  };
+  const unlinkQuiet = (name) => unlink6(`${paths.outboxDir}/${name}`).catch(() => {});
+  async function scanOnce() {
+    let names;
+    try {
+      names = await readdir12(paths.outboxDir);
+    } catch {
+      await mkdir3(paths.outboxDir, { recursive: true, mode: 448 }).catch(() => {});
+      ensureWatching();
+      return;
+    }
+    const now = clock();
+    const present = new Set(names);
+    for (const name of [...cache.keys()])
+      if (!present.has(name))
+        cache.delete(name);
+    const entries = [];
+    for (const name of names) {
+      const tmp = OUTBOX_TMP_NAME.exec(name);
+      if (tmp) {
+        if (now - Number(tmp[1]) > OUTBOX_TMP_MAX_MS)
+          await unlinkQuiet(name);
+        continue;
+      }
+      if (inFlight.has(name))
+        continue;
+      let entry = cache.get(name);
+      if (!entry) {
+        const parsed = parseOutboxName(name);
+        if (!parsed)
+          continue;
+        let frame = null;
+        try {
+          frame = parseOutboxFrame(await readFile12(`${paths.outboxDir}/${name}`, "utf8"));
+        } catch {
+          continue;
+        }
+        entry = { name, writtenAt: parsed.writtenAt, held: parsed.held, frame };
+        if (frame)
+          cache.set(name, entry);
+        if (frame && !parsed.held)
+          stats.seen++;
+      }
+      entries.push(entry);
+    }
+    const config = await loadConfig();
+    const plan = planOutbox({
+      entries,
+      inFlight: [...inFlight.values()],
+      pairingId: config?.pairingId ?? null,
+      now,
+      retryAllowed: retryAllowed(now)
+    });
+    for (const { entry, reason } of plan.drop) {
+      await unlinkQuiet(entry.name);
+      cache.delete(entry.name);
+      if (reason === "merged")
+        stats.merged++;
+      else
+        stats.dropped[reason] = (stats.dropped[reason] ?? 0) + 1;
+      const f = entry.frame;
+      if (f && f.op !== "done" && f.op !== "end" && reason !== "unpaired") {
+        await markUpdatePendingAt(paths.sessionsDir, f.sessionId, typeof f.body.blob === "string" ? f.body.blob : undefined);
+      }
+    }
+    waiting = plan.waiting;
+    const dropped = new Set(plan.drop.map((d) => d.entry.name));
+    heldCount = entries.filter((e) => e.held && e.frame && !dropped.has(e.name)).length;
+    if (config && !stopped)
+      for (const entry of plan.send)
+        startSend(entry, config);
+    maybeEmitStats(now);
+  }
+  function startSend(entry, config) {
+    const frame = entry.frame;
+    const flight = {
+      name: entry.name,
+      sessionId: frame.sessionId,
+      ts: frame.body.ts,
+      writtenAt: entry.writtenAt,
+      important: frame.op !== "update" || frame.prio === 1
+    };
+    inFlight.set(entry.name, flight);
+    track((async () => {
+      const startedAt = clock();
+      const queuedMs = Math.max(0, startedAt - entry.writtenAt);
+      const result = await deliverHookFrame(config, {
+        sessionId: frame.sessionId,
+        op: frame.op,
+        body: frame.body,
+        agent: frame.agent,
+        event: frame.event,
+        version: frame.version
+      }, { timeoutMs, by: "courier", queuedMs }, deps);
+      const delivered = result.outcome === "delivered" || result.outcome === "free";
+      if (stats.waits.length < SAMPLE_CAP && !entry.held)
+        stats.waits.push(queuedMs);
+      if (stats.uploads.length < SAMPLE_CAP && result.outcome !== "free")
+        stats.uploads.push(result.ms);
+      if (delivered)
+        stats.sent++;
+      else
+        stats.failed++;
+      if (result.outcome === "teardown") {
+        await dropAll();
+      } else if (frame.op === "end" && !delivered && result.retryable) {
+        noteRetry(false, clock());
+        if (!entry.held) {
+          const heldName = entry.name.replace(/\.json$/, ".held.json");
+          await rename3(`${paths.outboxDir}/${entry.name}`, `${paths.outboxDir}/${heldName}`).catch(() => unlinkQuiet(entry.name));
+        }
+      } else {
+        if (entry.held && delivered)
+          noteRetry(true, clock());
+        await unlinkQuiet(entry.name);
+      }
+      cache.delete(entry.name);
+      inFlight.delete(entry.name);
+      schedule();
+    })().catch(() => {
+      inFlight.delete(entry.name);
+    }));
+  }
+  async function readFallbacks() {
+    const counts = {};
+    let raw = "";
+    try {
+      raw = await readFile12(paths.fallbacks, "utf8");
+      await unlink6(paths.fallbacks);
+    } catch {
+      return counts;
+    }
+    for (const line of raw.split(`
+`)) {
+      const reason = line.trim();
+      if (reason.length > 0)
+        counts[reason] = (counts[reason] ?? 0) + 1;
+    }
+    return counts;
+  }
+  function maybeEmitStats(now, force = false) {
+    if (!force && now - statsSince < statsEveryMs)
+      return;
+    const s = stats;
+    const since = statsSince;
+    stats = freshStats();
+    statsSince = now;
+    track((async () => {
+      const fallbacks = await readFallbacks();
+      const traffic = s.seen + s.sent + s.failed + s.merged + Object.keys(s.dropped).length + Object.keys(fallbacks).length;
+      if (traffic === 0)
+        return;
+      trace({
+        event: "outbox-stats",
+        windowMs: now - since,
+        written: s.seen,
+        sent: s.sent,
+        merged: s.merged,
+        failed: s.failed,
+        dropped: s.dropped,
+        waitP50: pct(s.waits, 0.5),
+        waitP90: pct(s.waits, 0.9),
+        waitMax: s.waits.length > 0 ? Math.max(...s.waits) : undefined,
+        uploadP50: pct(s.uploads, 0.5),
+        uploadP90: pct(s.uploads, 0.9),
+        fallbacks
+      });
+    })());
+  }
+  async function scan() {
+    if (stopped)
+      return;
+    if (scanning) {
+      rescan = true;
+      return scanning;
+    }
+    scanning = track((async () => {
+      try {
+        do {
+          rescan = false;
+          await scanOnce().catch(() => {});
+        } while (rescan && !stopped);
+      } finally {
+        scanning = null;
+      }
+    })());
+    return scanning;
+  }
+  async function dropAll() {
+    let names = [];
+    try {
+      names = await readdir12(paths.outboxDir);
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      if (!parseOutboxName(name))
+        continue;
+      await unlinkQuiet(name);
+      cache.delete(name);
+    }
+    waiting = new Map;
+    heldCount = 0;
+  }
+  return {
+    async start() {
+      await mkdir3(paths.outboxDir, { recursive: true, mode: 448 }).catch(() => {});
+      ensureWatching();
+      await scan();
+    },
+    scan,
+    ensureWatching,
+    owns(sessionId) {
+      if ((waiting.get(sessionId) ?? 0) > 0)
+        return true;
+      for (const f of inFlight.values())
+        if (f.sessionId === sessionId)
+          return true;
+      return false;
+    },
+    pending() {
+      let n = inFlight.size + heldCount;
+      for (const c of waiting.values())
+        n += c;
+      return n;
+    },
+    dropAll,
+    async idle() {
+      while (work.size > 0 || scheduled) {
+        await Promise.allSettled([...work]);
+        if (scheduled)
+          await new Promise((r) => setImmediate(r));
+      }
+    },
+    stop() {
+      if (stopped)
+        return;
+      maybeEmitStats(clock(), true);
+      stopped = true;
+      try {
+        watcher?.close();
+      } catch {}
+      watcher = null;
+    }
+  };
+}
 // src/entries/cc-watchdog.ts
 var POLL_MS = 5000;
 var PAIRING_TTL_MS = 600000;
@@ -10668,7 +11293,7 @@ function resetDoneAttemptMemory() {
 }
 async function readRecordAt(path) {
   try {
-    return JSON.parse(await readFile11(path, "utf8"));
+    return JSON.parse(await readFile13(path, "utf8"));
   } catch {
     return null;
   }
@@ -11634,13 +12259,13 @@ function machineName(config) {
 }
 async function readAllRecordEntries() {
   try {
-    const files = await readdir11(SESSIONS_DIR);
+    const files = await readdir13(SESSIONS_DIR);
     const out = [];
     for (const f of files) {
       if (!f.endsWith(".json"))
         continue;
       try {
-        out.push({ sessionId: basename8(f, ".json"), rec: JSON.parse(await readFile11(`${SESSIONS_DIR}/${f}`, "utf8")) });
+        out.push({ sessionId: basename8(f, ".json"), rec: JSON.parse(await readFile13(`${SESSIONS_DIR}/${f}`, "utf8")) });
       } catch {}
     }
     return out;
@@ -11756,7 +12381,7 @@ function provisionalsCoveredByReal(entries, adapters = allAdapters) {
 async function reconcileProvisionalsSweep(config, deps = {}) {
   const post = deps.post ?? ((body, detail) => postEvent(config, body, { detail }));
   const readEntries = deps.readEntries ?? readAllRecordEntries;
-  const deleteRecord = deps.deleteRecord ?? ((sessionId) => unlink6(`${SESSIONS_DIR}/${sessionId}.json`).catch(() => {}));
+  const deleteRecord = deps.deleteRecord ?? ((sessionId) => unlink7(`${SESSIONS_DIR}/${sessionId}.json`).catch(() => {}));
   const now = deps.now ?? Date.now;
   const entries = await readEntries();
   for (const sessionId of provisionalsCoveredByReal(entries, deps.adapters ?? allAdapters)) {
@@ -11798,7 +12423,7 @@ function devinDbMtimeMs() {
   let m = 0;
   for (const p of [db, `${db}-wal`]) {
     try {
-      m = Math.max(m, statSync4(p).mtimeMs);
+      m = Math.max(m, statSync5(p).mtimeMs);
     } catch {}
   }
   return m;
@@ -11976,7 +12601,7 @@ var CLAUDE_AWAITING_PROMPT_REAP_MS = 20000;
 var CLAUDE_IDLE_REAP_MAX_ATTEMPTS = 5;
 function transcriptMtimeMsDefault(path) {
   try {
-    return statSync4(path).mtimeMs;
+    return statSync5(path).mtimeMs;
   } catch {
     return;
   }
@@ -12026,7 +12651,7 @@ async function antigravitySettleTick(config, deps = {}) {
   const dir = deps.dir ?? SESSIONS_DIR;
   let files = [];
   try {
-    files = await readdir11(dir);
+    files = await readdir13(dir);
   } catch {
     return 0;
   }
@@ -12109,7 +12734,7 @@ async function correctIdleOnce(config, path, sessionId, record, now, deps) {
       const transcript = record.transcript;
       const active = deps.codexTurnActive ?? (async (_pid, path) => {
         const tail = await readSuffix(path, 8 * 1024);
-        return codexTurnActiveFromTail(tail, Date.now() - statSync4(path).mtimeMs);
+        return codexTurnActiveFromTail(tail, Date.now() - statSync5(path).mtimeMs);
       });
       try {
         if (await active(tuiPid, transcript))
@@ -12178,6 +12803,10 @@ function shouldPendingDoneCheck(record) {
     return false;
   return true;
 }
+var activeCourier;
+function courierOwns(sessionId) {
+  return activeCourier?.owns(sessionId) ?? false;
+}
 async function correctPendingDone(config, path, sessionId, record, now, deps = {}) {
   const post = deps.post ?? ((body, detail) => postEvent(config, body, { timeoutMs: PENDING_DONE_POST_TIMEOUT_MS, detail }));
   const writeRecord = deps.writeRecord ?? ((p, rec) => atomicWrite(p, JSON.stringify(rec), 384));
@@ -12193,6 +12822,8 @@ async function correctPendingDone(config, path, sessionId, record, now, deps = {
   try {
     if (!shouldPendingDoneCheck(record))
       return "uncorrected";
+    if ((deps.courierOwns ?? courierOwns)(sessionId))
+      return "pending";
     const age = now - record.ts;
     if (age >= 0 && age < PENDING_DONE_GRACE_MS)
       return "pending";
@@ -12289,6 +12920,8 @@ async function correctPendingUpdate(config, path, sessionId, record, now, deps =
   const reread = deps.readRecord ?? readRecordAt;
   try {
     if (!shouldPendingUpdateCheck(record) || !resendAllowed(now))
+      return "uncorrected";
+    if ((deps.courierOwns ?? courierOwns)(sessionId))
       return "uncorrected";
     if (await decisionHoldIsLive(sessionId, now, deps))
       return "uncorrected";
@@ -12392,7 +13025,7 @@ function isRetireEligible(record, now) {
 }
 async function retireDoneStale(config, path, sessionId, record, now, deps = {}) {
   const post = deps.post ?? ((body) => postEvent(config, body));
-  const deleteRecord = deps.deleteRecord ?? ((p) => unlink6(p).catch(() => {}));
+  const deleteRecord = deps.deleteRecord ?? ((p) => unlink7(p).catch(() => {}));
   const writeRecord = deps.writeRecord ?? ((p, rec) => atomicWrite(p, JSON.stringify(rec), 384));
   const alive = deps.pidAlive ?? pidAlive;
   const locateTuiPid = deps.locateTuiPid ?? locateCodexOwnedTui;
@@ -12626,7 +13259,7 @@ async function pruneStaleDecisionHolds(files, deps = {}) {
     return 0;
   const readHold = deps.readHold ?? (inert ? async () => null : (id) => readDecisionHoldAt(SESSIONS_DIR, id));
   const removeHold = deps.removeHold ?? (inert ? async () => {} : async (id) => {
-    await unlink6(`${SESSIONS_DIR}/${decisionHoldFileName(id)}`).catch(() => {});
+    await unlink7(`${SESSIONS_DIR}/${decisionHoldFileName(id)}`).catch(() => {});
   });
   const isAlive = deps.isAlive ?? pidAlive;
   let removed = 0;
@@ -12668,7 +13301,7 @@ var waitingBeatAt;
 async function sweep(config, deps = {}) {
   let files;
   try {
-    files = await readdir11(SESSIONS_DIR);
+    files = await readdir13(SESSIONS_DIR);
   } catch {
     return { revoked: false, remaining: 0, delivered: false };
   }
@@ -12686,7 +13319,7 @@ async function sweep(config, deps = {}) {
     const sessionId = basename8(file, ".json");
     let record = null;
     try {
-      record = JSON.parse(await readFile11(path, "utf8"));
+      record = JSON.parse(await readFile13(path, "utf8"));
     } catch {
       record = null;
     }
@@ -12865,7 +13498,7 @@ async function sweep(config, deps = {}) {
     heartbeatAt.delete(sessionId);
     clearDoneAttempts(sessionId);
     try {
-      await unlink6(path);
+      await unlink7(path);
     } catch {}
     await forgetDevinGrants(path);
   }
@@ -13106,9 +13739,9 @@ function pendingPairingExpired(pending, now, fallbackDeadline) {
 }
 async function removePendingConfig() {
   try {
-    await unlink6(`${CC_DIR}/config.json`);
+    await unlink7(`${CC_DIR}/config.json`);
   } catch {}
-  await unlink6(`${CC_DIR}/${PAIR_HTML_FILE}`).catch(() => {});
+  await unlink7(`${CC_DIR}/${PAIR_HTML_FILE}`).catch(() => {});
 }
 async function selfHealPairing(pending) {
   let result;
@@ -13145,6 +13778,11 @@ async function run() {
     }
   });
   activeLanListener = lan;
+  const courier = createCourier({ retryAllowed: resendAllowed, noteRetry: (delivered, now) => {
+    noteResend(delivered, now);
+  } });
+  activeCourier = courier;
+  await courier.start();
   const stopLan = () => {
     try {
       lan.stop();
@@ -13153,6 +13791,7 @@ async function run() {
   const shutdown = () => {
     bridges.shutdown();
     stopLan();
+    courier.stop();
   };
   activeLanShutdown = stopLan;
   let tickConfig = null;
@@ -13183,6 +13822,8 @@ async function run() {
         return;
       const config = await loadConfig();
       tickConfig = config;
+      courier.ensureWatching();
+      await courier.scan();
       await bridges.sync(config);
       setCodexBridgeDown(bridges.daemonDown);
       lan.sync(lanConfigFor(config));
@@ -13199,6 +13840,7 @@ async function run() {
       presenceGone = false;
       if (strikes === "teardown") {
         await removeRevokedConfig();
+        await courier.dropAll();
         return;
       }
       if (strikes === "retry" || result.revoked) {
@@ -13226,9 +13868,10 @@ async function run() {
         continue;
       }
       const nowMs = Date.now();
-      if (remaining > 0)
+      const outboxPending = courier.pending();
+      if (remaining > 0 || outboxPending > 0)
         lastActiveMs = nowMs;
-      if (remaining === 0) {
+      if (remaining === 0 && outboxPending === 0) {
         if (!config)
           return;
         if (nowMs - lastActiveMs >= IDLE_GRACE_MS) {
@@ -13247,6 +13890,7 @@ async function run() {
     activeCodexInterrupt = undefined;
     activeLanShutdown = undefined;
     activeLanListener = undefined;
+    activeCourier = undefined;
     releaseSingleInstance();
     await presenceStopped;
   }
@@ -13327,6 +13971,7 @@ export {
   correctPlanPickerVerification,
   correctResolvedPlanPicker,
   correlateCodexTuiPid,
+  courierOwns,
   createBridgeSupervisor,
   decisionHoldIsLive,
   devinTurnRejected,
