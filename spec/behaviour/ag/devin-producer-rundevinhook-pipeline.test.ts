@@ -69,9 +69,18 @@ spec("BS-AG-240", "Devin's own title and model come from sessions.db, never on t
   expect(await sb.phone.open(sb.relay.events()[3].blob)).toMatchObject({ title: "fix the login bug", model: "m2" });
 });
 
-// BS-AG-241 is held back: with DEVIN_PROJECT_DIR="" the prompt frame pins label "session" (folderIdentity,
-// first-seen wins), so the later frame keeps "session", not "repo" — the case contradicts AG-301's own pin
-// rule. Handed to the coordinator.
+spec("BS-AG-241", "an empty DEVIN_PROJECT_DIR pins label \"session\" on the prompt; sessions.db's folder never moves it", { env: { ...S0.env, DEVIN_PROJECT_DIR: "" } }, async (sb) => {
+  sessionsDb(sb, [[ID, "Fix login bug", "m1", "/w/repo"]]);
+  await sb.run("devin-status", { stdin: prompt });
+  ageRecord(sb);
+  await sb.run("devin-status", { stdin: tool });
+
+  const [first, second] = sb.relay.events();
+  expect(await sb.phone.open(first.blob)).toMatchObject({ label: "session" });
+  // sessions.db was read for this frame (its title arrived), yet the first-seen folder stays (AG-301).
+  expect(await sb.phone.open(second.blob)).toMatchObject({ label: "session", title: "Fix login bug" });
+  expect(sb.file(`sessions/${ID}.json`).json<any>().label).toBe("session");
+});
 
 spec("BS-AG-246", "the envelope ts never goes at or below the record's lastEnvTs, and the record keeps the new one", S0, async (sb) => {
   const ahead = Date.now() + 60_000;
@@ -88,7 +97,7 @@ spec("BS-AG-247", "the row's owner is the nearest ancestor whose executable is d
   // Outermost first: the devin agent server, then a process that only names devin in an argument.
   const r = await sb.run("devin-status", { stdin: prompt, parentArgv: ["/Users/me/.local/bin/devin acp", "vim /Users/me/.local/bin/devin"] });
   expect(r.exitCode).toBe(0);
-  expect(sb.file(`sessions/${ID}.json`).json<any>().pid).toBe(r.pid);
+  expect(sb.file(`sessions/${ID}.json`).json<any>().pid).toBe(r.parentPids[0]);
 
   await sb.run("devin-status", { stdin: { ...prompt, session_id: "no-devin" }, parentArgv: "/bin/sh" });
   expect(sb.file("sessions/no-devin.json").json<any>().pid).toBe(1);
