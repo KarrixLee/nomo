@@ -11,7 +11,7 @@ import {
   OUTBOX_FRAME_MAX_BYTES, outboxPaths, outboxStatus, parseOutboxFrame, parseOutboxName, sendHookFrame, writeOutboxFrame,
 } from "./outbox";
 import type { HookFrame, OutboxEnv, OutboxFrame } from "./outbox";
-import { Config, PLUGIN_VERSION, SessionRecord } from "./shared";
+import { Config, PLUGIN_VERSION, removeRevokedConfig, SessionRecord } from "./shared";
 
 const CONFIG: Config = { url: "https://relay.test", pairingId: "pair-1", pcSecret: "secret-1", e2eKey: new Uint8Array(32).fill(3) };
 const SID = "11111111-2222-4333-8444-555555555555";
@@ -73,7 +73,7 @@ describe("deliverHookFrame — the hook's bookkeeping, shared by the direct path
 
   test("404 then 404: one strike, then the local pairing is torn down", async () => {
     const r = await rig(async () => new Response("{}", { status: 404 }));
-    await writeFile(r.paths.config, JSON.stringify({ any: "config" }));
+    await writeFile(r.paths.config, JSON.stringify({ pairingId: CONFIG.pairingId }));
     expect((await deliverHookFrame(CONFIG, frameOf(envelope("update")), { timeoutMs: 2000, by: "courier" }, r.env)).outcome).toBe("gone");
     expect(JSON.parse(await readFile(r.paths.goneStrikes, "utf8"))).toEqual({ pairingId: CONFIG.pairingId, n: 1 });
     expect(await r.exists(r.paths.config)).toBe(true);
@@ -195,7 +195,7 @@ describe("deliverHookFrame — the hook's bookkeeping, shared by the direct path
       for (const agent of ["cursor", "devin", "antigravity", "claude"] as const) {
         const r = await rig(async () => new Response("{}", { status: 404 }));
         await writeFile(r.paths.goneStrikes, STRIKE_1);
-        await writeFile(r.paths.config, "{}");
+        await writeFile(r.paths.config, JSON.stringify({ pairingId: CONFIG.pairingId }));
         expect(await sendHookFrame(CONFIG, envelope("update"), { agent, event: "x" }, r.env)).toBe("teardown");
         expect(await r.exists(r.paths.config)).toBe(false); // the teardown itself still happens
       }
@@ -252,6 +252,32 @@ describe("gone strikes never outlive their pairing (NOM-241)", () => {
     await writeFile(r.paths.goneStrikes, "1");
     expect((await deliver(r, CONFIG_B)).outcome).toBe("gone");
     expect(await r.exists(r.paths.config)).toBe(true);
+  });
+
+  test("strike 2 for pairing A arriving after pairing B's config was written → B's config survives", async () => {
+    const r = await rig(gone);
+    await repair(r, CONFIG);
+    expect((await deliver(r, CONFIG)).outcome).toBe("gone"); // A: strike 1
+    await repair(r, CONFIG_B); // the re-pair lands before A's next answer (strike file not yet cleared)
+    await writeFile(r.paths.freeMode, String(Date.now() - 20 * 60_000)); // B's tier marker (expired, so sends still go)
+    expect((await deliver(r, CONFIG)).outcome).toBe("gone"); // A's strike 2: no teardown of B
+    expect(JSON.parse(await readFile(r.paths.config, "utf8")).pairingId).toBe("pair-2");
+    expect(await r.exists(r.paths.freeMode)).toBe(true);
+    expect((await readdir(r.dir)).filter((n) => n.endsWith(".tmp"))).toEqual([]); // the claimed copy is gone
+  });
+
+  test("removeRevokedConfig deletes only the named pairing's config and file set", async () => {
+    const r = await rig();
+    await repair(r, CONFIG_B);
+    for (const f of [r.paths.lastSend, r.paths.goneStrikes, r.paths.freeMode]) await writeFile(f, String(Date.now()));
+    const args = [r.paths.config, r.paths.lastSend, r.paths.goneStrikes, r.paths.freeMode] as const;
+    expect(await removeRevokedConfig(CONFIG.pairingId, ...args)).toBe(false); // not A's config: untouched
+    for (const f of [r.paths.config, r.paths.lastSend, r.paths.goneStrikes, r.paths.freeMode]) expect(await r.exists(f)).toBe(true);
+    expect((await stat(r.paths.config)).mode & 0o777).toBe(0o644 & ~process.umask()); // restored, same file
+    expect(await removeRevokedConfig(CONFIG_B.pairingId, ...args)).toBe(true);
+    for (const f of [r.paths.config, r.paths.lastSend, r.paths.goneStrikes, r.paths.freeMode]) expect(await r.exists(f)).toBe(false);
+    expect(await removeRevokedConfig(CONFIG_B.pairingId, ...args)).toBe(false); // nothing left to remove
+    expect((await readdir(r.dir)).filter((n) => n.endsWith(".tmp"))).toEqual([]);
   });
 
   test("the strike file is 0600 and names its pairing", async () => {

@@ -475,8 +475,8 @@ export async function deliverHookFrame(
       // the credential-bearing config; the watchdog counts against the SAME shared streak. The strike
       // is for the pairing this frame was SENT with, so a late answer can never count toward the next one.
       const strikes = await recordGoneStrike(config.pairingId, paths.goneStrikes);
-      if (strikes >= GONE_STRIKE_LIMIT) {
-        await removeRevokedConfig(paths.config, paths.lastSend, paths.goneStrikes, paths.freeMode);
+      // The teardown removes only THIS pairing: one re-paired in between survives, and the frame is just gone.
+      if (strikes >= GONE_STRIKE_LIMIT && await removeRevokedConfig(config.pairingId, paths.config, paths.lastSend, paths.goneStrikes, paths.freeMode)) {
         if (opts.stderr ?? (opts.by === "hook")) {
           process.stderr.write(`[nomo-cc] pairing gone server-side (HTTP ${res.status}) — removed local pairing; re-pair with \`nomo-cc pair\` to reconnect\n`);
         }

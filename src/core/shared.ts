@@ -10,7 +10,7 @@
 // and node >= 18 — no `Bun.*` APIs. File IO goes through node:fs/promises; base64 decode goes
 // through the portable crypto.ts helpers. Task 2.3 bundles these .ts files to a single .mjs.
 
-import { access, chmod, open, readdir, readFile, rename, stat, mkdir, unlink, writeFile } from "node:fs/promises";
+import { access, chmod, link, open, readdir, readFile, rename, stat, mkdir, unlink, writeFile } from "node:fs/promises";
 import { appendFileSync, existsSync, readFileSync, statSync, truncateSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -2567,17 +2567,43 @@ export async function atomicWrite(path: string, data: string, mode?: number): Pr
  *  marker, the gone-strike counter AND the free-mode marker, mirroring `unpair`, so /status stops reporting "paired" the
  *  moment the phone forgets this machine. Shared by the hook (its 2-strike gone path) and the watchdog
  *  (its revoke sweep) so the teardown stays identical. Paths are injectable so tests can point at a
- *  temp HOME; the defaults are the live locations. Tolerates already-gone files (ENOENT). */
+ *  temp HOME; the defaults are the live locations. Tolerates already-gone files (ENOENT).
+ *
+ *  ONLY THE REVOKED PAIRING (NOM-241): `pairingId` is the pairing whose requests collected the strikes.
+ *  A re-pair that landed in between (a new config.json) must survive, so nothing is deleted unless the
+ *  config on disk is still that pairing's. The check can't delete a config written after it: the config
+ *  is first CLAIMED with one atomic rename to a private temp name, and only that claimed copy is read and
+ *  judged. A match is deleted with its file set; anything else is put back with link(), which never
+ *  overwrites, so a config written meanwhile wins (it would have replaced the claimed one anyway). The
+ *  residual: while a non-matching config is claimed (microseconds, only in this race) config.json is
+ *  absent and a hook starting right then skips one event as unpaired. Also tolerated: the next pairing's
+ *  free-mode marker (written just BEFORE its config) can be cleared by a teardown of the old config,
+ *  which fails open to Pro until presence re-marks it within a minute. Returns true iff it tore down. */
 export async function removeRevokedConfig(
+  pairingId: string,
   configPath = LIVE_STATE.config,
   lastSendPath = LAST_SEND_PATH,
   goneStrikesPath = GONE_STRIKES_PATH,
   freeModePath = freeModePathBeside(configPath),
-): Promise<void> {
-  await unlink(configPath).catch(() => {});
+): Promise<boolean> {
+  const claimed = `${configPath}.${process.pid}.${atomicWriteSeq++}.tmp`; // `.tmp`: every reader skips it
+  try {
+    await rename(configPath, claimed);
+  } catch {
+    return false; // no config: already torn down or unpaired — and a pending pairing's files are not ours
+  }
+  let owner: unknown;
+  try { owner = (JSON.parse(await readFile(claimed, "utf8")) as { pairingId?: unknown } | null)?.pairingId; } catch { /* unreadable */ }
+  if (owner !== pairingId) {
+    await link(claimed, configPath).catch(() => {}); // EEXIST: a newer config is already in place
+    await unlink(claimed).catch(() => {});
+    return false;
+  }
+  await unlink(claimed).catch(() => {});
   await unlink(lastSendPath).catch(() => {});
   await unlink(goneStrikesPath).catch(() => {});
   await clearFreeMode(freeModePath); // the tier belonged to the gone pairing
+  return true;
 }
 
 // --- Shared consecutive-gone strike counter -------------------------------------------------

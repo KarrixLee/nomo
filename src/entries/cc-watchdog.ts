@@ -4133,7 +4133,7 @@ async function sweep(config: Config | null, deps: SweepDeps = {}): Promise<Sweep
  *  whether to tear the local pairing down NOW. Mirrors the hook's guard exactly — same counter file,
  *  same GONE_STRIKE_LIMIT — so a single transient gone from the watchdog behaves like a transient
  *  failure (retry next cycle, no teardown) and only a genuine revoke, which 404s every POST, reaches
- *  the limit. Returns true iff the caller should call removeRevokedConfig and exit. Exported so the
+ *  the limit. Returns true iff the caller should call removeRevokedConfig (and exit if it tore down). Exported so the
  *  strike-gate decision is unit-testable without driving the whole run() loop. Path injectable for
  *  tests. */
 export async function goneStrikeShouldTeardown(pairingId: string, goneStrikesPath?: string): Promise<boolean> {
@@ -4772,16 +4772,16 @@ async function run(): Promise<void> {
       const goneFor = result.revoked && config ? config.pairingId : presenceGoneFor;
       const strikes = await settleGoneStrikes(goneFor, !result.revoked && result.delivered);
       presenceGoneFor = null;
-      if (strikes === "teardown") {
+      if (strikes === "teardown" && goneFor !== null && await removeRevokedConfig(goneFor)) {
         // Confirmed gone: tear the stale config down so /status stops claiming "paired", then quit —
         // the next hook (if any) starts a fresh, unpaired-inert cycle. Frames sealed for the gone
-        // pairing can never be delivered, so the outbox goes with it.
-        await removeRevokedConfig();
+        // pairing can never be delivered, so the outbox goes with it. removeRevokedConfig declines when
+        // the config on disk is no longer the gone pairing (a re-pair landed in between): keep running.
         await courier.dropAll();
         return;
       }
-      if (strikes === "retry" || result.revoked) { // (a revoked sweep is always a strike; this narrows its type)
-        // First strike → treat as transient: retry next cycle instead of tearing down.
+      if (strikes !== "ok" || result.revoked) { // (a revoked sweep is always a strike; this narrows its type)
+        // First strike (or a teardown a re-pair overtook) → retry next cycle against the current config.
         await new Promise((r) => setTimeout(r, POLL_MS));
         continue;
       }

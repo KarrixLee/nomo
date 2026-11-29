@@ -1835,9 +1835,9 @@ describe("watchdog gone-strike gate (shared 2-strike teardown, not single-strike
     const { path, cleanup } = await tmpStrikes();
     const dir = join(path, "..");
     try {
-      await writeFile(join(dir, "config.json"), "{}");
+      await writeFile(join(dir, "config.json"), JSON.stringify({ pairingId: "p" }));
       await markFreeMode(join(dir, "free-mode"));
-      await removeRevokedConfig(join(dir, "config.json"), join(dir, "last-send"), path);
+      expect(await removeRevokedConfig("p", join(dir, "config.json"), join(dir, "last-send"), path)).toBe(true);
       expect(await exists(join(dir, "config.json"))).toBe(false);
       expect(await exists(join(dir, "free-mode"))).toBe(false);
     } finally {
