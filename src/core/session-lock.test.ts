@@ -1,11 +1,11 @@
 // core/session-lock.ts against a temp lock folder. Two couriers are two createSessionLocks in this one
 // process (each has its own token), which is exactly how two processes look to each other on disk.
 
-import { chmod, mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
-import { createSessionLocks, LOCK_STALE_MS, sessionLockPath } from "./session-lock";
+import { breakLock, createSessionLocks, LOCK_STALE_MS, sessionLockPath } from "./session-lock";
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -50,5 +50,48 @@ describe("session locks", () => {
     expect(await a.acquire("T")).toBe(true);
     await a.release("S");
     expect(r.traces.filter((t) => t.event === "outbox-lock-unavailable")).toHaveLength(1);
+  });
+
+  test("after a takeover the old owner has lost the lock: its refresh says so and never touches the new lock", async () => {
+    const r = await rig();
+    const a = r.make(), b = r.make();
+    expect(await a.acquire("S")).toBe(true);
+    await r.age("S", LOCK_STALE_MS + 1000); // a wedged
+    expect(await b.acquire("S")).toBe(true); // b takes over
+    await r.age("S", 5000);
+    expect(await a.acquire("S")).toBe(false); // a's refresh finds b's token: a stands off
+    expect(a.heldByOther("S")).toBe(true);
+    await a.release("S");
+    expect(b.heldByOther("S")).toBe(false);
+    expect(await r.make().acquire("S")).toBe(false); // b's lock is still in place, unrefreshed by a
+  });
+
+  test("several couriers recovering the same dead lock at once: exactly one wins", async () => {
+    const r = await rig();
+    await mkdir(r.lockDir, { recursive: true });
+    for (let round = 0; round < 40; round++) {
+      await writeFile(sessionLockPath(r.lockDir, "S"), "999999 dead-token");
+      const couriers = Array.from({ length: 6 }, () => r.make());
+      const won = await Promise.all(couriers.map((c) => c.acquire("S")));
+      expect(won.filter(Boolean)).toHaveLength(1);
+      for (const c of couriers) await c.release("S");
+    }
+    expect((await readdir(r.lockDir)).filter((n) => !n.endsWith(".lock"))).toEqual([]);
+  });
+
+  test("a slow recoverer breaking a lock it judged dead never removes the lock another courier recovered first", async () => {
+    const r = await rig();
+    await mkdir(r.lockDir, { recursive: true });
+    const path = sessionLockPath(r.lockDir, "S");
+    await writeFile(path, "999999 dead-token");
+    const fast = r.make();
+    expect(await fast.acquire("S")).toBe(true); // recovered it
+    const fastText = await readFile(path, "utf8");
+    await breakLock(path, "999999 dead-token", "slow"); // the slow one acts on its old judgment
+    expect(await readFile(path, "utf8")).toBe(fastText);
+    expect(await r.make().acquire("S")).toBe(false);
+    expect(await readdir(r.lockDir)).toEqual([path.split("/").at(-1)!]);
+    await breakLock(path, fastText.replace(/\d+/, "1"), "slow"); // any text but the live one: still put back
+    expect(await readFile(path, "utf8")).toBe(fastText);
   });
 });
