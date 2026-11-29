@@ -11,7 +11,8 @@
 //      waiting or on its way (each frame carries the whole session state, so the newest says it all);
 //   3. one at a time — at most one frame per session on its way;
 //   4. the one exception: an IMPORTANT frame (prio 1, start, done, end) does not wait behind a prio-0
-//      update already on its way. Safe: it is newer, and the relay drops the older one if it lands late;
+//      update already on its way. Safe: it is newer, and the relay drops the older one if it lands late —
+//      except after a blob-less end (the relay's hard delete), which therefore always waits;
 //   5. nothing ever overtakes an important frame on its way (the relay could drop it as older, and the
 //      buzz or the finish would be lost).
 //  Across sessions every session has its own line; sessions whose next frame is important start first.
@@ -148,9 +149,12 @@ export function planOutbox(input: {
     const plain = kept.filter((e) => !e.held).length;
     const next = kept[0];
     // Rule 5: nothing overtakes an important frame on its way. Rule 4: an important frame does not wait
-    // behind a plain one on its way. A held end waits for the back-off clock.
+    // behind a plain one on its way — EXCEPT a blob-less end: that is the relay's hard delete, and a plain
+    // frame landing after it would find no row, look fresh, and recreate it. A held end waits for the
+    // back-off clock.
+    const hardEnd = next !== undefined && next.frame!.op === "end" && typeof next.frame!.body.blob !== "string";
     const go = next !== undefined && !(next.held && !input.retryAllowed)
-      && !(flying.length > 0 && (flying.some((f) => f.important) || !isImportant(next.frame!)));
+      && !(flying.length > 0 && (hardEnd || flying.some((f) => f.important) || !isImportant(next.frame!)));
     if (go) send.push(next);
     const left = plain - (go && !next.held ? 1 : 0);
     if (left > 0) waiting.set(sessionId, left);

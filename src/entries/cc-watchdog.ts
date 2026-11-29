@@ -3940,7 +3940,8 @@ async function sweep(config: Config | null, deps: SweepDeps = {}): Promise<Sweep
       // Idle-done RETIRE next: any terminal row whose last REAL event is >1 h old gets a blob-less
       // op:end. Codex retains only an invisible real-TUI owner marker, preventing discoverLive from
       // undoing the retirement; other rows delete normally. Working / needsAttention never qualify.
-      if (config && record && !pendingDoneHandled) {
+      // Same no-resurrection rule as the reap below: a retire is a blob-less end too.
+      if (config && record && !pendingDoneHandled && !courierOwns(sessionId)) {
         const retire = await retireDoneStale(config, path, sessionId, record, now);
         if (retire === "revoked") return { revoked: true };
         if (retire !== "skip") {
@@ -4062,6 +4063,15 @@ async function sweep(config: Config | null, deps: SweepDeps = {}): Promise<Sweep
           }
         }
       }
+      continue;
+    }
+    // NO RESURRECTION (NOM-220 review): the reap's and the stale path's blob-less end is the relay's HARD
+    // DELETE. While the courier still has a frame of this session waiting or on its way, that frame would
+    // land after the delete, find no row, and recreate it as a phantom nobody reaps. So the hard end waits:
+    // the courier finishes (or gives up on) its frames within its 5 s budget each, and the next sweep ends
+    // the session behind them. The agent is dead, so no new frame of this session can appear meanwhile.
+    if ((verdict === "end" || verdict === "stale") && config && record && courierOwns(sessionId)) {
+      remaining++;
       continue;
     }
     if (verdict === "end" && config && record) {

@@ -46,24 +46,34 @@ function fakeRelay() {
   const stored = new Map<string, Stored>();
   const arrivals: Arrival[] = [];
   const accepted: Record<string, unknown>[] = [];
-  const mode = { delayMs: 0, status: 200, hangMs: 0 };
+  const done: Arrival[] = []; // in the order the relay finished applying them
+  const mode: { delayMs: number; status: number; hangMs: number; delayFor?: (body: Record<string, unknown>) => number } = { delayMs: 0, status: 200, hangMs: 0 };
   const server = Bun.serve({
     port: 0, hostname: "127.0.0.1", idleTimeout: 30,
     async fetch(req) {
+      // Only session events are modelled; presence/activity from a spawned watchdog just get a 200.
+      if (new URL(req.url).pathname !== "/v1/cc/event") return Response.json({ ok: true });
       const body = await req.json() as Record<string, unknown>;
-      arrivals.push({ at: Date.now(), body, headers: Object.fromEntries(req.headers) });
+      const arrival = { at: Date.now(), body, headers: Object.fromEntries(req.headers) };
+      arrivals.push(arrival);
       if (mode.hangMs > 0) await Bun.sleep(mode.hangMs);
-      if (mode.delayMs > 0) await Bun.sleep(mode.delayMs);
+      const delay = mode.delayFor ? mode.delayFor(body) : mode.delayMs;
+      if (delay > 0) await Bun.sleep(delay);
       if (mode.status !== 200) return new Response("{}", { status: mode.status });
       const sid = body.sessionId as string;
       if (!isStale(body as { ts: number; op: string }, stored.get(sid))) {
-        stored.set(sid, { lastTs: body.ts as number, op: body.op as string, prio: body.prio as number, blob: body.blob ?? stored.get(sid)?.blob });
+        // A blob-less end is the relay's HARD DELETE (server/src/cc.ts); a blob-bearing one is kept as
+        // terminal history. Anything accepted after a hard delete recreates the row — the resurrection
+        // the review found.
+        if (body.op === "end" && typeof body.blob !== "string") stored.delete(sid);
+        else stored.set(sid, { lastTs: body.ts as number, op: body.op as string, prio: body.prio as number, blob: body.blob ?? stored.get(sid)?.blob });
         accepted.push(body);
       }
+      done.push(arrival);
       return Response.json({ ok: true });
     },
   });
-  return { url: `http://127.0.0.1:${server.port}`, stored, arrivals, accepted, mode, stop: () => server.stop(true) };
+  return { url: `http://127.0.0.1:${server.port}`, stored, arrivals, accepted, done, mode, stop: () => server.stop(true) };
 }
 
 // ---- the sandbox ------------------------------------------------------------------------------
@@ -326,5 +336,98 @@ describe("hook outbox, end to end", () => {
     expect(r.ms).toBeGreaterThan(250); // waited on the relay: the direct path
     expect(await s.outboxFiles()).toEqual([]);
     expect(s.relay.arrivals.map((a) => a.body.op)).toEqual(["start", "update"]);
+  });
+
+  test("#2 /clear: the predecessor's end is queued BEHIND its waiting frames, even on the direct path", async () => {
+    const s = await sandbox({ courier: false, force: false }); // no helper confirmed → this hook goes direct
+    const oldId = "11111111-2222-4333-8444-555555555555";
+    const newId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    await writeFile(join(s.sessionsDir, `${oldId}.json`), JSON.stringify({
+      pid: process.pid, machine: "m", label: "api-status", ts: Date.now(), lastEvent: "needsAttention", op: "update", prio: 1, blob: "old-blob", pairingId: "pair-it",
+    }));
+    // The predecessor's last frame is still waiting for a courier (e.g. the helper just restarted).
+    await mkdir(join(s.ccDir, "outbox"), { recursive: true });
+    const waitingTs = Date.now() - 1000;
+    await writeFile(join(s.ccDir, "outbox", `${waitingTs}-1-0.json`), JSON.stringify({
+      v: 1, sessionId: oldId, op: "update", prio: 1, pairingId: "pair-it", agent: "claude", event: "PreToolUse", version: "2.5.4",
+      writtenAt: waitingTs, body: { v: 2, sessionId: oldId, op: "update", prio: 1, ts: waitingTs, blob: "old-blob" },
+    }));
+    const transcript = join(s.home, `${newId}.jsonl`);
+    await writeFile(transcript, JSON.stringify({ type: "ai-title", aiTitle: "After clear" }));
+    await s.hook({ session_id: newId, hook_event_name: "SessionStart", source: "clear", transcript_path: transcript });
+    expect(s.relay.arrivals.filter((a) => a.body.sessionId === oldId)).toEqual([]); // nothing went around the queue
+    // Now a courier drains: the waiting frame first, then the hard end — and the row stays deleted.
+    const courier = createCourier({ dir: s.ccDir });
+    cleanups.push(async () => { courier.stop(); await courier.idle(); });
+    await courier.start();
+    for (let i = 0; i < 200 && (await s.outboxFiles()).length > 0; i++) { await courier.scan(); await courier.idle(); await Bun.sleep(10); }
+    expect(s.relay.done.filter((a) => a.body.sessionId === oldId).map((a) => a.body.op)).toEqual(["update", "end"]);
+    expect(s.relay.stored.has(oldId)).toBe(false);
+  });
+});
+
+// ---- the real watchdog: its reap must never let a late courier frame resurrect a deleted row ------
+
+describe("the live watchdog (spawned): reap vs the courier", () => {
+  const WATCHDOG = join(import.meta.dir, "../entries/cc-watchdog.ts");
+
+  async function watchdogSandbox(frames: { prio: 0 | 1; ageMs: number }[]) {
+    const home = await mkdtemp(join(tmpdir(), "nomo-outbox-wd-"));
+    const ccDir = join(home, ".config", "cc-status");
+    const sessionsDir = join(ccDir, "sessions");
+    await mkdir(join(ccDir, "outbox"), { recursive: true, mode: 0o700 });
+    await mkdir(sessionsDir, { recursive: true });
+    const relay = fakeRelay();
+    // Frames crawl (2 s); the reap's hard end does not — so an end posted while a frame is still on its
+    // way is APPLIED FIRST and the frame then recreates the row, exactly as on a slow real network.
+    relay.mode.delayFor = (body) => (body.op === "end" ? 0 : 2000);
+    await writeFile(join(ccDir, "config.json"), JSON.stringify({ url: relay.url, pairingId: "pair-it", pcSecret: "secret-it", e2eKeyB64: b64url(KEY) }), { mode: 0o600 });
+    const now = Date.now();
+    // The agent is dead (pid 999999), so the very first sweep's verdict is "end".
+    await writeFile(join(sessionsDir, `${SID}.json`), JSON.stringify({
+      pid: 999_999, machine: "m", label: "l", ts: now, lastEvent: "needsAttention", op: "update", prio: 1, blob: "rec-blob", pairingId: "pair-it",
+    }), { mode: 0o600 });
+    frames.forEach((f, i) => {
+      const ts = now - f.ageMs;
+      void writeFile(join(ccDir, "outbox", `${ts}-1-${i}.json`), JSON.stringify({
+        v: 1, sessionId: SID, op: "update", prio: f.prio, pairingId: "pair-it", agent: "claude", event: "PreToolUse", version: "2.5.4",
+        writtenAt: ts, body: { v: 2, sessionId: SID, op: "update", prio: f.prio, ts, blob: `frame-${i}` },
+      }), { mode: 0o600 });
+    });
+    await Bun.sleep(50);
+    const proc = spawnTestProcess({ cmd: ["bun", WATCHDOG], env: isolatedTestEnv(home, { NOMO_CC_DIR: ccDir }), stdout: "ignore", stderr: "ignore" });
+    cleanups.push(async () => {
+      try { proc.kill("SIGTERM"); } catch { /* gone */ }
+      await Promise.race([proc.exited, Bun.sleep(2000)]);
+      relay.stop();
+      await rm(home, { recursive: true, force: true });
+    });
+    return { relay, ccDir };
+  }
+
+  async function untilEndApplied(relay: ReturnType<typeof fakeRelay>, frames: number): Promise<void> {
+    for (let i = 0; i < 300; i++) {
+      const doneOps = relay.done.filter((a) => a.body.sessionId === SID).map((a) => a.body.op);
+      if (doneOps.includes("end") && doneOps.filter((o) => o === "update").length >= frames) return;
+      await Bun.sleep(100);
+    }
+  }
+
+  test("#2 reap vs a frame ON ITS WAY: the hard end waits for it, and the row stays deleted", async () => {
+    const { relay } = await watchdogSandbox([{ prio: 1, ageMs: 1000 }]);
+    await untilEndApplied(relay, 1);
+    const order = relay.done.filter((a) => a.body.sessionId === SID).map((a) => a.body.op);
+    expect(order).toEqual(["update", "end"]);
+    expect(relay.stored.has(SID)).toBe(false);
+    // The courier's upload carried the hook's headers; only the reap is the watchdog's.
+    expect(relay.arrivals.find((a) => a.body.op === "update")!.headers["x-cc-role"]).toBeUndefined();
+  });
+
+  test("#2 reap vs a frame still QUEUED behind another: the hard end waits for both", async () => {
+    const { relay } = await watchdogSandbox([{ prio: 1, ageMs: 2000 }, { prio: 1, ageMs: 1000 }]);
+    await untilEndApplied(relay, 2);
+    const order = relay.done.filter((a) => a.body.sessionId === SID).map((a) => a.body.op);
+    expect(order).toEqual(["update", "update", "end"]);
+    expect(relay.stored.has(SID)).toBe(false);
   });
 });

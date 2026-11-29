@@ -6,6 +6,8 @@
 //      PROVISIONAL (a discovery sentinel), or that is corrupt, gets an op:end POSTed under the
 //      CURRENT pairing (an end carries no blob, so it clears the phone row regardless of which key
 //      sealed the record's stale blob) and its file deleted. Records with LIVE pids are left alone.
+//      Before each end, that session's queued hook-outbox frames are deleted, so no courier can replay
+//      them over the hard-deleted row (NOM-220).
 //   3. Deletes every Devin session's "Always allow" grants (<id>.devin-allow).
 //   4. When paired, scans the agents' history and sends the daily activity summary NOW (heatmap +
 //      streak), skipping the watchdog's 6 h upload gate for this one call. It runs after step 1, but a
@@ -23,10 +25,11 @@
 
 import { execFileSync } from "node:child_process";
 import { readdir, readFile, unlink } from "node:fs/promises";
-import { basename } from "node:path";
+import { basename, dirname } from "node:path";
 import { ActivityOutcome, CycleDeps, runActivityCycle } from "../core/activity";
 import { Config, forgetAllDevinGrants, isFreeMode, isWatchdogCommand, loadConfig, localApprovalsState, pidAlive, PLUGIN_VERSION, SessionRecord, SESSIONS_DIR, WATCHDOG_PID_PATH } from "../core/shared";
 import { terminalCommand } from "../core/terminal-command";
+import { dropSessionFrames } from "../core/outbox";
 
 export type ResetVerdict = "clear" | "keep";
 
@@ -152,6 +155,9 @@ export async function reset(deps: ResetDeps = {}): Promise<number> {
       kept++;
       continue;
     }
+    // Its queued hook frames (and a held end) go FIRST (NOM-220): reset's end is the relay's hard delete,
+    // and a courier replaying an older frame after it would recreate the very row being cleared.
+    await dropSessionFrames(basename(f, ".json"), { dir: dirname(sessionsDir), sessionsDir });
     if (config && await postEnd(config, basename(f, ".json"), fetchFn)) ended++;
     await unlink(path).catch(() => {});
     cleared++;

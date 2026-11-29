@@ -800,8 +800,12 @@ async function retireLineageSession(
   reason: string,
   helper: () => WatchdogStatus,
 ): Promise<void> {
+  // A blob-less end is the relay's HARD DELETE: if any earlier frame of this session is still in the
+  // outbox, the end queues behind it (queueBehindSession) — sent around it, that frame would land after
+  // the delete and recreate the row.
   const result = await sendHookFrame(config, { v: 2, sessionId, op: "end", prio: 0, ts: Date.now() }, {
     agent, event: typeof input.hook_event_name === "string" ? input.hook_event_name : "", helper: helper(),
+    queueBehindSession: true,
   });
   await unlink(`${SESSIONS_DIR}/${sessionId}.json`).catch(() => {});
   traceSession({

@@ -23,7 +23,7 @@
 // PORTABILITY: bun AND node >= 18 — node:fs only, no Bun.* APIs.
 
 import { appendFileSync, statSync } from "node:fs";
-import { mkdir, readdir, readFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, unlink } from "node:fs/promises";
 import {
   AgentKindWire, applyTierFromResponse, atomicWrite, CC_DIR, CCOp, Config, flagExists, GONE_STRIKE_LIMIT, isFreeMode,
   localApprovalsState, PLUGIN_VERSION, readRecord, recordGoneStrike, removeRevokedConfig, resetGoneStrikes, SESSIONS_DIR,
@@ -487,6 +487,32 @@ export function noteFallback(reason: FallbackReason, env: OutboxEnv = {}): void 
   } catch { /* best-effort */ }
 }
 
+// ---- per-session queue helpers (NOM-220 review: no hard end may be overtaken) --------------------
+
+/** The outbox frame files (plain and held) that belong to `sessionId`. Reads only the frame files;
+ *  never throws. */
+export async function sessionFrameFiles(sessionId: string, env: OutboxEnv = {}): Promise<string[]> {
+  const paths = outboxPaths(env);
+  let names: string[];
+  try { names = await readdir(paths.outboxDir); } catch { return []; }
+  const mine: string[] = [];
+  for (const name of names) {
+    if (!parseOutboxName(name)) continue;
+    const frame = parseOutboxFrame(await readFile(`${paths.outboxDir}/${name}`, "utf8").catch(() => ""));
+    if (frame?.sessionId === sessionId) mine.push(name);
+  }
+  return mine;
+}
+
+/** Delete every queued frame (and held end) of `sessionId` — for a caller about to HARD-END that
+ *  session (reset): a frame sent after a blob-less end would recreate the row. Never throws. */
+export async function dropSessionFrames(sessionId: string, env: OutboxEnv = {}): Promise<number> {
+  const paths = outboxPaths(env);
+  const names = await sessionFrameFiles(sessionId, env);
+  for (const name of names) await unlink(`${paths.outboxDir}/${name}`).catch(() => {});
+  return names.length;
+}
+
 // ---- the one entry point for every producer ----------------------------------------------------
 
 export interface SendHookFrameMeta {
@@ -498,6 +524,11 @@ export interface SendHookFrameMeta {
   /** Runs only when the frame is uploaded directly, just before the upload (the Codex hook's
    *  provisional-row reconcile, which the watchdog's own sweep covers on the outbox path). */
   beforeDirect?: () => Promise<void>;
+  /** A frame that must never overtake this session's earlier frames (the `/clear` retire's blob-less
+   *  end — the relay's hard delete): when the outbox still holds a frame of the session, this one is
+   *  queued behind it even on a route that would otherwise upload directly (the courier keeps draining
+   *  with the kill switch on, and a spawned helper drains at start-up). */
+  queueBehindSession?: boolean;
 }
 
 /** "queued": the frame is in the outbox and the courier owns it. Otherwise the direct upload's outcome. */
@@ -517,7 +548,8 @@ export async function sendHookFrame(
       agent: meta.agent, event: meta.event, version: PLUGIN_VERSION,
     };
     if (!(await isFreeMode(clock(), paths.freeMode))) {
-      const route = await outboxRoute(meta.helper, env);
+      let route = await outboxRoute(meta.helper, env);
+      if (!route.ok && meta.queueBehindSession && (await sessionFrameFiles(frame.sessionId, env)).length > 0) route = { ok: true };
       if (route.ok) {
         try {
           await writeOutboxFrame({

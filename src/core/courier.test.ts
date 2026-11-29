@@ -126,6 +126,16 @@ describe("planOutbox — the sending rules", () => {
     expect(dropped(plan([unknown], [], { now: NOW + OUTBOX_UNKNOWN_MAX_MS + 1 }))).toEqual([[unknown.name, "unknown"]]);
   });
 
+  test("#2 a blob-less end (a hard delete on the relay) never overtakes anything on its way", () => {
+    const flying = entry(frame("A", "update", 0, NOW));
+    const hardEnd = entry(frame("A", "end", 0, NOW + 5)); // frame() gives an end no blob
+    expect(plan([hardEnd], [flight(flying)]).send).toEqual([]);
+    // A blob-bearing end (a hook SessionEnd: the relay keeps it as history, so an older frame landing
+    // late is dropped as stale) keeps rule 4.
+    const softEnd = entry(frame("A", "end", 0, NOW + 5, { body: { v: 2, sessionId: "A", op: "end", prio: 0, ts: NOW + 5, blob: "b" } }));
+    expect(names(plan([softEnd], [flight(flying)]).send)).toEqual([softEnd.name]);
+  });
+
   test("a held end waits for the back-off clock, lives an hour, and gives way to a newer frame", () => {
     const held = entry(frame("A", "end", 0, NOW), NOW, true);
     expect(names(plan([held], [], { retryAllowed: true }).send)).toEqual([held.name]);
