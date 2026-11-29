@@ -73,7 +73,8 @@ export type DropReason = "unpaired" | "pairing" | "expired" | "merged" | "supers
 export interface OutboxPlan {
   send: PlanEntry[];
   drop: { entry: PlanEntry; reason: DropReason }[];
-  /** Per session: plain (not held) frames still waiting after this plan, including the ones it sends. */
+  /** Per session: plain (not held) frames still waiting after this plan — the ones it starts are not
+   *  counted (they are on their way, which the courier tracks itself). */
   waiting: Map<string, number>;
 }
 
@@ -145,16 +146,14 @@ export function planOutbox(input: {
       kept.push(e);
     }
     const plain = kept.filter((e) => !e.held).length;
-    if (plain > 0) waiting.set(sessionId, plain);
     const next = kept[0];
-    if (!next) continue;
-    if (next.held && !input.retryAllowed) continue; // the back-off clock says not yet
-    if (flying.length > 0) {
-      // Rule 5: nothing overtakes an important frame on its way. Rule 4: an important frame does not
-      // wait behind a plain one on its way.
-      if (flying.some((f) => f.important) || !isImportant(next.frame!)) continue;
-    }
-    send.push(next);
+    // Rule 5: nothing overtakes an important frame on its way. Rule 4: an important frame does not wait
+    // behind a plain one on its way. A held end waits for the back-off clock.
+    const go = next !== undefined && !(next.held && !input.retryAllowed)
+      && !(flying.length > 0 && (flying.some((f) => f.important) || !isImportant(next.frame!)));
+    if (go) send.push(next);
+    const left = plain - (go && !next.held ? 1 : 0);
+    if (left > 0) waiting.set(sessionId, left);
   }
   // Sessions whose next frame is important go first; then oldest first.
   send.sort((a, b) => Number(isImportant(b.frame!)) - Number(isImportant(a.frame!)) || a.writtenAt - b.writtenAt);
@@ -300,7 +299,9 @@ export function createCourier(deps: CourierDeps = {}): Courier {
           continue; // vanished between the listing and the read (another courier sent it)
         }
         entry = { name, writtenAt: parsed.writtenAt, held: parsed.held, frame };
-        cache.set(name, entry);
+        // Only a frame this build understands is cached: an unknown file is re-read next time (a foreign
+        // writer that is not atomic must not be judged on a half-written first look).
+        if (frame) cache.set(name, entry);
         if (frame && !parsed.held) stats.seen++;
       }
       entries.push(entry);
