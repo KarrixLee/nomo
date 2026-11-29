@@ -186,15 +186,20 @@ export function nextEnvelopeTs(record: Pick<SessionRecord, "lastEnvTs"> | null |
 // ---- moved from hook.ts: the delivery bookkeeping helpers -------------------------------------
 
 /** Clear the done-delivery debt trackSession stamped: called ONLY after an op:done POST came back 2xx,
- *  so the watchdog's correctPendingDone net has nothing to re-send. Read-modify-write rather than a
+ *  so the watchdog's correctPendingDone net has nothing to re-send — and, given the frame's `blob`, only
+ *  when the record still holds THAT done. Read-modify-write rather than a
  *  blind rewrite: the POST took up to 2 s (5 s from the courier), and a concurrent sweep may have touched
  *  the record in that window — we must clear only the marker, never resurrect the pre-POST snapshot.
  *  `donePending: undefined` drops the key on stringify (the same idiom the watchdog's doneAttempts
  *  clears use). Best-effort: a failed clear only costs one redundant re-POST that the worker dedupes. */
-export async function markDoneDeliveredAt(sessionsDir: string, sessionId: string): Promise<void> {
+export async function markDoneDeliveredAt(sessionsDir: string, sessionId: string, blob?: string): Promise<void> {
   try {
     const record = await readRecord(sessionId, sessionsDir);
     if (!record || record.donePending !== true) return; // already clear (or the record is gone) → nothing owed
+    // Bound to the DELIVERED frame when the caller knows its blob (every hook frame does): the courier's
+    // done(N) can land after turn N+1's Stop has already stamped its own debt, and clearing that debt
+    // would strand N+1's finish if its upload then failed (NOM-220 review). Same key as markUpdatePendingAt.
+    if (blob !== undefined && record.blob !== blob) return;
     await atomicWrite(`${sessionsDir}/${sessionId}.json`, JSON.stringify({ ...record, donePending: undefined }), 0o600);
   } catch {
     // Bookkeeping is best-effort, exactly like trackSession's own write.
@@ -321,7 +326,7 @@ export async function deliverHookFrame(
     // Free pairing (2.5.0): the session stays tracked locally but no event leaves the computer. A frame
     // written just before the flip is treated as delivered, exactly as postEvent does.
     if (await isFreeMode(clock(), paths.freeMode)) {
-      if (frame.op === "done") await markDoneDeliveredAt(paths.sessionsDir, frame.sessionId);
+      if (frame.op === "done") await markDoneDeliveredAt(paths.sessionsDir, frame.sessionId, blob);
       return { outcome: "free", ms: 0, retryable: false };
     }
     const failure = {
@@ -360,7 +365,7 @@ export async function deliverHookFrame(
       await resetGoneStrikes(paths.goneStrikes);
       // The ONLY place a done's delivery is confirmed. Every other exit leaves trackSession's pessimistic
       // `donePending` standing, which is precisely the debt the watchdog then settles.
-      if (frame.op === "done") await markDoneDeliveredAt(paths.sessionsDir, frame.sessionId);
+      if (frame.op === "done") await markDoneDeliveredAt(paths.sessionsDir, frame.sessionId, blob);
       return { outcome: "delivered", status: res.status, ms, retryable: false };
     }
     if (res.status === 404 || res.status === 410) {

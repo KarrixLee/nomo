@@ -359,4 +359,19 @@ describe("review fixes", () => {
     }
     expect((await readdir(dir)).filter((n) => n.endsWith(".tmp"))).toEqual([]);
   });
+
+  test("#1 a done(N) delivered after turn N+1's Stop leaves N+1's donePending standing", async () => {
+    const r = await rig();
+    // Turn N+1's Stop already rewrote the record (its own blob, its own debt) while done(N) was in flight.
+    await r.writeRecord({ op: "done", lastEvent: "done", sentDone: true, donePending: true, blob: "blob-done-turn-N+1" });
+    const doneN = envelope("done", 0, { blob: "blob-done-turn-N" });
+    expect((await deliverHookFrame(CONFIG, frameOf(doneN), { timeoutMs: 2000, by: "courier" }, r.env)).outcome).toBe("delivered");
+    expect((await r.readRec()).donePending).toBe(true);
+    // The same holds in free mode (settled on the spot), and for the frame that IS the record's, it clears.
+    await writeFile(r.paths.freeMode, String(Date.now()));
+    await deliverHookFrame(CONFIG, frameOf(doneN), { timeoutMs: 2000, by: "courier" }, r.env);
+    expect((await r.readRec()).donePending).toBe(true);
+    await deliverHookFrame(CONFIG, frameOf(envelope("done", 0, { blob: "blob-done-turn-N+1" })), { timeoutMs: 2000, by: "courier" }, r.env);
+    expect((await r.readRec()).donePending).toBeUndefined();
+  });
 });
