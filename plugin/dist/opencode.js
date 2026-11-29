@@ -5121,7 +5121,7 @@ async function runPermissionHook(deps = {}, agent = "claude") {
     const agentId = typeof input.agent_id === "string" ? input.agent_id : "";
     const transcriptPath = typeof input.transcript_path === "string" ? input.transcript_path : "";
     const permissionMode = typeof input.permission_mode === "string" ? input.permission_mode : undefined;
-    trace({ event: "start", session_id: sessionId, tool_name: toolName, permission_mode: permissionMode, agent: agentId.length > 0 });
+    trace({ event: "start", session_id: sessionId, tool_name: toolName, permission_mode: permissionMode, hasAgentId: agentId.length > 0 });
     if (agentId.length > 0) {
       const agentType = typeof input.agent_type === "string" ? input.agent_type : undefined;
       trace({ event: "exit", reason: "subagent", agent_type: agentType });
@@ -5645,7 +5645,7 @@ function ocTrace(event) {
           truncateSync3(TRACE_PATH, 0);
       } catch {}
     }
-    appendFileSync4(TRACE_PATH, `${JSON.stringify({ ts: Date.now(), pid: process.pid, agent: "opencode", ...event })}
+    appendFileSync4(TRACE_PATH, `${JSON.stringify({ ts: Date.now(), pid: process.pid, ...event, agent: "opencode" })}
 `, { mode: 384 });
   } catch {}
 }

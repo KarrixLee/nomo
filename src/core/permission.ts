@@ -2047,7 +2047,7 @@ export async function runPermissionHook(
     // Read ONCE here: both the Codex reviewer gate and the local-answer watch below key off it.
     const transcriptPath = typeof input.transcript_path === "string" ? input.transcript_path : "";
     const permissionMode = typeof input.permission_mode === "string" ? input.permission_mode : undefined;
-    trace({ event: "start", session_id: sessionId, tool_name: toolName, permission_mode: permissionMode, agent: agentId.length > 0 });
+    trace({ event: "start", session_id: sessionId, tool_name: toolName, permission_mode: permissionMode, hasAgentId: agentId.length > 0 });
 
     // PASS-THROUGH GATES — the hold must never block a non-interactive/auto flow. Both exit 0 with zero
     // output and zero network, so the normal permission flow applies (auto-approval rules still fire; a

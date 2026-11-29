@@ -1730,15 +1730,18 @@ describe("runPermissionHook — pass-through gates", () => {
     expect(spy.called()).toBe(true);
   });
 
-  test("start trace carries permission_mode and the agent boolean", async () => {
+  // `hasAgentId`, never `agent`: that key is the agent KIND on every trace line (ocTrace tags "opencode").
+  test("start trace carries permission_mode and the hasAgentId boolean", async () => {
     const spy = spyFetch();
-    const events: Array<{ event: string; permission_mode?: unknown; agent?: unknown }> = [];
+    const events: Array<{ event: string; permission_mode?: unknown; hasAgentId?: unknown }> = [];
     await runPermissionHook(baseDeps({
       readInput: async () => inputWith({ permission_mode: "default" }),
       fetchFn: spy.fn, emit: () => {},
       trace: (e: { event: string }) => events.push(e),
     }) as never);
-    expect(events.find((e) => e.event === "start")).toMatchObject({ permission_mode: "default", agent: false });
+    const start = events.find((e) => e.event === "start");
+    expect(start).toMatchObject({ permission_mode: "default", hasAgentId: false });
+    expect(start).not.toHaveProperty("agent");
   });
 });
 
