@@ -1,6 +1,6 @@
 # Rust engine parity checklist (NOM-221)
 
-This is the release gate for the Rust engine. It lists every job the current TypeScript engine does, read from the code on branch `feat/2.5.4-rust-engine` at `dd1fbd4`. Every behaviour fix on `release/2.5.4` is synced in with its NOM issue named in the row (merged at `efc21da`: NOM-233 courier exit stats, NOM-234 one signal path / hasAgentId / agentKindOf, NOM-235 outbox hardening, NOM-239 long text sealed whole, NOM-241 gone strikes per pairing); those rows cite the merged source's lines. Nothing ships until every row is ported and passing.
+This is the release gate for the Rust engine. It lists every job the current TypeScript engine does, read from the code on branch `feat/2.5.4-rust-engine` at `dd1fbd4`. Every behaviour fix on `release/2.5.4` is synced in with its NOM issue named in the row (merged at `efc21da`: NOM-233 courier exit stats, NOM-234 one signal path / hasAgentId / agentKindOf, NOM-235 outbox hardening, NOM-239 long text sealed whole, NOM-241 gone strikes per pairing; and nomo #65, the hold exit's withdraw trace line, merged at `cdb496e`); those rows cite the merged source's lines. Nothing ships until every row is ported and passing.
 
 Read `docs/rust-engine-plan.md` first. File formats, the wire contract, constants and the "traps for a rewrite" lists are in `docs/rust-engine-facts.md`.
 
@@ -34,13 +34,13 @@ The Rust engine may replace the TypeScript engine only when all of these hold:
 | Part | Prefix | Covers | Rows | Behaviour cases | Rows with no test today | Unit-only rows |
 | -- | -- | -- | -- | -- | -- | -- |
 | 1 | `HK` | Status hooks and shared foundation | 156 | 69 | 16 | 24 |
-| 2 | `HD` | Approval holds and the Codex bridge | 116 | 64 | 10 | 12 |
+| 2 | `HD` | Approval holds and the Codex bridge | 117 | 65 | 10 | 12 |
 | 3 | `AD` | Agent adapters, activity scanner, focus, presence | 127 | 57 | 3 | 6 |
 | 4 | `TR` | Outbox, courier, LAN, crypto, pairing, commands | 159 | 69 | 4 | 16 |
 | 5 | `WDA` | Helper, first half (cc-watchdog.ts 1–2592) | 95 | 44 | 8 | 17 |
 | 6 | `WDB` | Helper, second half (cc-watchdog.ts 2593–end) | 98 | 43 | 23 | 9 |
 | 7 | `AG` | Cursor, Antigravity, Devin, OpenCode, launch, install, packaging | 499 | 332 | 91 | 17 |
-| | | **Total** | **1250** | **678** | **155** | **101** |
+| | | **Total** | **1251** | **679** | **155** | **101** |
 
 "Rows with no test today" counts rows whose `Existing tests` cell contains `NONE` (some name a partial test beside it).
 
@@ -904,6 +904,7 @@ Out-of-slice note: the brief's "auto-approval of Nomo's own status commands (byt
 | HD-72 | Rotate once per process at start: size > 262144 bytes → truncate to 0. | src/core/permission.ts:725, :757 | NONE | BS-HD-46 | ☐ |
 | HD-73 | Error tagging discipline: errors contribute only `{error:<name or typeof>, code?:<string code>}`; parse errors add `pos` (digits only) when the parser reports a position (M1: none under bun, src/core/permission.ts:741-746). | src/core/permission.ts:732-745 | P › hold state machine › unparseable stdin → … CLASS only | BS-HD-06 | ☐ |
 | HD-113 | The hold's `start` line is `{event:"start", session_id, tool_name, permission_mode, hasAgentId:<agent_id is a non-empty string>}` — the subagent boolean is `hasAgentId`, never `agent` (NOM-234: `agent` is the agent KIND wherever a trace line carries it; a boolean there read `agent:false` in OpenCode's trace). | src/core/permission.ts:2086 | permission.test.ts › start trace carries permission_mode and the hasAgentId boolean | BS-HD-60 | ☐ |
+| HD-117 | Hold exit trace (nomo #65, release/2.5.4 after NOM-235): every exit that withdraws the phone card (abandoned before the hold, in the loop or mid-answer; stopped; local-answer) writes its unchanged `exit` line FIRST, then — after the `POST /v1/cc/decision/resolve` attempt (3 s cap, errors swallowed) — a separate `{event:"withdraw", reason, seq|src (the exit's own tag), resolveSent, status?|error?}` line: `resolveSent` = the relay answered 2xx, `status` = its HTTP code, `error` = `"timeout"`/`"network"` when nothing answered. The pre-hold abandoned exit with no card POSTed writes `{event:"withdraw", reason:"abandoned", seq:0, resolveSent:false, skipped:"no-card"}` and sends nothing. An exit with no withdraw line means the process died mid-withdraw. | src/core/permission.ts:2317-2333, src/core/permission.ts:2385-2391, src/core/permission.ts:2641-2642, src/core/permission.ts:2698-2699, src/core/permission.ts:2707-2708, src/core/permission.ts:2717-2718 | permission.test.ts › runPermissionHook — exit line, then a withdraw line with the outcome (4 per path); › stopped still denies whatever the withdraw outcome… | BS-HD-65 | ☐ |
 
 #### HD: approvalsCommand (`off|on|status`)
 
@@ -1047,6 +1048,7 @@ BS-HD-61 — (NOM-235) (a) young working row; the first decision POST answers `{
 BS-HD-62 — (NOM-239) cc-permission AskUserQuestion where every capped field (question > 240, label > 60, description and preview > 600) hides a MARKER past its cap, plus a short 東京 🚀 multi-select question → the card's last key is `permissionQuestionsTruncated:true`, sealed blob ≤ 3072 chars, the cut picker has no MARKER; exactly one `POST /v1/cc/full` with keys exactly `{v:2, sessionId, what:"permission-questions", blob}` opening to `{sessionId, what, requestId:<the decision POST's requestId>, content, complete:true}`, `content` parsing to the uncut set in the card's question shape (same key order and length as the card's array); the MARKER is in no request's path, query, headers or body; the record carries `permissionQuestionsFull` = content and `permissionFullRequestId` = requestId. Variants: a short card → no marker key, nothing parked; a description of 262 144 chars → marker set, nothing parked; a fresh `free-mode` → the relay receives no request at all.
 BS-HD-63 — (NOM-239) answering a cut question card prints `{"hookSpecificOutput":{…"decision":{"behavior":"allow","updatedInput":{questions, answers}}}}` with answers keyed by the ORIGINAL question text and carrying the ORIGINAL label (multi-select `iOS, macOS` as sent); the line is byte-identical whether the phone answers with the full label or the card's capped label.
 BS-HD-64 — (NOM-239) a Codex request_user_input whose question passes the cap with a MARKER, through the real helper and the stand-in app-server → card's last key `permissionQuestionsTruncated:true`; exactly one `POST /v1/cc/full {v:2, sessionId:<thread>, what:"permission-questions", blob}` opening to `{sessionId:<thread>, what, requestId:<decision requestId>, content, complete:true}` whose first question `q` is the full text; the thread's record gets `permissionQuestionsFull` + `permissionFullRequestId`; the MARKER is in no relay request; the answer still reaches the app-server.
+BS-HD-65 — (nomo #65) SIGTERM mid-hold with the resolve answered 200, then 500 → this process's `exit` line `{reason:"abandoned", seq}` (no resolveSent) comes first, then exactly one `{event:"withdraw", reason:"abandoned", seq:<same>, resolveSent:true, status:200}` / `{…, resolveSent:false, status:500}`; a SIGTERM that lands while the hook still reads its stdin (before any card) → exit 0, no decision POST, `exit {reason:"abandoned", seq:0}` then `withdraw {reason:"abandoned", seq:0, resolveSent:false, skipped:"no-card"}`.
 
 ### HD seams
 

@@ -48,3 +48,52 @@ spec("BS-HD-60", "the hold's start line says hasAgentId (a boolean), and no trac
     expect(mine.filter((t) => typeof t.agent === "boolean")).toEqual([]);
   }
 });
+
+spec("BS-HD-65", "a withdrawing hold exit writes its exit line first, then a withdraw line with the outcome: 2xx, a relay error, or no card to withdraw", { timeoutMs: 60_000 }, async (sb) => {
+  const holdInput = { ...noSession, session_id: "s1" };
+  const FAST = { NOMO_HOLD_POLL_MS: "100" };
+  /** This process's exit line and the withdraw line after it. */
+  const exitThenWithdraw = (pid: number) => {
+    const mine = sb.trace(undefined, "permission-trace.log").filter((t) => t.pid === pid);
+    const exit = mine.findIndex((t) => t.event === "exit");
+    const withdraw = mine.findIndex((t) => t.event === "withdraw");
+    return { exitFirst: exit >= 0 && withdraw > exit, exit: mine[exit], withdraw: mine[withdraw], withdraws: mine.filter((t) => t.event === "withdraw").length };
+  };
+
+  // SIGTERM mid-hold: the card is withdrawn; the relay answers the resolve 200, then 500.
+  for (const status of [200, 500]) {
+    if (status === 500) sb.relay.on("POST /v1/cc/decision/resolve", { status: 500, json: { error: "x" } });
+    const polls = sb.relay.find("GET /v1/cc/decision/:id").length;
+    const hold = sb.start("cc-permission", { stdin: holdInput, env: FAST });
+    await sb.relay.waitFor("GET /v1/cc/decision/:id", { count: polls + 1 });
+    hold.kill("SIGTERM");
+    const r = await hold.done;
+    expect(r.stdout).toBe("");
+    const t = exitThenWithdraw(hold.pid);
+    expect({ status, exitFirst: t.exitFirst, withdraws: t.withdraws }).toEqual({ status, exitFirst: true, withdraws: 1 });
+    expect(t.exit).toMatchObject({ event: "exit", reason: "abandoned", seq: expect.any(Number) });
+    expect(t.exit).not.toHaveProperty("resolveSent");
+    expect(t.withdraw).toEqual({ ts: expect.any(Number), pid: hold.pid, event: "withdraw", reason: "abandoned", seq: t.exit.seq, resolveSent: status === 200, status });
+  }
+
+  // A signal before any card was POSTed (it lands while the hook still reads its stdin): nothing to
+  // withdraw, and the withdraw line says so. A signal that beats the handler's install kills the process
+  // outright (no trace at all), so that attempt is simply repeated with a longer head start.
+  const posts = sb.relay.find("POST /v1/cc/decision").length;
+  for (let headStartMs = 300; ; headStartMs *= 2) {
+    const hook = sb.start("cc-permission", { keepStdinOpen: true, env: FAST });
+    await Bun.sleep(headStartMs);
+    hook.kill("SIGTERM");
+    hook.stdin!.write(JSON.stringify(holdInput));
+    hook.stdin!.end();
+    const r = await hook.done;
+    if (r.signal === "SIGTERM" && headStartMs < 5_000) continue;
+    expect([r.exitCode, r.stdout]).toEqual([0, ""]);
+    const t = exitThenWithdraw(hook.pid);
+    expect(t.exitFirst).toBe(true);
+    expect(t.exit).toMatchObject({ event: "exit", reason: "abandoned", seq: 0 });
+    expect(t.withdraw).toEqual({ ts: expect.any(Number), pid: hook.pid, event: "withdraw", reason: "abandoned", seq: 0, resolveSent: false, skipped: "no-card" });
+    break;
+  }
+  expect(sb.relay.find("POST /v1/cc/decision")).toHaveLength(posts); // no card went up
+});
