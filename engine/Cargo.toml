@@ -58,15 +58,24 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-
 # directly; the normal hook path never starts it.
 tokio = { version = "1", default-features = false, features = ["rt", "time"] }
 
+# Constants for opening state files safely (`O_NOFOLLOW`, `O_NONBLOCK`; base/fsx.rs) on every target, and on
+# macOS the one FFI call `sysctl(KERN_PROCARGS2)` in base/procs/macos_argv.rs: the engine's only `unsafe`
+# (owner decision, NOM-227). Already in the tree under tokio and libproc; no new crate.
+libc = { version = "0.2", default-features = false }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # Kernel process facts on macOS without `ps`/`lsof` (plan 3.8): the process list, `sysctl(KERN_PROC_PID)`
 # (parent, controlling tty, start time; readable for every user's process, like `ps`), the working
 # directory and open file descriptors. Its unsafe FFI stays inside the crate; ours stays
-# `forbid(unsafe_code)`. argv is NOT here: see base/procs/macos.rs for why it still comes from /bin/ps.
+# `deny(unsafe_code)`. argv is not here (libproc has no argv call): see base/procs/macos_argv.rs.
 libproc = { version = "0.15", default-features = false }
 
 [lints.rust]
-unsafe_code = "forbid"          # no unsafe in our code; the kernel calls go through vetted crates
+# No unsafe in our code, with ONE audited exception: the `sysctl(KERN_PROCARGS2)` call in
+# base/procs/macos_argv.rs (owner decision, NOM-227; RUST-STYLE section 4). `deny`, not `forbid`, only so
+# that one private function can carry `#[allow(unsafe_code)]`; tests/supply_chain.rs fails on any other.
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
 missing_debug_implementations = "warn"
 
 [lints.clippy]
@@ -89,6 +98,9 @@ pedantic = { level = "warn", priority = -1 }
 module_name_repetitions = "allow"   # engine::wire::WireEnvelope reads fine
 must_use_candidate = "allow"
 dbg_macro = "deny"
+# The audited unsafe block: a written SAFETY argument, exactly one unsafe operation.
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
 print_stdout = "warn"           # stdout is a protocol channel for hooks; write it on purpose
 print_stderr = "warn"
 

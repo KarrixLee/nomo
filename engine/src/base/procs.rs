@@ -14,6 +14,8 @@
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+pub mod macos_argv;
 
 #[cfg(target_os = "linux")]
 use linux as platform;
@@ -65,8 +67,10 @@ pub struct Proc {
     pub tty: Option<TtyDev>,
     /// Start time, whole seconds since the epoch (replaces parsing `ps -o lstart=` text; plan 3.8).
     pub started_at: Option<UnixSeconds>,
-    /// The real user id.
+    /// The real user id (`ps -o ruid=`).
     pub uid: u32,
+    /// The effective user id: what decides whether the kernel shows us its argv.
+    pub euid: u32,
     /// A zombie: exited, not yet reaped. Still "alive" to `kill(pid, 0)`, but it has no command line.
     pub zombie: bool,
 }
@@ -78,10 +82,7 @@ pub fn process(pid: Pid) -> Option<Proc> {
 
 /// Every process the kernel lists, read one by one; a process that exits mid-scan is simply absent.
 pub fn all_processes() -> Vec<Proc> {
-    platform::all_pids()
-        .into_iter()
-        .filter_map(process)
-        .collect()
+    platform::all_processes()
 }
 
 /// `kill(pid, 0)` semantics without sending anything: the process exists, whoever owns it (EPERM counts
@@ -173,15 +174,13 @@ pub fn descendants_of(procs: &[Proc], root: Pid) -> Vec<&Proc> {
 }
 
 /// Escape one argument byte the way macOS `ps` prints it (`vis` with octal for tab and newline, `^X` for
-/// other C0 controls, `^?` for DEL). Printable ASCII and every byte ≥ 0x80 pass through; the joined bytes
-/// are decoded as UTF-8 with replacement characters afterwards, as TypeScript decoded `ps` output.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the rules a macOS KERN_PROCARGS2 reader must apply (owner decision pending, procs/macos.rs); kept with the test captured from ps so the trap is not rediscovered"
-    )
-)]
+/// other C0 controls, `^?` for DEL). Printable ASCII passes through, and so does every byte ≥ 0x80: the
+/// joined bytes are then decoded as UTF-8 with replacement characters. That is deliberate difference D9
+/// (plan 5.6): `ps` output for non-ASCII arguments depends on the locale of whoever ran it (a C-locale
+/// `ps` prints `M-x` escapes, a UTF-8 `ps` mangles wide characters such as CJK and emoji into raw wchar
+/// bytes), so TypeScript saw different text in different environments; the kernel reader always gives
+/// the true UTF-8. ASCII arguments are byte-identical to `ps` in every locale.
+#[cfg(any(target_os = "macos", test))]
 fn ps_escape_byte(b: u8, out: &mut Vec<u8>) {
     match b {
         b'\t' => out.extend_from_slice(b"\\011"),
@@ -194,13 +193,7 @@ fn ps_escape_byte(b: u8, out: &mut Vec<u8>) {
 
 /// argv as `ps -o args=` joins it: every argument escaped, single spaces between, empty arguments kept
 /// (two spaces in a row), nothing trimmed.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the rules a macOS KERN_PROCARGS2 reader must apply (owner decision pending, procs/macos.rs); kept with the test captured from ps so the trap is not rediscovered"
-    )
-)]
+#[cfg(any(target_os = "macos", test))]
 fn join_args<'a>(args: impl Iterator<Item = &'a [u8]>) -> String {
     let mut out = Vec::new();
     for (i, arg) in args.enumerate() {
@@ -212,6 +205,38 @@ fn join_args<'a>(args: impl Iterator<Item = &'a [u8]>) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The real and effective uid from a Linux `/proc/<pid>/status` (`Uid:\treal\teffective\tsaved\tfs`).
+#[cfg(any(target_os = "linux", test))]
+fn status_uids(status: &str) -> Option<(u32, u32)> {
+    let line = status.lines().find_map(|l| l.strip_prefix("Uid:"))?;
+    let mut ids = line.split_whitespace().map(str::parse::<u32>);
+    Some((ids.next()?.ok()?, ids.next()?.ok()?))
+}
+
+/// A Linux `/proc/<pid>/cmdline` as procps `ps -o args=` prints it: NULs become spaces, control
+/// characters `?`. `None` when empty (a kernel thread or a zombie). A cmdline longer than the read cap
+/// arrives cut, and is shown cut (procps would show it whole), never dropped.
+#[cfg(any(target_os = "linux", test))]
+fn cmdline_text(raw: &[u8]) -> Option<String> {
+    let trimmed = raw.strip_suffix(b"\0").unwrap_or(raw);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let cleaned: Vec<u8> = trimmed
+        .iter()
+        .map(|&b| {
+            if b == 0 {
+                b' '
+            } else if b < 0x20 || b == 0x7f {
+                b'?'
+            } else {
+                b
+            }
+        })
+        .collect();
+    Some(String::from_utf8_lossy(&cleaned).into_owned())
 }
 
 #[cfg(test)]
@@ -291,12 +316,28 @@ mod tests {
         assert_eq!(Pid::from_f64(42.0), Some(Pid(42)));
         assert_eq!(Pid::from_f64(1e20), None);
         assert_eq!(Pid::from_f64(1.5), None);
+        assert_eq!(
+            status_uids("Name:\tx\nUid:\t501\t0\t0\t0\nGid:\t20\n"),
+            Some((501, 0))
+        );
+        assert_eq!(status_uids("Name:\tx\n"), None);
+        assert_eq!(
+            cmdline_text(b"sh\0-c\0\0x\ty\0").as_deref(),
+            Some("sh -c  x?y")
+        );
+        assert_eq!(cmdline_text(b"").as_deref(), None);
+        assert_eq!(
+            cmdline_text(b"cut-in-the-mid").as_deref(),
+            Some("cut-in-the-mid"),
+            "a cut cmdline is shown, not dropped"
+        );
         let p = |pid, ppid| Proc {
             pid: Pid(pid),
             ppid: Pid(ppid),
             tty: None,
             started_at: None,
             uid: 0,
+            euid: 0,
             zombie: false,
         };
         let table = [p(1, 0), p(10, 1), p(11, 10), p(12, 11), p(20, 1), p(21, 20)];

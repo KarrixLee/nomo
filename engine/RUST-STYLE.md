@@ -56,7 +56,14 @@ enforces the mechanical half (see `[lints]` in `Cargo.toml`).
 - **Small functions with honest names.** A function that may spawn a helper says so in its name.
 - **Comments explain why** (a trap, a field incident, a frozen name), never what the next line does.
   Carry over the TypeScript comments that record incidents; that history is the point.
-- **No `unsafe`.** It's forbidden by lint. Kernel facts come from vetted crates (plan D2).
+- **No `unsafe`, with exactly one audited exception.** Kernel facts come from vetted crates (plan D2).
+  The single exception (owner decision, NOM-227) is the `sysctl(KERN_PROCARGS2)` call that reads another
+  process's argv on macOS, because no vetted crate exposes it safely. It lives in one isolated module,
+  `engine/src/base/procs/macos_argv.rs`: one private function carries `#[allow(unsafe_code)]`, its block
+  holds the one FFI call with a written `SAFETY` argument, the parser around it is safe, Miri-checked and
+  fuzzed. The crate lint is `unsafe_code = "deny"` (not `forbid`) only so that one function can opt in;
+  `undocumented_unsafe_blocks`, `multiple_unsafe_ops_per_block` and `unsafe_op_in_unsafe_fn` are denied,
+  and `engine/tests/supply_chain.rs` fails if `unsafe` appears anywhere else. Nowhere else, ever.
 - **No clever macros, trait gymnastics or generic layers with one user.** Boring and obvious wins.
 
 ## 5. Tests

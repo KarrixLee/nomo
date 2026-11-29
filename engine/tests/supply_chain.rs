@@ -11,5 +11,73 @@ fn engine_file(rel: &str) -> String {
 #[test]
 fn no_http2_in_the_dependency_tree() {
     let lock = engine_file("Cargo.lock");
-    assert!(!lock.contains("name = \"h2\""), "the h2 crate is in Cargo.lock again");
+    assert!(
+        !lock.contains("name = \"h2\""),
+        "the h2 crate is in Cargo.lock again"
+    );
+}
+
+/// The engine's only `unsafe` is the audited `sysctl(KERN_PROCARGS2)` call (owner decision, NOM-227):
+/// one `#[allow(unsafe_code)]` and one `unsafe {` block, both in `base/procs/macos_argv.rs`.
+#[test]
+fn unsafe_lives_in_exactly_one_audited_place() {
+    fn walk(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    for dir in ["src", "tests", "fuzz/fuzz_targets"] {
+        if root.join(dir).is_dir() {
+            walk(&root.join(dir), &mut files);
+        }
+    }
+    files.push(root.join("build.rs"));
+    let code_patterns = [
+        "unsafe {",
+        "unsafe fn",
+        "unsafe impl",
+        "unsafe extern",
+        "allow(unsafe_code)",
+    ];
+    let mut hits = Vec::new();
+    for file in &files {
+        let text = std::fs::read_to_string(file).unwrap();
+        for (n, line) in text.lines().enumerate() {
+            let code = line.split("//").next().unwrap_or("");
+            // This file names the patterns in a string literal.
+            if file.ends_with("supply_chain.rs") && code.contains("code_patterns") {
+                continue;
+            }
+            for pattern in code_patterns {
+                if code.contains(pattern) && !code.contains(&format!("\"{pattern}\"")) {
+                    hits.push(format!(
+                        "{}:{}: {}",
+                        file.strip_prefix(&root).unwrap().display(),
+                        n + 1,
+                        line.trim()
+                    ));
+                }
+            }
+        }
+    }
+    assert_eq!(
+        hits.len(),
+        2,
+        "unsafe outside the audited place:\n{}",
+        hits.join("\n")
+    );
+    assert!(
+        hits.iter()
+            .all(|h| h.starts_with("src/base/procs/macos_argv.rs:")),
+        "{}",
+        hits.join("\n")
+    );
+    assert!(engine_file("Cargo.toml").contains("unsafe_code = \"deny\""));
 }

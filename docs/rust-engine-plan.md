@@ -242,7 +242,7 @@ Rules for builders:
 | Time zones | `jiff` (system tz database) | Day buckets use the IANA zone pinned in `activity-days.json`. `jiff` reads the OS database, so no 1 MB table in the binary. |
 | File watching | `notify` | FSEvents on macOS, inotify on Linux; replaces `fs.watch` on `outbox/` and `sessions/`. The 5 s sweep stays as the safety net, as today. |
 | Regular expressions | `regex`; `fancy-regex` only for user-written Antigravity `regex:` rules | Our own patterns are simple; the few that use look-ahead or back-references today are rewritten by hand (listed in the checklist: AG rows for Cursor owner detection, Devin lifecycle). User rules are JavaScript syntax, so they need the closer dialect. |
-| Process info | `libproc` + `libc` on macOS; `/proc` on Linux | Replaces `ps` and `lsof` child processes. One `ps -p` costs about 1.4 ms and the full table 36 ms; the hook cannot afford either. |
+| Process info | `libproc` on macOS (parent, tty, start time, cwd, open files), plus `libc` for the ONE audited `sysctl(KERN_PROCARGS2)` call that reads argv (section 3.8); `/proc` on Linux | Replaces `ps` and `lsof` child processes. One `ps -p` costs about 1.4 ms and the full table 36 ms; the hook cannot afford either. |
 | Signals, setsid | `libc` (via Tokio where async) | Detach the helper, handle SIGTERM/SIGINT/SIGHUP. |
 
 Not used, on purpose: `clap` (section 3.1), `anyhow` in library code (errors are small enums; hooks swallow them at one place), `chrono`, `sysinfo` (heavy, slow start), `openssl`, `prost` (the Antigravity protobuf reader is a 60-line varint walk today and stays one).
@@ -288,10 +288,11 @@ Same order of side effects as today. The order is the contract; the checklist ro
 
 `base/procs.rs` exposes one function, `process(pid) -> Option<Proc>` with `{pid, ppid, args (argv joined by single spaces, as `ps -o args=` prints it), tty, started_at, cwd, open_files}` and `all_processes()`.
 
-- macOS: `sysctl KERN_PROCARGS2` for argv, `proc_pidinfo` for parent, tty, start time, cwd and open files.
+- macOS: `sysctl(KERN_PROC_PID)` and `proc_pidinfo` through `libproc` for parent, tty, start time, uid, cwd and open files. argv comes from `sysctl(KERN_PROCARGS2)` in `base/procs/macos_argv.rs`, **the engine's only `unsafe`** (owner decision, NOM-227; RUST-STYLE section 4): one isolated, audited, Miri-checked and fuzzed module, one private function with one FFI call, nowhere else. No vetted crate offers it (`libproc` has no argv call, the `sysctl` crate cannot address the pid-suffixed name, `sysinfo` drops empty arguments and reads environment strings as argv). The buffer is exactly `kern.argmax + 4` (a shorter one makes XNU return the TAIL of the area, a longer one is EINVAL); only `argc` strings are taken, the environment is never read. The kernel answers only for our own effective uid: another user's process or a zombie has no command line (D10), and there is no `/bin/ps` fallback.
+- The cheap facts (`Proc`: pid, ppid, tty, start, real and effective uid, zombie) are one kernel call per process; the command line, cwd and open files are separate calls a caller makes only when it needs them.
 - Linux: `/proc/<pid>/{cmdline,stat,cwd,fd}`.
 - Every matcher (headless, daemon ring, desktop, Codex TUI, Cursor owner, watchdog identity) runs on the same joined string as today, so the patterns port unchanged.
-- M2 includes a check that, for every process on the owner's Mac, the native argv string equals `ps -o args=`.
+- M2 includes a check that, for every process on the owner's Mac, the kernel facts equal `ps` and, for every process of our own uid, the kernel argv string equals `ps -o args=` (UTF-8 locale; non-ASCII arguments per D9).
 - `lstart` parsing (`Date.parse` of a locale string) goes away: the start time comes from the kernel in seconds. Tolerances that exist today (5 s) stay.
 
 ### 3.9 The OpenCode plugin talks to the engine through a bridge
@@ -564,6 +565,8 @@ Mixed versions are normal, not an edge case: Claude's plugin and Codex's plugin 
 | D5 | The hook hashes the 487 KB helper bundle on every event to get the build stamp. | A stamp baked in at compile time. | Same purpose, no read. |
 | D6 | `renderQR` (terminal QR) exists but is never called. | Not ported. | Dead code. |
 | D7 | `codex-status.ts:13` says "SessionEnd is 8s"; the manifest says 3 s. Stale strings like this. | Comments are rewritten, behaviour unchanged. | — |
+| D9 | A non-ASCII argument reaches the matchers as `ps` printed it, which depends on the locale of whoever ran the hook: `M-x` escapes in the C locale, wide characters (CJK, emoji) mangled into raw wchar bytes in a UTF-8 locale. | The kernel bytes, decoded as UTF-8 with replacement characters. ASCII arguments, and `ps`'s escapes for control characters, are byte-identical. | Owner decision (NOM-227). The matchers only look for ASCII patterns; the true text is the same in every environment. |
+| D10 | `ps` is setuid root, so the TypeScript engine could read the command line of any user's process. | The kernel answers only for our own effective uid: another user's process (and a zombie) has no command line, and a helper pidfile held by another uid counts as absent. | Owner decision (NOM-227). Nothing the engine matches runs as another user, and there is no `/bin/ps` fallback to fork on the hook path. |
 
 Not changed, though they look odd (listed so nobody "fixes" them): re-pair drops `machineName`; `last-send`/`free-mode`/`gone-strikes` use the umask mode; the LAN listener binds IPv4 only but advertises IPv6 hosts; `codex-notify` stamps `ts` with the raw clock and takes no part in gone strikes; the free-mode file means two different things to sending (15-minute TTL) and to LAN (existence).
 

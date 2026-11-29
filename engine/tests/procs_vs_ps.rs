@@ -169,3 +169,83 @@ fn command_line_is_the_ps_args_text() {
             .any(|(p, args)| *p == Pid::current() && !args.is_empty())
     );
 }
+
+/// Requirement 10 of the audited argv module (NOM-227): for every process of our own effective uid, the
+/// kernel argv text equals `/bin/ps -o args=` run under a UTF-8 locale. Explicit expectations for the rest:
+/// another user's process and a zombie have no kernel command line (`None`); a process that exits
+/// mid-scan is skipped. Non-ASCII argv is deliberate difference D9 (`ps` mangles wide characters), so
+/// there only the text before the first non-ASCII character must agree.
+#[cfg(target_os = "macos")]
+#[test]
+#[expect(
+    clippy::print_stderr,
+    reason = "the counts are the evidence the comparison covered the whole table"
+)]
+fn kernel_argv_matches_ps_for_every_same_uid_process() {
+    let me = procs::process(Pid::current()).expect("own process").euid;
+    let out = Command::new("/bin/ps")
+        .args(["-axwwo", "pid=,uid=,stat=,args="])
+        .env("LANG", "en_US.UTF-8")
+        .env_remove("LC_ALL")
+        .output()
+        .expect("ps runs");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let (mut same, mut foreign, mut zombies, mut non_ascii, mut gone) = (0, 0, 0, 0, 0);
+    let mut mismatches = Vec::new();
+    for line in text.lines() {
+        let mut rest = line.trim_start();
+        let mut field = || {
+            let (head, tail) = rest.split_once(' ').unwrap_or((rest, ""));
+            rest = tail.trim_start();
+            head
+        };
+        let (Ok(pid), Ok(uid), stat) = (
+            field().parse::<u32>(),
+            field().parse::<u32>(),
+            field().to_owned(),
+        ) else {
+            continue;
+        };
+        let ps_args = rest.trim();
+        let kernel = procs::command_line(Pid(pid));
+        if stat.contains('Z') {
+            zombies += 1;
+            assert_eq!(kernel, None, "pid {pid}: a zombie has no command line");
+        } else if uid != me {
+            foreign += 1;
+            assert_eq!(
+                kernel, None,
+                "pid {pid}: another user's argv must not be readable"
+            );
+        } else if let Some(kernel) = kernel {
+            same += 1;
+            if kernel.is_ascii() {
+                if kernel != ps_args {
+                    mismatches.push(format!(
+                        "pid {pid}:\n  kernel {kernel:?}\n  ps     {ps_args:?}"
+                    ));
+                }
+            } else {
+                non_ascii += 1;
+                let prefix =
+                    &kernel[..kernel.find(|c: char| !c.is_ascii()).unwrap_or(kernel.len())];
+                if !ps_args.starts_with(prefix) {
+                    mismatches.push(format!(
+                        "pid {pid} (non-ASCII): prefix {prefix:?} vs ps {ps_args:?}"
+                    ));
+                }
+            }
+        } else if procs::alive(Pid(pid)) {
+            mismatches.push(format!(
+                "pid {pid}: same uid, live, but no kernel argv (ps: {ps_args:?})"
+            ));
+        } else {
+            gone += 1;
+        }
+    }
+    eprintln!(
+        "argv vs ps: {same} same-uid compared ({non_ascii} non-ASCII), {foreign} other-uid None, {zombies} zombies, {gone} exited"
+    );
+    assert!(same > 10);
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}

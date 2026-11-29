@@ -1,17 +1,17 @@
-//! macOS process facts: `sysctl(KERN_PROC_PID)` and `proc_pidinfo` through `libproc`, and argv through
-//! `/bin/ps` (the one exception, explained on [`command_line`]).
+//! macOS process facts: `sysctl(KERN_PROC_PID)` and `proc_pidinfo` through `libproc`, argv through the one
+//! audited `sysctl(KERN_PROCARGS2)` call in `macos_argv.rs`. No child process anywhere.
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 
 use libproc::bsd_info::BSDInfo;
 use libproc::file_info::{ListFDs, PIDFDInfo, PIDFDInfoFlavor, ProcFDType, pidfdinfo};
 use libproc::proc_pid::{PIDInfo, PidInfoFlavor, kproc_info_raw, listpidinfo, pidinfo};
 use libproc::processes::{ProcFilter, pids_by_type};
 
+use super::macos_argv::{ARGS_TEXT_MAX, ArgvReader};
 use super::{Pid, Proc, TtyDev};
 use crate::base::clock::UnixSeconds;
 
@@ -20,7 +20,11 @@ const SZOMB: i8 = 5;
 /// `NODEV`: no controlling terminal.
 const NODEV: i32 = -1;
 
-pub(super) fn all_pids() -> Vec<Pid> {
+pub(super) fn all_processes() -> Vec<Proc> {
+    all_pids().into_iter().filter_map(process).collect()
+}
+
+fn all_pids() -> Vec<Pid> {
     pids_by_type(ProcFilter::All)
         .unwrap_or_default()
         .into_iter()
@@ -46,49 +50,37 @@ pub(super) fn process(pid: Pid) -> Option<Proc> {
         // `kp_proc.p_un` is the `p_starttime` timeval in a KERN_PROC answer.
         started_at: (kp.p_un.tv_sec > 0).then_some(UnixSeconds(kp.p_un.tv_sec)),
         uid: ep.e_pcred.p_ruid,
+        euid: ep.e_ucred.cr_uid,
         zombie: kp.p_stat == SZOMB,
     })
 }
 
-/// argv as `ps -o args= -p <pid>` prints it, from `/bin/ps` itself.
-///
-/// WHY NOT THE KERNEL (plan D2 is not met for this one fact, decision for the owner): the only kernel
-/// interface for another process's argv is `sysctl(KERN_PROCARGS2)`, and no vetted crate exposes it
-/// safely. `libproc` has no argv call; the `sysctl` crate refuses the pid-suffixed OID (its `oidfmt` step
-/// fails with ENOENT); `sysinfo` reads it but drops empty arguments and then takes ENVIRONMENT strings
-/// as arguments (seen live: 1Password runs with an empty argv element), which would put possible secrets
-/// into records and traces. Reading it ourselves needs `unsafe`, which the owner rules out. So argv stays
-/// where TypeScript reads it: the system `ps` (absolute path, so no `PATH` dependence; setuid, so it reads
-/// every user's processes like TypeScript did; same locale handling, so byte-identical output).
+/// argv as `ps -o args= -p <pid>` prints it, from the kernel (`macos_argv.rs`): `None` for another user's
+/// process, a zombie or a gone pid.
 pub(super) fn command_line(pid: Pid) -> Option<String> {
-    let out = Command::new("/bin/ps")
-        .args(["-o", "args=", "-p", &pid.0.to_string()])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    ArgvReader::new().command_line(pid, ARGS_TEXT_MAX)
 }
 
-/// Every process's command line in one `ps` pass (`ps -axo pid=,args=`).
+/// The whole table's text budget: past it, each further command line is cut to
+/// [`ARGS_TEXT_MAX_OVER_BUDGET`], so one scan's memory stays bounded however many processes run.
+pub const TABLE_TEXT_BUDGET: usize = 32 * 1024 * 1024;
+pub const ARGS_TEXT_MAX_OVER_BUDGET: usize = 4096;
+
+/// Every readable process's command line in one pass, one reused 1 MiB buffer for the whole scan.
 pub(super) fn all_command_lines() -> Vec<(Pid, String)> {
-    let Ok(out) = Command::new("/bin/ps")
-        .args(["-axwwo", "pid=,args="])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-    else {
-        return Vec::new();
-    };
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim_start();
-            let (pid, args) = line.split_once(' ').unwrap_or((line, ""));
-            Some((Pid(pid.parse().ok()?), args.to_owned()))
+    let mut reader = ArgvReader::new();
+    let mut total = 0usize;
+    all_pids()
+        .into_iter()
+        .filter_map(|pid| {
+            let cap = if total > TABLE_TEXT_BUDGET {
+                ARGS_TEXT_MAX_OVER_BUDGET
+            } else {
+                ARGS_TEXT_MAX
+            };
+            let line = reader.command_line(pid, cap)?;
+            total += line.len();
+            Some((pid, line))
         })
         .collect()
 }

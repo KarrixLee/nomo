@@ -4,8 +4,8 @@
 //! differences from macOS, by design of the platforms: `ps` prints no tty as `?`, terminal names are
 //! `pts/N`, and procps replaces control characters in arguments with `?` instead of escaping them.
 
+use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 
 use super::{Pid, Proc, TtyDev};
@@ -17,7 +17,7 @@ const CLOCK_TICKS_PER_SECOND: u64 = 100;
 /// `/proc/<pid>/cmdline` is bounded by the kernel's argument limit; this caps what we read anyway.
 const CMDLINE_READ_LIMIT: usize = 1 << 20;
 
-pub(super) fn all_pids() -> Vec<Pid> {
+fn all_pids() -> Vec<Pid> {
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return Vec::new();
     };
@@ -37,9 +37,24 @@ fn boot_time() -> Option<u64> {
 }
 
 pub(super) fn process(pid: Pid) -> Option<Proc> {
+    process_at(pid, boot_time())
+}
+
+/// The whole table, with `btime` read once for the scan instead of once per process.
+pub(super) fn all_processes() -> Vec<Proc> {
+    let boot = boot_time();
+    all_pids()
+        .into_iter()
+        .filter_map(|pid| process_at(pid, boot))
+        .collect()
+}
+
+fn process_at(pid: Pid, boot: Option<u64>) -> Option<Proc> {
     let dir = PathBuf::from(format!("/proc/{}", pid.0));
     let stat = std::fs::read_to_string(dir.join("stat")).ok()?;
-    let uid = std::fs::metadata(&dir).ok()?.uid();
+    // Real and effective uid from `status` (the directory's owner is the EFFECTIVE uid of a setuid
+    // process, not the real one `ps -o ruid=` prints).
+    let (uid, euid) = super::status_uids(&std::fs::read_to_string(dir.join("status")).ok()?)?;
     // `pid (comm) state ppid pgrp session tty_nr …`: comm may hold spaces and `)`, so split after the
     // LAST `)`.
     let after = stat.get(stat.rfind(')')? + 1..)?;
@@ -48,7 +63,7 @@ pub(super) fn process(pid: Pid) -> Option<Proc> {
     let parent: u32 = fields.get(1)?.parse().ok()?;
     let tty_nr: i64 = fields.get(4)?.parse().ok()?;
     let start_ticks: u64 = fields.get(19)?.parse().ok()?;
-    let started_at = boot_time()
+    let started_at = boot
         .and_then(|b| i64::try_from(b + start_ticks / CLOCK_TICKS_PER_SECOND).ok())
         .map(UnixSeconds);
     Some(Proc {
@@ -57,36 +72,19 @@ pub(super) fn process(pid: Pid) -> Option<Proc> {
         tty: (tty_nr != 0).then_some(TtyDev(tty_nr)),
         started_at,
         uid,
+        euid,
         zombie: state == "Z",
     })
 }
 
-/// argv from `/proc/<pid>/cmdline`, joined like procps `ps -o args=` (control characters become `?`).
-/// Empty (a kernel thread or a zombie) reads as unavailable.
+/// argv from `/proc/<pid>/cmdline` (at most [`CMDLINE_READ_LIMIT`] bytes), joined like procps.
 pub(super) fn command_line(pid: Pid) -> Option<String> {
-    let raw = crate::base::fsx::read_limited(
-        &PathBuf::from(format!("/proc/{}/cmdline", pid.0)),
-        CMDLINE_READ_LIMIT,
-    )
-    .ok()?;
-    let bytes = raw.as_bytes();
-    let trimmed = bytes.strip_suffix(b"\0").unwrap_or(bytes);
-    if trimmed.is_empty() {
-        return None;
-    }
-    let cleaned: Vec<u8> = trimmed
-        .iter()
-        .map(|&b| {
-            if b == 0 {
-                b' '
-            } else if b < 0x20 || b == 0x7f {
-                b'?'
-            } else {
-                b
-            }
-        })
-        .collect();
-    Some(String::from_utf8_lossy(&cleaned).into_owned())
+    let file = std::fs::File::open(format!("/proc/{}/cmdline", pid.0)).ok()?;
+    let mut raw = Vec::new();
+    file.take(CMDLINE_READ_LIMIT as u64)
+        .read_to_end(&mut raw)
+        .ok()?;
+    super::cmdline_text(&raw)
 }
 
 pub(super) fn all_command_lines() -> Vec<(Pid, String)> {
