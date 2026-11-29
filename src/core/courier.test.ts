@@ -7,9 +7,9 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, utimes, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
-import { createCourier, OUTBOX_EXPIRE_MS, OUTBOX_HELD_END_MAX_MS, OUTBOX_UNKNOWN_MAX_MS, planOutbox } from "./courier";
+import { createCourier, planOutbox } from "./courier";
 import type { Courier, InFlight, PlanEntry } from "./courier";
-import { outboxPaths } from "./outbox";
+import { OUTBOX_EXPIRE_MS, OUTBOX_HELD_END_MAX_MS, OUTBOX_UNKNOWN_MAX_MS, outboxPaths } from "./outbox";
 import type { OutboxFrame } from "./outbox";
 import { b64url } from "./crypto";
 import { Config, SessionRecord } from "./shared";

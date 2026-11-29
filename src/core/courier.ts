@@ -46,22 +46,10 @@ import { mkdir, readdir, readFile, rename, unlink } from "node:fs/promises";
 import { Config, parseConfig, traceSession } from "./shared";
 import { createSessionLocks } from "./session-lock";
 import {
-  COURIER_POST_TIMEOUT_MS, deliverHookFrame, markUpdatePendingAt, OUTBOX_TMP_NAME, OutboxEnv, OutboxFrame, outboxPaths,
+  COURIER_POST_TIMEOUT_MS, deliverHookFrame, HELD_RETRY_GAP_MS, markUpdatePendingAt, OUTBOX_EXPIRE_MS, OUTBOX_HELD_END_MAX_MS,
+  OUTBOX_STATS_EVERY_MS, OUTBOX_TMP_MAX_MS, OUTBOX_TMP_NAME, OUTBOX_UNKNOWN_MAX_MS, OutboxEnv, OutboxFrame, outboxPaths,
   parseOutboxFrame, parseOutboxName,
 } from "./outbox";
-
-/** A plain frame older than this is deleted unsent (and handed to the debt check): a downgrade-then-
- *  upgrade, or a helper that was gone for a long time, must not replay stale state. */
-export const OUTBOX_EXPIRE_MS = 10 * 60_000;
-/** A held `end` is retried for at most this long after the hook wrote it. */
-export const OUTBOX_HELD_END_MAX_MS = 60 * 60_000;
-/** A file this build does not understand (another format version, foreign, corrupt) is left alone for
- *  a newer helper — and deleted once it is this old. */
-export const OUTBOX_UNKNOWN_MAX_MS = 24 * 60 * 60_000;
-/** A temp file left by a hook killed mid-write is deleted once it is this old. */
-export const OUTBOX_TMP_MAX_MS = 60_000;
-/** One `outbox-stats` trace line per this long, while there was traffic. */
-export const OUTBOX_STATS_EVERY_MS = 10 * 60_000;
 
 // ---- the planner (pure) -----------------------------------------------------------------------
 
@@ -223,9 +211,6 @@ export interface Courier {
   /** Stop watching and scanning (uploads already on their way finish). Writes a final stats line. */
   stop(): void;
 }
-
-/** Default least gap between two attempts at one held end — the watchdog's sweep cadence. */
-export const HELD_RETRY_GAP_MS = 5000;
 
 interface Stats {
   seen: number;

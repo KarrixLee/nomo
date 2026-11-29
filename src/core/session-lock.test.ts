@@ -5,7 +5,8 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
-import { breakLock, createSessionLocks, LOCK_STALE_MS, LOCK_TEMP_MAX_MS, sessionLockPath } from "./session-lock";
+import { LOCK_STALE_MS, OUTBOX_TMP_MAX_MS } from "./outbox";
+import { breakLock, createSessionLocks, sessionLockPath } from "./session-lock";
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -131,7 +132,7 @@ describe("session locks", () => {
     await writeFile(sessionLockPath(r.lockDir, "dead"), "999999 dead-token");
     const oldTemp = join(r.lockDir, "x.lock.1.t.tmp");
     await writeFile(oldTemp, "1 t");
-    const then = new Date(Date.now() - LOCK_TEMP_MAX_MS - 1000);
+    const then = new Date(Date.now() - OUTBOX_TMP_MAX_MS - 1000);
     await utimes(oldTemp, then, then);
     await writeFile(join(r.lockDir, "y.lock.1.t.tmp"), "1 t"); // a live courier mid-acquire
     await r.age("mine", LOCK_STALE_MS + 1000); // even a stale lock of OUR own is left to us

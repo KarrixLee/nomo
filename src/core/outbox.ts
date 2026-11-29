@@ -34,21 +34,42 @@ import {
 
 /** The frame file format this build writes and understands. A courier leaves any other `v` alone. */
 export const OUTBOX_FRAME_VERSION = 1;
-/** The hook's own upload budget (unchanged: the agent is waiting on it). */
-export const HOOK_POST_TIMEOUT_MS = 2000;
-/** The courier's budget — the watchdog's PENDING_UPDATE_POST_TIMEOUT_MS. Nobody waits on the courier,
- *  and the trace shows 17.7% of real uploads on a slow network took longer than 2 s. */
-export const COURIER_POST_TIMEOUT_MS = 5000;
-/** A frame file older than this means the courier is stuck (or buggy): hooks upload directly instead.
- *  Longer than the slowest normal case — up to 5 s behind another upload, then up to 5 s itself. */
-export const OUTBOX_STUCK_MS = 15_000;
 /** Hard cap on files in the outbox; at or past it hooks upload directly. */
 export const OUTBOX_MAX_FILES = 200;
 /** The oldest helper build that drains the outbox. An older helper (or one whose version cannot be
- *  read) would leave frames sitting until the 15 s stuck check, so hooks upload directly instead. */
+ *  read) would leave frames sitting until the stuck check, so hooks upload directly instead. */
 export const OUTBOX_MIN_HELPER_VERSION = "2.5.4";
 /** The fallback-reason log stops growing past this (it is drained by the courier's stats line). */
 const FALLBACK_LOG_MAX_BYTES = 16 * 1024;
+
+// ---- timing: every clock of the hook and the courier, and how they relate ----------------------
+//
+//   2 s    HOOK_POST_TIMEOUT_MS     a direct upload; the agent waits on it, so it stays short.
+//   5 s    COURIER_POST_TIMEOUT_MS  one courier upload; nobody waits on it. The watchdog's sweep runs
+//                                   at the same cadence (POLL_MS) and re-reads the folder each time,
+//                                   and a held end is retried at most once per HELD_RETRY_GAP_MS.
+//   15 s   OUTBOX_STUCK_MS          one upload's wait behind another (5 s) plus its own (5 s), plus
+//                                   slack. A frame older than that means the courier is stuck.
+//   30 s   LOCK_STALE_MS            a session lock is refreshed at every send start and a send takes
+//                                   ≤ 5 s, so 30 s without a refresh means its courier is wedged.
+//   60 s   OUTBOX_TMP_MAX_MS        a temp file lives for milliseconds; one this old is a crash's.
+//   10 min OUTBOX_EXPIRE_MS         a plain frame this old is stale state, not news: dropped (and
+//                                   handed to the debt check). OUTBOX_STATS_EVERY_MS is one stats line.
+//   1 h    OUTBOX_HELD_END_MAX_MS   how long a failed end (it has no other net) keeps being retried.
+//   24 h   OUTBOX_UNKNOWN_MAX_MS    a file this build cannot read is left that long for a newer helper.
+
+export const HOOK_POST_TIMEOUT_MS = 2000;
+/** Same as the watchdog's PENDING_UPDATE_POST_TIMEOUT_MS: the trace shows 17.7% of real uploads on a
+ *  slow network took longer than 2 s, and every one of them made it within 5 s. */
+export const COURIER_POST_TIMEOUT_MS = 5000;
+export const HELD_RETRY_GAP_MS = 5000;
+export const OUTBOX_STUCK_MS = 15_000;
+export const LOCK_STALE_MS = 30_000;
+export const OUTBOX_TMP_MAX_MS = 60_000;
+export const OUTBOX_EXPIRE_MS = 10 * 60_000;
+export const OUTBOX_STATS_EVERY_MS = 10 * 60_000;
+export const OUTBOX_HELD_END_MAX_MS = 60 * 60_000;
+export const OUTBOX_UNKNOWN_MAX_MS = 24 * 60 * 60_000;
 
 /** `<writtenAt, 13 digits>-<pid>-<n>.json`; a failed `end` the courier keeps for retry is renamed to
  *  `….held.json` so the hooks' stuck check (which only counts plain `.json`) never mistakes it for a

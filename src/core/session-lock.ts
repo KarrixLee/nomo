@@ -10,12 +10,9 @@
 import { createHash, randomBytes } from "node:crypto";
 import { link, mkdir, open, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
+import { LOCK_STALE_MS, OUTBOX_TMP_MAX_MS } from "./outbox";
 import { pidAlive } from "./shared";
 
-/** A session lock not refreshed for this long belongs to a wedged courier and is taken over. */
-export const LOCK_STALE_MS = 30_000;
-/** A lock temp file lives for milliseconds; one this old was left by a courier that died mid-acquire. */
-export const LOCK_TEMP_MAX_MS = 60_000;
 const LOCK_NAME = /^[0-9a-f]{24}\.lock$/;
 
 /** Where the lock for one session lives (a hash: session ids are not all file-name safe). */
@@ -32,7 +29,7 @@ export interface SessionLocks {
   heldByOther(sessionId: string): boolean;
   /** Once per courier scan: note which locks other live couriers hold (heldByOther), and remove what
    *  crashed couriers left — locks whose owner is dead or wedged (the takeover rule, so a live owner's
-   *  lock is never touched) and temp files older than LOCK_TEMP_MAX_MS. */
+   *  lock is never touched) and temp files older than OUTBOX_TMP_MAX_MS. */
   survey(): Promise<void>;
 }
 
@@ -174,7 +171,7 @@ export function createSessionLocks(lockDir: string, deps: { trace: (event: objec
         else await breakLock(path, lock.text, `${token}.${breaks++}`);
       } else {
         const st = await stat(path).catch(() => undefined);
-        if (st && Date.now() - st.mtimeMs > LOCK_TEMP_MAX_MS) await unlink(path).catch(() => {});
+        if (st && Date.now() - st.mtimeMs > OUTBOX_TMP_MAX_MS) await unlink(path).catch(() => {});
       }
     }
   }
