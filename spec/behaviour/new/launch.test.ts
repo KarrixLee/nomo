@@ -2,24 +2,15 @@
 // old holders still name, the installed rev-4 shim, and the helper's build stamp.
 import { expect } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { ENGINE, PLUGIN, PLUGIN_VERSION, REPO, type Sandbox, spec } from "../../harness";
+import { appendFileSync, chmodSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { ENGINE, PLUGIN, PLUGIN_VERSION, REPO, rustBinary, type Sandbox, spec } from "../../harness";
 
 const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
 const toolUse = (id: string) => ({ session_id: id, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" }, cwd: "/tmp/p", transcript_path: "" });
 const argsOf = (pid: number) => spawnSync("/bin/ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const pidfile = (sb: Sandbox) => { const [pid, version, build] = sb.file("watchdog.pid").text.split(" "); return { pid: Number(pid), version, build }; };
-/** Pids of helpers started from plugin copies inside this sandbox. A hook spawns the helper by its real
- *  path (/private/var/… on macOS), which sb.helperProcesses() does not match, so this reads ps itself. */
-function sandboxHelpers(sb: Sandbox): number[] {
-  const roots = [sb.root, realpathSync(sb.root)];
-  return spawnSync("/bin/ps", ["-axo", "pid=,args="], { encoding: "utf8" }).stdout.split("\n")
-    .filter((l) => l.includes("cc-watchdog") && roots.some((r) => l.includes(`${r}/plugins/`)))
-    .map((l) => Number(l.trim().split(/\s+/)[0]));
-}
-
 spec("BS-NEW-06", "dist/<entry>.mjs run directly by node or bun behaves exactly like run.sh", async (sb) => {
   const viaRunSh = await sb.run("status-cmd", { args: ["claude"] });
   expect(viaRunSh.exitCode).toBe(0);
@@ -83,13 +74,93 @@ spec("BS-NEW-08", "the helper's build stamp: an identical copy leaves it running
   expect((await sb.run("cc-status", { pluginRoot: c, stdin: toolUse("s1") })).exitCode).toBe(0);
   expect(pidfile(sb)).toEqual(second);
   expect(alive(second.pid)).toBe(true);
-  expect(sandboxHelpers(sb)).toEqual([second.pid]);
+  expect(sb.helperProcesses().map((p) => p.pid)).toEqual([second.pid]);
+});
+
+spec("BS-NEW-15", "the status hook's outbox path opens no socket: it queues the frame and only the courier posts it", { helper: true, env: quiet }, async (sb) => {
+  const helper = await sb.helper.start();
+  // A stopped helper still holds the pidfile (the hook takes the outbox path) but cannot send anything,
+  // so every request that arrives while it is stopped is the hook's own.
+  helper.kill("SIGSTOP");
+  const before = sb.relay.requests.length;
+  const r = await sb.run("cc-status", { stdin: toolUse("s1") });
+  expect([r.exitCode, r.stdout]).toEqual([0, ""]);
+  expect(sb.ls("outbox")).toHaveLength(1);
+  expect(sb.relay.requests.slice(before)).toEqual([]);
+  // The courier delivers it once the helper runs again. (No child process: a dtruss/strace spot check in M3.)
+  helper.kill("SIGCONT");
+  const post = await sb.waitFor(() => sb.relay.find("POST /v1/cc/event").slice(before).find((q) => q.json.sessionId === "s1"), { what: "the courier's POST of s1" });
+  expect(post.headers["x-cc-role"]).toBeUndefined();
 });
 
 /** Make the plugin copy at `root` a different build of the same version. TypeScript stamps the helper
  *  bundle's bytes (shared.ts:1920); the Rust stamp is baked in at compile time (plan §4.6), so a Rust
- *  run needs a second binary built with another stamp, which the harness cannot produce yet. */
+ *  run needs a second binary built with another stamp. Deferred to M2, where the stamp's source is fixed:
+ *  the harness then gets a way to build or patch that second binary. */
 function rebuild(root: string): void {
-  if (ENGINE === "rust") throw new Error("BS-NEW-08 under rust needs a binary with another build stamp (harness support pending)");
+  if (ENGINE === "rust") throw new Error("BS-NEW-08 under rust needs a second binary with another build stamp (deferred to M2, see rebuild())");
   appendFileSync(join(root, "dist/cc-watchdog.mjs"), "\n// another build of the same version\n");
 }
+
+// ── Rust-only rows (planned differences): skipped under ts ───────────────────────────────────────
+
+const prompt = (id: string) => ({ session_id: id, hook_event_name: "UserPromptSubmit", prompt: "hi", cwd: "/tmp/p", transcript_path: "" });
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+spec("BS-NEW-01", "nomo dispatches on the entry names: an unknown one exits 0 in silence; --version and --check answer", { engines: ["rust"], entries: ["cc-status"] }, async (sb) => {
+  const nomo = rustBinary();
+  const bogus = await sb.exec([nomo, "bogus"], { stdin: prompt("s1") });
+  expect([bogus.exitCode, bogus.stdout, bogus.stderr]).toEqual([0, "", ""]);
+  const version = await sb.exec([nomo, "--version"]);
+  expect([version.exitCode, version.stdout.trim()]).toEqual([0, PLUGIN_VERSION]);
+  const check = await sb.exec([nomo, "cc-status", "--check"]);
+  expect(check.exitCode).toBe(0);
+  expect(check.stdout).toContain("cc-status"); // usage text
+  expect(sb.relay.requests).toEqual([]);
+  expect(sb.ls("sessions")).toEqual([]);
+});
+
+spec("BS-NEW-04", "run.sh takes an entry name or the old dist path and passes args and stdin through", { engines: ["rust"], env: { NOMO_OUTBOX: "0" } }, async (sb) => {
+  const runSh = join(PLUGIN, "scripts/run.sh");
+  const byName = await sb.exec([runSh, "cc-status"], { stdin: prompt("a") });
+  const byPath = await sb.exec([runSh, join(PLUGIN, "dist/cc-status.mjs")], { stdin: prompt("b") });
+  expect([byName.exitCode, byName.stdout]).toEqual([byPath.exitCode, byPath.stdout]);
+  const shape = (id: string) => Object.keys(sb.file(`sessions/${id}.json`).json());
+  expect(shape("a")).toEqual(shape("b"));
+  const [ea, eb] = sb.relay.events();
+  expect({ ...(await sb.phone.open(ea.blob)), sid: "x" }).toEqual({ ...(await sb.phone.open(eb.blob)), sid: "x" });
+  const wait = await sb.exec([runSh, join(PLUGIN, "dist/pair.mjs"), "wait", "--timeout", "1"]);
+  expect([wait.exitCode, wait.stdout.trim()]).toEqual([0, "This machine is already paired ✓"]);
+});
+
+spec("BS-NEW-05", "no engine binary: hooks exit 0 in silence, commands say so and exit 1", { engines: ["rust"], env: { NOMO_OUTBOX: "0" } }, async (sb) => {
+  const root = sb.pluginCopy();
+  rmSync(join(root, "bin"), { recursive: true, force: true });
+  mkdirSync(join(root, "bin"));
+  const hook = await sb.exec([join(root, "scripts/run.sh"), "cc-status"], { stdin: prompt("s1") });
+  expect([hook.exitCode, hook.stdout, hook.stderr]).toEqual([0, "", ""]);
+  expect(sb.relay.requests).toEqual([]);
+  const cmd = await sb.exec([join(root, "scripts/run.sh"), "status-cmd", "claude"]);
+  expect(cmd.exitCode).toBe(1);
+  expect(cmd.stdout).toMatch(/^Nomo has no engine for this system \(\S+ \S+\)\.\n$/);
+});
+
+spec("BS-NEW-14", "a panic writes one trace line and exits 0 with empty stdout", { engines: ["rust"], entries: ["cc-status", "status-cmd"] }, async (sb) => {
+  for (const entry of ["cc-status", "status-cmd"]) {
+    const before = sb.trace("panic").length;
+    const r = await sb.run(entry, { stdin: prompt("s1"), env: { NOMO_TEST_PANIC: entry } });
+    expect([entry, r.exitCode, r.stdout]).toEqual([entry, 0, ""]);
+    expect(sb.trace("panic").length - before).toBe(1);
+  }
+});
+
+spec("BS-NEW-23", "status-cmd names the engine binary and its version; a binary that cannot run is reported with its fix", { engines: ["rust"] }, async (sb) => {
+  const root = sb.pluginCopy();
+  const bin = join(root, "bin", basename(rustBinary()));
+  const ok = await sb.exec([join(root, "scripts/run.sh"), "status-cmd", "claude"]);
+  expect(ok.stdout).toMatch(new RegExp(`^.*${esc(bin)}.*${esc(PLUGIN_VERSION)}.*$`, "m")); // wording of the engine row: TBD in M11
+  chmodSync(bin, 0o644);
+  const broken = await sb.exec([join(root, "scripts/run.sh"), "status-cmd", "claude"]);
+  expect(broken.stdout).toMatch(/^! .+$/m); // the problem line
+  expect(broken.stdout).toMatch(/^→ .+$/m); // and its fix
+});
