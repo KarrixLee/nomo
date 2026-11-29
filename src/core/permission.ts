@@ -1558,7 +1558,7 @@ export function fitPermissionDetail(
  *  optional key follows the same "absent, never empty/zero" discipline as the rest of the blob, so an
  *  older iOS decoder is byte-unaffected. Shared by the fit's size prediction and the real seal so the
  *  two can never drift. */
-function permissionFrame(
+export function permissionFrame(
   base: Record<string, unknown>,
   detail: string,
   omitted: number,
@@ -2274,9 +2274,12 @@ export async function runPermissionHook(
       postFullText(config, sessionId, "permission-detail", detailFull, fetchFn, trace, requestId),
       postFullText(config, sessionId, "permission-questions", questionsFullTextValue, fetchFn, trace, requestId),
     ]);
-    const blob = await encryptBlob(config.e2eKey, permissionFrame(
+    // ONE card frame, built once: the worker's copy and the `.hold` marker's re-seal below are the SAME
+    // object (the marker only adds a `dbg` tail), so the two channels can never drift apart (NOM-239).
+    const cardFrame = permissionFrame(
       permissionBase, fitted.detail, fitted.omitted, fitted.questions, diffTail, fitted.questionsTruncated === true,
-    ));
+    );
+    const blob = await encryptBlob(config.e2eKey, cardFrame);
     // OpenCode 2.x's session-level `controls` rides the plain frames too (the fallback and its stalled
     // twin), so no frame source of the row drops it (docs/opencode-2x-remote-contract.md).
     const plainBase: Record<string, unknown> = Array.isArray(deps.cardExtra?.controls)
@@ -2560,8 +2563,7 @@ export async function runPermissionHook(
     let holdBlob = blob;
     try {
       holdBlob = await encryptBlob(config.e2eKey, appendFittedPlanAndDebug(
-        permissionFrame(permissionBase, fitted.detail, fitted.omitted, fitted.questions, diffTail), undefined,
-        formatDecisionHoldDebug({ requestId, pid: holdPid }),
+        cardFrame, undefined, formatDecisionHoldDebug({ requestId, pid: holdPid }),
       ));
     } catch { /* the card without its breadcrumb is still the card */ }
     await (deps.writeHoldFn ?? defaultWriteHold())(

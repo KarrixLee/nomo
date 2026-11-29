@@ -9146,7 +9146,8 @@ async function runPermissionHook(deps = {}, agent = "claude") {
       postFullText(config, sessionId, "permission-detail", detailFull, fetchFn, trace, requestId),
       postFullText(config, sessionId, "permission-questions", questionsFullTextValue, fetchFn, trace, requestId)
     ]);
-    const blob = await encryptBlob(config.e2eKey, permissionFrame(permissionBase, fitted.detail, fitted.omitted, fitted.questions, diffTail, fitted.questionsTruncated === true));
+    const cardFrame = permissionFrame(permissionBase, fitted.detail, fitted.omitted, fitted.questions, diffTail, fitted.questionsTruncated === true);
+    const blob = await encryptBlob(config.e2eKey, cardFrame);
     const plainBase = Array.isArray(deps.cardExtra?.controls) ? { ...base, controls: deps.cardExtra.controls } : base;
     const fallbackBlob = await encryptBlob(config.e2eKey, plainBase);
     const pcHeaders = { "x-cc-pairing": config.pairingId, "x-cc-auth": config.pcSecret, "x-cc-version": PLUGIN_VERSION };
@@ -9319,7 +9320,7 @@ async function runPermissionHook(deps = {}, agent = "claude") {
     const holdPid = deps.holdPid ?? process.pid;
     let holdBlob = blob;
     try {
-      holdBlob = await encryptBlob(config.e2eKey, appendFittedPlanAndDebug(permissionFrame(permissionBase, fitted.detail, fitted.omitted, fitted.questions, diffTail), undefined, formatDecisionHoldDebug({ requestId, pid: holdPid })));
+      holdBlob = await encryptBlob(config.e2eKey, appendFittedPlanAndDebug(cardFrame, undefined, formatDecisionHoldDebug({ requestId, pid: holdPid })));
     } catch {}
     await (deps.writeHoldFn ?? defaultWriteHold())(sessionId, { blob: holdBlob, at: holdAt, pid: holdPid, ...deps.holdId ? { holdId: deps.holdId } : {}, requestId });
     heldSessionId = sessionId;
@@ -9705,11 +9706,7 @@ async function runRemoteInput(request, requestId, signal, deps, onHoldCreated) {
     const fitted = fitPermissionDetail(permissionBase, "", BLOB_FIT_CHARS, questions, {}, questionsFull);
     if (!fitted.questions || fitted.questions.length !== request.questions.length)
       return "unsupported";
-    const promptFrame = {
-      ...permissionBase,
-      permissionQuestions: fitted.questions,
-      ...fitted.questionsTruncated ? { permissionQuestionsTruncated: true } : {}
-    };
+    const promptFrame = permissionFrame(permissionBase, "", 0, fitted.questions, {}, fitted.questionsTruncated === true);
     const questionsFullTextValue = questionsFullText(questionsFull, fitted.questionsTruncated);
     const [blob, fallbackBlob, approvals] = await Promise.all([
       encryptBlob(deps.config.e2eKey, promptFrame),

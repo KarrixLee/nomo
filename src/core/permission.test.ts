@@ -2580,6 +2580,39 @@ describe("runPermissionHook — AskUserQuestion holds", () => {
     expect(body.blob.length).toBeLessThanOrEqual(3072);
   });
 
+  // NOM-239 field bug: the `.hold` marker re-built the card WITHOUT the cut marker, and the LAN `state`
+  // op serves the marker for a live hold, so a phone on the LAN never pulled the full questions.
+  const postedAndHeld = async (questions: unknown) => {
+    const { fn, calls } = scriptFetch(true, ["throw"]);
+    const writes: Array<{ blob: string }> = [];
+    await runPermissionHook(baseDeps({
+      fetchFn: fn, emit: () => {}, readInput: async () => questionInput(questions),
+      writeHoldFn: async (_s: string, hold: { blob: string }) => { writes.push(hold); },
+      clearHoldFn: async () => {}, settleHoldRecordFn: async () => {},
+    }) as never);
+    const body = JSON.parse(calls.find((c) => c.method === "POST" && c.url.endsWith("/v1/cc/decision"))!.body!);
+    expect(writes).toHaveLength(1);
+    const posted = (await decryptBlob(KEY, body.blob)) as Record<string, unknown>;
+    const { dbg, ...held } = (await decryptBlob(KEY, writes[0].blob)) as Record<string, unknown>;
+    expect(typeof dbg).toBe("string");
+    expect(Object.keys(held)).toEqual(Object.keys(posted)); // same keys, same order
+    expect(held).toStrictEqual(posted);                     // same values: only the `dbg` tail differs
+    return { posted, held };
+  };
+
+  test("NOM-239 cut question card: the worker blob AND the .hold blob both carry the truncated marker", async () => {
+    const { posted, held } = await postedAndHeld([{ question: "q".repeat(9000), options: [{ label: "A" }, { label: "B" }] }]);
+    expect(posted.permissionQuestionsTruncated).toBe(true);
+    expect(held.permissionQuestionsTruncated).toBe(true);
+  });
+
+  test("NOM-239 uncut question card: neither blob carries the truncated marker", async () => {
+    const { posted, held } = await postedAndHeld(CC_QUESTIONS);
+    expect(Array.isArray(posted.permissionQuestions)).toBe(true);
+    expect("permissionQuestionsTruncated" in posted).toBe(false);
+    expect("permissionQuestionsTruncated" in held).toBe(false);
+  });
+
   test("answer → allow + updatedInput echoing questions VERBATIM plus an answers map (the exact wire)", async () => {
     const { emitted } = await answerQuestion({ decision: "answer", answers: ["Unit tests only"] });
     expect(emitted).toEqual([JSON.stringify({
