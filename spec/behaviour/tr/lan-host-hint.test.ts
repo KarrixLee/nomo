@@ -29,7 +29,8 @@ spec("BS-TR-44", "the hint rides the first watchdog POST after bind, not the nex
   let failed = 0;
   sb.relay.on("POST /v1/cc/event", (req) => (req.json?.lanHint && failed++ === 0 ? { status: 503, json: { error: "busy" } } : undefined));
   const t0 = Date.now();
-  await sb.helper.start({ env });
+  const scale = 0.02; // NOMO_TIME_SCALE: the 5-minute refresh of an unchanged hint becomes 6 s
+  await sb.helper.start({ env: { ...env, NOMO_TIME_SCALE: String(scale) } });
 
   const again = await sb.waitFor(() => withHint(sb)[1], { what: "the hint re-attached after the 503" });
   const lanState = sb.file("lan.json").json();
@@ -53,8 +54,13 @@ spec("BS-TR-44", "the hint rides the first watchdog POST after bind, not the nex
   await sb.waitFor(() => ["d1", "d2"].every((id) => sb.relay.events().some((e) => e.sessionId === id && e.op === "end")), { what: "end POSTs for d1 and d2" });
   for (const e of sb.relay.events().filter((x) => x.sessionId === "d1" || x.sessionId === "d2")) expect(e.lanHint).toBeUndefined();
   expect(withHint(sb)).toHaveLength(2);
-  // Not asserted here: the unchanged hint re-sent byte-identically after 5 minutes — no seam scales
-  // LAN_HINT_REFRESH_MS.
+
+  // After 5 minutes (scaled) the unchanged hint rides the next POST again, byte-identical.
+  await Bun.sleep(Math.max(0, again.at + 300_000 * scale + 300 - Date.now()));
+  sb.record("d3", { pid: await sb.deadPid() });
+  const refresh = await sb.waitFor(() => withHint(sb)[2], { what: "the refreshed hint" });
+  expect(refresh.json.lanHint).toBe(again.json.lanHint);
+  expect(refresh.at - again.at).toBeGreaterThanOrEqual(300_000 * scale);
 });
 
 spec("BS-TR-45", "a listener instance the worker has not heard of gets one greet beat to carry its hint, again after a restart", async (sb) => {

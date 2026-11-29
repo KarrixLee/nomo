@@ -3,7 +3,7 @@ import { expect } from "bun:test";
 import { networkInterfaces } from "node:os";
 import { crypto, spec, type Sandbox } from "../../harness";
 
-const SCALE = 0.01; // NOMO_TIME_SCALE: the 5 s answer echo becomes 50 ms
+const SCALE = 0.01; // NOMO_TIME_SCALE: the 5 s answer echo becomes 50 ms, the 120 s answer TTL 1.2 s
 const lanOnly = { NOMO_NO_SERVICES: "bridge,activity,presence", NOMO_POLL_MS: "100", NOMO_TIME_SCALE: String(SCALE) };
 
 async function startLan(sb: Sandbox): Promise<void> {
@@ -88,7 +88,10 @@ spec("BS-TR-37", "answer: first writer wins, loopback-only answer-poll, one dela
   expect(ip).toBeDefined(); // the case needs one non-internal IPv4 interface on this machine
   expect(await lanAt(sb, ip!, "answer-poll", { requestId: "r1" })).toEqual({ ok: false, err: "bad-op" });
   expect(await lanAt(sb, ip!, "ping", {})).toEqual({ ok: true });
-  // Not asserted here: an answer expiring after its 120 s TTL — no seam scales LAN_ANSWER_TTL_MS.
+
+  // The stored answer lives 120 s (scaled), then answer-poll reads pending again.
+  await Bun.sleep(Math.max(0, t0 + 120_000 * SCALE + 300 - Date.now()));
+  expect((await sb.phone.lan("answer-poll", { requestId: "r1" })).reply?.payload).toEqual({ status: "pending" });
 });
 
 spec("BS-TR-41", "read serves planFull / permissionDetailFull fresh from disk; every miss is not-found", async (sb) => {

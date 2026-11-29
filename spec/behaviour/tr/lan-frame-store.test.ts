@@ -5,8 +5,8 @@ import { expectJson, spec, type Sandbox } from "../../harness";
 
 const lan = (poll: number) => ({ NOMO_NO_SERVICES: "bridge,activity,presence", NOMO_POLL_MS: String(poll) });
 
-async function startLan(sb: Sandbox, poll: number): Promise<void> {
-  await sb.helper.start({ env: lan(poll) });
+async function startLan(sb: Sandbox, poll: number, env: Record<string, string> = {}): Promise<void> {
+  await sb.helper.start({ env: { ...lan(poll), ...env } });
   await sb.waitFor(async () => sb.file("lan.json").exists && (await sb.phone.lan("ping")).status === 200, { what: "the LAN listener" });
 }
 
@@ -38,7 +38,8 @@ spec("BS-TR-38", "frames: the record's envelope verbatim, held polls woken by th
   sb.record("s1", { ts, blob });
   sb.record("q1", { ts, blob: await sb.phone.seal({ status: "needsAttention" }), prio: 1, attentionKind: "userInput", lastEvent: "needsAttention" });
   sb.record("noblob", { ts });
-  await startLan(sb, 60_000); // one sweep at start; after that only the fs.watch feed moves the store
+  const scale = 0.1; // NOMO_TIME_SCALE: the 60 s retire grace becomes 6 s
+  await startLan(sb, 60_000, { NOMO_TIME_SCALE: String(scale) }); // one sweep at start; after that only the fs.watch feed moves the store
 
   const all = await frames(sb, 0);
   expect([all.ok, typeof all.seq, all.lid]).toEqual([true, "number", sb.file("lan.json").json().lid]);
@@ -70,10 +71,15 @@ spec("BS-TR-38", "frames: the record's envelope verbatim, held polls woken by th
   expectJson(end.frame, { seq: expect.any(Number), sessionId: "s1", op: "end", prio: 0, ts: expect.any(Number), blob: blob2 });
   expect(end.frame!.ts).toBeGreaterThanOrEqual(gone);
   expect((await nextFrame(sb, end.seq, "s1", 500)).frame).toBeNull(); // only one
-  // Not asserted here: the end dropping out after its 60 s retire grace — no seam scales it.
 
-  // A cursor above the counter (another listener instance's) gets the full map.
+  // A cursor above the counter (another listener instance's) gets the full map, the end still in it.
   expect((await frames(sb, 999_999)).frames.map((f: any) => f.sessionId).sort()).toEqual(["q1", "s1"]);
+
+  // Past the 60 s retire grace (scaled) the end drops out at the next store pass (a record write wakes one).
+  await Bun.sleep(Math.max(0, gone + 60_000 * scale + 300 - Date.now()));
+  sb.record("nudge", { ts: Date.now(), blob });
+  expect((await nextFrame(sb, end.seq, "nudge", 10_000)).frame).not.toBeNull();
+  expect((await frames(sb, 999_999)).frames.map((f: any) => f.sessionId).sort()).toEqual(["nudge", "q1"]);
 
   // At most four held polls: a fifth drops the oldest with an immediate empty answer, the rest stay held.
   {
