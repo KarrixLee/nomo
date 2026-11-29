@@ -128,6 +128,26 @@ function scaled(ms, factor) {
 function disabledServices(env = process.env) {
   return new Set((env.NOMO_NO_SERVICES ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
 }
+function procScopeRoot(env = process.env) {
+  const n = Number(env.NOMO_TEST_PROC_ROOT ?? "");
+  return Number.isInteger(n) && n > 1 ? n : undefined;
+}
+function scopeProcessTable(table, root, parentOf) {
+  if (root === undefined)
+    return table;
+  const inScope = (pid) => {
+    for (let p = parentOf.get(pid), hops = 0;p !== undefined && p > 1 && hops < 64; p = parentOf.get(p), hops++)
+      if (p === root)
+        return true;
+    return false;
+  };
+  return table.split(`
+`).filter((line) => {
+    const m = /^\s*(\d+)\s/.exec(line);
+    return !!m && inScope(Number(m[1]));
+  }).join(`
+`);
+}
 function installTestClock(env = process.env, clock = Date) {
   const raw = env.NOMO_TEST_NOW_MS;
   if (raw === undefined || raw.trim() === "")
@@ -1212,6 +1232,18 @@ function pidAncestors(pid, maxDepth = 12) {
   }
   return chain;
 }
+function testScopedProcessTable(table) {
+  const root = procScopeRoot();
+  if (root === undefined)
+    return table;
+  const parentOf = new Map;
+  try {
+    const out = execFileSync("ps", ["-axo", "pid=,ppid="], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    for (const m of out.matchAll(/^\s*(\d+)\s+(\d+)\s*$/gm))
+      parentOf.set(Number(m[1]), Number(m[2]));
+  } catch {}
+  return scopeProcessTable(table, root, parentOf);
+}
 function pidCommand(pid) {
   try {
     const out = execFileSync("ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
@@ -1796,7 +1828,7 @@ async function focusHerdr(pid, deps, ancestorsOf, commandOf) {
     const scanned = await runExecFile("ps", ["-axo", "pid=,tty=,args="], { timeout: HERDR_TIMEOUT_MS }, deps);
     if ((scanned.exitCode ?? 0) === 0) {
       const apps = new Map;
-      for (const process2 of parsePsProcesses(String(scanned.stdout))) {
+      for (const process2 of parsePsProcesses(testScopedProcessTable(String(scanned.stdout)))) {
         if (!isRealTty(process2.tty) || !isHerdrCommand(process2.command) || isHerdrServer(process2.command))
           continue;
         const owner = owningTerminalApp(process2.pid, ancestorsOf, commandOf);
@@ -2802,7 +2834,7 @@ function labelFromCwd(cwd) {
 }
 async function runPs() {
   const { stdout } = await execFileP2("ps", ["-axo", "pid=,tty=,args="]);
-  return stdout;
+  return testScopedProcessTable(stdout);
 }
 async function cwdViaLsof(pid) {
   try {

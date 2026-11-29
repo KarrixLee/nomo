@@ -120,6 +120,26 @@ function scaled(ms, factor) {
 function disabledServices(env = process.env) {
   return new Set((env.NOMO_NO_SERVICES ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
 }
+function procScopeRoot(env = process.env) {
+  const n = Number(env.NOMO_TEST_PROC_ROOT ?? "");
+  return Number.isInteger(n) && n > 1 ? n : undefined;
+}
+function scopeProcessTable(table, root, parentOf) {
+  if (root === undefined)
+    return table;
+  const inScope = (pid) => {
+    for (let p = parentOf.get(pid), hops = 0;p !== undefined && p > 1 && hops < 64; p = parentOf.get(p), hops++)
+      if (p === root)
+        return true;
+    return false;
+  };
+  return table.split(`
+`).filter((line) => {
+    const m = /^\s*(\d+)\s/.exec(line);
+    return !!m && inScope(Number(m[1]));
+  }).join(`
+`);
+}
 function installTestClock(env = process.env, clock = Date) {
   const raw = env.NOMO_TEST_NOW_MS;
   if (raw === undefined || raw.trim() === "")
@@ -1203,6 +1223,18 @@ function pidAncestors(pid, maxDepth = 12) {
     cur = ppid;
   }
   return chain;
+}
+function testScopedProcessTable(table) {
+  const root = procScopeRoot();
+  if (root === undefined)
+    return table;
+  const parentOf = new Map;
+  try {
+    const out = execFileSync("ps", ["-axo", "pid=,ppid="], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    for (const m of out.matchAll(/^\s*(\d+)\s+(\d+)\s*$/gm))
+      parentOf.set(Number(m[1]), Number(m[2]));
+  } catch {}
+  return scopeProcessTable(table, root, parentOf);
 }
 function pidCommand(pid) {
   try {

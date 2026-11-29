@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { disabledServices, envMs, holdScale, installTestClock, scaled, timeScale } from "./test-seams";
+import { disabledServices, envMs, holdScale, installTestClock, procScopeRoot, scaled, scopeProcessTable, timeScale } from "./test-seams";
 import { ANTIGRAVITY_SETTLE_TICK_MS, IDLE_GRACE_MS, LAN_ANSWER_ECHO_DELAY_MS, POLL_MS } from "../entries/cc-watchdog";
 import { POLL_INTERVAL_MS, POLL_JITTER_MAX_MS, POST_RETRY_PAUSE_MS } from "./decision-poll";
 import { PRESENCE_CHECK_MS, PRESENCE_EVERY_MS, PRESENCE_MIN_GAP_MS } from "./presence";
@@ -61,6 +61,15 @@ describe("test seams are inert by default", () => {
     expect(clock.now()).toBe(1_700_000_000_000);
     t += 250;
     expect(clock.now()).toBe(1_700_000_000_250);
+  });
+
+  test("NOMO_TEST_PROC_ROOT unset (or not a pid > 1) scopes nothing; set, only descendants of that pid stay", () => {
+    for (const env of [{}, { NOMO_TEST_PROC_ROOT: "" }, { NOMO_TEST_PROC_ROOT: "1" }, { NOMO_TEST_PROC_ROOT: "x" }]) expect(procScopeRoot(env)).toBeUndefined();
+    expect(procScopeRoot({ NOMO_TEST_PROC_ROOT: "4242" })).toBe(4242);
+    const table = "  10 ttys001 codex\n  11 ttys002 codex\n  12 ?? other\n";
+    const parentOf = new Map([[10, 5], [5, 4242], [4242, 1], [11, 1], [12, 10]]);
+    expect(scopeProcessTable(table, undefined, parentOf)).toBe(table);
+    expect(scopeProcessTable(table, 4242, parentOf)).toBe("  10 ttys001 codex\n  12 ?? other");
   });
 
   test("this process's real clock was not shifted by importing the engine", () => {

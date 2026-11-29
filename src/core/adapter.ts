@@ -18,7 +18,7 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import { promisify } from "node:util";
 import { basename, isAbsolute, join, resolve } from "node:path";
-import { AgentKind, AgentKindWire, CC_DIR, codexHome, cursorHome, folderKeyFromCwd, isRealTty, lastHookPath, pidAlive, pidAncestors, pidCommand, readPrefix, readSuffix, SessionRecord } from "./shared";
+import { AgentKind, AgentKindWire, CC_DIR, codexHome, cursorHome, folderKeyFromCwd, isRealTty, lastHookPath, pidAlive, pidAncestors, pidCommand, readPrefix, readSuffix, SessionRecord, testScopedProcessTable } from "./shared";
 import { ancestryContainsHerdr, owningTerminalApp } from "./terminal-focus";
 
 const execFileP = promisify(execFile);
@@ -1515,7 +1515,7 @@ function labelFromCwd(cwd: string | undefined): string {
 /** REMOVABLE (see above). `ps -axo pid=,tty=,args=` for the whole process table. */
 async function runPs(): Promise<string> {
   const { stdout } = await execFileP("ps", ["-axo", "pid=,tty=,args="]);
-  return stdout;
+  return testScopedProcessTable(stdout);
 }
 
 /** REMOVABLE (see above). The cwd of a pid via `lsof -a -p <pid> -d cwd -Fn` — the output's `n` line

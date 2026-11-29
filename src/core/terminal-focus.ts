@@ -27,7 +27,7 @@
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { isRealTty, pidAncestors, pidCommand } from "./shared";
+import { isRealTty, pidAncestors, pidCommand, testScopedProcessTable } from "./shared";
 import type { AgentKind, AgentKindWire, SessionRecord } from "./shared";
 
 const execFileP = promisify(execFile);
@@ -488,7 +488,7 @@ async function focusHerdr(
     );
     if ((scanned.exitCode ?? 0) === 0) {
       const apps = new Map<string, TerminalApp>();
-      for (const process of parsePsProcesses(String(scanned.stdout))) {
+      for (const process of parsePsProcesses(testScopedProcessTable(String(scanned.stdout)))) {
         if (!isRealTty(process.tty) || !isHerdrCommand(process.command) || isHerdrServer(process.command)) continue;
         const owner = owningTerminalApp(process.pid, ancestorsOf, commandOf);
         if (owner) apps.set(owner.bundleId, owner);

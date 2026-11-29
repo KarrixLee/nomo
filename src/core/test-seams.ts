@@ -16,6 +16,9 @@
 //                                    reconnect back-off (bridge 5 s base, 300 s cap)
 //   NOMO_CODEX_REQUIREMENTS_PATH=<p> the Codex requirements.toml the prompt-user gate reads
 //                                    (default /etc/codex/requirements.toml)
+//   NOMO_TEST_PROC_ROOT=<pid>        whole-process-table scans (Codex TUI discovery and locate, the Codex
+//                                    desktop-app lookup, herdr clients) see only descendants of <pid> — the
+//                                    suite's per-sandbox parent, so concurrent cases never see each other
 //   cc-watchdog --sweep-once         (argv, not env) one loop iteration, drain the outbox, exit 0
 //
 // Scaling seams only ever shorten WAITS (intervals, back-offs, delays). Request timeouts and age gates
@@ -54,6 +57,24 @@ export function scaled(ms: number, factor: number): number {
 /** The helper services NOMO_NO_SERVICES switches off (lower-cased names; empty when unset). */
 export function disabledServices(env: Env = process.env): ReadonlySet<string> {
   return new Set((env.NOMO_NO_SERVICES ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
+}
+
+/** NOMO_TEST_PROC_ROOT: the pid whose descendants are the only processes a process-table scan may see,
+ *  or undefined when unset or not a pid > 1 (scans see the whole machine). */
+export function procScopeRoot(env: Env = process.env): number | undefined {
+  const n = Number(env.NOMO_TEST_PROC_ROOT ?? "");
+  return Number.isInteger(n) && n > 1 ? n : undefined;
+}
+
+/** Keep the lines of a `ps -axo pid=,…` table whose pid descends from `root`; `parentOf` is the pid → ppid
+ *  map of the whole table. The table as is when `root` is undefined. Pure. */
+export function scopeProcessTable(table: string, root: number | undefined, parentOf: ReadonlyMap<number, number>): string {
+  if (root === undefined) return table;
+  const inScope = (pid: number): boolean => {
+    for (let p = parentOf.get(pid), hops = 0; p !== undefined && p > 1 && hops < 64; p = parentOf.get(p), hops++) if (p === root) return true;
+    return false;
+  };
+  return table.split("\n").filter((line) => { const m = /^\s*(\d+)\s/.exec(line); return !!m && inScope(Number(m[1])); }).join("\n");
 }
 
 /** NOMO_TEST_NOW_MS: shift `Date.now()` so it reads <ms> at this moment and keeps ticking from there.
