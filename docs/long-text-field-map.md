@@ -74,3 +74,13 @@ both the 60-char wire label and the full label (permission.ts:692). Echo the blo
 label longer than 500 chars (`ANSWER_MAX`) is refused, and the hold is released to the Mac.
 
 **Free pairing.** Uploads nothing, as for plans and details.
+
+**Server.** `/v1/cc/full` keeps a closed list of `what` values (`server/src/fulltext.ts:50`,
+`WHATS = ["plan", "permission-detail", "activity"]`). Until `"permission-questions"` is added there,
+the worker answers the questions upload and pull with 400, and only the LAN read serves them. Nothing
+else on the route changes: 24 h TTL, the 30/min park and 60/min pull buckets, the 1.4 M blob ceiling and
+the lapsed-pairing 403 all apply as they do to `permission-detail`.
+
+**Vectors.** `src/core/full-text-vectors.json`: seal → open cases for `permission-questions`,
+`permission-detail` and `plan`, including every rejection the app must mirror (`openFullText` in
+`src/core/shared.ts`).
