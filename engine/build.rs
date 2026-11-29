@@ -1,0 +1,82 @@
+//! Compile-time facts the engine reports about itself (plan 5.4 and deliberate difference D5).
+//!
+//! - `NOMO_PLUGIN_VERSION`: the contents of `engine/VERSION`, which the release tooling writes from
+//!   `plugin/.claude-plugin/plugin.json`. No file means an unbuilt development run, which reports the
+//!   `0.0.0-dev` sentinel exactly like the unbundled TypeScript engine: the lowest version there is, so a
+//!   dev build never evicts an installed helper.
+//! - `NOMO_BUILD_STAMP`: FNV-1a over every source file and the lock file, in base 36. The TypeScript
+//!   hook hashed the helper bundle on every event to notice "same version, rebuilt" (D5); the stamp is
+//!   the same fact baked in once, so the hook reads nothing. Content-derived on purpose (not a clock),
+//!   so two checkouts of one commit agree and do not evict each other's helper.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn main() {
+    println!("cargo:rerun-if-changed=VERSION");
+    println!("cargo:rerun-if-changed=src");
+    println!("cargo:rerun-if-changed=Cargo.toml");
+    println!("cargo:rerun-if-changed=Cargo.lock");
+
+    let version = match fs::read_to_string("VERSION") {
+        Ok(text) => {
+            let v = text.trim();
+            // A malformed stamp would ship a version the phone gates features on; fail the build loudly
+            // instead (build scripts may panic: this runs on the builder, never on a user's machine).
+            assert!(
+                !v.is_empty()
+                    && v.split('.')
+                        .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())),
+                "engine/VERSION must be plain dotted numbers such as 2.5.4, found {v:?}"
+            );
+            v.to_owned()
+        }
+        Err(_) => "0.0.0-dev".to_owned(),
+    };
+    println!("cargo:rustc-env=NOMO_PLUGIN_VERSION={version}");
+
+    let mut files = Vec::new();
+    collect(Path::new("src"), &mut files);
+    files.push(PathBuf::from("Cargo.toml"));
+    files.push(PathBuf::from("Cargo.lock"));
+    files.sort();
+    let mut hash: u32 = 0x811c_9dc5;
+    for file in &files {
+        // The path is hashed too, so moving code between files is a different build.
+        for byte in file
+            .to_string_lossy()
+            .bytes()
+            .chain(fs::read(file).unwrap_or_default())
+        {
+            hash ^= u32::from(byte);
+            hash = hash.wrapping_mul(0x0100_0193);
+        }
+    }
+    println!("cargo:rustc-env=NOMO_BUILD_STAMP={}", base36(hash));
+}
+
+fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+fn base36(mut n: u32) -> String {
+    let mut out = Vec::new();
+    loop {
+        out.extend(char::from_digit(n % 36, 36));
+        n /= 36;
+        if n == 0 {
+            break;
+        }
+    }
+    out.iter().rev().collect()
+}
