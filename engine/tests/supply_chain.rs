@@ -114,3 +114,23 @@ fn cargo_deny_policy_is_in_place() {
         assert!(policy.contains(rule), "deny.toml lost: {rule}");
     }
 }
+
+/// The build stamp covers everything that decides what the binary does (review N1): every file under
+/// src, the manifest and lock, build.rs itself and the pinned toolchain.
+#[test]
+fn build_stamp_inputs_are_complete() {
+    let script = engine_file("build.rs");
+    for input in [
+        "\"Cargo.toml\"",
+        "\"Cargo.lock\"",
+        "\"build.rs\"",
+        "\"../rust-toolchain.toml\"",
+        "collect(Path::new(\"src\")",
+    ] {
+        assert!(script.contains(input), "build.rs no longer stamps {input}");
+    }
+    assert!(
+        !script.contains("extension().is_some_and(|e| e == \"rs\")"),
+        "only .rs files are stamped"
+    );
+}

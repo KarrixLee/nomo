@@ -17,6 +17,8 @@ fn main() {
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-changed=Cargo.toml");
     println!("cargo:rerun-if-changed=Cargo.lock");
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=../rust-toolchain.toml");
 
     let version = match fs::read_to_string("VERSION") {
         Ok(text) => {
@@ -37,8 +39,17 @@ fn main() {
 
     let mut files = Vec::new();
     collect(Path::new("src"), &mut files);
-    files.push(PathBuf::from("Cargo.toml"));
-    files.push(PathBuf::from("Cargo.lock"));
+    // Everything that decides what the binary does: every file under src (not only .rs: an
+    // `include_str!` asset changes the build too), the manifest and lock, this script, and the pinned
+    // compiler (review N1).
+    for file in [
+        "Cargo.toml",
+        "Cargo.lock",
+        "build.rs",
+        "../rust-toolchain.toml",
+    ] {
+        files.push(PathBuf::from(file));
+    }
     files.sort();
     let mut hash: u32 = 0x811c_9dc5;
     for file in &files {
@@ -63,7 +74,7 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
         let path = entry.path();
         if path.is_dir() {
             collect(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
+        } else {
             out.push(path);
         }
     }

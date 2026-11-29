@@ -1,8 +1,6 @@
 //! `PLUGIN_VERSION`, numeric version compare, build stamp (`shared.ts` `PLUGIN_VERSION`, `versionCore`,
 //! `watchdogVersionOutranks`, `watchdogBuildDiffers`, `watchdogBuildStamp`).
 
-use std::path::Path;
-
 use super::jsstr::js_trim;
 
 /// The plugin version this build reports everywhere: `x-cc-version`, the blob's `pluginVersion`, records,
@@ -74,7 +72,8 @@ pub fn build_differs(incumbent: Option<&str>, current: Option<&str>) -> bool {
 }
 
 /// FNV-1a 32-bit (offset 0x811c9dc5, prime 0x01000193) of `bytes`, in base 36: the TypeScript helper's
-/// build stamp over its bundle file. Kept so a Rust reader can reproduce a stamp a TypeScript helper wrote.
+/// build-stamp algorithm (over its bundle) and the one `build.rs` bakes in over the sources. Pure; the
+/// unbounded file reader TypeScript had is deliberately not ported (the stamp is compiled in, D5).
 pub fn fnv1a_base36(bytes: &[u8]) -> String {
     let mut hash: u32 = 0x811c_9dc5;
     for &b in bytes {
@@ -92,15 +91,9 @@ pub fn fnv1a_base36(bytes: &[u8]) -> String {
     digits.iter().rev().collect()
 }
 
-/// `watchdogBuildStamp(path)`: the stamp of a file, `None` when unreadable (never a fabricated stamp).
-pub fn build_stamp_of_file(path: &Path) -> Option<String> {
-    std::fs::read(path).ok().map(|bytes| fnv1a_base36(&bytes))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::base::fsx::testdir::TestDir;
     use crate::crypto::vectors::{rows, str_at};
 
     #[test]
@@ -128,16 +121,11 @@ mod tests {
                     "{name}"
                 );
             } else if name.starts_with("buildStamp") {
-                let dir = TestDir::new("stamp");
-                let path = dir.path().join("bundle");
-                if let Some(h) = input["contentHex"].as_str() {
-                    std::fs::write(&path, crate::crypto::from_hex(h).unwrap()).unwrap();
-                }
-                assert_eq!(
-                    build_stamp_of_file(&path).as_deref(),
-                    expected["stamp"].as_str(),
-                    "{name}"
-                );
+                // TypeScript stamps a readable file; an unreadable one has no stamp (nothing to hash here).
+                let got = input["contentHex"]
+                    .as_str()
+                    .map(|h| fnv1a_base36(&crate::crypto::from_hex(h).unwrap()));
+                assert_eq!(got.as_deref(), expected["stamp"].as_str(), "{name}");
             }
         }
     }
