@@ -1,0 +1,320 @@
+// The fake relay (plan §6.2): a Bun.serve on 127.0.0.1 that answers like the real worker
+// (api-status server/src: cc.ts, decision.ts, presence.ts, fulltext.ts, pairing.ts), records every
+// request, and can be scripted per route.
+//
+// Contract checks: a request the real worker would refuse as malformed (bad envelope, null blob, extra
+// presence key, missing auth, url-safe blob, junk telemetry header) is answered as the worker would
+// (400/401) AND written to `violations`. `spec()` fails a case that leaves violations behind, so every
+// case also proves the engine speaks the wire contract.
+
+import { fromB64Strict, sha256Hex } from "./crypto";
+
+export interface RelayRequest {
+  /** 1-based arrival order across all routes. */
+  n: number;
+  method: string;
+  path: string;
+  /** "POST /v1/cc/event" */
+  route: string;
+  query: Record<string, string>;
+  /** Lower-cased header names. */
+  headers: Record<string, string>;
+  text: string;
+  /** Parsed body, or undefined when it is not JSON. */
+  json: any;
+  /** Epoch ms when the request arrived / when the client gave up on it (if it did). */
+  at: number;
+  abortedAt?: number;
+  status?: number;
+  reply?: unknown;
+  violation?: string;
+}
+
+/** A scripted answer. `hang` never answers (until the relay stops); `delayMs` answers late. */
+export interface Reply { status?: number; json?: unknown; text?: string; delayMs?: number; hang?: boolean }
+/** A function may return undefined to fall through to the worker's normal answer. */
+export type Responder = Reply | ((req: RelayRequest) => Reply | undefined | Promise<Reply | undefined>);
+
+interface Pairing { authHash: string; state: "pending" | "claimed"; acked: boolean; suspended: boolean; claim?: Record<string, unknown>; start?: Record<string, unknown> }
+interface Decision { sessionId: string; status: "pending" | "answered" | "expired" | "superseded"; answerBlob?: string }
+
+const MAX_BLOB = 3072;
+const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const PRESENCE_KEYS = new Set(["coding", "waiting", "agent", "pluginVersion"]);
+const isSessionId = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= 128;
+const PC_ROUTES = /^\/v1\/cc\/(event|decision|full|presence|pair\/status|pair\/ack|pair\/revoke|debug|pong|commands)/;
+const PENDING_OK = /^\/v1\/cc\/pair\/(status|ack|revoke)$/;
+
+function routeRegex(pattern: string): RegExp {
+  const [method, path] = pattern.split(" ");
+  const body = path!.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\/:[^/]+/g, "/[^/]+").replace(/\*/g, ".*");
+  return new RegExp(`^${method} ${body}$`);
+}
+
+export class FakeRelay {
+  readonly requests: RelayRequest[] = [];
+  readonly violations: string[] = [];
+  readonly pairings = new Map<string, Pairing>();
+  readonly sessions = new Map<string, { lastTs: number; ended: boolean }>();
+  readonly decisions = new Map<string, Decision>();
+  readonly full = new Map<string, string>();
+  /** Answer to the decision POST: `{hold: holds}`. */
+  holds = true;
+  /** Channel returned by /pair/start (absent → no one-time code, which skips the 600k-round PBKDF2). */
+  channel: number | undefined;
+  private commandQueue: { id: string; blob: string }[] = [];
+  private scripts: { re: RegExp; route: string; replies: Responder[] }[] = [];
+  private hung = new Set<() => void>();
+  private server: ReturnType<typeof Bun.serve>;
+  private stopped = false;
+
+  constructor() {
+    this.server = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 0, fetch: (req) => this.handle(req) });
+  }
+
+  get url(): string { return `http://127.0.0.1:${this.server.port}`; }
+  get port(): number { return this.server.port!; }
+
+  // ── scripting ────────────────────────────────────────────────────────────────────────────────
+  /** Script a route ("POST /v1/cc/event", "GET /v1/cc/decision/:id"). Replies are used in order; the
+   *  last one repeats. A later `on` for the same route replaces the earlier script. */
+  on(route: string, ...replies: Responder[]): this {
+    if (replies.length === 0) throw new Error("relay.on needs at least one reply");
+    this.scripts = this.scripts.filter((s) => s.route !== route);
+    this.scripts.unshift({ re: routeRegex(route), route, replies: [...replies] });
+    return this;
+  }
+  /** Register a pairing the engine may authenticate as. */
+  async addPairing(pairingId: string, pcSecret: string, state: Pairing["state"] = "claimed"): Promise<void> {
+    this.pairings.set(pairingId, { authHash: await sha256Hex(pcSecret), state, acked: state === "claimed", suspended: false });
+  }
+  /** The phone answered a decision: the next poll for it returns `answered` with this blob. */
+  answer(requestId: string, answerBlob: string): void {
+    const d = this.decisions.get(requestId) ?? { sessionId: "", status: "pending" as const };
+    this.decisions.set(requestId, { ...d, status: "answered", answerBlob });
+  }
+  /** A phone command for the helper: delivered once, on the next `x-cc-role: watchdog` event POST. */
+  queueCommand(blob: string, id = `c${this.commandQueue.length + 1}`): void { this.commandQueue.push({ id, blob }); }
+
+  // ── reading ──────────────────────────────────────────────────────────────────────────────────
+  /** Requests matching a route pattern, in arrival order. */
+  find(route: string): RelayRequest[] {
+    const re = routeRegex(route);
+    return this.requests.filter((r) => re.test(r.route));
+  }
+  /** Bodies of every POST /v1/cc/event, in arrival order. */
+  events(): any[] { return this.find("POST /v1/cc/event").map((r) => r.json); }
+  /** Resolve with the `count`-th request matching `route` (1-based), waiting up to `timeoutMs`. */
+  async waitFor(route: string, opts: { count?: number; timeoutMs?: number } = {}): Promise<RelayRequest> {
+    const count = opts.count ?? 1;
+    const deadline = Date.now() + (opts.timeoutMs ?? 10_000);
+    for (;;) {
+      const hits = this.find(route);
+      if (hits.length >= count) return hits[count - 1]!;
+      if (Date.now() > deadline) {
+        const seen = this.requests.map((r) => `${r.route} → ${r.status ?? "…"}`).join("\n    ") || "(none)";
+        throw new Error(`relay: timed out waiting for ${count}× ${route} (saw ${hits.length}).\n  requests so far:\n    ${seen}`);
+      }
+      await Bun.sleep(10);
+    }
+  }
+
+  /** Close the port: later requests are refused (ECONNREFUSED). Hung requests are released with 503. */
+  async stop(): Promise<void> {
+    if (this.stopped) return;
+    this.stopped = true;
+    for (const release of this.hung) release();
+    this.hung.clear();
+    await this.server.stop(true);
+  }
+
+  // ── the server ───────────────────────────────────────────────────────────────────────────────
+  private async handle(req: Request): Promise<Response> {
+    const url = new URL(req.url);
+    const text = await req.text().catch(() => "");
+    let json: any;
+    try { json = text ? JSON.parse(text) : undefined; } catch { json = undefined; }
+    const headers: Record<string, string> = {};
+    req.headers.forEach((v, k) => { headers[k] = v; });
+    const r: RelayRequest = {
+      n: this.requests.length + 1, method: req.method, path: url.pathname, route: `${req.method} ${url.pathname}`,
+      query: Object.fromEntries(url.searchParams), headers, text, json, at: Date.now(),
+    };
+    req.signal?.addEventListener?.("abort", () => { r.abortedAt ??= Date.now(); });
+    this.requests.push(r);
+
+    const refusal = await this.check(r);
+    if (refusal?.violation) { r.violation = refusal.violation; this.violations.push(`#${r.n} ${r.route}: ${refusal.violation}`); }
+
+    let reply: Reply | undefined;
+    const script = this.scripts.find((s) => s.re.test(r.route));
+    if (script) {
+      const next = script.replies.length > 1 ? script.replies.shift()! : script.replies[0]!;
+      reply = typeof next === "function" ? await next(r) : next;
+    }
+    reply ??= refusal?.reply ?? this.worker(r);
+    if (reply.delayMs) await Bun.sleep(reply.delayMs);
+    if (reply.hang) {
+      await new Promise<void>((resolve) => this.hung.add(resolve));
+      reply = { status: 503, json: { error: "relay stopped" } };
+    }
+    r.status = reply.status ?? 200;
+    r.reply = reply.json ?? reply.text;
+    return reply.text !== undefined
+      ? new Response(reply.text, { status: r.status })
+      : Response.json(reply.json ?? {}, { status: r.status });
+  }
+
+  /** The worker's refusals, in its order: auth, then body shape. Returns undefined for a good request. */
+  private async check(r: RelayRequest): Promise<{ reply: Reply; violation?: string } | undefined> {
+    const bad = (error: string, violation: string, status = 400) => ({ reply: { status, json: { error } }, violation });
+    // Telemetry headers: the server ignores junk, but junk switches features off on the phone.
+    const v = r.headers["x-cc-version"];
+    if (v !== undefined && !/^\d+(\.\d+){0,3}(\+[0-9A-Za-z.-]+)?$/.test(v)) return bad("bad version", `x-cc-version "${v}" is not plain dotted numbers (the phone hides features)`);
+    const ap = r.headers["x-cc-approvals"];
+    if (ap !== undefined && ap !== "on" && ap !== "off") return bad("bad approvals", `x-cc-approvals "${ap}" is not on|off`);
+    const role = r.headers["x-cc-role"];
+    if (role !== undefined && role !== "watchdog") return bad("bad role", `x-cc-role "${role}" is not "watchdog"`);
+
+    if (PC_ROUTES.test(r.path)) {
+      const id = r.headers["x-cc-pairing"] ?? (r.method === "GET" ? r.query.p : undefined);
+      const auth = r.headers["x-cc-auth"];
+      if (!id || !auth) return bad("unauthorized", "missing x-cc-pairing / x-cc-auth", 401);
+      const p = this.pairings.get(id);
+      if (!p) return { reply: { status: 404, json: { error: "not found" } } };
+      if ((await sha256Hex(auth)) !== p.authHash) return bad("unauthorized", "x-cc-auth does not match the pairing's secret", 401);
+      if (p.state === "pending" && !PENDING_OK.test(r.path)) return { reply: { status: 409, json: { error: "pairing not claimed" } } };
+    }
+
+    const b = r.json;
+    switch (r.route) {
+      case "POST /v1/cc/event": {
+        const why = envelopeProblem(b);
+        return why ? bad("bad event", why) : undefined;
+      }
+      case "POST /v1/cc/decision": {
+        const why = envelopeProblem(b)
+          ?? (b.op !== "update" || b.prio !== 1 ? "decision envelope must be op:update prio:1" : undefined)
+          ?? (typeof b.requestId !== "string" || !ID_RE.test(b.requestId) ? "bad requestId" : undefined)
+          ?? (typeof b.fallbackBlob !== "string" || b.fallbackBlob.length === 0 || b.fallbackBlob.length > MAX_BLOB ? "bad fallbackBlob" : undefined)
+          ?? blobProblem(b.fallbackBlob, "fallbackBlob");
+        return why ? bad("bad decision", why) : undefined;
+      }
+      case "POST /v1/cc/decision/resolve":
+        return typeof b?.requestId === "string" && ID_RE.test(b.requestId) ? undefined : bad("bad resolve", "resolve body must be {requestId}");
+      case "POST /v1/cc/full": {
+        const ok = b && b.v === 2 && isSessionId(b.sessionId) && ["plan", "permission-detail", "activity"].includes(b.what)
+          && !(b.what === "activity" && b.sessionId !== "activity") && typeof b.blob === "string" && b.blob.length > 0 && b.blob.length <= 1_400_000;
+        return ok ? (blobProblem(b.blob, "blob") ? bad("bad full-text", blobProblem(b.blob, "blob")!) : undefined) : bad("bad full-text", "full-text body shape");
+      }
+      case "POST /v1/cc/presence": {
+        const opt = (x: unknown) => x === undefined || (typeof x === "string" && x.length <= 64);
+        const ok = b && typeof b === "object" && Object.keys(b).every((k) => PRESENCE_KEYS.has(k)) && typeof b.waiting === "boolean"
+          && Array.isArray(b.coding) && b.coding.length <= 8 && b.coding.every((a: unknown) => typeof a === "string") && opt(b.agent) && opt(b.pluginVersion);
+        return ok ? undefined : bad("bad presence", `presence body ${JSON.stringify(b)} (only coding, waiting, agent?, pluginVersion?; no nulls)`);
+      }
+      case "POST /v1/cc/pair/start": {
+        const ok = b && /^[0-9a-f]{32}$/.test(b.pairingId) && /^[0-9a-f]{64}$/.test(b.pcAuthHash)
+          && typeof b.pcEphPub === "string" && Buffer.from(b.pcEphPub, "base64url").length === 65;
+        return ok ? undefined : bad("bad body", "pair/start body shape");
+      }
+    }
+    if (r.route.startsWith("GET /v1/cc/decision/") || ["GET /v1/cc/pair/status", "POST /v1/cc/pair/ack", "POST /v1/cc/pair/revoke"].includes(r.route)) return undefined;
+    return { reply: { status: 404, json: { error: "not found" } }, violation: "no such route on the worker" };
+  }
+
+  /** The worker's normal answer for a request that passed `check`. */
+  private worker(r: RelayRequest): Reply {
+    const b = r.json;
+    if (r.route === "POST /v1/cc/event") return this.event(b, r.headers["x-cc-role"] === "watchdog");
+    if (r.route === "POST /v1/cc/decision") {
+      const prior = this.decisions.get(b.requestId);
+      if (prior && prior.sessionId && prior.sessionId !== b.sessionId) return { status: 409, json: { error: "requestId in use" } };
+      if (!prior) this.decisions.set(b.requestId, { sessionId: b.sessionId, status: "pending" });
+      else prior.sessionId ||= b.sessionId;
+      return { json: this.holds || prior ? { hold: true } : { hold: false, reason: "toggle-off" } };
+    }
+    if (r.route.startsWith("GET /v1/cc/decision/")) {
+      const d = this.decisions.get(decodeURIComponent(r.path.slice("/v1/cc/decision/".length)));
+      if (!d) return { status: 404, json: { error: "unknown" } };
+      return { json: d.status === "answered" ? { status: "answered", answerBlob: d.answerBlob } : { status: d.status } };
+    }
+    if (r.route === "POST /v1/cc/decision/resolve") {
+      const d = this.decisions.get(b.requestId);
+      if (!d) return { status: 404, json: { error: "unknown" } };
+      if (d.status === "pending") d.status = "superseded";
+      return { json: { ok: true, status: d.status } };
+    }
+    if (r.route === "POST /v1/cc/full") { this.full.set(`${b.sessionId}:${b.what}`, b.blob); return { json: { ok: true } }; }
+    if (r.route === "POST /v1/cc/presence") {
+      const p = this.pairings.get(r.headers["x-cc-pairing"]!);
+      return { json: { ok: true, tier: p?.suspended ? "free" : "pro" } };
+    }
+    if (r.route === "POST /v1/cc/pair/start") {
+      this.pairings.set(b.pairingId, { authHash: b.pcAuthHash, state: "pending", acked: false, suspended: false, start: b });
+      return { status: 201, json: { ok: true, ...(this.channel !== undefined ? { channel: this.channel } : {}) } };
+    }
+    const id = r.headers["x-cc-pairing"] ?? r.query.p ?? "";
+    const p = this.pairings.get(id)!;
+    if (r.route === "GET /v1/cc/pair/status") {
+      if (!p.claim) return { json: { state: "pending" } };
+      const { phoneNonce, deviceNameEnc, ...rest } = p.claim;
+      return { json: { state: "claimed", ...(p.acked ? {} : { phoneNonce, deviceNameEnc }), ...rest, suspended: p.suspended } };
+    }
+    if (r.route === "POST /v1/cc/pair/ack") { p.acked = true; return { json: { ok: true } }; }
+    if (r.route === "POST /v1/cc/pair/revoke") { this.pairings.delete(id); return { json: { ok: true } }; }
+    return { status: 404, json: { error: "not found" } };
+  }
+
+  /** planCCEvent + isStaleCCEvent + the watchdog-role rules (cc.ts:245-298, 3209-3285). */
+  private event(env: any, watchdog: boolean): Reply {
+    const s = this.sessions.get(env.sessionId);
+    const terminal = env.op === "done" || env.op === "end";
+    if (s && (terminal ? env.ts < s.lastTs : env.ts <= s.lastTs)) return { json: { ok: true, dropped: "stale" } };
+    if (watchdog && env.op === "done" && !s) return { json: { ok: true, dropped: "watchdog-restatement" } };
+    const commands = watchdog && this.commandQueue.length ? { commands: this.commandQueue.splice(0, 8) } : {};
+    if (env.op === "end") {
+      if (env.blob === undefined) {
+        if (!s) return { json: { ok: true, dropped: "unknown session", ...commands } };
+        this.sessions.delete(env.sessionId);
+      } else {
+        this.sessions.set(env.sessionId, { lastTs: env.ts, ended: true });
+      }
+      return { json: { ok: true, pushed: true, ended: true, ...commands } };
+    }
+    if (s?.ended && env.op !== "start") return { json: { ok: true, dropped: "ended", ...commands } };
+    // A watchdog frame never advances lastTs, except a terminal transition.
+    const lastTs = watchdog && s && !(terminal && !s.ended) ? s.lastTs : env.ts;
+    this.sessions.set(env.sessionId, { lastTs, ended: false });
+    return { json: { ok: true, pushed: true, ended: false, ...commands } };
+  }
+
+  /** The phone claims the pending pairing (used by `phone.claim`). */
+  setClaim(pairingId: string, claim: Record<string, unknown>, suspended = false): void {
+    const p = this.pairings.get(pairingId);
+    if (!p) throw new Error(`relay: no pending pairing ${pairingId} to claim (did the engine POST /v1/cc/pair/start?)`);
+    p.claim = claim;
+    p.state = "claimed";
+    p.suspended = suspended;
+  }
+}
+
+/** parseCCEnvelope (cc.ts:170-203) plus the phone's blob rules. */
+function envelopeProblem(b: any): string | undefined {
+  if (typeof b !== "object" || b === null) return "body is not a JSON object";
+  if (b.v !== 2) return "v must be 2";
+  if (!isSessionId(b.sessionId)) return "sessionId must be a 1-128 char string";
+  if (!["start", "update", "done", "end"].includes(b.op)) return `op "${b.op}" is not start|update|done|end`;
+  if (b.prio !== 0 && b.prio !== 1) return "prio must be 0 or 1";
+  if (typeof b.ts !== "number" || !Number.isFinite(b.ts) || b.ts <= 0) return "ts must be a positive number (epoch ms)";
+  if (b.ts > Date.now() + 86_400_000) return "ts is more than 24 h in the future";
+  if (b.ts < 1e12) return `ts ${b.ts} looks like seconds, not milliseconds`;
+  if ("blob" in b && b.blob === null) return '"blob": null (absent means absent)';
+  if (b.blob !== undefined && (typeof b.blob !== "string" || b.blob.length > MAX_BLOB)) return "blob must be a string of at most 3072 chars";
+  if (b.op !== "end" && (typeof b.blob !== "string" || b.blob.length === 0)) return `op ${b.op} needs a non-empty blob`;
+  return b.blob ? blobProblem(b.blob, "blob") : undefined;
+}
+
+function blobProblem(blob: string, field: string): string | undefined {
+  try { fromB64Strict(blob); return undefined; } catch { return `${field} is not standard padded base64`; }
+}
