@@ -13,6 +13,6 @@ spec("BS-AG-30", "the legacy wrapper runs the bundle on PATH bun with the payloa
 
   expect([r.exitCode, r.stdout, r.stderr]).toEqual([0, "", ""]);
   expect(prev.calls().map((c) => c.argv)).toEqual([[payload]]);
-  const calls = await sb.waitFor(() => bun.calls().length && bun.calls(), { what: "the background bun run" });
+  const calls = await sb.waitFor(() => (bun.calls().length ? bun.calls() : null), { what: "the background bun run" });
   expect(calls.map((c) => c.argv)).toEqual([[mjs, payload]]);
 });

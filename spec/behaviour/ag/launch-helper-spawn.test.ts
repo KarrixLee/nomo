@@ -32,7 +32,8 @@ async function hook(sb: Sandbox, rt: ReturnType<typeof runtime>, expectSpawns: n
 spec("BS-AG-35", "with no helper a hook spawns cc-watchdog.mjs detached on NOMO_RUNTIME (fenced when it is a bun); NOMO_SKIP_WATCHDOG=1 never spawns", { helper: true }, async (sb) => {
   const node = runtime(sb);
   expect((await hook(sb, node, 1)).map((c) => c.argv)).toEqual([[WATCHDOG]]);
-  const [pid, pgid] = sb.file(join(sb.root, "rt", "node-rt.pg")).text.trim().split(/\s+/);
+  const pg = await sb.waitFor(() => sb.file(join(sb.root, "rt", "node-rt.pg")).text.trim(), { what: "the spawned runtime to record its process group" });
+  const [pid, pgid] = pg.split(/\s+/);
   expect(pgid).toBe(pid); // its own process group: detached from the hook
 
   const bun = runtime(sb, "bun-rt");
