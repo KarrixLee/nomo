@@ -422,6 +422,16 @@ mod tests {
         }
     }
 
+    /// TypeScript looks a tool up in a plain object (`TOOL_DETAIL[toolName]`), so a tool named after an
+    /// `Object.prototype` member seals a non-string `detail` (`__proto__` gives `{}`), which blanks every
+    /// session on the phone. The Rust tables are closed matches: such a name has no detail (plan 5.6 D12).
+    #[test]
+    fn prototype_named_tools_have_no_detail() {
+        for tool in ["__proto__", "constructor", "toString", "hasOwnProperty", "valueOf"] {
+            assert_eq!(detail_for_hook("PreToolUse", Some(tool), None), None, "{tool}");
+        }
+    }
+
     #[test]
     fn text_vectors() {
         use crate::base::jsstr::{collapse_js_whitespace, js_trim};
