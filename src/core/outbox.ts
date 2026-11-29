@@ -164,6 +164,10 @@ export function parseOutboxName(name: string): { writtenAt: number; held: boolea
   return m ? { writtenAt: Number(m[1]), held: m[4] !== undefined } : null;
 }
 
+/** A frame file's name once the courier holds it for retry (`….held.json`), and its plain name back. */
+export const heldName = (name: string): string => name.replace(/\.json$/, ".held.json");
+export const plainName = (name: string): string => name.replace(/\.held\.json$/, ".json");
+
 /** Counter inside one process, for the rare process that writes two frames (the `/clear` retire plus
  *  the new session's own update) in the same millisecond. */
 let frameCounter = 0;

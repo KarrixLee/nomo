@@ -40,15 +40,15 @@
 //
 // PORTABILITY: bun AND node >= 18 — node:fs only.
 
-import { statSync, watch } from "node:fs";
+import { watch } from "node:fs";
 import type { FSWatcher } from "node:fs";
-import { mkdir, readdir, readFile, rename, unlink } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, stat, unlink } from "node:fs/promises";
 import { Config, parseConfig, traceSession } from "./shared";
 import { createSessionLocks } from "./session-lock";
 import {
-  COURIER_POST_TIMEOUT_MS, deliverHookFrame, HELD_RETRY_GAP_MS, markUpdatePendingAt, OUTBOX_EXPIRE_MS, OUTBOX_HELD_END_MAX_MS,
+  COURIER_POST_TIMEOUT_MS, deliverHookFrame, HELD_RETRY_GAP_MS, heldName, markUpdatePendingAt, OUTBOX_EXPIRE_MS, OUTBOX_HELD_END_MAX_MS,
   OUTBOX_STATS_EVERY_MS, OUTBOX_TMP_MAX_MS, OUTBOX_TMP_NAME, OUTBOX_UNKNOWN_MAX_MS, OutboxEnv, OutboxFrame, outboxPaths,
-  parseOutboxFrame, parseOutboxName,
+  parseOutboxFrame, parseOutboxName, plainName,
 } from "./outbox";
 
 // ---- the planner (pure) -----------------------------------------------------------------------
@@ -245,9 +245,10 @@ export function createCourier(deps: CourierDeps = {}): Courier {
     return parseConfig(raw) ?? "unknown";
   });
   const heldRetryGapMs = deps.heldRetryGapMs ?? HELD_RETRY_GAP_MS;
-  /** When each held end (by its plain name) was last attempted by THIS courier. */
+  /** When each held end (keyed by its plain name, which does not change when it is held) was last
+   *  attempted by THIS courier. */
   const heldAttemptAt = new Map<string, number>();
-    const retryAllowed = deps.retryAllowed ?? (() => true);
+  const retryAllowed = deps.retryAllowed ?? (() => true);
   const noteRetry = deps.noteRetry ?? (() => {});
   const timeoutMs = deps.timeoutMs ?? COURIER_POST_TIMEOUT_MS;
   const statsEveryMs = deps.statsEveryMs ?? OUTBOX_STATS_EVERY_MS;
@@ -339,7 +340,7 @@ export function createCourier(deps: CourierDeps = {}): Courier {
     if (loaded === "unknown") return; // not "unpaired": delete nothing, send nothing, look again next scan
     const config = loaded;
     // A held end attempted less than the gap ago sits this round out (it still counts for pending()).
-    const plannable = entries.filter((e) => !e.held || now - (heldAttemptAt.get(e.name.replace(/\.held\.json$/, ".json")) ?? -Infinity) >= heldRetryGapMs);
+    const plannable = entries.filter((e) => !e.held || now - (heldAttemptAt.get(plainName(e.name)) ?? -Infinity) >= heldRetryGapMs);
     const plan = planOutbox({
       entries: plannable, inFlight: [...inFlight.values()], pairingId: config?.pairingId ?? null, now, retryAllowed: retryAllowed(now),
     });
@@ -361,19 +362,17 @@ export function createCourier(deps: CourierDeps = {}): Courier {
     waiting = plan.waiting;
     const dropped = new Set(plan.drop.map((d) => d.entry.name));
     heldCount = entries.filter((e) => e.held && e.frame && !dropped.has(e.name)).length;
-    for (const key of [...heldAttemptAt.keys()]) if (!present.has(key.replace(/\.json$/, ".held.json")) && !present.has(key)) heldAttemptAt.delete(key);
+    for (const key of [...heldAttemptAt.keys()]) if (!present.has(key) && !present.has(heldName(key))) heldAttemptAt.delete(key);
     if (config && !stopped) for (const entry of plan.send) startSend(entry, config);
     maybeEmitStats(now);
   }
 
   function startSend(entry: PlanEntry, config: Config): void {
     const frame = entry.frame!;
-    const flight: InFlight = {
-      name: entry.name, sessionId: frame.sessionId, ts: frame.body.ts as number, writtenAt: entry.writtenAt,
-      important: frame.op !== "update" || frame.prio === 1,
-    };
     // Reserved SYNCHRONOUSLY, before any await, so a scan that runs meanwhile never plans it twice.
-    inFlight.set(entry.name, flight);
+    inFlight.set(entry.name, {
+      name: entry.name, sessionId: frame.sessionId, ts: frame.body.ts as number, writtenAt: entry.writtenAt, important: isImportant(frame),
+    });
     const sessionDone = async (): Promise<void> => {
       inFlight.delete(entry.name);
       for (const f of inFlight.values()) if (f.sessionId === frame.sessionId) return;
@@ -383,16 +382,14 @@ export function createCourier(deps: CourierDeps = {}): Courier {
       // The session lock (see the header): another courier may own this session right now — then it
       // sends; this one stands off and looks again on its next scan.
       if (!(await locks.acquire(frame.sessionId))) { inFlight.delete(entry.name); return; }
-      try { statSync(`${paths.outboxDir}/${entry.name}`); } catch {
+      try { await stat(`${paths.outboxDir}/${entry.name}`); } catch {
         cache.delete(entry.name);
         await sessionDone(); // already sent (and deleted) by the courier that held the lock before us
         return;
       }
       const startedAt = clock();
       const queuedMs = Math.max(0, startedAt - entry.writtenAt);
-      const result = await deliverHookFrame(config, {
-        sessionId: frame.sessionId, op: frame.op, body: frame.body, agent: frame.agent, event: frame.event, version: frame.version,
-      }, { timeoutMs, by: "courier", queuedMs }, deps);
+      const result = await deliverHookFrame(config, frame, { timeoutMs, by: "courier", queuedMs }, deps);
       const delivered = result.outcome === "delivered" || result.outcome === "free";
       // The shared back-off: a held end's attempt is a real retry (counted either way); any other
       // delivery proves the network is back and clears it, as the debt nets' own deliveries do.
@@ -407,10 +404,9 @@ export function createCourier(deps: CourierDeps = {}): Courier {
         // The owner-approved exception: an end has no other net. Keep it (held) and retry on the shared
         // back-off clock, at most once per heldRetryGapMs; planOutbox expires it an hour after the hook
         // wrote it.
-        heldAttemptAt.set(entry.name.replace(/\.held\.json$/, ".json"), clock());
+        heldAttemptAt.set(plainName(entry.name), clock());
         if (!entry.held) {
-          const heldName = entry.name.replace(/\.json$/, ".held.json");
-          await rename(`${paths.outboxDir}/${entry.name}`, `${paths.outboxDir}/${heldName}`).catch(() => unlinkQuiet(entry.name));
+          await rename(`${paths.outboxDir}/${entry.name}`, `${paths.outboxDir}/${heldName(entry.name)}`).catch(() => unlinkQuiet(entry.name));
         }
       } else {
         await unlinkQuiet(entry.name);

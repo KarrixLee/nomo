@@ -166,7 +166,7 @@ describe("deliverHookFrame — the hook's bookkeeping, shared by the direct path
     }, r.env);
     const [name] = await r.outboxFiles();
     const frame = parseOutboxFrame(await readFile(join(r.paths.outboxDir, name!), "utf8"))!;
-    await deliverHookFrame(CONFIG, { sessionId: frame.sessionId, op: frame.op, body: frame.body, agent: frame.agent, event: frame.event }, { timeoutMs: 2000, by: "courier" }, r.env);
+    await deliverHookFrame(CONFIG, frame, { timeoutMs: 2000, by: "courier" }, r.env);
     expect(r.calls[0]!.init.body).toBe(JSON.stringify(env));
   });
 });
