@@ -15,12 +15,37 @@ NOMO_ENGINE=rust bun test spec/   # the Rust binary (skipped until it answers `n
 bun tools/checklist-coverage.ts   # which checklist rows still need a case (--run: and pass, --list: every row)
 ```
 
+## Rules for case builders
+
+1. **You own one part.** Write only in `spec/behaviour/<part>/` (`new/` for the plan's NEW rows). Inside it,
+   one file per checklist component (the `#### <PART>: <component>` headings), named after it in kebab-case;
+   move the exemplars into the right file as you go.
+2. **Import only `spec/harness`** (and `bun:test`, `node:*`). Never import anything under `src/` or `plugin/`.
+3. **Never edit `spec/harness/`, the seams (`src/core/test-seams.ts` and their call sites), `plugin/dist`, or
+   the checklist.** Need a new helper, seam or fixture? Ask the coordinator; one person changes shared code.
+4. **Real processes over fakes.** Liveness: `sb.livePid()` / `sb.deadPid()`. A TUI: `sb.tty(argv, { cwd })`.
+   A stand-in helper or agent: `sb.liveProcess(argv)`. Who launched the hook: `parentArgv`. No fake `ps`
+   or `lsof`: the Rust engine reads the kernel (plan D2), so such a case would not carry over. Fake tools
+   on PATH (`sb.fakeBin`) only for programs the engine runs by name (`osascript`, `codex`, `git`, …).
+5. **Launch-sensitive cases set `parentArgv`.** Without it the hook's parent is the test runner, which stays
+   alive (a convenient live agent pid) but is not what any guard expects to see.
+6. **A row is covered** when every case id its `Behaviour case(s)` cell cites exists and passes. Check with
+   `bun tools/checklist-coverage.ts --run --part <PART> --list`. Classify the ledger rows (`test-ledger.csv`)
+   for the tests your rows list under `Existing tests`.
+7. **Never weaken a case to make it pass.** If the TypeScript engine disagrees with a checklist row, write
+   the case as the row says, do not land it red, and hand it to the coordinator with the evidence (the
+   failure report, the trace line, the facts section). The coordinator corrects the row or the engine;
+   nobody papers over it. (BS-WDA-04 and BS-AG-157 went this way in M1.)
+8. Cases must be deterministic: no fixed ports, no wall-clock equality, timing only through the seams.
+   Run your part three times in a row before handing it back.
+
 ## Layout
 
 | Path | What |
 | -- | -- |
 | `harness/` | the only thing cases import (`../../harness`) |
 | `behaviour/<part>/*.test.ts` | cases, one folder per checklist part: `hk hd ad tr wda wdb ag` (launch and mixed-version cases from the plan's NEW table go in `new/`) |
+| `fixtures/2.5.3/` | the released 2.5.3 plugin (`sb.legacy("2.5.3")`), for mixed-version cases. See its `SOURCE` |
 | `vectors/<family>.json`, `gen-vectors.ts` | golden vectors for pure functions, generated from TypeScript |
 | `test-ledger.csv` | one row per existing TypeScript test and what it becomes |
 
@@ -61,6 +86,8 @@ The exemplars show each kind of assertion; copy the closest one:
 | LAN request to the helper | BS-TR-34 |
 | pairing with a phone claim | BS-TR-50 |
 | one helper sweep (`--sweep-once`) | `behaviour/wda/sweep.test.ts` BS-WDA-01, -04 |
+| discovery of a TUI with a real controlling tty (`sb.tty`) | BS-WDA-33 |
+| a released 2.5.3 hook next to the current helper (`sb.legacy`) | `behaviour/new/mixed-versions.test.ts` BS-NEW-02 |
 | phone command delivered on a sweep response | BS-WDA-12 |
 | watchdog headers, heartbeat re-posting the stored blob | `behaviour/wdb/lifecycle.test.ts` BS-WDB-23 |
 | a long-running helper and its idle exit (`NOMO_IDLE_GRACE_MS`) | BS-WDB-28 |
@@ -71,7 +98,12 @@ The exemplars show each kind of assertion; copy the closest one:
 
 ### `spec(id, title, [options], async (sb) => …)`
 
-Options: everything `sandbox` takes, plus `timeoutMs` (default 30 s) and `allowViolations`.
+Options: everything `sandbox` takes, plus `timeoutMs` (default 30 s), `allowViolations`, and `entries`.
+
+**Under `NOMO_ENGINE=rust`** a case runs only when every entry it uses is listed by `nomo --entries` (the M2
+contract); otherwise it is skipped with `[rust lacks: <entries>]` in its title. The entries are read from
+the case's source (entry names in quotes or `dist/<entry>.mjs` paths; `sb.helper.*` means `cc-watchdog`).
+Pass `entries: [...]` only when the name is built at run time.
 
 Sandbox options:
 
@@ -97,11 +129,25 @@ The environment is built from scratch, never inherited: temp `HOME`, `NOMO_CC_DI
 | `parentArgv: "claude -p --output-format stream-json"` | the entry runs as the child of a process whose `ps -o args=` is exactly that (an array = a chain, outermost first) |
 | `sb.helper.sweepOnce(opts)` | `cc-watchdog --sweep-once`: one iteration, outbox drained, exit |
 | `sb.helper.start(opts)` / `sb.helper.stop()` | a long-running helper (resolves once it holds `watchdog.pid`) / SIGTERM it |
+| `await sb.tty(argv, { cwd })` | a live process with a real controlling terminal (pty), `ps` command line `argv`, cwd `cwd`: `{pid, tty, kill()}` |
+| `sb.legacy("2.5.3").run(entry, opts)` / `.start` | an entry of the vendored 2.5.3 release, always `run.sh <root>/dist/<entry>.mjs` |
+| `sb.helperProcesses()` | processes from this checkout or sandbox whose command line is a helper (never the developer's own) |
 | `sb.livePid()`, `sb.liveProcess(argv?)`, `await sb.deadPid()` | pids for records: alive for the whole case / alive until you `kill()`, and with `argv` its `ps` command line is exactly that (a stand-in `codex` TUI or `cc-watchdog`) / exited and reaped |
 | `sb.waitFor(fn, { what, timeoutMs })` | polls until `fn` returns something truthy; the timeout names `what` |
 
-Helper switches (plan §6.3; documented in the main README): `NOMO_POLL_MS`, `NOMO_IDLE_GRACE_MS`,
-`NOMO_NO_SERVICES=lan,bridge,activity,presence`, `NOMO_TEST_NOW_MS`. For one quiet sweep:
+Test switches (plan §6.3; defaults in `src/core/test-seams.ts`, also in the main README):
+
+| Switch | Use it for |
+| -- | -- |
+| `NOMO_POLL_MS`, `NOMO_IDLE_GRACE_MS` | multi-sweep and idle-exit cases |
+| `NOMO_NO_SERVICES=lan,bridge,activity,presence` | a helper with only what the case needs |
+| `NOMO_HOLD_POLL_MS=100` | any hold that polls (the 3 s poll, 4 s re-ask, 1 s POST pause and jitter scale together) |
+| `NOMO_TIME_SCALE=0.01` | presence, activity ticks, LAN answer echo, Antigravity settle tick, Codex reconnect back-off |
+| `NOMO_CODEX_REQUIREMENTS_PATH` | the prompt-user gate's `requirements.toml` |
+| `NOMO_TEST_NOW_MS` | a process clock that starts elsewhere (prefer back-dated fixture files) |
+
+They shorten waits only; request timeouts and age gates never scale. Assert scaled numbers relative to the
+scale you set. For one quiet sweep:
 `sb.helper.sweepOnce({ env: { NOMO_NO_SERVICES: "lan,bridge,activity,presence" } })`.
 
 ### Files and fixtures
@@ -184,6 +230,14 @@ Blobs are shown opened. `NOMO_SPEC_KEEP=1` keeps the directory so you can re-run
 by hand: the report prints each argv and the env line to put in front of it. A case that hangs fails at its
 `timeoutMs` with the same report. If a case passes alone and fails in the suite, look for a fixed port or a
 real-time race; every case must pass three runs in a row.
+
+## `bun test` versus `bun test spec/`
+
+Plain `bun test` also runs `spec/` (under `NOMO_ENGINE=ts`), because a bunfig `root` that excludes it would
+also break the documented `bun test spec/`. The upside: the TypeScript line can never drift from its spec
+unnoticed, and `plugin/dist` must stay built. The cost: the default run gets slower as the 658 cases land
+(about 10 s today), and a source edit without `bun build.ts` turns spec cases red. Revisit when the suite
+passes a few minutes (options: a `.spec.ts` suffix with its own script, or a CI-only spec job).
 
 ## Golden vectors
 
