@@ -602,12 +602,18 @@ set cmd [lrange $argv [expr {5 + 2*$n}] end]
 log_user 1
 spawn -noecho {*}$cmd
 set tty $spawn_out(slave,name)
+# Hold the slave open from a helper shell (a Tcl channel on a tty would reconfigure it): a step that reads
+# the terminal (@stty, @cols) right as the program exits would otherwise find the pty already torn down.
+# It is killed before waiting for eof, which needs every slave closed — so while it lives, a program that
+# exits before a wanted text shows up as that step's timeout, not its eof.
+set holder [exec sh -c {exec 3<>"$0"; exec sleep 86400} $tty &]
+proc finish {code} { catch {exec kill $::holder}; exit $code }
 foreach {want keys} $steps {
   if {$want ne ""} {
     expect {
       -exact $want {}
-      timeout { puts "\\n<<pty: timed out waiting for: $want>>"; exit 98 }
-      eof { puts "\\n<<pty: the program exited before: $want>>"; catch wait r; exit 97 }
+      timeout { puts "\\n<<pty: timed out waiting for: $want>>"; finish 98 }
+      eof { puts "\\n<<pty: the program exited before: $want>>"; catch wait r; finish 97 }
     }
   }
   if {[string match "@sleep *" $keys]} { after [lindex $keys 1]
@@ -616,6 +622,7 @@ foreach {want keys} $steps {
   } elseif {$keys eq "@stty"} { puts "<<stty:[exec stty -a < $tty]>>"
   } elseif {$keys ne ""} { send -- $keys }
 }
+catch {exec kill $holder}
 expect { eof {} timeout { puts "\\n<<pty: still running at the end>>"; exit 96 } }
 set r [wait]
 exit [lindex $r 3]
