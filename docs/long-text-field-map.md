@@ -84,3 +84,6 @@ the lapsed-pairing 403 all apply as they do to `permission-detail`.
 **Vectors.** `src/core/full-text-vectors.json`: seal → open cases for `permission-questions`,
 `permission-detail` and `plan`, including every rejection the app must mirror (`openFullText` in
 `src/core/shared.ts`).
+
+**Server status (30 Nov).** The allow-list change is merged to `dev` and live on STAGING
+(api-status#136, a7b0a035). Production is the owner's deploy.
