@@ -403,7 +403,7 @@ pub fn format_decision_hold_debug(request_id: &str, pid: u32, version: Option<&s
     let value = format!(
         "{} ev:hold req:{} pid:{pid}",
         debug_token(version.unwrap_or(PLUGIN_VERSION)),
-        debug_token(utf16_prefix(request_id, 8))
+        debug_token(&utf16_prefix(request_id, 8))
     );
     code_point_prefix(&value, DBG_BLOB_TEXT_MAX_CHARS).to_owned()
 }

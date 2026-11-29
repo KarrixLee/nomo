@@ -60,7 +60,8 @@ pub struct HookInput<'a> {
 pub const HOOK_STDIN_LIMIT: usize = 16 * 1024 * 1024;
 
 impl<'a> HookInput<'a> {
-    /// Parse hook stdin. Not a JSON object (or too large) → `None`: the hook exits 0 in silence.
+    /// Parse hook stdin, already passed through [`crate::base::json::prepare`] (the bounded reader does
+    /// it). Not a JSON object (or too large) → `None`: the hook exits 0 in silence.
     pub fn parse(stdin: &'a str) -> Option<Self> {
         if stdin.len() > HOOK_STDIN_LIMIT {
             return None;

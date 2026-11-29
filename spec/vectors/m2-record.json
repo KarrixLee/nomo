@@ -368,6 +368,15 @@
       "expected": {
         "text": "{}"
       }
+    },
+    {
+      "name": "roundtrip {\"t\":\"a\\ud800b\",\"u\":\"\\ud",
+      "input": {
+        "text": "{\"t\":\"a\\ud800b\",\"u\":\"\\udc00\",\"pair\":\"\\ud83d\\ude80\",\"rev\":\"\\ude80\\ud83d\",\"big\":1e400,\"neg\":-1e999,\"a\":1,\"a\":{\"k\":1,\"k\":2},\"z\":[1e400]}"
+      },
+      "expected": {
+        "text": "{\"t\":\"a\\ud800b\",\"u\":\"\\udc00\",\"pair\":\"🚀\",\"rev\":\"\\ude80\\ud83d\",\"big\":null,\"neg\":null,\"a\":{\"k\":2},\"z\":[null]}"
+      }
     }
   ]
 }

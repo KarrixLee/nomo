@@ -13,7 +13,7 @@ use serde::Deserialize;
 use zeroize::Zeroizing;
 
 use super::fsx::{self, MODE_OWNER_ONLY};
-use super::json::{LenientNumber, LenientStr, from_object_text, to_js_json};
+use super::json::{LenientNumber, LenientStr, from_object_text, prepare, to_js_json};
 use super::paths::StatePaths;
 use crate::crypto::{SymmetricKey, b64};
 
@@ -129,7 +129,8 @@ fn strip_one_slash(url: &str) -> String {
 
 /// `parseConfig`: a completed config, or `None` (which every caller treats as unpaired: silence).
 pub fn parse_config(raw: &str) -> Option<Config> {
-    let c: RawConfig<'_> = from_object_text(raw)?;
+    let raw = prepare(raw);
+    let c: RawConfig<'_> = from_object_text(&raw)?;
     let (url, pairing_id, pc_secret, key) = (
         c.url.get()?,
         c.pairing_id.get()?,
@@ -155,7 +156,8 @@ pub fn load_config(paths: &StatePaths) -> Option<Config> {
 
 /// `parsePendingConfig`: a pending config (no `e2eKeyB64`, a 16-byte `qrSecretB64`), or `None`.
 pub fn parse_pending_config(raw: &str) -> Option<PendingConfig> {
-    let c: RawConfig<'_> = from_object_text(raw)?;
+    let raw = prepare(raw);
+    let c: RawConfig<'_> = from_object_text(&raw)?;
     if c.e2e_key_b64.get().is_some() {
         return None; // completed: parse_config owns it
     }

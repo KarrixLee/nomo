@@ -149,7 +149,7 @@ pub fn branch_from_head(git_dir: &str) -> Option<String> {
             return None;
         }
         let name = js_trim(name);
-        return (!name.is_empty()).then(|| utf16_prefix(name, BRANCH_MAX_CHARS).to_owned());
+        return (!name.is_empty()).then(|| utf16_prefix(name, BRANCH_MAX_CHARS).into_owned());
     }
     let is_object_id = |len: usize| {
         first.len() == len

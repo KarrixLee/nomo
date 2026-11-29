@@ -387,6 +387,41 @@ mod tests {
         }
     }
 
+    /// Hook stdin `serde_json` alone refuses (duplicate keys, unpaired surrogates, `1e400`) composes the
+    /// blob TypeScript builds from `JSON.parse(stdin)` (a lone surrogate reads as U+FFFD, plan 5.6 D1).
+    #[test]
+    fn hook_stdin_vectors() {
+        for r in rows("m2-hook-stdin.json") {
+            let name = str_at(&r, "/name");
+            let a = &r["input"];
+            let stdin = crate::base::json::prepare(a["stdin"].as_str().unwrap());
+            let input = HookInput::parse(&stdin).unwrap_or_else(|| panic!("{name}: stdin refused"));
+            let event = HookEvent {
+                input: &input,
+                agent: Agent::parse(a["agent"].as_str().unwrap()).unwrap(),
+                machine: a["machine"].as_str().unwrap(),
+                title: a["title"].as_str(),
+                now: UnixMillis(a["now"].as_i64().unwrap()),
+                sent_done: false,
+                started_at: None,
+                turn_started_at: None,
+                pin: None,
+                model: None,
+                plan_override: None,
+                attention_override: None,
+                proposed_plan: None,
+                dbg_override: None,
+                detail_override: None,
+                extra: None,
+            };
+            let got = compose_frame(&event).unwrap().map(|f| f.blob.text);
+            let want = r["expected"]["blobPlaintextText"]
+                .as_str()
+                .map(|t| t.replace("\\udc00", "\u{FFFD}"));
+            assert_eq!(got, want, "{name}");
+        }
+    }
+
     #[test]
     fn text_vectors() {
         use crate::base::jsstr::{collapse_js_whitespace, js_trim};

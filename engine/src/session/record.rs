@@ -688,6 +688,20 @@ mod tests {
         }
     }
 
+    /// TypeScript keeps an unpaired surrogate and `JSON.stringify` writes it as a `\udXXX` escape (the only
+    /// way such an escape appears in its output); the Rust engine reads it as U+FFFD (plan 5.6 D1).
+    fn lone_surrogates_as_replacement(ts_text: &str) -> String {
+        let mut out = String::new();
+        let mut rest = ts_text;
+        while let Some(at) = rest.find("\\ud") {
+            out.push_str(&rest[..at]);
+            out.push('\u{FFFD}');
+            rest = &rest[at + 6..];
+        }
+        out.push_str(rest);
+        out
+    }
+
     /// "Every fixture record is read and rewritten with no byte change": each TypeScript-written record in
     /// the vectors, and the TS rewrite of hand-made oddities, reproduced exactly.
     #[test]
@@ -699,7 +713,7 @@ mod tests {
                 let record = Record::parse(str_at(&r, "/input/text")).unwrap();
                 assert_eq!(
                     record.to_json().unwrap(),
-                    str_at(&r, "/expected/text"),
+                    lone_surrogates_as_replacement(str_at(&r, "/expected/text")),
                     "{name}"
                 );
                 checked += 1;
@@ -713,7 +727,7 @@ mod tests {
             {
                 assert_eq!(
                     Record::parse(text).unwrap().to_json().unwrap(),
-                    text,
+                    lone_surrogates_as_replacement(text),
                     "{name}: TypeScript-written record changed on rewrite"
                 );
                 checked += 1;

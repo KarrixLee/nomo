@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::base::clock::UnixMillis;
 use crate::base::fsx::{self, MODE_OWNER_ONLY};
-use crate::base::json::{LenientNumber, LenientStr, from_object_text, to_js_json};
+use crate::base::json::{LenientNumber, LenientStr, from_object_text, prepare, to_js_json};
 use crate::base::procs::Pid;
 
 use super::{ConversationId, SessionId};
@@ -87,14 +87,16 @@ pub fn write_decision_hold(
 /// The marker's text, or `None` when there is none (the overwhelmingly common case) or it is unreadable.
 /// Parse it with [`parse_hold`].
 pub fn read_decision_hold_text(sessions_dir: &Path, session_id: &SessionId) -> Option<String> {
-    fsx::read_limited(
+    let text = fsx::read_limited(
         &sessions_dir.join(hold_file_name(session_id)),
         MARKER_READ_LIMIT,
     )
-    .ok()
+    .ok()?;
+    Some(prepare(&text).into_owned())
 }
 
-/// A marker's fields; `None` for text that is not a JSON object.
+/// A marker's fields; `None` for text that is not a JSON object. `text` must come from
+/// [`read_decision_hold_text`] (already prepared the way `JSON.parse` reads it).
 pub fn parse_hold(text: &str) -> Option<HoldMarker<'_>> {
     from_object_text(text)
 }
@@ -113,8 +115,10 @@ pub fn clear_decision_hold(
     before_unlink: impl FnOnce(),
 ) -> bool {
     let path = sessions_dir.join(hold_file_name(session_id));
-    if let Ok(text) = fsx::read_limited(&path, MARKER_READ_LIMIT)
-        && let Some(marker) = parse_hold(&text)
+    let text = fsx::read_limited(&path, MARKER_READ_LIMIT).ok();
+    let prepared = text.as_deref().map(prepare);
+    if let Some(prepared) = &prepared
+        && let Some(marker) = parse_hold(prepared)
     {
         if marker
             .pid
@@ -203,7 +207,7 @@ pub fn interrupt_flag_set(
     ) else {
         return false;
     };
-    from_object_text::<Stamp>(&text)
+    from_object_text::<Stamp>(&prepare(&text))
         .and_then(|s| s.at.0)
         .is_some_and(|at| {
             #[expect(

@@ -80,20 +80,26 @@ pub fn utf16_len(s: &str) -> usize {
 
 /// `s.slice(0, max_units)` in UTF-16 code units.
 ///
-/// Deliberate difference D1 (plan 5.6, awaiting the owner): where TypeScript would cut between the two
-/// halves of a surrogate pair and keep a lone high surrogate (which `JSON.stringify` then seals as a
-/// `\udXXX` escape the phone may refuse), a Rust string cannot hold half a character, so the cut backs
-/// off to the previous whole character. Text that is not cut, or is cut between whole characters, is
-/// identical to TypeScript's.
-pub fn utf16_prefix(s: &str, max_units: usize) -> &str {
+/// Deliberate difference D1 (plan 5.6, owner decision NOM-227): where TypeScript cuts between the two
+/// halves of a surrogate pair it keeps a lone high surrogate, which `JSON.stringify` then seals as a
+/// `\udXXX` escape the phone may refuse. A Rust string cannot hold half a character, so that half becomes
+/// U+FFFD: still one UTF-16 unit, so every length and fit computed from it matches TypeScript's. Text not
+/// cut, or cut between whole characters, is identical (and borrowed).
+pub fn utf16_prefix(s: &str, max_units: usize) -> Cow<'_, str> {
     let mut units = 0;
     for (index, c) in s.char_indices() {
-        units += c.len_utf16();
-        if units > max_units {
-            return s.get(..index).unwrap_or(s);
+        let width = c.len_utf16();
+        if units + width > max_units {
+            let head = s.get(..index).unwrap_or(s);
+            return if units < max_units {
+                Cow::Owned(format!("{head}\u{FFFD}"))
+            } else {
+                Cow::Borrowed(head)
+            };
         }
+        units += width;
     }
-    s
+    Cow::Borrowed(s)
 }
 
 /// `Array.from(s).length`: code points.
@@ -229,7 +235,17 @@ mod tests {
     #[test]
     fn utf16_units_and_the_surrogate_back_off() {
         assert_eq!(utf16_len("a🚀"), 3);
-        assert_eq!(utf16_prefix("ab🚀c", 3), "ab");
+        assert_eq!(
+            utf16_prefix("ab🚀c", 3),
+            "ab\u{FFFD}",
+            "the cut half becomes U+FFFD (D1)"
+        );
+        assert_eq!(
+            utf16_len(&utf16_prefix("ab🚀c", 3)),
+            3,
+            "and keeps TypeScript's length"
+        );
+        assert_eq!(utf16_prefix("ab🚀c", 2), "ab");
         assert_eq!(utf16_prefix("ab🚀c", 4), "ab🚀");
         assert_eq!(utf16_prefix("修正", 1), "修");
         assert_eq!(utf16_prefix("short", 60), "short");

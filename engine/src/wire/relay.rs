@@ -19,7 +19,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::base::config::{PairingId, PcSecret};
-use crate::base::json::{LenientStr, from_object_text};
+use crate::base::json::{LenientStr, from_object_text, prepare};
 use crate::base::tier::Approvals;
 
 /// A direct hook POST gives up after 2 s: a dead network must never stall a session.
@@ -219,6 +219,7 @@ pub fn classify(response: &Response) -> Outcome {
                 dropped: LenientStr<'a>,
             }
             let text = response.body_text();
+            let text = prepare(&text);
             let dropped = from_object_text::<Body<'_>>(&text)
                 .and_then(|b| b.dropped.get().map(str::to_owned));
             Outcome::Delivered { dropped }

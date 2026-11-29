@@ -23,7 +23,7 @@ import {
   settleDecisionHoldRecordAt, stampPermissionDetailFullAt, versionCore, watchdogBuildDiffers, watchdogBuildStamp,
   watchdogVersionOutranks, writeDecisionHoldAt, writeInterruptFlagAt,
 } from "../src/core/shared";
-import { computerUseAccessDetail, detailForHook, requestUserInputDetail, trackSessionAt } from "../src/core/hook";
+import { buildEnvelope, computerUseAccessDetail, detailForHook, requestUserInputDetail, trackSessionAt } from "../src/core/hook";
 import { markDoneDeliveredAt, markUpdatePendingAt } from "../src/core/outbox";
 import { enqueueReply, writeReceipt } from "../src/core/antigravity-inbox";
 
@@ -371,6 +371,7 @@ const FAMILIES: Record<string, Family> = {
         '{"t":"\\u00e9\\u2028\\u0007\\/","d":1,"d":2,"__proto__":{"x":1}}',
         '{ "spaced" : [ 1 , 2 ] ,\n "x":"y" }',
         '{}',
+        '{"t":"a\\ud800b","u":"\\udc00","pair":"\\ud83d\\ude80","rev":"\\ude80\\ud83d","big":1e400,"neg":-1e999,"a":1,"a":{"k":1,"k":2},"z":[1e400]}',
       ];
       for (const text of roundTrips) rows.push({ name: `roundtrip ${text.slice(0, 24)}`, input: { text }, expected: { text: JSON.stringify(JSON.parse(text)) } });
       return rows;
@@ -508,6 +509,26 @@ const FAMILIES: Record<string, Family> = {
         ["PostToolUse", "Bash", null], ["PostToolUseFailure", null, null], ["Stop", "Bash", null], ["UserPromptSubmit", null, null],
       ];
       for (const [hook, tool, input] of dh) rows.push({ name: `detailForHook ${hook} ${tool}`, input: { hookName: hook, toolName: tool, toolInput: input }, expected: { detail: detailForHook(hook, tool ?? undefined, input ?? undefined) ?? null } });
+      return rows;
+    },
+  },
+
+  "m2-hook-stdin": {
+    source: "JSON.parse(stdin) → src/core/hook.ts buildEnvelope (the sealed blob plaintext it builds)",
+    note: "Raw hook stdin that serde_json alone would refuse: duplicate keys (JS keeps the last value), unpaired surrogate escapes (TS keeps half a character; the Rust engine reads U+FFFD, plan 5.6 D1), a number overflowing a double. pluginVersion is the unbundled 0.0.0-dev.",
+    rows: async () => {
+      const cases: [string, string, "claude" | "codex"][] = [
+        ["duplicate session_id keeps the last", '{"session_id":"x","hook_event_name":"Stop","cwd":"/nonexistent/p","session_id":"s2"}', "claude"],
+        ["unpaired surrogate in cwd", '{"session_id":"s3","hook_event_name":"UserPromptSubmit","cwd":"/nonexistent/pro\\udc00j"}', "claude"],
+        ["number overflowing a double", '{"session_id":"s4","hook_event_name":"Stop","cwd":"","n":1e400,"m":[-1e999]}', "claude"],
+        ["duplicate key inside tool_input", '{"session_id":"s5","hook_event_name":"PreToolUse","tool_name":"request_user_input","tool_input":{"questions":[{"question":"A?"}],"questions":[{"question":"B?"}]},"cwd":""}', "codex"],
+      ];
+      const rows: Row[] = [];
+      for (const [name, stdin, agent] of cases) {
+        let plain: unknown;
+        const env = await buildEnvelope(JSON.parse(stdin), "Test Mac", NOW, "T", hex(KEY_HEX), false, agent, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, (p) => { plain = p; });
+        rows.push({ name, input: { stdin, agent, now: NOW, machine: "Test Mac", title: "T" }, expected: { blobPlaintextText: env ? JSON.stringify(plain) : null } });
+      }
       return rows;
     },
   },

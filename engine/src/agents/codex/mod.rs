@@ -12,7 +12,7 @@ pub mod rollout;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-use crate::base::json::{LenientStr, from_object_text};
+use crate::base::json::{LenientStr, from_object_text, prepare};
 use crate::base::jsstr::{collapse_js_whitespace, js_trim};
 
 /// Codex CLI native tool names (canonical hook payload `tool_name`s) → sub-status key (`codexToolDetail`).
@@ -53,7 +53,9 @@ pub fn request_user_input_detail(tool_input: Option<&RawValue>) -> Option<String
         None
     };
     let object_text = inner.as_deref().unwrap_or(raw);
-    let input: Input<'_> = from_object_text(object_text)?;
+    // The decoded `arguments` text is a fresh document, so it gets its own JSON.parse repairs.
+    let object_text = prepare(object_text);
+    let input: Input<'_> = from_object_text(&object_text)?;
     let questions: Vec<&RawValue> = serde_json::from_str(input.questions?.get()).ok()?;
     let first: Question<'_> = from_object_text(questions.first()?.get())?;
 

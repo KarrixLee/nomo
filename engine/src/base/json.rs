@@ -4,8 +4,16 @@
 //!
 //! What is the same as plain `serde_json` and was checked, not assumed: keys stay in insertion order
 //! (`preserve_order`), `/` and non-ASCII are written raw, control characters are escaped as `\b \t \n \f
-//! \r` or `\u00xx` with lowercase hex, and a duplicate key keeps its first slot with the last value.
-//! What differs, and is fixed here: number formatting (JS `Number#toString`, not Rust's float format).
+//! \r` or `\u00xx` with lowercase hex, and floats parse correctly rounded (`float_roundtrip`).
+//!
+//! What differs from plain `serde_json`, and is fixed here:
+//! - number formatting: JS `Number#toString`, not Rust's float format ([`to_js_json`]);
+//! - `JSON.parse` accepts three things `serde_json` refuses, and [`prepare`] makes them parse the way
+//!   JavaScript reads them before any typed parse: an unpaired surrogate escape (`\ud800`) becomes U+FFFD
+//!   (a Rust string cannot hold half a character; plan 5.6 D1), a number too large for a double
+//!   (`1e400`, JavaScript's `Infinity`) becomes `null` (what `JSON.stringify(Infinity)` writes back),
+//!   and a duplicate key keeps its FIRST slot with its LAST value (a derived struct would otherwise
+//!   refuse the whole document).
 //!
 //! One trap for every caller that edits an open object: `serde_json::Map::remove` SWAPS the last key
 //! into the removed slot under `preserve_order`. Removing a key must use [`remove_key`] (a shift), or a
@@ -47,7 +55,7 @@ pub fn to_js_json<T: Serialize + ?Sized>(value: &T) -> Result<String, JsonError>
 /// Parse a JSON object (`JSON.parse` that must yield an object). Anything else, including an array,
 /// reads as "no object", which every TypeScript caller treats as absent.
 pub fn parse_object(text: &str) -> Option<JsonObject> {
-    match serde_json::from_str::<serde_json::Value>(text) {
+    match serde_json::from_str::<serde_json::Value>(&prepare(text)) {
         Ok(serde_json::Value::Object(map)) => Some(map),
         _ => None,
     }
@@ -56,7 +64,8 @@ pub fn parse_object(text: &str) -> Option<JsonObject> {
 /// Parse JSON text into a typed struct, but only when the text is an OBJECT. serde's derived structs
 /// also accept an array (fields by position), so `["x"]` would read as `{question:"x"}`, where
 /// TypeScript's `typeof v === "object"` + property access reads it as absent. Every open input (hook
-/// stdin, files on disk) goes through this instead of `serde_json::from_str` directly.
+/// stdin, files on disk) goes through this instead of `serde_json::from_str` directly, AFTER
+/// [`prepare`] (sub-documents sliced out of prepared text, such as `tool_input`, are prepared already).
 pub fn from_object_text<'a, T: serde::Deserialize<'a>>(text: &'a str) -> Option<T> {
     if !text
         .trim_start_matches([' ', '\t', '\n', '\r'])
@@ -65,6 +74,151 @@ pub fn from_object_text<'a, T: serde::Deserialize<'a>>(text: &'a str) -> Option<
         return None;
     }
     serde_json::from_str(text).ok()
+}
+
+/// Make JSON text parse the way `JSON.parse` reads it (see the module notes): unpaired surrogate escapes
+/// become `\ufffd`, numbers that overflow a double become `null`, and duplicate keys collapse to the
+/// first slot with the last value. Borrowed when nothing needs changing, which is every document a real
+/// writer produces; the duplicate scan is one extra walk with no copy of the values.
+pub fn prepare(text: &str) -> Cow<'_, str> {
+    let lexical = repair_lexically(text);
+    // One normalising round trip through the ordered map, whose insert keeps a key's first slot.
+    if has_duplicate_keys(&lexical)
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(&lexical)
+        && let Ok(text) = to_js_json(&value)
+    {
+        return Cow::Owned(text);
+    }
+    lexical
+}
+
+/// The surrogate and overflow repairs: one pass over the bytes, a copy only when something changes.
+fn repair_lexically(text: &str) -> Cow<'_, str> {
+    let bytes = text.as_bytes();
+    let mut out: Option<String> = None;
+    let mut copied = 0;
+    let replace =
+        |out: &mut Option<String>, copied: &mut usize, from: usize, to: usize, with: &str| {
+            let buf = out.get_or_insert_with(|| String::with_capacity(text.len()));
+            buf.push_str(text.get(*copied..from).unwrap_or(""));
+            buf.push_str(with);
+            *copied = to;
+        };
+    let hex4 = |at: usize| -> Option<u32> {
+        let digits = text.get(at..at + 4)?;
+        if digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+            u32::from_str_radix(digits, 16).ok()
+        } else {
+            None
+        }
+    };
+    let (mut i, mut in_string) = (0, false);
+    while let Some(&b) = bytes.get(i) {
+        if in_string {
+            match b {
+                b'\\' if bytes.get(i + 1) == Some(&b'u') => {
+                    let Some(unit) = hex4(i + 2) else {
+                        i += 2;
+                        continue;
+                    };
+                    if (0xD800..=0xDBFF).contains(&unit)
+                        && bytes.get(i + 6) == Some(&b'\\')
+                        && bytes.get(i + 7) == Some(&b'u')
+                        && hex4(i + 8).is_some_and(|low| (0xDC00..=0xDFFF).contains(&low))
+                    {
+                        i += 12; // a proper pair
+                    } else if (0xD800..=0xDFFF).contains(&unit) {
+                        replace(&mut out, &mut copied, i, i + 6, "\\ufffd");
+                        i += 6;
+                    } else {
+                        i += 6;
+                    }
+                }
+                b'\\' => i += 2,
+                b'"' => {
+                    in_string = false;
+                    i += 1;
+                }
+                _ => i += 1,
+            }
+        } else if b == b'"' {
+            in_string = true;
+            i += 1;
+        } else if b == b'-' || b.is_ascii_digit() {
+            let len = bytes
+                .get(i..)
+                .unwrap_or(&[])
+                .iter()
+                .take_while(|c| c.is_ascii_digit() || matches!(c, b'-' | b'+' | b'.' | b'e' | b'E'))
+                .count();
+            let token = text.get(i..i + len).unwrap_or("");
+            if token.parse::<f64>().is_ok_and(f64::is_infinite) {
+                replace(&mut out, &mut copied, i, i + len, "null");
+            }
+            i += len.max(1);
+        } else {
+            i += 1;
+        }
+    }
+    match out {
+        Some(mut buf) => {
+            buf.push_str(text.get(copied..).unwrap_or(""));
+            Cow::Owned(buf)
+        }
+        None => Cow::Borrowed(text),
+    }
+}
+
+/// Does any object in the document repeat a key? (A walk that keeps only key names.)
+fn has_duplicate_keys(text: &str) -> bool {
+    struct Scan(bool);
+    impl<'de> de::Deserialize<'de> for Scan {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            deserializer.deserialize_any(ScanVisitor)
+        }
+    }
+    struct ScanVisitor;
+    impl<'de> Visitor<'de> for ScanVisitor {
+        type Value = Scan;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("any JSON value")
+        }
+        fn visit_bool<E: de::Error>(self, _: bool) -> Result<Scan, E> {
+            Ok(Scan(false))
+        }
+        fn visit_i64<E: de::Error>(self, _: i64) -> Result<Scan, E> {
+            Ok(Scan(false))
+        }
+        fn visit_u64<E: de::Error>(self, _: u64) -> Result<Scan, E> {
+            Ok(Scan(false))
+        }
+        fn visit_f64<E: de::Error>(self, _: f64) -> Result<Scan, E> {
+            Ok(Scan(false))
+        }
+        fn visit_str<E: de::Error>(self, _: &str) -> Result<Scan, E> {
+            Ok(Scan(false))
+        }
+        fn visit_unit<E: de::Error>(self) -> Result<Scan, E> {
+            Ok(Scan(false))
+        }
+        fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Scan, A::Error> {
+            let mut found = false;
+            while let Some(Scan(inner)) = seq.next_element()? {
+                found |= inner;
+            }
+            Ok(Scan(found))
+        }
+        fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Scan, A::Error> {
+            let mut seen = std::collections::HashSet::new();
+            let mut found = false;
+            while let Some(LenientStr(key)) = map.next_key()? {
+                let Scan(inner) = map.next_value()?;
+                found |= inner || !seen.insert(key.unwrap_or_default());
+            }
+            Ok(Scan(found))
+        }
+    }
+    serde_json::from_str::<Scan>(text).is_ok_and(|s| s.0)
 }
 
 /// Insert or replace a key the way `{...obj, key: value}` does: an existing key keeps its slot, a new
@@ -359,6 +513,48 @@ mod tests {
             to_js_json(&v).unwrap_or_default(),
             "[12345678901234567000,-9007199254740992,9007199254740991]"
         );
+    }
+
+    #[test]
+    fn prepare_reads_documents_the_way_json_parse_does() {
+        #[derive(serde::Deserialize)]
+        struct Probe<'a> {
+            #[serde(borrow, default)]
+            id: LenientStr<'a>,
+        }
+        // Unpaired surrogate escapes become U+FFFD; a proper pair, an escaped backslash and plain text stay.
+        let text = r#"{"a":"x\ud800y","b":"\udc00","c":"\ud83d\ude80","d":"\ude80\ud83d","e":"\\ud800","f":"\uD800"}"#;
+        let got: serde_json::Value = serde_json::from_str(&prepare(text)).unwrap();
+        assert_eq!(got["a"], "x\u{FFFD}y");
+        assert_eq!(got["b"], "\u{FFFD}");
+        assert_eq!(got["c"], "🚀");
+        assert_eq!(got["d"], "\u{FFFD}\u{FFFD}");
+        assert_eq!(got["e"], "\\ud800", "an escaped backslash is not an escape");
+        assert_eq!(got["f"], "\u{FFFD}");
+        // A number overflowing a double is JavaScript's Infinity, which JSON.stringify writes as null;
+        // the same text inside a string is untouched.
+        let obj =
+            parse_object(r#"{"big":1e400,"neg":-1e999,"s":"1e400","ok":1e308,"arr":[2e400]}"#)
+                .unwrap();
+        assert_eq!(
+            to_js_json(&obj).unwrap(),
+            r#"{"big":null,"neg":null,"s":"1e400","ok":1e+308,"arr":[null]}"#
+        );
+        // A duplicate key keeps its first slot with its last value, at any depth, also for typed parses.
+        assert_eq!(
+            prepare(r#"{"a":1,"b":{"k":1,"k":2},"a":3}"#),
+            r#"{"a":3,"b":{"k":2}}"#
+        );
+        let doubled = prepare(r#"{"id":"first","id":"last"}"#);
+        assert_eq!(
+            from_object_text::<Probe<'_>>(&doubled).unwrap().id.get(),
+            Some("last")
+        );
+        // Clean documents are borrowed, not copied.
+        assert!(matches!(
+            prepare(r#"{"a":"\u00e9 ok","n":-1.5e3}"#),
+            Cow::Borrowed(_)
+        ));
     }
 
     #[test]

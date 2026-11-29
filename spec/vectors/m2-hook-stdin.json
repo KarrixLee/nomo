@@ -1,0 +1,59 @@
+{
+  "family": "m2-hook-stdin",
+  "source": "JSON.parse(stdin) → src/core/hook.ts buildEnvelope (the sealed blob plaintext it builds)",
+  "note": "Raw hook stdin that serde_json alone would refuse: duplicate keys (JS keeps the last value), unpaired surrogate escapes (TS keeps half a character; the Rust engine reads U+FFFD, plan 5.6 D1), a number overflowing a double. pluginVersion is the unbundled 0.0.0-dev.",
+  "rows": [
+    {
+      "name": "duplicate session_id keeps the last",
+      "input": {
+        "stdin": "{\"session_id\":\"x\",\"hook_event_name\":\"Stop\",\"cwd\":\"/nonexistent/p\",\"session_id\":\"s2\"}",
+        "agent": "claude",
+        "now": 1795960992221,
+        "machine": "Test Mac",
+        "title": "T"
+      },
+      "expected": {
+        "blobPlaintextText": "{\"status\":\"done\",\"title\":\"T\",\"machine\":\"Test Mac\",\"label\":\"p\",\"at\":1795960992,\"folderKey\":\"e7ec229d9ea2\",\"sid\":\"s2\",\"pluginVersion\":\"0.0.0-dev\"}"
+      }
+    },
+    {
+      "name": "unpaired surrogate in cwd",
+      "input": {
+        "stdin": "{\"session_id\":\"s3\",\"hook_event_name\":\"UserPromptSubmit\",\"cwd\":\"/nonexistent/pro\\udc00j\"}",
+        "agent": "claude",
+        "now": 1795960992221,
+        "machine": "Test Mac",
+        "title": "T"
+      },
+      "expected": {
+        "blobPlaintextText": "{\"status\":\"working\",\"title\":\"T\",\"machine\":\"Test Mac\",\"label\":\"pro�j\",\"at\":1795960992,\"folderKey\":\"26b1a7bffad1\",\"sid\":\"s3\",\"pluginVersion\":\"0.0.0-dev\"}"
+      }
+    },
+    {
+      "name": "number overflowing a double",
+      "input": {
+        "stdin": "{\"session_id\":\"s4\",\"hook_event_name\":\"Stop\",\"cwd\":\"\",\"n\":1e400,\"m\":[-1e999]}",
+        "agent": "claude",
+        "now": 1795960992221,
+        "machine": "Test Mac",
+        "title": "T"
+      },
+      "expected": {
+        "blobPlaintextText": "{\"status\":\"done\",\"title\":\"T\",\"machine\":\"Test Mac\",\"label\":\"session\",\"at\":1795960992,\"sid\":\"s4\",\"pluginVersion\":\"0.0.0-dev\"}"
+      }
+    },
+    {
+      "name": "duplicate key inside tool_input",
+      "input": {
+        "stdin": "{\"session_id\":\"s5\",\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"request_user_input\",\"tool_input\":{\"questions\":[{\"question\":\"A?\"}],\"questions\":[{\"question\":\"B?\"}]},\"cwd\":\"\"}",
+        "agent": "codex",
+        "now": 1795960992221,
+        "machine": "Test Mac",
+        "title": "T"
+      },
+      "expected": {
+        "blobPlaintextText": "{\"status\":\"needsAttention\",\"title\":\"T\",\"machine\":\"Test Mac\",\"label\":\"session\",\"detail\":\"B?\",\"agent\":\"codex\",\"at\":1795960992,\"sid\":\"s5\",\"pluginVersion\":\"0.0.0-dev\",\"dbg\":\"0.0.0-dev ev:pretooluse cls:attn mk:0 dq:na(na) ttl:- by:h\"}"
+      }
+    }
+  ]
+}
