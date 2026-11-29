@@ -39,3 +39,27 @@ spec("BS-AD-55", "status flags Codex hooks as not firing when a rollout is newer
   expect(firing).not.toContain(hint);
   expect(firing).toMatch(/Hooks\s+firing · last/);
 });
+
+spec("BS-AD-56", "one agent rule everywhere: a missing, empty or non-string agent is claude — presence names claude, and the LAN state frame asks Claude Code's own session file", async (sb) => {
+  const blob = await sb.phone.seal({ status: "working", title: "T" });
+  const ts = Date.now() - 2000;
+  const rows: [string, unknown][] = [["none", undefined], ["empty", ""], ["num", 7]];
+  for (const [id, agent] of rows) {
+    const pid = sb.liveProcess().pid; // one process per row: Claude Code's file is keyed by pid
+    sb.record(id, { pid, ts, blob, lastEvent: "working", op: "update", ...(agent === undefined ? {} : { agent }) });
+    sb.write(`~/.claude/sessions/${pid}.json`, { pid, sessionId: id, startedAt: Date.now(), status: "busy", statusUpdatedAt: Date.now() });
+  }
+  await sb.helper.start({ env: { NOMO_NO_SERVICES: "bridge,activity", NOMO_POLL_MS: "100" } });
+
+  // Presence: every row is one coding claude (the worker refuses an agent it does not know).
+  const presence = await sb.relay.waitFor("POST /v1/cc/presence");
+  expect(presence.json).toMatchObject({ coding: ["claude"], waiting: false, agent: "claude" });
+
+  // LAN state: each row reads Claude Code's file (why work+cc) and carries no agent key, as a claude row does.
+  await sb.waitFor(async () => sb.file("lan.json").exists && (await sb.phone.lan("ping")).status === 200, { what: "the LAN listener" });
+  const state = await sb.waitFor(async () => {
+    const s = (await sb.phone.lan("state", { sinceSeq: 0, waitMs: 0 })).reply?.payload;
+    return s?.sessions?.length === rows.length ? s : null;
+  }, { what: "all three rows in the state map" });
+  for (const s of state.sessions) expect({ id: s.sessionId, why: s.why, agent: s.agent }).toEqual({ id: s.sessionId, why: "work+cc", agent: undefined });
+});

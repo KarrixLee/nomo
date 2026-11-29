@@ -1,4 +1,5 @@
-// HD: other ways a hold ends — answered at the Mac, or the hook killed by a signal.
+// HD: other ways a hold ends — answered at the Mac, or the hook killed by a signal (which withdraws the card
+// first, on every entry: NOM-234).
 import { expect } from "bun:test";
 import { appendFileSync } from "node:fs";
 import { spec, type Sandbox } from "../../harness";
@@ -46,28 +47,66 @@ spec("BS-HD-34", "a question answered in the terminal retires the phone card: no
   expect(sb.relay.find("POST /v1/cc/decision/resolve")).toHaveLength(1);
 });
 
-spec("BS-HD-45", "SIGTERM mid-hold: exit 0 silently, trace the signal, leave the marker; SIGKILL leaves no exit-event", async (sb) => {
-  for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+spec("BS-HD-45", "SIGTERM, SIGHUP or SIGINT mid-hold: the card is withdrawn, the marker cleared, exit 0 silently with the signal traced; SIGKILL leaves the marker and no exit-event", async (sb) => {
+  for (const signal of ["SIGTERM", "SIGHUP", "SIGINT", "SIGKILL"] as const) {
     sb.write("permission-trace.log", "");
+    sb.record("s1", { op: "update", prio: 0, lastEvent: "working" });
+    const resolves = sb.relay.find("POST /v1/cc/decision/resolve").length;
     const hold = sb.start("cc-permission", { stdin: bashInput(sb), env: FAST });
     await sb.relay.waitFor("GET /v1/cc/decision/:id", { count: sb.relay.find("GET /v1/cc/decision/:id").length + 2 });
     await sb.waitFor(() => sb.file("sessions/s1.hold").exists || null, { what: "the hold marker" });
+    const { requestId } = sb.relay.find("POST /v1/cc/decision").at(-1)!.json;
     hold.kill(signal);
     const r = await hold.done;
 
     const mine = sb.trace(undefined, "permission-trace.log").filter((t) => t.pid === hold.pid);
     expect(mine.length).toBeGreaterThan(0); // the hook is the process the harness started (run.sh execs it)
     expect(r.stdout).toBe("");
-    expect(sb.file("sessions/s1.hold").exists).toBe(true); // `finally` never ran: the marker stays
-    if (signal === "SIGTERM") {
-      expect(r.exitCode).toBe(0);
-      expect(mine.slice(-2)).toEqual([
-        expect.objectContaining({ event: "signal", signal: "SIGTERM" }),
-        expect.objectContaining({ event: "exit-event", code: 0 }),
-      ]);
-    } else {
+    const withdrawn = sb.relay.find("POST /v1/cc/decision/resolve").slice(resolves).map((q) => q.json);
+    if (signal === "SIGKILL") {
       expect(r.signal).toBe("SIGKILL");
       expect(mine.some((t) => t.event === "exit-event" || t.event === "signal")).toBe(false);
+      expect(sb.file("sessions/s1.hold").exists).toBe(true); // nothing ran: the marker stays for the helper's prune
+      expect(withdrawn).toEqual([]);
+      continue;
     }
+    expect({ signal, exit: r.exitCode }).toEqual({ signal, exit: 0 });
+    expect(withdrawn).toEqual([{ requestId }]);
+    expect(sb.file("sessions/s1.hold").exists).toBe(false);
+    expect(sb.file("sessions/s1.json").json()).toMatchObject({ op: "update", prio: 0, lastEvent: "working" });
+    // The signal line, then (a poll already in flight may close in between) the abandoned exit, then exit-event.
+    const events = mine.map((t) => (t.event === "signal" ? `signal:${t.signal}` : t.event === "exit" ? `exit:${t.reason}` : t.event));
+    const sig = events.indexOf(`signal:${signal}`);
+    expect({ signal, sig: sig >= 0, last: events.at(-1), exitAfter: events.indexOf("exit:abandoned") > sig }).toEqual({ signal, sig: true, last: "exit-event", exitAfter: true });
+  }
+});
+
+const SID = "c0ffee00-0000-4000-8000-0000000000aa";
+const claudeLike = { hook_event_name: "PermissionRequest", session_id: SID, tool_name: "Bash", tool_input: { command: "rm -rf build" }, permission_mode: "default" };
+const ENTRIES: { entry: string; agent: string; stdin: object; env?: Record<string, string>; stdout?: string }[] = [
+  { entry: "cc-permission", agent: "claude", stdin: claudeLike },
+  // An MCP tool: Codex's rollout reviewer gate is not authoritative for those, so it holds without a rollout.
+  { entry: "codex-permission", agent: "codex", stdin: { ...claudeLike, tool_name: "mcp__fs__write", tool_input: { path: "/w/a" } } },
+  { entry: "devin-approve", agent: "devin", env: { DEVIN_PROJECT_DIR: "/w/api" }, stdin: { hook_event_name: "PermissionRequest", session_id: SID, prompt_id: "p1", tool_name: "exec", tool_input: { command: "rm -rf build" } } },
+  // Its contract is exactly one line on every path: the fallback (the wrapper has already answered).
+  { entry: "antigravity-approve", agent: "antigravity", stdout: '{"decision":"allow"}\n', stdin: { conversationId: SID, workspacePaths: ["/w/api"], toolCall: { name: "run_command", args: { CommandLine: "rm -rf build" } } } },
+];
+
+spec("BS-HD-59", "one signal path for every hook entry: SIGTERM mid-hold withdraws the card within the grace bound and no phone decision reaches stdout", { timeoutMs: 60_000 }, async (sb) => {
+  for (const { entry, agent, stdin, env, stdout } of ENTRIES) {
+    sb.record(SID, { op: "update", prio: 0, lastEvent: "working", agent });
+    const posts = sb.relay.find("POST /v1/cc/decision").length;
+    const polls = sb.relay.find("GET /v1/cc/decision/:id").length;
+    const resolves = sb.relay.find("POST /v1/cc/decision/resolve").length;
+    const hold = sb.start(entry, { stdin, env: { ...FAST, ...env } });
+    await sb.relay.waitFor("GET /v1/cc/decision/:id", { count: polls + 1 }); // the card is up and the hold is polling
+    expect({ entry, posted: sb.relay.find("POST /v1/cc/decision").length - posts }).toEqual({ entry, posted: 1 });
+    const { requestId } = sb.relay.find("POST /v1/cc/decision").at(-1)!.json;
+    const at = Date.now();
+    hold.kill("SIGTERM");
+    const r = await hold.done;
+    expect({ entry, exit: r.exitCode, stdout: r.stdout }).toEqual({ entry, exit: 0, stdout: stdout ?? "" });
+    expect({ entry, withdrawn: sb.relay.find("POST /v1/cc/decision/resolve").slice(resolves).map((q) => q.json) }).toEqual({ entry, withdrawn: [{ requestId }] });
+    expect(Date.now() - at).toBeLessThan(10_000); // SIGNAL_EXIT_GRACE_MS bounds it; in practice the signal wakes the hold at once
   }
 });

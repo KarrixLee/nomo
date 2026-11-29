@@ -35,3 +35,16 @@ spec("BS-HD-46", "the trace is created 0600, is truncated once past 256 KiB, and
   expect(lines.map((l) => l.event)).toContain("exit");
   expect(r.stdout).toBe("");
 });
+
+spec("BS-HD-60", "the hold's start line says hasAgentId (a boolean), and no trace line ever carries a boolean `agent`", async (sb) => {
+  sb.relay.on("POST /v1/cc/decision", { json: { hold: false } }); // the main-agent run ends without holding
+  for (const [input, has] of [[{ ...noSession, session_id: "s1" }, false], [{ ...noSession, session_id: "s2", agent_id: "sub-1" }, true], [{ ...noSession, session_id: "s3", agent_id: "" }, false]] as const) {
+    const r = await sb.run("cc-permission", { stdin: input, env: { NOMO_HOLD_POLL_MS: "100" } });
+    expect(r.stdout).toBe("");
+    const mine = sb.trace(undefined, "permission-trace.log").filter((t) => t.pid === r.pid);
+    const start = mine.filter((t) => t.event === "start");
+    expect(start).toEqual([expect.objectContaining({ event: "start", session_id: input.session_id, tool_name: "Bash", hasAgentId: has })]);
+    expect(Object.keys(start[0]!)).not.toContain("agent");
+    expect(mine.filter((t) => typeof t.agent === "boolean")).toEqual([]);
+  }
+});

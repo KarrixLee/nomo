@@ -155,3 +155,17 @@ spec("BS-WDB-34", "an agy CLI row whose process died is kept and pinned done wit
   expect(rec).toMatchObject({ lastEvent: "done", sentDone: true, op: "done", blob: posts[0].blob });
   expect(await sb.phone.open(rec.blob)).toMatchObject({ status: "done", agent: "antigravity", surface: "cli" });
 });
+
+spec("BS-WDB-43", "a row whose agent is empty or not a string is Claude: idle-reaped on the 31-minute clock exactly like a row with no agent", async (sb) => {
+  const ts = Date.now() - 31 * MIN;
+  sb.record("none", { lastEvent: "working", op: "update", ts, title: "T" });
+  sb.record("empty", { lastEvent: "working", op: "update", ts, title: "T", agent: "" });
+  sb.record("null", { lastEvent: "working", op: "update", ts, title: "T", agent: null });
+  await sb.helper.sweepOnce({ env: quiet });
+
+  expect(ops(sb).sort()).toEqual(["empty:done", "none:done", "null:done"]);
+  const blobs = Object.fromEntries(await Promise.all(sb.relay.events().map(async (e) => [e.sessionId, await sb.phone.open(e.blob)] as const)));
+  expect(blobs.empty).toEqual({ ...blobs.none, sid: "empty" });
+  expect(blobs.null).toEqual({ ...blobs.none, sid: "null" });
+  for (const id of ["empty", "null"]) expect(sb.file(`sessions/${id}.json`).json()).toMatchObject({ lastEvent: "done", sentDone: true, op: "done" });
+});
