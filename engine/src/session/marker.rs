@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::base::clock::UnixMillis;
 use crate::base::fsx::{self, MODE_OWNER_ONLY};
-use crate::base::json::{LenientNumber, LenientStr, from_object_text, prepare, to_js_json};
+use crate::base::json::{LenientNumber, LenientStr, from_object_text, to_js_json};
 use crate::base::procs::Pid;
 
 use super::{ConversationId, SessionId};
@@ -87,18 +87,17 @@ pub fn write_decision_hold(
 /// The marker's text, or `None` when there is none (the overwhelmingly common case) or it is unreadable.
 /// Parse it with [`parse_hold`].
 pub fn read_decision_hold_text(sessions_dir: &Path, session_id: &SessionId) -> Option<String> {
-    let text = fsx::read_limited(
+    fsx::read_limited(
         &sessions_dir.join(hold_file_name(session_id)),
         MARKER_READ_LIMIT,
     )
-    .ok()?;
-    Some(prepare(&text).into_owned())
+    .ok()
 }
 
-/// A marker's fields; `None` for text that is not a JSON object. `text` must come from
-/// [`read_decision_hold_text`] (already prepared the way `JSON.parse` reads it).
-pub fn parse_hold(text: &str) -> Option<HoldMarker<'_>> {
-    from_object_text(text)
+/// A marker's fields; `None` for text that is not a JSON object. `scratch` holds a repaired copy when
+/// the text needs the `JSON.parse` repairs (see [`from_object_text`]).
+pub fn parse_hold<'a>(text: &'a str, scratch: &'a mut Option<String>) -> Option<HoldMarker<'a>> {
+    from_object_text(text, scratch)
 }
 
 /// Remove a hold marker, COMPARE-AND-CLEAR (`clearDecisionHoldAt`). Claude runs tools in parallel, so a
@@ -116,9 +115,9 @@ pub fn clear_decision_hold(
 ) -> bool {
     let path = sessions_dir.join(hold_file_name(session_id));
     let text = fsx::read_limited(&path, MARKER_READ_LIMIT).ok();
-    let prepared = text.as_deref().map(prepare);
-    if let Some(prepared) = &prepared
-        && let Some(marker) = parse_hold(prepared)
+    let mut scratch = None;
+    if let Some(text) = &text
+        && let Some(marker) = parse_hold(text, &mut scratch)
     {
         if marker
             .pid
@@ -207,7 +206,8 @@ pub fn interrupt_flag_set(
     ) else {
         return false;
     };
-    from_object_text::<Stamp>(&prepare(&text))
+    let mut scratch = None;
+    from_object_text::<Stamp>(&text, &mut scratch)
         .and_then(|s| s.at.0)
         .is_some_and(|at| {
             #[expect(

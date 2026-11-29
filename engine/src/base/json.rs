@@ -8,8 +8,9 @@
 //!
 //! What differs from plain `serde_json`, and is fixed here:
 //! - number formatting: JS `Number#toString`, not Rust's float format ([`to_js_json`]);
-//! - `JSON.parse` accepts three things `serde_json` refuses, and [`prepare`] makes them parse the way
-//!   JavaScript reads them before any typed parse: an unpaired surrogate escape (`\ud800`) becomes U+FFFD
+//! - `JSON.parse` accepts three things `serde_json` refuses, and every parse here ([`parse_object`],
+//!   [`from_object_text`], [`from_json_text`]) repairs them, only when a straight parse failed, the way
+//!   JavaScript reads them: an unpaired surrogate escape (`\ud800`) becomes U+FFFD
 //!   (a Rust string cannot hold half a character; plan 5.6 D1), a number too large for a double
 //!   (`1e400`, JavaScript's `Infinity`) becomes `null` (what `JSON.stringify(Infinity)` writes back),
 //!   and a duplicate key keeps its FIRST slot with its LAST value (a derived struct would otherwise
@@ -70,9 +71,20 @@ pub fn to_js_json<T: Serialize + ?Sized>(value: &T) -> Result<String, JsonError>
 
 /// Parse a JSON object (`JSON.parse` that must yield an object). Anything else, including an array,
 /// reads as "no object", which every TypeScript caller treats as absent.
+///
+/// Straight `serde_json` first; only a document it refuses is repaired ([`prepare`]'s lexical half) and
+/// parsed again, so the cost of `JSON.parse` parity is paid only by the rare document that needs it.
+/// Duplicate keys need nothing here: the ordered map already keeps a key's first slot and last value.
 pub fn parse_object(text: &str) -> Option<JsonObject> {
-    match serde_json::from_str::<serde_json::Value>(&prepare(text)) {
-        Ok(serde_json::Value::Object(map)) => Some(map),
+    let value = match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(value) => value,
+        Err(_) => match repair_lexically(text) {
+            Cow::Borrowed(_) => return None, // nothing to repair: genuinely malformed
+            Cow::Owned(fixed) => serde_json::from_str(&fixed).ok()?,
+        },
+    };
+    match value {
+        serde_json::Value::Object(map) => Some(map),
         _ => None,
     }
 }
@@ -80,23 +92,46 @@ pub fn parse_object(text: &str) -> Option<JsonObject> {
 /// Parse JSON text into a typed struct, but only when the text is an OBJECT. serde's derived structs
 /// also accept an array (fields by position), so `["x"]` would read as `{question:"x"}`, where
 /// TypeScript's `typeof v === "object"` + property access reads it as absent. Every open input (hook
-/// stdin, files on disk) goes through this instead of `serde_json::from_str` directly, AFTER
-/// [`prepare`] (sub-documents sliced out of prepared text, such as `tool_input`, are prepared already).
-pub fn from_object_text<'a, T: serde::Deserialize<'a>>(text: &'a str) -> Option<T> {
+/// stdin, files on disk, sub-documents such as `tool_input`) goes through this or [`from_json_text`].
+///
+/// `scratch` is where a repaired copy lives if one is needed; the result borrows from `text` or from it.
+pub fn from_object_text<'a, T: serde::Deserialize<'a>>(
+    text: &'a str,
+    scratch: &'a mut Option<String>,
+) -> Option<T> {
     if !text
         .trim_start_matches([' ', '\t', '\n', '\r'])
         .starts_with('{')
     {
         return None;
     }
-    serde_json::from_str(text).ok()
+    from_json_text(text, scratch)
+}
+
+/// Parse any JSON text into `T` with `JSON.parse` parity, paying for it only on failure: straight
+/// `serde_json` first (no copy, fields borrowed from `text`); if that refuses the document, [`prepare`]
+/// repairs what `JSON.parse` would have accepted (an unpaired surrogate escape, a number overflowing a
+/// double, a duplicate key, which a derived struct rejects) into `scratch`, and it is parsed once more.
+/// A document with nothing to repair is simply malformed: `None`, with no second attempt.
+pub fn from_json_text<'a, T: serde::Deserialize<'a>>(
+    text: &'a str,
+    scratch: &'a mut Option<String>,
+) -> Option<T> {
+    if let Ok(value) = serde_json::from_str(text) {
+        return Some(value);
+    }
+    let Cow::Owned(fixed) = prepare(text) else {
+        return None; // nothing to repair: genuinely malformed
+    };
+    serde_json::from_str(scratch.insert(fixed)).ok()
 }
 
 /// Make JSON text parse the way `JSON.parse` reads it (see the module notes): unpaired surrogate escapes
 /// become `\ufffd`, numbers that overflow a double become `null`, and duplicate keys collapse to the
-/// first slot with the last value. Borrowed when nothing needs changing, which is every document a real
-/// writer produces; the duplicate scan is one extra walk with no copy of the values.
-pub fn prepare(text: &str) -> Cow<'_, str> {
+/// first slot with the last value. Borrowed when nothing needs changing. Private, and called only after
+/// a straight parse failed: no caller can parse an open input around it, and a normal document never pays
+/// for its two extra passes.
+fn prepare(text: &str) -> Cow<'_, str> {
     let lexical = repair_lexically(text);
     // One normalising round trip through the ordered map, whose insert keeps a key's first slot.
     if has_duplicate_keys(&lexical)
@@ -525,7 +560,8 @@ mod tests {
     fn json_vectors() {
         for r in crate::crypto::vectors::rows("m2-json.json") {
             let text = r["input"]["text"].as_str().unwrap();
-            let value: serde_json::Value = serde_json::from_str(&prepare(text)).unwrap();
+            let mut scratch = None;
+            let value: serde_json::Value = from_json_text(text, &mut scratch).unwrap();
             assert_eq!(
                 to_js_json(&value).unwrap(),
                 r["expected"]["text"].as_str().unwrap(),
@@ -575,10 +611,27 @@ mod tests {
             prepare(r#"{"a":1,"b":{"k":1,"k":2},"a":3}"#),
             r#"{"a":3,"b":{"k":2}}"#
         );
-        let doubled = prepare(r#"{"id":"first","id":"last"}"#);
-        assert_eq!(
-            from_object_text::<Probe<'_>>(&doubled).unwrap().id.get(),
-            Some("last")
+        let mut scratch = None;
+        let doubled: Probe<'_> =
+            from_object_text(r#"{"id":"first","id":"last"}"#, &mut scratch).unwrap();
+        assert_eq!(doubled.id.get(), Some("last"));
+        // A typed parse sees the same repairs, nested documents included.
+        let mut scratch = None;
+        let surrogate: Probe<'_> = from_object_text(r#"{"id":"x\udc00"}"#, &mut scratch).unwrap();
+        assert_eq!(surrogate.id.get(), Some("x\u{FFFD}"));
+        let mut scratch = None;
+        assert!(
+            from_object_text::<Probe<'_>>(r#"{"id":"x"#, &mut scratch).is_none(),
+            "malformed stays refused"
+        );
+        assert!(
+            scratch.is_none(),
+            "nothing to repair: no copy, no second parse"
+        );
+        let mut scratch = None;
+        assert!(
+            from_object_text::<Probe<'_>>(r#"["x"]"#, &mut scratch).is_none(),
+            "an array is not an object"
         );
         // Clean documents are borrowed, not copied.
         assert!(matches!(
@@ -625,5 +678,61 @@ mod tests {
             });
         assert!(matches!(p.s.0, Some(Cow::Borrowed("plain"))));
         assert_eq!((p.n.0, p.t.0), (Some(7.0), true));
+    }
+}
+
+#[cfg(test)]
+mod cost {
+    //! Run by hand: `cargo test --release --lib json::cost -- --ignored --nocapture`.
+    use std::time::Instant;
+
+    pub(crate) fn write_event(content_len: usize) -> String {
+        let content: String = "fn main() { let x = \"line\"; }\n"
+            .chars()
+            .cycle()
+            .take(content_len)
+            .collect();
+        serde_json::json!({
+            "session_id": "s1", "hook_event_name": "PreToolUse", "tool_name": "Write", "cwd": "/Users/x/proj",
+            "transcript_path": "/t.jsonl", "tool_input": { "file_path": "/Users/x/proj/big.rs", "content": content }
+        })
+        .to_string()
+    }
+
+    #[expect(
+        clippy::print_stderr,
+        reason = "a hand-run measurement prints its numbers"
+    )]
+    fn time(label: &str, runs: u32, mut f: impl FnMut()) {
+        f();
+        let start = Instant::now();
+        for _ in 0..runs {
+            f();
+        }
+        eprintln!(
+            "{label}: {:.3} ms",
+            start.elapsed().as_secs_f64() * 1000.0 / f64::from(runs)
+        );
+    }
+
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn hook_parse_cost() {
+        let needs_repair = write_event(1_600_000).replacen("\"s1\"", "\"s\\udc00\"", 1);
+        for (name, text) in [
+            ("small", write_event(200)),
+            ("1.6 MB", write_event(1_600_000)),
+            ("1.6 MB with a lone surrogate (repair path)", needs_repair),
+        ] {
+            time(&format!("{name}: plain serde_json typed parse"), 20, || {
+                let _ = serde_json::from_str::<crate::hook::HookInput<'_>>(&text);
+            });
+            time(&format!("{name}: engine hook parse"), 20, || {
+                let text = crate::hook::read_stdin_event(text.as_bytes()).unwrap_or_default();
+                let mut scratch = None;
+                let input = crate::hook::HookInput::parse(&text, &mut scratch);
+                assert!(input.is_some_and(|i| i.session_id.get().is_some()));
+            });
+        }
     }
 }

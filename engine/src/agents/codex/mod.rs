@@ -12,7 +12,7 @@ pub mod rollout;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-use crate::base::json::{LenientStr, from_object_text, prepare};
+use crate::base::json::{LenientStr, from_json_text, from_object_text};
 use crate::base::jsstr::{collapse_js_whitespace, js_trim};
 
 /// Codex CLI native tool names (canonical hook payload `tool_name`s) → sub-status key (`codexToolDetail`).
@@ -47,17 +47,20 @@ pub fn request_user_input_detail(tool_input: Option<&RawValue>) -> Option<String
     }
     let raw = tool_input?.get();
     // A JSON string is the rollout's `arguments`: parse the text it holds (`JSON.parse`, failure → none).
+    let mut raw_scratch = None;
     let inner: Option<String> = if raw.starts_with('"') {
-        serde_json::from_str::<String>(raw).ok()
+        from_json_text::<String>(raw, &mut raw_scratch)
     } else {
         None
     };
     let object_text = inner.as_deref().unwrap_or(raw);
-    // The decoded `arguments` text is a fresh document, so it gets its own JSON.parse repairs.
-    let object_text = prepare(object_text);
-    let input: Input<'_> = from_object_text(&object_text)?;
-    let questions: Vec<&RawValue> = serde_json::from_str(input.questions?.get()).ok()?;
-    let first: Question<'_> = from_object_text(questions.first()?.get())?;
+    // The decoded `arguments` text is a fresh document, with its own JSON.parse repairs if it needs any.
+    let mut scratch = None;
+    let input: Input<'_> = from_object_text(object_text, &mut scratch)?;
+    let mut questions_scratch = None;
+    let questions: Vec<&RawValue> = from_json_text(input.questions?.get(), &mut questions_scratch)?;
+    let mut first_scratch = None;
+    let first: Question<'_> = from_object_text(questions.first()?.get(), &mut first_scratch)?;
 
     let question = first.question.get().map_or_else(String::new, |q| {
         js_trim(&collapse_js_whitespace(q)).to_owned()

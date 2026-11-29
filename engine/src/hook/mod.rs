@@ -64,7 +64,8 @@ pub const HOOK_STDIN_LIMIT: usize = 16 * 1024 * 1024;
 /// Read the hook event from `stdin`: at most [`HOOK_STDIN_LIMIT`] bytes are kept. A larger event is
 /// ignored (`None`, plan 5.6 D13) but still READ TO THE END into a sink, so the agent writing it never
 /// blocks or sees EPIPE. The text is decoded as UTF-8 with replacement characters (as Node decodes stdin)
-/// and passed through [`crate::base::json::prepare`], ready for [`HookInput::parse`].
+/// and handed back as is, for [`HookInput::parse`] (which applies the `JSON.parse` repairs itself, and
+/// only when the event needs them).
 pub fn read_stdin_event(stdin: impl Read) -> Option<String> {
     read_event_with_limit(stdin, HOOK_STDIN_LIMIT)
 }
@@ -81,7 +82,7 @@ fn read_event_with_limit(mut stdin: impl Read, limit: usize) -> Option<String> {
         Ok(text) => text,
         Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
     };
-    Some(crate::base::json::prepare(&text).into_owned())
+    Some(text)
 }
 
 /// The user's words and the tool's input (file contents, commands) never reach a `Debug` print, a trace
@@ -108,8 +109,11 @@ impl std::fmt::Debug for HookInput<'_> {
 impl<'a> HookInput<'a> {
     /// Parse hook stdin as [`read_stdin_event`] returned it. Not a JSON object → `None`: the hook exits 0
     /// in silence.
-    pub fn parse(stdin: &'a str) -> Option<Self> {
-        from_object_text(stdin)
+    ///
+    /// `scratch` holds a repaired copy only when the text needs the `JSON.parse` repairs; a normal event
+    /// is parsed once, in place, with no copy.
+    pub fn parse(stdin: &'a str, scratch: &'a mut Option<String>) -> Option<Self> {
+        from_object_text(stdin, scratch)
     }
 
     /// The session id, parsed at the boundary: `None` when absent, empty, or unsafe as a file name (too
@@ -152,12 +156,15 @@ mod tests {
         };
         assert_eq!(read_event_with_limit(&mut reader, 1024), None);
         assert_eq!(reader.consumed, 5000, "the whole event was read to the end");
-        let small = br#"{"session_id":"s","x":"\ud800","x":"y"}"#;
-        assert_eq!(
-            read_event_with_limit(&small[..], 1024).as_deref(),
-            Some(r#"{"session_id":"s","x":"y"}"#),
-            "prepared on the way in"
-        );
+        // Handed back untouched (no copy); the parse applies the JSON.parse repairs, here a lone
+        // surrogate in a duplicated known field, which a straight typed parse refuses twice over.
+        let small = r#"{"session_id":"x\ud800","prompt":"\udc00!","session_id":"s"}"#;
+        let text = read_event_with_limit(small.as_bytes(), 1024).unwrap();
+        assert_eq!(text, small);
+        let mut scratch = None;
+        let input = HookInput::parse(&text, &mut scratch).unwrap();
+        assert_eq!(input.session_id.get(), Some("s"));
+        assert_eq!(input.prompt.get(), Some("\u{FFFD}!"));
         assert_eq!(
             read_event_with_limit(&b"{\"a\":\"\xff\"}"[..], 1024).as_deref(),
             Some("{\"a\":\"\u{FFFD}\"}")
@@ -166,7 +173,8 @@ mod tests {
 
     #[test]
     fn debug_never_shows_the_prompt_or_tool_input() {
-        let input = HookInput::parse(r#"{"session_id":"s","prompt":"my secret plan","tool_input":{"content":"API_KEY=sk-123"},"message":"pw?"}"#).unwrap();
+        let mut scratch = None;
+        let input = HookInput::parse(r#"{"session_id":"s","prompt":"my secret plan","tool_input":{"content":"API_KEY=sk-123"},"message":"pw?"}"#, &mut scratch).unwrap();
         let shown = format!("{input:?}");
         for secret in ["my secret plan", "API_KEY", "sk-123", "pw?"] {
             assert!(!shown.contains(secret), "{shown}");
@@ -176,15 +184,16 @@ mod tests {
 
     #[test]
     fn lenient_parse_and_refusals() {
-        let input = HookInput::parse(r#"{"session_id":"s1","hook_event_name":"PreToolUse","tool_name":5,"tool_input":{"a":[1]},"is_interrupt":"yes","extra":{"x":1}}"#).unwrap();
+        let mut scratch = None;
+        let input = HookInput::parse(r#"{"session_id":"s1","hook_event_name":"PreToolUse","tool_name":5,"tool_input":{"a":[1]},"is_interrupt":"yes","extra":{"x":1}}"#, &mut scratch).unwrap();
         assert_eq!(
             (input.session_id.get(), input.event(), input.tool_name.get()),
             (Some("s1"), "PreToolUse", None)
         );
         assert_eq!(input.tool_input.map(RawValue::get), Some(r#"{"a":[1]}"#));
         assert!(!input.is_interrupt.0);
-        assert!(HookInput::parse("[1,2]").is_none());
-        assert!(HookInput::parse("not json").is_none());
-        assert_eq!(HookInput::parse("{}").unwrap().event(), "");
+        assert!(HookInput::parse("[1,2]", &mut None).is_none());
+        assert!(HookInput::parse("not json", &mut None).is_none());
+        assert_eq!(HookInput::parse("{}", &mut None).unwrap().event(), "");
     }
 }

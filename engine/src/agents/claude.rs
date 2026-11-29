@@ -35,11 +35,13 @@ pub fn computer_use_access_detail(
         #[serde(borrow, default)]
         apps: Option<&'a serde_json::value::RawValue>,
     }
-    let input: Input<'_> = crate::base::json::from_object_text(tool_input?.get())?;
+    let mut scratch = None;
+    let input: Input<'_> = crate::base::json::from_object_text(tool_input?.get(), &mut scratch)?;
     // `Array.isArray(apps)`, then keep only the string elements: other element types are skipped, never
     // an error.
+    let mut apps_scratch = None;
     let apps: Vec<crate::base::json::LenientStr<'_>> =
-        serde_json::from_str(input.apps?.get()).ok()?;
+        crate::base::json::from_json_text(input.apps?.get(), &mut apps_scratch)?;
     let names: Vec<String> = apps
         .iter()
         .filter_map(crate::base::json::LenientStr::get)

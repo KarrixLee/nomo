@@ -19,7 +19,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::base::config::{PairingId, PcSecret};
-use crate::base::json::{LenientStr, from_object_text, prepare};
+use crate::base::json::{LenientStr, from_object_text};
 use crate::base::tier::Approvals;
 use crate::base::version::PluginVersion;
 
@@ -231,8 +231,8 @@ pub fn classify(response: &Response) -> Outcome {
                 dropped: LenientStr<'a>,
             }
             let text = response.body_text();
-            let text = prepare(&text);
-            let dropped = from_object_text::<Body<'_>>(&text)
+            let mut scratch = None;
+            let dropped = from_object_text::<Body<'_>>(&text, &mut scratch)
                 .and_then(|b| b.dropped.get().map(str::to_owned));
             Outcome::Delivered { dropped }
         }

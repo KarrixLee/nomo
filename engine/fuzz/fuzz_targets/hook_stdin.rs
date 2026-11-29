@@ -8,7 +8,8 @@ use nomo::hook::plan::{detail_for_hook, has_running_background_agent, is_permiss
 
 fuzz_target!(|data: &[u8]| {
     let Some(text) = nomo::hook::read_stdin_event(data) else { return };
-    let Some(input) = HookInput::parse(&text) else { return };
+    let mut scratch = None;
+    let Some(input) = HookInput::parse(&text, &mut scratch) else { return };
     let _ = input.session();
     let _ = plan_op(&input, false);
     let _ = plan_op(&input, true);

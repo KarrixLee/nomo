@@ -10,7 +10,7 @@ use serde_json::value::RawValue;
 use super::HookInput;
 use crate::agents::{self, Agent, claude, codex};
 use crate::base::clock::{UnixMillis, UnixSeconds};
-use crate::base::json::{JsonError, JsonObject, LenientStr, from_object_text};
+use crate::base::json::{JsonError, JsonObject, LenientStr, from_json_text, from_object_text};
 use crate::session::SessionId;
 use crate::session::folder::{FolderIdentity, FolderPin, folder_identity, session_branch};
 use crate::wire::blob::{
@@ -87,16 +87,17 @@ pub fn has_running_background_agent(input: &HookInput<'_>) -> bool {
     let Some(raw) = input.background_tasks else {
         return false;
     };
-    let Ok(tasks) = serde_json::from_str::<Vec<&RawValue>>(raw.get()) else {
+    let mut scratch = None;
+    let Some(tasks) = from_json_text::<Vec<&RawValue>>(raw.get(), &mut scratch) else {
         return false;
     };
-    tasks
-        .iter()
-        .filter_map(|t| from_object_text::<Task<'_>>(t.get()))
-        .any(|t| {
+    tasks.iter().any(|t| {
+        let mut task_scratch = None;
+        from_object_text::<Task<'_>>(t.get(), &mut task_scratch).is_some_and(|t| {
             t.kind.get() == Some("subagent")
                 && matches!(t.status.get(), Some("running" | "pending"))
         })
+    })
 }
 
 /// `planOp`: the event's op/prio/status, or `None` when it sends nothing. `sent_done` re-arms a session
@@ -325,7 +326,8 @@ mod tests {
     fn plan_op_vectors() {
         for r in rows("plan-op.json") {
             let text = r["input"]["input"].to_string();
-            let input = HookInput::parse(&text).unwrap();
+            let mut scratch = None;
+            let input = HookInput::parse(&text, &mut scratch).unwrap();
             let got = plan_op(&input, r["input"]["sentDone"].as_bool().unwrap()).map(|p| {
                 serde_json::json!({ "op": p.op.as_str(), "prio": p.prio.as_u8(), "status": p.status.as_str() })
             });
@@ -346,7 +348,8 @@ mod tests {
             let name = str_at(&r, "/name");
             let a = &r["input"];
             let hook_text = a["hook"].to_string();
-            let input = HookInput::parse(&hook_text).unwrap();
+            let mut scratch = None;
+            let input = HookInput::parse(&hook_text, &mut scratch).unwrap();
             let agent = Agent::parse(a["agent"].as_str().unwrap()).unwrap();
             assert_eq!(
                 a["pluginVersion"],
@@ -394,8 +397,10 @@ mod tests {
         for r in rows("m2-hook-stdin.json") {
             let name = str_at(&r, "/name");
             let a = &r["input"];
-            let stdin = crate::base::json::prepare(a["stdin"].as_str().unwrap());
-            let input = HookInput::parse(&stdin).unwrap_or_else(|| panic!("{name}: stdin refused"));
+            let stdin = a["stdin"].as_str().unwrap();
+            let mut scratch = None;
+            let input = HookInput::parse(stdin, &mut scratch)
+                .unwrap_or_else(|| panic!("{name}: stdin refused"));
             let event = HookEvent {
                 input: &input,
                 agent: Agent::parse(a["agent"].as_str().unwrap()).unwrap(),
@@ -488,7 +493,8 @@ mod tests {
     #[test]
     fn stop_with_a_running_subagent_stays_working_with_the_task_label() {
         let text = r#"{"session_id":"s","hook_event_name":"Stop","cwd":"","background_tasks":[{"type":"shell","status":"running"},["x"],{"type":"subagent","status":"pending"}]}"#;
-        let input = HookInput::parse(text).unwrap();
+        let mut scratch = None;
+        let input = HookInput::parse(text, &mut scratch).unwrap();
         let event = HookEvent {
             input: &input,
             agent: Agent::Claude,
@@ -522,7 +528,8 @@ mod tests {
             r#""""#,
         ] {
             let text = format!(r#"{{"session_id":{unsafe_id},"hook_event_name":"Stop"}}"#);
-            let input = HookInput::parse(&text).unwrap();
+            let mut scratch = None;
+            let input = HookInput::parse(&text, &mut scratch).unwrap();
             assert!(input.session().is_none(), "{unsafe_id}");
             assert!(
                 compose_frame(&HookEvent {
@@ -534,7 +541,8 @@ mod tests {
                 "no frame for {unsafe_id}"
             );
         }
-        let no_id = HookInput::parse(r#"{"hook_event_name":"Stop"}"#).unwrap();
+        let mut scratch = None;
+        let no_id = HookInput::parse(r#"{"hook_event_name":"Stop"}"#, &mut scratch).unwrap();
         assert!(
             compose_frame(&HookEvent {
                 input: &no_id,
