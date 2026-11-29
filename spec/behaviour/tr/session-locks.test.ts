@@ -1,0 +1,122 @@
+// TR: Session locks — one courier per session, across processes (checklist TR-52…TR-59).
+//
+// Two couriers on one outbox happen for a moment around a helper's idle exit. Here they are held open:
+// a second helper runs with its own state dir whose `outbox/` and `outbox-locks/` are symlinks to the
+// first one's, so both drain the same frames for as long as the case needs.
+import { expect } from "bun:test";
+import { createHash } from "node:crypto";
+import { mkdirSync, renameSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
+import { PLUGIN_VERSION, spec, TEST_PAIRING, type Sandbox } from "../../harness";
+
+const helperEnv = { NOMO_NO_SERVICES: "lan,bridge,activity,presence", NOMO_POLL_MS: "50" };
+const lockName = (sessionId: string) => `${createHash("sha1").update(sessionId).digest("hex").slice(0, 24)}.lock`;
+
+let seq = 0;
+/** One important (prio-1) frame, written like a hook (temp + rename). ts strictly increases per call. */
+async function writeFrame(sb: Sandbox, sessionId: string, label = `${sessionId}${seq}`) {
+  const at = Date.now() + seq++;
+  const body = { v: 2, sessionId, op: "update", prio: 1, ts: at, blob: await sb.phone.seal({ label }) };
+  const name = `${at}-1-${seq}.json`;
+  const tmp = sb.write(`outbox/${name}.x`, {
+    v: 1, sessionId, op: "update", prio: 1, pairingId: TEST_PAIRING.pairingId, agent: "claude", event: "Notification", version: PLUGIN_VERSION, writtenAt: at, body,
+  });
+  renameSync(tmp, sb.path(`outbox/${name}`));
+  return label;
+}
+
+/** The courier uploads (hook frames carry no x-cc-role), with the label sealed in each. */
+async function uploads(sb: Sandbox): Promise<{ sessionId: string; label: string; ts: number; text: string }[]> {
+  const posts = sb.relay.find("POST /v1/cc/event").filter((r) => r.headers["x-cc-role"] === undefined && r.json?.blob);
+  return Promise.all(posts.map(async (r) => ({ sessionId: r.json.sessionId, label: (await sb.phone.open(r.json.blob)).label, ts: r.json.ts, text: r.text })));
+}
+
+/** Start the first helper on the sandbox, and a second one whose outbox and lock folder are the first's. */
+async function twoHelpers(sb: Sandbox): Promise<number[]> {
+  mkdirSync(sb.path("outbox"), { recursive: true, mode: 0o700 });
+  mkdirSync(sb.path("outbox-locks"), { recursive: true, mode: 0o700 });
+  const other = join(sb.root, "other", "cc-status");
+  mkdirSync(join(other, "sessions"), { recursive: true });
+  sb.write(join(other, "config.json"), sb.pairing);
+  symlinkSync(sb.path("outbox"), join(other, "outbox"));
+  symlinkSync(sb.path("outbox-locks"), join(other, "outbox-locks"));
+  const first = await sb.helper.start({ env: helperEnv });
+  const second = sb.start("cc-watchdog", { env: { ...helperEnv, NOMO_CC_DIR: other }, timeoutMs: 120_000 });
+  await sb.waitFor(() => sb.file(join(other, "watchdog.pid")).text.startsWith(`${second.pid} `) || null, { what: "the second helper's pidfile" });
+  return [first.pid, second.pid];
+}
+
+spec("BS-TR-25", "a courier holds `outbox-locks/<sha1 24 hex>.lock` (`<pid> <16 hex>`) while it sends, and two couriers never send one session at once", async (sb) => {
+  let inFlight = 0, most = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  sb.relay.on("POST /v1/cc/event", async (r) => {
+    if (r.headers["x-cc-role"] || r.json?.sessionId !== "s") return undefined;
+    most = Math.max(most, ++inFlight);
+    await gate;
+    inFlight--;
+    return undefined;
+  });
+  const pids = await twoHelpers(sb);
+  await writeFrame(sb, "s", "first");
+  await sb.waitFor(async () => (await uploads(sb)).length === 1, { what: "the first frame on its way" });
+
+  const lock = sb.file(`outbox-locks/${lockName("s")}`);
+  expect(lock.mode).toBe("0600");
+  expect(sb.file("outbox-locks").mode).toBe("0700");
+  const [pid, token] = lock.text.split(" ");
+  expect(pids).toContain(Number(pid));
+  expect(token).toMatch(/^[0-9a-f]{16}$/);
+
+  // Both couriers see the second frame; neither may send it while the first is on its way.
+  await writeFrame(sb, "s", "second");
+  await Bun.sleep(600);
+  expect((await uploads(sb)).map((u) => u.label)).toEqual(["first"]);
+  release();
+  await sb.waitFor(() => sb.ls("outbox").length === 0, { what: "both frames delivered" });
+  expect((await uploads(sb)).map((u) => u.label)).toEqual(["first", "second"]);
+  expect(most).toBe(1);
+  await sb.waitFor(() => sb.ls("outbox-locks").length === 0, { what: "the lock released" });
+});
+
+spec("BS-TR-26", "a lock left by a dead courier, or one not refreshed for 30 s, is recovered; old strays in the lock folder are swept", async (sb) => {
+  const now = Date.now();
+  sb.write(`outbox-locks/${lockName("dead")}`, `${await sb.deadPid()} 0123456789abcdef`);
+  sb.write(`outbox-locks/${lockName("wedged")}`, `${sb.livePid()} fedcba9876543210`, { mtimeMs: now - 31_000 });
+  sb.write("outbox-locks/x.lock.1.0123456789abcdef.tmp", "", { mtimeMs: now - 61_000 });
+  sb.write("outbox-locks/y.lock.2.0123456789abcdef.tmp", "");
+  await writeFrame(sb, "dead");
+  await writeFrame(sb, "wedged");
+  await sb.helper.sweepOnce({ env: helperEnv });
+
+  expect((await uploads(sb)).map((u) => u.sessionId).sort()).toEqual(["dead", "wedged"]);
+  expect(sb.ls("outbox")).toEqual([]);
+  expect(sb.ls("outbox-locks")).toEqual(["y.lock.2.0123456789abcdef.tmp"]);
+});
+
+spec("BS-TR-27", "a lock folder that cannot be created: frames are still sent, and one outbox-lock-unavailable line says why", async (sb) => {
+  sb.write("outbox-locks", "a file, not a folder");
+  await writeFrame(sb, "a");
+  await writeFrame(sb, "b");
+  await sb.helper.sweepOnce({ env: helperEnv });
+
+  expect((await uploads(sb)).map((u) => u.sessionId).sort()).toEqual(["a", "b"]);
+  expect(sb.trace("outbox-lock-unavailable")).toEqual([expect.objectContaining({ event: "outbox-lock-unavailable", code: expect.any(String) })]);
+});
+
+spec("BS-TR-28", "two couriers draining one outbox send each of 20 frames exactly once, each session in ts order", async (sb) => {
+  sb.relay.on("POST /v1/cc/event", (r) => (r.headers["x-cc-role"] ? undefined : { delayMs: 20, status: 200, json: { ok: true } }));
+  await twoHelpers(sb);
+  const written: Record<string, string[]> = { a: [], b: [], c: [] };
+  for (let i = 0; i < 20; i++) {
+    const sid = "abc"[i % 3]!;
+    written[sid]!.push(await writeFrame(sb, sid));
+  }
+  await sb.waitFor(() => sb.ls("outbox").length === 0, { what: "the outbox drained", timeoutMs: 15_000 });
+  await Bun.sleep(300); // a duplicate still on its way would land here
+
+  const sent = await uploads(sb);
+  expect(sent).toHaveLength(20);
+  expect(new Set(sent.map((u) => u.text)).size).toBe(20);
+  for (const sid of ["a", "b", "c"]) expect(sent.filter((u) => u.sessionId === sid).map((u) => u.label)).toEqual(written[sid]);
+});
