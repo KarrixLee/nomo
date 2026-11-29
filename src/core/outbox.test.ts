@@ -411,23 +411,63 @@ describe("review fixes", () => {
       undefined, undefined, undefined, false, 1, undefined, false, undefined, undefined, undefined, false, 1_900_000_000_500);
     expect((await r.readRec()).lastEnvTs).toBe(1_900_000_000_500);
   });
+});
 
-  test("B: a frame written for a helper that has since let go of its pidfile makes sure a successor runs", async () => {
+describe("who holds the watchdog pidfile, and are they live", () => {
+  /** A live process whose command line names cc-watchdog — what `ps` shows for a real helper. */
+  const fakeWatchdog = () => Bun.spawn([process.execPath, "-e", "await Bun.sleep(30000)", "fake-cc-watchdog"], { stdout: "ignore", stderr: "ignore" });
+  /** A live process that is NOT a watchdog: a recycled pid. */
+  const stranger = () => Bun.spawn(["sleep", "30"], { stdout: "ignore", stderr: "ignore" });
+
+  test("after the write: a successor is made sure of exactly when nobody live will drain the frame", async () => {
     const r = await rig();
     let ensured = 0;
     const env = { ...r.env, ensureHelper: () => { ensured++; } };
     const helper = { confirmed: true, version: PLUGIN_VERSION, pid: process.pid };
-    // The helper still holds the pidfile → nothing to do.
-    await writeFile(join(r.dir, "watchdog.pid"), `${process.pid} ${PLUGIN_VERSION}`);
-    expect(await sendHookFrame(CONFIG, envelope("update"), { agent: "claude", event: "x", helper }, env)).toBe("queued");
-    expect(ensured).toBe(0);
-    // It released the pidfile (idle exit) between our check and our write → a successor is made sure of.
-    await rm(join(r.dir, "watchdog.pid"));
-    expect(await sendHookFrame(CONFIG, envelope("update"), { agent: "claude", event: "x", helper }, env)).toBe("queued");
-    expect(ensured).toBe(1);
-    // Another process holds it now (a successor already took over) → nothing to do.
-    await writeFile(join(r.dir, "watchdog.pid"), `${process.ppid} ${PLUGIN_VERSION}`);
-    expect(await sendHookFrame(CONFIG, envelope("update"), { agent: "claude", event: "x", helper }, env)).toBe("queued");
-    expect(ensured).toBe(1);
+    const pidfile = join(r.dir, "watchdog.pid");
+    const send = () => sendHookFrame(CONFIG, envelope("update"), { agent: "claude", event: "x", helper }, env);
+    const watchdog = fakeWatchdog();
+    const recycled = stranger();
+    try {
+      const cases: [string, string | null, number][] = [
+        ["the confirmed helper still holds it", `${process.pid} ${PLUGIN_VERSION}`, 0],
+        ["it let go (idle exit) between the check and the write", null, 1],
+        ["it names a dead pid", `999999 ${PLUGIN_VERSION}`, 1],
+        ["another live watchdog already took over", `${watchdog.pid} ${PLUGIN_VERSION}`, 0],
+        ["another live process that is not a watchdog (a recycled pid)", `${recycled.pid} ${PLUGIN_VERSION}`, 1],
+      ];
+      for (const [label, text, expected] of cases) {
+        ensured = 0;
+        if (text === null) await rm(pidfile, { force: true }); else await writeFile(pidfile, text);
+        expect(await send()).toBe("queued");
+        expect([label, ensured]).toEqual([label, expected]);
+      }
+    } finally {
+      watchdog.kill();
+      recycled.kill();
+    }
+  });
+
+  test("successorHoldsPidfile: true only for ANOTHER live watchdog", async () => {
+    const { successorHoldsPidfile } = await import("../entries/cc-watchdog");
+    const r = await rig();
+    const pidPath = join(r.dir, "watchdog.pid");
+    const watchdog = fakeWatchdog();
+    const recycled = stranger();
+    try {
+      await writeFile(pidPath, `${process.pid} 2.5.4`);
+      expect(successorHoldsPidfile({ pidPath })).toBe(false); // ourselves
+      await writeFile(pidPath, `${watchdog.pid} 2.5.4`);
+      expect(successorHoldsPidfile({ pidPath })).toBe(true);
+      await writeFile(pidPath, `${recycled.pid} 2.5.4`);
+      expect(successorHoldsPidfile({ pidPath })).toBe(false);
+      await writeFile(pidPath, "999999 2.5.4");
+      expect(successorHoldsPidfile({ pidPath })).toBe(false);
+      await rm(pidPath);
+      expect(successorHoldsPidfile({ pidPath })).toBe(false);
+    } finally {
+      watchdog.kill();
+      recycled.kill();
+    }
   });
 });

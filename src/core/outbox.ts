@@ -22,12 +22,12 @@
 //
 // PORTABILITY: bun AND node >= 18 — node:fs only, no Bun.* APIs.
 
-import { appendFileSync, readFileSync, statSync } from "node:fs";
+import { appendFileSync, statSync } from "node:fs";
 import { mkdir, readdir, readFile, unlink } from "node:fs/promises";
 import {
   AgentKindWire, applyTierFromResponse, atomicWrite, CC_DIR, CCOp, Config, ensureWatchdog, flagExists, GONE_STRIKE_LIMIT, isFreeMode, pidAlive,
-  localApprovalsState, PLUGIN_VERSION, readRecord, recordGoneStrike, removeRevokedConfig, resetGoneStrikes, SESSIONS_DIR,
-  SessionRecord, traceSession, WatchdogStatus,
+  localApprovalsState, PLUGIN_VERSION, readRecord, readWatchdogPidfile, recordGoneStrike, removeRevokedConfig, resetGoneStrikes, SESSIONS_DIR,
+  SessionRecord, traceSession, watchdogHolderIsLive, WatchdogStatus,
 } from "./shared";
 
 // ---- constants --------------------------------------------------------------------------------
@@ -571,7 +571,7 @@ export async function sendHookFrame(
             pairingId: config.pairingId, agent: meta.agent, event: meta.event, version: PLUGIN_VERSION,
             writtenAt: clock(), body: envelope,
           }, env);
-          helperStillHolds(meta.helper, paths, env);
+          ensureDrainerAfterWrite(meta.helper, paths, env);
           return "queued";
         } catch {
           noteFallback("write-failed", env);
@@ -589,22 +589,21 @@ export async function sendHookFrame(
   }
 }
 
-/** After a frame is written (NOM-220 follow-up B): does the helper this hook confirmed STILL hold the
- *  pidfile? An idle-exiting helper hands the pidfile back first and then drains the outbox, so:
- *   - a frame written BEFORE the hand-back is on disk when the drain reads the folder → delivered;
- *   - a frame written AFTER it finds the pidfile gone (or held by a successor) right here → this makes
- *     sure a helper runs (ensureWatchdog spawns one unless a successor is already live), and a new
- *     helper drains the outbox at start-up.
- *  Either way no frame is stranded however slowly the hook wrote it. One small read and a kill(pid, 0);
- *  skipped when no helper pid was confirmed (NOMO_OUTBOX=force). Never throws. */
-function helperStillHolds(helper: WatchdogStatus | undefined, paths: OutboxPaths, env: OutboxEnv): void {
+/** After a frame is written: make sure some helper will drain it. An idle-exiting helper hands its
+ *  pidfile back FIRST and reads the folder one last time AFTER, while this check runs only after the
+ *  write — so one side always sees the other:
+ *   - the helper still holds the pidfile → its last read comes later and finds the frame;
+ *   - the pidfile is gone, or names a dead pid or one that is not a watchdog → ensureWatchdog spawns a
+ *     helper, which reads the folder at start-up. A different live watchdog holding it is that successor.
+ *  The pid this hook confirmed was ps-verified by ensureWatchdog moments ago, so for it kill(pid, 0) is
+ *  enough: the common case is one small read. Skipped when no helper was confirmed (this run's
+ *  ensureWatchdog already spawned one, or NOMO_OUTBOX=force). Never throws. */
+function ensureDrainerAfterWrite(helper: WatchdogStatus | undefined, paths: OutboxPaths, env: OutboxEnv): void {
   if (!helper?.confirmed || typeof helper.pid !== "number") return;
   try {
-    let holder: number | undefined;
-    try { holder = Number.parseInt(readFileSync(paths.watchdogPid, "utf8").trim(), 10); } catch { holder = undefined; }
-    if (holder === helper.pid && pidAlive(holder)) return;
-    if (holder !== undefined && Number.isFinite(holder) && holder > 0 && holder !== helper.pid && pidAlive(holder)) return; // a successor runs
-    (env.ensureHelper ?? (() => { ensureWatchdog(); }))();
+    const holder = readWatchdogPidfile(paths.watchdogPid);
+    const live = holder !== null && (holder.pid === helper.pid ? pidAlive(holder.pid) : watchdogHolderIsLive(holder.pid));
+    if (!live) (env.ensureHelper ?? (() => { ensureWatchdog(); }))();
   } catch { /* best-effort */ }
 }
 

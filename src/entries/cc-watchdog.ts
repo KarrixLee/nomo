@@ -56,9 +56,9 @@ import {
   AgentKind, AgentKindWire, appendCodexBridgeMarker, appendFittedPlanAndDebug, atomicWrite, CC_DIR, CCOp, CCStatus, codexAppServerSocketAvailable, codexAppServerSocketState, Config, completePendingPairing, DECISION_HOLD_SUFFIX, decisionHoldFileName, formatPlanPickerDebug, formatWatchdogPidfile,
   startCodexAppServerDaemon,
   forgetDevinGrants, GONE_STRIKE_LIMIT, isFreeMode, lanBlockedByFreeMode, loadConfig, applyTierFromResponse, loadPendingConfig, localApprovalsState,
-  PAIR_HTML_FILE, PairPollResult, parseWatchdogPidfile, PendingConfig, pidAlive, PLUGIN_VERSION, readDecisionHoldAt, readPrefix, readSuffix, recordGoneStrike, removeRevokedConfig,
+  PAIR_HTML_FILE, PairPollResult, parseWatchdogPidfile, PendingConfig, pidAlive, PLUGIN_VERSION, readDecisionHoldAt, readPrefix, readWatchdogPidfile, readSuffix, recordGoneStrike, removeRevokedConfig,
   resetGoneStrikes, resolveGitDir, SessionRecord, sessionBranch, sidField, SESSIONS_DIR, traceSession, tracePlanPickerDecision, watchdogBuildDiffers,
-  carriedSessionKeys, recordVersionField, watchdogBuildStamp, watchdogHolderIsLive, WATCHDOG_PID_PATH, watchdogVersionOutranks, writeInterruptFlagAt,
+  carriedSessionKeys, recordVersionField, watchdogBuildStamp, watchdogHolderIsLive, WatchdogIdentityDeps, WATCHDOG_PID_PATH, watchdogVersionOutranks, writeInterruptFlagAt,
 } from "../core/shared";
 import { rememberBounded } from "../core/bounded-set";
 import { startActivityLoop } from "../core/activity";
@@ -4570,13 +4570,9 @@ export function enforceWatchdogOwnership(shutdown: () => void, deps: WatchdogOwn
 }
 
 /** Does ANOTHER live watchdog hold the pidfile now (a successor that started while we were retiring)? */
-export function successorHoldsPidfile(deps: { readPidfile?: () => string; isLive?: (pid: number) => boolean } = {}): boolean {
-  try {
-    const holder = parseWatchdogPidfile((deps.readPidfile ?? (() => readFileSync(WATCHDOG_PID_PATH, "utf8")))());
-    return !!holder && holder.pid !== process.pid && (deps.isLive ?? ((pid: number) => watchdogHolderIsLive(pid)))(holder.pid);
-  } catch {
-    return false;
-  }
+export function successorHoldsPidfile(deps: WatchdogIdentityDeps & { pidPath?: string } = {}): boolean {
+  const holder = readWatchdogPidfile(deps.pidPath);
+  return holder !== null && holder.pid !== process.pid && watchdogHolderIsLive(holder.pid, deps);
 }
 
 /** Release the pidfile only if we still own it, so we never stomp a successor's claim. */

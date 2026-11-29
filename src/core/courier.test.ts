@@ -704,13 +704,3 @@ describe("lock leftovers", () => {
     expect(await readdir(lockDir)).toEqual([]);
   });
 });
-
-describe("successorHoldsPidfile (the idle clear's last-moment check)", () => {
-  test("true only for ANOTHER live holder", async () => {
-    const { successorHoldsPidfile } = await import("../entries/cc-watchdog");
-    expect(successorHoldsPidfile({ readPidfile: () => `${process.pid} 2.5.4`, isLive: () => true })).toBe(false);
-    expect(successorHoldsPidfile({ readPidfile: () => "4242 2.5.4", isLive: () => true })).toBe(true);
-    expect(successorHoldsPidfile({ readPidfile: () => "4242 2.5.4", isLive: () => false })).toBe(false);
-    expect(successorHoldsPidfile({ readPidfile: () => { throw new Error("ENOENT"); } })).toBe(false);
-  });
-});

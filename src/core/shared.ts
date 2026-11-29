@@ -1978,6 +1978,15 @@ export function parseWatchdogPidfile(raw: string): WatchdogPidfile | null {
   };
 }
 
+/** The watchdog pidfile at `path`, parsed. Null when it is absent, unreadable or names no usable pid. */
+export function readWatchdogPidfile(path: string = WATCHDOG_PID_PATH): WatchdogPidfile | null {
+  try {
+    return parseWatchdogPidfile(readFileSync(path, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
 /** Injectable process-identity seams (so both claim paths are testable with a fake `ps`). */
 export interface WatchdogIdentityDeps {
   isAlive?: (pid: number) => boolean;
