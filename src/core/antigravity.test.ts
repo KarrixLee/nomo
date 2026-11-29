@@ -16,7 +16,9 @@ import {
   planAntigravity, runAntigravityHook,
 } from "./antigravity";
 import { decryptBlob } from "./crypto";
-import { Config, interruptFlagFileName, readRecord, SessionRecord, writeInterruptFlagAt } from "./shared";
+import { Config, interruptFlagFileName, PLUGIN_VERSION, readRecord, SessionRecord, writeInterruptFlagAt } from "./shared";
+import { outboxPaths, parseOutboxFrame, parseOutboxName, sendHookFrame } from "./outbox";
+import type { SendHookFrameMeta } from "./outbox";
 import {
   ANTIGRAVITY_SETTLE_GRACE_MS, antigravityRunSettled, antigravitySettleTick, antigravityTurnContinuing, classifySession,
   correctIdleClaude, isClaudeIdleReapEligible,
@@ -99,6 +101,22 @@ describe("event → state mapping", () => {
   });
 });
 
+
+/** The frames the DEFAULT hand-over left in the run's outbox (the test preload's temp CC_DIR)
+ *  for one session — read, then removed so no other test sees them. */
+async function takeOutboxFrames(sessionId: string): Promise<Record<string, unknown>[]> {
+  const dir = outboxPaths().outboxDir;
+  const out: Record<string, unknown>[] = [];
+  for (const name of await readdir(dir).catch(() => [] as string[])) {
+    if (!parseOutboxName(name)) continue;
+    const frame = parseOutboxFrame(await readFile(join(dir, name), "utf8"));
+    if (frame?.sessionId !== sessionId) continue;
+    out.push(frame as unknown as Record<string, unknown>);
+    await rm(join(dir, name), { force: true });
+  }
+  return out;
+}
+
 describe("runAntigravityHook", () => {
   async function harness() {
     const dir = await tmp();
@@ -110,7 +128,12 @@ describe("runAntigravityHook", () => {
     const deps = {
       config: CONFIG, sessionsDir, stampPath: join(dir, "stamp"), now: () => clock,
       ownerPid: () => undefined, chatTitle: () => "Refactor parser", ensureWatchdog: () => {}, trace: () => {},
-      post: async (_c: Config, e: Record<string, unknown>) => { posts.push(e); return true; },
+      // The REAL hand-over (outbox off) against an always-200 fake relay, so a done is confirmed exactly
+      // as in production.
+      send: async (c: Config, e: Record<string, unknown>, m: SendHookFrameMeta) => {
+        posts.push(e);
+        await sendHookFrame(c, e, m, { dir, sessionsDir, mode: "0", fetch: (async () => new Response("{}")) as unknown as typeof fetch });
+      },
       emit: async (line: string) => { printed.push(line); },
     };
     const fire = (event: string, extra: Record<string, unknown> = {}) =>
@@ -118,6 +141,16 @@ describe("runAntigravityHook", () => {
     const flagged = () => readFile(join(sessionsDir, interruptFlagFileName(CONV, ANTIGRAVITY_INTERRUPT_SUFFIX)), "utf8").then(() => true, () => false);
     return { dir, sessionsDir, posts, printed, deps, fire, flagged, now: () => clock, tick: (ms: number) => { clock += ms; } };
   }
+
+  test("with a live helper the frame goes into the outbox (agent antigravity), no upload", async () => {
+    const h = await harness();
+    await runAntigravityHook(JSON.stringify({ conversationId: CONV, workspacePaths: ["/w/proj"] }), "PreInvocation",
+      { ...h.deps, send: undefined, ensureWatchdog: () => ({ confirmed: true, version: PLUGIN_VERSION }) });
+    expect(h.posts).toHaveLength(0);
+    const frames = await takeOutboxFrames(CONV);
+    expect(frames).toHaveLength(1);
+    expect(frames[0]).toMatchObject({ agent: "antigravity", body: { sessionId: CONV } });
+  });
 
   test("phone Stop: the next PostInvocation prints terminate ONCE, consumes the flag, and the row goes done", async () => {
     const h = await harness();
@@ -839,7 +872,7 @@ describe("FIX 2 — the owner is the process that ran the hook", () => {
     await mkdir(sessionsDir, { recursive: true });
     await runAntigravityHook(JSON.stringify({ conversationId: CONV }), "PreInvocation", {
       config: CONFIG, sessionsDir, stampPath: join(dir, "s"), now: () => NOW, ownerPid: () => process.pid,
-      chatTitle: () => undefined, firstPrompt: async () => undefined, ensureWatchdog: () => {}, trace: () => {}, post: async () => true,
+      chatTitle: () => undefined, firstPrompt: async () => undefined, ensureWatchdog: () => {}, trace: () => {}, send: async () => {},
     });
     expect((await readRecord(CONV, sessionsDir))?.pid).toBe(process.pid);
   });

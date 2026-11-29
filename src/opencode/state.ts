@@ -684,8 +684,9 @@ function frame(
  *  the hook does. Non-2xx is NOT triaged here (no gone-strike teardown): the pairing is shared, and the
  *  hooks + watchdog already own that lifecycle. Silence on every failure is the contract. */
 export async function postOcEvent(config: Config, envelope: Record<string, unknown>): Promise<boolean> {
-  // Free pairing (2.5.0): OpenCode, Cursor, Antigravity and Devin all post through here. Nothing is owed
-  // to a relay that refuses session events, so report it settled and send nothing.
+  // Free pairing (2.5.0): the resident OpenCode plugin posts through here (Cursor, Antigravity and Devin
+  // use core/outbox.ts's sendHookFrame). Nothing is owed to a relay that refuses session events, so
+  // report it settled and send nothing.
   if (await isFreeMode()) return true;
   try {
     const res = await fetch(`${config.url}/v1/cc/event`, {

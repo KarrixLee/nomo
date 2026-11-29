@@ -247,6 +247,9 @@ computer names from the app's own App Group container. It never leaves the devic
 | `~/.config/cc-status/sessions/<id>.oc-interrupt` (owner-only) | an OpenCode 2.x Interrupt waiting for the plugin (consumed within ~1 s; ignored after 2 minutes) | watchdog |
 | `~/.config/cc-status/hook-shim.sh` (`0700`) | version-stable hook launcher | `run.sh`, pair |
 | `~/.config/cc-status/activity-days.json`, `machine-id` | activity summary, per-computer id | watchdog |
+| `~/.config/cc-status/outbox/*.json` (`0600`, folder `0700`) | one sealed event per file, waiting for the watchdog to upload it (the same envelope the hook used to send; no keys or secrets); deleted once sent, tried, or older than 10 minutes, and all of them when the pairing ends | hooks (written), watchdog (sent) |
+| `~/.config/cc-status/outbox-locks/*.lock` (`0600`) | which watchdog is uploading a session's events right now (pid + random token), so two never send the same one while one hands over to the next; removed after each upload, and swept up if a crashed watchdog left one behind | watchdog |
+| `~/.config/cc-status/no-outbox` | kill switch: while it exists, hooks upload directly instead of using the outbox (`touch` to turn on, delete to turn off) | you |
 | `~/.config/cc-status/free-mode` | time the relay last said this pairing is not Pro (counts for 15 minutes for sending; keeps the LAN listener off until the relay says Pro) | hooks, watchdog |
 | `~/.config/cc-status/short-command` | `1` or `0`: whether the short `nomo` command is installed, so status and reset name `nomo …` or `bunx nomo-ai …` | `bunx nomo-ai` |
 | `~/.config/cc-status/*-trace.log` (`0600`) | local diagnostics; never uploaded | hooks, watchdog |
@@ -538,12 +541,19 @@ whichever is installed); OpenCode loads one resident `.js` bundle. **Zero npm de
   [Architecture](#architecture), and writes `~/.config/cc-status/config.json` (`0600`). Every agent
   reads that same file, so one pairing covers them all and an unpaired hook is a no-op.
 - **Hook.** Each lifecycle event plans a v2 op (`start` / `update` / `done` / `end` with a `working` /
-  `needsAttention` / `done` status), seals the payload, and POSTs it to the relay, which pushes via
-  APNs. A POST the 2 s timeout cuts off marks the record `updatePending`.
+  `needsAttention` / `done` status) and seals the payload. It then writes the sealed envelope to
+  `outbox/` (one `0600` file, written atomically) and exits, so the agent never waits on the network;
+  the watchdog uploads it to the relay, which pushes via APNs. When no watchdog of 2.5.4 or newer is
+  confirmed running, a file in the outbox is older than 15 s, the write fails, or `no-outbox` exists,
+  the hook POSTs directly instead, as before. A POST that gets no answer marks the record
+  `updatePending`. Approval holds still wait for the phone.
 - **Liveness watchdog.** Closing a terminal kills the agent with no end event. Each event records
   `sessions/<id>.json` with the agent's pid; one detached `cc-watchdog.mjs` polls every 5 s and POSTs a
   corrective `end` once that pid is dead (Codex interrupts are read from the rollout transcript). It
-  re-sends `updatePending` records with a 5 s timeout, backing off 5 s → 60 s after a failure and holding
+  uploads the hooks' outbox files about 25 ms after they appear, on one kept-open connection with a 5 s
+  timeout, oldest first per session; a plain "still working" update is skipped when a newer one is
+  already waiting, and a "needs you", start, finish or end is never skipped. The uploads carry the
+  hook's own headers, never the watchdog's. It re-sends `updatePending` records with a 5 s timeout, backing off 5 s → 60 s after a failure and holding
   back while an approval hold is live. With no sessions it lingers, while paired, up to 30 min
   (`IDLE_GRACE_MS`), and the next hook re-spawns it.
 - <a id="lan-fast-path"></a>**LAN fast path.** When the phone is on the same network, the watchdog hosts

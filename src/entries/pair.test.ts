@@ -1319,6 +1319,26 @@ describe("statusCmd", () => {
     expect(out).toContain("2 tracked");
     // `ignore.tmp` is not a session record and must not be counted.
     expect(out).not.toContain("3 tracked");
+    // The hook outbox — on, nothing waiting.
+    expect(out).toMatch(/Outbox\s+on, 0 waiting/);
+  });
+
+  test("the Outbox row: what waits and for how long, and the kill switch", async () => {
+    await writeFile(configPath, JSON.stringify({
+      url: WORKER, pairingId: "abcdef0123456789".repeat(2), pcSecret: "s", e2eKeyB64: b64url(new Uint8Array(32)),
+    }));
+    const now = 1_800_000_000_000;
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(join(dir, "outbox"), { recursive: true });
+    await writeFile(join(dir, "outbox", `${now - 12_000}-1-0.json`), "{}");
+    await writeFile(join(dir, "outbox", `${now - 3_000}-1-1.json`), "{}");
+    const run = () => statusCmd({ print, configPath, lastSendPath: join(dir, "last-send"), sessionsDir: join(dir, "sessions"), watchdogPidPath: join(dir, "watchdog.pid"), now: () => now });
+    await run();
+    expect(lines.join("\n")).toMatch(/Outbox\s+on, 2 waiting, oldest 12 s/);
+    lines.length = 0;
+    await writeFile(join(dir, "no-outbox"), "");
+    await run();
+    expect(lines.join("\n")).toMatch(/Outbox\s+off \(no-outbox file\)/);
   });
 
   test("status devin: a Devin block, Hooks installed when config.json names our hook, terminal commands", async () => {

@@ -56,13 +56,15 @@ import {
   AgentKind, AgentKindWire, appendCodexBridgeMarker, appendFittedPlanAndDebug, atomicWrite, CC_DIR, CCOp, CCStatus, codexAppServerSocketAvailable, codexAppServerSocketState, Config, completePendingPairing, DECISION_HOLD_SUFFIX, decisionHoldFileName, formatPlanPickerDebug, formatWatchdogPidfile,
   startCodexAppServerDaemon,
   forgetDevinGrants, GONE_STRIKE_LIMIT, isFreeMode, lanBlockedByFreeMode, loadConfig, applyTierFromResponse, loadPendingConfig, localApprovalsState,
-  PAIR_HTML_FILE, PairPollResult, parseWatchdogPidfile, PendingConfig, pidAlive, PLUGIN_VERSION, readDecisionHoldAt, readPrefix, readSuffix, recordGoneStrike, removeRevokedConfig,
+  PAIR_HTML_FILE, PairPollResult, parseWatchdogPidfile, PendingConfig, pidAlive, PLUGIN_VERSION, readDecisionHoldAt, readPrefix, readWatchdogPidfile, readSuffix, recordGoneStrike, removeRevokedConfig,
   resetGoneStrikes, resolveGitDir, SessionRecord, sessionBranch, sidField, SESSIONS_DIR, traceSession, tracePlanPickerDecision, watchdogBuildDiffers,
-  carriedSessionKeys, recordVersionField, watchdogBuildStamp, watchdogHolderIsLive, WATCHDOG_PID_PATH, watchdogVersionOutranks, writeInterruptFlagAt,
+  carriedSessionKeys, recordVersionField, watchdogBuildStamp, watchdogHolderIsLive, WatchdogIdentityDeps, WATCHDOG_PID_PATH, watchdogVersionOutranks, writeInterruptFlagAt,
 } from "../core/shared";
 import { rememberBounded } from "../core/bounded-set";
 import { startActivityLoop } from "../core/activity";
 import { startPresenceLoop } from "../core/presence";
+import { createCourier } from "../core/courier";
+import type { Courier } from "../core/courier";
 
 // The transcript-tail interrupt PARSERS live in the agent adapters now (the two detections are
 // structurally different). Re-export them so existing importers/tests that reference "./cc-watchdog"
@@ -2954,6 +2956,21 @@ export function shouldPendingDoneCheck(record: SessionRecord): boolean {
   return true;
 }
 
+// --- Hook outbox courier handle --------------------------------------------------------------
+//
+// The courier (core/courier.ts) uploads the frames hooks leave in the outbox. It lives in this process,
+// so the two debt nets below can ask it, in memory, whether it still has a frame of a session waiting or
+// on its way — and stand down while it does, so a net never double-sends what the courier is delivering
+// (and correctPendingDone keeps owning the session, which keeps the idle-retire net off it).
+
+/** The running loop's courier. Undefined outside a live run(). */
+let activeCourier: Courier | undefined;
+
+/** Does the live courier still have a frame of this session waiting or on its way? */
+export function courierOwns(sessionId: string): boolean {
+  return activeCourier?.owns(sessionId) ?? false;
+}
+
 /** Injectable seams for the undelivered-done net, mirroring IdleReapDeps. `now` clocks the re-POSTed
  *  envelope's ts (its blob `at` stays FROZEN at the record's real done time — see below). */
 export interface PendingDoneDeps extends DecisionHoldGateDeps {
@@ -2968,6 +2985,9 @@ export interface PendingDoneDeps extends DecisionHoldGateDeps {
   /** Diagnostics seam. Defaults to the session trace (argv-guarded), so "did this done ever reach the
    *  worker?" is answerable from the log instead of inferred from the row's disappearance. */
   trace?: (event: object) => void;
+  /** Does the hook-outbox courier still own this session (a frame waiting or on its way)? Defaults to
+   *  the live courier (courierOwns). */
+  courierOwns?: (sessionId: string) => boolean;
 }
 
 /** The undelivered-done reconcile for one tracked session. Gated by shouldPendingDoneCheck; the session
@@ -3002,6 +3022,10 @@ export async function correctPendingDone(
   const clock = deps.now ?? Date.now;
   try {
     if (!shouldPendingDoneCheck(record)) return "uncorrected";
+    // THE COURIER GATE: the hook's done frame is still in the outbox or on its way, so the debt is being
+    // paid right now. "pending", like the age grace below: this net keeps owning the session for the
+    // sweep (so the retire net stays off it) and re-checks next sweep. Untraced: not an attempt.
+    if ((deps.courierOwns ?? courierOwns)(sessionId)) return "pending";
     // THE AGE GRACE (see PENDING_DONE_GRACE_MS): the hook's own POST may still be in flight. "pending",
     // like the hold gate below — the debt is durable, and owning the sweep keeps every other net off a
     // record whose delivery is still undecided. Untraced: it is not an attempt.
@@ -3171,6 +3195,9 @@ export async function correctPendingUpdate(
   const reread = deps.readRecord ?? readRecordAt;
   try {
     if (!shouldPendingUpdateCheck(record) || !resendAllowed(now)) return "uncorrected";
+    // THE COURIER GATE: a newer frame of this session is waiting in the outbox or on its way — it carries
+    // the current state and will settle (or re-mark) the debt itself.
+    if ((deps.courierOwns ?? courierOwns)(sessionId)) return "uncorrected";
     // Untraced, unlike pending-done's hold line: a hold can stay open for an hour of 5 s sweeps.
     if (await decisionHoldIsLive(sessionId, now, deps)) return "uncorrected";
     const fresh = await reread(path);
@@ -3913,7 +3940,8 @@ async function sweep(config: Config | null, deps: SweepDeps = {}): Promise<Sweep
       // Idle-done RETIRE next: any terminal row whose last REAL event is >1 h old gets a blob-less
       // op:end. Codex retains only an invisible real-TUI owner marker, preventing discoverLive from
       // undoing the retirement; other rows delete normally. Working / needsAttention never qualify.
-      if (config && record && !pendingDoneHandled) {
+      // Same no-resurrection rule as the reap below: a retire is a blob-less end too.
+      if (config && record && !pendingDoneHandled && !courierOwns(sessionId)) {
         const retire = await retireDoneStale(config, path, sessionId, record, now);
         if (retire === "revoked") return { revoked: true };
         if (retire !== "skip") {
@@ -4035,6 +4063,15 @@ async function sweep(config: Config | null, deps: SweepDeps = {}): Promise<Sweep
           }
         }
       }
+      continue;
+    }
+    // NO RESURRECTION: the reap's and the stale path's blob-less end is the relay's HARD DELETE. While the
+    // courier still has a frame of this session waiting or on its way, that frame would land after the
+    // delete, find no row, and recreate it as a phantom nobody reaps. So the hard end waits:
+    // the courier finishes (or gives up on) its frames within its 5 s budget each, and the next sweep ends
+    // the session behind them. The agent is dead, so no new frame of this session can appear meanwhile.
+    if ((verdict === "end" || verdict === "stale") && config && record && courierOwns(sessionId)) {
+      remaining++;
       continue;
     }
     if (verdict === "end" && config && record) {
@@ -4529,6 +4566,12 @@ export function enforceWatchdogOwnership(shutdown: () => void, deps: WatchdogOwn
   return false;
 }
 
+/** Does ANOTHER live watchdog hold the pidfile now (a successor that started while we were retiring)? */
+export function successorHoldsPidfile(deps: WatchdogIdentityDeps & { pidPath?: string } = {}): boolean {
+  const holder = readWatchdogPidfile(deps.pidPath);
+  return holder !== null && holder.pid !== process.pid && watchdogHolderIsLive(holder.pid, deps);
+}
+
 /** Release the pidfile only if we still own it, so we never stomp a successor's claim. */
 function releaseSingleInstance(): void {
   try {
@@ -4620,6 +4663,13 @@ async function run(): Promise<void> {
     onAnswer: (answer) => { void acceptLanAnswer(answer); },
   });
   activeLanListener = lan;
+  // The hook-outbox courier, only AFTER the single-instance claim like the LAN socket: one courier per
+  // machine. start() reads the folder once (frames a previous helper left) and watches it;
+  // the loop below re-reads it every sweep as the safety net. Held `end` retries ride the same back-off
+  // clock as the debt resends.
+  const courier = createCourier({ retryAllowed: resendAllowed, noteRetry: (delivered, now) => { noteResend(delivered, now); } });
+  activeCourier = courier;
+  await courier.start();
   // ONE stop, reached from all three teardown seams: run()'s `finally`, an ownership loss mid-sweep
   // (both via `shutdown`), and the SIGTERM/SIGINT handler (via activeLanShutdown, which default signal
   // handling reaches without running the `finally`). lan.stop() is idempotent, so overlapping seams are
@@ -4630,6 +4680,7 @@ async function run(): Promise<void> {
   const shutdown = (): void => {
     bridges.shutdown();
     stopLan();
+    courier.stop(); // an ownerless daemon must not keep sending: a successor's courier owns the outbox
   };
   activeLanShutdown = stopLan;
   // The Antigravity settle tick, between sweeps (see ANTIGRAVITY_SETTLE_TICK_MS). Skips a tick while the
@@ -4666,6 +4717,11 @@ async function run(): Promise<void> {
       if (!enforceWatchdogOwnership(shutdown)) return;
       const config = await loadConfig(); // reload each cycle: a mid-pairing config may complete under us
       tickConfig = config;
+      // The courier's safety-net read, BEFORE the sweep: it repairs any fs.watch miss, retries a held end
+      // when the back-off allows, deletes everything when unpaired, and refreshes what the debt nets'
+      // courier gate sees. A watcher that died (folder re-made) is re-created first.
+      courier.ensureWatching();
+      await courier.scan();
       // A real Codex request_user_input response must return on the SAME shared app-server process, so
       // the bridge attaches through `codex app-server proxy` — but ONLY while that control socket exists
       // (re-probed every cycle) and never on the sweep's own await path. Fail-open in both directions: no
@@ -4703,8 +4759,10 @@ async function run(): Promise<void> {
       presenceGone = false;
       if (strikes === "teardown") {
         // Confirmed gone: tear the stale config down so /status stops claiming "paired", then quit —
-        // the next hook (if any) starts a fresh, unpaired-inert cycle.
+        // the next hook (if any) starts a fresh, unpaired-inert cycle. Frames sealed for the gone
+        // pairing can never be delivered, so the outbox goes with it.
         await removeRevokedConfig();
+        await courier.dropAll();
         return;
       }
       if (strikes === "retry" || result.revoked) { // (a revoked sweep is always a strike; this narrows its type)
@@ -4740,25 +4798,41 @@ async function run(): Promise<void> {
         continue;
       }
       const nowMs = Date.now();
-      if (remaining > 0) lastActiveMs = nowMs; // a live session resets the idle-grace clock
-      if (remaining === 0) {
+      // A live session resets the idle-grace clock — and so do frames the courier still has to deliver:
+      // the daemon must never take the idle exit with work left in the outbox.
+      const outboxPending = courier.pending();
+      if (remaining > 0 || outboxPending > 0) lastActiveMs = nowMs;
+      if (remaining === 0 && outboxPending === 0) {
         // No sessions this sweep. Unpaired (or mid-pairing with no pending) → nothing to discover, so
         // retire immediately as before; the hook re-spawns us. Paired → linger through the idle grace so
         // discovery can surface the next freshly-opened Codex TUI, then retire once truly idle.
         if (!config) return;
-        if (nowMs - lastActiveMs >= IDLE_GRACE_MS) { idleExit = true; return; }
+        if (nowMs - lastActiveMs >= IDLE_GRACE_MS) {
+          // Hand the pidfile back FIRST, then read the outbox one last time. A hook that confirmed us
+          // checks the pidfile again only after writing its frame (outbox.ts ensureDrainerAfterWrite), so
+          // every frame is either on disk before this read or written by a hook that finds the pidfile
+          // gone and spawns a successor, which drains at start-up. A successor running alongside this
+          // drain is safe: couriers take a per-session lock (session-lock.ts).
+          releaseSingleInstance();
+          await courier.drainForExit();
+          idleExit = true;
+          return;
+        }
       }
       await new Promise((r) => setTimeout(r, POLL_MS));
     }
   } finally {
     clearInterval(settleTimer);
     stopActivity();
-    const presenceStopped = stopPresence(idleExit);
+    // Only an idle exit clears presence, and not when a successor a hook spawned meanwhile already holds
+    // the pidfile: it owns presence now (startPresenceLoop asks this right before the POST).
+    const presenceStopped = stopPresence(() => idleExit && !successorHoldsPidfile());
     shutdown(); // bridge child AND the LAN socket — a retired daemon must leave no listener behind
     activeBridgeShutdown = undefined;
     activeCodexInterrupt = undefined;
     activeLanShutdown = undefined;
     activeLanListener = undefined;
+    activeCourier = undefined;
     releaseSingleInstance(); // auto-quit on empty: drop our pidfile so the next hook re-spawns
     // Retiring idle: one last presence clears a server copy that still says "coding" (only if it does).
     // After the pidfile release so a successor is never blocked on it; bounded by its 5 s timeout.

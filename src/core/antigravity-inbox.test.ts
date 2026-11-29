@@ -15,6 +15,8 @@ import {
 import { ANTIGRAVITY_INTERRUPT_SUFFIX, runAntigravityHook } from "./antigravity";
 import { decryptBlob, encryptBlob } from "./crypto";
 import { Config, SessionRecord, writeInterruptFlagAt } from "./shared";
+import { sendHookFrame } from "./outbox";
+import type { SendHookFrameMeta } from "./outbox";
 import { classifySession, correctIdleClaude, drainCommands, publishReplyReceipts, resetCommandState } from "../entries/cc-watchdog";
 import { createProcessHygiene, isolatedTestEnv } from "../test/process-hygiene";
 
@@ -268,7 +270,11 @@ describe("hook side: PreInvocation injects, Stop continues, a phone Stop wins", 
     const deps = {
       config: CONFIG, sessionsDir, stampPath: join(dir, "stamp"), now: () => clock,
       ownerPid: () => undefined, chatTitle: () => "T", ensureWatchdog: () => {}, trace: () => {},
-      post: async (_c: Config, e: Record<string, unknown>) => { posts.push(e); return true; },
+      // The REAL hand-over (outbox off) against an always-200 fake relay, as in production.
+      send: async (c: Config, e: Record<string, unknown>, m: SendHookFrameMeta) => {
+        posts.push(e);
+        await sendHookFrame(c, e, m, { dir, sessionsDir, mode: "0", fetch: (async () => new Response("{}")) as unknown as typeof fetch });
+      },
       emit: async (line: string) => { printed.push(line); },
     };
     const fire = (event: string, extra: Record<string, unknown> = {}, over: object = {}) =>

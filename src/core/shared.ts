@@ -122,8 +122,24 @@ export function appendCodexBridgeMarker(dbg: string | undefined, down: boolean):
  *  `NOMO_CC_DIR` moves ALL of it (end-to-end tests run a real agent against a throwaway state dir; the
  *  shell scripts honour the same variable). Unset — every real install — it is ~/.config/cc-status. */
 export const CC_DIR = process.env.NOMO_CC_DIR || `${process.env.HOME}/.config/cc-status`;
+/** The state files under a state root — the ONE place their names live. The live constants below are
+ *  this applied to CC_DIR; code that takes a root (the hook outbox, its tests) applies it to that. */
+export function stateFilePaths(dir: string) {
+  return {
+    config: `${dir}/config.json`,
+    sessionsDir: `${dir}/sessions`,
+    trace: `${dir}/session-trace.log`,
+    watchdogPid: `${dir}/watchdog.pid`,
+    lastSend: `${dir}/last-send`,
+    sendFail: `${dir}/last-send-fail`,
+    goneStrikes: `${dir}/gone-strikes`,
+    noHold: `${dir}/no-hold`,
+    freeMode: `${dir}/free-mode`,
+  };
+}
+const LIVE_STATE = stateFilePaths(CC_DIR);
 /** Append-only, local-only session lifecycle/state-machine trace next to config.json. */
-export const SESSION_TRACE_PATH = `${CC_DIR}/session-trace.log`;
+export const SESSION_TRACE_PATH = LIVE_STATE.trace;
 const SESSION_TRACE_MAX_BYTES = 256 * 1024;
 let sessionTraceRotated = false;
 
@@ -171,19 +187,19 @@ export function tracePlanPickerDecision(
   }, path);
 }
 /** One `<session_id>.json` per live session — written by the hook, reaped by the watchdog. */
-export const SESSIONS_DIR = `${CC_DIR}/sessions`;
+export const SESSIONS_DIR = LIVE_STATE.sessionsDir;
 /** Single-instance handle/lock for the watchdog process. */
-export const WATCHDOG_PID_PATH = `${CC_DIR}/watchdog.pid`;
+export const WATCHDOG_PID_PATH = LIVE_STATE.watchdogPid;
 /** The hook touches this (epoch-ms text) after a successful POST; Task 2.2's status command reads it. */
-export const LAST_SEND_PATH = `${CC_DIR}/last-send`;
+export const LAST_SEND_PATH = LIVE_STATE.lastSend;
 /** Epoch-ms of the hook POST failure that OPENED the current failure streak (see hook.ts
  *  traceSendFailure). A streak ends when LAST_SEND_PATH is next written, so nothing ever clears this. */
-export const SEND_FAIL_PATH = `${CC_DIR}/last-send-fail`;
+export const SEND_FAIL_PATH = LIVE_STATE.sendFail;
 /** Consecutive "pairing is gone" strike counter (small integer text), sitting next to LAST_SEND_PATH.
  *  The hook's POST path increments this on a 404/410 response and tears the pairing down at
  *  GONE_STRIKE_LIMIT, so a revoked pairing stops POSTing forever instead of 404ing on every tool use.
  *  Any success or non-gone status clears it, and removeRevokedConfig deletes it on teardown. */
-export const GONE_STRIKES_PATH = `${CC_DIR}/gone-strikes`;
+export const GONE_STRIKES_PATH = LIVE_STATE.goneStrikes;
 /** How many CONSECUTIVE gone (404/410) responses the hook must see before it tears the local pairing
  *  down. Two, not one: a single 404 can be a transient/racing delete, so we require a second to confirm
  *  the pairing is really gone before deleting the credential-bearing config. */
@@ -194,7 +210,7 @@ export const GONE_STRIKE_LIMIT = 2;
  *  It lives HERE (not in permission.ts, which re-exports it) because every /cc/event POSTer must
  *  report it — and permission.ts already imports this module, so the reverse import would be a
  *  cycle. */
-export const NO_HOLD_PATH = `${CC_DIR}/no-hold`;
+export const NO_HOLD_PATH = LIVE_STATE.noHold;
 
 // --- Free mode (2.5.0 free pairing) -----------------------------------------------------------
 //
@@ -210,7 +226,7 @@ export const NO_HOLD_PATH = `${CC_DIR}/no-hold`;
 // never a reason to tear the pairing down — only 404/410 gone strikes do that.
 
 /** Epoch-ms text: the last time the server said this pairing is not Pro. */
-export const FREE_MODE_PATH = `${CC_DIR}/free-mode`;
+export const FREE_MODE_PATH = LIVE_STATE.freeMode;
 /** How long one "not Pro" answer counts. The presence loop refreshes it every minute. */
 export const FREE_MODE_TTL_MS = 15 * 60_000;
 
@@ -1344,6 +1360,12 @@ export interface SessionRecord {
    *  `pid` is then CURSOR_UNKNOWN_OWNER_PID). A negative cache: a prompt re-walks the process ancestry
    *  only once this is CURSOR_OWNER_RETRY_MS old. Absent once an owner is known. */
   ownerCheckedAt?: number;
+  /** APPENDED LAST. The `ts` of the newest envelope a hook sealed for this session — local
+   *  only, never in a blob. The next hook stamps `max(now, lastEnvTs + 1)` (nextEnvelopeTs), so a Mac
+   *  clock that jumps BACKWARDS cannot make the relay drop every later event as older than the one it
+   *  holds, and the courier's per-session ts order stays the order the hooks fired in. Written with the
+   *  record (atomically, before the outbox file), so there is no separate counter to corrupt. */
+  lastEnvTs?: number;
 }
 
 /** The plaintext a pending-pairing flush needs to POST the pairing session the instant the shared key
@@ -1421,7 +1443,7 @@ export function parseConfig(raw: string): Config | null {
  *  config (which leaves the hook inert — silence is the contract). */
 export async function loadConfig(): Promise<Config | null> {
   try {
-    return parseConfig(await readFile(`${CC_DIR}/config.json`, "utf8"));
+    return parseConfig(await readFile(LIVE_STATE.config, "utf8"));
   } catch {
     return null;
   }
@@ -1517,7 +1539,7 @@ export function parsePendingConfig(raw: string): PendingConfig | null {
 
 /** Read + validate a pending config from ~/.config/cc-status/config.json. Null when absent, unreadable,
  *  completed, or otherwise not a valid pending config. */
-export async function loadPendingConfig(configPath = `${CC_DIR}/config.json`): Promise<PendingConfig | null> {
+export async function loadPendingConfig(configPath = LIVE_STATE.config): Promise<PendingConfig | null> {
   try {
     return parsePendingConfig(await readFile(configPath, "utf8"));
   } catch {
@@ -1935,19 +1957,22 @@ export function watchdogBuildDiffers(incumbent: string | undefined, current: str
  *  (watchdogBuildDiffers), which is what keeps a fix rebuilt in place from running nowhere. Pure. */
 export function watchdogVersionOutranks(mine: string, incumbent: string | undefined): boolean {
   if (incumbent === undefined) return true;
-  const parse = (v: string): number[] | undefined => {
-    const core = v.trim().split("+")[0]!.split("-")[0]!;
-    if (core.length === 0) return undefined;
-    const parts = core.split(".").map((p) => (/^\d+$/.test(p) ? Number(p) : Number.NaN));
-    return parts.some((n) => !Number.isFinite(n)) ? undefined : parts;
-  };
-  const a = parse(mine), b = parse(incumbent);
+  const a = versionCore(mine), b = versionCore(incumbent);
   if (a === undefined || b === undefined) return false;
   for (let i = 0; i < Math.max(a.length, b.length); i++) {
     const x = a[i] ?? 0, y = b[i] ?? 0;
     if (x !== y) return x > y;
   }
   return false;
+}
+
+/** A version's numeric core ("2.5.4+codex.1" / "0.0.0-dev" → [2,5,4] / [0,0,0]); undefined when it is
+ *  not plain dotted numbers. Pure. */
+export function versionCore(v: string): number[] | undefined {
+  const core = v.trim().split("+")[0]!.split("-")[0]!;
+  if (core.length === 0) return undefined;
+  const parts = core.split(".").map((p) => (/^\d+$/.test(p) ? Number(p) : Number.NaN));
+  return parts.some((n) => !Number.isFinite(n)) ? undefined : parts;
 }
 
 /** Render the pidfile contents for THIS process (see the format note above). The build stamp is
@@ -1970,6 +1995,15 @@ export function parseWatchdogPidfile(raw: string): WatchdogPidfile | null {
     ...(typeof versionField === "string" && versionField.length > 0 ? { version: versionField } : {}),
     ...(typeof buildField === "string" && buildField.length > 0 ? { build: buildField } : {}),
   };
+}
+
+/** The watchdog pidfile at `path`, parsed. Null when it is absent, unreadable or names no usable pid. */
+export function readWatchdogPidfile(path: string = WATCHDOG_PID_PATH): WatchdogPidfile | null {
+  try {
+    return parseWatchdogPidfile(readFileSync(path, "utf8"));
+  } catch {
+    return null;
+  }
 }
 
 /** Injectable process-identity seams (so both claim paths are testable with a fake `ps`). */
@@ -2025,18 +2059,36 @@ export interface EnsureWatchdogDeps extends WatchdogIdentityDeps {
  *
  *  RETURNS whether a live watchdog of an acceptable build was CONFIRMED already running — i.e. this
  *  call had nothing to do. Every other outcome is false: spawned, opted out, or the check itself threw.
- *  The one-shot hooks ignore it (their per-invocation cost is inherent). The RESIDENT OpenCode plugin
+ *  The one-shot hooks read it (through ensureWatchdogStatus) to decide whether a frame may be left in
+ *  the outbox for the helper or must be uploaded directly (core/outbox.ts). The RESIDENT OpenCode plugin
  *  uses it to cache that positive for a while, because the check costs a ~341 KB read+hash plus a `ps`
  *  fork and would otherwise run on every frame inside OpenCode's own event loop. Only the POSITIVE is
  *  cacheable: a false answer must be re-checked on the very next call, or a dead daemon — the thing
  *  that reaps rows when the editor dies — would never be respawned. */
 export function ensureWatchdog(deps: EnsureWatchdogDeps = {}): boolean {
+  return ensureWatchdogStatus(deps).confirmed;
+}
+
+/** ensureWatchdog's full answer: `confirmed` is exactly ensureWatchdog's boolean, and `version` is the
+ *  pidfile version of the live holder it confirmed (absent when nothing was confirmed, or the holder's
+ *  pidfile carried no version). The hook outbox (core/outbox.ts) reads both: a frame may only be left
+ *  for a helper that is running NOW and is new enough to drain the outbox. Same cost as ensureWatchdog —
+ *  it is the same check, it just stops throwing the holder's version away. */
+export interface WatchdogStatus {
+  confirmed: boolean;
+  version?: string;
+  /** The confirmed holder's pid — the hook re-checks after writing an outbox frame that this helper
+   *  still holds the pidfile (it may have let go to exit idle in between). */
+  pid?: number;
+}
+
+export function ensureWatchdogStatus(deps: EnsureWatchdogDeps = {}): WatchdogStatus {
   try {
     // Real-entry E2E tests exercise the hook in a child process. They do not need a second, detached
     // daemon to validate hook behavior, and a detached child cannot be joined by Bun's test runner.
     // Keep the opt-out explicit (never inferred from NODE_ENV) so production behavior is unchanged
     // unless a caller deliberately requests it.
-    if (process.env.NOMO_SKIP_WATCHDOG === "1") return false;
+    if (process.env.NOMO_SKIP_WATCHDOG === "1") return { confirmed: false };
     const pidPath = deps.pidPath ?? WATCHDOG_PID_PATH;
     const version = deps.version ?? PLUGIN_VERSION;
     const build = "build" in deps ? deps.build : watchdogBuildStamp();
@@ -2056,22 +2108,22 @@ export function ensureWatchdog(deps: EnsureWatchdogDeps = {}): boolean {
       if (holder.version === version) {
         // Same VERSION: only the build stamp can tell us anything. Identical bundle → nothing to do;
         // the same version rebuilt in place (the dev loop) → retire the stale bundle. Unchanged.
-        if (!watchdogBuildDiffers(holder.build, build)) return true;
+        if (!watchdogBuildDiffers(holder.build, build)) return { confirmed: true, version: holder.version, pid: holder.pid };
       } else if (!watchdogVersionOutranks(version, holder.version)) {
         // A DIFFERENT version we do not outrank: an equal-but-differently-spelled stamp, a NEWER peer
         // install (OpenCode vs Claude Code — see note (3) above), or a version we cannot parse. Leave
         // the running daemon alone and do not spawn a second one; the newest build owns the daemon.
-        return true;
+        return { confirmed: true, ...(holder.version !== undefined ? { version: holder.version } : {}), pid: holder.pid };
       }
       try { killPid(holder.pid, "SIGTERM"); } catch { /* raced its own exit — spawn anyway */ }
     }
     spawnWatchdog();
     // A spawn is NOT a confirmation: the daemon is detached and best-effort, so the next caller must
     // look again (and will then find it live, and only THEN may cache that).
-    return false;
+    return { confirmed: false };
   } catch {
     // Couldn't start it → the Worker's staleness eviction / the next hook still applies.
-    return false;
+    return { confirmed: false };
   }
 }
 
@@ -2408,6 +2460,8 @@ export async function readSuffix(path: string, maxBytes: number): Promise<string
   }
 }
 
+let atomicWriteSeq = 0;
+
 /** Crash-safe write: a fully-written temp file renamed over the target, so a concurrent reader
  *  never sees a half-written pid/record (rename is atomic on the same filesystem).
  *
@@ -2418,9 +2472,19 @@ export async function readSuffix(path: string, maxBytes: number): Promise<string
  *  through atomicWrite). */
 export async function atomicWrite(path: string, data: string, mode?: number): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
-  const tmp = `${path}.${process.pid}.tmp`;
-  await writeFile(tmp, data, mode !== undefined ? { mode } : undefined);
-  await rename(tmp, path);
+  // Unique PER WRITE, not per process: the watchdog's courier rewrites a session record
+  // (markDoneDeliveredAt / markUpdatePendingAt) while the same process's sweep may be rewriting it too.
+  // Sharing one temp file, both would open it truncating and write from offset 0, and a shorter record
+  // over a longer one would leave a mixed, unparseable file. Still `<path>.<pid>…tmp`, so every reader
+  // that skips `.tmp` (and the courier's temp cleanup) is unaffected. The last rename wins.
+  const tmp = `${path}.${process.pid}.${atomicWriteSeq++}.tmp`;
+  try {
+    await writeFile(tmp, data, mode !== undefined ? { mode } : undefined);
+    await rename(tmp, path);
+  } catch (e) {
+    await unlink(tmp).catch(() => {}); // a unique name would otherwise be left behind forever
+    throw e;
+  }
 }
 
 /** Best-effort teardown of the local pairing after the server has DEFINITIVELY revoked it (a
@@ -2430,7 +2494,7 @@ export async function atomicWrite(path: string, data: string, mode?: number): Pr
  *  (its revoke sweep) so the teardown stays identical. Paths are injectable so tests can point at a
  *  temp HOME; the defaults are the live locations. Tolerates already-gone files (ENOENT). */
 export async function removeRevokedConfig(
-  configPath = `${CC_DIR}/config.json`,
+  configPath = LIVE_STATE.config,
   lastSendPath = LAST_SEND_PATH,
   goneStrikesPath = GONE_STRIKES_PATH,
   freeModePath = freeModePathBeside(configPath),

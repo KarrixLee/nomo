@@ -40,12 +40,12 @@ import {
   pruneStaleReplies, readReceipts, takeReplies, writeReceipt,
 } from "./antigravity-inbox";
 import { CURSOR_UNKNOWN_OWNER_PID } from "./cursor";
-import { buildEnvelope, markDoneDeliveredAt, OpPlan, trackSessionAt } from "./hook";
+import { buildEnvelope, OpPlan, trackSessionAt } from "./hook";
 import {
-  atomicWrite, clearInterruptFlagAt, Config, ensureWatchdog, interruptFlagSetAt, folderIdentity, lastHookPath, loadConfig, pidAlive, pidAncestors,
-  pidCommand, readRecord, SESSIONS_DIR, SessionRecord, traceSession,
+  atomicWrite, clearInterruptFlagAt, Config, ensureWatchdogStatus, interruptFlagSetAt, folderIdentity, lastHookPath, loadConfig, pidAlive, pidAncestors,
+  pidCommand, readRecord, SESSIONS_DIR, SessionRecord, traceSession, WatchdogStatus,
 } from "./shared";
-import { postOcEvent } from "../opencode/state";
+import { nextEnvelopeTs, SendHookFrameMeta, sendHookFrame } from "./outbox";
 
 /** What an Antigravity event MEANS to a status row. */
 export type AntigravityEventKind = "start" | "turn" | "beat" | "stop";
@@ -212,8 +212,11 @@ export interface AntigravityHookDeps {
   ownerPid?: () => number | undefined;
   chatTitle?: (sessionId: string, transcriptPath?: string) => string | undefined;
   firstPrompt?: (transcriptPath: string | undefined) => Promise<string | undefined>;
-  post?: (config: Config, envelope: Record<string, unknown>) => Promise<boolean>;
-  ensureWatchdog?: () => void;
+  /** Hands the sealed frame over. Defaults to sendHookFrame — the outbox, or a direct upload
+   *  with the hook's full bookkeeping (core/outbox.ts). */
+  send?: (config: Config, envelope: Record<string, unknown>, meta: SendHookFrameMeta) => Promise<unknown>;
+  /** ensureWatchdogStatus; a test seam returning nothing reads as "no helper confirmed" (direct upload). */
+  ensureWatchdog?: () => WatchdogStatus | void;
   trace?: (event: object) => void;
   /** Writes the terminate line (awaited, flushed). Default: stdout. */
   emit?: (line: string) => Promise<void>;
@@ -347,8 +350,10 @@ export async function runAntigravityHook(raw: string, eventName: string | undefi
     // row, not on an idle desktop-app one) and the reply receipts. Both omitted when there is nothing.
     const surface = antigravitySurface(transcript) ?? antigravitySurface(input.artifactDirectoryPath);
     const replies = await readReceipts(sessionsDir, sessionId);
+    // The envelope ts never at or below the last one this session sealed (nextEnvelopeTs).
+    const envelopeTs = nextEnvelopeTs(record, now);
     const envelope = await buildEnvelope(
-      { session_id: sessionId, ...(cwd ? { cwd } : {}) }, machine, now, title, config.e2eKey, false,
+      { session_id: sessionId, ...(cwd ? { cwd } : {}) }, machine, envelopeTs, title, config.e2eKey, false,
       "antigravity", startedAt, plan.turnStartedAt, folder, model,
       { op: plan.op, prio: plan.prio, status: plan.status },
       undefined, undefined, undefined, undefined, undefined,
@@ -361,12 +366,16 @@ export async function runAntigravityHook(raw: string, eventName: string | undefi
       sessionsDir, sessionId, plan.op, plan.prio, plan.status, envelope.blob as string | undefined,
       machine, folder, transcript, "antigravity", startedAt, plan.turnStartedAt, undefined, title,
       config.pairingId, model, false, pid, origin,
+      false, undefined, undefined, undefined, false, envelopeTs,
     );
     if (!record) (deps.trace ?? traceSession)({ event: "create", sessionId, agent: "antigravity", hook_event_name: origin.hook_event_name, origin });
-    (deps.ensureWatchdog ?? ensureWatchdog)();
+    const helper = (deps.ensureWatchdog ?? ensureWatchdogStatus)() ?? undefined;
 
-    const delivered = await (deps.post ?? postOcEvent)(config, envelope);
-    if (delivered && plan.op === "done") await markDoneDeliveredAt(sessionsDir, sessionId);
+    // Into the outbox for the watchdog's courier, or uploaded directly when no suitable helper is
+    // confirmed. Either way deliverHookFrame does the bookkeeping: a done is confirmed only on a 2xx, a
+    // failed update leaves the updatePending debt, and a 404/410 counts a gone strike.
+    const frameMeta: SendHookFrameMeta = { agent: "antigravity", event: String(origin.hook_event_name ?? ""), ...(helper ? { helper } : {}) };
+    await (deps.send ?? ((c, e, m) => sendHookFrame(c, e, m, { sessionsDir })))(config, envelope, frameMeta);
   } catch {
     // Silence is the contract — nothing may surface into an Antigravity session.
   }
