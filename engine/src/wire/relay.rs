@@ -383,7 +383,10 @@ mod tests {
     }
 
     fn auth_parts() -> (PairingId, PcSecret) {
-        (PairingId::new("0123abcd"), PcSecret::new("pc-secret"))
+        (
+            PairingId::parse("0123abcd0123abcd0123abcd0123abcd").unwrap(),
+            PcSecret::new("pc-secret"),
+        )
     }
 
     #[test]
@@ -422,7 +425,7 @@ mod tests {
             ours,
             [
                 "content-type: application/json",
-                "x-cc-pairing: 0123abcd",
+                "x-cc-pairing: 0123abcd0123abcd0123abcd0123abcd",
                 "x-cc-auth: pc-secret",
                 "x-cc-version: 2.5.4",
                 "x-cc-approvals: off"
@@ -460,7 +463,10 @@ mod tests {
         let status = pair_status_request("https://r", auth, PAIR_POLL_TIMEOUT);
         assert_eq!(
             (status.url.as_str(), names(&status)),
-            ("https://r/v1/cc/pair/status?p=0123abcd", vec!["x-cc-auth"])
+            (
+                "https://r/v1/cc/pair/status?p=0123abcd0123abcd0123abcd0123abcd",
+                vec!["x-cc-auth"]
+            )
         );
         assert_eq!(
             names(&pair_ack_request("u", auth, &v("2.5.4"), PAIR_POLL_TIMEOUT)),

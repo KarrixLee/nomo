@@ -31,6 +31,8 @@ const DIR = join(import.meta.dir, "vectors");
 const E2E = JSON.parse(readFileSync(join(import.meta.dir, "../src/core/cc-e2e-test-vectors.json"), "utf8"));
 const KEY_HEX = "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22";
 const NOW = 1795960992221;
+/** A pairing id of the real shape (32 lowercase hex, as `pair` mints it). */
+const PID = "00112233445566778899aabbccddeeff";
 
 type Bytes = Uint8Array<ArrayBuffer>;
 const hex = (h: string) => Uint8Array.from(h.match(/../g) ?? [], (x) => parseInt(x, 16)) as Bytes;
@@ -241,31 +243,33 @@ const FAMILIES: Record<string, Family> = {
       const rows: Row[] = [];
       const key = b64url(hex(KEY_HEX));
       const configs: [string, string][] = [
-        ["valid", JSON.stringify({ url: "https://api.nomo.gg", pairingId: "p1", pcSecret: "s1", e2eKeyB64: key, machineName: "Test Mac" })],
-        ["one trailing slash stripped", JSON.stringify({ url: "https://x.example//", pairingId: "p1", pcSecret: "s1", e2eKeyB64: key })],
-        ["std padded key still parses", JSON.stringify({ url: "u", pairingId: "p", pcSecret: "s", e2eKeyB64: Buffer.from(hex(KEY_HEX)).toString("base64") })],
-        ["empty machineName is absent", JSON.stringify({ url: "u", pairingId: "p", pcSecret: "s", e2eKeyB64: key, machineName: "" })],
-        ["non-string machineName is absent", JSON.stringify({ url: "u", pairingId: "p", pcSecret: "s", e2eKeyB64: key, machineName: 5 })],
-        ["short key", JSON.stringify({ url: "u", pairingId: "p", pcSecret: "s", e2eKeyB64: "AAAA" })],
-        ["bad base64 key", JSON.stringify({ url: "u", pairingId: "p", pcSecret: "s", e2eKeyB64: "@@@" })],
+        ["valid", JSON.stringify({ url: "https://api.nomo.gg", pairingId: PID, pcSecret: "s1", e2eKeyB64: key, machineName: "Test Mac" })],
+        ["one trailing slash stripped", JSON.stringify({ url: "https://x.example//", pairingId: PID, pcSecret: "s1", e2eKeyB64: key })],
+        ["std padded key still parses", JSON.stringify({ url: "u", pairingId: PID, pcSecret: "s", e2eKeyB64: Buffer.from(hex(KEY_HEX)).toString("base64") })],
+        ["empty machineName is absent", JSON.stringify({ url: "u", pairingId: PID, pcSecret: "s", e2eKeyB64: key, machineName: "" })],
+        ["non-string machineName is absent", JSON.stringify({ url: "u", pairingId: PID, pcSecret: "s", e2eKeyB64: key, machineName: 5 })],
+        ["short key", JSON.stringify({ url: "u", pairingId: PID, pcSecret: "s", e2eKeyB64: "AAAA" })],
+        ["bad base64 key", JSON.stringify({ url: "u", pairingId: PID, pcSecret: "s", e2eKeyB64: "@@@" })],
         ["old {url,key}", JSON.stringify({ url: "u", key: "k" })],
         ["number pairingId", JSON.stringify({ url: "u", pairingId: 1, pcSecret: "s", e2eKeyB64: key })],
         ["array", JSON.stringify(["u", "p", "s", key])],
         ["not json", "{url:"],
-        ["pending is not completed", JSON.stringify({ url: "u", pairingId: "p", pcSecret: "s", qrSecretB64: b64url(new Uint8Array(16)) })],
-        ["unknown keys tolerated", JSON.stringify({ x: [1], url: "u", pairingId: "p", pcSecret: "s", e2eKeyB64: key, cloud: { a: 1 } })],
+        ["pending is not completed", JSON.stringify({ url: "u", pairingId: PID, pcSecret: "s", qrSecretB64: b64url(new Uint8Array(16)) })],
+        ["non-hex pairingId (TS accepts; Rust refuses, plan 5.6 D15)", JSON.stringify({ url: "u", pairingId: "p1", pcSecret: "s", e2eKeyB64: key })],
+        ["unknown keys tolerated", JSON.stringify({ x: [1], url: "u", pairingId: PID, pcSecret: "s", e2eKeyB64: key, cloud: { a: 1 } })],
       ];
       const showConfig = (c: ReturnType<typeof parseConfig>) => c && ({ url: c.url, pairingId: c.pairingId, pcSecret: c.pcSecret, e2eKeyHex: toHex(c.e2eKey), ...(c.machineName ? { machineName: c.machineName } : {}) });
       for (const [name, raw] of configs) rows.push({ name: `parseConfig ${name}`, input: { raw }, expected: { config: showConfig(parseConfig(raw)) } });
       const qr = b64url(Uint8Array.from({ length: 16 }, (_, i) => i));
       const pendings: [string, string][] = [
-        ["minimal", JSON.stringify({ url: "https://api.nomo.gg/", pairingId: "p", pcSecret: "s", qrSecretB64: qr })],
-        ["full", JSON.stringify({ url: "u", pairingId: "p", pcSecret: "s", qrSecretB64: qr, pcEphPrivB64: E2E.ratchet.dPC_pkcs8, codeIkmB64: b64url(hex(KEY_HEX)), machineName: "M", createdAt: NOW })],
-        ["wrong-length codeIkm ignored", JSON.stringify({ url: "u", pairingId: "p", pcSecret: "s", qrSecretB64: qr, codeIkmB64: "AAAA" })],
-        ["corrupt pcEphPriv ignored", JSON.stringify({ url: "u", pairingId: "p", pcSecret: "s", qrSecretB64: qr, pcEphPrivB64: "@@" })],
-        ["string createdAt ignored", JSON.stringify({ url: "u", pairingId: "p", pcSecret: "s", qrSecretB64: qr, createdAt: "1" })],
-        ["completed is not pending", JSON.stringify({ url: "u", pairingId: "p", pcSecret: "s", qrSecretB64: qr, e2eKeyB64: key })],
-        ["15-byte qrSecret", JSON.stringify({ url: "u", pairingId: "p", pcSecret: "s", qrSecretB64: b64url(new Uint8Array(15)) })],
+        ["minimal", JSON.stringify({ url: "https://api.nomo.gg/", pairingId: PID, pcSecret: "s", qrSecretB64: qr })],
+        ["full", JSON.stringify({ url: "u", pairingId: PID, pcSecret: "s", qrSecretB64: qr, pcEphPrivB64: E2E.ratchet.dPC_pkcs8, codeIkmB64: b64url(hex(KEY_HEX)), machineName: "M", createdAt: NOW })],
+        ["wrong-length codeIkm ignored", JSON.stringify({ url: "u", pairingId: PID, pcSecret: "s", qrSecretB64: qr, codeIkmB64: "AAAA" })],
+        ["corrupt pcEphPriv ignored", JSON.stringify({ url: "u", pairingId: PID, pcSecret: "s", qrSecretB64: qr, pcEphPrivB64: "@@" })],
+        ["string createdAt ignored", JSON.stringify({ url: "u", pairingId: PID, pcSecret: "s", qrSecretB64: qr, createdAt: "1" })],
+        ["completed is not pending", JSON.stringify({ url: "u", pairingId: PID, pcSecret: "s", qrSecretB64: qr, e2eKeyB64: key })],
+        ["non-hex pairingId (TS accepts; Rust refuses, plan 5.6 D15)", JSON.stringify({ url: "u", pairingId: "P", pcSecret: "s", qrSecretB64: qr })],
+        ["15-byte qrSecret", JSON.stringify({ url: "u", pairingId: PID, pcSecret: "s", qrSecretB64: b64url(new Uint8Array(15)) })],
       ];
       for (const [name, raw] of pendings) {
         const p = parsePendingConfig(raw);

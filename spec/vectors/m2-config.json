@@ -6,12 +6,12 @@
     {
       "name": "parseConfig valid",
       "input": {
-        "raw": "{\"url\":\"https://api.nomo.gg\",\"pairingId\":\"p1\",\"pcSecret\":\"s1\",\"e2eKeyB64\":\"JWpAzMPLtMczjV_iv7964vAh1GpxqZwNmpNfSOmm_iI\",\"machineName\":\"Test Mac\"}"
+        "raw": "{\"url\":\"https://api.nomo.gg\",\"pairingId\":\"00112233445566778899aabbccddeeff\",\"pcSecret\":\"s1\",\"e2eKeyB64\":\"JWpAzMPLtMczjV_iv7964vAh1GpxqZwNmpNfSOmm_iI\",\"machineName\":\"Test Mac\"}"
       },
       "expected": {
         "config": {
           "url": "https://api.nomo.gg",
-          "pairingId": "p1",
+          "pairingId": "00112233445566778899aabbccddeeff",
           "pcSecret": "s1",
           "e2eKeyHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22",
           "machineName": "Test Mac"
@@ -21,12 +21,12 @@
     {
       "name": "parseConfig one trailing slash stripped",
       "input": {
-        "raw": "{\"url\":\"https://x.example//\",\"pairingId\":\"p1\",\"pcSecret\":\"s1\",\"e2eKeyB64\":\"JWpAzMPLtMczjV_iv7964vAh1GpxqZwNmpNfSOmm_iI\"}"
+        "raw": "{\"url\":\"https://x.example//\",\"pairingId\":\"00112233445566778899aabbccddeeff\",\"pcSecret\":\"s1\",\"e2eKeyB64\":\"JWpAzMPLtMczjV_iv7964vAh1GpxqZwNmpNfSOmm_iI\"}"
       },
       "expected": {
         "config": {
           "url": "https://x.example/",
-          "pairingId": "p1",
+          "pairingId": "00112233445566778899aabbccddeeff",
           "pcSecret": "s1",
           "e2eKeyHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22"
         }
@@ -35,12 +35,12 @@
     {
       "name": "parseConfig std padded key still parses",
       "input": {
-        "raw": "{\"url\":\"u\",\"pairingId\":\"p\",\"pcSecret\":\"s\",\"e2eKeyB64\":\"JWpAzMPLtMczjV/iv7964vAh1GpxqZwNmpNfSOmm/iI=\"}"
+        "raw": "{\"url\":\"u\",\"pairingId\":\"00112233445566778899aabbccddeeff\",\"pcSecret\":\"s\",\"e2eKeyB64\":\"JWpAzMPLtMczjV/iv7964vAh1GpxqZwNmpNfSOmm/iI=\"}"
       },
       "expected": {
         "config": {
           "url": "u",
-          "pairingId": "p",
+          "pairingId": "00112233445566778899aabbccddeeff",
           "pcSecret": "s",
           "e2eKeyHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22"
         }
@@ -49,12 +49,12 @@
     {
       "name": "parseConfig empty machineName is absent",
       "input": {
-        "raw": "{\"url\":\"u\",\"pairingId\":\"p\",\"pcSecret\":\"s\",\"e2eKeyB64\":\"JWpAzMPLtMczjV_iv7964vAh1GpxqZwNmpNfSOmm_iI\",\"machineName\":\"\"}"
+        "raw": "{\"url\":\"u\",\"pairingId\":\"00112233445566778899aabbccddeeff\",\"pcSecret\":\"s\",\"e2eKeyB64\":\"JWpAzMPLtMczjV_iv7964vAh1GpxqZwNmpNfSOmm_iI\",\"machineName\":\"\"}"
       },
       "expected": {
         "config": {
           "url": "u",
-          "pairingId": "p",
+          "pairingId": "00112233445566778899aabbccddeeff",
           "pcSecret": "s",
           "e2eKeyHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22"
         }
@@ -63,12 +63,12 @@
     {
       "name": "parseConfig non-string machineName is absent",
       "input": {
-        "raw": "{\"url\":\"u\",\"pairingId\":\"p\",\"pcSecret\":\"s\",\"e2eKeyB64\":\"JWpAzMPLtMczjV_iv7964vAh1GpxqZwNmpNfSOmm_iI\",\"machineName\":5}"
+        "raw": "{\"url\":\"u\",\"pairingId\":\"00112233445566778899aabbccddeeff\",\"pcSecret\":\"s\",\"e2eKeyB64\":\"JWpAzMPLtMczjV_iv7964vAh1GpxqZwNmpNfSOmm_iI\",\"machineName\":5}"
       },
       "expected": {
         "config": {
           "url": "u",
-          "pairingId": "p",
+          "pairingId": "00112233445566778899aabbccddeeff",
           "pcSecret": "s",
           "e2eKeyHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22"
         }
@@ -77,7 +77,7 @@
     {
       "name": "parseConfig short key",
       "input": {
-        "raw": "{\"url\":\"u\",\"pairingId\":\"p\",\"pcSecret\":\"s\",\"e2eKeyB64\":\"AAAA\"}"
+        "raw": "{\"url\":\"u\",\"pairingId\":\"00112233445566778899aabbccddeeff\",\"pcSecret\":\"s\",\"e2eKeyB64\":\"AAAA\"}"
       },
       "expected": {
         "config": null
@@ -86,7 +86,7 @@
     {
       "name": "parseConfig bad base64 key",
       "input": {
-        "raw": "{\"url\":\"u\",\"pairingId\":\"p\",\"pcSecret\":\"s\",\"e2eKeyB64\":\"@@@\"}"
+        "raw": "{\"url\":\"u\",\"pairingId\":\"00112233445566778899aabbccddeeff\",\"pcSecret\":\"s\",\"e2eKeyB64\":\"@@@\"}"
       },
       "expected": {
         "config": null
@@ -131,21 +131,35 @@
     {
       "name": "parseConfig pending is not completed",
       "input": {
-        "raw": "{\"url\":\"u\",\"pairingId\":\"p\",\"pcSecret\":\"s\",\"qrSecretB64\":\"AAAAAAAAAAAAAAAAAAAAAA\"}"
+        "raw": "{\"url\":\"u\",\"pairingId\":\"00112233445566778899aabbccddeeff\",\"pcSecret\":\"s\",\"qrSecretB64\":\"AAAAAAAAAAAAAAAAAAAAAA\"}"
       },
       "expected": {
         "config": null
       }
     },
     {
-      "name": "parseConfig unknown keys tolerated",
+      "name": "parseConfig non-hex pairingId (TS accepts; Rust refuses, plan 5.6 D15)",
       "input": {
-        "raw": "{\"x\":[1],\"url\":\"u\",\"pairingId\":\"p\",\"pcSecret\":\"s\",\"e2eKeyB64\":\"JWpAzMPLtMczjV_iv7964vAh1GpxqZwNmpNfSOmm_iI\",\"cloud\":{\"a\":1}}"
+        "raw": "{\"url\":\"u\",\"pairingId\":\"p1\",\"pcSecret\":\"s\",\"e2eKeyB64\":\"JWpAzMPLtMczjV_iv7964vAh1GpxqZwNmpNfSOmm_iI\"}"
       },
       "expected": {
         "config": {
           "url": "u",
-          "pairingId": "p",
+          "pairingId": "p1",
+          "pcSecret": "s",
+          "e2eKeyHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22"
+        }
+      }
+    },
+    {
+      "name": "parseConfig unknown keys tolerated",
+      "input": {
+        "raw": "{\"x\":[1],\"url\":\"u\",\"pairingId\":\"00112233445566778899aabbccddeeff\",\"pcSecret\":\"s\",\"e2eKeyB64\":\"JWpAzMPLtMczjV_iv7964vAh1GpxqZwNmpNfSOmm_iI\",\"cloud\":{\"a\":1}}"
+      },
+      "expected": {
+        "config": {
+          "url": "u",
+          "pairingId": "00112233445566778899aabbccddeeff",
           "pcSecret": "s",
           "e2eKeyHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22"
         }
@@ -154,12 +168,12 @@
     {
       "name": "parsePendingConfig minimal",
       "input": {
-        "raw": "{\"url\":\"https://api.nomo.gg/\",\"pairingId\":\"p\",\"pcSecret\":\"s\",\"qrSecretB64\":\"AAECAwQFBgcICQoLDA0ODw\"}"
+        "raw": "{\"url\":\"https://api.nomo.gg/\",\"pairingId\":\"00112233445566778899aabbccddeeff\",\"pcSecret\":\"s\",\"qrSecretB64\":\"AAECAwQFBgcICQoLDA0ODw\"}"
       },
       "expected": {
         "pending": {
           "url": "https://api.nomo.gg",
-          "pairingId": "p",
+          "pairingId": "00112233445566778899aabbccddeeff",
           "pcSecret": "s",
           "qrSecretHex": "000102030405060708090a0b0c0d0e0f"
         }
@@ -168,12 +182,12 @@
     {
       "name": "parsePendingConfig full",
       "input": {
-        "raw": "{\"url\":\"u\",\"pairingId\":\"p\",\"pcSecret\":\"s\",\"qrSecretB64\":\"AAECAwQFBgcICQoLDA0ODw\",\"pcEphPrivB64\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgERERERERERERERERERERERERERERERERERERERERERGhRANCAAQCF+YX8LZEOSgnj5aZnmmiOk8sFSvfbWzfZuW4AoLU7RlKfevLl3EtLdo8qFqodlpW9F/HWFmWUvKJfGUwbleU\",\"codeIkmB64\":\"JWpAzMPLtMczjV_iv7964vAh1GpxqZwNmpNfSOmm_iI\",\"machineName\":\"M\",\"createdAt\":1795960992221}"
+        "raw": "{\"url\":\"u\",\"pairingId\":\"00112233445566778899aabbccddeeff\",\"pcSecret\":\"s\",\"qrSecretB64\":\"AAECAwQFBgcICQoLDA0ODw\",\"pcEphPrivB64\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgERERERERERERERERERERERERERERERERERERERERERGhRANCAAQCF+YX8LZEOSgnj5aZnmmiOk8sFSvfbWzfZuW4AoLU7RlKfevLl3EtLdo8qFqodlpW9F/HWFmWUvKJfGUwbleU\",\"codeIkmB64\":\"JWpAzMPLtMczjV_iv7964vAh1GpxqZwNmpNfSOmm_iI\",\"machineName\":\"M\",\"createdAt\":1795960992221}"
       },
       "expected": {
         "pending": {
           "url": "u",
-          "pairingId": "p",
+          "pairingId": "00112233445566778899aabbccddeeff",
           "pcSecret": "s",
           "qrSecretHex": "000102030405060708090a0b0c0d0e0f",
           "codeIkmHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22",
@@ -186,12 +200,12 @@
     {
       "name": "parsePendingConfig wrong-length codeIkm ignored",
       "input": {
-        "raw": "{\"url\":\"u\",\"pairingId\":\"p\",\"pcSecret\":\"s\",\"qrSecretB64\":\"AAECAwQFBgcICQoLDA0ODw\",\"codeIkmB64\":\"AAAA\"}"
+        "raw": "{\"url\":\"u\",\"pairingId\":\"00112233445566778899aabbccddeeff\",\"pcSecret\":\"s\",\"qrSecretB64\":\"AAECAwQFBgcICQoLDA0ODw\",\"codeIkmB64\":\"AAAA\"}"
       },
       "expected": {
         "pending": {
           "url": "u",
-          "pairingId": "p",
+          "pairingId": "00112233445566778899aabbccddeeff",
           "pcSecret": "s",
           "qrSecretHex": "000102030405060708090a0b0c0d0e0f"
         }
@@ -200,12 +214,12 @@
     {
       "name": "parsePendingConfig corrupt pcEphPriv ignored",
       "input": {
-        "raw": "{\"url\":\"u\",\"pairingId\":\"p\",\"pcSecret\":\"s\",\"qrSecretB64\":\"AAECAwQFBgcICQoLDA0ODw\",\"pcEphPrivB64\":\"@@\"}"
+        "raw": "{\"url\":\"u\",\"pairingId\":\"00112233445566778899aabbccddeeff\",\"pcSecret\":\"s\",\"qrSecretB64\":\"AAECAwQFBgcICQoLDA0ODw\",\"pcEphPrivB64\":\"@@\"}"
       },
       "expected": {
         "pending": {
           "url": "u",
-          "pairingId": "p",
+          "pairingId": "00112233445566778899aabbccddeeff",
           "pcSecret": "s",
           "qrSecretHex": "000102030405060708090a0b0c0d0e0f"
         }
@@ -214,12 +228,12 @@
     {
       "name": "parsePendingConfig string createdAt ignored",
       "input": {
-        "raw": "{\"url\":\"u\",\"pairingId\":\"p\",\"pcSecret\":\"s\",\"qrSecretB64\":\"AAECAwQFBgcICQoLDA0ODw\",\"createdAt\":\"1\"}"
+        "raw": "{\"url\":\"u\",\"pairingId\":\"00112233445566778899aabbccddeeff\",\"pcSecret\":\"s\",\"qrSecretB64\":\"AAECAwQFBgcICQoLDA0ODw\",\"createdAt\":\"1\"}"
       },
       "expected": {
         "pending": {
           "url": "u",
-          "pairingId": "p",
+          "pairingId": "00112233445566778899aabbccddeeff",
           "pcSecret": "s",
           "qrSecretHex": "000102030405060708090a0b0c0d0e0f"
         }
@@ -228,16 +242,30 @@
     {
       "name": "parsePendingConfig completed is not pending",
       "input": {
-        "raw": "{\"url\":\"u\",\"pairingId\":\"p\",\"pcSecret\":\"s\",\"qrSecretB64\":\"AAECAwQFBgcICQoLDA0ODw\",\"e2eKeyB64\":\"JWpAzMPLtMczjV_iv7964vAh1GpxqZwNmpNfSOmm_iI\"}"
+        "raw": "{\"url\":\"u\",\"pairingId\":\"00112233445566778899aabbccddeeff\",\"pcSecret\":\"s\",\"qrSecretB64\":\"AAECAwQFBgcICQoLDA0ODw\",\"e2eKeyB64\":\"JWpAzMPLtMczjV_iv7964vAh1GpxqZwNmpNfSOmm_iI\"}"
       },
       "expected": {
         "pending": null
       }
     },
     {
+      "name": "parsePendingConfig non-hex pairingId (TS accepts; Rust refuses, plan 5.6 D15)",
+      "input": {
+        "raw": "{\"url\":\"u\",\"pairingId\":\"P\",\"pcSecret\":\"s\",\"qrSecretB64\":\"AAECAwQFBgcICQoLDA0ODw\"}"
+      },
+      "expected": {
+        "pending": {
+          "url": "u",
+          "pairingId": "P",
+          "pcSecret": "s",
+          "qrSecretHex": "000102030405060708090a0b0c0d0e0f"
+        }
+      }
+    },
+    {
       "name": "parsePendingConfig 15-byte qrSecret",
       "input": {
-        "raw": "{\"url\":\"u\",\"pairingId\":\"p\",\"pcSecret\":\"s\",\"qrSecretB64\":\"AAAAAAAAAAAAAAAAAAAA\"}"
+        "raw": "{\"url\":\"u\",\"pairingId\":\"00112233445566778899aabbccddeeff\",\"pcSecret\":\"s\",\"qrSecretB64\":\"AAAAAAAAAAAAAAAAAAAA\"}"
       },
       "expected": {
         "pending": null

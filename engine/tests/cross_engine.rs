@@ -48,7 +48,7 @@ fn build_request() -> Sent {
     let pair = EphemeralKeyPair::generate().unwrap();
     let config_text = completed_config_json(
         "https://relay.test",
-        &PairingId::new(PAIRING_ID),
+        &PairingId::parse(PAIRING_ID).unwrap(),
         &PcSecret::new("pc-secret"),
         &key,
         Some("Mac 修正"),

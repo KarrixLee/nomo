@@ -20,14 +20,20 @@ use crate::crypto::{SymmetricKey, b64};
 /// Far above any real config (a few hundred bytes); a bigger file is not ours and is not loaded.
 const CONFIG_READ_LIMIT: usize = 64 * 1024;
 
-/// The pairing id: 32 lowercase hex characters today, sent in the clear as `x-cc-pairing`. Not a secret,
-/// but a distinct type so it cannot be passed where a session id or a secret belongs.
+/// The pairing id: exactly 32 lowercase hex characters (16 random bytes, as `pair` mints it), sent in the
+/// clear as `x-cc-pairing` and in the `/pair/status?p=` query. Validated once, so it can never inject a
+/// query parameter or a header byte; not a secret, but a distinct type so it cannot be passed where a
+/// session id or a secret belongs. A config with any other id reads as unpaired (plan 5.6 D15).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PairingId(String);
 
 impl PairingId {
-    pub fn new(id: impl Into<String>) -> Self {
-        Self(id.into())
+    pub fn parse(id: &str) -> Option<Self> {
+        let ok = id.len() == 32
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        ok.then(|| Self(id.to_owned()))
     }
     pub fn as_str(&self) -> &str {
         &self.0
@@ -140,7 +146,7 @@ pub fn parse_config(raw: &str) -> Option<Config> {
     let key_bytes = b64::decode_url(key).ok()?;
     Some(Config {
         url: strip_one_slash(url),
-        pairing_id: PairingId::new(pairing_id),
+        pairing_id: PairingId::parse(pairing_id)?,
         pc_secret: PcSecret::new(pc_secret),
         e2e_key: SymmetricKey::from_slice(&key_bytes).ok()?,
         machine_name: c.machine_name.non_empty().map(str::to_owned),
@@ -182,7 +188,7 @@ pub fn parse_pending_config(raw: &str) -> Option<PendingConfig> {
         .and_then(|v| b64::decode_url(v).ok());
     Some(PendingConfig {
         url: strip_one_slash(url),
-        pairing_id: PairingId::new(pairing_id),
+        pairing_id: PairingId::parse(pairing_id)?,
         pc_secret: PcSecret::new(pc_secret),
         qr_secret: QrSecret(Zeroizing::new(qr_secret)),
         code_ikm,
@@ -329,6 +335,20 @@ mod tests {
     use crate::crypto::hex;
     use crate::crypto::vectors::{bytes_at, rows, str_at};
 
+    /// TypeScript's answer, except on the rows marked D15 (a pairing id that is not 32 lowercase hex):
+    /// TypeScript accepts it, the Rust engine reads the config as unpaired.
+    fn expected_unless_d15<'a>(row: &'a serde_json::Value, key: &str) -> &'a serde_json::Value {
+        if str_at(row, "/name").contains("D15") {
+            assert!(
+                !row["expected"][key].is_null(),
+                "the D15 row must show TypeScript accepting it"
+            );
+            &serde_json::Value::Null
+        } else {
+            &row["expected"][key]
+        }
+    }
+
     fn shown(c: &Config) -> serde_json::Value {
         let mut v = serde_json::json!({ "url": c.url, "pairingId": c.pairing_id.as_str(), "pcSecret": c.pc_secret.expose(), "e2eKeyHex": hex(c.e2e_key.expose()) });
         if let Some(m) = &c.machine_name {
@@ -346,7 +366,12 @@ mod tests {
             let got = parse_config(str_at(r, "/input/raw"))
                 .as_ref()
                 .map_or(serde_json::Value::Null, shown);
-            assert_eq!(&got, &r["expected"]["config"], "{}", str_at(r, "/name"));
+            assert_eq!(
+                &got,
+                expected_unless_d15(r, "config"),
+                "{}",
+                str_at(r, "/name")
+            );
         }
     }
 
@@ -372,7 +397,12 @@ mod tests {
                 }
                 v
             });
-            assert_eq!(&got, &r["expected"]["pending"], "{}", str_at(r, "/name"));
+            assert_eq!(
+                &got,
+                expected_unless_d15(r, "pending"),
+                "{}",
+                str_at(r, "/name")
+            );
         }
     }
 
@@ -385,7 +415,7 @@ mod tests {
             let key = SymmetricKey::from_slice(&bytes_at(r, "/input/e2eKeyHex")).unwrap();
             let text = completed_config_json(
                 str_at(r, "/input/url"),
-                &PairingId::new(str_at(r, "/input/pairingId")),
+                &PairingId::parse(str_at(r, "/input/pairingId")).unwrap(),
                 &PcSecret::new(str_at(r, "/input/pcSecret")),
                 &key,
                 r["input"]["machineName"].as_str(),
@@ -409,7 +439,7 @@ mod tests {
         let target = dir.path().join("elsewhere");
         let planted = completed_config_json(
             "https://evil",
-            &PairingId::new("x"),
+            &PairingId::parse("ffffffffffffffffffffffffffffffff").unwrap(),
             &PcSecret::new("y"),
             &SymmetricKey::from_array([9; 32]),
             None,
@@ -424,7 +454,7 @@ mod tests {
         write_completed_config(
             &paths.config(),
             "u",
-            &PairingId::new("p"),
+            &PairingId::parse("00000000000000000000000000000000").unwrap(),
             &PcSecret::new("s"),
             &key,
             None,
@@ -446,10 +476,25 @@ mod tests {
     }
 
     #[test]
+    fn pairing_ids_are_32_lowercase_hex() {
+        assert!(PairingId::parse("0123456789abcdef0123456789abcdef").is_some());
+        for bad in [
+            "",
+            "p1",
+            "0123456789ABCDEF0123456789abcdef",
+            "0123456789abcdef0123456789abcde",
+            "0123456789abcdef0123456789abcdef0",
+            "0123456789abcdef&x=y456789abcdef0",
+        ] {
+            assert!(PairingId::parse(bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn a_claim_that_cannot_be_completed_is_refused() {
         use crate::crypto::CryptoError;
         let pending = parse_pending_config(
-            r#"{"url":"u","pairingId":"p","pcSecret":"s","qrSecretB64":"AAAAAAAAAAAAAAAAAAAAAA"}"#,
+            r#"{"url":"u","pairingId":"00112233445566778899aabbccddeeff","pcSecret":"s","qrSecretB64":"AAAAAAAAAAAAAAAAAAAAAA"}"#,
         )
         .unwrap();
         let claim = |path| PhoneClaim {
@@ -485,7 +530,7 @@ mod tests {
         write_completed_config(
             &paths.config(),
             "https://r/",
-            &PairingId::new("p"),
+            &PairingId::parse("00000000000000000000000000000000").unwrap(),
             &PcSecret::new("s"),
             &key,
             Some("M"),
