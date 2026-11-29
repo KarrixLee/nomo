@@ -168,11 +168,18 @@ export function planOutbox(input: {
 
 export interface CourierDeps extends OutboxEnv {
   /** The current pairing, read before every batch (a re-pair or unpair takes effect at once). Defaults
-   *  to `<dir>/config.json`. */
-  loadConfig?: () => Promise<Config | null>;
-  /** The watchdog's shared long-timeout back-off clock (resendAllowed / noteResend), for held ends. */
+   *  to `<dir>/config.json`: a MISSING file is unpaired (every frame is deleted); a file that exists but
+   *  does not parse as a completed pairing (half-written, mid-pairing) is UNKNOWN — this scan sends and
+   *  deletes nothing, and the next one looks again. A custom loader's null means unpaired. */
+  loadConfig?: () => Promise<Config | null | "unknown">;
+  /** The watchdog's shared long-timeout back-off clock (resendAllowed / noteResend). A held end is
+   *  retried only when it allows; a RETRY's result is fed back, and so is every courier delivery (proof
+   *  the network is back). A frame's first failure is not a retry and does not raise the clock. */
   retryAllowed?: (now: number) => boolean;
   noteRetry?: (delivered: boolean, now: number) => void;
+  /** Least time between two attempts at the same held end (default HELD_RETRY_GAP_MS), so a failed end
+   *  never hot-loops while the shared clock is still open. */
+  heldRetryGapMs?: number;
   /** Upload budget; defaults to COURIER_POST_TIMEOUT_MS. */
   timeoutMs?: number;
   /** Watch the folder with fs.watch (default true). Off, only explicit scans read it. */
@@ -196,9 +203,17 @@ export interface Courier {
   dropAll(): Promise<void>;
   /** Test seam: resolves once no scan and no upload is running. */
   idle(): Promise<void>;
+  /** Before the watchdog exits: keep watching for `graceMs` (a hook that confirmed this helper just
+   *  before the pidfile went may still be writing), then read the folder and finish every upload.
+   *  Resolves with how many frame files are still left (a held end, or a frame that just arrived) —
+   *  the next helper drains those at start-up. */
+  drainForExit(graceMs: number): Promise<number>;
   /** Stop watching and scanning (uploads already on their way finish). Writes a final stats line. */
   stop(): void;
 }
+
+/** Default least gap between two attempts at one held end — the watchdog's sweep cadence. */
+export const HELD_RETRY_GAP_MS = 5000;
 
 interface Stats {
   seen: number;
@@ -225,9 +240,16 @@ function pct(xs: number[], p: number): number | undefined {
 export function createCourier(deps: CourierDeps = {}): Courier {
   const paths = outboxPaths(deps);
   const clock = deps.now ?? Date.now;
-  const loadConfig = deps.loadConfig ?? (async () => {
-    try { return parseConfig(await readFile(paths.config, "utf8")); } catch { return null; }
+  const loadConfig = deps.loadConfig ?? (async (): Promise<Config | null | "unknown"> => {
+    let raw: string;
+    try { raw = await readFile(paths.config, "utf8"); } catch (e) {
+      return (e as { code?: string } | null)?.code === "ENOENT" ? null : "unknown";
+    }
+    return parseConfig(raw) ?? "unknown";
   });
+  const heldRetryGapMs = deps.heldRetryGapMs ?? HELD_RETRY_GAP_MS;
+  /** When each held end (by its plain name) was last attempted by THIS courier. */
+  const heldAttemptAt = new Map<string, number>();
   const retryAllowed = deps.retryAllowed ?? (() => true);
   const noteRetry = deps.noteRetry ?? (() => {});
   const timeoutMs = deps.timeoutMs ?? COURIER_POST_TIMEOUT_MS;
@@ -279,6 +301,10 @@ export function createCourier(deps: CourierDeps = {}): Courier {
     try {
       names = await readdir(paths.outboxDir);
     } catch {
+      // Unreadable or gone: nothing here can be vouched for, so the courier owns nothing it is not
+      // actually sending — a stale `waiting` would keep the debt nets standing down forever.
+      waiting = new Map();
+      heldCount = 0;
       await mkdir(paths.outboxDir, { recursive: true, mode: 0o700 }).catch(() => {});
       ensureWatching();
       return;
@@ -310,9 +336,13 @@ export function createCourier(deps: CourierDeps = {}): Courier {
       }
       entries.push(entry);
     }
-    const config = await loadConfig();
+    const loaded = await loadConfig();
+    if (loaded === "unknown") return; // not "unpaired": delete nothing, send nothing, look again next scan
+    const config = loaded;
+    // A held end attempted less than the gap ago sits this round out (it still counts for pending()).
+    const plannable = entries.filter((e) => !e.held || now - (heldAttemptAt.get(e.name.replace(/\.held\.json$/, ".json")) ?? -Infinity) >= heldRetryGapMs);
     const plan = planOutbox({
-      entries, inFlight: [...inFlight.values()], pairingId: config?.pairingId ?? null, now, retryAllowed: retryAllowed(now),
+      entries: plannable, inFlight: [...inFlight.values()], pairingId: config?.pairingId ?? null, now, retryAllowed: retryAllowed(now),
     });
     for (const { entry, reason } of plan.drop) {
       await unlinkQuiet(entry.name);
@@ -320,15 +350,19 @@ export function createCourier(deps: CourierDeps = {}): Courier {
       if (reason === "merged") stats.merged++;
       else stats.dropped[reason] = (stats.dropped[reason] ?? 0) + 1;
       // A frame deleted unsent may leave the relay behind: hand it to the debt check, which only marks the
-      // session when its record still holds THIS frame's blob (so it never marks a newer state).
+      // session when its record still holds THIS frame's blob. Never for a merged (or superseded) frame:
+      // a newer frame of the session is on its way by definition, and when parallel hooks wrote the
+      // record out of ts order the record can still hold the OLDER blob — marking it would make the debt
+      // net re-send an older state as the newest.
       const f = entry.frame;
-      if (f && f.op !== "done" && f.op !== "end" && reason !== "unpaired") {
+      if (f && f.op !== "done" && f.op !== "end" && (reason === "expired" || reason === "pairing")) {
         await markUpdatePendingAt(paths.sessionsDir, f.sessionId, typeof f.body.blob === "string" ? f.body.blob : undefined);
       }
     }
     waiting = plan.waiting;
     const dropped = new Set(plan.drop.map((d) => d.entry.name));
     heldCount = entries.filter((e) => e.held && e.frame && !dropped.has(e.name)).length;
+    for (const key of [...heldAttemptAt.keys()]) if (!present.has(key.replace(/\.json$/, ".held.json")) && !present.has(key)) heldAttemptAt.delete(key);
     if (config && !stopped) for (const entry of plan.send) startSend(entry, config);
     maybeEmitStats(now);
   }
@@ -347,6 +381,10 @@ export function createCourier(deps: CourierDeps = {}): Courier {
         sessionId: frame.sessionId, op: frame.op, body: frame.body, agent: frame.agent, event: frame.event, version: frame.version,
       }, { timeoutMs, by: "courier", queuedMs }, deps);
       const delivered = result.outcome === "delivered" || result.outcome === "free";
+      // The shared back-off: a held end's attempt is a real retry (counted either way); any other
+      // delivery proves the network is back and clears it, as the debt nets' own deliveries do.
+      if (entry.held) noteRetry(delivered, clock());
+      else if (result.outcome === "delivered") noteRetry(true, clock());
       if (stats.waits.length < SAMPLE_CAP && !entry.held) stats.waits.push(queuedMs);
       if (stats.uploads.length < SAMPLE_CAP && result.outcome !== "free") stats.uploads.push(result.ms);
       if (delivered) stats.sent++; else stats.failed++;
@@ -354,14 +392,14 @@ export function createCourier(deps: CourierDeps = {}): Courier {
         await dropAll();
       } else if (frame.op === "end" && !delivered && result.retryable) {
         // The owner-approved exception: an end has no other net. Keep it (held) and retry on the shared
-        // back-off clock; planOutbox expires it an hour after the hook wrote it.
-        noteRetry(false, clock());
+        // back-off clock, at most once per heldRetryGapMs; planOutbox expires it an hour after the hook
+        // wrote it.
+        heldAttemptAt.set(entry.name.replace(/\.held\.json$/, ".json"), clock());
         if (!entry.held) {
           const heldName = entry.name.replace(/\.json$/, ".held.json");
           await rename(`${paths.outboxDir}/${entry.name}`, `${paths.outboxDir}/${heldName}`).catch(() => unlinkQuiet(entry.name));
         }
       } else {
-        if (entry.held && delivered) noteRetry(true, clock());
         await unlinkQuiet(entry.name);
       }
       cache.delete(entry.name);
@@ -372,8 +410,11 @@ export function createCourier(deps: CourierDeps = {}): Courier {
 
   async function readFallbacks(): Promise<Record<string, number>> {
     const counts: Record<string, number> = {};
+    // Rename first, then read: a hook appending between a read and an unlink would be lost; after the
+    // rename it simply starts a fresh file.
+    const taken = `${paths.fallbacks}.${process.pid}.reading`;
     let raw = "";
-    try { raw = await readFile(paths.fallbacks, "utf8"); await unlink(paths.fallbacks); } catch { return counts; }
+    try { await rename(paths.fallbacks, taken); raw = await readFile(taken, "utf8"); } catch { return counts; } finally { await unlink(taken).catch(() => {}); }
     for (const line of raw.split("\n")) {
       const reason = line.trim();
       if (reason.length > 0) counts[reason] = (counts[reason] ?? 0) + 1;
@@ -441,6 +482,12 @@ export function createCourier(deps: CourierDeps = {}): Courier {
       if ((waiting.get(sessionId) ?? 0) > 0) return true;
       for (const f of inFlight.values()) if (f.sessionId === sessionId) return true;
       return false;
+    },
+    async drainForExit(graceMs) {
+      await new Promise((r) => setTimeout(r, graceMs));
+      await scan();
+      await this.idle();
+      try { return (await readdir(paths.outboxDir)).filter((n) => parseOutboxName(n)).length; } catch { return 0; }
     },
     pending() {
       let n = inFlight.size + heldCount;

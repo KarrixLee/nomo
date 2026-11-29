@@ -2,7 +2,7 @@
 // against a temp outbox and a fake relay, and the watchdog's debt nets standing down while the courier
 // owns a session. Temp dirs only; no real relay, no real ~/.config/cc-status.
 
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
@@ -161,7 +161,7 @@ afterEach(async () => {
 
 interface Seen { body: Record<string, unknown>; headers: Record<string, string>; at: number }
 
-async function courierRig(opts: { watch?: boolean; retry?: { allowed: boolean } } = {}) {
+async function courierRig(opts: { watch?: boolean; retry?: { allowed: boolean }; heldRetryGapMs?: number } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "nomo-courier-"));
   dirs.push(dir);
   const paths = outboxPaths({ dir });
@@ -183,6 +183,7 @@ async function courierRig(opts: { watch?: boolean; retry?: { allowed: boolean } 
     trace: (e) => { traces.push(e as Record<string, unknown>); },
     retryAllowed: () => retry.allowed,
     noteRetry: (delivered) => { retries.push(delivered); },
+    heldRetryGapMs: opts.heldRetryGapMs ?? 0,
   });
   couriers.push(courier);
   let n = 0;
@@ -276,26 +277,50 @@ describe("the courier", () => {
   });
 
   test("a failed end is HELD and retried on the back-off clock; delivered → deleted", async () => {
-    const r = await courierRig({ retry: { allowed: false } });
+    const r = await courierRig({ retry: { allowed: false }, heldRetryGapMs: 50 });
     r.setAnswer(async () => { const e = new Error("t"); e.name = "TimeoutError"; throw e; });
     await r.put(frame("A", "end", 0, Date.now()));
     await r.courier.scan();
     await r.courier.idle();
     const [held] = await r.list();
     expect(held).toMatch(/\.held\.json$/);
-    expect(r.retries).toEqual([false]);
+    // #7: a first try is not a retry — the shared back-off (every session's resends) is not raised by it.
+    expect(r.retries).toEqual([]);
     expect(r.courier.owns("A")).toBe(false); // the session file is gone; the nets have nothing to defer
     expect(r.courier.pending()).toBe(1); // …but the watchdog must not idle-exit with it
     await r.courier.scan();
     await r.courier.idle();
     expect(r.seen).toHaveLength(1); // back-off says not yet
     r.retry.allowed = true;
-    r.setAnswer(async () => new Response("{}"));
-    await r.courier.scan();
+    await Bun.sleep(60); // past the per-end gap
+    await r.courier.scan(); // a real retry that fails DOES count
     await r.courier.idle();
     expect(r.seen).toHaveLength(2);
+    expect(r.retries).toEqual([false]);
+    r.setAnswer(async () => new Response("{}"));
+    await Bun.sleep(60);
+    await r.courier.scan();
+    await r.courier.idle();
+    expect(r.seen).toHaveLength(3);
     expect(r.retries).toEqual([false, true]);
     expect(await r.list()).toEqual([]);
+  });
+
+  test("#7 a held end is not retried again before the gap, and any courier success clears the back-off", async () => {
+    const r = await courierRig({ heldRetryGapMs: 60_000 });
+    r.setAnswer(async () => new Response("{}", { status: 503 }));
+    await r.put(frame("A", "end", 0, Date.now()));
+    await r.courier.scan();
+    await r.courier.idle();
+    await r.courier.scan(); // the scan the failure itself schedules, and one more: no hot loop
+    await r.courier.idle();
+    expect(r.seen).toHaveLength(1);
+    expect(r.courier.pending()).toBe(1);
+    r.setAnswer(async () => new Response("{}"));
+    await r.put(frame("B", "update", 1, Date.now()));
+    await r.courier.scan();
+    await r.courier.idle();
+    expect(r.retries).toEqual([true]); // B's delivery proves the network is back
   });
 
   test("a non-retryable end failure (e.g. 401) is not held", async () => {
@@ -427,5 +452,97 @@ describe("watchdog gating: correctPendingDone / correctPendingUpdate vs the cour
     owns = false;
     expect(await correctPendingUpdate(CONFIG, path, "S", record, Date.now(), deps)).toBe("corrected");
     expect(posts).toHaveLength(1);
+  });
+});
+
+describe("review fixes (courier)", () => {
+  test("#9 a merged-away frame is never marked owed (records can be written out of ts order)", async () => {
+    const r = await courierRig();
+    const t = Date.now();
+    const older = frame("A", "update", 0, t);
+    const newer = frame("A", "update", 0, t + 1);
+    // Parallel hooks: the NEWER hook wrote the record first, the older one last — the record holds `older`.
+    await r.writeRecord("A", { op: "update", lastEvent: "working", blob: older.body.blob as string });
+    const gate: (() => void)[] = [];
+    r.setAnswer(() => new Promise((resolve) => gate.push(() => resolve(new Response("{}")))));
+    await r.put(older);
+    await r.put(newer);
+    await r.courier.scan();
+    await Bun.sleep(20);
+    gate.splice(0).forEach((g) => g());
+    await r.courier.idle();
+    expect(r.seen.map((x) => x.body.ts)).toEqual([t + 1]);
+    expect((await r.readRecord("A")).updatePending).toBeUndefined();
+  });
+
+  test("#10a an unparsable config.json is not 'unpaired': nothing is deleted, and it is sent once readable", async () => {
+    const r = await courierRig();
+    const good = await readFile(r.paths.config, "utf8");
+    await writeFile(r.paths.config, "{half-written");
+    await r.put(frame("A", "update", 1, Date.now()));
+    await r.courier.scan();
+    await r.courier.idle();
+    expect(r.seen).toEqual([]);
+    expect(await r.list()).toHaveLength(1);
+    await writeFile(r.paths.config, good);
+    await r.courier.scan();
+    await r.courier.idle();
+    expect(r.seen).toHaveLength(1);
+  });
+
+  test("#10b a folder the courier can no longer read does not leave it owning sessions forever", async () => {
+    const r = await courierRig();
+    const gate: (() => void)[] = [];
+    r.setAnswer(() => new Promise((resolve) => gate.push(() => resolve(new Response("{}")))));
+    const t = Date.now();
+    await r.put(frame("A", "update", 1, t));
+    await r.put(frame("A", "done", 0, t + 1));
+    await r.courier.scan();
+    await Bun.sleep(20);
+    expect(r.courier.owns("A")).toBe(true);
+    await chmod(r.paths.outboxDir, 0o000);
+    try {
+      await r.courier.scan();
+      gate.splice(0).forEach((g) => g());
+      await r.courier.idle();
+      expect(r.courier.owns("A")).toBe(false);
+      expect(r.courier.pending()).toBe(0);
+    } finally {
+      await chmod(r.paths.outboxDir, 0o700);
+    }
+  });
+
+  test("#5 drainForExit: a frame written just before the exit is still delivered", async () => {
+    const r = await courierRig({ watch: true });
+    await r.courier.start();
+    const draining = r.courier.drainForExit(300);
+    await Bun.sleep(50);
+    await r.put(frame("A", "done", 0, Date.now()));
+    expect(await draining).toBe(0); // nothing left behind
+    expect(r.seen).toHaveLength(1);
+    expect(await r.list()).toEqual([]);
+  });
+
+  test("rule 5 with real timing: a second important frame does not start while the first is on its way", async () => {
+    const r = await courierRig({ watch: true });
+    const gate: (() => void)[] = [];
+    r.setAnswer(() => new Promise((resolve) => gate.push(() => resolve(new Response("{}")))));
+    await r.courier.start();
+    const t = Date.now();
+    await r.put(frame("A", "update", 1, t));
+    for (let i = 0; i < 100 && r.seen.length === 0; i++) await Bun.sleep(10);
+    await r.put(frame("A", "update", 1, t + 1));
+    await r.put(frame("A", "done", 0, t + 2));
+    await Bun.sleep(300); // plenty of fs.watch wake-ups
+    expect(r.seen.map((x) => x.body.ts)).toEqual([t]);
+    gate.shift()!();
+    for (let i = 0; i < 100 && r.seen.length < 2; i++) await Bun.sleep(10);
+    await Bun.sleep(100);
+    expect(r.seen.map((x) => x.body.ts)).toEqual([t, t + 1]);
+    gate.shift()!();
+    for (let i = 0; i < 100 && r.seen.length < 3; i++) await Bun.sleep(10);
+    gate.shift()!();
+    await r.courier.idle();
+    expect(r.seen.map((x) => x.body.ts)).toEqual([t, t + 1, t + 2]);
   });
 });
