@@ -35,7 +35,9 @@ function bareBin(sb: Sandbox): void {
 export interface PtyResult { exitCode: number | null; out: string; run: RunResult }
 /** A pty step: wait until `want` appears (exact text; "" = no wait), then send `keys`. `keys` may also be
  *  "@sleep <ms>", "@kill <SIG>" (to the installer), "@cols <n>" (resize: the kernel sends SIGWINCH),
- *  "@stty" (print `<<stty:…>>` with the terminal's current settings), or "" (send nothing). */
+ *  "@stty" (print `<<stty:…>>` with the terminal's current settings), or "" (send nothing).
+ *  Keep `want` short and ASCII where you can: macOS expect 5.45 dies (SIGBUS) on some long -exact patterns
+ *  holding multi-byte characters (the picker's whole hint line is one). */
 export type PtyStep = [want: string, keys: string];
 
 // expect(1) holds the pty: argv = timeout rows cols nsteps want1 keys1 … -- cmd…
