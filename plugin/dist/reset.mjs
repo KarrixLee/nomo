@@ -8,8 +8,8 @@ import { basename as basename2 } from "node:path";
 
 // src/core/activity.ts
 import { createHash as createHash2, randomUUID } from "node:crypto";
-import { copyFileSync, createReadStream, existsSync as existsSync2, mkdtempSync, rmSync } from "node:fs";
-import { readdir as readdir3, readFile as readFile2, stat as stat3 } from "node:fs/promises";
+import { copyFileSync, createReadStream, existsSync as existsSync2, mkdtempSync, readdirSync, readFileSync as readFileSync2, rmSync } from "node:fs";
+import { readdir as readdir3, readFile as readFile2, realpath, stat as stat3 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname as dirname2, join as join2 } from "node:path";
 import * as zlib from "node:zlib";
@@ -1450,25 +1450,44 @@ async function loadMachineId(path) {
   await atomicWrite(path, mid, 384);
   return mid;
 }
-var emptyState = () => ({ lastUpload: 0, lastHash: "", lastPairing: "", lastVersion: "", rows: new Map });
+var macZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+var emptyState = () => ({ lastUpload: 0, lastHash: "", lastPairing: "", lastVersion: "", tz: macZone(), rows: new Map });
 var h12 = (s) => createHash2("sha1").update(s).digest("base64").slice(0, 12);
-var pad = (n) => String(n).padStart(2, "0");
-function localDate(ts) {
-  const d = new Date(ts);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+var fmts = new Map;
+var zoneCache = new Map;
+function zoned(ts, tz) {
+  const q = Math.floor(ts / 900000) * 900000;
+  const key = `${tz}|${q}`;
+  let hit = zoneCache.get(key);
+  if (!hit) {
+    let f = fmts.get(tz);
+    if (!f)
+      fmts.set(tz, f = new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }));
+    const p = {};
+    for (const x of f.formatToParts(q))
+      p[x.type] = x.value;
+    hit = [`${p.year}-${p.month}-${p.day}`, Number(p.hour) * 60 + Number(p.minute)];
+    if (zoneCache.size > 50000)
+      zoneCache.clear();
+    zoneCache.set(key, hit);
+  }
+  return [hit[0], hit[1] + Math.floor((ts - q) / 60000)];
 }
+function localDate(ts, tz = macZone()) {
+  return zoned(ts, tz)[0];
+}
+var addDays = (d, step) => new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10) + step)).toISOString().slice(0, 10);
 function addEvent(state, ev) {
   if (!Number.isFinite(ev.ts) || Number.isNaN(new Date(ev.ts).getTime()))
     return false;
-  const t = new Date(ev.ts);
-  const d = localDate(ev.ts);
+  const [d, minute] = zoned(ev.ts, state.tz);
   const id = h12(ev.id);
   const key = `${d}|${ev.agent}`;
   let row = state.rows.get(key);
   if (row?.k?.has(id))
     return grow(row, id, ev);
   for (const step of [-1, 1]) {
-    const nb = state.rows.get(`${localDate(new Date(t.getFullYear(), t.getMonth(), t.getDate() + step, 12).getTime())}|${ev.agent}`);
+    const nb = state.rows.get(`${addDays(d, step)}|${ev.agent}`);
     if (nb?.k?.has(id))
       return grow(nb, id, ev);
   }
@@ -1497,7 +1516,7 @@ function addEvent(state, ev) {
     if (ev.tokens.r)
       m.r = (m.r ?? 0) + ev.tokens.r;
   }
-  const slot = t.getHours() * 12 + Math.floor(t.getMinutes() / 5);
+  const slot = Math.floor(minute / 5);
   row.bits[slot >> 3] |= 128 >> (slot & 7);
   return true;
 }
@@ -1518,8 +1537,8 @@ function grow(row, id, ev) {
   return true;
 }
 function freeze(state, now) {
-  const hot = localDate(now - HOT_DAYS * 86400000);
-  const keep = localDate(now - MAX_DAYS * 86400000);
+  const hot = localDate(now - HOT_DAYS * 86400000, state.tz);
+  const keep = localDate(now - MAX_DAYS * 86400000, state.tz);
   for (const [key, row] of state.rows) {
     if (row.d < keep)
       state.rows.delete(key);
@@ -1540,7 +1559,7 @@ function serializeState(state) {
     u: r.u,
     ...r.k ? { k: [...r.k], ss: [...r.ss], ko: r.ko ?? {} } : {}
   }));
-  return JSON.stringify({ v: 1, lastUpload: state.lastUpload, lastHash: state.lastHash, lastPairing: state.lastPairing, lastVersion: state.lastVersion, days });
+  return JSON.stringify({ v: 1, lastUpload: state.lastUpload, lastHash: state.lastHash, lastPairing: state.lastPairing, lastVersion: state.lastVersion, tz: state.tz, days });
 }
 function parseState(text) {
   const st = emptyState();
@@ -1550,6 +1569,11 @@ function parseState(text) {
     st.lastHash = typeof o.lastHash === "string" ? o.lastHash : "";
     st.lastPairing = typeof o.lastPairing === "string" ? o.lastPairing : "";
     st.lastVersion = typeof o.lastVersion === "string" ? o.lastVersion : "";
+    if (typeof o.tz === "string")
+      try {
+        zoned(0, o.tz);
+        st.tz = o.tz;
+      } catch {}
     for (const r of o.days ?? []) {
       const bits = new Uint8Array(36);
       bits.set(Buffer.from(String(r.b ?? ""), "base64").subarray(0, 36));
@@ -1579,7 +1603,7 @@ function buildPayload(state, now, mid) {
   }));
   while (days.length > 1 && JSON.stringify(days).length > MAX_PAYLOAD_CHARS)
     days.shift();
-  return { v: 1, gen: now, tz: Intl.DateTimeFormat().resolvedOptions().timeZone, days, ...mid ? { mid } : {} };
+  return { v: 1, gen: now, tz: state.tz, days, ...mid ? { mid } : {} };
 }
 var num2 = (x) => typeof x === "number" && Number.isFinite(x) && x > 0 ? x : 0;
 var NON_PROMPT = ["<task-notification>", "<bash-stdout>", "<bash-stderr>", "<local-command-stdout>", "<local-command-stderr>", "<local-command-caveat>"];
@@ -1631,7 +1655,11 @@ function parseClaudeLine(line) {
     return null;
   return { ts, agent: "claude", sessionId: sid, kind: "turn", id: `cc:u:${o.uuid ?? `${sid}:${o.timestamp}`}` };
 }
-function parseCodexLine(line, st) {
+var codexTokenKey = (info) => {
+  const l = info?.last_token_usage ?? {};
+  return `${info?.total_token_usage?.total_tokens}|${l.input_tokens}|${l.cached_input_tokens}|${l.output_tokens}`;
+};
+function parseCodexLine(line, st, forkKeys = () => null) {
   if (!line.includes('"session_meta"') && !line.includes('"turn_context"') && !line.includes('"task_started"') && !line.includes('"token_count"'))
     return null;
   let o;
@@ -1644,6 +1672,10 @@ function parseCodexLine(line, st) {
   if (!p || typeof p !== "object")
     return null;
   if (o.type === "session_meta") {
+    if (typeof p.forked_from_id === "string" && p.forked_from_id && !st.fork) {
+      st.fork = p.forked_from_id;
+      st.skip = 1;
+    }
     const src = p.source;
     if (src && typeof src === "object" && src.subagent) {
       st.sub = 1;
@@ -1672,6 +1704,12 @@ function parseCodexLine(line, st) {
     const total = p.info?.total_token_usage?.total_tokens;
     if (!last || typeof total !== "number")
       return null;
+    if (st.skip) {
+      const keys = st.fork ? forkKeys(st.fork) : null;
+      if (keys && (keys.has(codexTokenKey(p.info)) || num2(last.input_tokens) + num2(last.output_tokens) === 0))
+        return null;
+      delete st.skip;
+    }
     const cached = num2(last.cached_input_tokens);
     const r = num2(last.reasoning_output_tokens);
     return {
@@ -1789,36 +1827,88 @@ async function openReadOnly(path) {
     return null;
   }
 }
+function claudeRoots(env = process.env) {
+  const home = env.HOME;
+  const dirs = [`${home}/.claude`, `${home}/.config/claude`, ...(env.CLAUDE_CONFIG_DIR ?? "").split(",").map((d) => d.trim()).filter(Boolean)].map((d) => `${d.replace(/\/+$/, "")}/projects`);
+  const agentMode = `${home}/Library/Application Support/Claude/local-agent-mode-sessions`;
+  try {
+    for (const n of readdirSync(agentMode, { recursive: true }))
+      if (n.endsWith(".claude/projects"))
+        dirs.push(`${agentMode}/${n}`);
+  } catch {}
+  return [...new Set(dirs)].filter((d) => existsSync2(d));
+}
 var defaultRoots = () => ({
-  claude: `${process.env.HOME}/.claude/projects`,
+  claude: claudeRoots(),
   codex: codexHome(),
   opencode: `${process.env.XDG_DATA_HOME || `${process.env.HOME}/.local/share`}/opencode/opencode.db`,
   devin: `${process.env.XDG_DATA_HOME || `${process.env.HOME}/.local/share`}/devin/cli/sessions.db`,
   antigravity: `${process.env.HOME}/.gemini`
 });
-async function readClaude(root, cursor, sink, progress, seen) {
-  for (const f of await listFiles(root, (n) => n.endsWith(".jsonl"))) {
-    seen.add(f);
-    try {
-      await progress(await scanFile(f, cursor, (line) => {
-        const ev = parseClaudeLine(line);
-        if (ev)
-          sink(ev);
-      }));
-    } catch {}
+async function readClaude(roots, cursor, sink, progress, seen) {
+  const real = new Set;
+  for (const root of roots) {
+    for (const f of await listFiles(root, (n) => n.endsWith(".jsonl"))) {
+      try {
+        const rp = await realpath(f);
+        if (real.has(rp))
+          continue;
+        real.add(rp);
+        seen.add(f);
+        await progress(await scanFile(f, cursor, (line) => {
+          const ev = parseClaudeLine(line);
+          if (ev)
+            sink(ev);
+        }));
+      } catch {}
+    }
   }
 }
 var UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl(\.zst)?$/;
 async function readCodex(home, cursor, sink, progress, seen, sinceMs, days) {
   const readable = (n) => /rollout-.*\.jsonl$/.test(n) || hasZstd && /rollout-.*\.jsonl\.zst$/.test(n);
   const files = [...await listFiles(`${home}/sessions`, readable), ...await listFiles(`${home}/archived_sessions`, readable)];
+  const byId = new Map;
+  for (const f of files) {
+    const id = f.match(UUID_RE)?.[1];
+    if (id)
+      byId.set(id, f);
+  }
+  const parents = new Map;
+  const forkKeys = (id) => {
+    if (!parents.has(id)) {
+      let keys = null;
+      const f = byId.get(id);
+      try {
+        if (f) {
+          const raw = readFileSync2(f);
+          const text = f.endsWith(".zst") ? zlib.zstdDecompressSync(raw).toString("utf8") : raw.toString("utf8");
+          keys = new Set;
+          for (const line of text.split(`
+`)) {
+            if (!line.includes('"token_count"'))
+              continue;
+            try {
+              const o = JSON.parse(line);
+              if (o?.payload?.type === "token_count" && o.payload.info)
+                keys.add(codexTokenKey(o.payload.info));
+            } catch {}
+          }
+        }
+      } catch {
+        keys = null;
+      }
+      parents.set(id, keys);
+    }
+    return parents.get(id);
+  };
   for (const f of files) {
     seen.add(f);
     const sid = f.match(UUID_RE)?.[1] ?? f;
     try {
       await progress(await scanFile(f, cursor, (line, e) => {
         e.cx ??= { sid };
-        const ev = parseCodexLine(line, e.cx);
+        const ev = parseCodexLine(line, e.cx, forkKeys);
         if (ev)
           sink(ev);
       }));
@@ -1878,8 +1968,7 @@ async function readOpenCode(dbPath, sink, sinceMs) {
   const db = await openReadOnly(dbPath);
   if (!db)
     return;
-  try {
-    const rows = db.all("select m.id, m.session_id, m.time_created, m.data, s.parent_id from message m left join session s on s.id = m.session_id where m.time_created >= ?", sinceMs);
+  const fold = (rows, v2) => {
     for (const r of rows) {
       let o;
       try {
@@ -1887,23 +1976,33 @@ async function readOpenCode(dbPath, sink, sinceMs) {
       } catch {
         continue;
       }
+      const role = v2 ? r.type : o?.role;
       const sessionId = r.parent_id ?? r.session_id;
       const ts = Number(r.time_created);
-      if (o?.role === "user" && !r.parent_id)
+      if (role === "user" && !r.parent_id)
         sink({ ts, agent: "opencode", sessionId, kind: "turn", id: `oc:${r.id}` });
-      else if (o?.role === "assistant" && o.time?.completed && o.tokens) {
+      else if (role === "assistant" && o?.time?.completed && o.tokens) {
         const k = o.tokens;
+        const model = v2 ? o.model?.id : o.modelID;
         sink({
           ts,
           agent: "opencode",
           sessionId,
           kind: "assistant",
           id: `oc:${r.id}`,
-          model: typeof o.modelID === "string" ? o.modelID : undefined,
+          model: typeof model === "string" ? model : undefined,
           tokens: { i: num2(k.input), o: num2(k.output), cw: num2(k.cache?.write), cr: num2(k.cache?.read), ...num2(k.reasoning) ? { r: num2(k.reasoning) } : {} }
         });
       }
     }
+  };
+  try {
+    try {
+      fold(db.all("select m.id, m.session_id, m.time_created, m.data, s.parent_id from message m left join session s on s.id = m.session_id where m.time_created >= ?", sinceMs), false);
+    } catch {}
+    try {
+      fold(db.all("select m.id, m.session_id, m.time_created, m.type, m.data, s.parent_id from session_message m left join session_v2 s on s.id = m.session_id where m.time_created >= ? and m.type in ('user', 'assistant')", sinceMs), true);
+    } catch {}
   } finally {
     db.close();
   }
@@ -2039,12 +2138,12 @@ function startActivityLoop(load = loadConfig, cycle = runActivityCycle) {
 }
 
 // src/core/terminal-command.ts
-import { readFileSync as readFileSync2 } from "node:fs";
+import { readFileSync as readFileSync3 } from "node:fs";
 var SHORT_COMMAND_PATH = `${CC_DIR}/short-command`;
 function terminalCommand(cmd, recordPath = SHORT_COMMAND_PATH) {
   let rec = "";
   try {
-    rec = readFileSync2(recordPath, "utf8").trim();
+    rec = readFileSync3(recordPath, "utf8").trim();
   } catch {}
   if (rec === "1")
     return `nomo ${cmd}`;

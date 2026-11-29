@@ -49,7 +49,7 @@ function makeDb(app: string, uuid: string, steps: [number, number, Uint8Array | 
 }
 
 const U1 = "11111111-1111-4111-8111-111111111111";
-const roots = () => ({ claude: join(dir, "none"), codex: join(dir, "none"), opencode: join(dir, "none.db"), antigravity: dir });
+const roots = () => ({ claude: [join(dir, "none")], codex: join(dir, "none"), opencode: join(dir, "none.db"), antigravity: dir });
 const NOW = Date.parse("2026-11-20T00:00:00Z");
 const day = (st: State, d: string) => buildPayload(st, NOW).days.find((x) => x.d === d && x.a === "antigravity");
 
