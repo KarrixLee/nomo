@@ -191,3 +191,27 @@ spec("BS-HD-58", "an answer delivered over the LAN reaches the app-server withou
   expect(reply).toEqual({ id: 7, result: { answers: { q1: { answers: ["Slow"] } } } });
   expect(deliveredAt - t0).toBeLessThan(1_500);
 });
+
+spec("BS-HD-64", "a cut Codex question says so, and its uncut set is parked sealed and bound to the thread and hold, and teed for the LAN", { timeoutMs: 45_000 }, async (sb) => {
+  const marker = "SUNFLOWER-7f3a9c";
+  const long = `How much? ${"Context. ".repeat(40)}${marker}`;
+  const { app } = await bridgeUp(sb);
+  app.send(userInput(7, [question({ question: long })]));
+
+  const post = await sb.relay.waitFor("POST /v1/cc/decision");
+  const card = await sb.phone.open(post.json.blob);
+  expect(card.permissionQuestionsTruncated).toBe(true);
+  expect(Object.keys(card).at(-1)).toBe("permissionQuestionsTruncated");
+  const full = await sb.relay.waitFor("POST /v1/cc/full");
+  expect(Object.keys(full.json)).toEqual(["v", "sessionId", "what", "blob"]);
+  expect(full.json).toMatchObject({ v: 2, sessionId: T, what: "permission-questions" });
+  const sealed = await sb.phone.open(full.json.blob);
+  expect(sealed).toEqual({ sessionId: T, what: "permission-questions", requestId: post.json.requestId, content: expect.any(String), complete: true });
+  expect(JSON.parse(sealed.content)[0].q).toBe(long);
+  expect(sb.file(`sessions/${T}.json`).json()).toMatchObject({ permissionQuestionsFull: sealed.content, permissionFullRequestId: post.json.requestId });
+
+  await answerFrom(sb, post.json.requestId, { decision: "answer", answers: ["Fast"] });
+  await app.waitFor("the answer", (m) => m.id === 7 && "result" in m);
+  expect(sb.relay.find("POST /v1/cc/full")).toHaveLength(1);
+  for (const r of sb.relay.requests) expect([r.path, JSON.stringify(r.query), JSON.stringify(r.headers), r.text].join("\n")).not.toContain(marker);
+});

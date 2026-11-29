@@ -199,3 +199,28 @@ spec("BS-HD-29", "an unknown verb keeps polling, but the same answered record th
   expect(later.stdout).toBe(claudeLine(ALLOW));
   expect(n).toBe(7);
 });
+
+spec("BS-HD-63", "an answer to a cut question card is keyed by the ORIGINAL question text with the ORIGINAL label", async (sb) => {
+  const marker = "SUNFLOWER-7f3a9c";
+  const questions = [
+    {
+      question: `Which rollout should I use? ${"Context. ".repeat(40)}It ends with ${marker}.`, header: "Rollout", multiSelect: false,
+      options: [{ label: `Canary ${"qualifier ".repeat(8)}${marker}`, description: `Ship slowly ${"widen ".repeat(150)}${marker}` }, { label: "Big bang", description: "All at once." }],
+    },
+    { question: "Which targets? 東京 🚀", header: "Targets", multiSelect: true, options: [{ label: "iOS", description: "" }, { label: "macOS", description: "desktop" }] },
+  ];
+  const expected = claudeLine({ behavior: "allow", updatedInput: {
+    questions, answers: { [questions[0]!.question]: questions[0]!.options[0]!.label, [questions[1]!.question]: "iOS, macOS" },
+  } });
+
+  // The full label, as pulled from the parked copy.
+  const pulled = await answered(sb, ask(sb, questions), { decision: "answer", answers: [questions[0]!.options[0]!.label, "iOS, macOS"] });
+  expect(pulled.stdout).toBe(expected);
+  // The capped label, as the card shows it.
+  const card = await sb.phone.open(pulled.post.blob);
+  expect(card.permissionQuestionsTruncated).toBe(true);
+  const capped = card.permissionQuestions[0].o[0];
+  expect(capped).not.toBe(questions[0]!.options[0]!.label);
+  const shown = await answered(sb, ask(sb, questions), { decision: "answer", answers: [capped, "iOS, macOS"] });
+  expect(shown.stdout).toBe(expected);
+});

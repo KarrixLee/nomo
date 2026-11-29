@@ -20,7 +20,9 @@ import { join } from "node:path";
 import { decryptBlob, encryptBlobWithIVForVectors } from "../src/core/crypto";
 import { buildEnvelope, planOp } from "../src/core/hook";
 import { markDoneDeliveredAt, markUpdatePendingAt } from "../src/core/outbox";
-import { stampPermissionDetailFullAt } from "../src/core/shared";
+import { openFullText, stampPermissionDetailFullAt } from "../src/core/shared";
+import type { FullTextKind } from "../src/core/shared";
+import fullTextVectors from "../src/core/full-text-vectors.json";
 
 const DIR = join(import.meta.dir, "vectors");
 const KEY_HEX = "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22"; // the `lan` vector's e2eKey
@@ -136,6 +138,20 @@ const FAMILIES: Record<string, Family> = {
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
+    },
+  },
+
+  "full-text-open": {
+    source: "src/core/full-text-vectors.json (frozen NOM-239 contract the iOS app shares), checked against src/core/shared.ts openFullText",
+    note: "Open a parked full text: blob = std base64 of iv12‖AES-256-GCM(JSON {sessionId, what, requestId?, content, complete})‖tag16 under keyB64. Accept ONLY when sessionId, what and requestId equal the ask (requestId absent on both sides for plan, required and equal for permission-detail / permission-questions; requestId:null is not absent), and content is a non-blank string. complete is true only for the JSON boolean true. expected null = reject. The rows are copied from the frozen file (sealed with random IVs, so never re-sealed); the generator only proves TypeScript opens each one exactly as recorded.",
+    rows: async () => {
+      const keyB64 = fullTextVectors.e2eKeyB64;
+      const key = new Uint8Array(Buffer.from(keyB64, "base64"));
+      return Promise.all(fullTextVectors.cases.map(async (v) => {
+        const got = await openFullText(key, v.blob, { sessionId: v.ask.sessionId, what: v.ask.what as FullTextKind, requestId: v.ask.requestId ?? undefined });
+        if (JSON.stringify(got) !== JSON.stringify(v.expect)) throw new Error(`full-text-open ${v.name}: TypeScript opened ${JSON.stringify(got)}, the vector says ${JSON.stringify(v.expect)}`);
+        return { name: v.name, input: { keyB64, blob: v.blob, ask: v.ask }, expected: v.expect };
+      }));
     },
   },
 

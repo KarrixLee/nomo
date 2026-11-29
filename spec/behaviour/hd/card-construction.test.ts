@@ -188,3 +188,67 @@ spec("BS-HD-44", "permissionGrant says what Always-allow grants, for Claude only
   const question = { questions: [{ question: "Which?", header: "Pick", multiSelect: false, options: [{ label: "A", description: "" }, { label: "B", description: "" }] }] };
   expect((await card(sb, bashInput(sb, { tool_name: "AskUserQuestion", tool_input: question }))).blob).not.toHaveProperty("permissionGrant");
 });
+
+/** Appears ONLY past every wire cap, so any plaintext leak of the long text carries it. */
+const MARKER = "SUNFLOWER-7f3a9c";
+/** Every capped field hides MARKER past its cap: question > 240, label > 60, description and preview > 600. */
+const LONG_QUESTIONS = [
+  {
+    question: `Which rollout should I use? ${"Context. ".repeat(40)}It ends with ${MARKER}.`,
+    header: "Rollout",
+    options: [
+      { label: `Canary ${"qualifier ".repeat(8)}${MARKER}`, description: `Ship slowly ${"widen ".repeat(150)}${MARKER}` },
+      { label: "Big bang", description: "All at once.", preview: `\`\`\`ts\n${"x".repeat(700)}${MARKER}\n\`\`\`` },
+    ],
+  },
+  { question: "Which targets? 東京 🚀", header: "Targets", multiSelect: true, options: [{ label: "iOS" }, { label: "macOS", description: "desktop" }] },
+];
+
+spec("BS-HD-62", "a cut question card says so, and the uncut set is parked sealed and bound to its hold; never in plaintext, never on free", async (sb) => {
+  const ask = (id: string, questions: unknown[]) => bashInput(sb, { session_id: id, tool_name: "AskUserQuestion", tool_input: { questions } });
+  const parked = () => sb.relay.find("POST /v1/cc/full");
+  established(sb);
+
+  const { post, blob } = await card(sb, ask("s1", LONG_QUESTIONS));
+  expect(blob.permissionQuestionsTruncated).toBe(true);
+  expect(Object.keys(blob).at(-1)).toBe("permissionQuestionsTruncated");
+  expect(post.json.blob.length).toBeLessThanOrEqual(3072);
+  expect(JSON.stringify(blob.permissionQuestions)).not.toContain(MARKER);
+
+  const [full, ...more] = parked();
+  expect(more).toEqual([]);
+  expect(Object.keys(full!.json)).toEqual(["v", "sessionId", "what", "blob"]);
+  expect(full!.json).toMatchObject({ v: 2, sessionId: "s1", what: "permission-questions" });
+  const sealed = await sb.phone.open(full!.json.blob);
+  expect(sealed).toEqual({ sessionId: "s1", what: "permission-questions", requestId: post.json.requestId, content: expect.any(String), complete: true });
+  const uncut = JSON.parse(sealed.content);
+  const [q0, q1] = LONG_QUESTIONS;
+  expect(uncut).toEqual([
+    { q: q0!.question, h: "Rollout", o: q0!.options.map((o) => o.label), d: q0!.options.map((o) => o.description), p: [null, (q0!.options[1] as { preview?: string }).preview] },
+    { q: "Which targets? 東京 🚀", h: "Targets", m: true, o: ["iOS", "macOS"], d: ["", "desktop"] },
+  ]);
+  expect(uncut).toHaveLength(blob.permissionQuestions.length);
+  expect(Object.keys(uncut[0])).toEqual(Object.keys(blob.permissionQuestions[0]));
+  for (const r of sb.relay.requests) expect([r.path, JSON.stringify(r.query), JSON.stringify(r.headers), r.text].join("\n")).not.toContain(MARKER);
+  // The LAN tee: the same text on the record, naming the same hold.
+  expect(sb.file("sessions/s1.json").json()).toMatchObject({ permissionQuestionsFull: sealed.content, permissionFullRequestId: post.json.requestId });
+
+  // A card that rode whole: no marker, nothing parked.
+  established(sb, "s2");
+  const short = await card(sb, ask("s2", [{ question: "Ship it?", header: "Ship", options: [{ label: "Yes" }, { label: "No" }] }]));
+  expect(short.blob).not.toHaveProperty("permissionQuestionsTruncated");
+  expect(parked()).toHaveLength(1);
+
+  // Past the 262 144-character plaintext cap: the marker stays, nothing is parked (cut JSON is unreadable).
+  established(sb, "s3");
+  const huge = await card(sb, ask("s3", [{ question: "Pick", header: "Pick", options: [{ label: "A", description: "d".repeat(262_144) }, { label: "B" }] }]));
+  expect(huge.blob.permissionQuestionsTruncated).toBe(true);
+  expect(parked()).toHaveLength(1);
+
+  // A free pairing: the relay hears nothing at all.
+  sb.write("free-mode", String(Date.now() - 1000));
+  const before = sb.relay.requests.length;
+  const r = await sb.run("cc-permission", { stdin: ask("s4", LONG_QUESTIONS), env: { NOMO_HOLD_POLL_MS: "100" } });
+  expect([r.exitCode, r.stdout]).toEqual([0, ""]);
+  expect(sb.relay.requests.slice(before)).toEqual([]);
+});
