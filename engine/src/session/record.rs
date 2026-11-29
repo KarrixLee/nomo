@@ -118,16 +118,23 @@ impl Record {
     pub fn pid(&self) -> Option<Pid> {
         self.number("pid").and_then(Pid::from_f64)
     }
-    /// The write time, epoch ms (`typeof record.ts === "number"`).
-    pub fn ts(&self) -> Option<f64> {
-        self.number("ts")
+    /// The write time (`typeof record.ts === "number"`).
+    pub fn ts(&self) -> Option<UnixMillis> {
+        self.number("ts").and_then(UnixMillis::from_js)
     }
     pub fn op(&self) -> Option<Op> {
         self.text("op").and_then(Op::parse)
     }
-    /// `record.prio` as stored (0 or 1 from any writer; a number, compared like TypeScript does).
-    pub fn prio(&self) -> Option<f64> {
-        self.number("prio")
+    /// `record.prio`: `None` for anything but the two wire values (TypeScript compares `=== 1`).
+    pub fn prio(&self) -> Option<Prio> {
+        match self
+            .number("prio")
+            .and_then(crate::base::jsstr::js_exact_integer)
+        {
+            Some(1) => Some(Prio::High),
+            Some(0) => Some(Prio::Normal),
+            _ => None,
+        }
     }
     pub fn blob(&self) -> Option<&str> {
         self.text("blob")
@@ -156,14 +163,15 @@ impl Record {
     pub fn plugin_version(&self) -> Option<&str> {
         self.text("pluginVersion")
     }
-    pub fn last_env_ts(&self) -> Option<f64> {
-        self.number("lastEnvTs")
+    pub fn last_env_ts(&self) -> Option<UnixMillis> {
+        self.number("lastEnvTs").and_then(UnixMillis::from_js)
     }
-    pub fn session_started_at(&self) -> Option<f64> {
+    pub fn session_started_at(&self) -> Option<UnixMillis> {
         self.number("sessionStartedAt")
+            .and_then(UnixMillis::from_js)
     }
-    pub fn turn_started_at(&self) -> Option<f64> {
-        self.number("turnStartedAt")
+    pub fn turn_started_at(&self) -> Option<UnixSeconds> {
+        self.number("turnStartedAt").and_then(UnixSeconds::from_js)
     }
     pub fn sent_done(&self) -> bool {
         self.is_true("sentDone")
@@ -239,7 +247,7 @@ pub struct Track<'a> {
     pub agent: Agent,
     /// The version of the integration writing the record (normally this build's).
     pub plugin_version: &'a str,
-    pub session_started_at: Option<f64>,
+    pub session_started_at: Option<UnixMillis>,
     pub turn_started_at: Option<UnixSeconds>,
     pub turn_id: Option<&'a str>,
     /// The last non-empty title (callers thread `title ?? record.title`).
@@ -257,16 +265,11 @@ pub struct Track<'a> {
     /// "Opened, no prompt yet": only a `SessionStart` passes true.
     pub awaiting_prompt: bool,
     /// The `ts` of the envelope this record goes with: the next hook's stamp must exceed it.
-    pub last_env_ts: Option<f64>,
+    pub last_env_ts: Option<UnixMillis>,
 }
 
 fn non_empty(s: Option<&str>) -> Option<&str> {
     s.filter(|v| !v.is_empty())
-}
-
-/// A JSON number for a TypeScript number field: integral values print without `.0`, others as JS does.
-fn number(n: f64) -> Option<serde_json::Value> {
-    serde_json::Number::from_f64(n).map(serde_json::Value::Number)
 }
 
 impl Track<'_> {
@@ -318,8 +321,8 @@ impl Track<'_> {
             put("agent", a.into());
         }
         put("pluginVersion", self.plugin_version.into());
-        if let Some(v) = self.session_started_at.and_then(number) {
-            put("sessionStartedAt", v);
+        if let Some(v) = self.session_started_at {
+            put("sessionStartedAt", v.0.into());
         }
         if let Some(t) = self.turn_started_at {
             put("turnStartedAt", t.0.into());
@@ -365,8 +368,8 @@ impl Track<'_> {
         if self.awaiting_prompt {
             put("awaitingPrompt", true.into());
         }
-        if let Some(v) = self.last_env_ts.and_then(number) {
-            put("lastEnvTs", v);
+        if let Some(v) = self.last_env_ts {
+            put("lastEnvTs", v.0.into());
         }
         Ok(Record { obj })
     }
@@ -504,14 +507,14 @@ pub fn settle_decision_hold_record_at(
     sessions_dir: &Path,
     session_id: &SessionId,
     patch: &[(&str, FieldValue<'_>)],
-    held_since: Option<f64>,
+    held_since: Option<UnixMillis>,
 ) -> io::Result<bool> {
     patch_at(sessions_dir, session_id, |r| {
         if r.op() != Some(Op::Update) {
             return false;
         }
         let untouched = held_since.is_some_and(|since| r.ts().is_some_and(|ts| ts <= since));
-        if r.prio() != Some(1.0) && !untouched {
+        if r.prio() != Some(Prio::High) && !untouched {
             return false;
         }
         r.patch(patch);
@@ -601,7 +604,7 @@ mod tests {
                 blob: a["blob"].as_str(),
                 agent: Agent::parse(a["agent"].as_str().unwrap()).unwrap(),
                 plugin_version: a["pluginVersion"].as_str().unwrap(),
-                session_started_at: a["sessionStartedAt"].as_f64(),
+                session_started_at: a["sessionStartedAt"].as_i64().map(UnixMillis),
                 turn_started_at: a["turnStartedAt"].as_i64().map(UnixSeconds),
                 turn_id: s(a, "turnId"),
                 title: s(a, "title"),
@@ -615,7 +618,7 @@ mod tests {
                     .then_some(AttentionKind::UserInput),
                 plan_full: s(a, "planFull"),
                 awaiting_prompt: a["awaitingPrompt"] == true,
-                last_env_ts: a["lastEnvTs"].as_f64(),
+                last_env_ts: a["lastEnvTs"].as_i64().map(UnixMillis),
             };
             track_session_at(&sessions, id, &track).unwrap();
             let text = std::fs::read_to_string(record_path(&sessions, id)).ok();
@@ -675,8 +678,13 @@ mod tests {
                         )
                     })
                     .collect();
-                settle_decision_hold_record_at(d, &sid("r"), &patch, args["heldSince"].as_f64())
-                    .unwrap();
+                settle_decision_hold_record_at(
+                    d,
+                    &sid("r"),
+                    &patch,
+                    args["heldSince"].as_i64().map(UnixMillis),
+                )
+                .unwrap();
             } else {
                 panic!("unhandled patch row {name}");
             }
@@ -761,7 +769,7 @@ mod tests {
         let r = Record::parse(r#"{"pid":42,"op":"update","prio":1,"agent":"gemini","donePending":"yes","sentDone":true,"label":"p","cwd":"/c"}"#).unwrap();
         assert_eq!(
             (r.pid(), r.op(), r.prio()),
-            (Some(Pid(42)), Some(Op::Update), Some(1.0))
+            (Some(Pid(42)), Some(Op::Update), Some(Prio::High))
         );
         assert_eq!(
             (r.agent_literal(), r.agent()),

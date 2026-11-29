@@ -191,6 +191,20 @@ fn is_decimal_literal(s: &str) -> bool {
     i == bytes.len()
 }
 
+/// A JavaScript number that is exactly a whole number within ±2^53 (what `n === 1` style checks mean),
+/// as an `i64`; `None` otherwise. `-0` is `0`, as in JavaScript.
+pub fn js_exact_integer(n: f64) -> Option<i64> {
+    if !n.is_finite() || n.fract() != 0.0 || n.abs() > 9.007_199_254_740_992e15 {
+        return None;
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a whole number within ±2^53 converts to i64 exactly"
+    )]
+    let whole = n as i64;
+    Some(whole)
+}
+
 /// JavaScript's `parseInt(text, 10)`: leading JS whitespace skipped, optional sign, then the longest run
 /// of ASCII digits; `None` (NaN) when there is none. `"12abc"` is 12 and `"1e3"` is 1, as in TypeScript.
 pub fn js_parse_int(text: &str) -> Option<f64> {

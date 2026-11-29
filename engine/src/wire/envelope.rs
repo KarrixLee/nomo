@@ -159,21 +159,13 @@ impl Serialize for Envelope<'_> {
     }
 }
 
-/// The `ts` the next envelope of a session must carry (`nextEnvelopeTs`): `max(now, floor(lastEnvTs)+1)`,
-/// so a session's stamps rise even when two hooks fire in the same millisecond or the clock steps back.
-pub fn next_envelope_ts(last_env_ts: Option<f64>, now: UnixMillis) -> UnixMillis {
-    match last_env_ts.filter(|t| t.is_finite()) {
-        Some(last) => UnixMillis(now.0.max(floor_to_i64(last).saturating_add(1))),
+/// The `ts` the next envelope of a session must carry (`nextEnvelopeTs`): `max(now, lastEnvTs + 1)`, so a
+/// session's stamps rise even when two hooks fire in the same millisecond or the clock steps back.
+pub fn next_envelope_ts(last_env_ts: Option<UnixMillis>, now: UnixMillis) -> UnixMillis {
+    match last_env_ts {
+        Some(last) => UnixMillis(now.0.max(last.0.saturating_add(1))),
         None => now,
     }
-}
-
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "a finite epoch-ms stamp, floored, is far inside i64 (saturating cast otherwise)"
-)]
-fn floor_to_i64(x: f64) -> i64 {
-    x.floor() as i64
 }
 
 #[cfg(test)]
@@ -232,15 +224,15 @@ mod tests {
     fn envelope_ts_rises() {
         assert_eq!(next_envelope_ts(None, UnixMillis(100)), UnixMillis(100));
         assert_eq!(
-            next_envelope_ts(Some(100.0), UnixMillis(100)),
+            next_envelope_ts(Some(UnixMillis(100)), UnixMillis(100)),
             UnixMillis(101)
         );
         assert_eq!(
-            next_envelope_ts(Some(99.9), UnixMillis(100)),
+            next_envelope_ts(UnixMillis::from_js(99.9), UnixMillis(100)),
             UnixMillis(100)
         );
         assert_eq!(
-            next_envelope_ts(Some(500.0), UnixMillis(100)),
+            next_envelope_ts(Some(UnixMillis(500)), UnixMillis(100)),
             UnixMillis(501)
         );
         for op in [Op::Start, Op::Update, Op::Done, Op::End] {

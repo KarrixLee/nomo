@@ -12,6 +12,7 @@ use std::path::Path;
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
+use super::clock::UnixMillis;
 use super::fsx::{self, MODE_OWNER_ONLY};
 use super::json::{LenientNumber, LenientStr, from_object_text, prepare, to_js_json_sized};
 use super::paths::StatePaths;
@@ -86,7 +87,7 @@ pub struct PendingConfig {
     pub pc_eph_priv: Option<Zeroizing<Vec<u8>>>,
     pub machine_name: Option<String>,
     /// Epoch ms the pairing was started (bounds the self-heal to the QR's 10-minute window).
-    pub created_at: Option<f64>,
+    pub created_at: Option<UnixMillis>,
 }
 
 /// The QR secret: exactly 16 bytes, wiped on drop.
@@ -194,7 +195,7 @@ pub fn parse_pending_config(raw: &str) -> Option<PendingConfig> {
         code_ikm,
         pc_eph_priv,
         machine_name: c.machine_name.non_empty().map(str::to_owned),
-        created_at: c.created_at.0,
+        created_at: c.created_at.0.and_then(UnixMillis::from_js),
     })
 }
 
@@ -393,7 +394,7 @@ mod tests {
                     v["machineName"] = m.as_str().into();
                 }
                 if let Some(t) = p.created_at {
-                    v["createdAt"] = serde_json::from_str(&crate::base::json::js_number_text(t)).unwrap();
+                    v["createdAt"] = t.0.into();
                 }
                 v
             });
