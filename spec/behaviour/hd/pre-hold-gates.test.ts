@@ -65,6 +65,19 @@ spec("BS-HD-05", "unpaired: no config.json means no request at all", { paired: f
   expect(exits(sb)).toEqual([expect.objectContaining({ event: "exit", reason: "unpaired" })]);
 });
 
+spec("BS-HD-06", "unparseable stdin fails open and the trace keeps the error class, never the input", async (sb) => {
+  await quiet(sb, "cc-permission", '{"session_id": "s1", "tool_input": {"command":"SECRET-123"');
+
+  expect(sb.relay.requests).toEqual([]);
+  const [exit, ...more] = exits(sb);
+  expect(more).toEqual([]);
+  expect(exit).toMatchObject({ event: "exit", reason: "bad-stdin", error: "SyntaxError" });
+  // `pos` only when the parser reports a position (bun's JSON.parse does not; node and serde_json do).
+  for (const k of Object.keys(exit)) expect(["ts", "pid", "event", "reason", "error", "code", "pos"]).toContain(k);
+  if ("pos" in exit) expect(String(exit.pos)).toMatch(/^\d+$/);
+  expect(sb.file("permission-trace.log").text).not.toContain("SECRET-123");
+});
+
 spec("BS-HD-07", "under Cursor the Claude hook exits before reading stdin; a cursor_version payload is ignored too", async (sb) => {
   // CURSOR_VERSION defined (even empty): the hook must not wait for a stdin nobody will ever close.
   const hook = sb.start("cc-permission", { keepStdinOpen: true, env: { CURSOR_VERSION: "" }, timeoutMs: 10_000 });
