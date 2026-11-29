@@ -1,6 +1,6 @@
 // src/opencode/plugin.ts
 import { execFile as execFile3, spawn as spawn2 } from "node:child_process";
-import { readFileSync as readFileSync5 } from "node:fs";
+import { readFileSync as readFileSync4 } from "node:fs";
 import { hostname as hostname3 } from "node:os";
 
 // src/core/antigravity-inbox.ts
@@ -90,7 +90,21 @@ function formatDecisionHoldDebug(input) {
   return Array.from(value).slice(0, DBG_BLOB_TEXT_MAX_CHARS).join("");
 }
 var CC_DIR = process.env.NOMO_CC_DIR || `${process.env.HOME}/.config/cc-status`;
-var SESSION_TRACE_PATH = `${CC_DIR}/session-trace.log`;
+function stateFilePaths(dir) {
+  return {
+    config: `${dir}/config.json`,
+    sessionsDir: `${dir}/sessions`,
+    trace: `${dir}/session-trace.log`,
+    watchdogPid: `${dir}/watchdog.pid`,
+    lastSend: `${dir}/last-send`,
+    sendFail: `${dir}/last-send-fail`,
+    goneStrikes: `${dir}/gone-strikes`,
+    noHold: `${dir}/no-hold`,
+    freeMode: `${dir}/free-mode`
+  };
+}
+var LIVE_STATE = stateFilePaths(CC_DIR);
+var SESSION_TRACE_PATH = LIVE_STATE.trace;
 var SESSION_TRACE_MAX_BYTES = 256 * 1024;
 var sessionTraceRotated = false;
 function traceSession(event, path = SESSION_TRACE_PATH) {
@@ -121,14 +135,14 @@ function tracePlanPickerDecision(sessionId, decision, path) {
     doneBy: decision.doneBy ?? null
   }, path);
 }
-var SESSIONS_DIR = `${CC_DIR}/sessions`;
-var WATCHDOG_PID_PATH = `${CC_DIR}/watchdog.pid`;
-var LAST_SEND_PATH = `${CC_DIR}/last-send`;
-var SEND_FAIL_PATH = `${CC_DIR}/last-send-fail`;
-var GONE_STRIKES_PATH = `${CC_DIR}/gone-strikes`;
+var SESSIONS_DIR = LIVE_STATE.sessionsDir;
+var WATCHDOG_PID_PATH = LIVE_STATE.watchdogPid;
+var LAST_SEND_PATH = LIVE_STATE.lastSend;
+var SEND_FAIL_PATH = LIVE_STATE.sendFail;
+var GONE_STRIKES_PATH = LIVE_STATE.goneStrikes;
 var GONE_STRIKE_LIMIT = 2;
-var NO_HOLD_PATH = `${CC_DIR}/no-hold`;
-var FREE_MODE_PATH = `${CC_DIR}/free-mode`;
+var NO_HOLD_PATH = LIVE_STATE.noHold;
+var FREE_MODE_PATH = LIVE_STATE.freeMode;
 var FREE_MODE_TTL_MS = 15 * 60000;
 async function isFreeMode(now = Date.now(), path = FREE_MODE_PATH) {
   return isFreeModeSync(now, path);
@@ -405,7 +419,7 @@ function parseConfig(raw) {
 }
 async function loadConfig() {
   try {
-    return parseConfig(await readFile(`${CC_DIR}/config.json`, "utf8"));
+    return parseConfig(await readFile(LIVE_STATE.config, "utf8"));
   } catch {
     return null;
   }
@@ -458,7 +472,7 @@ function parsePendingConfig(raw) {
     createdAt: typeof c.createdAt === "number" && Number.isFinite(c.createdAt) ? c.createdAt : undefined
   };
 }
-async function loadPendingConfig(configPath = `${CC_DIR}/config.json`) {
+async function loadPendingConfig(configPath = LIVE_STATE.config) {
   try {
     return parsePendingConfig(await readFile(configPath, "utf8"));
   } catch {
@@ -489,14 +503,7 @@ function watchdogBuildDiffers(incumbent, current) {
 function watchdogVersionOutranks(mine, incumbent) {
   if (incumbent === undefined)
     return true;
-  const parse = (v) => {
-    const core = v.trim().split("+")[0].split("-")[0];
-    if (core.length === 0)
-      return;
-    const parts = core.split(".").map((p) => /^\d+$/.test(p) ? Number(p) : Number.NaN);
-    return parts.some((n) => !Number.isFinite(n)) ? undefined : parts;
-  };
-  const a = parse(mine), b = parse(incumbent);
+  const a = versionCore(mine), b = versionCore(incumbent);
   if (a === undefined || b === undefined)
     return false;
   for (let i = 0;i < Math.max(a.length, b.length); i++) {
@@ -505,6 +512,13 @@ function watchdogVersionOutranks(mine, incumbent) {
       return x > y;
   }
   return false;
+}
+function versionCore(v) {
+  const core = v.trim().split("+")[0].split("-")[0];
+  if (core.length === 0)
+    return;
+  const parts = core.split(".").map((p) => /^\d+$/.test(p) ? Number(p) : Number.NaN);
+  return parts.some((n) => !Number.isFinite(n)) ? undefined : parts;
 }
 function parseWatchdogPidfile(raw) {
   const [pidField, versionField, buildField] = raw.trim().split(/\s+/);
@@ -516,6 +530,13 @@ function parseWatchdogPidfile(raw) {
     ...typeof versionField === "string" && versionField.length > 0 ? { version: versionField } : {},
     ...typeof buildField === "string" && buildField.length > 0 ? { build: buildField } : {}
   };
+}
+function readWatchdogPidfile(path = WATCHDOG_PID_PATH) {
+  try {
+    return parseWatchdogPidfile(readFileSync(path, "utf8"));
+  } catch {
+    return null;
+  }
 }
 function watchdogHolderIsLive(pid, deps = {}) {
   const isAlive = deps.isAlive ?? pidAlive;
@@ -711,7 +732,7 @@ async function atomicWrite(path, data, mode) {
     throw e;
   }
 }
-async function removeRevokedConfig(configPath = `${CC_DIR}/config.json`, lastSendPath = LAST_SEND_PATH, goneStrikesPath = GONE_STRIKES_PATH, freeModePath = freeModePathBeside(configPath)) {
+async function removeRevokedConfig(configPath = LIVE_STATE.config, lastSendPath = LAST_SEND_PATH, goneStrikesPath = GONE_STRIKES_PATH, freeModePath = freeModePathBeside(configPath)) {
   await unlink(configPath).catch(() => {});
   await unlink(lastSendPath).catch(() => {});
   await unlink(goneStrikesPath).catch(() => {});
@@ -2777,32 +2798,31 @@ function stateHoldLive(hold, holdPidAlive, now) {
 }
 
 // src/core/outbox.ts
-import { appendFileSync as appendFileSync2, readFileSync as readFileSync2, statSync as statSync3 } from "node:fs";
+import { appendFileSync as appendFileSync2, statSync as statSync3 } from "node:fs";
 import { mkdir as mkdir2, readdir as readdir4, readFile as readFile5, unlink as unlink3 } from "node:fs/promises";
 var OUTBOX_FRAME_VERSION = 1;
-var HOOK_POST_TIMEOUT_MS = 2000;
-var OUTBOX_STUCK_MS = 15000;
 var OUTBOX_MAX_FILES = 200;
 var OUTBOX_MIN_HELPER_VERSION = "2.5.4";
 var FALLBACK_LOG_MAX_BYTES = 16 * 1024;
+var HOOK_POST_TIMEOUT_MS = 2000;
+var OUTBOX_STUCK_MS = 15000;
+var OUTBOX_EXPIRE_MS = 10 * 60000;
+var OUTBOX_STATS_EVERY_MS = 10 * 60000;
+var OUTBOX_HELD_END_MAX_MS = 60 * 60000;
+var OUTBOX_UNKNOWN_MAX_MS = 24 * 60 * 60000;
 var OUTBOX_NAME = /^(\d{13})-(\d+)-(\d+)(\.held)?\.json$/;
 function outboxPaths(env = {}) {
   const dir = env.dir ?? CC_DIR;
+  const state = stateFilePaths(dir);
   return {
+    ...state,
     dir,
-    sessionsDir: env.sessionsDir ?? (env.dir === undefined ? SESSIONS_DIR : `${dir}/sessions`),
+    sessionsDir: env.sessionsDir ?? state.sessionsDir,
     outboxDir: `${dir}/outbox`,
+    lockDir: `${dir}/outbox-locks`,
     killSwitch: `${dir}/no-outbox`,
     fallbacks: `${dir}/outbox-fallbacks`,
-    stuckMarker: `${dir}/outbox-stuck`,
-    config: `${dir}/config.json`,
-    lastSend: `${dir}/last-send`,
-    sendFail: `${dir}/last-send-fail`,
-    goneStrikes: `${dir}/gone-strikes`,
-    freeMode: `${dir}/free-mode`,
-    noHold: `${dir}/no-hold`,
-    trace: `${dir}/session-trace.log`,
-    watchdogPid: `${dir}/watchdog.pid`
+    stuckMarker: `${dir}/outbox-stuck`
   };
 }
 function traceFor(env, paths) {
@@ -2971,13 +2991,6 @@ async function deliverHookFrame(config, frame, opts, env = {}) {
     return { outcome: "failed", ms: clock() - started, retryable: false };
   }
 }
-function versionCore(v) {
-  const core = v.trim().split("+")[0].split("-")[0];
-  if (core.length === 0)
-    return;
-  const parts = core.split(".").map((p) => /^\d+$/.test(p) ? Number(p) : Number.NaN);
-  return parts.some((n) => !Number.isFinite(n)) ? undefined : parts;
-}
 function helperCanDrain(version, mine = PLUGIN_VERSION) {
   if (version === undefined)
     return false;
@@ -3080,12 +3093,16 @@ async function sendHookFrame(config, envelope, meta, env = {}) {
     const paths = outboxPaths(env);
     const clock = env.now ?? Date.now;
     const frame = {
+      v: OUTBOX_FRAME_VERSION,
       sessionId: envelope.sessionId,
       op: envelope.op,
-      body: envelope,
+      prio: envelope.prio === 1 ? 1 : 0,
+      pairingId: config.pairingId,
       agent: meta.agent,
       event: meta.event,
-      version: PLUGIN_VERSION
+      version: PLUGIN_VERSION,
+      writtenAt: clock(),
+      body: envelope
     };
     if (!await isFreeMode(clock(), paths.freeMode)) {
       let route = await outboxRoute(meta.helper, env);
@@ -3093,19 +3110,8 @@ async function sendHookFrame(config, envelope, meta, env = {}) {
         route = { ok: true };
       if (route.ok) {
         try {
-          await writeOutboxFrame({
-            v: OUTBOX_FRAME_VERSION,
-            sessionId: frame.sessionId,
-            op: frame.op,
-            prio: envelope.prio === 1 ? 1 : 0,
-            pairingId: config.pairingId,
-            agent: meta.agent,
-            event: meta.event,
-            version: PLUGIN_VERSION,
-            writtenAt: clock(),
-            body: envelope
-          }, env);
-          helperStillHolds(meta.helper, paths, env);
+          await writeOutboxFrame({ ...frame, writtenAt: clock() }, env);
+          ensureDrainerAfterWrite(meta.helper, paths, env);
           return "queued";
         } catch {
           noteFallback("write-failed", env);
@@ -3125,23 +3131,16 @@ async function sendHookFrame(config, envelope, meta, env = {}) {
     return "failed";
   }
 }
-function helperStillHolds(helper, paths, env) {
+function ensureDrainerAfterWrite(helper, paths, env) {
   if (!helper?.confirmed || typeof helper.pid !== "number")
     return;
   try {
-    let holder;
-    try {
-      holder = Number.parseInt(readFileSync2(paths.watchdogPid, "utf8").trim(), 10);
-    } catch {
-      holder = undefined;
-    }
-    if (holder === helper.pid && pidAlive(holder))
-      return;
-    if (holder !== undefined && Number.isFinite(holder) && holder > 0 && holder !== helper.pid && pidAlive(holder))
-      return;
-    (env.ensureHelper ?? (() => {
-      ensureWatchdog();
-    }))();
+    const holder = readWatchdogPidfile(paths.watchdogPid);
+    const live = holder !== null && (holder.pid === helper.pid ? pidAlive(holder.pid) : watchdogHolderIsLive(holder.pid));
+    if (!live)
+      (env.ensureHelper ?? (() => {
+        ensureWatchdog();
+      }))();
   } catch {}
 }
 
@@ -3805,7 +3804,7 @@ import { appendFileSync as appendFileSync4, statSync as statSync5, truncateSync 
 
 // src/core/permission.ts
 import { readFile as readFile7, realpath, unlink as unlink5 } from "node:fs/promises";
-import { appendFileSync as appendFileSync3, closeSync, constants as fsConstants, fstatSync, openSync, readFileSync as readFileSync3, statSync as statSync4, truncateSync as truncateSync2 } from "node:fs";
+import { appendFileSync as appendFileSync3, closeSync, constants as fsConstants, fstatSync, openSync, readFileSync as readFileSync2, statSync as statSync4, truncateSync as truncateSync2 } from "node:fs";
 import { homedir, hostname as hostname2 } from "node:os";
 import { basename as basename4, isAbsolute as isAbsolute4, relative, resolve as resolve3 } from "node:path";
 
@@ -4564,7 +4563,7 @@ function readOverwrittenText(path) {
     const fst = fstatSync(fd);
     if (!fst.isFile() || fst.size > OVERWRITE_DIFF_MAX_BYTES)
       return;
-    const bytes = readFileSync3(fd);
+    const bytes = readFileSync2(fd);
     if (bytes.length > OVERWRITE_DIFF_MAX_BYTES || bytes.includes(0))
       return;
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
@@ -6214,7 +6213,7 @@ async function postOcEvent(config, envelope) {
 }
 
 // src/opencode/v2.ts
-import { accessSync, constants, readFileSync as readFileSync4 } from "node:fs";
+import { accessSync, constants, readFileSync as readFileSync3 } from "node:fs";
 import { delimiter as delimiter2, isAbsolute as isAbsolute5, join as join5 } from "node:path";
 function ocErrorReason(error) {
   const e = asRecord3(error);
@@ -6502,7 +6501,7 @@ function resolveRuntime(env = process.env, ccDir = CC_DIR) {
   if (forced && forced.length > 0 && isExecutable(forced))
     return forced;
   try {
-    const cached = readFileSync4(`${ccDir}/runtime`, "utf8").trim();
+    const cached = readFileSync3(`${ccDir}/runtime`, "utf8").trim();
     if (cached.length > 0 && !cached.startsWith("NONE:") && isExecutable(cached))
       return cached;
   } catch {}
@@ -6557,7 +6556,7 @@ function guardWatchdog() {
     try {
       let raw;
       try {
-        raw = readFileSync5(WATCHDOG_PID_PATH, "utf8");
+        raw = readFileSync4(WATCHDOG_PID_PATH, "utf8");
       } catch {}
       if (ocWatchdogServesUs(raw))
         return;

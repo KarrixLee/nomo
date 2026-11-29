@@ -2,8 +2,8 @@ import { createRequire } from "node:module";
 var __require = /* @__PURE__ */ createRequire(import.meta.url);
 
 // src/entries/cc-watchdog.ts
-import { readdir as readdir13, readFile as readFile13, unlink as unlink8 } from "node:fs/promises";
-import { readFileSync as readFileSync6, statSync as statSync6, unlinkSync } from "node:fs";
+import { readdir as readdir14, readFile as readFile14, unlink as unlink9 } from "node:fs/promises";
+import { readFileSync as readFileSync4, statSync as statSync5, unlinkSync } from "node:fs";
 import { hostname as hostname6 } from "node:os";
 import { basename as basename8 } from "node:path";
 
@@ -130,7 +130,21 @@ function appendCodexBridgeMarker(dbg, down) {
   return Array.from(next).length <= DBG_BLOB_TEXT_MAX_CHARS ? next : bare;
 }
 var CC_DIR = process.env.NOMO_CC_DIR || `${process.env.HOME}/.config/cc-status`;
-var SESSION_TRACE_PATH = `${CC_DIR}/session-trace.log`;
+function stateFilePaths(dir) {
+  return {
+    config: `${dir}/config.json`,
+    sessionsDir: `${dir}/sessions`,
+    trace: `${dir}/session-trace.log`,
+    watchdogPid: `${dir}/watchdog.pid`,
+    lastSend: `${dir}/last-send`,
+    sendFail: `${dir}/last-send-fail`,
+    goneStrikes: `${dir}/gone-strikes`,
+    noHold: `${dir}/no-hold`,
+    freeMode: `${dir}/free-mode`
+  };
+}
+var LIVE_STATE = stateFilePaths(CC_DIR);
+var SESSION_TRACE_PATH = LIVE_STATE.trace;
 var SESSION_TRACE_MAX_BYTES = 256 * 1024;
 var sessionTraceRotated = false;
 function traceSession(event, path = SESSION_TRACE_PATH) {
@@ -161,14 +175,14 @@ function tracePlanPickerDecision(sessionId, decision, path) {
     doneBy: decision.doneBy ?? null
   }, path);
 }
-var SESSIONS_DIR = `${CC_DIR}/sessions`;
-var WATCHDOG_PID_PATH = `${CC_DIR}/watchdog.pid`;
-var LAST_SEND_PATH = `${CC_DIR}/last-send`;
-var SEND_FAIL_PATH = `${CC_DIR}/last-send-fail`;
-var GONE_STRIKES_PATH = `${CC_DIR}/gone-strikes`;
+var SESSIONS_DIR = LIVE_STATE.sessionsDir;
+var WATCHDOG_PID_PATH = LIVE_STATE.watchdogPid;
+var LAST_SEND_PATH = LIVE_STATE.lastSend;
+var SEND_FAIL_PATH = LIVE_STATE.sendFail;
+var GONE_STRIKES_PATH = LIVE_STATE.goneStrikes;
 var GONE_STRIKE_LIMIT = 2;
-var NO_HOLD_PATH = `${CC_DIR}/no-hold`;
-var FREE_MODE_PATH = `${CC_DIR}/free-mode`;
+var NO_HOLD_PATH = LIVE_STATE.noHold;
+var FREE_MODE_PATH = LIVE_STATE.freeMode;
 var FREE_MODE_TTL_MS = 15 * 60000;
 async function isFreeMode(now = Date.now(), path = FREE_MODE_PATH) {
   return isFreeModeSync(now, path);
@@ -623,7 +637,7 @@ function parseConfig(raw) {
 }
 async function loadConfig() {
   try {
-    return parseConfig(await readFile(`${CC_DIR}/config.json`, "utf8"));
+    return parseConfig(await readFile(LIVE_STATE.config, "utf8"));
   } catch {
     return null;
   }
@@ -676,7 +690,7 @@ function parsePendingConfig(raw) {
     createdAt: typeof c.createdAt === "number" && Number.isFinite(c.createdAt) ? c.createdAt : undefined
   };
 }
-async function loadPendingConfig(configPath = `${CC_DIR}/config.json`) {
+async function loadPendingConfig(configPath = LIVE_STATE.config) {
   try {
     return parsePendingConfig(await readFile(configPath, "utf8"));
   } catch {
@@ -859,14 +873,7 @@ function watchdogBuildDiffers(incumbent, current) {
 function watchdogVersionOutranks(mine, incumbent) {
   if (incumbent === undefined)
     return true;
-  const parse = (v) => {
-    const core = v.trim().split("+")[0].split("-")[0];
-    if (core.length === 0)
-      return;
-    const parts = core.split(".").map((p) => /^\d+$/.test(p) ? Number(p) : Number.NaN);
-    return parts.some((n) => !Number.isFinite(n)) ? undefined : parts;
-  };
-  const a = parse(mine), b = parse(incumbent);
+  const a = versionCore(mine), b = versionCore(incumbent);
   if (a === undefined || b === undefined)
     return false;
   for (let i = 0;i < Math.max(a.length, b.length); i++) {
@@ -875,6 +882,13 @@ function watchdogVersionOutranks(mine, incumbent) {
       return x > y;
   }
   return false;
+}
+function versionCore(v) {
+  const core = v.trim().split("+")[0].split("-")[0];
+  if (core.length === 0)
+    return;
+  const parts = core.split(".").map((p) => /^\d+$/.test(p) ? Number(p) : Number.NaN);
+  return parts.some((n) => !Number.isFinite(n)) ? undefined : parts;
 }
 function formatWatchdogPidfile(pid, version = PLUGIN_VERSION, build) {
   return `${pid} ${version}${typeof build === "string" && build.length > 0 ? ` ${build}` : ""}`;
@@ -889,6 +903,13 @@ function parseWatchdogPidfile(raw) {
     ...typeof versionField === "string" && versionField.length > 0 ? { version: versionField } : {},
     ...typeof buildField === "string" && buildField.length > 0 ? { build: buildField } : {}
   };
+}
+function readWatchdogPidfile(path = WATCHDOG_PID_PATH) {
+  try {
+    return parseWatchdogPidfile(readFileSync(path, "utf8"));
+  } catch {
+    return null;
+  }
 }
 function watchdogHolderIsLive(pid, deps = {}) {
   const isAlive = deps.isAlive ?? pidAlive;
@@ -1101,7 +1122,7 @@ async function atomicWrite(path, data, mode) {
     throw e;
   }
 }
-async function removeRevokedConfig(configPath = `${CC_DIR}/config.json`, lastSendPath = LAST_SEND_PATH, goneStrikesPath = GONE_STRIKES_PATH, freeModePath = freeModePathBeside(configPath)) {
+async function removeRevokedConfig(configPath = LIVE_STATE.config, lastSendPath = LAST_SEND_PATH, goneStrikesPath = GONE_STRIKES_PATH, freeModePath = freeModePathBeside(configPath)) {
   await unlink(configPath).catch(() => {});
   await unlink(lastSendPath).catch(() => {});
   await unlink(goneStrikesPath).catch(() => {});
@@ -3877,34 +3898,36 @@ function computeSessionState(input) {
 }
 
 // src/core/outbox.ts
-import { appendFileSync as appendFileSync2, readFileSync as readFileSync2, statSync as statSync3 } from "node:fs";
+import { appendFileSync as appendFileSync2, statSync as statSync3 } from "node:fs";
 import { mkdir as mkdir2, readdir as readdir4, readFile as readFile5, unlink as unlink3 } from "node:fs/promises";
 var OUTBOX_FRAME_VERSION = 1;
-var HOOK_POST_TIMEOUT_MS = 2000;
-var COURIER_POST_TIMEOUT_MS = 5000;
-var OUTBOX_STUCK_MS = 15000;
 var OUTBOX_MAX_FILES = 200;
 var OUTBOX_MIN_HELPER_VERSION = "2.5.4";
 var FALLBACK_LOG_MAX_BYTES = 16 * 1024;
+var HOOK_POST_TIMEOUT_MS = 2000;
+var COURIER_POST_TIMEOUT_MS = 5000;
+var HELD_RETRY_GAP_MS = 5000;
+var OUTBOX_STUCK_MS = 15000;
+var LOCK_STALE_MS = 30000;
+var OUTBOX_TMP_MAX_MS = 60000;
+var OUTBOX_EXPIRE_MS = 10 * 60000;
+var OUTBOX_STATS_EVERY_MS = 10 * 60000;
+var OUTBOX_HELD_END_MAX_MS = 60 * 60000;
+var OUTBOX_UNKNOWN_MAX_MS = 24 * 60 * 60000;
 var OUTBOX_NAME = /^(\d{13})-(\d+)-(\d+)(\.held)?\.json$/;
 var OUTBOX_TMP_NAME = /^(\d{13})-.*\.tmp$/;
 function outboxPaths(env = {}) {
   const dir = env.dir ?? CC_DIR;
+  const state = stateFilePaths(dir);
   return {
+    ...state,
     dir,
-    sessionsDir: env.sessionsDir ?? (env.dir === undefined ? SESSIONS_DIR : `${dir}/sessions`),
+    sessionsDir: env.sessionsDir ?? state.sessionsDir,
     outboxDir: `${dir}/outbox`,
+    lockDir: `${dir}/outbox-locks`,
     killSwitch: `${dir}/no-outbox`,
     fallbacks: `${dir}/outbox-fallbacks`,
-    stuckMarker: `${dir}/outbox-stuck`,
-    config: `${dir}/config.json`,
-    lastSend: `${dir}/last-send`,
-    sendFail: `${dir}/last-send-fail`,
-    goneStrikes: `${dir}/gone-strikes`,
-    freeMode: `${dir}/free-mode`,
-    noHold: `${dir}/no-hold`,
-    trace: `${dir}/session-trace.log`,
-    watchdogPid: `${dir}/watchdog.pid`
+    stuckMarker: `${dir}/outbox-stuck`
   };
 }
 function traceFor(env, paths) {
@@ -3937,6 +3960,8 @@ function parseOutboxName(name) {
   const m = OUTBOX_NAME.exec(name);
   return m ? { writtenAt: Number(m[1]), held: m[4] !== undefined } : null;
 }
+var heldName = (name) => name.replace(/\.json$/, ".held.json");
+var plainName = (name) => name.replace(/\.held\.json$/, ".json");
 var frameCounter = 0;
 async function writeOutboxFrame(frame, env = {}) {
   const paths = outboxPaths(env);
@@ -4073,13 +4098,6 @@ async function deliverHookFrame(config, frame, opts, env = {}) {
     return { outcome: "failed", ms: clock() - started, retryable: false };
   }
 }
-function versionCore(v) {
-  const core = v.trim().split("+")[0].split("-")[0];
-  if (core.length === 0)
-    return;
-  const parts = core.split(".").map((p) => /^\d+$/.test(p) ? Number(p) : Number.NaN);
-  return parts.some((n) => !Number.isFinite(n)) ? undefined : parts;
-}
 function helperCanDrain(version, mine = PLUGIN_VERSION) {
   if (version === undefined)
     return false;
@@ -4189,12 +4207,16 @@ async function sendHookFrame(config, envelope, meta, env = {}) {
     const paths = outboxPaths(env);
     const clock = env.now ?? Date.now;
     const frame = {
+      v: OUTBOX_FRAME_VERSION,
       sessionId: envelope.sessionId,
       op: envelope.op,
-      body: envelope,
+      prio: envelope.prio === 1 ? 1 : 0,
+      pairingId: config.pairingId,
       agent: meta.agent,
       event: meta.event,
-      version: PLUGIN_VERSION
+      version: PLUGIN_VERSION,
+      writtenAt: clock(),
+      body: envelope
     };
     if (!await isFreeMode(clock(), paths.freeMode)) {
       let route = await outboxRoute(meta.helper, env);
@@ -4202,19 +4224,8 @@ async function sendHookFrame(config, envelope, meta, env = {}) {
         route = { ok: true };
       if (route.ok) {
         try {
-          await writeOutboxFrame({
-            v: OUTBOX_FRAME_VERSION,
-            sessionId: frame.sessionId,
-            op: frame.op,
-            prio: envelope.prio === 1 ? 1 : 0,
-            pairingId: config.pairingId,
-            agent: meta.agent,
-            event: meta.event,
-            version: PLUGIN_VERSION,
-            writtenAt: clock(),
-            body: envelope
-          }, env);
-          helperStillHolds(meta.helper, paths, env);
+          await writeOutboxFrame({ ...frame, writtenAt: clock() }, env);
+          ensureDrainerAfterWrite(meta.helper, paths, env);
           return "queued";
         } catch {
           noteFallback("write-failed", env);
@@ -4234,23 +4245,16 @@ async function sendHookFrame(config, envelope, meta, env = {}) {
     return "failed";
   }
 }
-function helperStillHolds(helper, paths, env) {
+function ensureDrainerAfterWrite(helper, paths, env) {
   if (!helper?.confirmed || typeof helper.pid !== "number")
     return;
   try {
-    let holder;
-    try {
-      holder = Number.parseInt(readFileSync2(paths.watchdogPid, "utf8").trim(), 10);
-    } catch {
-      holder = undefined;
-    }
-    if (holder === helper.pid && pidAlive(holder))
-      return;
-    if (holder !== undefined && Number.isFinite(holder) && holder > 0 && holder !== helper.pid && pidAlive(holder))
-      return;
-    (env.ensureHelper ?? (() => {
-      ensureWatchdog();
-    }))();
+    const holder = readWatchdogPidfile(paths.watchdogPid);
+    const live = holder !== null && (holder.pid === helper.pid ? pidAlive(holder.pid) : watchdogHolderIsLive(holder.pid));
+    if (!live)
+      (env.ensureHelper ?? (() => {
+        ensureWatchdog();
+      }))();
   } catch {}
 }
 async function outboxStatus(env = {}) {
@@ -7538,7 +7542,7 @@ var MAX_DEFINITIVE_POLL_FAILURES = 2;
 
 // src/core/permission.ts
 import { readFile as readFile9, realpath, unlink as unlink6 } from "node:fs/promises";
-import { appendFileSync as appendFileSync3, closeSync, constants as fsConstants, fstatSync, openSync, readFileSync as readFileSync3, statSync as statSync4, truncateSync as truncateSync2 } from "node:fs";
+import { appendFileSync as appendFileSync3, closeSync, constants as fsConstants, fstatSync, openSync, readFileSync as readFileSync2, statSync as statSync4, truncateSync as truncateSync2 } from "node:fs";
 import { homedir, hostname as hostname4 } from "node:os";
 import { basename as basename7, isAbsolute as isAbsolute4, relative, resolve as resolve3 } from "node:path";
 var POST_FIRST_CONTACT_TIMEOUT_MS = 6000;
@@ -8237,7 +8241,7 @@ function readOverwrittenText(path) {
     const fst = fstatSync(fd);
     if (!fst.isFile() || fst.size > OVERWRITE_DIFF_MAX_BYTES)
       return;
-    const bytes = readFileSync3(fd);
+    const bytes = readFileSync2(fd);
     if (bytes.length > OVERWRITE_DIFF_MAX_BYTES || bytes.includes(0))
       return;
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
@@ -9815,7 +9819,7 @@ class CodexRemoteInputBridge {
 
 // src/core/activity.ts
 import { createHash as createHash3, randomUUID } from "node:crypto";
-import { copyFileSync as copyFileSync2, createReadStream, existsSync as existsSync5, mkdtempSync as mkdtempSync2, readdirSync, readFileSync as readFileSync4, rmSync as rmSync2 } from "node:fs";
+import { copyFileSync as copyFileSync2, createReadStream, existsSync as existsSync5, mkdtempSync as mkdtempSync2, readdirSync, readFileSync as readFileSync3, rmSync as rmSync2 } from "node:fs";
 import { readdir as readdir10, readFile as readFile10, realpath as realpath2, stat as stat7 } from "node:fs/promises";
 import { tmpdir as tmpdir2 } from "node:os";
 import { dirname as dirname2, join as join4 } from "node:path";
@@ -10514,7 +10518,7 @@ async function readCodex(home, cursor, sink, progress, seen, sinceMs, days) {
       const f = byId.get(id);
       try {
         if (f) {
-          const raw = readFileSync4(f);
+          const raw = readFileSync3(f);
           const text = f.endsWith(".zst") ? zlib.zstdDecompressSync(raw).toString("utf8") : raw.toString("utf8");
           keys = new Set;
           for (const line of text.split(`
@@ -10924,32 +10928,175 @@ function startPresenceLoop(deps = {}) {
     return () => clearInterval(timer);
   })();
   tick();
-  return async (clear = false) => {
+  return async (shouldClear = () => false) => {
     unschedule();
     await busy;
-    if (clear === false || sentKey === null || sentKey === EMPTY_KEY)
+    if (sentKey === null || sentKey === EMPTY_KEY)
       return;
     try {
       const config = await load();
-      if (config && (typeof clear !== "function" || clear()))
+      if (config && shouldClear())
         await attempt(config, { coding: [], waiting: false }, EMPTY_KEY);
     } catch {}
   };
 }
 
 // src/core/courier.ts
+import { watch as watch2 } from "node:fs";
+import { mkdir as mkdir4, readdir as readdir13, readFile as readFile13, rename as rename4, stat as stat9, unlink as unlink8 } from "node:fs/promises";
+
+// src/core/session-lock.ts
 import { createHash as createHash4, randomBytes as randomBytes2 } from "node:crypto";
-import { readFileSync as readFileSync5, statSync as statSync5, watch as watch2 } from "node:fs";
-import { link, mkdir as mkdir3, readdir as readdir12, readFile as readFile12, rename as rename3, unlink as unlink7, utimes, writeFile as writeFile2 } from "node:fs/promises";
-var OUTBOX_EXPIRE_MS = 10 * 60000;
-var OUTBOX_HELD_END_MAX_MS = 60 * 60000;
-var OUTBOX_UNKNOWN_MAX_MS = 24 * 60 * 60000;
-var OUTBOX_TMP_MAX_MS = 60000;
-var OUTBOX_STATS_EVERY_MS = 10 * 60000;
-var LOCK_STALE_MS = 30000;
-function sessionLockPath(dir, sessionId) {
-  return `${dir}/outbox-locks/${createHash4("sha1").update(sessionId).digest("hex").slice(0, 24)}.lock`;
+import { link, mkdir as mkdir3, open as open2, readdir as readdir12, readFile as readFile12, rename as rename3, stat as stat8, unlink as unlink7, writeFile as writeFile2 } from "node:fs/promises";
+var LOCK_NAME = /^[0-9a-f]{24}\.lock$/;
+function sessionLockPath(lockDir, sessionId) {
+  return `${lockDir}/${createHash4("sha1").update(sessionId).digest("hex").slice(0, 24)}.lock`;
 }
+async function readLock(path) {
+  let fh;
+  try {
+    fh = await open2(path, "r");
+    const text = await fh.readFile("utf8");
+    const { mtimeMs } = await fh.stat();
+    const [pid, token] = text.trim().split(/\s+/);
+    return { text, pid: Number(pid), token: token ?? "", ageMs: Date.now() - mtimeMs };
+  } catch {
+    return;
+  } finally {
+    await fh?.close().catch(() => {});
+  }
+}
+async function breakLock(path, judged, breaker) {
+  const moved = `${path}.${process.pid}.${breaker}.broken`;
+  try {
+    await rename3(path, moved);
+  } catch {
+    return;
+  }
+  if (await readFile12(moved, "utf8").catch(() => judged) !== judged)
+    await link(moved, path).catch(() => {});
+  await unlink7(moved).catch(() => {});
+}
+function createSessionLocks(lockDir, deps) {
+  const token = randomBytes2(8).toString("hex");
+  const held = new Set;
+  let unavailableTraced = false;
+  let foreign = new Set;
+  let breaks = 0;
+  const queues = new Map;
+  function oneAtATime(sessionId, job) {
+    const run = (queues.get(sessionId) ?? Promise.resolve()).then(job, job);
+    const tail = run.catch(() => {});
+    queues.set(sessionId, tail);
+    tail.then(() => {
+      if (queues.get(sessionId) === tail)
+        queues.delete(sessionId);
+    });
+    return run;
+  }
+  const lockLive = (l) => Number.isFinite(l.pid) && l.pid > 0 && pidAlive(l.pid) && l.ageMs < LOCK_STALE_MS;
+  async function refresh(path) {
+    let fh;
+    try {
+      fh = await open2(path, "r");
+      if ((await fh.readFile("utf8")).trim().split(/\s+/)[1] !== token)
+        return false;
+      const now = new Date;
+      await fh.utimes(now, now);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      await fh?.close().catch(() => {});
+    }
+  }
+  async function acquireNow(sessionId) {
+    const path = sessionLockPath(lockDir, sessionId);
+    if (held.has(sessionId)) {
+      if (await refresh(path))
+        return true;
+      held.delete(sessionId);
+    }
+    await mkdir3(lockDir, { recursive: true, mode: 448 }).catch(() => {});
+    for (let attempt = 0;attempt < 3; attempt++) {
+      const tmp = `${path}.${process.pid}.${token}.tmp`;
+      try {
+        await writeFile2(tmp, `${process.pid} ${token}`, { mode: 384 });
+        await link(tmp, path);
+        held.add(sessionId);
+        foreign.delete(path);
+        return true;
+      } catch (e) {
+        const code = e?.code;
+        if (code !== "EEXIST") {
+          if (!unavailableTraced) {
+            unavailableTraced = true;
+            deps.trace({ event: "outbox-lock-unavailable", code });
+          }
+          return true;
+        }
+        const lock = await readLock(path);
+        if (lock?.token === token && await refresh(path)) {
+          held.add(sessionId);
+          return true;
+        }
+        if (lock && lockLive(lock)) {
+          foreign.add(path);
+          return false;
+        }
+        if (lock)
+          await breakLock(path, lock.text, `${token}.${breaks++}`);
+      } finally {
+        await unlink7(tmp).catch(() => {});
+      }
+    }
+    return false;
+  }
+  async function releaseNow(sessionId) {
+    if (!held.delete(sessionId))
+      return;
+    const path = sessionLockPath(lockDir, sessionId);
+    if ((await readLock(path))?.token === token)
+      await unlink7(path).catch(() => {});
+  }
+  async function survey() {
+    let names;
+    try {
+      names = await readdir12(lockDir);
+    } catch {
+      foreign = new Set;
+      return;
+    }
+    const live = new Set;
+    for (const name of names) {
+      const path = `${lockDir}/${name}`;
+      if (LOCK_NAME.test(name)) {
+        const lock = await readLock(path);
+        if (!lock || lock.token === token)
+          continue;
+        if (lockLive(lock))
+          live.add(path);
+        else
+          await breakLock(path, lock.text, `${token}.${breaks++}`);
+      } else {
+        const st = await stat8(path).catch(() => {
+          return;
+        });
+        if (st && Date.now() - st.mtimeMs > OUTBOX_TMP_MAX_MS)
+          await unlink7(path).catch(() => {});
+      }
+    }
+    foreign = live;
+  }
+  return {
+    survey,
+    acquire: (sessionId) => oneAtATime(sessionId, () => acquireNow(sessionId)),
+    release: (sessionId) => oneAtATime(sessionId, () => releaseNow(sessionId)),
+    heldByOther: (sessionId) => !held.has(sessionId) && foreign.has(sessionLockPath(lockDir, sessionId))
+  };
+}
+
+// src/core/courier.ts
 function isImportant(f) {
   return f.op !== "update" || f.prio === 1;
 }
@@ -10958,6 +11105,14 @@ function compareKey(a, b) {
   return a.ts - b.ts || a.writtenAt - b.writtenAt || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 }
 var keyOf = (e) => ({ ts: tsOf(e), writtenAt: e.writtenAt, name: e.name });
+function mayStart(next, flying, retryAllowed) {
+  if (next.held && !retryAllowed)
+    return false;
+  if (flying.length === 0)
+    return true;
+  const hardEnd = next.frame.op === "end" && typeof next.frame.body.blob !== "string";
+  return isImportant(next.frame) && !hardEnd && !flying.some((f) => f.important);
+}
 function planOutbox(input) {
   const { now } = input;
   const drop = [];
@@ -11015,8 +11170,7 @@ function planOutbox(input) {
     }
     const plain = kept.filter((e) => !e.held).length;
     const next = kept[0];
-    const hardEnd = next !== undefined && next.frame.op === "end" && typeof next.frame.body.blob !== "string";
-    const go = next !== undefined && !(next.held && !input.retryAllowed) && !(flying.length > 0 && (hardEnd || flying.some((f) => f.important) || !isImportant(next.frame)));
+    const go = next !== undefined && mayStart(next, flying, input.retryAllowed);
     if (go)
       send.push(next);
     const left = plain - (go && !next.held ? 1 : 0);
@@ -11026,7 +11180,6 @@ function planOutbox(input) {
   send.sort((a, b) => Number(isImportant(b.frame)) - Number(isImportant(a.frame)) || a.writtenAt - b.writtenAt);
   return { send, drop, waiting };
 }
-var HELD_RETRY_GAP_MS = 5000;
 var SAMPLE_CAP = 2000;
 function freshStats() {
   return { seen: 0, sent: 0, failed: 0, merged: 0, dropped: {}, waits: [], uploads: [] };
@@ -11043,7 +11196,7 @@ function createCourier(deps = {}) {
   const loadConfig = deps.loadConfig ?? (async () => {
     let raw;
     try {
-      raw = await readFile12(paths.config, "utf8");
+      raw = await readFile13(paths.config, "utf8");
     } catch (e) {
       return e?.code === "ENOENT" ? null : "unknown";
     }
@@ -11051,59 +11204,12 @@ function createCourier(deps = {}) {
   });
   const heldRetryGapMs = deps.heldRetryGapMs ?? HELD_RETRY_GAP_MS;
   const heldAttemptAt = new Map;
-  const token = randomBytes2(8).toString("hex");
-  const locks = new Set;
-  const lockDir = `${paths.dir}/outbox-locks`;
-  function readLock(sessionId) {
-    const path = sessionLockPath(paths.dir, sessionId);
-    try {
-      const [pid, owner] = readFileSync5(path, "utf8").trim().split(/\s+/);
-      return { pid: Number(pid), token: owner ?? "", ageMs: Date.now() - statSync5(path).mtimeMs };
-    } catch {
-      return;
-    }
-  }
-  const lockLive = (l) => Number.isFinite(l.pid) && l.pid > 0 && pidAlive(l.pid) && l.ageMs < LOCK_STALE_MS;
-  async function acquireLock(sessionId) {
-    const path = sessionLockPath(paths.dir, sessionId);
-    if (locks.has(sessionId)) {
-      const now = new Date;
-      await utimes(path, now, now).catch(() => {});
-      return true;
-    }
-    await mkdir3(lockDir, { recursive: true, mode: 448 }).catch(() => {});
-    for (let attempt = 0;attempt < 2; attempt++) {
-      const tmp = `${path}.${process.pid}.${token}.tmp`;
-      try {
-        await writeFile2(tmp, `${process.pid} ${token}`, { mode: 384 });
-        await link(tmp, path);
-        locks.add(sessionId);
-        return true;
-      } catch (e) {
-        if (e?.code !== "EEXIST")
-          return false;
-        const held = readLock(sessionId);
-        if (held && lockLive(held))
-          return false;
-        await unlink7(path).catch(() => {});
-      } finally {
-        await unlink7(tmp).catch(() => {});
-      }
-    }
-    return false;
-  }
-  async function releaseLock(sessionId) {
-    if (!locks.delete(sessionId))
-      return;
-    const held = readLock(sessionId);
-    if (held?.token === token)
-      await unlink7(sessionLockPath(paths.dir, sessionId)).catch(() => {});
-  }
   const retryAllowed = deps.retryAllowed ?? (() => true);
   const noteRetry = deps.noteRetry ?? (() => {});
   const timeoutMs = deps.timeoutMs ?? COURIER_POST_TIMEOUT_MS;
   const statsEveryMs = deps.statsEveryMs ?? OUTBOX_STATS_EVERY_MS;
   const trace = deps.trace ?? ((event) => traceSession(event, paths.trace));
+  const locks = createSessionLocks(paths.lockDir, { trace });
   const cache = new Map;
   const inFlight = new Map;
   let waiting = new Map;
@@ -11149,15 +11255,16 @@ function createCourier(deps = {}) {
       watcher = null;
     }
   };
-  const unlinkQuiet = (name) => unlink7(`${paths.outboxDir}/${name}`).catch(() => {});
+  const unlinkQuiet = (name) => unlink8(`${paths.outboxDir}/${name}`).catch(() => {});
   async function scanOnce() {
+    await locks.survey();
     let names;
     try {
-      names = await readdir12(paths.outboxDir);
+      names = await readdir13(paths.outboxDir);
     } catch {
       waiting = new Map;
       heldCount = 0;
-      await mkdir3(paths.outboxDir, { recursive: true, mode: 448 }).catch(() => {});
+      await mkdir4(paths.outboxDir, { recursive: true, mode: 448 }).catch(() => {});
       ensureWatching();
       return;
     }
@@ -11183,7 +11290,7 @@ function createCourier(deps = {}) {
           continue;
         let frame = null;
         try {
-          frame = parseOutboxFrame(await readFile12(`${paths.outboxDir}/${name}`, "utf8"));
+          frame = parseOutboxFrame(await readFile13(`${paths.outboxDir}/${name}`, "utf8"));
         } catch {
           continue;
         }
@@ -11199,7 +11306,7 @@ function createCourier(deps = {}) {
     if (loaded === "unknown")
       return;
     const config = loaded;
-    const plannable = entries.filter((e) => !e.held || now - (heldAttemptAt.get(e.name.replace(/\.held\.json$/, ".json")) ?? -Infinity) >= heldRetryGapMs);
+    const plannable = entries.filter((e) => !e.held || now - (heldAttemptAt.get(plainName(e.name)) ?? -Infinity) >= heldRetryGapMs);
     const plan = planOutbox({
       entries: plannable,
       inFlight: [...inFlight.values()],
@@ -11223,7 +11330,7 @@ function createCourier(deps = {}) {
     const dropped = new Set(plan.drop.map((d) => d.entry.name));
     heldCount = entries.filter((e) => e.held && e.frame && !dropped.has(e.name)).length;
     for (const key of [...heldAttemptAt.keys()])
-      if (!present.has(key.replace(/\.json$/, ".held.json")) && !present.has(key))
+      if (!present.has(key) && !present.has(heldName(key)))
         heldAttemptAt.delete(key);
     if (config && !stopped)
       for (const entry of plan.send)
@@ -11232,28 +11339,27 @@ function createCourier(deps = {}) {
   }
   function startSend(entry, config) {
     const frame = entry.frame;
-    const flight = {
+    inFlight.set(entry.name, {
       name: entry.name,
       sessionId: frame.sessionId,
       ts: frame.body.ts,
       writtenAt: entry.writtenAt,
-      important: frame.op !== "update" || frame.prio === 1
-    };
-    inFlight.set(entry.name, flight);
+      important: isImportant(frame)
+    });
     const sessionDone = async () => {
       inFlight.delete(entry.name);
       for (const f of inFlight.values())
         if (f.sessionId === frame.sessionId)
           return;
-      await releaseLock(frame.sessionId);
+      await locks.release(frame.sessionId);
     };
     track((async () => {
-      if (!await acquireLock(frame.sessionId)) {
+      if (!await locks.acquire(frame.sessionId)) {
         inFlight.delete(entry.name);
         return;
       }
       try {
-        statSync5(`${paths.outboxDir}/${entry.name}`);
+        await stat9(`${paths.outboxDir}/${entry.name}`);
       } catch {
         cache.delete(entry.name);
         await sessionDone();
@@ -11261,14 +11367,7 @@ function createCourier(deps = {}) {
       }
       const startedAt = clock();
       const queuedMs = Math.max(0, startedAt - entry.writtenAt);
-      const result = await deliverHookFrame(config, {
-        sessionId: frame.sessionId,
-        op: frame.op,
-        body: frame.body,
-        agent: frame.agent,
-        event: frame.event,
-        version: frame.version
-      }, { timeoutMs, by: "courier", queuedMs }, deps);
+      const result = await deliverHookFrame(config, frame, { timeoutMs, by: "courier", queuedMs }, deps);
       const delivered = result.outcome === "delivered" || result.outcome === "free";
       if (entry.held)
         noteRetry(delivered, clock());
@@ -11285,10 +11384,9 @@ function createCourier(deps = {}) {
       if (result.outcome === "teardown") {
         await dropAll();
       } else if (frame.op === "end" && !delivered && result.retryable) {
-        heldAttemptAt.set(entry.name.replace(/\.held\.json$/, ".json"), clock());
+        heldAttemptAt.set(plainName(entry.name), clock());
         if (!entry.held) {
-          const heldName = entry.name.replace(/\.json$/, ".held.json");
-          await rename3(`${paths.outboxDir}/${entry.name}`, `${paths.outboxDir}/${heldName}`).catch(() => unlinkQuiet(entry.name));
+          await rename4(`${paths.outboxDir}/${entry.name}`, `${paths.outboxDir}/${heldName(entry.name)}`).catch(() => unlinkQuiet(entry.name));
         }
       } else {
         await unlinkQuiet(entry.name);
@@ -11305,12 +11403,12 @@ function createCourier(deps = {}) {
     const taken = `${paths.fallbacks}.${process.pid}.reading`;
     let raw = "";
     try {
-      await rename3(paths.fallbacks, taken);
-      raw = await readFile12(taken, "utf8");
+      await rename4(paths.fallbacks, taken);
+      raw = await readFile13(taken, "utf8");
     } catch {
       return counts;
     } finally {
-      await unlink7(taken).catch(() => {});
+      await unlink8(taken).catch(() => {});
     }
     for (const line of raw.split(`
 `)) {
@@ -11371,7 +11469,7 @@ function createCourier(deps = {}) {
   async function dropAll() {
     let names = [];
     try {
-      names = await readdir12(paths.outboxDir);
+      names = await readdir13(paths.outboxDir);
     } catch {
       return;
     }
@@ -11386,7 +11484,7 @@ function createCourier(deps = {}) {
   }
   return {
     async start() {
-      await mkdir3(paths.outboxDir, { recursive: true, mode: 448 }).catch(() => {});
+      await mkdir4(paths.outboxDir, { recursive: true, mode: 448 }).catch(() => {});
       ensureWatching();
       await scan();
     },
@@ -11398,18 +11496,11 @@ function createCourier(deps = {}) {
       for (const f of inFlight.values())
         if (f.sessionId === sessionId)
           return true;
-      const held = locks.has(sessionId) ? undefined : readLock(sessionId);
-      return held !== undefined && held.token !== token && lockLive(held);
+      return locks.heldByOther(sessionId);
     },
-    async drainForExit(graceMs) {
-      await new Promise((r) => setTimeout(r, graceMs));
+    async drainForExit() {
       await scan();
       await this.idle();
-      try {
-        return (await readdir12(paths.outboxDir)).filter((n) => parseOutboxName(n)).length;
-      } catch {
-        return 0;
-      }
     },
     pending() {
       let n = inFlight.size + heldCount;
@@ -11442,7 +11533,6 @@ var POLL_MS = 5000;
 var PAIRING_TTL_MS = 600000;
 var SESSION_STALE_MS = 86400000;
 var IDLE_GRACE_MS = 1800000;
-var EXIT_DRAIN_GRACE_MS = 1000;
 var HEARTBEAT_AFTER_MS = 300000;
 var heartbeatAt = new Map;
 var doneAttemptsMem = new Map;
@@ -11461,7 +11551,7 @@ function resetDoneAttemptMemory() {
 }
 async function readRecordAt(path) {
   try {
-    return JSON.parse(await readFile13(path, "utf8"));
+    return JSON.parse(await readFile14(path, "utf8"));
   } catch {
     return null;
   }
@@ -12439,13 +12529,13 @@ function machineName(config) {
 }
 async function readAllRecordEntries() {
   try {
-    const files = await readdir13(SESSIONS_DIR);
+    const files = await readdir14(SESSIONS_DIR);
     const out = [];
     for (const f of files) {
       if (!f.endsWith(".json"))
         continue;
       try {
-        out.push({ sessionId: basename8(f, ".json"), rec: JSON.parse(await readFile13(`${SESSIONS_DIR}/${f}`, "utf8")) });
+        out.push({ sessionId: basename8(f, ".json"), rec: JSON.parse(await readFile14(`${SESSIONS_DIR}/${f}`, "utf8")) });
       } catch {}
     }
     return out;
@@ -12561,7 +12651,7 @@ function provisionalsCoveredByReal(entries, adapters = allAdapters) {
 async function reconcileProvisionalsSweep(config, deps = {}) {
   const post = deps.post ?? ((body, detail) => postEvent(config, body, { detail }));
   const readEntries = deps.readEntries ?? readAllRecordEntries;
-  const deleteRecord = deps.deleteRecord ?? ((sessionId) => unlink8(`${SESSIONS_DIR}/${sessionId}.json`).catch(() => {}));
+  const deleteRecord = deps.deleteRecord ?? ((sessionId) => unlink9(`${SESSIONS_DIR}/${sessionId}.json`).catch(() => {}));
   const now = deps.now ?? Date.now;
   const entries = await readEntries();
   for (const sessionId of provisionalsCoveredByReal(entries, deps.adapters ?? allAdapters)) {
@@ -12603,7 +12693,7 @@ function devinDbMtimeMs() {
   let m = 0;
   for (const p of [db, `${db}-wal`]) {
     try {
-      m = Math.max(m, statSync6(p).mtimeMs);
+      m = Math.max(m, statSync5(p).mtimeMs);
     } catch {}
   }
   return m;
@@ -12781,7 +12871,7 @@ var CLAUDE_AWAITING_PROMPT_REAP_MS = 20000;
 var CLAUDE_IDLE_REAP_MAX_ATTEMPTS = 5;
 function transcriptMtimeMsDefault(path) {
   try {
-    return statSync6(path).mtimeMs;
+    return statSync5(path).mtimeMs;
   } catch {
     return;
   }
@@ -12831,7 +12921,7 @@ async function antigravitySettleTick(config, deps = {}) {
   const dir = deps.dir ?? SESSIONS_DIR;
   let files = [];
   try {
-    files = await readdir13(dir);
+    files = await readdir14(dir);
   } catch {
     return 0;
   }
@@ -12914,7 +13004,7 @@ async function correctIdleOnce(config, path, sessionId, record, now, deps) {
       const transcript = record.transcript;
       const active = deps.codexTurnActive ?? (async (_pid, path) => {
         const tail = await readSuffix(path, 8 * 1024);
-        return codexTurnActiveFromTail(tail, Date.now() - statSync6(path).mtimeMs);
+        return codexTurnActiveFromTail(tail, Date.now() - statSync5(path).mtimeMs);
       });
       try {
         if (await active(tuiPid, transcript))
@@ -13205,7 +13295,7 @@ function isRetireEligible(record, now) {
 }
 async function retireDoneStale(config, path, sessionId, record, now, deps = {}) {
   const post = deps.post ?? ((body) => postEvent(config, body));
-  const deleteRecord = deps.deleteRecord ?? ((p) => unlink8(p).catch(() => {}));
+  const deleteRecord = deps.deleteRecord ?? ((p) => unlink9(p).catch(() => {}));
   const writeRecord = deps.writeRecord ?? ((p, rec) => atomicWrite(p, JSON.stringify(rec), 384));
   const alive = deps.pidAlive ?? pidAlive;
   const locateTuiPid = deps.locateTuiPid ?? locateCodexOwnedTui;
@@ -13440,7 +13530,7 @@ async function pruneStaleDecisionHolds(files, deps = {}) {
     return 0;
   const readHold = deps.readHold ?? (inert ? async () => null : (id) => readDecisionHoldAt(SESSIONS_DIR, id));
   const removeHold = deps.removeHold ?? (inert ? async () => {} : async (id) => {
-    await unlink8(`${SESSIONS_DIR}/${decisionHoldFileName(id)}`).catch(() => {});
+    await unlink9(`${SESSIONS_DIR}/${decisionHoldFileName(id)}`).catch(() => {});
   });
   const isAlive = deps.isAlive ?? pidAlive;
   let removed = 0;
@@ -13482,7 +13572,7 @@ var waitingBeatAt;
 async function sweep(config, deps = {}) {
   let files;
   try {
-    files = await readdir13(SESSIONS_DIR);
+    files = await readdir14(SESSIONS_DIR);
   } catch {
     return { revoked: false, remaining: 0, delivered: false };
   }
@@ -13500,7 +13590,7 @@ async function sweep(config, deps = {}) {
     const sessionId = basename8(file, ".json");
     let record = null;
     try {
-      record = JSON.parse(await readFile13(path, "utf8"));
+      record = JSON.parse(await readFile14(path, "utf8"));
     } catch {
       record = null;
     }
@@ -13684,7 +13774,7 @@ async function sweep(config, deps = {}) {
     heartbeatAt.delete(sessionId);
     clearDoneAttempts(sessionId);
     try {
-      await unlink8(path);
+      await unlink9(path);
     } catch {}
     await forgetDevinGrants(path);
   }
@@ -13887,7 +13977,7 @@ function createBridgeSupervisor(deps = {}) {
 async function claimSingleInstance() {
   const build = watchdogBuildStamp();
   try {
-    const holder = parseWatchdogPidfile(readFileSync6(WATCHDOG_PID_PATH, "utf8"));
+    const holder = parseWatchdogPidfile(readFileSync4(WATCHDOG_PID_PATH, "utf8"));
     if (holder && holder.pid !== process.pid && watchdogHolderIsLive(holder.pid) && (holder.version === PLUGIN_VERSION && !watchdogBuildDiffers(holder.build, build) || holder.version !== undefined && watchdogVersionOutranks(holder.version, PLUGIN_VERSION))) {
       return false;
     }
@@ -13898,7 +13988,7 @@ async function claimSingleInstance() {
 function isRightfulWatchdogOwner(deps = {}) {
   try {
     const pidPath = deps.pidPath ?? WATCHDOG_PID_PATH;
-    const holder = parseWatchdogPidfile((deps.readPidfile ?? (() => readFileSync6(pidPath, "utf8")))());
+    const holder = parseWatchdogPidfile((deps.readPidfile ?? (() => readFileSync4(pidPath, "utf8")))());
     return holder?.pid === (deps.pid ?? process.pid) && holder.version === (deps.version ?? PLUGIN_VERSION);
   } catch {
     return false;
@@ -13913,16 +14003,12 @@ function enforceWatchdogOwnership(shutdown, deps = {}) {
   return false;
 }
 function successorHoldsPidfile(deps = {}) {
-  try {
-    const holder = parseWatchdogPidfile((deps.readPidfile ?? (() => readFileSync6(WATCHDOG_PID_PATH, "utf8")))());
-    return !!holder && holder.pid !== process.pid && (deps.isLive ?? ((pid) => watchdogHolderIsLive(pid)))(holder.pid);
-  } catch {
-    return false;
-  }
+  const holder = readWatchdogPidfile(deps.pidPath);
+  return holder !== null && holder.pid !== process.pid && watchdogHolderIsLive(holder.pid, deps);
 }
 function releaseSingleInstance() {
   try {
-    const holder = parseWatchdogPidfile(readFileSync6(WATCHDOG_PID_PATH, "utf8"));
+    const holder = parseWatchdogPidfile(readFileSync4(WATCHDOG_PID_PATH, "utf8"));
     if (holder && holder.pid === process.pid)
       unlinkSync(WATCHDOG_PID_PATH);
   } catch {}
@@ -13933,9 +14019,9 @@ function pendingPairingExpired(pending, now, fallbackDeadline) {
 }
 async function removePendingConfig() {
   try {
-    await unlink8(`${CC_DIR}/config.json`);
+    await unlink9(`${CC_DIR}/config.json`);
   } catch {}
-  await unlink8(`${CC_DIR}/${PAIR_HTML_FILE}`).catch(() => {});
+  await unlink9(`${CC_DIR}/${PAIR_HTML_FILE}`).catch(() => {});
 }
 async function selfHealPairing(pending) {
   let result;
@@ -14070,7 +14156,7 @@ async function run() {
           return;
         if (nowMs - lastActiveMs >= IDLE_GRACE_MS) {
           releaseSingleInstance();
-          await courier.drainForExit(EXIT_DRAIN_GRACE_MS);
+          await courier.drainForExit();
           idleExit = true;
           return;
         }
@@ -14080,7 +14166,7 @@ async function run() {
   } finally {
     clearInterval(settleTimer);
     stopActivity();
-    const presenceStopped = stopPresence(idleExit ? () => !successorHoldsPidfile() : false);
+    const presenceStopped = stopPresence(() => idleExit && !successorHoldsPidfile());
     shutdown();
     activeBridgeShutdown = undefined;
     activeCodexInterrupt = undefined;
