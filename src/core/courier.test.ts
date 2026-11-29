@@ -198,7 +198,9 @@ describe("the courier", () => {
     await r.put(frame("B", "done", 0, t + 1));
     await r.courier.start();
     await r.courier.idle();
-    expect(r.seen.map((s) => [s.body.sessionId, s.body.op])).toEqual([["B", "done"], ["A", "update"]]);
+    // Both are STARTED in the same pass (important first — planOutbox's order, unit-tested above); the
+    // order their requests reach the relay is not a guarantee across sessions, so it is not asserted.
+    expect(r.seen.map((s) => `${s.body.sessionId}/${s.body.op}`).sort()).toEqual(["A/update", "B/done"]);
     for (const s of r.seen) expect(Object.keys(s.headers).map((k) => k.toLowerCase())).not.toContain("x-cc-role");
     expect(await r.list()).toEqual([]);
   });
