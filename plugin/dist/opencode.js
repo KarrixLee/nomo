@@ -5146,6 +5146,7 @@ async function readStdin2() {
 async function runPermissionHook(deps = {}, agent = "claude") {
   const noHoldPath = deps.noHoldPath ?? NO_HOLD_PATH;
   const trace = deps.trace ?? defaultTrace();
+  const signalledNow = deps.signalled ?? (() => signalled);
   let loopback;
   let heldSessionId;
   let settleAsWorking = false;
@@ -5257,11 +5258,19 @@ async function runPermissionHook(deps = {}, agent = "claude") {
     const pcHeaders = { "x-cc-pairing": config.pairingId, "x-cc-auth": config.pcSecret, "x-cc-version": PLUGIN_VERSION };
     const sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     let lastPostTs = 0;
+    const withdrawCard = () => fetchFn(`${config.url}/v1/cc/decision/resolve`, {
+      method: "POST",
+      headers: { ...pcHeaders, "content-type": "application/json" },
+      body: JSON.stringify({ requestId }),
+      signal: AbortSignal.timeout(3000)
+    }).then(() => {}, () => {});
     const postDecision = async (round, maxAttempts) => {
       let hold = false;
       let posted = false;
       let reason;
       for (let attempt = 1;attempt <= maxAttempts; attempt += 1) {
+        if (signalledNow())
+          return { posted, hold, reason, signalled: true };
         const ts = Math.max((deps.now ?? Date.now)(), lastPostTs + 1);
         lastPostTs = ts;
         try {
@@ -5312,6 +5321,11 @@ async function runPermissionHook(deps = {}, agent = "claude") {
       }
       return { posted, hold, reason };
     };
+    const exitOnSignal = async () => {
+      trace({ event: "exit", reason: "abandoned", seq: 0 });
+      if (lastPostTs > 0)
+        await withdrawCard();
+    };
     const clock = deps.now ?? Date.now;
     const pollBudget = createPollBudget();
     const pollDecision = async (seq) => {
@@ -5354,8 +5368,14 @@ async function runPermissionHook(deps = {}, agent = "claude") {
         await (deps.settleHoldRecordFn ?? defaultSettleHoldRecord())(sessionId, await stalledPatch(at));
       } catch {}
     };
-    let { posted, hold, reason: holdReason } = await postDecision(1, POST_MAX_ATTEMPTS);
+    const first = await postDecision(1, POST_MAX_ATTEMPTS);
+    let { posted, hold } = first;
+    let holdReason = first.reason;
     await fullUpload;
+    if (first.signalled) {
+      await exitOnSignal();
+      return;
+    }
     if (!posted) {
       const probe = await pollDecision(0);
       const live = probe.data?.status === "pending" || probe.data?.status === "answered";
@@ -5379,6 +5399,10 @@ async function runPermissionHook(deps = {}, agent = "claude") {
       trace({ event: "hold-retry-wait", delayMs: HOLD_RETRY_DELAY_MS });
       await sleep(HOLD_RETRY_DELAY_MS);
       const retry = await postDecision(2, 1);
+      if (retry.signalled) {
+        await exitOnSignal();
+        return;
+      }
       if (!retry.posted) {
         await markAttentionStalled();
         trace({ event: "exit", reason: "hold-false", stalled: true });
@@ -5416,11 +5440,21 @@ async function runPermissionHook(deps = {}, agent = "claude") {
     };
     const jitter = deps.jitter ?? (() => Math.floor(Math.random() * POLL_JITTER_MAX_MS));
     const interval = deps.pollIntervalMs ?? POLL_INTERVAL_MS;
-    const emit = deps.emit ?? ((line) => process.stdout.write(`${line}
+    const writeLine = deps.emit ?? ((line) => process.stdout.write(`${line}
 `));
+    const emit = (line) => {
+      if (!signalledNow())
+        writeLine(line);
+    };
     const answeredAtTheMac = localAnswerProbe(agent, toolName, transcriptPath, deps.readTailFn ?? readSuffix);
     const applyAnswerBlob = async (answerBlob, src) => {
       const answer = await decryptBlob(config.e2eKey, answerBlob);
+      if (signalledNow()) {
+        settleAsWorking = true;
+        trace({ event: "exit", reason: "abandoned", src });
+        await withdrawCard();
+        return "done";
+      }
       const match = answer.requestId === requestId;
       const outcome = match ? emitDecision(agent, answer, toolName, toolInput, suggestions, emit, trace) : "released";
       if (outcome === "emitted")
@@ -5446,12 +5480,6 @@ async function runPermissionHook(deps = {}, agent = "claude") {
     let unknownBlob;
     let unknownReads = 0;
     let seq = 0;
-    const withdrawCard = () => fetchFn(`${config.url}/v1/cc/decision/resolve`, {
-      method: "POST",
-      headers: { ...pcHeaders, "content-type": "application/json" },
-      body: JSON.stringify({ requestId }),
-      signal: AbortSignal.timeout(3000)
-    }).then(() => {}, () => {});
     for (;; ) {
       seq += 1;
       if (deps.deadlineAt !== undefined && clock() >= deps.deadlineAt) {
@@ -5465,7 +5493,7 @@ async function runPermissionHook(deps = {}, agent = "claude") {
         trace({ event: "exit", reason: "local-answer", resolveSent: true });
         return;
       }
-      if (signalled || deps.abandoned?.()) {
+      if (signalledNow() || deps.abandoned?.()) {
         settleAsWorking = true;
         trace({ event: "exit", reason: "abandoned", seq });
         await withdrawCard();
@@ -5521,7 +5549,7 @@ async function runPermissionHook(deps = {}, agent = "claude") {
       }
       const lanBlob = await loopback.wait(Promise.race([sleep(interval + jitter()), new Promise((r) => {
         wakeHold = r;
-        if (signalled)
+        if (signalledNow())
           r();
       })]));
       if (lanBlob !== undefined) {
