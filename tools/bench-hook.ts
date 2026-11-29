@@ -1,5 +1,5 @@
 // bench-hook — how long the agent waits for one status hook, against a fake relay that answers in 0,
-// 300 or 2500 ms (NOM-220, design §4). Run from the repo root after `bun run build`:
+// 300 or 2500 ms (docs/hook-outbox-design.md §4). Run from the repo root after `bun run build`:
 //
 //   bun tools/bench-hook.ts            # outbox on (a live helper drains it) and the no-outbox fallback
 //   bun tools/bench-hook.ts --runs 40  # more runs per row
