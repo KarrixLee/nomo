@@ -3,7 +3,7 @@ var __require = /* @__PURE__ */ createRequire(import.meta.url);
 
 // src/entries/cc-watchdog.ts
 import { readdir as readdir13, readFile as readFile13, unlink as unlink8 } from "node:fs/promises";
-import { readFileSync as readFileSync4, statSync as statSync5, unlinkSync } from "node:fs";
+import { readFileSync as readFileSync6, statSync as statSync6, unlinkSync } from "node:fs";
 import { hostname as hostname6 } from "node:os";
 import { basename as basename8 } from "node:path";
 
@@ -929,9 +929,9 @@ function ensureWatchdogStatus(deps = {}) {
     if (holder && watchdogHolderIsLive(holder.pid, deps)) {
       if (holder.version === version) {
         if (!watchdogBuildDiffers(holder.build, build))
-          return { confirmed: true, version: holder.version };
+          return { confirmed: true, version: holder.version, pid: holder.pid };
       } else if (!watchdogVersionOutranks(version, holder.version)) {
-        return { confirmed: true, ...holder.version !== undefined ? { version: holder.version } : {} };
+        return { confirmed: true, ...holder.version !== undefined ? { version: holder.version } : {}, pid: holder.pid };
       }
       try {
         killPid(holder.pid, "SIGTERM");
@@ -3877,7 +3877,7 @@ function computeSessionState(input) {
 }
 
 // src/core/outbox.ts
-import { appendFileSync as appendFileSync2, statSync as statSync3 } from "node:fs";
+import { appendFileSync as appendFileSync2, readFileSync as readFileSync2, statSync as statSync3 } from "node:fs";
 import { mkdir as mkdir2, readdir as readdir4, readFile as readFile5, unlink as unlink3 } from "node:fs/promises";
 var OUTBOX_FRAME_VERSION = 1;
 var HOOK_POST_TIMEOUT_MS = 2000;
@@ -3903,7 +3903,8 @@ function outboxPaths(env = {}) {
     goneStrikes: `${dir}/gone-strikes`,
     freeMode: `${dir}/free-mode`,
     noHold: `${dir}/no-hold`,
-    trace: `${dir}/session-trace.log`
+    trace: `${dir}/session-trace.log`,
+    watchdogPid: `${dir}/watchdog.pid`
   };
 }
 function traceFor(env, paths) {
@@ -4213,6 +4214,7 @@ async function sendHookFrame(config, envelope, meta, env = {}) {
             writtenAt: clock(),
             body: envelope
           }, env);
+          helperStillHolds(meta.helper, paths, env);
           return "queued";
         } catch {
           noteFallback("write-failed", env);
@@ -4231,6 +4233,25 @@ async function sendHookFrame(config, envelope, meta, env = {}) {
   } catch {
     return "failed";
   }
+}
+function helperStillHolds(helper, paths, env) {
+  if (!helper?.confirmed || typeof helper.pid !== "number")
+    return;
+  try {
+    let holder;
+    try {
+      holder = Number.parseInt(readFileSync2(paths.watchdogPid, "utf8").trim(), 10);
+    } catch {
+      holder = undefined;
+    }
+    if (holder === helper.pid && pidAlive(holder))
+      return;
+    if (holder !== undefined && Number.isFinite(holder) && holder > 0 && holder !== helper.pid && pidAlive(holder))
+      return;
+    (env.ensureHelper ?? (() => {
+      ensureWatchdog();
+    }))();
+  } catch {}
 }
 async function outboxStatus(env = {}) {
   const paths = outboxPaths(env);
@@ -7517,7 +7538,7 @@ var MAX_DEFINITIVE_POLL_FAILURES = 2;
 
 // src/core/permission.ts
 import { readFile as readFile9, realpath, unlink as unlink6 } from "node:fs/promises";
-import { appendFileSync as appendFileSync3, closeSync, constants as fsConstants, fstatSync, openSync, readFileSync as readFileSync2, statSync as statSync4, truncateSync as truncateSync2 } from "node:fs";
+import { appendFileSync as appendFileSync3, closeSync, constants as fsConstants, fstatSync, openSync, readFileSync as readFileSync3, statSync as statSync4, truncateSync as truncateSync2 } from "node:fs";
 import { homedir, hostname as hostname4 } from "node:os";
 import { basename as basename7, isAbsolute as isAbsolute4, relative, resolve as resolve3 } from "node:path";
 var POST_FIRST_CONTACT_TIMEOUT_MS = 6000;
@@ -8216,7 +8237,7 @@ function readOverwrittenText(path) {
     const fst = fstatSync(fd);
     if (!fst.isFile() || fst.size > OVERWRITE_DIFF_MAX_BYTES)
       return;
-    const bytes = readFileSync2(fd);
+    const bytes = readFileSync3(fd);
     if (bytes.length > OVERWRITE_DIFF_MAX_BYTES || bytes.includes(0))
       return;
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
@@ -9794,7 +9815,7 @@ class CodexRemoteInputBridge {
 
 // src/core/activity.ts
 import { createHash as createHash3, randomUUID } from "node:crypto";
-import { copyFileSync as copyFileSync2, createReadStream, existsSync as existsSync5, mkdtempSync as mkdtempSync2, readdirSync, readFileSync as readFileSync3, rmSync as rmSync2 } from "node:fs";
+import { copyFileSync as copyFileSync2, createReadStream, existsSync as existsSync5, mkdtempSync as mkdtempSync2, readdirSync, readFileSync as readFileSync4, rmSync as rmSync2 } from "node:fs";
 import { readdir as readdir10, readFile as readFile10, realpath as realpath2, stat as stat7 } from "node:fs/promises";
 import { tmpdir as tmpdir2 } from "node:os";
 import { dirname as dirname2, join as join4 } from "node:path";
@@ -10493,7 +10514,7 @@ async function readCodex(home, cursor, sink, progress, seen, sinceMs, days) {
       const f = byId.get(id);
       try {
         if (f) {
-          const raw = readFileSync3(f);
+          const raw = readFileSync4(f);
           const text = f.endsWith(".zst") ? zlib.zstdDecompressSync(raw).toString("utf8") : raw.toString("utf8");
           keys = new Set;
           for (const line of text.split(`
@@ -10906,24 +10927,29 @@ function startPresenceLoop(deps = {}) {
   return async (clear = false) => {
     unschedule();
     await busy;
-    if (!clear || sentKey === null || sentKey === EMPTY_KEY)
+    if (clear === false || sentKey === null || sentKey === EMPTY_KEY)
       return;
     try {
       const config = await load();
-      if (config)
+      if (config && (typeof clear !== "function" || clear()))
         await attempt(config, { coding: [], waiting: false }, EMPTY_KEY);
     } catch {}
   };
 }
 
 // src/core/courier.ts
-import { watch as watch2 } from "node:fs";
-import { mkdir as mkdir3, readdir as readdir12, readFile as readFile12, rename as rename3, unlink as unlink7 } from "node:fs/promises";
+import { createHash as createHash4, randomBytes as randomBytes2 } from "node:crypto";
+import { readFileSync as readFileSync5, statSync as statSync5, watch as watch2 } from "node:fs";
+import { mkdir as mkdir3, readdir as readdir12, readFile as readFile12, rename as rename3, unlink as unlink7, utimes, writeFile as writeFile2 } from "node:fs/promises";
 var OUTBOX_EXPIRE_MS = 10 * 60000;
 var OUTBOX_HELD_END_MAX_MS = 60 * 60000;
 var OUTBOX_UNKNOWN_MAX_MS = 24 * 60 * 60000;
 var OUTBOX_TMP_MAX_MS = 60000;
 var OUTBOX_STATS_EVERY_MS = 10 * 60000;
+var LOCK_STALE_MS = 30000;
+function sessionLockPath(dir, sessionId) {
+  return `${dir}/outbox-locks/${createHash4("sha1").update(sessionId).digest("hex").slice(0, 24)}.lock`;
+}
 function isImportant(f) {
   return f.op !== "update" || f.prio === 1;
 }
@@ -11025,6 +11051,50 @@ function createCourier(deps = {}) {
   });
   const heldRetryGapMs = deps.heldRetryGapMs ?? HELD_RETRY_GAP_MS;
   const heldAttemptAt = new Map;
+  const token = randomBytes2(8).toString("hex");
+  const locks = new Set;
+  const lockDir = `${paths.dir}/outbox-locks`;
+  function readLock(sessionId) {
+    const path = sessionLockPath(paths.dir, sessionId);
+    try {
+      const [pid, owner] = readFileSync5(path, "utf8").trim().split(/\s+/);
+      return { pid: Number(pid), token: owner ?? "", ageMs: Date.now() - statSync5(path).mtimeMs };
+    } catch {
+      return;
+    }
+  }
+  const lockLive = (l) => Number.isFinite(l.pid) && l.pid > 0 && pidAlive(l.pid) && l.ageMs < LOCK_STALE_MS;
+  async function acquireLock(sessionId) {
+    const path = sessionLockPath(paths.dir, sessionId);
+    if (locks.has(sessionId)) {
+      const now = new Date;
+      await utimes(path, now, now).catch(() => {});
+      return true;
+    }
+    await mkdir3(lockDir, { recursive: true, mode: 448 }).catch(() => {});
+    for (let attempt = 0;attempt < 2; attempt++) {
+      try {
+        await writeFile2(path, `${process.pid} ${token}`, { flag: "wx", mode: 384 });
+        locks.add(sessionId);
+        return true;
+      } catch (e) {
+        if (e?.code !== "EEXIST")
+          return false;
+        const held = readLock(sessionId);
+        if (held && lockLive(held))
+          return false;
+        await unlink7(path).catch(() => {});
+      }
+    }
+    return false;
+  }
+  async function releaseLock(sessionId) {
+    if (!locks.delete(sessionId))
+      return;
+    const held = readLock(sessionId);
+    if (held?.token === token)
+      await unlink7(sessionLockPath(paths.dir, sessionId)).catch(() => {});
+  }
   const retryAllowed = deps.retryAllowed ?? (() => true);
   const noteRetry = deps.noteRetry ?? (() => {});
   const timeoutMs = deps.timeoutMs ?? COURIER_POST_TIMEOUT_MS;
@@ -11166,7 +11236,25 @@ function createCourier(deps = {}) {
       important: frame.op !== "update" || frame.prio === 1
     };
     inFlight.set(entry.name, flight);
+    const sessionDone = async () => {
+      inFlight.delete(entry.name);
+      for (const f of inFlight.values())
+        if (f.sessionId === frame.sessionId)
+          return;
+      await releaseLock(frame.sessionId);
+    };
     track((async () => {
+      if (!await acquireLock(frame.sessionId)) {
+        inFlight.delete(entry.name);
+        return;
+      }
+      try {
+        statSync5(`${paths.outboxDir}/${entry.name}`);
+      } catch {
+        cache.delete(entry.name);
+        await sessionDone();
+        return;
+      }
       const startedAt = clock();
       const queuedMs = Math.max(0, startedAt - entry.writtenAt);
       const result = await deliverHookFrame(config, {
@@ -11202,10 +11290,10 @@ function createCourier(deps = {}) {
         await unlinkQuiet(entry.name);
       }
       cache.delete(entry.name);
-      inFlight.delete(entry.name);
+      await sessionDone();
       schedule();
-    })().catch(() => {
-      inFlight.delete(entry.name);
+    })().catch(async () => {
+      await sessionDone().catch(() => {});
     }));
   }
   async function readFallbacks() {
@@ -11306,7 +11394,8 @@ function createCourier(deps = {}) {
       for (const f of inFlight.values())
         if (f.sessionId === sessionId)
           return true;
-      return false;
+      const held = locks.has(sessionId) ? undefined : readLock(sessionId);
+      return held !== undefined && held.token !== token && lockLive(held);
     },
     async drainForExit(graceMs) {
       await new Promise((r) => setTimeout(r, graceMs));
@@ -12510,7 +12599,7 @@ function devinDbMtimeMs() {
   let m = 0;
   for (const p of [db, `${db}-wal`]) {
     try {
-      m = Math.max(m, statSync5(p).mtimeMs);
+      m = Math.max(m, statSync6(p).mtimeMs);
     } catch {}
   }
   return m;
@@ -12688,7 +12777,7 @@ var CLAUDE_AWAITING_PROMPT_REAP_MS = 20000;
 var CLAUDE_IDLE_REAP_MAX_ATTEMPTS = 5;
 function transcriptMtimeMsDefault(path) {
   try {
-    return statSync5(path).mtimeMs;
+    return statSync6(path).mtimeMs;
   } catch {
     return;
   }
@@ -12821,7 +12910,7 @@ async function correctIdleOnce(config, path, sessionId, record, now, deps) {
       const transcript = record.transcript;
       const active = deps.codexTurnActive ?? (async (_pid, path) => {
         const tail = await readSuffix(path, 8 * 1024);
-        return codexTurnActiveFromTail(tail, Date.now() - statSync5(path).mtimeMs);
+        return codexTurnActiveFromTail(tail, Date.now() - statSync6(path).mtimeMs);
       });
       try {
         if (await active(tuiPid, transcript))
@@ -13794,7 +13883,7 @@ function createBridgeSupervisor(deps = {}) {
 async function claimSingleInstance() {
   const build = watchdogBuildStamp();
   try {
-    const holder = parseWatchdogPidfile(readFileSync4(WATCHDOG_PID_PATH, "utf8"));
+    const holder = parseWatchdogPidfile(readFileSync6(WATCHDOG_PID_PATH, "utf8"));
     if (holder && holder.pid !== process.pid && watchdogHolderIsLive(holder.pid) && (holder.version === PLUGIN_VERSION && !watchdogBuildDiffers(holder.build, build) || holder.version !== undefined && watchdogVersionOutranks(holder.version, PLUGIN_VERSION))) {
       return false;
     }
@@ -13805,7 +13894,7 @@ async function claimSingleInstance() {
 function isRightfulWatchdogOwner(deps = {}) {
   try {
     const pidPath = deps.pidPath ?? WATCHDOG_PID_PATH;
-    const holder = parseWatchdogPidfile((deps.readPidfile ?? (() => readFileSync4(pidPath, "utf8")))());
+    const holder = parseWatchdogPidfile((deps.readPidfile ?? (() => readFileSync6(pidPath, "utf8")))());
     return holder?.pid === (deps.pid ?? process.pid) && holder.version === (deps.version ?? PLUGIN_VERSION);
   } catch {
     return false;
@@ -13819,9 +13908,17 @@ function enforceWatchdogOwnership(shutdown, deps = {}) {
   } catch {}
   return false;
 }
+function successorHoldsPidfile(deps = {}) {
+  try {
+    const holder = parseWatchdogPidfile((deps.readPidfile ?? (() => readFileSync6(WATCHDOG_PID_PATH, "utf8")))());
+    return !!holder && holder.pid !== process.pid && (deps.isLive ?? ((pid) => watchdogHolderIsLive(pid)))(holder.pid);
+  } catch {
+    return false;
+  }
+}
 function releaseSingleInstance() {
   try {
-    const holder = parseWatchdogPidfile(readFileSync4(WATCHDOG_PID_PATH, "utf8"));
+    const holder = parseWatchdogPidfile(readFileSync6(WATCHDOG_PID_PATH, "utf8"));
     if (holder && holder.pid === process.pid)
       unlinkSync(WATCHDOG_PID_PATH);
   } catch {}
@@ -13979,7 +14076,7 @@ async function run() {
   } finally {
     clearInterval(settleTimer);
     stopActivity();
-    const presenceStopped = stopPresence(idleExit);
+    const presenceStopped = stopPresence(idleExit ? () => !successorHoldsPidfile() : false);
     shutdown();
     activeBridgeShutdown = undefined;
     activeCodexInterrupt = undefined;
@@ -14121,6 +14218,7 @@ export {
   shouldRepairTitle,
   shouldReseal,
   shouldWaitingHeartbeat,
+  successorHoldsPidfile,
   tailShowsInterrupt,
   titleRepairedRecord,
   watchdogEventHeaders,

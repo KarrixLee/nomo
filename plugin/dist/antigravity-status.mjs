@@ -932,9 +932,9 @@ function ensureWatchdogStatus(deps = {}) {
     if (holder && watchdogHolderIsLive(holder.pid, deps)) {
       if (holder.version === version) {
         if (!watchdogBuildDiffers(holder.build, build))
-          return { confirmed: true, version: holder.version };
+          return { confirmed: true, version: holder.version, pid: holder.pid };
       } else if (!watchdogVersionOutranks(version, holder.version)) {
-        return { confirmed: true, ...holder.version !== undefined ? { version: holder.version } : {} };
+        return { confirmed: true, ...holder.version !== undefined ? { version: holder.version } : {}, pid: holder.pid };
       }
       try {
         killPid(holder.pid, "SIGTERM");
@@ -3871,7 +3871,7 @@ function computeSessionState(input) {
 }
 
 // src/core/outbox.ts
-import { appendFileSync as appendFileSync2, statSync as statSync3 } from "node:fs";
+import { appendFileSync as appendFileSync2, readFileSync as readFileSync2, statSync as statSync3 } from "node:fs";
 import { mkdir as mkdir2, readdir as readdir4, readFile as readFile5, unlink as unlink3 } from "node:fs/promises";
 var OUTBOX_FRAME_VERSION = 1;
 var HOOK_POST_TIMEOUT_MS = 2000;
@@ -3897,7 +3897,8 @@ function outboxPaths(env = {}) {
     goneStrikes: `${dir}/gone-strikes`,
     freeMode: `${dir}/free-mode`,
     noHold: `${dir}/no-hold`,
-    trace: `${dir}/session-trace.log`
+    trace: `${dir}/session-trace.log`,
+    watchdogPid: `${dir}/watchdog.pid`
   };
 }
 function traceFor(env, paths) {
@@ -4207,6 +4208,7 @@ async function sendHookFrame(config, envelope, meta, env = {}) {
             writtenAt: clock(),
             body: envelope
           }, env);
+          helperStillHolds(meta.helper, paths, env);
           return "queued";
         } catch {
           noteFallback("write-failed", env);
@@ -4225,6 +4227,25 @@ async function sendHookFrame(config, envelope, meta, env = {}) {
   } catch {
     return "failed";
   }
+}
+function helperStillHolds(helper, paths, env) {
+  if (!helper?.confirmed || typeof helper.pid !== "number")
+    return;
+  try {
+    let holder;
+    try {
+      holder = Number.parseInt(readFileSync2(paths.watchdogPid, "utf8").trim(), 10);
+    } catch {
+      holder = undefined;
+    }
+    if (holder === helper.pid && pidAlive(holder))
+      return;
+    if (holder !== undefined && Number.isFinite(holder) && holder > 0 && holder !== helper.pid && pidAlive(holder))
+      return;
+    (env.ensureHelper ?? (() => {
+      ensureWatchdog();
+    }))();
+  } catch {}
 }
 async function outboxStatus(env = {}) {
   const paths = outboxPaths(env);

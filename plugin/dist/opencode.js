@@ -1,6 +1,6 @@
 // src/opencode/plugin.ts
 import { execFile as execFile3, spawn as spawn2 } from "node:child_process";
-import { readFileSync as readFileSync4 } from "node:fs";
+import { readFileSync as readFileSync5 } from "node:fs";
 import { hostname as hostname3 } from "node:os";
 
 // src/core/antigravity-inbox.ts
@@ -556,9 +556,9 @@ function ensureWatchdogStatus(deps = {}) {
     if (holder && watchdogHolderIsLive(holder.pid, deps)) {
       if (holder.version === version) {
         if (!watchdogBuildDiffers(holder.build, build))
-          return { confirmed: true, version: holder.version };
+          return { confirmed: true, version: holder.version, pid: holder.pid };
       } else if (!watchdogVersionOutranks(version, holder.version)) {
-        return { confirmed: true, ...holder.version !== undefined ? { version: holder.version } : {} };
+        return { confirmed: true, ...holder.version !== undefined ? { version: holder.version } : {}, pid: holder.pid };
       }
       try {
         killPid(holder.pid, "SIGTERM");
@@ -2777,7 +2777,7 @@ function stateHoldLive(hold, holdPidAlive, now) {
 }
 
 // src/core/outbox.ts
-import { appendFileSync as appendFileSync2, statSync as statSync3 } from "node:fs";
+import { appendFileSync as appendFileSync2, readFileSync as readFileSync2, statSync as statSync3 } from "node:fs";
 import { mkdir as mkdir2, readdir as readdir4, readFile as readFile5, unlink as unlink3 } from "node:fs/promises";
 var OUTBOX_FRAME_VERSION = 1;
 var HOOK_POST_TIMEOUT_MS = 2000;
@@ -2801,7 +2801,8 @@ function outboxPaths(env = {}) {
     goneStrikes: `${dir}/gone-strikes`,
     freeMode: `${dir}/free-mode`,
     noHold: `${dir}/no-hold`,
-    trace: `${dir}/session-trace.log`
+    trace: `${dir}/session-trace.log`,
+    watchdogPid: `${dir}/watchdog.pid`
   };
 }
 function traceFor(env, paths) {
@@ -3104,6 +3105,7 @@ async function sendHookFrame(config, envelope, meta, env = {}) {
             writtenAt: clock(),
             body: envelope
           }, env);
+          helperStillHolds(meta.helper, paths, env);
           return "queued";
         } catch {
           noteFallback("write-failed", env);
@@ -3122,6 +3124,25 @@ async function sendHookFrame(config, envelope, meta, env = {}) {
   } catch {
     return "failed";
   }
+}
+function helperStillHolds(helper, paths, env) {
+  if (!helper?.confirmed || typeof helper.pid !== "number")
+    return;
+  try {
+    let holder;
+    try {
+      holder = Number.parseInt(readFileSync2(paths.watchdogPid, "utf8").trim(), 10);
+    } catch {
+      holder = undefined;
+    }
+    if (holder === helper.pid && pidAlive(holder))
+      return;
+    if (holder !== undefined && Number.isFinite(holder) && holder > 0 && holder !== helper.pid && pidAlive(holder))
+      return;
+    (env.ensureHelper ?? (() => {
+      ensureWatchdog();
+    }))();
+  } catch {}
 }
 
 // src/core/hook.ts
@@ -3784,7 +3805,7 @@ import { appendFileSync as appendFileSync4, statSync as statSync5, truncateSync 
 
 // src/core/permission.ts
 import { readFile as readFile7, realpath, unlink as unlink5 } from "node:fs/promises";
-import { appendFileSync as appendFileSync3, closeSync, constants as fsConstants, fstatSync, openSync, readFileSync as readFileSync2, statSync as statSync4, truncateSync as truncateSync2 } from "node:fs";
+import { appendFileSync as appendFileSync3, closeSync, constants as fsConstants, fstatSync, openSync, readFileSync as readFileSync3, statSync as statSync4, truncateSync as truncateSync2 } from "node:fs";
 import { homedir, hostname as hostname2 } from "node:os";
 import { basename as basename4, isAbsolute as isAbsolute4, relative, resolve as resolve3 } from "node:path";
 
@@ -4543,7 +4564,7 @@ function readOverwrittenText(path) {
     const fst = fstatSync(fd);
     if (!fst.isFile() || fst.size > OVERWRITE_DIFF_MAX_BYTES)
       return;
-    const bytes = readFileSync2(fd);
+    const bytes = readFileSync3(fd);
     if (bytes.length > OVERWRITE_DIFF_MAX_BYTES || bytes.includes(0))
       return;
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
@@ -6193,7 +6214,7 @@ async function postOcEvent(config, envelope) {
 }
 
 // src/opencode/v2.ts
-import { accessSync, constants, readFileSync as readFileSync3 } from "node:fs";
+import { accessSync, constants, readFileSync as readFileSync4 } from "node:fs";
 import { delimiter as delimiter2, isAbsolute as isAbsolute5, join as join5 } from "node:path";
 function ocErrorReason(error) {
   const e = asRecord3(error);
@@ -6481,7 +6502,7 @@ function resolveRuntime(env = process.env, ccDir = CC_DIR) {
   if (forced && forced.length > 0 && isExecutable(forced))
     return forced;
   try {
-    const cached = readFileSync3(`${ccDir}/runtime`, "utf8").trim();
+    const cached = readFileSync4(`${ccDir}/runtime`, "utf8").trim();
     if (cached.length > 0 && !cached.startsWith("NONE:") && isExecutable(cached))
       return cached;
   } catch {}
@@ -6536,7 +6557,7 @@ function guardWatchdog() {
     try {
       let raw;
       try {
-        raw = readFileSync4(WATCHDOG_PID_PATH, "utf8");
+        raw = readFileSync5(WATCHDOG_PID_PATH, "utf8");
       } catch {}
       if (ocWatchdogServesUs(raw))
         return;

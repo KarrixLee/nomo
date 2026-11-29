@@ -3,7 +3,7 @@ var __require = /* @__PURE__ */ createRequire(import.meta.url);
 
 // src/core/antigravity-approval.ts
 import { createHash as createHash2 } from "node:crypto";
-import { readFileSync as readFileSync3 } from "node:fs";
+import { readFileSync as readFileSync4 } from "node:fs";
 import { mkdir as mkdir3, readdir as readdir8, readFile as readFile8, unlink as unlink7, writeFile as writeFile2 } from "node:fs/promises";
 import { dirname as dirname2, isAbsolute as isAbsolute5, resolve as resolve4 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
@@ -956,9 +956,9 @@ function ensureWatchdogStatus(deps = {}) {
     if (holder && watchdogHolderIsLive(holder.pid, deps)) {
       if (holder.version === version) {
         if (!watchdogBuildDiffers(holder.build, build))
-          return { confirmed: true, version: holder.version };
+          return { confirmed: true, version: holder.version, pid: holder.pid };
       } else if (!watchdogVersionOutranks(version, holder.version)) {
-        return { confirmed: true, ...holder.version !== undefined ? { version: holder.version } : {} };
+        return { confirmed: true, ...holder.version !== undefined ? { version: holder.version } : {}, pid: holder.pid };
       }
       try {
         killPid(holder.pid, "SIGTERM");
@@ -3900,7 +3900,7 @@ function computeSessionState(input) {
 }
 
 // src/core/outbox.ts
-import { appendFileSync as appendFileSync2, statSync as statSync3 } from "node:fs";
+import { appendFileSync as appendFileSync2, readFileSync as readFileSync2, statSync as statSync3 } from "node:fs";
 import { mkdir as mkdir2, readdir as readdir4, readFile as readFile5, unlink as unlink3 } from "node:fs/promises";
 var OUTBOX_FRAME_VERSION = 1;
 var HOOK_POST_TIMEOUT_MS = 2000;
@@ -3926,7 +3926,8 @@ function outboxPaths(env = {}) {
     goneStrikes: `${dir}/gone-strikes`,
     freeMode: `${dir}/free-mode`,
     noHold: `${dir}/no-hold`,
-    trace: `${dir}/session-trace.log`
+    trace: `${dir}/session-trace.log`,
+    watchdogPid: `${dir}/watchdog.pid`
   };
 }
 function traceFor(env, paths) {
@@ -4236,6 +4237,7 @@ async function sendHookFrame(config, envelope, meta, env = {}) {
             writtenAt: clock(),
             body: envelope
           }, env);
+          helperStillHolds(meta.helper, paths, env);
           return "queued";
         } catch {
           noteFallback("write-failed", env);
@@ -4254,6 +4256,25 @@ async function sendHookFrame(config, envelope, meta, env = {}) {
   } catch {
     return "failed";
   }
+}
+function helperStillHolds(helper, paths, env) {
+  if (!helper?.confirmed || typeof helper.pid !== "number")
+    return;
+  try {
+    let holder;
+    try {
+      holder = Number.parseInt(readFileSync2(paths.watchdogPid, "utf8").trim(), 10);
+    } catch {
+      holder = undefined;
+    }
+    if (holder === helper.pid && pidAlive(holder))
+      return;
+    if (holder !== undefined && Number.isFinite(holder) && holder > 0 && holder !== helper.pid && pidAlive(holder))
+      return;
+    (env.ensureHelper ?? (() => {
+      ensureWatchdog();
+    }))();
+  } catch {}
 }
 async function outboxStatus(env = {}) {
   const paths = outboxPaths(env);
@@ -5389,7 +5410,7 @@ async function runAntigravityHook(raw, eventName, deps = {}) {
 
 // src/core/permission.ts
 import { readFile as readFile7, realpath, unlink as unlink6 } from "node:fs/promises";
-import { appendFileSync as appendFileSync3, closeSync, constants as fsConstants, fstatSync, openSync, readFileSync as readFileSync2, statSync as statSync4, truncateSync as truncateSync2 } from "node:fs";
+import { appendFileSync as appendFileSync3, closeSync, constants as fsConstants, fstatSync, openSync, readFileSync as readFileSync3, statSync as statSync4, truncateSync as truncateSync2 } from "node:fs";
 import { homedir, hostname as hostname4 } from "node:os";
 import { basename as basename6, isAbsolute as isAbsolute4, relative, resolve as resolve3 } from "node:path";
 
@@ -6205,7 +6226,7 @@ function readOverwrittenText(path) {
     const fst = fstatSync(fd);
     if (!fst.isFile() || fst.size > OVERWRITE_DIFF_MAX_BYTES)
       return;
-    const bytes = readFileSync2(fd);
+    const bytes = readFileSync3(fd);
     if (bytes.length > OVERWRITE_DIFF_MAX_BYTES || bytes.includes(0))
       return;
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
@@ -7159,7 +7180,7 @@ function loadAntigravityRules(transcriptPath) {
   const list = (v) => Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
   for (const dir of known ? [known] : antigravityDataDirs()) {
     try {
-      const p = JSON.parse(readFileSync3(`${dir}/settings.json`, "utf8")).permissions ?? {};
+      const p = JSON.parse(readFileSync4(`${dir}/settings.json`, "utf8")).permissions ?? {};
       out.allow.push(...list(p.allow));
       out.ask.push(...list(p.ask));
       out.deny.push(...list(p.deny));
