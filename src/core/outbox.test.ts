@@ -1,0 +1,344 @@
+// NOM-220 hook outbox — unit tests for core/outbox.ts: deliverHookFrame's bookkeeping (moved from
+// runHook), the route sendHookFrame takes, the frame file, and the monotonic envelope ts. Every test
+// runs against its own temp state dir; nothing touches ~/.config/cc-status or a real relay.
+
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, test } from "bun:test";
+import {
+  deliverHookFrame, helperCanDrain, hookEventHeaders, nextEnvelopeTs, OUTBOX_MAX_FILES, OUTBOX_STUCK_MS, outboxPaths,
+  outboxStatus, parseOutboxFrame, parseOutboxName, sendHookFrame, writeOutboxFrame,
+} from "./outbox";
+import type { HookFrame, OutboxEnv, OutboxFrame } from "./outbox";
+import { Config, PLUGIN_VERSION, SessionRecord } from "./shared";
+
+const CONFIG: Config = { url: "https://relay.test", pairingId: "pair-1", pcSecret: "secret-1", e2eKey: new Uint8Array(32).fill(3) };
+const SID = "11111111-2222-4333-8444-555555555555";
+
+const dirs: string[] = [];
+afterEach(async () => { await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true }))); });
+
+interface Call { url: string; init: RequestInit }
+
+/** A temp state root plus a recording fake fetch whose answer each test sets. */
+async function rig(answer: (call: Call) => Promise<Response> = async () => new Response("{}", { status: 200 })) {
+  const dir = await mkdtemp(join(tmpdir(), "nomo-outbox-"));
+  dirs.push(dir);
+  const sessionsDir = join(dir, "sessions");
+  await mkdir(sessionsDir, { recursive: true });
+  await writeFile(join(dir, "config.json"), "{}");
+  const calls: Call[] = [];
+  const traces: Record<string, unknown>[] = [];
+  let respond = answer;
+  const env: OutboxEnv = {
+    dir, sessionsDir, mode: "",
+    fetch: (async (url: string, init: RequestInit) => { const call = { url, init }; calls.push(call); return respond(call); }) as unknown as typeof fetch,
+    trace: (e) => { traces.push(e as Record<string, unknown>); },
+  };
+  const paths = outboxPaths(env);
+  const writeRecord = (rec: Partial<SessionRecord>) =>
+    writeFile(join(sessionsDir, `${SID}.json`), JSON.stringify({ pid: 1, machine: "m", label: "l", ts: Date.now(), ...rec }));
+  const readRec = async () => JSON.parse(await readFile(join(sessionsDir, `${SID}.json`), "utf8")) as SessionRecord;
+  const exists = (p: string) => stat(p).then(() => true, () => false);
+  const outboxFiles = async () => (await readdir(paths.outboxDir).catch(() => [] as string[])).filter((n) => parseOutboxName(n));
+  return { dir, sessionsDir, env, calls, traces, paths, writeRecord, readRec, exists, outboxFiles, setAnswer: (a: typeof answer) => { respond = a; } };
+}
+
+const envelope = (op: "start" | "update" | "done" | "end", prio: 0 | 1 = 0, extra: Record<string, unknown> = {}) =>
+  ({ v: 2, sessionId: SID, op, prio, ts: 1_800_000_000_000, ...(op === "end" ? {} : { blob: `blob-${op}-${prio}` }), ...extra });
+
+const frameOf = (env: Record<string, unknown>): HookFrame =>
+  ({ sessionId: SID, op: env.op as HookFrame["op"], body: env, agent: "claude", event: "PostToolUse" });
+
+const timeoutError = (): Error => { const e = new Error("timed out"); e.name = "TimeoutError"; return e; };
+
+describe("deliverHookFrame — the hook's bookkeeping, shared by the direct path and the courier", () => {
+  test("2xx: last-send written, gone strikes reset, a done confirmed, the free-mode marker cleared", async () => {
+    const r = await rig();
+    await writeFile(r.paths.goneStrikes, "1");
+    await writeFile(r.paths.freeMode, String(Date.now() - 20 * 60_000)); // expired: sending allowed, marker still there
+    await r.writeRecord({ op: "done", lastEvent: "done", sentDone: true, donePending: true, blob: "blob-done-0" });
+    const result = await deliverHookFrame(CONFIG, frameOf(envelope("done")), { timeoutMs: 2000, by: "courier", queuedMs: 7 }, r.env);
+    expect(result).toMatchObject({ outcome: "delivered", status: 200, retryable: false });
+    expect(r.calls).toHaveLength(1);
+    expect(r.calls[0]!.url).toBe("https://relay.test/v1/cc/event");
+    expect(Number(await readFile(r.paths.lastSend, "utf8"))).toBeGreaterThan(0);
+    expect(await r.exists(r.paths.goneStrikes)).toBe(false);
+    expect(await r.exists(r.paths.freeMode)).toBe(false);
+    expect((await r.readRec()).donePending).toBeUndefined();
+  });
+
+  test("404 then 404: one strike, then the local pairing is torn down", async () => {
+    const r = await rig(async () => new Response("{}", { status: 404 }));
+    await writeFile(r.paths.config, JSON.stringify({ any: "config" }));
+    expect((await deliverHookFrame(CONFIG, frameOf(envelope("update")), { timeoutMs: 2000, by: "courier" }, r.env)).outcome).toBe("gone");
+    expect(await readFile(r.paths.goneStrikes, "utf8")).toBe("1");
+    expect(await r.exists(r.paths.config)).toBe(true);
+    r.setAnswer(async () => new Response("{}", { status: 410 }));
+    expect((await deliverHookFrame(CONFIG, frameOf(envelope("update")), { timeoutMs: 2000, by: "courier" }, r.env)).outcome).toBe("teardown");
+    expect(await r.exists(r.paths.config)).toBe(false);
+    expect(await r.exists(r.paths.goneStrikes)).toBe(false);
+  });
+
+  test("409: the update is owed (updatePending), and the frame counts as retryable", async () => {
+    const r = await rig(async () => new Response("{}", { status: 409 }));
+    await r.writeRecord({ op: "update", lastEvent: "working", blob: "blob-update-0" });
+    const result = await deliverHookFrame(CONFIG, frameOf(envelope("update")), { timeoutMs: 2000, by: "hook" }, r.env);
+    expect(result).toMatchObject({ outcome: "failed", status: 409, retryable: true });
+    expect((await r.readRec()).updatePending).toBe(true);
+  });
+
+  test("503: an update is owed, a done keeps donePending; the debt key is the frame's own blob", async () => {
+    const r = await rig(async () => new Response("{}", { status: 503 }));
+    await r.writeRecord({ op: "update", lastEvent: "working", blob: "a-newer-blob" });
+    await deliverHookFrame(CONFIG, frameOf(envelope("update")), { timeoutMs: 2000, by: "courier" }, r.env);
+    expect((await r.readRec()).updatePending).toBeUndefined(); // the record moved on: never mark a newer state
+    await r.writeRecord({ op: "update", lastEvent: "working", blob: "blob-update-0" });
+    await deliverHookFrame(CONFIG, frameOf(envelope("update")), { timeoutMs: 2000, by: "courier" }, r.env);
+    expect((await r.readRec()).updatePending).toBe(true);
+    await r.writeRecord({ op: "done", lastEvent: "done", donePending: true, blob: "blob-done-0" });
+    await deliverHookFrame(CONFIG, frameOf(envelope("done")), { timeoutMs: 2000, by: "courier" }, r.env);
+    const done = await r.readRec();
+    expect(done.donePending).toBe(true);
+    expect(done.updatePending).toBeUndefined();
+  });
+
+  test("timeout: updatePending set and ONE post-failed line per streak, carrying by + queuedMs", async () => {
+    const r = await rig(async () => { throw timeoutError(); });
+    await r.writeRecord({ op: "update", lastEvent: "working", blob: "blob-update-0" });
+    const first = await deliverHookFrame(CONFIG, frameOf(envelope("update")), { timeoutMs: 2000, by: "courier", queuedMs: 31 }, r.env);
+    expect(first).toMatchObject({ outcome: "failed", error: "timeout", retryable: true });
+    await deliverHookFrame(CONFIG, frameOf(envelope("update")), { timeoutMs: 2000, by: "hook" }, r.env);
+    expect((await r.readRec()).updatePending).toBe(true);
+    const failed = r.traces.filter((t) => t.event === "post-failed");
+    expect(failed).toHaveLength(1);
+    expect(failed[0]).toMatchObject({ sessionId: SID, op: "update", by: "courier", queuedMs: 31, error: "timeout" });
+    // A delivered frame ends the streak; the next failure traces again.
+    r.setAnswer(async () => new Response("{}"));
+    await Bun.sleep(2); // last-send must be strictly newer than the streak stamp
+    await deliverHookFrame(CONFIG, frameOf(envelope("update")), { timeoutMs: 2000, by: "hook" }, r.env);
+    r.setAnswer(async () => { throw new TypeError("fetch failed"); });
+    await Bun.sleep(2);
+    await deliverHookFrame(CONFIG, frameOf(envelope("update")), { timeoutMs: 2000, by: "hook" }, r.env);
+    expect(r.traces.filter((t) => t.event === "post-failed").map((t) => [t.by, t.error])).toEqual([["courier", "timeout"], ["hook", "network"]]);
+  });
+
+  test("403 entitlement suspended: free mode is marked, never a gone strike", async () => {
+    const r = await rig(async () => new Response(JSON.stringify({ error: "entitlement suspended" }), { status: 403 }));
+    const result = await deliverHookFrame(CONFIG, frameOf(envelope("update")), { timeoutMs: 2000, by: "courier" }, r.env);
+    expect(result).toMatchObject({ outcome: "failed", status: 403, retryable: false });
+    expect(Number(await readFile(r.paths.freeMode, "utf8"))).toBeGreaterThan(0);
+    expect(await r.exists(r.paths.goneStrikes)).toBe(false);
+  });
+
+  test("free mode: no request at all, and a done is settled", async () => {
+    const r = await rig();
+    await writeFile(r.paths.freeMode, String(Date.now()));
+    await r.writeRecord({ op: "done", lastEvent: "done", donePending: true, blob: "blob-done-0" });
+    expect((await deliverHookFrame(CONFIG, frameOf(envelope("done")), { timeoutMs: 2000, by: "courier" }, r.env)).outcome).toBe("free");
+    expect(r.calls).toHaveLength(0);
+    expect((await r.readRec()).donePending).toBeUndefined();
+  });
+
+  test("HEADERS: exactly the hook's set — never x-cc-role (the courier must not look like the watchdog)", async () => {
+    const r = await rig();
+    await writeFile(r.paths.noHold, "");
+    await deliverHookFrame(CONFIG, { ...frameOf(envelope("update", 1)), version: "9.9.9" }, { timeoutMs: 2000, by: "courier" }, r.env);
+    const headers = r.calls[0]!.init.headers as Record<string, string>;
+    expect(Object.keys(headers).map((k) => k.toLowerCase())).not.toContain("x-cc-role");
+    expect(headers).toEqual({
+      "content-type": "application/json", "x-cc-pairing": "pair-1", "x-cc-auth": "secret-1",
+      "x-cc-version": "9.9.9", "x-cc-approvals": "off",
+    });
+    expect(hookEventHeaders(CONFIG, "on")).toEqual({
+      "content-type": "application/json", "x-cc-pairing": "pair-1", "x-cc-auth": "secret-1",
+      "x-cc-version": PLUGIN_VERSION, "x-cc-approvals": "on",
+    });
+  });
+
+  test("the body sent equals the outbox file's body, byte for byte", async () => {
+    const r = await rig();
+    const env = envelope("update", 1, { startedAt: 1_799_999_000_000, attentionKind: "userInput", blob: "QUJD+/==" });
+    await writeOutboxFrame({
+      v: 1, sessionId: SID, op: "update", prio: 1, pairingId: "pair-1", agent: "codex", event: "PreToolUse",
+      version: PLUGIN_VERSION, writtenAt: Date.now(), body: env,
+    }, r.env);
+    const [name] = await r.outboxFiles();
+    const frame = parseOutboxFrame(await readFile(join(r.paths.outboxDir, name!), "utf8"))!;
+    await deliverHookFrame(CONFIG, { sessionId: frame.sessionId, op: frame.op, body: frame.body, agent: frame.agent, event: frame.event }, { timeoutMs: 2000, by: "courier" }, r.env);
+    expect(r.calls[0]!.init.body).toBe(JSON.stringify(env));
+  });
+});
+
+describe("sendHookFrame — outbox or direct upload", () => {
+  const live = { confirmed: true, version: PLUGIN_VERSION };
+
+  test("happy path: one 0600 file in a 0700 outbox, NO request", async () => {
+    const r = await rig();
+    expect(await sendHookFrame(CONFIG, envelope("update"), { agent: "claude", event: "PostToolUse", helper: live }, r.env)).toBe("queued");
+    expect(r.calls).toHaveLength(0);
+    const files = await r.outboxFiles();
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatch(/^\d{13}-\d+-\d+\.json$/);
+    expect((await stat(join(r.paths.outboxDir, files[0]!))).mode & 0o777).toBe(0o600);
+    expect((await stat(r.paths.outboxDir)).mode & 0o777).toBe(0o700);
+    const frame = parseOutboxFrame(await readFile(join(r.paths.outboxDir, files[0]!), "utf8"));
+    expect(frame).toMatchObject({ v: 1, sessionId: SID, op: "update", prio: 0, pairingId: "pair-1", agent: "claude", event: "PostToolUse", version: PLUGIN_VERSION, body: envelope("update") });
+    expect(parseOutboxName(files[0]!)!.writtenAt).toBe(frame!.writtenAt);
+    expect(await r.exists(r.paths.fallbacks)).toBe(false);
+  });
+
+  test("two frames from one process never share a name", async () => {
+    const r = await rig();
+    await sendHookFrame(CONFIG, envelope("end"), { agent: "claude", event: "SessionStart", helper: live }, { ...r.env, now: () => 1_800_000_000_000 });
+    await sendHookFrame(CONFIG, envelope("start"), { agent: "claude", event: "SessionStart", helper: live }, { ...r.env, now: () => 1_800_000_000_000 });
+    expect(new Set(await r.outboxFiles()).size).toBe(2);
+  });
+
+  const directCases: [string, (r: Awaited<ReturnType<typeof rig>>) => Promise<{ helper?: { confirmed: boolean; version?: string }; mode?: string }>, string][] = [
+    ["kill switch file", async (r) => { await writeFile(r.paths.killSwitch, ""); return { helper: live }; }, "switch"],
+    ["NOMO_OUTBOX=0", async () => ({ helper: live, mode: "0" }), "switch"],
+    ["helper not confirmed (just spawned)", async () => ({ helper: { confirmed: false } }), "no-helper"],
+    ["no helper answer at all", async () => ({}), "no-helper"],
+    ["helper too old", async () => ({ helper: { confirmed: true, version: "2.5.3" } }), "old-helper"],
+    ["helper version absent", async () => ({ helper: { confirmed: true } }), "old-helper"],
+    ["helper version unreadable", async () => ({ helper: { confirmed: true, version: "banana" } }), "old-helper"],
+  ];
+  for (const [label, setup, reason] of directCases) {
+    test(`direct upload, no file: ${label}`, async () => {
+      const r = await rig();
+      const { helper, mode } = await setup(r);
+      const result = await sendHookFrame(CONFIG, envelope("update"), { agent: "claude", event: "PostToolUse", ...(helper ? { helper } : {}) }, { ...r.env, ...(mode !== undefined ? { mode } : {}) });
+      expect(result).toBe("delivered");
+      expect(r.calls).toHaveLength(1);
+      expect(await r.outboxFiles()).toHaveLength(0);
+      expect((await readFile(r.paths.fallbacks, "utf8")).trim()).toBe(reason);
+    });
+  }
+
+  test("NOMO_OUTBOX=force skips the helper check — but never the kill switch", async () => {
+    const r = await rig();
+    expect(await sendHookFrame(CONFIG, envelope("update"), { agent: "claude", event: "x" }, { ...r.env, mode: "force" })).toBe("queued");
+    await writeFile(r.paths.killSwitch, "");
+    expect(await sendHookFrame(CONFIG, envelope("update"), { agent: "claude", event: "x" }, { ...r.env, mode: "force" })).toBe("delivered");
+  });
+
+  test("a helper at or above 2.5.4 drains; our own build always does", () => {
+    expect(helperCanDrain("2.5.4")).toBe(true);
+    expect(helperCanDrain("2.6.0")).toBe(true);
+    expect(helperCanDrain("3.0.0+codex.1")).toBe(true);
+    expect(helperCanDrain("2.5.3")).toBe(false);
+    expect(helperCanDrain("0.0.0-dev", "2.5.4")).toBe(false);
+    expect(helperCanDrain("0.0.0-dev", "0.0.0-dev")).toBe(true);
+    expect(helperCanDrain(undefined)).toBe(false);
+    expect(helperCanDrain("")).toBe(false);
+  });
+
+  test("a file older than 15 s → direct upload and ONE outbox-stuck line per episode", async () => {
+    const r = await rig();
+    const now = Date.now();
+    await mkdir(r.paths.outboxDir, { recursive: true });
+    await writeFile(join(r.paths.outboxDir, `${now - OUTBOX_STUCK_MS - 1000}-1-0.json`), "{}");
+    for (let i = 0; i < 2; i++) {
+      expect(await sendHookFrame(CONFIG, envelope("update"), { agent: "claude", event: "x", helper: live }, r.env)).toBe("delivered");
+    }
+    expect(r.traces.filter((t) => t.event === "outbox-stuck")).toHaveLength(1);
+    expect(r.traces.find((t) => t.event === "outbox-stuck")).toMatchObject({ stuck: 1, files: 1 });
+    expect((await readFile(r.paths.fallbacks, "utf8")).trim().split("\n")).toEqual(["stuck", "stuck"]);
+    // A NEW episode (its oldest stuck file is newer than the one reported) traces again.
+    await rm(join(r.paths.outboxDir, `${now - OUTBOX_STUCK_MS - 1000}-1-0.json`));
+    await writeFile(join(r.paths.outboxDir, `${now - OUTBOX_STUCK_MS - 500}-1-1.json`), "{}");
+    await sendHookFrame(CONFIG, envelope("update"), { agent: "claude", event: "x", helper: live }, r.env);
+    expect(r.traces.filter((t) => t.event === "outbox-stuck")).toHaveLength(2);
+  });
+
+  test("neither a 'future' file (clock went back) nor a held end counts as stuck", async () => {
+    const r = await rig();
+    const now = Date.now();
+    await mkdir(r.paths.outboxDir, { recursive: true });
+    await writeFile(join(r.paths.outboxDir, `${now + 3_600_000}-1-0.json`), "{}");
+    await writeFile(join(r.paths.outboxDir, `${now - 20 * 60_000}-1-1.held.json`), "{}");
+    expect(await sendHookFrame(CONFIG, envelope("update"), { agent: "claude", event: "x", helper: live }, r.env)).toBe("queued");
+  });
+
+  test(`${OUTBOX_MAX_FILES} files waiting → direct upload ("full")`, async () => {
+    const r = await rig();
+    const now = Date.now();
+    await mkdir(r.paths.outboxDir, { recursive: true });
+    await Promise.all(Array.from({ length: OUTBOX_MAX_FILES }, (_, i) => writeFile(join(r.paths.outboxDir, `${now}-1-${i}.json`), "{}")));
+    expect(await sendHookFrame(CONFIG, envelope("update"), { agent: "claude", event: "x", helper: live }, r.env)).toBe("delivered");
+    expect((await readFile(r.paths.fallbacks, "utf8")).trim()).toBe("full");
+  });
+
+  test("the outbox write fails → direct upload", async () => {
+    const r = await rig();
+    await writeFile(r.paths.outboxDir, "not a folder");
+    expect(await sendHookFrame(CONFIG, envelope("update"), { agent: "claude", event: "x", helper: live }, r.env)).toBe("delivered");
+    expect(r.calls).toHaveLength(1);
+    expect((await readFile(r.paths.fallbacks, "utf8")).trim()).toBe("write-failed");
+  });
+
+  test("free pairing: no file, no request, a done settled", async () => {
+    const r = await rig();
+    await writeFile(r.paths.freeMode, String(Date.now()));
+    await r.writeRecord({ op: "done", lastEvent: "done", donePending: true, blob: "blob-done-0" });
+    expect(await sendHookFrame(CONFIG, envelope("done"), { agent: "claude", event: "Stop", helper: live }, r.env)).toBe("free");
+    expect(r.calls).toHaveLength(0);
+    expect(await r.outboxFiles()).toHaveLength(0);
+    expect((await r.readRec()).donePending).toBeUndefined();
+  });
+
+  test("beforeDirect runs only on the direct path, before the upload", async () => {
+    const r = await rig();
+    const order: string[] = [];
+    r.setAnswer(async () => { order.push("upload"); return new Response("{}"); });
+    const beforeDirect = async () => { order.push("before"); };
+    await sendHookFrame(CONFIG, envelope("update"), { agent: "codex", event: "x", helper: live, beforeDirect }, r.env);
+    expect(order).toEqual([]);
+    await sendHookFrame(CONFIG, envelope("update"), { agent: "codex", event: "x", helper: { confirmed: false }, beforeDirect }, r.env);
+    expect(order).toEqual(["before", "upload"]);
+  });
+});
+
+describe("frame + status helpers", () => {
+  test("parseOutboxFrame refuses anything this build does not understand", () => {
+    const good: OutboxFrame = { v: 1, sessionId: SID, op: "update", prio: 0, pairingId: "p", agent: "claude", event: "e", version: "2.5.4", writtenAt: 1, body: envelope("update") };
+    expect(parseOutboxFrame(JSON.stringify(good))).toEqual(good);
+    expect(parseOutboxFrame(JSON.stringify({ ...good, v: 2 }))).toBeNull();
+    expect(parseOutboxFrame(JSON.stringify({ ...good, op: "bogus" }))).toBeNull();
+    expect(parseOutboxFrame(JSON.stringify({ ...good, body: { ...good.body, sessionId: "other" } }))).toBeNull();
+    expect(parseOutboxFrame(JSON.stringify({ ...good, body: { ...good.body, ts: "x" } }))).toBeNull();
+    expect(parseOutboxFrame("{half")).toBeNull();
+  });
+
+  test("names: plain, held, and everything else", () => {
+    expect(parseOutboxName("1800000000000-42-0.json")).toEqual({ writtenAt: 1_800_000_000_000, held: false });
+    expect(parseOutboxName("1800000000000-42-3.held.json")).toEqual({ writtenAt: 1_800_000_000_000, held: true });
+    expect(parseOutboxName("1800000000000-42-0.json.42.tmp")).toBeNull();
+    expect(parseOutboxName("notes.json")).toBeNull();
+  });
+
+  test("outboxStatus: on/off and what waits", async () => {
+    const r = await rig();
+    expect(await outboxStatus({ dir: r.dir })).toEqual({ on: true, waiting: 0 });
+    await mkdir(r.paths.outboxDir, { recursive: true });
+    await writeFile(join(r.paths.outboxDir, "1800000000000-1-0.json"), "{}");
+    await writeFile(join(r.paths.outboxDir, "1800000012000-1-1.json"), "{}");
+    expect(await outboxStatus({ dir: r.dir, now: () => 1_800_000_015_000 })).toEqual({ on: true, waiting: 2, oldestMs: 15_000 });
+    await writeFile(r.paths.killSwitch, "");
+    expect((await outboxStatus({ dir: r.dir })).off).toBe("file");
+    expect((await outboxStatus({ dir: r.dir, mode: "0" })).off).toBe("env");
+  });
+});
+
+describe("monotonic envelope ts (lastEnvTs)", () => {
+  test("lastEnvTs in the future (the clock went back) → lastEnvTs + 1; otherwise the clock", () => {
+    expect(nextEnvelopeTs({ lastEnvTs: 2_000 }, 1_000)).toBe(2_001);
+    expect(nextEnvelopeTs({ lastEnvTs: 2_000 }, 2_000)).toBe(2_001);
+    expect(nextEnvelopeTs({ lastEnvTs: 2_000 }, 5_000)).toBe(5_000);
+    expect(nextEnvelopeTs({}, 5_000)).toBe(5_000);
+    expect(nextEnvelopeTs(null, 5_000)).toBe(5_000);
+    expect(nextEnvelopeTs({ lastEnvTs: Number.NaN }, 5_000)).toBe(5_000);
+  });
+});

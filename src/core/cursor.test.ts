@@ -13,8 +13,8 @@ import {
   CURSOR_KEEPALIVE_MS, CURSOR_OWNER_RETRY_MS, CURSOR_UNKNOWN_OWNER_PID, CursorHookDeps, cursorEventKind, cursorOwnerPid,
   cursorSessionIds, isCursorInvocation, planCursor, runCursorHook,
 } from "./cursor";
-import { Config, pidAlive, readRecord, SessionRecord } from "./shared";
-import { sendHookFrame } from "./outbox";
+import { Config, pidAlive, PLUGIN_VERSION, readRecord, SessionRecord } from "./shared";
+import { outboxPaths, parseOutboxFrame, parseOutboxName, sendHookFrame } from "./outbox";
 import { classifySession, correctIdleClaude, isClaudeIdleReapEligible, repairTitle, shouldRepairTitle } from "../entries/cc-watchdog";
 import { parseAudience, statusCmd } from "../entries/status-cmd";
 import { createProcessHygiene, isolatedTestEnv } from "../test/process-hygiene";
@@ -298,7 +298,32 @@ describe("planCursor — the state mapping", () => {
   });
 });
 
+
+/** NOM-220: the frames the DEFAULT hand-over left in the run's outbox (the test preload's temp CC_DIR)
+ *  for one session — read, then removed so no other test sees them. */
+async function takeOutboxFrames(sessionId: string): Promise<Record<string, unknown>[]> {
+  const dir = outboxPaths().outboxDir;
+  const out: Record<string, unknown>[] = [];
+  for (const name of await readdir(dir).catch(() => [] as string[])) {
+    if (!parseOutboxName(name)) continue;
+    const frame = parseOutboxFrame(await readFile(join(dir, name), "utf8"));
+    if (frame?.sessionId !== sessionId) continue;
+    out.push(frame as unknown as Record<string, unknown>);
+    await rm(join(dir, name), { force: true });
+  }
+  return out;
+}
+
 describe("runCursorHook — one event at a time", () => {
+  test("NOM-220: with a live helper the frame goes into the outbox (agent cursor), no upload", async () => {
+    const h = await harness();
+    await h.fire(FIXTURES.beforeSubmitPrompt, { send: undefined, ensureWatchdog: () => ({ confirmed: true, version: PLUGIN_VERSION }) });
+    const frames = await takeOutboxFrames(CONV);
+    expect(frames).toHaveLength(1);
+    expect(frames[0]).toMatchObject({ agent: "cursor", op: "start", pairingId: CONFIG.pairingId, body: { sessionId: CONV, op: "start" } });
+    expect(await h.record()).toMatchObject({ lastEnvTs: (frames[0]!.body as { ts: number }).ts });
+  });
+
   test("a full turn: prompt → tool → stop → sessionEnd", async () => {
     const h = await harness();
     await h.fire(FIXTURES.sessionStart);
