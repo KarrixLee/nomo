@@ -11,7 +11,9 @@
 //
 // A row is covered when every BS-* case it cites exists in spec/behaviour (and passes, with --run), every
 // `vector \`name\`` it cites exists as spec/vectors/<name>.json, or it is UNIT-ONLY. Rows verified outside
-// the suite ("Rust test …", "build check in M10") are listed as external. Exit 1 while anything is uncovered,
+// the suite ("Rust test …", "build check in M10") and rows whose cell starts with "DEFERRED (M<n>: why)" are
+// listed as external. With --run, a case skipped because it is for the other engine ("[rust only]") counts
+// as passing. Exit 1 while anything is uncovered,
 // a cited case fails, or the ledger has an invalid row.
 
 import { spawnSync } from "node:child_process";
@@ -97,9 +99,10 @@ function runSuite(): Map<string, boolean> {
   });
   if (!existsSync(out)) throw new Error(`bun test produced no junit report (exit ${r.status})`);
   const results = new Map<string, boolean>();
-  for (const m of readFileSync(out, "utf8").matchAll(/<testcase\b[^>]*\bname="(BS-[A-Z]+-\d+)[^"]*"[^>]*?(\/>|>([\s\S]*?)<\/testcase>)/g)) {
-    const body = m[3] ?? "";
-    results.set(m[1]!, !/<(failure|error|skipped)\b/.test(body));
+  for (const m of readFileSync(out, "utf8").matchAll(/<testcase\b[^>]*\bname="((BS-[A-Z]+-\d+)[^"]*)"[^>]*?(\/>|>([\s\S]*?)<\/testcase>)/g)) {
+    const body = m[4] ?? "";
+    const otherEngine = /\[(rust|ts)(, \w+)* only\]/.test(m[1]!);
+    results.set(m[2]!, !/<(failure|error)\b/.test(body) && (otherEngine || !/<skipped\b/.test(body)));
   }
   return results;
 }
@@ -168,6 +171,7 @@ const caseOk = (id: string) => defined.has(id) && (!results || results.get(id) =
 type Status = "case" | "vector" | "unit-only" | "external" | "missing";
 const statusOf = (r: Row): Status => {
   if (r.unitOnly) return "unit-only"; // "UNIT-ONLY: pure; observed through BS-HK-12" is still unit-only
+  if (r.cell.startsWith("DEFERRED")) return "external"; // "DEFERRED (M10: …) BS-NEW-16…22"
   if (r.cases.length || r.vectors.length) return r.cases.every(caseOk) && r.vectors.every(vectorOk) ? (r.cases.length ? "case" : "vector") : "missing";
   return r.cell.trim() ? "external" : "missing";
 };
