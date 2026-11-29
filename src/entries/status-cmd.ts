@@ -22,7 +22,7 @@
 // PORTABILITY: bun AND node >= 18 (after Task 2.3 bundles it) — no Bun.* APIs.
 
 import { readdir, readFile, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { antigravityAdapter, claudeAdapter, codexAdapter, cursorAdapter, devinAdapter, opencodeAdapter } from "../core/adapter";
 import { devinInstallerActive, devinPluginInstalled, devinPluginLockPath } from "../core/devin";
 import {
@@ -32,6 +32,7 @@ import {
   WATCHDOG_PID_PATH,
 } from "../core/shared";
 import { terminalCommand } from "../core/terminal-command";
+import { outboxStatus } from "../core/outbox";
 
 /** Where a GLOBAL OpenCode plugin stub lives — see core/shared's opencodeStubPaths for the two
  *  directory names and why both are read.
@@ -568,6 +569,16 @@ export async function statusCmd(deps: StatusDeps = {}): Promise<number> {
       // marker absent → never
     }
     print(row("Delivery", `${lastSend} · ${watchdog}`));
+    // The hook outbox (NOM-220): hooks write their event to a local file and the watchdog uploads it, so
+    // the agent never waits on the network. Off only by the `no-outbox` kill switch (or NOMO_OUTBOX=0).
+    // Frames waiting with no watchdog running are delivered by the next one.
+    const outbox = await outboxStatus({ dir: dirname(configPath), now });
+    if (!outbox.on) {
+      print(row("Outbox", outbox.off === "env" ? "off (NOMO_OUTBOX=0) — hooks upload directly" : "off (no-outbox file) — hooks upload directly"));
+    } else {
+      const oldest = outbox.oldestMs !== undefined && outbox.waiting > 0 ? `, oldest ${Math.floor(outbox.oldestMs / 1000)} s` : "";
+      print(row("Outbox", `on, ${outbox.waiting} waiting${oldest}`));
+    }
 
     // LAN, from the trace the listener already writes. Silent on a machine with no LAN history: the
     // phone-side switch is opt-in and off by default, so most machines have nothing to say here.
