@@ -8,7 +8,6 @@
 // PORTABILITY: bun AND node >= 18 — node:fs only.
 
 import { createHash, randomBytes } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
 import { link, mkdir, open, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { pidAlive } from "./shared";
@@ -29,11 +28,11 @@ export interface SessionLocks {
   acquire(sessionId: string): Promise<boolean>;
   /** Let go of this session's lock — only if it is still ours. */
   release(sessionId: string): Promise<void>;
-  /** Does another live courier hold this session's lock? */
+  /** Did another live courier hold this session's lock at the last survey (or the last failed acquire)? */
   heldByOther(sessionId: string): boolean;
-  /** Once per courier scan: remove what crashed couriers left in the lock folder — locks whose owner is
-   *  dead or wedged (the same rule a takeover uses, so a live owner's lock is never touched) and temp
-   *  files older than LOCK_TEMP_MAX_MS. */
+  /** Once per courier scan: note which locks other live couriers hold (heldByOther), and remove what
+   *  crashed couriers left — locks whose owner is dead or wedged (the takeover rule, so a live owner's
+   *  lock is never touched) and temp files older than LOCK_TEMP_MAX_MS. */
   survey(): Promise<void>;
 }
 
@@ -80,6 +79,9 @@ export function createSessionLocks(lockDir: string, deps: { trace: (event: objec
   /** Sessions whose lock this courier holds. */
   const held = new Set<string>();
   let unavailableTraced = false;
+  /** Lock paths another live courier held at the last survey (or acquire attempt) — what heldByOther
+   *  answers from, so the watchdog's per-session gates cost no file read. */
+  const foreign = new Set<string>();
   /** Makes every breakLock name unique, so a survey and an acquire breaking one lock never collide. */
   let breaks = 0;
   /** Per session, the tail of its acquire/release queue. Two sends of one session can overlap (rule 4),
@@ -131,6 +133,7 @@ export function createSessionLocks(lockDir: string, deps: { trace: (event: objec
         await writeFile(tmp, `${process.pid} ${token}`, { mode: 0o600 });
         await link(tmp, path);
         held.add(sessionId);
+        foreign.delete(path);
         return true;
       } catch (e) {
         const code = (e as { code?: string } | null)?.code;
@@ -143,7 +146,7 @@ export function createSessionLocks(lockDir: string, deps: { trace: (event: objec
         }
         const lock = await readLock(path);
         if (lock?.token === token && await refresh(path)) { held.add(sessionId); return true; } // left by our own release
-        if (lock && lockLive(lock)) return false;
+        if (lock && lockLive(lock)) { foreign.add(path); return false; }
         if (lock) await breakLock(path, lock.text, `${token}.${breaks++}`); // a dead or wedged owner's lock: take it over
       } finally {
         await unlink(tmp).catch(() => {});
@@ -158,25 +161,17 @@ export function createSessionLocks(lockDir: string, deps: { trace: (event: objec
     if ((await readLock(path))?.token === token) await unlink(path).catch(() => {});
   }
 
-  function heldByOther(sessionId: string): boolean {
-    if (held.has(sessionId)) return false;
-    const path = sessionLockPath(lockDir, sessionId);
-    try {
-      const [pid, owner] = readFileSync(path, "utf8").trim().split(/\s+/);
-      return owner !== token && lockLive({ text: "", pid: Number(pid), token: owner ?? "", ageMs: Date.now() - statSync(path).mtimeMs });
-    } catch {
-      return false;
-    }
-  }
-
   async function survey(): Promise<void> {
+    foreign.clear();
     let names: string[];
     try { names = await readdir(lockDir); } catch { return; } // none yet
     for (const name of names) {
       const path = `${lockDir}/${name}`;
       if (LOCK_NAME.test(name)) {
         const lock = await readLock(path);
-        if (lock && lock.token !== token && !lockLive(lock)) await breakLock(path, lock.text, `${token}.${breaks++}`);
+        if (!lock || lock.token === token) continue;
+        if (lockLive(lock)) foreign.add(path);
+        else await breakLock(path, lock.text, `${token}.${breaks++}`);
       } else {
         const st = await stat(path).catch(() => undefined);
         if (st && Date.now() - st.mtimeMs > LOCK_TEMP_MAX_MS) await unlink(path).catch(() => {});
@@ -188,6 +183,6 @@ export function createSessionLocks(lockDir: string, deps: { trace: (event: objec
     survey,
     acquire: (sessionId) => oneAtATime(sessionId, () => acquireNow(sessionId)),
     release: (sessionId) => oneAtATime(sessionId, () => releaseNow(sessionId)),
-    heldByOther,
+    heldByOther: (sessionId) => !held.has(sessionId) && foreign.has(sessionLockPath(lockDir, sessionId)),
   };
 }

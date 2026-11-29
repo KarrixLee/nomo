@@ -510,7 +510,8 @@ export function createCourier(deps: CourierDeps = {}): Courier {
     owns(sessionId) {
       if ((waiting.get(sessionId) ?? 0) > 0) return true;
       for (const f of inFlight.values()) if (f.sessionId === sessionId) return true;
-      // Another courier (the idle-exiting predecessor, or a successor) is sending this session right now.
+      // Another courier (the idle-exiting predecessor, or a successor) was sending this session at the
+      // last scan. The watchdog scans right before its sweep asks, so the answer is fresh where it counts.
       return locks.heldByOther(sessionId);
     },
     async drainForExit(graceMs) {

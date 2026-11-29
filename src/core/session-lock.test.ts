@@ -139,4 +139,17 @@ describe("session locks", () => {
     const left = (await readdir(r.lockDir)).sort();
     expect(left).toEqual(["mine", "live"].map((s) => sessionLockPath(r.lockDir, s).split("/").at(-1)!).concat("y.lock.1.t.tmp").sort());
   });
+
+  test("heldByOther answers from the last survey, without reading the folder per call", async () => {
+    const r = await rig();
+    const a = r.make(), b = r.make();
+    await a.acquire("S");
+    expect(b.heldByOther("S")).toBe(false); // not surveyed yet
+    await b.survey();
+    expect(b.heldByOther("S")).toBe(true);
+    await a.release("S");
+    expect(b.heldByOther("S")).toBe(true); // still the last survey's answer
+    await b.survey();
+    expect(b.heldByOther("S")).toBe(false);
+  });
 });
