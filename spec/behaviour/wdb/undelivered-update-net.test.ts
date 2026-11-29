@@ -1,6 +1,6 @@
 // WDB: Undelivered-update net and the shared back-off — an update the relay never confirmed
 // (`updatePending`) is re-sent verbatim, stamped now; failures back the WHOLE pairing off, doubling per
-// failure from one poll interval (5 s … 60 s in production; NOMO_POLL_MS scales the base).
+// failure from one poll interval (5 s … 60 s in production; NOMO_POLL_MS scales the base, NOMO_TIME_SCALE the cap).
 import { expect } from "bun:test";
 import { expectJson, PLUGIN_VERSION, spec } from "../../harness";
 
@@ -21,14 +21,15 @@ spec("BS-WDB-11", "an update debt is re-sent once, stamped now; failed re-sends 
 
   // Two indebted sessions, a relay that keeps failing: one attempt per back-off window for BOTH together.
   const POLL = 200;
+  const SCALE = (12 * POLL) / 60_000; // the 60 s cap becomes 12 polls, as in production (5 s … 60 s)
   for (const id of ["s2", "s3"]) sb.record(id, { lastEvent: "working", op: "update", prio: 0, ts: Date.now() - 2_000, blob, updatePending: true });
   sb.relay.on("POST /v1/cc/event", { status: 503 });
-  await sb.helper.start({ env: { ...quiet, NOMO_POLL_MS: String(POLL) } });
-  await sb.waitFor(() => sb.trace("pending-update").length >= 6, { what: "five failed re-sends", timeoutMs: 15_000 });
+  await sb.helper.start({ env: { ...quiet, NOMO_POLL_MS: String(POLL), NOMO_TIME_SCALE: String(SCALE) } });
+  await sb.waitFor(() => sb.trace("pending-update").length >= 8, { what: "seven failed re-sends", timeoutMs: 20_000 });
   await sb.helper.stop();
 
   const tries = sb.trace("pending-update").filter((t) => t.sessionId !== "s1");
-  expect(tries.slice(0, 5).map((t) => t.backoffMs)).toEqual([1, 2, 4, 8, 16].map((k) => k * POLL));
+  expect(tries.slice(0, 7).map((t) => t.backoffMs)).toEqual([1, 2, 4, 8, 12, 12, 12].map((k) => k * POLL)); // 5, 10, 20, 40, 60, 60, 60 s
   for (let i = 0; i < tries.length; i++) {
     expect(tries[i]!).toMatchObject({ outcome: "failed", delivered: false, status: 503 });
     if (i > 0) expect(tries[i]!.ts - tries[i - 1]!.ts).toBeGreaterThanOrEqual(tries[i - 1]!.backoffMs - 50); // trace ts is taken after each POST

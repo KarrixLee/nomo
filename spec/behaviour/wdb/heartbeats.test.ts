@@ -13,9 +13,9 @@ const postsFor = (sb: Sandbox, ...ids: string[]) => sb.relay.find("POST /v1/cc/e
 /** A running helper that has already delivered this pairing's one-shot greet (BS-WDB-21) for a fresh
  *  session "g", so the stale and waiting clocks can be watched on their own. The greet is claimed only by
  *  a greet POST of its own; without this the session under test would also get the greet. */
-async function greetedHelper(sb: Sandbox, poll: number): Promise<void> {
+async function greetedHelper(sb: Sandbox, poll: number, env: Record<string, string> = {}): Promise<void> {
   sb.record("g", { ts: Date.now(), blob: await sealed(sb) });
-  await sb.helper.start({ env: { ...quiet, NOMO_POLL_MS: String(poll) } });
+  await sb.helper.start({ env: { ...quiet, NOMO_POLL_MS: String(poll), ...env } });
   await sb.waitFor(() => postsFor(sb, "g").length === 1, { what: "the greet for g" });
 }
 
@@ -39,22 +39,23 @@ spec("BS-WDB-19", "a session quiet for 6 minutes gets one heartbeat of its store
   expect(sb.file(path).text).toBe(before);
 });
 
-spec("BS-WDB-20", "waiting sessions share one 5 s heartbeat clock for the whole pairing; each sweep waits a poll interval after its work", { timeoutMs: 40_000 }, async (sb) => {
+spec("BS-WDB-20", "waiting sessions share one 5 s heartbeat clock for the whole pairing; each sweep waits a poll interval after its work", async (sb) => {
   const POLL = 100;
-  await greetedHelper(sb, POLL);
+  const SCALE = 0.1; // NOMO_TIME_SCALE: the 5 s waiting-beat clock becomes 500 ms; the 30 s window 3 s
+  await greetedHelper(sb, POLL, { NOMO_TIME_SCALE: String(SCALE) });
   const blob = await sealed(sb, "needsAttention");
   for (const id of ["n1", "n2"]) sb.record(id, { lastEvent: "needsAttention", op: "update", prio: 1, ts: Date.now() - 10_000, blob });
   // A dead session whose end keeps failing is re-posted every sweep: its spacing shows the cadence.
   sb.record("pace", { pid: await sb.deadPid() });
   sb.relay.on("POST /v1/cc/event", (req) => (req.json.sessionId === "pace" ? { status: 500, delayMs: 300 } : undefined));
-  await Bun.sleep(11_000);
+  await Bun.sleep(30_000 * SCALE);
   await sb.helper.stop();
 
   const beats = postsFor(sb, "n1", "n2");
   expect(beats.length).toBeGreaterThanOrEqual(2);
-  expect(beats.length).toBeLessThanOrEqual(3);
+  expect(beats.length).toBeLessThanOrEqual(30 / 5 + 1); // one clock for both sessions, never one each
   for (const b of beats) expectJson(b.json, { v: 2, sessionId: b.json.sessionId, op: "update", prio: 1, ts: expect.any(Number), blob });
-  for (let i = 1; i < beats.length; i++) expect(beats[i]!.at - beats[i - 1]!.at).toBeGreaterThanOrEqual(4_900);
+  for (let i = 1; i < beats.length; i++) expect(beats[i]!.at - beats[i - 1]!.at).toBeGreaterThanOrEqual(5_000 * SCALE - 10);
 
   const pace = postsFor(sb, "pace");
   expect(pace.length).toBeGreaterThan(3);
