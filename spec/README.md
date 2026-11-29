@@ -311,7 +311,7 @@ passes a few minutes (options: a `.spec.ts` suffix with its own script, or a CI-
 `bun spec/gen-vectors.ts` writes `vectors/<family>.json` from the TypeScript functions; `--check` fails on
 drift, and `vectors/vectors.test.ts` runs that check in the suite. File shape:
 `{family, source, note?, rows: [{name, input, expected}]}`. Byte-exact outputs (sealed JSON, envelope text)
-are stored as strings. Families so far: `blob-seal`, `plan-op`, `envelope`, `record-roundtrip`, `full-text-open` (the frozen NOM-239 seal→open vectors the app shares, copied from `src/core/full-text-vectors.json` and only checked against TypeScript's `openFullText`, since their IVs are random), and `truncate-utf16`, whose expected values are hand-written (planned difference D1: what Rust must do, not what TypeScript does) and only checked by the generator. Add one by adding an entry to
+are stored as strings. Families so far: `blob-seal`, `plan-op`, `envelope`, `record-roundtrip`, `full-text-open` (the frozen NOM-239 seal→open vectors the app shares, copied from `src/core/full-text-vectors.json` and only checked against TypeScript's `openFullText`, since their IVs are random), `redact-command-line` (NOM-242: the only on-disk form of a process command line), and `truncate-utf16`, whose expected values are hand-written (planned difference D1: what Rust must do, not what TypeScript does) and only checked by the generator. Add one by adding an entry to
 `FAMILIES` in `gen-vectors.ts` with deterministic inputs (fixed keys, IVs, clocks; cwds that do not exist).
 
 ## Test ledger

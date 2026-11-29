@@ -1,7 +1,9 @@
 // HK: Session record (trackSessionAt) — the 0600 record rebuilt whole on every event, in the facts §1
 // key order, and the pessimistic done-delivery marker.
 import { expect } from "bun:test";
-import { expectJson, PLUGIN_VERSION, type Sandbox, spec, TEST_PAIRING } from "../../harness";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { entryArgv, expectJson, PLUGIN_VERSION, type Sandbox, spec, TEST_PAIRING } from "../../harness";
 
 const opts = { env: { NOMO_OUTBOX: "0" } };
 
@@ -66,4 +68,60 @@ spec("BS-HK-46", "a done is marked donePending until a 2xx confirms it; 500, 404
   }
   await sb.relay.stop();
   expect(await runStop(sb)).toMatchObject({ sentDone: true, donePending: true });
+});
+
+/** Every file under `dir` (recursively) whose text contains `needle`. */
+function filesContaining(dir: string, needle: string): string[] {
+  return readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((e) => e.isFile())
+    .map((e) => join(e.parentPath, e.name))
+    .filter((p) => readFileSync(p, "utf8").includes(needle));
+}
+
+spec("BS-HK-70", "no raw command line reaches disk: the parent's argv and a secret ps shows in it land redacted in the record and the trace", opts, async (sb) => {
+  const SECRET = "hunter2-nom242-probe";
+  const ups = (sid: string) => ({ session_id: sid, hook_event_name: "UserPromptSubmit", prompt: "hi", cwd: "/tmp/p", transcript_path: "" });
+  const created = (sid: string) => sb.trace("create").find((t) => t.sessionId === sid);
+
+  // A parent whose argv carries values: only the executable and the classifier words survive.
+  await sb.run("cc-status", { stdin: ups("s1"), parentArgv: `/opt/homebrew/bin/claude --api-key sk-live-${SECRET} --model opus fix-the-bug` });
+  expect(sb.file("sessions/s1.json").json().origin.ppid_command).toBe("/opt/homebrew/bin/claude ‹…›");
+  expect(created("s1")?.origin.ppid_command).toBe("/opt/homebrew/bin/claude ‹…›");
+
+  // The real leak: a parent `sh` with an EMPTY argv[0] whose first environment variable is the secret
+  // (macOS ps then prints that variable as an argument). `; :` keeps sh from exec-ing the hook in its
+  // place, so the hook's parent really is that sh.
+  const env = { HOME: sb.home, PATH: `${sb.binDir}:/usr/bin:/bin:/usr/sbin:/sbin`, TMPDIR: `${sb.root}/tmp`, LANG: "en_US.UTF-8", TZ: "UTC",
+    NOMO_CC_DIR: sb.ccDir, NOMO_WORKER_URL: sb.relay.url, NOMO_SKIP_WATCHDOG: "1", NOMO_OUTBOX: "0", NOMO_NO_OPEN: "1", CLAUDE_CODE_ENTRYPOINT: "cli" };
+  const hook = entryArgv("cc-status").map((a) => `'${a}'`).join(" ");
+  const script = `/usr/bin/env ${Object.entries(env).map(([k, v]) => `${k}='${v}'`).join(" ")} ${hook}; :`;
+  const r = await sb.exec(["/usr/bin/env", "-i", `NOMO_SECRET_PROBE=${SECRET}`, "/usr/bin/perl", "-e", "exec {'/bin/sh'} '', '-c', $ARGV[0]", script], { stdin: ups("s2") });
+  expect(r.exitCode).toBe(0);
+  const ppid = sb.file("sessions/s2.json").json().origin.ppid_command;
+  expect(ppid).toBe("‹…›"); // ps shows that sh as `-c <script> NOMO_SECRET_PROBE=…`: nothing of it is kept
+  expect(created("s2")?.origin.ppid_command).toBe(ppid);
+  expect(filesContaining(sb.ccDir, SECRET)).toEqual([]);
+});
+
+spec("BS-HK-71", "a raw command line an older plugin left behind is scrubbed: the record on its next hook write, the trace once per helper start", opts, async (sb) => {
+  const SECRET = "hunter2-nom242-legacy";
+  const raw = `9 NOMO_SECRET_PROBE=${SECRET}`;
+  sb.record("s1", { lastEvent: "working", origin: { hook_event_name: "SessionStart", ppid: 9, ppid_command: raw } });
+  const unrelated = JSON.stringify({ ts: 1, pid: 1, event: "suppress", sessionId: "a" });
+  sb.write("session-trace.log", [
+    unrelated,
+    JSON.stringify({ ts: 2, pid: 1, event: "create", sessionId: "s1", origin: { hook_event_name: "SessionStart", ppid: 9, ppid_command: raw } }),
+    `{"ts":3,"event":"create","origin":{"ppid_command":"${SECRET}`, // a torn line
+    "",
+  ].join("\n"));
+
+  await sb.run("cc-status", { stdin: { session_id: "s1", hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: {}, cwd: "/tmp/p", transcript_path: "" } });
+  expect(sb.file("sessions/s1.json").json().origin).toEqual({ hook_event_name: "SessionStart", ppid: 9, ppid_command: "‹…›" });
+
+  await sb.helper.sweepOnce({ env: { NOMO_NO_SERVICES: "lan,bridge,activity,presence" } });
+  const lines = sb.file("session-trace.log").text.split("\n").filter(Boolean);
+  expect(lines[0]).toBe(unrelated);
+  expect(lines.map((l) => JSON.parse(l)).find((t) => t.ts === 2)?.origin).toEqual({ hook_event_name: "SessionStart", ppid: 9, ppid_command: "‹…›" });
+  expect(filesContaining(sb.ccDir, SECRET)).toEqual([]);
+  expect(sb.file("session-trace.log").mode).toBe("0600");
 });

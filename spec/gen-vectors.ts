@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { decryptBlob, encryptBlobWithIVForVectors } from "../src/core/crypto";
 import { buildEnvelope, planOp } from "../src/core/hook";
 import { markDoneDeliveredAt, markUpdatePendingAt } from "../src/core/outbox";
-import { openFullText, stampPermissionDetailFullAt } from "../src/core/shared";
+import { openFullText, redactCommandLine, stampPermissionDetailFullAt } from "../src/core/shared";
 import type { FullTextKind } from "../src/core/shared";
 import fullTextVectors from "../src/core/full-text-vectors.json";
 
@@ -152,6 +152,39 @@ const FAMILIES: Record<string, Family> = {
         if (JSON.stringify(got) !== JSON.stringify(v.expect)) throw new Error(`full-text-open ${v.name}: TypeScript opened ${JSON.stringify(got)}, the vector says ${JSON.stringify(v.expect)}`);
         return { name: v.name, input: { keyB64, blob: v.blob, ask: v.ask }, expected: v.expect };
       }));
+    },
+  },
+
+  "redact-command-line": {
+    source: "src/core/shared.ts redactCommandLine(command) (NOM-242)",
+    note: "The one on-disk shape of a process command line (origin.ppid_command, the trace's create line). Split on whitespace; keep argv[0] when it is an absolute path with no `=` (≤ 200 chars) or a known agent name, else ‹…›; keep the fixed classifier words (-p --print --output-format --fork-session --reply-on-resume --resume --bg-spare --bg-pty-host --origin daemon run transient app-server exec server), a `--flag=value` of a kept flag as `--flag=‹…›`; every other token becomes ‹…›, a run of them one ‹…›; capped at 256 chars ending in ‹…›. Idempotent: expected redacts to itself.",
+    rows: async () => {
+      const cases: [string, string][] = [
+        ["headless claude keeps its classifier flags", "claude -p --output-format stream-json --model opus \"fix the bug\""],
+        ["fork-resume keeps --resume, not the path", "/opt/claude --fork-session --resume /Users/x/.claude/a.jsonl --reply-on-resume"],
+        ["a kept flag's =value is redacted, an unknown flag and its secret too", "claude --resume=0d0d0d0d-1111 --api-key sk-live-123"],
+        ["the Claude daemon markers stay whole", "claude daemon run --origin transient"],
+        ["desktop spare host", "/x/claude.app/Contents/MacOS/claude --bg-spare 3 --bg-pty-host"],
+        ["codex app-server keeps /standalone/ and app-server", "/Users/x/.codex/standalone/1.2/codex app-server --listen unix:///tmp/s.sock"],
+        ["codex exec", "codex exec --json \"do it\""],
+        ["the macOS empty-argv[0] shift (an env var printed as an argument)", "9 SECRETX=hunter2"],
+        ["a bare env assignment", "SECRETX=hunter2"],
+        ["env-looking arguments after a real executable", "/bin/sleep SECRETX=hunter2 exec=hunter2"],
+        ["an absolute path carrying = is not an executable", "/a=b/claude -p"],
+        ["a bare unknown first token is redacted", "hunter2 -p"],
+        ["a login shell", "-zsh"],
+        ["herdr server", "herdr server --socket /tmp/h.sock"],
+        ["surrounding and repeated whitespace", "  node   /opt/nomo/dist/cc-watchdog.mjs   "],
+        ["the 256-char cap", `claude ${"-p ".repeat(500)}`],
+        ["an over-long absolute path", `/${"d".repeat(500)}/claude -p`],
+        ["already redacted is a no-op", "claude --resume=‹…› ‹…›"],
+      ];
+      return cases.map(([name, command]) => {
+        const expected = redactCommandLine(command);
+        if (redactCommandLine(expected) !== expected) throw new Error(`redact-command-line ${name}: not idempotent`);
+        if (/hunter2|sk-live/.test(expected)) throw new Error(`redact-command-line ${name}: a secret survived`);
+        return { name, input: { command }, expected };
+      });
     },
   },
 
