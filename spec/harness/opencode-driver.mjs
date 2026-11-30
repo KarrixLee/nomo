@@ -15,8 +15,10 @@
 //        · {waitText: [path, text]} (until the file contains text, e.g. a trace line the plugin writes)
 //        · {touch: path} (create the file: tells the case the steps before it were delivered)
 //        · {listeners: label} · {sigint: true}
+//        · {killBridge: true} (SIGKILL this process's `opencode-bridge` child: the plugin's engine dies mid-session)
 // After the last step it disposes (1.x `hooks.dispose()`, 2.x the returned cleanup), logs `exit`, exits 0.
 
+import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 
 const s = JSON.parse(readFileSync(process.argv[2], "utf8"));
@@ -116,6 +118,13 @@ for (const step of s.steps ?? []) {
     while (!(existsSync(path) && readFileSync(path, "utf8").includes(text)) && Date.now() < deadline) await sleep(20);
   } else if ("listeners" in step) {
     listeners(step.listeners);
+  } else if ("killBridge" in step) {
+    const ps = spawnSync("/bin/ps", ["-axo", "pid=,ppid=,args="], { encoding: "utf8" }).stdout ?? "";
+    const pids = ps.split("\n").map((l) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l)).filter(Boolean)
+      .filter((m) => Number(m[2]) === process.pid && m[3].includes("opencode-bridge")).map((m) => Number(m[1]));
+    for (const pid of pids) try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
+    log({ call: "killBridge", pids });
+    await sleep(100);
   } else if ("sigint" in step) {
     process.kill(process.pid, "SIGINT");
     await sleep(100);

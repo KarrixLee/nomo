@@ -3,8 +3,8 @@ import { ocDecisionRequest, ocReplyFor, ocResolvedRequestId } from "./approvals"
 import plugin from "./plugin";
 import { newOcState, ocPromptAsked, ocPromptsEndedBy, reduceOcEvent } from "./state";
 import type { OcFrame, OcState } from "./state";
-import { OC_V2_EVENT_TYPES, ocClientCount, ocV1Backfill, ocV1Events, ocV2Client, ocV2Scope, ocErrorReason, ocWatchClients, ocWatchdogServesUs, resolveRuntime } from "./v2";
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { OC_V2_EVENT_TYPES, ocClientCount, ocV1Backfill, ocV1Events, ocV2Client, ocV2Scope, ocErrorReason, ocWatchClients } from "./v2";
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -77,6 +77,13 @@ describe("the default export loads on both majors", () => {
     expect(typeof plugin.setup).toBe("function");
   });
   test("unpaired, setup() subscribes to nothing and returns no cleanup", async () => {
+    // A fake bridge whose hello says "not paired" (src/test/opencode-fake-bridge.ts, via the plugin's seam).
+    const dir = mkdtempSync(join(tmpdir(), "oc-unpaired-"));
+    const bridge = join(dir, "bridge");
+    writeFileSync(bridge, `#!/bin/sh\nexec "${process.execPath}" "${join(import.meta.dir, "../test/opencode-fake-bridge.ts")}"\n`);
+    chmodSync(bridge, 0o755);
+    process.env.NOMO_TEST_OPENCODE_BRIDGE = bridge;
+    process.env.NOMO_FAKE_BRIDGE = JSON.stringify({ paired: false });
     let subscribed = false;
     const cleanup = await plugin.setup({
       location: { directory: DIR },
@@ -85,6 +92,8 @@ describe("the default export loads on both majors", () => {
     });
     expect(cleanup).toBeUndefined();
     expect(subscribed).toBe(false);
+    delete process.env.NOMO_TEST_OPENCODE_BRIDGE;
+    delete process.env.NOMO_FAKE_BRIDGE;
   });
   test("a context without the 2.x event domain is a silent no-op", async () => {
     expect(await plugin.setup({} as never)).toBeUndefined();
@@ -488,46 +497,6 @@ describe("honest states (2.x only)", () => {
     for (const f of frames) {
       expect(f.retryAt ?? f.retryReason ?? f.phase ?? f.outcome ?? f.bgAgents).toBeUndefined();
     }
-  });
-});
-
-describe("ocWatchdogServesUs — the idle guard's cheap test (no ps, no hash)", () => {
-  const alive = (pid: number) => pid === 42;
-  test("a live daemon of this version, or a newer one, can serve our commands", () => {
-    expect(ocWatchdogServesUs("42 2.5.3 abc", alive, "2.5.3")).toBe(true);
-    expect(ocWatchdogServesUs("42 99.0.0 abc", alive, "2.5.3")).toBe(true);
-  });
-  test("an OLDER daemon (it drops OpenCode Reply/Interrupt), a dead one, none, or a pre-stamp one → full check", () => {
-    expect(ocWatchdogServesUs("42 2.5.1 abc", alive, "2.5.3")).toBe(false);
-    expect(ocWatchdogServesUs("7 2.5.3", alive, "2.5.3")).toBe(false);
-    expect(ocWatchdogServesUs(undefined, alive, "2.5.3")).toBe(false);
-    expect(ocWatchdogServesUs("42", alive, "2.5.3")).toBe(false);
-    expect(ocWatchdogServesUs("junk", alive, "2.5.3")).toBe(false);
-  });
-});
-
-describe("resolveRuntime — the resident plugin must be able to START the watchdog it evicts for", () => {
-  const exe = (path: string) => { mkdirSync(join(path, ".."), { recursive: true }); writeFileSync(path, "#!/bin/sh\n"); chmodSync(path, 0o755); };
-  test("no run.sh cache (its fast path never writes one): bun on PATH, then ~/.bun/bin", () => {
-    const root = mkdtempSync(join(tmpdir(), "oc-rt-"));
-    const cc = join(root, "cc");
-    exe(join(root, "pathbin", "bun"));
-    expect(resolveRuntime({ PATH: `relative:${join(root, "pathbin")}`, HOME: root }, cc)).toBe(join(root, "pathbin", "bun"));
-    exe(join(root, ".bun", "bin", "bun"));
-    expect(resolveRuntime({ PATH: "relative/only", HOME: root }, cc)).toBe(join(root, ".bun", "bin", "bun"));
-  });
-  test("NOMO_RUNTIME, then a positive cache, win over the probe; a NONE sentinel is not a path", () => {
-    const root = mkdtempSync(join(tmpdir(), "oc-rt-"));
-    const cc = join(root, "cc");
-    mkdirSync(cc);
-    exe(join(root, "forced"));
-    exe(join(root, "cached"));
-    writeFileSync(join(cc, "runtime"), join(root, "cached"));
-    expect(resolveRuntime({ NOMO_RUNTIME: join(root, "forced"), PATH: "", HOME: root }, cc)).toBe(join(root, "forced"));
-    expect(resolveRuntime({ PATH: "", HOME: root }, cc)).toBe(join(root, "cached"));
-    writeFileSync(join(cc, "runtime"), "NONE:1");
-    const fallback = resolveRuntime({ PATH: "", HOME: root }, cc);
-    expect(fallback === undefined || fallback.startsWith("/")).toBe(true); // only system candidates remain
   });
 });
 

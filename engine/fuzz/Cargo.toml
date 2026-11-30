@@ -186,3 +186,38 @@ path = "fuzz_targets/pair_status.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "pair_start"
+path = "fuzz_targets/pair_start.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pair_page"
+path = "fuzz_targets/pair_page.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "status_inputs"
+path = "fuzz_targets/status_inputs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "opencode_update"
+path = "fuzz_targets/opencode_update.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "opencode_bridge"
+path = "fuzz_targets/opencode_bridge.rs"
+test = false
+doc = false
+bench = false

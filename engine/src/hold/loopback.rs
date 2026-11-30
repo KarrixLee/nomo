@@ -249,6 +249,8 @@ pub struct LoopbackPoller {
     state_path: PathBuf,
     discover_interval: Duration,
     trace_path: PathBuf,
+    /// The hold's trace tag (OpenCode's lines carry `agent` last).
+    trace_agent: Option<&'static str>,
     state: State,
 }
 
@@ -287,8 +289,16 @@ impl LoopbackPoller {
             state_path,
             discover_interval,
             trace_path,
+            trace_agent: None,
             state: State::NotStarted,
         })
+    }
+
+    /// Tag this poller's trace lines like its hold's ([`super::trace_agent_tag`]).
+    #[must_use]
+    pub fn tagged(mut self, agent: Option<&'static str>) -> Self {
+        self.trace_agent = agent;
+        self
     }
 
     /// Race the hold's OWN, untouched wait against a LAN-delivered answer: the sealed answer when one
@@ -304,7 +314,8 @@ impl LoopbackPoller {
                 Arc::clone(&self.attempts),
                 self.state_path.clone(),
                 self.discover_interval,
-                Tracer::new(TraceFile::appender(self.trace_path.clone()), clock),
+                Tracer::new(TraceFile::appender(self.trace_path.clone()), clock)
+                    .tagged(self.trace_agent),
             )));
         }
         let State::Running(handle) = &mut self.state else {

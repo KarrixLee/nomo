@@ -244,17 +244,35 @@ where
 pub struct Tracer {
     file: TraceFile,
     clock: Clock,
+    /// Set last on every line: `"opencode"` for the OpenCode bridge's holds (`ocTrace`), else nothing.
+    agent: Option<&'static str>,
 }
 
 impl Tracer {
     pub fn new(file: TraceFile, clock: Clock) -> Self {
-        Self { file, clock }
+        Self {
+            file,
+            clock,
+            agent: None,
+        }
+    }
+
+    /// The same sink, tagging every line with `agent` last.
+    #[must_use]
+    pub fn tagged(self, agent: Option<&'static str>) -> Self {
+        Self { agent, ..self }
     }
 
     /// Append one event. Best-effort: a trace write never fails the hold.
     pub fn trace(&self, event: &Trace<'_>) {
-        self.file.write(self.clock.now(), event);
+        self.file.write_tagged(self.clock.now(), event, self.agent);
     }
+}
+
+/// The tag a hold's trace lines carry for `agent`: only OpenCode's are tagged (its TypeScript sink,
+/// `ocTrace`, wrote `agent:"opencode"` last on every line; the hook agents' lines carry none).
+pub fn trace_agent_tag(agent: crate::agents::Agent) -> Option<&'static str> {
+    (agent == crate::agents::Agent::OpenCode).then_some("opencode")
 }
 
 #[cfg(test)]

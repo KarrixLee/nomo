@@ -42,6 +42,7 @@ import { mkdir, readdir, readFile, rename, stat, unlink } from "node:fs/promises
 import { basename, dirname, join } from "node:path";
 import { Config, parseConfig, pidAlive, traceSession } from "./shared";
 import { createSessionLocks } from "./session-lock";
+import { courierGate } from "./test-seams";
 import {
   COURIER_POST_TIMEOUT_MS, deliverHookFrame, FALLBACK_LOG_MAX_BYTES, FALLBACK_REASONS, HELD_RETRY_GAP_MS, heldName, markUpdatePendingAt,
   OUTBOX_EXPIRE_MS, OUTBOX_HELD_END_MAX_MS, OUTBOX_STATS_EVERY_MS, OUTBOX_TMP_MAX_MS, OUTBOX_TMP_NAME, OUTBOX_UNKNOWN_MAX_MS, outboxDirProblem,
@@ -341,6 +342,13 @@ export function createCourier(deps: CourierDeps = {}): Courier {
     }
     const now = clock();
     const present = new Set(names);
+    // THE IN-FLIGHT SNAPSHOT, taken with the listing (2.5.5 line, BS-TR-402). The listing skips frames on
+    // their way and the plan must judge the SAME set as on its way: a reservation can be dropped during
+    // this scan's awaits (its lock attempt lost to another courier), and planning against the live map
+    // then saw neither that frame (skipped above) nor its flight, and started the NEXT frame of the session
+    // ahead of it — delivered out of ts order. With the snapshot that session simply waits for the next scan.
+    const flying = [...inFlight.values()];
+    const flyingNames = new Set(flying.map((f) => f.name));
     for (const name of [...cache.keys()]) if (!present.has(name)) cache.delete(name);
     const entries: PlanEntry[] = [];
     for (const name of names) {
@@ -349,7 +357,7 @@ export function createCourier(deps: CourierDeps = {}): Courier {
         if (now - Number(tmp[1]) > OUTBOX_TMP_MAX_MS) await unlinkQuiet(name);
         continue;
       }
-      if (inFlight.has(name)) continue;
+      if (flyingNames.has(name)) continue;
       let entry = cache.get(name);
       if (!entry) {
         const parsed = parseOutboxName(name);
@@ -372,8 +380,9 @@ export function createCourier(deps: CourierDeps = {}): Courier {
     const config = loaded;
     // A held end attempted less than the gap ago sits this round out (it still counts for pending()).
     const plannable = entries.filter((e) => !e.held || now - (heldAttemptAt.get(plainName(e.name)) ?? -Infinity) >= heldRetryGapMs);
+    const gateDone = await courierGate("plan");
     const plan = planOutbox({
-      entries: plannable, inFlight: [...inFlight.values()], pairingId: config?.pairingId ?? null, now, retryAllowed: retryAllowed(now),
+      entries: plannable, inFlight: flying, pairingId: config?.pairingId ?? null, now, retryAllowed: retryAllowed(now),
     });
     for (const { entry, reason } of plan.drop) {
       await unlinkQuiet(entry.name);
@@ -396,6 +405,7 @@ export function createCourier(deps: CourierDeps = {}): Courier {
     heldCount = entries.filter((e) => e.held && e.frame && !dropped.has(e.name)).length;
     for (const key of [...heldAttemptAt.keys()]) if (!present.has(key) && !present.has(heldName(key))) heldAttemptAt.delete(key);
     if (config && !stopped) for (const entry of plan.send) startSend(entry, config);
+    gateDone();
     maybeEmitStats(now);
   }
 
@@ -413,7 +423,10 @@ export function createCourier(deps: CourierDeps = {}): Courier {
     track((async () => {
       // Another courier may own this session right now: then it sends, and this one looks again on its
       // next scan (the other's delete of the file wakes our watcher).
-      if (!(await locks.acquire(frame.sessionId))) { inFlight.delete(entry.name); return; }
+      const lockGateDone = await courierGate("lock");
+      const acquired = await locks.acquire(frame.sessionId);
+      lockGateDone();
+      if (!acquired) { inFlight.delete(entry.name); return; }
       try { await stat(`${paths.outboxDir}/${entry.name}`); } catch {
         cache.delete(entry.name);
         await sessionDone(); // already sent (and deleted) by the courier that held the lock before us

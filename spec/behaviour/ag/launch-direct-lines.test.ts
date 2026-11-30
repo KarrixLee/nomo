@@ -1,0 +1,123 @@
+// AG: the 2.5.5 launch lines (plan 4.1, NOM-245): hook lines start the engine binary directly, with
+// today's run.sh and shim clauses behind it. Run against a real plugin copy, so under rust the copy carries
+// bin/ and the forwarding dist files, and under ts it is a feature branch's tree (no bin/: every line takes
+// its run.sh clause). Where a case removes run.sh under rust, the line can only have reached the binary.
+import { expect } from "bun:test";
+import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { ENGINE, PLUGIN, PLUGIN_VERSION, type Sandbox, spec } from "../../harness";
+import { shell, SHIM_REV } from "./launch-kit";
+
+type Manifest = { hooks: Record<string, { hooks: { command: string }[] }[]> };
+const line = (file: string, event: string) =>
+  (JSON.parse(readFileSync(file, "utf8")) as Manifest).hooks[event]![0]!.hooks[0]!.command;
+const CLAUDE = join(PLUGIN, "hooks", "hooks.json");
+const CODEX = join(PLUGIN, "hooks", "codex-hooks.json");
+const quiet = { NOMO_OUTBOX: "0" };
+const claudePrompt = (id: string) => ({ session_id: id, hook_event_name: "UserPromptSubmit", prompt: "hi", cwd: "/tmp/p", transcript_path: "" });
+const codexPrompt = (sb: Sandbox, id: string) => ({
+  session_id: id, turn_id: "u1", hook_event_name: "UserPromptSubmit", prompt: "Fix the bug", cwd: "/tmp/p",
+  transcript_path: sb.codexRollout(id, [{ type: "session_meta", payload: { id } }]),
+});
+/** A plugin copy moved to `dest` (absolute or `~/…`). */
+function copyAt(sb: Sandbox, dest: string, version = PLUGIN_VERSION): string {
+  const to = sb.path(dest);
+  mkdirSync(dirname(to), { recursive: true });
+  renameSync(sb.pluginCopy(version, `tmp-${Math.random().toString(36).slice(2)}`), to);
+  return to;
+}
+/** Under rust, prove a line reached the binary: without run.sh only its engine clause can deliver. */
+const onlyTheBinary = (root: string) => { if (ENGINE === "rust") rmSync(join(root, "scripts", "run.sh")); };
+
+spec("BS-AG-800", "the new Claude and Codex lines deliver from a live root, and under rust need no run.sh at all", { env: quiet, entries: ["cc-status", "codex-status"] }, async (sb) => {
+  const claude = sb.pluginCopy(PLUGIN_VERSION, "claude");
+  const codex = sb.pluginCopy(PLUGIN_VERSION, "codex");
+  onlyTheBinary(claude);
+  onlyTheBinary(codex);
+
+  const a = await shell(sb, line(CLAUDE, "UserPromptSubmit"), { env: { CLAUDE_PLUGIN_ROOT: claude }, stdin: claudePrompt("s1") });
+  const b = await shell(sb, line(CODEX, "UserPromptSubmit"), { env: { PLUGIN_ROOT: codex }, stdin: codexPrompt(sb, "t1") });
+  expect([a.exitCode, a.stdout, a.stderr, b.exitCode, b.stdout, b.stderr]).toEqual([0, "", "", 0, "", ""]);
+  expect(sb.relay.events().map((e) => e.sessionId)).toEqual(["s1", "t1"]);
+  expect(await sb.phone.open(sb.relay.events()[1]!.blob)).toMatchObject({ agent: "codex", status: "working" });
+});
+
+spec("BS-AG-801", "a Codex daemon holding the NEW line with a deleted root falls back to the installed shim, which starts the newest cached copy", { env: quiet, entries: ["codex-status"] }, async (sb) => {
+  // The stamp names the copy that was deleted under the daemon; the new version sits in Codex's cache.
+  sb.write("hook-shim.stamp", `${SHIM_REV} ${sb.root}/gone/nomo/2.5.4\n`);
+  copyAt(sb, `~/.codex/plugins/cache/nomo/nomo/${PLUGIN_VERSION}`);
+  const r = await shell(sb, line(CODEX, "UserPromptSubmit"), { env: { PLUGIN_ROOT: join(sb.root, "gone", "nomo", "2.5.4") }, stdin: codexPrompt(sb, "t1") });
+  expect([r.exitCode, r.stdout, r.stderr]).toEqual([0, "", ""]);
+  const [start] = sb.relay.events();
+  expect(start).toMatchObject({ sessionId: "t1" });
+  expect(await sb.phone.open(start!.blob)).toMatchObject({ status: "working", agent: "codex" });
+});
+
+spec("BS-AG-802", "the native Devin plugin's new lines: the binary first, the old /bin/sh run.sh clause behind it; no root runs nothing", { env: { ...quiet, DEVIN_PROJECT_DIR: "/tmp/proj/api" }, entries: ["devin-status"] }, async (sb) => {
+  const repo = join(sb.root, "devin-repo");
+  const root = copyAt(sb, join(repo, "plugin"));
+  const hooks = JSON.parse(readFileSync(join(PLUGIN, "..", "hooks.json"), "utf8")) as Record<string, { hooks: { command: string }[] }[]>;
+  const status = hooks.UserPromptSubmit![0]!.hooks[0]!.command;
+  const stdin = { hook_event_name: "UserPromptSubmit", session_id: "brawny-shirt", prompt_id: "p1", prompt: "fix the login bug" };
+
+  // Both spellings of the root variable, through the clause this engine reaches.
+  const first = await shell(sb, status, { env: { DEVIN_PLUGIN_ROOT: repo }, stdin });
+  onlyTheBinary(root);
+  const second = await shell(sb, status, { env: { PLUGIN_ROOT: repo }, stdin: { ...stdin, session_id: "second-one", prompt_id: "p2" } });
+  expect([first.exitCode, first.stdout, second.exitCode, second.stdout]).toEqual([0, "", 0, ""]);
+  expect(sb.relay.events().map((e) => e.sessionId)).toEqual(["brawny-shirt", "second-one"]);
+  expect(sb.file("sessions/brawny-shirt.json").json()).toMatchObject({ agent: "devin" });
+
+  const none = await shell(sb, status, { stdin });
+  expect([none.exitCode, none.stdout, none.stderr]).toEqual([0, "", ""]);
+  expect(sb.relay.events()).toHaveLength(2);
+});
+
+spec("BS-AG-803", "the Cursor line the installer writes now reaches cursor-status through the engine, and the 2.5.4 line still does", { env: quiet, entries: ["cursor-status"] }, async (sb) => {
+  const root = copyAt(sb, "~/.nomo/plugin");
+  const prompt = (id: string) => ({ cursor_version: "2026.08.11", hook_event_name: "beforeSubmitPrompt", conversation_id: id, generation_id: "G1", prompt: "Fix the flaky retry test", workspace_roots: ["/tmp/x/api"] });
+  // The 2.5.4 line, as an install that was never re-run still holds it.
+  const old = await shell(sb, `'${root}/scripts/run.sh' '${root}/dist/cursor-status.mjs'`, { stdin: prompt("c-old") });
+  expect([old.exitCode, old.stdout]).toEqual([0, ""]);
+
+  // The real installer writes today's line into ~/.cursor/hooks.json, replacing nothing else.
+  mkdirSync(sb.path("~/.cursor"), { recursive: true }); // Cursor has run once
+  const install = await sb.exec(["node", join(root, "scripts", "cursor-install.mjs")]);
+  expect(install.exitCode).toBe(0);
+  const written = (JSON.parse(readFileSync(sb.path("~/.cursor/hooks.json"), "utf8")) as { hooks: Record<string, { command: string }[]> }).hooks.beforeSubmitPrompt!;
+  expect(written).toHaveLength(1);
+  expect(written[0]!.command).toStartWith("if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin;");
+  const real = realpathSync(root); // the installer names its own real path (/tmp is a link on macOS)
+  expect(written[0]!.command).toEndWith(`'${real}/scripts/run.sh' '${real}/dist/cursor-status.mjs'`);
+  onlyTheBinary(root);
+  const now = await shell(sb, written[0]!.command, { stdin: prompt("c-new") });
+  expect([now.exitCode, now.stdout]).toEqual([0, ""]);
+  expect(sb.relay.events().map((e) => e.sessionId)).toEqual(["c-old", "c-new"]);
+  expect(await sb.phone.open(sb.relay.events()[1]!.blob)).toMatchObject({ agent: "cursor", title: "Fix the flaky retry test" });
+});
+
+spec("BS-AG-804", "Antigravity's status wrapper starts the engine (run.sh only without one) and still answers {} at once", { env: quiet, entries: ["antigravity-status"] }, async (sb) => {
+  const root = sb.pluginCopy();
+  onlyTheBinary(root);
+  const r = await sb.exec([join(root, "scripts", "antigravity-hook.sh"), "PreInvocation"], { stdin: { conversationId: "c0ffee00-0000-4000-8000-000000000001", workspacePaths: ["/w/proj"] } });
+  expect([r.exitCode, r.stdout]).toEqual([0, "{}\n"]);
+  const post = await sb.relay.waitFor("POST /v1/cc/event", { count: 1, timeoutMs: 10_000 });
+  expect(post.json).toMatchObject({ sessionId: "c0ffee00-0000-4000-8000-000000000001" });
+});
+
+spec("BS-AG-805", "run.sh takes an entry name or the old dist path, under both engines, with args and stdin passed through", { env: quiet, entries: ["cc-status", "cc-permission"] }, async (sb) => {
+  const root = sb.pluginCopy();
+  const runSh = join(root, "scripts", "run.sh");
+  const byName = await sb.exec([runSh, "cc-status"], { stdin: claudePrompt("a") });
+  const byPath = await sb.exec([runSh, join(root, "dist", "cc-status.mjs")], { stdin: claudePrompt("b") });
+  expect([byName.exitCode, byName.stdout, byPath.exitCode, byPath.stdout]).toEqual([0, "", 0, ""]);
+  const shape = (id: string) => Object.keys(sb.file(`sessions/${id}.json`).json());
+  expect(shape("a")).toEqual(shape("b"));
+  expect(sb.relay.events().map((e) => e.sessionId)).toEqual(["a", "b"]);
+  // Arguments after the entry, in both spellings: the approvals switch answers the same line.
+  const byNameArg = await sb.exec([runSh, "cc-permission", "status"]);
+  const byPathArg = await sb.exec([runSh, join(root, "dist", "cc-permission.mjs"), "status"]);
+  expect(byNameArg.stdout).not.toBe("");
+  expect([byPathArg.exitCode, byPathArg.stdout]).toEqual([byNameArg.exitCode, byNameArg.stdout]);
+  expect(sb.relay.events()).toHaveLength(2);
+});

@@ -76,7 +76,9 @@ spec("BS-HK-68", "a teardown removes only the pairing that collected the strikes
   expect(await hookOnce(sb)).toBe(""); // strike 2 for A, but A is no longer on disk: no teardown, no line
   expect(sb.file("config.json").json<typeof B>()).toEqual(B);
   expect(["last-send", "free-mode"].filter((f) => sb.file(f).exists)).toEqual(["last-send", "free-mode"]);
-  expect(sb.file("gone-strikes").text).toBe(strikes(2)); // recorded against A, inert for B
+  // D39: only the pairing config.json names collects strikes, so A's late gone answer records nothing
+  // (A's earlier strike stays as it was, inert for B).
+  expect(sb.file("gone-strikes").text).toBe(strikes(1));
   expect(sb.ls().filter((f) => f.startsWith("config.json."))).toEqual([]); // no claimed copy left behind
 
   // B's own first gone answer is strike 1 of B's streak, not A's third.

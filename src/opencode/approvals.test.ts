@@ -1,19 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { decryptBlob, encryptBlob } from "../core/crypto";
-import type { Config } from "../core/shared";
+import type { Bridge, HoldReply, HoldRequest } from "./bridge";
 import {
-  buildPermissionDetail, buildPermissionQuestions, buildPermissionSummary, isQuestionTool,
-  OPENCODE_QUESTION_TOOL, TRACE_PATH,
-} from "../core/permission";
-import type { PermissionHookDeps } from "../core/permission";
-import {
-  ocAnswers, ocDecisionRequest, ocGrantText, ocPost, ocReplyFor, ocResolvedRequestId, ocResolveOnRelay,
-  ocTrace, runOcApproval,
+  ocAnswers, ocDecisionRequest, ocGrantText, ocPost, ocReplyFor, ocResolvedRequestId, OPENCODE_QUESTION_TOOL, runOcApproval,
 } from "./approvals";
-import type { OcDecisionRequest } from "./approvals";
+import type { OcDecisionRequest, UrlPoster } from "./approvals";
 
 // -------------------------------------------------------------------------------------------------
 // THE FIXTURES ARE REAL. Every payload below is an unmodified capture from a live `opencode serve`
@@ -52,7 +42,7 @@ const questionAsked = {
   },
 };
 
-/** One decision line as `runPermissionHook` emits it for the claude/opencode envelope (no `continue`
+/** One decision line as the engine's hold emits it for the claude/opencode envelope (no `continue`
  *  wrapper — that is Codex's shape only). */
 const line = (decision: object): string =>
   JSON.stringify({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision } });
@@ -238,238 +228,117 @@ describe("ocAnswers", () => {
 });
 
 // -------------------------------------------------------------------------------------------------
-// THE LANDMINE. permission.ts's defaultTrace installs process-wide SIGTERM/SIGINT/SIGHUP/
-// uncaughtException/unhandledRejection handlers that call process.exit(0). We run inside OPENCODE'S
-// SERVER PROCESS, so letting that install would hijack the user's Ctrl-C and kill their editor on any
-// unhandled rejection anywhere in OpenCode. These two tests are the guarantee that it never does.
+// THE HOLD RUNS IN THE ENGINE (bridge.ts). runOcApproval builds the hook stdin, asks the bridge, and turns
+// the one line it answers into an OpenCode reply. A FAKE bridge stands in here: what the real one does
+// with the request (the card, the poll, the marker) is the behaviour suite's (spec/, BS-AG-3xx/7xx).
 // -------------------------------------------------------------------------------------------------
 
-const SIGNALS = ["SIGTERM", "SIGINT", "SIGHUP", "uncaughtException", "unhandledRejection", "exit"] as const;
-const listenerCounts = (): number[] => SIGNALS.map((s) => process.listenerCount(s));
+/** A recording bridge whose hold answers `reply` (null = no bridge / it died). */
+function fakeBridge(reply: HoldReply | null): { bridge: Bridge; holds: HoldRequest[]; traced: Record<string, unknown>[] } {
+  const holds: HoldRequest[] = [];
+  const traced: Record<string, unknown>[] = [];
+  const bridge: Bridge = {
+    send: async () => null,
+    hold: async (r) => { holds.push(r); return reply; },
+    cancel: () => {},
+    resolve: async () => true,
+    receipt: async () => true,
+    trace: (e) => { traced.push(e); },
+    subscribe: () => () => {},
+    revive: () => {},
+    release: () => {},
+  };
+  return { bridge, holds, traced };
+}
+const granted = (decision: object | null): HoldReply => ({ line: decision ? line(decision) : null, granted: true, delegated: false });
 
-const config: Config = {
-  url: "https://w.test",
-  pairingId: "pair-1",
-  pcSecret: "secret-1",
-  e2eKey: new Uint8Array(32).fill(7),
-  machineName: "oc-test",
-};
-
-describe("no process handlers are ever installed", () => {
-  test("every process-global seam of runPermissionHook is injected", async () => {
-    let seen: PermissionHookDeps | undefined;
-    let agent: string | undefined;
-    await runOcApproval(PERMISSION, {
-      config,
-      serverUrl: "http://127.0.0.1:4396/",
+describe("runOcApproval", () => {
+  test("asks the bridge to hold the synthesized hook stdin, with the grant and the request id", async () => {
+    const { bridge, holds } = fakeBridge(granted(null));
+    await runOcApproval(PERMISSION, { bridge, serverUrl: "http://127.0.0.1:4396/", cwd: "/tmp/oc-probe", requestId: "req-1" });
+    expect(holds).toEqual([{
       requestId: "req-1",
-      delegate: async () => {},
-      runHold: async (deps, a) => { seen = deps; agent = a; },
-    });
-    expect(agent).toBe("opencode");
-    // trace → the signal handlers; readInput → the server's stdin; emit → its stdout; delegate →
-    // runHook, which reads stdin. Any one of these left to its default is a hang or a hijack.
-    expect(seen?.trace).toBeDefined();
-    expect(seen?.readInput).toBeDefined();
-    expect(seen?.emit).toBeDefined();
-    expect(seen?.delegate).toBeDefined();
-    // The grant text rides to the hold, which seals it as the card's `permissionGrant`.
-    expect(seen?.grant).toBe("cmd:echo");
+      input: JSON.stringify({
+        session_id: SESSION, cwd: "/tmp/oc-probe", hook_event_name: "PermissionRequest", tool_name: "shell", tool_input: { command: "echo hello" },
+      }),
+      // The grant text rides to the hold, which seals it as the card's `permissionGrant`.
+      grant: "cmd:echo",
+    }]);
   });
 
-  test("a hold that ends WITHOUT the phone's decision says so (paused, superseded, threw)", async () => {
-    const base = { config, serverUrl: "http://127.0.0.1:4396/", requestId: "req-1", delegate: async () => {}, trace: () => {} };
-    const none = { answered: false, granted: false };
-    expect(await runOcApproval(PERMISSION, { ...base, runHold: async () => {} })).toEqual(none);
-    expect(await runOcApproval(PERMISSION, { ...base, runHold: async () => { throw new Error("boom"); } })).toEqual(none);
+  test("a hold that ends WITHOUT the phone's decision says so (released, superseded, no bridge)", async () => {
+    expect(await runOcApproval(PERMISSION, { bridge: fakeBridge(granted(null)).bridge, requestId: "r" }))
+      .toEqual({ answered: false, granted: true, delegated: false });
+    expect(await runOcApproval(PERMISSION, { bridge: fakeBridge(null).bridge, requestId: "r" }))
+      .toEqual({ answered: false, granted: false, delegated: false });
+    expect(await runOcApproval(PERMISSION, { bridge: fakeBridge({ line: null, granted: false, delegated: true }).bridge, requestId: "r" }))
+      .toEqual({ answered: false, granted: false, delegated: true });
   });
 
-  // `granted` is what tells the caller whether the hold's own settle will write the row: no grant means
-  // no marker, no settle, and a row nobody has painted.
-  test("it reports whether the worker GRANTED the hold, separately from whether it was answered", async () => {
-    // Granted, then retired unanswered (the user answered at the Mac → superseded).
-    expect(await runOcApproval(PERMISSION, {
-      config, serverUrl: "http://127.0.0.1:4396/", requestId: "req-g", delegate: async () => {}, trace: () => {},
-      noHoldPath: join(tmpdir(), `nomo-oc-no-such-flag-${process.pid}`),
-      fetchFn: (async (input: string | URL) => Response.json(
-        String(input).endsWith("/v1/cc/decision") ? { hold: true } : { status: "superseded" },
-      )) as unknown as typeof fetch,
-    })).toEqual({ answered: false, granted: true });
+  test("an answered hold replies to OpenCode on the verified route and traces it through the bridge", async () => {
+    const posted: string[] = [];
+    const postFn: UrlPoster = async (url, body) => { posted.push(`${url} ${JSON.stringify(body)}`); return 200; };
+    const { bridge, traced } = fakeBridge(granted({ behavior: "allow", updatedPermissions: [{ type: "addRules" }] }));
+    const result = await runOcApproval(PERMISSION, { bridge, serverUrl: "http://127.0.0.1:4396/", requestId: "req-2", postFn });
+    expect(result).toEqual({ answered: true, granted: true, delegated: false });
+    // "Always allow" on the phone is `always` on the wire.
+    expect(posted).toEqual(['http://127.0.0.1:4396/permission/per_01638472f0016YZI7giyZgEWE6/reply {"reply":"always"}']);
+    expect(traced).toEqual([{ event: "oc-replied", kind: "permission", id: PERMISSION.id, path: `permission/${PERMISSION.id}/reply`, via: "url", status: 200 }]);
   });
 
-  test("a REAL end-to-end hold answers OpenCode and adds no listener to `process`", async () => {
-    const before = listenerCounts();
-    const calls: string[] = [];
-    const answerBlob = await encryptBlob(config.e2eKey, { requestId: "req-2", decision: "allow_always" });
-    const fetchFn = (async (input: string | URL, init?: RequestInit) => {
-      const url = String(input);
-      calls.push(`${init?.method ?? "GET"} ${url} ${init?.body ?? ""}`.trim());
-      if (url.endsWith("/v1/cc/decision")) return Response.json({ hold: true });
-      if (url.includes("/v1/cc/decision/")) return Response.json({ status: "answered", answerBlob });
-      return new Response("true", { status: 200 });
-    }) as unknown as typeof fetch;
-
-    const answered = await runOcApproval(PERMISSION, {
-      config,
-      serverUrl: "http://127.0.0.1:4396/",
-      cwd: "/tmp/oc-probe",
-      requestId: "req-2",
-      delegate: async () => { throw new Error("the no-hold path must not be taken here"); },
-      noHoldPath: join(tmpdir(), `nomo-oc-no-such-flag-${process.pid}`),
-      fetchFn,
-      trace: () => {},
-    });
-
-    expect(listenerCounts()).toEqual(before);
-    // the hold settled the record as working — the caller must not re-settle it
-    expect(answered).toEqual({ answered: true, granted: true });
-    // "Always allow" on the phone is `always` on the wire, on the verified reply route.
-    expect(calls).toContain('POST http://127.0.0.1:4396/permission/per_01638472f0016YZI7giyZgEWE6/reply {"reply":"always"}');
-  });
-});
-
-describe("ocTrace", () => {
-  // TRACE_PATH lives under the preload's temp NOMO_CC_DIR, never the real ~/.config/cc-status.
-  test("every line is tagged agent:\"opencode\" — an event's own `agent` key can never overwrite it", () => {
-    ocTrace({ event: "probe-agent-tag", agent: false });
-    const line = readFileSync(TRACE_PATH, "utf8").trim().split("\n").map((l) => JSON.parse(l) as { event?: string })
-      .filter((l) => l.event === "probe-agent-tag").at(-1);
-    expect(line).toMatchObject({ event: "probe-agent-tag", agent: "opencode" });
-  });
-});
-
-describe("ocResolveOnRelay", () => {
-  test("is the blob-free, PC-authenticated resolve that retires a cascaded sibling's card", async () => {
-    const calls: { url: string; init?: RequestInit }[] = [];
-    const fetchFn = (async (url: string, init?: RequestInit) => {
-      calls.push({ url: String(url), init });
-      return Response.json({ ok: true });
-    }) as unknown as typeof fetch;
-    await ocResolveOnRelay(config, "req-3", fetchFn);
-    expect(calls).toHaveLength(1);
-    expect(calls[0].url).toBe("https://w.test/v1/cc/decision/resolve");
-    expect(calls[0].init?.body).toBe(JSON.stringify({ requestId: "req-3" }));
-    expect((calls[0].init?.headers as Record<string, string>)["x-cc-pairing"]).toBe("pair-1");
+  test("a 2.x request carries its project grant and the caller's controls as the card's extra keys", async () => {
+    const v2 = ocDecisionRequest({ type: "permission.asked", properties: { id: "per_v2", sessionID: SESSION, permission: "bash", patterns: ["ls"], metadata: { command: "ls" }, always: [], save: ["ls *"] } })!;
+    const { bridge, holds } = fakeBridge(granted(null));
+    await runOcApproval(v2, { bridge, requestId: "r", cardExtra: { controls: ["reply"] } });
+    expect(holds[0]!.cardExtra).toEqual({ permissionProjectGrant: "cmd:ls", controls: ["reply"] });
+    expect(holds[0]!.grant).toBe("");
   });
 
-  test("never throws — a dead worker just leaves the card to the liveness sweep", async () => {
-    const fetchFn = (async () => { throw new Error("offline"); }) as unknown as typeof fetch;
-    await expect(ocResolveOnRelay(config, "req-4", fetchFn)).resolves.toBeUndefined();
+  test("an unmapped permission sends its patterns as the card's detail; a mapped one sends none", async () => {
+    const ext = ocDecisionRequest({ type: "permission.asked", properties: { id: "per_ext", sessionID: SESSION, permission: "external_directory", patterns: ["/Users/x/secrets"], metadata: {} } })!;
+    const { bridge, holds } = fakeBridge(granted(null));
+    await runOcApproval(ext, { bridge, requestId: "r" });
+    await runOcApproval(PERMISSION, { bridge, requestId: "r2" });
+    expect(holds.map((h) => h.detail)).toEqual(["/Users/x/secrets", undefined]);
   });
 });
 
 describe("the question channel end to end", () => {
-  /** Run a REAL hold whose phone answer is `answer`, and return every request it made. */
-  const holdWith = async (request: OcDecisionRequest, phone: object): Promise<string[]> => {
-    const calls: string[] = [];
-    const answerBlob = await encryptBlob(config.e2eKey, { requestId: "req-q", ...phone });
-    const fetchFn = (async (input: string | URL, init?: RequestInit) => {
-      const url = String(input);
-      calls.push(`${init?.method ?? "GET"} ${url} ${init?.body ?? ""}`.trim());
-      if (url.endsWith("/v1/cc/decision")) return Response.json({ hold: true });
-      if (url.includes("/v1/cc/decision/")) return Response.json({ status: "answered", answerBlob });
-      return new Response("true", { status: 200 });
-    }) as unknown as typeof fetch;
-    await runOcApproval(request, {
-      config,
-      serverUrl: "http://127.0.0.1:4396/",
-      requestId: "req-q",
-      delegate: async () => { throw new Error("the no-hold path must not be taken here"); },
-      noHoldPath: join(tmpdir(), `nomo-oc-no-such-flag-${process.pid}`),
-      fetchFn,
-      trace: () => {},
-    });
-    return calls;
+  /** Run a hold the phone answered with `decision` (as the engine's line), and return what reached OpenCode. */
+  const holdWith = async (request: OcDecisionRequest, decision: object): Promise<string[]> => {
+    const posted: string[] = [];
+    const postFn: UrlPoster = async (url, body) => { posted.push(`POST ${url}${body === undefined ? "" : ` ${JSON.stringify(body)}`}`); return 200; };
+    await runOcApproval(request, { bridge: fakeBridge(granted(decision)).bridge, serverUrl: "http://127.0.0.1:4396/", requestId: "req-q", postFn });
+    return posted;
   };
 
   test("the phone's pick round-trips to /question/{id}/reply as the option LABEL", async () => {
-    const calls = await holdWith(QUESTION, { decision: "answer", answers: ["Red"] });
-    expect(calls).toContain('POST http://127.0.0.1:4396/question/que_016b7c88d001ZIN6ErBshl1OuW/reply {"answers":[["Red"]]}');
+    const calls = await holdWith(QUESTION, { behavior: "allow", updatedInput: { answers: { "Pick a color": "Red" } } });
+    expect(calls).toEqual(['POST http://127.0.0.1:4396/question/que_016b7c88d001ZIN6ErBshl1OuW/reply {"answers":[["Red"]]}']);
   });
 
   test("a deny dismisses the question — and it is turn-ending, so it is the only thing we send", async () => {
-    const calls = await holdWith(QUESTION, { decision: "deny" });
-    const toOpenCode = calls.filter((c) => c.includes("127.0.0.1:4396"));
-    expect(toOpenCode).toEqual(["POST http://127.0.0.1:4396/question/que_016b7c88d001ZIN6ErBshl1OuW/reject"]);
     // NEVER an abort: /reject returns 200 immediately and OpenCode goes idle on its own.
-    expect(calls.some((c) => c.includes("/abort"))).toBe(false);
+    expect(await holdWith(QUESTION, { behavior: "deny", message: "Denied from phone" }))
+      .toEqual(["POST http://127.0.0.1:4396/question/que_016b7c88d001ZIN6ErBshl1OuW/reject"]);
   });
 
   test("a bare allow on a question is released — the user answers at the Mac, we send nothing", async () => {
-    const calls = await holdWith(QUESTION, { decision: "allow" });
-    expect(calls.some((c) => c.includes("127.0.0.1:4396"))).toBe(false);
-  });
-});
-
-describe("an unmapped permission still names its target on the card", () => {
-  /** Run a real hold and open the sealed decisionPending frame it POSTed — the exact bytes the phone
-   *  decrypts, so this asserts what the user actually sees, not an intermediate. */
-  const sealedFrame = async (request: OcDecisionRequest): Promise<Record<string, unknown>> => {
-    let blob = "";
-    const answerBlob = await encryptBlob(config.e2eKey, { requestId: "req-d", decision: "allow" });
-    const fetchFn = (async (input: string | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url.endsWith("/v1/cc/decision")) {
-        blob = (JSON.parse(String(init?.body)) as { blob: string }).blob;
-        return Response.json({ hold: true });
-      }
-      if (url.includes("/v1/cc/decision/")) return Response.json({ status: "answered", answerBlob });
-      return new Response("true", { status: 200 });
-    }) as unknown as typeof fetch;
-    await runOcApproval(request, {
-      config,
-      serverUrl: "http://127.0.0.1:4396/",
-      requestId: "req-d",
-      delegate: async () => { throw new Error("the no-hold path must not be taken here"); },
-      noHoldPath: join(tmpdir(), `nomo-oc-no-such-flag-${process.pid}`),
-      fetchFn,
-      trace: () => {},
-    });
-    return await decryptBlob(config.e2eKey, blob) as Record<string, unknown>;
-  };
-
-  test("external_directory ships the PATH the Allow would grant", async () => {
-    const frame = await sealedFrame(ocDecisionRequest({
-      type: "permission.asked",
-      properties: {
-        id: "per_ext", sessionID: SESSION, permission: "external_directory",
-        patterns: ["/Users/x/secrets"], metadata: {},
-      },
-    })!);
-    expect(frame.permissionToolName).toBe("external_directory");
-    expect(frame.permissionDetail).toBe("/Users/x/secrets");
-  });
-
-  test("a mapped permission is byte-identical to before — detail still comes from tool_input", async () => {
-    const frame = await sealedFrame(PERMISSION);
-    expect(frame.permissionToolName).toBe("shell");
-    expect(frame.permissionDetail).toBe("echo hello");
-  });
-
-  test("no patterns → the key is OMITTED, like every other empty optional blob field", async () => {
-    const frame = await sealedFrame(ocDecisionRequest({
-      type: "permission.asked",
-      properties: { id: "per_dl", sessionID: SESSION, permission: "doom_loop", patterns: [], metadata: {} },
-    })!);
-    expect(frame.permissionToolName).toBe("doom_loop");
-    expect(frame).not.toHaveProperty("permissionDetail");
+    expect(await holdWith(QUESTION, { behavior: "allow" })).toEqual([]);
   });
 });
 
 describe("the pinned cross-repo tool-name contract", () => {
-  test("`question` reaches the shared question machinery, exactly as `AskUserQuestion` does", () => {
-    // The phone's card summary is the FIRST question's text, not the bare tool name…
-    expect(buildPermissionSummary(OPENCODE_QUESTION_TOOL, QUESTION.toolInput)).toBe("Pick a color");
-    // …the option list rides in permissionQuestions with its labels intact…
-    expect(buildPermissionQuestions(QUESTION.toolInput)[0]).toMatchObject({ q: "Pick a color", o: ["Red", "Blue"] });
-    // …and permissionDetail stays deliberately empty so it cannot compete for the blob's budget.
-    expect(buildPermissionDetail(OPENCODE_QUESTION_TOOL, QUESTION.toolInput)).toBe("");
-    expect(isQuestionTool(OPENCODE_QUESTION_TOOL)).toBe(true);
+  // The card the engine builds from it (summary = the first question, options in permissionQuestions, no
+  // detail) is pinned by the behaviour suite (BS-AG-372); here: the plugin hands it the literal spelling.
+  test("a question is the LITERAL tool `question`, its questions verbatim", () => {
+    expect(OPENCODE_QUESTION_TOOL).toBe("question");
+    expect(QUESTION.toolName).toBe("question");
+    expect(QUESTION.toolInput).toEqual({ questions: questionAsked.properties.questions });
   });
 
   test("a permission frame is unaffected — it still carries OpenCode's own permission name", () => {
     expect(PERMISSION.toolName).toBe("shell"); // `bash`, mapped onto the card that reads `command`
-    expect(isQuestionTool(PERMISSION.toolName)).toBe(false);
   });
 });
 
@@ -516,7 +385,7 @@ describe("the reply transport (TUI regression)", () => {
   test("`client` wins: the serverUrl fetch is NOT taken when a client seam exists", async () => {
     const fake = fakeClient();
     let fetched = 0;
-    const post = ocPost(fake.client, "http://localhost:4096/", (async () => { fetched++; return new Response(""); }) as unknown as typeof fetch);
+    const post = ocPost(fake.client, "http://localhost:4096/", async () => { fetched++; return 200; });
     expect(await post!({ path: "permission/per_x/reply", body: { reply: "once" } }))
       .toEqual({ via: "client", status: 200 });
     expect(fetched).toBe(0);
@@ -543,12 +412,10 @@ describe("the reply transport (TUI regression)", () => {
 
   test("no client seam falls back to serverUrl — `opencode serve` still works", async () => {
     const calls: string[] = [];
-    const fetchFn = (async (u: string | URL, i?: RequestInit) => {
-      calls.push(`${i?.method} ${String(u)}`); return new Response("true", { status: 200 });
-    }) as unknown as typeof fetch;
+    const postFn: UrlPoster = async (u) => { calls.push(`POST ${String(u)}`); return 200; };
     // `{}` and a client with no `_client` are both "no seam" — neither may silently no-op.
     for (const client of [undefined, {}, { session: {} }]) {
-      expect(await ocPost(client, "http://127.0.0.1:4396/", fetchFn)!({ path: "permission/per_x/reply", body: { reply: "once" } }))
+      expect(await ocPost(client, "http://127.0.0.1:4396/", postFn)!({ path: "permission/per_x/reply", body: { reply: "once" } }))
         .toEqual({ via: "url", status: 200 });
     }
     expect(calls).toEqual(Array(3).fill("POST http://127.0.0.1:4396/permission/per_x/reply"));
@@ -559,30 +426,38 @@ describe("the reply transport (TUI regression)", () => {
     expect(ocPost({}, "")).toBeUndefined();
   });
 
-  test("a REAL hold with a client replies through it, and traces `via:\"client\"`", async () => {
+  test("a hold with a client replies through it, and traces `via:\"client\"`", async () => {
     const fake = fakeClient();
-    const traced: Record<string, unknown>[] = [];
-    const answerBlob = await encryptBlob(config.e2eKey, { requestId: "req-tui", decision: "deny" });
-    const fetchFn = (async (input: string | URL) => {
-      const url = String(input);
-      if (url.endsWith("/v1/cc/decision")) return Response.json({ hold: true });
-      if (url.includes("/v1/cc/decision/")) return Response.json({ status: "answered", answerBlob });
-      throw new Error("connection refused"); // localhost:4096 — nothing is listening under the TUI
-    }) as unknown as typeof fetch;
-
+    const { bridge, traced } = fakeBridge(granted({ behavior: "deny", message: "Denied from phone" }));
     await runOcApproval(PERMISSION, {
-      config,
+      bridge,
       client: fake.client,
       serverUrl: "http://localhost:4096/", // the lie OpenCode hands every TUI plugin
       requestId: "req-tui",
-      delegate: async () => { throw new Error("the no-hold path must not be taken here"); },
-      noHoldPath: join(tmpdir(), `nomo-oc-no-such-flag-${process.pid}`),
-      fetchFn,
-      trace: (e) => traced.push(e as Record<string, unknown>),
+      postFn: async () => { throw new Error("connection refused"); }, // localhost:4096 — nothing is listening under the TUI
     });
 
     expect(fake.calls).toEqual([{ url: "/permission/per_01638472f0016YZI7giyZgEWE6/reply", body: { reply: "reject" } }]);
     const replied = traced.find((e) => e.event === "oc-replied");
     expect(replied).toMatchObject({ via: "client", status: 200 });
+  });
+
+  test("the serverUrl fallback is a real HTTP POST: JSON body with its content type, bodyless reject without one", async () => {
+    const got: { path: string; type: string | null; body: string }[] = [];
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
+      got.push({ path: `${req.method} ${new URL(req.url).pathname}`, type: req.headers.get("content-type"), body: await req.text() });
+      return new Response("true", { status: 200 });
+    } });
+    try {
+      const post = ocPost(undefined, `http://127.0.0.1:${server.port}/`)!;
+      expect(await post({ path: "permission/per_x/reply", body: { reply: "once" } })).toEqual({ via: "url", status: 200 });
+      expect(await post({ path: "question/que_x/reject" })).toEqual({ via: "url", status: 200 });
+      expect(got).toEqual([
+        { path: "POST /permission/per_x/reply", type: "application/json", body: '{"reply":"once"}' },
+        { path: "POST /question/que_x/reject", type: null, body: "" },
+      ]);
+    } finally {
+      server.stop(true);
+    }
   });
 });

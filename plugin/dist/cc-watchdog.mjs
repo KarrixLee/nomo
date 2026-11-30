@@ -105,7 +105,7 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 // src/core/test-seams.ts
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { hostname as osHostname } from "node:os";
 function envMs(name, fallback, env = process.env) {
   const raw = env[name];
@@ -146,6 +146,24 @@ async function writeGate(file = process.env.NOMO_TEST_WRITE_GATE) {
   }
   for (const until = Date.now() + 1e4;existsSync(file) && Date.now() < until; )
     await new Promise((r) => setTimeout(r, 20));
+}
+async function courierGate(point, dir = process.env.NOMO_TEST_COURIER_GATES) {
+  const none = () => {};
+  if (!dir || !existsSync(`${dir}/${point}`))
+    return none;
+  const marker = `${dir}/${point}.waiting`;
+  try {
+    writeFileSync(marker, "");
+  } catch {
+    return none;
+  }
+  for (const until = Date.now() + 1e4;existsSync(`${dir}/${point}`) && Date.now() < until; )
+    await new Promise((r) => setTimeout(r, 10));
+  return () => {
+    try {
+      rmSync(marker, { force: true });
+    } catch {}
+  };
 }
 function disabledServices(env = process.env) {
   return new Set((env.NOMO_NO_SERVICES ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
@@ -1280,9 +1298,23 @@ async function resetGoneStrikes(goneStrikesPath = GONE_STRIKES_PATH) {
   await unlink(goneStrikesPath).catch(() => {});
 }
 async function recordGoneStrike(pairingId, goneStrikesPath = GONE_STRIKES_PATH) {
+  const configPath = join(dirname(goneStrikesPath), "config.json");
+  if (!await configNamesPairing(configPath, pairingId))
+    return 0;
   const n = await readGoneStrikes(pairingId, goneStrikesPath) + 1;
   await atomicWrite(goneStrikesPath, JSON.stringify({ pairingId, n }), 384);
+  if (!await configNamesPairing(configPath, pairingId) && await readGoneStrikes(pairingId, goneStrikesPath) > 0) {
+    await unlink(goneStrikesPath).catch(() => {});
+  }
   return n;
+}
+async function configNamesPairing(configPath, pairingId) {
+  try {
+    const parsed = JSON.parse(await readFile(configPath, "utf8"));
+    return parsed?.pairingId === pairingId;
+  } catch {
+    return false;
+  }
 }
 function pidAlive(pid) {
   try {
@@ -1708,7 +1740,7 @@ async function handleReplyCommand(kind, conv, record, payload, deps) {
 
 // src/core/adapter.ts
 import { execFile as execFile2, execFileSync as execFileSync2 } from "node:child_process";
-import { copyFileSync, existsSync as existsSync4, mkdtempSync, rmSync, statSync as statSync2 } from "node:fs";
+import { copyFileSync, existsSync as existsSync4, mkdtempSync, rmSync as rmSync2, statSync as statSync2 } from "node:fs";
 import { readdir as readdir3, readFile as readFile3, stat as stat3 } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import { promisify as promisify2 } from "node:util";
@@ -3517,7 +3549,7 @@ function sqliteOne(db, sql, env = process.env, copyFallback = false) {
       } catch {
         out = run(`file:${db.split("/").map(encodeURIComponent).join("/")}?immutable=1`);
       } finally {
-        rmSync(tmp, { recursive: true, force: true });
+        rmSync2(tmp, { recursive: true, force: true });
       }
     }
     const cleaned = out.replace(/\s+/g, " ").trim();
@@ -3632,7 +3664,7 @@ function antigravityRunStates(db, now) {
   } catch {
     return;
   } finally {
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync2(tmp, { recursive: true, force: true });
   }
 }
 function antigravityRunStatus(sessionId, transcriptPath, now = Date.now()) {
@@ -10155,7 +10187,7 @@ class CodexRemoteInputBridge {
 
 // src/core/activity.ts
 import { createHash as createHash3, randomUUID } from "node:crypto";
-import { copyFileSync as copyFileSync2, createReadStream, existsSync as existsSync6, mkdtempSync as mkdtempSync2, rmSync as rmSync2 } from "node:fs";
+import { copyFileSync as copyFileSync2, createReadStream, existsSync as existsSync6, mkdtempSync as mkdtempSync2, rmSync as rmSync3 } from "node:fs";
 import { lstat as lstat2, readdir as readdir10, readFile as readFile10, realpath as realpath2, stat as stat7 } from "node:fs/promises";
 import { pipeline } from "node:stream";
 import { tmpdir as tmpdir2 } from "node:os";
@@ -10794,7 +10826,7 @@ async function openReadOnly(path) {
   if (!wal)
     return null;
   let tmp = "";
-  const drop = () => rmSync2(tmp, { recursive: true, force: true });
+  const drop = () => rmSync3(tmp, { recursive: true, force: true });
   try {
     tmp = mkdtempSync2(join4(tmpdir2(), "nomo-ro-"));
     const copy = join4(tmp, "db.sqlite");
@@ -11689,6 +11721,8 @@ function createCourier(deps = {}) {
     }
     const now = clock();
     const present = new Set(names);
+    const flying = [...inFlight.values()];
+    const flyingNames = new Set(flying.map((f) => f.name));
     for (const name of [...cache.keys()])
       if (!present.has(name))
         cache.delete(name);
@@ -11700,7 +11734,7 @@ function createCourier(deps = {}) {
           await unlinkQuiet(name);
         continue;
       }
-      if (inFlight.has(name))
+      if (flyingNames.has(name))
         continue;
       let entry = cache.get(name);
       if (!entry) {
@@ -11727,9 +11761,10 @@ function createCourier(deps = {}) {
       return;
     const config = loaded;
     const plannable = entries.filter((e) => !e.held || now - (heldAttemptAt.get(plainName(e.name)) ?? -Infinity) >= heldRetryGapMs);
+    const gateDone = await courierGate("plan");
     const plan = planOutbox({
       entries: plannable,
-      inFlight: [...inFlight.values()],
+      inFlight: flying,
       pairingId: config?.pairingId ?? null,
       now,
       retryAllowed: retryAllowed(now)
@@ -11759,6 +11794,7 @@ function createCourier(deps = {}) {
     if (config && !stopped)
       for (const entry of plan.send)
         startSend(entry, config);
+    gateDone();
     maybeEmitStats(now);
   }
   function startSend(entry, config) {
@@ -11778,7 +11814,10 @@ function createCourier(deps = {}) {
       await locks.release(frame.sessionId);
     };
     track((async () => {
-      if (!await locks.acquire(frame.sessionId)) {
+      const lockGateDone = await courierGate("lock");
+      const acquired = await locks.acquire(frame.sessionId);
+      lockGateDone();
+      if (!acquired) {
         inFlight.delete(entry.name);
         return;
       }
@@ -13517,7 +13556,7 @@ var activeCourier;
 function courierOwns(sessionId) {
   return activeCourier?.owns(sessionId) ?? false;
 }
-async function greetStandsDown(sessionId) {
+async function courierOwnsNow(sessionId) {
   return courierOwns(sessionId) || (await sessionFrameFiles(sessionId)).length > 0;
 }
 var COURIER_STOP_CAP_MS = 1000;
@@ -13545,7 +13584,7 @@ async function correctPendingDone(config, path, sessionId, record, now, deps = {
   try {
     if (!shouldPendingDoneCheck(record))
       return "uncorrected";
-    if ((deps.courierOwns ?? courierOwns)(sessionId))
+    if (deps.courierOwns ? deps.courierOwns(sessionId) : await courierOwnsNow(sessionId))
       return "pending";
     const age = now - record.ts;
     if (age >= 0 && age < PENDING_DONE_GRACE_MS)
@@ -14169,7 +14208,7 @@ async function sweep(config, deps = {}) {
             delivered = true;
           resent = pendingUpdate === "corrected" || pendingUpdate === "pending";
         }
-        const greet = (pairingIsNew || lanHintPublisher.due(lanConfig)) && !await greetStandsDown(sessionId);
+        const greet = (pairingIsNew || lanHintPublisher.due(lanConfig)) && !await courierOwnsNow(sessionId);
         const beatKind = heartbeatKind(record, now, heartbeatAt.get(sessionId), waitingBeatAt, netOwned || resent, greet);
         const slow = beatKind === "stale";
         if (beatKind !== "none" && !(slow && !resendAllowed(now))) {
@@ -14573,9 +14612,11 @@ async function run() {
         await reconcileProvisionalsSweep(config);
         await discoverLiveSessions(config);
       }
+      const sweepGateDone = await courierGate("sweep");
       const result = await sweep(config, {
         threadWaitState: (threadId) => bridges.threadWaitState(threadId)
       });
+      sweepGateDone();
       if (config)
         await enqueueDrainCommands(config);
       const goneFor = result.revoked && config ? config.pairingId : presenceGoneFor;
@@ -14720,6 +14761,7 @@ export {
   correctResolvedPlanPicker,
   correlateCodexTuiPid,
   courierOwns,
+  courierOwnsNow,
   createBridgeSupervisor,
   decisionHoldIsLive,
   devinTurnRejected,
@@ -14730,7 +14772,6 @@ export {
   enqueueDrainCommands,
   extractCommands,
   goneStrikeShouldTeardown,
-  greetStandsDown,
   hasInterruptMarker,
   heartbeatKind,
   isClaudeIdleReapEligible,

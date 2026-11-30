@@ -121,6 +121,11 @@ export function planDevin(
  *  clone with no build step, and importing it here would bundle its CLI `main()`. */
 export const DEVIN_INSTALLER_COMMAND = /^'([^']+\/)scripts\/run\.sh' '\1dist\/devin-(status|approve)\.mjs'(; exit 0)?$/;
 
+/** The same two commands as `nomo-ai --devin` writes them from 2.5.5 on: the engine binary first, then
+ *  the old command byte for byte (plan 4.1, NOM-245). A TWIN of OWNED_DIRECT in devin-install.mjs (pinned
+ *  equal by devin-install.test.ts). Group 1 is the checkout root, as in DEVIN_INSTALLER_COMMAND. */
+export const DEVIN_INSTALLER_COMMAND_DIRECT = /^if \[ -d \/System\/Library\/CoreServices \]; then NOMOB=nomo-darwin; else read -r NOMOB <\/proc\/sys\/kernel\/arch; NOMOB=nomo-linux-\$NOMOB; fi 2>\/dev\/null; \[ -x '([^']+\/)bin\/'"\$NOMOB" \] && (?:exec '\1bin\/'"\$NOMOB" devin-status; '\1scripts\/run\.sh' '\1dist\/devin-status\.mjs'|\{ '\1bin\/'"\$NOMOB" devin-approve; exit 0; \}; '\1scripts\/run\.sh' '\1dist\/devin-approve\.mjs'; exit 0)$/;
+
 /** The plugin hooks' marker argv (root hooks.json, from devinPluginHooks in devin-install.mjs). */
 export const DEVIN_PLUGIN_FLAG = "--via=devin-plugin";
 
@@ -132,7 +137,7 @@ export function devinInstallerActive(configText: string, exists: (p: string) => 
   for (const m of configText.matchAll(/"((?:[^"\\]|\\.)*)"/g)) {
     let value: unknown;
     try { value = JSON.parse(`"${m[1]}"`); } catch { continue; }
-    const owned = typeof value === "string" ? DEVIN_INSTALLER_COMMAND.exec(value) : null;
+    const owned = typeof value === "string" ? DEVIN_INSTALLER_COMMAND.exec(value) ?? DEVIN_INSTALLER_COMMAND_DIRECT.exec(value) : null;
     if (owned && exists(`${owned[1]}scripts/run.sh`)) return true;
   }
   return false;

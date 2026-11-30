@@ -1,30 +1,19 @@
 #!/bin/sh
-# Resolve a JS runtime: prefer bun, else node; hooks must stay silent on failure. Also keeps the
-# version-stable hook shim installed (see the HOOK-SHIM UPKEEP block below).
+# run.sh — the launcher for everything that still names it (plan 4.1). Hook lines start the engine
+# directly (bin/nomo-<platform> <entry>, NOM-245); this file serves every older or slower path: old hook
+# lines held by a Codex daemon, the installed hook-shim.sh, Cursor/Devin installs not re-run yet, the
+# skills and slash commands, nomo-ai, and the dist/<entry>.mjs forwarding files. It:
+#   1. keeps the version-stable hook shim installed (the HOOK-SHIM UPKEEP block below; the engine runs the
+#      same check on every start, hook/shim_upkeep.rs, for the hooks that no longer pass through here);
+#   2. takes an entry name (`cc-status`) or the old path form (`…/dist/cc-status.mjs`) and execs
+#      bin/nomo-<platform> with it (THE ENGINE block);
+#   3. until M13 only: runs the TypeScript bundle instead (THE TRANSITION block), so a tree without a
+#      binary (every feature branch) keeps working.
 #
-# WHY THE ABSOLUTE-PATH FALLBACKS (2026-08-05, field): a hook runs with whatever PATH the agent hands
-# it, which is often thinner than an interactive shell's — a bun installed at ~/.bun/bin is routinely
-# invisible, so every hook silently falls through to node. If that node is Homebrew's, a `brew upgrade`
-# unlinks and relinks it, and any hook firing inside that window dies with 127 ("command not found").
-# The competitor this project grew out of shipped exactly that outage by baking a resolved node path
-# into its hook command; runtime resolution alone is necessary but not sufficient, because PATH lookup
-# and the exec are two separate moments.
-#
-# So: try PATH first (respects whatever the user actually installed), then a small list of the places
-# these runtimes really live.
-#
-# THE TOCTOU WINDOW IS REAL AND ACCEPTED. An earlier version of this comment claimed a candidate that
-# vanished between the `-x` test and the `exec` "falls through to the next one" — it does NOT. In POSIX
-# sh a failed `exec` terminates a NON-interactive shell (verified: exit 126), so the loop below never
-# resumes and the hook dies with that status. Closing it properly would mean probing each candidate in
-# a subshell before committing, i.e. an extra fork on the hot path that every hook pays forever, to
-# cover a window measured in microseconds that only opens mid-`brew upgrade`. The fixed candidates are
-# tested immediately before use, the window is not worth a permanent per-invocation cost, and a hook
-# that loses that race dies once and is retried by the session's next event.
-#
-# EXIT 0 ON NOTHING FOUND is deliberate and must not become an error: an unpaired or runtime-less
-# machine has to leave the user's agent completely undisturbed. A hook that exits non-zero is surfaced
-# to the user as a failure, which is exactly the noise this whole file exists to prevent.
+# EXIT 0 ON NOTHING FOUND is deliberate and must not become an error for a HOOK: an unpaired, engine-less
+# or runtime-less machine has to leave the user's agent completely undisturbed. A hook that exits non-zero
+# is surfaced to the user as a failure, which is exactly the noise this file exists to prevent. A COMMAND
+# (pair, status, …) is the opposite: silence reads as "did nothing", so it says why and exits 1.
 
 # ATOMIC + OWNER-ONLY, matching every other file this plugin writes (config.json, the session records,
 # the trace log are all 0600). A plain `> "$dest"` landed 0644 under the default umask and was readable
@@ -85,7 +74,14 @@ nomo_atomic_copy() {
 # for an interactive command reads as "did nothing" — the one outcome this project treats as worse
 # than an error.
 # rev 4 (v2.3.4): the marketplace-checkout fallback scan is gone (NOM-134), so installed shims must refresh.
-NOMO_SHIM_REV=4
+# rev 5: NEVER RELEASED, but it exists in the wild. The parked omg-cloud-box dev branch (06505d4) installed a
+# rev-5 shim from a 2.3.x dev build, and every released run.sh since (rev 4) has left it alone because the rev
+# only moves forward. So the next shim had to skip 5: a rev 5 would tie with that stray copy and never
+# replace it.
+# rev 6 (v2.5.5, NOM-245): launches a root's bin/nomo-<platform> directly when it has one, else the old
+# run.sh + dist/<entry>.mjs layout (a 2.5.4 root after a downgrade). The engine installs it too
+# (hook/shim_upkeep.rs carries the same number; a behaviour case pins the two equal).
+NOMO_SHIM_REV=6
 
 # Numeric semver compare: true when $1 sorts strictly AFTER $2. A DELIBERATE TWIN of the function in
 # hook-shim.sh — run.sh has to stay a standalone file that works when nothing else on disk does, so it
@@ -160,6 +156,69 @@ if [ -n "$HOME" ] && [ -n "$nomo_root" ]; then
     nomo_atomic_write "$nomo_stamp" 600 "$NOMO_SHIM_REV $nomo_root"
   fi
 fi
+
+# ── THE ENGINE (plan 4.1) ────────────────────────────────────────────────────────────────────────
+#
+# Both spellings of the first argument: an entry name, or the old path form every pre-2.5.5 holder uses,
+# reduced to the name with built-ins (the binary validates the name; an unknown one exits 0 in silence).
+# The platform pick is the same rule the hook lines use: macOS takes the universal nomo-darwin; Linux
+# reads the machine name from /proc/sys/kernel/arch (Linux 6.1+, no fork), else forks `uname -m` once.
+# The names after nomo-linux- are exactly what uname -m prints, so there is no mapping table.
+nomo_arg=$1
+# Set only by a forwarding file (see below); read once and dropped, so it never reaches the engine's children.
+nomo_forwarded=$NOMO_FORWARDED
+unset NOMO_FORWARDED
+case "$nomo_arg" in
+  */*) nomo_entry=${nomo_arg##*/}; nomo_entry=${nomo_entry%.mjs} ;;
+  *) nomo_entry=$nomo_arg ;;
+esac
+[ "$#" -gt 0 ] && shift
+if [ -d /System/Library/CoreServices ]; then
+  nomo_bin=nomo-darwin
+else
+  nomo_arch=
+  read -r nomo_arch 2>/dev/null </proc/sys/kernel/arch || nomo_arch=$(uname -m 2>/dev/null)
+  nomo_bin=nomo-linux-$nomo_arch
+fi
+nomo_bin="${nomo_root:-${0%/*}/..}/bin/$nomo_bin"
+
+# No engine to run: a hook stays silent; a command says why (and how to fix it) and exits 1.
+nomo_no_engine() {
+  case "$nomo_entry" in
+    pair|unpair|reset|status-cmd|opencode-update) ;;
+    cc-permission|codex-permission) case "$1" in on|off|status) ;; *) exit 0 ;; esac ;;
+    *) exit 0 ;;
+  esac
+  if [ -e "$nomo_bin" ]; then
+    printf '! The Nomo engine cannot run: %s\n' "$nomo_bin"
+    printf '→ Reinstall the plugin, or make it executable: chmod +x '"'"'%s'"'"'\n' "$nomo_bin"
+  else
+    printf 'Nomo has no engine for this system (%s %s).\n' "$(uname -s 2>/dev/null)" "$(uname -m 2>/dev/null)"
+  fi
+  exit 1
+}
+
+if [ "$NOMO_ENGINE" != ts ]; then
+  [ -x "$nomo_bin" ] && exec "$nomo_bin" "$nomo_entry" "$@"
+  # No engine to run. NOMO_ENGINE=rust (the behaviour suite) or a binary that is there but cannot run
+  # means "this is an engine tree": answer now. Otherwise fall through to THE TRANSITION (until M13,
+  # which deletes the condition and the block below it, leaving only this answer).
+  if [ "$NOMO_ENGINE" = rust ] || [ -e "$nomo_bin" ]; then nomo_no_engine "$@"; fi
+fi
+# A call a dist/<entry>.mjs FORWARDING file made (it sets NOMO_FORWARDED=1) must never reach the JavaScript
+# runtime: that runtime would run the forwarding file again, which calls this script again, without end.
+# It means an engine tree with no binary for this system.
+[ -n "$nomo_forwarded" ] && nomo_no_engine "$@"
+
+# ── THE TRANSITION (until M13, plan 4.1): the TypeScript engine in dist/ ──────────────────────────
+#
+# NOMO_ENGINE=ts (the behaviour suite under ts) or a tree with no binary at all. The bundle is the path
+# the caller named, or dist/<entry>.mjs next to this script for the name form. Everything below this
+# line is deleted by the M13 switch-over.
+case "$nomo_arg" in
+  */*) set -- "$nomo_arg" "$@" ;;
+  *) set -- "${nomo_root:-${0%/*}/..}/dist/$nomo_entry.mjs" "$@" ;;
+esac
 
 # NEVER LET BUN READ THE USER'S REPO (NOM-133). bun auto-loads <cwd>/bunfig.toml at startup — whose
 # `preload` runs arbitrary code — and <cwd>/.env* (NOMO_WORKER_URL, OMG_API_KEY, NOMO_SKIP_WATCHDOG…), and

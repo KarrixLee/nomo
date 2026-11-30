@@ -101,7 +101,7 @@ async function sha256Hex(s) {
 }
 
 // src/core/test-seams.ts
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { hostname as osHostname } from "node:os";
 function envMs(name, fallback, env = process.env) {
   const raw = env[name];
@@ -142,6 +142,24 @@ async function writeGate(file = process.env.NOMO_TEST_WRITE_GATE) {
   }
   for (const until = Date.now() + 1e4;existsSync(file) && Date.now() < until; )
     await new Promise((r) => setTimeout(r, 20));
+}
+async function courierGate(point, dir = process.env.NOMO_TEST_COURIER_GATES) {
+  const none = () => {};
+  if (!dir || !existsSync(`${dir}/${point}`))
+    return none;
+  const marker = `${dir}/${point}.waiting`;
+  try {
+    writeFileSync(marker, "");
+  } catch {
+    return none;
+  }
+  for (const until = Date.now() + 1e4;existsSync(`${dir}/${point}`) && Date.now() < until; )
+    await new Promise((r) => setTimeout(r, 10));
+  return () => {
+    try {
+      rmSync(marker, { force: true });
+    } catch {}
+  };
 }
 function disabledServices(env = process.env) {
   return new Set((env.NOMO_NO_SERVICES ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
@@ -1276,9 +1294,23 @@ async function resetGoneStrikes(goneStrikesPath = GONE_STRIKES_PATH) {
   await unlink(goneStrikesPath).catch(() => {});
 }
 async function recordGoneStrike(pairingId, goneStrikesPath = GONE_STRIKES_PATH) {
+  const configPath = join(dirname(goneStrikesPath), "config.json");
+  if (!await configNamesPairing(configPath, pairingId))
+    return 0;
   const n = await readGoneStrikes(pairingId, goneStrikesPath) + 1;
   await atomicWrite(goneStrikesPath, JSON.stringify({ pairingId, n }), 384);
+  if (!await configNamesPairing(configPath, pairingId) && await readGoneStrikes(pairingId, goneStrikesPath) > 0) {
+    await unlink(goneStrikesPath).catch(() => {});
+  }
   return n;
+}
+async function configNamesPairing(configPath, pairingId) {
+  try {
+    const parsed = JSON.parse(await readFile(configPath, "utf8"));
+    return parsed?.pairingId === pairingId;
+  } catch {
+    return false;
+  }
 }
 function pidAlive(pid) {
   try {

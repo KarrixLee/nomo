@@ -58,8 +58,13 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
   merge rather than overwrite. [Files on your computer](#files-on-your-computer)
 - **Unpair revokes the pairing on the server** and deletes the local keys (even when the server is
   unreachable); uninstall removes only Nomo's own entries. Steps: [docs.nomo.gg/sessions/commands](https://docs.nomo.gg/sessions/commands).
-- **Open source (MIT), zero npm dependencies.** The bundles in `plugin/dist/` are what runs, committed
-  and reproducible from `src/`. [Development](#development)
+- **A signed, checkable engine.** Hooks run one compiled program, `plugin/bin/nomo-<platform>`, built by CI
+  from the release commit (never on a laptop) with no builder paths inside. The macOS file is signed with
+  a Developer ID and hardened runtime and notarised by Apple; every release commits `plugin/bin/SHA256SUMS`,
+  and `status` prints the running file's SHA-256 so you can compare. [Runtime and launch](#runtime-and-launch)
+- **Open source (MIT), zero npm dependencies.** The engine is built from `engine/` (Rust, `Cargo.lock`
+  committed, `cargo deny` and `cargo audit` on every push); `plugin/dist/` holds the OpenCode plugin and
+  small forwarding files. [Development](#development)
 
 ## Install
 
@@ -254,7 +259,8 @@ computer names from the app's own App Group container. It never leaves the devic
 | `~/.config/cc-status/sessions/<id>.devin-allow` (owner-only) | Devin "Always allow (this session)" grants; deleted by unpair, reset and pairing again | Devin approval hook |
 | `~/.config/cc-status/sessions/<conv>.<id>.agy-inbox` (owner-only) | queued Antigravity and OpenCode 2.x phone replies, deleted after a day | watchdog |
 | `~/.config/cc-status/sessions/<id>.oc-interrupt` (owner-only) | an OpenCode 2.x Interrupt waiting for the plugin (consumed within ~1 s; ignored after 2 minutes) | watchdog |
-| `~/.config/cc-status/hook-shim.sh` (`0700`) | version-stable hook launcher | `run.sh`, pair |
+| `~/.config/cc-status/hook-shim.sh` (`0700`) | version-stable hook launcher | `run.sh`, the engine, pair |
+| `~/.config/cc-status/hook-shim.stamp` (`0600`) | `<shim revision> <plugin folder>`: the copy that last ran, so the shim finds it after an update; rewritten only when either changes | `run.sh`, the engine |
 | `~/.config/cc-status/activity-days.json`, `machine-id` | activity summary, per-computer id | watchdog |
 | `~/.config/cc-status/outbox/*.json` (`0600`, folder `0700`) | one sealed event per file, waiting for the watchdog to upload it (the same envelope the hook used to send; no keys or secrets); deleted once sent, tried, or older than 10 minutes, a malformed one at once, and all of them when the pairing ends; unpair deletes the folder | hooks (written), watchdog (sent) |
 | `~/.config/cc-status/outbox-locks/*.lock` (`0600`) | which watchdog is uploading a session's events right now (pid + random token), so two never send the same one while one hands over to the next; removed after each upload, and swept up if a crashed watchdog left one behind; unpair deletes the folder | watchdog |
@@ -528,17 +534,29 @@ real installs never set it, and anything that can set your agent's environment c
 
 ### Runtime and launch
 
-- **Your project's runtime config is never loaded.** Hooks run with your project as working folder, and
-  bun reads `bunfig.toml` (whose `preload` runs code) and `.env` from there. Whenever the runtime is
-  bun, Nomo starts it with `--config=/dev/null --env-file=/dev/null`, including for processes it starts
-  itself (the watchdog). Node reads neither and is started as-is. The working folder is left alone, so
-  version managers (asdf, mise, proto, nodenv) keep working.
+- **Hooks start the engine directly.** Each hook line picks `plugin/bin/nomo-darwin` (one universal file
+  for Apple silicon and Intel) or `nomo-linux-x86_64` / `nomo-linux-aarch64`, using shell built-ins only, and
+  runs it. If that copy is gone (an update deleted a folder a long-running agent still names), the line
+  falls back to the copy's `run.sh`, then to the version-stable hook shim. If there is no engine for your
+  system, hooks stay silent and the commands say so. Windows is not supported.
+- **No JavaScript runtime for hooks.** Claude Code, Codex, Cursor, Devin and Antigravity hooks need no bun
+  or node. OpenCode's plugin runs inside OpenCode and talks to the engine over a pipe.
+- **Your project's files are never loaded.** Hooks run with your project as working folder. The engine
+  reads no config from it, and the working folder is left alone.
 - **Only installed copies run.** The version-stable hook shim runs the copy that last ran, or the newest
   installed copy in the Claude Code / Codex plugin cache — never code from a marketplace you added but
-  did not install.
-- **Runtime floor.** bun before 1.4.4 and Node.js 22 before 22.23.4 are affected by CVE-2026-111497
-  (brotli decompression). The status commands and the `nomo-ai` installer print a warning naming the
-  runtime and how to upgrade; hooks keep running.
+  did not install. The engine keeps the shim and its stamp current on each start, writing only when
+  something changed. A developer's build never touches them.
+- **Runtime floor.** The `nomo-ai` installer and OpenCode still run on bun or node. bun before 1.4.4 and
+  Node.js 22 before 22.23.4 are affected by CVE-2026-111497 (brotli decompression), and the installer prints
+  a warning naming the runtime and how to upgrade.
+- **How the engine is built and checked.**
+  - CI builds the release files from the release commit only, with every builder path stripped from the
+    binary; a check refuses any file that still carries `/Users/` or `/home/`.
+  - The macOS file is signed (Developer ID, hardened runtime, no entitlements) and notarised.
+  - The Linux files are static (musl) and unsigned; `SHA256SUMS` sits beside them.
+  - The signing keys live only in a protected CI environment, which a pull request (from a fork or not)
+    can never reach.
 - **LAN listener.** Plain HTTP on the local network; the `K_lan` seal is the security boundary. Every
   rejection is an empty `400` so a prober cannot tell wrong key from stale timestamp from "no pairing
   here"; requests carry a timestamp and nonce, body size is capped, and commands are still validated
@@ -549,8 +567,9 @@ real installs never set it, and anything that can set your agent's environment c
 Every integration runs from one shared `plugin/` directory: a **Claude Code plugin**
 (`nomo-cc`), a **native Codex plugin** (`nomo`), an **OpenCode plugin module**, and hooks merged into
 **Cursor**, **Antigravity** and **Devin** config (Devin can also use a native plugin). The hooks,
-watchdog and commands are single-file `.mjs` bundles that run under **bun or node ≥ 18** (`run.sh` picks
-whichever is installed); OpenCode loads one resident `.js` bundle. **Zero npm dependencies.**
+watchdog and commands are one compiled program, `plugin/bin/nomo-<platform>`, whose first argument names
+the job (`nomo cc-status`, `nomo pair`, …); OpenCode loads one resident `.js` bundle that talks to it.
+**Zero npm dependencies.**
 
 - **Pairing.** `pair` writes a themed local page with a QR and one-time code, derives the key as in
   [Architecture](#architecture), and writes `~/.config/cc-status/config.json` (`0600`). Every agent
@@ -612,8 +631,15 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
 
 - No marketplace, no hooks: OpenCode auto-discovers `{plugin,plugins}/*.{ts,js}`, so
   `opencode-install.sh` writes `~/.config/opencode/plugins/nomo.js` — a one-line stub **re-exporting**
-  `<checkout>/plugin/dist/opencode.js` (so the bundle executes beside its sibling `cc-watchdog.mjs`) —
-  and the six `commands/nomo-*.md` with the plugin path baked in. `--project` targets `./.opencode/`.
+  `<checkout>/plugin/dist/opencode.js` (so the bundle finds its own checkout's `scripts/run.sh`) — and
+  the six `commands/nomo-*.md` with the plugin path baked in. `--project` targets `./.opencode/`.
+- The plugin runs inside OpenCode's process and carries **no engine**: no pairing key, no sealing, no
+  relay requests, no writes under `~/.config/cc-status`. It starts one `opencode-bridge` child per OpenCode
+  server — its root's `bin/nomo-<platform>`, directly (`scripts/run.sh` only for a root without one) — and
+  talks JSON lines to it over that child's stdin/stdout — a pipe, no
+  socket or port. The child does all of that work (the same engine as the hooks) and exits when its stdin
+  closes, i.e. with OpenCode; if it dies, the plugin starts it again on the next event, and a phone
+  approval that was waiting falls back to OpenCode's own prompt.
 - Deliberately **no npm-resolved plugin**: OpenCode's `Npm.add` short-circuits on an existing cache
   directory, so a package spec resolves `@latest` once and never updates. The **checkout is the
   version**, which is why the installer needs a durable `~/.nomo` clone rather than a `bunx` cache.
@@ -760,19 +786,41 @@ unless set, and no real install sets them:
 | `NOMO_NO_SERVICES=lan,bridge,activity,presence` | start the helper without the named services |
 | `NOMO_TEST_NOW_MS=<ms>` | the process clock starts at `<ms>` and then advances normally |
 | `NOMO_HOLD_POLL_MS=<ms>` | an approval hold's decision poll (default 3000); its jitter, re-ask delay and POST retry pause scale with it |
-| `NOMO_TIME_SCALE=<0..1>` | multiplies background waits (default 1): presence, activity ticks, the LAN answer echo, TTL, frame grace and hint refresh, the Antigravity settle tick, Codex reconnect back-off and daemon cooldown, the resend back-off cap, the waiting-beat clock, and the OpenCode plugin's trust window, idle guard and window watcher. The full list is in `src/core/test-seams.ts` |
+| `NOMO_TIME_SCALE=<0..1>` | multiplies background waits (default 1): presence, activity ticks, the LAN answer echo, TTL, frame grace and hint refresh, the Antigravity settle tick, Codex reconnect back-off and daemon cooldown, the resend back-off cap, the waiting-beat clock, the OpenCode bridge's helper trust window and idle guard, and the OpenCode plugin's window watcher. The full list is in `src/core/test-seams.ts` |
 | `NOMO_CODEX_REQUIREMENTS_PATH=<path>` | the Codex `requirements.toml` the approval gate reads (default `/etc/codex/requirements.toml`) |
 | `NOMO_TEST_PLATFORM=<platform>` | terminal focus treats the machine as `<platform>` |
-| `NOMO_RUNTIME_CANDIDATES=<a:b:…>` | the fixed runtime paths `run.sh` and the OpenCode plugin try after `PATH` |
+| `NOMO_RUNTIME_CANDIDATES=<a:b:…>` | the fixed runtime paths `run.sh` tries after `PATH` |
 | `NOMO_TEST_NUMBERED_PROMPT=1` | the installer uses its numbered fallback prompt instead of the arrow picker |
 | `NOMO_APPROVE_HOLD_DEADLINE_MS`, `NOMO_APPROVE_ENTRY_CAP_MS` | lower the Antigravity / Devin approval hold's deadline and entry cap |
-| `NOMO_TEST_WATCHDOG_CHECK_LOG=<file>` | the OpenCode plugin logs each full helper check to `<file>` |
+| `NOMO_TEST_WATCHDOG_CHECK_LOG=<file>` | the OpenCode bridge logs each full helper check to `<file>` |
+| `NOMO_TEST_OPENCODE_BRIDGE=<bin>` | the OpenCode plugin starts `<bin> opencode-bridge` instead of its root's `bin/nomo-<platform>` |
 | `NOMO_TEST_HOSTNAME=<name>` | the hostname used when `config.json` has no machine name |
 | `NOMO_TEST_WRITE_GATE=<file>` | a hook pauses between confirming the helper and writing its outbox frame while `<file>` exists |
 | `NOMO_TEST_UID=<uid>` | the outbox's state-dir owner check compares the state dir, `outbox/` and `outbox-locks/` against `<uid>` instead of the process's own uid |
+| `NOMO_ENGINE=ts\|rust` | `run.sh`, until the switch-over: `ts` runs the TypeScript bundle in `dist/`, `rust` never does |
+| `NOMO_DEV_UPKEEP=1` | a developer's engine build keeps the hook shim current (it skips that otherwise) |
 | `NOMO_TEST_PROC_TAG=<tag>` | process-table scans (Codex discovery and locate, herdr clients) see only processes whose command line starts with `<tag>`, tag removed |
 
 The scaling switches only shorten waits; request timeouts and age limits (24 h, 30 min, 6 h, the 2 s POST timeout) never change.
+
+### Building the engine
+
+```
+tools/dev-bin.sh            # build engine/ and put it at plugin/bin/nomo-<platform> (release profile)
+tools/dev-bin.sh --debug    # faster to build
+cd engine && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+```
+
+Run cargo from `engine/` so `engine/.cargo/config.toml` applies (the bundled SQLite's options, the macOS 12
+floor). `plugin/bin/` is git-ignored: binaries are committed only on `release/*`, by the release workflow,
+and CI fails a branch that adds one. `tools/dev-bin.sh` makes a **developer's build** (`NOMO_DEV_BUILD=1`).
+Such a build never rewrites your real hook shim when you run it by hand from a checkout;
+`NOMO_DEV_UPKEEP=1` turns its shim upkeep back on, for sandboxes only. Release builds go through
+`engine/build-release.sh`, which strips builder paths from the binary and stamps the plugin version from
+`plugin.json`.
+
+Until the switch-over to the Rust engine is complete, `plugin/scripts/run.sh` still runs the TypeScript
+bundle when there is no binary, or when `NOMO_ENGINE=ts` (the behaviour suite sets it).
 
 ### Building the plugin bundle
 
@@ -781,8 +829,8 @@ bun build.ts
 ```
 
 Bundles every hook/command entrypoint in `src/entries/` into `plugin/dist/*.mjs`, inlining local
-imports so each is one node-runnable file. A second pass bundles `src/opencode/plugin.ts` into
-`plugin/dist/opencode.js` — **`.js`, not `.mjs`**, because OpenCode's discovery glob is
+imports so each is one node-runnable file (`opencode-bridge.mjs`, the OpenCode plugin's engine half,
+among them). A second pass bundles `src/opencode/plugin.ts` into `plugin/dist/opencode.js` — **`.js`, not `.mjs`**, because OpenCode's discovery glob is
 `{plugin,plugins}/*.{ts,js}`; it has no `hooks.json` entry and no `hook-shim.sh` row.
 
 The OpenCode commands are templates: `plugin/opencode-commands/*.md` (filename = command name) carry a
@@ -810,6 +858,22 @@ OpenCode has no manifest; its checkout is its version. `bun build.ts` refuses to
 disagree. `package.json` carries the version only so `bunx nomo-ai --version` is quotable in a bug
 report. The npm publish is manual — `npm pack --dry-run` first: the tarball is `bin/` plus
 `package.json`, `README.md` and `LICENSE`, nothing else.
+
+#### Engine binaries
+
+The three engine files are built, checked, signed and committed by `.github/workflows/release.yml`.
+Nobody builds a release binary on a laptop. The steps are in [`RELEASE.md`](RELEASE.md#engine-binaries);
+in short:
+
+1. Push the release commit to `release/<version>`.
+2. Run the workflow by hand on that branch.
+3. It commits `plugin/bin/nomo-darwin`, `nomo-linux-x86_64`, `nomo-linux-aarch64` and `SHA256SUMS` back
+   to the branch.
+4. Tag after that commit.
+
+The workflow cannot run from a pull request. Its signing secrets live in the `release` environment, which
+only `release/*` can use.
+
 
 ## Contributors
 

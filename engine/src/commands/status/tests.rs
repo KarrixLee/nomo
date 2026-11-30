@@ -1,0 +1,203 @@
+use super::*;
+
+#[test]
+fn codex_plugin_state_is_a_line_scan() {
+    let toml = "[plugins.\"nomo@nomo\"]\n  enabled = false # off\n[hooks.state.\"nomo@nomo:a\"]\n[hooks.state.\"nomo@nomo:b\"]\n[hooks.state.\"nomo-cc@nomo:c\"]\nenabled = true\n";
+    assert_eq!(
+        parse_codex_plugin_state(toml),
+        CodexPlugin {
+            installed: true,
+            enabled: false,
+            trusted: 2,
+            cc_trusted: 1
+        }
+    );
+    assert_eq!(parse_codex_plugin_state("garbage ["), NO_CODEX_PLUGIN);
+    // `\b`: `enabled = falsey` is no value; a plugin section with no key is enabled.
+    assert!(parse_codex_plugin_state("[plugins.\"nomo@x\"]\nenabled = falsey\n").enabled);
+    assert_eq!(enabled_value("enabled=true"), Some(true));
+    assert_eq!(enabled_value("enabled =\tfalse,"), Some(false));
+    assert_eq!(enabled_value("enabled = true_"), None);
+}
+
+#[test]
+fn codex_hook_events_count_only_our_command() {
+    let ours = r#"[{"hooks":[{"command":"node /x/codex-status.mjs"}]}]"#;
+    let raw = format!(
+        r#"{{"hooks":{{"Stop":{ours},"Start":{ours},"Other":[{{"hooks":[{{"command":"x"}}]}}],"Bad":5}}}}"#
+    );
+    assert_eq!(count_codex_hook_events(&raw), 2);
+    assert_eq!(
+        count_codex_hook_events(&format!(r#"{{"hooks":[{ours}]}}"#)),
+        1
+    );
+    for bad in [
+        "",
+        "null",
+        "5",
+        r#"{"hooks":null}"#,
+        r#"{"hooks":"x"}"#,
+        "{",
+    ] {
+        assert_eq!(count_codex_hook_events(bad), 0, "{bad}");
+    }
+}
+
+#[test]
+fn ages_floor() {
+    assert_eq!(human_age(-5.0), "0s ago");
+    assert_eq!(human_age(59_999.0), "59s ago");
+    assert_eq!(human_age(60_000.0), "1m ago");
+    assert_eq!(human_age(3_600_000.0 * 23.9), "23h ago");
+    assert_eq!(human_age(86_400_000.0 * 2.5), "2d ago");
+    assert_eq!(plain_age(59_000.0), "just now");
+    assert_eq!(plain_age(120_000.0), "2 min ago");
+    assert_eq!(plain_age(3_600_000.0), "1 hour ago");
+    assert_eq!(plain_age(7_200_000.0), "2 hours ago");
+    assert_eq!(plain_age(86_400_000.0), "1 day ago");
+    assert_eq!(plain_age(3.0 * 86_400_000.0), "3 days ago");
+}
+
+#[test]
+fn hooks_stale_rule() {
+    let now = 1_000_000_000_000.0;
+    let min = 60_000.0;
+    assert!(!hooks_appear_stale(now, 0.0, 0.0));
+    assert!(!hooks_appear_stale(now, now - 8.0 * 1440.0 * min, 0.0));
+    assert!(hooks_appear_stale(now, now - min, 0.0));
+    assert!(hooks_appear_stale(now, now - min, now - 12.0 * min));
+    assert!(!hooks_appear_stale(now, now - min, now - 10.0 * min));
+    assert!(!hooks_appear_stale(now, now - min, now));
+}
+
+#[test]
+fn runtime_floor() {
+    let fix = |n: &str, v: &str| runtime_floor_warning(n, v).and_then(|p| p.fix);
+    assert_eq!(
+        runtime_floor_warning("bun", "1.4.3").map(|p| p.what),
+        Some("bun 1.4.3 is affected by CVE-2026-111497 (brotli decompression)".to_owned())
+    );
+    assert!(fix("bun", "1.4.3").is_some());
+    assert!(fix("bun", "1.3.99").is_some());
+    assert!(fix("bun", "1.4.4").is_none());
+    assert!(fix("bun", "1.5.0-canary.1").is_none());
+    assert_eq!(
+        fix("node", "v22.23.3").as_deref(),
+        Some("upgrade Node.js to 22.23.4 or newer")
+    );
+    assert!(fix("node", "v22.23.4").is_none());
+    assert!(fix("node", "v20.1.0").is_none());
+    assert!(fix("bun", "1.4").is_none());
+    assert!(fix("bun", "1.x.0").is_none());
+    // Number("") is 0, so an empty component is a 0, as in JavaScript.
+    assert!(fix("bun", "1..4").is_some());
+    assert!(
+        hook_runtime().is_none(),
+        "the Rust engine reports no JS runtime"
+    );
+}
+
+#[test]
+fn lan_trace_round_trip() {
+    let t = 10_000_000.0;
+    let line =
+        |ago: f64, rest: &str| format!(r#"{{"ts":{},"pid":1,"event":"lan",{rest}}}"#, t - ago);
+    let raw = [
+        "torn\"lan\"line".to_owned(),
+        line(
+            300_000.0,
+            r#""result":"bound","port":51234,"lid":"abcdef12-3456""#,
+        ),
+        line(120_000.0, r#""result":"hint","hosts":2"#),
+        line(30_000.0, r#""result":"ok","op":"ping""#),
+        line(10_000.0, r#""result":"reject","why":"decrypt""#),
+    ]
+    .join("\n");
+    assert_eq!(
+        render_lan_trace(&parse_lan_trace(&raw), t),
+        [
+            "listening on port 51234 (id abcdef12) since 5m ago",
+            "phone last reached this Mac 30s ago (ping)",
+            "address last advertised 2m ago (2 interfaces)",
+            "last request REFUSED 10s ago: decrypt",
+        ]
+    );
+    assert_eq!(
+        render_lan_trace(&parse_lan_trace(""), t),
+        Vec::<String>::new()
+    );
+    let failed = [
+        line(7_200_000.0, r#""result":"bind-failed","why":"EADDRINUSE""#),
+        line(60_000.0, r#""result":"reject","why":"stale""#),
+        line(5_000.0, r#""result":"ok","op":"""#),
+    ]
+    .join("\n");
+    assert_eq!(
+        render_lan_trace(&parse_lan_trace(&failed), t),
+        [
+            "NOT listening — bind failed 2h ago (EADDRINUSE)",
+            "phone last reached this Mac 5s ago",
+            "address NEVER advertised — it rides on watchdog POSTs, so this needs an active session",
+        ]
+    );
+    let hint = line(60_000.0, r#""result":"hint","hosts":1"#);
+    assert_eq!(
+        render_lan_trace(&parse_lan_trace(&hint), t),
+        [
+            "not listening",
+            "phone has NEVER reached this Mac — LAN has not worked yet on this machine",
+            "address last advertised 1m ago (1 interface)",
+        ]
+    );
+    // `String(lid)` for a non-string lid.
+    let numeric = line(0.0, r#""result":"bound","port":1,"lid":123456789012"#);
+    assert_eq!(
+        parse_lan_trace(&numeric).bound.map(|b| b.2).as_deref(),
+        Some("123456789012")
+    );
+}
+
+#[test]
+fn plain_lines() {
+    let base = Plain {
+        paired: true,
+        pending: false,
+        machine: Some("Mac"),
+        approvals_on: false,
+        last_activity_ago: Some(120_000.0),
+        agent_set_up: true,
+        agent_problem: true,
+    };
+    assert_eq!(
+        plain_status_lines(&base),
+        [
+            "✅ Connected to your phone as “Mac” · Phone approvals: paused · Last activity: 2 min ago",
+            "⚠️ Nomo hasn't heard from Antigravity lately. Restart Antigravity — if that doesn't help, run the Nomo installer again (bunx nomo-ai --antigravity).",
+            "⏸️ Phone approvals are paused. Type /nomo-approvals on to turn them back on.",
+        ]
+    );
+    let unpaired = Plain {
+        paired: false,
+        pending: true,
+        agent_set_up: false,
+        ..base
+    };
+    assert_eq!(plain_status_lines(&unpaired).len(), 2);
+}
+
+#[test]
+fn audience_is_the_first_agent_word() {
+    let args = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        parse_audience(&args(&["--plain", "codex", "claude"])),
+        Some(Agent::Codex)
+    );
+    assert_eq!(parse_audience(&args(&["gemini"])), None);
+}
+
+#[test]
+fn layout_columns() {
+    assert_eq!(row("Phone", "x"), "Phone         x");
+    assert_eq!(sub_row("Hooks", "x"), "  Hooks       x");
+    assert_eq!(cont("! y"), format!("{}! y", " ".repeat(14)));
+}

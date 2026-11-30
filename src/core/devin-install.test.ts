@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { DEVIN_INSTALLER_COMMAND, devinPluginInstalled as tsPluginInstalled } from "./devin";
+import { DEVIN_INSTALLER_COMMAND, DEVIN_INSTALLER_COMMAND_DIRECT, devinPluginInstalled as tsPluginInstalled } from "./devin";
 import { DEVIN_APPROVAL_TIMEOUT_S } from "./devin-approval";
 import { createProcessHygiene, isolatedTestEnv } from "../test/process-hygiene";
 
@@ -20,6 +20,8 @@ const SCRIPT = join(import.meta.dir, "../../plugin/scripts/devin-install.mjs");
 interface Installer {
   APPROVAL_TIMEOUT: number;
   OWNED: RegExp;
+  OWNED_DIRECT: RegExp;
+  owned: (command: string) => boolean;
   devinPluginHooks(): Record<string, unknown[]>;
   devinPluginInstalled(lockText: string): boolean;
   devinHooks(root: string): Record<string, unknown[]>;
@@ -96,7 +98,10 @@ describe("devin-install.mjs", () => {
     expect((await stat(join(b.home, ".config", "devin"))).mode & 0o777).toBe(0o700);
     // the approval command keeps a shell between Devin and the bundle (abandonment detection)
     const pr = (await read(b.config)).hooks as Record<string, Array<{ matcher?: string; hooks: Array<{ command: string; timeout: number }> }>>;
-    expect(pr.PermissionRequest![0]!.hooks[0]!.command).toBe(`'${b.root}/scripts/run.sh' '${b.root}/dist/devin-approve.mjs'; exit 0`);
+    // (NOM-245: the engine binary first, never exec'd; then 2.5.4's command byte for byte)
+    expect(pr.PermissionRequest![0]!.hooks[0]!.command).toBe(
+      `if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; ` +
+      `[ -x '${b.root}/bin/'"$NOMOB" ] && { '${b.root}/bin/'"$NOMOB" devin-approve; exit 0; }; '${b.root}/scripts/run.sh' '${b.root}/dist/devin-approve.mjs'; exit 0`);
     expect(pr.PermissionRequest![0]!.hooks[0]!.timeout).toBe(86400);
     // Devin's question (PreToolUse ^ask_user_question$) is held by the same approval command
     expect(pr.PreToolUse![0]).toEqual({ matcher: "^ask_user_question$", hooks: pr.PermissionRequest![0]!.hooks });
@@ -106,6 +111,20 @@ describe("devin-install.mjs", () => {
     const m = await mod();
     const old = { hooks: { PreToolUse: [{ matcher: "^ask_user_question$", hooks: [{ type: "command", command: "'/r/scripts/run.sh' '/r/dist/devin-status.mjs'", timeout: 10 }] }] } };
     expect((m.mergeHooks(old, "/r").hooks as Record<string, unknown>).PreToolUse).toEqual(m.devinHooks("/r").PreToolUse);
+  });
+
+  test("re-running over a 2.5.4 install replaces its old-shape commands in place, never doubling them (NOM-245)", async () => {
+    const m = await mod();
+    const old = { hooks: {
+      Stop: [{ hooks: [{ type: "command", command: "'/r/scripts/run.sh' '/r/dist/devin-status.mjs'", timeout: 10 }] }],
+      PermissionRequest: [{ hooks: [{ type: "command", command: "'/r/scripts/run.sh' '/r/dist/devin-approve.mjs'; exit 0", timeout: 86400 }] }],
+    } };
+    const merged = m.mergeHooks(old, "/r").hooks as Record<string, unknown>;
+    expect(merged.Stop).toEqual(m.devinHooks("/r").Stop);
+    expect(merged.PermissionRequest).toEqual(m.devinHooks("/r").PermissionRequest);
+    for (const list of Object.values(m.devinHooks("/r")) as { hooks: { command: string }[] }[][]) {
+      for (const h of list[0]!.hooks) expect({ c: h.command, owned: m.owned(h.command) }).toEqual({ c: h.command, owned: true });
+    }
   });
 
   test("devinPluginHooks: the question entry is the approval command with the long timeout, shell kept as its parent", async () => {
@@ -345,6 +364,7 @@ describe("native Devin plugin", () => {
   test("the bundle's TS twins match the installer", async () => {
     const m = await mod();
     expect(DEVIN_INSTALLER_COMMAND.source).toBe(m.OWNED.source);
+    expect(DEVIN_INSTALLER_COMMAND_DIRECT.source).toBe(m.OWNED_DIRECT.source);
     for (const lock of ["", "{", "[]", '{"resolved":[{"name":"nomo"}]}', '{"resolved":[{"name":"nomo-cc"}]}', '{"resolved":"nomo"}']) {
       expect({ lock, ts: tsPluginInstalled(lock) }).toEqual({ lock, ts: m.devinPluginInstalled(lock) });
     }

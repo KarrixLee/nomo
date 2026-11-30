@@ -61,19 +61,29 @@ const EVENTS = [
  *  first prompt, a handful of `ps` calls; this is only the ceiling Cursor enforces. */
 const TIMEOUT = 10;
 
-const COMMAND = `'${RUN}' '${BUNDLE}'`;
-/** The command we write, for ANY checkout path: two single-quoted paths under ONE root (the
- *  backreference). Matching any root is what lets a re-install from a moved checkout replace its old
- *  entries instead of firing every event twice. */
-const OWNED = /^'([^']+\/)scripts\/run\.sh' '\1dist\/cursor-status\.mjs'$/;
+/** The platform pick every hook line uses (plan 4.1, NOM-245): shell built-ins only, no fork. macOS takes
+ *  the universal nomo-darwin; Linux reads `uname -m`'s answer from /proc/sys/kernel/arch (6.1+); on an
+ *  older kernel the name stays `nomo-linux-`, which never exists, and the line takes its run.sh clause. */
+const PICK = "if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; ";
+/** The engine binary directly (NOM-245), else the 2.5.4 command byte for byte (no binary for this system). */
+const COMMAND = `${PICK}[ -x '${ROOT}/bin/'"$NOMOB" ] && exec '${ROOT}/bin/'"$NOMOB" cursor-status; '${RUN}' '${BUNDLE}'`;
+/** The commands we write, for ANY checkout path, in both shapes: 2.5.4's two single-quoted paths under ONE
+ *  root (the backreference), and 2.5.5's engine clause in front of them. Matching any root is what lets a
+ *  re-install from a moved checkout replace its old entries instead of firing every event twice; matching
+ *  both shapes is what lets it replace a 2.5.4 line instead of adding a second one. */
+const OWNED_RE = [
+  /^'([^']+\/)scripts\/run\.sh' '\1dist\/cursor-status\.mjs'$/,
+  /^if \[ -d \/System\/Library\/CoreServices \]; then NOMOB=nomo-darwin; else read -r NOMOB <\/proc\/sys\/kernel\/arch; NOMOB=nomo-linux-\$NOMOB; fi 2>\/dev\/null; \[ -x '([^']+\/)bin\/'"\$NOMOB" \] && exec '\1bin\/'"\$NOMOB" cursor-status; '\1scripts\/run\.sh' '\1dist\/cursor-status\.mjs'$/,
+];
+const owned = (command) => OWNED_RE.some((re) => re.test(command));
 const isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 /** Is this entry one WE wrote? All three, or it is somebody else's and is never touched:
  *    - it sits on an event we register (our command on any other event was put there by its owner);
- *    - its command is exactly the OWNED shape;
+ *    - its command is exactly one of the OWNED_RE shapes;
  *    - it has no key but the two we write. `timeout`'s VALUE is free — it is ours across versions and
  *      a user may tune it — but a `matcher`, `failClosed`, … means someone made the entry their own. */
 const isOurs = (event, entry) =>
-  EVENTS.includes(event) && isObject(entry) && typeof entry.command === "string" && OWNED.test(entry.command) &&
+  EVENTS.includes(event) && isObject(entry) && typeof entry.command === "string" && owned(entry.command) &&
   Object.keys(entry).every((k) => k === "command" || k === "timeout");
 
 const fail = (msg) => {

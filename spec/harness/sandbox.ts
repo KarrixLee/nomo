@@ -6,7 +6,7 @@
 // to every process is built from scratch, not inherited.
 
 import { spawnSync } from "node:child_process";
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, watch, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { b64url, fromHex } from "./crypto";
 import { ENGINE, entryArgv, PLUGIN, PLUGIN_VERSION, REPO } from "./engine";
@@ -130,6 +130,12 @@ export class Sandbox {
   readonly phone: FakePhone;
   readonly pairing: { url: string; pairingId: string; pcSecret: string; e2eKeyB64: string; machineName?: string };
   readonly runs: RunResult[] = [];
+  /** When each finished process was recorded (helper.start's grace for a claim seen only by the watch). */
+  private readonly exitedAt = new Map<number, number>();
+  private exitedFor(pid: number): number {
+    const at = this.exitedAt.get(pid);
+    return at === undefined ? 0 : Date.now() - at;
+  }
   /** Everything this sandbox started; close() kills what is still alive. */
   private procs = new Set<{ pid: number; exited: Promise<unknown>; kill(sig?: NodeJS.Signals | number): void }>();
   private baseEnv: Env;
@@ -192,6 +198,9 @@ export class Sandbox {
       NOMO_NO_OPEN: "1",
       CLAUDE_CODE_ENTRYPOINT: "cli",
       NOMO_TEST_PROC_TAG: this.procTag,
+      // Which engine run.sh starts until the M13 switch-over (plan 4.1, its TRANSITION block): ts runs the
+      // bundle in dist/ even when a developer's plugin/bin holds a binary; rust never falls back to it.
+      NOMO_ENGINE: ENGINE,
       ...(opts.helper ? {} : { NOMO_SKIP_WATCHDOG: "1" }),
       ...opts.env,
     };
@@ -272,6 +281,7 @@ export class Sandbox {
         ms: Math.round(performance.now() - t0), timedOut, ...(stdinText !== undefined ? { stdin: stdinText } : {}),
       };
       this.runs.push(r);
+      this.exitedAt.set(r.pid, Date.now());
       return r;
     })();
     const tracked = { pid, exited: done, kill };
@@ -342,16 +352,33 @@ export class Sandbox {
 
   // ── the helper (cc-watchdog) ───────────────────────────────────────────────────────────────
   readonly helper = {
-    /** Start the helper in the background. Resolves once it holds the pidfile. */
+    /** Start the helper in the background. Resolves once it holds the pidfile — or once it has exited after
+     *  claiming it: a helper with nothing to do (a teardown at its first sweep) can write watchdog.pid and
+     *  remove it again in ~20 ms, faster than any poll. Its claim is still seen: the pidfile is written
+     *  atomically through `watchdog.pid.<pid>.<n>.tmp` (both engines), and a watch on the state dir, armed
+     *  before the spawn, records that name even when the file is long gone. A helper that exits without
+     *  ever claiming fails here as before. */
     start: async (opts: RunOptions = {}): Promise<Proc> => {
-      const proc = this.start("cc-watchdog", { timeoutMs: 120_000, ...opts });
-      this.helperProc = proc;
-      await this.waitFor(() => this.file("watchdog.pid").text.startsWith(`${proc.pid} `) || null, {
-        what: `the helper (pid ${proc.pid}) to write watchdog.pid`,
-        timeoutMs: 10_000,
-        unless: () => this.runs.some((r) => r.pid === proc.pid),
-      });
-      return proc;
+      const claimed = new Set<number>();
+      const note = (name: string | null): void => {
+        const m = name ? /^watchdog\.pid\.(\d+)\.\d+\.tmp$/.exec(name) : null;
+        if (m) claimed.add(Number(m[1]));
+      };
+      const watcher = watch(this.ccDir, (_event, name) => note(typeof name === "string" ? name : null));
+      try {
+        const proc = this.start("cc-watchdog", { timeoutMs: 120_000, ...opts });
+        this.helperProc = proc;
+        const exited = (): boolean => this.runs.some((r) => r.pid === proc.pid);
+        await this.waitFor(() => this.file("watchdog.pid").text.startsWith(`${proc.pid} `) || (exited() && claimed.has(proc.pid)) || null, {
+          what: `the helper (pid ${proc.pid}) to write watchdog.pid`,
+          timeoutMs: 10_000,
+          // Exited: give the watch a moment to deliver the claim's event before calling it a failure.
+          unless: () => exited() && !claimed.has(proc.pid) && this.exitedFor(proc.pid) > 500,
+        });
+        return proc;
+      } finally {
+        watcher.close();
+      }
     },
     /** SIGTERM the helper started by `start` and wait for it to exit. */
     stop: async (): Promise<RunResult | undefined> => {
@@ -393,7 +420,15 @@ export class Sandbox {
     const path = this.path(rel);
     let st: ReturnType<typeof statSync> | undefined;
     try { st = statSync(path); } catch { st = undefined; }
-    const text = st?.isFile() ? readFileSync(path, "utf8") : "";
+    // The engine may remove the file between the stat and the read (a retire deleting a record a case is
+    // polling): that is "gone", not a harness crash, so the view reads as absent (BS-TR-96 under load).
+    let text = "";
+    if (st?.isFile()) {
+      try { text = readFileSync(path, "utf8"); } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+        st = undefined;
+      }
+    }
     return {
       path, exists: !!st, text, size: st?.size ?? 0,
       mode: st ? (st.mode & 0o777).toString(8).padStart(4, "0") : null,
@@ -496,6 +531,10 @@ export class Sandbox {
     const directory = join(this.root, "work", "api");
     mkdirSync(directory, { recursive: true });
     const file = this.write(join(this.root, "tmp", `oc-${n}.json`), { dist: join(PLUGIN, "dist", "opencode.js"), log, directory, ...scenario });
+    // The plugin starts its bridge itself: `<plugin>/bin/nomo-<platform> opencode-bridge` (NOM-245), or
+    // `scripts/run.sh dist/opencode-bridge.mjs` under NOMO_ENGINE=ts (the TypeScript twin, until M13). Recorded
+    // as a started entry so the declaration guard and the rust gate see it.
+    entryArgv("opencode-bridge");
     const r = await this.exec([process.execPath, join(import.meta.dir, "opencode-driver.mjs"), file, ...(opts.argv ?? [])],
       { env: { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", ...opts.env }, timeoutMs: 60_000 });
     const calls = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
@@ -529,12 +568,22 @@ export class Sandbox {
     return helpersOf([this.root]).map(({ pid, args }) => ({ pid, args }));
   }
 
-  /** A copy of the plugin (scripts, dist, manifests, bin) at <root>/plugins/<host>/nomo/<version>/ for launch cases. */
+  /** A copy of the plugin at <root>/plugins/<host>/nomo/<version>/ for launch cases, shaped like the tree
+   *  the selected engine ships (plan 4.1): under ts, scripts + the TypeScript dist and NO bin/ (a feature
+   *  branch's tree, so a developer's built binary never answers a ts case); under rust, scripts + bin/ +
+   *  the forwarding dist/<entry>.mjs files `bun build.ts --forwarding` writes (what M13 commits). */
   pluginCopy(version = PLUGIN_VERSION, host = "cache"): string {
     const dest = join(this.root, "plugins", host, "nomo", version);
     mkdirSync(dirname(dest), { recursive: true });
     const r = spawnSync("/bin/cp", ["-R", PLUGIN, dest]);
     if (r.status !== 0) throw new Error(`pluginCopy: cp failed: ${r.stderr}`);
+    if (ENGINE === "ts") {
+      rmSync(join(dest, "bin"), { recursive: true, force: true });
+    } else {
+      for (const f of readdirSync(join(dest, "dist"))) if (f.endsWith(".mjs")) rmSync(join(dest, "dist", f));
+      const fw = spawnSync(process.execPath, [join(REPO, "build.ts"), "--forwarding", join(dest, "dist")], { encoding: "utf8" });
+      if (fw.status !== 0) throw new Error(`pluginCopy: forwarding files: ${fw.stderr}`);
+    }
     return dest;
   }
 

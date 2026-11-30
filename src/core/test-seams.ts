@@ -16,12 +16,13 @@
 //                                    reconnect back-off (bridge 5 s base, 300 s cap), LAN answer TTL 120 s,
 //                                    LAN finished-session frame grace 60 s, LAN host-hint refresh 300 s,
 //                                    resend/heartbeat back-off cap 60 s, waiting-beat clock 5 s, Codex
-//                                    daemon-start cooldown 300 s; in the OpenCode plugin: watchdog trust
-//                                    window 60 s, idle-guard interval 15 s, window-watcher poll 10 s
+//                                    daemon-start cooldown 300 s; in the OpenCode bridge: watchdog trust
+//                                    window 60 s, idle-guard interval 15 s; in the plugin: window-watcher
+//                                    poll 10 s
 //   NOMO_TEST_PLATFORM=<platform>    terminal focus's platform gate reads <platform> instead of
 //                                    process.platform (default: process.platform)
 //   NOMO_RUNTIME_CANDIDATES=<a:b:…>  the fixed runtime candidates tried after PATH, colon-separated, in
-//                                    plugin/scripts/run.sh and the OpenCode plugin's resolveRuntime (default
+//                                    plugin/scripts/run.sh (default
 //                                    ~/.bun/bin/bun, /opt/homebrew/bin/bun, /usr/local/bin/bun,
 //                                    /opt/homebrew/bin/node, /usr/local/bin/node, /usr/bin/node). A path
 //                                    that does not exist means "none"
@@ -30,12 +31,21 @@
 //   NOMO_APPROVE_HOLD_DEADLINE_MS=<ms> the Antigravity / Devin approve hold's deadline (default 85_800_000);
 //   NOMO_APPROVE_ENTRY_CAP_MS=<ms>   …and the approve entry's own hard cap (default 86_100_000). Both can
 //                                    only be lowered
-//   NOMO_TEST_WATCHDOG_CHECK_LOG=<f> the OpenCode plugin appends one line to <f> per full watchdog check
+//   NOMO_TEST_WATCHDOG_CHECK_LOG=<f> the OpenCode bridge appends one line to <f> per full watchdog check
 //                                    (ensureWatchdog: pidfile + identity); default: no log
+//   NOMO_TEST_OPENCODE_BRIDGE=<bin>  the OpenCode plugin starts `<bin> opencode-bridge` instead of its root's
+//                                    bin/nomo-<platform> (a unit test's fake bridge, a case's stand-in);
+//                                    read by src/opencode/bridge.ts, which imports nothing from here
 //   NOMO_TEST_HOSTNAME=<name>        os.hostname() for the machine-name fallback (default os.hostname())
 //   NOMO_TEST_WRITE_GATE=<file>      a hook that confirmed a helper and is about to write its outbox frame
 //                                    creates <file>, then waits while it exists (at most 10 s) — so a case
 //                                    can stop the helper in that window (default: no pause)
+//   NOMO_TEST_COURIER_GATES=<dir>    the courier pauses while <dir>/plan exists (between listing the outbox and
+//                                    planning), while <dir>/lock exists (before a session-lock attempt) and
+//                                    while <dir>/sweep exists (in the helper loop, right before the sweep),
+//                                    writing <dir>/<point>.waiting while paused and removing it once that step
+//                                    has run (at most 10 s per pause) — so a case can force two couriers'
+//                                    interleaving (default: no pause)
 //   NOMO_CODEX_REQUIREMENTS_PATH=<p> the Codex requirements.toml the prompt-user gate reads
 //                                    (default /etc/codex/requirements.toml)
 //   NOMO_TEST_PROC_TAG=<tag>         whole-process-table scans (Codex TUI discovery and locate, the Codex
@@ -56,7 +66,7 @@
 //
 // PORTABILITY: no Bun APIs (the bundle also runs under node).
 
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { hostname as osHostname } from "node:os";
 
 type Env = Record<string, string | undefined>;
@@ -114,6 +124,18 @@ export async function writeGate(file: string | undefined = process.env.NOMO_TEST
   if (!file) return;
   try { writeFileSync(file, ""); } catch { return; }
   for (const until = Date.now() + 10_000; existsSync(file) && Date.now() < until;) await new Promise((r) => setTimeout(r, 20));
+}
+
+/** NOMO_TEST_COURIER_GATES: pause at `point` while `<dir>/<point>` exists (at most 10 s), with
+ *  `<dir>/<point>.waiting` on disk meanwhile. Returns the callback that removes the marker once the guarded
+ *  step has run. A no-op when unset or when the gate file is absent. */
+export async function courierGate(point: "plan" | "lock" | "sweep", dir: string | undefined = process.env.NOMO_TEST_COURIER_GATES): Promise<() => void> {
+  const none = (): void => {};
+  if (!dir || !existsSync(`${dir}/${point}`)) return none;
+  const marker = `${dir}/${point}.waiting`;
+  try { writeFileSync(marker, ""); } catch { return none; }
+  for (const until = Date.now() + 10_000; existsSync(`${dir}/${point}`) && Date.now() < until;) await new Promise((r) => setTimeout(r, 10));
+  return () => { try { rmSync(marker, { force: true }); } catch { /* a test seam: best-effort */ } };
 }
 
 /** The helper services NOMO_NO_SERVICES switches off (lower-cased names; empty when unset). */

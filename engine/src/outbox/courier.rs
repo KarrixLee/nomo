@@ -548,7 +548,11 @@ impl Actor {
                 }
             };
             if self.rescan {
+                // NOMO_TEST_COURIER_GATES `plan` (test seam): a doorbell scan waits here, BEFORE its listing
+                // (this scan is one synchronous step), without blocking the helper's thread.
+                let gate = self.gate_async("plan").await;
                 self.scan();
+                drop(gate);
             }
             if self.in_flight.is_empty() && !self.rescan {
                 for drain in self.drains.drain(..) {
@@ -846,6 +850,29 @@ impl Actor {
         self.emit_stats(now, false);
     }
 
+    /// [`Self::gate`] without blocking the thread (the doorbell scan's `plan` point).
+    async fn gate_async(&self, point: &str) -> Option<GateMarker> {
+        gate_wait_async(self.env.seams.courier_gates.as_deref(), point).await
+    }
+
+    /// `NOMO_TEST_COURIER_GATES` (test seam): pause here while `<dir>/<point>` exists. The returned guard
+    /// removes `<dir>/<point>.waiting` when the guarded step is over. Blocking, on purpose: this actor's
+    /// steps are synchronous (a lock attempt, a plan), so there is nothing for it to do meanwhile.
+    fn gate(&self, point: &str) -> Option<GateMarker> {
+        let dir = self.env.seams.courier_gates.as_ref()?;
+        let gate = dir.join(point);
+        if !gate.exists() {
+            return None;
+        }
+        let marker = dir.join(format!("{point}.waiting"));
+        fs::write(&marker, "").ok()?;
+        let until = Instant::now() + Duration::from_secs(10);
+        while gate.exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Some(GateMarker(marker))
+    }
+
     /// Delete one frame unsent, count it, and hand an owed start/update to the debt check.
     fn drop_unsent(&mut self, entry: &PlanEntry, reason: DropReason) {
         self.unlink(&entry.name);
@@ -900,10 +927,12 @@ impl Actor {
         let session = s.frame.session_id.as_str();
         // Another courier may own this session right now: then it sends, and this one looks again on its
         // next scan (the other's delete of the file rings our doorbell).
-        if !self
+        let gate = self.gate("lock");
+        let acquired = self
             .locks
-            .acquire(session, &self.env.trace, self.env.seams.clock.now())
-        {
+            .acquire(session, &self.env.trace, self.env.seams.clock.now());
+        drop(gate);
+        if !acquired {
             return;
         }
         if fs::symlink_metadata(self.outbox().join(&name)).is_err() {
@@ -1198,6 +1227,34 @@ impl Actor {
     }
 }
 
+/// `NOMO_TEST_COURIER_GATES` (test seam), awaited: while `<dir>/<point>` exists, wait (at most 10 s) with
+/// `<dir>/<point>.waiting` on disk; the returned marker removes it when dropped. Also the helper loop's
+/// `sweep` point (`helper/run.rs`).
+pub async fn gate_wait_async(dir: Option<&std::path::Path>, point: &str) -> Option<GateMarker> {
+    let dir = dir?;
+    let gate = dir.join(point);
+    if !gate.exists() {
+        return None;
+    }
+    let marker = dir.join(format!("{point}.waiting"));
+    fs::write(&marker, "").ok()?;
+    let until = tokio::time::Instant::now() + Duration::from_secs(10);
+    while gate.exists() && tokio::time::Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    Some(GateMarker(marker))
+}
+
+/// A courier gate's `.waiting` marker, removed when the guarded step is over (test seam).
+#[derive(Debug)]
+pub struct GateMarker(std::path::PathBuf);
+
+impl Drop for GateMarker {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 /// Does `config.json` still hold this pairing (D31)? A missing, pending or other pairing's config does not.
 fn config_names(paths: &crate::base::paths::StatePaths, pairing: &PairingId) -> bool {
     crate::base::config::load_config(paths).is_some_and(|c| &c.pairing_id == pairing)
@@ -1250,7 +1307,7 @@ mod tests {
         let outbox = actor.outbox();
         fs::create_dir_all(&outbox).unwrap();
         actor.ensure_watching();
-        let first = actor.watch.as_ref().map(|w| w.dir).unwrap();
+        assert!(actor.watch.is_some());
         fs::remove_dir(&outbox).unwrap();
         fs::create_dir(&outbox).unwrap();
         let until = std::time::Instant::now() + Duration::from_secs(5);
@@ -1262,7 +1319,8 @@ mod tests {
         actor.ensure_watching();
         let w = actor.watch.as_ref().unwrap();
         assert!(w.watch.is_alive());
-        assert_ne!(w.dir, first, "the new folder, not the old inode");
+        // No "the `(dev, ino)` changed" check: Linux file systems hand the re-made folder the freed inode
+        // number (seen on ext4 in CI). The ring below proves the NEW folder is watched.
         assert_eq!(Some(w.dir), dir_id(&outbox));
         // And it rings for a frame written into the new folder.
         while wakes.try_recv().is_ok() {}

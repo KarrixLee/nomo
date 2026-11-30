@@ -62,6 +62,12 @@ pub struct Seams {
     /// `NOMO_TEST_WRITE_GATE`: a hook about to write its outbox frame creates this file and waits while it
     /// exists (at most 10 s).
     pub write_gate: Option<std::path::PathBuf>,
+    /// `NOMO_TEST_COURIER_GATES=<dir>`: the courier pauses at two points while a file names them, so a case
+    /// can force an interleaving: `<dir>/plan` at a scan before it plans (Rust: a doorbell scan, before its
+    /// listing), `<dir>/lock` before a session-lock attempt, `<dir>/sweep` in the helper loop right before
+    /// the sweep. While paused it writes `<dir>/<point>.waiting`, removed once the step has run (at most 10 s
+    /// per pause).
+    pub courier_gates: Option<std::path::PathBuf>,
     /// `NOMO_TEST_UID`: the uid the outbox's state-dir owner check compares against.
     pub test_uid: Option<u32>,
     /// `NOMO_SKIP_WATCHDOG=1`: a hook never spawns the helper (existing seam).
@@ -70,6 +76,9 @@ pub struct Seams {
     pub outbox_mode: OutboxMode,
     /// `NOMO_NOTIFY_DEFER_MS`: the Codex notify backstop's deferral (default 3000; existing seam).
     pub notify_defer_ms: f64,
+    /// `NOMO_TEST_WATCHDOG_CHECK_LOG`: the OpenCode bridge appends `check` to this file for every FULL
+    /// helper check it pays for (BS-AG-323, -368).
+    pub watchdog_check_log: Option<std::path::PathBuf>,
 }
 
 /// The `NOMO_OUTBOX` switch.
@@ -125,6 +134,9 @@ impl Seams {
             write_gate: env("NOMO_TEST_WRITE_GATE")
                 .filter(|v| !v.is_empty())
                 .map(std::path::PathBuf::from),
+            courier_gates: env("NOMO_TEST_COURIER_GATES")
+                .filter(|v| !v.is_empty())
+                .map(std::path::PathBuf::from),
             test_uid: trimmed(env, "NOMO_TEST_UID")
                 .filter(|v| v.bytes().all(|b| b.is_ascii_digit()))
                 .and_then(|v| v.parse().ok()),
@@ -135,6 +147,9 @@ impl Seams {
                 _ => OutboxMode::Normal,
             },
             notify_defer_ms: notify_defer_ms(env),
+            watchdog_check_log: env("NOMO_TEST_WATCHDOG_CHECK_LOG")
+                .filter(|v| !v.is_empty())
+                .map(std::path::PathBuf::from),
         }
     }
 }

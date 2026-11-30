@@ -184,3 +184,26 @@ spec("BS-TR-16", "a failed upload (503, timeout, no relay) marks updatePending o
   expect(sb.file("sessions/moved.json").json()).not.toHaveProperty("updatePending");
   expect(failures().at(-1)).toMatchObject({ by: "courier", status: 503, queuedMs: expect.any(Number) });
 });
+
+spec("BS-TR-401", "a gone answer that lands after the pairing was torn down never brings its strike file back", { env: direct }, async (sb) => {
+  const pairing = () => ["config.json", "last-send", "gone-strikes", "free-mode"].filter((f) => sb.file(f).exists);
+  sb.write("last-send", String(Date.now()));
+  sb.write("gone-strikes", JSON.stringify({ pairingId: TEST_PAIRING.pairingId, n: 1 }));
+  // Hook A's POST is held at the relay; hook B's 404 is the second strike and tears the pairing down; only
+  // then is A answered 404 — a late gone answer for a pairing whose files are already gone.
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  sb.relay.on("POST /v1/cc/event", async (req) => {
+    if (req.json?.sessionId === "a") await held;
+    return { status: 404, json: { error: "not found" } };
+  });
+  const a = sb.start("cc-status", { stdin: toolUse("a") });
+  await sb.relay.waitFor("POST /v1/cc/event", { count: 1 });
+  const b = await sb.run("cc-status", { stdin: toolUse("b") });
+  expect(b.stderr).toContain("pairing gone server-side (HTTP 404)");
+  expect(pairing()).toEqual([]);
+  release();
+  const r = await a.done;
+  expect(r.exitCode).toBe(0);
+  expect(pairing()).toEqual([]); // no strike for the torn-down pairing comes back
+});

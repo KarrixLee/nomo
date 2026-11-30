@@ -1,4 +1,9 @@
-# Releasing `nomo-ai` to npm
+# Releasing
+
+Two parts: the npm package `nomo-ai` (sections 1–5) and, from 2.5.5, the engine binaries
+([Engine binaries](#engine-binaries)).
+
+## Releasing `nomo-ai` to npm
 
 Plan, not pipeline. Nothing here has been built yet. Written on branch `feat/nomo-ai-release`;
 verified against the tree at `bbeecf6`, npm 11.19.0 / bun 1.3.14 / node 26.7.0.
@@ -280,3 +285,78 @@ page. Hand that to whoever owns that repo; do not write it from here.
    failure blocks a PR rather than a release.
 3. **Who owns the npm account** and whether a second maintainer needs publish rights. Relevant now
    rather than later: adding an owner later is easy, recovering a solo account is not.
+
+## Engine binaries
+
+From 2.5.5, hooks run the compiled engine in `plugin/bin/` (plan `docs/rust-engine-plan.md` section 4).
+`plugin/bin/` is git-ignored, and CI fails any branch other than `release/*` and `main` that adds a file
+there. The binaries reach users only through the release workflow, `.github/workflows/release.yml`.
+Nobody builds a release binary on a laptop.
+
+### One-time setup (owner)
+
+1. Repository **Settings → Environments → New environment** `release`.
+   - **Deployment branches and tags:** "Selected branches", rule `release/*`.
+   - Add the six secrets below **to this environment**, not as repository secrets.
+2. The secrets. All six come from your Apple Developer account. Never paste their values anywhere else.
+
+   | Secret | What it is | Where it comes from |
+   | -- | -- | -- |
+   | `MACOS_CERT_P12_BASE64` | your "Developer ID Application" certificate with its private key, as a `.p12`, base64-encoded (`base64 -i cert.p12 \| pbcopy`) | developer.apple.com → Certificates → + → Developer ID Application; then Keychain Access → export the certificate with its key as `.p12` |
+   | `MACOS_CERT_PASSWORD` | the password you set when exporting that `.p12` | you chose it |
+   | `NOMO_SIGN_IDENTITY` | the identity string, exactly `Developer ID Application: <Name> (<TEAMID>)` | `security find-identity -v -p codesigning` |
+   | `NOTARY_KEY_P8_BASE64` | the App Store Connect API key file `AuthKey_<KEYID>.p8`, base64-encoded | App Store Connect → Users and Access → Integrations → Team Keys → + (role "Developer"); the file downloads once |
+   | `NOTARY_KEY_ID` | that key's Key ID | same page |
+   | `NOTARY_ISSUER_ID` | the Issuer ID shown above the keys list | same page |
+
+   The Team ID is the part in brackets in `NOMO_SIGN_IDENTITY`. No other secret is needed: the commit job
+   pushes with the workflow's own token.
+
+### Each release
+
+1. Finish the release branch as usual (manifests agree, `bun build.ts`, tests green). Push it as
+   `release/<version>`.
+2. Actions → **release** → Run workflow, on `release/<version>`. It refuses any other branch. The jobs:
+   - **gate:** `cargo deny`, `cargo audit`, fmt, clippy and the tests.
+   - **linux** (x86_64 and aarch64, each on its own runner): a static musl build through
+     `engine/build-release.sh` with cargo-zigbuild, the builder-path check, `--version` equals
+     `plugin.json`, and `--dev-build` must say "release".
+   - **macos:** `tools/sign-macos.sh` builds both architectures, joins them with `lipo`, runs the path
+     check, signs with hardened runtime and notarises. Then the same `--version` and `--dev-build`
+     checks.
+   - **commit:** writes `plugin/bin/SHA256SUMS`, then `git add -f` the three files and the sums, commits
+     `release: engine binaries for <version>` to the branch and pushes. A push made with the workflow's
+     token starts no other workflow.
+3. Pull the branch. Check the files: `cd plugin/bin && shasum -a 256 -c SHA256SUMS`, and
+   `codesign --verify --strict --verbose=2 nomo-darwin`.
+4. Then tag, and merge release → main → dev as usual. **Tag after the binary commit**, so the tag holds
+   the files.
+
+### A dry run without the secrets
+
+On a scratch branch that is never pushed:
+
+- `tools/sign-macos.sh --unsigned` runs every macOS step up to the signature.
+- `NOMO_CARGO_BUILD=zigbuild engine/build-release.sh --locked --target <arch>-unknown-linux-musl` builds a
+  Linux file. It needs `cargo install cargo-zigbuild`, a `zig` on `PATH` (for example `pip install
+  ziglang` in a venv), and `rustup target add <arch>-unknown-linux-musl`.
+- `tools/check-release-binary.sh plugin/bin/nomo-*` checks for builder paths.
+
+Never commit a binary from a dry run.
+
+### Codex users on a `git` marketplace
+
+A plain `codex plugin marketplace add KarrixLee/nomo` clones the whole history, every binary of every
+release included, on add and on every upgrade. Document the sparse form instead:
+
+```
+codex plugin marketplace add KarrixLee/nomo --sparse .agents --sparse plugin
+codex plugin add nomo@nomo
+codex plugin marketplace upgrade nomo
+```
+
+- It makes a blobless clone (`--filter=blob:none`): old binaries are never fetched.
+- `plugin/` (with `plugin/bin/`) is checked out in full, so `codex plugin add` installs the complete
+  plugin with every file mode kept. Verified on codex-cli 0.172.0.
+- `marketplace upgrade` makes a fresh blobless sparse clone each time, so it downloads the current
+  binaries again, about 5–6 MB, but never the old ones.
