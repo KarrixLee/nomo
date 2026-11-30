@@ -39,12 +39,9 @@ use std::fs;
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use notify::Watcher as _;
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot, watch};
 use zeroize::Zeroizing;
@@ -376,13 +373,11 @@ struct Malformed<'a> {
     name: &'a str,
 }
 
-/// The folder watch. The watcher's thread only rings the doorbell; `dead` is how it says it failed.
+/// The folder watch (base/watch.rs): its thread only rings the doorbell.
 struct FolderWatch {
-    _watcher: notify::RecommendedWatcher,
+    watch: crate::base::watch::FolderWatch,
     /// The folder's `(dev, ino)` when it was watched: a re-made folder is a different one.
     dir: (u64, u64),
-    /// Shared with the watcher's thread (an `Arc` because it is another OS thread).
-    dead: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for FolderWatch {
@@ -539,6 +534,11 @@ impl Actor {
                 None => return,
                 Some(Event::Command(command)) => self.command(command),
                 Some(Event::Wake) => {
+                    // A watch whose folder went away rang one last time: watch the new folder now if it is
+                    // already there (else the next sweep's `ensure_watching` does).
+                    if self.watch.as_ref().is_some_and(|w| !w.watch.is_alive()) {
+                        self.ensure_watching();
+                    }
                     self.rescan = true;
                     None
                 }
@@ -651,7 +651,7 @@ impl Actor {
         let outbox = self.outbox();
         let current = dir_id(&outbox);
         if let Some(w) = &self.watch
-            && !w.dead.load(Ordering::Relaxed)
+            && w.watch.is_alive()
             && Some(w.dir) == current
         {
             return;
@@ -663,32 +663,19 @@ impl Actor {
         if outbox_dir_problem(&self.env.paths, Some(self.uid)).is_some() {
             return;
         }
-        let dead = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&dead);
-        // The doorbell's sender moves to the watcher's thread (a tokio channel handle, made for that).
+        // The doorbell's sender moves to the watcher's thread (a tokio channel handle, made for that). A full
+        // slot means a wake is already pending.
         let wake = self.wake_tx.clone();
-        let handler = move |event: notify::Result<notify::Event>| {
-            match event {
-                // Opening or reading a file (our own scans) is no change: ignoring it keeps a scan from
-                // ringing for the next one (inotify reports opens).
-                Ok(e) if e.kind.is_access() => return,
-                Ok(_) => {}
-                Err(_) => flag.store(true, Ordering::Relaxed),
-            }
+        let ring = move || {
             let _ = wake.try_send(());
         };
-        let Ok(mut watcher) = notify::recommended_watcher(handler) else {
-            return;
-        };
-        if watcher
-            .watch(&outbox, notify::RecursiveMode::NonRecursive)
-            .is_ok()
-        {
-            self.watch = Some(FolderWatch {
-                _watcher: watcher,
-                dir,
-                dead,
-            });
+        // A folder that went away rings once more and reads as not alive: the next call re-watches.
+        if let Some(watch) = crate::base::watch::FolderWatch::new(
+            &outbox,
+            crate::base::watch::Files::FolderOnly,
+            ring,
+        ) {
+            self.watch = Some(FolderWatch { watch, dir });
         }
     }
 
@@ -1222,6 +1209,11 @@ mod tests {
     use crate::base::fsx::testdir::TestDir;
 
     fn actor(dir: &Path) -> Actor {
+        actor_with_wakes(dir).0
+    }
+
+    /// An actor and the receiving end of its doorbell.
+    fn actor_with_wakes(dir: &Path) -> (Actor, mpsc::Receiver<()>) {
         let paths = StatePaths::at(dir);
         let seams = Seams::from_env(&|_: &str| None);
         let env = CourierEnv {
@@ -1230,22 +1222,62 @@ mod tests {
             seams,
             relay: RelayClient::new().unwrap(),
         };
-        let (wake_tx, _wake_rx) = mpsc::channel(1);
+        let (wake_tx, wake_rx) = mpsc::channel(1);
         let (upload_tx, _upload_rx) = mpsc::unbounded_channel();
         let (view_tx, _view) = watch::channel(View::default());
-        Actor::new(
+        let actor = Actor::new(
             env,
             Rc::new(Cell::new(ResendBackoff::default())),
             wake_tx,
             upload_tx,
             view_tx,
-        )
+        );
+        (actor, wake_rx)
     }
 
     fn frame_text(session: &str, ts: i64) -> String {
         format!(
             r#"{{"v":1,"sessionId":"{session}","op":"update","prio":0,"pairingId":"0123456789abcdef0123456789abcdef","agent":"claude","event":"PostToolUse","version":"2.5.4","writtenAt":{ts},"body":{{"v":2,"sessionId":"{session}","op":"update","prio":0,"ts":{ts},"blob":"QUJD"}}}}"#
         )
+    }
+
+    /// A deleted and re-made `outbox/` is watched again: the old watch ends, and the courier's next
+    /// `ensure_watching` (its last ring, or the sweep) watches the new folder, which then rings.
+    #[test]
+    fn a_remade_outbox_is_watched_again() {
+        let dir = TestDir::new("courier-rewatch");
+        let (mut actor, mut wakes) = actor_with_wakes(dir.path());
+        let outbox = actor.outbox();
+        fs::create_dir_all(&outbox).unwrap();
+        actor.ensure_watching();
+        let first = actor.watch.as_ref().map(|w| w.dir).unwrap();
+        fs::remove_dir(&outbox).unwrap();
+        fs::create_dir(&outbox).unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while actor.watch.as_ref().is_some_and(|w| w.watch.is_alive())
+            && std::time::Instant::now() < until
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        actor.ensure_watching();
+        let w = actor.watch.as_ref().unwrap();
+        assert!(w.watch.is_alive());
+        assert_ne!(w.dir, first, "the new folder, not the old inode");
+        assert_eq!(Some(w.dir), dir_id(&outbox));
+        // And it rings for a frame written into the new folder.
+        while wakes.try_recv().is_ok() {}
+        fs::write(
+            outbox.join("1700000000000-1-0.json"),
+            frame_text("s1", 1_700_000_000_000),
+        )
+        .unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        let mut rang = false;
+        while !rang && std::time::Instant::now() < until {
+            rang = wakes.try_recv().is_ok();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(rang);
     }
 
     #[test]

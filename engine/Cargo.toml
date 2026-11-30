@@ -93,16 +93,6 @@ if-addrs = { version = "0.13", default-features = false }
 # WHATWG URL parsing for one card field (M4): a WebFetch summary is `new URL(url).host`, which lowercases,
 # punycodes and drops a default port. Already in the tree under reqwest; named directly, it adds no crate.
 url = { version = "2", default-features = false, features = ["std"] }
-# The courier's watch on `outbox/` (plan 3.4, M6), what `fs.watch` does today: a hook's frame starts
-# uploading within tens of milliseconds instead of at the next 5 s sweep (hook-outbox-design.md 2.4;
-# the sweep's scan stays the safety net). A rustix watcher was the alternative: inotify is safe there,
-# but kqueue's `kevent` is `unsafe`, and the engine allows none outside base/procs/macos_argv.rs.
-# FEATURE CHOICE (measured, see the M6 courier report): FSEvents on macOS (`macos_fsevent`), the
-# backend Node's `fs.watch` uses for a folder: no file descriptor per frame file (the kqueue backend
-# opens every new file in the folder, a FIFO planted there included) and no events for our own reads.
-# Linux gets inotify (no feature: always on there). M7's LAN frame store watches `sessions/` the same way. Adds notify, notify-types, walkdir/same-file, log is
-# already in the tree; on macOS objc2-core-foundation/-services (Apple's C API, bindings only).
-notify = { version = "=8.2.2", default-features = false, features = ["macos_fsevent"] }
 
 # Constants for opening state files safely (`O_NOFOLLOW`, `O_NONBLOCK`; base/fsx.rs) on every target, and on
 # macOS the one FFI call `sysctl(KERN_PROCARGS2)` in base/procs/macos_argv.rs: the engine's only `unsafe`
@@ -160,6 +150,12 @@ libproc = { version = "0.15", default-features = false }
 # included: +1.25 ms per hook (+3.3 ms in Low Power Mode) for a watcher only the helper runs.
 # Its one dependency, `kqueue-sys`, is the FFI declarations; `libc` and `bitflags` are already in the tree.
 kqueue = { version = "=1.2.1", default-features = false }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+# The folder doorbell everywhere but macOS (base/watch.rs): inotify, which is safe to use and reports file
+# writes inside a watched folder (no feature: always on there). notify, notify-types and walkdir/same-file;
+# log is already in the tree. Never built for macOS, so it cannot bring CoreFoundation back there.
+notify = { version = "=8.2.2", default-features = false }
 
 [lints.rust]
 # No unsafe in our code, with ONE audited exception: the `sysctl(KERN_PROCARGS2)` call in

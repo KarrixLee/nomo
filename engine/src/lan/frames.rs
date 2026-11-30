@@ -15,7 +15,7 @@
 //! starts, so a restart restarts the counter at 0, which is why a phone holding a stale HIGH `sinceSeq` is
 //! answered with the FULL current map, and why every response carries the listener instance id (`lid`).
 //!
-//! THE DATA FEED: a directory watcher (`notify`: FSEvents/inotify) on `<CC_DIR>/sessions` and on CC's own
+//! THE DATA FEED: a directory watcher (base/watch.rs: kqueue on macOS, inotify elsewhere) on `<CC_DIR>/sessions` and on CC's own
 //! `$HOME/.claude/sessions`, debounced 100 ms, with the helper's ~5 s sweep calling
 //! [`FrameStore::sync`] (which reconciles) as the safety net: the watcher is lossy and treated as an
 //! optimisation. The hook processes that author these records are SEPARATE, short-lived processes with no
@@ -1456,21 +1456,23 @@ struct Actor {
     options: FrameStoreOptions,
 }
 
-/// A directory watcher feeding the debounce. FSEvents/inotify run on the crate's own thread; the callback
-/// only pokes a one-slot channel (a full slot means a wake is already pending).
-fn watch_dir(dir: &Path, poke: &mpsc::Sender<()>) -> Option<notify::RecommendedWatcher> {
-    use notify::Watcher as _;
+/// A directory watch feeding the debounce (base/watch.rs): its thread only pokes a one-slot channel (a full
+/// slot means a wake is already pending).
+fn watch_dir(
+    dir: &Path,
+    files: crate::base::watch::Files,
+    poke: &mpsc::Sender<()>,
+) -> Option<crate::base::watch::FolderWatch> {
     let poke = poke.clone();
-    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        if event.is_ok() {
-            let _ = poke.try_send(()); // full = a wake is already queued
-        }
+    crate::base::watch::FolderWatch::new(dir, files, move || {
+        let _ = poke.try_send(());
     })
-    .ok()?;
-    watcher
-        .watch(dir, notify::RecursiveMode::NonRecursive)
-        .ok()?;
-    Some(watcher)
+}
+
+/// CC rewrites its own `<pid>.json` session files IN PLACE (the inode stays; measured 30 Nov), so a status
+/// flip is a write to a file, not a folder change: those files are watched one by one.
+fn cc_session_file(name: &str) -> bool {
+    Path::new(name).extension().is_some_and(|e| e == "json")
 }
 
 async fn join_pass(pass: &mut Option<JoinHandle<PassInput>>) -> Option<PassInput> {
@@ -1497,8 +1499,8 @@ impl Actor {
     ) {
         let (poke_tx, mut poke_rx) = mpsc::channel::<()>(1);
         let mut watchers: (
-            Option<notify::RecommendedWatcher>,
-            Option<notify::RecommendedWatcher>,
+            Option<crate::base::watch::FolderWatch>,
+            Option<crate::base::watch::FolderWatch>,
         ) = (None, None);
         self.arm(&mut watchers, &poke_tx);
         let mut pass: Option<JoinHandle<PassInput>> = None;
@@ -1556,25 +1558,33 @@ impl Actor {
     fn arm(
         &self,
         watchers: &mut (
-            Option<notify::RecommendedWatcher>,
-            Option<notify::RecommendedWatcher>,
+            Option<crate::base::watch::FolderWatch>,
+            Option<crate::base::watch::FolderWatch>,
         ),
         poke: &mpsc::Sender<()>,
     ) {
         if !self.options.watch {
             return;
         }
-        if watchers.0.is_none()
+        // A watch whose folder went away (deleted, re-made) is dropped and set up again.
+        let dead =
+            |w: &Option<crate::base::watch::FolderWatch>| w.as_ref().is_none_or(|w| !w.is_alive());
+        if dead(&watchers.0)
             && let Some(dir) = &self.options.sessions_dir
         {
-            watchers.0 = watch_dir(dir, poke);
+            // Every writer of ours renames a finished file into place: the folder's entries say it all.
+            watchers.0 = watch_dir(dir, crate::base::watch::Files::FolderOnly, poke);
         }
         // CC's directory gets its OWN watcher on the SAME debounce: a `status` flip is a state change even
         // though nothing in our store moved.
-        if watchers.1.is_none()
+        if dead(&watchers.1)
             && let Some(dir) = &self.options.cc_sessions_dir
         {
-            watchers.1 = watch_dir(dir, poke);
+            watchers.1 = watch_dir(
+                dir,
+                crate::base::watch::Files::AlsoWritesTo(cc_session_file),
+                poke,
+            );
         }
     }
 
