@@ -796,6 +796,7 @@ unless set, and no real install sets them:
 | `NOMO_TEST_OPENCODE_BRIDGE=<bin>` | the OpenCode plugin starts `<bin> opencode-bridge` instead of its root's `bin/nomo-<platform>` |
 | `NOMO_TEST_HOSTNAME=<name>` | the hostname used when `config.json` has no machine name |
 | `NOMO_TEST_WRITE_GATE=<file>` | a hook pauses between confirming the helper and writing its outbox frame while `<file>` exists |
+| `NOMO_TEST_HOLD_GATE=<file>` | an approval hold pauses right before its first card POST while `<file>` exists (at most 10 s), so a case can land a signal between the stdin read and the card |
 | `NOMO_TEST_UID=<uid>` | the outbox's state-dir owner check compares the state dir, `outbox/` and `outbox-locks/` against `<uid>` instead of the process's own uid |
 | `NOMO_ENGINE=ts\|rust` | `run.sh`, until the switch-over: `ts` runs the TypeScript bundle in `dist/`, `rust` never does |
 | `NOMO_DEV_UPKEEP=1` | a developer's engine build keeps the hook shim current (it skips that otherwise) |
