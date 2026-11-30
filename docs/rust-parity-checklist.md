@@ -276,6 +276,7 @@ These jobs do not exist in TypeScript. They come from the design in the plan and
 | NEW-21 | Downgrade: with a Rust helper running, a 2.5.3 hook delivers, pairing is intact, and after `reset` the 2.5.3 helper owns the pidfile. | 5.5 | BS-NEW-24 | ☐ |
 | NEW-22 | Title, branch and model truncation never emit half of a surrogate pair (deliberate difference D1). (M1: the `truncate-utf16` expected values are hand-written, not generated from TypeScript, which does split pairs today; spec/gen-vectors.ts only validates them.) | 5.6 | vector `truncate-utf16` | ☐ |
 | NEW-23 | Codex activity: a thread already counted as `cx:th:<id>` is not counted again from its `.jsonl.zst` rollout (deliberate difference D4). | 5.6 | BS-AD-41 | ☐ |
+| NEW-24 | Mixed versions, approval hold: a TypeScript helper's LAN listener (2.5.3) hands the phone's answer to the current (Rust) hold over the sealed loopback `answer-poll`; the hold prints the decision line with the worker still pending. | 5.5, M4 | BS-NEW-25 | ☐ |
 
 ### NEW behaviour cases
 
@@ -303,6 +304,7 @@ BS-NEW-21 — real `dist/opencode.js` driven by the plugin driver (1.x shape) th
 BS-NEW-22 — same for the 2.x shape, including a phone reply and an interrupt.
 BS-NEW-23 — `status-cmd claude` → includes an engine line with the binary path and version; with the binary's execute bit removed → the problem line and its fix.
 BS-NEW-24 — Rust helper running; switch the plugin copy to the 2.5.3 fixture → 2.5.3 hook delivers a frame, `config.json` unchanged; run 2.5.3 `reset` → Rust helper exits; next 2.5.3 hook spawns the 2.5.3 helper.
+BS-NEW-25 — 2.5.3 fixture helper running (its LAN listener up, `lan.json` written); current `cc-permission` hold with the worker answering `pending` → phone delivers `allow` over the LAN `answer` op → the hold prints the allow line, trace `answered {match:true, outcome:"emitted", src:"lan"}`.
 
 ---
 
