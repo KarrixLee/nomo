@@ -79,7 +79,11 @@ fn fallback_title(input_messages: Option<&RawValue>) -> Option<String> {
     let messages: Vec<&RawValue> = from_json_text(input_messages?.get(), &mut scratch)?;
     messages.iter().find_map(|m| {
         let mut m_scratch = None;
-        let text = m.get().starts_with('"').then(|| from_json_text::<String>(m.get(), &mut m_scratch)).flatten()?;
+        let text = m
+            .get()
+            .starts_with('"')
+            .then(|| from_json_text::<String>(m.get(), &mut m_scratch))
+            .flatten()?;
         let collapsed = collapse_js_whitespace(&text);
         let cleaned = js_trim(&collapsed);
         (!cleaned.is_empty() && !cleaned.starts_with('<') && !is_skill_invocation(cleaned))
@@ -98,7 +102,10 @@ fn stands_aside(record: Option<&Record>, payload_turn_id: Option<&str>) -> bool 
 }
 
 /// `runNotify(raw)`: the backstop body. Inert when unpaired. `defer` is `NOMO_NOTIFY_DEFER_MS`.
-#[expect(clippy::too_many_lines, reason = "one backstop in the order of the TypeScript entry")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one backstop in the order of the TypeScript entry"
+)]
 pub fn run_notify(env: &HookEnv, raw: &str) {
     let Some(config) = load_config(&env.paths) else {
         return;
@@ -125,7 +132,11 @@ pub fn run_notify(env: &HookEnv, raw: &str) {
     // then re-read. A record that appeared meanwhile (a Plan-picker attention update) is the fresher one.
     let defer_ms = env.seams.notify_defer_ms;
     if defer_ms > 0.0 {
-        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "finite and non-negative by the seam's parse; a fraction of a millisecond is dropped")]
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "finite and non-negative by the seam's parse; a fraction of a millisecond is dropped"
+        )]
         std::thread::sleep(Duration::from_millis(defer_ms as u64));
         let after = Record::read(&sessions_dir, &session_id);
         if stands_aside(after.as_ref(), payload_turn_id) {
@@ -143,21 +154,39 @@ pub fn run_notify(env: &HookEnv, raw: &str) {
         .or_else(|| fallback_title(payload.input_messages));
     let started_at = record.as_ref().and_then(Record::session_started_at);
     let turn_started_at = record.as_ref().and_then(Record::turn_started_at);
-    let model = record.as_ref().and_then(Record::model).filter(|m| !m.is_empty());
+    let model = record
+        .as_ref()
+        .and_then(Record::model)
+        .filter(|m| !m.is_empty());
     let now = env.seams.clock.now();
     // The model turn is done, but the TUI may now block on its hookless Plan picker. A record supplies the
     // stable TUI pid and exact rollout; with none, the notify process's parent is the best guess.
-    let tui_pid = record.as_ref().and_then(Record::pid).unwrap_or(env.hook_pid);
+    let tui_pid = record
+        .as_ref()
+        .and_then(Record::pid)
+        .unwrap_or(env.hook_pid);
     let transcript_path = record.as_ref().and_then(Record::transcript).unwrap_or("");
     let picker = plan_picker::pid_evidence(tui_pid, transcript_path, &env.codex_home);
     let pending = picker.state == PickerState::Pending;
     let verification = picker.state == PickerState::Incomplete;
     let plan = if pending {
-        OpPlan { op: Op::Update, prio: Prio::High, status: Status::NeedsAttention }
+        OpPlan {
+            op: Op::Update,
+            prio: Prio::High,
+            status: Status::NeedsAttention,
+        }
     } else if verification {
-        OpPlan { op: Op::Update, prio: Prio::Normal, status: Status::Working }
+        OpPlan {
+            op: Op::Update,
+            prio: Prio::Normal,
+            status: Status::Working,
+        }
     } else {
-        OpPlan { op: Op::Done, prio: Prio::Normal, status: Status::Done }
+        OpPlan {
+            op: Op::Done,
+            prio: Prio::Normal,
+            status: Status::Done,
+        }
     };
     let attention_kind = pending.then_some(AttentionKind::UserInput);
     let dbg = format_plan_picker_debug(&PlanPickerDebug {
@@ -176,7 +205,11 @@ pub fn run_notify(env: &HookEnv, raw: &str) {
         by: DebugActor::Notify,
         version: None,
     });
-    let proposed_plan = if pending { picker.plan.as_deref() } else { None };
+    let proposed_plan = if pending {
+        picker.plan.as_deref()
+    } else {
+        None
+    };
     let event = HookEvent {
         input: &input,
         agent: Agent::Codex,
@@ -207,7 +240,9 @@ pub fn run_notify(env: &HookEnv, raw: &str) {
         Some(o) => Origin::Existing(o),
         None => Origin::New(session_origin(&input, tui_pid, redacted_command.as_deref())),
     };
-    let record_title = title.as_deref().or_else(|| record.as_ref().and_then(Record::title));
+    let record_title = title
+        .as_deref()
+        .or_else(|| record.as_ref().and_then(Record::title));
     let _ = track_session_at(
         &sessions_dir,
         &session_id,
@@ -242,7 +277,9 @@ pub fn run_notify(env: &HookEnv, raw: &str) {
     );
     let cleared = !pending
         && !verification
-        && record.as_ref().is_some_and(|r| r.pending_plan_picker() || r.plan_picker_settled());
+        && record
+            .as_ref()
+            .is_some_and(|r| r.pending_plan_picker() || r.plan_picker_settled());
     let marker = if pending {
         "set-pending"
     } else if verification {
@@ -252,7 +289,14 @@ pub fn run_notify(env: &HookEnv, raw: &str) {
     } else {
         "none"
     };
-    trace_plan_picker(env, session_id.as_str(), "notify", picker.state.as_str(), marker, (plan.op == Op::Done).then_some("notify"));
+    trace_plan_picker(
+        env,
+        session_id.as_str(),
+        "notify",
+        picker.state.as_str(),
+        marker,
+        (plan.op == Op::Done).then_some("notify"),
+    );
     let _ = ensure_helper(&env.paths.watchdog_pid(), env.seams.skip_helper);
 
     // Free pairing: tracked locally, never sent; nothing is owed, so a done settles here.
@@ -262,7 +306,14 @@ pub fn run_notify(env: &HookEnv, raw: &str) {
         }
         return;
     }
-    post_notify_frame(env, &config, &session_id, plan.op, &sealed.envelope_json, now);
+    post_notify_frame(
+        env,
+        &config,
+        &session_id,
+        plan.op,
+        &sealed.envelope_json,
+        now,
+    );
 }
 
 /// The backstop's direct POST: the five hook headers, 2 s, the tier applied; a 2xx writes `last-send`
@@ -307,13 +358,25 @@ mod tests {
     fn payloads() {
         let synth = |raw: &'static str| {
             let scratch = Box::leak(Box::new(None));
-            from_object_text::<Payload<'_>>(raw, scratch).and_then(|p| synth_stop_input(&p).map(|i| i.session_id.get().map(str::to_owned)))
+            from_object_text::<Payload<'_>>(raw, scratch)
+                .and_then(|p| synth_stop_input(&p).map(|i| i.session_id.get().map(str::to_owned)))
         };
-        assert_eq!(synth(r#"{"type":"agent-turn-complete","thread-id":"t1"}"#), Some(Some("t1".to_owned())));
+        assert_eq!(
+            synth(r#"{"type":"agent-turn-complete","thread-id":"t1"}"#),
+            Some(Some("t1".to_owned()))
+        );
         assert_eq!(synth(r#"{"type":"other","thread-id":"t1"}"#), None);
-        assert_eq!(synth(r#"{"type":"agent-turn-complete","thread-id":""}"#), None);
-        let messages: &RawValue = serde_json::from_str(r#"["", "<ctx>", "[$nomo:x](y)", 5, "  Fix   **the** bug "]"#).unwrap();
-        assert_eq!(fallback_title(Some(messages)).as_deref(), Some("Fix the bug"));
+        assert_eq!(
+            synth(r#"{"type":"agent-turn-complete","thread-id":""}"#),
+            None
+        );
+        let messages: &RawValue =
+            serde_json::from_str(r#"["", "<ctx>", "[$nomo:x](y)", 5, "  Fix   **the** bug "]"#)
+                .unwrap();
+        assert_eq!(
+            fallback_title(Some(messages)).as_deref(),
+            Some("Fix the bug")
+        );
         assert_eq!(fallback_title(None), None);
     }
 }

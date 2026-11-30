@@ -86,7 +86,11 @@ pub fn build_pending_stash(input: &HookInput<'_>, ctx: &StashContext<'_>) -> Opt
 /// phone waiting for the next hook.
 pub fn stash_pending_event(paths: &StatePaths, input: &HookInput<'_>, ctx: &StashContext<'_>) {
     if let Some(text) = build_pending_stash(input, ctx) {
-        let _ = fsx::atomic_write(&paths.pending_stash(), text.as_bytes(), Some(MODE_OWNER_ONLY));
+        let _ = fsx::atomic_write(
+            &paths.pending_stash(),
+            text.as_bytes(),
+            Some(MODE_OWNER_ONLY),
+        );
     }
 }
 
@@ -114,7 +118,10 @@ mod tests {
             text.starts_with(r#"{"sessionId":"s1","op":"update","prio":0,"blob":{"status":"working","title":"T","machine":"M","label":"p","turnStartedAt":1700000000,"at":1700000000,"folderKey":"#),
             "{text}"
         );
-        assert!(text.ends_with(r#","stashedAt":1700000000500,"pid":42}"#), "{text}");
+        assert!(
+            text.ends_with(r#","stashedAt":1700000000500,"pid":42}"#),
+            "{text}"
+        );
         for refused in [
             r#"{"session_id":"s1","hook_event_name":"SessionEnd"}"#,
             r#"{"session_id":"s1","hook_event_name":"Notification","notification_type":"idle_prompt"}"#,

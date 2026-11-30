@@ -68,7 +68,10 @@ pub fn helper_can_drain(version: Option<&str>) -> bool {
     if version == PLUGIN_VERSION {
         return true;
     }
-    let (Some(a), Some(b)) = (version_core(version), version_core(OUTBOX_MIN_HELPER_VERSION)) else {
+    let (Some(a), Some(b)) = (
+        version_core(version),
+        version_core(OUTBOX_MIN_HELPER_VERSION),
+    ) else {
         return false;
     };
     for i in 0..a.len().max(b.len()) {
@@ -149,14 +152,19 @@ pub fn outbox_route(
     let mut oldest: Option<i64> = None;
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for entry in entries.flatten() {
-            let Some(name) = entry.file_name().to_str().and_then(frame::parse_outbox_name) else {
+            let Some(name) = entry
+                .file_name()
+                .to_str()
+                .and_then(frame::parse_outbox_name)
+            else {
                 continue;
             };
             files += 1;
             if !name.held && now.0 - name.written_at > OUTBOX_STUCK_MS {
                 // Read only files already past the stuck age, which a healthy outbox never has.
-                let sendable = frame::read_outbox_frame_text(&entry.path())
-                    .is_ok_and(|text| matches!(frame::check_outbox_frame(&text), FrameCheck::Send(_)));
+                let sendable = frame::read_outbox_frame_text(&entry.path()).is_ok_and(|text| {
+                    matches!(frame::check_outbox_frame(&text), FrameCheck::Send(_))
+                });
                 if !sendable {
                     continue;
                 }
@@ -189,12 +197,21 @@ fn trace_stuck_once(
     let marked = fsx::read_limited(&paths.outbox_stuck(), 64)
         .ok()
         .and_then(|t| js_parse_int(&t));
-    #[expect(clippy::cast_precision_loss, reason = "epoch milliseconds are far below 2^53")]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "epoch milliseconds are far below 2^53"
+    )]
     let oldest_f = oldest as f64;
     if marked.is_some_and(|m| m >= oldest_f) {
         return;
     }
-    if fsx::atomic_write(&paths.outbox_stuck(), oldest.to_string().as_bytes(), Some(MODE_OWNER_ONLY)).is_ok() {
+    if fsx::atomic_write(
+        &paths.outbox_stuck(),
+        oldest.to_string().as_bytes(),
+        Some(MODE_OWNER_ONLY),
+    )
+    .is_ok()
+    {
         trace.write(
             now,
             &StuckTrace {
@@ -279,24 +296,58 @@ mod tests {
         let trace = TraceFile::new(paths.session_trace());
         let now = UnixMillis(1_700_000_100_000);
         let ok = confirmed("2.5.4");
-        assert_eq!(outbox_route(&paths, OutboxMode::Off, Some(&ok), now, &trace), Err(FallbackReason::Switch));
-        assert_eq!(outbox_route(&paths, OutboxMode::Normal, None, now, &trace), Err(FallbackReason::NoHelper));
         assert_eq!(
-            outbox_route(&paths, OutboxMode::Normal, Some(&confirmed("2.5.3")), now, &trace),
+            outbox_route(&paths, OutboxMode::Off, Some(&ok), now, &trace),
+            Err(FallbackReason::Switch)
+        );
+        assert_eq!(
+            outbox_route(&paths, OutboxMode::Normal, None, now, &trace),
+            Err(FallbackReason::NoHelper)
+        );
+        assert_eq!(
+            outbox_route(
+                &paths,
+                OutboxMode::Normal,
+                Some(&confirmed("2.5.3")),
+                now,
+                &trace
+            ),
             Err(FallbackReason::OldHelper)
         );
-        assert_eq!(outbox_route(&paths, OutboxMode::Force, None, now, &trace), Ok(()));
-        assert_eq!(outbox_route(&paths, OutboxMode::Normal, Some(&ok), now, &trace), Ok(()));
+        assert_eq!(
+            outbox_route(&paths, OutboxMode::Force, None, now, &trace),
+            Ok(())
+        );
+        assert_eq!(
+            outbox_route(&paths, OutboxMode::Normal, Some(&ok), now, &trace),
+            Ok(())
+        );
         std::fs::create_dir_all(paths.outbox_dir()).unwrap();
         // An old file the courier would NOT send (another format) never counts as stuck.
-        std::fs::write(paths.outbox_dir().join("1700000000000-1-0.json"), r#"{"v":9}"#).unwrap();
-        assert_eq!(outbox_route(&paths, OutboxMode::Normal, Some(&ok), now, &trace), Ok(()));
+        std::fs::write(
+            paths.outbox_dir().join("1700000000000-1-0.json"),
+            r#"{"v":9}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            outbox_route(&paths, OutboxMode::Normal, Some(&ok), now, &trace),
+            Ok(())
+        );
         std::fs::write(paths.no_outbox(), "").unwrap();
-        assert_eq!(outbox_route(&paths, OutboxMode::Normal, Some(&ok), now, &trace), Err(FallbackReason::Switch));
+        assert_eq!(
+            outbox_route(&paths, OutboxMode::Normal, Some(&ok), now, &trace),
+            Err(FallbackReason::Switch)
+        );
         assert_eq!(outbox_dir_problem(&paths, None), None);
-        assert_eq!(outbox_dir_problem(&paths, Some(u32::MAX)).as_deref(), Some("state:owner"));
+        assert_eq!(
+            outbox_dir_problem(&paths, Some(u32::MAX)).as_deref(),
+            Some("state:owner")
+        );
         note_fallback(&paths, FallbackReason::Full);
         note_fallback(&paths, FallbackReason::Stuck);
-        assert_eq!(std::fs::read_to_string(paths.outbox_fallbacks()).unwrap(), "full\nstuck\n");
+        assert_eq!(
+            std::fs::read_to_string(paths.outbox_fallbacks()).unwrap(),
+            "full\nstuck\n"
+        );
     }
 }

@@ -189,7 +189,11 @@ fn tail_analysis(tail: &str) -> TailAnalysis {
         }
     }
     TailAnalysis {
-        plan: if state == PickerState::Pending { plan } else { None },
+        plan: if state == PickerState::Pending {
+            plan
+        } else {
+            None
+        },
         state,
         incomplete_final_plan: final_plan_in_turn.is_some(),
     }
@@ -252,15 +256,31 @@ mod tests {
         let pending = tail_analysis(&[PLAN, DONE].join("\n"));
         assert_eq!(pending.state, PickerState::Pending);
         assert_eq!(pending.plan.as_deref(), Some("# Plan\nstep"));
-        assert_eq!(state_from_tail(&[PLAN, DONE, STARTED].join("\n")), PickerState::Resolved);
-        assert_eq!(state_from_tail(&[PLAN, DONE, STARTED, PLAN, DONE].join("\n")), PickerState::Pending);
+        assert_eq!(
+            state_from_tail(&[PLAN, DONE, STARTED].join("\n")),
+            PickerState::Resolved
+        );
+        assert_eq!(
+            state_from_tail(&[PLAN, DONE, STARTED, PLAN, DONE].join("\n")),
+            PickerState::Pending
+        );
         assert_eq!(state_from_tail(DONE), PickerState::None);
         let incomplete = tail_analysis(PLAN);
         assert!(incomplete.incomplete_final_plan);
         assert_eq!(incomplete.state, PickerState::None);
         let agent_message = r#"{"type":"event_msg","payload":{"type":"agent_message","phase":"final_answer","message":" <proposed_plan>x</proposed_plan> "}}"#;
-        assert_eq!(tail_analysis(&[agent_message, DONE].join("\n")).plan.as_deref(), Some("x"));
-        let aborted = [PLAN, r#"{"type":"event_msg","payload":{"type":"turn_aborted"}}"#, DONE].join("\n");
+        assert_eq!(
+            tail_analysis(&[agent_message, DONE].join("\n"))
+                .plan
+                .as_deref(),
+            Some("x")
+        );
+        let aborted = [
+            PLAN,
+            r#"{"type":"event_msg","payload":{"type":"turn_aborted"}}"#,
+            DONE,
+        ]
+        .join("\n");
         assert_eq!(state_from_tail(&aborted), PickerState::None);
     }
 

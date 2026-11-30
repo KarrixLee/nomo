@@ -17,7 +17,9 @@
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
-use crate::agents::codex::rollout::{CONFIG_TOML_READ_LIMIT, is_toml_table_header, toml_assignment};
+use crate::agents::codex::rollout::{
+    CONFIG_TOML_READ_LIMIT, is_toml_table_header, toml_assignment,
+};
 use crate::base::fsx;
 use crate::base::json::{from_json_text, to_js_json};
 use crate::base::jsstr::is_js_whitespace;
@@ -42,12 +44,14 @@ fn program_named(program: &str, name: &str) -> bool {
 pub fn is_nomo_notify_chain(arr: &[String]) -> bool {
     let program = arr.first().map_or("", String::as_str);
     program_named(program, "notify-chain.sh")
-        || (program_named(program, "hook-shim.sh") && arr.get(1).map(String::as_str) == Some(NOMO_NOTIFY_ENTRY))
+        || (program_named(program, "hook-shim.sh")
+            && arr.get(1).map(String::as_str) == Some(NOMO_NOTIFY_ENTRY))
 }
 
 /// `referencesNomoNotify`: one flat string (a re-embedded `--previous-notify` blob) naming either form.
 pub fn references_nomo_notify(text: &str) -> bool {
-    text.contains("notify-chain.sh") || (text.contains("hook-shim.sh") && text.contains(NOMO_NOTIFY_ENTRY))
+    text.contains("notify-chain.sh")
+        || (text.contains("hook-shim.sh") && text.contains(NOMO_NOTIFY_ENTRY))
 }
 
 /// `arrayReferencesNomoNotify`: is this notify nomo's work at all? (Repair is repair, never wiring.)
@@ -131,7 +135,8 @@ pub fn parse_notify_from_toml(toml: &str) -> NotifyLine {
             continue;
         };
         let mut scratch = None;
-        return from_json_text::<Vec<String>>(rest, &mut scratch).map_or(NotifyLine::Unparseable, NotifyLine::Array);
+        return from_json_text::<Vec<String>>(rest, &mut scratch)
+            .map_or(NotifyLine::Unparseable, NotifyLine::Array);
     }
     NotifyLine::Absent
 }
@@ -146,7 +151,10 @@ fn starts_notify_assignment(line: &str) -> bool {
 /// `replaceNotifyInToml`: the root `notify` line replaced in place, or a new one inserted before the first
 /// table (with a blank line), or appended. Every other line is carried through byte for byte.
 pub fn replace_notify_in_toml(toml: &str, arr: &[String]) -> String {
-    let line = format!("notify = {}", to_js_json(arr).unwrap_or_else(|_| "[]".to_owned()));
+    let line = format!(
+        "notify = {}",
+        to_js_json(arr).unwrap_or_else(|_| "[]".to_owned())
+    );
     let mut lines: Vec<&str> = toml.split('\n').collect();
     let mut first_table = None;
     for (i, l) in lines.iter_mut().enumerate() {
@@ -161,7 +169,11 @@ pub fn replace_notify_in_toml(toml: &str, arr: &[String]) -> String {
     }
     match first_table {
         None => {
-            let sep = if toml.is_empty() || toml.ends_with('\n') { "" } else { "\n" };
+            let sep = if toml.is_empty() || toml.ends_with('\n') {
+                ""
+            } else {
+                "\n"
+            };
             format!("{toml}{sep}{line}\n")
         }
         Some(i) => {
@@ -209,7 +221,8 @@ pub fn repair_notify_wiring(home: Option<&str>, codex_home: &str) -> NotifyRepai
     };
     let program = nomo_notify_program(home);
     let toml_path = format!("{codex_home}/config.toml");
-    let Ok(toml) = fsx::read_limited_following(Path::new(&toml_path), CONFIG_TOML_READ_LIMIT) else {
+    let Ok(toml) = fsx::read_limited_following(Path::new(&toml_path), CONFIG_TOML_READ_LIMIT)
+    else {
         return NotifyRepairOutcome::Unchanged;
     };
     if !toml_may_need_notify_repair(&toml, &program) {
@@ -234,7 +247,11 @@ pub fn repair_notify_wiring(home: Option<&str>, codex_home: &str) -> NotifyRepai
     {
         return NotifyRepairOutcome::Refused;
     }
-    match fsx::atomic_write(Path::new(&toml_path), replace_notify_in_toml(&toml, &next).as_bytes(), Some(mode)) {
+    match fsx::atomic_write(
+        Path::new(&toml_path),
+        replace_notify_in_toml(&toml, &next).as_bytes(),
+        Some(mode),
+    ) {
         Ok(()) => NotifyRepairOutcome::Repaired,
         Err(_) => NotifyRepairOutcome::Refused,
     }
@@ -251,43 +268,96 @@ mod tests {
     #[test]
     fn unwrap_and_wire_are_idempotent() {
         let p = "/h/.config/cc-status/hook-shim.sh";
-        let legacy = v(&["/old/1.7.8/scripts/notify-chain.sh", "/old/dist/codex-notify.mjs", "--", "say", "hi"]);
+        let legacy = v(&[
+            "/old/1.7.8/scripts/notify-chain.sh",
+            "/old/dist/codex-notify.mjs",
+            "--",
+            "say",
+            "hi",
+        ]);
         let wired = wire_notify_array(Some(&legacy), p);
         assert_eq!(wired, v(&[p, "codex-notify", "--", "say", "hi"]));
         assert_eq!(wire_notify_array(Some(&wired), p), wired);
         assert_eq!(wire_notify_array(None, p), v(&[p, "codex-notify"]));
         assert_eq!(unwrap_notify(&v(&[p, "codex-notify"])), None);
         // A host that re-embeds our chain: back to itself → the pair is dropped.
-        let host = v(&["/sky", "--previous-notify", &format!(r#"["{p}","codex-notify","--","/sky"]"#)]);
+        let host = v(&[
+            "/sky",
+            "--previous-notify",
+            &format!(r#"["{p}","codex-notify","--","/sky"]"#),
+        ]);
         assert_eq!(unwrap_notify(&host), Some(v(&["/sky"])));
         // Re-embedded around another program: kept, holding only that program.
-        let other = v(&["/sky", "--previous-notify", &format!(r#"["{p}","codex-notify","--","say"]"#)]);
-        assert_eq!(unwrap_notify(&other), Some(v(&["/sky", "--previous-notify", r#"["say"]"#])));
+        let other = v(&[
+            "/sky",
+            "--previous-notify",
+            &format!(r#"["{p}","codex-notify","--","say"]"#),
+        ]);
+        assert_eq!(
+            unwrap_notify(&other),
+            Some(v(&["/sky", "--previous-notify", r#"["say"]"#]))
+        );
         let broken = v(&["/sky", "--previous-notify", "hook-shim.sh codex-notify {"]);
         assert_eq!(unwrap_notify(&broken), Some(v(&["/sky"])));
     }
 
     #[test]
     fn toml_lines() {
-        assert_eq!(parse_notify_from_toml("a = 1\n[t]\nnotify = [\"x\"]"), NotifyLine::Absent);
-        assert_eq!(parse_notify_from_toml("notify = [\"a\", \"b\"]  "), NotifyLine::Array(v(&["a", "b"])));
-        assert_eq!(parse_notify_from_toml("notify = [\"a\"] # c"), NotifyLine::Unparseable);
-        assert_eq!(parse_notify_from_toml("notify = [1]"), NotifyLine::Unparseable);
+        assert_eq!(
+            parse_notify_from_toml("a = 1\n[t]\nnotify = [\"x\"]"),
+            NotifyLine::Absent
+        );
+        assert_eq!(
+            parse_notify_from_toml("notify = [\"a\", \"b\"]  "),
+            NotifyLine::Array(v(&["a", "b"]))
+        );
+        assert_eq!(
+            parse_notify_from_toml("notify = [\"a\"] # c"),
+            NotifyLine::Unparseable
+        );
+        assert_eq!(
+            parse_notify_from_toml("notify = [1]"),
+            NotifyLine::Unparseable
+        );
         let arr = v(&["p", "codex-notify"]);
-        assert_eq!(replace_notify_in_toml("x = 1\nnotify = []\n[t]", &arr), "x = 1\nnotify = [\"p\",\"codex-notify\"]\n[t]");
-        assert_eq!(replace_notify_in_toml("x = 1\n[t]\ny=2", &arr), "x = 1\nnotify = [\"p\",\"codex-notify\"]\n\n[t]\ny=2");
-        assert_eq!(replace_notify_in_toml("x = 1", &arr), "x = 1\nnotify = [\"p\",\"codex-notify\"]\n");
-        assert_eq!(replace_notify_in_toml("", &arr), "notify = [\"p\",\"codex-notify\"]\n");
+        assert_eq!(
+            replace_notify_in_toml("x = 1\nnotify = []\n[t]", &arr),
+            "x = 1\nnotify = [\"p\",\"codex-notify\"]\n[t]"
+        );
+        assert_eq!(
+            replace_notify_in_toml("x = 1\n[t]\ny=2", &arr),
+            "x = 1\nnotify = [\"p\",\"codex-notify\"]\n\n[t]\ny=2"
+        );
+        assert_eq!(
+            replace_notify_in_toml("x = 1", &arr),
+            "x = 1\nnotify = [\"p\",\"codex-notify\"]\n"
+        );
+        assert_eq!(
+            replace_notify_in_toml("", &arr),
+            "notify = [\"p\",\"codex-notify\"]\n"
+        );
     }
 
     #[test]
     fn the_gate() {
         let p = "/h/.config/cc-status/hook-shim.sh";
-        assert!(toml_may_need_notify_repair("notify = [\"/v/notify-chain.sh\"]", p));
+        assert!(toml_may_need_notify_repair(
+            "notify = [\"/v/notify-chain.sh\"]",
+            p
+        ));
         assert!(!toml_may_need_notify_repair("notify = [\"say\"]", p));
-        assert!(!toml_may_need_notify_repair(&format!("notify = [\"{p}\",\"codex-notify\"]"), p));
-        assert!(toml_may_need_notify_repair("notify = [\"/other/.config/cc-status/hook-shim.sh\"]", p));
-        let escaped = format!("notify = [\"/sky\",\"--previous-notify\",\"[\\\\\"{}\\\\\"]\"]", p.replace('/', "\\/"));
+        assert!(!toml_may_need_notify_repair(
+            &format!("notify = [\"{p}\",\"codex-notify\"]"),
+            p
+        ));
+        assert!(toml_may_need_notify_repair(
+            "notify = [\"/other/.config/cc-status/hook-shim.sh\"]",
+            p
+        ));
+        let escaped = format!(
+            "notify = [\"/sky\",\"--previous-notify\",\"[\\\\\"{}\\\\\"]\"]",
+            p.replace('/', "\\/")
+        );
         assert!(!toml_may_need_notify_repair(&escaped, p), "{escaped}");
     }
 
@@ -302,14 +372,32 @@ mod tests {
         std::fs::set_permissions(&toml_path, std::fs::Permissions::from_mode(0o640)).unwrap();
         let home = dir.path().to_str().unwrap();
         let ch = codex_home.to_str().unwrap();
-        assert_eq!(repair_notify_wiring(Some(home), ch), NotifyRepairOutcome::Repaired);
+        assert_eq!(
+            repair_notify_wiring(Some(home), ch),
+            NotifyRepairOutcome::Repaired
+        );
         let repaired = std::fs::read_to_string(&toml_path).unwrap();
         assert!(repaired.contains(&format!("notify = [\"{home}/.config/cc-status/hook-shim.sh\",\"codex-notify\",\"--\",\"say\",\"hi\"]")), "{repaired}");
-        assert_eq!(std::fs::metadata(&toml_path).unwrap().permissions().mode() & 0o777, 0o640);
-        assert_eq!(std::fs::read_to_string(codex_home.join("config.toml.bak-nomo")).unwrap(), original);
-        assert_eq!(repair_notify_wiring(Some(home), ch), NotifyRepairOutcome::Unchanged);
+        assert_eq!(
+            std::fs::metadata(&toml_path).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        assert_eq!(
+            std::fs::read_to_string(codex_home.join("config.toml.bak-nomo")).unwrap(),
+            original
+        );
+        assert_eq!(
+            repair_notify_wiring(Some(home), ch),
+            NotifyRepairOutcome::Unchanged
+        );
         std::fs::write(&toml_path, "notify = [\"say\"]\n").unwrap();
-        assert_eq!(repair_notify_wiring(Some(home), ch), NotifyRepairOutcome::Unchanged);
-        assert_eq!(repair_notify_wiring(None, ch), NotifyRepairOutcome::Unchanged);
+        assert_eq!(
+            repair_notify_wiring(Some(home), ch),
+            NotifyRepairOutcome::Unchanged
+        );
+        assert_eq!(
+            repair_notify_wiring(None, ch),
+            NotifyRepairOutcome::Unchanged
+        );
     }
 }

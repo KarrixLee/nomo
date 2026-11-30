@@ -38,7 +38,8 @@ mod tests {
             pid: Pid(pid),
         };
         let rows = [p("codex-pid-5", 5), p("codex-pid-9", 9)];
-        let hit = find_provisional_for_pid(&rows, Pid(9), |_| unreachable!("no walk on a direct hit"));
+        let hit =
+            find_provisional_for_pid(&rows, Pid(9), |_| unreachable!("no walk on a direct hit"));
         assert_eq!(hit.map(|p| p.session_id.as_str()), Some("codex-pid-9"));
         let via_ancestor = find_provisional_for_pid(&rows, Pid(42), |_| vec![Pid(7), Pid(5)]);
         assert_eq!(via_ancestor.map(|p| p.pid), Some(Pid(5)));

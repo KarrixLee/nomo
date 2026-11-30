@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use super::frame::{NewFrame, OUTBOX_FRAME_VERSION, write_outbox_frame};
-use super::route::{FallbackReason, note_fallback, outbox_dir_problem, outbox_route, session_frame_files};
+use super::route::{
+    FallbackReason, note_fallback, outbox_dir_problem, outbox_route, session_frame_files,
+};
 use crate::base::clock::Clock;
 use crate::base::config::Config;
 use crate::base::fsx;
@@ -75,7 +77,9 @@ impl PostError {
     pub const fn from_relay(e: &RelayError) -> Self {
         match e {
             RelayError::Timeout => PostError::Timeout,
-            RelayError::Setup | RelayError::Transport | RelayError::BodyTooLarge => PostError::Network,
+            RelayError::Setup | RelayError::Transport | RelayError::BodyTooLarge => {
+                PostError::Network
+            }
         }
     }
 }
@@ -171,7 +175,12 @@ struct PostFailed<'a> {
 /// `traceSendFailure`: one `post-failed` line per failure STREAK (failures since the last delivered hook
 /// frame), not per event: the streak opens when `last-send-fail` is absent or older than `last-send`,
 /// which the success path already writes. Returns whether it traced.
-fn trace_send_failure(paths: &StatePaths, line: &PostFailed<'_>, clock: Clock, trace: &TraceFile) -> bool {
+fn trace_send_failure(
+    paths: &StatePaths,
+    line: &PostFailed<'_>,
+    clock: Clock,
+    trace: &TraceFile,
+) -> bool {
     let stamp = |path: &std::path::Path| -> f64 {
         fsx::read_limited(path, 64)
             .ok()
@@ -285,7 +294,11 @@ pub fn settle_delivery(
         retryable,
     };
     if ok {
-        let _ = fsx::atomic_write(&paths.last_send(), clock.now().0.to_string().as_bytes(), None);
+        let _ = fsx::atomic_write(
+            &paths.last_send(),
+            clock.now().0.to_string().as_bytes(),
+            None,
+        );
         tier::reset_gone_strikes(paths);
         if frame.op == Op::Done
             && let Some(id) = &session
@@ -321,7 +334,11 @@ pub fn settle_delivery(
 
 /// `deliverHookFrame` from synchronous code: free check, one blocking request with `opts.timeout`, and
 /// the bookkeeping. Never fails.
-pub fn deliver_hook_frame(ctx: &DeliverCtx<'_>, frame: &FrameRef<'_>, opts: &DeliverOpts) -> DeliverResult {
+pub fn deliver_hook_frame(
+    ctx: &DeliverCtx<'_>,
+    frame: &FrameRef<'_>,
+    opts: &DeliverOpts,
+) -> DeliverResult {
     if let Some(free) = settle_free(ctx, frame) {
         return free;
     }
@@ -404,8 +421,16 @@ pub fn send_hook_frame(
 ) -> SendResult {
     let clock = env.seams.clock;
     let version = PluginVersion::current();
-    if !tier::is_free_mode(env.paths, clock.now()) && outbox_dir_problem(env.paths, env.uid).is_none() {
-        let mut route = outbox_route(env.paths, env.seams.outbox_mode, meta.helper, clock.now(), env.trace);
+    if !tier::is_free_mode(env.paths, clock.now())
+        && outbox_dir_problem(env.paths, env.uid).is_none()
+    {
+        let mut route = outbox_route(
+            env.paths,
+            env.seams.outbox_mode,
+            meta.helper,
+            clock.now(),
+            env.trace,
+        );
         if route.is_err()
             && meta.queue_behind_session
             && !session_frame_files(env.paths, envelope.session_id).is_empty()

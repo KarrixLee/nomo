@@ -169,7 +169,9 @@ pub fn ensure_helper(pidfile_path: &Path, skip: bool) -> HelperStatus {
         return HelperStatus::default();
     };
     let pidfile = read_pidfile(pidfile_path);
-    let holder = pidfile.as_ref().map_or(Holder::Absent, |p| holder(p, my_euid));
+    let holder = pidfile
+        .as_ref()
+        .map_or(Holder::Absent, |p| holder(p, my_euid));
     match ensure_decision(holder, PLUGIN_VERSION, Some(BUILD_STAMP)) {
         EnsureDecision::Confirmed { pid, version } => HelperStatus {
             confirmed: true,

@@ -12,7 +12,9 @@ use serde_json::value::RawValue;
 use crate::agents::title::{clean_prompt_title, truncate_on_word};
 use crate::base::fsx;
 use crate::base::json::{LenientStr, from_json_text, from_object_text};
-use crate::base::jsstr::{collapse_js_whitespace, is_js_line_terminator, is_js_whitespace, js_trim};
+use crate::base::jsstr::{
+    collapse_js_whitespace, is_js_line_terminator, is_js_whitespace, js_trim,
+};
 use crate::base::paths::node;
 use crate::base::procs::{self, Pid};
 
@@ -359,7 +361,9 @@ pub fn model_from_rollout(text: &str) -> Option<String> {
 /// is not that assignment, or when the rest holds a line terminator (`.` never matches one, and `$` is
 /// the end of the line text, so a CRLF line does not match at all).
 pub fn toml_assignment<'a>(line: &'a str, key: &str) -> Option<&'a str> {
-    let rest = line.trim_start_matches(is_js_whitespace).strip_prefix(key)?;
+    let rest = line
+        .trim_start_matches(is_js_whitespace)
+        .strip_prefix(key)?;
     let rest = rest
         .trim_start_matches(is_js_whitespace)
         .strip_prefix('=')?;

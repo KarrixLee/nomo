@@ -55,7 +55,12 @@ pub fn read_tracked_sessions(sessions_dir: &Path) -> Vec<TrackedSession> {
 pub fn read_provisionals(sessions_dir: &Path) -> Vec<Provisional> {
     records(sessions_dir)
         .filter(|(_, r)| r.provisional())
-        .filter_map(|(session_id, r)| Some(Provisional { pid: r.pid()?, session_id }))
+        .filter_map(|(session_id, r)| {
+            Some(Provisional {
+                pid: r.pid()?,
+                session_id,
+            })
+        })
         .collect()
 }
 
@@ -65,7 +70,8 @@ pub fn read_provisionals(sessions_dir: &Path) -> Vec<Provisional> {
 /// permission prompt is genuinely open, so a turn end under a "live" hold means the hold is an orphan.
 pub fn yields_to_live_hold(input: &HookInput<'_>) -> bool {
     match input.event() {
-        "PostToolUseFailure" | "PreCompact" | "PostCompact" | "Elicitation" | "ElicitationResult" => true,
+        "PostToolUseFailure" | "PreCompact" | "PostCompact" | "Elicitation"
+        | "ElicitationResult" => true,
         "Stop" => has_running_background_agent(input),
         "Notification" => !is_permission_notification(input),
         _ => false,
@@ -82,10 +88,16 @@ pub fn session_hold_is_live(sessions_dir: &Path, session_id: &SessionId, now: Un
     let Some(hold) = parse_hold(&text, &mut scratch) else {
         return false;
     };
-    #[expect(clippy::cast_precision_loss, reason = "epoch milliseconds are far below 2^53")]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "epoch milliseconds are far below 2^53"
+    )]
     let now = now.0 as f64;
     hold.blob.non_empty().is_some()
-        && hold.at.0.is_some_and(|at| at.is_finite() && now - at <= HOLD_MAX_AGE_MS)
+        && hold
+            .at
+            .0
+            .is_some_and(|at| at.is_finite() && now - at <= HOLD_MAX_AGE_MS)
         && hold
             .pid
             .0
@@ -110,7 +122,10 @@ pub struct SuppressTrace<'a> {
     pub broker_pid: Option<u32>,
     #[serde(rename = "brokerMatch", skip_serializing_if = "Option::is_none")]
     pub broker_match: Option<&'static str>,
-    #[serde(rename = "predecessorSessionId", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "predecessorSessionId",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub predecessor_session_id: Option<&'a str>,
     #[serde(rename = "effectiveSessionId", skip_serializing_if = "Option::is_none")]
     pub effective_session_id: Option<&'a str>,
@@ -131,7 +146,10 @@ mod tests {
         let write = |text: String| std::fs::write(dir.path().join("s1.hold"), text).unwrap();
         write(format!(r#"{{"blob":"x","at":{},"pid":{me}}}"#, now.0));
         assert!(session_hold_is_live(dir.path(), &id, now));
-        write(format!(r#"{{"blob":"x","at":{},"pid":{me}}}"#, now.0 - 600_001));
+        write(format!(
+            r#"{{"blob":"x","at":{},"pid":{me}}}"#,
+            now.0 - 600_001
+        ));
         assert!(!session_hold_is_live(dir.path(), &id, now), "too old");
         write(format!(r#"{{"blob":"","at":{},"pid":{me}}}"#, now.0));
         assert!(!session_hold_is_live(dir.path(), &id, now), "no blob");
@@ -141,12 +159,20 @@ mod tests {
 
     #[test]
     fn yield_rules() {
-        let yields = |t: &'static str| yields_to_live_hold(&HookInput::parse(t, Box::leak(Box::new(None))).unwrap());
+        let yields = |t: &'static str| {
+            yields_to_live_hold(&HookInput::parse(t, Box::leak(Box::new(None))).unwrap())
+        };
         assert!(yields(r#"{"hook_event_name":"PreCompact"}"#));
-        assert!(yields(r#"{"hook_event_name":"Notification","notification_type":"agent_needs_input"}"#));
-        assert!(!yields(r#"{"hook_event_name":"Notification","notification_type":"permission_prompt"}"#));
+        assert!(yields(
+            r#"{"hook_event_name":"Notification","notification_type":"agent_needs_input"}"#
+        ));
+        assert!(!yields(
+            r#"{"hook_event_name":"Notification","notification_type":"permission_prompt"}"#
+        ));
         assert!(!yields(r#"{"hook_event_name":"Stop"}"#));
-        assert!(yields(r#"{"hook_event_name":"Stop","background_tasks":[{"type":"subagent","status":"pending"}]}"#));
+        assert!(yields(
+            r#"{"hook_event_name":"Stop","background_tasks":[{"type":"subagent","status":"pending"}]}"#
+        ));
         assert!(!yields(r#"{"hook_event_name":"StopFailure"}"#));
     }
 }

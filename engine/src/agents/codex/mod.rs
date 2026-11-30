@@ -18,7 +18,12 @@ use crate::hook::HookInput;
 /// The Codex adapter's title (`codexAdapter.title`): the `session_index.jsonl` thread name (re-read every
 /// hook, so a later hook upgrades a prompt-derived fallback), else the rollout prefix's first user message,
 /// else the `UserPromptSubmit` prompt cleaned (which may be `""`: kept as is, as TypeScript does).
-pub fn title(session_id: &str, prefix: &str, input: &HookInput<'_>, codex_home: &str) -> Option<String> {
+pub fn title(
+    session_id: &str,
+    prefix: &str,
+    input: &HookInput<'_>,
+    codex_home: &str,
+) -> Option<String> {
     if let Some(t) = rollout::index_title(session_id, codex_home) {
         return Some(t);
     }
@@ -32,7 +37,12 @@ pub fn title(session_id: &str, prefix: &str, input: &HookInput<'_>, codex_home: 
 }
 
 /// The Codex adapter's model (`codexSessionModel`).
-pub fn model(input: &HookInput<'_>, prefix: &str, transcript_path: &str, codex_home: &str) -> Option<String> {
+pub fn model(
+    input: &HookInput<'_>,
+    prefix: &str,
+    transcript_path: &str,
+    codex_home: &str,
+) -> Option<String> {
     rollout::session_model(input.model.get(), prefix, transcript_path, codex_home)
 }
 

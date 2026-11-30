@@ -482,7 +482,8 @@ fn reconcile_provisional(env: &HookEnv, config: &Config) {
     if provisionals.is_empty() {
         return;
     }
-    let Some(sentinel) = find_provisional_for_pid(&provisionals, env.hook_pid, |p| env.ancestors(p))
+    let Some(sentinel) =
+        find_provisional_for_pid(&provisionals, env.hook_pid, |p| env.ancestors(p))
     else {
         // The trace that tells a ppid mismatch (a hook run from a daemon) apart from a lost end.
         env.trace.write(
@@ -504,7 +505,8 @@ fn reconcile_provisional(env: &HookEnv, config: &Config) {
     let mut delivered = tier::is_free_mode(&env.paths, clock.now());
     let mut status = None;
     let mut error = None;
-    if !delivered && let Ok(json) = super::bare_end_json(sentinel.session_id.as_str(), clock.now()) {
+    if !delivered && let Ok(json) = super::bare_end_json(sentinel.session_id.as_str(), clock.now())
+    {
         let request = relay::event_request(
             &config.url,
             Auth {
@@ -631,7 +633,14 @@ fn run(
         // A PENDING pairing stashes this event for the completer; unpaired-and-not-pairing is inert.
         if let Some(pending) = load_pending_config(&env.paths) {
             let machine = env.machine(pending.machine_name.as_deref());
-            let title = adapter_title(env, agent, reported.as_str(), lazy.prefix(), &input, transcript_path);
+            let title = adapter_title(
+                env,
+                agent,
+                reported.as_str(),
+                lazy.prefix(),
+                &input,
+                transcript_path,
+            );
             let model = adapter_model(env, agent, lazy.prefix(), &input, transcript_path);
             stash::stash_pending_event(
                 &env.paths,
@@ -730,8 +739,10 @@ fn run(
     // `/clear` lineage (Claude): a new id on the SAME process, and no SessionEnd for the old one. Retire the
     // newest old Claude row on this pid. (TypeScript then drops it from the cached tracked list for later
     // guards; the only later reader of that list is the Codex child-ghost guard, never reached by Claude.)
-    let clear_lineage =
-        existing.is_none() && hook_name == "SessionStart" && source == "clear" && agent == Agent::Claude;
+    let clear_lineage = existing.is_none()
+        && hook_name == "SessionStart"
+        && source == "clear"
+        && agent == Agent::Claude;
     if clear_lineage
         && let Some(predecessor) =
             claude::clear_predecessor(reported.as_str(), env.hook_pid, lazy.tracked())
@@ -781,7 +792,12 @@ fn run(
     if existing.is_none()
         && agent == Agent::Codex
         && !lazy.tracked().is_empty()
-        && ghost::child_session_ghost(reported.as_str(), lazy.prefix(), env.hook_pid, lazy.tracked())
+        && ghost::child_session_ghost(
+            reported.as_str(),
+            lazy.prefix(),
+            env.hook_pid,
+            lazy.tracked(),
+        )
     {
         suppress(
             "codex-child-session",
@@ -851,9 +867,15 @@ fn run(
     }
 
     // The LAST NON-EMPTY title and model: a hook whose bounded reads find nothing keeps the record's.
-    let title =
-        adapter_title(env, agent, reported.as_str(), lazy.prefix(), &input, transcript_path)
-            .or_else(|| existing.as_ref().and_then(|r| r.title().map(str::to_owned)));
+    let title = adapter_title(
+        env,
+        agent,
+        reported.as_str(),
+        lazy.prefix(),
+        &input,
+        transcript_path,
+    )
+    .or_else(|| existing.as_ref().and_then(|r| r.title().map(str::to_owned)));
     // A clear transition without any title is not a useful row yet (the predecessor is already retired).
     if existing.is_none() && clear_lineage && title.as_deref().is_none_or(str::is_empty) {
         suppress(
@@ -1041,7 +1063,10 @@ fn run(
     // A replay alias must not steal liveness ownership from the real predecessor: keep its pid and
     // transcript, so the short-lived daemon exiting cannot make the helper reap a live row.
     let record_pid = if reused_fork_predecessor {
-        existing.as_ref().and_then(Record::pid).unwrap_or(env.hook_pid)
+        existing
+            .as_ref()
+            .and_then(Record::pid)
+            .unwrap_or(env.hook_pid)
     } else {
         env.hook_pid
     };
@@ -1090,10 +1115,15 @@ fn run(
     let cleared_picker_marker = !pending_plan_picker
         && !verification_pending
         && existing.as_ref().is_some_and(|r| {
-            r.pending_plan_picker() || r.plan_picker_verification_pending() || r.plan_picker_settled()
+            r.pending_plan_picker()
+                || r.plan_picker_verification_pending()
+                || r.plan_picker_settled()
         });
     if agent == Agent::Codex
-        && (hook_name == "Stop" || pending_plan_picker || verification_pending || cleared_picker_marker)
+        && (hook_name == "Stop"
+            || pending_plan_picker
+            || verification_pending
+            || cleared_picker_marker)
     {
         let marker = if pending_plan_picker {
             "set-pending"
@@ -1170,7 +1200,13 @@ mod tests {
     #[test]
     fn start_times() {
         let head = "{\"type\":\"mode\"}\n{\"x\":\"\\\"timestamp\\\"\"}\n{\"timestamp\":\"2026-07-07T16:14:10.165Z\",\"type\":\"user\"}";
-        assert_eq!(transcript_start_ms(head), Some(UnixMillis(1_783_440_850_165)));
-        assert_eq!(transcript_start_ms("{\"timestamp\":5}\n{\"timestamp\":\"bad\"}"), None);
+        assert_eq!(
+            transcript_start_ms(head),
+            Some(UnixMillis(1_783_440_850_165))
+        );
+        assert_eq!(
+            transcript_start_ms("{\"timestamp\":5}\n{\"timestamp\":\"bad\"}"),
+            None
+        );
     }
 }

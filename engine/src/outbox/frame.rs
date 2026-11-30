@@ -56,17 +56,26 @@ pub struct NewFrame<'a> {
     pub body: &'a RawValue,
 }
 
-#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde's serialize_with signature")]
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's serialize_with signature"
+)]
 fn ser_op<S: serde::Serializer>(op: &Op, s: S) -> Result<S::Ok, S::Error> {
     s.serialize_str(op.as_str())
 }
 
-#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde's serialize_with signature")]
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's serialize_with signature"
+)]
 fn ser_prio<S: serde::Serializer>(prio: &Prio, s: S) -> Result<S::Ok, S::Error> {
     s.serialize_u8(prio.as_u8())
 }
 
-#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde's serialize_with signature")]
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's serialize_with signature"
+)]
 fn ser_millis<S: serde::Serializer>(ms: &UnixMillis, s: S) -> Result<S::Ok, S::Error> {
     s.serialize_i64(ms.0)
 }
@@ -351,7 +360,8 @@ fn judge(f: &RawFrame<'_>) -> Option<OutboxFrame> {
 mod tests {
     use super::*;
 
-    const BODY: &str = r#"{"v":2,"sessionId":"s1","op":"update","prio":0,"ts":1700000000000,"blob":"QUJD"}"#;
+    const BODY: &str =
+        r#"{"v":2,"sessionId":"s1","op":"update","prio":0,"ts":1700000000000,"blob":"QUJD"}"#;
 
     fn frame_text(body: &str) -> String {
         let body: &RawValue = serde_json::from_str(body).unwrap();
@@ -376,12 +386,17 @@ mod tests {
         let text = frame_text(BODY);
         assert_eq!(
             text,
-            format!(r#"{{"v":1,"sessionId":"s1","op":"update","prio":0,"pairingId":"0123456789abcdef0123456789abcdef","agent":"claude","event":"PreToolUse","version":"2.5.4","writtenAt":1700000000123,"body":{BODY}}}"#)
+            format!(
+                r#"{{"v":1,"sessionId":"s1","op":"update","prio":0,"pairingId":"0123456789abcdef0123456789abcdef","agent":"claude","event":"PreToolUse","version":"2.5.4","writtenAt":1700000000123,"body":{BODY}}}"#
+            )
         );
         let FrameCheck::Send(f) = check_outbox_frame(&text) else {
             panic!("not sendable: {text}");
         };
-        assert_eq!((f.session_id.as_str(), f.op, f.blob.as_deref()), ("s1", Op::Update, Some("QUJD")));
+        assert_eq!(
+            (f.session_id.as_str(), f.op, f.blob.as_deref()),
+            ("s1", Op::Update, Some("QUJD"))
+        );
         assert_eq!(f.body.get(), BODY);
     }
 
@@ -396,32 +411,69 @@ mod tests {
             BODY.replace(r#""blob":"QUJD""#, r#""attentionKind":"""#),
         ];
         for body in &malformed {
-            assert!(matches!(check_outbox_frame(&frame_text(body)), FrameCheck::Malformed), "{body}");
+            assert!(
+                matches!(check_outbox_frame(&frame_text(body)), FrameCheck::Malformed),
+                "{body}"
+            );
         }
-        assert!(matches!(check_outbox_frame(&frame_text(BODY).replace(r#""version":"2.5.4""#, r#""version":"2.5 4""#)), FrameCheck::Malformed));
-        assert!(matches!(check_outbox_frame(&frame_text(BODY).replace(r#""v":1"#, r#""v":2"#)), FrameCheck::Unknown));
-        assert!(matches!(check_outbox_frame("not json"), FrameCheck::Unknown));
+        assert!(matches!(
+            check_outbox_frame(
+                &frame_text(BODY).replace(r#""version":"2.5.4""#, r#""version":"2.5 4""#)
+            ),
+            FrameCheck::Malformed
+        ));
+        assert!(matches!(
+            check_outbox_frame(&frame_text(BODY).replace(r#""v":1"#, r#""v":2"#)),
+            FrameCheck::Unknown
+        ));
+        assert!(matches!(
+            check_outbox_frame("not json"),
+            FrameCheck::Unknown
+        ));
         assert!(matches!(check_outbox_frame("[1]"), FrameCheck::Unknown));
-        assert!(matches!(check_outbox_frame(&" ".repeat(OUTBOX_FRAME_MAX_BYTES + 1)), FrameCheck::Malformed));
+        assert!(matches!(
+            check_outbox_frame(&" ".repeat(OUTBOX_FRAME_MAX_BYTES + 1)),
+            FrameCheck::Malformed
+        ));
         // A blob-less end (the /clear retire) is a valid frame.
         let end = r#"{"v":2,"sessionId":"s1","op":"update","prio":0,"ts":1}"#;
-        assert!(matches!(check_outbox_frame(&frame_text(end)), FrameCheck::Send(_)));
+        assert!(matches!(
+            check_outbox_frame(&frame_text(end)),
+            FrameCheck::Send(_)
+        ));
     }
 
     #[test]
     fn names() {
-        assert_eq!(frame_file_name(UnixMillis(5), 42, 0), "0000000000005-42-0.json");
+        assert_eq!(
+            frame_file_name(UnixMillis(5), 42, 0),
+            "0000000000005-42-0.json"
+        );
         assert_eq!(
             parse_outbox_name("1700000000123-42-0.json"),
-            Some(OutboxName { written_at: 1_700_000_000_123, held: false })
+            Some(OutboxName {
+                written_at: 1_700_000_000_123,
+                held: false
+            })
         );
-        assert_eq!(parse_outbox_name("1700000000123-42-0.held.json").map(|n| n.held), Some(true));
-        for bad in ["170000000012-42-0.json", "1700000000123-42.json", "1700000000123-4x-0.json", "x.json"] {
+        assert_eq!(
+            parse_outbox_name("1700000000123-42-0.held.json").map(|n| n.held),
+            Some(true)
+        );
+        for bad in [
+            "170000000012-42-0.json",
+            "1700000000123-42.json",
+            "1700000000123-4x-0.json",
+            "x.json",
+        ] {
             assert_eq!(parse_outbox_name(bad), None, "{bad}");
         }
         assert_eq!(held_name("a.json"), "a.held.json");
         assert_eq!(plain_name("a.held.json"), "a.json");
-        assert_eq!(parse_outbox_tmp_name("1700000000123-42-0.json.42.0.tmp"), Some(1_700_000_000_123));
+        assert_eq!(
+            parse_outbox_tmp_name("1700000000123-42-0.json.42.0.tmp"),
+            Some(1_700_000_000_123)
+        );
         assert_eq!(parse_outbox_tmp_name("1700000000123.tmp"), None);
     }
 }

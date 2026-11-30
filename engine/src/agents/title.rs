@@ -236,7 +236,11 @@ pub fn parse_iso_ms(ts: &str) -> Option<i64> {
             }
         }
     }
-    if hour > 24 || minute > 59 || second > 59 || (hour == 24 && (minute, second, millis) != (0, 0, 0)) {
+    if hour > 24
+        || minute > 59
+        || second > 59
+        || (hour == 24 && (minute, second, millis) != (0, 0, 0))
+    {
         return None;
     }
     ms_of_day += ((hour * 60 + minute) * 60 + second) * 1000 + millis;
@@ -302,7 +306,10 @@ mod tests {
     fn markdown_noise_is_stripped_like_the_regexes() {
         let cases = [
             ("**bold** and *it* and ***both***", "bold and it and both"),
-            ("snake_case stays and a*b too", "snake_case stays and a*b too"),
+            (
+                "snake_case stays and a*b too",
+                "snake_case stays and a*b too",
+            ),
             ("__dunder__ _x_", "dunder x"),
             ("****a*", "*a"),
             ("*open only", "*open only"),
@@ -319,7 +326,10 @@ mod tests {
 
     #[test]
     fn iso_timestamps() {
-        assert_eq!(parse_iso_ms("2026-07-07T16:14:10.165Z"), Some(1_783_440_850_165));
+        assert_eq!(
+            parse_iso_ms("2026-07-07T16:14:10.165Z"),
+            Some(1_783_440_850_165)
+        );
         assert_eq!(parse_iso_ms("1970-01-01"), Some(0));
         assert_eq!(parse_iso_ms("1970-01-01T00:00:00+01:00"), Some(-3_600_000));
         assert_eq!(parse_iso_ms("1970-01-01T00:00:00.1234Z"), Some(123));

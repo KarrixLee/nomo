@@ -4,8 +4,8 @@
 use std::path::Path;
 
 use super::clock::UnixMillis;
-use super::fsx;
 use super::config::PairingId;
+use super::fsx;
 use super::json::{LenientNumber, LenientStr, from_object_text, to_js_json};
 use super::jsstr::js_to_number;
 use super::paths::StatePaths;
@@ -157,7 +157,11 @@ pub fn record_gone_strike(paths: &StatePaths, pairing_id: &PairingId) -> u32 {
         pairing_id: pairing_id.as_str(),
         n: next,
     }) {
-        let _ = fsx::atomic_write(&paths.gone_strikes(), text.as_bytes(), Some(fsx::MODE_OWNER_ONLY));
+        let _ = fsx::atomic_write(
+            &paths.gone_strikes(),
+            text.as_bytes(),
+            Some(fsx::MODE_OWNER_ONLY),
+        );
     }
     next
 }
@@ -183,24 +187,28 @@ pub fn remove_revoked_config(paths: &StatePaths, pairing_id: &PairingId) -> bool
     if std::fs::rename(&config, &claimed).is_err() {
         return false;
     }
-    let owner_matches = fsx::read_limited(&claimed, CONFIG_CLAIM_READ_LIMIT)
-        .is_ok_and(|text| {
-            #[derive(serde::Deserialize)]
-            struct Owner<'a> {
-                #[serde(rename = "pairingId", borrow, default)]
-                pairing_id: LenientStr<'a>,
-            }
-            let mut scratch = None;
-            from_object_text::<Owner<'_>>(&text, &mut scratch)
-                .is_some_and(|o| o.pairing_id.get() == Some(pairing_id.as_str()))
-        });
+    let owner_matches = fsx::read_limited(&claimed, CONFIG_CLAIM_READ_LIMIT).is_ok_and(|text| {
+        #[derive(serde::Deserialize)]
+        struct Owner<'a> {
+            #[serde(rename = "pairingId", borrow, default)]
+            pairing_id: LenientStr<'a>,
+        }
+        let mut scratch = None;
+        from_object_text::<Owner<'_>>(&text, &mut scratch)
+            .is_some_and(|o| o.pairing_id.get() == Some(pairing_id.as_str()))
+    });
     if !owner_matches {
         // EEXIST: a newer config is already in place, and it wins.
         let _ = std::fs::hard_link(&claimed, &config);
         fsx::remove_if_present(&claimed);
         return false;
     }
-    for path in [claimed, paths.last_send(), paths.gone_strikes(), paths.free_mode()] {
+    for path in [
+        claimed,
+        paths.last_send(),
+        paths.gone_strikes(),
+        paths.free_mode(),
+    ] {
         fsx::remove_if_present(&path);
     }
     true
@@ -316,9 +324,19 @@ mod tests {
             r#"{"pairingId":"0123456789abcdef0123456789abcdef","n":1}"#
         );
         assert_eq!(record_gone_strike(&paths, &a), 2);
-        assert_eq!(read_gone_strikes(&paths, &b), 0, "another pairing's strikes");
+        assert_eq!(
+            read_gone_strikes(&paths, &b),
+            0,
+            "another pairing's strikes"
+        );
         assert_eq!(record_gone_strike(&paths, &b), 1, "written over");
-        for junk in ["1", "x", r#"{"pairingId":null,"n":3}"#, r#"{"pairingId":"0123456789abcdef0123456789abcdef","n":1.5}"#, r#"{"pairingId":"0123456789abcdef0123456789abcdef","n":0}"#] {
+        for junk in [
+            "1",
+            "x",
+            r#"{"pairingId":null,"n":3}"#,
+            r#"{"pairingId":"0123456789abcdef0123456789abcdef","n":1.5}"#,
+            r#"{"pairingId":"0123456789abcdef0123456789abcdef","n":0}"#,
+        ] {
             std::fs::write(paths.gone_strikes(), junk).unwrap();
             assert_eq!(read_gone_strikes(&paths, &a), 0, "{junk}");
         }
@@ -332,7 +350,11 @@ mod tests {
         assert!(!remove_revoked_config(&paths, &a));
         assert_eq!(std::fs::read_to_string(paths.config()).unwrap(), b_config);
         assert!(paths.last_send().exists());
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2, "no claim file left");
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            2,
+            "no claim file left"
+        );
         // Teardown of B: config and the file set go.
         for p in [paths.gone_strikes(), paths.free_mode()] {
             std::fs::write(p, "x").unwrap();

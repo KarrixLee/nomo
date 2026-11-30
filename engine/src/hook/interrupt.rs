@@ -60,9 +60,14 @@ mod tests {
     fn lines_are_byte_exact() {
         assert_eq!(
             interrupt_line("PreToolUse"),
-            Some(r#"{"continue":false,"stopReason":"Interrupted from Nomo","hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Interrupted from Nomo"}}"#)
+            Some(
+                r#"{"continue":false,"stopReason":"Interrupted from Nomo","hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Interrupted from Nomo"}}"#
+            )
         );
-        assert_eq!(interrupt_line("PostToolUseFailure"), Some(r#"{"continue":false,"stopReason":"Interrupted from Nomo"}"#));
+        assert_eq!(
+            interrupt_line("PostToolUseFailure"),
+            Some(r#"{"continue":false,"stopReason":"Interrupted from Nomo"}"#)
+        );
         assert_eq!(interrupt_line("UserPromptSubmit"), None);
         let mut out = Vec::new();
         write_interrupt_line(&mut out, "x");
@@ -72,9 +77,17 @@ mod tests {
     #[test]
     fn turn_boundaries() {
         let parse = |t: &'static str| HookInput::parse(t, Box::leak(Box::new(None))).unwrap();
-        assert!(clears_interrupt_flag(&parse(r#"{"hook_event_name":"Stop"}"#)));
-        assert!(!clears_interrupt_flag(&parse(r#"{"hook_event_name":"Stop","background_tasks":[{"type":"subagent","status":"running"}]}"#)));
-        assert!(clears_interrupt_flag(&parse(r#"{"hook_event_name":"SessionEnd"}"#)));
-        assert!(!clears_interrupt_flag(&parse(r#"{"hook_event_name":"PreToolUse"}"#)));
+        assert!(clears_interrupt_flag(&parse(
+            r#"{"hook_event_name":"Stop"}"#
+        )));
+        assert!(!clears_interrupt_flag(&parse(
+            r#"{"hook_event_name":"Stop","background_tasks":[{"type":"subagent","status":"running"}]}"#
+        )));
+        assert!(clears_interrupt_flag(&parse(
+            r#"{"hook_event_name":"SessionEnd"}"#
+        )));
+        assert!(!clears_interrupt_flag(&parse(
+            r#"{"hook_event_name":"PreToolUse"}"#
+        )));
     }
 }

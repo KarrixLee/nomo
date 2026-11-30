@@ -32,7 +32,7 @@ use serde_json::value::RawValue;
 
 use crate::agents::Agent;
 use crate::base::fsx;
-use crate::base::json::{Present, LenientStr, LenientTrue, JsonError, from_object_text};
+use crate::base::json::{JsonError, LenientStr, LenientTrue, Present, from_object_text};
 use crate::base::paths::{EnvLookup, StatePaths, codex_home, process_env};
 use crate::base::procs::{self, Pid};
 use crate::base::seams::Seams;
@@ -90,7 +90,10 @@ impl HookEnv {
     pub fn pid_command(&self, pid: Pid) -> Option<String> {
         let command = procs::command_line(pid)?;
         match &self.seams.proc_tag {
-            Some(tag) => match command.strip_prefix(tag.as_str()).and_then(|r| r.strip_prefix(' ')) {
+            Some(tag) => match command
+                .strip_prefix(tag.as_str())
+                .and_then(|r| r.strip_prefix(' '))
+            {
                 Some(rest) => Some(rest.to_owned()),
                 None => Some(command),
             },
@@ -206,12 +209,17 @@ impl SealedFrame {
 /// # Errors
 ///
 /// Serialisation or sealing failed (the caller swallows it: a hook never fails loudly).
-pub fn seal_frame(event: &plan::HookEvent<'_>, key: &SymmetricKey) -> Result<Option<SealedFrame>, SealError> {
+pub fn seal_frame(
+    event: &plan::HookEvent<'_>,
+    key: &SymmetricKey,
+) -> Result<Option<SealedFrame>, SealError> {
     let Some(frame) = plan::compose_frame(event)? else {
         return Ok(None);
     };
     let sealed = crate::crypto::blob::seal(key, frame.blob.text.as_bytes())?;
-    let envelope_json = frame.envelope(event.now, event.started_at, &sealed).to_json()?;
+    let envelope_json = frame
+        .envelope(event.now, event.started_at, &sealed)
+        .to_json()?;
     Ok(Some(SealedFrame {
         frame,
         sealed,
@@ -225,7 +233,10 @@ pub fn seal_frame(event: &plan::HookEvent<'_>, key: &SymmetricKey) -> Result<Opt
 /// # Errors
 ///
 /// Only if serialisation fails (it cannot).
-pub fn bare_end_json(session_id: &str, ts: crate::base::clock::UnixMillis) -> Result<String, JsonError> {
+pub fn bare_end_json(
+    session_id: &str,
+    ts: crate::base::clock::UnixMillis,
+) -> Result<String, JsonError> {
     crate::wire::envelope::Envelope {
         shape: crate::wire::envelope::Shape::Hook,
         session_id,

@@ -196,7 +196,9 @@ fn kept_bare_executable(exe: &str) -> bool {
 /// becomes `‹…›`, a run of them one `‹…›`; capped at 256 UTF-16 units ending in `‹…›`. Idempotent.
 pub fn redact_command_line(command: &str) -> String {
     use super::jsstr::{is_js_whitespace, utf16_len};
-    let mut tokens = js_trim(command).split(is_js_whitespace).filter(|t| !t.is_empty());
+    let mut tokens = js_trim(command)
+        .split(is_js_whitespace)
+        .filter(|t| !t.is_empty());
     let exe = tokens.next().unwrap_or("");
     let exe_kept = (exe.starts_with('/') && !exe.contains('=') && utf16_len(exe) <= 200)
         || kept_bare_executable(exe);
@@ -207,7 +209,12 @@ pub fn redact_command_line(command: &str) -> String {
     let mut last_redacted = !exe_kept;
     for tok in tokens {
         // `tok.indexOf("=")` only for a flag, and only `eq > 0` splits it.
-        let eq = if tok.starts_with('-') { tok.find('=') } else { None }.filter(|i| *i > 0);
+        let eq = if tok.starts_with('-') {
+            tok.find('=')
+        } else {
+            None
+        }
+        .filter(|i| *i > 0);
         let word = eq.and_then(|i| tok.get(..i)).unwrap_or(tok);
         let kept = if kept_command_word(word) {
             if eq.is_some() {
@@ -470,7 +477,12 @@ mod tests {
             let want = str_at(&r, "/expected");
             let got = redact_command_line(str_at(&r, "/input/command"));
             assert_eq!(got, want, "{}", str_at(&r, "/name"));
-            assert_eq!(redact_command_line(&got), got, "idempotent: {}", str_at(&r, "/name"));
+            assert_eq!(
+                redact_command_line(&got),
+                got,
+                "idempotent: {}",
+                str_at(&r, "/name")
+            );
         }
     }
 }

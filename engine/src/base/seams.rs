@@ -217,7 +217,10 @@ mod tests {
         assert!(s.disabled.is_empty());
         assert_eq!(s.proc_scope_root, None);
         assert_eq!(s.codex_requirements_path, "/etc/codex/requirements.toml");
-        assert_eq!((s.proc_tag, s.hostname, s.write_gate, s.test_uid), (None, None, None, None));
+        assert_eq!(
+            (s.proc_tag, s.hostname, s.write_gate, s.test_uid),
+            (None, None, None, None)
+        );
         assert!(!s.skip_helper);
         assert_eq!(s.outbox_mode, OutboxMode::Normal);
         assert_eq!(s.notify_defer_ms, 3000.0);
@@ -242,8 +245,14 @@ mod tests {
         assert_eq!(seams(&[("NOMO_TEST_UID", "-1")]).test_uid, None);
         assert!(!seams(&[("NOMO_SKIP_WATCHDOG", "true")]).skip_helper);
         assert_eq!(seams(&[("NOMO_OUTBOX", "0")]).outbox_mode, OutboxMode::Off);
-        assert_eq!(seams(&[("NOMO_NOTIFY_DEFER_MS", "-5")]).notify_defer_ms, 3000.0);
-        assert_eq!(seams(&[("NOMO_NOTIFY_DEFER_MS", "250")]).notify_defer_ms, 250.0);
+        assert_eq!(
+            seams(&[("NOMO_NOTIFY_DEFER_MS", "-5")]).notify_defer_ms,
+            3000.0
+        );
+        assert_eq!(
+            seams(&[("NOMO_NOTIFY_DEFER_MS", "250")]).notify_defer_ms,
+            250.0
+        );
     }
 
     #[test]

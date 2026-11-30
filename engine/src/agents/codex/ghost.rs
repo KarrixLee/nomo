@@ -11,7 +11,7 @@ use serde_json::value::RawValue;
 
 use super::rollout;
 use crate::agents::TrackedSession;
-use crate::base::json::{Present, LenientStr, from_json_text, from_object_text};
+use crate::base::json::{LenientStr, Present, from_json_text, from_object_text};
 use crate::base::jsstr::{is_js_whitespace, js_trim};
 use crate::base::procs::Pid;
 
@@ -106,7 +106,10 @@ pub fn creation_evidence(prefix: &str) -> CreationEvidence {
         match row.kind.get() {
             Some("session_meta") => {
                 // `payload?.source ?? r.source`: a null or absent payload source falls back.
-                let payload_source = payload.as_ref().and_then(|p| p.source).filter(|v| !is_null(v));
+                let payload_source = payload
+                    .as_ref()
+                    .and_then(|p| p.source)
+                    .filter(|v| !is_null(v));
                 let source = payload_source.or(row.source.filter(|v| !is_null(v)));
                 if source.is_some_and(subagent_source) {
                     evidence.subagent = true;
@@ -121,7 +124,9 @@ pub fn creation_evidence(prefix: &str) -> CreationEvidence {
                     evidence.headless_exec = true;
                 }
             }
-            Some("event_msg") if payload.as_ref().and_then(|p| p.kind.get()) == Some("user_message") => {
+            Some("event_msg")
+                if payload.as_ref().and_then(|p| p.kind.get()) == Some("user_message") =>
+            {
                 evidence.has_user_message = true;
             }
             _ => {}
@@ -218,7 +223,8 @@ fn occurrences<'a>(hay: &'a str, needle: &'a str) -> impl Iterator<Item = usize>
 /// `/(?:^|[\/\s"'])codex(?:\.exe)?(?:["']?)\s+app-server(?:$|\s)/`.
 pub fn is_codex_app_server(command: &str) -> bool {
     occurrences(command, "codex").any(|at| {
-        let ok_before = prev_char(command, at).is_none_or(|c| c == '/' || is_js_whitespace(c) || is_quote(c));
+        let ok_before =
+            prev_char(command, at).is_none_or(|c| c == '/' || is_js_whitespace(c) || is_quote(c));
         if !ok_before {
             return false;
         }
@@ -239,7 +245,8 @@ pub fn is_codex_app_server(command: &str) -> bool {
 fn has_broker_script(command: &str) -> bool {
     const NAME: &str = "app-server-broker.mjs";
     occurrences(command, NAME).any(|at| {
-        prev_char(command, at).is_none_or(|c| c == '/' || c == '=' || is_js_whitespace(c) || is_quote(c))
+        prev_char(command, at)
+            .is_none_or(|c| c == '/' || c == '=' || is_js_whitespace(c) || is_quote(c))
             && command
                 .get(at + NAME.len()..)
                 .and_then(|t| t.chars().next())
@@ -312,7 +319,9 @@ mod tests {
         assert!(has_broker_script("node /x/app-server-broker.mjs serve"));
         assert!(has_broker_script("--script=app-server-broker.mjs"));
         assert!(!has_broker_script("node /x/app-server-broker.mjsx"));
-        assert!(has_broker_socket("x --endpoint unix:///tmp/cxc-abc/broker.sock"));
+        assert!(has_broker_socket(
+            "x --endpoint unix:///tmp/cxc-abc/broker.sock"
+        ));
         assert!(has_broker_socket("unix:///a/b/cxc-1/broker.sock'"));
         assert!(!has_broker_socket("unix:///tmp/cxc-/broker.sock"));
         assert!(!has_broker_socket("unix:///tmp/cxc-a/b/broker.sock"));
@@ -320,7 +329,10 @@ mod tests {
         let ancestors = [(Pid(2), Some("node /x/app-server-broker.mjs".to_owned()))];
         let ev = companion_broker_evidence(Pid(1), Some("codex app-server"), &ancestors).unwrap();
         assert_eq!((ev.pid, ev.matched_by), (Pid(2), BrokerMatch::Script));
-        assert_eq!(companion_broker_evidence(Pid(1), Some("bash"), &ancestors), None);
+        assert_eq!(
+            companion_broker_evidence(Pid(1), Some("bash"), &ancestors),
+            None
+        );
         assert_eq!(companion_broker_evidence(Pid(1), None, &ancestors), None);
     }
 
@@ -330,7 +342,12 @@ mod tests {
         assert!(creation_evidence(&meta(r#"{"source":{"subagent":{"x":1}}}"#)).subagent);
         assert!(creation_evidence(&meta(r#"{"source":"subagent"}"#)).subagent);
         assert!(!creation_evidence(&meta(r#"{"source":{"other":{"subagent":1}}}"#)).subagent);
-        assert!(creation_evidence(r#"{"type":"session_meta","payload":{"source":null},"source":"subagent"}"#).subagent);
+        assert!(
+            creation_evidence(
+                r#"{"type":"session_meta","payload":{"source":null},"source":"subagent"}"#
+            )
+            .subagent
+        );
         assert!(creation_evidence(&meta(r#"{"originator":"codex_exec"}"#)).headless_exec);
         assert!(creation_evidence(&meta(r#"{"source":"exec"}"#)).headless_exec);
         let user = r#"{"type":"event_msg","payload":{"type":"user_message","message":"hi"}}"#;

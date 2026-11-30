@@ -354,7 +354,10 @@ pub fn fork_resume_predecessor(command: Option<&str>) -> Option<String> {
     }
     // `basename(resume, ".jsonl")`: a base name that IS ".jsonl" keeps it whole (never a UUID).
     let base = crate::base::paths::node::basename(resume);
-    let id = base.strip_suffix(".jsonl").filter(|id| !id.is_empty()).unwrap_or(base);
+    let id = base
+        .strip_suffix(".jsonl")
+        .filter(|id| !id.is_empty())
+        .unwrap_or(base);
     is_uuid(id).then(|| id.to_owned())
 }
 
@@ -498,7 +501,11 @@ mod tests {
         let first_text_not_string = r#"{"type":"user","message":{"content":[{"type":"text","text":5},{"type":"text","text":"later"}]}}"#;
         assert_eq!(first_user_prompt(first_text_not_string), None);
         assert_eq!(
-            ai_title(&format!(r#"{{"type":"ai-title","aiTitle":"{}"}}"#, "é".repeat(90))).map(|s| s.chars().count()),
+            ai_title(&format!(
+                r#"{{"type":"ai-title","aiTitle":"{}"}}"#,
+                "é".repeat(90)
+            ))
+            .map(|s| s.chars().count()),
             Some(80)
         );
     }
@@ -519,22 +526,44 @@ mod tests {
     #[test]
     fn invocation_classifiers() {
         let none: [Option<String>; 0] = [];
-        assert!(headless_invocation(Some("claude -p --output-format stream-json"), &none, None));
+        assert!(headless_invocation(
+            Some("claude -p --output-format stream-json"),
+            &none,
+            None
+        ));
         assert!(!headless_invocation(Some("claude"), &none, None));
-        assert!(headless_invocation(Some("node /x/claude-mem/worker"), &none, None));
+        assert!(headless_invocation(
+            Some("node /x/claude-mem/worker"),
+            &none,
+            None
+        ));
         // The ring under an interactive claude is that session; under a headless one or nothing, a phantom.
         let ring = Some("/bin/claude --bg-spare");
-        assert!(!headless_invocation(ring, &[Some("/usr/local/bin/claude".into())], None));
+        assert!(!headless_invocation(
+            ring,
+            &[Some("/usr/local/bin/claude".into())],
+            None
+        ));
         assert!(headless_invocation(ring, &[Some("claude -p".into())], None));
         assert!(headless_invocation(ring, &none, None));
-        assert!(headless_invocation(Some("claude --fork-session --reply-on-resume"), &none, None));
+        assert!(headless_invocation(
+            Some("claude --fork-session --reply-on-resume"),
+            &none,
+            None
+        ));
         let desktop_self = "/Users/u/Library/Application Support/Claude/claude-code/2.1.0/claude.app/Contents/MacOS/claude --output-format stream-json --plugin-dir /x/claude-mem/1";
-        let launcher = [Some("/Applications/Claude.app/Contents/Helpers/disclaimer x".to_owned())];
+        let launcher = [Some(
+            "/Applications/Claude.app/Contents/Helpers/disclaimer x".to_owned(),
+        )];
         assert!(desktop_invocation(Some(desktop_self), &launcher, None));
         assert!(!headless_invocation(Some(desktop_self), &launcher, None));
         assert!(!desktop_invocation(Some(desktop_self), &none, None));
         assert!(desktop_invocation(None, &none, Some("claude-desktop")));
-        assert!(!headless_invocation(Some("claude --output-format x"), &none, Some("claude-desktop")));
+        assert!(!headless_invocation(
+            Some("claude --output-format x"),
+            &none,
+            Some("claude-desktop")
+        ));
     }
 
     #[test]
@@ -545,10 +574,27 @@ mod tests {
             format!("claude --fork-session --resume=\"/a b/{id}.jsonl\" --reply-on-resume"),
             format!("claude --reply-on-resume --resume   '/q/{id}.jsonl' --fork-session"),
         ] {
-            assert_eq!(fork_resume_predecessor(Some(&cmd)).as_deref(), Some(id), "{cmd}");
+            assert_eq!(
+                fork_resume_predecessor(Some(&cmd)).as_deref(),
+                Some(id),
+                "{cmd}"
+            );
         }
-        assert_eq!(fork_resume_predecessor(Some(&format!("claude --resume /x/{id}.jsonl"))), None);
-        assert_eq!(fork_resume_predecessor(Some("claude --fork-session --resume /x/nope.jsonl --reply-on-resume")), None);
-        assert_eq!(fork_resume_predecessor(Some(&format!("claude --fork-session x--resume /x/{id}.jsonl --reply-on-resume"))), None);
+        assert_eq!(
+            fork_resume_predecessor(Some(&format!("claude --resume /x/{id}.jsonl"))),
+            None
+        );
+        assert_eq!(
+            fork_resume_predecessor(Some(
+                "claude --fork-session --resume /x/nope.jsonl --reply-on-resume"
+            )),
+            None
+        );
+        assert_eq!(
+            fork_resume_predecessor(Some(&format!(
+                "claude --fork-session x--resume /x/{id}.jsonl --reply-on-resume"
+            ))),
+            None
+        );
     }
 }
