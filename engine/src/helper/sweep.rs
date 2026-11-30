@@ -481,15 +481,20 @@ async fn keep(
         resent = matches!(update, Fix::Corrected | Fix::Pending);
     }
     // D38: the greet stands down while the courier still owns this session (a greet that beats the
-    // courier's frame makes the relay drop that frame as stale); it is retried at the next sweep.
+    // courier's frame makes the relay drop that frame as stale); it is retried at the next sweep. The
+    // stand-down lists `outbox/`, so it is asked only when this record could take a greet at all: the
+    // greet flag reaches the beat through that same predicate alone, and a done row never greets, yet an
+    // unclaimed greet left every record listing the outbox on every sweep (NOM-246).
+    let owned = net_owned || resent;
     let greet = (pairing_is_new || cx.services.lan_hint_due(lan_keyed.then_some(cx.config)))
+        && nets::heartbeat::should_greet_heartbeat(record, now, true, owned)
         && !nets::heartbeat::greet_stands_down(cx, id);
     let kind = nets::heartbeat::heartbeat_kind_with(
         record,
         now,
         cx.state.heartbeat_at.get(id).copied(),
         cx.state.waiting_beat_at,
-        net_owned || resent,
+        owned,
         greet,
         nets::heartbeat::waiting_interval_ms(cx.env.seams.time_scale),
     );
