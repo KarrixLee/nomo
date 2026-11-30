@@ -22,7 +22,7 @@ Two things stay as they are, because they cannot move:
 - Hooks get faster and the helper uses less memory. Nothing else should be noticeable.
 - No re-pair. Same files under `~/.config/cc-status/`. Same messages to the server. The phone app needs no update.
 - A Mac no longer needs Bun or Node for Claude, Codex, Cursor, Devin or Antigravity hooks. (OpenCode users and anyone running `bunx nomo-ai` still have one.)
-- **Codex re-trust: none, if the owner accepts recommendation Q1.** The hook command lines stay byte-identical, because `run.sh` stays the launcher. The alternative costs every Codex user one `/hooks` re-trust, and mirroring stops until they do it.
+- **Codex re-trust: the same one step every update already asks for** (Codex hashes the whole plugin). Hook lines now start the binary directly (Q1 option B, owner-approved in NOM-245); every older holder still lands on the binary (section 4.1).
 - Going back to 2.5.3 keeps pairing and all state.
 
 ### What changes for releases
@@ -365,33 +365,96 @@ Every launch today has the same shape: **`<root>/scripts/run.sh <root>/dist/<ent
 
 Consequence: **in the first Rust release, `scripts/run.sh` must exist and `dist/<entry>.mjs` must exist for every entry, whatever else we choose.** A Codex-only user whose daemon holds a stale plugin path falls through to the installed rev-4 shim, which refuses a plugin folder without `dist/<entry>.mjs`. Without those files that user's hooks die silently until the daemon restarts, which is the eight-day-outage class from `reference_plugin_version_pinned_paths`.
 
-So the design is:
+So the design (option B, owner-approved 30 Nov in NOM-245, "just make sure it works nicely") is: **hook lines start the binary directly, and every older path still lands on it.**
 
-- **`run.sh` stays the launcher.** It accepts both spellings of its first argument: an entry name (`cc-status`) or the old path form (`…/dist/cc-status.mjs`), which it reduces to the name with shell built-ins. Then:
-  - macOS (`[ -d /System/Library/CoreServices ]`): `exec "$root/bin/nomo-darwin" "$entry" "$@"` — a universal binary, so no `uname` fork.
-  - Linux: `exec "$root/bin/nomo-linux-$(uname -m)" "$entry" "$@"` — one `uname` fork, about 0.5 ms on Linux.
-  - No binary for this platform: exit 0 in silence for hooks; commands print `Nomo has no engine for this system (<os> <arch>).` and exit 1.
-- **`dist/<entry>.mjs` become forwarding files** (16 files, all generated from one 8-line template by `build.ts`). Run through `run.sh` they are never executed, only named. Run directly by a JavaScript runtime (old `nomo-ai` does `node dist/opencode-update.mjs`), the file `spawnSync`s `../scripts/run.sh <its own name> <args>` with inherited stdio and exits with its status. They contain no engine logic. They are a forwarding address, kept until the old holders have aged out (Q1).
+**The platform pick.** One rule, written the same way everywhere a hook line, wrapper or shim picks the binary. It uses shell built-ins only, so it costs no fork:
+
+```sh
+if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null
+```
+
+- macOS: the universal `nomo-darwin`.
+- Linux: `/proc/sys/kernel/arch` holds exactly what `uname -m` prints (`x86_64`, `aarch64`), so the file name needs no mapping. The file exists from Linux 6.1 (Dec 2022).
+- On an older kernel, `read` fails and the name stays `nomo-linux-`, which never exists. The line then takes its `run.sh` clause, which forks `uname -m` once (today's cost, about 0.5 ms). It never goes silent.
+- Rejected:
+  - a `bin/nomo` link made at first run: writing into the plugin folder changes Codex's content hash (trust) and persists a version-pinned path;
+  - per-platform manifests: every host takes one manifest per plugin;
+  - `$HOSTTYPE`: bash only, and Debian's `/bin/sh` is dash.
+
+**The new hook line** (Claude, 14 events; Codex, 10 events, with `${PLUGIN_ROOT}`) is today's line with one clause in front:
+
+```sh
+NOMOR="${CLAUDE_PLUGIN_ROOT}"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; <platform pick>; [ -n "$NOMOR" ] && [ -x "$NOMOR/bin/$NOMOB" ] && exec "$NOMOR/bin/$NOMOB" cc-status; [ -n "$NOMOR" ] && [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/cc-status.mjs"; [ -x "$NOMOS" ] && exec "$NOMOS" cc-status; exit 0
+```
+
+The `run.sh` clause keeps the old path spelling on purpose. Every substring marker that looks for `cc-status.mjs`, `codex-status.mjs`, `cursor-status.mjs` or `devin-status.mjs` (in `status-cmd`, `nomo-ai` and the installers) keeps matching both the old and the new lines without a change.
+
+**Every holder in the table above:**
+
+| Holder | After this release | Why it keeps working |
+| -- | -- | -- |
+| Claude `hooks.json` | new line | binary → `run.sh` (no binary for this system) → shim |
+| Codex `codex-hooks.json`, live daemon | new line | same |
+| Codex daemon holding an OLD line and a deleted root | old line, unchanged | `-x run.sh` fails → installed shim → stamp or cache scan → newest root |
+| Codex daemon holding a NEW line and a deleted root (the next update) | | `-x bin/…` and `-x run.sh` fail → shim, as above |
+| Codex `notify` in `config.toml` | unchanged (`hook-shim.sh codex-notify`) | the shim launches either layout (below) |
+| Installed shim, rev ≤ 4 | refreshed to rev 5 by the next engine start | until then it checks `-x run.sh` and `-f dist/<entry>.mjs`, both still shipped, and runs `run.sh <path>` → binary |
+| Installed shim, rev 5 | new | launches a root's `bin/nomo-<platform> <entry>` when present, else `run.sh dist/<entry>.mjs` (a 2.5.4 root: downgrade) |
+| Cursor `~/.cursor/hooks.json` | the installer writes the new shape on its next run | old lines run `run.sh <path>` → binary; the installer's ownership check accepts both shapes, so a re-install replaces an old line instead of adding a second one |
+| Devin `~/.config/devin/config.json` | same as Cursor | same. The approval line keeps its shell as the hold's parent (no `exec`; Devin SIGKILLs that shell). The "one install wins" check (TypeScript `devinInstallerActive`, Rust `installer_active`) accepts both shapes |
+| Devin root `hooks.json` (native plugin) | new line, binary first | the old `[ -f run.sh ] && exec /bin/sh run.sh …` clause stays as the fallback, byte for byte, so a copy without exec bits still runs |
+| Antigravity `~/.gemini/config/hooks.json` | unchanged (names the wrappers) | the wrappers, which ship in the plugin, start the binary directly and fall back to `run.sh` |
+| Skills and slash commands (all agents, shipped and copied) | unchanged, byte for byte | they run `run.sh dist/<entry>.mjs` → binary. A command saves nothing worth a change, and the copies in user config keep matching |
+| Devin and Antigravity auto-approval of Nomo's own commands | unchanged | they compare against the skill command strings, which did not change. So the old and the new form are the same form, and both tables still match byte for byte |
+| `nomo-ai` (old copies too) | unchanged launch | `run.sh dist/<entry>.mjs` → binary. `node dist/opencode-update.mjs` → forwarding file → `run.sh` → binary |
+| Direct `node dist/<entry>.mjs` | | forwarding file |
+
+**Shim upkeep moves into the engine.** Today `run.sh` keeps `hook-shim.sh` installed and its stamp current. A hook that no longer passes through `run.sh` would never install the shim on a fresh machine, and the next update would bring back the silent stale-daemon outage. So every start of `nomo <entry>` runs the same check `run.sh` runs (`hook/shim_upkeep.rs`), with the same rules:
+
+- Invoked as `<absolute root>/bin/nomo-<platform>` (argv[0], the twin of run.sh's `$0`), or skipped.
+- The stamp is `"<rev> <root>"`.
+- Install when the shim is missing, the recorded rev is older or junk, or the recorded root is gone or strictly older.
+- The shim is written first (0700), then the stamp (0600), both atomically, in a 0700 folder.
+- No write when nothing changed. Cost: one open and read of the stamp and one or two stats.
+- `run.sh` keeps its own copy of the block for the paths that still pass through it. `NOMO_SHIM_REV` is 5 in both, and a case pins them equal.
+
+**`run.sh` stays the launcher for everything that still names it.** It accepts both spellings of its first argument:
+
+- an entry name (`cc-status`);
+- the old path form (`…/dist/cc-status.mjs`), which it reduces to the name with shell built-ins.
+
+Then it runs the platform pick (with a `uname -m` fork only where the kernel file is missing) and does:
+
+- `exec "$root/bin/nomo-<platform>" "$entry" "$@"` when that file is executable.
+- When the binary is missing:
+  - hooks exit 0 in silence;
+  - commands (`pair`, `unpair`, `reset`, `status-cmd`, `opencode-update`, and the `on|off|status` switch of a permission entry) print `Nomo has no engine for this system (<os> <arch>).` and exit 1.
+- When the binary is present but cannot run, commands print a `!` problem line and a `→` fix line instead.
+
+**Until M13 (the switch-over), `run.sh` carries one transition block.** `NOMO_ENGINE=ts` (set by the behaviour suite under ts) or no binary on an unset `NOMO_ENGINE` runs the TypeScript bundle exactly as before. `NOMO_ENGINE=rust` never does. M13 deletes the block, and the no-binary answer above becomes the only one. Feature branches carry no binary, so their hooks keep running TypeScript until then.
+
+**`dist/<entry>.mjs` become forwarding files** (16 files, all generated from one template by `bun build.ts --forwarding <dir>`; M13 makes that the default).
+
+- Run through `run.sh`, they are never executed, only named.
+- Run directly by a JavaScript runtime (old `nomo-ai` does `node dist/opencode-update.mjs`), the file `spawnSync`s `../scripts/run.sh <its own name> <args>` with inherited stdio and exits with its status.
+- They contain no engine logic. They are a forwarding address, kept until the old holders have aged out: rev ≤ 4 shims, old hook lines in Codex daemons, Cursor/Devin installs not yet re-run, and old `nomo-ai`.
 
 ### 4.2 Do the hook command lines change? (Codex re-trust)
 
-Two clean options. The plan is written so that only M11 differs.
+**Yes (option B, NOM-245).** Option A (keep every line byte-identical) was recommended only to spare Codex users a re-trust. That reason is gone: Codex keys hook trust on a hash of the whole plugin, so every update already asks for re-trust (`reference_codex_retrust_every_update`). Changing the lines adds no step for Codex users, and the release notes keep the line the 2.5.4 changelog already has ("Open Codex, type `/hooks`, approve the Nomo entries").
 
-**Option A (recommended): no command line changes in this release.** Every manifest, skill, installer and the shim stay byte-identical. `run.sh` is the documented launcher today and stays it; only what is behind it changes.
-
-- Codex: **no re-trust.** Cursor, Devin, Antigravity, OpenCode: no installer re-run needed, auto-approval of Nomo's own commands keeps matching.
-- The switch-over diff outside Rust is small: `run.sh` tail, `build.ts`, the OpenCode plugin, `README.md`.
-- Cost: hook lines keep naming `dist/cc-status.mjs`, a file that is now a forwarding file. That is a naming wart, not a trick: those files must exist anyway (section 4.1). And each hook pays one extra shell start (about 1.5 ms).
-- Follow-up issue, not this release: move manifests to `run.sh <entry>` (or to the binary directly) the next time a Codex re-trust is needed anyway, then drop the forwarding files two releases later.
-
-**Option B: change the lines now** to `exec "$NOMOR/scripts/run.sh" cc-status` (or straight to the binary).
-
-- Codex users must re-trust 10 hooks in `/hooks`. **Until they do, Codex sessions stop appearing on the phone** and approvals fall back to the terminal. Must be in the release notes, the What's New card and the docs, with one step: "Open Codex, type `/hooks`, approve the Nomo entries."
-- Installers, markers (`cursor-status.mjs`, `devin-status.mjs` substring checks in `status-cmd` and `nomo-ai`), ownership regexes, 30-odd skill command strings and the two byte-exact auto-approval tables all change, and must keep recognising the old shape. `NOMO_SHIM_REV` goes to 5 and the rev-5 shim must launch both layouts (needed for downgrade).
-- Still needs `run.sh` and the forwarding files for the stale-daemon case.
-- Gain: honest names in the manifests now, and (only if lines call the binary directly) about 1.5 ms per hook.
-
-Option A is not a workaround to dodge trust: it changes nothing a user or Codex can see, and it is what the owner's carve-out describes ("`run.sh` already being the documented launcher").
+- **Gain:** each hook skips one shell start and `run.sh` itself (measured in M11, section 7: 4–5 ms per hook on macOS).
+- **Cost, all in this release:**
+  - three manifests;
+  - the two Antigravity wrappers;
+  - the Cursor and Devin installer lines, and their ownership checks;
+  - the Devin "one install wins" check in both engines;
+  - the shim's launch rule (rev 5);
+  - shim upkeep in the engine.
+- **Skills, slash commands and the two auto-approval tables do not change** (see the table in 4.1).
+- **Claude:** the hook lines are not trust-gated, so nothing is asked.
+- **Cursor, Devin (installer route):** old lines keep working, and the speed-up arrives when the installer runs again (`bunx nomo-ai` re-runs it).
+- **Devin plugin and Antigravity:** the speed-up arrives with the plugin update itself.
 
 ### 4.3 Supported platforms and the build matrix
 
@@ -541,7 +604,7 @@ The full contract with server line numbers is in `docs/rust-engine-facts.md`, pa
 
 - `PLUGIN_VERSION` comes from `plugin/.claude-plugin/plugin.json` through `build.ts` → `engine/VERSION` → `build.rs`. Unbuilt development runs report `0.0.0-dev` as today (the lowest version, so a dev build never evicts an installed helper).
 - Sent as `x-cc-version`, sealed as `pluginVersion` in blobs, written in session records, the pidfile and outbox frames, and printed by `status-cmd`. No `+rust` suffix anywhere.
-- Version compare is numeric per component, `+…` and `-…` stripped, unparseable means "do nothing" (`shared.ts:1958`). `NOMO_SHIM_REV` stays 4 under option A.
+- Version compare is numeric per component, `+…` and `-…` stripped, unparseable means "do nothing" (`shared.ts:1958`). `NOMO_SHIM_REV` is 5 (option B, section 4.1): the rev-5 shim launches both layouts.
 
 ### 5.5 Update, mixed versions, and downgrade
 
@@ -555,9 +618,10 @@ Mixed versions are normal, not an edge case: Claude's plugin and Codex's plugin 
 | Approval hold open across the update | The old hold process keeps polling with its own code; the Rust helper sees its `.hold` marker (same format) and leaves the row alone. | `.hold` format frozen |
 | Outbox files left by a TypeScript 2.5.4 hook | The Rust courier sends them; frame format `v:1` is unchanged. | section 5.1 |
 | Pairing started by TypeScript `pair`, completed by the Rust helper (or the reverse) | Pending config carries the PKCS#8 private key; both sides import it. | `p256` + `pkcs8`; covered by a cross-engine case |
-| Codex daemon with a stale plugin path | Falls to the installed rev-4 shim → newest plugin folder → `run.sh dist/codex-status.mjs` → Rust. | forwarding files exist; `run.sh` accepts the path form |
+| Codex daemon with a stale plugin path | Old line: falls to the installed shim (rev 4 until the first engine start refreshes it) → newest plugin folder → `run.sh dist/codex-status.mjs` (rev 4) or `bin/nomo-<platform> codex-status` (rev 5) → Rust. New line: the same, after `-x bin/…` and `-x run.sh` both fail. | forwarding files exist; `run.sh` accepts the path form; the engine keeps the shim current (4.1) |
 | Old npm `nomo-ai` runs `node dist/opencode-update.mjs` | The forwarding file relays to `run.sh opencode-update`. | section 4.1 |
 | Old plugin folders left in Claude's cache | Harmless; they still run their own JavaScript if a live session points at them. | nothing shared but `CC_DIR` |
+| **Downgrade to 2.5.4** (TypeScript, shim rev 4) | Its `run.sh` never moves the installed rev-5 shim backwards. The rev-5 shim launches a 2.5.4 root through `run.sh dist/<entry>.mjs` (that root has no `bin/`). Its hook lines are the old ones. Same as the 2.5.3 row otherwise. | the rev-5 shim launches both layouts; rev only moves forward |
 | **Downgrade to 2.5.3** | 2.5.3 hooks find the Rust helper alive and newer and leave it; it keeps working on the same files until its 30-minute idle exit, then 2.5.3 spawns its own. `/nomo-cc:reset` forces it at once. Pairing, records, activity files are untouched. 2.5.3 ignores `outbox/`. The `runtime` cache file is still there for old `run.sh`. | no format change; shim rev unchanged |
 | Same version, TypeScript and Rust (only on a developer Mac with a 2.5.4 TypeScript checkout wired) | Build stamps differ, so each side's hook would evict the other's helper on every event. | **Rule for M12:** the shadow run uses its own `NOMO_CC_DIR`; the owner's dogfood starts with `reset` and no TypeScript 2.5.4 checkout wired to any agent. |
 
@@ -823,10 +887,10 @@ Order: M0 → M1 → M2 → (M3, M4, M5 in parallel) → (M6, M7, M8 in parallel
 
 ### M11. Packaging and release tooling
 
-- **Scope:** the `run.sh` tail; forwarding files; `build.ts`; `.gitignore` and the CI guard for `plugin/bin`; the GitHub Actions workflow (build matrix, sign, notarise, checksums, commit to `release/*`); `status-cmd` rows for "engine: <path> <version> <signature>"; `nomo-ai` message for a missing binary; README sections (Runtime and launch, Files on your computer, Building, Releasing, security notes: `feedback_readme_security_updates`); `RELEASE.md`; the docs changelog text. Under option B, also the manifest, skill, installer and shim changes.
+- **Scope:** the `run.sh` tail; forwarding files; `build.ts`; `.gitignore` and the CI guard for `plugin/bin`; the GitHub Actions workflow (build matrix, sign, notarise, checksums, commit to `release/*`); `status-cmd` rows for "engine: <path> <version> <signature>"; `nomo-ai` message for a missing binary; README sections (Runtime and launch, Files on your computer, Building, Releasing, security notes: `feedback_readme_security_updates`); `RELEASE.md`; the docs changelog text. Option B (NOM-245): the manifest, installer, wrapper and shim changes, and shim upkeep in the engine (section 4.1); skills stay byte-identical.
 - **Release builds go through `engine/build-release.sh`** (review N2, NOM-227): it remaps the builder's cargo, rustup and repository paths. A plain `cargo build --release` embeds them in the binary (panic locations and dependency paths name the builder's home folder); stable Rust has no `trim-paths` yet. The CI workflow calls the script, never `cargo build` directly, and a check greps the shipped binary for `/Users/` and `/home/`.
 - **Checklist:** AG rows for launcher, shim, manifests, build, versions.
-- **Done when:** launch cases pass for every holder in section 4.1 (both argument spellings, rev-4 shim, stale stamp, direct `node dist/x.mjs`); `hook-shim.test.ts` and `nomo-ai.test.ts` pass unchanged (option A); a release dry run on a scratch branch produces signed, notarised files whose hashes match `SHA256SUMS`.
+- **Done when:** launch cases pass for every holder in section 4.1 (both argument spellings, rev-4 shim, stale stamp, direct `node dist/x.mjs`); `hook-shim.test.ts` and `nomo-ai.test.ts` pass, extended to cover both line shapes (option B); a release dry run on a scratch branch produces signed, notarised files whose hashes match `SHA256SUMS`.
 
 ### M12. Parity gate
 
@@ -871,7 +935,7 @@ Order: M0 → M1 → M2 → (M3, M4, M5 in parallel) → (M6, M7, M8 in parallel
 Each has a recommendation. Q1–Q4 block M0; the rest can be answered by the milestone named.
 
 **Q1. Hook command lines: keep them (A) or change them now (B)?** (section 4.2)
-Recommendation: **A.** No Codex re-trust, no installer or skill changes, the smallest possible switch-over. The forwarding files are needed either way. Open a follow-up to tidy the lines at the next unavoidable re-trust.
+**Decided 30 Nov: B** (NOM-245, implemented in M11; section 4.1). Original recommendation: **A.** No Codex re-trust, no installer or skill changes, the smallest possible switch-over. The forwarding files are needed either way. Open a follow-up to tidy the lines at the next unavoidable re-trust.
 
 **Q2. Commit the compiled files in the plugin repository?** (section 4.4)
 Recommendation: **yes, at release only, built by CI.** It is how `dist/` already works, needs no network, and is transparent. M0 found Claude Code clones depth 1 (no history cost) but a Codex `git` marketplace clones the full history on add and on every upgrade, so those users pay about 5–6 MB more per release, for good. Cheapest mitigation: make the documented Codex `git` install use `--sparse .agents --sparse plugin` (a blobless clone that never fetches old binaries; confirm in M11 that the plugin installs from it). If that does not hold, move the binaries to a distribution-only repository whose history is reset each release.
