@@ -229,11 +229,10 @@ struct ProvisionalCreateTrace<'a> {
 /// per its turn state, the record persisted on every outcome but `revoked`. Best-effort throughout.
 pub async fn discover_live_sessions(cx: &mut Cycle<'_>) {
     let dir = cx.env.paths.sessions_dir();
-    let known = read_all_records(&dir);
     let machine = crate::hook::machine(&cx.env.seams, cx.config.machine_name.as_deref());
     let home = codex_home(&process_env);
     let discovered = live::discover_live(
-        &known,
+        || read_all_records(&dir),
         cx.env.seams.proc_tag.as_deref(),
         &home,
         cx.env.now(),

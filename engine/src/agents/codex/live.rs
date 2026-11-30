@@ -44,7 +44,17 @@ pub struct ProcRow {
 /// The process table as this helper may see it (`runPs` + `testScopedProcessTable`): every row, or, under
 /// a test tag, only the rows whose command line starts with `<tag> `, with that prefix removed.
 pub fn process_rows(proc_tag: Option<&str>) -> Vec<ProcRow> {
-    procs::all_command_lines()
+    rows_of(procs::all_command_lines(), proc_tag)
+}
+
+/// [`process_rows`] for discovery: only the processes with a controlling terminal. Exact, not a heuristic:
+/// [`tui_candidates`] requires a real terminal of every candidate, so a terminal-less row can never pass.
+pub fn terminal_process_rows(proc_tag: Option<&str>) -> Vec<ProcRow> {
+    rows_of(procs::terminal_command_lines(), proc_tag)
+}
+
+fn rows_of(table: Vec<(Pid, String)>, proc_tag: Option<&str>) -> Vec<ProcRow> {
+    table
         .into_iter()
         .filter_map(|(pid, line)| {
             let args = match proc_tag {
@@ -70,6 +80,15 @@ pub fn has_real_tty(pid: Pid) -> bool {
         .is_some_and(|name| procs::is_real_tty(&name))
 }
 
+/// The argv half of a TUI candidate: executable basename `codex`, NOT a `codex exec` automation run.
+fn is_tui_command(args: &str) -> bool {
+    let mut words = tokens(args);
+    words
+        .next()
+        .is_some_and(|exe| node::basename(exe) == "codex")
+        && !words.any(|w| w == "exec")
+}
+
 /// `codexTuiCandidates(rows, knownPids)`: interactive Codex TUIs not already tracked. Executable basename
 /// `codex`, NOT a `codex exec` automation run, and a real controlling tty (checked last: it is the one
 /// kernel call per row).
@@ -79,13 +98,7 @@ pub fn tui_candidates<S: std::hash::BuildHasher>(
 ) -> Vec<Pid> {
     rows.iter()
         .filter(|r| !known.contains(&r.pid))
-        .filter(|r| {
-            let mut words = tokens(&r.args);
-            words
-                .next()
-                .is_some_and(|exe| node::basename(exe) == "codex")
-                && !words.any(|w| w == "exec")
-        })
+        .filter(|r| is_tui_command(&r.args))
         .filter(|r| has_real_tty(r.pid))
         .map(|r| r.pid)
         .collect()
@@ -145,13 +158,19 @@ fn retired_at(record: &Record) -> Option<f64> {
 }
 
 /// `codexDiscoverLive(known)`: the interactive Codex TUIs the hooks cannot see yet, each with an `idle`
-/// verdict from its rollout tail.
+/// verdict from its rollout tail. `read_known` (the records on disk) runs only when some process looks
+/// like a TUI: with none, no record can change the (empty) answer, and the sweep skips reading them all.
 pub fn discover_live(
-    known: &[Record],
+    read_known: impl FnOnce() -> Vec<Record>,
     proc_tag: Option<&str>,
     codex_home: &str,
     now: UnixMillis,
 ) -> Vec<Discovered> {
+    let rows = terminal_process_rows(proc_tag);
+    if !rows.iter().any(|r| is_tui_command(&r.args)) {
+        return Vec::new();
+    }
+    let known = read_known();
     // Ordinary records reserve both their hook pid and any correlated TUI. A retired-owner marker is
     // different: a numeric pid alone is not durable identity and may be reused after the old TUI exits.
     // Markers are validated against the candidate's process birth below; unknown/newer birth fails open.
@@ -161,7 +180,6 @@ pub fn discover_live(
         .flat_map(|r| [pid_field(r, "pid"), pid_field(r, "tuiPid")])
         .flatten()
         .collect();
-    let rows = process_rows(proc_tag);
     let mut out = Vec::new();
     for pid in tui_candidates(&rows, &known_pids) {
         let cwd = procs::cwd(pid).map(|p| p.to_string_lossy().into_owned());
@@ -246,5 +264,75 @@ mod tests {
         // This process has no `codex` argv: never a candidate even though it is alive.
         let me = row(std::process::id(), "/usr/bin/codexx --flag");
         assert_eq!(tui_candidates(&[me], &HashSet::new()), Vec::<Pid>::new());
+    }
+
+    /// `command` run by bash inside a fresh pseudo-terminal (`script`), so it has a controlling tty the way
+    /// a TUI in a terminal window does.
+    fn in_terminal(command: &str) -> std::process::Child {
+        let mut cmd = if cfg!(target_os = "macos") {
+            let mut c = std::process::Command::new("/usr/bin/script");
+            c.args(["-q", "/dev/null", "/bin/bash", "-c", command]);
+            c
+        } else {
+            let mut c = std::process::Command::new("script");
+            c.args(["-qec", &format!("/bin/bash -c '{command}'"), "/dev/null"]);
+            c
+        };
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("script runs")
+    }
+
+    /// NOM-246: discovery reads argv only for processes with a terminal, and filters on nothing else, never
+    /// on a process name. So a renamed binary (executable `sleep`, argv[0] `/opt/renamed/codex`) and a
+    /// `codex` symlink to another binary, each in a terminal, are still candidates, and the terminal table
+    /// agrees with the whole table on them.
+    #[test]
+    fn a_renamed_or_symlinked_codex_in_a_terminal_is_still_a_candidate() {
+        let dir = crate::base::fsx::testdir::TestDir::new("live-renamed");
+        let link = dir.path().join("codex");
+        std::os::unix::fs::symlink("/bin/sleep", &link).unwrap();
+        // Unique durations name our two processes in the machine-wide table.
+        let marks = [" 41.2501", " 41.2502"];
+        let mut children = [
+            in_terminal(&format!(
+                "exec -a /opt/renamed/codex /bin/sleep{}",
+                marks[0]
+            )),
+            in_terminal(&format!("exec {}{}", link.display(), marks[1])),
+        ];
+        let find =
+            |rows: &[ProcRow], mark: &str| rows.iter().find(|r| r.args.ends_with(mark)).cloned();
+        let mut seen = [None, None];
+        for _ in 0..100 {
+            let rows = terminal_process_rows(None);
+            let candidates = tui_candidates(&rows, &HashSet::new());
+            seen = marks.map(|m| find(&rows, m).filter(|r| candidates.contains(&r.pid)));
+            if seen.iter().all(Option::is_some) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let whole = process_rows(None);
+        for child in &mut children {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        for row in seen.iter().flatten() {
+            let _ = procs::terminate(row.pid);
+        }
+        let [renamed, symlinked] = seen;
+        let renamed = renamed.expect("the renamed codex is a candidate");
+        let symlinked = symlinked.expect("the symlinked codex is a candidate");
+        assert_eq!(renamed.args, "/opt/renamed/codex 41.2501");
+        assert_eq!(symlinked.args, format!("{} 41.2502", link.display()));
+        for row in [&renamed, &symlinked] {
+            assert!(
+                whole.contains(row),
+                "the whole table has the same row: {row:?}"
+            );
+        }
     }
 }

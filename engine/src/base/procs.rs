@@ -85,10 +85,20 @@ pub fn all_processes() -> Vec<Proc> {
     platform::all_processes()
 }
 
-/// `kill(pid, 0)` semantics without sending anything: the process exists, whoever owns it (EPERM counts
-/// as alive) and even as a zombie.
+/// `kill(pid, 0)`: the process exists, whoever owns it (EPERM counts as alive) and even as a zombie. The
+/// signal-0 probe itself, not a facts read: the sweep asks this for every record every cycle, and a
+/// `KERN_PROC_PID` read costs ~12 µs on macOS where the probe is a bare syscall (NOM-246).
 pub fn alive(pid: Pid) -> bool {
-    pid.0 > 0 && platform::process(pid).is_some()
+    let Some(target) = i32::try_from(pid.0)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    else {
+        return false; // pid 0 (a process group) or past the kernel's range: no process
+    };
+    match rustix::process::test_kill_process(target) {
+        Ok(()) => true,
+        Err(e) => e == rustix::io::Errno::PERM,
+    }
 }
 
 /// The command line exactly as `ps -o args= -p <pid>` prints it, trimmed (`pidCommand`): argv joined by
@@ -101,9 +111,17 @@ pub fn command_line(pid: Pid) -> Option<String> {
 }
 
 /// The command line of every process (`ps -axo pid=,args=` in one pass), for whole-table matchers such
-/// as Codex discovery. Untrimmed, as the table prints it.
+/// as the Codex locate. Untrimmed, as the table prints it.
 pub fn all_command_lines() -> Vec<(Pid, String)> {
     platform::all_command_lines()
+}
+
+/// [`all_command_lines`] restricted to the processes with a controlling terminal ([`Proc::tty`] set), for
+/// matchers that require one (Codex TUI discovery). The terminal is checked first with a cheap kernel
+/// call, so the many terminal-less processes (daemons, apps, their helpers) never pay for an argv read:
+/// the helper runs this every sweep (NOM-246).
+pub fn terminal_command_lines() -> Vec<(Pid, String)> {
+    platform::terminal_command_lines()
 }
 
 /// The working directory, `None` when unreadable (another user's process, or gone).

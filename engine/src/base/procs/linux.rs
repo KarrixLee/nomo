@@ -55,13 +55,10 @@ fn process_at(pid: Pid, boot: Option<u64>) -> Option<Proc> {
     // Real and effective uid from `status` (the directory's owner is the EFFECTIVE uid of a setuid
     // process, not the real one `ps -o ruid=` prints).
     let (uid, euid) = super::status_uids(&std::fs::read_to_string(dir.join("status")).ok()?)?;
-    // `pid (comm) state ppid pgrp session tty_nr …`: comm may hold spaces and `)`, so split after the
-    // LAST `)`.
-    let after = stat.get(stat.rfind(')')? + 1..)?;
-    let fields: Vec<&str> = after.split_whitespace().collect();
+    let fields = stat_fields(&stat)?;
     let state = *fields.first()?;
     let parent: u32 = fields.get(1)?.parse().ok()?;
-    let tty_nr: i64 = fields.get(4)?.parse().ok()?;
+    let tty_nr = stat_tty_nr(&fields)?;
     let start_ticks: u64 = fields.get(19)?.parse().ok()?;
     let started_at = boot
         .and_then(|b| i64::try_from(b + start_ticks / CLOCK_TICKS_PER_SECOND).ok())
@@ -77,6 +74,28 @@ fn process_at(pid: Pid, boot: Option<u64>) -> Option<Proc> {
     })
 }
 
+/// The fields of `/proc/<pid>/stat` after `comm`: `pid (comm) state ppid pgrp session tty_nr …`, where comm
+/// may hold spaces and `)`, so the split is after the LAST `)`.
+fn stat_fields(stat: &str) -> Option<Vec<&str>> {
+    Some(
+        stat.get(stat.rfind(')')? + 1..)?
+            .split_whitespace()
+            .collect(),
+    )
+}
+
+fn stat_tty_nr(fields: &[&str]) -> Option<i64> {
+    fields.get(4)?.parse().ok()
+}
+
+/// Whether `pid` has a controlling terminal (`tty_nr`, what [`Proc::tty`] reports), from `stat` alone.
+fn has_terminal(pid: Pid) -> bool {
+    std::fs::read_to_string(format!("/proc/{}/stat", pid.0))
+        .ok()
+        .and_then(|stat| stat_tty_nr(&stat_fields(&stat)?))
+        .is_some_and(|tty| tty != 0)
+}
+
 /// argv from `/proc/<pid>/cmdline` (at most [`CMDLINE_READ_LIMIT`] bytes), joined like procps.
 pub(super) fn command_line(pid: Pid) -> Option<String> {
     let file = std::fs::File::open(format!("/proc/{}/cmdline", pid.0)).ok()?;
@@ -90,6 +109,15 @@ pub(super) fn command_line(pid: Pid) -> Option<String> {
 pub(super) fn all_command_lines() -> Vec<(Pid, String)> {
     all_pids()
         .into_iter()
+        .filter_map(|pid| Some((pid, command_line(pid)?)))
+        .collect()
+}
+
+/// The command lines of the processes with a controlling terminal: `stat` first, `cmdline` only for those.
+pub(super) fn terminal_command_lines() -> Vec<(Pid, String)> {
+    all_pids()
+        .into_iter()
+        .filter(|pid| has_terminal(*pid))
         .filter_map(|pid| Some((pid, command_line(pid)?)))
         .collect()
 }
