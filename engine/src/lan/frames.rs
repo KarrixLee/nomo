@@ -1469,6 +1469,12 @@ fn watch_dir(
     })
 }
 
+/// The files a pass reads from our `sessions/`: records and decision holds.
+fn store_file(name: &str) -> bool {
+    let ext = Path::new(name).extension();
+    ext.is_some_and(|e| e == "json") || name.ends_with(DECISION_HOLD_SUFFIX)
+}
+
 /// CC rewrites its own `<pid>.json` session files IN PLACE (the inode stays; measured 30 Nov), so a status
 /// flip is a write to a file, not a folder change: those files are watched one by one.
 fn cc_session_file(name: &str) -> bool {
@@ -1572,8 +1578,14 @@ impl Actor {
         if dead(&watchers.0)
             && let Some(dir) = &self.options.sessions_dir
         {
-            // Every writer of ours renames a finished file into place: the folder's entries say it all.
-            watchers.0 = watch_dir(dir, crate::base::watch::Files::FolderOnly, poke);
+            // Our writers rename a finished file into place, but a record or hold rewritten in place (an
+            // older writer, a hand edit, the behaviour suite's fixtures) must still wake the feed, as
+            // `fs.watch` did: the files this store reads are watched one by one too.
+            watchers.0 = watch_dir(
+                dir,
+                crate::base::watch::Files::AlsoWritesTo(store_file),
+                poke,
+            );
         }
         // CC's directory gets its OWN watcher on the SAME debounce: a `status` flip is a state change even
         // though nothing in our store moved.

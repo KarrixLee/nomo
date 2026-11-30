@@ -5,8 +5,8 @@
 //! macOS: one kqueue `EVFILT_VNODE` watch on the folder itself, which fires when an entry is created,
 //! removed or renamed in or out (every writer of ours renames a finished temp file into place). Linking
 //! `FSEvents` cost every start of this binary, hooks included, about 1.25 ms of dyld work for a watcher only
-//! the helper runs. A folder whose files are rewritten IN PLACE (CC's own session files) also gets one
-//! watch per matching file ([`Files::AlsoWritesTo`]), bounded at [`MAX_FILE_WATCHES`].
+//! the helper runs. A folder whose files may be rewritten IN PLACE (CC's own session files, a record an
+//! older writer or a test fixture rewrote) also gets one watch per matching file ([`Files::AlsoWritesTo`]), bounded at [`MAX_FILE_WATCHES`].
 //!
 //! Everything else: `notify` (inotify), as before.
 //!
@@ -17,8 +17,10 @@
 
 use std::path::Path;
 
-/// The most files watched one by one in a folder: CC keeps one session file per live process, so a few
-/// dozen at most. Past it the extra files are not watched (the sweep's reconcile still reads them).
+/// The most files watched one by one in a folder (one descriptor each): CC keeps one session file per live
+/// process and our `sessions/` one record (and maybe a hold) per tracked session, a few dozen at most. Past
+/// it the extra files are not watched; entries appearing and going still ring, and the sweep's reconcile
+/// still reads every file.
 pub const MAX_FILE_WATCHES: usize = 128;
 
 /// Which writes inside the folder ring, besides entries appearing, disappearing or being renamed.
