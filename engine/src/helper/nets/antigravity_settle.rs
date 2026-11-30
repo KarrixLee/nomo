@@ -6,13 +6,10 @@
 //! waited that long. No working row → one directory listing and nothing else; the run-status read behind
 //! it is one stat pair per data dir, plus a temp copy only when the database changed.
 
-use crate::base::fsx;
 use crate::session::SessionId;
-use crate::session::record::Record;
 
 use super::idle_reap::correct_idle;
 use crate::helper::run::Cycle;
-use crate::helper::sweep::RECORD_READ_LIMIT;
 
 /// One settle tick (every 10 s, scaled by `NOMO_TIME_SCALE`; `run.rs` calls it between sweeps): every
 /// non-done Antigravity row whose last event is `working`/`sessionStart` goes through the idle reap, every
@@ -31,10 +28,7 @@ pub async fn settle_tick(cx: &mut Cycle<'_>) -> usize {
             continue;
         };
         let path = dir.join(&name);
-        let Some(record) = fsx::read_limited(&path, RECORD_READ_LIMIT)
-            .ok()
-            .and_then(|t| Record::parse(&t))
-        else {
+        let Some(record) = cx.state.records.read(&dir, &name) else {
             continue;
         };
         if record.agent_literal() != Some("antigravity")

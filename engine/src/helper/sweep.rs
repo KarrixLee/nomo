@@ -13,10 +13,10 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use crate::agents::antigravity::hook::Surface;
 use crate::base::clock::UnixMillis;
-use crate::base::fsx;
 use crate::base::procs::{self, Pid};
 use crate::session::SessionId;
 use crate::session::marker::forget_devin_grants;
@@ -25,6 +25,7 @@ use crate::session::record::Record;
 use super::envelope;
 use super::nets::{self, Fix, Retire, heartbeat::BeatKind};
 use super::post::{self, PostOutcome};
+use super::record_cache::RecordCache;
 use super::run::{Cycle, HelperEnv, HelperState};
 
 /// A session file older than this is abandoned (`SESSION_STALE_MS`, the server's plausibility window).
@@ -115,7 +116,7 @@ struct Entry {
     /// `None` for a file name no session id can have (`.json` alone): such a file is still reaped
     /// locally when it is not a live record, but no POST can name it.
     id: Option<SessionId>,
-    record: Option<Record>,
+    record: Option<Rc<Record>>,
 }
 
 /// The sessions directory's names, in `readdir` order. `None` when it does not exist yet.
@@ -127,12 +128,10 @@ fn list_names(dir: &Path) -> Option<Vec<String>> {
     )
 }
 
-fn read_entry(dir: &Path, name: &str) -> Option<Entry> {
+fn read_entry(records: &mut RecordCache, dir: &Path, name: &str) -> Option<Entry> {
     let stem = name.strip_suffix(".json")?;
     let path = dir.join(name);
-    let record = fsx::read_limited(&path, RECORD_READ_LIMIT)
-        .ok()
-        .and_then(|t| Record::parse(&t));
+    let record = records.read(dir, name);
     Some(Entry {
         id: SessionId::parse(stem),
         path,
@@ -156,13 +155,13 @@ pub async fn sweep_unpaired(env: &HelperEnv, state: &mut HelperState) -> SweepRe
     let mut remaining = 0;
     let mut listed = HashSet::new();
     for name in &names {
-        let Some(entry) = read_entry(&dir, name) else {
+        let Some(entry) = read_entry(&mut state.records, &dir, name) else {
             continue;
         };
         if let Some(id) = &entry.id {
             listed.insert(id.clone());
         }
-        let verdict = classify_session(entry.record.as_ref(), now, &procs::alive);
+        let verdict = classify_session(entry.record.as_deref(), now, &procs::alive);
         if verdict == Verdict::Keep {
             if let (Some(id), Some(record)) = (&entry.id, &entry.record)
                 && !is_retired_marker(record)
@@ -176,6 +175,7 @@ pub async fn sweep_unpaired(env: &HelperEnv, state: &mut HelperState) -> SweepRe
         remove_session(state, &entry);
     }
     state.prune_to(&listed);
+    state.records.retain_listed(&names);
     SweepResult::Done {
         remaining,
         delivered: false,
@@ -211,13 +211,13 @@ pub async fn sweep_paired(cx: &mut Cycle<'_>) -> SweepResult {
         // D30: a LAN command that arrived meanwhile is served between records, not after the whole sweep
         // (TypeScript's LAN sink drains concurrently with it).
         super::run::serve_lan_commands(cx).await;
-        let Some(entry) = read_entry(&dir, name) else {
+        let Some(entry) = read_entry(&mut cx.state.records, &dir, name) else {
             continue;
         };
         if let Some(id) = &entry.id {
             listed.insert(id.clone());
         }
-        let verdict = classify_session(entry.record.as_ref(), now, &procs::alive);
+        let verdict = classify_session(entry.record.as_deref(), now, &procs::alive);
         let (Some(id), Some(record)) = (&entry.id, &entry.record) else {
             // No usable id or no record: never kept (a kept record has an id by construction), so this is
             // the silent local delete.
@@ -307,6 +307,7 @@ pub async fn sweep_paired(cx: &mut Cycle<'_>) -> SweepResult {
         cx.state.greeted_pairing = Some(cx.config.pairing_id.clone());
     }
     cx.state.prune_to(&listed);
+    cx.state.records.retain_listed(&names);
     SweepResult::Done {
         remaining,
         delivered,
@@ -481,15 +482,20 @@ async fn keep(
         resent = matches!(update, Fix::Corrected | Fix::Pending);
     }
     // D38: the greet stands down while the courier still owns this session (a greet that beats the
-    // courier's frame makes the relay drop that frame as stale); it is retried at the next sweep.
+    // courier's frame makes the relay drop that frame as stale); it is retried at the next sweep. The
+    // owner check lists `outbox/`, so it is asked only when this record could take a greet at all: the
+    // greet flag reaches the beat through that same predicate alone, and a done row never greets, yet an
+    // unclaimed greet left every record listing the outbox on every sweep (NOM-246).
+    let owned = net_owned || resent;
     let greet = (pairing_is_new || cx.services.lan_hint_due(lan_keyed.then_some(cx.config)))
+        && nets::heartbeat::should_greet_heartbeat(record, now, true, owned)
         && !nets::courier_owns_now(cx, id);
     let kind = nets::heartbeat::heartbeat_kind_with(
         record,
         now,
         cx.state.heartbeat_at.get(id).copied(),
         cx.state.waiting_beat_at,
-        net_owned || resent,
+        owned,
         greet,
         nets::heartbeat::waiting_interval_ms(cx.env.seams.time_scale),
     );

@@ -257,3 +257,56 @@ fn kernel_argv_matches_ps_for_every_same_uid_process() {
     assert!(same > 10);
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
+
+/// NOM-246: the terminal-only table is exactly the whole table restricted to processes with a controlling
+/// terminal (`Proc::tty`), same text per pid: its cheap terminal check never drops a row the whole table
+/// has (another user's terminal process included, whose argv is unreadable to both). A process that exits
+/// or starts between the two reads is tolerated.
+#[test]
+#[expect(
+    clippy::print_stderr,
+    reason = "the counts are the evidence the comparison covered the whole table"
+)]
+fn terminal_table_is_the_whole_table_restricted_to_terminals() {
+    use std::collections::HashMap;
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock after 1970")
+        .as_secs();
+    let terminal: HashMap<Pid, String> = procs::terminal_command_lines().into_iter().collect();
+    let whole: HashMap<Pid, String> = procs::all_command_lines().into_iter().collect();
+    let gone = |pid: Pid| !procs::alive(pid);
+    let mut mismatches = Vec::new();
+    let mut with_tty = 0;
+    for (&pid, line) in &whole {
+        let facts = procs::process(pid);
+        let has_tty = facts.as_ref().is_some_and(|p| p.tty.is_some());
+        let started_since = facts
+            .and_then(|p| p.started_at)
+            .is_some_and(|s| u64::try_from(s.0).is_ok_and(|s| s >= before));
+        with_tty += usize::from(has_tty);
+        match terminal.get(&pid) {
+            Some(t) if t != line && !gone(pid) => {
+                mismatches.push(format!("pid {pid:?}: whole {line:?}, terminal {t:?}"));
+            }
+            Some(_) if !has_tty && !gone(pid) => {
+                mismatches.push(format!("pid {pid:?} has no tty: {line:?}"));
+            }
+            None if has_tty && !gone(pid) && !started_since => {
+                mismatches.push(format!("pid {pid:?} dropped: {line:?}"));
+            }
+            _ => {}
+        }
+    }
+    for &pid in terminal.keys() {
+        if !whole.contains_key(&pid) && !gone(pid) {
+            mismatches.push(format!("pid {pid:?} only in the terminal table"));
+        }
+    }
+    eprintln!(
+        "terminal table: {} rows; whole table: {} rows, {with_tty} with a tty",
+        terminal.len(),
+        whole.len()
+    );
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}

@@ -79,9 +79,12 @@ spec("BS-HK-47", "with no helper running, a paired event spawns one (detached; a
   await sb.waitFor(() => alive(incumbent.pid), { what: "the stand-in incumbent" });
   sb.write("watchdog.pid", `${incumbent.pid} 2.5.3`);
   sb.record("A", { pid: sb.parentPid });
-  const before = sb.relay.events().length;
+  // The hook's own frames only (no x-cc-role): the replacement it spawns may already have swept and greeted
+  // s1 and B by the time the run returns (a Rust helper's first sweep takes ~2 ms, NOM-246).
+  const hookEvents = () => sb.relay.find("POST /v1/cc/event").filter((r) => r.headers["x-cc-role"] === undefined).map((r) => r.json);
+  const before = hookEvents().length;
   await sb.run("cc-status", { stdin: { ...ups("B"), hook_event_name: "SessionStart", source: "clear", transcript_path: sb.claudeTranscript([{ type: "ai-title", aiTitle: "T" }]) } });
-  expect(sb.relay.events().slice(before).map((e) => e.sessionId)).toEqual(["A", "B"]);
+  expect(hookEvents().slice(before).map((e) => e.sessionId)).toEqual(["A", "B"]);
   const second = await spawned(sb, [incumbent.pid]);
   expect(await othersAfterSettle(sb, [incumbent.pid, second.pid])).toEqual([]);
   expect(incumbent.terms()).toBe(1);

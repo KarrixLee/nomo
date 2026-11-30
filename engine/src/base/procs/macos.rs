@@ -68,10 +68,36 @@ pub const ARGS_TEXT_MAX_OVER_BUDGET: usize = 4096;
 
 /// Every readable process's command line in one pass, one reused 1 MiB buffer for the whole scan.
 pub(super) fn all_command_lines() -> Vec<(Pid, String)> {
+    command_lines_of(all_pids())
+}
+
+/// The command lines of the processes with a controlling terminal. The terminal is the cheap fact
+/// (`proc_pidinfo(PROC_PIDTBSDINFO)`, ~0.45 µs) where `KERN_PROC_PID` costs ~12 µs and an argv read about as
+/// much. Measured on the owner's Mac (NOM-246): 44 of ~1,190 processes have a terminal, and the scan drops
+/// from ~14.6 ms to ~0.8 ms. A process whose BSD info cannot be read is gone, or another user's, whose argv
+/// the kernel refuses a non-root caller anyway; `tests/procs_vs_ps.rs` checks this table against the whole
+/// one, row for row.
+pub(super) fn terminal_command_lines() -> Vec<(Pid, String)> {
+    command_lines_of(all_pids().into_iter().filter(|pid| has_terminal(*pid)))
+}
+
+/// `BSDInfo`'s `e_tdev` is unsigned: `NODEV` (-1) arrives as all ones.
+const NODEV_UNSIGNED: u32 = u32::MAX;
+
+/// Whether `pid` has a controlling terminal: the same `P_CONTROLT` + session-tty fact `KERN_PROC_PID`
+/// reports as `e_tdev` (`Proc::tty`), read through the cheaper `proc_pidinfo` call.
+fn has_terminal(pid: Pid) -> bool {
+    i32::try_from(pid.0)
+        .ok()
+        .and_then(|p| pidinfo::<BSDInfo>(p, 0).ok())
+        .is_some_and(|info| info.e_tdev != NODEV_UNSIGNED)
+}
+
+/// The readable command lines of `pids`, one reused buffer, the whole list bounded by [`TABLE_TEXT_BUDGET`].
+fn command_lines_of(pids: impl IntoIterator<Item = Pid>) -> Vec<(Pid, String)> {
     let mut reader = ArgvReader::new();
     let mut total = 0usize;
-    all_pids()
-        .into_iter()
+    pids.into_iter()
         .filter_map(|pid| {
             let cap = if total > TABLE_TEXT_BUDGET {
                 ARGS_TEXT_MAX_OVER_BUDGET

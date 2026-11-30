@@ -212,11 +212,18 @@ pub fn read_limited_following(path: &Path, limit: usize) -> Result<String, ReadE
 
 fn read_limited_at(path: &Path, limit: usize, links: Links) -> Result<String, ReadError> {
     let file = open_regular(path, links)?;
+    let size = file.metadata()?.len();
+    read_text(&file, size, limit)
+}
+
+/// The rest of `file` as text, at most `limit` bytes (`size` sizes the buffer).
+fn read_text(mut file: &File, size: u64, limit: usize) -> Result<String, ReadError> {
     // Sized from the file up front: no growth means no stray copy of a secret-bearing file (the config)
     // left in freed memory, and the valid-UTF-8 fast path below hands this very buffer to the caller.
-    let size = usize::try_from(file.metadata()?.len()).unwrap_or(usize::MAX);
+    let size = usize::try_from(size).unwrap_or(usize::MAX);
     let mut buf = Vec::with_capacity(size.min(limit).saturating_add(1));
-    file.take(u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1))
+    Read::by_ref(&mut file)
+        .take(u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1))
         .read_to_end(&mut buf)?;
     if buf.len() > limit {
         return Err(ReadError::TooLarge { limit });
@@ -228,6 +235,76 @@ fn read_limited_at(path: &Path, limit: usize, links: Links) -> Result<String, Re
             String::from_utf8_lossy(&bytes).into_owned()
         }
     })
+}
+
+/// One version of a file: device, inode, size, and the modification and status-change times to the
+/// nanosecond. Any write changes it: an atomic write is a new inode (its temp exists beside the file it
+/// replaces, so the two can never share an inode), and an in-place write moves `ctime`, which no caller
+/// can set back (`mtime` can be, with `utimes`, and that too moves `ctime`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileIdentity {
+    dev: u64,
+    ino: u64,
+    size: u64,
+    mtime: (i64, i64),
+    ctime: (i64, i64),
+}
+
+impl FileIdentity {
+    fn of(meta: &fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            size: meta.size(),
+            mtime: (meta.mtime(), meta.mtime_nsec()),
+            ctime: (meta.ctime(), meta.ctime_nsec()),
+        }
+    }
+
+    /// This identity with both times moved by `secs`: an earlier version of the same inode and size.
+    #[cfg(test)]
+    pub(crate) fn with_times_shifted(self, secs: i64) -> Self {
+        Self {
+            mtime: (self.mtime.0 + secs, self.mtime.1),
+            ctime: (self.ctime.0 + secs, self.ctime.1),
+            ..self
+        }
+    }
+
+    /// When this version was made (its ctime), `None` before the epoch.
+    pub fn changed_at(&self) -> Option<std::time::SystemTime> {
+        let secs = u64::try_from(self.ctime.0).ok()?;
+        let nanos = u32::try_from(self.ctime.1).ok()?;
+        std::time::UNIX_EPOCH.checked_add(std::time::Duration::new(secs, nanos))
+    }
+
+    /// The identity of the regular file at `path` now, `None` on any error. Links are not followed: a link
+    /// has its own inode, so it never matches the identity of a file read with [`read_limited_identified`].
+    pub fn at(path: &Path) -> Option<Self> {
+        fs::symlink_metadata(path)
+            .ok()
+            .filter(fs::Metadata::is_file)
+            .map(|m| Self::of(&m))
+    }
+}
+
+/// [`read_limited`] plus the identity of the version read, taken from the open file before and after the
+/// read. `None` when the two differ (the file was written in place while being read): the text is still
+/// returned, but no caller may keep it under an identity it might not match.
+///
+/// # Errors
+///
+/// As [`read_limited`].
+pub fn read_limited_identified(
+    path: &Path,
+    limit: usize,
+) -> Result<(String, Option<FileIdentity>), ReadError> {
+    let file = open_regular(path, Links::Refuse)?;
+    let before = FileIdentity::of(&file.metadata()?);
+    let text = read_text(&file, before.size, limit)?;
+    let after = FileIdentity::of(&file.metadata()?);
+    Ok((text, (before == after).then_some(before)))
 }
 
 /// Is `path` a real directory (not a link) owned by `euid`? The guard the helper's outbox and courier
