@@ -119,7 +119,10 @@ contract); otherwise it is skipped with `[rust lacks: <entries>]` in its title. 
 the case's source (entry names in quotes or `dist/<entry>.mjs` paths; `sb.helper.*` means `cc-watchdog`).
 Only the case's OWN function is read: a case that starts an entry through a file-level helper (a `wait()`,
 `focus()` or `sweepWith()` defined beside the cases) must declare every entry it uses with
-`entries: [...]`, and so must a case whose entry name is built at run time.
+`entries: [...]`, and so must a case whose entry name is built at run time. Under `NOMO_ENGINE=ts` the harness
+records every entry a case actually starts and FAILS the case when one of them is neither declared nor
+found by the scan, naming the `entries: [...]` to write, so a missing declaration is caught on
+TypeScript before it turns into a rust-only "does not implement".
 
 **Building for `NOMO_ENGINE=rust`** (until M11): `tools/dev-bin.sh` builds the release binary and copies it
 to `plugin/bin/nomo-<platform>`, which the harness runs directly while `plugin/scripts/run.sh` does not
