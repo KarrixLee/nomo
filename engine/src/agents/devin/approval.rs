@@ -34,18 +34,24 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use super::hook::{ASK_TOOL, DevinInput};
+use crate::agents::Agent;
+use crate::base::clock::UnixMillis;
+use crate::base::config::load_config;
 use crate::base::fsx::{self, MODE_OWNER_ONLY};
 use crate::base::json::{
     array_index, from_json_text, js_number_text, js_property_order, parse_object, to_js_json,
 };
-use crate::base::jsstr::{utf16_len, utf16_prefix};
+use crate::base::jsstr::utf16_len;
+use crate::hold::grant::grant_entry;
+use crate::hold::run::{HoldCall, HoldEnv, Stdin, run_hold, trace_exit_event};
+use crate::hook::HookEnv;
 use crate::session::SessionId;
 
 /// Devin honours `"timeout": 86400` (a 610 s hold was answered and the tool ran).
-pub const APPROVAL_TIMEOUT_S: u64 = 86_400;
+pub const APPROVAL_TIMEOUT_S: u32 = 86_400;
 /// The hold's own deadline (T − 600 s) sits strictly inside the entry's cap (T − 300 s), inside T.
-pub const HOLD_DEADLINE_MS: u64 = (APPROVAL_TIMEOUT_S - 600) * 1000;
-pub const ENTRY_CAP_MS: u64 = (APPROVAL_TIMEOUT_S - 300) * 1000;
+pub const HOLD_DEADLINE_MS: u32 = (APPROVAL_TIMEOUT_S - 600) * 1000;
+pub const ENTRY_CAP_MS: u32 = (APPROVAL_TIMEOUT_S - 300) * 1000;
 
 /// The approve line.
 pub const APPROVE: &str = r#"{"decision":"approve"}"#;
@@ -402,33 +408,9 @@ pub fn grant_for<'a>(card_tool: &'a str, tool_input: &'a Map<String, Value>) -> 
 pub fn grant_text(card_tool: &str, tool_input: &Map<String, Value>) -> String {
     let g = grant_for(card_tool, tool_input);
     match (g.prefix, g.exact) {
-        (Some(prefix), _) => grant_entry("cmd", prefix),
+        (Some(prefix), _) => grant_entry("cmd", Some(prefix)),
         (None, Some(_)) => "exact".to_owned(),
-        (None, None) => grant_entry("tool", g.tool),
-    }
-}
-
-/// `grantEntry(kind, literal)`: control characters become spaces, an empty literal is `similar`, a long
-/// one is cut to 80 UTF-16 units with `…`.
-fn grant_entry(kind: &str, literal: &str) -> String {
-    const GRANT_LITERAL_MAX: usize = 80;
-    let clean: String = literal
-        .chars()
-        .map(|c| {
-            if c <= '\u{1f}' || c == '\u{7f}' {
-                ' '
-            } else {
-                c
-            }
-        })
-        .collect();
-    if clean.is_empty() {
-        return "similar".to_owned();
-    }
-    if utf16_len(&clean) <= GRANT_LITERAL_MAX {
-        format!("{kind}:{clean}")
-    } else {
-        format!("{kind}:{}…", utf16_prefix(&clean, GRANT_LITERAL_MAX - 1))
+        (None, None) => grant_entry("tool", Some(g.tool)),
     }
 }
 
@@ -663,6 +645,94 @@ pub fn decision(line: Option<&str>, is_question: bool) -> String {
         (false, Some("deny")) => block_line(message.unwrap_or(DENIED_FROM_PHONE)),
         _ => String::new(),
     }
+}
+
+/// One Devin `PermissionRequest` (or `ask_user_question` `PreToolUse`) → Devin's decision line, or `""` for no
+/// opinion (`runDevinApproval`). `root` is the plugin root Nomo's own skill commands are rebuilt under;
+/// `abandoned` says Devin gave up on the hook (it SIGKILLs our parent shell: our parent pid changes).
+/// Never fails.
+pub fn run_approval(
+    hook_env: &HookEnv,
+    lookup: &dyn Fn(&str) -> Option<String>,
+    raw: &str,
+    root: &str,
+    abandoned: &mut dyn FnMut() -> bool,
+    hold_deadline_ms: f64,
+) -> String {
+    let Some(project_dir) = lookup("DEVIN_PROJECT_DIR") else {
+        return String::new();
+    };
+    let mut scratch = None;
+    let Some(input) = DevinInput::parse(raw, &mut scratch) else {
+        return String::new();
+    };
+    let Some(request) = permission_stdin(&input, Some(project_dir.as_str())) else {
+        return String::new();
+    };
+    let Ok(stdin) = request.to_json() else {
+        return String::new();
+    };
+    let Some(session) = SessionId::parse(request.session_id) else {
+        return String::new();
+    };
+    // Nothing below auto-approves on an unpaired computer: Devin's own prompt decides. A grants file a
+    // crashed session left behind must not outlive the pairing.
+    let paired = load_config(&hook_env.paths).is_some();
+    // Nomo's OWN safe skill commands never become a phone card: only byte for byte the skill's command.
+    if paired && is_own_exec(&request, root) {
+        return APPROVE.to_owned();
+    }
+    // An Always-allow grant answers at once (before the pause gate and any card), except for anything
+    // that pairs, unpairs, resets, uninstalls or touches Nomo's state: that always asks.
+    let sessions_dir = hook_env.paths.sessions_dir();
+    if paired
+        && !request.is_question()
+        && !request_touches_lifecycle(&request)
+        && granted(&sessions_dir, &session, &request)
+    {
+        return APPROVE.to_owned();
+    }
+    let mut line: Option<String> = None;
+    let mut emit = |l: String| line = Some(l);
+    // Paused approvals: the status producer posts the yellow heads-up, from this process.
+    let mut delegate = || super::hook::run_hook(hook_env, &lookup, raw, &mut std::io::sink());
+    let env = HoldEnv {
+        paths: hook_env.paths.clone(),
+        seams: hook_env.seams.clone(),
+        env: lookup,
+    };
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a millisecond budget below a day, from a whole-number seam"
+    )]
+    let deadline_at = UnixMillis(env.seams.clock.now().0 + hold_deadline_ms as i64);
+    run_hold(
+        &mut HoldCall {
+            agent: Agent::Devin,
+            stdin: Stdin::Given(stdin),
+            delegate: &mut delegate,
+            emit: &mut emit,
+            deadline_at: Some(deadline_at),
+            abandoned: Some(abandoned),
+            stop: None,
+            grant: Some(grant_text(request.tool_name, &request.tool_input)),
+            detail: None,
+            card_extra: None,
+            hold_id: None,
+        },
+        &env,
+    );
+    trace_exit_event(&env.paths, env.seams.clock, 0);
+    let is_question = request.is_question();
+    if !is_question && grants_always(line.as_deref()) {
+        // Best effort: no grant just means the next request asks again.
+        let _ = store_grant(
+            &sessions_dir,
+            &session,
+            &grant_for(request.tool_name, &request.tool_input),
+        );
+    }
+    decision(line.as_deref(), is_question)
 }
 
 #[cfg(test)]

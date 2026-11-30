@@ -25,10 +25,14 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use super::hook::{AgyInput, STOP_REASON};
+use crate::agents::Agent;
 use crate::base::clock::UnixMillis;
+use crate::base::config::load_config;
 use crate::base::json::{js_number_text, parse_object, to_js_json};
 use crate::base::jsstr::{is_js_whitespace, js_to_number, js_trim};
 use crate::base::paths::{EnvLookup, node};
+use crate::hold::run::{HoldCall, HoldEnv, Stdin, Stop, run_hold, trace_exit_event};
+use crate::hook::HookEnv;
 use crate::session::SessionId;
 
 /// No phone answer: defer to Antigravity's own policy.
@@ -41,9 +45,9 @@ pub const STOP_DENY_LINE: &str = r#"{"decision":"deny","reason":"Stopped from ph
 /// Hook budget, mirroring Claude Code's `PermissionRequest`: each layer strictly inside the next so the hook
 /// timeout (which BLOCKS the tool) is never reached: hold deadline (T − 600 s) < the entry's fallback cap
 /// (T − 300 s) < the wrapper's kill guard (T − 120 s) < T.
-pub const APPROVAL_TIMEOUT_S: u64 = 86_400;
-pub const HOLD_DEADLINE_MS: u64 = (APPROVAL_TIMEOUT_S - 600) * 1000;
-pub const ENTRY_CAP_MS: u64 = (APPROVAL_TIMEOUT_S - 300) * 1000;
+pub const APPROVAL_TIMEOUT_S: u32 = 86_400;
+pub const HOLD_DEADLINE_MS: u32 = (APPROVAL_TIMEOUT_S - 600) * 1000;
+pub const ENTRY_CAP_MS: u32 = (APPROVAL_TIMEOUT_S - 300) * 1000;
 
 /// The card the phone already draws for a tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -753,6 +757,93 @@ pub fn take_allow(dir: &Path, session_id: &SessionId, key: &str, now: UnixMillis
 
 /// What a tool denied because of the phone's Stop tells the agent (re-exported for the hold).
 pub const STOP_DENY_REASON: &str = STOP_REASON;
+
+/// One `PreToolUse` → exactly one decision line (`runAntigravityApproval`). `root` is the plugin root (Nomo's
+/// skill commands are rebuilt under it; writes under it always go to the phone). Never fails: every path
+/// without a phone answer is [`FALLBACK_LINE`].
+pub fn run_approval(
+    hook_env: &HookEnv,
+    lookup: &dyn Fn(&str) -> Option<String>,
+    raw: &str,
+    root: &str,
+    abandoned: &mut dyn FnMut() -> bool,
+    hold_deadline_ms: f64,
+) -> Cow<'static, str> {
+    let mut scratch = None;
+    let Some(input) = AgyInput::parse(raw, &mut scratch) else {
+        return Cow::Borrowed(FALLBACK_LINE);
+    };
+    let call = ToolCall::of(&input);
+    let rules = load_rules(input.transcript_path.non_empty(), &lookup);
+    let state_dir = hook_env.paths.root().to_string_lossy().into_owned();
+    let Some(request) = approval_request(&input, &call, &rules, &[root, &state_dir]) else {
+        return Cow::Borrowed(FALLBACK_LINE);
+    };
+    let dir = hook_env.paths.sessions_dir();
+    let clock = hook_env.seams.clock;
+    let mut stop_requested = || super::hook::stop_requested(&dir, &request.session_id, clock.now());
+    if stop_requested() {
+        return Cow::Borrowed(STOP_DENY_LINE);
+    }
+    // Nomo's OWN commands never become a phone card, but only when paired and only byte for byte.
+    let command = request.command();
+    let retry_key = command.map(|_| retry_key(&input, &call));
+    if let Some(key) = retry_key.as_deref()
+        && take_allow(&dir, &request.session_id, key, clock.now())
+    {
+        return Cow::Borrowed(AUTO_APPROVE_LINE);
+    }
+    if command.is_some_and(|c| is_nomo_skill_command(c, root))
+        && load_config(&hook_env.paths).is_some()
+    {
+        return Cow::Borrowed(AUTO_APPROVE_LINE);
+    }
+    let Ok(stdin) = to_js_json(&request.stdin()) else {
+        return Cow::Borrowed(FALLBACK_LINE);
+    };
+    let mut line: Option<String> = None;
+    let mut emit = |l: String| line = Some(l);
+    // Paused approvals: nothing to post, Antigravity's own prompt follows.
+    let mut delegate = || {};
+    let env = HoldEnv {
+        paths: hook_env.paths.clone(),
+        seams: hook_env.seams.clone(),
+        env: lookup,
+    };
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a millisecond budget below a day, from a whole-number seam"
+    )]
+    let deadline_at = UnixMillis(clock.now().0 + hold_deadline_ms as i64);
+    run_hold(
+        &mut HoldCall {
+            agent: Agent::Antigravity,
+            stdin: Stdin::Given(stdin),
+            delegate: &mut delegate,
+            emit: &mut emit,
+            deadline_at: Some(deadline_at),
+            abandoned: Some(abandoned),
+            stop: Some(Stop {
+                requested: &mut stop_requested,
+                reason: STOP_REASON,
+            }),
+            grant: None,
+            detail: None,
+            card_extra: None,
+            hold_id: None,
+        },
+        &env,
+    );
+    trace_exit_event(&env.paths, clock, 0);
+    // An abandoned hold has already withdrawn the card and settled the row as WORKING inside the hold.
+    let answer = decision(line.as_deref());
+    if let Some(key) = retry_key.as_deref()
+        && answer == AUTO_APPROVE_LINE
+    {
+        remember_allow(&dir, &request.session_id, key, clock.now());
+    }
+    answer
+}
 
 #[cfg(test)]
 mod tests {

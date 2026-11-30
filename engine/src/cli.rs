@@ -39,6 +39,8 @@ const IMPLEMENTED: &[&str] = &[
     "cursor-status",
     "devin-status",
     "antigravity-status",
+    "devin-approve",
+    "antigravity-approve",
 ];
 
 pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
@@ -78,6 +80,14 @@ pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
                     &mut std::io::stdout().lock(),
                 );
             }
+            0
+        }
+        Some("devin-approve") => {
+            devin_approve_entry(args);
+            0
+        }
+        Some("antigravity-approve") => {
+            antigravity_approve_entry();
             0
         }
         Some("antigravity-status") => {
@@ -223,6 +233,135 @@ fn hold_entry(agent: Agent, paths: StatePaths) -> i32 {
     }
     trace_exit_event(&env.paths, clock, 0);
     0
+}
+
+/// The plugin root this binary runs from (`<root>/bin/nomo-<platform>` → `<root>`), with symbolic links
+/// resolved: Nomo's own skill commands are rebuilt under it byte for byte. TypeScript's root was the
+/// bundle's `<root>/dist/<entry>.mjs` → `<root>`, and Node and Bun both report a main module by its REAL
+/// path (so did the installer that wrote the skill files); `current_exe` on macOS is the path as invoked,
+/// hence the canonicalize.
+fn plugin_root() -> String {
+    std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .ok()
+        .and_then(|exe| {
+            exe.parent()?
+                .parent()
+                .map(|r| r.to_string_lossy().into_owned())
+        })
+        .unwrap_or_default()
+}
+
+/// Print an approval hook's one line (when there is one) and exit 0 once it is written, bounded at 1 s so a
+/// reader that never reads cannot hang the hook. An empty line is no write at all.
+fn print_and_exit(line: &str) -> ! {
+    if !line.is_empty() {
+        let (done, finished) = std::sync::mpsc::channel();
+        let text = format!("{line}\n");
+        std::thread::spawn(move || {
+            use std::io::Write as _;
+            let mut out = std::io::stdout().lock();
+            // A closed stdout (EPIPE) is not an error: the reader is gone.
+            let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+            let _ = done.send(());
+        });
+        let _ = finished.recv_timeout(std::time::Duration::from_millis(1000));
+    }
+    std::process::exit(0)
+}
+
+/// Start the entry's own cap: past it the hook prints `fallback` (or nothing) and exits, whatever the hold
+/// is doing. Each layer sits strictly inside the next (hold deadline < this cap < the agent's timeout).
+fn start_entry_cap(cap_ms: f64, fallback: &'static str) {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a non-negative budget below a day"
+    )]
+    let cap = std::time::Duration::from_millis(cap_ms as u64);
+    std::thread::spawn(move || {
+        std::thread::sleep(cap);
+        print_and_exit(fallback);
+    });
+}
+
+/// `devin-approve` (`entries/devin-approve.ts`): at most one decision line, and NOTHING (Devin's own
+/// prompt) on every path without a phone answer, its own cap included. No signal handler here: the hold
+/// owns the one signal path (NOM-234). Devin gives up by `SIGKILLing` our parent shell (`; exit 0` keeps one
+/// between), which the hold sees as a parent-pid change.
+fn devin_approve_entry(args: impl Iterator<Item = OsString>) {
+    use crate::agents::devin::approval as devin;
+    let parent_at_start = std::os::unix::process::parent_id();
+    let args: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
+    let cap = crate::base::seams::lower_only_ms(
+        &process_env,
+        "NOMO_APPROVE_ENTRY_CAP_MS",
+        f64::from(devin::ENTRY_CAP_MS),
+    );
+    start_entry_cap(cap, "");
+    let Some(raw) = crate::hook::read_stdin_event(std::io::stdin().lock()) else {
+        print_and_exit("");
+    };
+    // The native plugin's copy goes quiet (no card, no opinion) while `nomo-ai --devin`'s is installed.
+    if crate::agents::devin::hook::plugin_stands_down(&args, &process_env) {
+        print_and_exit("");
+    }
+    let deadline = crate::base::seams::lower_only_ms(
+        &process_env,
+        "NOMO_APPROVE_HOLD_DEADLINE_MS",
+        f64::from(devin::HOLD_DEADLINE_MS),
+    );
+    let mut gone = false;
+    let mut abandoned = || {
+        gone = gone || std::os::unix::process::parent_id() != parent_at_start;
+        gone
+    };
+    let line = devin::run_approval(
+        &crate::hook::HookEnv::from_process(),
+        &process_env,
+        &raw,
+        &plugin_root(),
+        &mut abandoned,
+        deadline,
+    );
+    print_and_exit(&line);
+}
+
+/// `antigravity-approve` (`entries/antigravity-approve.ts`), run by antigravity-approve.sh: EXACTLY one
+/// decision line, the fallback `{"decision":"allow"}` on every path without a phone answer, its own cap
+/// included. No signal handler: the wrapper's trap SIGTERMs us and the hold's one signal path withdraws
+/// the card.
+fn antigravity_approve_entry() {
+    use crate::agents::antigravity::approval as agy;
+    let parent_at_start = std::os::unix::process::parent_id();
+    let cap = crate::base::seams::lower_only_ms(
+        &process_env,
+        "NOMO_APPROVE_ENTRY_CAP_MS",
+        f64::from(agy::ENTRY_CAP_MS),
+    );
+    start_entry_cap(cap, agy::FALLBACK_LINE);
+    let Some(raw) = crate::hook::read_stdin_event(std::io::stdin().lock()) else {
+        print_and_exit(agy::FALLBACK_LINE);
+    };
+    let deadline = crate::base::seams::lower_only_ms(
+        &process_env,
+        "NOMO_APPROVE_HOLD_DEADLINE_MS",
+        f64::from(agy::HOLD_DEADLINE_MS),
+    );
+    let mut gone = false;
+    let mut abandoned = || {
+        gone = gone || std::os::unix::process::parent_id() != parent_at_start;
+        gone
+    };
+    let line = agy::run_approval(
+        &crate::hook::HookEnv::from_process(),
+        &process_env,
+        &raw,
+        &plugin_root(),
+        &mut abandoned,
+        deadline,
+    );
+    print_and_exit(&line);
 }
 
 /// `antigravity-status <Event>` (`entries/antigravity-status.ts`): never outlives its hard cap, well

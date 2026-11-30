@@ -158,6 +158,12 @@ fn notify_defer_ms(env: &impl EnvLookup) -> f64 {
     }
 }
 
+/// `lowerOnlyMs`: a millisecond seam that can only LOWER a production budget (`min(envMs, fallback)`):
+/// `NOMO_APPROVE_HOLD_DEADLINE_MS`, `NOMO_APPROVE_ENTRY_CAP_MS` for the Devin/Antigravity approval holds.
+pub fn lower_only_ms(env: &impl EnvLookup, name: &str, fallback: f64) -> f64 {
+    env_ms(env, name, fallback).min(fallback)
+}
+
 /// A millisecond setting, or `fallback` when unset, blank, negative or not a number (`envMs`).
 fn env_ms(env: &impl EnvLookup, name: &str, fallback: f64) -> f64 {
     match env(name) {
