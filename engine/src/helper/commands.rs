@@ -899,7 +899,11 @@ mod tests {
             let env = HelperEnv {
                 trace: TraceFile::new(paths.session_trace()),
                 paths,
-                seams: Seams::from_env(&|_: &str| None),
+                // The real M7 services are off: no LAN socket on 0.0.0.0 and no bridge in a unit test, and
+                // nothing but the drain's own lines in the trace this test reads.
+                seams: Seams::from_env(&|k: &str| {
+                    (k == "NOMO_NO_SERVICES").then(|| "lan,bridge,activity,presence".to_owned())
+                }),
                 relay: RelayClient::new().unwrap(),
                 sweep_once: true,
             };

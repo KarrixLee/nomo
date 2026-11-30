@@ -21,8 +21,10 @@ use crate::base::config::{Config, PairingId};
 use crate::base::paths::StatePaths;
 use crate::base::procs::Pid;
 use crate::base::seams::{Seams, Service};
+use crate::lan::answers::AnswerStore;
 use crate::session::SessionId;
 use crate::session::record::Record;
+use crate::wire::relay::RelayClient;
 
 /// The most phone commands a LAN burst can queue before the loop drains them (`COMMAND_BUFFER_MAX`,
 /// the worker leg's bound too: `acceptLanCommand` drops a command that would exceed it).
@@ -30,12 +32,9 @@ pub const LAN_COMMAND_QUEUE_MAX: usize = 32;
 
 /// One authenticated LAN `op:"command"` (`LanCommand`): the outer nonce and the still-sealed inner blob.
 /// The loop stamps the id `lan:<nonce>` and drains it through the same eight gates as a worker command
-/// (`acceptLanCommand`). The inner blob is opened by the drain, never by the listener.
-#[derive(Debug)]
-pub struct LanCommand {
-    pub nonce: String,
-    pub blob: String,
-}
+/// (`acceptLanCommand`). The inner blob is opened by the drain, never by the listener. The listener's own
+/// type, so the channel needs no conversion.
+pub use crate::lan::ops::LanCommand;
 
 /// What a service may hand back to the loop. Created by [`Services::start`]; the receiving halves live
 /// in the run loop.
@@ -48,23 +47,10 @@ pub struct ServiceSinks {
 
 /// `CodexThreadWaitState`: whether the Codex app-server reports a thread blocked on user input. The
 /// Plan-picker nets ask this every sweep; `Unavailable` means "no bridge, do not decide from it".
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ThreadWaitState {
-    WaitingOnUserInput,
-    NotWaitingOnUserInput,
-    Unavailable,
-}
+pub use crate::codex_bridge::bridge::ThreadWaitState;
 
-/// `CodexTurnInterruptResult`: what `turn/interrupt` came back with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InterruptResult {
-    /// The app-server confirmed the turn aborted.
-    Sent,
-    /// No ready bridge (daemon down, bridge parked or stopping).
-    Unavailable,
-    /// Refused (stale turn id) or timed out.
-    Failed,
-}
+/// `CodexTurnInterruptResult`: what `turn/interrupt` came back with (`Sent` / `Unavailable` / `Failed`).
+pub use crate::codex_bridge::client::TurnInterruptResult as InterruptResult;
 
 /// The context terminal focus correlates a TUI with (`FocusContext`).
 #[derive(Debug)]
@@ -99,6 +85,8 @@ pub struct Services {
     presence: PresenceService,
     activity: ActivityService,
     focus: FocusService,
+    /// The services' shared HTTP client (`None` only if TLS set-up failed).
+    relay: Option<RelayClient>,
 }
 
 /// What every service may read at start-up.
@@ -118,12 +106,23 @@ impl Services {
     /// the courier, so the order matches `cc-watchdog.ts:4648-4710` exactly.
     pub fn start(env: ServiceEnv<'_>, sinks: ServiceSinks) -> Self {
         let off = |s: Service| env.seams.disabled.contains(&s);
+        // One HTTP client for every service (reqwest's pool inside; `Clone` shares it). If it cannot be
+        // built, the services that post stay off, as TypeScript's would with no `fetch`.
+        let relay = RelayClient::new().ok();
+        // The ONE answer store of this helper (`lanAnswerStore`): the listener writes it, the loopback
+        // `answer-poll` serves it, and the in-process Codex relay reads it.
+        // Its 120 s TTL is scaled by NOMO_TIME_SCALE, as `LAN_ANSWER_TTL_MS` is (test seam).
+        let answers = AnswerStore::new(
+            crate::lan::answers::scaled_ttl_ms(env.seams.time_scale),
+            crate::lan::answers::LAN_ANSWER_STORE_MAX,
+        );
         Services {
-            bridge: BridgeService::start(env, off(Service::Bridge)),
-            lan: LanService::start(env, off(Service::Lan), sinks),
-            presence: PresenceService,
+            bridge: BridgeService::start(env, off(Service::Bridge), relay.as_ref(), &answers),
+            lan: LanService::start(env, off(Service::Lan), sinks, relay.as_ref(), &answers),
+            presence: PresenceService::default(),
             activity: ActivityService,
-            focus: FocusService,
+            focus: FocusService::start(env),
+            relay,
         }
     }
 
@@ -132,7 +131,7 @@ impl Services {
     pub fn start_timers(&mut self, env: ServiceEnv<'_>) {
         let off = |s: Service| env.seams.disabled.contains(&s);
         self.activity = ActivityService::start(env, off(Service::Activity));
-        self.presence = PresenceService::start(env, off(Service::Presence));
+        self.presence = PresenceService::start(env, off(Service::Presence), self.relay.as_ref());
     }
 
     // ---- per-cycle calls, in loop order -------------------------------------------------------------
@@ -159,6 +158,12 @@ impl Services {
     /// 404/410 was for. Presence itself resets the gone streak on any tier answer.
     pub fn take_presence_gone(&mut self) -> Option<PairingId> {
         self.presence.take_gone()
+    }
+
+    /// Under `--sweep-once` only, before the gone-strike gate: wait until presence's check at start has
+    /// answered (or failed), so its gone answer is counted this one cycle. Returns at once afterwards.
+    pub async fn settle_presence(&mut self) {
+        self.presence.settle_first_check().await;
     }
 
     // ---- calls from inside the sweep and the command drain ------------------------------------------
@@ -191,7 +196,9 @@ impl Services {
 
     /// `lanHintPublisher.due(lanConfig)`: has the worker never seen this listener's hint (the sweep then
     /// sends the one-shot greet beat that carries it)?
-    pub fn lan_hint_due(&self, lan_config: Option<&Config>) -> bool {
+    ///
+    /// `&mut self` (changed in M7): asking may refresh the 5 s interface cache, as in TypeScript.
+    pub fn lan_hint_due(&mut self, lan_config: Option<&Config>) -> bool {
         self.lan.hint_due(lan_config)
     }
 
@@ -229,88 +236,168 @@ impl Services {
 // (activity). Today each is the no-op TypeScript runs when the service is disabled.
 // ================================================================================================
 
-/// OWNED BY M7: the LAN listener (`createLanListener`) and the sealed host-hint publisher
-/// (`createLanHintPublisher`). No-op: no socket, no hint, no answer store (as `NOMO_NO_SERVICES=lan`).
+/// OWNED BY M7: the LAN listener (`createLanListener`, `lan/listener.rs`) and the sealed host-hint publisher
+/// (`createLanHintPublisher`, `lan/hint.rs`). `None` = off (`NOMO_NO_SERVICES=lan`, or no HTTP client): no
+/// socket, no hint, no answer store.
 #[derive(Debug, Default)]
-struct LanService;
+struct LanService(Option<LanParts>);
 
-#[allow(
-    clippy::unused_self,
-    clippy::unused_async,
-    clippy::unused_async_trait_impl,
-    reason = "the documented no-op body; M7/M8 replace it (and drop this allow)"
-)]
+#[derive(Debug)]
+struct LanParts {
+    listener: crate::lan::listener::LanListener,
+    hint: crate::lan::hint::LanHint,
+    clock: crate::base::clock::Clock,
+}
+
 impl LanService {
-    fn start(_env: ServiceEnv<'_>, _disabled: bool, _sinks: ServiceSinks) -> Self {
-        LanService
+    fn start(
+        env: ServiceEnv<'_>,
+        disabled: bool,
+        sinks: ServiceSinks,
+        relay: Option<&RelayClient>,
+        answers: &AnswerStore,
+    ) -> Self {
+        use crate::lan::listener::{
+            LanListener, LanTrace, ListenerDeps, ListenerOptions, cc_sessions_dir,
+        };
+        let Some(relay) = relay.filter(|_| !disabled) else {
+            return LanService(None);
+        };
+        let home = crate::base::paths::process_env("HOME");
+        let listener = LanListener::start(
+            ListenerOptions::production(env.paths, env.seams, cc_sessions_dir(home.as_deref())),
+            ListenerDeps {
+                answers: answers.share(),
+                commands: sinks.lan_commands,
+                relay: relay.clone(),
+            },
+        );
+        let hint = crate::lan::hint::LanHint::new(
+            listener.address_watch(),
+            env.seams.time_scale,
+            LanTrace::new(env.paths.session_trace(), env.seams.clock),
+        );
+        LanService(Some(LanParts {
+            listener,
+            hint,
+            clock: env.seams.clock,
+        }))
     }
-    fn sync(&mut self, _config: Option<&Config>) {}
-    fn take_hint(&mut self, _lan_config: Option<&Config>) -> Option<String> {
-        None
+    fn sync(&mut self, config: Option<&Config>) {
+        if let Some(lan) = self.0.as_mut() {
+            lan.listener.sync(config);
+        }
     }
-    fn settle_hint(&mut self, _delivered: bool) {}
-    fn hint_due(&self, _lan_config: Option<&Config>) -> bool {
-        false
+    fn take_hint(&mut self, lan_config: Option<&Config>) -> Option<String> {
+        let lan = self.0.as_mut()?;
+        lan.hint.take(lan_config, lan.clock.now())
     }
-    fn store_answer(&mut self, _request_id: &str, _answer_blob: &str, _now_ms: i64) -> bool {
-        false
+    fn settle_hint(&mut self, delivered: bool) {
+        if let Some(lan) = self.0.as_mut() {
+            lan.hint.settle(delivered);
+        }
     }
-    fn stop(&mut self) {}
+    fn hint_due(&mut self, lan_config: Option<&Config>) -> bool {
+        self.0
+            .as_mut()
+            .is_some_and(|lan| lan.hint.due(lan_config, lan.clock.now()))
+    }
+    fn store_answer(&mut self, request_id: &str, answer_blob: &str, now_ms: i64) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|lan| lan.listener.store_answer(request_id, answer_blob, now_ms))
+    }
+    fn stop(&mut self) {
+        if let Some(lan) = self.0.as_mut() {
+            lan.listener.stop();
+        }
+    }
 }
 
-/// OWNED BY M7: the Codex remote-input bridge supervisor (`createBridgeSupervisor`). No-op: behaves as a
-/// machine with no Codex daemon minus the attempt to start one (as `NOMO_NO_SERVICES=bridge`, whose probe
-/// always answers "no socket"): while paired the daemon reads as DOWN (so Codex blobs carry
-/// `cxbridge:down`), while unpaired it does not; never waiting, never able to interrupt.
+/// OWNED BY M7: the Codex remote-input bridge supervisor (`createBridgeSupervisor`,
+/// `codex_bridge/supervisor.rs`). With `NOMO_NO_SERVICES=bridge` the supervisor still runs, with a probe
+/// that always says "no daemon" and no daemon start, exactly as TypeScript passes it (so `daemon_down`
+/// reads true while paired, there too). `None` only when no HTTP client could be built.
 #[derive(Debug, Default)]
-struct BridgeService {
-    down: bool,
-}
+struct BridgeService(Option<crate::codex_bridge::supervisor::BridgeSupervisor>);
 
-#[allow(
-    clippy::unused_self,
-    clippy::unused_async,
-    clippy::unused_async_trait_impl,
-    reason = "the documented no-op body; M7/M8 replace it (and drop this allow)"
-)]
 impl BridgeService {
-    fn start(_env: ServiceEnv<'_>, _disabled: bool) -> Self {
-        BridgeService::default()
+    fn start(
+        env: ServiceEnv<'_>,
+        disabled: bool,
+        relay: Option<&RelayClient>,
+        answers: &AnswerStore,
+    ) -> Self {
+        BridgeService(relay.map(|relay| {
+            crate::codex_bridge::supervisor::BridgeSupervisor::start(
+                env.paths,
+                env.seams,
+                disabled,
+                relay.clone(),
+                answers.share(),
+            )
+        }))
     }
     async fn sync(&mut self, config: Option<&Config>) {
-        // The supervisor's sync with a probe that never finds the socket: down while paired.
-        self.down = config.is_some();
+        if let Some(bridge) = self.0.as_mut() {
+            bridge.sync(config).await;
+        }
     }
     fn daemon_down(&self) -> bool {
-        self.down
+        self.0
+            .as_ref()
+            .is_some_and(crate::codex_bridge::supervisor::BridgeSupervisor::daemon_down)
     }
-    async fn thread_wait_state(&mut self, _thread_id: &SessionId) -> ThreadWaitState {
-        ThreadWaitState::Unavailable
+    async fn thread_wait_state(&mut self, thread_id: &SessionId) -> ThreadWaitState {
+        match self.0.as_mut() {
+            Some(bridge) => bridge.thread_wait_state(thread_id).await,
+            None => ThreadWaitState::Unavailable,
+        }
     }
-    async fn interrupt_turn(&mut self, _thread_id: &SessionId, _turn_id: &str) -> InterruptResult {
-        InterruptResult::Unavailable
+    async fn interrupt_turn(&mut self, thread_id: &SessionId, turn_id: &str) -> InterruptResult {
+        match self.0.as_mut() {
+            Some(bridge) => bridge.interrupt_turn(thread_id, turn_id).await,
+            None => InterruptResult::Unavailable,
+        }
     }
-    fn shutdown(&mut self) {}
+    fn shutdown(&mut self) {
+        if let Some(bridge) = self.0.as_mut() {
+            bridge.shutdown();
+        }
+    }
 }
 
-/// OWNED BY M7: the presence loop (`startPresenceLoop`). No-op: no ping, never gone.
+/// OWNED BY M7: the presence loop (`startPresenceLoop`, `presence.rs`). `None` = off (disabled, or no
+/// HTTP client): no ping, never gone.
 #[derive(Debug, Default)]
-struct PresenceService;
+struct PresenceService(Option<crate::presence::Presence>);
 
-#[allow(
-    clippy::unused_self,
-    clippy::unused_async,
-    clippy::unused_async_trait_impl,
-    reason = "the documented no-op body; M7/M8 replace it (and drop this allow)"
-)]
 impl PresenceService {
-    fn start(_env: ServiceEnv<'_>, _disabled: bool) -> Self {
-        PresenceService
+    fn start(env: ServiceEnv<'_>, disabled: bool, relay: Option<&RelayClient>) -> Self {
+        match relay {
+            Some(relay) if !disabled => PresenceService(Some(crate::presence::Presence::start(
+                env.paths,
+                env.seams,
+                relay.clone(),
+            ))),
+            _ => PresenceService(None),
+        }
     }
     fn take_gone(&mut self) -> Option<PairingId> {
-        None
+        self.0
+            .as_mut()
+            .and_then(crate::presence::Presence::take_gone)
     }
-    async fn stop(&mut self, _clear_presence: &dyn Fn() -> bool) {}
+    async fn settle_first_check(&mut self) {
+        if let Some(presence) = self.0.as_mut() {
+            presence.first_check_done().await;
+        }
+    }
+    async fn stop(&mut self, clear_presence: &dyn Fn() -> bool) {
+        if let Some(presence) = self.0.as_mut() {
+            presence.stop(clear_presence).await;
+        }
+    }
 }
 
 /// OWNED BY M8: the activity loop (`startActivityLoop`: scan now, then hourly, off the sweep path). No-op.
@@ -330,20 +417,42 @@ impl ActivityService {
     fn stop(&mut self) {}
 }
 
-/// OWNED BY M7: "Open on Mac" (`focusTerminalForPid`). No-op: unsupported.
-#[derive(Debug, Default)]
-struct FocusService;
+/// OWNED BY M7: "Open on Mac" (`focusTerminalForPid`, `focus.rs`). Blocking work (`osascript`, `herdr`,
+/// up to 4 s each) runs on the blocking pool, never on the loop's thread. Writes no trace line of its own
+/// (ledger row 917: production never wired `FocusDeps.trace`); the drain's `focus-terminal` line is the
+/// only output.
+#[derive(Debug)]
+struct FocusService {
+    host: crate::focus::SystemHost,
+}
 
-#[allow(
-    clippy::unused_self,
-    clippy::unused_async,
-    clippy::unused_async_trait_impl,
-    reason = "the documented no-op body; M7/M8 replace it (and drop this allow)"
-)]
 impl FocusService {
-    async fn focus(&mut self, _pid: Pid, _request: &FocusRequest<'_>) -> FocusResult {
-        FocusResult::Failed {
-            reason: "unsupported",
+    fn start(env: ServiceEnv<'_>) -> Self {
+        FocusService {
+            host: crate::focus::SystemHost::new(env.seams),
+        }
+    }
+
+    async fn focus(&mut self, pid: Pid, request: &FocusRequest<'_>) -> FocusResult {
+        use crate::focus::{FocusContext, FocusOutcome, focus_terminal};
+        let context = FocusContext::from_record(request.agent, request.session_id, request.record);
+        // The blocking task owns its copies (it may outlive this future only if the runtime shuts down).
+        let host = self.host.clone();
+        let outcome =
+            tokio::task::spawn_blocking(move || focus_terminal(pid, Some(&context), &host))
+                .await
+                // A focus task cannot panic (`panic = "abort"`); a cancelled one is TypeScript's outer catch.
+                .unwrap_or(FocusOutcome::Failed(
+                    crate::focus::FocusFailure::OsascriptFailed,
+                ));
+        match outcome {
+            FocusOutcome::Focused { via, reason } => FocusResult::Focused {
+                via: via.as_str(),
+                reason: reason.map(crate::focus::HerdrReason::as_str),
+            },
+            FocusOutcome::Failed(failure) => FocusResult::Failed {
+                reason: failure.as_str(),
+            },
         }
     }
 }

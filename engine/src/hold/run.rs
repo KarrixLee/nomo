@@ -332,7 +332,7 @@ fn fetch_error_name(e: &RelayError) -> &'static str {
 }
 
 /// `crypto.randomUUID()`: a v4 UUID, lowercase.
-fn random_uuid() -> Option<String> {
+pub(crate) fn random_uuid() -> Option<String> {
     let mut b = random_bytes::<16>().ok()?;
     let six = b.get_mut(6)?;
     *six = (*six & 0x0f) | 0x40;

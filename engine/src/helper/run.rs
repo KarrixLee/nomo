@@ -381,6 +381,12 @@ impl Lane {
             None => sweep::sweep_unpaired(env, state).await,
         };
         // 10. The presence answer is taken every cycle (`presenceGoneFor = null`), whatever the sweep did.
+        // `--sweep-once` has no next cycle to carry presence's first answer to: wait for it here (bounded by
+        // its 5 s timeout), so a one-shot run sees what TypeScript's slower iteration sees by the time it
+        // reaches this gate. The long-running helper never waits (a no-op after the first check).
+        if env.sweep_once {
+            services.settle_presence().await;
+        }
         let presence_gone = services.take_presence_gone();
         let gone_for = match (&result, pairing) {
             (sweep::SweepResult::Revoked, Some(pairing)) => Some(pairing),

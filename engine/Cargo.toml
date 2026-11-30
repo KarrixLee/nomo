@@ -40,7 +40,8 @@ hmac = { version = "=0.13.0", default-features = false }
 sha2 = { version = "=0.11.2", default-features = false }
 # SHA-1 only for names, never for security (plan 3.4 lists it): the courier's session lock file is
 # `outbox-locks/<sha1(sessionId) hex, first 24>.lock`, a name a TypeScript courier must find during a
-# mixed-version hand-over (M6), and later the activity ids (M8). RustCrypto on the same `digest` 0.11,
+# mixed-version hand-over (M6), the Codex app-server WebSocket accept key `base64(sha1(key + GUID))`
+# (RFC 6455, M7; the framing itself is ours, codex_bridge/transport.rs), and later the activity ids (M8). RustCrypto on the same `digest` 0.11,
 # `cpufeatures` and `cfg-if` sha2 already links: it adds this one crate.
 sha1 = { version = "=0.11.0", default-features = false }
 pbkdf2 = { version = "=0.13.0", default-features = false, features = ["hmac"] }
@@ -71,7 +72,22 @@ bytes = { version = "1", default-features = false, features = ["std"] }
 # hold must catch SIGTERM/SIGINT/SIGHUP to withdraw its phone card before it exits (NOM-234), and a
 # signal wakes every wait at once (D18). `signal` adds `signal-hook-registry` (tokio's own, the one
 # vetted way to install a handler without `unsafe` in our code); `sync` (Notify) adds no crate.
-tokio = { version = "1", default-features = false, features = ["rt", "time", "signal", "sync"] }
+tokio = { version = "1", default-features = false, features = ["rt", "time", "signal", "sync", "net", "process", "io-util", "macros"] }
+# M7 (helper services, plan 3.3/3.4): `net` for the LAN listener's TCP socket and the Codex daemon-socket
+# probe (a bounded unix connect), `process` + `io-util` for the `codex app-server proxy` child whose
+# stdio carries the WebSocket, `macros` for `select!` in the services' single-task loops (each service
+# owns its state in one task and talks to the run loop over channels, RUST-STYLE 1). No new crate.
+# The LAN listener (plan 3.4): one route, `POST /v1/lan`, plain HTTP/1.1. hyper does the request parsing
+# (a hand-written HTTP parser facing the network is exactly what RUST-STYLE 6 rules out); `server` + `http1`
+# only. hyper-util gives the tokio IO/timer adapters (header-read timeout), http-body-util the size-capped
+# body read (`Limited`, 65 536 bytes). All three are already in the tree under reqwest; no new crate.
+hyper = { version = "1", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio", "server", "http1"] }
+http-body-util = { version = "0.1", default-features = false }
+# The LAN host hint lists this computer's interface addresses (`os.networkInterfaces()` today):
+# `getifaddrs(3)` needs `unsafe`, which the engine allows nowhere but base/procs/macos_argv.rs. A small,
+# widely used wrapper (libc only on unix).
+if-addrs = { version = "0.13", default-features = false }
 # WHATWG URL parsing for one card field (M4): a WebFetch summary is `new URL(url).host`, which lowercases,
 # punycodes and drops a default port. Already in the tree under reqwest; named directly, it adds no crate.
 url = { version = "2", default-features = false, features = ["std"] }
@@ -82,7 +98,7 @@ url = { version = "2", default-features = false, features = ["std"] }
 # FEATURE CHOICE (measured, see the M6 courier report): FSEvents on macOS (`macos_fsevent`), the
 # backend Node's `fs.watch` uses for a folder: no file descriptor per frame file (the kqueue backend
 # opens every new file in the folder, a FIFO planted there included) and no events for our own reads.
-# Linux gets inotify (no feature: always on there). Adds notify, notify-types, walkdir/same-file, log is
+# Linux gets inotify (no feature: always on there). M7's LAN frame store watches `sessions/` the same way. Adds notify, notify-types, walkdir/same-file, log is
 # already in the tree; on macOS objc2-core-foundation/-services (Apple's C API, bindings only).
 notify = { version = "=8.2.2", default-features = false, features = ["macos_fsevent"] }
 
