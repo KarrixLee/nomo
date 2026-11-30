@@ -13,6 +13,7 @@ pub mod plan_picker;
 pub mod provisional;
 pub mod reseal;
 pub mod retire;
+pub mod snapshot;
 pub mod title_repair;
 
 use serde::Serialize;

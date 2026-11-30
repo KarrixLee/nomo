@@ -38,6 +38,12 @@ aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "a
 hkdf = { version = "=0.13.0", default-features = false }
 hmac = { version = "=0.13.0", default-features = false }
 sha2 = { version = "=0.11.2", default-features = false }
+# SHA-1 only for names, never for security (plan 3.4 lists it): the courier's session lock file is
+# `outbox-locks/<sha1(sessionId) hex, first 24>.lock`, a name a TypeScript courier must find during a
+# mixed-version hand-over (M6), the Codex app-server WebSocket accept key `base64(sha1(key + GUID))`
+# (RFC 6455, M7; the framing itself is ours, codex_bridge/transport.rs), and later the activity ids (M8). RustCrypto on the same `digest` 0.11,
+# `cpufeatures` and `cfg-if` sha2 already links: it adds this one crate.
+sha1 = { version = "=0.11.0", default-features = false }
 pbkdf2 = { version = "=0.13.0", default-features = false, features = ["hmac"] }
 p256 = { version = "=0.14.0", default-features = false, features = ["ecdh", "pkcs8", "alloc"] }
 # OS randomness for IVs, pairing secrets and key generation, as `crypto.getRandomValues` today. The 0.2
@@ -78,22 +84,23 @@ tokio = { version = "1", default-features = false, features = ["rt", "time", "si
 hyper = { version = "1", default-features = false, features = ["server", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio", "server", "http1"] }
 http-body-util = { version = "0.1", default-features = false }
-# The WebSocket accept key of the Codex app-server handshake (`base64(sha1(key + GUID))`, RFC 6455), and
-# nothing else. RustCrypto, same digest line as sha2, pinned exactly like the other crypto crates. The
-# framing itself is ours (codex_bridge/transport.rs, ~200 lines, fuzzed): today's transport is a
-# hand-written client with exact caps and exact error texts the supervisor matches, which tungstenite
-# would not reproduce byte for byte (plan 3.4 named tungstenite; changed in M7, see the M7 report).
-sha1 = { version = "=0.11.0", default-features = false }
 # The LAN host hint lists this computer's interface addresses (`os.networkInterfaces()` today):
 # `getifaddrs(3)` needs `unsafe`, which the engine allows nowhere but base/procs/macos_argv.rs. A small,
 # widely used wrapper (libc only on unix).
 if-addrs = { version = "0.13", default-features = false }
-# The LAN frame store's feed (`fs.watch` on `sessions/` today, plan 3.4): FSEvents on macOS, inotify on
-# Linux. The 5 s sweep's reconcile stays the safety net, as today.
-notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
 # WHATWG URL parsing for one card field (M4): a WebFetch summary is `new URL(url).host`, which lowercases,
 # punycodes and drops a default port. Already in the tree under reqwest; named directly, it adds no crate.
 url = { version = "2", default-features = false, features = ["std"] }
+# The courier's watch on `outbox/` (plan 3.4, M6), what `fs.watch` does today: a hook's frame starts
+# uploading within tens of milliseconds instead of at the next 5 s sweep (hook-outbox-design.md 2.4;
+# the sweep's scan stays the safety net). A rustix watcher was the alternative: inotify is safe there,
+# but kqueue's `kevent` is `unsafe`, and the engine allows none outside base/procs/macos_argv.rs.
+# FEATURE CHOICE (measured, see the M6 courier report): FSEvents on macOS (`macos_fsevent`), the
+# backend Node's `fs.watch` uses for a folder: no file descriptor per frame file (the kqueue backend
+# opens every new file in the folder, a FIFO planted there included) and no events for our own reads.
+# Linux gets inotify (no feature: always on there). M7's LAN frame store watches `sessions/` the same way. Adds notify, notify-types, walkdir/same-file, log is
+# already in the tree; on macOS objc2-core-foundation/-services (Apple's C API, bindings only).
+notify = { version = "=8.2.2", default-features = false, features = ["macos_fsevent"] }
 
 # Constants for opening state files safely (`O_NOFOLLOW`, `O_NONBLOCK`; base/fsx.rs) on every target, and on
 # macOS the one FFI call `sysctl(KERN_PROCARGS2)` in base/procs/macos_argv.rs: the engine's only `unsafe`

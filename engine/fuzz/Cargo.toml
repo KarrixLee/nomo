@@ -151,3 +151,10 @@ path = "fuzz_targets/codex_jsonrpc.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "helper_commands"
+path = "fuzz_targets/helper_commands.rs"
+test = false
+doc = false
+bench = false
