@@ -525,6 +525,16 @@ export class Sandbox {
     }
   }
 
+  /** Wait until the helper's LAN listener answers a sealed ping with 200. `lan.json` alone is not enough:
+   *  the listener writes it when it binds, but learns the pairing key only on the helper's first sweep
+   *  (after the courier scan and the Codex bridge sync), and until then answers every request 400. Use it
+   *  before a case's first LAN request whose success the case asserts. The ping is one extra
+   *  authenticated request (its own nonce, a `lan` trace line). */
+  async lanReady(o: { timeoutMs?: number } = {}): Promise<void> {
+    await this.waitFor(async () => this.file("lan.json").exists && (await this.phone.lan("ping").catch(() => undefined))?.status === 200,
+      { what: "the LAN listener to answer a ping (lan.json written and the pairing key loaded)", timeoutMs: o.timeoutMs });
+  }
+
   // ── debugging ────────────────────────────────────────────────────────────────────────────────
   /** Everything a failing case needs to be read without re-running it. */
   async report(): Promise<string> {
