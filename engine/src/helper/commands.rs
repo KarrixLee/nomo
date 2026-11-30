@@ -642,7 +642,7 @@ async fn focus_terminal(
     if !locate::has_locator(agent) {
         return Line::agent(agent, Outcome::Unsupported);
     }
-    let located = locate::locate_tui_pid(agent, id, record, &cx.env.seams).await;
+    let located = locate::locate_tui_pid(agent, id, record, &cx.env.seams);
     let noted = located.reason.map(LocateReason::as_str);
     let Some(pid) = located.pid else {
         let outcome = if located.reason == Some(LocateReason::Ambiguous) {
