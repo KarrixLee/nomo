@@ -19,8 +19,9 @@ use super::{Agent, Event, Roots};
 use crate::base::json::{LenientStr, from_object_text, js_number_text};
 use crate::base::jsstr::js_exact_integer;
 
-/// Read size of one chunk of a transcript.
-const CHUNK: usize = 2 * 1024 * 1024;
+/// Read size of one chunk of a transcript (TypeScript read 2 MiB at a time; the size changes nothing
+/// but memory).
+const CHUNK: usize = 256 * 1024;
 /// A long first backfill saves its progress this often, so a helper exit mid-way keeps it.
 pub const SAVE_EVERY_BYTES: u64 = 256 * 1024 * 1024;
 /// D53: one line longer than this cannot be a real event and is skipped unread (TypeScript held it in
@@ -178,6 +179,8 @@ pub fn serialize_cursor(cursor: &Cursor) -> String {
 /// not seen is dropped at the end), and the checkpoint every [`SAVE_EVERY_BYTES`].
 pub struct Scan<'s> {
     pub state: &'s mut State,
+    /// Reused by every file this scan reads.
+    pub bufs: Buffers,
     seen: HashSet<String>,
     since_save: u64,
     checkpoint: &'s mut dyn FnMut(&State, &Cursor),
@@ -195,6 +198,7 @@ impl<'s> Scan<'s> {
     pub fn new(state: &'s mut State, checkpoint: &'s mut dyn FnMut(&State, &Cursor)) -> Self {
         Scan {
             state,
+            bufs: Buffers::default(),
             seen: HashSet::new(),
             since_save: 0,
             checkpoint,
@@ -255,6 +259,42 @@ pub fn scan_all(
 
 // ── reading one file ────────────────────────────────────────────────────────────────────────────
 
+/// The buffers one scan reuses for every file it reads: the read chunk, a line that spans chunks, and the
+/// zstd decoder with its window. Allocated once per scan instead of once per file, because the allocator
+/// keeps each freed large block for a while, and a scan of a few thousand files otherwise left tens of MB
+/// of freed buffers counted in the helper's footprint (NOM-224).
+pub struct Buffers {
+    chunk: Vec<u8>,
+    line: Vec<u8>,
+    zstd: ruzstd::decoding::FrameDecoder,
+}
+
+impl Default for Buffers {
+    fn default() -> Self {
+        Buffers {
+            chunk: Vec::new(),
+            line: Vec::new(),
+            zstd: ruzstd::decoding::FrameDecoder::new(),
+        }
+    }
+}
+
+impl std::fmt::Debug for Buffers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Buffers")
+            .field("chunk", &self.chunk.capacity())
+            .field("line", &self.line.capacity())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Lines' share of [`Buffers`].
+#[derive(Debug, Default)]
+pub struct LineBuffers {
+    chunk: Vec<u8>,
+    line: Vec<u8>,
+}
+
 #[expect(
     clippy::cast_precision_loss,
     reason = "deliberate: sizes and inodes are JavaScript numbers in the cursor file, rounded the same way"
@@ -278,6 +318,7 @@ fn js_num(n: u64) -> f64 {
 pub fn scan_file(
     path: &str,
     cursor: &mut Cursor,
+    bufs: &mut Buffers,
     on_line: &mut dyn FnMut(&str, &mut CursorEntry),
 ) -> io::Result<u64> {
     let meta = std::fs::metadata(path)?;
@@ -302,12 +343,22 @@ pub fn scan_file(
         // Decoded once to check it (a corrupt or truncated file feeds nothing, as a whole-file decompress
         // that throws fed nothing), then again to feed it: never the whole text in memory.
         let mut file = open_regular_follow(path)?;
-        for_each_line(zstd_reader(&mut file), true, &mut |_| {})?;
-        file.seek(SeekFrom::Start(0))?;
+        let Buffers { chunk, line, zstd } = bufs;
+        let mut lines = LineBuffers {
+            chunk: std::mem::take(chunk),
+            line: std::mem::take(line),
+        };
+        let checked = for_each_line(zstd_reader(&mut file, zstd), true, &mut lines, &mut |_| {})
+            .and_then(|_| file.seek(SeekFrom::Start(0)));
+        let fed = checked.and_then(|_| {
+            let entry = entry_for(cursor, path, fresh.as_mut());
+            entry.offset = 0.0;
+            let mut fed = |text: &str| on_line(text, &mut *entry);
+            for_each_line(zstd_reader(&mut file, zstd), true, &mut lines, &mut fed)
+        });
+        (*chunk, *line) = (lines.chunk, lines.line);
+        fed?;
         let entry = entry_for(cursor, path, fresh.as_mut());
-        entry.offset = 0.0;
-        let mut fed = |line: &str| on_line(line, &mut *entry);
-        for_each_line(zstd_reader(&mut file), true, &mut fed)?;
         entry.offset = size;
         commit(cursor, path, fresh);
         return Ok(meta.len());
@@ -324,7 +375,18 @@ pub fn scan_file(
     file.seek(SeekFrom::Start(start_bytes))?;
     let entry = entry_for(cursor, path, fresh.as_mut());
     let mut fed = |line: &str| on_line(line, &mut *entry);
-    let consumed = for_each_line(file.take(meta.len() - start_bytes), false, &mut fed)?;
+    let mut lines = LineBuffers {
+        chunk: std::mem::take(&mut bufs.chunk),
+        line: std::mem::take(&mut bufs.line),
+    };
+    let read = for_each_line(
+        file.take(meta.len() - start_bytes),
+        false,
+        &mut lines,
+        &mut fed,
+    );
+    (bufs.chunk, bufs.line) = (lines.chunk, lines.line);
+    let consumed = read?;
     entry.offset = js_num(start_bytes + consumed);
     commit(cursor, path, fresh);
     Ok(meta
@@ -376,21 +438,32 @@ fn open_regular_follow(path: &str) -> io::Result<File> {
 /// # Errors
 ///
 /// The reader's I/O error.
-pub fn for_each_line(src: impl Read, tail: bool, on_line: &mut dyn FnMut(&str)) -> io::Result<u64> {
-    let mut reader = BufReader::with_capacity(CHUNK, src);
-    let mut line: Vec<u8> = Vec::new();
+pub fn for_each_line(
+    mut src: impl Read,
+    tail: bool,
+    bufs: &mut LineBuffers,
+    on_line: &mut dyn FnMut(&str),
+) -> io::Result<u64> {
+    let LineBuffers { chunk, line } = bufs;
+    chunk.resize(CHUNK, 0);
+    line.clear();
     let mut consumed = 0u64;
     let mut pending = 0u64; // bytes of the current partial line, kept or skipped
     let mut skipping = false;
     loop {
-        let buf = reader.fill_buf()?;
-        if buf.is_empty() {
+        let n = match src.read(chunk) {
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if n == 0 {
             if tail && !skipping && !line.is_empty() {
-                on_line(&String::from_utf8_lossy(&line));
+                on_line(&String::from_utf8_lossy(line));
             }
+            line.clear();
             return Ok(consumed);
         }
-        let len = buf.len();
+        let buf = chunk.get(..n).unwrap_or_default();
         let mut at = 0;
         while let Some(nl) = buf
             .get(at..)
@@ -402,7 +475,7 @@ pub fn for_each_line(src: impl Read, tail: bool, on_line: &mut dyn FnMut(&str)) 
                     part
                 } else {
                     line.extend_from_slice(part);
-                    &line
+                    line
                 };
                 if !whole.is_empty() && whole.len() <= MAX_LINE_BYTES {
                     on_line(&String::from_utf8_lossy(whole));
@@ -419,12 +492,12 @@ pub fn for_each_line(src: impl Read, tail: bool, on_line: &mut dyn FnMut(&str)) 
         if !skipping {
             if line.len() + rest.len() > MAX_LINE_BYTES {
                 skipping = true;
-                line = Vec::new();
+                line.clear();
+                line.shrink_to(CHUNK);
             } else {
                 line.extend_from_slice(rest);
             }
         }
-        reader.consume(len);
     }
 }
 
@@ -432,30 +505,34 @@ pub fn for_each_line(src: impl Read, tail: bool, on_line: &mut dyn FnMut(&str)) 
 
 /// Every frame of a zstd stream, decoded as it is read (Node's `zstdDecompressSync` semantics: frames in
 /// sequence, skippable frames skipped, a content checksum verified, the 128 MiB default window limit).
-pub fn zstd_reader<R: Read>(src: R) -> ZstdReader<R> {
+/// `dec` is reused frame to frame and file to file: its window buffer is allocated once.
+pub fn zstd_reader<R: Read>(src: R, dec: &mut ruzstd::decoding::FrameDecoder) -> ZstdReader<'_, R> {
     ZstdReader {
         src: BufReader::with_capacity(64 * 1024, src),
-        frame: None,
+        dec,
+        in_frame: false,
     }
 }
 
-pub struct ZstdReader<R: Read> {
+pub struct ZstdReader<'d, R: Read> {
     src: BufReader<R>,
-    frame: Option<ruzstd::decoding::FrameDecoder>,
+    dec: &'d mut ruzstd::decoding::FrameDecoder,
+    in_frame: bool,
 }
 
-impl<R: Read> std::fmt::Debug for ZstdReader<R> {
+impl<R: Read> std::fmt::Debug for ZstdReader<'_, R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("ZstdReader")
     }
 }
 
-impl<R: Read> Read for ZstdReader<R> {
+impl<R: Read> Read for ZstdReader<'_, R> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        use ruzstd::decoding::BlockDecodingStrategy;
         use ruzstd::decoding::errors::{FrameDecoderError, ReadFrameHeaderError};
-        use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
         loop {
-            if let Some(dec) = self.frame.as_mut() {
+            if self.in_frame {
+                let dec = &mut *self.dec;
                 while dec.can_collect() == 0 && !dec.is_finished() {
                     dec.decode_blocks(&mut self.src, BlockDecodingStrategy::UptoBlocks(1))
                         .map_err(io::Error::other)?;
@@ -470,14 +547,13 @@ impl<R: Read> Read for ZstdReader<R> {
                 {
                     return Err(io::Error::other("zstd checksum mismatch"));
                 }
-                self.frame = None;
+                self.in_frame = false;
             }
             if self.src.fill_buf()?.is_empty() {
                 return Ok(0);
             }
-            let mut dec = FrameDecoder::new();
-            match dec.init(&mut self.src) {
-                Ok(()) => self.frame = Some(dec),
+            match self.dec.init(&mut self.src) {
+                Ok(()) => self.in_frame = true,
                 Err(FrameDecoderError::ReadFrameHeaderError(ReadFrameHeaderError::SkipFrame {
                     length,
                     ..
@@ -562,7 +638,10 @@ mod tests {
 
     fn lines(text: &[u8]) -> (Vec<String>, u64) {
         let mut got = Vec::new();
-        let n = for_each_line(text, false, &mut |l| got.push(l.to_owned())).unwrap();
+        let n = for_each_line(text, false, &mut LineBuffers::default(), &mut |l| {
+            got.push(l.to_owned());
+        })
+        .unwrap();
         (got, n)
     }
 
@@ -640,15 +719,25 @@ mod tests {
         let path = dir.path().join("s.jsonl").to_string_lossy().into_owned();
         let mut cursor = Cursor::new();
         let mut seen = Vec::new();
+        let mut bufs = Buffers::default();
         std::fs::write(&path, "a\nb").unwrap();
-        let n = scan_file(&path, &mut cursor, &mut |l, _| seen.push(l.to_owned())).unwrap();
+        let n = scan_file(&path, &mut cursor, &mut bufs, &mut |l, _| {
+            seen.push(l.to_owned());
+        })
+        .unwrap();
         assert_eq!((n, cursor[&path].offset), (3, 2.0));
         std::fs::write(&path, "a\nbc\n").unwrap(); // same inode, grew
-        scan_file(&path, &mut cursor, &mut |l, _| seen.push(l.to_owned())).unwrap();
+        scan_file(&path, &mut cursor, &mut bufs, &mut |l, _| {
+            seen.push(l.to_owned());
+        })
+        .unwrap();
         assert_eq!(seen, ["a", "bc"]);
         std::fs::remove_file(&path).unwrap();
         std::fs::write(&path, "z\n").unwrap();
-        scan_file(&path, &mut cursor, &mut |l, _| seen.push(l.to_owned())).unwrap();
+        scan_file(&path, &mut cursor, &mut bufs, &mut |l, _| {
+            seen.push(l.to_owned());
+        })
+        .unwrap();
         assert_eq!(seen.last().map(String::as_str), Some("z"));
         assert_eq!(cursor[&path].offset, 2.0);
     }

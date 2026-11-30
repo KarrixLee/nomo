@@ -911,6 +911,7 @@ fn parse_keys(text: &str) -> Option<IndexSet<Key>> {
                             set.insert(Key::from_text(s));
                         }
                     }
+                    set.shrink_to_fit(); // no growth slack kept for the life of the state
                     Ok(Keys(set))
                 }
             }

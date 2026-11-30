@@ -12,7 +12,7 @@ use std::io::Read;
 use serde::Deserialize;
 
 use super::js::{JsObj, JsPrim, num};
-use super::scan::{Cursor, Scan, for_each_line, list_files, scan_file, zstd_reader};
+use super::scan::{Cursor, LineBuffers, Scan, for_each_line, list_files, scan_file, zstd_reader};
 use super::sqlite::{ScanDb, SqlValue};
 use super::state::{h12, push_json_str};
 use super::{Agent, Event, Kind, Tokens};
@@ -304,7 +304,11 @@ pub fn parse_codex_line<'a, 'k>(
 )]
 /// `readForkKeys`: the token-key set of one rollout, STREAMED (never the whole file in memory, never more
 /// than `max_bytes` of decompressed text), or `None` when it cannot be read in full.
-pub fn read_fork_keys(path: &str, max_bytes: u64) -> Option<HashSet<String>> {
+pub fn read_fork_keys(
+    path: &str,
+    max_bytes: u64,
+    bufs: &mut ForkBuffers,
+) -> Option<HashSet<String>> {
     #[derive(Deserialize)]
     struct ForkLine<'a> {
         #[serde(borrow, default)]
@@ -347,13 +351,15 @@ pub fn read_fork_keys(path: &str, max_bytes: u64) -> Option<HashSet<String>> {
             keys.insert(token_key(p.info.get()));
         }
     };
+    let ForkBuffers { lines, zstd } = bufs;
     let read = if path.ends_with(".zst") {
         for_each_line(
             Capped {
-                inner: zstd_reader(file),
+                inner: zstd_reader(file, zstd),
                 left: max_bytes,
             },
             true,
+            lines,
             &mut take,
         )
     } else {
@@ -363,10 +369,25 @@ pub fn read_fork_keys(path: &str, max_bytes: u64) -> Option<HashSet<String>> {
                 left: max_bytes,
             },
             true,
+            lines,
             &mut take,
         )
     };
     read.ok().map(|_| keys)
+}
+
+/// The buffers fork-parent reads reuse: their own, because a parent is read while the fork's own file is
+/// mid-read with the scan's.
+#[derive(Default)]
+pub struct ForkBuffers {
+    lines: LineBuffers,
+    zstd: ruzstd::decoding::FrameDecoder,
+}
+
+impl std::fmt::Debug for ForkBuffers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ForkBuffers")
+    }
 }
 
 /// `UUID_RE`: the thread id at the end of a rollout's name (`…<uuid>.jsonl` or `…<uuid>.jsonl.zst`).
@@ -410,11 +431,14 @@ pub fn read_codex(home: &str, cursor: &mut Cursor, scan: &mut Scan<'_>, since_ms
     // Parent key sets, read only when a fork is met (rare) and once per scan, streamed. A fork names its
     // parent on its first line (session_meta), and a mid-file resume already knows it from the cursor.
     let mut parents: HashMap<String, Option<HashSet<String>>> = HashMap::new();
-    let load_parent = |parents: &mut HashMap<String, Option<HashSet<String>>>, id: &str| {
+    let mut fork_bufs = ForkBuffers::default();
+    let load_parent = |parents: &mut HashMap<String, Option<HashSet<String>>>,
+                       bufs: &mut ForkBuffers,
+                       id: &str| {
         if !parents.contains_key(id) {
             let keys = by_id
                 .get(id)
-                .and_then(|f| read_fork_keys(f, FORK_PARENT_MAX_BYTES));
+                .and_then(|f| read_fork_keys(f, FORK_PARENT_MAX_BYTES, bufs));
             parents.insert(id.to_owned(), keys);
         }
     };
@@ -426,28 +450,29 @@ pub fn read_codex(home: &str, cursor: &mut Cursor, scan: &mut Scan<'_>, since_ms
             .and_then(|cx| cx.fork.as_deref())
         {
             let known = known.to_owned();
-            load_parent(&mut parents, &known);
+            load_parent(&mut parents, &mut fork_bufs, &known);
         }
         // D4: a thread already counted as `cx:th:<id>` (a TypeScript backfill made while its rollout was
         // unreadable) keeps that row; its rollout's token events would count it twice.
         let backfilled = scan
             .state
             .hot_holds(Agent::Codex, &h12(&format!("cx:th:{sid}")));
-        let read = scan_file(f, cursor, &mut |line, e| {
+        let state = &mut *scan.state;
+        let read = scan_file(f, cursor, &mut scan.bufs, &mut |line, e| {
             let cx = e.cx.get_or_insert_with(|| CodexFileState::new(sid));
             {
                 let lookup = |id: &str| parents.get(id).and_then(Option::as_ref);
                 if let Some(ev) = parse_codex_line(line, cx, &lookup)
                     && !(backfilled && ev.kind == Kind::Assistant)
                 {
-                    scan.sink(&ev);
+                    state.add_event(&ev);
                 }
             }
             if let Some(fork) = cx.fork.as_deref()
                 && !parents.contains_key(fork)
             {
                 let fork = fork.to_owned();
-                load_parent(&mut parents, &fork);
+                load_parent(&mut parents, &mut fork_bufs, &fork);
             }
         });
         if let Ok(n) = read {

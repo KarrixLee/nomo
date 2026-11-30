@@ -314,9 +314,10 @@ pub fn read_claude(roots: &[String], cursor: &mut Cursor, scan: &mut Scan<'_>) {
             if !real.insert(rp) {
                 continue;
             }
-            let scanned = scan_file(&f, cursor, &mut |line, _| {
+            let state = &mut *scan.state;
+            let scanned = scan_file(&f, cursor, &mut scan.bufs, &mut |line, _| {
                 if let Some(ev) = parse_claude_line(line) {
-                    scan.sink(&ev);
+                    state.add_event(&ev);
                 }
             });
             if let Ok(n) = scanned {
