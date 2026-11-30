@@ -1,0 +1,404 @@
+{
+  "family": "ledger-status-cmd",
+  "source": "src/entries/status-cmd.ts (parseCodexPluginState, parseLanTrace, hooksAppearStale, runtimeFloorWarning, humanAge, plainAge)",
+  "note": "runtimeFloorWarning null = no warning. parseLanTrace omits absent optional fields (op/why).",
+  "rows": [
+    {
+      "name": "parseCodexPluginState empty config",
+      "input": {
+        "toml": ""
+      },
+      "expected": {
+        "installed": false,
+        "enabled": true,
+        "trusted": 0,
+        "ccTrusted": 0
+      }
+    },
+    {
+      "name": "parseCodexPluginState unrelated section",
+      "input": {
+        "toml": "[other.section]\nkey = 1\n"
+      },
+      "expected": {
+        "installed": false,
+        "enabled": true,
+        "trusted": 0,
+        "ccTrusted": 0
+      }
+    },
+    {
+      "name": "parseCodexPluginState nomo section without enabled key",
+      "input": {
+        "toml": "[plugins.\"nomo@nomo\"]\n"
+      },
+      "expected": {
+        "installed": true,
+        "enabled": true,
+        "trusted": 0,
+        "ccTrusted": 0
+      }
+    },
+    {
+      "name": "parseCodexPluginState enabled = false in the nomo section, a later section's enabled ignored",
+      "input": {
+        "toml": "[plugins.\"nomo@nomo\"]\nenabled = false\n\n[plugins.\"other@x\"]\nenabled = true\n"
+      },
+      "expected": {
+        "installed": true,
+        "enabled": false,
+        "trusted": 0,
+        "ccTrusted": 0
+      }
+    },
+    {
+      "name": "parseCodexPluginState nomo-cc trust sections count as ccTrusted",
+      "input": {
+        "toml": "[plugins.\"nomo@nomo\"]\n\n[hooks.state.\"nomo@nomo:hooks/codex-hooks.json#0\"]\ntrusted_hash = \"a\"\n\n[hooks.state.\"nomo-cc@nomo:hooks/hooks.json#0\"]\ntrusted_hash = \"c0\"\n\n[hooks.state.\"nomo-cc@nomo:hooks/hooks.json#1\"]\ntrusted_hash = \"c1\"\n\n[hooks.state.\"nomo-cc@nomo:hooks/hooks.json#2\"]\ntrusted_hash = \"c2\"\n"
+      },
+      "expected": {
+        "installed": true,
+        "enabled": true,
+        "trusted": 1,
+        "ccTrusted": 3
+      }
+    },
+    {
+      "name": "parseCodexPluginState an unrelated plugin's enabled = false does not flip nomo",
+      "input": {
+        "toml": "[plugins.\"other@x\"]\nenabled = false\n\n[plugins.\"nomo@nomo\"]\n"
+      },
+      "expected": {
+        "installed": true,
+        "enabled": true,
+        "trusted": 0,
+        "ccTrusted": 0
+      }
+    },
+    {
+      "name": "parseLanTrace newest bound wins, torn and foreign lines skipped",
+      "input": {
+        "raw": "{ this is a torn line\n{\"ts\":999940000,\"pid\":1,\"event\":\"lan\",\"result\":\"bound\",\"port\":1111,\"lid\":\"aaaaaaaa-old\"}\n{\"ts\":999995000,\"pid\":1,\"event\":\"lan\",\"result\":\"bound\",\"port\":2222,\"lid\":\"bbbbbbbb-new\"}\n{\"ts\":999999000,\"pid\":1,\"event\":\"focus\",\"result\":\"ok\"}"
+      },
+      "expected": {
+        "bound": {
+          "ts": 999995000,
+          "port": 2222,
+          "lid": "bbbbbbbb-new"
+        }
+      }
+    },
+    {
+      "name": "parseLanTrace every result kind, newest of each",
+      "input": {
+        "raw": "{\"ts\":999910000,\"pid\":1,\"event\":\"lan\",\"result\":\"bound\",\"port\":5000,\"lid\":\"abcdefgh-1\"}\n{\"ts\":999960000,\"pid\":1,\"event\":\"lan\",\"result\":\"hint\",\"hosts\":2}\n{\"ts\":999970000,\"pid\":1,\"event\":\"lan\",\"result\":\"reject\",\"why\":\"bad key\"}\n{\"ts\":999980000,\"pid\":1,\"event\":\"lan\",\"result\":\"reject\"}\n{\"ts\":999990000,\"pid\":1,\"event\":\"lan\",\"result\":\"ok\",\"op\":\"ping\"}\n{\"ts\":999995000,\"pid\":1,\"event\":\"lan\",\"result\":\"bind-failed\",\"why\":\"EADDRINUSE\"}"
+      },
+      "expected": {
+        "bound": {
+          "ts": 999910000,
+          "port": 5000,
+          "lid": "abcdefgh-1"
+        },
+        "hint": {
+          "ts": 999960000,
+          "hosts": 2
+        },
+        "reject": {
+          "ts": 999980000
+        },
+        "served": {
+          "ts": 999990000,
+          "op": "ping"
+        },
+        "bindFailed": {
+          "ts": 999995000,
+          "why": "EADDRINUSE"
+        }
+      }
+    },
+    {
+      "name": "hooksAppearStale session mtime 0, no stamp",
+      "input": {
+        "now": 1000000000000,
+        "sessionMtime": 0,
+        "hookStamp": 0
+      },
+      "expected": false
+    },
+    {
+      "name": "hooksAppearStale session mtime 0, old stamp",
+      "input": {
+        "now": 1000000000000,
+        "sessionMtime": 0,
+        "hookStamp": 999913600000
+      },
+      "expected": false
+    },
+    {
+      "name": "hooksAppearStale stamp 9 min behind the newest session",
+      "input": {
+        "now": 1000000000000,
+        "sessionMtime": 999999880000,
+        "hookStamp": 999999340000
+      },
+      "expected": false
+    },
+    {
+      "name": "hooksAppearStale stamp exactly 10 min behind the newest session",
+      "input": {
+        "now": 1000000000000,
+        "sessionMtime": 999999880000,
+        "hookStamp": 999999280000
+      },
+      "expected": false
+    },
+    {
+      "name": "hooksAppearStale stamp 18 min behind the newest session",
+      "input": {
+        "now": 1000000000000,
+        "sessionMtime": 999999880000,
+        "hookStamp": 999998800000
+      },
+      "expected": true
+    },
+    {
+      "name": "hooksAppearStale activity 8 days old, no stamp",
+      "input": {
+        "now": 1000000000000,
+        "sessionMtime": 999308800000,
+        "hookStamp": 0
+      },
+      "expected": false
+    },
+    {
+      "name": "hooksAppearStale activity 8 days old, 30-day-old stamp",
+      "input": {
+        "now": 1000000000000,
+        "sessionMtime": 999308800000,
+        "hookStamp": 997408000000
+      },
+      "expected": false
+    },
+    {
+      "name": "runtimeFloorWarning bun 1.4.3",
+      "input": {
+        "name": "bun",
+        "version": "1.4.3"
+      },
+      "expected": {
+        "what": "bun 1.4.3 is affected by CVE-2026-111497 (brotli decompression)",
+        "fix": "upgrade to bun 1.4.4 or newer: bun upgrade"
+      }
+    },
+    {
+      "name": "runtimeFloorWarning bun 1.4.2",
+      "input": {
+        "name": "bun",
+        "version": "1.4.2"
+      },
+      "expected": {
+        "what": "bun 1.4.2 is affected by CVE-2026-111497 (brotli decompression)",
+        "fix": "upgrade to bun 1.4.4 or newer: bun upgrade"
+      }
+    },
+    {
+      "name": "runtimeFloorWarning bun 1.3.9",
+      "input": {
+        "name": "bun",
+        "version": "1.3.9"
+      },
+      "expected": {
+        "what": "bun 1.3.9 is affected by CVE-2026-111497 (brotli decompression)",
+        "fix": "upgrade to bun 1.4.4 or newer: bun upgrade"
+      }
+    },
+    {
+      "name": "runtimeFloorWarning bun 1.4.4",
+      "input": {
+        "name": "bun",
+        "version": "1.4.4"
+      },
+      "expected": null
+    },
+    {
+      "name": "runtimeFloorWarning bun 1.5.0",
+      "input": {
+        "name": "bun",
+        "version": "1.5.0"
+      },
+      "expected": null
+    },
+    {
+      "name": "runtimeFloorWarning node 22.23.3",
+      "input": {
+        "name": "node",
+        "version": "22.23.3"
+      },
+      "expected": {
+        "what": "node 22.23.3 is affected by CVE-2026-111497 (brotli decompression)",
+        "fix": "upgrade Node.js to 22.23.4 or newer"
+      }
+    },
+    {
+      "name": "runtimeFloorWarning node v22.23.3",
+      "input": {
+        "name": "node",
+        "version": "v22.23.3"
+      },
+      "expected": {
+        "what": "node v22.23.3 is affected by CVE-2026-111497 (brotli decompression)",
+        "fix": "upgrade Node.js to 22.23.4 or newer"
+      }
+    },
+    {
+      "name": "runtimeFloorWarning node 22.23.4",
+      "input": {
+        "name": "node",
+        "version": "22.23.4"
+      },
+      "expected": null
+    },
+    {
+      "name": "runtimeFloorWarning node 20.1.0",
+      "input": {
+        "name": "node",
+        "version": "20.1.0"
+      },
+      "expected": null
+    },
+    {
+      "name": "runtimeFloorWarning bun garbage",
+      "input": {
+        "name": "bun",
+        "version": "garbage"
+      },
+      "expected": null
+    },
+    {
+      "name": "humanAge 12000",
+      "input": {
+        "ms": 12000
+      },
+      "expected": "12s ago"
+    },
+    {
+      "name": "humanAge 59999",
+      "input": {
+        "ms": 59999
+      },
+      "expected": "59s ago"
+    },
+    {
+      "name": "humanAge 60000",
+      "input": {
+        "ms": 60000
+      },
+      "expected": "1m ago"
+    },
+    {
+      "name": "humanAge 300000",
+      "input": {
+        "ms": 300000
+      },
+      "expected": "5m ago"
+    },
+    {
+      "name": "humanAge 3599999",
+      "input": {
+        "ms": 3599999
+      },
+      "expected": "59m ago"
+    },
+    {
+      "name": "humanAge 10800000",
+      "input": {
+        "ms": 10800000
+      },
+      "expected": "3h ago"
+    },
+    {
+      "name": "humanAge 86399999",
+      "input": {
+        "ms": 86399999
+      },
+      "expected": "23h ago"
+    },
+    {
+      "name": "humanAge 172800000",
+      "input": {
+        "ms": 172800000
+      },
+      "expected": "2d ago"
+    },
+    {
+      "name": "humanAge -5",
+      "input": {
+        "ms": -5
+      },
+      "expected": "0s ago"
+    },
+    {
+      "name": "plainAge 0",
+      "input": {
+        "ms": 0
+      },
+      "expected": "just now"
+    },
+    {
+      "name": "plainAge 59000",
+      "input": {
+        "ms": 59000
+      },
+      "expected": "just now"
+    },
+    {
+      "name": "plainAge 60000",
+      "input": {
+        "ms": 60000
+      },
+      "expected": "1 min ago"
+    },
+    {
+      "name": "plainAge 120000",
+      "input": {
+        "ms": 120000
+      },
+      "expected": "2 min ago"
+    },
+    {
+      "name": "plainAge 3600000",
+      "input": {
+        "ms": 3600000
+      },
+      "expected": "1 hour ago"
+    },
+    {
+      "name": "plainAge 7200000",
+      "input": {
+        "ms": 7200000
+      },
+      "expected": "2 hours ago"
+    },
+    {
+      "name": "plainAge 86400000",
+      "input": {
+        "ms": 86400000
+      },
+      "expected": "1 day ago"
+    },
+    {
+      "name": "plainAge 259200000",
+      "input": {
+        "ms": 259200000
+      },
+      "expected": "3 days ago"
+    },
+    {
+      "name": "plainAge -5",
+      "input": {
+        "ms": -5
+      },
+      "expected": "just now"
+    }
+  ]
+}

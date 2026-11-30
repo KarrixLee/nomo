@@ -290,7 +290,7 @@ export async function loadCodexTurnPolicy(
   }
 }
 
-function codexPassThroughReason(
+export function codexPassThroughReason(
   policy: CodexTurnPolicy | null,
 ): "codex-auto-review" | "codex-full-access" | "codex-context-unknown" | undefined {
   // Returning control to Codex is fail-open for Nomo, NOT an approval: Codex's native reviewer/dialog
@@ -1600,7 +1600,7 @@ export function permissionFrame(
  *  which is exactly the "answer at your Mac" outcome, and silence cannot be converted into a deny on
  *  ANY path. Keeping the hold open instead would be worse still — the phone's decision record is
  *  terminal, so the hook would re-read the same unusable answer forever while the phone says "answered". */
-function emitDecision(
+export function emitDecision(
   agent: AgentKind,
   answer: { decision?: unknown; message?: unknown; answers?: unknown; mode?: unknown; other?: unknown; notes?: unknown },
   toolName: string,

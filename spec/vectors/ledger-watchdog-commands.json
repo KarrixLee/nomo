@@ -1,0 +1,144 @@
+{
+  "family": "ledger-watchdog-commands",
+  "source": "src/entries/cc-watchdog.ts extractCommands",
+  "note": "input.body is the parsed response body (any JSON value; the \"no body\" row stands for undefined and has no body key).",
+  "rows": [
+    {
+      "name": "extractCommands clear kind/sessionId fields are discarded",
+      "input": {
+        "body": {
+          "commands": [
+            {
+              "id": "c1",
+              "blob": "SEALED",
+              "kind": "focus-terminal",
+              "sessionId": "spoofed"
+            }
+          ]
+        }
+      },
+      "expected": [
+        {
+          "id": "c1",
+          "blob": "SEALED"
+        }
+      ]
+    },
+    {
+      "name": "extractCommands key absent → none",
+      "input": {
+        "body": {
+          "ok": true
+        }
+      },
+      "expected": []
+    },
+    {
+      "name": "extractCommands commands null → none",
+      "input": {
+        "body": {
+          "ok": true,
+          "commands": null
+        }
+      },
+      "expected": []
+    },
+    {
+      "name": "extractCommands commands a string → none",
+      "input": {
+        "body": {
+          "ok": true,
+          "commands": "focus"
+        }
+      },
+      "expected": []
+    },
+    {
+      "name": "extractCommands commands an object → none",
+      "input": {
+        "body": {
+          "ok": true,
+          "commands": {
+            "id": "c1",
+            "blob": "SEALED"
+          }
+        }
+      },
+      "expected": []
+    },
+    {
+      "name": "extractCommands body a string → none",
+      "input": {
+        "body": "not json at all"
+      },
+      "expected": []
+    },
+    {
+      "name": "extractCommands body null → none",
+      "input": {
+        "body": null
+      },
+      "expected": []
+    },
+    {
+      "name": "extractCommands body an array → none",
+      "input": {
+        "body": [
+          {
+            "id": "c1",
+            "blob": "SEALED"
+          }
+        ]
+      },
+      "expected": []
+    },
+    {
+      "name": "extractCommands malformed entries dropped one by one",
+      "input": {
+        "body": {
+          "commands": [
+            null,
+            "c1",
+            {
+              "blob": "SEALED"
+            },
+            {
+              "id": "",
+              "blob": "SEALED"
+            },
+            {
+              "id": 7,
+              "blob": "SEALED"
+            },
+            {
+              "id": "c1"
+            },
+            {
+              "id": "c2",
+              "blob": ""
+            },
+            {
+              "id": "c3",
+              "blob": 9
+            },
+            {
+              "id": "c4",
+              "blob": "SEALED"
+            }
+          ]
+        }
+      },
+      "expected": [
+        {
+          "id": "c4",
+          "blob": "SEALED"
+        }
+      ]
+    },
+    {
+      "name": "extractCommands no body → none",
+      "input": {},
+      "expected": []
+    }
+  ]
+}

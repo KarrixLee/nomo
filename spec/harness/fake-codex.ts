@@ -9,7 +9,10 @@
 // $NOMO_SPEC_FAKE_CODEX is a directory shared with the case:
 //   script.json   { connections?: ("ok" | "bad-accept" | "exit")[]  (the n-th spawn's handshake, the last one
 //                   repeats; default ["ok"]),
-//                   loaded?: string[][]  (thread/loaded/list pages) }
+//                   loaded?: string[][]  (thread/loaded/list pages),
+//                   errors?: {[method]: {code, message}}  (answer that method with this JSON-RPC error),
+//                   delays?: {[method]: ms}  (hold that method's answer this long) }
+//                 Re-read on every request, so a case may rewrite it mid-connection (e.g. a new loaded page).
 //   log.jsonl     appended: {at, pid, kind: spawn | upgrade | frame | recv | sent | stdin-end, …}
 //   send/*.json   the case drops messages here; a connected proxy sends each one (in name order) and deletes
 //                 it. A JSON-RPC object goes out as a text frame; {"$raw": base64} as raw bytes;
@@ -40,7 +43,9 @@ if (mode === "daemon") {
 }
 
 function proxy(): void {
-  const script = JSON.parse(readFileSync(join(dir, "script.json"), "utf8")) as { connections?: string[]; loaded?: string[][] };
+  const script = JSON.parse(readFileSync(join(dir, "script.json"), "utf8")) as {
+    connections?: string[]; loaded?: string[][]; errors?: Record<string, { code: number; message: string }>;
+  };
   const logPath = join(dir, "log.jsonl");
   const index = existsSync(logPath) ? readFileSync(logPath, "utf8").split("\n").filter((l) => l.includes('"kind":"spawn"')).length : 0;
   const plan = script.connections ?? ["ok"];
@@ -61,7 +66,15 @@ function proxy(): void {
   };
   const sendJson = (msg: unknown): void => write(frame(0x1, Buffer.from(JSON.stringify(msg))));
 
+  type Script = typeof script & { delays?: Record<string, number> };
+  const current = (): Script => { try { return JSON.parse(readFileSync(join(dir, "script.json"), "utf8")); } catch { return script; } };
   const answer = (msg: { method: string; id: unknown; params?: Record<string, any> }): void => {
+    const live = current();
+    const wait = live.delays?.[msg.method];
+    if (wait) { setTimeout(() => reply(msg, live), wait); return; }
+    reply(msg, live);
+  };
+  const reply = (msg: { method: string; id: unknown; params?: Record<string, any> }, script: Script): void => {
     const p = msg.params ?? {};
     const pages = script.loaded ?? [[]];
     const page = typeof p.cursor === "string" ? Number(p.cursor.slice(1)) : 0;
@@ -72,6 +85,8 @@ function proxy(): void {
       "thread/read": { thread: { id: p.threadId, status: { type: "idle" } } },
       "turn/interrupt": {},
     };
+    const error = script.errors?.[msg.method];
+    if (error) return sendJson({ id: msg.id, error });
     sendJson(msg.method in results ? { id: msg.id, result: results[msg.method] } : { id: msg.id, error: { code: -32601, message: "unknown method" } });
   };
 

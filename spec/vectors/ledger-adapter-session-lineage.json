@@ -1,0 +1,326 @@
+{
+  "family": "ledger-adapter-session-lineage",
+  "source": "src/core/adapter.ts findProvisionalForPid, codexChildSessionGhost, codexTuiCandidates (filterCodexTuis = its pid-only projection)",
+  "note": "findProvisionalForPid: input.ancestors maps a pid to its ancestor chain (missing = none). codexTuiCandidates: input.rows are parseCodexProcs rows; expected.pids is filterCodexTuis.",
+  "rows": [
+    {
+      "name": "findProvisionalForPid an ancestor of the hook pid matches",
+      "input": {
+        "provisionals": [
+          {
+            "sessionId": "codex-pid-16029",
+            "pid": 16029
+          },
+          {
+            "sessionId": "codex-pid-500",
+            "pid": 500
+          }
+        ],
+        "hookPid": 99999,
+        "ancestors": {
+          "99999": [
+            7777,
+            16029,
+            1
+          ]
+        }
+      },
+      "expected": {
+        "sessionId": "codex-pid-16029"
+      }
+    },
+    {
+      "name": "findProvisionalForPid neither the pid nor an ancestor matches",
+      "input": {
+        "provisionals": [
+          {
+            "sessionId": "codex-pid-16029",
+            "pid": 16029
+          },
+          {
+            "sessionId": "codex-pid-500",
+            "pid": 500
+          }
+        ],
+        "hookPid": 123,
+        "ancestors": {
+          "123": [
+            456,
+            789
+          ]
+        }
+      },
+      "expected": {
+        "sessionId": null
+      }
+    },
+    {
+      "name": "findProvisionalForPid no provisionals",
+      "input": {
+        "provisionals": [],
+        "hookPid": 16029,
+        "ancestors": {}
+      },
+      "expected": {
+        "sessionId": null
+      }
+    },
+    {
+      "name": "codexChildSessionGhost a child id with rollout content is never a ghost",
+      "input": {
+        "sessionId": "019f480f-6b91-real2",
+        "transcriptPrefix": "{\"timestamp\":\"2026-07-10T00:00:00Z\",\"type\":\"session_meta\"}",
+        "hookPid": 81879,
+        "tracked": [
+          {
+            "sessionId": "019f480f-6b91-real",
+            "pid": 81879,
+            "agent": "codex"
+          }
+        ]
+      },
+      "expected": {
+        "ghost": false
+      }
+    },
+    {
+      "name": "codexChildSessionGhost no other session on the pid",
+      "input": {
+        "sessionId": "new-id",
+        "transcriptPrefix": "",
+        "hookPid": 4242,
+        "tracked": [
+          {
+            "sessionId": "019f480f-6b91-real",
+            "pid": 81879,
+            "agent": "codex"
+          }
+        ]
+      },
+      "expected": {
+        "ghost": false
+      }
+    },
+    {
+      "name": "codexChildSessionGhost no tracked sessions",
+      "input": {
+        "sessionId": "new-id",
+        "transcriptPrefix": "",
+        "hookPid": 4242,
+        "tracked": []
+      },
+      "expected": {
+        "ghost": false
+      }
+    },
+    {
+      "name": "codexChildSessionGhost a claude record on the same pid does not count",
+      "input": {
+        "sessionId": "new-id",
+        "transcriptPrefix": "",
+        "hookPid": 81879,
+        "tracked": [
+          {
+            "sessionId": "cc",
+            "pid": 81879
+          }
+        ]
+      },
+      "expected": {
+        "ghost": false
+      }
+    },
+    {
+      "name": "codexChildSessionGhost the session's own id does not count",
+      "input": {
+        "sessionId": "same-id",
+        "transcriptPrefix": "",
+        "hookPid": 81879,
+        "tracked": [
+          {
+            "sessionId": "same-id",
+            "pid": 81879,
+            "agent": "codex"
+          }
+        ]
+      },
+      "expected": {
+        "ghost": false
+      }
+    },
+    {
+      "name": "codexTuiCandidates survivors keep their tty",
+      "input": {
+        "rows": [
+          {
+            "pid": 333,
+            "tty": "??",
+            "args": "/System/Library/CoreServices/powerd.bundle/powerd"
+          },
+          {
+            "pid": 8750,
+            "tty": "??",
+            "args": "/Applications/Codex.app/Contents/Resources/codex app-server --analytics-default-enabled"
+          },
+          {
+            "pid": 61648,
+            "tty": "??",
+            "args": "/Users/karrix/.cursor/extensions/openai.chatgpt/bin/codex app-server --analytics-default-enabled"
+          },
+          {
+            "pid": 16029,
+            "tty": "ttys017",
+            "args": "codex"
+          },
+          {
+            "pid": 33198,
+            "tty": "ttys018",
+            "args": "codex resume"
+          },
+          {
+            "pid": 2500,
+            "tty": "??",
+            "args": "/Users/karrix/.bun/bin/bun /path/dist/cc-watchdog.mjs"
+          }
+        ],
+        "knownPids": []
+      },
+      "expected": {
+        "candidates": [
+          {
+            "pid": 16029,
+            "tty": "ttys017"
+          },
+          {
+            "pid": 33198,
+            "tty": "ttys018"
+          }
+        ],
+        "pids": [
+          16029,
+          33198
+        ]
+      }
+    },
+    {
+      "name": "codexTuiCandidates a tty-holding codex app-server is surfaced",
+      "input": {
+        "rows": [
+          {
+            "pid": 42,
+            "tty": "ttys001",
+            "args": "/usr/local/bin/codex app-server"
+          }
+        ],
+        "knownPids": []
+      },
+      "expected": {
+        "candidates": [
+          {
+            "pid": 42,
+            "tty": "ttys001"
+          }
+        ],
+        "pids": [
+          42
+        ]
+      }
+    },
+    {
+      "name": "codexTuiCandidates one known pid is excluded",
+      "input": {
+        "rows": [
+          {
+            "pid": 333,
+            "tty": "??",
+            "args": "/System/Library/CoreServices/powerd.bundle/powerd"
+          },
+          {
+            "pid": 8750,
+            "tty": "??",
+            "args": "/Applications/Codex.app/Contents/Resources/codex app-server --analytics-default-enabled"
+          },
+          {
+            "pid": 61648,
+            "tty": "??",
+            "args": "/Users/karrix/.cursor/extensions/openai.chatgpt/bin/codex app-server --analytics-default-enabled"
+          },
+          {
+            "pid": 16029,
+            "tty": "ttys017",
+            "args": "codex"
+          },
+          {
+            "pid": 33198,
+            "tty": "ttys018",
+            "args": "codex resume"
+          },
+          {
+            "pid": 2500,
+            "tty": "??",
+            "args": "/Users/karrix/.bun/bin/bun /path/dist/cc-watchdog.mjs"
+          }
+        ],
+        "knownPids": [
+          16029
+        ]
+      },
+      "expected": {
+        "candidates": [
+          {
+            "pid": 33198,
+            "tty": "ttys018"
+          }
+        ],
+        "pids": [
+          33198
+        ]
+      }
+    },
+    {
+      "name": "codexTuiCandidates every known pid is excluded",
+      "input": {
+        "rows": [
+          {
+            "pid": 333,
+            "tty": "??",
+            "args": "/System/Library/CoreServices/powerd.bundle/powerd"
+          },
+          {
+            "pid": 8750,
+            "tty": "??",
+            "args": "/Applications/Codex.app/Contents/Resources/codex app-server --analytics-default-enabled"
+          },
+          {
+            "pid": 61648,
+            "tty": "??",
+            "args": "/Users/karrix/.cursor/extensions/openai.chatgpt/bin/codex app-server --analytics-default-enabled"
+          },
+          {
+            "pid": 16029,
+            "tty": "ttys017",
+            "args": "codex"
+          },
+          {
+            "pid": 33198,
+            "tty": "ttys018",
+            "args": "codex resume"
+          },
+          {
+            "pid": 2500,
+            "tty": "??",
+            "args": "/Users/karrix/.bun/bin/bun /path/dist/cc-watchdog.mjs"
+          }
+        ],
+        "knownPids": [
+          16029,
+          33198
+        ]
+      },
+      "expected": {
+        "candidates": [],
+        "pids": []
+      }
+    }
+  ]
+}

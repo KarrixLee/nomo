@@ -1,0 +1,150 @@
+{
+  "family": "ledger-lan-hint",
+  "source": "src/core/lan-listener.ts (lanHostAddresses)",
+  "note": "input.interfaces is os.networkInterfaces()'s shape; interface ORDER is the object's key order (it decides the output order within each family).",
+  "rows": [
+    {
+      "name": "lanHostAddresses IPv4 first then IPv6, loopback/link-local/duplicates dropped",
+      "input": {
+        "interfaces": {
+          "lo0": [
+            {
+              "address": "127.0.0.1",
+              "family": "IPv4",
+              "internal": true
+            },
+            {
+              "address": "::1",
+              "family": "IPv6",
+              "internal": true
+            }
+          ],
+          "en0": [
+            {
+              "address": "192.168.1.42",
+              "family": "IPv4",
+              "internal": false
+            },
+            {
+              "address": "fe80::1c2d",
+              "family": "IPv6",
+              "internal": false
+            },
+            {
+              "address": "fd00::abcd",
+              "family": "IPv6",
+              "internal": false
+            }
+          ],
+          "en1": [
+            {
+              "address": "169.254.10.1",
+              "family": "IPv4",
+              "internal": false
+            },
+            {
+              "address": "192.168.1.42",
+              "family": "IPv4",
+              "internal": false
+            },
+            {
+              "address": "10.0.0.7",
+              "family": "IPv4",
+              "internal": false
+            }
+          ]
+        }
+      },
+      "expected": [
+        "192.168.1.42",
+        "10.0.0.7",
+        "fd00::abcd"
+      ]
+    },
+    {
+      "name": "lanHostAddresses numeric family code 6",
+      "input": {
+        "interfaces": {
+          "en0": [
+            {
+              "address": "2001:db8::1",
+              "family": 6,
+              "internal": false
+            }
+          ]
+        }
+      },
+      "expected": [
+        "2001:db8::1"
+      ]
+    },
+    {
+      "name": "lanHostAddresses unspecified and upper-case link-local IPv6 dropped",
+      "input": {
+        "interfaces": {
+          "en0": [
+            {
+              "address": "::",
+              "family": "IPv6",
+              "internal": false
+            },
+            {
+              "address": "FE80::1",
+              "family": "IPv6",
+              "internal": false
+            },
+            {
+              "address": "2001:db8::2",
+              "family": "IPv6",
+              "internal": false
+            }
+          ]
+        }
+      },
+      "expected": [
+        "2001:db8::2"
+      ]
+    },
+    {
+      "name": "lanHostAddresses empty address skipped",
+      "input": {
+        "interfaces": {
+          "en0": [
+            {
+              "address": "",
+              "family": "IPv4",
+              "internal": false
+            },
+            {
+              "family": "IPv4",
+              "internal": false
+            },
+            {
+              "address": "10.1.2.3",
+              "family": "IPv4"
+            }
+          ]
+        }
+      },
+      "expected": [
+        "10.1.2.3"
+      ]
+    },
+    {
+      "name": "lanHostAddresses empty machine",
+      "input": {
+        "interfaces": {}
+      },
+      "expected": []
+    },
+    {
+      "name": "lanHostAddresses interface with null entries",
+      "input": {
+        "interfaces": {
+          "en0": null
+        }
+      },
+      "expected": []
+    }
+  ]
+}

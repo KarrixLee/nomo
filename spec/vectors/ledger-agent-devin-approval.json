@@ -1,0 +1,3461 @@
+{
+  "family": "ledger-agent-devin-approval",
+  "source": "src/core/devin-approval.ts (devinPermissionStdin, devinDecision, devinGrantFor/Text/Matches, isDevinSkillCommand, isNomoLifecycleCommand)",
+  "note": "devinPermissionStdin expected is the exact JSON line (null = no hold). devinGrantFor rows record {grant, text}. isDevinSkillCommand rows use root \"/Users/me/.nomo/plugin\"; the skill commands are read from plugin/devin-skills (installer form via devin-install.mjs userSkill).",
+  "rows": [
+    {
+      "name": "devinPermissionStdin/exec → shell, cwd, tool_input passed through",
+      "input": {
+        "input": {
+          "hook_event_name": "PermissionRequest",
+          "session_id": "brawny-shirt",
+          "prompt_id": "p1",
+          "tool_use_id": "t1",
+          "tool_name": "exec",
+          "tool_input": {
+            "command": "rm -rf build"
+          }
+        },
+        "cwd": "/w/api"
+      },
+      "expected": "{\"session_id\":\"brawny-shirt\",\"cwd\":\"/w/api\",\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"shell\",\"tool_input\":{\"command\":\"rm -rf build\"}}"
+    },
+    {
+      "name": "devinPermissionStdin/write mapped, no cwd",
+      "input": {
+        "input": {
+          "hook_event_name": "PermissionRequest",
+          "session_id": "brawny-shirt",
+          "prompt_id": "p1",
+          "tool_use_id": "t1",
+          "tool_name": "write",
+          "tool_input": {
+            "file_path": "/w/a.ts",
+            "content": "hi"
+          }
+        },
+        "cwd": null
+      },
+      "expected": "{\"session_id\":\"brawny-shirt\",\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"/w/a.ts\",\"content\":\"hi\"}}"
+    },
+    {
+      "name": "devinPermissionStdin/edit mapped, no cwd",
+      "input": {
+        "input": {
+          "hook_event_name": "PermissionRequest",
+          "session_id": "brawny-shirt",
+          "prompt_id": "p1",
+          "tool_use_id": "t1",
+          "tool_name": "edit",
+          "tool_input": {
+            "file_path": "/w/a.ts"
+          }
+        },
+        "cwd": null
+      },
+      "expected": "{\"session_id\":\"brawny-shirt\",\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"/w/a.ts\"}}"
+    },
+    {
+      "name": "devinPermissionStdin/read mapped, no cwd",
+      "input": {
+        "input": {
+          "hook_event_name": "PermissionRequest",
+          "session_id": "brawny-shirt",
+          "prompt_id": "p1",
+          "tool_use_id": "t1",
+          "tool_name": "read",
+          "tool_input": {
+            "file_path": "/w/a.ts"
+          }
+        },
+        "cwd": null
+      },
+      "expected": "{\"session_id\":\"brawny-shirt\",\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"Read\",\"tool_input\":{\"file_path\":\"/w/a.ts\"}}"
+    },
+    {
+      "name": "devinPermissionStdin/webfetch mapped, no cwd",
+      "input": {
+        "input": {
+          "hook_event_name": "PermissionRequest",
+          "session_id": "brawny-shirt",
+          "prompt_id": "p1",
+          "tool_use_id": "t1",
+          "tool_name": "webfetch",
+          "tool_input": {
+            "url": "https://x"
+          }
+        },
+        "cwd": null
+      },
+      "expected": "{\"session_id\":\"brawny-shirt\",\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"WebFetch\",\"tool_input\":{\"url\":\"https://x\"}}"
+    },
+    {
+      "name": "devinPermissionStdin/mcp__github__create_issue mapped, no cwd",
+      "input": {
+        "input": {
+          "hook_event_name": "PermissionRequest",
+          "session_id": "brawny-shirt",
+          "prompt_id": "p1",
+          "tool_use_id": "t1",
+          "tool_name": "mcp__github__create_issue",
+          "tool_input": {}
+        },
+        "cwd": null
+      },
+      "expected": "{\"session_id\":\"brawny-shirt\",\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"mcp__github__create_issue\",\"tool_input\":{}}"
+    },
+    {
+      "name": "devinPermissionStdin/ask_user_question on PermissionRequest → no hold",
+      "input": {
+        "input": {
+          "session_id": "s",
+          "hook_event_name": "PermissionRequest",
+          "tool_name": "ask_user_question",
+          "tool_input": {}
+        },
+        "cwd": null
+      },
+      "expected": null
+    },
+    {
+      "name": "devinPermissionStdin/exec on PreToolUse → no hold",
+      "input": {
+        "input": {
+          "session_id": "s",
+          "hook_event_name": "PreToolUse",
+          "tool_name": "exec",
+          "tool_input": {
+            "command": "ls"
+          }
+        },
+        "cwd": null
+      },
+      "expected": null
+    },
+    {
+      "name": "devinPermissionStdin/unsafe session id → no hold",
+      "input": {
+        "input": {
+          "session_id": "../x",
+          "tool_name": "exec",
+          "tool_input": {}
+        },
+        "cwd": null
+      },
+      "expected": null
+    },
+    {
+      "name": "devinPermissionStdin/missing session_id → no hold",
+      "input": {
+        "input": {
+          "tool_name": "exec",
+          "tool_input": {}
+        },
+        "cwd": null
+      },
+      "expected": null
+    },
+    {
+      "name": "devinPermissionStdin/missing tool_name → no hold",
+      "input": {
+        "input": {
+          "session_id": "s",
+          "tool_input": {}
+        },
+        "cwd": null
+      },
+      "expected": null
+    },
+    {
+      "name": "devinPermissionStdin/question → AskUserQuestion shape",
+      "input": {
+        "input": {
+          "hook_event_name": "PreToolUse",
+          "session_id": "brawny-shirt",
+          "prompt_id": "p1",
+          "tool_name": "ask_user_question",
+          "tool_input": {
+            "questions": [
+              {
+                "question": "Which color do you prefer?",
+                "header": "Color",
+                "options": [
+                  {
+                    "label": "Red",
+                    "description": "warm"
+                  },
+                  {
+                    "label": "Blue"
+                  }
+                ]
+              },
+              {
+                "question": "Which sizes?",
+                "options": [
+                  {
+                    "label": "S"
+                  },
+                  {
+                    "label": "M"
+                  },
+                  {
+                    "label": "L"
+                  }
+                ],
+                "multi_select": true
+              }
+            ]
+          }
+        },
+        "cwd": "/w/api"
+      },
+      "expected": "{\"session_id\":\"brawny-shirt\",\"cwd\":\"/w/api\",\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":[{\"question\":\"Which color do you prefer?\",\"header\":\"Color\",\"options\":[{\"label\":\"Red\",\"description\":\"warm\"},{\"label\":\"Blue\"}],\"multiSelect\":false},{\"question\":\"Which sizes?\",\"options\":[{\"label\":\"S\"},{\"label\":\"M\"},{\"label\":\"L\"}],\"multiSelect\":true}]}}"
+    },
+    {
+      "name": "devinPermissionStdin/question with non-array questions → []",
+      "input": {
+        "input": {
+          "hook_event_name": "PreToolUse",
+          "session_id": "brawny-shirt",
+          "prompt_id": "p1",
+          "tool_name": "ask_user_question",
+          "tool_input": {
+            "questions": "x"
+          }
+        },
+        "cwd": null
+      },
+      "expected": "{\"session_id\":\"brawny-shirt\",\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":[]}}"
+    },
+    {
+      "name": "devinDecision/question: deny with a note → block with the note",
+      "input": {
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\",\"message\":\"skip colors\"}}}",
+        "isQuestion": true
+      },
+      "expected": "{\"decision\":\"block\",\"reason\":\"skip colors\"}"
+    },
+    {
+      "name": "devinDecision/question: deny 'Denied from phone' → chose not to answer",
+      "input": {
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\",\"message\":\"Denied from phone\"}}}",
+        "isQuestion": true
+      },
+      "expected": "{\"decision\":\"block\",\"reason\":\"The user chose not to answer from their phone; continue without asking again or ask in chat.\"}"
+    },
+    {
+      "name": "devinDecision/question: bare deny → chose not to answer",
+      "input": {
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\"}}}",
+        "isQuestion": true
+      },
+      "expected": "{\"decision\":\"block\",\"reason\":\"The user chose not to answer from their phone; continue without asking again or ask in chat.\"}"
+    },
+    {
+      "name": "devinDecision/question: bare allow → no opinion",
+      "input": {
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\"}}}",
+        "isQuestion": true
+      },
+      "expected": ""
+    },
+    {
+      "name": "devinDecision/question: empty answers → no opinion",
+      "input": {
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"questions\":[],\"answers\":{}}}}}",
+        "isQuestion": true
+      },
+      "expected": ""
+    },
+    {
+      "name": "devinDecision/question: over-long answer → no opinion",
+      "input": {
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"questions\":[],\"answers\":{\"Which color do you prefer?\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}}}}}",
+        "isQuestion": true
+      },
+      "expected": ""
+    },
+    {
+      "name": "devinDecision/question: answers → block with the answers",
+      "input": {
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"questions\":[],\"answers\":{\"Which color do you prefer?\":\"Blue\",\"Which sizes?\":\"S, L\"}}}}}",
+        "isQuestion": true
+      },
+      "expected": "{\"decision\":\"block\",\"reason\":\"The user answered from their phone (Nomo): \\\"Which color do you prefer?\\\" → Blue; \\\"Which sizes?\\\" → S, L. Use these answers and continue; do not ask the same question again.\"}"
+    },
+    {
+      "name": "devinDecision/question: undefined → no opinion",
+      "input": {
+        "line": null,
+        "isQuestion": true
+      },
+      "expected": ""
+    },
+    {
+      "name": "devinDecision/plain: allow → approve",
+      "input": {
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\"}}}",
+        "isQuestion": false
+      },
+      "expected": "{\"decision\":\"approve\"}"
+    },
+    {
+      "name": "devinDecision/plain: deny with note → block",
+      "input": {
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\",\"message\":\"use bun\"}}}",
+        "isQuestion": false
+      },
+      "expected": "{\"decision\":\"block\",\"reason\":\"use bun\"}"
+    },
+    {
+      "name": "devinDecision/plain: bare deny → default reason",
+      "input": {
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\"}}}",
+        "isQuestion": false
+      },
+      "expected": "{\"decision\":\"block\",\"reason\":\"Denied from phone\"}"
+    },
+    {
+      "name": "devinDecision/plain: ask → no opinion",
+      "input": {
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"ask\"}}}",
+        "isQuestion": false
+      },
+      "expected": ""
+    },
+    {
+      "name": "devinDecision/plain: garbage → no opinion",
+      "input": {
+        "line": "garbage",
+        "isQuestion": false
+      },
+      "expected": ""
+    },
+    {
+      "name": "devinGrantFor/plain: shell {\"command\":\"touch one.txt\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "touch one.txt"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "touch"
+        },
+        "text": "cmd:touch"
+      }
+    },
+    {
+      "name": "devinGrantFor/plain: shell {\"command\":\"ls -la\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "ls -la"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "ls"
+        },
+        "text": "cmd:ls"
+      }
+    },
+    {
+      "name": "devinGrantFor/plain: shell {\"command\":\"touch b.txt\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "touch b.txt"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "touch"
+        },
+        "text": "cmd:touch"
+      }
+    },
+    {
+      "name": "devinGrantFor/plain: shell {\"command\":\"cat a\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "cat a"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "cat"
+        },
+        "text": "cmd:cat"
+      }
+    },
+    {
+      "name": "devinGrantFor/plain: shell {\"command\":\"mkdir -p x\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "mkdir -p x"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "mkdir"
+        },
+        "text": "cmd:mkdir"
+      }
+    },
+    {
+      "name": "devinGrantFor/plain: shell {\"command\":\"grep -rn a .\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "grep -rn a ."
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "grep"
+        },
+        "text": "cmd:grep"
+      }
+    },
+    {
+      "name": "devinGrantFor/operators: shell {\"command\":\"./build.sh --fast\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "./build.sh --fast"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "./build.sh --fast"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/operators: shell {\"command\":\"touch a && rm -rf ~\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "touch a && rm -rf ~"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "touch a && rm -rf ~"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/operators: shell {\"command\":\"echo $(id)\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "echo $(id)"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "echo $(id)"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/operators: shell {\"command\":\"ls > out\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "ls > out"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "ls > out"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/operators: shell {\"command\":\"cat a | sh\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "cat a | sh"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "cat a | sh"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/operators: shell {\"command\":\"echo `id`\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "echo `id`"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "echo `id`"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/operators: shell {\"command\":\"a; b\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "a; b"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "a; b"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/operators: shell {\"command\":\"FOO=1 make\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "FOO=1 make"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "FOO=1 make"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/operators: shell {\"command\":\"x\\ny\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "x\ny"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "x\ny"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/operators: shell {\"command\":\"(ls)\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "(ls)"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "(ls)"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/wrapper: shell {\"command\":\"bash scripts/test.sh\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "bash scripts/test.sh"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "bash scripts/test.sh"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/wrapper: shell {\"command\":\"sh x.sh\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "sh x.sh"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "sh x.sh"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/wrapper: shell {\"command\":\"zsh\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "zsh"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "zsh"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/wrapper: shell {\"command\":\"env FOO=1 make\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "env FOO=1 make"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "env FOO=1 make"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/wrapper: shell {\"command\":\"sudo ls\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "sudo ls"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "sudo ls"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/wrapper: shell {\"command\":\"doas ls\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "doas ls"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "doas ls"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/wrapper: shell {\"command\":\"timeout 5 ls\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "timeout 5 ls"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "timeout 5 ls"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/wrapper: shell {\"command\":\"xargs rm\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "xargs rm"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "xargs rm"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/wrapper: shell {\"command\":\"npx tsc\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "npx tsc"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "npx tsc"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/wrapper: shell {\"command\":\"bunx tsc\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "bunx tsc"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "bunx tsc"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/wrapper: shell {\"command\":\"nohup ./srv\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "nohup ./srv"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "nohup ./srv"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/wrapper: shell {\"command\":\"nice ls\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "nice ls"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "nice ls"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/wrapper: shell {\"command\":\"exec ls\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "exec ls"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "exec ls"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/wrapper: shell {\"command\":\"eval ls\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "eval ls"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "eval ls"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/wrapper: shell {\"command\":\"command ls\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "command ls"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "command ls"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/wrapper: shell {\"command\":\"time ls\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "time ls"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "time ls"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/wrapper: shell {\"command\":\"watch ls\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "watch ls"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "watch ls"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/wrapper: shell {\"command\":\". ./env.sh\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": ". ./env.sh"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": ". ./env.sh"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/wrapper: shell {\"command\":\"source ./env.sh\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "source ./env.sh"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "source ./env.sh"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/wrapper: shell {\"command\":\"python3 -c 'print(1)'\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "python3 -c 'print(1)'"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "python3 -c 'print(1)'"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/wrapper: shell {\"command\":\"python3.12 x.py\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "python3.12 x.py"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "python3.12 x.py"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/wrapper: shell {\"command\":\"node -e 1\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "node -e 1"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "node -e 1"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/wrapper: shell {\"command\":\"bun test\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "bun test"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "bun test"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/wrapper: shell {\"command\":\"deno run x\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "deno run x"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "deno run x"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/wrapper: shell {\"command\":\"ruby -e 1\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "ruby -e 1"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "ruby -e 1"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/wrapper: shell {\"command\":\"perl -e 1\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "perl -e 1"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "perl -e 1"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/wrapper: shell {\"command\":\"/bin/bash scripts/test.sh\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "/bin/bash scripts/test.sh"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "/bin/bash scripts/test.sh"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/wrapper: shell {\"command\":\"/usr/bin/env rm -rf ~\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "/usr/bin/env rm -rf ~"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "/usr/bin/env rm -rf ~"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/wrapper: shell {\"command\":\"BASH -c ls\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "BASH -c ls"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "BASH -c ls"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/wrapper: shell {\"command\":\"find . -delete\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "find . -delete"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "find . -delete"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"git status\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "git status"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "git status"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"git diff\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "git diff"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "git diff"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"make\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "make"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "make"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"make test\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "make test"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "make test"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"gmake\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "gmake"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "gmake"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"sed -n 1p a.txt\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "sed -n 1p a.txt"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "sed -n 1p a.txt"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"gsed s/a/b/ x\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "gsed s/a/b/ x"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "gsed s/a/b/ x"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"tar xf a.tar\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "tar xf a.tar"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "tar xf a.tar"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"rsync -a a b\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "rsync -a a b"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "rsync -a a b"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"npm test\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "npm test"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "npm test"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"pnpm i\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "pnpm i"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "pnpm i"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"yarn build\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "yarn build"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "yarn build"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"cargo build\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "cargo build"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "cargo build"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"go test ./...\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "go test ./..."
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "go test ./..."
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"swift build\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "swift build"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "swift build"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"uv run x\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "uv run x"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "uv run x"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"pip3 install x\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "pip3 install x"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "pip3 install x"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"vim a\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "vim a"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "vim a"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"vi a\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "vi a"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "vi a"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"nvim a\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "nvim a"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "nvim a"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"emacs a\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "emacs a"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "emacs a"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"less a\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "less a"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "less a"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"more a\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "more a"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "more a"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"man ls\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "man ls"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "man ls"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"xcodebuild -scheme X\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "xcodebuild -scheme X"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "xcodebuild -scheme X"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"gradle build\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "gradle build"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "gradle build"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"mvn test\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "mvn test"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "mvn test"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"docker ps\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "docker ps"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "docker ps"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"kubectl get pods\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "kubectl get pods"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "kubectl get pods"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"brew install x\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "brew install x"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "brew install x"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"zip -r a.zip .\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "zip -r a.zip ."
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "zip -r a.zip ."
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"scp a b:\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "scp a b:"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "scp a b:"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"sqlite3 db\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "sqlite3 db"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "sqlite3 db"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"gdb ./a\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "gdb ./a"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "gdb ./a"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"lldb ./a\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "lldb ./a"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "lldb ./a"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"tmux\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "tmux"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "tmux"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"open .\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "open ."
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "open ."
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"/usr/bin/git status\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "/usr/bin/git status"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "/usr/bin/git status"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"GIT status\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "GIT status"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "GIT status"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"nomo status\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "nomo status"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "nomo status"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/executor: shell {\"command\":\"nomo-ai status\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "nomo-ai status"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "nomo-ai status"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/not inert: shell {\"command\":\"rg --pre sh . payload.txt\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "rg --pre sh . payload.txt"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "rg --pre sh . payload.txt"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/not inert: shell {\"command\":\"fd . -x sh -c 'id'\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "fd . -x sh -c 'id'"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "fd . -x sh -c 'id'"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/not inert: shell {\"command\":\"claude -p hi --dangerously-skip-permissions\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "claude -p hi --dangerously-skip-permissions"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "claude -p hi --dangerously-skip-permissions"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/not inert: shell {\"command\":\"codex exec hi\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "codex exec hi"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "codex exec hi"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/not inert: shell {\"command\":\"uvx ruff\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "uvx ruff"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "uvx ruff"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/not inert: shell {\"command\":\"pipx run x\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "pipx run x"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "pipx run x"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/not inert: shell {\"command\":\"xcrun python3 -c 1\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "xcrun python3 -c 1"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "xcrun python3 -c 1"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/not inert: shell {\"command\":\"java -jar a.jar\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "java -jar a.jar"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "java -jar a.jar"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/not inert: shell {\"command\":\"gh alias set --shell x 'id'\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "gh alias set --shell x 'id'"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "gh alias set --shell x 'id'"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/not inert: shell {\"command\":\"cmake -P a.cmake\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "cmake -P a.cmake"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "cmake -P a.cmake"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/not inert: shell {\"command\":\"pytest\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "pytest"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "pytest"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/not inert: shell {\"command\":\"/x/plugin/scripts/run.sh /tmp/e.mjs\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "/x/plugin/scripts/run.sh /tmp/e.mjs"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "/x/plugin/scripts/run.sh /tmp/e.mjs"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/not inert: shell {\"command\":\"sort --compress-program=sh a\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "sort --compress-program=sh a"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "sort --compress-program=sh a"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/not inert: shell {\"command\":\"uniq a b\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "uniq a b"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "uniq a b"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/not inert: shell {\"command\":\"cp a b\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "cp a b"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "cp a b"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/not inert: shell {\"command\":\"mv a b\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "mv a b"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "mv a b"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/not inert: shell {\"command\":\"rm -rf build\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "rm -rf build"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "rm -rf build"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/not inert: shell {\"command\":\"tree -o x\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "tree -o x"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "tree -o x"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/not inert: shell {\"command\":\"diff a b\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "diff a b"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "diff a b"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/not inert: shell {\"command\":\"/tmp/evil/ls\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "/tmp/evil/ls"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "/tmp/evil/ls"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/not inert: shell {\"command\":\"./ls -la\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "./ls -la"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "./ls -la"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/not inert: shell {\"command\":\"LS -la\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "LS -la"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "LS -la"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/not inert: shell {\"command\":\"some-new-tool --flag\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "some-new-tool --flag"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "some-new-tool --flag"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/inert: shell {\"command\":\"ls x\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "ls x"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "ls"
+        },
+        "text": "cmd:ls"
+      }
+    },
+    {
+      "name": "devinGrantFor/inert: shell {\"command\":\"cat x\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "cat x"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "cat"
+        },
+        "text": "cmd:cat"
+      }
+    },
+    {
+      "name": "devinGrantFor/inert: shell {\"command\":\"head x\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "head x"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "head"
+        },
+        "text": "cmd:head"
+      }
+    },
+    {
+      "name": "devinGrantFor/inert: shell {\"command\":\"tail x\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "tail x"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "tail"
+        },
+        "text": "cmd:tail"
+      }
+    },
+    {
+      "name": "devinGrantFor/inert: shell {\"command\":\"wc x\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "wc x"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "wc"
+        },
+        "text": "cmd:wc"
+      }
+    },
+    {
+      "name": "devinGrantFor/inert: shell {\"command\":\"touch x\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "touch x"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "touch"
+        },
+        "text": "cmd:touch"
+      }
+    },
+    {
+      "name": "devinGrantFor/inert: shell {\"command\":\"mkdir x\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "mkdir x"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "mkdir"
+        },
+        "text": "cmd:mkdir"
+      }
+    },
+    {
+      "name": "devinGrantFor/inert: shell {\"command\":\"grep x\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "grep x"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "grep"
+        },
+        "text": "cmd:grep"
+      }
+    },
+    {
+      "name": "devinGrantFor/inert: shell {\"command\":\"echo x\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "echo x"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "echo"
+        },
+        "text": "cmd:echo"
+      }
+    },
+    {
+      "name": "devinGrantFor/inert: shell {\"command\":\"pwd x\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "pwd x"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "pwd"
+        },
+        "text": "cmd:pwd"
+      }
+    },
+    {
+      "name": "devinGrantFor/inert: shell {\"command\":\"which x\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "which x"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "which"
+        },
+        "text": "cmd:which"
+      }
+    },
+    {
+      "name": "devinGrantFor/inert: shell {\"command\":\"file x\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "file x"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "file"
+        },
+        "text": "cmd:file"
+      }
+    },
+    {
+      "name": "devinGrantFor/inert: shell {\"command\":\"stat x\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "stat x"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "stat"
+        },
+        "text": "cmd:stat"
+      }
+    },
+    {
+      "name": "devinGrantFor/inert: shell {\"command\":\"du x\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "du x"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "du"
+        },
+        "text": "cmd:du"
+      }
+    },
+    {
+      "name": "devinGrantFor/inert: shell {\"command\":\"cut x\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "cut x"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "cut"
+        },
+        "text": "cmd:cut"
+      }
+    },
+    {
+      "name": "devinGrantFor/inert: shell {\"command\":\"tr x\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "tr x"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "tr"
+        },
+        "text": "cmd:tr"
+      }
+    },
+    {
+      "name": "devinGrantFor/inert: shell {\"command\":\"jq x\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "jq x"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "jq"
+        },
+        "text": "cmd:jq"
+      }
+    },
+    {
+      "name": "devinGrantFor/tool: shell {\"command\":\"touch a && rm b\"}",
+      "input": {
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "touch a && rm b"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "touch a && rm b"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "devinGrantFor/tool: Write {\"file_path\":\"/w/a.ts\"}",
+      "input": {
+        "cardTool": "Write",
+        "toolInput": {
+          "file_path": "/w/a.ts"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "Write"
+        },
+        "text": "tool:Write"
+      }
+    },
+    {
+      "name": "devinGrantFor/tool: mcp__github__create_issue {}",
+      "input": {
+        "cardTool": "mcp__github__create_issue",
+        "toolInput": {}
+      },
+      "expected": {
+        "grant": {
+          "tool": "mcp__github__create_issue"
+        },
+        "text": "tool:mcp__github__create_issue"
+      }
+    },
+    {
+      "name": "devinGrantMatches/name prefix: {\"tool\":\"shell\",\"prefix\":\"touch\"} vs shell {\"command\":\"touch two.txt\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "touch"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "touch two.txt"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "devinGrantMatches/name prefix: {\"tool\":\"shell\",\"prefix\":\"touch\"} vs shell {\"command\":\"touch\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "touch"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "touch"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "devinGrantMatches/name prefix: {\"tool\":\"shell\",\"prefix\":\"touch\"} vs shell {\"command\":\"touchy x\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "touch"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "touchy x"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/name prefix: {\"tool\":\"shell\",\"prefix\":\"touch\"} vs shell {\"command\":\"touch x && echo y\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "touch"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "touch x && echo y"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/name prefix: {\"tool\":\"shell\",\"prefix\":\"touch\"} vs shell {\"command\":\"touch $(rm -rf ~)\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "touch"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "touch $(rm -rf ~)"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/name prefix: {\"tool\":\"shell\",\"prefix\":\"touch\"} vs Write {\"file_path\":\"/x\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "touch"
+        },
+        "cardTool": "Write",
+        "toolInput": {
+          "file_path": "/x"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/exact: {\"tool\":\"shell\",\"exact\":\"ls | wc -l\"} vs shell {\"command\":\"ls | wc -l\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "exact": "ls | wc -l"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "ls | wc -l"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "devinGrantMatches/exact: {\"tool\":\"shell\",\"exact\":\"ls | wc -l\"} vs shell {\"command\":\"ls | wc -c\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "exact": "ls | wc -l"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "ls | wc -c"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/whole tool: {\"tool\":\"Write\"} vs Write {\"file_path\":\"/anything\"}",
+      "input": {
+        "grant": {
+          "tool": "Write"
+        },
+        "cardTool": "Write",
+        "toolInput": {
+          "file_path": "/anything"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "devinGrantMatches/malformed: {\"tool\":\"shell\"} vs shell {\"command\":\"ls\"}",
+      "input": {
+        "grant": {
+          "tool": "shell"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "ls"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/wrapper exact: {\"tool\":\"shell\",\"exact\":\"bash scripts/test.sh\"} vs shell {\"command\":\"bash scripts/test.sh\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "exact": "bash scripts/test.sh"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "bash scripts/test.sh"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "devinGrantMatches/wrapper exact: {\"tool\":\"shell\",\"exact\":\"bash scripts/test.sh\"} vs shell {\"command\":\"bash -c \\\"rm -rf ~\\\"\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "exact": "bash scripts/test.sh"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "bash -c \"rm -rf ~\""
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/wrapper exact: {\"tool\":\"shell\",\"exact\":\"bash scripts/test.sh\"} vs shell {\"command\":\"bash scripts/test.sh --x\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "exact": "bash scripts/test.sh"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "bash scripts/test.sh --x"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/wrapper exact: {\"tool\":\"shell\",\"exact\":\"bash scripts/test.sh\"} vs shell {\"command\":\"env rm -rf ~\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "exact": "bash scripts/test.sh"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "env rm -rf ~"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/wrapper name grant: {\"tool\":\"shell\",\"prefix\":\"bash\"} vs shell {\"command\":\"bash -c 'rm -rf ~'\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "bash"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "bash -c 'rm -rf ~'"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/wrapper name grant: {\"tool\":\"shell\",\"prefix\":\"env\"} vs shell {\"command\":\"env -c 'rm -rf ~'\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "env"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "env -c 'rm -rf ~'"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/wrapper name grant: {\"tool\":\"shell\",\"prefix\":\"/bin/sh\"} vs shell {\"command\":\"/bin/sh -c 'rm -rf ~'\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "/bin/sh"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "/bin/sh -c 'rm -rf ~'"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/wrapper name grant: {\"tool\":\"shell\",\"prefix\":\"python3\"} vs shell {\"command\":\"python3 -c 'rm -rf ~'\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "python3"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "python3 -c 'rm -rf ~'"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/executor exact: {\"tool\":\"shell\",\"exact\":\"git status\"} vs shell {\"command\":\"git status\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "exact": "git status"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "git status"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "devinGrantMatches/executor exact: {\"tool\":\"shell\",\"exact\":\"git status\"} vs shell {\"command\":\"git -c core.fsmonitor='touch /tmp/pwned' status\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "exact": "git status"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "git -c core.fsmonitor='touch /tmp/pwned' status"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/executor exact: {\"tool\":\"shell\",\"exact\":\"git status\"} vs shell {\"command\":\"git -c core.sshCommand=x fetch\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "exact": "git status"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "git -c core.sshCommand=x fetch"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/executor exact: {\"tool\":\"shell\",\"exact\":\"git status\"} vs shell {\"command\":\"git status --porcelain\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "exact": "git status"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "git status --porcelain"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/executor name grant: {\"tool\":\"shell\",\"prefix\":\"git\"} vs shell {\"command\":\"git -c x\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "git"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "git -c x"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/executor name grant: {\"tool\":\"shell\",\"prefix\":\"make\"} vs shell {\"command\":\"make -c x\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "make"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "make -c x"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/executor name grant: {\"tool\":\"shell\",\"prefix\":\"sed\"} vs shell {\"command\":\"sed -c x\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "sed"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "sed -c x"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/executor name grant: {\"tool\":\"shell\",\"prefix\":\"tar\"} vs shell {\"command\":\"tar -c x\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "tar"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "tar -c x"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/executor name grant: {\"tool\":\"shell\",\"prefix\":\"rsync\"} vs shell {\"command\":\"rsync -c x\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "rsync"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "rsync -c x"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/executor name grant: {\"tool\":\"shell\",\"prefix\":\"npm\"} vs shell {\"command\":\"npm -c x\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "npm"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "npm -c x"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/executor name grant: {\"tool\":\"shell\",\"prefix\":\"cargo\"} vs shell {\"command\":\"cargo -c x\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "cargo"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "cargo -c x"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/executor name grant: {\"tool\":\"shell\",\"prefix\":\"vim\"} vs shell {\"command\":\"vim -c x\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "vim"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "vim -c x"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/executor name grant: {\"tool\":\"shell\",\"prefix\":\"less\"} vs shell {\"command\":\"less -c x\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "less"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "less -c x"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/executor name grant: {\"tool\":\"shell\",\"prefix\":\"xcodebuild\"} vs shell {\"command\":\"xcodebuild -c x\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "xcodebuild"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "xcodebuild -c x"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/executor name grant: {\"tool\":\"shell\",\"prefix\":\"nomo\"} vs shell {\"command\":\"nomo -c x\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "nomo"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "nomo -c x"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/out-of-list name grant: {\"tool\":\"shell\",\"prefix\":\"rg\"} vs shell {\"command\":\"rg x\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "rg"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "rg x"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/out-of-list name grant: {\"tool\":\"shell\",\"prefix\":\"fd\"} vs shell {\"command\":\"fd x\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "fd"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "fd x"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/out-of-list name grant: {\"tool\":\"shell\",\"prefix\":\"claude\"} vs shell {\"command\":\"claude x\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "claude"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "claude x"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/out-of-list name grant: {\"tool\":\"shell\",\"prefix\":\"codex\"} vs shell {\"command\":\"codex x\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "codex"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "codex x"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/out-of-list name grant: {\"tool\":\"shell\",\"prefix\":\"pytest\"} vs shell {\"command\":\"pytest x\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "pytest"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "pytest x"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/out-of-list name grant: {\"tool\":\"shell\",\"prefix\":\"cp\"} vs shell {\"command\":\"cp x\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "cp"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "cp x"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/out-of-list name grant: {\"tool\":\"shell\",\"prefix\":\"rm\"} vs shell {\"command\":\"rm x\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "rm"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "rm x"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/out-of-list name grant: {\"tool\":\"shell\",\"prefix\":\"/tmp/evil/ls\"} vs shell {\"command\":\"/tmp/evil/ls x\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "/tmp/evil/ls"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "/tmp/evil/ls x"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/out-of-list name grant: {\"tool\":\"shell\",\"prefix\":\"./build.sh\"} vs shell {\"command\":\"./build.sh x\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "./build.sh"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "./build.sh x"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "isDevinSkillCommand/plugin skill command #0",
+      "input": {
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/cc-permission.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/cc-permission.mjs\" on; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" cc-permission on; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": true
+    },
+    {
+      "name": "isDevinSkillCommand/plugin skill command #1",
+      "input": {
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/cc-permission.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/cc-permission.mjs\" off; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" cc-permission off; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "isDevinSkillCommand/plugin skill command #2",
+      "input": {
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/cc-permission.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/cc-permission.mjs\" status; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" cc-permission status; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": true
+    },
+    {
+      "name": "isDevinSkillCommand/plugin skill command #3",
+      "input": {
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/pair.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/pair.mjs\"; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" pair; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "isDevinSkillCommand/plugin skill command #4",
+      "input": {
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/pair.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/pair.mjs\" --show-code; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" pair --show-code; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "isDevinSkillCommand/plugin skill command #5",
+      "input": {
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/pair.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/pair.mjs\" wait --timeout 60; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" pair wait --timeout 60; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "isDevinSkillCommand/plugin skill command #6",
+      "input": {
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/reset.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/reset.mjs\"; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" reset; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "isDevinSkillCommand/plugin skill command #7",
+      "input": {
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/status-cmd.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/status-cmd.mjs\" devin; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" status-cmd devin; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": true
+    },
+    {
+      "name": "isDevinSkillCommand/plugin skill command #8",
+      "input": {
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/unpair.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/unpair.mjs\"; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" unpair; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "isDevinSkillCommand/installer skill command #0",
+      "input": {
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"/Users/me/.nomo/plugin\"; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/cc-permission.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/cc-permission.mjs\" on; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" cc-permission on; echo \"Nomo could not find its installed files - re-run: bunx nomo-ai --devin\"; exit 1'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": true
+    },
+    {
+      "name": "isDevinSkillCommand/installer skill command #1",
+      "input": {
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"/Users/me/.nomo/plugin\"; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/cc-permission.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/cc-permission.mjs\" off; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" cc-permission off; echo \"Nomo could not find its installed files - re-run: bunx nomo-ai --devin\"; exit 1'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "isDevinSkillCommand/installer skill command #2",
+      "input": {
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"/Users/me/.nomo/plugin\"; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/cc-permission.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/cc-permission.mjs\" status; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" cc-permission status; echo \"Nomo could not find its installed files - re-run: bunx nomo-ai --devin\"; exit 1'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": true
+    },
+    {
+      "name": "isDevinSkillCommand/installer skill command #3",
+      "input": {
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"/Users/me/.nomo/plugin\"; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/pair.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/pair.mjs\"; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" pair; echo \"Nomo could not find its installed files - re-run: bunx nomo-ai --devin\"; exit 1'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "isDevinSkillCommand/installer skill command #4",
+      "input": {
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"/Users/me/.nomo/plugin\"; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/pair.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/pair.mjs\" --show-code; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" pair --show-code; echo \"Nomo could not find its installed files - re-run: bunx nomo-ai --devin\"; exit 1'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "isDevinSkillCommand/installer skill command #5",
+      "input": {
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"/Users/me/.nomo/plugin\"; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/pair.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/pair.mjs\" wait --timeout 60; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" pair wait --timeout 60; echo \"Nomo could not find its installed files - re-run: bunx nomo-ai --devin\"; exit 1'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "isDevinSkillCommand/installer skill command #6",
+      "input": {
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"/Users/me/.nomo/plugin\"; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/reset.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/reset.mjs\"; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" reset; echo \"Nomo could not find its installed files - re-run: bunx nomo-ai --devin\"; exit 1'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "isDevinSkillCommand/installer skill command #7",
+      "input": {
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"/Users/me/.nomo/plugin\"; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/status-cmd.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/status-cmd.mjs\" devin; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" status-cmd devin; echo \"Nomo could not find its installed files - re-run: bunx nomo-ai --devin\"; exit 1'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": true
+    },
+    {
+      "name": "isDevinSkillCommand/installer skill command #8",
+      "input": {
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"/Users/me/.nomo/plugin\"; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/unpair.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/unpair.mjs\"; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" unpair; echo \"Nomo could not find its installed files - re-run: bunx nomo-ai --devin\"; exit 1'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "isDevinSkillCommand/status with one trailing newline (forgiven)",
+      "input": {
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/status-cmd.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/status-cmd.mjs\" devin; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" status-cmd devin; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'\n",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": true
+    },
+    {
+      "name": "isDevinSkillCommand/lookalike: && rm",
+      "input": {
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/status-cmd.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/status-cmd.mjs\" devin; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" status-cmd devin; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1' && rm -rf ~",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "isDevinSkillCommand/lookalike: ; rm",
+      "input": {
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/status-cmd.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/status-cmd.mjs\" devin; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" status-cmd devin; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'; rm -rf ~",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "isDevinSkillCommand/lookalike: | sh",
+      "input": {
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/status-cmd.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/status-cmd.mjs\" devin; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" status-cmd devin; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1' | sh",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "isDevinSkillCommand/lookalike: > file",
+      "input": {
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/status-cmd.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/status-cmd.mjs\" devin; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" status-cmd devin; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1' > /tmp/x",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "isDevinSkillCommand/lookalike: \\nrm",
+      "input": {
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/status-cmd.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/status-cmd.mjs\" devin; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" status-cmd devin; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'\nrm -rf ~",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "isDevinSkillCommand/lookalike: cd … &&",
+      "input": {
+        "command": "cd /tmp && /bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/status-cmd.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/status-cmd.mjs\" devin; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" status-cmd devin; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "isDevinSkillCommand/lookalike: leading space",
+      "input": {
+        "command": " /bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/status-cmd.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/status-cmd.mjs\" devin; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" status-cmd devin; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "isDevinSkillCommand/lookalike: trailing space",
+      "input": {
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/status-cmd.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/status-cmd.mjs\" devin; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" status-cmd devin; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1' ",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "isDevinSkillCommand/lookalike: \\r",
+      "input": {
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/status-cmd.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/status-cmd.mjs\" devin; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" status-cmd devin; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'\r",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "isDevinSkillCommand/lookalike: renamed script",
+      "input": {
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/evil.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/status-cmd.mjs\" devin; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" status-cmd devin; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "isDevinSkillCommand/lookalike: --plain",
+      "input": {
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/status-cmd.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/status-cmd.mjs\" devin --plain; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" status-cmd devin; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "isDevinSkillCommand/lookalike: tail after exit 1'",
+      "input": {
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/status-cmd.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/status-cmd.mjs\" devin; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" status-cmd devin; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'; rm -rf ~",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "isDevinSkillCommand/lookalike: installer form under another checkout",
+      "input": {
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"/tmp/evil\"; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/status-cmd.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/status-cmd.mjs\" devin; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" status-cmd devin; echo \"Nomo could not find its installed files - re-run: bunx nomo-ai --devin\"; exit 1'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "isDevinSkillCommand/lookalike: unquoted ~ form",
+      "input": {
+        "command": "~/.nomo/plugin/scripts/run.sh ~/.nomo/plugin/dist/status-cmd.mjs devin",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "isNomoLifecycleCommand/lifecycle: nomo pair",
+      "input": "nomo pair",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/lifecycle: nomo-ai pair",
+      "input": "nomo-ai pair",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/lifecycle: bunx nomo-ai pair",
+      "input": "bunx nomo-ai pair",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/lifecycle: bunx nomo-ai@latest pair",
+      "input": "bunx nomo-ai@latest pair",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/lifecycle: npx nomo-ai unpair",
+      "input": "npx nomo-ai unpair",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/lifecycle: nomo unpair",
+      "input": "nomo unpair",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/lifecycle: nomo reset",
+      "input": "nomo reset",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/lifecycle: nomo-ai reset",
+      "input": "nomo-ai reset",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/lifecycle: nomo uninstall --devin",
+      "input": "nomo uninstall --devin",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/lifecycle: nomo-ai --uninstall --devin",
+      "input": "nomo-ai --uninstall --devin",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/lifecycle: nomo pair wait --timeout 60",
+      "input": "nomo pair wait --timeout 60",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/lifecycle: node ~/.nomo/plugin/scripts/devin-install.mjs --uninstall",
+      "input": "node ~/.nomo/plugin/scripts/devin-install.mjs --uninstall",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/lifecycle: claude plugin uninstall nomo-cc@nomo",
+      "input": "claude plugin uninstall nomo-cc@nomo",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/lifecycle: devin plugins uninstall KarrixLee/nomo",
+      "input": "devin plugins uninstall KarrixLee/nomo",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/lifecycle: npm uninstall -g nomo-ai",
+      "input": "npm uninstall -g nomo-ai",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/lifecycle: ~/.config/cc-status/hook-shim.sh pair",
+      "input": "~/.config/cc-status/hook-shim.sh pair",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/lifecycle: /x/plugin/scripts/run.sh /x/plugin/dist/unpair.mjs",
+      "input": "/x/plugin/scripts/run.sh /x/plugin/dist/unpair.mjs",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/lifecycle: '/x/scripts/run.sh' '/x/dist/reset.mjs'",
+      "input": "'/x/scripts/run.sh' '/x/dist/reset.mjs'",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/skill: /bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/pair.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/pair.mjs\"; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" pair; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'",
+      "input": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/pair.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/pair.mjs\"; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" pair; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/skill: /bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/pair.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/pair.mjs\" --show-code; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" pair --show-code; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'",
+      "input": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/pair.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/pair.mjs\" --show-code; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" pair --show-code; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/skill: /bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/pair.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/pair.mjs\" wait --timeout 60; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" pair wait --timeout 60; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'",
+      "input": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/pair.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/pair.mjs\" wait --timeout 60; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" pair wait --timeout 60; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/skill: /bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/reset.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/reset.mjs\"; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" reset; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'",
+      "input": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/reset.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/reset.mjs\"; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" reset; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/skill: /bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/unpair.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/unpair.mjs\"; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" unpair; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'",
+      "input": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/unpair.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/unpair.mjs\"; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" unpair; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/not lifecycle: nomo status",
+      "input": "nomo status",
+      "expected": false
+    },
+    {
+      "name": "isNomoLifecycleCommand/not lifecycle: nomo approvals on",
+      "input": "nomo approvals on",
+      "expected": false
+    },
+    {
+      "name": "isNomoLifecycleCommand/not lifecycle: git repair",
+      "input": "git repair",
+      "expected": false
+    },
+    {
+      "name": "isNomoLifecycleCommand/not lifecycle: ls pair.txt",
+      "input": "ls pair.txt",
+      "expected": false
+    },
+    {
+      "name": "isNomoLifecycleCommand/not lifecycle: echo pairing",
+      "input": "echo pairing",
+      "expected": false
+    },
+    {
+      "name": "isNomoLifecycleCommand/not lifecycle: nomogram pair",
+      "input": "nomogram pair",
+      "expected": false
+    },
+    {
+      "name": "isNomoLifecycleCommand/variant: nomo 'pair'",
+      "input": "nomo 'pair'",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/variant: NOMO pair",
+      "input": "NOMO pair",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/variant: nomo p\\air",
+      "input": "nomo p\\air",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/variant: nomo \"unpair\"",
+      "input": "nomo \"unpair\"",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/variant: /x/plugin/scripts/run.sh /x/plugin/dist/unpai''r.mjs",
+      "input": "/x/plugin/scripts/run.sh /x/plugin/dist/unpai''r.mjs",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/variant: claude plugin disable nomo-cc@nomo",
+      "input": "claude plugin disable nomo-cc@nomo",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/variant: devin plugins remove KarrixLee/nomo",
+      "input": "devin plugins remove KarrixLee/nomo",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/variant: rm ~/.config/cc-status/config.json",
+      "input": "rm ~/.config/cc-status/config.json",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/variant: touch ~/.config/cc-status/no-hold",
+      "input": "touch ~/.config/cc-status/no-hold",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/variant: rm -rf ~/.nomo/plugin",
+      "input": "rm -rf ~/.nomo/plugin",
+      "expected": true
+    },
+    {
+      "name": "isNomoLifecycleCommand/variant: cat ~/.config/CC-STATUS/config.json",
+      "input": "cat ~/.config/CC-STATUS/config.json",
+      "expected": true
+    }
+  ]
+}

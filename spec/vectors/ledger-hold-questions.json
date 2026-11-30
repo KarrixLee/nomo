@@ -1,0 +1,426 @@
+{
+  "family": "ledger-hold-questions",
+  "source": "src/core/permission.ts buildPermissionQuestions, questionsFullText",
+  "note": "questions rows: expected.cappedText = JSON.stringify(buildPermissionQuestions(toolInput)) and expected.uncutText = JSON.stringify(buildPermissionQuestions(toolInput, false)) — exact text, key order is the wire contract. questionsFullText rows: input.full is the PermissionQuestion[] (text specs expanded), expected is null (undefined) or {utf16Length, codePoints, sha256} of the returned JSON. Text specs as in ledger-hold-card.",
+  "rows": [
+    {
+      "name": "questions descriptions aligned and capped",
+      "input": {
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Pick one",
+              "options": [
+                {
+                  "label": "A"
+                },
+                {
+                  "label": "discard me",
+                  "description": "wrong row"
+                },
+                {
+                  "label": "",
+                  "description": "must not shift"
+                },
+                {
+                  "label": "B",
+                  "description": {
+                    "$rep": "😀",
+                    "n": 700
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expected": {
+        "cappedText": "[{\"q\":\"Pick one\",\"o\":[\"A\",\"discard me\",\"B\"],\"d\":[\"\",\"wrong row\",\"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀…\"]}]",
+        "uncutText": "[{\"q\":\"Pick one\",\"o\":[\"A\",\"discard me\",\"B\"],\"d\":[\"\",\"wrong row\",\"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\"]}]"
+      }
+    },
+    {
+      "name": "questions realistic description rides whole",
+      "input": {
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Pick one",
+              "options": [
+                {
+                  "label": "Rewrite",
+                  "description": "Rewrites the parser to a recursive-descent design. Slower to land than patching the existing regex path, but it fixes the whole class of nesting bugs instead of the one reported, and it gives the error messages a place to point at."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expected": {
+        "cappedText": "[{\"q\":\"Pick one\",\"o\":[\"Rewrite\"],\"d\":[\"Rewrites the parser to a recursive-descent design. Slower to land than patching the existing regex path, but it fixes the whole class of nesting bugs instead of the one reported, and it gives the error messages a place to point at.\"]}]",
+        "uncutText": "[{\"q\":\"Pick one\",\"o\":[\"Rewrite\"],\"d\":[\"Rewrites the parser to a recursive-descent design. Slower to land than patching the existing regex path, but it fixes the whole class of nesting bugs instead of the one reported, and it gives the error messages a place to point at.\"]}]"
+      }
+    },
+    {
+      "name": "questions all descriptions empty",
+      "input": {
+        "toolInput": {
+          "questions": [
+            {
+              "question": "No descriptions",
+              "options": [
+                {
+                  "label": "A"
+                },
+                {
+                  "label": "B",
+                  "description": ""
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expected": {
+        "cappedText": "[{\"q\":\"No descriptions\",\"o\":[\"A\",\"B\"]}]",
+        "uncutText": "[{\"q\":\"No descriptions\",\"o\":[\"A\",\"B\"]}]"
+      }
+    },
+    {
+      "name": "questions text and label caps",
+      "input": {
+        "toolInput": {
+          "questions": [
+            {
+              "question": {
+                "$rep": "z",
+                "n": 600
+              },
+              "options": [
+                {
+                  "label": {
+                    "$rep": "L",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": "ok"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expected": {
+        "cappedText": "[{\"q\":\"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz…\",\"o\":[\"LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL…\",\"ok\"]}]",
+        "uncutText": "[{\"q\":\"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\",\"o\":[\"LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL\",\"ok\"]}]"
+      }
+    },
+    {
+      "name": "questions malformed entries skipped",
+      "input": {
+        "toolInput": {
+          "questions": [
+            null,
+            {
+              "options": [
+                {
+                  "label": "A"
+                }
+              ]
+            },
+            {
+              "question": "Real?",
+              "options": [
+                {
+                  "label": "A"
+                },
+                "junk"
+              ]
+            }
+          ]
+        }
+      },
+      "expected": {
+        "cappedText": "[{\"q\":\"Real?\",\"o\":[\"A\"]}]",
+        "uncutText": "[{\"q\":\"Real?\",\"o\":[\"A\"]}]"
+      }
+    },
+    {
+      "name": "questions zero-option questions dropped",
+      "input": {
+        "toolInput": {
+          "questions": [
+            {
+              "question": "No options at all?"
+            },
+            {
+              "question": "Empty options?",
+              "options": []
+            },
+            {
+              "question": "Only junk options?",
+              "options": [
+                {
+                  "label": ""
+                },
+                {
+                  "nope": 1
+                },
+                "x"
+              ]
+            },
+            {
+              "question": "Real?",
+              "options": [
+                {
+                  "label": "A"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expected": {
+        "cappedText": "[{\"q\":\"Real?\",\"o\":[\"A\"]}]",
+        "uncutText": "[{\"q\":\"Real?\",\"o\":[\"A\"]}]"
+      }
+    },
+    {
+      "name": "questions non-choice kind drops all",
+      "input": {
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Pick?",
+              "options": [
+                {
+                  "label": "A"
+                }
+              ]
+            },
+            {
+              "question": "Name?",
+              "kind": "text",
+              "options": [
+                {
+                  "label": "x"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expected": {
+        "cappedText": "[]",
+        "uncutText": "[]"
+      }
+    },
+    {
+      "name": "questions kind choice kept",
+      "input": {
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Pick?",
+              "options": [
+                {
+                  "label": "A"
+                }
+              ],
+              "kind": "choice"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "cappedText": "[{\"q\":\"Pick?\",\"o\":[\"A\"]}]",
+        "uncutText": "[{\"q\":\"Pick?\",\"o\":[\"A\"]}]"
+      }
+    },
+    {
+      "name": "questions previews aligned and capped",
+      "input": {
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Layout?",
+              "options": [
+                {
+                  "label": "Grid",
+                  "preview": {
+                    "$cat": [
+                      "```\n",
+                      {
+                        "$rep": "x",
+                        "n": 900
+                      },
+                      "\n```"
+                    ]
+                  }
+                },
+                {
+                  "label": "List"
+                },
+                {
+                  "label": "Cards",
+                  "preview": "## cards"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expected": {
+        "cappedText": "[{\"q\":\"Layout?\",\"o\":[\"Grid\",\"List\",\"Cards\"],\"p\":[\"```\\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…\",null,\"## cards\"]}]",
+        "uncutText": "[{\"q\":\"Layout?\",\"o\":[\"Grid\",\"List\",\"Cards\"],\"p\":[\"```\\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\n```\",null,\"## cards\"]}]"
+      }
+    },
+    {
+      "name": "questions empty preview omits p",
+      "input": {
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Q",
+              "options": [
+                {
+                  "label": "A",
+                  "preview": ""
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expected": {
+        "cappedText": "[{\"q\":\"Q\",\"o\":[\"A\"]}]",
+        "uncutText": "[{\"q\":\"Q\",\"o\":[\"A\"]}]"
+      }
+    },
+    {
+      "name": "questions multiSelect omits p",
+      "input": {
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Layout?",
+              "options": [
+                {
+                  "label": "Grid",
+                  "preview": {
+                    "$cat": [
+                      "```\n",
+                      {
+                        "$rep": "x",
+                        "n": 900
+                      },
+                      "\n```"
+                    ]
+                  }
+                },
+                {
+                  "label": "List"
+                },
+                {
+                  "label": "Cards",
+                  "preview": "## cards"
+                }
+              ],
+              "multiSelect": true
+            }
+          ]
+        }
+      },
+      "expected": {
+        "cappedText": "[{\"q\":\"Layout?\",\"m\":true,\"o\":[\"Grid\",\"List\",\"Cards\"]}]",
+        "uncutText": "[{\"q\":\"Layout?\",\"m\":true,\"o\":[\"Grid\",\"List\",\"Cards\"]}]"
+      }
+    },
+    {
+      "name": "questionsFullText exactly at the cap",
+      "input": {
+        "full": [
+          {
+            "q": "",
+            "o": [
+              {
+                "$rep": "a",
+                "n": 262125
+              }
+            ]
+          }
+        ],
+        "truncated": true
+      },
+      "expected": {
+        "utf16Length": 262144,
+        "codePoints": 262144,
+        "sha256": "7a8505d2b6847e36533ccb884c2b29f5c5ac02cf5307ec624f9b864923cc97b8"
+      }
+    },
+    {
+      "name": "questionsFullText one code point over the cap",
+      "input": {
+        "full": [
+          {
+            "q": "",
+            "o": [
+              {
+                "$rep": "a",
+                "n": 262126
+              }
+            ]
+          }
+        ],
+        "truncated": true
+      },
+      "expected": null
+    },
+    {
+      "name": "questionsFullText astral at the cap counts once",
+      "input": {
+        "full": [
+          {
+            "q": "",
+            "o": [
+              {
+                "$rep": "😀",
+                "n": 262125
+              }
+            ]
+          }
+        ],
+        "truncated": true
+      },
+      "expected": {
+        "utf16Length": 524269,
+        "codePoints": 262144,
+        "sha256": "605ccd7a4a1cf26bf1e88335572fead924be93ff5a07e2e9aa7085a098065f97"
+      }
+    },
+    {
+      "name": "questionsFullText not truncated",
+      "input": {
+        "full": [
+          {
+            "q": "Q",
+            "o": [
+              "A"
+            ]
+          }
+        ],
+        "truncated": false
+      },
+      "expected": null
+    },
+    {
+      "name": "questionsFullText empty set",
+      "input": {
+        "full": [],
+        "truncated": true
+      },
+      "expected": null
+    }
+  ]
+}

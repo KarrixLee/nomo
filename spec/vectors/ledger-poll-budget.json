@@ -1,0 +1,396 @@
+{
+  "family": "ledger-poll-budget",
+  "source": "src/core/decision-poll.ts createPollBudget",
+  "note": "Input: ops on ONE fresh budget, applied in order ({observe: ms} or {next: seq}). Expected: what each next(seq) returned, in order. Non-finite ms are the strings \"NaN\"/\"Infinity\".",
+  "rows": [
+    {
+      "name": "createPollBudget nothing measured: first-contact floor then steady floor",
+      "input": {
+        "ops": [
+          {
+            "next": 0
+          },
+          {
+            "next": 1
+          },
+          {
+            "next": 2
+          },
+          {
+            "next": 97
+          }
+        ]
+      },
+      "expected": [
+        4000,
+        4000,
+        2000,
+        2000
+      ]
+    },
+    {
+      "name": "createPollBudget healthy window keeps the 2 s floor and the 4 s first-contact floor",
+      "input": {
+        "ops": [
+          {
+            "observe": 87
+          },
+          {
+            "observe": 87
+          },
+          {
+            "observe": 87
+          },
+          {
+            "observe": 87
+          },
+          {
+            "observe": 87
+          },
+          {
+            "next": 2
+          },
+          {
+            "next": 1
+          }
+        ]
+      },
+      "expected": [
+        2000,
+        4000
+      ]
+    },
+    {
+      "name": "createPollBudget one tunnel sample sizes later polls to the ceiling",
+      "input": {
+        "ops": [
+          {
+            "observe": 3306
+          },
+          {
+            "next": 2
+          }
+        ]
+      },
+      "expected": [
+        8000
+      ]
+    },
+    {
+      "name": "createPollBudget adapts up proportionally mid-range",
+      "input": {
+        "ops": [
+          {
+            "observe": 900
+          },
+          {
+            "observe": 900
+          },
+          {
+            "observe": 900
+          },
+          {
+            "observe": 900
+          },
+          {
+            "observe": 900
+          },
+          {
+            "next": 2
+          }
+        ]
+      },
+      "expected": [
+        2700
+      ]
+    },
+    {
+      "name": "createPollBudget clamped at the floor for a 1 ms LAN",
+      "input": {
+        "ops": [
+          {
+            "observe": 1
+          },
+          {
+            "observe": 1
+          },
+          {
+            "observe": 1
+          },
+          {
+            "observe": 1
+          },
+          {
+            "observe": 1
+          },
+          {
+            "next": 2
+          }
+        ]
+      },
+      "expected": [
+        2000
+      ]
+    },
+    {
+      "name": "createPollBudget clamped at the ceiling for a 60 s tarpit; ceiling outranks first-contact floor",
+      "input": {
+        "ops": [
+          {
+            "observe": 60000
+          },
+          {
+            "observe": 60000
+          },
+          {
+            "observe": 60000
+          },
+          {
+            "observe": 60000
+          },
+          {
+            "observe": 60000
+          },
+          {
+            "next": 2
+          },
+          {
+            "next": 1
+          },
+          {
+            "next": 0
+          }
+        ]
+      },
+      "expected": [
+        8000,
+        8000,
+        8000
+      ]
+    },
+    {
+      "name": "createPollBudget single and double slow outliers do not pin; three of five do",
+      "input": {
+        "ops": [
+          {
+            "observe": 87
+          },
+          {
+            "observe": 87
+          },
+          {
+            "observe": 87
+          },
+          {
+            "observe": 87
+          },
+          {
+            "observe": 87
+          },
+          {
+            "observe": 9000
+          },
+          {
+            "next": 2
+          },
+          {
+            "observe": 9000
+          },
+          {
+            "next": 2
+          },
+          {
+            "observe": 9000
+          },
+          {
+            "next": 2
+          }
+        ]
+      },
+      "expected": [
+        2000,
+        2000,
+        8000
+      ]
+    },
+    {
+      "name": "createPollBudget comes back down once healthy samples outnumber the stall in the bounded window",
+      "input": {
+        "ops": [
+          {
+            "observe": 3306
+          },
+          {
+            "observe": 3306
+          },
+          {
+            "observe": 3306
+          },
+          {
+            "observe": 3306
+          },
+          {
+            "observe": 3306
+          },
+          {
+            "next": 2
+          },
+          {
+            "observe": 87
+          },
+          {
+            "observe": 87
+          },
+          {
+            "next": 2
+          },
+          {
+            "observe": 87
+          },
+          {
+            "observe": 87
+          },
+          {
+            "observe": 87
+          },
+          {
+            "next": 2
+          }
+        ]
+      },
+      "expected": [
+        8000,
+        8000,
+        2000
+      ]
+    },
+    {
+      "name": "createPollBudget garbage observations are ignored",
+      "input": {
+        "ops": [
+          {
+            "observe": 87
+          },
+          {
+            "observe": 87
+          },
+          {
+            "observe": 87
+          },
+          {
+            "observe": 87
+          },
+          {
+            "observe": 87
+          },
+          {
+            "observe": -1
+          },
+          {
+            "observe": "NaN"
+          },
+          {
+            "observe": "Infinity"
+          },
+          {
+            "next": 2
+          }
+        ]
+      },
+      "expected": [
+        2000
+      ]
+    },
+    {
+      "name": "createPollBudget garbage does not occupy a window slot",
+      "input": {
+        "ops": [
+          {
+            "observe": 3306
+          },
+          {
+            "observe": 3306
+          },
+          {
+            "observe": 3306
+          },
+          {
+            "observe": 87
+          },
+          {
+            "observe": 87
+          },
+          {
+            "observe": -1
+          },
+          {
+            "observe": "NaN"
+          },
+          {
+            "observe": "Infinity"
+          },
+          {
+            "observe": "-Infinity"
+          },
+          {
+            "next": 2
+          }
+        ]
+      },
+      "expected": [
+        8000
+      ]
+    },
+    {
+      "name": "createPollBudget even-length window takes the upper middle",
+      "input": {
+        "ops": [
+          {
+            "observe": 100
+          },
+          {
+            "observe": 1000
+          },
+          {
+            "next": 2
+          }
+        ]
+      },
+      "expected": [
+        3000
+      ]
+    },
+    {
+      "name": "createPollBudget zero is a real sample",
+      "input": {
+        "ops": [
+          {
+            "observe": 0
+          },
+          {
+            "observe": 0
+          },
+          {
+            "observe": 0
+          },
+          {
+            "observe": 0
+          },
+          {
+            "observe": 0
+          },
+          {
+            "next": 2
+          },
+          {
+            "next": 0
+          }
+        ]
+      },
+      "expected": [
+        2000,
+        4000
+      ]
+    }
+  ]
+}

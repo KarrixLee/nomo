@@ -1,0 +1,199 @@
+{
+  "family": "ledger-shared-tier",
+  "source": "src/core/shared.ts applyTierFromResponse(res, path), isNotProResponse(status, body), lanBlockedByFreeMode(path)",
+  "note": "input.markerBefore: a free-mode marker file exists before the response. expected.markerAfter: it exists afterwards (= the LAN gate is blocked). expected.notPro is isNotProResponse(status, body).",
+  "rows": [
+    {
+      "name": "applyTierFromResponse marker present 409 \"{\\\"error\\\":\\\"pairing not claimed\\\"}\"",
+      "input": {
+        "markerBefore": true,
+        "status": 409,
+        "body": "{\"error\":\"pairing not claimed\"}"
+      },
+      "expected": {
+        "markerAfter": true,
+        "notPro": false
+      }
+    },
+    {
+      "name": "applyTierFromResponse marker present 503 \"\"",
+      "input": {
+        "markerBefore": true,
+        "status": 503,
+        "body": ""
+      },
+      "expected": {
+        "markerAfter": true,
+        "notPro": false
+      }
+    },
+    {
+      "name": "applyTierFromResponse marker present 403 \"{\\\"error\\\":\\\"forbidden\\\"}\"",
+      "input": {
+        "markerBefore": true,
+        "status": 403,
+        "body": "{\"error\":\"forbidden\"}"
+      },
+      "expected": {
+        "markerAfter": true,
+        "notPro": false
+      }
+    },
+    {
+      "name": "applyTierFromResponse marker present 429 \"\"",
+      "input": {
+        "markerBefore": true,
+        "status": 429,
+        "body": ""
+      },
+      "expected": {
+        "markerAfter": true,
+        "notPro": false
+      }
+    },
+    {
+      "name": "applyTierFromResponse marker present 404 \"{}\"",
+      "input": {
+        "markerBefore": true,
+        "status": 404,
+        "body": "{}"
+      },
+      "expected": {
+        "markerAfter": true,
+        "notPro": false
+      }
+    },
+    {
+      "name": "applyTierFromResponse marker present 403 \"{\\\"error\\\":\\\"entitlement suspended\\\"}\"",
+      "input": {
+        "markerBefore": true,
+        "status": 403,
+        "body": "{\"error\":\"entitlement suspended\"}"
+      },
+      "expected": {
+        "markerAfter": true,
+        "notPro": true
+      }
+    },
+    {
+      "name": "applyTierFromResponse marker present 200 \"{\\\"ok\\\":true}\"",
+      "input": {
+        "markerBefore": true,
+        "status": 200,
+        "body": "{\"ok\":true}"
+      },
+      "expected": {
+        "markerAfter": false,
+        "notPro": false
+      }
+    },
+    {
+      "name": "applyTierFromResponse marker present 204 \"\"",
+      "input": {
+        "markerBefore": true,
+        "status": 204,
+        "body": ""
+      },
+      "expected": {
+        "markerAfter": false,
+        "notPro": false
+      }
+    },
+    {
+      "name": "applyTierFromResponse no marker 409 \"{\\\"error\\\":\\\"pairing not claimed\\\"}\"",
+      "input": {
+        "markerBefore": false,
+        "status": 409,
+        "body": "{\"error\":\"pairing not claimed\"}"
+      },
+      "expected": {
+        "markerAfter": false,
+        "notPro": false
+      }
+    },
+    {
+      "name": "applyTierFromResponse no marker 503 \"\"",
+      "input": {
+        "markerBefore": false,
+        "status": 503,
+        "body": ""
+      },
+      "expected": {
+        "markerAfter": false,
+        "notPro": false
+      }
+    },
+    {
+      "name": "applyTierFromResponse no marker 403 \"{\\\"error\\\":\\\"forbidden\\\"}\"",
+      "input": {
+        "markerBefore": false,
+        "status": 403,
+        "body": "{\"error\":\"forbidden\"}"
+      },
+      "expected": {
+        "markerAfter": false,
+        "notPro": false
+      }
+    },
+    {
+      "name": "applyTierFromResponse no marker 429 \"\"",
+      "input": {
+        "markerBefore": false,
+        "status": 429,
+        "body": ""
+      },
+      "expected": {
+        "markerAfter": false,
+        "notPro": false
+      }
+    },
+    {
+      "name": "applyTierFromResponse no marker 404 \"{}\"",
+      "input": {
+        "markerBefore": false,
+        "status": 404,
+        "body": "{}"
+      },
+      "expected": {
+        "markerAfter": false,
+        "notPro": false
+      }
+    },
+    {
+      "name": "applyTierFromResponse no marker 403 \"{\\\"error\\\":\\\"entitlement suspended\\\"}\"",
+      "input": {
+        "markerBefore": false,
+        "status": 403,
+        "body": "{\"error\":\"entitlement suspended\"}"
+      },
+      "expected": {
+        "markerAfter": true,
+        "notPro": true
+      }
+    },
+    {
+      "name": "applyTierFromResponse no marker 200 \"{\\\"ok\\\":true}\"",
+      "input": {
+        "markerBefore": false,
+        "status": 200,
+        "body": "{\"ok\":true}"
+      },
+      "expected": {
+        "markerAfter": false,
+        "notPro": false
+      }
+    },
+    {
+      "name": "applyTierFromResponse no marker 204 \"\"",
+      "input": {
+        "markerBefore": false,
+        "status": 204,
+        "body": ""
+      },
+      "expected": {
+        "markerAfter": false,
+        "notPro": false
+      }
+    }
+  ]
+}

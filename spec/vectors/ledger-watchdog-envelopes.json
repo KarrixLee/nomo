@@ -1,0 +1,1183 @@
+{
+  "family": "ledger-watchdog-envelopes",
+  "source": "src/entries/cc-watchdog.ts (buildDoneEnvelope, buildNeedsAttentionEnvelope, buildWorkingEnvelope, buildTitleRepairEnvelope, buildHeartbeatEnvelope, buildProvisionalBlob; OpenCode append-last keys via core/shared.ts carriedSessionKeys)",
+  "note": "keyHex is the e2e key (32 × 0x09). A builder that seals returns expected {envelope, blob}: envelope.blob is \"<sealed>\" (random IV) and blob is the decrypted plaintext; buildProvisionalBlob's expected is {blob}. Heartbeat frames are not sealed here (they re-send record.blob verbatim). Every argument is named in input; a null argument is undefined. \"<PLUGIN_VERSION>\" in dbg stands for the running plugin version. Records and discoveries carry no cwd/gitDir, so no live branch is read. OpenCode record blobs are sealed with IV 12 × 0x07 so the input is fixed.",
+  "rows": [
+    {
+      "name": "buildDoneEnvelope unknown agent literal",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "s",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 5000,
+          "agent": "some-future-agent",
+          "title": "t",
+          "folderKey": "0123456789ab",
+          "blob": "sealed-by-the-peer",
+          "pairingId": "p1"
+        },
+        "now": 5000,
+        "agent": "some-future-agent",
+        "at": 5
+      },
+      "expected": {
+        "envelope": {
+          "v": 2,
+          "sessionId": "s",
+          "op": "done",
+          "prio": 0,
+          "ts": 5000,
+          "blob": "<sealed>"
+        },
+        "blob": {
+          "status": "done",
+          "title": "t",
+          "machine": "mac",
+          "label": "proj",
+          "agent": "some-future-agent",
+          "at": 5,
+          "folderKey": "0123456789ab",
+          "sid": "s"
+        }
+      }
+    },
+    {
+      "name": "buildNeedsAttentionEnvelope unknown agent literal",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "s",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 5000,
+          "agent": "some-future-agent",
+          "title": "t",
+          "folderKey": "0123456789ab",
+          "blob": "sealed-by-the-peer",
+          "pairingId": "p1"
+        },
+        "now": 5000,
+        "agent": "some-future-agent",
+        "at": 5
+      },
+      "expected": {
+        "envelope": {
+          "v": 2,
+          "sessionId": "s",
+          "op": "update",
+          "prio": 1,
+          "ts": 5000,
+          "blob": "<sealed>"
+        },
+        "blob": {
+          "status": "needsAttention",
+          "title": "t",
+          "machine": "mac",
+          "label": "proj",
+          "agent": "some-future-agent",
+          "at": 5,
+          "folderKey": "0123456789ab",
+          "sid": "s"
+        }
+      }
+    },
+    {
+      "name": "buildWorkingEnvelope unknown agent literal",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "s",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 5000,
+          "agent": "some-future-agent",
+          "title": "t",
+          "folderKey": "0123456789ab",
+          "blob": "sealed-by-the-peer",
+          "pairingId": "p1"
+        },
+        "now": 5000,
+        "agent": "some-future-agent"
+      },
+      "expected": {
+        "envelope": {
+          "v": 2,
+          "sessionId": "s",
+          "op": "update",
+          "prio": 0,
+          "ts": 5000,
+          "blob": "<sealed>"
+        },
+        "blob": {
+          "status": "working",
+          "title": "t",
+          "machine": "mac",
+          "label": "proj",
+          "agent": "some-future-agent",
+          "at": 5,
+          "folderKey": "0123456789ab",
+          "sid": "s"
+        }
+      }
+    },
+    {
+      "name": "buildTitleRepairEnvelope unknown agent literal",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "s",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 5000,
+          "agent": "some-future-agent",
+          "title": "t",
+          "folderKey": "0123456789ab",
+          "blob": "sealed-by-the-peer",
+          "pairingId": "p1"
+        },
+        "title": "fixed",
+        "now": 5000,
+        "agent": "some-future-agent",
+        "at": 5,
+        "held": false
+      },
+      "expected": {
+        "envelope": {
+          "v": 2,
+          "sessionId": "s",
+          "op": "update",
+          "prio": 0,
+          "ts": 5000,
+          "blob": "<sealed>"
+        },
+        "blob": {
+          "status": "working",
+          "title": "fixed",
+          "machine": "mac",
+          "label": "proj",
+          "agent": "some-future-agent",
+          "at": 5,
+          "folderKey": "0123456789ab",
+          "sid": "s"
+        }
+      }
+    },
+    {
+      "name": "buildDoneEnvelope corrupt record coerces machine/label to empty",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "s",
+        "record": {
+          "pid": 1,
+          "ts": 1
+        },
+        "now": 5,
+        "agent": null,
+        "at": null
+      },
+      "expected": {
+        "envelope": {
+          "v": 2,
+          "sessionId": "s",
+          "op": "done",
+          "prio": 0,
+          "ts": 5,
+          "blob": "<sealed>"
+        },
+        "blob": {
+          "status": "done",
+          "title": "",
+          "machine": "",
+          "label": "",
+          "sid": "s"
+        }
+      }
+    },
+    {
+      "name": "buildNeedsAttentionEnvelope corrupt record coerces machine/label to empty",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "s",
+        "record": {
+          "pid": 1,
+          "ts": 1
+        },
+        "now": 5,
+        "agent": null,
+        "at": null
+      },
+      "expected": {
+        "envelope": {
+          "v": 2,
+          "sessionId": "s",
+          "op": "update",
+          "prio": 1,
+          "ts": 5,
+          "blob": "<sealed>"
+        },
+        "blob": {
+          "status": "needsAttention",
+          "title": "",
+          "machine": "",
+          "label": "",
+          "sid": "s"
+        }
+      }
+    },
+    {
+      "name": "buildDoneEnvelope no cached title seals empty title",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "s",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000
+        },
+        "now": 5,
+        "agent": null,
+        "at": null
+      },
+      "expected": {
+        "envelope": {
+          "v": 2,
+          "sessionId": "s",
+          "op": "done",
+          "prio": 0,
+          "ts": 5,
+          "blob": "<sealed>"
+        },
+        "blob": {
+          "status": "done",
+          "title": "",
+          "machine": "mac",
+          "label": "proj",
+          "sid": "s"
+        }
+      }
+    },
+    {
+      "name": "buildDoneEnvelope cached sessionStartedAt rides as startedAt",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "s",
+        "record": {
+          "pid": 4242,
+          "machine": "m",
+          "label": "l",
+          "ts": 1000000,
+          "sessionStartedAt": 700
+        },
+        "now": 5,
+        "agent": null,
+        "at": null
+      },
+      "expected": {
+        "envelope": {
+          "v": 2,
+          "sessionId": "s",
+          "op": "done",
+          "prio": 0,
+          "ts": 5,
+          "blob": "<sealed>",
+          "startedAt": 700
+        },
+        "blob": {
+          "status": "done",
+          "title": "",
+          "machine": "m",
+          "label": "l",
+          "sid": "s"
+        }
+      }
+    },
+    {
+      "name": "buildNeedsAttentionEnvelope turnStartedAt in blob, startedAt on envelope",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "s",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "turnStartedAt": 1751900000,
+          "sessionStartedAt": 700
+        },
+        "now": 5,
+        "agent": null,
+        "at": null
+      },
+      "expected": {
+        "envelope": {
+          "v": 2,
+          "sessionId": "s",
+          "op": "update",
+          "prio": 1,
+          "ts": 5,
+          "blob": "<sealed>",
+          "startedAt": 700
+        },
+        "blob": {
+          "status": "needsAttention",
+          "title": "",
+          "machine": "mac",
+          "label": "proj",
+          "turnStartedAt": 1751900000,
+          "sid": "s"
+        }
+      }
+    },
+    {
+      "name": "buildNeedsAttentionEnvelope bare record omits turnStartedAt and startedAt",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "s",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000
+        },
+        "now": 5,
+        "agent": null,
+        "at": null
+      },
+      "expected": {
+        "envelope": {
+          "v": 2,
+          "sessionId": "s",
+          "op": "update",
+          "prio": 1,
+          "ts": 5,
+          "blob": "<sealed>"
+        },
+        "blob": {
+          "status": "needsAttention",
+          "title": "",
+          "machine": "mac",
+          "label": "proj",
+          "sid": "s"
+        }
+      }
+    },
+    {
+      "name": "buildNeedsAttentionEnvelope codex model rides the blob",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "s",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "model": "gpt-5-codex"
+        },
+        "now": 5,
+        "agent": "codex",
+        "at": null
+      },
+      "expected": {
+        "envelope": {
+          "v": 2,
+          "sessionId": "s",
+          "op": "update",
+          "prio": 1,
+          "ts": 5,
+          "blob": "<sealed>"
+        },
+        "blob": {
+          "status": "needsAttention",
+          "title": "",
+          "machine": "mac",
+          "label": "proj",
+          "agent": "codex",
+          "model": "gpt-5-codex",
+          "sid": "s",
+          "dbg": "<PLUGIN_VERSION> ev:attention cls:pending mk:0 dq:na(na) ttl:- by:wd"
+        }
+      }
+    },
+    {
+      "name": "buildNeedsAttentionEnvelope empty model omitted",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "s",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "model": ""
+        },
+        "now": 5,
+        "agent": null,
+        "at": null
+      },
+      "expected": {
+        "envelope": {
+          "v": 2,
+          "sessionId": "s",
+          "op": "update",
+          "prio": 1,
+          "ts": 5,
+          "blob": "<sealed>"
+        },
+        "blob": {
+          "status": "needsAttention",
+          "title": "",
+          "machine": "mac",
+          "label": "proj",
+          "sid": "s"
+        }
+      }
+    },
+    {
+      "name": "buildTitleRepairEnvelope needsAttention record keeps prio 1",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "sess-10",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "agent": "codex",
+          "lastEvent": "needsAttention",
+          "op": "update",
+          "prio": 1
+        },
+        "title": "Approve the patch?",
+        "now": 7,
+        "agent": "codex",
+        "at": null,
+        "held": false
+      },
+      "expected": {
+        "envelope": {
+          "v": 2,
+          "sessionId": "sess-10",
+          "op": "update",
+          "prio": 1,
+          "ts": 7,
+          "blob": "<sealed>"
+        },
+        "blob": {
+          "status": "needsAttention",
+          "title": "Approve the patch?",
+          "machine": "mac",
+          "label": "proj",
+          "agent": "codex",
+          "sid": "sess-10",
+          "dbg": "<PLUGIN_VERSION> ev:title cls:needsattention mk:0 dq:na(na) ttl:- by:wd"
+        }
+      }
+    },
+    {
+      "name": "buildTitleRepairEnvelope userInput record carries attentionKind",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "s",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "agent": "codex",
+          "lastEvent": "needsAttention",
+          "op": "update",
+          "prio": 1,
+          "attentionKind": "userInput"
+        },
+        "title": "t",
+        "now": 7,
+        "agent": "codex",
+        "at": null,
+        "held": false
+      },
+      "expected": {
+        "envelope": {
+          "v": 2,
+          "sessionId": "s",
+          "op": "update",
+          "prio": 1,
+          "ts": 7,
+          "blob": "<sealed>",
+          "attentionKind": "userInput"
+        },
+        "blob": {
+          "status": "needsAttention",
+          "title": "t",
+          "machine": "mac",
+          "label": "proj",
+          "agent": "codex",
+          "sid": "s",
+          "dbg": "<PLUGIN_VERSION> ev:title cls:needsattention mk:0 dq:na(na) ttl:- by:wd"
+        }
+      }
+    },
+    {
+      "name": "buildTitleRepairEnvelope userInput record held withholds attentionKind",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "s",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "agent": "codex",
+          "lastEvent": "needsAttention",
+          "op": "update",
+          "prio": 1,
+          "attentionKind": "userInput"
+        },
+        "title": "t",
+        "now": 7,
+        "agent": "codex",
+        "at": 1,
+        "held": true
+      },
+      "expected": {
+        "envelope": {
+          "v": 2,
+          "sessionId": "s",
+          "op": "update",
+          "prio": 1,
+          "ts": 7,
+          "blob": "<sealed>"
+        },
+        "blob": {
+          "status": "needsAttention",
+          "title": "t",
+          "machine": "mac",
+          "label": "proj",
+          "agent": "codex",
+          "at": 1,
+          "sid": "s",
+          "dbg": "<PLUGIN_VERSION> ev:title cls:needsattention mk:0 dq:na(na) ttl:- by:wd"
+        }
+      }
+    },
+    {
+      "name": "buildTitleRepairEnvelope userInput marker on a prio-0 working record withheld",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "s",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "agent": "codex",
+          "lastEvent": "working",
+          "op": "update",
+          "prio": 0,
+          "attentionKind": "userInput"
+        },
+        "title": "t",
+        "now": 7,
+        "agent": "codex",
+        "at": null,
+        "held": false
+      },
+      "expected": {
+        "envelope": {
+          "v": 2,
+          "sessionId": "s",
+          "op": "update",
+          "prio": 0,
+          "ts": 7,
+          "blob": "<sealed>"
+        },
+        "blob": {
+          "status": "working",
+          "title": "t",
+          "machine": "mac",
+          "label": "proj",
+          "agent": "codex",
+          "sid": "s",
+          "dbg": "<PLUGIN_VERSION> ev:title cls:working mk:0 dq:na(na) ttl:- by:wd"
+        }
+      }
+    },
+    {
+      "name": "buildHeartbeatEnvelope done op/prio 1 re-sent as is",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "s",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "op": "done",
+          "prio": 1,
+          "blob": "B"
+        },
+        "now": 5,
+        "currentPairingId": null,
+        "held": false
+      },
+      "expected": {
+        "v": 2,
+        "sessionId": "s",
+        "op": "done",
+        "prio": 1,
+        "ts": 5,
+        "blob": "B"
+      }
+    },
+    {
+      "name": "buildHeartbeatEnvelope update/prio 1 userInput carries attentionKind",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "s",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "Q",
+          "attentionKind": "userInput"
+        },
+        "now": 5,
+        "currentPairingId": null,
+        "held": false
+      },
+      "expected": {
+        "v": 2,
+        "sessionId": "s",
+        "op": "update",
+        "prio": 1,
+        "ts": 5,
+        "blob": "Q",
+        "attentionKind": "userInput"
+      }
+    },
+    {
+      "name": "buildHeartbeatEnvelope prio 0 withholds attentionKind",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "s",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "Q",
+          "attentionKind": "userInput"
+        },
+        "now": 5,
+        "currentPairingId": null,
+        "held": false
+      },
+      "expected": {
+        "v": 2,
+        "sessionId": "s",
+        "op": "update",
+        "prio": 0,
+        "ts": 5,
+        "blob": "Q"
+      }
+    },
+    {
+      "name": "buildHeartbeatEnvelope done withholds attentionKind",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "s",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "op": "done",
+          "prio": 1,
+          "blob": "Q",
+          "attentionKind": "userInput"
+        },
+        "now": 5,
+        "currentPairingId": null,
+        "held": false
+      },
+      "expected": {
+        "v": 2,
+        "sessionId": "s",
+        "op": "done",
+        "prio": 1,
+        "ts": 5,
+        "blob": "Q"
+      }
+    },
+    {
+      "name": "buildHeartbeatEnvelope unmarked record sends none",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "s",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "Q"
+        },
+        "now": 5,
+        "currentPairingId": null,
+        "held": false
+      },
+      "expected": {
+        "v": 2,
+        "sessionId": "s",
+        "op": "update",
+        "prio": 1,
+        "ts": 5,
+        "blob": "Q"
+      }
+    },
+    {
+      "name": "buildHeartbeatEnvelope held withholds attentionKind",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "s",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "Q",
+          "attentionKind": "userInput"
+        },
+        "now": 5,
+        "held": true,
+        "currentPairingId": null
+      },
+      "expected": {
+        "v": 2,
+        "sessionId": "s",
+        "op": "update",
+        "prio": 1,
+        "ts": 5,
+        "blob": "Q"
+      }
+    },
+    {
+      "name": "buildHeartbeatEnvelope cached sessionStartedAt rides as startedAt",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "s",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "op": "update",
+          "blob": "B",
+          "sessionStartedAt": 700
+        },
+        "now": 5,
+        "currentPairingId": null,
+        "held": false
+      },
+      "expected": {
+        "v": 2,
+        "sessionId": "s",
+        "op": "update",
+        "prio": 0,
+        "ts": 5,
+        "blob": "B",
+        "startedAt": 700
+      }
+    },
+    {
+      "name": "buildHeartbeatEnvelope no cached start omits startedAt",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "s",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "op": "update",
+          "blob": "B"
+        },
+        "now": 5,
+        "currentPairingId": null,
+        "held": false
+      },
+      "expected": {
+        "v": 2,
+        "sessionId": "s",
+        "op": "update",
+        "prio": 0,
+        "ts": 5,
+        "blob": "B"
+      }
+    },
+    {
+      "name": "buildHeartbeatEnvelope guard armed, no pairingId stamp → null",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "s",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "B"
+        },
+        "now": 5,
+        "currentPairingId": "pair-live",
+        "held": false
+      },
+      "expected": null
+    },
+    {
+      "name": "buildProvisionalBlob title-less discovery seals empty title",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "discovered": {
+          "pid": 5150,
+          "sessionId": "codex-pid-5150",
+          "label": "api-status"
+        },
+        "machine": "Mac",
+        "blobAgentFields": {
+          "agent": "codex"
+        },
+        "at": null
+      },
+      "expected": {
+        "blob": {
+          "status": "working",
+          "title": "",
+          "machine": "Mac",
+          "label": "api-status",
+          "agent": "codex",
+          "sid": "codex-pid-5150",
+          "dbg": "<PLUGIN_VERSION> ev:discover cls:work mk:0 dq:na(na) ttl:- by:wd"
+        }
+      }
+    },
+    {
+      "name": "buildProvisionalBlob empty agent fields omit agent",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "discovered": {
+          "pid": 5150,
+          "sessionId": "codex-pid-5150",
+          "title": "api-status",
+          "label": "api-status"
+        },
+        "machine": "Mac",
+        "blobAgentFields": {},
+        "at": null
+      },
+      "expected": {
+        "blob": {
+          "status": "working",
+          "title": "api-status",
+          "machine": "Mac",
+          "label": "api-status",
+          "sid": "codex-pid-5150"
+        }
+      }
+    },
+    {
+      "name": "buildProvisionalBlob codex discovery carries no model",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "discovered": {
+          "pid": 5150,
+          "sessionId": "codex-pid-5150",
+          "title": "api-status",
+          "label": "api-status",
+          "model": "gpt-5-codex"
+        },
+        "machine": "Mac",
+        "blobAgentFields": {
+          "agent": "codex"
+        },
+        "at": null
+      },
+      "expected": {
+        "blob": {
+          "status": "working",
+          "title": "api-status",
+          "machine": "Mac",
+          "label": "api-status",
+          "agent": "codex",
+          "sid": "codex-pid-5150",
+          "dbg": "<PLUGIN_VERSION> ev:discover cls:work mk:0 dq:na(na) ttl:- by:wd"
+        }
+      }
+    },
+    {
+      "name": "buildProvisionalBlob unknown agent literal carried",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "discovered": {
+          "pid": 4242,
+          "sessionId": "s",
+          "title": "t",
+          "label": "proj"
+        },
+        "machine": "Mac",
+        "blobAgentFields": {
+          "agent": "some-future-agent"
+        },
+        "at": 5
+      },
+      "expected": {
+        "blob": {
+          "status": "working",
+          "title": "t",
+          "machine": "Mac",
+          "label": "proj",
+          "agent": "some-future-agent",
+          "at": 5,
+          "sid": "s"
+        }
+      }
+    },
+    {
+      "name": "buildDoneEnvelope opencode done keeps done keys",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "ses_1",
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "l",
+          "ts": 1,
+          "title": "t",
+          "agent": "opencode",
+          "blob": "BwcHBwcHBwcHBwcHIpn+6wkFimpV0HXp+awWxBEaZSXueIAq8v0zqqhU8Xwz070XeD2IU5/o9iehr8KQ79XgJ/mn3DutURy+4FGLZvCk0ZSOPpWw5fnG3x0r001ip49VKc+9nXXjC187tKbeYg+9BEKaFyEIhe2/xfkOkriBSsKZo/ZmLvuTcPXnBcI9oNNE8TODhaEgqU2yoBunCNhl92C0+kThGq32F2Eomnbmd6RVNCpGqCnkJMPs1C/3ZW17R8vpFckes1ZpOt1kUI73XqjcAY731cGELH8qhezRjEytg7PgGlhOLB53T6WxHw=="
+        },
+        "now": 1,
+        "agent": "opencode",
+        "at": null
+      },
+      "expected": {
+        "envelope": {
+          "v": 2,
+          "sessionId": "ses_1",
+          "op": "done",
+          "prio": 0,
+          "ts": 1,
+          "blob": "<sealed>"
+        },
+        "blob": {
+          "status": "done",
+          "title": "t",
+          "machine": "m",
+          "label": "l",
+          "agent": "opencode",
+          "sid": "ses_1",
+          "controls": [
+            "reply",
+            "interrupt",
+            "denyNote"
+          ],
+          "outcome": "interrupted",
+          "outcomeReason": "r",
+          "bgAgents": 2,
+          "replies": {
+            "mid-aaaaaaaa": "d"
+          }
+        }
+      }
+    },
+    {
+      "name": "buildWorkingEnvelope opencode working keeps working keys",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "ses_1",
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "l",
+          "ts": 1,
+          "title": "t",
+          "agent": "opencode",
+          "blob": "BwcHBwcHBwcHBwcHIpn+6wkFimpV0HX6+bAYj1NfJGaib50r6vx+/IBUuUJhzaFFOGbDEcnk6iGxrcTHs4OmbrW69zqgelGXqVGmIrOn3NfHedTlqurI0Rkj3l4p5coFYJm9gUDlUCR2ur6VK1m9GGSNDwACirzqialVxK+sV8q8vv5reLLVPayxCdgkpp4TtnjX0608r12wpguzXpEjujni9l74HJD+E0AilSezO/RNOnoG40rhJuz/wmO5JGNjB4K7C8ULrB02Mt0zQsi3Vq2QAY731cHHdzxsnbPI8ypaInW3jZX3itYSYzrF18PRgA=="
+        },
+        "now": 1,
+        "agent": "opencode"
+      },
+      "expected": {
+        "envelope": {
+          "v": 2,
+          "sessionId": "ses_1",
+          "op": "update",
+          "prio": 0,
+          "ts": 1,
+          "blob": "<sealed>"
+        },
+        "blob": {
+          "status": "working",
+          "title": "t",
+          "machine": "m",
+          "label": "l",
+          "agent": "opencode",
+          "at": 0,
+          "sid": "ses_1",
+          "controls": [
+            "reply",
+            "interrupt",
+            "denyNote"
+          ],
+          "phase": "compacting",
+          "retryAt": 9,
+          "retryReason": "rateLimited",
+          "replies": {
+            "mid-aaaaaaaa": "d"
+          }
+        }
+      }
+    },
+    {
+      "name": "buildNeedsAttentionEnvelope opencode attention keeps only session-level keys",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "ses_1",
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "l",
+          "ts": 1,
+          "title": "t",
+          "agent": "opencode",
+          "blob": "BwcHBwcHBwcHBwcHIpn+6wkFimpV0HXj86cXlXxMci/ueJsq8Kw9spAZ7W0x0KhGdiW6H5no9Dmt/ZqQqpnwJ+Ws5yStFhLBqBaVd9+4wNOWQdr9+OHGzwxghwgj5MBXLdi7jVrwC0kg6uHYdQKOCTLFT35FmarxlfI9g7y+TMHS7bFwbaPUU+n+D9k1odNS8TWYhac9tl3g7lyqRIAi6me16V/pG92/VH0ygDezOLMlfWlXoAahe4/qhSHvNSYYUsv3DdNZ+kZ/Y41sSYazWrqfWpS02cnCOzwvxvDNsDZGamIvCSHgQ2t17nvQjOY8eut+wjI5x5s="
+        },
+        "now": 1,
+        "agent": "opencode",
+        "at": null
+      },
+      "expected": {
+        "envelope": {
+          "v": 2,
+          "sessionId": "ses_1",
+          "op": "update",
+          "prio": 1,
+          "ts": 1,
+          "blob": "<sealed>"
+        },
+        "blob": {
+          "status": "needsAttention",
+          "title": "t",
+          "machine": "m",
+          "label": "l",
+          "agent": "opencode",
+          "sid": "ses_1",
+          "controls": [
+            "reply",
+            "interrupt",
+            "denyNote"
+          ],
+          "replies": {
+            "mid-aaaaaaaa": "d"
+          }
+        }
+      }
+    },
+    {
+      "name": "buildDoneEnvelope opencode corrective over a working blob inherits no outcome",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "ses_1",
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "l",
+          "ts": 1,
+          "title": "t",
+          "agent": "opencode",
+          "blob": "BwcHBwcHBwcHBwcHIpn+6wkFimpV0HX6+bAYj1NfJGaib50r6vx+/IBUuUJhzaFFOGbDEcnk6iGxrcTHs4OmbrW69zqgelGXqVGmIrOn3NfHedTlqurI0Rkj3l4p5coFYJm9gUDlUCR2ur6VK1m9GGSNDwACirzqialVxK+sV8q8vv5reLLVPayxCdgkpp4TtnjX0608r12wpguzXpEjujni9l74HJD+E0AilSezO/RNOnoG40rhJuz/wmO5JGNjB4K7C8ULrB02Mt0zQsi3Vq2QAY731cHHdzxsnbPI8ypaInW3jZX3itYSYzrF18PRgA=="
+        },
+        "now": 1,
+        "agent": "opencode",
+        "at": null
+      },
+      "expected": {
+        "envelope": {
+          "v": 2,
+          "sessionId": "ses_1",
+          "op": "done",
+          "prio": 0,
+          "ts": 1,
+          "blob": "<sealed>"
+        },
+        "blob": {
+          "status": "done",
+          "title": "t",
+          "machine": "m",
+          "label": "l",
+          "agent": "opencode",
+          "sid": "ses_1",
+          "controls": [
+            "reply",
+            "interrupt",
+            "denyNote"
+          ],
+          "replies": {
+            "mid-aaaaaaaa": "d"
+          }
+        }
+      }
+    },
+    {
+      "name": "buildDoneEnvelope claude record with opencode keys in its blob carries none",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "s",
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "l",
+          "ts": 1,
+          "title": "t",
+          "agent": "claude",
+          "blob": "BwcHBwcHBwcHBwcHIpn+6wkFimpV0HXp+awWxBEaZSXueIAq8v0zqqhU8Xwz070XeD2IU5/o9iehr8KQ79XgJ/mn3DutURy+4FGLZvCk0ZSOPpWw5fnG3x0r001ip49VKc+9nXXjC187tKbeYg+9BEKaFyEIhe2/xfkOkriBSsKZo/ZmLvuTcPXnBcI9oNNE8TODhaEgqU2yoBunCNhl92C0+kThGq32F2Eomnbmd6RVNCpGqCnkJMPs1C/3ZW17R8vpFckes1ZpOt1kUI73XqjcAY731cGELH8qhezRjEytg7PgGlhOLB53T6WxHw=="
+        },
+        "now": 1,
+        "agent": null,
+        "at": null
+      },
+      "expected": {
+        "envelope": {
+          "v": 2,
+          "sessionId": "s",
+          "op": "done",
+          "prio": 0,
+          "ts": 1,
+          "blob": "<sealed>"
+        },
+        "blob": {
+          "status": "done",
+          "title": "t",
+          "machine": "m",
+          "label": "l",
+          "sid": "s"
+        }
+      }
+    }
+  ]
+}

@@ -7,14 +7,19 @@
 //   bun tools/checklist-coverage.ts --list          print every uncovered row, not just the count per part
 //   bun tools/checklist-coverage.ts --seed-ledger <junit.xml>
 //                                                   add every test in a `bun test --reporter=junit` report
-//                                                   to spec/test-ledger.csv (existing rows keep their class)
+//                                                   to spec/test-ledger.csv (existing rows keep their class;
+//                                                   rows whose test is gone are removed and printed). A
+//                                                   filter that matches nothing lists without running:
+//                                                   bun test src/ -t '^NO_MATCH$' --reporter=junit --reporter-outfile=x.xml
 //
 // A row is covered when every BS-* case it cites exists in spec/behaviour (and passes, with --run), every
 // `vector \`name\`` it cites exists as spec/vectors/<name>.json, or it is UNIT-ONLY. Rows verified outside
 // the suite ("Rust test …", "build check in M10") and rows whose cell starts with "DEFERRED (M<n>: why)" are
 // listed as external. With --run, a case skipped because it is for the other engine ("[rust only]") counts
 // as passing. Exit 1 while anything is uncovered,
-// a cited case fails, or the ledger has an invalid row.
+// a cited case fails, or the ledger has an invalid row: no class or an unknown one, a B/V/R/K row with no
+// target (B must cite existing BS-* cases, V existing spec/vectors/<family>.json files, R an engine/src/…
+// module), or a D row with no note saying why it is dropped.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -140,9 +145,12 @@ function seedLedger(junit: string): void {
   const key = (r: string[]) => `${r[0]}\u0000${r[1]}\u0000${r[2]}`;
   const have = new Set(rows.map(key));
   const xml = readFileSync(junit, "utf8");
-  const unxml = (s: string) => s.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  const unxml = (s: string) => s.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16))).replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
+    .replace(/&amp;/g, "&");
   // Walk testsuite nesting: the suite named after its file is the file; nested suites are describes.
   const stack: { name: string; file?: string }[] = [];
+  const seen = new Set<string>();
   let added = 0;
   for (const m of xml.matchAll(/<testsuite\b([^>]*)>|<\/testsuite>|<testcase\b([^>]*?)\/?>/g)) {
     if (m[0].startsWith("</")) { stack.pop(); continue; }
@@ -152,10 +160,15 @@ function seedLedger(junit: string): void {
     const file = attr("file") ?? stack.find((s) => s.file)?.file ?? "";
     const describe = stack.filter((s) => s.name !== s.file).map((s) => s.name).join(" › ");
     const row = [file, describe, attr("name") ?? "", "", "", ""];
+    seen.add(key(row));
     if (!have.has(key(row))) { rows.push(row); have.add(key(row)); added++; }
   }
-  writeFileSync(LEDGER, [LEDGER_HEADER, ...rows].map(csvLine).join("\n") + "\n");
-  console.log(`spec/test-ledger.csv: ${added} tests added, ${rows.length} rows in total`);
+  // A test that was renamed or deleted leaves a stale row: drop it, and say so (its class moves by hand).
+  const stale = rows.filter((r) => !seen.has(key(r)));
+  for (const r of stale) console.log(`removed stale row${r[3] ? ` (class ${r[3]})` : ""}: ${r[0]} › ${r[1]} › ${r[2]}`);
+  const kept = rows.filter((r) => seen.has(key(r)));
+  writeFileSync(LEDGER, [LEDGER_HEADER, ...kept].map(csvLine).join("\n") + "\n");
+  console.log(`spec/test-ledger.csv: ${added} tests added, ${stale.length} stale removed, ${kept.length} rows in total`);
 }
 
 // ── report ───────────────────────────────────────────────────────────────────────────────────────
@@ -217,6 +230,29 @@ const cited = new Set(readChecklist().flatMap((r) => r.cases));
 const orphans = [...defined.keys()].filter((id) => !cited.has(id));
 if (orphans.length) console.log(`\n! cases no checklist row cites: ${orphans.join(", ")}`);
 
+/** Why a ledger row is invalid, or undefined. B cites cases that exist, V vector files that exist, R the
+ *  Rust module its unit test goes in, K the kept file it tests; D carries the reason it is dropped. */
+function ledgerRowError(cls: string, target: string, note: string): string | undefined {
+  if (!cls) return "unclassified";
+  if (!CLASSES.has(cls)) return `bad class "${cls}"`;
+  if (cls === "D") return note ? undefined : "class D needs a note saying why";
+  if (!target) return `class ${cls} needs a target`;
+  if (cls === "B") {
+    const ids = caseIds(target);
+    const missing = ids.filter((id) => !defined.has(id));
+    if (!ids.length) return "class B target must cite a BS-* case";
+    return missing.length ? `class B cites missing case(s) ${missing.join(", ")}` : undefined;
+  }
+  if (cls === "V") {
+    const files = [...target.matchAll(/([\w.-]+)\.json\b/g)].map((m) => m[1]!);
+    const missing = files.filter((f) => !existsSync(join(SPEC, "vectors", `${f}.json`)));
+    if (!files.length) return "class V target must name spec/vectors/<family>.json";
+    return missing.length ? `class V cites missing vector(s) ${missing.join(", ")}` : undefined;
+  }
+  if (cls === "R" && !target.startsWith("engine/src/")) return "class R target must be the Rust module (engine/src/…)";
+  return undefined;
+}
+
 let ledgerBad = 0;
 const ledger = readLedger();
 if (ledger.length) {
@@ -224,10 +260,13 @@ if (ledger.length) {
   for (const r of ledger) {
     const cls = r[3] ?? "";
     counts[cls || "unclassified"] = (counts[cls || "unclassified"] ?? 0) + 1;
-    if (cls && !CLASSES.has(cls)) { ledgerBad++; console.log(`! ledger: bad class "${cls}" for ${r[0]} › ${r[2]}`); }
-    if (cls === "D" && !(r[5] ?? "").trim()) { ledgerBad++; console.log(`! ledger: class D needs a note saying why: ${r[0]} › ${r[2]}`); }
+    const err = ledgerRowError(cls, (r[4] ?? "").trim(), (r[5] ?? "").trim());
+    if (err && ++ledgerBad <= 30) console.log(`! ledger: ${err}: ${r[0]} › ${r[2]}`);
   }
-  console.log(`\nLedger: ${ledger.length} tests — ${Object.entries(counts).map(([k, v]) => `${k} ${v}`).join(", ")}`);
+  if (ledgerBad > 30) console.log(`! ledger: … ${ledgerBad - 30} more invalid rows`);
+  const share = (k: string) => `${k} ${counts[k] ?? 0} (${Math.round(((counts[k] ?? 0) * 100) / ledger.length)}%)`;
+  const keys = [...CLASSES, ...Object.keys(counts).filter((k) => !CLASSES.has(k))];
+  console.log(`\nLedger: ${ledger.length} tests — ${keys.map(share).join(", ")}`);
 }
 
 process.exit(missingTotal || orphans.length || ledgerBad ? 1 : 0);

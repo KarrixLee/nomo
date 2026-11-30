@@ -1,0 +1,282 @@
+{
+  "family": "ledger-hook-envelope",
+  "source": "src/core/hook.ts buildEnvelope → buildBlob, buildPendingStash",
+  "note": "pluginVersion is the unbundled sentinel 0.0.0-dev, which a port passes in as the version. cwds do not exist, so no git branch is read. buildEnvelope rows: envelopeText has the sealed blob replaced by \"@blob\", blobChars is the sealed base64 length (deterministic for a plaintext). buildBlob rows record the exact blob JSON text. buildPendingStash rows pass an explicit pid.",
+  "rows": [
+    {
+      "name": "buildBlob elicitation is a plain attention",
+      "input": {
+        "input": {
+          "session_id": "s",
+          "cwd": "/Users/x/api-status",
+          "hook_event_name": "Elicitation",
+          "mcp_server_name": "srv",
+          "message": "Token?"
+        },
+        "machine": "Mac",
+        "title": "t",
+        "plan": {
+          "op": "update",
+          "prio": 1,
+          "status": "needsAttention"
+        }
+      },
+      "expected": {
+        "blobPlaintextText": "{\"status\":\"needsAttention\",\"title\":\"t\",\"machine\":\"Mac\",\"label\":\"api-status\",\"folderKey\":\"440247740b7b\",\"sid\":\"s\",\"pluginVersion\":\"0.0.0-dev\"}"
+      }
+    },
+    {
+      "name": "buildEnvelope elicitation is a plain attention (no attentionKind)",
+      "input": {
+        "hook": {
+          "session_id": "s",
+          "cwd": "/Users/x/api-status",
+          "hook_event_name": "Elicitation",
+          "mcp_server_name": "srv",
+          "message": "Token?"
+        },
+        "machine": "Mac",
+        "now": 1,
+        "title": "t",
+        "sentDone": false,
+        "keyHex": "0707070707070707070707070707070707070707070707070707070707070707",
+        "pluginVersion": "0.0.0-dev"
+      },
+      "expected": {
+        "envelopeText": "{\"v\":2,\"sessionId\":\"s\",\"op\":\"update\",\"prio\":1,\"ts\":1,\"blob\":\"@blob\"}",
+        "blobPlaintextText": "{\"status\":\"needsAttention\",\"title\":\"t\",\"machine\":\"Mac\",\"label\":\"api-status\",\"at\":0,\"folderKey\":\"440247740b7b\",\"sid\":\"s\",\"pluginVersion\":\"0.0.0-dev\"}",
+        "blobChars": 236
+      }
+    },
+    {
+      "name": "buildBlob AskUserQuestion attention blob has no detail",
+      "input": {
+        "input": {
+          "session_id": "s",
+          "cwd": "/Users/x/api-status",
+          "hook_event_name": "PreToolUse",
+          "tool_name": "AskUserQuestion"
+        },
+        "machine": "Mac",
+        "title": "t",
+        "plan": {
+          "op": "update",
+          "prio": 1,
+          "status": "needsAttention"
+        }
+      },
+      "expected": {
+        "blobPlaintextText": "{\"status\":\"needsAttention\",\"title\":\"t\",\"machine\":\"Mac\",\"label\":\"api-status\",\"folderKey\":\"440247740b7b\",\"sid\":\"s\",\"pluginVersion\":\"0.0.0-dev\"}"
+      }
+    },
+    {
+      "name": "buildEnvelope session end carries startedAt",
+      "input": {
+        "hook": {
+          "session_id": "abc",
+          "hook_event_name": "SessionEnd",
+          "cwd": "/x"
+        },
+        "machine": "m",
+        "now": 5,
+        "title": "t",
+        "sentDone": false,
+        "agent": "claude",
+        "startedAt": 42,
+        "keyHex": "0707070707070707070707070707070707070707070707070707070707070707",
+        "pluginVersion": "0.0.0-dev"
+      },
+      "expected": {
+        "envelopeText": "{\"v\":2,\"sessionId\":\"abc\",\"op\":\"end\",\"prio\":0,\"ts\":5,\"startedAt\":42,\"blob\":\"@blob\"}",
+        "blobPlaintextText": "{\"status\":\"done\",\"title\":\"t\",\"machine\":\"m\",\"label\":\"x\",\"at\":0,\"folderKey\":\"b3d1db318671\",\"sid\":\"abc\",\"pluginVersion\":\"0.0.0-dev\"}",
+        "blobChars": 212
+      }
+    },
+    {
+      "name": "buildPendingStash with model",
+      "input": {
+        "input": {
+          "session_id": "s1",
+          "hook_event_name": "Stop",
+          "cwd": "/x"
+        },
+        "machine": "Mac",
+        "title": "t",
+        "now": 1,
+        "pid": 7,
+        "agent": "claude",
+        "model": "claude-fable-5"
+      },
+      "expected": {
+        "sessionId": "s1",
+        "op": "done",
+        "prio": 0,
+        "blob": {
+          "status": "done",
+          "title": "t",
+          "machine": "Mac",
+          "label": "x",
+          "model": "claude-fable-5",
+          "at": 0,
+          "folderKey": "b3d1db318671",
+          "sid": "s1",
+          "pluginVersion": "0.0.0-dev"
+        },
+        "stashedAt": 1,
+        "pid": 7
+      }
+    },
+    {
+      "name": "buildPendingStash without model omits it",
+      "input": {
+        "input": {
+          "session_id": "s1",
+          "hook_event_name": "Stop",
+          "cwd": "/x"
+        },
+        "machine": "Mac",
+        "title": "t",
+        "now": 1,
+        "pid": 7
+      },
+      "expected": {
+        "sessionId": "s1",
+        "op": "done",
+        "prio": 0,
+        "blob": {
+          "status": "done",
+          "title": "t",
+          "machine": "Mac",
+          "label": "x",
+          "at": 0,
+          "folderKey": "b3d1db318671",
+          "sid": "s1",
+          "pluginVersion": "0.0.0-dev"
+        },
+        "stashedAt": 1,
+        "pid": 7
+      }
+    },
+    {
+      "name": "buildPendingStash prompt stamps turnStartedAt",
+      "input": {
+        "input": {
+          "session_id": "s3",
+          "hook_event_name": "UserPromptSubmit",
+          "cwd": "/x"
+        },
+        "machine": "Mac",
+        "title": "t",
+        "now": 1751900123456,
+        "pid": 77
+      },
+      "expected": {
+        "sessionId": "s3",
+        "op": "update",
+        "prio": 0,
+        "blob": {
+          "status": "working",
+          "title": "t",
+          "machine": "Mac",
+          "label": "x",
+          "turnStartedAt": 1751900123,
+          "at": 1751900123,
+          "folderKey": "b3d1db318671",
+          "sid": "s3",
+          "pluginVersion": "0.0.0-dev"
+        },
+        "stashedAt": 1751900123456,
+        "pid": 77
+      }
+    },
+    {
+      "name": "buildPendingStash tool use omits turnStartedAt",
+      "input": {
+        "input": {
+          "session_id": "s3",
+          "hook_event_name": "PreToolUse",
+          "tool_name": "Edit",
+          "cwd": "/x"
+        },
+        "machine": "Mac",
+        "title": "t",
+        "now": 1751900123456,
+        "pid": 77
+      },
+      "expected": {
+        "sessionId": "s3",
+        "op": "update",
+        "prio": 0,
+        "blob": {
+          "status": "working",
+          "title": "t",
+          "machine": "Mac",
+          "label": "x",
+          "detail": "editing",
+          "at": 1751900123,
+          "folderKey": "b3d1db318671",
+          "sid": "s3",
+          "pluginVersion": "0.0.0-dev"
+        },
+        "stashedAt": 1751900123456,
+        "pid": 77
+      }
+    },
+    {
+      "name": "buildEnvelope extras then fitted plan",
+      "input": {
+        "hook": {
+          "session_id": "ses_x",
+          "cwd": "/w"
+        },
+        "machine": "m",
+        "now": 1800000000000,
+        "title": "t",
+        "sentDone": false,
+        "agent": "opencode",
+        "startedAt": 1800000000000,
+        "turnStartedAt": 1,
+        "pinnedFolder": null,
+        "model": "g",
+        "planOverride": {
+          "op": "update",
+          "prio": 0,
+          "status": "working"
+        },
+        "proposedPlan": "- [ ] step 0 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 1 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 2 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 7 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 8 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 9 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 10 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 11 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 12 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 13 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 14 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 15 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 16 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 17 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 18 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 19 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 20 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 21 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 22 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 23 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 24 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 25 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 26 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 27 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 28 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 29 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 30 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 31 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 32 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 33 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 34 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 35 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 36 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 37 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 38 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [ ] step 39 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "extraFields": {
+          "controls": [
+            "reply",
+            "interrupt",
+            "denyNote"
+          ],
+          "replies": {
+            "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm0000": "d",
+            "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm0001": "d",
+            "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm0002": "d",
+            "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm0003": "d",
+            "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm0004": "d",
+            "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm0005": "d",
+            "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm0006": "d",
+            "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm0007": "d",
+            "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm0008": "d",
+            "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm0009": "d",
+            "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm0010": "d",
+            "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm0011": "d",
+            "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm0012": "d",
+            "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm0013": "d",
+            "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm0014": "d",
+            "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm0015": "d"
+          }
+        },
+        "keyHex": "0707070707070707070707070707070707070707070707070707070707070707",
+        "pluginVersion": "0.0.0-dev"
+      },
+      "expected": {
+        "envelopeText": "{\"v\":2,\"sessionId\":\"ses_x\",\"op\":\"update\",\"prio\":0,\"ts\":1800000000000,\"startedAt\":1800000000000,\"blob\":\"@blob\"}",
+        "blobPlaintextText": "{\"status\":\"working\",\"title\":\"t\",\"machine\":\"m\",\"label\":\"w\",\"agent\":\"opencode\",\"turnStartedAt\":1,\"model\":\"g\",\"at\":1800000000,\"folderKey\":\"d1bb8ca35467\",\"sid\":\"ses_x\",\"pluginVersion\":\"0.0.0-dev\",\"controls\":[\"reply\",\"interrupt\",\"denyNote\"],\"replies\":{\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm0000\":\"d\",\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm0001\":\"d\",\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm0002\":\"d\",\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm0003\":\"d\",\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm0004\":\"d\",\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm0005\":\"d\",\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm0006\":\"d\",\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm0007\":\"d\",\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm0008\":\"d\",\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm0009\":\"d\",\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm0010\":\"d\",\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm0011\":\"d\",\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm0012\":\"d\",\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm0013\":\"d\",\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm0014\":\"d\",\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm0015\":\"d\"},\"plan\":\"- [ ] step 0 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\n- [ ] step 1 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\n- [ ] step 2 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\n- [ ] step 3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\n- [ ] step 4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\n- [ ] step 5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\n- [ ] step 6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\n- [ ] step 7 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\n- [ ] step 8 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\n- [ ] step 9 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\n- [ ] step 10 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\n- [\\n…\"}",
+        "blobChars": 3008
+      }
+    }
+  ]
+}
