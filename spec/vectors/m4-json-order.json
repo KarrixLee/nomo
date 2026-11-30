@@ -1,0 +1,96 @@
+{
+  "family": "m4-json-order",
+  "source": "JSON.parse then JSON.stringify, and an object spread (V8): JavaScript property order",
+  "note": "array-index keys (canonical decimal 0..2^32-2) first in ascending order, then the rest in insertion order. Rows give the raw text; `spread` adds keys in order like {...parsed, k: v}.",
+  "rows": [
+    {
+      "name": "mixed top level",
+      "input": {
+        "text": "{\"b\":1,\"1\":2,\"0\":3,\"10\":4,\"2\":5,\"01\":6,\"-1\":7,\"4294967294\":8,\"4294967295\":9,\"a\":10,\"1.0\":11}",
+        "spread": []
+      },
+      "expected": "{\"0\":3,\"1\":2,\"2\":5,\"10\":4,\"4294967294\":8,\"b\":1,\"01\":6,\"-1\":7,\"4294967295\":9,\"a\":10,\"1.0\":11}"
+    },
+    {
+      "name": "nested and in arrays",
+      "input": {
+        "text": "{\"z\":{\"y\":1,\"3\":2,\"x\":{\"9\":0,\"k\":1,\"8\":2}},\"list\":[{\"q\":1,\"0\":2},[{\"5\":1,\"4\":2}]],\"7\":true}",
+        "spread": []
+      },
+      "expected": "{\"7\":true,\"z\":{\"3\":2,\"y\":1,\"x\":{\"8\":2,\"9\":0,\"k\":1}},\"list\":[{\"0\":2,\"q\":1},[{\"4\":2,\"5\":1}]]}"
+    },
+    {
+      "name": "no index keys keep insertion order",
+      "input": {
+        "text": "{\"zeta\":1,\"alpha\":2,\"Mid\":3,\"_\":4}",
+        "spread": []
+      },
+      "expected": "{\"zeta\":1,\"alpha\":2,\"Mid\":3,\"_\":4}"
+    },
+    {
+      "name": "duplicate keys",
+      "input": {
+        "text": "{\"a\":1,\"2\":2,\"a\":3,\"1\":4,\"2\":5}",
+        "spread": []
+      },
+      "expected": "{\"1\":4,\"2\":5,\"a\":3}"
+    },
+    {
+      "name": "already ordered",
+      "input": {
+        "text": "{\"0\":1,\"1\":2,\"x\":3}",
+        "spread": []
+      },
+      "expected": "{\"0\":1,\"1\":2,\"x\":3}"
+    },
+    {
+      "name": "spread adds index keys",
+      "input": {
+        "text": "{\"b\":1,\"3\":2,\"a\":3}",
+        "spread": [
+          {
+            "key": "5",
+            "value": "five"
+          },
+          {
+            "key": "c",
+            "value": "c"
+          },
+          {
+            "key": "0",
+            "value": "zero"
+          },
+          {
+            "key": "3",
+            "value": "three"
+          },
+          {
+            "key": "4294967295",
+            "value": "max"
+          }
+        ]
+      },
+      "expected": "{\"0\":\"zero\",\"3\":\"three\",\"5\":\"five\",\"b\":1,\"a\":3,\"c\":\"c\",\"4294967295\":\"max\"}"
+    },
+    {
+      "name": "spread adds an index key to a plain object",
+      "input": {
+        "text": "{\"status\":\"x\",\"title\":\"t\"}",
+        "spread": [
+          {
+            "key": "12",
+            "value": {
+              "1": 2,
+              "b": 1
+            }
+          },
+          {
+            "key": "at",
+            "value": 5
+          }
+        ]
+      },
+      "expected": "{\"12\":{\"1\":2,\"b\":1},\"status\":\"x\",\"title\":\"t\",\"at\":5}"
+    }
+  ]
+}

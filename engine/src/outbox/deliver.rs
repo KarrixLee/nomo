@@ -544,6 +544,10 @@ mod tests {
 
     const CONFIG: &str = r#"{"url":"http://127.0.0.1:9","pairingId":"0123456789abcdef0123456789abcdef","pcSecret":"s","e2eKeyB64":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"#;
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "builds the request result settle_delivery takes"
+    )]
     fn response(status: u16, body: &str) -> Result<Response, RelayError> {
         Ok(Response {
             status,

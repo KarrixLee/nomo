@@ -109,16 +109,7 @@ impl HookEnv {
 
     /// The blob's `machine`: the config's friendly name, else the hostname without a trailing `.local`.
     pub fn machine(&self, machine_name: Option<&str>) -> String {
-        if let Some(name) = machine_name {
-            return name.to_owned();
-        }
-        let host: std::borrow::Cow<'_, str> = match &self.seams.hostname {
-            Some(h) => h.as_str().into(),
-            None => hostname::get()
-                .map_or_else(|_| String::new(), |h| h.to_string_lossy().into_owned())
-                .into(),
-        };
-        host.strip_suffix(".local").unwrap_or(&host).to_owned()
+        machine(&self.seams, machine_name)
     }
 
     /// The uid the outbox's state-dir owner check compares against: `NOMO_TEST_UID`, else this process's
@@ -128,6 +119,21 @@ impl HookEnv {
             .test_uid
             .or_else(|| procs::process(Pid::current()).map(|p| p.uid))
     }
+}
+
+/// The blob's `machine` (`config.machineName ?? hostname().replace(/\.local$/, "")`, `NOMO_TEST_HOSTNAME`
+/// standing in for the hostname): shared by the status pipeline and the approval hold (M4).
+pub fn machine(seams: &Seams, machine_name: Option<&str>) -> String {
+    if let Some(name) = machine_name {
+        return name.to_owned();
+    }
+    let host: std::borrow::Cow<'_, str> = match &seams.hostname {
+        Some(h) => h.as_str().into(),
+        None => hostname::get()
+            .map_or_else(|_| String::new(), |h| h.to_string_lossy().into_owned())
+            .into(),
+    };
+    host.strip_suffix(".local").unwrap_or(&host).to_owned()
 }
 
 /// The stand-down gate (plan 3.5 step 2): Cursor and Devin run Claude-shaped hooks with their own

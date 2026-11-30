@@ -1,0 +1,319 @@
+{
+  "family": "m4-grant",
+  "source": "src/core/permission.ts claudeGrantText, grantEntry, joinGrant",
+  "rows": [
+    {
+      "name": "no suggestions",
+      "input": {
+        "kind": "claude",
+        "toolName": "Bash",
+        "suggestions": null,
+        "home": "/Users/me"
+      },
+      "expected": "tool:Bash"
+    },
+    {
+      "name": "plan, empty array",
+      "input": {
+        "kind": "claude",
+        "toolName": "ExitPlanMode",
+        "suggestions": [],
+        "home": "/Users/me"
+      },
+      "expected": "plans"
+    },
+    {
+      "name": "mixed",
+      "input": {
+        "kind": "claude",
+        "toolName": "Bash",
+        "suggestions": [
+          {
+            "type": "addRules",
+            "rules": [
+              {
+                "toolName": "Bash",
+                "ruleContent": "bun test:*"
+              }
+            ],
+            "behavior": "allow",
+            "destination": "localSettings"
+          },
+          {
+            "type": "addRules",
+            "rules": [
+              {
+                "toolName": "Bash",
+                "ruleContent": "rm:*"
+              }
+            ],
+            "behavior": "deny",
+            "destination": "localSettings"
+          },
+          {
+            "type": "setMode",
+            "mode": "bypassPermissions",
+            "destination": "session"
+          },
+          {
+            "type": "addDirectories",
+            "directories": [
+              "/tmp/x"
+            ],
+            "destination": "localSettings"
+          },
+          {
+            "type": "setMode",
+            "mode": "acceptEdits"
+          },
+          {
+            "type": "addDirectories",
+            "directories": [
+              "/Users/me/a",
+              "/b"
+            ]
+          }
+        ],
+        "home": "/Users/me"
+      },
+      "expected": "cmd:bun test\ndir:/tmp/x\nedits\ndirs:2"
+    },
+    {
+      "name": "dir under home",
+      "input": {
+        "kind": "claude",
+        "toolName": "Read",
+        "suggestions": [
+          {
+            "type": "addDirectories",
+            "directories": [
+              "/Users/me/code/x"
+            ]
+          }
+        ],
+        "home": "/Users/me"
+      },
+      "expected": "dir:~/code/x"
+    },
+    {
+      "name": "home itself",
+      "input": {
+        "kind": "claude",
+        "toolName": "Read",
+        "suggestions": [
+          {
+            "type": "addDirectories",
+            "directories": [
+              "/Users/me"
+            ]
+          }
+        ],
+        "home": "/Users/me"
+      },
+      "expected": "dir:~"
+    },
+    {
+      "name": "all filtered",
+      "input": {
+        "kind": "claude",
+        "toolName": "Bash",
+        "suggestions": [
+          {
+            "type": "addRules",
+            "rules": [
+              {
+                "toolName": "Bash",
+                "ruleContent": "rm:*"
+              }
+            ],
+            "behavior": "deny",
+            "destination": "localSettings"
+          },
+          {
+            "type": "setMode",
+            "mode": "bypassPermissions",
+            "destination": "session"
+          }
+        ],
+        "home": "/Users/me"
+      },
+      "expected": ""
+    },
+    {
+      "name": "wildcard and exact",
+      "input": {
+        "kind": "claude",
+        "toolName": "Bash",
+        "suggestions": [
+          {
+            "type": "addRules",
+            "behavior": "allow",
+            "rules": [
+              {
+                "toolName": "Bash",
+                "ruleContent": "npm run *"
+              },
+              {
+                "toolName": "Bash",
+                "ruleContent": "git status"
+              }
+            ]
+          }
+        ],
+        "home": "/Users/me"
+      },
+      "expected": "cmd:npm run *\nexact"
+    },
+    {
+      "name": "domain, edit, other",
+      "input": {
+        "kind": "claude",
+        "toolName": "WebFetch",
+        "suggestions": [
+          {
+            "type": "addRules",
+            "behavior": "allow",
+            "rules": [
+              {
+                "toolName": "WebFetch",
+                "ruleContent": "domain:x.dev"
+              },
+              {
+                "toolName": "Edit",
+                "ruleContent": "src/**"
+              },
+              {
+                "toolName": "Read",
+                "ruleContent": "x"
+              }
+            ]
+          }
+        ],
+        "home": "/Users/me"
+      },
+      "expected": "similar"
+    },
+    {
+      "name": "over 240 collapses",
+      "input": {
+        "kind": "claude",
+        "toolName": "Bash",
+        "suggestions": [
+          {
+            "type": "addRules",
+            "behavior": "allow",
+            "rules": [
+              {
+                "toolName": "Bash",
+                "ruleContent": "0000000000000000000000000000000000000000000000000000000000000000000000:*"
+              },
+              {
+                "toolName": "Bash",
+                "ruleContent": "1111111111111111111111111111111111111111111111111111111111111111111111:*"
+              },
+              {
+                "toolName": "Bash",
+                "ruleContent": "2222222222222222222222222222222222222222222222222222222222222222222222:*"
+              },
+              {
+                "toolName": "Bash",
+                "ruleContent": "3333333333333333333333333333333333333333333333333333333333333333333333:*"
+              },
+              {
+                "toolName": "Bash",
+                "ruleContent": "4444444444444444444444444444444444444444444444444444444444444444444444:*"
+              }
+            ]
+          }
+        ],
+        "home": "/Users/me"
+      },
+      "expected": "similar"
+    },
+    {
+      "name": "control chars and long literal",
+      "input": {
+        "kind": "claude",
+        "toolName": "Bash",
+        "suggestions": [
+          {
+            "type": "addRules",
+            "behavior": "allow",
+            "rules": [
+              {
+                "toolName": "Bash",
+                "ruleContent": "a\tb\u0001x🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀:*"
+              }
+            ]
+          }
+        ],
+        "home": "/Users/me"
+      },
+      "expected": "cmd:a b x🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀…"
+    },
+    {
+      "name": "tool rule without content",
+      "input": {
+        "kind": "claude",
+        "toolName": "Bash",
+        "suggestions": [
+          {
+            "type": "addRules",
+            "behavior": "allow",
+            "rules": [
+              {
+                "toolName": "Grep"
+              },
+              {
+                "toolName": "ExitPlanMode"
+              },
+              5
+            ]
+          }
+        ],
+        "home": "/Users/me"
+      },
+      "expected": "tool:Grep\nplans"
+    },
+    {
+      "name": "entry kind only",
+      "input": {
+        "kind": "entry",
+        "entryKind": "exact",
+        "literal": null
+      },
+      "expected": "exact"
+    },
+    {
+      "name": "entry empty literal",
+      "input": {
+        "kind": "entry",
+        "entryKind": "cmd",
+        "literal": ""
+      },
+      "expected": "similar"
+    },
+    {
+      "name": "entry capped",
+      "input": {
+        "kind": "entry",
+        "entryKind": "cmd",
+        "literal": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "expected": "cmd:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"
+    },
+    {
+      "name": "join",
+      "input": {
+        "kind": "join",
+        "entries": [
+          "cmd:a",
+          "",
+          "cmd:a",
+          "edits"
+        ]
+      },
+      "expected": "cmd:a\nedits"
+    }
+  ]
+}

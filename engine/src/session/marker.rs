@@ -32,10 +32,10 @@ pub fn hold_file_name(session_id: &SessionId) -> String {
 
 /// One live remote-approval hold (`DecisionHold`): the record channel's copy of the decision card, so the
 /// LAN feed can serve it and outrank the plain attention frame CC's Notification hook writes meanwhile.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct DecisionHold {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct DecisionHold<'a> {
     /// The SEALED card, byte-identical to the blob posted to `/v1/cc/decision`.
-    pub blob: String,
+    pub blob: &'a str,
     /// When the hold began (epoch ms): the TTL anchor.
     pub at: i64,
     /// The HOLDING HOOK's pid (not the session's): probed for liveness, so a killed hook releases the card.
@@ -43,11 +43,11 @@ pub struct DecisionHold {
     /// APPEND-LAST: the holding decision's id, the compare-and-clear discriminator when holds share one
     /// process (OpenCode).
     #[serde(rename = "holdId", skip_serializing_if = "Option::is_none")]
-    pub hold_id: Option<String>,
+    pub hold_id: Option<&'a str>,
     /// APPEND-LAST (NOM-165): the decision's requestId, so the helper can retire the worker's card when the
     /// holder dies without its `finally`.
     #[serde(rename = "requestId", skip_serializing_if = "Option::is_none")]
-    pub request_id: Option<String>,
+    pub request_id: Option<&'a str>,
 }
 
 /// What a hold marker on disk says, read leniently: the readers only trust each field when it has the
@@ -74,7 +74,7 @@ pub struct HoldMarker<'a> {
 pub fn write_decision_hold(
     sessions_dir: &Path,
     session_id: &SessionId,
-    hold: &DecisionHold,
+    hold: &DecisionHold<'_>,
 ) -> io::Result<()> {
     let text = to_js_json(hold).map_err(io::Error::other)?;
     fsx::atomic_write(
@@ -449,11 +449,11 @@ mod tests {
             if name.starts_with("hold ") {
                 let h = &input["hold"];
                 let hold = DecisionHold {
-                    blob: h["blob"].as_str().unwrap().to_owned(),
+                    blob: h["blob"].as_str().unwrap(),
                     at: h["at"].as_i64().unwrap(),
                     pid: u32::try_from(h["pid"].as_u64().unwrap()).unwrap(),
-                    hold_id: h["holdId"].as_str().map(str::to_owned),
-                    request_id: h["requestId"].as_str().map(str::to_owned),
+                    hold_id: h["holdId"].as_str(),
+                    request_id: h["requestId"].as_str(),
                 };
                 write_decision_hold(d, &sid("s1"), &hold).unwrap();
                 assert_eq!(
@@ -527,11 +527,11 @@ mod tests {
     fn compare_and_clear() {
         let dir = TestDir::new("clear");
         let d = dir.path();
-        let hold = |pid, hold_id: Option<&str>| DecisionHold {
-            blob: "B".into(),
+        let hold = |pid, hold_id: Option<&'static str>| DecisionHold {
+            blob: "B",
             at: 1,
             pid,
-            hold_id: hold_id.map(str::to_owned),
+            hold_id,
             request_id: None,
         };
         write_decision_hold(d, &sid("s"), &hold(7, None)).unwrap();

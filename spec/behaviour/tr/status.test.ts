@@ -9,6 +9,8 @@ const PENDING = { url: "http://127.0.0.1:9", pairingId: TEST_PAIRING.pairingId, 
 const pad = (label: string, value: string) => `${label.padEnd(14)}${value}`;
 const cont = (text: string) => `${" ".repeat(14)}${text}`;
 
+// Every case runs `status-cmd` through status() below, outside the case bodies the harness scans: the
+// entries are declared, so under rust the cases run once status-cmd is implemented (M9).
 async function status(sb: Sandbox, args: string[] = [], env: Record<string, string | undefined> = {}): Promise<string[]> {
   const r = await sb.run("status-cmd", { args, env });
   expect(r.exitCode).toBe(0);
@@ -16,7 +18,7 @@ async function status(sb: Sandbox, args: string[] = [], env: Record<string, stri
   return r.stdout.split("\n");
 }
 
-spec("BS-TR-58", "the header names the asking agent and the Phone row says paired / waiting / NOT PAIRED with the right pair hint", { paired: false }, async (sb) => {
+spec("BS-TR-58", "the header names the asking agent and the Phone row says paired / waiting / NOT PAIRED with the right pair hint", { entries: ["status-cmd"], paired: false }, async (sb) => {
   const anyAgent = "nomo pair (or bunx nomo-ai pair), or your agent's pair command";
   const claude = "/nomo-cc:pair, or nomo pair (or bunx nomo-ai pair) in a terminal";
   const codex = "$nomo-pair, or nomo pair (or bunx nomo-ai pair) in a terminal";
@@ -41,7 +43,7 @@ spec("BS-TR-58", "the header names the asking agent and the Phone row says paire
   expect((await status(sb)).at(3)).toBe(cont("→ run bunx nomo-ai pair, or your agent's pair command to finish or retry"));
 });
 
-spec("BS-TR-59", "Delivery, Approvals PAUSED with its fix, and a free pairing's Plan and Approvals rows", async (sb) => {
+spec("BS-TR-59", "Delivery, Approvals PAUSED with its fix, and a free pairing's Plan and Approvals rows", { entries: ["status-cmd", "cc-permission"] }, async (sb) => {
   const T = Date.now();
   const pid = sb.livePid();
   sb.write("watchdog.pid", `${pid} ${PLUGIN_VERSION}`);
@@ -73,7 +75,7 @@ spec("BS-TR-59", "Delivery, Approvals PAUSED with its fix, and a free pairing's 
   expect(out).not.toContainEqual(expect.stringContaining("PAUSED"));
 });
 
-spec("BS-TR-60", "the Outbox row counts waiting frames and the oldest age, or names the kill switch", async (sb) => {
+spec("BS-TR-60", "the Outbox row counts waiting frames and the oldest age, or names the kill switch", { entries: ["status-cmd"] }, async (sb) => {
   const T = Date.now();
   for (const [age, n] of [[12_000, 0], [5_000, 1], [1_000, 2]] as const) sb.write(`outbox/${T - age}-4242-${n}.json`, "{}");
   sb.write("outbox/notes.txt", "not a frame");
@@ -84,7 +86,7 @@ spec("BS-TR-60", "the Outbox row counts waiting frames and the oldest age, or na
   expect(await status(sb)).toContain(pad("Outbox", "off (no-outbox file) — hooks upload directly"));
 });
 
-spec("BS-TR-61", "the LAN rows are read back from the trace, and no LAN history prints no row", async (sb) => {
+spec("BS-TR-61", "the LAN rows are read back from the trace, and no LAN history prints no row", { entries: ["status-cmd"] }, async (sb) => {
   const T = Date.now();
   const line = (ago: number, fields: object) => JSON.stringify({ ts: T - ago, pid: 1, event: "lan", ...fields });
   const lanRows = (out: string[]) => {
@@ -131,7 +133,7 @@ spec("BS-TR-61", "the LAN rows are read back from the trace, and no LAN history 
   ]);
 });
 
-spec("BS-TR-62", "Claude hooks NOT FIRING after recent transcript activity, and Codex plugin trust read from config.toml", async (sb) => {
+spec("BS-TR-62", "Claude hooks NOT FIRING after recent transcript activity, and Codex plugin trust read from config.toml", { entries: ["status-cmd"] }, async (sb) => {
   const T = Date.now();
   sb.write("~/.claude/projects/proj/t.jsonl", "{}\n", { mtimeMs: T - 60_000 });
   let out = await status(sb, ["claude"], at(T));
@@ -159,7 +161,7 @@ spec("BS-TR-62", "Claude hooks NOT FIRING after recent transcript activity, and 
   expect(out).toContain("  Plugin      installed, trusted (7/10)");
 });
 
-spec("BS-TR-63", "status antigravity --plain prints only the plain emoji lines", { paired: false }, async (sb) => {
+spec("BS-TR-63", "status antigravity --plain prints only the plain emoji lines", { entries: ["status-cmd"], paired: false }, async (sb) => {
   const T = Date.now();
   const plain = async () => (await status(sb, ["antigravity", "--plain"], at(T))).filter(Boolean);
   const NOT_SET_UP = "⚠️ Antigravity isn't set up to send sessions to Nomo yet. Run the Nomo installer (bunx nomo-ai --antigravity), then restart Antigravity.";

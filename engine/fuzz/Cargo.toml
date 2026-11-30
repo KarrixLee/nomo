@@ -55,8 +55,29 @@ doc = false
 bench = false
 
 [[bin]]
+name = "decision_reply"
+path = "fuzz_targets/decision_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "agent_payloads"
 path = "fuzz_targets/agent_payloads.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lan_loopback"
+path = "fuzz_targets/lan_loopback.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "codex_policy"
+path = "fuzz_targets/codex_policy.rs"
 test = false
 doc = false
 bench = false

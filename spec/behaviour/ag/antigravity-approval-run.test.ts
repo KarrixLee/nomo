@@ -58,7 +58,8 @@ spec("BS-AG-187", "the real wrapper, unpaired, prints the fallback and exits 0",
   expect(sb.relay.requests).toEqual([]);
 });
 
-spec("BS-AG-190", "phone Deny prints the note as the reason, a bare Deny the default; Always allow is a plain auto_approve", async (sb) => {
+// The entry runs inside answered() above, which the harness does not scan: declared.
+spec("BS-AG-190", "phone Deny prints the note as the reason, a bare Deny the default; Always allow is a plain auto_approve", { entries: ["antigravity-approve"] }, async (sb) => {
   established(sb);
   expect(await answered(sb, RUN, { decision: "deny", message: 'use "bun"' })).toBe('{"decision":"deny","reason":"use \\"bun\\""}\n');
   expect(await answered(sb, RUN, { decision: "deny" })).toBe('{"decision":"deny","reason":"Denied from phone"}\n');
