@@ -308,6 +308,9 @@ pub fn read_claude(roots: &[String], cursor: &mut Cursor, scan: &mut Scan<'_>) {
     let mut real = HashSet::new();
     for root in roots {
         for f in list_files(root, |n| n.ends_with(".jsonl")) {
+            if scan.stopping() {
+                return;
+            }
             let Ok(rp) = std::fs::canonicalize(&f) else {
                 continue;
             };

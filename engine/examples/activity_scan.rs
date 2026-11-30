@@ -58,6 +58,7 @@ fn main() {
         &mut cursor,
         &Roots::from_env(&process_env),
         now,
+        &std::sync::atomic::AtomicBool::new(false),
         &mut checkpoint,
     );
     state.freeze(now);

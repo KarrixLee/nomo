@@ -8,6 +8,7 @@ use std::collections::{HashSet, VecDeque};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt as _;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use indexmap::IndexMap;
 use serde::Deserialize;
@@ -179,6 +180,8 @@ pub fn serialize_cursor(cursor: &Cursor) -> String {
 /// not seen is dropped at the end), and the checkpoint every [`SAVE_EVERY_BYTES`].
 pub struct Scan<'s> {
     pub state: &'s mut State,
+    /// Set when the helper is stopping: the readers stop at the next file (what was read is kept).
+    stop: &'s AtomicBool,
     /// Reused by every file this scan reads.
     pub bufs: Buffers,
     seen: HashSet<String>,
@@ -195,9 +198,14 @@ impl std::fmt::Debug for Scan<'_> {
 }
 
 impl<'s> Scan<'s> {
-    pub fn new(state: &'s mut State, checkpoint: &'s mut dyn FnMut(&State, &Cursor)) -> Self {
+    pub fn new(
+        state: &'s mut State,
+        stop: &'s AtomicBool,
+        checkpoint: &'s mut dyn FnMut(&State, &Cursor),
+    ) -> Self {
         Scan {
             state,
+            stop,
             bufs: Buffers::default(),
             seen: HashSet::new(),
             since_save: 0,
@@ -207,6 +215,11 @@ impl<'s> Scan<'s> {
 
     pub fn sink(&mut self, ev: &Event<'_>) {
         self.state.add_event(ev);
+    }
+
+    /// The helper is stopping: a reader returns before its next file.
+    pub fn stopping(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
     }
 
     /// Mark a path as seen this scan (its cursor entry survives).
@@ -226,14 +239,17 @@ impl<'s> Scan<'s> {
 
 /// `scanAll`: every agent into `state`, moving `cursor`. Each reader stands alone: one failing never
 /// stops the others. The SQLite readers re-query only the hot window once their agent has any row.
+/// `stop` (the helper exiting) ends the scan at the next file; the cursor entries of the files not
+/// reached are kept, so the next scan picks up where this one stopped.
 pub fn scan_all(
     state: &mut State,
     cursor: &mut Cursor,
     roots: &Roots,
     now: f64,
+    stop: &AtomicBool,
     checkpoint: &mut dyn FnMut(&State, &Cursor),
 ) {
-    let mut scan = Scan::new(state, checkpoint);
+    let mut scan = Scan::new(state, stop, checkpoint);
     let since = |scan: &Scan<'_>, agent: Agent| {
         if scan.state.has_agent(agent) {
             now - super::state::HOT_DAYS * super::state::DAY_MS
@@ -252,6 +268,9 @@ pub fn scan_all(
     }
     if let Some(gemini) = &roots.antigravity {
         super::antigravity::read_antigravity(gemini, cursor, &mut scan);
+    }
+    if scan.stopping() {
+        return; // an unfinished scan saw only some paths: prune nothing
     }
     let seen = scan.seen;
     cursor.retain(|path, _| seen.contains(path));

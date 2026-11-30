@@ -410,6 +410,9 @@ pub fn read_antigravity(gemini: &str, cursor: &mut Cursor, scan: &mut Scan<'_>) 
             continue;
         };
         for item in listing.flatten() {
+            if scan.stopping() {
+                return;
+            }
             let Some(name) = item.file_name().to_str().map(str::to_owned) else {
                 continue;
             };

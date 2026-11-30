@@ -122,7 +122,7 @@ impl Services {
             bridge: BridgeService::start(env, off(Service::Bridge)),
             lan: LanService::start(env, off(Service::Lan), sinks),
             presence: PresenceService,
-            activity: ActivityService,
+            activity: ActivityService::default(),
             focus: FocusService,
         }
     }
@@ -313,21 +313,134 @@ impl PresenceService {
     async fn stop(&mut self, _clear_presence: &dyn Fn() -> bool) {}
 }
 
-/// OWNED BY M8: the activity loop (`startActivityLoop`: scan now, then hourly, off the sweep path). No-op.
+/// OWNED BY M8: the activity loop (`startActivityLoop`): a full cycle at once and every hour, and every
+/// minute a look at `config.json` for a re-pair under this helper (`pair` does not restart a same-build
+/// helper), which re-sends the rows on disk without a scan. Overlapping runs are skipped. A cycle is
+/// blocking work (files, SQLite) and runs on `spawn_blocking`, off the sweep's path; its one upload goes
+/// through this helper's runtime on a client of its own.
 #[derive(Debug, Default)]
-struct ActivityService;
+struct ActivityService {
+    task: Option<tokio::task::JoinHandle<()>>,
+    /// Shared with the blocking thread a cycle runs on (the only cross-thread state): set on stop, so an
+    /// exiting helper never waits for a whole scan.
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
 
-#[allow(
-    clippy::unused_self,
-    clippy::unused_async,
-    clippy::unused_async_trait_impl,
-    reason = "the documented no-op body; M7/M8 replace it (and drop this allow)"
-)]
 impl ActivityService {
-    fn start(_env: ServiceEnv<'_>, _disabled: bool) -> Self {
-        ActivityService
+    fn start(env: ServiceEnv<'_>, disabled: bool) -> Self {
+        let mut service = ActivityService::default();
+        if !disabled {
+            // The loop task owns its own copies: it outlives this call (paths and seams are small).
+            let (paths, seams) = (env.paths.clone(), env.seams.clone());
+            let stop = std::sync::Arc::clone(&service.stop);
+            service.task = Some(tokio::task::spawn_local(activity_loop(paths, seams, stop)));
+        }
+        service
     }
-    fn stop(&mut self) {}
+
+    fn stop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
+/// The loop of [`ActivityService`]: the timers, the [`crate::activity::upload::LoopState`] decisions,
+/// one cycle at a time.
+async fn activity_loop(
+    paths: StatePaths,
+    seams: Seams,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    use crate::activity::upload::{KICK_EVERY_MS, LoopState, TICK_EVERY_MS};
+    use crate::base::seams::scaled;
+    let every = |ms: f64| {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a scaled interval is a positive whole number of ms, at most an hour"
+        )]
+        let ms = scaled(ms, seams.time_scale) as u64;
+        std::time::Duration::from_millis(ms)
+    };
+    let (kick_every, repair_every) = (every(KICK_EVERY_MS), every(TICK_EVERY_MS));
+    let client = crate::wire::relay::RelayClient::new().ok();
+    let mut decide = LoopState::default();
+    let start = tokio::time::Instant::now();
+    let (mut kick_at, mut repair_at) = (start, start + repair_every);
+    loop {
+        tokio::time::sleep_until(kick_at.min(repair_at)).await;
+        let now = tokio::time::Instant::now();
+        let run = if now >= kick_at {
+            kick_at += kick_every;
+            decide
+                .kick()
+                .then(|| (crate::base::config::load_config(&paths), true))
+        } else {
+            repair_at += repair_every;
+            let config = crate::base::config::load_config(&paths);
+            decide
+                .tick(config.as_ref().map(|c| c.pairing_id.as_str()))
+                .map(|scan| (config, scan))
+        };
+        let Some((config, scan)) = run else { continue };
+        let pairing = spawn_cycle(&paths, &seams, config, scan, client.as_ref(), &stop)
+            .await
+            .ok()
+            .flatten();
+        decide.done(pairing.as_deref());
+        // A timer that fired while the cycle ran found the loop busy and was skipped, as TypeScript's
+        // interval callbacks were: the next one is at its own next period.
+        let now = tokio::time::Instant::now();
+        while kick_at <= now {
+            kick_at += kick_every;
+        }
+        while repair_at <= now {
+            repair_at += repair_every;
+        }
+    }
+}
+
+/// One `runActivityCycle` on the blocking pool.
+fn spawn_cycle(
+    paths: &StatePaths,
+    seams: &Seams,
+    config: Option<Config>,
+    scan: bool,
+    client: Option<&crate::wire::relay::RelayClient>,
+    stop: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> tokio::task::JoinHandle<Option<String>> {
+    use crate::activity::upload::{Cycle, run_cycle};
+    // Moved to the blocking thread: its own handles on the paths, the clock, the client and the flag.
+    let (paths, clock) = (paths.clone(), seams.clock);
+    let client = client.cloned();
+    let stop = std::sync::Arc::clone(stop);
+    let runtime = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "epoch milliseconds are far inside f64's exact range"
+        )]
+        let now = || clock.now().0 as f64;
+        let roots = || crate::activity::Roots::from_env(&crate::base::paths::process_env);
+        let cycle = Cycle {
+            config: config.as_ref(),
+            paths: &paths,
+            roots: &roots,
+            zone: &crate::activity::state::Zone::system,
+            now: &now,
+            scan,
+            force: false,
+            stop: &stop,
+        };
+        let mut send = |request: &crate::wire::relay::Request| match &client {
+            Some(client) => runtime.block_on(client.send(request)),
+            None => Err(crate::wire::relay::RelayError::Setup),
+        };
+        run_cycle(&cycle, &mut send);
+        config.map(|c| c.pairing_id.as_str().to_owned())
+    })
 }
 
 /// OWNED BY M7: "Open on Mac" (`focusTerminalForPid`). No-op: unsupported.

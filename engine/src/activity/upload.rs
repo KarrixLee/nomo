@@ -8,6 +8,7 @@
 //! Unchanged rows are re-sent every 7 days so the relay's 35-day copy never expires. `reset` forces one.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::Roots;
@@ -160,6 +161,9 @@ pub struct Cycle<'a> {
     pub scan: bool,
     /// Upload even inside the 6 h gate or with unchanged rows (`reset` only).
     pub force: bool,
+    /// Set when the helper is stopping: the scan ends at the next file, what it read is saved, and
+    /// nothing is uploaded.
+    pub stop: &'a AtomicBool,
 }
 
 impl std::fmt::Debug for Cycle<'_> {
@@ -211,9 +215,16 @@ pub fn run_cycle(c: &Cycle<'_>, send: &mut Send<'_>) -> Outcome {
             &mut cursor,
             &(c.roots)(),
             (c.now)(),
+            c.stop,
             &mut checkpoint,
         );
         state.freeze((c.now)());
+    }
+    if c.stop.load(Ordering::Relaxed) {
+        return match save(c.paths, &state, &cursor) {
+            Ok(()) => Outcome::NotSent,
+            Err(_) => Outcome::Failed,
+        };
     }
     let mid = load_machine_id(&c.paths.machine_id());
     let uploaded = maybe_upload(&mut state, config, (c.now)(), send, mid.as_deref(), c.force);
@@ -234,6 +245,7 @@ pub fn run_cycle(c: &Cycle<'_>, send: &mut Send<'_>) -> Outcome {
 /// `NOMO_TEST_NOW_MS` seam included).
 pub fn run_reset_cycle(paths: &StatePaths, config: &Config, now: &dyn Fn() -> f64) -> Outcome {
     let roots = || Roots::from_env(&crate::base::paths::process_env);
+    let never = AtomicBool::new(false);
     let cycle = Cycle {
         config: Some(config),
         paths,
@@ -242,6 +254,7 @@ pub fn run_reset_cycle(paths: &StatePaths, config: &Config, now: &dyn Fn() -> f6
         now,
         scan: true,
         force: true,
+        stop: &never,
     };
     run_cycle(&cycle, &mut crate::wire::relay::send_blocking)
 }

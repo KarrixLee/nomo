@@ -443,6 +443,9 @@ pub fn read_codex(home: &str, cursor: &mut Cursor, scan: &mut Scan<'_>, since_ms
         }
     };
     for f in &files {
+        if scan.stopping() {
+            return;
+        }
         let sid = rollout_uuid(f).unwrap_or(f.as_str());
         if let Some(known) = cursor
             .get(f.as_str())
