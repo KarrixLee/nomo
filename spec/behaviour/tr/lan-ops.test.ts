@@ -101,6 +101,9 @@ spec("BS-TR-41", "read serves planFull / permissionDetailFull fresh from disk; e
   sb.record("other", { planFull: plan, pairingId: "ffffffffffffffffffffffffffffffff" });
   sb.record("bare", {});
   sb.record("old", { planFull: plan, ts: Date.now() - 25 * 3_600_000 });
+  // The re-pair reseal net (NOM-174) moves a row of another pairing under this one once the worker takes
+  // its reseal; a worker that refuses it leaves "other" in its own pairing, however fast the sweep runs.
+  sb.relay.on("POST /v1/cc/event", (r) => (r.json?.sessionId === "other" ? { status: 503, json: { error: "busy" } } : undefined));
   await startLan(sb);
 
   const read = async (what: string, sessionId: string) => (await sb.phone.lan("read", { what, sessionId })).reply?.payload;
