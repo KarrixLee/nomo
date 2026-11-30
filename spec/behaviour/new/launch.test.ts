@@ -12,12 +12,14 @@ const argsOf = (pid: number) => spawnSync("/bin/ps", ["-o", "args=", "-p", Strin
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const pidfile = (sb: Sandbox) => { const [pid, version, build] = sb.file("watchdog.pid").text.split(" "); return { pid: Number(pid), version, build }; };
 spec("BS-NEW-06", "dist/<entry>.mjs run directly by node or bun behaves exactly like run.sh", async (sb) => {
-  const viaRunSh = await sb.run("status-cmd", { args: ["claude"] });
+  // A plugin copy is the tree this engine ships: under rust its dist/ holds the forwarding files (plan 4.1).
+  const root = sb.pluginCopy();
+  const viaRunSh = await sb.run("status-cmd", { args: ["claude"], pluginRoot: root });
   expect(viaRunSh.exitCode).toBe(0);
   expect(viaRunSh.stdout).toStartWith(`Nomo ${PLUGIN_VERSION} · Claude Code\n`);
 
   for (const runtime of ["node", "bun"]) {
-    const direct = await sb.exec([runtime, join(PLUGIN, "dist/status-cmd.mjs"), "claude"]);
+    const direct = await sb.exec([runtime, join(root, "dist/status-cmd.mjs"), "claude"]);
     expect([runtime, direct.exitCode, direct.stdout]).toEqual([runtime, viaRunSh.exitCode, viaRunSh.stdout]);
   }
 });

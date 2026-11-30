@@ -1,5 +1,7 @@
-// AG: Launcher: plugin/scripts/run.sh (runtime resolution). Replaced by "pick the binary and exec" in M11;
-// until then these pin what the TypeScript line's launcher does.
+// AG: Launcher: plugin/scripts/run.sh (runtime resolution). Replaced by "pick the binary and exec" in M11
+// (plan 4.1): the JavaScript runtime resolution lives on only in run.sh's TRANSITION block, which runs the
+// TypeScript engine and is deleted at M13 (plan 5.6 D76). So these pin the TypeScript line's launcher and
+// run under ts only; the engine tree's launch is pinned by BS-AG-800…805 and BS-NEW-04/05.
 //
 // BS-AG-04…08 reach the runtime cache and the login-shell probe: PATH holds no bun/node and
 // NOMO_RUNTIME_CANDIDATES (test seam) replaces the fixed candidates with a path that does not exist.
@@ -9,7 +11,7 @@ import { join } from "node:path";
 import { type Sandbox, spec } from "../../harness";
 import { recorder, RUN_SH } from "./launch-kit";
 
-spec("BS-AG-01", "run.sh execs node from PATH with the original argv, no extra flags, and passes its exit code on", async (sb) => {
+spec("BS-AG-01", "run.sh execs node from PATH with the original argv, no extra flags, and passes its exit code on", { engines: ["ts"] }, async (sb) => {
   const node = recorder(sb, "rt", "node", "exit 7");
   const bundle = join(sb.root, "x", "bundle.mjs");
   const r = await sb.exec([RUN_SH, bundle, "a", "b"], { env: { PATH: node.dir }, cwd: sb.root });
@@ -18,7 +20,7 @@ spec("BS-AG-01", "run.sh execs node from PATH with the original argv, no extra f
   expect(node.calls()).toEqual([{ argv: [bundle, "a", "b"], cwd: realpathSync(sb.root) }]);
 });
 
-spec("BS-AG-02", "run.sh prefers bun over node and fences it with --config=/dev/null --env-file=/dev/null", async (sb) => {
+spec("BS-AG-02", "run.sh prefers bun over node and fences it with --config=/dev/null --env-file=/dev/null", { engines: ["ts"] }, async (sb) => {
   const bun = recorder(sb, "rt", "bun");
   const node = recorder(sb, "rt", "node");
   const bundle = join(sb.root, "x", "bundle.mjs");
@@ -29,7 +31,7 @@ spec("BS-AG-02", "run.sh prefers bun over node and fences it with --config=/dev/
   expect(node.calls()).toEqual([]);
 });
 
-spec("BS-AG-03", "a project's bunfig.toml preload and .env never load, and the bundle keeps the user's cwd", async (sb) => {
+spec("BS-AG-03", "a project's bunfig.toml preload and .env never load, and the bundle keeps the user's cwd", { engines: ["ts"] }, async (sb) => {
   const repo = join(sb.root, "repo");
   const marker = join(sb.root, "preload-ran");
   sb.write(join(repo, "bunfig.toml"), `preload = ["./evil.ts"]\n`);
@@ -54,7 +56,7 @@ function fakeShell(sb: Sandbox, name: string, body: string): { path: string; run
 }
 const epoch = () => Math.floor(Date.now() / 1000);
 
-spec("BS-AG-04", "with nothing on PATH or in the fixed spots, the runtime cache is exec'd; a stale cache falls to the probe, which rewrites it 0600", async (sb) => {
+spec("BS-AG-04", "with nothing on PATH or in the fixed spots, the runtime cache is exec'd; a stale cache falls to the probe, which rewrites it 0600", { engines: ["ts"] }, async (sb) => {
   const bundle = join(sb.root, "x", "bundle.mjs");
   const cached = recorder(sb, "cached", "node");
   sb.write("runtime", `${cached.path}\n`);
@@ -72,7 +74,7 @@ spec("BS-AG-04", "with nothing on PATH or in the fixed spots, the runtime cache 
   expect(sb.file("runtime").mode).toBe("0600");
 });
 
-spec("BS-AG-05", "no runtime anywhere: exit 0, silent, and a NONE:<epoch> negative cache (0600)", async (sb) => {
+spec("BS-AG-05", "no runtime anywhere: exit 0, silent, and a NONE:<epoch> negative cache (0600)", { engines: ["ts"] }, async (sb) => {
   const shell = fakeShell(sb, "zsh", "exit 0");
   const t0 = epoch();
   const r = await sb.exec([RUN_SH, join(sb.root, "x", "bundle.mjs")], { env: bare(shell.path) });
@@ -87,7 +89,7 @@ spec("BS-AG-05", "no runtime anywhere: exit 0, silent, and a NONE:<epoch> negati
   expect(sb.file("runtime").mode).toBe("0600");
 });
 
-spec("BS-AG-06", "a fresh NONE stamp skips the probe; an hour-old, future-dated or malformed one re-probes once", async (sb) => {
+spec("BS-AG-06", "a fresh NONE stamp skips the probe; an hour-old, future-dated or malformed one re-probes once", { engines: ["ts"] }, async (sb) => {
   const bundle = join(sb.root, "x", "bundle.mjs");
   const cases: [string, number][] = [
     [`NONE:${epoch() - 10}`, 0],
@@ -103,7 +105,7 @@ spec("BS-AG-06", "a fresh NONE stamp skips the probe; an hour-old, future-dated 
   }
 });
 
-spec("BS-AG-07", "the probe takes the LAST NOMORT: line past rc banners, caches and execs it; the shell gets /dev/null, the runtime the hook's stdin", async (sb) => {
+spec("BS-AG-07", "the probe takes the LAST NOMORT: line past rc banners, caches and execs it; the shell gets /dev/null, the runtime the hook's stdin", { engines: ["ts"] }, async (sb) => {
   const bundle = join(sb.root, "x", "bundle.mjs");
   const stdinFile = join(sb.root, "rt", "stdin");
   const rt = recorder(sb, "rt", "node", `cat > '${stdinFile}'`);
@@ -119,7 +121,7 @@ spec("BS-AG-07", "the probe takes the LAST NOMORT: line past rc banners, caches 
   expect(sb.file("runtime").text).toBe(`${rt.path}\n`);
 });
 
-spec("BS-AG-08", "a login shell that blocks (with a child holding the pipe) is killed as a group by the 5 s alarm; exit 0 and a negative cache", async (sb) => {
+spec("BS-AG-08", "a login shell that blocks (with a child holding the pipe) is killed as a group by the 5 s alarm; exit 0 and a negative cache", { engines: ["ts"] }, async (sb) => {
   const shell = fakeShell(sb, "zsh", "sleep 60 &\nwait");
   const r = await sb.exec([RUN_SH, join(sb.root, "x", "bundle.mjs")], { env: bare(shell.path), timeoutMs: 20_000 });
 
