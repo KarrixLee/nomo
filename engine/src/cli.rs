@@ -41,6 +41,7 @@ const IMPLEMENTED: &[&str] = &[
     "antigravity-status",
     "devin-approve",
     "antigravity-approve",
+    "opencode-bridge",
 ];
 
 pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
@@ -55,6 +56,9 @@ pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
             let _ = rustix::process::setsid();
             crate::helper::run::main(args)
         }
+        // The OpenCode plugin's engine half (plan 3.9): a long-lived child of the plugin, speaking JSON lines
+        // on stdin/stdout until stdin ends.
+        Some("opencode-bridge") => crate::opencode_bridge::main(),
         Some("--entries") => {
             write_lines(IMPLEMENTED.iter().copied());
             0
@@ -231,6 +235,8 @@ fn hold_entry(agent: Agent, paths: StatePaths) -> i32 {
             detail: None,
             card_extra: None,
             hold_id: None,
+            request_id: None,
+            on_granted: None,
         },
         &env,
     );

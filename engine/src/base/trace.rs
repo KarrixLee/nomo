@@ -51,10 +51,27 @@ impl TraceFile {
     /// `ts` and `pid`, and an event key named `ts` or `pid` replaces that value in place, exactly like the
     /// object spread does.
     pub fn write<E: Serialize + ?Sized>(&self, now: UnixMillis, event: &E) {
-        let _ = self.try_write(now, event);
+        let _ = self.try_write(now, event, None);
     }
 
-    fn try_write<E: Serialize + ?Sized>(&self, now: UnixMillis, event: &E) -> Option<()> {
+    /// [`Self::write`], then `agent` set LAST (`{ts, pid, ...event, agent}`): the OpenCode hold's sink tags
+    /// every line it writes, and its tag is authoritative (an event's own `agent` keeps its slot, not its
+    /// value), exactly like `ocTrace`.
+    pub fn write_tagged<E: Serialize + ?Sized>(
+        &self,
+        now: UnixMillis,
+        event: &E,
+        agent: Option<&str>,
+    ) {
+        let _ = self.try_write(now, event, agent);
+    }
+
+    fn try_write<E: Serialize + ?Sized>(
+        &self,
+        now: UnixMillis,
+        event: &E,
+        agent: Option<&str>,
+    ) -> Option<()> {
         // Neither the size check, the truncate nor the append follows a link planted at the log's path
         // (NOM-235): the engine must never empty or write into a file somewhere else. `O_NONBLOCK` keeps a
         // planted FIFO from hanging the append; it is refused as not a regular file.
@@ -76,6 +93,9 @@ impl TraceFile {
             for (key, value) in fields {
                 set_key(&mut line, &key, value);
             }
+        }
+        if let Some(agent) = agent {
+            set_key(&mut line, "agent", agent.into());
         }
         let mut text = to_js_json(&line).ok()?;
         text.push('\n');

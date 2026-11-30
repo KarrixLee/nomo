@@ -719,6 +719,8 @@ pub fn run_approval(
             detail: None,
             card_extra: None,
             hold_id: None,
+            request_id: None,
+            on_granted: None,
         },
         &env,
     );

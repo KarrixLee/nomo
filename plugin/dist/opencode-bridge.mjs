@@ -7005,6 +7005,7 @@ var watchdogTrustedUntil = 0;
 var inflight = 0;
 var closing = false;
 var ready = Promise.resolve();
+var serial = Promise.resolve();
 function write(message) {
   try {
     process.stdout.write(`${JSON.stringify(message)}
@@ -7147,7 +7148,11 @@ async function onSend(id, r) {
   const op = str(f.op);
   const status = str(f.status);
   const startedAt = num(f.startedAt);
-  if (!h || !sessionId || !SESSION.test(sessionId) || !op || !OPS2.has(op) || !status || !STATUSES.has(status) || startedAt === undefined) {
+  if (!sessionId || !SESSION.test(sessionId) || !op || !OPS2.has(op) || !status || !STATUSES.has(status) || startedAt === undefined || startedAt < 0) {
+    write({ id, error: "bad-request" });
+    return;
+  }
+  if (!h) {
     write({ id, delivered: false, sealed: false });
     return;
   }
@@ -7190,7 +7195,11 @@ async function onHold(id, r) {
   const h = hello;
   const requestId = str(r.requestId);
   const input = str(r.input);
-  if (!h || !requestId || !UUID.test(requestId) || input === undefined || holds.has(requestId) || holds.size >= HOLDS_MAX) {
+  if (!requestId || !UUID.test(requestId) || input === undefined) {
+    write({ id, error: "bad-request" });
+    return;
+  }
+  if (!h || holds.has(requestId) || holds.size >= HOLDS_MAX) {
     write({ id, line: null, granted: false, delegated: false });
     return;
   }
@@ -7231,7 +7240,11 @@ async function onHold(id, r) {
 async function onResolve(id, r) {
   const requestId = str(r.requestId);
   const config = hello?.config;
-  if (!config || !requestId || !UUID.test(requestId)) {
+  if (!requestId || !UUID.test(requestId)) {
+    write({ id, error: "bad-request" });
+    return;
+  }
+  if (!config) {
     write({ id, ok: false });
     return;
   }
@@ -7256,8 +7269,8 @@ async function onReceipt(id, r) {
   const sessionId = str(r.sessionId);
   const mid = str(r.mid);
   const state = str(r.state);
-  if (!sessionId || !SESSION.test(sessionId) || !mid || !/^[A-Za-z0-9_-]{1,64}$/.test(mid) || state !== "d" && state !== "x") {
-    write({ id, ok: false });
+  if (!sessionId || !SESSION.test(sessionId) || !mid || !/^[A-Za-z0-9_-]{8,64}$/.test(mid) || state !== "d" && state !== "x") {
+    write({ id, error: "bad-request" });
     return;
   }
   await writeReceipt(SESSIONS_DIR, sessionId, mid, state);
@@ -7332,10 +7345,16 @@ function dispatch(line) {
     });
   };
   switch (r.type) {
-    case "trace":
-      if (typeof r.event === "object" && r.event !== null && !Array.isArray(r.event))
-        ocTrace(r.event);
+    case "trace": {
+      const event = r.event;
+      if (typeof event !== "object" || event === null || Array.isArray(event))
+        return;
+      const entries = Object.entries(event);
+      const flat = entries.length <= 32 && entries.every(([k, v]) => k.length <= 64 && (v === null || typeof v === "boolean" || typeof v === "number" || typeof v === "string" && v.length <= 1024));
+      if (flat)
+        ocTrace(event);
       return;
+    }
     case "cancel": {
       const requestId = str(r.requestId);
       const hold = requestId === undefined ? undefined : holds.get(requestId);
@@ -7343,13 +7362,21 @@ function dispatch(line) {
         hold.abandoned = true;
       return;
     }
-    case "hold":
-      if (id !== undefined)
-        ready.then(() => onHold(id, r)).catch(() => write({ id, line: null, granted: false, delegated: false }));
-      return;
   }
   if (id === undefined)
     return;
+  const inOrder = (task) => {
+    const next = serial.then(() => ready).then(task);
+    serial = next.catch(() => {});
+    run(() => next);
+  };
+  if (r.type === "hold") {
+    const requestId = str(r.requestId);
+    if (!requestId || !UUID.test(requestId) || str(r.input) === undefined)
+      return inOrder(async () => write({ id, error: "bad-request" }));
+    serial.then(() => ready).then(() => onHold(id, r)).catch(() => write({ id, line: null, granted: false, delegated: false }));
+    return;
+  }
   switch (r.type) {
     case "hello": {
       const answered = ready.then(() => onHello(id, r)).catch(() => write({ id, paired: false, version: PLUGIN_VERSION }));
@@ -7357,13 +7384,13 @@ function dispatch(line) {
       return run(() => answered);
     }
     case "send":
-      return run(() => onSend(id, r));
+      return inOrder(() => onSend(id, r));
     case "resolve":
       return run(() => onResolve(id, r));
     case "receipt":
-      return run(() => onReceipt(id, r));
+      return inOrder(() => onReceipt(id, r));
     default:
-      write({ id, error: "bad-request" });
+      return inOrder(async () => write({ id, error: "bad-request" }));
   }
 }
 function maybeExit() {

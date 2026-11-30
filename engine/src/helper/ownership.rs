@@ -162,6 +162,17 @@ pub struct HelperStatus {
 /// The check itself is kernel queries only (no child process). SPAWNS a detached `nomo cc-watchdog`
 /// when needed.
 pub fn ensure_helper(pidfile_path: &Path, skip: bool) -> HelperStatus {
+    ensure_helper_with(pidfile_path, skip, &mut spawn_helper)
+}
+
+/// [`ensure_helper`] with the spawn left to the caller: a LONG-LIVED caller (the OpenCode bridge) must reap
+/// the helper it starts, or each replacement stays a zombie under it for the rest of its life. `spawn` is
+/// called at most once, exactly where [`ensure_helper`] would start `<this binary> cc-watchdog`.
+pub fn ensure_helper_with(
+    pidfile_path: &Path,
+    skip: bool,
+    spawn: &mut dyn FnMut(),
+) -> HelperStatus {
     if skip {
         return HelperStatus::default();
     }
@@ -181,7 +192,7 @@ pub fn ensure_helper(pidfile_path: &Path, skip: bool) -> HelperStatus {
                 // Raced its own exit: spawn anyway.
                 let _ = procs::terminate(pid);
             }
-            spawn_helper();
+            spawn();
             HelperStatus::default()
         }
     }
@@ -201,9 +212,17 @@ pub fn holder_is_live(pidfile: &Pidfile) -> bool {
 /// makes itself with `setsid()` as its very first action (`cli.rs`). The entry name keeps `cc-watchdog`
 /// in the helper's command line, which is how released TypeScript hooks recognise it (plan 3.1, risk 3).
 fn spawn_helper() {
-    if let Ok(exe) = std::env::current_exe() {
-        let _ = spawn_detached(&exe, &["cc-watchdog"]);
-    }
+    let _ = spawn_helper_child();
+}
+
+/// Start `<this binary> cc-watchdog` (see [`spawn_helper`]) and hand back the child, for a caller that
+/// outlives it and so must wait on it.
+///
+/// # Errors
+///
+/// The spawn's I/O error, or `current_exe`'s.
+pub fn spawn_helper_child() -> std::io::Result<std::process::Child> {
+    spawn_detached(&std::env::current_exe()?, &["cc-watchdog"])
 }
 
 /// Spawn `program args…` with stdio closed and in THIS process's group: `setsid()` refuses a process-group

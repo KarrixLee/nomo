@@ -55,6 +55,9 @@ let inflight = 0;
 let closing = false;
 /** Settles once the hello is answered: every later request waits for it (they are answered in order). */
 let ready: Promise<void> = Promise.resolve();
+/** Sends and receipts run one after another, in arrival order: a receipt the plugin was answered for is on
+ *  disk before the frame that republishes it is sealed (the Rust bridge does both on its one loop). */
+let serial: Promise<void> = Promise.resolve();
 
 function write(message: Json): void {
   try { process.stdout.write(`${JSON.stringify(message)}\n`); } catch { /* the plugin went away */ }
@@ -183,10 +186,11 @@ async function onSend(id: number, r: Json): Promise<void> {
   const op = str(f.op);
   const status = str(f.status);
   const startedAt = num(f.startedAt);
-  if (!h || !sessionId || !SESSION.test(sessionId) || !op || !OPS.has(op) || !status || !STATUSES.has(status) || startedAt === undefined) {
-    write({ id, delivered: false, sealed: false });
+  if (!sessionId || !SESSION.test(sessionId) || !op || !OPS.has(op) || !status || !STATUSES.has(status) || startedAt === undefined || startedAt < 0) {
+    write({ id, error: "bad-request" });
     return;
   }
+  if (!h) { write({ id, delivered: false, sealed: false }); return; }
   const dir = str(r.dir);
   const folder = folderOf(dir);
   own(sessionId);
@@ -226,7 +230,8 @@ async function onHold(id: number, r: Json): Promise<void> {
   const h = hello;
   const requestId = str(r.requestId);
   const input = str(r.input);
-  if (!h || !requestId || !UUID.test(requestId) || input === undefined || holds.has(requestId) || holds.size >= HOLDS_MAX) {
+  if (!requestId || !UUID.test(requestId) || input === undefined) { write({ id, error: "bad-request" }); return; }
+  if (!h || holds.has(requestId) || holds.size >= HOLDS_MAX) {
     write({ id, line: null, granted: false, delegated: false });
     return;
   }
@@ -261,7 +266,8 @@ async function onHold(id: number, r: Json): Promise<void> {
 async function onResolve(id: number, r: Json): Promise<void> {
   const requestId = str(r.requestId);
   const config = hello?.config;
-  if (!config || !requestId || !UUID.test(requestId)) { write({ id, ok: false }); return; }
+  if (!requestId || !UUID.test(requestId)) { write({ id, error: "bad-request" }); return; }
+  if (!config) { write({ id, ok: false }); return; }
   let ok = false;
   try {
     const res = await fetch(`${config.url}/v1/cc/decision/resolve`, {
@@ -281,8 +287,8 @@ async function onReceipt(id: number, r: Json): Promise<void> {
   const sessionId = str(r.sessionId);
   const mid = str(r.mid);
   const state = str(r.state);
-  if (!sessionId || !SESSION.test(sessionId) || !mid || !/^[A-Za-z0-9_-]{1,64}$/.test(mid) || (state !== "d" && state !== "x")) {
-    write({ id, ok: false });
+  if (!sessionId || !SESSION.test(sessionId) || !mid || !/^[A-Za-z0-9_-]{8,64}$/.test(mid) || (state !== "d" && state !== "x")) {
+    write({ id, error: "bad-request" });
     return;
   }
   await writeReceipt(SESSIONS_DIR, sessionId, mid, state);
@@ -338,31 +344,46 @@ function dispatch(line: string): void {
     void after.then(task).catch(() => { if (id !== undefined) write({ id, error: "failed" }); }).finally(() => { inflight -= 1; maybeExit(); });
   };
   switch (r.type) {
-    case "trace":
-      if (typeof r.event === "object" && r.event !== null && !Array.isArray(r.event)) ocTrace(r.event);
+    case "trace": {
+      // A flat object of scalars, bounded (engine/src/opencode_bridge/proto.rs validate_trace).
+      const event = r.event;
+      if (typeof event !== "object" || event === null || Array.isArray(event)) return;
+      const entries = Object.entries(event);
+      const flat = entries.length <= 32 && entries.every(([k, v]) => k.length <= 64
+        && (v === null || typeof v === "boolean" || typeof v === "number" || (typeof v === "string" && v.length <= 1024)));
+      if (flat) ocTrace(event);
       return;
+    }
     case "cancel": {
       const requestId = str(r.requestId);
       const hold = requestId === undefined ? undefined : holds.get(requestId);
       if (hold) hold.abandoned = true;
       return;
     }
-    case "hold":
-      // Not counted in-flight: a hold is unbounded, and EOF abandons it.
-      if (id !== undefined) void ready.then(() => onHold(id, r)).catch(() => write({ id, line: null, granted: false, delegated: false }));
-      return;
   }
   if (id === undefined) return;
+  const inOrder = (task: () => Promise<void>): void => {
+    const next = serial.then(() => ready).then(task);
+    serial = next.catch(() => {});
+    run(() => next);
+  };
+  if (r.type === "hold") {
+    const requestId = str(r.requestId);
+    if (!requestId || !UUID.test(requestId) || str(r.input) === undefined) return inOrder(async () => write({ id, error: "bad-request" }));
+    // Not counted in-flight: a hold is unbounded, and EOF abandons it.
+    void serial.then(() => ready).then(() => onHold(id, r)).catch(() => write({ id, line: null, granted: false, delegated: false }));
+    return;
+  }
   switch (r.type) {
     case "hello": {
       const answered = ready.then(() => onHello(id, r)).catch(() => write({ id, paired: false, version: PLUGIN_VERSION }));
       ready = answered;
       return run(() => answered);
     }
-    case "send": return run(() => onSend(id, r));
+    case "send": return inOrder(() => onSend(id, r));
     case "resolve": return run(() => onResolve(id, r));
-    case "receipt": return run(() => onReceipt(id, r));
-    default: write({ id, error: "bad-request" });
+    case "receipt": return inOrder(() => onReceipt(id, r));
+    default: return inOrder(async () => write({ id, error: "bad-request" }));
   }
 }
 
