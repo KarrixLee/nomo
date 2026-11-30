@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 var __require = /* @__PURE__ */ createRequire(import.meta.url);
 
 // src/entries/cc-watchdog.ts
-import { readdir as readdir14, readFile as readFile14, unlink as unlink9 } from "node:fs/promises";
+import { lstat as lstat4, readdir as readdir14, readFile as readFile14, unlink as unlink9 } from "node:fs/promises";
 import { readFileSync as readFileSync3, statSync as statSync4, unlinkSync } from "node:fs";
 import { basename as basename9 } from "node:path";
 
@@ -1297,7 +1297,13 @@ async function readGoneStrikes(pairingId, goneStrikesPath = GONE_STRIKES_PATH) {
 async function resetGoneStrikes(goneStrikesPath = GONE_STRIKES_PATH) {
   await unlink(goneStrikesPath).catch(() => {});
 }
-async function recordGoneStrike(pairingId, goneStrikesPath = GONE_STRIKES_PATH) {
+function recordGoneStrike(pairingId, goneStrikesPath = GONE_STRIKES_PATH) {
+  const strike = goneStrikeChain.then(() => recordGoneStrikeNow(pairingId, goneStrikesPath));
+  goneStrikeChain = strike.catch(() => 0);
+  return strike;
+}
+var goneStrikeChain = Promise.resolve();
+async function recordGoneStrikeNow(pairingId, goneStrikesPath) {
   const configPath = join(dirname(goneStrikesPath), "config.json");
   if (!await configNamesPairing(configPath, pairingId))
     return 0;
@@ -12245,7 +12251,7 @@ async function settlePendingPlanPickerDone(config, path, sessionId, snapshot, no
   await writeRecord(path, next);
   let outcome;
   try {
-    outcome = await (deps.post ?? ((body) => postEvent(config, body)))(envelope);
+    outcome = await postWatchdogDone(config, sessionId, snapshot, envelope, deps.post ?? ((body, detail) => postEvent(config, body, { detail })));
   } catch {
     tracePicker(sessionId, deps, {
       source: "watchdog",
@@ -13365,7 +13371,7 @@ async function correctIdleProvisional(config, path, sessionId, record) {
     if (active)
       return "uncorrected";
     const idleNow = Date.now();
-    const outcome = await postEvent(config, await buildDoneEnvelope(sessionId, record, idleNow, config.e2eKey, agent, Math.floor(idleNow / 1000)));
+    const outcome = await postWatchdogDone(config, sessionId, record, await buildDoneEnvelope(sessionId, record, idleNow, config.e2eKey, agent, Math.floor(idleNow / 1000)), (body, detail) => postEvent(config, body, { detail }));
     if (outcome === "revoked")
       return "revoked";
     if (outcome !== "delivered")
@@ -13592,6 +13598,15 @@ function courierOwns(sessionId) {
 }
 async function courierOwnsNow(sessionId) {
   return courierOwns(sessionId) || (await sessionFrameFiles(sessionId)).length > 0;
+}
+async function recordWrittenRecently(path) {
+  let mtimeMs;
+  try {
+    mtimeMs = (await lstat4(path)).mtimeMs;
+  } catch {
+    return true;
+  }
+  return Math.abs(Date.now() - mtimeMs) < PENDING_DONE_GRACE_MS;
 }
 var COURIER_STOP_CAP_MS = 1000;
 async function shutdownCourier(courier = activeCourier) {
@@ -14234,7 +14249,7 @@ async function sweep(config, deps = {}) {
             delivered = true;
           resent = pendingUpdate === "corrected" || pendingUpdate === "pending";
         }
-        const greet = (pairingIsNew || lanHintPublisher.due(lanConfig)) && !await courierOwnsNow(sessionId);
+        const greet = (pairingIsNew || lanHintPublisher.due(lanConfig)) && !await recordWrittenRecently(path) && !await courierOwnsNow(sessionId);
         const beatKind = heartbeatKind(record, now, heartbeatAt.get(sessionId), waitingBeatAt, netOwned || resent, greet);
         const slow = beatKind === "stale";
         if (beatKind !== "none" && !(slow && !resendAllowed(now))) {
@@ -14823,6 +14838,7 @@ export {
   publishReplyReceipts,
   reconcileProvisionalsSweep,
   recordMovedSince,
+  recordWrittenRecently,
   repairTitle,
   resealForPairing,
   resendAllowed,

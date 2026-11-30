@@ -80,7 +80,11 @@ pub async fn correct_idle_provisional(
     ) else {
         return Fix::Uncorrected;
     };
-    match post::post_event(cx, done, post::POST_TIMEOUT).await.0 {
+    // Through the shared done poster: a relay with no row for the session gets it introduced first (D78).
+    match post::post_done(cx, id, record, done, post::POST_TIMEOUT)
+        .await
+        .0
+    {
         PostOutcome::Revoked => Fix::Revoked,
         PostOutcome::Failed => Fix::Uncorrected,
         PostOutcome::Delivered => {

@@ -52,6 +52,7 @@ spec("BS-WDA-30", "a picker past its 1 h TTL, or a marker unproven after 30 s, s
   const tsOld = now - 31_000;
   sb.record("old", codex({ lastEvent: "working", ts: tsOld, planPickerVerificationPending: true, transcript: sb.codexRollout("old", rollouts.incomplete) }));
   sb.record("young", codex({ lastEvent: "working", ts: now - 10_000, planPickerVerificationPending: true, transcript: sb.codexRollout("young", rollouts.incomplete) }));
+  for (const id of ["ttl", "old", "young"]) sb.relay.sessions.set(id, { lastTs: 1, ended: false }); // rows the relay holds (D78)
   await sb.helper.sweepOnce({ env: quiet });
 
   const [ttl, ...more] = eventsFor(sb, "ttl");

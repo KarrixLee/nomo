@@ -10,6 +10,7 @@ spec("BS-WDA-35", "a working provisional Codex row whose TUI is idle is closed w
   const pid = sb.livePid();
   const id = `codex-pid-${pid}`;
   sb.record(id, { agent: "codex", pid, provisional: true, op: "start", lastEvent: "sessionStart", title: "proj", label: "proj" });
+  sb.relay.sessions.set(id, { lastTs: 1, ended: false }); // a row the relay holds (D78)
   const t0 = Date.now();
   await sb.helper.sweepOnce({ env: quiet });
 

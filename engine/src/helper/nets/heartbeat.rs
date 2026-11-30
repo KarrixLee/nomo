@@ -119,6 +119,27 @@ pub fn should_greet_heartbeat(
         && record.number_field("ts").is_some()
 }
 
+/// D38, refined (NOM-246): has this session's record file been written within the hook's own send
+/// window? A hook writes its record FIRST and its frame after (plan 3.5 step 8: the record before anything
+/// is sent), so a greet sweep landing in that gap sees the record but no frame yet: the owner check passes
+/// and the greet, sent with a NEWER `ts`, gets the hook's own frame dropped as stale. The window is the
+/// undelivered-done net's grace ([`super::pending_done::PENDING_DONE_GRACE_MS`]: room for the hook's own
+/// 2 s send, the direct-POST fallback included), so the helper waits out a hook's send by one rule for both
+/// of its sends whose role decides what the phone shows. The LIVE file is asked (not the sweep's snapshot),
+/// so a hook that rewrote the record after the sweep listed it is seen too. A greet is only ever delayed
+/// to a later sweep, never lost; a record that cannot be stat'ed is gone and takes no greet. A modification
+/// time far in the future (a clock set back) does not hold the greet off.
+pub fn record_written_recently(path: &std::path::Path) -> bool {
+    let Ok(modified) = std::fs::symlink_metadata(path).and_then(|m| m.modified()) else {
+        return true;
+    };
+    let distance = match std::time::SystemTime::now().duration_since(modified) {
+        Ok(age) => age,
+        Err(ahead) => ahead.duration(),
+    };
+    distance.as_secs_f64() * 1000.0 < super::pending_done::PENDING_DONE_GRACE_MS
+}
+
 /// `heartbeatKind`: stale wins over waiting, which wins over greet (one POST says it all).
 pub fn heartbeat_kind_with(
     record: &Record,

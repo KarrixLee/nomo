@@ -78,6 +78,7 @@ spec("BS-WDA-47", "a TUI discovered in a git repo: the provisional blob carries 
   expect((await sb.exec(["git", "-C", repo, "checkout", "-q", "-b", "feat"])).exitCode).toBe(0);
   const { sentDone: _, ...rest } = rec;
   sb.write(`sessions/${id}.json`, { ...rest, op: "start", lastEvent: "sessionStart" });
+  sb.relay.sessions.set(id, { lastTs: 1, ended: false }); // a row the relay holds (D78)
   await sb.helper.sweepOnce({ env: quiet });
   const redo = eventsFor(sb, id).slice(1);
   expect(redo.map((e) => e.op)).toEqual(["done"]);

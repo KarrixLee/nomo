@@ -487,8 +487,11 @@ async fn keep(
     // greet flag reaches the beat through that same predicate alone, and a done row never greets, yet an
     // unclaimed greet left every record listing the outbox on every sweep (NOM-246).
     let owned = net_owned || resent;
+    // D38, refined: nor while the hook that just wrote this record is still on its way to sending its own
+    // frame (`record_written_recently`: the gap between the record write and the frame write).
     let greet = (pairing_is_new || cx.services.lan_hint_due(lan_keyed.then_some(cx.config)))
         && nets::heartbeat::should_greet_heartbeat(record, now, true, owned)
+        && !nets::heartbeat::record_written_recently(path)
         && !nets::courier_owns_now(cx, id);
     let kind = nets::heartbeat::heartbeat_kind_with(
         record,

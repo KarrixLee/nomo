@@ -2683,8 +2683,20 @@ export async function resetGoneStrikes(goneStrikesPath = GONE_STRIKES_PATH): Pro
  *  it was not recorded against — are unaffected. Two DIFFERENT transient blips can't silently accumulate
  *  either, because any non-gone answer between them calls resetGoneStrikes. Repeated genuine gones DO
  *  reach the limit within a few events. No file locking is used on purpose — the failure mode is
- *  bounded and benign. */
-export async function recordGoneStrike(pairingId: string, goneStrikesPath = GONE_STRIKES_PATH): Promise<number> {
+ *  bounded and benign. WITHIN one process the strikes are serialised (`goneStrikeChain`, NOM-246): the
+ *  helper's courier settles several sessions' uploads at once, and two of its own gone answers racing
+ *  here lost the increment every time, so a revoked pairing outlived the courier's whole outbox (the Rust
+ *  engine, one thread, never raced). Only separate processes can still lose one. */
+export function recordGoneStrike(pairingId: string, goneStrikesPath = GONE_STRIKES_PATH): Promise<number> {
+  const strike = goneStrikeChain.then(() => recordGoneStrikeNow(pairingId, goneStrikesPath));
+  goneStrikeChain = strike.catch(() => 0);
+  return strike;
+}
+
+/** This process's gone strikes, one after another (see recordGoneStrike). */
+let goneStrikeChain: Promise<unknown> = Promise.resolve();
+
+async function recordGoneStrikeNow(pairingId: string, goneStrikesPath: string): Promise<number> {
   // ONLY THE CURRENT PAIRING'S STRIKES PERSIST (D39, 2.5.5 line): a gone answer that lands after the
   // teardown (another process's second strike) must not write the file back for a pairing that no longer
   // exists. No strike unless config.json still names this pairing; and after the write, re-check: if the

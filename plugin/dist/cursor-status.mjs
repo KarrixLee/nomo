@@ -1298,7 +1298,13 @@ async function readGoneStrikes(pairingId, goneStrikesPath = GONE_STRIKES_PATH) {
 async function resetGoneStrikes(goneStrikesPath = GONE_STRIKES_PATH) {
   await unlink(goneStrikesPath).catch(() => {});
 }
-async function recordGoneStrike(pairingId, goneStrikesPath = GONE_STRIKES_PATH) {
+function recordGoneStrike(pairingId, goneStrikesPath = GONE_STRIKES_PATH) {
+  const strike = goneStrikeChain.then(() => recordGoneStrikeNow(pairingId, goneStrikesPath));
+  goneStrikeChain = strike.catch(() => 0);
+  return strike;
+}
+var goneStrikeChain = Promise.resolve();
+async function recordGoneStrikeNow(pairingId, goneStrikesPath) {
   const configPath = join(dirname(goneStrikesPath), "config.json");
   if (!await configNamesPairing(configPath, pairingId))
     return 0;

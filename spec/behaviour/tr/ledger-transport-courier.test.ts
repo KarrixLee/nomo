@@ -232,3 +232,30 @@ spec("BS-TR-403", "the undelivered-done net stands down while the hook's own don
   const frames = hookPosts(sb).filter((r) => r.json?.sessionId === "s1");
   expect(frames.map((r) => [r.json.op, r.status, (r.reply as { dropped?: string } | undefined)?.dropped ?? null])).toEqual([["done", 200, null]]);
 });
+
+spec("BS-TR-410", "the greet stands down for a record a hook has just written, before its frame lands: the hook's own frame is never beaten (D38)", { timeoutMs: 60_000 }, async (sb) => {
+  // NOMO_TEST_COURIER_GATES `sweep` pauses the helper loop right before its sweep (`sweep.waiting` while held).
+  const gates = sb.path("~/gates");
+  mkdirSync(gates);
+  const gate = (p: string) => `${gates}/${p}`;
+  const waiting = (p: string) => sb.file(gate(`${p}.waiting`)).exists;
+  sb.write(gate("sweep"), "");
+  // A fresh helper: the pairing is new to it, so its first sweep owes the session a greet.
+  await sb.helper.start({ env: { ...quiet, NOMO_POLL_MS: "60000", NOMO_TEST_COURIER_GATES: gates } });
+  await sb.waitFor(() => waiting("sweep"), { what: "the first sweep, paused" });
+  // A hook mid-run (plan 3.5 step 8): its record is written, its frame not yet. The sweep lands in that gap.
+  const t = Date.now();
+  const blob = await sb.phone.seal({ status: "working", label: "s1" });
+  sb.record("s1", { op: "start", lastEvent: "sessionStart", prio: 0, blob, ts: t, lastEnvTs: t });
+  rmSync(gate("sweep"));
+  await sb.waitFor(() => !waiting("sweep"), { what: "the sweep to finish" });
+  // Now the hook's frame lands, with the ts it sealed before the sweep ran.
+  await writeFrame(sb, { sessionId: "s1", op: "start", blob, writtenAt: t });
+  await sb.waitFor(() => sb.ls("outbox").length === 0, { what: "the courier to deliver the frame" });
+  await Promise.all(postsFor(sb, "s1").map((r) => sb.relay.answered(r)));
+
+  expect(postsFor(sb, "s1").filter((r) => r.headers["x-cc-role"] === "watchdog")).toEqual([]); // no greet in the gap
+  const frames = hookPosts(sb).filter((r) => r.json?.sessionId === "s1");
+  expect(frames.map((r) => [r.json.op, r.status, (r.reply as { dropped?: string } | undefined)?.dropped ?? null])).toEqual([["start", 200, null]]);
+  expect(sb.relay.sessions.get("s1")).toEqual({ lastTs: t, ended: false });
+});

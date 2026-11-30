@@ -71,8 +71,14 @@ async function stopSpawnedHelpers(sb: Sandbox): Promise<void> {
 }
 
 spec("BS-TR-04", "no confirmed helper, or one too old to drain, sends directly (no-helper / old-helper)", async (sb) => {
-  // The hook's replacement helper is real; it is stopped before it can act (stopSpawnedHelpers).
-  const env = { ...withHelper, NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
+  // The hook's replacement helper is real. It inherits the courier gates seam with its `sweep` point closed,
+  // so it waits before its first sweep (no greet, no net can POST) until stopSpawnedHelpers kills it: the
+  // only POST a variant can see is the hook's own. Without the gate the helper's first-sweep greet raced the
+  // kill (NOM-246: about 1 run in 4 under rust, on feat itself).
+  const gates = sb.path("~/gates");
+  mkdirSync(gates);
+  sb.write(`${gates}/sweep`, "");
+  const env = { ...withHelper, NOMO_NO_SERVICES: "lan,bridge,activity,presence", NOMO_TEST_COURIER_GATES: gates };
   const variants: [string, () => void, string][] = [
     ["no pidfile", () => {}, "no-helper"],
     ["NOMO_SKIP_WATCHDOG=1 (nothing checked)", () => {}, "no-helper"],

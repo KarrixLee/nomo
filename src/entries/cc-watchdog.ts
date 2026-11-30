@@ -28,7 +28,7 @@
 // NEXT freshly-opened Codex TUI instantly instead of waiting for a hook to re-spawn it.
 // PORTABLE: no `Bun.*` — file IO via node:fs/promises helpers.
 
-import { readdir, readFile, unlink } from "node:fs/promises";
+import { lstat, readdir, readFile, unlink } from "node:fs/promises";
 import { readFileSync, statSync, unlinkSync } from "node:fs";
 import { basename } from "node:path";
 import { Bytes, decryptBlob, encryptBlob } from "../core/crypto";
@@ -561,7 +561,10 @@ async function settlePendingPlanPickerDone(
   await writeRecord(path, next);
   let outcome: PostOutcome;
   try {
-    outcome = await (deps.post ?? ((body: object) => postEvent(config, body)))(envelope);
+    // Through the shared done poster: a relay with no row for the session gets it introduced first (D78).
+    outcome = await postWatchdogDone(
+      config, sessionId, snapshot, envelope, deps.post ?? ((body: object, detail?: PostDetail) => postEvent(config, body, { detail })),
+    );
   } catch {
     tracePicker(sessionId, deps, {
       source: "watchdog", classifier: cause === "exit" ? "tui-exit" : "done", marker: "settled", ttlFired,
@@ -2551,7 +2554,11 @@ async function correctIdleProvisional(config: Config, path: string, sessionId: s
     if (active) return "uncorrected"; // a turn is open → the working row is honest → leave it
     // TUI just went idle → the done's `at` is the OBSERVED now (epoch seconds).
     const idleNow = Date.now();
-    const outcome = await postEvent(config, await buildDoneEnvelope(sessionId, record, idleNow, config.e2eKey, agent, Math.floor(idleNow / 1000)));
+    // Through the shared done poster: a relay with no row for the session gets it introduced first (D78).
+    const outcome = await postWatchdogDone(
+      config, sessionId, record, await buildDoneEnvelope(sessionId, record, idleNow, config.e2eKey, agent, Math.floor(idleNow / 1000)),
+      (body: object, detail?: PostDetail) => postEvent(config, body, { detail }),
+    );
     if (outcome === "revoked") return "revoked"; // pairing gone → bubble up so the loop can tear down
     if (outcome !== "delivered") return "uncorrected"; // failed POST → keep the file, retry next sweep
     // 2xx: pin the provisional done so the gate closes and the heartbeat can never re-arm "working".
@@ -3051,6 +3058,22 @@ export function courierOwns(sessionId: string): boolean {
  *  drops the hook's own frame as stale. */
 export async function courierOwnsNow(sessionId: string): Promise<boolean> {
   return courierOwns(sessionId) || (await sessionFrameFiles(sessionId)).length > 0;
+}
+
+/** D38, refined (NOM-246): has this session's record file been written within the hook's own send window?
+ *  A hook writes its record FIRST and its frame after (plan 3.5 step 8: the record before anything is
+ *  sent), so a greet sweep landing in that gap sees the record but no frame yet: the owner check passes and
+ *  the greet, sent with a NEWER ts, gets the hook's own frame dropped as stale. The window is
+ *  PENDING_DONE_GRACE_MS (room for the hook's own 2 s send, the direct-POST fallback included), so the
+ *  helper waits out a hook's send by one rule for both of its sends whose role decides what the phone
+ *  shows. The LIVE file is asked (not the sweep's snapshot), so a hook that rewrote the record after the
+ *  sweep listed it is seen too. A greet is only ever delayed to a later sweep, never lost; a record that
+ *  cannot be stat'ed is gone and takes no greet. An mtime far in the future (a clock set back) does not
+ *  hold the greet off. */
+export async function recordWrittenRecently(path: string): Promise<boolean> {
+  let mtimeMs: number;
+  try { mtimeMs = (await lstat(path)).mtimeMs; } catch { return true; }
+  return Math.abs(Date.now() - mtimeMs) < PENDING_DONE_GRACE_MS;
 }
 
 /** The longest an exit waits for the courier's last stats line before it goes anyway. */
@@ -4124,7 +4147,10 @@ async function sweep(config: Config | null, deps: SweepDeps = {}): Promise<Sweep
         }
         // D38: the greet stands down while the courier still owns this session (see courierOwnsNow): a
         // greet that beats the courier's frame makes the relay drop that frame as stale. Retried next sweep.
-        const greet = (pairingIsNew || lanHintPublisher.due(lanConfig)) && !(await courierOwnsNow(sessionId));
+        // D38, refined: nor while the hook that just wrote this record is still on its way to sending its own
+        // frame (recordWrittenRecently: the gap between the record write and the frame write).
+        const greet = (pairingIsNew || lanHintPublisher.due(lanConfig))
+          && !(await recordWrittenRecently(path)) && !(await courierOwnsNow(sessionId));
         const beatKind = heartbeatKind(record, now, heartbeatAt.get(sessionId), waitingBeatAt, netOwned || resent, greet);
         // The staleness beat is the ONLY thing keeping a hook-quiet session's stale-date armed, so it gets
         // the long budget (the default 2 s loses to a relay that answers in 2–3 s) and, in exchange,

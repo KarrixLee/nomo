@@ -67,6 +67,7 @@ spec("BS-WDA-62", "two live TUIs matching a daemon-fronted picker row: no tuiPid
 
   // The same ambiguous row past the hard TTL settles done anyway.
   sb.record("d1", codex({ ...row, ts: now - 2 * HOUR, planPickerPendingSince: now - HOUR }));
+  for (const id of ["d1"]) sb.relay.sessions.set(id, { lastTs: 1, ended: false }); // rows the relay holds (D78)
   await sb.helper.sweepOnce({ env: quiet });
   const [done, ...more] = eventsFor(sb, "d1");
   expect(more).toEqual([]);
@@ -80,6 +81,7 @@ spec("BS-WDA-63", "a verification marker past the 1 h TTL settles done even whil
     lastEvent: "working", op: "update", prio: 0, ts: now - 5_000, planPickerVerificationPending: true, planPickerPendingSince: now - HOUR,
     transcript: sb.codexRollout("v1", pendingPlan),
   }));
+  for (const id of ["v1"]) sb.relay.sessions.set(id, { lastTs: 1, ended: false }); // rows the relay holds (D78)
   await sb.helper.sweepOnce({ env: quiet }); // bridge off: any daemon query would answer "unavailable"
 
   const [done, ...more] = eventsFor(sb, "v1");

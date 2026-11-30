@@ -337,7 +337,10 @@ async fn settle(
     if !write_record(path, &next) {
         return Fix::Uncorrected;
     }
-    let outcome = post::post_event(cx, done, post::POST_TIMEOUT).await.0;
+    // Through the shared done poster: a relay with no row for the session gets it introduced first (D78).
+    let outcome = post::post_done(cx, id, snapshot, done, post::POST_TIMEOUT)
+        .await
+        .0;
     trace(
         cx,
         id,
