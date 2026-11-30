@@ -21,7 +21,7 @@ use serde_json::value::RawValue;
 use crate::base::clock::Clock;
 use crate::base::config::Config;
 use crate::base::fsx;
-use crate::base::json::{LenientNumber, LenientStr, from_object_text, to_js_json};
+use crate::base::json::{LenientStr, from_object_text, to_js_json};
 use crate::base::trace::TraceFile;
 use crate::crypto::{SymmetricKey, b64, blob, kdf, random_bytes};
 use crate::wire::relay::{Method, RelayClient, Request};
@@ -35,48 +35,10 @@ const LOOPBACK_FETCH_TIMEOUT: Duration = Duration::from_millis(250);
 /// Consecutive failures before this hold stops trying (the helper can die mid-hold; the worker poll
 /// carries on, so there is nothing to recover).
 const LOOPBACK_MAX_CONSECUTIVE_ERRORS: u32 = 5;
-/// `lan.json` is three small fields.
-const LAN_STATE_READ_LIMIT: usize = 4096;
-/// The LAN envelope version (`LAN_ENVELOPE_VERSION`).
-const LAN_ENVELOPE_VERSION: u8 = 1;
-
-/// What `lan.json` says (`LanState`): the listener's port and instance id.
-#[derive(Debug, Clone, PartialEq)]
-pub struct LanState {
-    pub port: u16,
-    pub lid: String,
-    pub created_at: f64,
-}
-
-#[derive(Deserialize)]
-struct LanStateFields<'a> {
-    #[serde(default)]
-    port: LenientNumber,
-    #[serde(borrow, default)]
-    lid: LenientStr<'a>,
-    #[serde(rename = "createdAt", default)]
-    created_at: LenientNumber,
-}
-
-/// `parseLanState`: anything malformed reads as no listener. `port` must be an integer 1–65535 and `lid`
-/// 1–128 UTF-16 units.
-pub fn parse_lan_state(raw: &str) -> Option<LanState> {
-    let mut scratch = None;
-    let f: LanStateFields<'_> = from_object_text(raw, &mut scratch)?;
-    let port = f
-        .port
-        .0
-        .filter(|p| p.fract() == 0.0 && (1.0..=65_535.0).contains(p))?;
-    let lid = f.lid.get().filter(|l| {
-        let n = crate::base::jsstr::utf16_len(l);
-        (1..=128).contains(&n)
-    })?;
-    Some(LanState {
-        port: u16::try_from(crate::base::jsstr::js_exact_integer(port)?).ok()?,
-        lid: lid.to_owned(),
-        created_at: f.created_at.0.unwrap_or(0.0),
-    })
-}
+use crate::lan::wire::{LAN_ENVELOPE_VERSION, LAN_PATH, LAN_STATE_READ_LIMIT};
+/// `lan.json` and its parse live with the rest of the wire contract (`lan::wire`); re-exported so a
+/// hold's loopback client and the helper's listener share one definition.
+pub use crate::lan::wire::{LanState, parse_lan_state};
 
 fn read_port(state_path: &Path) -> Option<u16> {
     parse_lan_state(&fsx::read_limited(state_path, LAN_STATE_READ_LIMIT).ok()?).map(|s| s.port)
@@ -215,7 +177,7 @@ impl Attempts {
         };
         let request = Request {
             method: Method::Post,
-            url: format!("http://127.0.0.1:{port}/v1/lan"),
+            url: format!("http://127.0.0.1:{port}{LAN_PATH}"),
             headers: vec![(
                 "content-type",
                 crate::wire::relay::HeaderValue::Plain("application/json".to_owned()),
