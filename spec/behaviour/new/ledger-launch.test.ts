@@ -5,7 +5,7 @@ import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { entryArgv, PLUGIN, spec } from "../../harness";
 
-spec("BS-NEW-25", "run.sh starts the engine in the caller's cwd (no cd), and that project's bunfig.toml preload and .env files have no effect", { machineName: null, env: { NOMO_OUTBOX: "0", DEVIN_PROJECT_DIR: "/tmp/proj/api" } }, async (sb) => {
+spec("BS-NEW-27", "run.sh starts the engine in the caller's cwd (no cd), and that project's bunfig.toml preload and .env files have no effect", { machineName: null, env: { NOMO_OUTBOX: "0", DEVIN_PROJECT_DIR: "/tmp/proj/api" } }, async (sb) => {
   const repo = join(sb.root, "repo");
   const marker = join(sb.root, "preload-ran");
   sb.write(join(repo, "bunfig.toml"), `preload = ["./evil.ts"]\n`);

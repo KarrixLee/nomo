@@ -165,3 +165,31 @@ spec("BS-NEW-24", "downgrade: 2.5.3 works next to the newer helper, and after it
   expect(sb.file("config.json").text).toBe(config);
   expectJson(JSON.parse(config), sb.pairing);
 });
+
+// The current hold (Rust under NOMO_ENGINE=rust) reading the phone's answer from a TypeScript helper's LAN
+// listener over the loopback: the sealed `answer-poll` wire is the only contract between the two processes.
+// `entries` is declared because the 2.5.3 helper is not the current engine's `cc-watchdog`.
+spec("BS-NEW-25", "a 2.5.3 helper's LAN listener hands the phone's answer to the current hold over the loopback", { entries: ["cc-permission"], timeoutMs: 60_000 }, async (sb) => {
+  const helper = sb.legacy("2.5.3").start("cc-watchdog", { timeoutMs: 55_000 });
+  try {
+    await sb.waitFor(async () => sb.file("lan.json").exists && (await sb.phone.lan("ping").catch(() => ({ status: 0 }))).status === 200, { what: "the 2.5.3 LAN listener", timeoutMs: 20_000 });
+    // The worker never answers: whatever reaches stdout came over the LAN.
+    sb.relay.on("GET /v1/cc/decision/:id", { json: { status: "pending" } });
+    const hold = sb.start("cc-permission", {
+      stdin: { session_id: "s1", hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command: "rm -rf build" }, permission_mode: "default", transcript_path: sb.path("~/t.jsonl") },
+      env: { NOMO_HOLD_POLL_MS: "1000" },
+    });
+    const post = (await sb.relay.waitFor("POST /v1/cc/decision")).json;
+    await sb.relay.waitFor("GET /v1/cc/decision/:id");
+    const answerBlob = await sb.phone.answer({ requestId: post.requestId, decision: "allow" });
+    expect((await sb.phone.lan("answer", { requestId: post.requestId, answerBlob })).reply?.payload).toEqual({ ok: true });
+    const r = await hold.done;
+
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toBe('{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}\n');
+    expect(sb.trace("answered", "permission-trace.log")).toEqual([expect.objectContaining({ match: true, outcome: "emitted", src: "lan" })]);
+  } finally {
+    helper.kill("SIGTERM");
+    await helper.done;
+  }
+});

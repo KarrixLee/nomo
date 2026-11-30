@@ -53,3 +53,59 @@ path = "fuzz_targets/procargs2.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "decision_reply"
+path = "fuzz_targets/decision_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "agent_payloads"
+path = "fuzz_targets/agent_payloads.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lan_loopback"
+path = "fuzz_targets/lan_loopback.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "codex_policy"
+path = "fuzz_targets/codex_policy.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "agent_files"
+path = "fuzz_targets/agent_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "outbox_frame"
+path = "fuzz_targets/outbox_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "notify_payload"
+path = "fuzz_targets/notify_payload.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "agent_transcripts"
+path = "fuzz_targets/agent_transcripts.rs"
+test = false
+doc = false
+bench = false

@@ -19,7 +19,7 @@ const lastBlob = async (sb: Sandbox) => sb.phone.open(sb.relay.events().at(-1).b
 const seed = (sb: Sandbox, fields: Record<string, unknown>) =>
   sb.record(C, { agent: "cursor", title: "seeded", turnStartedAt: Math.floor(Date.now() / 1000), sessionStartedAt: Date.now(), ...fields });
 
-spec("BS-AG-156", "tool, edit, stop and end for a session no prompt created never mint a row", async (sb) => {
+spec("BS-AG-156", "tool, edit, stop and end for a session no prompt created never mint a row", { entries: ["cursor-status"] }, async (sb) => {
   for (const stdin of [TOOL, ev("afterFileEdit", { file_path: "/tmp/x/api/a.ts" }), STOP, ev("sessionEnd", { session_id: C, reason: "user_close" })]) {
     await hook(sb, stdin);
   }
@@ -27,7 +27,7 @@ spec("BS-AG-156", "tool, edit, stop and end for a session no prompt created neve
   expect(sb.ls("sessions")).toEqual([]);
 });
 
-spec("BS-AG-115", "tool events keep a working row alive, throttled to one per 15 s, without changing the generation", async (sb) => {
+spec("BS-AG-115", "tool events keep a working row alive, throttled to one per 15 s, without changing the generation", { entries: ["cursor-status"] }, async (sb) => {
   await hook(sb, PROMPT);
   await hook(sb, TOOL);
   expect(ops(sb)).toEqual(["start"]);
@@ -39,7 +39,7 @@ spec("BS-AG-115", "tool events keep a working row alive, throttled to one per 15
   expect(rec(sb).turnId).toBe("G1");
 });
 
-spec("BS-AG-116", "a stop finishes the turn: done frame, record done with stoppedGeneration, no donePending", async (sb) => {
+spec("BS-AG-116", "a stop finishes the turn: done frame, record done with stoppedGeneration, no donePending", { entries: ["cursor-status"] }, async (sb) => {
   await hook(sb, PROMPT);
   await hook(sb, STOP);
 
@@ -50,7 +50,7 @@ spec("BS-AG-116", "a stop finishes the turn: done frame, record done with stoppe
   expect(r).not.toHaveProperty("donePending");
 });
 
-spec("BS-AG-117", "after a stop no tool event re-arms the row — same generation, a subagent's, or aged", async (sb) => {
+spec("BS-AG-117", "after a stop no tool event re-arms the row — same generation, a subagent's, or aged", { entries: ["cursor-status"] }, async (sb) => {
   await hook(sb, PROMPT);
   await hook(sb, STOP);
   const pick = () => { const r = rec(sb); return [r.op, r.turnId, r.stoppedGeneration]; };
@@ -64,7 +64,7 @@ spec("BS-AG-117", "after a stop no tool event re-arms the row — same generatio
   expect(pick()).toEqual(before);
 });
 
-spec("BS-AG-118", "a new prompt opens a new turn; the previous turn's late stop does not finish it", async (sb) => {
+spec("BS-AG-118", "a new prompt opens a new turn; the previous turn's late stop does not finish it", { entries: ["cursor-status"] }, async (sb) => {
   await hook(sb, PROMPT);
   await hook(sb, STOP);
 
@@ -83,7 +83,7 @@ spec("BS-AG-118", "a new prompt opens a new turn; the previous turn's late stop 
   expect(rec(sb).stoppedGeneration).toBe("G2");
 });
 
-spec("BS-AG-119", "a stop without a generation ends the turn; stoppedGeneration falls back to the row's turn, else empty", async (sb) => {
+spec("BS-AG-119", "a stop without a generation ends the turn; stoppedGeneration falls back to the row's turn, else empty", { entries: ["cursor-status"] }, async (sb) => {
   const { generation_id: _, ...bareStop } = STOP;
   seed(sb, {});
   await hook(sb, bareStop);
@@ -96,7 +96,7 @@ spec("BS-AG-119", "a stop without a generation ends the turn; stoppedGeneration 
   expect(rec(sb).stoppedGeneration).toBe("G2");
 });
 
-spec("BS-AG-120", "a row the watchdog finished with no stop seen re-arms on its own generation's tool event, not a foreign one", async (sb) => {
+spec("BS-AG-120", "a row the watchdog finished with no stop seen re-arms on its own generation's tool event, not a foreign one", { entries: ["cursor-status"] }, async (sb) => {
   const reaped = { op: "done", lastEvent: "done", sentDone: true, turnId: "G1" };
   seed(sb, reaped);
   await hook(sb, TOOL);
@@ -108,7 +108,7 @@ spec("BS-AG-120", "a row the watchdog finished with no stop seen re-arms on its 
   expect(ops(sb)).toEqual(["update"]);
 });
 
-spec("BS-AG-121", "a duplicate stop is dropped unless the done is still owed (donePending), which is then cleared", async (sb) => {
+spec("BS-AG-121", "a duplicate stop is dropped unless the done is still owed (donePending), which is then cleared", { entries: ["cursor-status"] }, async (sb) => {
   const stopped = { op: "done", lastEvent: "done", sentDone: true, turnId: "G1", stoppedGeneration: "G1" };
   seed(sb, stopped);
   await hook(sb, STOP);
@@ -120,7 +120,7 @@ spec("BS-AG-121", "a duplicate stop is dropped unless the done is still owed (do
   expect(rec(sb)).not.toHaveProperty("donePending");
 });
 
-spec("BS-AG-122", "sessionEnd ends the row: end frame, record gone, a retire trace", async (sb) => {
+spec("BS-AG-122", "sessionEnd ends the row: end frame, record gone, a retire trace", { entries: ["cursor-status"] }, async (sb) => {
   await hook(sb, PROMPT);
   await hook(sb, ev("sessionEnd", { session_id: C, reason: "user_close" }));
 
@@ -129,7 +129,7 @@ spec("BS-AG-122", "sessionEnd ends the row: end frame, record gone, a retire tra
   expect(sb.trace("retire")).toEqual([expect.objectContaining({ sessionId: C, agent: "cursor", reason: "hook op:end" })]);
 });
 
-spec("BS-AG-129", "the title stays the first prompt; the model follows the latest payload, capped at 80, omitted when blank", async (sb) => {
+spec("BS-AG-129", "the title stays the first prompt; the model follows the latest payload, capped at 80, omitted when blank", { entries: ["cursor-status"] }, async (sb) => {
   await hook(sb, PROMPT);
   await hook(sb, { ...PROMPT, generation_id: "G2", prompt: "Now rename", model: "claude-x" });
   expect(await lastBlob(sb)).toMatchObject({ title: "Fix the flaky retry test", model: "claude-x" });

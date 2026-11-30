@@ -33,7 +33,7 @@ async function hooksRow(sb: Sandbox, agent: string, T: number): Promise<string> 
   return row!.trim();
 }
 
-spec("BS-AD-83", "status counts only each agent's own transcript files as activity: a Claude *.json and a Codex non-rollout *.jsonl are not", async (sb) => {
+spec("BS-AD-83", "status counts only each agent's own transcript files as activity: a Claude *.json and a Codex non-rollout *.jsonl are not", { entries: ["status-cmd"] }, async (sb) => {
   const T = Date.now();
   // Claude: a fresh *.json under ~/.claude/projects is no transcript; a *.jsonl is.
   sb.write("~/.claude/projects/proj/t.json", "{}\n", { mtimeMs: T - 60_000 });
@@ -61,7 +61,7 @@ spec("BS-AD-84", "a discovered Codex TUI's row carries the folderKey of its cwd,
   expect(sb.file(`sessions/${id}.json`).json()).toMatchObject({ provisional: true, label: "proj", folderKey: sha12(cwd) });
 });
 
-spec("BS-AD-85", "a Codex DESKTOP session raises only the app's own executable: never a helper, never a lone TUI when no app runs, never a guess between two copies", async (sb) => {
+spec("BS-AD-85", "a Codex DESKTOP session raises only the app's own executable: never a helper, never a lone TUI when no app runs, never a guess between two copies", { entries: ["cc-watchdog"] }, async (sb) => {
   sb.fakeBin("osascript", "exit 0");
   const rollout = sb.codexRollout("d1", [{ type: "session_meta", payload: { id: "d1", cwd: "/w", originator: "Codex Desktop" } }]);
   sb.record("d1", { agent: "codex", pid: sb.livePid(), transcript: rollout });
@@ -82,7 +82,7 @@ spec("BS-AD-85", "a Codex DESKTOP session raises only the app's own executable: 
   expect(sb.fakeCalls("osascript")).toHaveLength(1);
 });
 
-spec("BS-AD-86", "a Codex session with no desktop evidence keeps the ordered heuristic: a terminal originator, a missing rollout file, a tty-less pid under Claude.app", async (sb) => {
+spec("BS-AD-86", "a Codex session with no desktop evidence keeps the ordered heuristic: a terminal originator, a missing rollout file, a tty-less pid under Claude.app", { entries: ["cc-watchdog"] }, async (sb) => {
   sb.fakeBin("osascript", "exit 0");
   sb.liveProcess(CHATGPT); // the desktop app is running, but none of these sessions is its
   const tui = await sb.tty("/opt/bin/codex", { parents: [GHOSTTY], cwd: sb.path("~") });

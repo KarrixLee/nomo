@@ -34,7 +34,7 @@ async function lanAnswer(sb: Sandbox, requestId: string, body: Record<string, un
 const getsOf = (sb: Sandbox, requestId: string) => sb.relay.find(`GET /v1/cc/decision/${requestId}`);
 const holdGone = (sb: Sandbox) => sb.waitFor(() => !sb.file(`sessions/${T}.hold`).exists || null, { what: "the hold to end" });
 
-spec("BS-HD-146", "a LAN answer stored before the relay's first poll is applied with zero worker GETs", { timeoutMs: 45_000 }, async (sb) => {
+spec("BS-HD-146", "a LAN answer stored before the relay's first poll is applied with zero worker GETs", { entries: ["cc-watchdog"], timeoutMs: 45_000 }, async (sb) => {
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
   sb.relay.on("POST /v1/cc/decision", async () => { await gate; return undefined; }); // the hold reply waits for the LAN answer
@@ -50,7 +50,7 @@ spec("BS-HD-146", "a LAN answer stored before the relay's first poll is applied 
   expect(getsOf(sb, post.json.requestId)).toEqual([]);
 });
 
-spec("BS-HD-147", "LAN answers pass the same guards: a deny interrupts the turn; a mismatched requestId or an unmappable label is never applied and is traced without content", { timeoutMs: 60_000 }, async (sb) => {
+spec("BS-HD-147", "LAN answers pass the same guards: a deny interrupts the turn; a mismatched requestId or an unmappable label is never applied and is traced without content", { entries: ["cc-watchdog"], timeoutMs: 60_000 }, async (sb) => {
   const { app } = await bridgeUp(sb);
   const ask = async (id: number, n: number) => {
     app.send(userInput(id));
@@ -88,7 +88,7 @@ spec("BS-HD-147", "LAN answers pass the same guards: a deny interrupts the turn;
   for (const t of lines) expect(JSON.stringify(t)).not.toMatch(/How fast|Speed|Fast|Slow|quick|careful|Not An Option|some-other-request/);
 });
 
-spec("BS-HD-148", "a LAN answer stored while a worker GET is in flight beats that GET's \"expired\"", { timeoutMs: 45_000 }, async (sb) => {
+spec("BS-HD-148", "a LAN answer stored while a worker GET is in flight beats that GET's \"expired\"", { entries: ["cc-watchdog"], timeoutMs: 45_000 }, async (sb) => {
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
   let first = true;
@@ -112,7 +112,7 @@ spec("BS-HD-148", "a LAN answer stored while a worker GET is in flight beats tha
   expect(getsOf(sb, post.json.requestId)).toHaveLength(1);
 });
 
-spec("BS-HD-149", "a LAN answer older than its TTL is ignored and the relay keeps polling the worker", { timeoutMs: 45_000 }, async (sb) => {
+spec("BS-HD-149", "a LAN answer older than its TTL is ignored and the relay keeps polling the worker", { entries: ["cc-watchdog"], timeoutMs: 45_000 }, async (sb) => {
   // NOMO_TIME_SCALE=0.01: the 120 s answer TTL is 1.2 s. The first GET takes 2.5 s, so the answer that
   // lands during it is stale by the time the relay looks; the worker says "pending" throughout.
   sb.relay.on("GET /v1/cc/decision/:id", { delayMs: 2_500, json: { status: "pending" } }, { json: { status: "pending" } });

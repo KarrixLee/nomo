@@ -167,7 +167,7 @@ const payload = (thread: string, extra: Record<string, unknown> = {}) => JSON.st
 const notify = (sb: Sandbox, arg: string) => sb.run("codex-notify", { args: [arg] });
 
 // HK-146 — the done-delivery marker does not weaken the sentDone guard.
-spec("BS-HK-80", "a record with sentDone AND donePending is left byte-identical by notify", now0, async (sb) => {
+spec("BS-HK-80", "a record with sentDone AND donePending is left byte-identical by notify", { ...now0, entries: ["codex-notify"] }, async (sb) => {
   sb.record("t1", { agent: "codex", turnId: "u1", label: "SENTINEL", lastEvent: "done", op: "done", sentDone: true, donePending: true, blob: "PRESEEDED" });
   const before = sb.file("sessions/t1.json").text;
   const r = await notify(sb, payload("t1"));
@@ -178,7 +178,7 @@ spec("BS-HK-80", "a record with sentDone AND donePending is left byte-identical 
 });
 
 // HK-148 — a long picker plan: fitted on the wire, whole on the record.
-spec("BS-HK-81", "notify on a pending picker with a 5000-char plan fits the blob's plan to 1800 chars with the marker and keeps the whole plan as planFull", now0, async (sb) => {
+spec("BS-HK-81", "notify on a pending picker with a 5000-char plan fits the blob's plan to 1800 chars with the marker and keeps the whole plan as planFull", { ...now0, entries: ["codex-notify"] }, async (sb) => {
   sb.record("p1", { agent: "codex", turnId: "u1", transcript: planRollout(sb, "p1", LONG_PLAN, true) });
   await notify(sb, payload("p1"));
 
@@ -192,7 +192,7 @@ spec("BS-HK-81", "notify on a pending picker with a 5000-char plan fits the blob
 });
 
 // HK-149 — notify's folder identity: the record's pin wins, a first write pins from the payload cwd.
-spec("BS-HK-82", "notify keeps a pinned label/folderKey/cwd/gitDir, pins from the payload cwd when new, seals folderKey and branch but never the cwd, and falls back to \"session\"", now0, async (sb) => {
+spec("BS-HK-82", "notify keeps a pinned label/folderKey/cwd/gitDir, pins from the payload cwd when new, seals folderKey and branch but never the cwd, and falls back to \"session\"", { ...now0, entries: ["codex-notify"] }, async (sb) => {
   const repo = (name: string, head: string) => { const dir = sb.path(`~/${name}`); sb.write(`${dir}/.git/HEAD`, `ref: refs/heads/${head}\n`); return dir; };
   const pinned = repo("pinned", "feat/hybrid-lan");
   const wandered = repo("wandered", "main");

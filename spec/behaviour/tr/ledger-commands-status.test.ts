@@ -40,7 +40,7 @@ const legacyHooks = (n: number) => ({
     .map((e) => [e, [{ hooks: [{ command: "node ~/.codex/plugins/nomo/dist/codex-status.mjs" }] }]])),
 });
 
-spec("BS-TR-73", "status codex: the Plugin row's states, the untrusted / disabled / legacy problems, and both double-fire warnings", async (sb) => {
+spec("BS-TR-73", "status codex: the Plugin row's states, the untrusted / disabled / legacy problems, and both double-fire warnings", { entries: ["status-cmd"] }, async (sb) => {
   const toml = `${sb.codexHome}/config.toml`;
   const hooksJson = `${sb.codexHome}/hooks.json`;
   const codex = async (cfg: string | null, legacy: number | null) => {
@@ -95,7 +95,7 @@ spec("BS-TR-73", "status codex: the Plugin row's states, the untrusted / disable
   expect(r.problems).toEqual([]);
 });
 
-spec("BS-TR-74", "the Codex Plan row says whether a live app-server control socket makes Plan questions answerable from the phone; never a problem", async (sb) => {
+spec("BS-TR-74", "the Codex Plan row says whether a live app-server control socket makes Plan questions answerable from the phone; never a problem", { entries: ["status-cmd"] }, async (sb) => {
   const HERE = sub("Plan", "questions can only be answered here — run `codex app-server daemon start` before launching Codex");
   const PHONE = sub("Plan", "questions are answerable from your phone");
   sb.write(`${sb.codexHome}/config.toml`, codexToml({ enabled: true, trusted: 10 }));
@@ -116,7 +116,7 @@ spec("BS-TR-74", "the Codex Plan row says whether a live app-server control sock
   await daemon.stop();
 });
 
-spec("BS-TR-75", "Codex hooks NOT FIRING: paired + plugin installed + a rollout within 7 days + no stamp; every other gate stays quiet", async (sb) => {
+spec("BS-TR-75", "Codex hooks NOT FIRING: paired + plugin installed + a rollout within 7 days + no stamp; every other gate stays quiet", { entries: ["status-cmd"] }, async (sb) => {
   const T = Date.now();
   const rollout = `${sb.codexHome}/sessions/2026/07/08/rollout-2026-07-08T00-00-00-abc.jsonl`;
   const toml = `${sb.codexHome}/config.toml`;
@@ -160,7 +160,7 @@ spec("BS-TR-75", "Codex hooks NOT FIRING: paired + plugin installed + a rollout 
   expect(out.filter((l) => l.includes("was active"))).toEqual([]);
 });
 
-spec("BS-TR-76", "Claude hooks NOT FIRING from another agent's view: only a stamp lagging the newest transcript by over 10 min; a never-written stamp is not judged", async (sb) => {
+spec("BS-TR-76", "Claude hooks NOT FIRING from another agent's view: only a stamp lagging the newest transcript by over 10 min; a never-written stamp is not judged", { entries: ["status-cmd"] }, async (sb) => {
   const T = Date.now();
   sb.write("~/.claude/projects/-x-proj/sess.jsonl", "{}\n", { mtimeMs: T - 2 * MIN });
   const warned = (out: string[]) => out.some((l) => l.startsWith(cont("! Claude Code was active")));
@@ -183,7 +183,7 @@ spec("BS-TR-76", "Claude hooks NOT FIRING from another agent's view: only a stam
   expect(warned(await status(sb, ["codex"], at(T)))).toBe(false);
 });
 
-spec("BS-TR-77", "no Plan row while the tier is unknown: just paired, an expired free-mode marker (with or without last-send), or unpaired", async (sb) => {
+spec("BS-TR-77", "no Plan row while the tier is unknown: just paired, an expired free-mode marker (with or without last-send), or unpaired", { entries: ["status-cmd"] }, async (sb) => {
   const T = Date.now();
   const plan = async () => (await status(sb, [], at(T))).filter((l) => l.startsWith("Plan"));
 
@@ -197,7 +197,7 @@ spec("BS-TR-77", "no Plan row while the tier is unknown: just paired, an expired
   expect(await plan()).toEqual([]);
 });
 
-spec("BS-TR-78", "unpaired: no Delivery, Outbox, LAN or Approvals row, and the pair hint follows the recorded short command, in a terminal and in an agent", { paired: false }, async (sb) => {
+spec("BS-TR-78", "unpaired: no Delivery, Outbox, LAN or Approvals row, and the pair hint follows the recorded short command, in a terminal and in an agent", { entries: ["status-cmd"], paired: false }, async (sb) => {
   for (const [rec, terminal, inClaude] of [
     ["1", "→ run nomo pair, or your agent's pair command", "→ run /nomo-cc:pair, or nomo pair in a terminal"],
     ["0", "→ run bunx nomo-ai pair, or your agent's pair command", "→ run /nomo-cc:pair, or bunx nomo-ai pair in a terminal"],
@@ -211,7 +211,7 @@ spec("BS-TR-78", "unpaired: no Delivery, Outbox, LAN or Approvals row, and the p
   }
 });
 
-spec("BS-TR-79", "the Sessions row counts the asking agent's *.json records (no agent key = Claude) and ignores other files", async (sb) => {
+spec("BS-TR-79", "the Sessions row counts the asking agent's *.json records (no agent key = Claude) and ignores other files", { entries: ["status-cmd"] }, async (sb) => {
   sb.write("sessions/s1.json", "{}");
   sb.write("sessions/s2.json", "{}");
   sb.write("sessions/ignore.tmp", "");
@@ -224,7 +224,7 @@ spec("BS-TR-79", "the Sessions row counts the asking agent's *.json records (no 
   expect(out).toContain(sub("Sessions", "2 of 3 tracked here"));
 });
 
-spec("BS-TR-80", "status devin: the Devin block (Hooks firing, sessions, Install plugin / hooks / both) and the pair hint the install implies", async (sb) => {
+spec("BS-TR-80", "status devin: the Devin block (Hooks firing, sessions, Install plugin / hooks / both) and the pair hint the install implies", { entries: ["devin-status", "status-cmd"] }, async (sb) => {
   const T = Date.now();
   const root = join(sb.root, "checkout", "plugin");
   sb.write(join(root, "scripts", "run.sh"), "#!/bin/sh\n", { mode: 0o755 });
@@ -262,7 +262,7 @@ spec("BS-TR-80", "status devin: the Devin block (Hooks firing, sessions, Install
   expect((await install(hooks, lock))[3]).toBe(cont("→ run /nomo-pair, or nomo pair (or bunx nomo-ai pair) in a terminal"));
 });
 
-spec("BS-TR-81", "with no argument every agent is rendered in full under its own heading, in the fixed order, and nothing says you are here", async (sb) => {
+spec("BS-TR-81", "with no argument every agent is rendered in full under its own heading, in the fixed order, and nothing says you are here", { entries: ["status-cmd"] }, async (sb) => {
   const out = await status(sb);
   expect(out[0]).toBe(`Nomo ${PLUGIN_VERSION}`);
   const headings = ["Claude Code", "Codex", "OpenCode", "Cursor", "Antigravity", "Devin"].map((h) => out.indexOf(h));
@@ -273,7 +273,7 @@ spec("BS-TR-81", "with no argument every agent is rendered in full under its own
   expect(out).not.toContain("Also on this computer");
 });
 
-spec("BS-TR-82", "OpenCode presence comes from its installed stub: absent, a calm installed row (plugins/ or plugin/), and a dangling stub's problem", async (sb) => {
+spec("BS-TR-82", "OpenCode presence comes from its installed stub: absent, a calm installed row (plugins/ or plugin/), and a dangling stub's problem", { entries: ["status-cmd"] }, async (sb) => {
   const PLURAL = "~/.config/opencode/plugins/nomo.js";
   const SINGULAR = "~/.config/opencode/plugin/nomo.js";
   const stub = (target: string) => `// nomo-opencode-install\nexport { default } from "${target}";\n`;
@@ -310,7 +310,7 @@ spec("BS-TR-82", "OpenCode presence comes from its installed stub: absent, a cal
   ]);
 });
 
-spec("BS-TR-94", "unpaired, the asking agent is the subject and its pair fix is the one THAT host accepts (OpenCode's /nomo-pair too); untraced agents are never mentioned", { paired: false }, async (sb) => {
+spec("BS-TR-94", "unpaired, the asking agent is the subject and its pair fix is the one THAT host accepts (OpenCode's /nomo-pair too); untraced agents are never mentioned", { entries: ["status-cmd"], paired: false }, async (sb) => {
   for (const [audience, name, pair] of [
     ["claude", "Claude Code", "/nomo-cc:pair"],
     ["codex", "Codex", "$nomo-pair"],
@@ -327,7 +327,7 @@ spec("BS-TR-94", "unpaired, the asking agent is the subject and its pair fix is 
   }
 });
 
-spec("BS-TR-95", "Approvals PAUSED points at the asking host's own switch ($nomo-approvals on for Codex), and from a terminal names whose it is", async (sb) => {
+spec("BS-TR-95", "Approvals PAUSED points at the asking host's own switch ($nomo-approvals on for Codex), and from a terminal names whose it is", { entries: ["status-cmd"] }, async (sb) => {
   const approvals = (out: string[]) => out.find((l) => l.startsWith("Approvals"));
   expect(approvals(await status(sb, ["codex"]))).toBe("Approvals     on — permission prompts are held and sent to your phone");
   sb.write("no-hold", "");

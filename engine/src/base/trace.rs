@@ -37,6 +37,16 @@ impl TraceFile {
         }
     }
 
+    /// A second writer to a file this process already rotated (a task of the same process, e.g. the
+    /// approval hold's LAN poller): it only appends. TypeScript's rotate latch is process-wide, so a second
+    /// writer never rotates again.
+    pub fn appender(path: PathBuf) -> Self {
+        Self {
+            path,
+            rotated: Cell::new(true),
+        }
+    }
+
     /// Append `{ts, pid, ...event}` as one line. `event` must serialise to a JSON object; its keys follow
     /// `ts` and `pid`, and an event key named `ts` or `pid` replaces that value in place, exactly like the
     /// object spread does.

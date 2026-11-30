@@ -8,7 +8,7 @@ const ID = "brawny-shirt";
 const APPROVE = '{"decision":"approve"}\n';
 const exec = (tool_input: Record<string, unknown>) => ({ hook_event_name: "PermissionRequest", session_id: ID, prompt_id: "p1", tool_name: "exec", tool_input });
 
-spec("BS-AG-256", "an exact or name grant never approves a Nomo lifecycle command: each one reaches the phone", S0, async (sb) => {
+spec("BS-AG-256", "an exact or name grant never approves a Nomo lifecycle command: each one reaches the phone", { ...S0, entries: ["devin-approve"] }, async (sb) => {
   const lifecycle = [
     "nomo pair", "bunx nomo-ai@latest pair", "nomo 'pair'", "NOMO p\\air", "nomo-ai --uninstall",
     "rm ~/.config/cc-status/config.json", "touch ~/.config/cc-status/no-hold", "devin plugins remove KarrixLee/nomo",

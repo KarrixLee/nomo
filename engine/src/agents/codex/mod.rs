@@ -1,7 +1,5 @@
-//! Codex rollouts, turn state, discovery, TUI locate.
-//!
-//! M2: the Codex tool-detail table and the `request_user_input` preview the blob seals (`adapter.ts`
-//! `codexToolDetail`, `requestUserInputDetail`). The rest arrives with the hook pipeline and helper.
+//! Codex: tool details, the question preview, titles and model (`adapter.ts`, the Codex parts). Rollout
+//! files, the Plan picker, creation guards and discovery live in the child modules.
 
 pub mod discover;
 pub mod ghost;
@@ -12,8 +10,41 @@ pub mod rollout;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
+use crate::agents::title::clean_prompt_title;
 use crate::base::json::{LenientStr, from_json_text, from_object_text};
 use crate::base::jsstr::{collapse_js_whitespace, js_trim};
+use crate::hook::HookInput;
+
+/// The Codex adapter's title (`codexAdapter.title`): the `session_index.jsonl` thread name (re-read every
+/// hook, so a later hook upgrades a prompt-derived fallback), else the rollout prefix's first user message,
+/// else the `UserPromptSubmit` prompt cleaned (which may be `""`: kept as is, as TypeScript does).
+pub fn title(
+    session_id: &str,
+    prefix: &str,
+    input: &HookInput<'_>,
+    codex_home: &str,
+) -> Option<String> {
+    if let Some(t) = rollout::index_title(session_id, codex_home) {
+        return Some(t);
+    }
+    if !prefix.is_empty()
+        && let Some(t) = rollout::session_title(prefix)
+    {
+        return Some(t);
+    }
+    let prompt = input.prompt.non_empty()?;
+    (input.event() == "UserPromptSubmit").then(|| clean_prompt_title(prompt))
+}
+
+/// The Codex adapter's model (`codexSessionModel`).
+pub fn model(
+    input: &HookInput<'_>,
+    prefix: &str,
+    transcript_path: &str,
+    codex_home: &str,
+) -> Option<String> {
+    rollout::session_model(input.model.get(), prefix, transcript_path, codex_home)
+}
 
 /// Codex CLI native tool names (canonical hook payload `tool_name`s) → sub-status key (`codexToolDetail`).
 pub fn tool_detail(tool_name: &str) -> Option<&'static str> {

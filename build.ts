@@ -30,7 +30,11 @@ const OUTDIR = join(HERE, "plugin", "dist");
  *  the build fails loudly on drift instead of leaving that trap for a future release to find.
  *
  *  .devin-plugin/plugin.json is the SIXTH: the native Devin plugin (`devin plugins install
- *  KarrixLee/nomo`), whose plugin root is the repo root. */
+ *  KarrixLee/nomo`), whose plugin root is the repo root.
+ *
+ *  plugin/antigravity-plugin/plugin.json is the SEVENTH: the Antigravity plugin (skills only), copied
+ *  into ~/.gemini/config/plugins/nomo by antigravity-install.mjs. agy (1.5.20+) will not list a plugin
+ *  in its marketplace without a "version". */
 const VERSION_MANIFESTS: { path: string; versions: (doc: any) => (string | undefined)[] }[] = [
   { path: join("plugin", ".claude-plugin", "plugin.json"), versions: (d) => [d.version] },
   { path: join("plugin", ".codex-plugin", "plugin.json"), versions: (d) => [d.version] },
@@ -38,6 +42,7 @@ const VERSION_MANIFESTS: { path: string; versions: (doc: any) => (string | undef
   { path: join(".agents", "plugins", "marketplace.json"), versions: (d) => (d.plugins ?? []).map((p: any) => p.version) },
   { path: "package.json", versions: (d) => [d.version] },
   { path: join(".devin-plugin", "plugin.json"), versions: (d) => [d.version] },
+  { path: join("plugin", "antigravity-plugin", "plugin.json"), versions: (d) => [d.version] },
 ];
 
 /** The Claude plugin manifest's version, after proving every other manifest agrees with it.

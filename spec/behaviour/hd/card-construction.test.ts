@@ -37,7 +37,7 @@ async function card(sb: Sandbox, stdin: unknown, entry = "cc-permission") {
 
 const PERMISSION_KEYS = ["permissionSummary", "permissionRequestId", "permissionToolName", "permissionDetail", "permissionDetailOmitted", "permissionQuestions", "diffSummary", "diff", "permissionGrant"];
 
-spec("BS-HD-15", "the decision POST: frozen headers, envelope order, card tail and plain fallback", async (sb) => {
+spec("BS-HD-15", "the decision POST: frozen headers, envelope order, card tail and plain fallback", { entries: ["cc-permission"] }, async (sb) => {
   established(sb);
   const t0 = Date.now();
   const { post, blob, fallback } = await card(sb, bashInput(sb));
@@ -68,7 +68,7 @@ spec("BS-HD-15", "the decision POST: frozen headers, envelope order, card tail a
   expect(fallback.at).toBe(blob.at);
 });
 
-spec("BS-HD-40", "a cut detail is teed whole onto the session record before the card goes out", async (sb) => {
+spec("BS-HD-40", "a cut detail is teed whole onto the session record before the card goes out", { entries: ["cc-permission"] }, async (sb) => {
   established(sb);
   const command = `echo ${"x".repeat(4995)}`;
   let atPost: Record<string, unknown> | undefined;
@@ -83,7 +83,7 @@ spec("BS-HD-40", "a cut detail is teed whole onto the session record before the 
   expect(sb.file("sessions/s1.json").json()).not.toHaveProperty("permissionDetailFull");
 });
 
-spec("BS-HD-41", "a cut detail is uploaded sealed to /v1/cc/full, started before the card POST", async (sb) => {
+spec("BS-HD-41", "a cut detail is uploaded sealed to /v1/cc/full, started before the card POST", { entries: ["cc-permission"] }, async (sb) => {
   established(sb);
   const command = `echo ${"x".repeat(4995)}`;
   // The card's answer waits for the upload: it only comes if the upload was started before the card POST
@@ -106,7 +106,7 @@ spec("BS-HD-41", "a cut detail is uploaded sealed to /v1/cc/full, started before
   expect(sb.relay.find("POST /v1/cc/full")).toHaveLength(1);
 });
 
-spec("BS-HD-42", "the card always fits the worker's cap; what was cut is counted, and a command outranks its description", async (sb) => {
+spec("BS-HD-42", "the card always fits the worker's cap; what was cut is counted, and a command outranks its description", { entries: ["cc-permission"] }, async (sb) => {
   // [what, stdin, the raw detail the card starts from]
   const command = "c".repeat(30_000);
   const plan = `# Plan\n${"p".repeat(9_000)}`;
@@ -134,7 +134,7 @@ spec("BS-HD-42", "the card always fits the worker's cap; what was cut is counted
   expect(blob.permissionDetail).toBe("rm -rf build");
 });
 
-spec("BS-HD-43", "edits carry a diff summary and preview after the detail; a FIFO is never read", async (sb) => {
+spec("BS-HD-43", "edits carry a diff summary and preview after the detail; a FIFO is never read", { entries: ["cc-permission", "codex-permission"] }, async (sb) => {
   established(sb);
   established(sb, "c1");
   const work = sb.path("~/work");
@@ -173,7 +173,7 @@ spec("BS-HD-43", "edits carry a diff summary and preview after the detail; a FIF
   expect(Object.keys(codex.blob).slice(-3)).toEqual(["permissionDetail", "diffSummary", "diff"]);
 });
 
-spec("BS-HD-44", "permissionGrant says what Always-allow grants, for Claude only and never on a question", async (sb) => {
+spec("BS-HD-44", "permissionGrant says what Always-allow grants, for Claude only and never on a question", { entries: ["cc-permission", "codex-permission"] }, async (sb) => {
   established(sb);
   established(sb, "c1");
   const bunTest = { type: "addRules", rules: [{ toolName: "Bash", ruleContent: "bun test:*" }], behavior: "allow", destination: "localSettings" };

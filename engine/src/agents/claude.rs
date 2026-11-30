@@ -1,9 +1,17 @@
-//! Titles, model, interrupt marker, headless/desktop/daemon detection.
-//!
-//! M2: the Claude tool-detail table and the computer-use access detail the blob seals (`adapter.ts`
-//! `claudeToolDetail`, `computerUseAccessDetail`). The rest arrives with the hook pipeline (M3).
+//! Claude Code: tool details, titles, model, and who invoked a hook (host, headless, desktop, lineage)
+//! (`adapter.ts`, the Claude parts).
 
-use crate::base::jsstr::collapse_js_whitespace;
+use std::path::Path;
+
+use serde::Deserialize;
+use serde_json::value::RawValue;
+
+use super::{TrackedSession, title};
+use crate::base::fsx;
+use crate::base::json::{LenientStr, LenientTrue, from_json_text, from_object_text};
+use crate::base::jsstr::{collapse_js_whitespace, is_js_whitespace, js_trim, utf16_prefix};
+use crate::base::procs::Pid;
+use crate::hook::HookInput;
 
 /// Claude Code tool names → the phone's sub-status key (`claudeToolDetail`).
 pub fn tool_detail(tool_name: &str) -> Option<&'static str> {
@@ -55,4 +63,621 @@ pub fn computer_use_access_detail(
         "Use {}",
         names.join(", ")
     )))
+}
+
+/// The Claude tools that block on the USER: a question or a plan approval only the human can answer
+/// (`CLAUDE_USER_BLOCKING_TOOLS`). Deliberately NOT the computer-use access tool: its dialog is covered by
+/// the `permission_prompt` Notification, and with every app granted it returns with no dialog at all.
+const USER_BLOCKING_TOOLS: [&str; 2] = ["AskUserQuestion", "ExitPlanMode"];
+
+/// `message.content` of a transcript row, when it is an array.
+fn content_parts(row: &serde_json::Value) -> Option<&Vec<serde_json::Value>> {
+    row.get("message")?.get("content")?.as_array()
+}
+
+/// `blockingToolUseId`: the id of a user-blocking `tool_use` in an assistant row (an ordinary in-flight
+/// tool such as a long Bash never counts).
+fn blocking_tool_use_id(row: &serde_json::Value) -> Option<&str> {
+    content_parts(row)?.iter().find_map(|part| {
+        let part = part.as_object()?;
+        (part.get("type")?.as_str()? == "tool_use"
+            && USER_BLOCKING_TOOLS.contains(&part.get("name")?.as_str()?))
+        .then(|| part.get("id")?.as_str().filter(|id| !id.is_empty()))
+        .flatten()
+    })
+}
+
+/// `hasToolResultFor`: a user row carrying the `tool_result` for `id` (an approval or a rejection).
+fn has_tool_result_for(row: &serde_json::Value, id: &str) -> bool {
+    content_parts(row).is_some_and(|parts| {
+        parts.iter().any(|part| {
+            part.get("type").and_then(serde_json::Value::as_str) == Some("tool_result")
+                && part.get("tool_use_id").and_then(serde_json::Value::as_str) == Some(id)
+        })
+    })
+}
+
+/// `claudeTailPendingApproval`: is the session parked on a user-blocking tool with no answer yet? The LAST
+/// assistant row decides (sidechain rows skipped): pending only if it issues an `AskUserQuestion` /
+/// `ExitPlanMode` `tool_use` with no later `tool_result`. Claude can only continue past such a tool once
+/// the user answers, so the check is exact. A byte-sliced line fails to parse and is skipped. The ONE
+/// classifier shared by the hold's local-answer watch and the helper's dropped-PreToolUse backstop.
+pub fn tail_pending_approval(tail: &str) -> bool {
+    let rows: Vec<serde_json::Value> = tail
+        .split('\n')
+        .filter(|line| !crate::base::jsstr::js_trim(line).is_empty())
+        .filter(|line| line.contains("tool_use") || line.contains("tool_result"))
+        .filter_map(crate::base::json::parse_object)
+        .filter(|row| row.get("isSidechain") != Some(&serde_json::Value::Bool(true)))
+        .map(serde_json::Value::Object)
+        .collect();
+    let Some(last) = rows
+        .iter()
+        .rposition(|r| r.get("type").and_then(serde_json::Value::as_str) == Some("assistant"))
+    else {
+        return false; // no assistant turn in the tail
+    };
+    let Some(id) = rows.get(last).and_then(blocking_tool_use_id) else {
+        return false; // the last assistant turn is not a user-blocking tool
+    };
+    !rows
+        .get(last + 1..)
+        .unwrap_or_default()
+        .iter()
+        .any(|r| has_tool_result_for(r, id))
+}
+
+#[cfg(test)]
+mod pending_tests {
+    use super::tail_pending_approval;
+
+    #[test]
+    fn the_last_assistant_turn_decides() {
+        let ask = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"AskUserQuestion"}]}}"#;
+        let answer =
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1"}]}}"#;
+        let bash = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Bash"}]}}"#;
+        let side = r#"{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"tool_use","id":"t3","name":"Bash"}]}}"#;
+        assert!(tail_pending_approval(ask));
+        assert!(tail_pending_approval(&format!(
+            "{ask}\n{side}\n{{\"partial"
+        )));
+        assert!(!tail_pending_approval(&format!("{ask}\n{answer}")));
+        assert!(!tail_pending_approval(&format!("{ask}\n{bash}")));
+        assert!(!tail_pending_approval(""));
+    }
+}
+
+// ---- titles ------------------------------------------------------------------------------------
+//
+// The session's name is Claude Code's own generated summary when available (`{"type":"ai-title",
+// "aiTitle":"…"}` lines, re-emitted as the session evolves, so the freshest wins), else its first human
+// prompt. Command/UI artifacts are skipped so the fallback lands on the real first ask.
+
+/// How much of the transcript TAIL the title resolver reads (`TITLE_TAIL_BYTES`): on a long transcript
+/// the freshest ai-title sits near EOF, far outside the head window (observed: a 3.7 MB transcript whose
+/// first ai-title sat at byte ~590K).
+const TITLE_TAIL_BYTES: usize = 128 * 1024;
+/// How much of the transcript tail the model resolver reads (`MODEL_TAIL_BYTES`).
+const MODEL_TAIL_BYTES: usize = 64 * 1024;
+
+/// `aiTitleFromLines`: bottom-up, the first (freshest) `ai-title` row with a non-blank title, collapsed,
+/// trimmed and cut to 80 UTF-16 units. The literal `"ai-title"` must appear in the raw line (a cheap
+/// pre-filter before any parse).
+fn ai_title_from_lines<'a>(lines: impl DoubleEndedIterator<Item = &'a str>) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Row<'a> {
+        #[serde(rename = "type", borrow, default)]
+        kind: LenientStr<'a>,
+        #[serde(rename = "aiTitle", borrow, default)]
+        ai_title: LenientStr<'a>,
+    }
+    for line in lines.rev() {
+        if !line.contains("\"ai-title\"") {
+            continue;
+        }
+        let mut scratch = None;
+        let Some(row) = from_object_text::<Row<'_>>(line, &mut scratch) else {
+            continue;
+        };
+        if row.kind.get() != Some("ai-title") {
+            continue;
+        }
+        let Some(title) = row.ai_title.get() else {
+            continue;
+        };
+        let collapsed = collapse_js_whitespace(title);
+        let cleaned = js_trim(&collapsed);
+        if !cleaned.is_empty() {
+            return Some(utf16_prefix(cleaned, title::TITLE_MAX).into_owned());
+        }
+    }
+    None
+}
+
+/// `aiTitle`: the freshest ai-title in the text.
+pub fn ai_title(transcript: &str) -> Option<String> {
+    ai_title_from_lines(transcript.split('\n'))
+}
+
+/// `firstUserPromptFromLines`: the first REAL user turn as a title. Skips `isMeta` rows, command/UI noise
+/// and reminder-only messages (see [`title::display_title_from_user_text`]). A content array contributes
+/// its first `type:"text"` part only.
+fn first_user_prompt_from_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Row<'a> {
+        #[serde(rename = "type", borrow, default)]
+        kind: LenientStr<'a>,
+        #[serde(rename = "isMeta", default)]
+        is_meta: LenientTrue,
+        #[serde(borrow, default)]
+        message: Option<&'a RawValue>,
+    }
+    #[derive(Deserialize)]
+    struct Message<'a> {
+        #[serde(borrow, default)]
+        content: Option<&'a RawValue>,
+    }
+    #[derive(Deserialize)]
+    struct Part<'a> {
+        #[serde(rename = "type", borrow, default)]
+        kind: LenientStr<'a>,
+        #[serde(borrow, default)]
+        text: LenientStr<'a>,
+    }
+    for line in lines {
+        if js_trim(line).is_empty() || !line.contains("\"user\"") {
+            continue;
+        }
+        let mut scratch = None;
+        let Some(row) = from_object_text::<Row<'_>>(line, &mut scratch) else {
+            continue;
+        };
+        if row.kind.get() != Some("user") || row.is_meta.0 {
+            continue;
+        }
+        let mut message_scratch = None;
+        let Some(content) = row
+            .message
+            .and_then(|m| from_object_text::<Message<'_>>(m.get(), &mut message_scratch))
+            .and_then(|m| m.content)
+        else {
+            continue;
+        };
+        let mut text_scratch = None;
+        let text: Option<String> = if content.get().starts_with('"') {
+            from_json_text::<String>(content.get(), &mut text_scratch)
+        } else {
+            let mut list_scratch = None;
+            from_json_text::<Vec<&RawValue>>(content.get(), &mut list_scratch).and_then(|parts| {
+                parts.iter().find_map(|raw_part| {
+                    let mut part_scratch = None;
+                    from_object_text::<Part<'_>>(raw_part.get(), &mut part_scratch)
+                        .filter(|part| part.kind.get() == Some("text"))
+                        // The FIRST text part decides: a non-string text skips the whole row.
+                        .map(|part| part.text.get().map(str::to_owned))
+                })?
+            })
+        };
+        let Some(text) = text else { continue };
+        if let Some(title) = title::display_title_from_user_text(&text) {
+            return Some(title);
+        }
+    }
+    None
+}
+
+/// `firstUserPrompt`.
+pub fn first_user_prompt(transcript: &str) -> Option<String> {
+    first_user_prompt_from_lines(transcript.split('\n'))
+}
+
+/// `sessionTitle`: ai-title, else the first user prompt, over one split of the text.
+pub fn session_title(transcript: &str) -> Option<String> {
+    ai_title_from_lines(transcript.split('\n')).or_else(|| first_user_prompt(transcript))
+}
+
+/// `claudeSessionTitle`: the freshest ai-title from a bounded transcript TAIL, else the head prefix's
+/// ai-title / first prompt. A missing or unreadable transcript falls through to the prefix.
+pub fn session_title_from(prefix: &str, transcript_path: &str) -> Option<String> {
+    if !transcript_path.is_empty()
+        && let Ok(tail) = fsx::read_suffix(Path::new(transcript_path), TITLE_TAIL_BYTES)
+        && let Some(t) = ai_title(&tail)
+    {
+        return Some(t);
+    }
+    if prefix.is_empty() {
+        None
+    } else {
+        session_title(prefix)
+    }
+}
+
+/// The Claude adapter's title (`claudeAdapter.title`): the transcript, else — for a first prompt so large
+/// its own line overflows the head window — the `UserPromptSubmit` prompt through the same gauntlet.
+pub fn title(prefix: &str, input: &HookInput<'_>, transcript_path: &str) -> Option<String> {
+    session_title_from(prefix, transcript_path).or_else(|| {
+        let prompt = input.prompt.non_empty()?;
+        (input.event() == "UserPromptSubmit")
+            .then(|| title::display_title_from_user_text(prompt))
+            .flatten()
+    })
+}
+
+// ---- model ---------------------------------------------------------------------------------------
+
+/// `assistantModelFromLine`: a real assistant turn's TOP-LEVEL `message.model` (a Task call's
+/// `tool_use` input carries its own `model` that is not the session's), never a sidechain row or a
+/// synthetic `<…>` model.
+fn assistant_model_from_line(line: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Row<'a> {
+        #[serde(rename = "type", borrow, default)]
+        kind: LenientStr<'a>,
+        #[serde(rename = "isSidechain", default)]
+        is_sidechain: LenientTrue,
+        #[serde(borrow, default)]
+        message: Option<&'a RawValue>,
+    }
+    #[derive(Deserialize)]
+    struct Message<'a> {
+        #[serde(borrow, default)]
+        model: LenientStr<'a>,
+    }
+    if !line.contains("\"assistant\"") || !line.contains("\"model\"") {
+        return None;
+    }
+    let mut scratch = None;
+    let row = from_object_text::<Row<'_>>(line, &mut scratch)?;
+    if row.kind.get() != Some("assistant") || row.is_sidechain.0 {
+        return None;
+    }
+    let mut message_scratch = None;
+    let message = from_object_text::<Message<'_>>(row.message?.get(), &mut message_scratch)?;
+    let cleaned = js_trim(message.model.get()?);
+    (!cleaned.is_empty() && !cleaned.starts_with('<')).then(|| cleaned.to_owned())
+}
+
+/// `lastAssistantModel`: the freshest assistant model (tracks a mid-session `/model` switch).
+pub fn last_assistant_model(text: &str) -> Option<String> {
+    text.split('\n').rev().find_map(assistant_model_from_line)
+}
+
+/// `firstAssistantModel`: the session's opening model.
+pub fn first_assistant_model(text: &str) -> Option<String> {
+    text.split('\n').find_map(assistant_model_from_line)
+}
+
+/// `claudeSessionModel`: the last assistant model in a bounded tail, else the first in the head prefix.
+pub fn model(prefix: &str, transcript_path: &str) -> Option<String> {
+    if !transcript_path.is_empty()
+        && let Ok(tail) = fsx::read_suffix(Path::new(transcript_path), MODEL_TAIL_BYTES)
+        && let Some(m) = last_assistant_model(&tail)
+    {
+        return Some(m);
+    }
+    if prefix.is_empty() {
+        None
+    } else {
+        first_assistant_model(prefix)
+    }
+}
+
+// ---- who invoked this hook (host, headless, desktop, lineage) ---------------------------------------
+
+/// Headless `claude` argv tokens, matched as WHOLE tokens on the invoker's own command line.
+fn is_headless_token(tok: &str) -> bool {
+    matches!(tok, "-p" | "--print" | "--output-format")
+}
+
+/// The claude binary's own detached modes (`daemon run --origin transient`, the `--bg-pty-host` /
+/// `--bg-spare` ring), matched as SUBSTRINGS over the invoker and its ancestors. The desktop app's bundled
+/// binary forks the same ring, so the desktop allow-list must never rescue it.
+const SELF_DAEMON_MARKERS: [&str; 3] = ["daemon run --origin transient", "bg-pty-host", "bg-spare"];
+
+/// Third-party launchers that spawn headless Claude (claude-mem's worker-service), substring-matched
+/// over the chain. They also match a flag VALUE (the desktop app passes `--plugin-dir …/claude-mem/…`),
+/// which is why the desktop allow-list is consulted first.
+/// ponytail: a substring can still hit a flag value on a non-desktop invoker; a shell-quote-aware argv
+/// split is the cure if a second false-positive source appears.
+const LAUNCHER_MARKERS: [&str; 2] = ["claude-mem", "worker-service"];
+
+/// `CLAUDE_CODE_ENTRYPOINT` of a desktop-app conversation window (a terminal session says `cli`).
+const DESKTOP_ENTRYPOINT: &str = "claude-desktop";
+/// The desktop app's bundled binary path, split around its version segment.
+const DESKTOP_BUNDLED_PATH_PARTS: [&str; 2] = [
+    "/Library/Application Support/Claude/claude-code/",
+    "/claude.app/Contents/MacOS/claude",
+];
+/// The desktop app's launcher between Electron and the bundled `claude`.
+const DESKTOP_LAUNCHER: &str = "Claude.app/Contents/Helpers/disclaimer";
+
+/// `claudeDesktopInvocation`: the entrypoint says so, or (fallback, never a veto) the invoker runs the
+/// bundled binary AND some ancestor is the `disclaimer` launcher. Either path anchor alone is not enough.
+pub fn desktop_invocation(
+    self_args: Option<&str>,
+    ancestor_args: &[Option<&str>],
+    entrypoint: Option<&str>,
+) -> bool {
+    if entrypoint == Some(DESKTOP_ENTRYPOINT) {
+        return true;
+    }
+    let Some(self_args) = self_args.filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    if !DESKTOP_BUNDLED_PATH_PARTS
+        .iter()
+        .all(|part| self_args.contains(part))
+    {
+        return false;
+    }
+    ancestor_args
+        .iter()
+        .flatten()
+        .any(|a| a.contains(DESKTOP_LAUNCHER))
+}
+
+fn js_tokens(s: &str) -> impl Iterator<Item = &str> {
+    js_trim(s).split(is_js_whitespace).filter(|t| !t.is_empty())
+}
+
+/// `claudeForkResumePredecessor`: the predecessor id of the daemon fork/replay argv shape
+/// `--fork-session --resume <old>.jsonl --reply-on-resume` (both flags as whole tokens, a `.jsonl` path,
+/// a UUID-shaped file name). Quoted paths and `--resume=<path>` are read.
+pub fn fork_resume_predecessor(command: Option<&str>) -> Option<String> {
+    let command = command.filter(|c| !c.is_empty())?;
+    let tokens: Vec<&str> = js_tokens(command).collect();
+    if !tokens.contains(&"--fork-session") || !tokens.contains(&"--reply-on-resume") {
+        return None;
+    }
+    let resume = resume_value(command)?;
+    // Case-sensitive on purpose, as `endsWith(".jsonl")` is.
+    if !resume.as_bytes().ends_with(b".jsonl") {
+        return None;
+    }
+    // `basename(resume, ".jsonl")`: a base name that IS ".jsonl" keeps it whole (never a UUID).
+    let base = crate::base::paths::node::basename(resume);
+    let id = base
+        .strip_suffix(".jsonl")
+        .filter(|id| !id.is_empty())
+        .unwrap_or(base);
+    is_uuid(id).then(|| id.to_owned())
+}
+
+/// The value of the first `--resume` (at the start or after whitespace) followed by `=` or whitespace:
+/// `"…"` or `'…'` (closed) or the following non-whitespace run (`/(?:^|\s)--resume(?:=|\s+)(…)/`).
+fn resume_value(command: &str) -> Option<&str> {
+    let mut search = 0;
+    while let Some(found) = command.get(search..)?.find("--resume") {
+        let at = search + found;
+        search = at + 1;
+        let preceded = at == 0
+            || command
+                .get(..at)
+                .and_then(|h| h.chars().next_back())
+                .is_some_and(is_js_whitespace);
+        if !preceded {
+            continue;
+        }
+        let rest = command.get(at + "--resume".len()..)?;
+        let value = if let Some(v) = rest.strip_prefix('=') {
+            v
+        } else {
+            let trimmed = rest.trim_start_matches(is_js_whitespace);
+            if trimmed.len() == rest.len() {
+                continue;
+            }
+            trimmed
+        };
+        for quote in ['"', '\''] {
+            if let Some(inner) = value.strip_prefix(quote)
+                && let Some(end) = inner.find(quote)
+                && end > 0
+            {
+                return inner.get(..end);
+            }
+        }
+        let end = value.find(is_js_whitespace).unwrap_or(value.len());
+        if end > 0 {
+            return value.get(..end);
+        }
+    }
+    None
+}
+
+/// `/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i`.
+fn is_uuid(s: &str) -> bool {
+    let groups: Vec<&str> = s.split('-').collect();
+    groups.len() == 5
+        && groups
+            .iter()
+            .zip([8, 4, 4, 4, 12])
+            .all(|(g, n)| g.len() == n && g.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// `claudeHeadlessInvocation`: is the invoking `claude` (or an ancestor) a non-interactive or
+/// daemon-spawned run whose session must NOT become a phone row?
+///
+/// Order matters: the binary's own detached ring first and unconditionally (rescued only when its
+/// outermost marker hangs directly off an interactive `claude` — since Claude Code 2.1.296 a session's
+/// own daemon runs its later hooks in that ring); then the replay daemon's flag pair; only then the
+/// desktop allow-list (a desktop window's argv is headless-shaped and carries a claude-mem flag value),
+/// then the launchers and the headless tokens. `entrypoint` reaches only the allow-list.
+pub fn headless_invocation(
+    self_args: Option<&str>,
+    ancestor_args: &[Option<&str>],
+    entrypoint: Option<&str>,
+) -> bool {
+    let chain: Vec<&str> = std::iter::once(self_args)
+        .chain(ancestor_args.iter().copied())
+        .flatten()
+        .filter(|s| !s.is_empty())
+        .collect();
+    let is_ring = |args: &str| SELF_DAEMON_MARKERS.iter().any(|m| args.contains(m));
+    if let Some(ring_top) = chain.iter().rposition(|a| is_ring(a)) {
+        let owner: Vec<&str> = chain
+            .get(ring_top + 1)
+            .map_or_else(Vec::new, |a| js_tokens(a).collect());
+        let owner_exe = owner.first().copied().unwrap_or("");
+        if crate::base::paths::node::basename(owner_exe) != "claude"
+            || owner.iter().any(|t| is_headless_token(t))
+        {
+            return true;
+        }
+    }
+    let tokens: Vec<&str> = self_args.map_or_else(Vec::new, |s| js_tokens(s).collect());
+    if tokens.contains(&"--fork-session") && tokens.contains(&"--reply-on-resume") {
+        return true;
+    }
+    if desktop_invocation(self_args, ancestor_args, entrypoint) {
+        return false;
+    }
+    if chain
+        .iter()
+        .any(|args| LAUNCHER_MARKERS.iter().any(|m| args.contains(m)))
+    {
+        return true;
+    }
+    tokens.iter().any(|t| is_headless_token(t))
+}
+
+/// `claudeClearPredecessor`: the newest Claude record on the SAME process is the predecessor of a
+/// `SessionStart source:"clear"` (Claude keeps the TUI across `/clear`, changes only the id, and sends no
+/// `SessionEnd` for the old one). Provisional rows and every non-Claude record are excluded; a missing or
+/// empty `agent` means Claude.
+pub fn clear_predecessor<'t>(
+    session_id: &str,
+    hook_pid: Pid,
+    tracked: &'t [TrackedSession],
+) -> Option<&'t TrackedSession> {
+    let mut candidates: Vec<&TrackedSession> = tracked
+        .iter()
+        .filter(|t| {
+            t.session_id.as_str() != session_id
+                && !t.provisional
+                && t.is_claude()
+                && t.pid == Some(hook_pid)
+        })
+        .collect();
+    // Stable, newest `ts` first (`(b.ts ?? 0) - (a.ts ?? 0)`).
+    candidates.sort_by(|a, b| b.ts.total_cmp(&a.ts));
+    candidates.first().copied()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn titles_from_transcripts() {
+        let t = [
+            r#"{"type":"user","isMeta":true,"message":{"content":"Caveat: x"}}"#,
+            r#"{"type":"user","message":{"content":"<command-name>/clear</command-name>"}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"image"},{"type":"text","text":"**Fix** the  bug"}]}}"#,
+            r#"{"type":"ai-title","aiTitle":"  old  "}"#,
+            r#"{"type":"ai-title","aiTitle":"Fresh   title"}"#,
+            r#"{"type":"ai-title","aiTitle":"   "}"#,
+        ]
+        .join("\n");
+        assert_eq!(ai_title(&t).as_deref(), Some("Fresh title"));
+        assert_eq!(first_user_prompt(&t).as_deref(), Some("Fix the bug"));
+        let first_text_not_string = r#"{"type":"user","message":{"content":[{"type":"text","text":5},{"type":"text","text":"later"}]}}"#;
+        assert_eq!(first_user_prompt(first_text_not_string), None);
+        assert_eq!(
+            ai_title(&format!(
+                r#"{{"type":"ai-title","aiTitle":"{}"}}"#,
+                "é".repeat(90)
+            ))
+            .map(|s| s.chars().count()),
+            Some(80)
+        );
+    }
+
+    #[test]
+    fn models_from_transcripts() {
+        let t = [
+            r#"{"type":"assistant","message":{"model":"claude-a","content":[{"type":"tool_use","input":{"model":"opus"}}]}}"#,
+            r#"{"type":"assistant","isSidechain":true,"message":{"model":"side"}}"#,
+            r#"{"type":"assistant","message":{"model":"<synthetic>"}}"#,
+            r#"{"type":"assistant","message":{"model":" claude-b "}}"#,
+        ]
+        .join("\n");
+        assert_eq!(last_assistant_model(&t).as_deref(), Some("claude-b"));
+        assert_eq!(first_assistant_model(&t).as_deref(), Some("claude-a"));
+    }
+
+    #[test]
+    fn invocation_classifiers() {
+        let none: [Option<&str>; 0] = [];
+        assert!(headless_invocation(
+            Some("claude -p --output-format stream-json"),
+            &none,
+            None
+        ));
+        assert!(!headless_invocation(Some("claude"), &none, None));
+        assert!(headless_invocation(
+            Some("node /x/claude-mem/worker"),
+            &none,
+            None
+        ));
+        // The ring under an interactive claude is that session; under a headless one or nothing, a phantom.
+        let ring = Some("/bin/claude --bg-spare");
+        assert!(!headless_invocation(
+            ring,
+            &[Some("/usr/local/bin/claude")],
+            None
+        ));
+        assert!(headless_invocation(ring, &[Some("claude -p")], None));
+        assert!(headless_invocation(ring, &none, None));
+        assert!(headless_invocation(
+            Some("claude --fork-session --reply-on-resume"),
+            &none,
+            None
+        ));
+        let desktop_self = "/Users/u/Library/Application Support/Claude/claude-code/2.1.0/claude.app/Contents/MacOS/claude --output-format stream-json --plugin-dir /x/claude-mem/1";
+        let launcher = [Some(
+            "/Applications/Claude.app/Contents/Helpers/disclaimer x",
+        )];
+        assert!(desktop_invocation(Some(desktop_self), &launcher, None));
+        assert!(!headless_invocation(Some(desktop_self), &launcher, None));
+        assert!(!desktop_invocation(Some(desktop_self), &none, None));
+        assert!(desktop_invocation(None, &none, Some("claude-desktop")));
+        assert!(!headless_invocation(
+            Some("claude --output-format x"),
+            &none,
+            Some("claude-desktop")
+        ));
+    }
+
+    #[test]
+    fn fork_resume_shapes() {
+        let id = "0b8c1d2e-1111-4222-8333-944455556666";
+        for cmd in [
+            format!("claude --fork-session --resume /x/{id}.jsonl --reply-on-resume"),
+            format!("claude --fork-session --resume=\"/a b/{id}.jsonl\" --reply-on-resume"),
+            format!("claude --reply-on-resume --resume   '/q/{id}.jsonl' --fork-session"),
+        ] {
+            assert_eq!(
+                fork_resume_predecessor(Some(&cmd)).as_deref(),
+                Some(id),
+                "{cmd}"
+            );
+        }
+        assert_eq!(
+            fork_resume_predecessor(Some(&format!("claude --resume /x/{id}.jsonl"))),
+            None
+        );
+        assert_eq!(
+            fork_resume_predecessor(Some(
+                "claude --fork-session --resume /x/nope.jsonl --reply-on-resume"
+            )),
+            None
+        );
+        assert_eq!(
+            fork_resume_predecessor(Some(&format!(
+                "claude --fork-session x--resume /x/{id}.jsonl --reply-on-resume"
+            ))),
+            None
+        );
+    }
 }

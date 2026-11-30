@@ -16,7 +16,7 @@ function codexEvent(sb: Sandbox, parentArgv?: string) {
 const provisional = (sb: Sandbox, pid: number) =>
   sb.write(`sessions/codex-pid-${pid}.json`, { pid, machine: "Test Mac", label: "p", ts: Date.now(), transcript: "", lastEvent: "working", sentDone: false, op: "start", prio: 0, agent: "codex", provisional: true });
 
-spec("BS-HK-51", "a Codex hook ends its TUI's provisional row first, deleting it only once the end is delivered", opts, async (sb) => {
+spec("BS-HK-51", "a Codex hook ends its TUI's provisional row first, deleting it only once the end is delivered", { ...opts, entries: ["codex-status"] }, async (sb) => {
   // No parentArgv: the hook's parent — the "TUI" — is the test runner.
   const P = sb.parentPid;
   const sentinel = `codex-pid-${P}`;

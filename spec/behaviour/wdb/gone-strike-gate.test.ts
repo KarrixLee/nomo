@@ -19,7 +19,7 @@ async function queueFrame(sb: Sandbox, sessionId: string): Promise<void> {
   rmSync(sb.path(`sessions/${sessionId}.json`));
 }
 
-spec("BS-WDB-25", "two gone answers in a row tear the pairing down and the helper exits; a delivered sweep in between resets the streak", async (sb) => {
+spec("BS-WDB-25", "two gone answers in a row tear the pairing down and the helper exits; a delivered sweep in between resets the streak", { entries: ["cc-status", "cc-watchdog"] }, async (sb) => {
   sb.record("s1", { pid: await sb.deadPid() });
   sb.write("last-send", String(Date.now()));
   sb.write("free-mode", "1"); // an expired marker: still sending, but the teardown removes it

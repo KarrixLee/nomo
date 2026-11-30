@@ -757,6 +757,10 @@ describe("the Antigravity plugin (plugin/antigravity-plugin)", () => {
     expect(manifest.name).toBe("nomo");
     expect(manifest.name).toMatch(/^[a-zA-Z0-9-_]+$/);
     expect(manifest.$schema).toBe("https://antigravity.google/schemas/v1/plugin.json");
+    // agy lists a plugin in its marketplace only with a version (the value is pinned by shared.test.ts),
+    // and the logo must be a file inside the plugin folder, which is copied whole.
+    expect(manifest.version).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(existsSync(join(SRC, manifest.logo))).toBe(true);
     const names = (await readdir(join(SRC, "skills"))).sort();
     expect(names).toEqual(["nomo-approvals", "nomo-pair", "nomo-reset", "nomo-status", "nomo-unpair"]);
     for (const name of names) {

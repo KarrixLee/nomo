@@ -82,7 +82,7 @@ function fakeAgy(sb: Sandbox, path: string): { out: string; runs: () => { pid: n
 }
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
-spec("BS-AG-205", "a send-message for a running turn is queued: receipt q first, a 0600 message file, a republished frame", async (sb) => {
+spec("BS-AG-205", "a send-message for a running turn is queued: receipt q first, a 0600 message file, a republished frame", { entries: ["cc-watchdog"] }, async (sb) => {
   await agyRecord(sb);
   const t0 = Date.now();
   await sweepWith(sb, [{ mid: "mid-aaaaaaaa", text: "hi" }]);
@@ -100,7 +100,7 @@ spec("BS-AG-205", "a send-message for a running turn is queued: receipt q first,
   expect(await published(sb)).toEqual([{ "mid-aaaaaaaa": "q" }]);
 });
 
-spec("BS-AG-206", "a re-sent mid is a duplicate; cancel withdraws a queued message once, then it is too late", async (sb) => {
+spec("BS-AG-206", "a re-sent mid is a duplicate; cancel withdraws a queued message once, then it is too late", { entries: ["cc-watchdog"] }, async (sb) => {
   await agyRecord(sb);
   await sweepWith(sb, [{ mid: "mid-aaaaaaaa", text: "hi" }]);
   const first = sb.file(inbox("mid-aaaaaaaa")).text;
@@ -119,7 +119,7 @@ spec("BS-AG-206", "a re-sent mid is a duplicate; cancel withdraws a queued messa
   expect(results(sb)).toEqual(["reply-queued", "reply-duplicate", "reply-cancelled", "reply-too-late"]);
 });
 
-spec("BS-AG-207", "bad text (control chars, too long, blank) or a bad mid writes nothing and publishes nothing", async (sb) => {
+spec("BS-AG-207", "bad text (control chars, too long, blank) or a bad mid writes nothing and publishes nothing", { entries: ["cc-watchdog"] }, async (sb) => {
   await agyRecord(sb);
   await sweepWith(sb, [
     { mid: "mid-text-nul", text: "a\u0000b" },
@@ -136,7 +136,7 @@ spec("BS-AG-207", "bad text (control chars, too long, blank) or a bad mid writes
   expect(await published(sb)).toEqual([]);
 });
 
-spec("BS-AG-208", "a reply to an idle desktop-app conversation is refused with receipt x", async (sb) => {
+spec("BS-AG-208", "a reply to an idle desktop-app conversation is refused with receipt x", { entries: ["cc-watchdog"] }, async (sb) => {
   // A live owner: a desktop-app row whose owner died is reaped by the same sweep before any reply routes.
   await agyRecord(sb, { op: "done", lastEvent: "done", cwd: "/w/proj", transcript: sb.path(`~/.gemini/antigravity/brain/${CONV}/transcript_full.jsonl`) });
   await sweepWith(sb, [{ mid: "mid-aaaaaaaa", text: "hi" }]);
@@ -146,7 +146,7 @@ spec("BS-AG-208", "a reply to an idle desktop-app conversation is refused with r
   expect(results(sb)).toEqual(["reply-rejected"]);
 });
 
-spec("BS-AG-209", "an idle agy CLI conversation is resumed headless once; later messages queue behind it, then ride the next resume", async (sb) => {
+spec("BS-AG-209", "an idle agy CLI conversation is resumed headless once; later messages queue behind it, then ride the next resume", { entries: ["cc-watchdog"] }, async (sb) => {
   const cwd = await idleCliRecord(sb);
   const agy = fakeAgy(sb, join(sb.root, "fake-agy"));
   // Over LAN to a resident helper: a sweep in between would resume the left-over message on its own
@@ -177,7 +177,7 @@ spec("BS-AG-209", "an idle agy CLI conversation is resumed headless once; later 
   }
 });
 
-spec("BS-AG-210", "when agy cannot be started the message stays queued (receipt back to q)", async (sb) => {
+spec("BS-AG-210", "when agy cannot be started the message stays queued (receipt back to q)", { entries: ["cc-watchdog"] }, async (sb) => {
   await idleCliRecord(sb);
   await sweepWith(sb, [{ mid: "mid-aaaaaaaa", text: "write the notes" }], { NOMO_AGY_BIN: join(sb.root, "no-such-agy") });
 
@@ -267,7 +267,7 @@ spec("BS-AG-215", "an unreadable queued message is refused (x) and removed, neve
   expect(sb.ls("sessions").filter((n) => n.includes(".agy-inbox"))).toEqual([]);
 });
 
-spec("BS-AG-216", "an OpenCode row queues a reply while its server lives, and refuses it once the server is gone", async (sb) => {
+spec("BS-AG-216", "an OpenCode row queues a reply while its server lives, and refuses it once the server is gone", { entries: ["cc-watchdog"] }, async (sb) => {
   const blob = await sb.phone.seal({ status: "working", agent: "opencode" });
   sb.record(CONV, { agent: "opencode", blob });
   await sweepWith(sb, [{ mid: "mid-aaaaaaaa", text: "hi" }]);
@@ -284,7 +284,7 @@ spec("BS-AG-216", "an OpenCode row queues a reply while its server lives, and re
   }
 });
 
-spec("BS-AG-217", "without NOMO_AGY_BIN the resume uses the first absolute PATH dir with agy, else ~/.local/bin/agy", async (sb) => {
+spec("BS-AG-217", "without NOMO_AGY_BIN the resume uses the first absolute PATH dir with agy, else ~/.local/bin/agy", { entries: ["cc-watchdog"] }, async (sb) => {
   await idleCliRecord(sb);
   const relDir = join(sb.home, "rel");
   const absDir = join(sb.root, "abs");

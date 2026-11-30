@@ -24,7 +24,7 @@ async function hookOnce(sb: Sandbox): Promise<string> {
   return r.stderr;
 }
 
-spec("BS-HK-48", "two gone answers in a row remove the pairing with one stderr line; anything in between resets the streak", { env: { NOMO_OUTBOX: "0" } }, async (sb) => {
+spec("BS-HK-48", "two gone answers in a row remove the pairing with one stderr line; anything in between resets the streak", { entries: ["cc-status"], env: { NOMO_OUTBOX: "0" } }, async (sb) => {
   fresh(sb, [404, 404]);
   expect(await hookOnce(sb)).toBe("");
   expect(sb.file("gone-strikes").text).toBe(strikes(1));
@@ -47,7 +47,7 @@ spec("BS-HK-48", "two gone answers in a row remove the pairing with one stderr l
   }
 });
 
-spec("BS-HK-67", "a strike counts only for the pairing it was recorded against: another pairing's file or a pre-2.5.4 bare count reads 0", { env: { NOMO_OUTBOX: "0" } }, async (sb) => {
+spec("BS-HK-67", "a strike counts only for the pairing it was recorded against: another pairing's file or a pre-2.5.4 bare count reads 0", { entries: ["cc-status"], env: { NOMO_OUTBOX: "0" } }, async (sb) => {
   for (const stale of [strikes(1, "ffffffffffffffffffffffffffffffff"), "1", strikes(5, "ffffffffffffffffffffffffffffffff"), "{\"pairingId\":null,\"n\":1}"]) {
     fresh(sb, [404]);
     sb.write("gone-strikes", stale);
@@ -61,7 +61,7 @@ spec("BS-HK-67", "a strike counts only for the pairing it was recorded against: 
   expect(sb.file("config.json").exists).toBe(false);
 });
 
-spec("BS-HK-68", "a teardown removes only the pairing that collected the strikes: a re-pair that lands mid-request survives, and its own streak starts at 1", { env: { NOMO_OUTBOX: "0" } }, async (sb) => {
+spec("BS-HK-68", "a teardown removes only the pairing that collected the strikes: a re-pair that lands mid-request survives, and its own streak starts at 1", { entries: ["cc-status"], env: { NOMO_OUTBOX: "0" } }, async (sb) => {
   const B = { ...sb.pairing, pairingId: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", pcSecret: "pairing-b-secret-000000000000000" };
   await sb.relay.addPairing(B.pairingId, B.pcSecret);
   fresh(sb, []);

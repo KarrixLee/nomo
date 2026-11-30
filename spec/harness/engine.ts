@@ -12,6 +12,7 @@
 // Until run.sh learns entry names (M11) the launcher execs the binary directly; once run.sh mentions
 // `bin/nomo-` it goes through run.sh like a real hook.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -59,8 +60,13 @@ export function engineSkipReason(): string | undefined {
   return ENGINE === "rust" ? rustReadiness().reason : undefined;
 }
 
+/** The entries the running case actually starts (index.ts checks them against its declared/scanned set
+ *  under ts, so a case that only works because TypeScript never asks fails before rust trips on it). */
+export const startedEntries = new AsyncLocalStorage<Set<string>>();
+
 /** The argv that starts `entry` through run.sh, for the selected engine. */
 export function entryArgv(entry: string, args: string[] = [], pluginRoot = PLUGIN): string[] {
+  startedEntries.getStore()?.add(entry);
   const runSh = join(pluginRoot, "scripts", "run.sh");
   if (ENGINE === "ts") return [runSh, join(pluginRoot, "dist", `${entry}.mjs`), ...args];
   const entries = rustReadiness().entries;

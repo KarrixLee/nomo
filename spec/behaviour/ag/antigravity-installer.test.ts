@@ -43,7 +43,10 @@ spec("BS-AG-218", "install writes one exact 'nomo' block and the marked /nomo-* 
   expect(r.stdout).toBe(UNPAIRED_DONE);
   expect(sb.file("~/.gemini/config/hooks.json").text).toBe(`${JSON.stringify({ nomo: nomoBlock(root) }, null, 2)}\n`);
   const dest = "~/.gemini/config/plugins/nomo";
-  expect(sb.ls(dest)).toEqual([".installed-by-nomo", "plugin.json", "skills"]);
+  expect(sb.ls(dest)).toEqual([".installed-by-nomo", "assets", "plugin.json", "skills"]);
+  // The logo agy 1.5.20+ asks for ("logo": "assets/icon.png", nomo #68) travels with the copy, byte for byte.
+  expect(sb.ls(`${dest}/assets`)).toEqual(["icon.png"]);
+  expect(Buffer.compare(readFileSync(sb.path(`${dest}/assets/icon.png`)), readFileSync(join(PLUGIN, "antigravity-plugin/assets/icon.png")))).toBe(0);
   expect(sb.file(`${dest}/plugin.json`).text).toBe(readFileSync(join(PLUGIN, "antigravity-plugin/plugin.json"), "utf8"));
   expect(sb.file(`${dest}/.installed-by-nomo`).text).toBe("Installed by Nomo (antigravity-install.mjs). Remove with --uninstall.\n");
   expect(sb.ls(`${dest}/skills`)).toEqual(["nomo-approvals", "nomo-pair", "nomo-reset", "nomo-status", "nomo-unpair"]);

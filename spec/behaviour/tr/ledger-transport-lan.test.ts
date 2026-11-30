@@ -60,7 +60,7 @@ async function settled(sb: Sandbox, blob: string): Promise<void> {
   await sb.waitFor(async () => (await stateOf(sb, id)) ?? null, { what: `a store pass past ${id}` });
 }
 
-spec("BS-TR-136", "a hold marker dated before the record's last write still gets a card frame stamped strictly above the frame the phone has", async (sb) => {
+spec("BS-TR-136", "a hold marker dated before the record's last write still gets a card frame stamped strictly above the frame the phone has", { entries: ["cc-watchdog"] }, async (sb) => {
   const T = Date.now() - 2_000;
   const recBlob = await sb.phone.seal({ status: "needsAttention" });
   const card = await sb.phone.seal({ status: "decisionPending" });
@@ -79,7 +79,7 @@ spec("BS-TR-136", "a hold marker dated before the record's last write still gets
   expect(served.ts).toBeGreaterThan(T);
 });
 
-spec("BS-TR-137", "a record rewritten with new content but the same ts is served at ts+1; a burst coalesces into one frame with the latest blob", async (sb) => {
+spec("BS-TR-137", "a record rewritten with new content but the same ts is served at ts+1; a burst coalesces into one frame with the latest blob", { entries: ["cc-watchdog"] }, async (sb) => {
   const T = Date.now() - 2_000;
   const blob = (n: number) => sb.phone.seal({ status: "working", n });
   const b = [await blob(1), await blob(2), await blob(3), await blob(4), await blob(5)];
@@ -106,7 +106,7 @@ spec("BS-TR-137", "a record rewritten with new content but the same ts is served
   expect(burst.frames.map((f: any) => f.seq)).toEqual([...burst.frames.map((f: any) => f.seq)].sort((x: number, y: number) => x - y));
 });
 
-spec("BS-TR-138", "terminal lifecycle on both wires: a dead pid ends once (still readable), a deleted record serves once then retires, a retired marker retires, a dead file stays retired, a newer write revives", { timeoutMs: 45_000 }, async (sb) => {
+spec("BS-TR-138", "terminal lifecycle on both wires: a dead pid ends once (still readable), a deleted record serves once then retires, a retired marker retires, a dead file stays retired, a newer write revives", { entries: ["cc-watchdog"], timeoutMs: 45_000 }, async (sb) => {
   const SCALE = 0.02; // NOMO_TIME_SCALE: the 60 s retire grace becomes 1.2 s
   const GRACE = 60_000 * SCALE;
   const T = Date.now() - 2_000;
@@ -173,7 +173,7 @@ spec("BS-TR-138", "terminal lifecycle on both wires: a dead pid ends once (still
   expect(await frameOf(sb, "p")).toMatchObject({ op: "update", prio: 1 });
 });
 
-spec("BS-TR-139", "state seq is a change counter and a cursor: identical passes never bump it, a same-ts change lands, a held poll wakes on it, complete is never held", { timeoutMs: 45_000 }, async (sb) => {
+spec("BS-TR-139", "state seq is a change counter and a cursor: identical passes never bump it, a same-ts change lands, a held poll wakes on it, complete is never held", { entries: ["cc-watchdog"], timeoutMs: 45_000 }, async (sb) => {
   await startLan(sb);
   // A Mac with nothing to say holds like any other request.
   let t0 = Date.now();
@@ -215,7 +215,7 @@ spec("BS-TR-139", "state seq is a change counter and a cursor: identical passes 
   expect(Date.now() - t0).toBeGreaterThanOrEqual(300);
 });
 
-spec("BS-TR-140", "state rows: attentionKind only on a live question, a live hold's card over a mid-hold write, and both ops serving the same rows (the done rung authored)", async (sb) => {
+spec("BS-TR-140", "state rows: attentionKind only on a live question, a live hold's card over a mid-hold write, and both ops serving the same rows (the done rung authored)", { entries: ["cc-watchdog"] }, async (sb) => {
   const T = Date.now() - 10_000;
   const b = {
     q: await sb.phone.seal({ status: "needsAttention", q: 1 }), a: await sb.phone.seal({ status: "needsAttention", a: 1 }),
@@ -275,7 +275,7 @@ spec("BS-TR-140", "state rows: attentionKind only on a live question, a live hol
   expect(await frameOf(sb, "sq")).not.toHaveProperty("attentionKind");
 });
 
-spec("BS-TR-141", "CC's own file drives state with a Mac-authored blob sealed under e2eKey, and a state-only change never wakes a held frames poll", { timeoutMs: 45_000 }, async (sb) => {
+spec("BS-TR-141", "CC's own file drives state with a Mac-authored blob sealed under e2eKey, and a state-only change never wakes a held frames poll", { entries: ["cc-watchdog"], timeoutMs: 45_000 }, async (sb) => {
   const pid = sb.livePid();
   const startedAt = Date.now(); // ≈ the pid's start; the engine checks it against the process start (±5 s)
   const T = Date.now() - 30_000;
@@ -318,7 +318,7 @@ spec("BS-TR-141", "CC's own file drives state with a Mac-authored blob sealed un
   expect(await sb.phone.open(corrective.blob)).toMatchObject({ status: "done" });
 });
 
-spec("BS-TR-142", "agent rows on state: Antigravity/OpenCode done blobs keep the record's receipts and outcome keys; a daemon-fronted Codex row reaps from its TUI", async (sb) => {
+spec("BS-TR-142", "agent rows on state: Antigravity/OpenCode done blobs keep the record's receipts and outcome keys; a daemon-fronted Codex row reaps from its TUI", { entries: ["cc-watchdog"] }, async (sb) => {
   const seal = (v: Record<string, unknown>) => sb.phone.seal(v);
   const T = Date.now() - 2_000;
   const agy = { agent: "antigravity", op: "done", lastEvent: "done", transcript: "/x/.gemini/antigravity-cli/conv.jsonl", ts: T };
@@ -355,7 +355,7 @@ spec("BS-TR-142", "agent rows on state: Antigravity/OpenCode done blobs keep the
   expect(row("cxb")).toMatchObject({ terminal: false, why: "work/cx", agent: "codex" });
 });
 
-spec("BS-TR-143", "op:state: a malformed payload is an opaque 400 traced state-payload; stopping the helper releases a held state request", async (sb) => {
+spec("BS-TR-143", "op:state: a malformed payload is an opaque 400 traced state-payload; stopping the helper releases a held state request", { entries: ["cc-watchdog"] }, async (sb) => {
   await startLan(sb);
   const bad = [{}, { sinceSeq: 0 }, { waitMs: 0 }, { sinceSeq: -1, waitMs: 0 }, { sinceSeq: 0, waitMs: 25_001 }, { sinceSeq: "0", waitMs: 0 }, { sinceSeq: 1.5, waitMs: 0 }];
   for (const payload of bad) {
@@ -382,7 +382,7 @@ spec("BS-TR-143", "op:state: a malformed payload is an opaque 400 traced state-p
   expect(Date.now() - t0).toBeLessThan(3_000);
 });
 
-spec("BS-TR-103", "the frames wire never repeats a session's ts: the entering card, a prio-0 write under the hold, and the release each serve strictly later", async (sb) => {
+spec("BS-TR-103", "the frames wire never repeats a session's ts: the entering card, a prio-0 write under the hold, and the release each serve strictly later", { entries: ["cc-watchdog"] }, async (sb) => {
   const T = Date.now() - 2_000;
   const recBlob = await sb.phone.seal({ status: "needsAttention" });
   const card = await sb.phone.seal({ status: "decisionPending" });
@@ -429,7 +429,7 @@ async function startAfterFirstSweep(sb: Sandbox, blob: string): Promise<void> {
   await Bun.sleep(300);
 }
 
-spec("BS-TR-104", "frames skip what the feed cannot render (no blob, another pairing, corrupt JSON, a non-record file) without inventing a frame", async (sb) => {
+spec("BS-TR-104", "frames skip what the feed cannot render (no blob, another pairing, corrupt JSON, a non-record file) without inventing a frame", { entries: ["cc-watchdog"] }, async (sb) => {
   const blob = await sb.phone.seal({ status: "working" });
   await startAfterFirstSweep(sb, blob); // the helper's nets (reseal, corrupt-file cleanup) do not see these files
   put(sb, "no-blob", { blob: undefined });
@@ -442,7 +442,7 @@ spec("BS-TR-104", "frames skip what the feed cannot render (no blob, another pai
   expect((await frames(sb, 0)).frames.map((f: any) => f.sessionId).filter((id: string) => !id.startsWith("nudge")).sort()).toEqual(["good", "probe"]);
 });
 
-spec("BS-TR-105", "state: a record abandoned for over 24 h is terminal with why:stale, though its pid is alive", async (sb) => {
+spec("BS-TR-105", "state: a record abandoned for over 24 h is terminal with why:stale, though its pid is alive", { entries: ["cc-watchdog"] }, async (sb) => {
   const blob = await sb.phone.seal({ status: "working" });
   await startAfterFirstSweep(sb, blob); // the sweep's own stale verdict would end and delete it first
   put(sb, "aged", { ts: Date.now() - 24 * 3_600_000 - 1_000, blob });

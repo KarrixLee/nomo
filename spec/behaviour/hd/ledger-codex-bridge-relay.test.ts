@@ -39,7 +39,7 @@ const getsOf = (sb: Sandbox, requestId: string) => sb.relay.find(`GET /v1/cc/dec
 const requestIdOf = (g: RelayRequest) => decodeURIComponent(g.path.slice("/v1/cc/decision/".length));
 const holdGone = (sb: Sandbox, id = T) => sb.waitFor(() => !sb.file(`sessions/${id}.hold`).exists || null, { what: "the hold to end", timeoutMs: 20_000 });
 
-spec("BS-HD-137", "the Codex card carries the folder's live branch after folderKey (never the cwd); a row with no pinned folder has no branch key", { timeoutMs: 45_000 }, async (sb) => {
+spec("BS-HD-137", "the Codex card carries the folder's live branch after folderKey (never the cwd); a row with no pinned folder has no branch key", { entries: ["cc-watchdog"], timeoutMs: 45_000 }, async (sb) => {
   const cwd = `${sb.home}/proj-branch`;
   sb.write(`${cwd}/.git/HEAD`, "ref: refs/heads/feat/hybrid-lan\n");
   const { app } = await bridgeUp(sb, { threads: { "thread-b": { folderKey: "0123456789ab", cwd }, [T]: {} } });
@@ -60,7 +60,7 @@ spec("BS-HD-137", "the Codex card carries the folder's live branch after folderK
   expect("folderKey" in without).toBe(false);
 });
 
-spec("BS-HD-138", "3 questions x 8 options with long descriptions: the card sheds every description, keeps every label, and the answer still lands", { timeoutMs: 45_000 }, async (sb) => {
+spec("BS-HD-138", "3 questions x 8 options with long descriptions: the card sheds every description, keeps every label, and the answer still lands", { entries: ["cc-watchdog"], timeoutMs: 45_000 }, async (sb) => {
   const { app } = await bridgeUp(sb);
   const questions = [0, 1, 2].map((i) => question({
     id: `scope-${i}`, header: `Scope ${i}`, question: `How much should I change in area ${i}?`,
@@ -78,7 +78,7 @@ spec("BS-HD-138", "3 questions x 8 options with long descriptions: the card shed
   expect(reply).toEqual({ id: 7, result: { answers: { "scope-0": { answers: ["Choice 0"] }, "scope-1": { answers: ["Choice 0"] }, "scope-2": { answers: ["Choice 0"] } } } });
 });
 
-spec("BS-HD-139", "labels ambiguous after the 60-character cap, an astral displayed-label collision, or a padded label are never posted", { timeoutMs: 45_000 }, async (sb) => {
+spec("BS-HD-139", "labels ambiguous after the 60-character cap, an astral displayed-label collision, or a padded label are never posted", { entries: ["cc-watchdog"], timeoutMs: 45_000 }, async (sb) => {
   const { app } = await bridgeUp(sb);
   const astral = `x${"😀".repeat(80)}`;
   const shown = `${Array.from(astral).slice(0, 59).join("")}…`; // what the phone would show: 59 code points + an ellipsis
@@ -97,7 +97,7 @@ spec("BS-HD-139", "labels ambiguous after the 60-character cap, an astral displa
   expect((await sb.phone.open(posts[0]!.json.blob)).permissionSummary).toBe("Renderable?");
 });
 
-spec("BS-HD-140", "the relay sizes each GET from its OWN round trips: 4 s first contact, the 2 s floor when healthy, 3x the median capped at 8 s", { timeoutMs: 60_000 }, async (sb) => {
+spec("BS-HD-140", "the relay sizes each GET from its OWN round trips: 4 s first contact, the 2 s floor when healthy, 3x the median capped at 8 s", { entries: ["cc-watchdog"], timeoutMs: 60_000 }, async (sb) => {
   // Per thread, the n-th GET's scripted answer (undefined = the worker's normal answer).
   const script: Record<string, (n: number) => { delayMs?: number; hang?: boolean } | undefined> = {
     slow: (n) => (n === 1 ? { delayMs: 3_300 } : n === 2 ? { hang: true } : undefined), // a tunnel that answers in 3.3 s
@@ -137,7 +137,7 @@ spec("BS-HD-140", "the relay sizes each GET from its OWN round trips: 4 s first 
   expect(lostAfter(f3!)).toBeLessThan(3_500);
 });
 
-spec("BS-HD-141", "a 200 with a non-JSON body on the hold POST: one resolve, a content-free bridge trace line, no poll", { timeoutMs: 45_000 }, async (sb) => {
+spec("BS-HD-141", "a 200 with a non-JSON body on the hold POST: one resolve, a content-free bridge trace line, no poll", { entries: ["cc-watchdog"], timeoutMs: 45_000 }, async (sb) => {
   sb.relay.on("POST /v1/cc/decision", { text: "<html>not json</html>" });
   const { app } = await bridgeUp(sb);
   app.send(userInput(7));
@@ -153,7 +153,7 @@ spec("BS-HD-141", "a 200 with a non-JSON body on the hold POST: one resolve, a c
   for (const t of sb.trace("bridge")) expect(JSON.stringify(t)).not.toMatch(/How fast|Fast|Slow|quick|careful/);
 });
 
-spec("BS-HD-142", "a non-JSON 200 poll counts as a miss and polling continues to the answer", { timeoutMs: 45_000 }, async (sb) => {
+spec("BS-HD-142", "a non-JSON 200 poll counts as a miss and polling continues to the answer", { entries: ["cc-watchdog"], timeoutMs: 45_000 }, async (sb) => {
   sb.relay.on("GET /v1/cc/decision/:id", { text: "garbage" }, () => undefined);
   const { app } = await bridgeUp(sb);
   app.send(userInput(7));
@@ -164,7 +164,7 @@ spec("BS-HD-142", "a non-JSON 200 poll counts as a miss and polling continues to
   expect(sb.trace("bridge").filter((t) => t.msg === "Unparseable relay poll response")).toHaveLength(1);
 });
 
-spec("BS-HD-143", "unusable polls (garbage 200s, 429 then 5xx) ride the 100-miss cap, then settle RECONNECTING; an answered relay clears it", { timeoutMs: 60_000 }, async (sb) => {
+spec("BS-HD-143", "unusable polls (garbage 200s, 429 then 5xx) ride the 100-miss cap, then settle RECONNECTING; an answered relay clears it", { entries: ["cc-watchdog"], timeoutMs: 60_000 }, async (sb) => {
   const { app } = await bridgeUp(sb, { pollMs: "30" }); // the 3 s poll becomes 30 ms
   const giveUp = async (id: number, replies: Responder[]) => {
     sb.relay.on("GET /v1/cc/decision/:id", ...replies);
@@ -196,7 +196,7 @@ spec("BS-HD-143", "unusable polls (garbage 200s, 429 then 5xx) ride the 100-miss
   expect("reconnecting" in blob).toBe(false);
 });
 
-spec("BS-HD-144", "a Mac resolution landing while the hold POST is in flight still retires it with exactly one resolve", { timeoutMs: 45_000 }, async (sb) => {
+spec("BS-HD-144", "a Mac resolution landing while the hold POST is in flight still retires it with exactly one resolve", { entries: ["cc-watchdog"], timeoutMs: 45_000 }, async (sb) => {
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
   sb.relay.on("POST /v1/cc/decision", async () => { await gate; return undefined; }); // the worker commits late
@@ -215,7 +215,7 @@ spec("BS-HD-144", "a Mac resolution landing while the hold POST is in flight sti
   expect(sb.file(`sessions/${T}.hold`).exists).toBe(false);
 });
 
-spec("BS-HD-145", "two 401, 403 or 410 polls end the relay after exactly 2 GETs; a single 404 between pendings is tolerated", { timeoutMs: 60_000 }, async (sb) => {
+spec("BS-HD-145", "two 401, 403 or 410 polls end the relay after exactly 2 GETs; a single 404 between pendings is tolerated", { entries: ["cc-watchdog"], timeoutMs: 60_000 }, async (sb) => {
   const { app } = await bridgeUp(sb);
   for (const [i, status] of [401, 403, 410].entries()) {
     sb.relay.on("GET /v1/cc/decision/:id", { status, json: { error: "nope" } });
@@ -256,7 +256,7 @@ spec("BS-HD-152", "a phone Deny whose turn/interrupt the app-server refuses: one
   for (const t of sb.trace("bridge")) expect(JSON.stringify(t)).not.toMatch(/How fast|Speed|Fast|Slow|quick|careful/);
 });
 
-spec("BS-HD-94", "a Codex card from a row with sessionStartedAt carries startedAt as the envelope's last key; a row without one has no startedAt", { timeoutMs: 45_000 }, async (sb) => {
+spec("BS-HD-94", "a Codex card from a row with sessionStartedAt carries startedAt as the envelope's last key; a row without one has no startedAt", { entries: ["cc-watchdog"], timeoutMs: 45_000 }, async (sb) => {
   const startedAt = Date.now() - 60_000;
   const { app } = await bridgeUp(sb, { threads: { "thread-s": { sessionStartedAt: startedAt }, [T]: {} } });
   app.send(userInput(7, [question()], "thread-s"));
@@ -270,7 +270,7 @@ spec("BS-HD-94", "a Codex card from a row with sessionStartedAt carries startedA
   expect("startedAt" in envelope(T)).toBe(false);
 });
 
-spec("BS-HD-95", "an isOther question rides on the Codex card as x:true (absent otherwise), and typed Other text reaches the app-server TUI-shaped", { timeoutMs: 45_000 }, async (sb) => {
+spec("BS-HD-95", "an isOther question rides on the Codex card as x:true (absent otherwise), and typed Other text reaches the app-server TUI-shaped", { entries: ["cc-watchdog"], timeoutMs: 45_000 }, async (sb) => {
   const { app } = await bridgeUp(sb);
   app.send(userInput(7, [question({ question: "Other allowed?", isOther: true })]));
   app.send(userInput(8, [question({ question: "Plain?" })]));
@@ -285,7 +285,7 @@ spec("BS-HD-95", "an isOther question rides on the Codex card as x:true (absent 
     .toEqual({ id: 7, result: { answers: { q1: { answers: ["None of the above", "user_note: do it my way"] } } } });
 });
 
-spec("BS-HD-96", "a live duplicate app-server request id makes no second card: one card, a content-free bridge trace line, one answer back", { timeoutMs: 45_000 }, async (sb) => {
+spec("BS-HD-96", "a live duplicate app-server request id makes no second card: one card, a content-free bridge trace line, one answer back", { entries: ["cc-watchdog"], timeoutMs: 45_000 }, async (sb) => {
   const { app } = await bridgeUp(sb);
   app.send(userInput(7));
   app.send(userInput(7, [question({ question: "Again?" })]));

@@ -87,7 +87,7 @@ spec("BS-AD-67", "the helper's upload gates: changed rows wait 6 h, a new plugin
   expect(await cycle(old)).toBe(1);
 });
 
-spec("BS-AD-68", "machine-id is a v4 UUID kept across runs and pairings, sealed last as mid, and regenerated when deleted or garbage", async (sb) => {
+spec("BS-AD-68", "machine-id is a v4 UUID kept across runs and pairings, sealed last as mid, and regenerated when deleted or garbage", { entries: ["reset"] }, async (sb) => {
   sb.write("~/.claude/projects/p/s.jsonl", prompt("u1"));
   const mid = async () => {
     const summary = await reset(sb);
@@ -142,7 +142,7 @@ spec("BS-AD-69", "a first pairing under a running helper scans history at once; 
 const tokens = (s: number, total: number, last: Record<string, number>) =>
   ({ timestamp: at(s), type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { total_tokens: total }, last_token_usage: last } } });
 
-spec("BS-AD-70", "a Codex rollout's model and dedupe state carry across incremental reads through activity-cursor.json", async (sb) => {
+spec("BS-AD-70", "a Codex rollout's model and dedupe state carry across incremental reads through activity-cursor.json", { entries: ["reset"] }, async (sb) => {
   const usage = { input_tokens: 100, cached_input_tokens: 60, output_tokens: 20, reasoning_output_tokens: 5 };
   const path = sb.codexRollout("01a1a296-89bc-7640-a7a1-2e55d66cf5ac", [
     { timestamp: at(0), type: "session_meta", payload: { id: "x", source: "cli" } },
@@ -157,7 +157,7 @@ spec("BS-AD-70", "a Codex rollout's model and dedupe state carry across incremen
   expect(rowOf(await reset(sb), "codex")).toMatchObject({ s: 1, t: 1, u: [{ m: "gpt-x", i: 80, o: 30, cw: 0, cr: 120, r: 10 }] });
 });
 
-spec("BS-AD-71", "a fork still skipping its copied head when a read stops keeps skipping on the next read, until its first own event", async (sb) => {
+spec("BS-AD-71", "a fork still skipping its copied head when a read stops keeps skipping on the next read, until its first own event", { entries: ["reset"] }, async (sb) => {
   const PARENT = "019f4e85-379f-7c32-953e-cf224a2065f1";
   const tc = (total: number, input: number) => tokens(5, total, { input_tokens: input, cached_input_tokens: 0, output_tokens: 0 });
   const meta = (fork?: string) => ({ timestamp: at(0), type: "session_meta", payload: { id: "x", ...(fork ? { forked_from_id: fork } : {}), source: "cli" } });
@@ -174,7 +174,7 @@ spec("BS-AD-71", "a fork still skipping its copied head when a read stops keeps 
 
 // ── OpenCode, Claude roots ───────────────────────────────────────────────────────────────────────
 
-spec("BS-AD-72", "an opencode.db with only the legacy message table still counts", async (sb) => {
+spec("BS-AD-72", "an opencode.db with only the legacy message table still counts", { entries: ["reset"] }, async (sb) => {
   sqlite(sb.path("~/.local/share/opencode/opencode.db"), (db) => {
     db.exec("create table session (id text, parent_id text); create table message (id text, session_id text, time_created integer, data text)");
     db.run("insert into message values ('u', 's1', ?, ?)", [Date.now() - 3_600_000, JSON.stringify({ role: "user" })]);
@@ -182,7 +182,7 @@ spec("BS-AD-72", "an opencode.db with only the legacy message table still counts
   expect(rowOf(await reset(sb), "opencode")).toMatchObject({ s: 1, t: 1 });
 });
 
-spec("BS-AD-73", "CLAUDE_CONFIG_DIR entries are scanned (spaces and a trailing / trimmed, missing ones skipped); a file reached through two roots is read once", async (sb) => {
+spec("BS-AD-73", "CLAUDE_CONFIG_DIR entries are scanned (spaces and a trailing / trimmed, missing ones skipped); a file reached through two roots is read once", { entries: ["reset"] }, async (sb) => {
   sb.write("~/.claude/projects/p/a.jsonl", prompt("u1"));
   sb.write("~/acct2/projects/q/b.jsonl", prompt("u2"));
   symlinkSync(sb.path("~/.claude"), sb.path("~/alias")); // the same projects through a second root
@@ -231,7 +231,7 @@ function agyDb(sb: Sandbox, app: string, uuid: string, steps: [number, number, U
 /** 01:00Z `daysAgo` days back (+ `s` seconds): recent enough to stay hot, on a known UTC day. */
 const dayAt = (daysAgo: number, s = 0) => Date.parse(`${ymd(Date.now() - daysAgo * DAY)}T01:00:00Z`) + s * 1000;
 
-spec("BS-AD-74", "Antigravity usage: field 10 is the output, the retry mirror and model-only rows are ignored; time is created_at, else the earliest joined step, else the trajectory, else skipped", async (sb) => {
+spec("BS-AD-74", "Antigravity usage: field 10 is the output, the retry mirror and model-only rows are ignored; time is created_at, else the earliest joined step, else the trajectory, else skipped", { entries: ["reset"] }, async (sb) => {
   const U1 = "11111111-1111-4111-8111-111111111111", U2 = "22222222-2222-4222-8222-222222222222", U3 = "33333333-3333-4333-8333-333333333333";
   agyDb(sb, "antigravity", U1,
     [[0, 14, step(dayAt(3))], [1, 15, step(dayAt(3, 5))], [2, 14, step(dayAt(2))], [3, 15, step(dayAt(2, 3))], [4, 14, null]],
@@ -260,7 +260,7 @@ spec("BS-AD-74", "Antigravity usage: field 10 is the output, the retry mirror an
   expect(rows.reduce((n: number, d: any) => n + d.u.reduce((m: number, u: any) => m + u.i, 0), 0)).toBe(153);
 });
 
-spec("BS-AD-75", "Antigravity: garbage protobuf blobs inside a valid conversation db are skipped and its good rows still count", async (sb) => {
+spec("BS-AD-75", "Antigravity: garbage protobuf blobs inside a valid conversation db are skipped and its good rows still count", { entries: ["reset"] }, async (sb) => {
   agyDb(sb, "antigravity", "11111111-1111-4111-8111-111111111111", [[0, 14, new Uint8Array([0xff, 0xff, 0xff])], [1, 15, step(dayAt(2, 5))]], [
     [0, new Uint8Array([0x0a, 0x7f, 1, 2])], // truncated length
     [1, new Uint8Array([0x0b, 0x00])], // group wire type
@@ -328,7 +328,7 @@ spec("BS-AD-76", "Devin: a replayed prompt counts once, a non-adaptive session m
   expect(await sb.phone.openText(blob)).not.toContain("secret");
 });
 
-spec("BS-AD-77", "a non-SQLite or wrong-schema Devin sessions.db yields no devin row and no error; other agents still upload", async (sb) => {
+spec("BS-AD-77", "a non-SQLite or wrong-schema Devin sessions.db yields no devin row and no error; other agents still upload", { entries: ["reset"] }, async (sb) => {
   sb.write("~/.claude/projects/p/s.jsonl", prompt("u1"));
   sb.write(devinPath, "not a sqlite file");
   let summary = await reset(sb);
@@ -342,7 +342,7 @@ spec("BS-AD-77", "a non-SQLite or wrong-schema Devin sessions.db yields no devin
   expect(rowOf(summary, "claude")).toMatchObject({ t: 1 });
 });
 
-spec("BS-AD-78", "Devin's WAL-mode db with no -wal in a read-only dir still opens; the private copies a -wal read makes are removed", async (sb) => {
+spec("BS-AD-78", "Devin's WAL-mode db with no -wal in a read-only dir still opens; the private copies a -wal read makes are removed", { entries: ["reset"] }, async (sb) => {
   const path = sb.path(devinPath);
   const dir = dirname(path);
   const fill = (db: Database, sid: string, ms: number) => {

@@ -44,7 +44,7 @@ spec("BS-TR-84", "the ack is retried up to 3 times 1 s apart only when the reque
   expect(sb.relay.find("POST /v1/cc/pair/ack")).toHaveLength(4);
 });
 
-spec("BS-TR-85", "a pairing another completer finished under the wait is success after one poll: a 404, a pending poll (top-of-loop re-read), or a nonce-stripped claim", { paired: false, timeoutMs: 40_000 }, async (sb) => {
+spec("BS-TR-85", "a pairing another completer finished under the wait is success after one poll: a 404, a pending poll (top-of-loop re-read), or a nonce-stripped claim", { entries: ["pair"], paired: false, timeoutMs: 40_000 }, async (sb) => {
   const { machineName: _, ...bare } = sb.pairing;
   for (const [reply, completed, line] of [
     [{ status: 404, json: { error: "not found" } }, bare, "Paired ✓"],
@@ -63,7 +63,7 @@ spec("BS-TR-85", "a pairing another completer finished under the wait is success
   expect(sb.relay.find("POST /v1/cc/pair/ack")).toEqual([]);
 });
 
-spec("BS-TR-86", "a nonce-stripped claimed poll with no completed config on disk fails at once: the gone line, pending config and page removed, no second poll", { paired: false }, async (sb) => {
+spec("BS-TR-86", "a nonce-stripped claimed poll with no completed config on disk fails at once: the gone line, pending config and page removed, no second poll", { entries: ["pair"], paired: false }, async (sb) => {
   sb.write("config.json", pending(sb));
   sb.write("pair.html", "<html>");
   sb.relay.on("GET /v1/cc/pair/status", { json: { state: "claimed" } });

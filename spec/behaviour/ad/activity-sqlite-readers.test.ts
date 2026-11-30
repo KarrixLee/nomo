@@ -24,7 +24,7 @@ async function summaryRow(sb: Sandbox, agent: string): Promise<{ row: any; days:
   return { row: days.find((d: { a: string }) => d.a === agent), days };
 }
 
-spec("BS-AD-42", "OpenCode: a message in both tables counts once, a child session's prompt is no turn, tokens map i/o/cw/cr/r", async (sb) => {
+spec("BS-AD-42", "OpenCode: a message in both tables counts once, a child session's prompt is no turn, tokens map i/o/cw/cr/r", { entries: ["reset"] }, async (sb) => {
   sqlite(sb.path("~/.local/share/opencode/opencode.db"), (db) => {
     db.exec(`create table session (id text primary key, parent_id text);
       create table session_v2 (id text primary key, parent_id text);
@@ -50,7 +50,7 @@ spec("BS-AD-42", "OpenCode: a message in both tables counts once, a child sessio
   expect(row).toMatchObject({ s: 1, t: 1, u: [{ m: "claude-x", i: 11, o: 22, cw: 44, cr: 33, r: 5 }] });
 });
 
-spec("BS-AD-43", "Devin: WAL db with no -shm in a read-only dir, one token event per request_id, hidden sessions skipped, generation_model wins", async (sb) => {
+spec("BS-AD-43", "Devin: WAL db with no -shm in a read-only dir, one token event per request_id, hidden sessions skipped, generation_model wins", { entries: ["reset"] }, async (sb) => {
   // Written while the "app" holds it open (rows only in -wal), then copied without -shm, like Devin leaves it.
   const src = join(mkdtempSync(join(sb.root, "tmp", "devin-")), "s.db");
   const w = new Database(src);
@@ -107,7 +107,7 @@ const text = (s: string) => new TextEncoder().encode(s);
 /** gen_metadata.data: root 1 = chat_model { 4 usage, 9.4 created_at, 21 label }. */
 const generation = (usage: Uint8Array) => pb(field(1, pb(field(4, usage), field(9, pb(field(4, timestamp(T + 2)))), field(21, text("Gemini 3.8 Flash (High)")))));
 
-spec("BS-AD-44", "Antigravity: the same conversation in two roots counts once, an unchanged db is not re-read, a non-SQLite .db breaks nothing", async (sb) => {
+spec("BS-AD-44", "Antigravity: the same conversation in two roots counts once, an unchanged db is not re-read, a non-SQLite .db breaks nothing", { entries: ["reset"] }, async (sb) => {
   const uuid = "6f9619ff-8b86-4011-b42d-00c04fc964ff";
   const conversation = (app: string) => sqlite(sb.path(`~/.gemini/${app}/conversations/${uuid}.db`), (db) => {
     db.exec("create table steps (idx integer, step_type integer, metadata blob); create table trajectory_metadata_blob (data blob); create table gen_metadata (idx integer, data blob)");

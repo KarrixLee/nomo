@@ -47,6 +47,7 @@ pub struct Record {
 const REDACTED_IN_DEBUG: &[&str] = &[
     "planFull",
     "permissionDetailFull",
+    "permissionQuestionsFull",
     "blob",
     "title",
     "origin",
@@ -171,9 +172,14 @@ impl Record {
     pub fn agent_literal(&self) -> Option<&str> {
         self.text("agent")
     }
+    /// `agentKindOf`: a missing, empty or non-string `agent` is corrupt, not unknown, and keeps the
+    /// historical Claude default (NOM-234: `agent: ""` read as an unknown agent was never idle-reaped);
+    /// any other literal this build does not know is `None` (passed through, never coerced).
     pub fn agent(&self) -> Option<Agent> {
-        self.agent_literal()
-            .map_or(Some(Agent::Claude), Agent::parse)
+        match self.agent_literal() {
+            None | Some("") => Some(Agent::Claude),
+            Some(literal) => Agent::parse(literal),
+        }
     }
     pub fn title(&self) -> Option<&str> {
         self.text("title")
@@ -206,8 +212,47 @@ impl Record {
     pub fn update_pending(&self) -> bool {
         self.is_true("updatePending")
     }
+    /// A discovery row the helper surfaced before the first hook (`provisional === true`).
+    pub fn provisional(&self) -> bool {
+        self.is_true("provisional")
+    }
+    /// A Codex retired-owner marker's stamp (finite number only).
+    pub fn retired_at(&self) -> Option<f64> {
+        self.number("retiredAt").filter(|n| n.is_finite())
+    }
+    pub fn awaiting_prompt(&self) -> bool {
+        self.is_true("awaitingPrompt")
+    }
+    pub fn pending_plan_picker(&self) -> bool {
+        self.is_true("pendingPlanPicker")
+    }
+    pub fn plan_picker_verification_pending(&self) -> bool {
+        self.is_true("planPickerVerificationPending")
+    }
+    pub fn plan_picker_settled(&self) -> bool {
+        self.is_true("planPickerSettled")
+    }
+    /// The record's `ts` as a plain number (`ts ?? 0` ordering), whatever its fraction.
+    pub fn ts_number(&self) -> Option<f64> {
+        self.number("ts")
+    }
     pub fn permission_detail_full(&self) -> Option<&str> {
         self.text("permissionDetailFull")
+    }
+    /// The turn id the producer parked (Cursor's `generation_id`, Devin's `prompt_id`, Codex's turn).
+    pub fn turn_id(&self) -> Option<&str> {
+        self.text("turnId")
+    }
+    /// Cursor only: the generation whose `stop` was seen (`""` when unknown still counts as seen).
+    pub fn stopped_generation(&self) -> Option<&str> {
+        self.text("stoppedGeneration")
+    }
+    /// Cursor only: when the owner lookup last found nothing (epoch ms, `typeof === "number"`).
+    pub fn owner_checked_at(&self) -> Option<f64> {
+        self.number("ownerCheckedAt")
+    }
+    pub fn transcript(&self) -> Option<&str> {
+        self.text("transcript")
     }
     /// The record's pinned folder (label, key and the local-only paths), for `folder_identity`.
     pub fn folder_pin(&self) -> FolderPin<'_> {
@@ -219,8 +264,9 @@ impl Record {
         }
     }
     /// The first creator's provenance, kept verbatim (it is an open object written by any version).
+    /// `null` reads as absent (`record.origin ?? …`).
     pub fn origin(&self) -> Option<&serde_json::Value> {
-        self.obj.get("origin")
+        self.obj.get("origin").filter(|v| !v.is_null())
     }
 }
 
@@ -290,6 +336,29 @@ pub struct Track<'a> {
     pub awaiting_prompt: bool,
     /// The `ts` of the envelope this record goes with: the next hook's stamp must exceed it.
     pub last_env_ts: Option<UnixMillis>,
+}
+
+/// JavaScript truthiness of a JSON value (`if (origin)`).
+fn js_truthy(v: &serde_json::Value) -> bool {
+    match v {
+        serde_json::Value::Null => false,
+        serde_json::Value::Bool(b) => *b,
+        serde_json::Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
+        serde_json::Value::String(s) => !s.is_empty(),
+        serde_json::Value::Array(_) | serde_json::Value::Object(_) => true,
+    }
+}
+
+/// `redactOrigin`: an origin object with a string `ppid_command` gets it redacted in place; anything else
+/// is written as it was.
+fn redact_origin(v: &serde_json::Value) -> serde_json::Value {
+    let mut out = v.clone();
+    if let serde_json::Value::Object(obj) = &mut out
+        && let Some(serde_json::Value::String(cmd)) = obj.get_mut("ppid_command")
+    {
+        *cmd = crate::base::procs::redact_command_line(cmd);
+    }
+    out
 }
 
 fn non_empty(s: Option<&str>) -> Option<&str> {
@@ -380,8 +449,10 @@ impl Track<'_> {
                 put("origin", serde_json::to_value(o).map_err(JsonError::from)?);
             }
             // The record owns its object; the existing origin is borrowed from the record being replaced.
-            Some(Origin::Existing(v)) => put("origin", v.clone()),
-            None => {}
+            // `...(origin ? {origin: redactOrigin(origin)} : {})`: a falsy origin is omitted, and a raw
+            // `ppid_command` a pre-2.5.4 plugin wrote is scrubbed on this write, in its own slot (NOM-242).
+            Some(Origin::Existing(v)) if js_truthy(v) => put("origin", redact_origin(v)),
+            Some(Origin::Existing(_)) | None => {}
         }
         if let Some(k) = self.attention_kind {
             put("attentionKind", k.as_str().into());
@@ -497,25 +568,78 @@ pub fn mark_update_pending_at(
     })
 }
 
-/// `stampPermissionDetailFullAt`: tee the unabridged permission detail onto an existing record (`None`
-/// removes a copy an earlier prompt left); no record or no change, no write.
+/// The three record keys one hold's unabridged copies own (`permissionFullPatch`): `None` removes a key,
+/// which is how a hold with nothing cut clears an earlier hold's copies; the request id rides only beside
+/// a copy (NOM-239).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PermissionFull<'a> {
+    pub detail: Option<&'a str>,
+    pub questions: Option<&'a str>,
+    pub request_id: Option<&'a str>,
+}
+
+impl<'a> PermissionFull<'a> {
+    pub fn new(
+        detail: Option<&'a str>,
+        questions: Option<&'a str>,
+        request_id: Option<&'a str>,
+    ) -> Self {
+        let any = detail.is_some() || questions.is_some();
+        Self {
+            detail,
+            questions,
+            request_id: request_id.filter(|_| any),
+        }
+    }
+
+    fn fields(&self) -> [(&'static str, Option<&'a str>); 3] {
+        [
+            ("permissionDetailFull", self.detail),
+            ("permissionQuestionsFull", self.questions),
+            ("permissionFullRequestId", self.request_id),
+        ]
+    }
+}
+
+impl Record {
+    /// `record[key] === value` with `undefined` for `None`: a key holding anything but that exact string
+    /// (a number, `null`) differs.
+    fn text_field_is(&self, key: &str, value: Option<&str>) -> bool {
+        match (self.obj.get(key), value) {
+            (None, None) => true,
+            (Some(serde_json::Value::String(s)), Some(v)) => s == v,
+            _ => false,
+        }
+    }
+
+    /// `permissionFullChanged`: would writing these copies change the record? (The hold's no-IO fast path.)
+    pub fn permission_full_changed(&self, full: &PermissionFull<'_>) -> bool {
+        full.fields()
+            .iter()
+            .any(|(key, value)| !self.text_field_is(key, *value))
+    }
+}
+
+/// `stampPermissionDetailFullAt`: tee the unabridged permission detail and question set onto an existing
+/// record (NOM-44 phase 4, NOM-239) so a phone on the same network can pull them; no record or no change,
+/// no write.
 ///
 /// # Errors
 ///
 /// The rewrite's I/O error. An absent or unreadable record is `Ok(false)`.
-pub fn stamp_permission_detail_full_at(
+pub fn stamp_permission_full_at(
     sessions_dir: &Path,
     session_id: &SessionId,
-    full: Option<&str>,
+    full: &PermissionFull<'_>,
 ) -> io::Result<bool> {
     patch_at(sessions_dir, session_id, |r| {
-        if r.permission_detail_full() == full {
+        if !r.permission_full_changed(full) {
             return false;
         }
-        r.patch(&[(
-            "permissionDetailFull",
-            full.map_or(FieldValue::Absent, FieldValue::Text),
-        )]);
+        let fields = full
+            .fields()
+            .map(|(key, value)| (key, value.map_or(FieldValue::Absent, FieldValue::Text)));
+        r.patch(&fields);
         true
     })
 }
@@ -682,7 +806,12 @@ mod tests {
             } else if name.contains("markUpdatePending") {
                 mark_update_pending_at(d, &sid("r"), args["blob"].as_str()).unwrap();
             } else if name.contains("stampPermissionDetailFull") {
-                stamp_permission_detail_full_at(d, &sid("r"), args["value"].as_str()).unwrap();
+                stamp_permission_full_at(
+                    d,
+                    &sid("r"),
+                    &PermissionFull::new(args["value"].as_str(), None, None),
+                )
+                .unwrap();
             } else if name.contains("settle") {
                 let fields: Vec<(String, serde_json::Value)> = args["patch"]
                     .as_object()

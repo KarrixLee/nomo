@@ -32,7 +32,7 @@ async function nextFrame(sb: Sandbox, since: number, id: string, windowMs: numbe
   }
 }
 
-spec("BS-TR-38", "frames: the record's envelope verbatim, held polls woken by the file feed, no-op rewrites invisible, ends served", { timeoutMs: 45_000 }, async (sb) => {
+spec("BS-TR-38", "frames: the record's envelope verbatim, held polls woken by the file feed, no-op rewrites invisible, ends served", { entries: ["cc-watchdog"], timeoutMs: 45_000 }, async (sb) => {
   const blob = await sb.phone.seal({ status: "working", title: "T" });
   const ts = Date.now() - 1000;
   sb.record("s1", { ts, blob });
@@ -105,7 +105,7 @@ spec("BS-TR-38", "frames: the record's envelope verbatim, held polls woken by th
   expect((await sb.phone.lan("frames", { sinceSeq: 0, waitMs: 25_000 })).status).toBe(200); // non-empty: answered at once
 });
 
-spec("BS-TR-39", "state: per-session display state with why; cursor 0 is complete; CC's own file counts; 20 newest at most", async (sb) => {
+spec("BS-TR-39", "state: per-session display state with why; cursor 0 is complete; CC's own file counts; 20 newest at most", { entries: ["cc-watchdog"] }, async (sb) => {
   const blob = await sb.phone.seal({ status: "working", title: "T" });
   const pid = sb.livePid();
   const startedAt = Date.now(); // ≈ the pid's start; the engine checks it against the process start (±5 s)
@@ -146,7 +146,7 @@ spec("BS-TR-39", "state: per-session display state with why; cursor 0 is complet
   expect(big.sessions).toHaveLength(20);
 });
 
-spec("BS-TR-40", "a live hold's card outranks a prio-1 record; a dead holder or an old marker gives the record back, ts strictly later", async (sb) => {
+spec("BS-TR-40", "a live hold's card outranks a prio-1 record; a dead holder or an old marker gives the record back, ts strictly later", { entries: ["cc-watchdog"] }, async (sb) => {
   const recBlob = await sb.phone.seal({ status: "needsAttention" });
   const card = await sb.phone.seal({ status: "decisionPending" });
   const ts = Date.now() - 5_000;

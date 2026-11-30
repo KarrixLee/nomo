@@ -84,8 +84,68 @@ pub fn parse_object(text: &str) -> Option<JsonObject> {
         },
     };
     match value {
-        serde_json::Value::Object(map) => Some(map),
+        serde_json::Value::Object(mut map) => {
+            js_order_object(&mut map);
+            Some(map)
+        }
         _ => None,
+    }
+}
+
+/// Is `key` an ARRAY INDEX in ECMAScript's sense (the canonical decimal of an integer 0 ..= 2^32 − 2)?
+/// A JavaScript object enumerates such keys FIRST, in ascending numeric order, before every other key
+/// (in insertion order), so `JSON.parse` → `JSON.stringify` moves them. `"01"`, `"-1"`, `"1.0"` and
+/// `"4294967295"` are ordinary string keys.
+pub fn array_index(key: &str) -> Option<u32> {
+    let bytes = key.as_bytes();
+    let canonical = matches!(bytes, [b'0']) || matches!(bytes, [b'1'..=b'9', ..]);
+    if !canonical || bytes.len() > 10 || !bytes.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    key.parse::<u64>()
+        .ok()
+        .filter(|n| *n <= 4_294_967_294)
+        .and_then(|n| u32::try_from(n).ok())
+}
+
+/// Give one object JavaScript's property order: array-index keys first, ascending, then the others in
+/// the order they had. Nothing moves (and nothing is allocated) when the object has no index-like key,
+/// the normal case, or when its index keys already lead in ascending order.
+fn js_order_object(map: &mut JsonObject) {
+    for value in map.values_mut() {
+        js_property_order(value);
+    }
+    let mut leading = true;
+    let mut last: Option<u32> = None;
+    let mut ordered = true;
+    for key in map.keys() {
+        match array_index(key) {
+            Some(n) => {
+                if !leading || last.is_some_and(|l| l > n) {
+                    ordered = false;
+                    break;
+                }
+                last = Some(n);
+            }
+            None => leading = false,
+        }
+    }
+    if ordered {
+        return;
+    }
+    let mut entries: Vec<(String, serde_json::Value)> = std::mem::take(map).into_iter().collect();
+    // Stable: the ordinary keys keep their insertion order.
+    entries.sort_by_key(|(key, _)| array_index(key).map_or((1, 0), |n| (0, n)));
+    map.extend(entries);
+}
+
+/// Give every object inside `value` JavaScript's property order (see [`array_index`]). Objects read by
+/// [`parse_object`] already have it; this is for a value parsed another way that will be written back.
+pub fn js_property_order(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => js_order_object(map),
+        serde_json::Value::Array(items) => items.iter_mut().for_each(js_property_order),
+        _ => {}
     }
 }
 
@@ -273,10 +333,19 @@ fn has_duplicate_keys(text: &str) -> bool {
 }
 
 /// Insert or replace a key the way `{...obj, key: value}` does: an existing key keeps its slot, a new
-/// key goes last.
-pub fn set_key(obj: &mut JsonObject, key: &str, value: serde_json::Value) {
+/// key goes last; a new ARRAY-INDEX key goes into the object's leading index block at its numeric place,
+/// as a JavaScript object enumerates it (see [`array_index`]). The value is put in JavaScript property
+/// order too.
+pub fn set_key(obj: &mut JsonObject, key: &str, mut value: serde_json::Value) {
+    js_property_order(&mut value);
     if let Some(slot) = obj.get_mut(key) {
         *slot = value;
+    } else if let Some(n) = array_index(key) {
+        let at = obj
+            .keys()
+            .take_while(|k| array_index(k).is_some_and(|m| m < n))
+            .count();
+        obj.shift_insert(at, key.to_owned(), value);
     } else {
         obj.insert(key.to_owned(), value);
     }
@@ -424,6 +493,70 @@ impl<'de> de::Deserialize<'de> for LenientTrue {
     }
 }
 
+/// `"key" in obj`: whether the key is present at all, whatever its value (`null`, `""` and `0` count).
+/// Used with `#[serde(default)]`, so an absent key reads as `Present(false)`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Present(pub bool);
+
+impl<'de> de::Deserialize<'de> for Present {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        IgnoredAny::deserialize(deserializer).map(|_| Present(true))
+    }
+}
+
+/// `Array.isArray(v) ? v[0] : undefined` read as [`LenientStr`]: the first element of an array when it is a
+/// string; any other value (or element type) reads as absent. The rest of the array is skipped unread.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct LenientFirstStr<'a>(pub LenientStr<'a>);
+
+impl<'de: 'a, 'a> de::Deserialize<'de> for LenientFirstStr<'a> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct First<'a>(std::marker::PhantomData<&'a ()>);
+        impl<'de: 'a, 'a> Visitor<'de> for First<'a> {
+            type Value = LenientStr<'a>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let first = seq.next_element::<LenientStr<'a>>()?.unwrap_or_default();
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(first)
+            }
+            fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(LenientStr::default())
+            }
+            fn visit_borrowed_str<E: de::Error>(self, _: &'de str) -> Result<Self::Value, E> {
+                Ok(LenientStr::default())
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(LenientStr::default())
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(LenientStr::default())
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(LenientStr::default())
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(LenientStr::default())
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(LenientStr::default())
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LenientStr::default())
+            }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LenientStr::default())
+            }
+        }
+        deserializer
+            .deserialize_any(First(std::marker::PhantomData))
+            .map(LenientFirstStr)
+    }
+}
+
 /// Which JSON type a [`LenientVisitor`] keeps; every other type is consumed and dropped.
 trait Kind<'de> {
     type Out;
@@ -531,6 +664,33 @@ impl<'de, K: Kind<'de>> Visitor<'de> for LenientVisitor<K> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn array_index_is_the_ecmascript_rule() {
+        for (key, want) in [
+            ("0", Some(0)),
+            ("1", Some(1)),
+            ("10", Some(10)),
+            ("4294967294", Some(4_294_967_294)),
+            ("4294967295", None),
+            ("01", None),
+            ("-1", None),
+            ("1.0", None),
+            ("", None),
+            ("1a", None),
+            ("99999999999", None),
+        ] {
+            assert_eq!(array_index(key), want, "{key}");
+        }
+        let mut obj = parse_object(r#"{"b":1,"2":2,"0":3}"#).unwrap();
+        assert_eq!(to_js_json(&obj).unwrap(), r#"{"0":3,"2":2,"b":1}"#);
+        set_key(&mut obj, "1", serde_json::Value::Null);
+        set_key(&mut obj, "c", serde_json::Value::Null);
+        assert_eq!(
+            to_js_json(&obj).unwrap(),
+            r#"{"0":3,"1":null,"2":2,"b":1,"c":null}"#
+        );
+    }
 
     #[test]
     fn numbers_print_like_javascript() {

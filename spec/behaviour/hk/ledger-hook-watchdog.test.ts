@@ -1,6 +1,7 @@
 // HK ledger gaps (NOM-226): the watchdog spawn gate, and the Codex app-server control-socket probe and
 // daemon start the helper drives (shared foundation, seen from the helper's trace).
 import { expect } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
@@ -9,21 +10,38 @@ import { PLUGIN, PLUGIN_VERSION, type Sandbox, spec } from "../../harness";
 const WATCHDOG = join(PLUGIN, "dist", "cc-watchdog.mjs");
 const ups = (session_id: string) => ({ session_id, hook_event_name: "UserPromptSubmit", prompt: "hi", cwd: "/tmp/p", transcript_path: "" });
 
-/** The argv of every spawn of the stub runtime so far (it is detached: give it a moment to log). */
-async function spawnsAfter(sb: Sandbox, expected: number): Promise<string[][]> {
-  await sb.waitFor(() => sb.fakeCalls("bun-stub").length >= expected || null, { what: `${expected} spawn(s)` });
-  await Bun.sleep(300); // an extra spawn would have logged by now
-  return sb.fakeCalls("bun-stub");
+/** The spawned helpers run with their services off: they only need to claim the pidfile. */
+const QUIET = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
+const alive = (pid: number) => !!spawnSync("/bin/ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim().replace(/^Z.*/, "");
+/** The helper a hook spawned, observed for real (both engines): watchdog.pid names a live helper process of
+ *  this sandbox other than `not`. */
+function spawned(sb: Sandbox, not: number[] = []) {
+  return sb.waitFor(() => {
+    const [p, version] = (sb.file("watchdog.pid").exists ? sb.file("watchdog.pid").text : "").trim().split(/\s+/);
+    const pid = Number.parseInt(p ?? "", 10);
+    return pid > 0 && !not.includes(pid) && sb.helperProcesses().some((h) => h.pid === pid) ? { pid, version } : null;
+  }, { what: "a spawned helper to claim watchdog.pid" });
+}
+/** Helpers of this sandbox other than `not`, once a stray spawn has had the time to show up. */
+async function othersAfterSettle(sb: Sandbox, not: number[] = []): Promise<number[]> {
+  await Bun.sleep(300);
+  return sb.helperProcesses().map((h) => h.pid).filter((p) => !not.includes(p));
+}
+async function stop(sb: Sandbox, pid: number): Promise<void> {
+  try { process.kill(pid, "SIGTERM"); } catch { /* already gone */ }
+  await sb.waitFor(() => !alive(pid), { what: `helper ${pid} to exit` });
 }
 
 // HK-109 — dead / garbage pidfiles spawn without a signal; an outranked holder gets ONE SIGTERM per run.
-spec("BS-HK-84", "a dead or garbage pidfile spawns a helper; an outranked holder that ignores SIGTERM gets exactly one per hook run", { helper: true, env: { NOMO_OUTBOX: "0" } }, async (sb) => {
-  const env = { NOMO_RUNTIME: sb.fakeBin("bun-stub") };
-  let spawned = 0;
+spec("BS-HK-84", "a dead or garbage pidfile spawns a helper; an outranked holder that ignores SIGTERM gets exactly one per hook run", { helper: true, env: { NOMO_OUTBOX: "0", ...QUIET }, entries: ["cc-status", "cc-watchdog"] }, async (sb) => {
+  // Dead or garbage: exactly one helper of this build is spawned (nothing alive to signal).
   for (const pidfile of [`${await sb.deadPid()} ${PLUGIN_VERSION}`, "nonsense"]) {
     sb.write("watchdog.pid", pidfile);
-    await sb.run("cc-status", { stdin: ups("s1"), env });
-    expect(await spawnsAfter(sb, ++spawned)).toHaveLength(spawned);
+    await sb.run("cc-status", { stdin: ups("s1") });
+    const helper = await spawned(sb);
+    expect([pidfile, helper.version]).toEqual([pidfile, PLUGIN_VERSION]);
+    expect([pidfile, await othersAfterSettle(sb, [helper.pid])]).toEqual([pidfile, []]);
+    await stop(sb, helper.pid);
   }
 
   // An older-version holder that logs SIGTERM and keeps running (a stand-in helper, as liveProcess makes one).
@@ -33,13 +51,17 @@ spec("BS-HK-84", "a dead or garbage pidfile spawns a helper; an outranked holder
     '$0 = shift; my $f = shift; my $r = shift; $SIG{TERM} = sub { open(my $h, ">>", $f); print $h "TERM\\n"; close $h }; open(my $o, ">", $r); close $o; sleep 1 while 1;',
     `nomo-spec:${sb.parentPid} bun ${WATCHDOG}`, log, ready], { timeoutMs: 120_000 });
   await sb.waitFor(() => sb.file(ready).exists, { what: "the stand-in holder to install its SIGTERM handler" });
-  sb.write("watchdog.pid", `${holder.pid} 2.5.3`);
-  const terms = () => sb.file(log).text.split("\n").filter(Boolean).length;
+  const terms = () => (sb.file(log).exists ? sb.file(log).text.split("\n").filter(Boolean).length : 0);
   for (let run = 1; run <= 2; run++) {
-    await sb.run("cc-status", { stdin: ups("s1"), env });
-    expect(await spawnsAfter(sb, ++spawned)).toHaveLength(spawned);
+    // Each run starts from the outranked holder (the previous run's replacement is stopped first).
+    sb.write("watchdog.pid", `${holder.pid} 2.5.3`);
+    await sb.run("cc-status", { stdin: ups("s1") });
+    const replacement = await spawned(sb, [holder.pid]);
     await sb.waitFor(() => terms() >= run || null, { what: `SIGTERM #${run}` });
+    expect(await othersAfterSettle(sb, [holder.pid, replacement.pid])).toEqual([]);
     expect(terms()).toBe(run);
+    expect(alive(holder.pid)).toBe(true);
+    await stop(sb, replacement.pid);
   }
   holder.kill("SIGKILL");
   await holder.done;
@@ -64,7 +86,7 @@ async function helperUntil(sb: Sandbox, what: string, until: () => unknown): Pro
 }
 
 // HK-127 — the probe is a connect: nothing or a plain file is absent, a dead daemon's inode is stale.
-spec("BS-HK-85", "the helper probes $CODEX_HOME/app-server-control/app-server-control.sock by connecting: absent / plain file / stale inode are down, a live listener is up", { timeoutMs: 60_000 }, async (sb) => {
+spec("BS-HK-85", "the helper probes $CODEX_HOME/app-server-control/app-server-control.sock by connecting: absent / plain file / stale inode are down, a live listener is up", { entries: ["cc-watchdog"], timeoutMs: 60_000 }, async (sb) => {
   const sock = sockOf(sb);
   const downs = () => sb.trace("codex-bridge-down");
   const attempts = () => sb.trace("codex-daemon-start").filter((l) => l.outcome === "attempt");

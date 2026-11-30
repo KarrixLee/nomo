@@ -4,7 +4,7 @@
 //   spec("BS-HK-10", "…", { paired: false }, async (sb) => { … })      // with sandbox options
 
 import { expect, test } from "bun:test";
-import { ENGINE, engineSkipReason, ENTRIES, missingEntries, type Engine } from "./engine";
+import { ENGINE, engineSkipReason, ENTRIES, missingEntries, startedEntries, type Engine } from "./engine";
 import { Sandbox, type SandboxOptions } from "./sandbox";
 
 export { ENGINE, entryArgv, PLUGIN, PLUGIN_VERSION, REPO, rustBinary } from "./engine";
@@ -57,7 +57,8 @@ export function spec(id: string, title: string, a: CaseOptions | CaseFn, b?: Cas
     console.warn(`[spec] NOMO_ENGINE=${ENGINE}: every case is skipped — ${skip}`);
   }
   const otherEngine = opts.engines && !opts.engines.includes(ENGINE);
-  const missing = skip || otherEngine ? [] : missingEntries(entriesUsed(fn, opts.entries));
+  const used = entriesUsed(fn, opts.entries);
+  const missing = skip || otherEngine ? [] : missingEntries(used);
   const label = otherEngine ? `${id} — ${title} [${opts.engines!.join(", ")} only]`
     : missing.length ? `${id} — ${title} [rust lacks: ${missing.join(", ")}]` : `${id} — ${title}`;
   (skip || otherEngine || missing.length ? test.skip : test)(label, async () => {
@@ -65,12 +66,20 @@ export function spec(id: string, title: string, a: CaseOptions | CaseFn, b?: Cas
     const limit = opts.timeoutMs ?? 30_000;
     let failure: unknown;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const started = new Set<string>();
     try {
       // Our own deadline, inside bun's: a hung case still gets its report and its processes killed.
       await Promise.race([
-        fn(sb),
+        startedEntries.run(started, () => fn(sb)),
         new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`case timed out after ${limit} ms (set { timeoutMs } to allow longer)`)), limit); }),
       ]);
+      // THE DECLARATION GUARD (ts): every entry the case started must be one the rust gate will see, or the
+      // case would throw "does not implement" under rust instead of being skipped.
+      const undeclared = ENGINE === "ts" ? [...started].filter((e) => !used.includes(e)) : [];
+      if (undeclared.length) {
+        const all = ENTRIES.filter((e) => used.includes(e) || undeclared.includes(e));
+        throw new Error(`this case starts ${undeclared.map((e) => `"${e}"`).join(", ")} where the entry scan cannot see it (a helper beside the case, or a name built at run time); declare it: { entries: [${all.map((e) => `"${e}"`).join(", ")}] }`);
+      }
       if (!opts.allowViolations && sb.relay.violations.length) {
         throw new Error(`the engine sent requests the real worker would refuse:\n  ${sb.relay.violations.join("\n  ")}`);
       }

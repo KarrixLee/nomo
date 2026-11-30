@@ -31,7 +31,7 @@ async function deliverLive(sb: Sandbox, commands: [id: string, blob: string][], 
   await sb.waitFor(() => traces(sb).length >= total, { what: `${total} command trace lines` });
 }
 
-spec("BS-WDA-12", "an interrupt command piggybacked on a sweep POST raises the session's flag", async (sb) => {
+spec("BS-WDA-12", "an interrupt command piggybacked on a sweep POST raises the session's flag", { entries: ["cc-watchdog"] }, async (sb) => {
   sb.record("s1", { lastEvent: "working", op: "update" });
   await deliver(sb, [["c1", await interrupt(sb, "s1", { nonce: "n1" })]]);
 
@@ -66,7 +66,7 @@ spec("BS-WDA-13", "a replayed nonce, a repeated id and a second tap in one batch
   expect(flagGone()).toBe(false);
 });
 
-spec("BS-WDA-14", "a command sealed under another key, or tampered with, is refused as decrypt-failed", async (sb) => {
+spec("BS-WDA-14", "a command sealed under another key, or tampered with, is refused as decrypt-failed", { entries: ["cc-watchdog"] }, async (sb) => {
   sb.record("s1", { lastEvent: "working", op: "update" });
   const foreign = await sb.phone.seal({ kind: "interrupt-session", sessionId: "s1", ts: Date.now(), nonce: "f1" }, new Uint8Array(32).fill(9));
   const bytes = Buffer.from(await interrupt(sb, "s1"), "base64");
@@ -77,7 +77,7 @@ spec("BS-WDA-14", "a command sealed under another key, or tampered with, is refu
   expect(sb.file("sessions/s1.interrupt").exists).toBe(false);
 });
 
-spec("BS-WDA-15", "only a sealed ts inside [now − 120 s, now + 30 s] (epoch ms) is fresh", async (sb) => {
+spec("BS-WDA-15", "only a sealed ts inside [now − 120 s, now + 30 s] (epoch ms) is fresh", { entries: ["cc-watchdog"] }, async (sb) => {
   // The helper's clock is pinned half a second before T, so each pair straddles its edge by ±1.5 s
   // whatever the start-up costs (NOMO_TEST_NOW_MS keeps ticking from there).
   const T = Date.now();
@@ -99,7 +99,7 @@ spec("BS-WDA-15", "only a sealed ts inside [now − 120 s, now + 30 s] (epoch ms
   expect(Object.keys(cases).filter((id) => sb.file(`sessions/${id}.interrupt`).exists)).toEqual(["inside", "skewed"]);
 });
 
-spec("BS-WDA-16", "an unknown kind, an untracked session and a non-command payload are refused and write nothing", async (sb) => {
+spec("BS-WDA-16", "an unknown kind, an untracked session and a non-command payload are refused and write nothing", { entries: ["cc-watchdog"] }, async (sb) => {
   sb.record("s1", { lastEvent: "working", op: "update" });
   await deliver(sb, [
     ["c1", await sb.phone.seal({ kind: "rm-rf", sessionId: "s1", ts: Date.now(), nonce: "a" })],
@@ -111,7 +111,7 @@ spec("BS-WDA-16", "an unknown kind, an untracked session and a non-command paylo
   expect(sb.ls("sessions")).toEqual(["s1.json"]);
 });
 
-spec("BS-WDA-17", "an interrupt for a turn that is already done raises no flag (it would stop the next turn)", async (sb) => {
+spec("BS-WDA-17", "an interrupt for a turn that is already done raises no flag (it would stop the next turn)", { entries: ["cc-watchdog"] }, async (sb) => {
   sb.record("s1", { op: "done", lastEvent: "done", sentDone: true });
   await deliver(sb, [["c1", await interrupt(sb, "s1")]]);
 

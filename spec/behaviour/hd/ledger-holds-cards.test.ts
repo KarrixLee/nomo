@@ -20,7 +20,7 @@ async function quiet(sb: Sandbox, stdin: unknown, entry = "cc-permission") {
   return r;
 }
 
-spec("BS-HD-90", "with no session record the unabridged tee writes nothing: no sessions/<sid>.json appears", async (sb) => {
+spec("BS-HD-90", "with no session record the unabridged tee writes nothing: no sessions/<sid>.json appears", { entries: ["cc-permission"] }, async (sb) => {
   declineAll(sb);
   const command = "y".repeat(20_000);
   await quiet(sb, bashInput(sb, { tool_input: { command } }));
@@ -31,7 +31,7 @@ spec("BS-HD-90", "with no session record the unabridged tee writes nothing: no s
   expect(sb.ls("sessions").filter((n) => n.startsWith("s1."))).toEqual([]);
 });
 
-spec("BS-HD-91", "a full-text upload that 500s or loses its connection is tried once and breaks neither the card POST, its re-ask, nor the record tee", async (sb) => {
+spec("BS-HD-91", "a full-text upload that 500s or loses its connection is tried once and breaks neither the card POST, its re-ask, nor the record tee", { entries: ["cc-permission"] }, async (sb) => {
   declineAll(sb);
   const command = `${"x".repeat(20_000)}END`;
   for (const [sid, reply] of [["s500", { status: 500, json: { error: "boom" } }], ["sdrop", { drop: true }]] as const) {
@@ -45,7 +45,7 @@ spec("BS-HD-91", "a full-text upload that 500s or loses its connection is tried 
   }
 });
 
-spec("BS-HD-92", "a Write through a symlink diffs the target; past 2 MiB, with a NUL, or with invalid UTF-8 there is no diff and the detail is the plain path", async (sb) => {
+spec("BS-HD-92", "a Write through a symlink diffs the target; past 2 MiB, with a NUL, or with invalid UTF-8 there is no diff and the detail is the plain path", { entries: ["cc-permission"] }, async (sb) => {
   sb.relay.holds = false;
   sb.record("s1", { ts: Date.now() - 10 * 60_000 });
   const work = sb.path("~/work");
@@ -73,7 +73,7 @@ spec("BS-HD-92", "a Write through a symlink diffs the target; past 2 MiB, with a
   }
 });
 
-spec("BS-HD-93", "a big Edit's card carries diff.truncated and permissionDetailOmitted, and its whole V4A detail is parked sealed (every + line), never in plaintext", async (sb) => {
+spec("BS-HD-93", "a big Edit's card carries diff.truncated and permissionDetailOmitted, and its whole V4A detail is parked sealed (every + line), never in plaintext", { entries: ["cc-permission"] }, async (sb) => {
   const marker = "SUNFLOWER-7f3a9c";
   sb.relay.holds = false;
   sb.record("s1", { ts: Date.now() - 10 * 60_000 });
@@ -101,7 +101,7 @@ const fatQuestions = (count: number) => Array.from({ length: count }, (_, i) => 
   options: Array.from({ length: 4 }, (_, j) => ({ label: `${j}${"L".repeat(200)}`, description: "d".repeat(300) })),
 }));
 
-spec("BS-HD-99", "questions too fat for the frame: the hold still posts its card with permissionQuestions omitted (never partial); one notch smaller rides with bare labels", async (sb) => {
+spec("BS-HD-99", "questions too fat for the frame: the hold still posts its card with permissionQuestions omitted (never partial); one notch smaller rides with bare labels", { entries: ["cc-permission"] }, async (sb) => {
   sb.relay.holds = false;
   for (const [sid, count] of [["s4", 4], ["s3", 3]] as const) {
     sb.record(sid, { label: "api-status", title: "y".repeat(120), ts: Date.now() - 10 * 60_000 });
@@ -120,7 +120,7 @@ spec("BS-HD-99", "questions too fat for the frame: the hold still posts its card
   }
 });
 
-spec("BS-HD-102", "a question set past the 262 144-character plaintext cap parks nothing and tees nothing: no POST /v1/cc/full, no permissionQuestionsFull on the record", async (sb) => {
+spec("BS-HD-102", "a question set past the 262 144-character plaintext cap parks nothing and tees nothing: no POST /v1/cc/full, no permissionQuestionsFull on the record", { entries: ["cc-permission"] }, async (sb) => {
   sb.relay.holds = false;
   const ask = (sid: string, questions: unknown[]) => bashInput(sb, { session_id: sid, tool_name: "AskUserQuestion", tool_input: { questions } });
   const fullFor = (sid: string) => sb.relay.find("POST /v1/cc/full").filter((f) => f.json?.sessionId === sid);

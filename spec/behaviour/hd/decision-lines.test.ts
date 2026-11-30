@@ -37,7 +37,7 @@ const question = (q: string, labels: string[], extra: Record<string, unknown> = 
   ({ question: q, header: q.slice(0, 8), multiSelect: false, options: labels.map((label) => ({ label, description: "" })), ...extra });
 const ask = (sb: Sandbox, questions: unknown[]) => bashInput(sb, { tool_name: "AskUserQuestion", tool_input: { questions } });
 
-spec("BS-HD-22", "Deny: the frozen message when the phone sends none, else the trimmed message capped at 500", async (sb) => {
+spec("BS-HD-22", "Deny: the frozen message when the phone sends none, else the trimmed message capped at 500", { entries: ["cc-permission", "codex-permission"] }, async (sb) => {
   const rows: [unknown, string][] = [
     [undefined, "Denied from phone"],
     ["   ", "Denied from phone"],
@@ -52,7 +52,7 @@ spec("BS-HD-22", "Deny: the frozen message when the phone sends none, else the t
     .toBe(codexLine({ behavior: "deny", message: "Denied from phone" }));
 });
 
-spec("BS-HD-23", "Always allow: Claude's own suggestions, narrowed and made session-only; Codex gets a plain allow", async (sb) => {
+spec("BS-HD-23", "Always allow: Claude's own suggestions, narrowed and made session-only; Codex gets a plain allow", { entries: ["cc-permission", "codex-permission"] }, async (sb) => {
   const suggestions = [
     { type: "addRules", rules: [{ toolName: "Bash", ruleContent: "bun test:*" }], behavior: "allow", destination: "localSettings" },
     { type: "addRules", rules: [{ toolName: "Bash", ruleContent: "rm:*" }], behavior: "deny", destination: "localSettings" },
@@ -77,7 +77,7 @@ spec("BS-HD-23", "Always allow: Claude's own suggestions, narrowed and made sess
   expect(codex.stdout).toBe(codexLine(ALLOW));
 });
 
-spec("BS-HD-24", "allow_mode switches the session's mode for Claude, is a plain allow for Codex, and an unknown mode is bounded", async (sb) => {
+spec("BS-HD-24", "allow_mode switches the session's mode for Claude, is a plain allow for Codex, and an unknown mode is bounded", { entries: ["cc-permission", "codex-permission"] }, async (sb) => {
   const claude = await answered(sb, bashInput(sb), { decision: "allow_mode", mode: "acceptEdits" });
   expect(claude.stdout).toBe(claudeLine({ behavior: "allow", updatedPermissions: [{ type: "setMode", mode: "acceptEdits", destination: "session" }] }));
   const codex = await answered(sb, codexInput(sb), { decision: "allow_mode", mode: "auto" }, "codex-permission");
@@ -91,7 +91,7 @@ spec("BS-HD-24", "allow_mode switches the session's mode for Claude, is a plain 
   expect(sb.relay.find(`GET /v1/cc/decision/${yolo.post.requestId}`).at(-1)).toBe(reads[2]);
 });
 
-spec("BS-HD-25", "ExitPlanMode allow echoes the plan back as updatedInput (and before updatedPermissions)", async (sb) => {
+spec("BS-HD-25", "ExitPlanMode allow echoes the plan back as updatedInput (and before updatedPermissions)", { entries: ["cc-permission"] }, async (sb) => {
   const toolInput = { plan: "# Plan\n\n1. Do the thing\n2. Ship it", planFilePath: "/tmp/plan.md" };
   const input = bashInput(sb, { tool_name: "ExitPlanMode", tool_input: toolInput, permission_mode: "plan" });
 
@@ -102,7 +102,7 @@ spec("BS-HD-25", "ExitPlanMode allow echoes the plan back as updatedInput (and b
   }));
 });
 
-spec("BS-HD-26", "a question's card caps labels for the wire, and the answer is echoed with the ORIGINAL labels", async (sb) => {
+spec("BS-HD-26", "a question's card caps labels for the wire, and the answer is echoed with the ORIGINAL labels", { entries: ["cc-permission"] }, async (sb) => {
   const long = "L".repeat(70);
   const questions = [
     question("Which plan?", [long, "Short"], { options: [{ label: long, description: "the long one", preview: "PREVIEW-TEXT" }, { label: "Short", description: "" }] }),
@@ -132,7 +132,7 @@ spec("BS-HD-26", "a question's card caps labels for the wire, and the answer is 
   expect(both.stdout).toBe(claudeLine({ behavior: "allow", updatedInput: { questions, answers: { "Which plan?": "Short, typed", "Which parts?": "C" } } }));
 });
 
-spec("BS-HD-27", "a question the phone cannot answer cleanly is released: nothing printed, no more polls", async (sb) => {
+spec("BS-HD-27", "a question the phone cannot answer cleanly is released: nothing printed, no more polls", { entries: ["cc-permission"] }, async (sb) => {
   const two = [question("First?", ["A", "B"]), question("Second?", ["C", "D"])];
   const rows: [string, unknown[], Record<string, unknown>][] = [
     ["bare allow", two, { decision: "allow" }],
@@ -200,7 +200,7 @@ spec("BS-HD-29", "an unknown verb keeps polling, but the same answered record th
   expect(n).toBe(7);
 });
 
-spec("BS-HD-63", "an answer to a cut question card is keyed by the ORIGINAL question text with the ORIGINAL label", async (sb) => {
+spec("BS-HD-63", "an answer to a cut question card is keyed by the ORIGINAL question text with the ORIGINAL label", { entries: ["cc-permission"] }, async (sb) => {
   const marker = "SUNFLOWER-7f3a9c";
   const questions = [
     {

@@ -180,7 +180,7 @@ async function expectReleased(sb: Sandbox, what: string, run: Awaited<ReturnType
 
 const attention = (sb: Sandbox) => sb.record("s1", { op: "update", prio: 1, lastEvent: "needsAttention", ts: Date.now() - 10 * 60_000 });
 
-spec("BS-HD-100", "a two-question answer with an empty, whitespace-only, missing or non-string 2nd answer is released: never a partial answers map", async (sb) => {
+spec("BS-HD-100", "a two-question answer with an empty, whitespace-only, missing or non-string 2nd answer is released: never a partial answers map", { entries: ["cc-permission"] }, async (sb) => {
   const qs = [{ question: "First?", options: [{ label: "A" }, { label: "B" }] }, { question: "Second?", options: [{ label: "C" }, { label: "D" }] }];
   const variants: [string, unknown[]][] = [["empty", ["B", ""]], ["whitespace", ["B", "   "]], ["short", ["B"]], ["non-string", ["B", null]]];
   for (const [what, answers] of variants) {
@@ -194,7 +194,7 @@ spec("BS-HD-100", "a two-question answer with an empty, whitespace-only, missing
   expect(JSON.parse(r.stdout).hookSpecificOutput.decision.updatedInput).toEqual({ questions: qs, answers: { "First?": "B", "Second?": "C" } });
 });
 
-spec("BS-HD-101", "NOM-60: a question set with any kind other than \"choice\" posts no picker, and a phone answer to it is released; an all-choice set is answered", async (sb) => {
+spec("BS-HD-101", "NOM-60: a question set with any kind other than \"choice\" posts no picker, and a phone answer to it is released; an all-choice set is answered", { entries: ["cc-permission"] }, async (sb) => {
   const text = [{ question: "Pick?", options: [{ label: "A" }] }, { question: "Name?", kind: "text", options: [{ label: "x" }] }];
   attention(sb);
   const held = await answeredOnFirstPoll(sb, question(sb, { tool_input: { questions: text } }), { answers: ["A", "x"] });

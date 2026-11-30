@@ -19,7 +19,7 @@ async function frameFor(sb: Sandbox, entry: string, stdin: Record<string, unknow
 }
 const claude = (sb: Sandbox, stdin: Record<string, unknown>) => frameFor(sb, "cc-status", stdin);
 
-spec("BS-HK-34", "SessionStart starts a row, re-arms one after a done, and a compact over a done sends nothing", opts, async (sb) => {
+spec("BS-HK-34", "SessionStart starts a row, re-arms one after a done, and a compact over a done sends nothing", { ...opts, entries: ["cc-status"] }, async (sb) => {
   expect(await claude(sb, hook("SessionStart", { source: "startup" }))).toMatchObject({ op: "start", prio: 0, status: "working" });
 
   sb.record("s1", { sentDone: true, op: "done", lastEvent: "done" });
@@ -31,7 +31,7 @@ spec("BS-HK-34", "SessionStart starts a row, re-arms one after a done, and a com
   expect(sb.file("sessions/s1.json").text).toBe(before);
 });
 
-spec("BS-HK-35", "a user-blocking tool raises attention, an ordinary tool works with its detail, an aborted tool says nothing", opts, async (sb) => {
+spec("BS-HK-35", "a user-blocking tool raises attention, an ordinary tool works with its detail, an aborted tool says nothing", { ...opts, entries: ["cc-status"] }, async (sb) => {
   sb.record("s1");
   for (const tool_name of ["AskUserQuestion", "ExitPlanMode"]) {
     expect(await claude(sb, hook("PreToolUse", { tool_name, tool_input: {} }))).toMatchObject({ op: "update", prio: 1, status: "needsAttention" });
@@ -46,7 +46,7 @@ spec("BS-HK-35", "a user-blocking tool raises attention, an ordinary tool works 
   expect(await claude(sb, hook("PostToolUseFailure", { tool_name: "Bash", is_interrupt: true }))).toBeNull();
 });
 
-spec("BS-HK-36", "only a permission or user-blocking Notification raises attention; Elicitation does, its result works", opts, async (sb) => {
+spec("BS-HK-36", "only a permission or user-blocking Notification raises attention; Elicitation does, its result works", { ...opts, entries: ["cc-status"] }, async (sb) => {
   sb.record("s1");
   const note = (extra: Record<string, unknown>) => claude(sb, hook("Notification", extra));
   // The type is authoritative: an idle nudge saying "allow" is still just an idle nudge.
@@ -63,7 +63,7 @@ spec("BS-HK-36", "only a permission or user-blocking Notification raises attenti
   expect(await claude(sb, hook("ElicitationResult"))).toMatchObject({ op: "update", prio: 0, status: "working" });
 });
 
-spec("BS-HK-37", "a manual compact says nothing; an auto compact keeps a working row working but never revives a done one", opts, async (sb) => {
+spec("BS-HK-37", "a manual compact says nothing; an auto compact keeps a working row working but never revives a done one", { ...opts, entries: ["cc-status"] }, async (sb) => {
   sb.record("s1");
   for (const name of ["PreCompact", "PostCompact"]) {
     const before = sb.file("sessions/s1.json").text;
@@ -75,7 +75,7 @@ spec("BS-HK-37", "a manual compact says nothing; an auto compact keeps a working
   expect(await claude(sb, hook("PreCompact", { trigger: "auto" }))).toBeNull();
 });
 
-spec("BS-HK-38", "Stop finishes (or stays working for a running subagent), StopFailure and Interrupt finish, SessionEnd ends", opts, async (sb) => {
+spec("BS-HK-38", "Stop finishes (or stays working for a running subagent), StopFailure and Interrupt finish, SessionEnd ends", { ...opts, entries: ["cc-status", "codex-status"] }, async (sb) => {
   sb.record("s1");
   expect(await claude(sb, hook("Stop"))).toEqual({ op: "done", prio: 0, status: "done" });
   for (const status of ["running", "pending"]) {

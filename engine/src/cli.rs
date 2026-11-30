@@ -1,16 +1,17 @@
 //! The entry table. Names are the frozen `dist/<name>.mjs` / `hook-shim.sh` names (plan section 3.1).
 //!
-//! M2: no entry is implemented yet (the hooks arrive in M3), so every entry exits 0 and the stdin entries
-//! drain their input; the panic hook and the `--entries` contract with the behaviour suite are in place.
+//! Every entry exits 0 whatever happens (the hook contract). An entry not implemented yet still drains its
+//! stdin and exits 0; `--entries` names only the implemented ones (the contract with the behaviour suite).
 
 use std::ffi::OsString;
 
 use serde::Serialize;
 
+use crate::agents::Agent;
 use crate::base::paths::{StatePaths, process_env};
 use crate::base::seams::Seams;
 use crate::base::trace::TraceFile;
-use crate::base::version::{BUILD_STAMP, PLUGIN_VERSION};
+use crate::base::version::PLUGIN_VERSION;
 
 /// Entries that receive the agent's hook event on stdin. They must drain it: an agent that writes
 /// the event into a pipe nobody reads can block or see EPIPE.
@@ -28,20 +29,96 @@ const STDIN_ENTRIES: &[&str] = &[
 
 /// Entries this build really implements, one per line on `nomo --entries` (the M2 contract with the
 /// behaviour suite, plan section 6.2: a case runs under `NOMO_ENGINE=rust` only when every entry it uses is
-/// listed here). Add a name only when that entry passes its cases. M2 implements no entry: empty.
-const IMPLEMENTED: &[&str] = &[];
+/// listed here). Add a name only when that entry passes its cases.
+const IMPLEMENTED: &[&str] = &[
+    "cc-status",
+    "codex-status",
+    "codex-notify",
+    "cc-permission",
+    "codex-permission",
+    "cursor-status",
+    "devin-status",
+    "antigravity-status",
+    "devin-approve",
+    "antigravity-approve",
+];
 
-pub fn run(entry: Option<&str>, _args: impl Iterator<Item = OsString>) -> i32 {
+pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
     install_panic_hook(entry.unwrap_or(""));
     match entry {
+        Some("cc-permission") => permission_entry(Agent::Claude, args),
+        Some("codex-permission") => permission_entry(Agent::Codex, args),
+        // The helper (M6 fills in its body). Its FIRST action is to leave the hook's session, as Node's
+        // `detached: true` did for the TypeScript helper: the hook spawned it as a plain child (a group
+        // leader could not call `setsid`), and a terminal or agent closing must never take it down.
+        Some("cc-watchdog") => {
+            let _ = rustix::process::setsid();
+            0
+        }
         Some("--entries") => {
             write_lines(IMPLEMENTED.iter().copied());
             0
         }
+        // Exactly the plugin version (what `x-cc-version` and the pidfile carry), nothing else.
         Some("--version") => {
-            write_lines(std::iter::once(
-                format!("nomo {PLUGIN_VERSION} ({BUILD_STAMP})").as_str(),
-            ));
+            write_lines(std::iter::once(PLUGIN_VERSION));
+            0
+        }
+        Some("cursor-status") => {
+            if let Some(raw) = crate::hook::read_stdin_event(std::io::stdin().lock()) {
+                crate::agents::cursor::run_hook(
+                    &crate::hook::HookEnv::from_process(),
+                    &process_env,
+                    &raw,
+                );
+            }
+            0
+        }
+        Some("devin-status") => {
+            let args: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
+            if let Some(raw) = crate::hook::read_stdin_event(std::io::stdin().lock())
+                // The native plugin's copy goes quiet while `nomo-ai --devin`'s is installed.
+                && !crate::agents::devin::hook::plugin_stands_down(&args, &process_env)
+            {
+                crate::agents::devin::hook::run_hook(
+                    &crate::hook::HookEnv::from_process(),
+                    &process_env,
+                    &raw,
+                    &mut std::io::stdout().lock(),
+                );
+            }
+            0
+        }
+        Some("devin-approve") => {
+            devin_approve_entry(args);
+            0
+        }
+        Some("antigravity-approve") => {
+            antigravity_approve_entry();
+            0
+        }
+        Some("antigravity-status") => {
+            antigravity_status_entry(args);
+            0
+        }
+        Some(name @ ("cc-status" | "codex-status" | "codex-notify")) => {
+            let args: Vec<OsString> = args.collect();
+            // `--check` prints the entry's usage and reads nothing. For the notify backstop only as the SOLE
+            // argument: a chained notify program's own arguments may say `--check`.
+            let check = if name == "codex-notify" {
+                args.len() == 1 && args.first().is_some_and(|a| a == "--check")
+            } else {
+                args.iter().any(|a| a == "--check")
+            };
+            if check {
+                write_lines(std::iter::once(usage(name)));
+                return 0;
+            }
+            match name {
+                "cc-status" => run_status_hook(Agent::Claude),
+                "codex-status" => run_status_hook(Agent::Codex),
+                _ => run_notify_backstop(args),
+            }
             0
         }
         Some(name) if STDIN_ENTRIES.contains(&name) => {
@@ -54,6 +131,277 @@ pub fn run(entry: Option<&str>, _args: impl Iterator<Item = OsString>) -> i32 {
         // exit 0. Unknown or missing entry: exit 0 in silence.
         _ => 0,
     }
+}
+
+/// The `--check` usage line of an implemented hook entry.
+fn usage(entry: &str) -> &'static str {
+    match entry {
+        "cc-status" => {
+            "usage: cc-status  — the Claude Code status hook: reads one hook event (JSON) on stdin, prints nothing (but a phone interrupt's stop line), always exits 0"
+        }
+        "codex-status" => {
+            "usage: codex-status  — the Codex status hook: reads one hook event (JSON) on stdin, prints nothing, always exits 0"
+        }
+        _ => {
+            "usage: codex-notify [-- <chained notify program…>] <json>  — the Codex turn-complete backstop: the payload is the last argument; prints nothing, always exits 0"
+        }
+    }
+}
+
+/// `codex-notify`: the payload is the LAST argument (Codex appends exactly one JSON argument; `hook-shim.sh`
+/// may put a chained program before it).
+fn run_notify_backstop(args: Vec<OsString>) {
+    let payload = args.into_iter().last().unwrap_or_default();
+    crate::hook::notify::run_notify(
+        &crate::hook::HookEnv::from_process(),
+        &payload.to_string_lossy(),
+    );
+}
+
+/// `cc-permission` / `codex-permission` (`entries/cc-permission.ts`, `codex-permission.ts`): `--check`
+/// anywhere prints the usage line; `off|on|status` as the first argument is the approvals switch;
+/// anything else is the `PermissionRequest` hold. Always exits 0 (the switch's `off` aside, see there).
+fn permission_entry(agent: Agent, args: impl Iterator<Item = OsString>) -> i32 {
+    use crate::hold::approvals;
+    let args: Vec<OsString> = args.collect();
+    if args.iter().any(|a| a == "--check") {
+        let usage = match agent {
+            Agent::Codex => {
+                "usage: codex-permission [off|on|status]  — Codex PermissionRequest hook; off/on/status toggle the local no-hold escape hatch (pause/resume remote approvals on this computer — shared with Claude Code)"
+            }
+            _ => {
+                "usage: cc-permission [off|on|status]  — PermissionRequest hook; off/on/status toggle the local no-hold escape hatch (pause/resume remote approvals on this computer)"
+            }
+        };
+        write_lines(std::iter::once(usage));
+        return 0;
+    }
+    let paths = StatePaths::from_env(&process_env);
+    if let Some(switch) = approvals::Switch::parse(args.first().and_then(|a| a.to_str())) {
+        return approvals::run(&paths, switch);
+    }
+    hold_entry(agent, paths)
+}
+
+/// The hold path of a permission entry: run the hold, then make sure its one line reached the pipe whole.
+///
+/// FLUSH BEFORE EXIT: the line can exceed the pipe buffer (an `ExitPlanMode` allow echoes the whole plan),
+/// and a process that exits mid-write truncates it at the buffer size; a truncated line is no decision at
+/// all. So the line is written from the moment it is decided (the record settle and marker retirement run
+/// meanwhile, as in TypeScript), and the exit waits for the write, bounded at 1 s so a reader that never
+/// reads cannot hang the hook (TypeScript's unref'd 1000 ms timer).
+fn hold_entry(agent: Agent, paths: StatePaths) -> i32 {
+    use crate::hold::run::{HoldCall, HoldEnv, Stdin, run_hold, trace_exit_event};
+    let seams = Seams::from_env(&process_env);
+    let clock = seams.clock;
+    let mut writer: Option<(std::time::Instant, std::sync::mpsc::Receiver<()>)> = None;
+    let mut emit = |line: String| {
+        let (done, finished) = std::sync::mpsc::channel();
+        let started = std::time::Instant::now();
+        std::thread::spawn(move || {
+            use std::io::Write as _;
+            let mut out = std::io::stdout().lock();
+            // A closed stdout (EPIPE) is not an error: the reader is gone, exit 0 regardless.
+            let _ = out
+                .write_all(line.as_bytes())
+                .and_then(|()| out.write_all(b"\n"))
+                .and_then(|()| out.flush());
+            let _ = done.send(());
+        });
+        writer = Some((started, finished));
+    };
+    // Paused approvals or a free pairing: the hold steps aside for the plain attention event (`runHook`,
+    // which reads stdin itself).
+    let mut delegate = || run_status_hook(agent);
+    let env = HoldEnv {
+        paths,
+        seams,
+        env: &process_env,
+    };
+    run_hold(
+        &mut HoldCall {
+            agent,
+            stdin: Stdin::Process,
+            delegate: &mut delegate,
+            emit: &mut emit,
+            deadline_at: None,
+            abandoned: None,
+            stop: None,
+            grant: None,
+            detail: None,
+            card_extra: None,
+            hold_id: None,
+        },
+        &env,
+    );
+    if let Some((started, finished)) = writer {
+        let bound = std::time::Duration::from_millis(1000);
+        let _ = finished.recv_timeout(bound.saturating_sub(started.elapsed()));
+    }
+    trace_exit_event(&env.paths, clock, 0);
+    0
+}
+
+/// The plugin root this binary runs from (`<root>/bin/nomo-<platform>` → `<root>`), with symbolic links
+/// resolved: Nomo's own skill commands are rebuilt under it byte for byte. TypeScript's root was the
+/// bundle's `<root>/dist/<entry>.mjs` → `<root>`, and Node and Bun both report a main module by its REAL
+/// path (so did the installer that wrote the skill files); `current_exe` on macOS is the path as invoked,
+/// hence the canonicalize.
+fn plugin_root() -> String {
+    std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .ok()
+        .and_then(|exe| {
+            exe.parent()?
+                .parent()
+                .map(|r| r.to_string_lossy().into_owned())
+        })
+        .unwrap_or_default()
+}
+
+/// Print an approval hook's one line (when there is one) and exit 0 once it is written, bounded at 1 s so a
+/// reader that never reads cannot hang the hook. An empty line is no write at all.
+fn print_and_exit(line: &str) -> ! {
+    if !line.is_empty() {
+        let (done, finished) = std::sync::mpsc::channel();
+        let text = format!("{line}\n");
+        std::thread::spawn(move || {
+            use std::io::Write as _;
+            let mut out = std::io::stdout().lock();
+            // A closed stdout (EPIPE) is not an error: the reader is gone.
+            let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+            let _ = done.send(());
+        });
+        let _ = finished.recv_timeout(std::time::Duration::from_millis(1000));
+    }
+    std::process::exit(0)
+}
+
+/// Start the entry's own cap: past it the hook prints `fallback` (or nothing) and exits, whatever the hold
+/// is doing. Each layer sits strictly inside the next (hold deadline < this cap < the agent's timeout).
+fn start_entry_cap(cap_ms: f64, fallback: &'static str) {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a non-negative budget below a day"
+    )]
+    let cap = std::time::Duration::from_millis(cap_ms as u64);
+    std::thread::spawn(move || {
+        std::thread::sleep(cap);
+        print_and_exit(fallback);
+    });
+}
+
+/// `devin-approve` (`entries/devin-approve.ts`): at most one decision line, and NOTHING (Devin's own
+/// prompt) on every path without a phone answer, its own cap included. No signal handler here: the hold
+/// owns the one signal path (NOM-234). Devin gives up by `SIGKILLing` our parent shell (`; exit 0` keeps one
+/// between), which the hold sees as a parent-pid change.
+fn devin_approve_entry(args: impl Iterator<Item = OsString>) {
+    use crate::agents::devin::approval as devin;
+    let parent_at_start = std::os::unix::process::parent_id();
+    let args: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
+    let cap = crate::base::seams::lower_only_ms(
+        &process_env,
+        "NOMO_APPROVE_ENTRY_CAP_MS",
+        f64::from(devin::ENTRY_CAP_MS),
+    );
+    start_entry_cap(cap, "");
+    let Some(raw) = crate::hook::read_stdin_event(std::io::stdin().lock()) else {
+        print_and_exit("");
+    };
+    // The native plugin's copy goes quiet (no card, no opinion) while `nomo-ai --devin`'s is installed.
+    if crate::agents::devin::hook::plugin_stands_down(&args, &process_env) {
+        print_and_exit("");
+    }
+    let deadline = crate::base::seams::lower_only_ms(
+        &process_env,
+        "NOMO_APPROVE_HOLD_DEADLINE_MS",
+        f64::from(devin::HOLD_DEADLINE_MS),
+    );
+    let mut gone = false;
+    let mut abandoned = || {
+        gone = gone || std::os::unix::process::parent_id() != parent_at_start;
+        gone
+    };
+    let line = devin::run_approval(
+        &crate::hook::HookEnv::from_process(),
+        &process_env,
+        &raw,
+        &plugin_root(),
+        &mut abandoned,
+        deadline,
+    );
+    print_and_exit(&line);
+}
+
+/// `antigravity-approve` (`entries/antigravity-approve.ts`), run by antigravity-approve.sh: EXACTLY one
+/// decision line, the fallback `{"decision":"allow"}` on every path without a phone answer, its own cap
+/// included. No signal handler: the wrapper's trap SIGTERMs us and the hold's one signal path withdraws
+/// the card.
+fn antigravity_approve_entry() {
+    use crate::agents::antigravity::approval as agy;
+    let parent_at_start = std::os::unix::process::parent_id();
+    let cap = crate::base::seams::lower_only_ms(
+        &process_env,
+        "NOMO_APPROVE_ENTRY_CAP_MS",
+        f64::from(agy::ENTRY_CAP_MS),
+    );
+    start_entry_cap(cap, agy::FALLBACK_LINE);
+    let Some(raw) = crate::hook::read_stdin_event(std::io::stdin().lock()) else {
+        print_and_exit(agy::FALLBACK_LINE);
+    };
+    let deadline = crate::base::seams::lower_only_ms(
+        &process_env,
+        "NOMO_APPROVE_HOLD_DEADLINE_MS",
+        f64::from(agy::HOLD_DEADLINE_MS),
+    );
+    let mut gone = false;
+    let mut abandoned = || {
+        gone = gone || std::os::unix::process::parent_id() != parent_at_start;
+        gone
+    };
+    let line = agy::run_approval(
+        &crate::hook::HookEnv::from_process(),
+        &process_env,
+        &raw,
+        &plugin_root(),
+        &mut abandoned,
+        deadline,
+    );
+    print_and_exit(&line);
+}
+
+/// `antigravity-status <Event>` (`entries/antigravity-status.ts`): never outlives its hard cap, well
+/// under the 10 s timeout the installer registers (one 2 s POST, a 300 ms title read, the ancestor walk).
+/// Run by antigravity-hook.sh, which prints the `{}` Antigravity requires: this prints nothing but the one
+/// answer line of a synchronous run (`NOMO_AGY_SYNC=1`).
+fn antigravity_status_entry(mut args: impl Iterator<Item = OsString>) {
+    const HARD_CAP: std::time::Duration = std::time::Duration::from_millis(4_000);
+    std::thread::spawn(|| {
+        std::thread::sleep(HARD_CAP);
+        std::process::exit(0);
+    });
+    let event = args.next().map(|a| a.to_string_lossy().into_owned());
+    let Some(raw) = crate::hook::read_stdin_event(std::io::stdin().lock()) else {
+        return;
+    };
+    crate::agents::antigravity::hook::run_hook(
+        &crate::hook::HookEnv::from_process(),
+        &process_env,
+        &raw,
+        event.as_deref(),
+        process_env("NOMO_AGY_SYNC").as_deref() == Some("1"),
+        &mut std::io::stdout().lock(),
+    );
+}
+
+/// `cc-status` / `codex-status`: read the event from stdin (bounded, plan 5.6 D13) and run the pipeline.
+fn run_status_hook(agent: Agent) {
+    let Some(raw) = crate::hook::read_stdin_event(std::io::stdin().lock()) else {
+        return;
+    };
+    let env = crate::hook::HookEnv::from_process();
+    crate::hook::run::run_hook(&env, agent, &raw, &mut std::io::stdout().lock());
 }
 
 /// The one trace line a panic leaves. Only the entry and the source location: never the panic message,

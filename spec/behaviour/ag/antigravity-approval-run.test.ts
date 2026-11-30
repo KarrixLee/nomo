@@ -58,7 +58,8 @@ spec("BS-AG-187", "the real wrapper, unpaired, prints the fallback and exits 0",
   expect(sb.relay.requests).toEqual([]);
 });
 
-spec("BS-AG-190", "phone Deny prints the note as the reason, a bare Deny the default; Always allow is a plain auto_approve", async (sb) => {
+// The entry runs inside answered() above, which the harness does not scan: declared.
+spec("BS-AG-190", "phone Deny prints the note as the reason, a bare Deny the default; Always allow is a plain auto_approve", { entries: ["antigravity-approve"] }, async (sb) => {
   established(sb);
   expect(await answered(sb, RUN, { decision: "deny", message: 'use "bun"' })).toBe('{"decision":"deny","reason":"use \\"bun\\""}\n');
   expect(await answered(sb, RUN, { decision: "deny" })).toBe('{"decision":"deny","reason":"Denied from phone"}\n');
@@ -147,7 +148,7 @@ spec("BS-AG-197", "a phone-allowed command leaves one 90 s pass for its identica
   expect((await unheld(sb, RETRY)).card).toBe(true);
 });
 
-spec("BS-AG-198", "Nomo's own safe skill commands auto-approve byte for byte when paired; every near miss asks the phone", async (sb) => {
+spec("BS-AG-198", "Nomo's own safe skill commands auto-approve byte for byte when paired; every near miss asks the phone", { entries: ["antigravity-approve"] }, async (sb) => {
   const R = realpathSync(sb.pluginCopy()); // the bundle knows its root by its real path
   established(sb);
   const line = (script: string, args = "") => `'${R}/scripts/run.sh' '${R}/dist/${script}'${args ? ` ${args}` : ""}`;
