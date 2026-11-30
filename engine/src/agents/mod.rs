@@ -14,6 +14,7 @@ pub mod locate;
 pub mod owner;
 pub mod producer;
 pub mod title;
+pub mod title_repair;
 
 use crate::base::procs::Pid;
 use crate::session::SessionId;
