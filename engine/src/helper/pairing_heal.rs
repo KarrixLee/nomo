@@ -3,6 +3,7 @@
 //! `flushPendingStash`). If `pair wait` never ran (Ctrl-C, closed terminal) but the phone claimed, the
 //! long-lived helper completes the pairing: one status poll, completion, one ack, the stash flush.
 
+use std::borrow::Cow;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -127,6 +128,56 @@ struct StatusBody<'a> {
     suspended: crate::base::json::LenientTrue,
 }
 
+/// What a `/pair/status` 2xx body says (the parse half of `completePendingPairing`). A stranger can reach
+/// this (the relay's reply), so it is fuzzed (`fuzz_targets/pair_status.rs`).
+#[derive(Debug)]
+pub enum StatusReply<'a> {
+    /// `claimed` without the nonce: a concurrent completer already acked it.
+    AlreadyCompleted,
+    /// Not claimed yet, or the claim lacks its nonce or device name.
+    Pending,
+    /// Claimed without the phone's ephemeral key: the ratchet cannot finish (reported as tampered).
+    NoPhoneKey,
+    Claimed {
+        phone_nonce: Cow<'a, str>,
+        phone_eph_pub: Cow<'a, str>,
+        device_name_enc: Cow<'a, str>,
+        path: ClaimPath,
+        suspended: bool,
+    },
+}
+
+/// Parse a `/pair/status` body. `None` when it is not a JSON object (TypeScript's `res.json()` /
+/// property read throws there; the self-heal retries next cycle).
+pub fn read_status_reply<'a>(
+    text: &'a str,
+    scratch: &'a mut Option<String>,
+) -> Option<StatusReply<'a>> {
+    let body: StatusBody<'a> = from_object_text(text, scratch)?;
+    let claimed = body.state.get() == Some("claimed");
+    let has_nonce = body.phone_nonce.get().is_some();
+    let (Some(nonce), Some(name_enc)) = (body.phone_nonce.0, body.device_name_enc.0) else {
+        return Some(if claimed && !has_nonce {
+            StatusReply::AlreadyCompleted
+        } else {
+            StatusReply::Pending
+        });
+    };
+    if !claimed {
+        return Some(StatusReply::Pending);
+    }
+    let Some(phone_eph_pub) = body.phone_eph_pub.0 else {
+        return Some(StatusReply::NoPhoneKey);
+    };
+    Some(StatusReply::Claimed {
+        phone_nonce: nonce,
+        phone_eph_pub,
+        device_name_enc: name_enc,
+        path: ClaimPath::from_wire(body.path.get()),
+        suspended: body.suspended.0,
+    })
+}
+
 /// `completePendingPairing(pending, configPath, opts)`: one status poll; when the phone has claimed,
 /// derive K0 → K1, open the device name (the tamper gate), set the new pairing's tier marker, clear the gone
 /// strikes, write the completed config (0600, atomic), forget the old pairing's Devin grants, ack, flush the
@@ -162,33 +213,31 @@ pub async fn complete_pending_pairing(
     }
     let text = response.body_text();
     let mut scratch = None;
-    let body: StatusBody<'_> = from_object_text(&text, &mut scratch)?;
-    let claimed = body.state.get() == Some("claimed");
-    let (Some(nonce), Some(name_enc)) = (body.phone_nonce.get(), body.device_name_enc.get()) else {
-        return Some(if claimed && body.phone_nonce.get().is_none() {
-            PairPoll::AlreadyCompleted
-        } else {
-            PairPoll::Pending
-        });
-    };
-    if !claimed {
-        return Some(PairPoll::Pending);
-    }
-    let Some(phone_eph_pub) = body.phone_eph_pub.get() else {
-        return Some(PairPoll::Tampered);
-    };
+    let (phone_nonce, phone_eph_pub, device_name_enc, path, suspended) =
+        match read_status_reply(&text, &mut scratch)? {
+            StatusReply::AlreadyCompleted => return Some(PairPoll::AlreadyCompleted),
+            StatusReply::Pending => return Some(PairPoll::Pending),
+            StatusReply::NoPhoneKey => return Some(PairPoll::Tampered),
+            StatusReply::Claimed {
+                phone_nonce,
+                phone_eph_pub,
+                device_name_enc,
+                path,
+                suspended,
+            } => (phone_nonce, phone_eph_pub, device_name_enc, path, suspended),
+        };
     let claim = PhoneClaim {
-        phone_nonce: nonce,
-        phone_eph_pub,
-        device_name_enc: name_enc,
-        path: ClaimPath::from_wire(body.path.get()),
+        phone_nonce: &phone_nonce,
+        phone_eph_pub: &phone_eph_pub,
+        device_name_enc: &device_name_enc,
+        path,
     };
     let Ok(completion) = config::complete_claim(pending, &claim) else {
         return Some(PairPoll::Tampered);
     };
     // The new pairing's tier, set BEFORE its config exists so no hook runs it on the previous pairing's
     // marker: a free claim is free from the first hook; anything else clears it (fail open).
-    if body.suspended.0 {
+    if suspended {
         tier::mark_free_mode(paths, now);
     } else {
         tier::clear_free_mode(paths);
@@ -410,4 +459,74 @@ fn flushed_record(
     put("model", text("model").map(Into::into));
     put("pairingId", Some(pairing.as_str().into()));
     record
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_replies() {
+        let read = |t: &str| {
+            let mut scratch = None;
+            read_status_reply(t, &mut scratch).map(|r| format!("{r:?}"))
+        };
+        assert_eq!(read("not json"), None);
+        assert_eq!(read(r#"{"state":"pending"}"#).as_deref(), Some("Pending"));
+        assert_eq!(
+            read(r#"{"state":"claimed"}"#).as_deref(),
+            Some("AlreadyCompleted")
+        );
+        assert_eq!(
+            read(r#"{"state":"claimed","phoneNonce":"n"}"#).as_deref(),
+            Some("Pending"),
+            "a nonce without the device name is not completable yet"
+        );
+        assert_eq!(
+            read(r#"{"state":"claimed","phoneNonce":"n","deviceNameEnc":"d"}"#).as_deref(),
+            Some("NoPhoneKey")
+        );
+        let claimed = read(
+            r#"{"state":"claimed","phoneNonce":"n","deviceNameEnc":"d","phoneEphPub":"k","path":"code","suspended":true}"#,
+        )
+        .unwrap();
+        assert!(
+            claimed.starts_with("Claimed")
+                && claimed.contains("Code")
+                && claimed.contains("suspended: true")
+        );
+    }
+
+    #[test]
+    fn the_pairing_window() {
+        let pending = |created: Option<i64>| {
+            let mut p = config::parse_pending_config(
+                r#"{"url":"https://r","pairingId":"0123456789abcdef0123456789abcdef","pcSecret":"s","qrSecretB64":"AAAAAAAAAAAAAAAAAAAAAA","pcEphPrivB64":"x"}"#,
+            )
+            .unwrap();
+            p.created_at = created.map(UnixMillis);
+            p
+        };
+        let fallback = UnixMillis(5_000_000);
+        assert!(!pending_pairing_expired(
+            &pending(Some(1000)),
+            UnixMillis(600_999),
+            fallback
+        ));
+        assert!(pending_pairing_expired(
+            &pending(Some(1000)),
+            UnixMillis(601_000),
+            fallback
+        ));
+        assert!(!pending_pairing_expired(
+            &pending(None),
+            UnixMillis(4_999_999),
+            fallback
+        ));
+        assert!(pending_pairing_expired(
+            &pending(None),
+            UnixMillis(5_000_000),
+            fallback
+        ));
+    }
 }
