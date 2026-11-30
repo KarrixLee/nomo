@@ -38,7 +38,8 @@ spec("BS-TR-44", "the hint rides the first watchdog POST after bind, not the nex
   // The first POST after the listener bound carries the hint (and that POST failed).
   const firstAfterBind = sb.relay.find("POST /v1/cc/event").find((r) => r.at >= bound.ts)!;
   expect(firstAfterBind.json.lanHint).toBeString();
-  expect((await sb.relay.answered(withHint(sb)[0]!)).status).toBe(503);
+  await sb.relay.answered(withHint(sb)[0]!);
+  expect(withHint(sb)[0]!.status).toBe(503);
   expect(again.status).toBe(200);
 
   const hint = await openHint(sb, again);
