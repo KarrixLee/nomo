@@ -5,31 +5,79 @@
 //!
 //! The relay is BLIND: it carries an opaque id and a sealed blob, so the allow-list, freshness and
 //! de-duplication all live here, and nothing is acted on before the blob authenticates.
+//!
+//! LAN commands are the SECOND delivery channel for the exact same sealed commands. The phone dispatches
+//! both legs in parallel with the SAME ciphertext, so whichever arrives first wins and the loser is dropped
+//! by the inner-nonce replay check (step 6). Every drain (the loop's once-per-cycle one and the LAN
+//! command's immediate one) runs on the helper's one loop with `&mut` access to [`CommandState`], so two
+//! drains can never interleave (TypeScript needed a promise chain for that).
 
-#![allow(
-    clippy::unused_async,
-    clippy::unused_async_trait_impl,
-    reason = "M6 in progress: the body is not ported yet"
-)]
+use std::collections::HashSet;
+use std::path::Path;
+use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
+use crate::agents::antigravity::inbox::{
+    self, ReplyDeps, ReplyFields, ReplyKind, ReplyResult, reply_message_id,
+};
+use crate::agents::locate::{self, LocateReason};
+use crate::agents::phone_interrupt::{PhoneInterrupt, phone_interrupt};
 use crate::base::bounded::BoundedSet;
-use crate::base::json::from_object_text;
+use crate::base::clock::UnixMillis;
+use crate::base::json::{
+    JsonObject, LenientNumber, LenientStr, from_json_text, from_object_text, js_number_text,
+    set_key, to_js_json,
+};
+use crate::base::version::PluginVersion;
+use crate::crypto::blob;
+use crate::session::marker::{
+    Receipt, parse_hold, read_decision_hold_text, read_receipt, write_interrupt_flag, write_receipt,
+};
+use crate::session::record::Record;
+use crate::session::{ConversationId, SessionId};
+use crate::wire::relay;
 
+use super::envelope::record_agent;
+use super::nets::hold_prune::decision_hold_is_live;
+use super::replies::{self, open_object, seal_object};
 use super::run::Cycle;
-use super::services::LanCommand;
+use super::services::{FocusRequest, FocusResult, InterruptResult, LanCommand};
 
-/// The most commands taken from one response (`COMMANDS_PER_RESPONSE_MAX`).
+/// The most commands taken from one response (`COMMANDS_PER_RESPONSE_MAX`). A compromised or buggy worker
+/// must not be able to hand the helper an unbounded work list; 8 is far above the real ceiling (a user
+/// taps one row).
 pub const COMMANDS_PER_RESPONSE_MAX: usize = 8;
 /// The buffer's bound (`COMMAND_BUFFER_MAX`): a command past it is dropped.
 pub const COMMAND_BUFFER_MAX: usize = 32;
-/// Command ids remembered against a re-delivery (`EXECUTED_COMMAND_IDS_MAX`).
+/// Command ids remembered against a re-delivery (`EXECUTED_COMMAND_IDS_MAX`), so a duplicate DELIVERY
+/// can't re-focus a window under the user's hands.
 pub const EXECUTED_COMMAND_IDS_MAX: usize = 64;
-/// Sealed nonces remembered against replay (`SEEN_NONCES_MAX`).
+/// Sealed nonces remembered against replay (`SEEN_NONCES_MAX`). The nonce is the real replay bound (ids
+/// are worker-chosen and therefore forgeable), and it only works if a nonce cannot be EVICTED while its
+/// blob is still fresh enough to re-execute: otherwise a flood of junk commands would push the real one out
+/// and reopen the replay window. So this is sized against the maximum intake inside one TTL: at most 8 per
+/// POST and at most a POST every 5 s plus the sweep's own correctives, well under 250 per 120 s; 512
+/// leaves a 2x margin.
 pub const SEEN_NONCES_MAX: usize = 512;
-/// Prefix of a LAN-delivered command's id (`LAN_COMMAND_ID_PREFIX`).
+/// Prefix of a LAN-delivered command's id (`LAN_COMMAND_ID_PREFIX`), so the trace line says which channel
+/// delivered it. The id is only ever used for the delivered-twice check; the REPLAY bound is the sealed
+/// inner nonce, identical on both legs, which is what makes racing the two channels a no-op instead of a
+/// double focus.
 pub const LAN_COMMAND_ID_PREFIX: &str = "lan:";
+/// How old a SEALED ts may be before the command is refused (`COMMAND_TTL_MS`, the worker's queue TTL). A
+/// command the user tapped two minutes ago is stale intent: they have moved on, and executing it would yank
+/// a window unexpectedly. This is also what bounds replay together with the nonce set.
+pub const COMMAND_TTL_MS: f64 = 120_000.0;
+/// How far into the future a SEALED ts may sit before it is refused (`COMMAND_FUTURE_SKEW_MS`). Phone,
+/// worker and Mac clocks drift independently (NTP skew, a laptop waking from sleep with a stale clock), and
+/// 30 s is comfortably above real-world skew while staying well inside the 120 s TTL, so the accept window
+/// is never wider than the TTL it is meant to enforce.
+pub const COMMAND_FUTURE_SKEW_MS: f64 = 30_000.0;
+/// The relay resolve that cleans up after Open on Mac released a TUI picker hold (`resolveOnRelay`'s
+/// `POST_TIMEOUT_MS` in `codex-remote-input.ts`).
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// One command as it arrives: an opaque id and the sealed payload. Nothing is trustworthy until the blob
 /// decrypts.
@@ -113,9 +161,1004 @@ pub fn extract_commands(body: &str) -> Vec<SealedCommand> {
         .collect()
 }
 
-/// `drainCommands` (serialised with every other drain by construction: one loop owns the buffer). M6 IN
-/// PROGRESS: not ported yet (drops the buffer).
+/// The kinds this plugin will act on. The allow-list lives HERE, not on the worker, because the plugin is
+/// the ONLY party that can read the blob: a blind relay cannot filter what it can't see. Anything else
+/// decrypts fine and is then rejected as bad-kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Focus,
+    Interrupt,
+    /// Phone replies to an Antigravity or OpenCode 2.x session: `mid` + `text` ride sealed too.
+    Reply(ReplyKind),
+}
+
+impl Kind {
+    fn parse(kind: &str) -> Option<Kind> {
+        Some(match kind {
+            "focus-terminal" => Kind::Focus,
+            "interrupt-session" => Kind::Interrupt,
+            "send-message" => Kind::Reply(ReplyKind::Send),
+            "cancel-message" => Kind::Reply(ReplyKind::Cancel),
+            _ => return None,
+        })
+    }
+}
+
+/// The authenticated command, after decryption (`CommandPayload`). Every field is phone-authored and
+/// tag-protected. `mid` and `text` stay open values (any JSON, or absent): only the reply handler gives
+/// them a meaning, and the trace echoes `mid` verbatim.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommandPayload {
+    pub kind: String,
+    pub session_id: String,
+    /// Epoch-ms the PHONE sealed it: authenticated, unlike any server-supplied time.
+    pub ts: f64,
+    /// Per-command random string, the replay bound (a compromised worker can re-deliver an old blob under
+    /// a fresh id, so the id set alone cannot stop replay).
+    pub nonce: String,
+    pub mid: Option<Value>,
+    pub text: Option<Value>,
+}
+
+/// What a decrypted plaintext turned out to be.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Opened {
+    /// Not JSON at all. TypeScript's `decryptBlob` parses inside the same `try` as the decryption, so this
+    /// is a `decrypt-failed`.
+    NotJson,
+    /// JSON, but not a command (`parseCommandPayload` → undefined): only a phone bug can produce it.
+    Malformed,
+    Command(Box<CommandPayload>),
+}
+
+/// `"key" in obj` for an open value: `null` is kept as `Some(Null)` (`p.mid !== undefined`), absence is
+/// `None` (through `#[serde(default)]`).
+fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(d).map(Some)
+}
+
+/// `JSON.parse` + `parseCommandPayload(plain)`: requires a non-empty string `kind`, a non-empty string
+/// `sessionId`, a finite number `ts` and a non-empty string `nonce`; copies `mid` / `text` only if present.
+/// The plaintext is phone-authored but still parsed as hostile input (fuzzed: `helper_commands`).
+pub fn parse_command_payload(plain: &str) -> Opened {
+    #[derive(Deserialize)]
+    struct Raw<'a> {
+        #[serde(borrow, default)]
+        kind: LenientStr<'a>,
+        #[serde(rename = "sessionId", borrow, default)]
+        session_id: LenientStr<'a>,
+        #[serde(default)]
+        ts: LenientNumber,
+        #[serde(borrow, default)]
+        nonce: LenientStr<'a>,
+        #[serde(default, deserialize_with = "present")]
+        mid: Option<Value>,
+        #[serde(default, deserialize_with = "present")]
+        text: Option<Value>,
+    }
+    let mut scratch = None;
+    if from_json_text::<serde::de::IgnoredAny>(plain, &mut scratch).is_none() {
+        return Opened::NotJson;
+    }
+    let mut scratch = None;
+    let Some(raw) = from_object_text::<Raw<'_>>(plain, &mut scratch) else {
+        return Opened::Malformed;
+    };
+    let (Some(kind), Some(session_id), Some(ts), Some(nonce)) = (
+        raw.kind.non_empty(),
+        raw.session_id.non_empty(),
+        raw.ts.0.filter(|t| t.is_finite()),
+        raw.nonce.non_empty(),
+    ) else {
+        return Opened::Malformed;
+    };
+    Opened::Command(Box::new(CommandPayload {
+        kind: kind.to_owned(),
+        session_id: session_id.to_owned(),
+        ts,
+        nonce: nonce.to_owned(),
+        mid: raw.mid,
+        text: raw.text,
+    }))
+}
+
+/// `commandIsFresh(ts, now)`: false when the tap is older than the queue TTL (stale intent) or sits
+/// implausibly far in the future (clock skew beyond the margin). Keyed on the SEALED ts only. Epoch
+/// MILLISECONDS: a seconds value reads ~56 years stale.
+pub fn command_is_fresh(ts: f64, now: UnixMillis) -> bool {
+    let now = js_f64(now.0);
+    if ts > now + COMMAND_FUTURE_SKEW_MS {
+        return false;
+    }
+    now - ts <= COMMAND_TTL_MS
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "epoch milliseconds are far inside f64's exact integer range, as in JavaScript"
+)]
+fn js_f64(n: i64) -> f64 {
+    n as f64
+}
+
+/// A JavaScript number as JSON (integers without `.0`).
+fn js_number(n: f64) -> Value {
+    serde_json::from_str(&js_number_text(n)).unwrap_or(Value::Null)
+}
+
+/// `String(v)` for an open value (`undefined` when absent): the batch target key of a reply command.
+fn js_string(v: Option<&Value>) -> String {
+    match v {
+        None => "undefined".to_owned(),
+        Some(Value::Null) => "null".to_owned(),
+        Some(Value::Bool(b)) => b.to_string(),
+        Some(Value::Number(n)) => n.as_f64().map_or_else(String::new, js_number_text),
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|i| match i {
+                Value::Null => String::new(),
+                other => js_string(Some(other)),
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+        Some(Value::Object(_)) => "[object Object]".to_owned(),
+    }
+}
+
+/// What a command ended up doing (`FocusTraceResult`): the ONLY debugging channel a user has for this
+/// feature, so every command produces exactly one line whatever happens. The first seven are REJECTIONS
+/// before anything is executed (the drain's validation order); the rest describe the action itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    /// The blob did not decrypt/authenticate under this pairing's key.
+    DecryptFailed,
+    /// It decrypted, but the sealed JSON isn't a command (a phone bug).
+    Malformed,
+    /// Authentic, but not a kind this plugin acts on.
+    BadKind,
+    /// The sealed tap is older than the queue TTL, or implausibly future-dated.
+    Stale,
+    /// This sealed nonce has already been seen by this helper.
+    Replay,
+    /// Repeated command id, or a second tap for the same target in one batch.
+    Duplicate,
+    /// The sealed sessionId names no session on this machine.
+    UnknownSession,
+    /// A window (or at least the owning app) came forward.
+    Focused,
+    /// No live TUI process could be identified for it.
+    NoCandidate,
+    /// Several equally-plausible TUIs: deliberately no guess.
+    Ambiguous,
+    /// `AppleScript` refused (TCC denial / timeout / app error).
+    OsascriptFailed,
+    /// Not macOS, unknown terminal app, or an agent with no locate / interrupt / reply seam.
+    Unsupported,
+    /// interrupt-session: the record already reads done; there is no turn to stop.
+    NotRunning,
+    /// interrupt-session: the hook flag was stamped (the agent stops at its next tool call).
+    InterruptFlagged,
+    /// interrupt-session: the Codex app-server confirmed the turn aborted.
+    InterruptSent,
+    /// interrupt-session: the app-server refused (stale turn id) or timed out; after a timeout the
+    /// interrupt may still land. Also what a thread NOT hosted by the shared daemon returns.
+    InterruptFailed,
+    /// interrupt-session: no ready Codex bridge (daemon down, bridge parked or stopping).
+    BridgeUnavailable,
+    /// interrupt-session: the Codex record carries no active turn id.
+    NoTurn,
+    /// send-message / cancel-message.
+    Reply(ReplyResult),
+}
+
+impl Outcome {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Outcome::DecryptFailed => "decrypt-failed",
+            Outcome::Malformed => "malformed",
+            Outcome::BadKind => "bad-kind",
+            Outcome::Stale => "stale",
+            Outcome::Replay => "replay",
+            Outcome::Duplicate => "duplicate",
+            Outcome::UnknownSession => "unknown-session",
+            Outcome::Focused => "focused",
+            Outcome::NoCandidate => "no-candidate",
+            Outcome::Ambiguous => "ambiguous",
+            Outcome::OsascriptFailed => "osascript-failed",
+            Outcome::Unsupported => "unsupported",
+            Outcome::NotRunning => "not-running",
+            Outcome::InterruptFlagged => "interrupt-flagged",
+            Outcome::InterruptSent => "interrupt-sent",
+            Outcome::InterruptFailed => "interrupt-failed",
+            Outcome::BridgeUnavailable => "bridge-unavailable",
+            Outcome::NoTurn => "no-turn",
+            Outcome::Reply(r) => r.as_str(),
+        }
+    }
+}
+
+/// The fields a command's trace line adds after the base `{event, id, sessionId?, kind?}`, in TypeScript's
+/// spread order. `None` values are dropped, as `JSON.stringify` drops `undefined`.
+#[derive(Debug, Default)]
+struct Line {
+    fields: Vec<(&'static str, Option<Value>)>,
+    focused: bool,
+}
+
+impl Line {
+    fn of(outcome: Outcome) -> Self {
+        Line::default().with("result", Some(outcome.as_str().into()))
+    }
+
+    fn with(mut self, key: &'static str, value: Option<Value>) -> Self {
+        self.fields.push((key, value));
+        self
+    }
+
+    /// `{...base, agent, result}`, the head of every line after the session is known.
+    fn agent(agent: &str, outcome: Outcome) -> Self {
+        Line::default()
+            .with("agent", Some(agent.into()))
+            .with("result", Some(outcome.as_str().into()))
+    }
+}
+
+/// `drainCommands`: decrypt, VALIDATE, then execute every buffered command; returns how many actually
+/// focused something. Nothing is acted on until the blob authenticates, because the relay is blind and a
+/// compromised worker must not be able to author a control message this helper obeys.
+///
+/// Validation order (cheapest / most-decisive first, and NOTHING runs before the tag check):
+///   1. repeated command id            -> duplicate       (free; a re-delivery of the same envelope)
+///   2. decrypt under the e2e key      -> decrypt-failed  (GCM's tag catches forgery AND tampering)
+///   3. sealed JSON shape              -> malformed       (only a phone bug can reach this)
+///   4. kind in the plugin allow-list  -> bad-kind
+///   5. freshness of the SEALED ts     -> stale           (authenticated time; never the server's)
+///   6. nonce not seen before          -> replay          (then recorded, so the next copy is caught)
+///   7. sessionId is tracked locally   -> unknown-session
+///   8. first (kind, sessionId) in this batch -> duplicate (two rapid taps raise the window once)
+///
+/// and only then the action: the agent's interrupt, the reply handler, or locate + focus.
+///
+/// The id set alone cannot stop replay (ids are worker-chosen, so an old blob can be re-delivered under a
+/// fresh one); the sealed nonce plus the 120 s freshness window bound it together. Batch collapsing lives
+/// here for the same reason the allow-list does: a blind relay cannot dedupe what it cannot read. Every
+/// outcome is traced.
 pub async fn drain(cx: &mut Cycle<'_>) -> usize {
-    cx.state.commands.buffer.clear();
-    0
+    let pending = std::mem::take(&mut cx.state.commands.buffer);
+    if pending.is_empty() {
+        return 0;
+    }
+    let dir = cx.env.paths.sessions_dir();
+    let now = cx.env.now();
+    let mut focused = 0;
+    // (kind, sessionId[, mid]) targets already acted on IN THIS BATCH: the worker can no longer collapse
+    // two rapid taps for us, because it cannot see what they target. BOUND: the batch (≤ 32 commands).
+    let mut batch_targets = HashSet::new();
+    for command in &pending {
+        let mut base = JsonObject::new();
+        base.insert("event".to_owned(), "focus-terminal".into());
+        base.insert("id".to_owned(), command.id.as_str().into());
+        let line = execute(cx, &dir, command, now, &mut batch_targets, &mut base).await;
+        focused += usize::from(line.focused);
+        for (key, value) in line.fields {
+            if let Some(value) = value {
+                set_key(&mut base, key, value);
+            }
+        }
+        cx.env.trace(&base);
+    }
+    focused
+}
+
+/// One command through the eight gates and its action. `base` gains `sessionId` and `kind` once the
+/// payload is authentic.
+async fn execute(
+    cx: &mut Cycle<'_>,
+    dir: &Path,
+    command: &SealedCommand,
+    now: UnixMillis,
+    batch_targets: &mut HashSet<String>,
+    base: &mut JsonObject,
+) -> Line {
+    let commands = &mut cx.state.commands;
+    // 1. Same envelope delivered twice.
+    if commands.executed_ids.contains(&command.id) {
+        return Line::of(Outcome::Duplicate).with("why", Some("id".into()));
+    }
+    // BEFORE the work: a failure mid-action must not re-run this command on the next cycle.
+    commands.executed_ids.remember(&command.id);
+
+    // 2. The tag check. A worker that forges or edits a blob cannot produce a valid one.
+    let Ok(plain) = blob::open(&cx.config.e2e_key, &command.blob) else {
+        return Line::of(Outcome::DecryptFailed);
+    };
+    // 3. Authentic, but is it a command?
+    let payload = match parse_command_payload(&String::from_utf8_lossy(&plain)) {
+        Opened::NotJson => return Line::of(Outcome::DecryptFailed),
+        Opened::Malformed => return Line::of(Outcome::Malformed),
+        Opened::Command(payload) => *payload,
+    };
+    base.insert("sessionId".to_owned(), payload.session_id.as_str().into());
+    base.insert("kind".to_owned(), payload.kind.as_str().into());
+    // 4. The plugin-side allow-list (the blind relay cannot filter what it cannot read).
+    let Some(kind) = Kind::parse(&payload.kind) else {
+        return Line::of(Outcome::BadKind);
+    };
+    // 5. Stale intent, on the AUTHENTICATED clock.
+    if !command_is_fresh(payload.ts, now) {
+        return Line::of(Outcome::Stale).with("age", Some(js_number(js_f64(now.0) - payload.ts)));
+    }
+    // 6. Replay of an older sealed command under a fresh id (check and remember in one step).
+    if !commands.seen_nonces.remember(&payload.nonce) {
+        return Line::of(Outcome::Replay);
+    }
+    // 7. A command may only ever name a session THIS machine tracks. The phone seals
+    // CCSessionBrief.sessionId verbatim, and BOTH halves of the id-form question check out (verified
+    // 2026-07-31, belt and braces):
+    //   (a) a PROVISIONAL Codex discovery row is persisted under the very sentinel id the phone received
+    //       (`codex-pid-<n>`), so a command naming the sentinel resolves here, it does not fall through to
+    //       unknown-session;
+    //   (b) for focus-terminal (offered on waiting states), a provisional row can never be in the state the
+    //       phone's button is offered for anyway: a provisional record only ever reads sessionStart/done,
+    //       and no net can flip one to needsAttention.
+    //       An interrupt-session (offered on working) naming a provisional row is refused later as
+    //       `no-turn` (it has no turn id), and the phone does not offer the button for `codex-pid-` rows.
+    // So the sentinel is accepted if it ever arrives, and it realistically never will.
+    let Some((id, record)) = SessionId::parse(&payload.session_id)
+        .and_then(|id| Record::read(dir, &id).map(|record| (id, record)))
+    else {
+        return Line::of(Outcome::UnknownSession);
+    };
+    // 8. Two taps for the same target in one batch raise the window once. (Two different MESSAGES to one
+    // session are two targets.)
+    let target = match kind {
+        Kind::Reply(_) => format!(
+            "{}|{}|{}",
+            payload.kind,
+            payload.session_id,
+            js_string(payload.mid.as_ref())
+        ),
+        Kind::Focus | Kind::Interrupt => format!("{}|{}", payload.kind, payload.session_id),
+    };
+    if !batch_targets.insert(target) {
+        return Line::of(Outcome::Duplicate).with("why", Some("batch".into()));
+    }
+
+    let agent = record_agent(&record);
+    match kind {
+        Kind::Interrupt => interrupt_session(cx, dir, agent, &id, &record, now).await,
+        Kind::Reply(reply) => {
+            reply_command(cx, dir, agent, &id, &record, reply, &payload, now).await
+        }
+        Kind::Focus => focus_terminal(cx, dir, agent, &id, &record, now).await,
+    }
+}
+
+/// `isDoneState(record)`.
+fn is_done_state(record: &Record) -> bool {
+    record.text_field("op") == Some("done") || record.last_event() == Some("done")
+}
+
+/// `interruptSession`: execute a validated interrupt-session. The agent says HOW its turn is stopped; an
+/// agent without the seam is a deliberate no-op.
+async fn interrupt_session(
+    cx: &mut Cycle<'_>,
+    dir: &Path,
+    agent: &str,
+    id: &SessionId,
+    record: &Record,
+    now: UnixMillis,
+) -> Line {
+    // The turn is already over: a flag stamped now would sit until the NEXT turn and stop that instead.
+    if is_done_state(record) {
+        return Line::agent(agent, Outcome::NotRunning);
+    }
+    match phone_interrupt(agent) {
+        PhoneInterrupt::Flag(flag) => match write_interrupt_flag(dir, id, now, flag) {
+            Ok(()) => Line::agent(agent, Outcome::InterruptFlagged),
+            // TypeScript's write throws into the per-command catch: `no-candidate`, why `error`.
+            Err(_) => Line::of(Outcome::NoCandidate).with("why", Some("error".into())),
+        },
+        PhoneInterrupt::AppServer => {
+            // The Nomo session id IS the Codex thread id, and the hook stamps the active turn id on the
+            // record.
+            let turn_id = record.text_field("turnId").unwrap_or("");
+            if turn_id.is_empty() {
+                return Line::agent(agent, Outcome::NoTurn);
+            }
+            // ponytail: no re-read + retry on a stale turn id (-32600). The hook stamps turnId only when
+            // the event carries `turn_id` and the record drops the field otherwise, so a turn-id-less
+            // Codex event mid-turn yields `no-turn` until the next tool event; a mismatch is a turn that
+            // just ended. Add thread/read includeTurns if traces show it.
+            let outcome = match cx.services.interrupt_turn(id, turn_id).await {
+                InterruptResult::Sent => Outcome::InterruptSent,
+                InterruptResult::Unavailable => Outcome::BridgeUnavailable,
+                InterruptResult::Failed => Outcome::InterruptFailed,
+            };
+            Line::agent(agent, outcome)
+        }
+        PhoneInterrupt::Unsupported => Line::agent(agent, Outcome::Unsupported),
+    }
+}
+
+/// The reply branch of the drain: a send-message / cancel-message for an Antigravity or OpenCode session
+/// goes to the inbox; every other agent gets an honest refusal.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the drain's one call site hands over the validated command's parts"
+)]
+async fn reply_command(
+    cx: &mut Cycle<'_>,
+    dir: &Path,
+    agent: &str,
+    id: &SessionId,
+    record: &Record,
+    kind: ReplyKind,
+    payload: &CommandPayload,
+    now: UnixMillis,
+) -> Line {
+    // Same rules as a session id, so a tracked session always names its conversation.
+    let Some(conv) = ConversationId::parse(id.as_str()) else {
+        return Line::agent(agent, Outcome::Unsupported);
+    };
+    if !inbox::replies_supported(agent) {
+        // An honest refusal, not silence: the phone re-sends a message until it sees a receipt, so without
+        // one its bubble says "Sending…" forever. `x` for a message this helper can never deliver (a
+        // receipt already there, a re-send, is left as it is).
+        if kind == ReplyKind::Send
+            && let Some(mid) = reply_message_id(payload.mid.as_ref())
+            && read_receipt(dir, &conv, &mid).is_none()
+        {
+            drop(write_receipt(dir, &conv, &mid, Receipt::Refused));
+            replies::publish_reply_receipts(cx, id, dir).await;
+        }
+        return Line::agent(agent, Outcome::Unsupported);
+    }
+    let fields = ReplyFields {
+        mid: payload.mid.as_ref(),
+        text: payload.text.as_ref(),
+    };
+    let result =
+        inbox::handle_reply_command(kind, dir, &conv, record, fields, now, ReplyDeps::real());
+    // Every outcome but a malformed one changed (or re-confirms) a receipt the phone waits on.
+    if result != ReplyResult::Malformed {
+        replies::publish_reply_receipts(cx, id, dir).await;
+    }
+    Line::agent(agent, Outcome::Reply(result)).with("mid", payload.mid.clone())
+}
+
+/// Open on Mac: ask the agent's locate seam WHICH live process is this session's interactive TUI, then
+/// raise its window. No candidate, or several equally plausible ones, is a deliberate NO-OP: focusing the
+/// wrong window is worse than doing nothing.
+async fn focus_terminal(
+    cx: &mut Cycle<'_>,
+    dir: &Path,
+    agent: &str,
+    id: &SessionId,
+    record: &Record,
+    now: UnixMillis,
+) -> Line {
+    if !locate::has_locator(agent) {
+        return Line::agent(agent, Outcome::Unsupported);
+    }
+    let located = locate::locate_tui_pid(agent, id, record, &cx.env.seams).await;
+    let noted = located.reason.map(LocateReason::as_str);
+    let Some(pid) = located.pid else {
+        let outcome = if located.reason == Some(LocateReason::Ambiguous) {
+            Outcome::Ambiguous
+        } else {
+            Outcome::NoCandidate
+        };
+        return Line::agent(agent, outcome)
+            .with("reason", Some(noted.unwrap_or("no-candidate").into()));
+    };
+    let request = FocusRequest {
+        agent,
+        session_id: id,
+        record,
+    };
+    let head = |outcome: Outcome| {
+        Line::default()
+            .with("agent", Some(agent.into()))
+            .with("pid", Some(pid.0.into()))
+            .with("result", Some(outcome.as_str().into()))
+    };
+    match cx.services.focus_terminal(pid, &request).await {
+        FocusResult::Focused { via, reason } => {
+            let released = release_focused_tui_user_input_hold(cx, dir, id, now);
+            let mut line = head(Outcome::Focused)
+                .with("via", Some(via.into()))
+                .with("reason", reason.or(noted).map(Into::into))
+                .with("releasedTuiInput", released.then_some(Value::Bool(true)));
+            line.focused = true;
+            line
+        }
+        FocusResult::Failed { reason } => {
+            let outcome = match reason {
+                "herdr-ambiguous" => Outcome::Ambiguous,
+                "osascript-failed" => Outcome::OsascriptFailed,
+                "unsupported" => Outcome::Unsupported,
+                _ => Outcome::NoCandidate,
+            };
+            let focus_reason = if matches!(reason, "herdr-cli-failed" | "herdr-ambiguous") {
+                Some(reason)
+            } else {
+                noted
+            };
+            head(outcome)
+                .with("why", Some(reason.into()))
+                .with("reason", focus_reason.map(Into::into))
+        }
+    }
+}
+
+/// `releaseFocusedTuiUserInputHold`: after a successful focus, release ONLY the specialized TUI
+/// `request_user_input` `PreToolUse` hold.
+///
+/// A local Codex TUI has no app-server connection on which the helper can submit `Op::UserInputAnswer`, so
+/// the phone must never be shown answer choices it cannot deliver. The special hold is identified by its
+/// encrypted release-only card (Codex + `request_user_input` + NO `permissionQuestions`), and it must still
+/// satisfy the same owner-pid and 10-minute TTL gate as the LAN state feed. The synthetic allow is handed
+/// to the existing answer store; the hook emits updatedInput and Codex then opens its native picker. The
+/// relay resolve is merely the split-brain cleanup/fail-open backstop and never gates local delivery.
+fn release_focused_tui_user_input_hold(
+    cx: &mut Cycle<'_>,
+    dir: &Path,
+    id: &SessionId,
+    now: UnixMillis,
+) -> bool {
+    if !decision_hold_is_live(dir, id, now) {
+        return false;
+    }
+    let Some(text) = read_decision_hold_text(dir, id) else {
+        return false;
+    };
+    let mut scratch = None;
+    let Some(card) = parse_hold(&text, &mut scratch)
+        .and_then(|hold| open_object(&cx.config.e2e_key, hold.blob.non_empty()?))
+    else {
+        return false;
+    };
+    let text_of = |key: &str| card.get(key).and_then(Value::as_str);
+    let Some(request_id) = text_of("permissionRequestId").filter(|r| !r.is_empty()) else {
+        return false;
+    };
+    if text_of("status") != Some("decisionPending")
+        || text_of("agent") != Some("codex")
+        || text_of("permissionToolName") != Some("request_user_input")
+        || card.contains_key("permissionQuestions")
+    {
+        return false;
+    }
+    let mut answer = JsonObject::new();
+    answer.insert("requestId".to_owned(), request_id.into());
+    answer.insert("decision".to_owned(), "allow".into());
+    // Epoch SECONDS (the command `ts` is milliseconds).
+    answer.insert("ts".to_owned(), now.0.div_euclid(1000).into());
+    let Some(answer_blob) = seal_object(&cx.config.e2e_key, &answer) else {
+        return false;
+    };
+    if !cx
+        .services
+        .store_lan_answer(request_id, &answer_blob, now.0)
+    {
+        return false;
+    }
+    resolve_on_relay(cx, request_id);
+    true
+}
+
+/// `resolveOnRelay(config, requestId)`, fire-and-forget: local delivery already succeeded, and the
+/// worker's poll-liveness sweep expires the card if this best-effort cleanup misses.
+fn resolve_on_relay(cx: &Cycle<'_>, request_id: &str) {
+    #[derive(Serialize)]
+    struct Body<'a> {
+        #[serde(rename = "requestId")]
+        request_id: &'a str,
+    }
+    let Ok(body) = to_js_json(&Body { request_id }) else {
+        return;
+    };
+    let auth = relay::Auth {
+        pairing_id: &cx.config.pairing_id,
+        pc_secret: &cx.config.pc_secret,
+    };
+    let request = relay::decision_resolve_request(
+        &cx.config.url,
+        auth,
+        &PluginVersion::current(),
+        body,
+        RESOLVE_TIMEOUT,
+    );
+    // Cloned on purpose: the send outlives this drain on its own local task (the client is a shared
+    // handle to one connection pool, not a copy of it).
+    let client = cx.env.relay.clone();
+    drop(tokio::task::spawn_local(async move {
+        drop(client.send(&request).await);
+    }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::base::config::{Config, PairingId, PcSecret};
+    use crate::base::fsx::testdir::TestDir;
+    use crate::base::paths::StatePaths;
+    use crate::base::seams::Seams;
+    use crate::base::trace::TraceFile;
+    use crate::crypto::SymmetricKey;
+    use crate::crypto::vectors::{rows, str_at};
+    use crate::helper::run::{HelperEnv, HelperState};
+    use crate::helper::services::{ServiceEnv, ServiceSinks, Services};
+    use crate::outbox::courier::{Courier, CourierEnv};
+    use crate::wire::relay::RelayClient;
+
+    #[test]
+    fn golden_vectors() {
+        let mut checked = 0;
+        for row in rows("ledger-watchdog-commands.json") {
+            let name = str_at(&row, "/name");
+            let input = &row["input"];
+            if name.starts_with("extractCommands") {
+                // The relay hands the body over as text; "no body" is the empty text.
+                let body = input.get("body").map_or_else(String::new, Value::to_string);
+                let got: Vec<Value> = extract_commands(&body)
+                    .into_iter()
+                    .map(|c| serde_json::json!({"id": c.id, "blob": c.blob}))
+                    .collect();
+                assert_eq!(Value::Array(got), row["expected"], "{name}");
+            } else {
+                let ts = input["ts"].as_f64().unwrap();
+                let now = UnixMillis(input["now"].as_i64().unwrap());
+                assert_eq!(
+                    Value::Bool(command_is_fresh(ts, now)),
+                    row["expected"],
+                    "{name}"
+                );
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, 15);
+    }
+
+    #[test]
+    fn payload_shape() {
+        let cmd = |text: &str| match parse_command_payload(text) {
+            Opened::Command(p) => Some(*p),
+            _ => None,
+        };
+        let p = cmd(r#"{"kind":"send-message","sessionId":"s","ts":1,"nonce":"n","mid":null}"#)
+            .unwrap();
+        assert_eq!(p.mid, Some(Value::Null), "a present null is kept");
+        assert_eq!(p.text, None);
+        assert_eq!(js_string(p.mid.as_ref()), "null");
+        assert_eq!(js_string(None), "undefined");
+        assert_eq!(js_string(Some(&serde_json::json!([1, null, "a"]))), "1,,a");
+        assert_eq!(
+            js_string(Some(&serde_json::json!({"a": 1}))),
+            "[object Object]"
+        );
+        assert_eq!(parse_command_payload("not json"), Opened::NotJson);
+        for bad in [
+            r#"{"hello":1}"#,
+            "5",
+            "[1]",
+            r#"{"kind":"","sessionId":"s","ts":1,"nonce":"n"}"#,
+            r#"{"kind":"k","sessionId":"s","ts":"1","nonce":"n"}"#,
+            r#"{"kind":"k","sessionId":"s","ts":1,"nonce":""}"#,
+            r#"{"kind":"k","sessionId":7,"ts":1,"nonce":"n"}"#,
+        ] {
+            assert_eq!(parse_command_payload(bad), Opened::Malformed, "{bad}");
+        }
+    }
+
+    #[test]
+    fn buffer_is_bounded() {
+        let mut state = CommandState::new();
+        state.buffer(
+            (0..40)
+                .map(|i| SealedCommand {
+                    id: format!("c{i}"),
+                    blob: "b".to_owned(),
+                })
+                .collect(),
+        );
+        assert_eq!(state.buffer.len(), COMMAND_BUFFER_MAX);
+        state.accept_lan(LanCommand {
+            nonce: "n".to_owned(),
+            blob: "b".to_owned(),
+        });
+        assert_eq!(
+            state.buffer.len(),
+            COMMAND_BUFFER_MAX,
+            "a full buffer drops a LAN command"
+        );
+        state.buffer.clear();
+        state.accept_lan(LanCommand {
+            nonce: "n".to_owned(),
+            blob: "b".to_owned(),
+        });
+        assert_eq!(state.buffer[0].id, "lan:n");
+    }
+
+    /// A paired helper in a temp dir (no network is reached: the cases below never post).
+    struct Rig {
+        dir: TestDir,
+        env: HelperEnv,
+        config: Config,
+        key: SymmetricKey,
+    }
+
+    impl Rig {
+        fn new(tag: &str) -> Self {
+            let dir = TestDir::new(tag);
+            let paths = StatePaths::at(dir.path());
+            std::fs::create_dir_all(paths.sessions_dir()).unwrap();
+            let key_bytes = [7u8; 32];
+            let env = HelperEnv {
+                trace: TraceFile::new(paths.session_trace()),
+                paths,
+                seams: Seams::from_env(&|_: &str| None),
+                relay: RelayClient::new().unwrap(),
+                sweep_once: true,
+            };
+            let config = Config {
+                url: "http://127.0.0.1:9".to_owned(),
+                pairing_id: PairingId::parse("0123456789abcdef0123456789abcdef").unwrap(),
+                pc_secret: PcSecret::new("secret"),
+                e2e_key: SymmetricKey::from_slice(&key_bytes).unwrap(),
+                machine_name: None,
+            };
+            Rig {
+                dir,
+                env,
+                config,
+                key: SymmetricKey::from_slice(&key_bytes).unwrap(),
+            }
+        }
+
+        fn sessions(&self) -> std::path::PathBuf {
+            self.env.paths.sessions_dir()
+        }
+
+        fn record(&self, id: &str, json: &Value) {
+            std::fs::write(self.sessions().join(format!("{id}.json")), json.to_string()).unwrap();
+        }
+
+        fn seal(&self, plain: &Value) -> String {
+            blob::seal(&self.key, plain.to_string().as_bytes()).unwrap()
+        }
+
+        fn command(&self, kind: &str, session: &str, nonce: &str, extra: &Value) -> String {
+            let mut plain = serde_json::json!({
+                "kind": kind, "sessionId": session, "ts": self.env.now().0, "nonce": nonce,
+            });
+            for (k, v) in extra.as_object().unwrap() {
+                plain[k] = v.clone();
+            }
+            self.seal(&plain)
+        }
+
+        /// Buffer `commands` and run one drain, as the loop does after a sweep.
+        fn drain(&self, commands: Vec<(&str, String)>) -> Vec<Value> {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let local = tokio::task::LocalSet::new();
+            local.block_on(&rt, async {
+                let (tx, _rx) = tokio::sync::mpsc::channel(1);
+                let service_env = ServiceEnv {
+                    paths: &self.env.paths,
+                    seams: &self.env.seams,
+                };
+                let mut services = Services::start(service_env, ServiceSinks { lan_commands: tx });
+                let mut state = HelperState::new();
+                let courier = Courier::start(
+                    CourierEnv::new(&self.env),
+                    std::rc::Rc::clone(&state.resend),
+                )
+                .await;
+                state.commands.buffer(
+                    commands
+                        .into_iter()
+                        .map(|(id, blob)| SealedCommand {
+                            id: id.to_owned(),
+                            blob,
+                        })
+                        .collect(),
+                );
+                let mut cx = Cycle {
+                    env: &self.env,
+                    config: &self.config,
+                    state: &mut state,
+                    services: &mut services,
+                    courier: &courier,
+                };
+                drain(&mut cx).await;
+            });
+            let trace = std::fs::read_to_string(self.env.paths.session_trace()).unwrap();
+            let lines: Vec<Value> = trace
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect();
+            std::fs::remove_file(self.env.paths.session_trace()).unwrap();
+            lines
+        }
+    }
+
+    fn summary(lines: &[Value]) -> Vec<(String, String, Option<String>)> {
+        lines
+            .iter()
+            .map(|l| {
+                (
+                    l["id"].as_str().unwrap().to_owned(),
+                    l["result"].as_str().unwrap().to_owned(),
+                    l["why"].as_str().map(str::to_owned),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn drain_validates_in_order_with_real_sealed_blobs() {
+        let rig = Rig::new("drain-order");
+        let working = serde_json::json!({"pid": std::process::id(), "ts": rig.env.now().0, "lastEvent": "working", "op": "update"});
+        rig.record("s1", &working);
+        rig.record("s2", &working);
+        rig.record(
+            "done",
+            &serde_json::json!({"pid": std::process::id(), "op": "done", "lastEvent": "done"}),
+        );
+        let none = serde_json::json!({});
+        let flag = rig.command("interrupt-session", "s1", "n1", &none);
+        let foreign = blob::seal(
+            &SymmetricKey::from_slice(&[9u8; 32]).unwrap(),
+            br#"{"kind":"interrupt-session","sessionId":"s1","ts":1,"nonce":"f"}"#,
+        )
+        .unwrap();
+        let stale_ts = rig.env.now().0 - 121_000;
+        let lines = rig.drain(vec![
+            ("c1", flag.clone()),
+            ("c1", flag.clone()),
+            ("c2", foreign),
+            ("c3", blob::seal(&rig.key, b"not json").unwrap()),
+            ("c4", rig.seal(&serde_json::json!({"hello": 1}))),
+            ("c5", rig.command("rm-rf", "s1", "n5", &none)),
+            (
+                "c6",
+                rig.command(
+                    "interrupt-session",
+                    "s1",
+                    "n6",
+                    &serde_json::json!({"ts": stale_ts}),
+                ),
+            ),
+            ("c7", flag),
+            ("c8", rig.command("interrupt-session", "nope", "n8", &none)),
+            ("c9", rig.command("interrupt-session", "s2", "n9", &none)),
+            ("c10", rig.command("interrupt-session", "s2", "n10", &none)),
+            (
+                "c11",
+                rig.command("interrupt-session", "done", "n11", &none),
+            ),
+        ]);
+        let s = |id: &str, r: &str, w: Option<&str>| {
+            (id.to_owned(), r.to_owned(), w.map(str::to_owned))
+        };
+        assert_eq!(
+            summary(&lines),
+            [
+                s("c1", "interrupt-flagged", None),
+                s("c1", "duplicate", Some("id")),
+                s("c2", "decrypt-failed", None),
+                s("c3", "decrypt-failed", None),
+                s("c4", "malformed", None),
+                s("c5", "bad-kind", None),
+                s("c6", "stale", None),
+                s("c7", "replay", None),
+                s("c8", "unknown-session", None),
+                s("c9", "interrupt-flagged", None),
+                s("c10", "duplicate", Some("batch")),
+                s("c11", "not-running", None),
+            ]
+        );
+        let keys: Vec<&str> = lines[0]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "ts",
+                "pid",
+                "event",
+                "id",
+                "sessionId",
+                "kind",
+                "agent",
+                "result"
+            ]
+        );
+        assert!(lines[6]["age"].as_f64().unwrap() >= 121_000.0);
+        assert!(
+            !lines[2].as_object().unwrap().contains_key("sessionId"),
+            "nothing is known before the tag check"
+        );
+        assert!(rig.sessions().join("s1.interrupt").exists());
+        assert!(rig.sessions().join("s2.interrupt").exists());
+        assert!(!rig.sessions().join("done.interrupt").exists());
+        assert!(rig.dir.path().exists());
+    }
+
+    #[test]
+    fn replies_route_per_agent_and_focus_without_locator_is_unsupported() {
+        let rig = Rig::new("drain-replies");
+        let now = rig.env.now().0;
+        let pid = std::process::id();
+        rig.record("ag1", &serde_json::json!({"agent": "antigravity", "pid": pid, "ts": now, "lastEvent": "working"}));
+        rig.record(
+            "cur",
+            &serde_json::json!({"agent": "cursor", "pid": pid, "ts": now, "lastEvent": "working"}),
+        );
+        let send = |mid: &str, nonce: &str| {
+            rig.command(
+                "send-message",
+                "ag1",
+                nonce,
+                &serde_json::json!({"mid": mid, "text": "hi"}),
+            )
+        };
+        let lines = rig.drain(vec![
+            ("c1", send("mid-aaaaaaaa", "n1")),
+            ("c2", send("mid-bbbbbbbb", "n2")),
+            ("c3", send("mid-bbbbbbbb", "n3")),
+            (
+                "c4",
+                rig.command(
+                    "send-message",
+                    "ag1",
+                    "n4",
+                    &serde_json::json!({"mid": "short", "text": "hi"}),
+                ),
+            ),
+            (
+                "c5",
+                rig.command("focus-terminal", "cur", "n5", &serde_json::json!({})),
+            ),
+            (
+                "c6",
+                rig.command(
+                    "cancel-message",
+                    "ag1",
+                    "n6",
+                    &serde_json::json!({"mid": "mid-aaaaaaaa"}),
+                ),
+            ),
+        ]);
+        let s = |id: &str, r: &str, w: Option<&str>| {
+            (id.to_owned(), r.to_owned(), w.map(str::to_owned))
+        };
+        assert_eq!(
+            summary(&lines),
+            [
+                s("c1", "reply-queued", None),
+                s("c2", "reply-queued", None),
+                s("c3", "duplicate", Some("batch")),
+                s("c4", "malformed", None),
+                s("c5", "unsupported", None),
+                s("c6", "reply-cancelled", None),
+            ]
+        );
+        assert_eq!(lines[0]["mid"], "mid-aaaaaaaa");
+        assert_eq!(lines[4]["agent"], "cursor");
+        let receipt = |mid: &str| {
+            std::fs::read_to_string(rig.sessions().join(format!("ag1.{mid}.agy-reply"))).unwrap()
+        };
+        assert_eq!(receipt("mid-aaaaaaaa"), "c");
+        assert_eq!(receipt("mid-bbbbbbbb"), "q");
+    }
 }
