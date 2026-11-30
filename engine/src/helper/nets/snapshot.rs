@@ -45,7 +45,7 @@ pub fn record_moved_since(snapshot: &Record, fresh: &Record) -> bool {
 
 /// `a === b` over two parsed JSON values (`None` = `undefined`): numbers by value, objects and arrays never
 /// equal (two parses are two references).
-fn js_strict_eq(a: Option<&Value>, b: Option<&Value>) -> bool {
+pub fn js_strict_eq(a: Option<&Value>, b: Option<&Value>) -> bool {
     match (a, b) {
         (None, None) | (Some(Value::Null), Some(Value::Null)) => true,
         (Some(Value::Bool(x)), Some(Value::Bool(y))) => x == y,

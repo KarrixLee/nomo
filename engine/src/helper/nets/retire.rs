@@ -32,9 +32,12 @@ use crate::helper::envelope;
 use crate::helper::post::{self, PostOutcome};
 use crate::helper::run::Cycle;
 
-/// `PLAN_PICKER_PENDING_MAX_MS` (1 h), the Plan-picker hard TTL. Owned by the Plan-picker nets; mirrored
-/// here until that slice lands its constant, then this line becomes a `use`.
-const PLAN_PICKER_PENDING_MAX_MS: i64 = 3_600_000;
+/// `PLAN_PICKER_PENDING_MAX_MS` (1 h), the Plan-picker hard TTL, owned by the Plan-picker nets.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the constant is exactly 3_600_000.0, a whole number far inside i64"
+)]
+const PLAN_PICKER_PENDING_MAX_MS: i64 = super::plan_picker::PLAN_PICKER_PENDING_MAX_MS as i64;
 
 /// How long a DONE session may sit event-idle before it is retired (`RETIRE_AFTER_MS`, 1 h 15 min). It
 /// tracks the phone's own display-age filter, sits FAR above the 5 min heartbeat and the worker's one-hour
@@ -148,9 +151,7 @@ pub async fn retire_done_stale(
         tui = live_pid(record.number_field("tuiPid"));
         if tui.is_none() {
             // No trustworthy interactive owner → an ordinary delete.
-            tui = locate_codex_owned_tui(cx.env, id, record)
-                .await
-                .filter(|p| procs::alive(*p));
+            tui = locate_codex_owned_tui(cx.env, id, record).filter(|p| procs::alive(*p));
         }
     }
     // STALE-SNAPSHOT GUARD (before the POST): the correctives ahead of us already awaited POSTs. If a real

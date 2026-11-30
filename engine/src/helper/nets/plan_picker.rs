@@ -18,7 +18,6 @@ use serde::Serialize;
 
 use crate::agents::codex::plan_picker::{self as picker, PickerState};
 use crate::base::clock::UnixMillis;
-use crate::base::fsx::{self, MODE_OWNER_ONLY};
 use crate::base::paths::{codex_home, process_env};
 use crate::base::procs::{self, Pid};
 use crate::helper::codex_tui::correlate_codex_tui_pid;
@@ -27,7 +26,6 @@ use crate::helper::envelope;
 use crate::helper::post::{self, PostOutcome};
 use crate::helper::run::Cycle;
 use crate::helper::services::ThreadWaitState;
-use crate::helper::sweep::RECORD_READ_LIMIT;
 use crate::session::SessionId;
 use crate::session::record::{FieldValue, Record};
 use crate::wire::blob::{
@@ -117,30 +115,17 @@ fn marker_age(record: &Record, now: UnixMillis) -> String {
         )
 }
 
-/// `recordMovedSince`: has the on-disk record MOVED since the sweep's snapshot? Keyed on the three fields
-/// a real hook always rewrites: the event clock and the two state fields.
-fn moved_since(snapshot: &Record, fresh: &Record) -> bool {
-    !same(snapshot, fresh, "ts")
-        || !same(snapshot, fresh, "lastEvent")
-        || !same(snapshot, fresh, "op")
-}
+use super::snapshot::{read_record_at as read_record, record_moved_since as moved_since};
 
 /// `a[key] === b[key]` for the record's plain values.
 fn same(a: &Record, b: &Record, key: &str) -> bool {
-    a.field(key) == b.field(key)
-}
-
-/// `readRecordAt(path)`: the record now on disk, `None` when absent or unreadable.
-fn read_record(path: &Path) -> Option<Record> {
-    Record::parse(&fsx::read_limited(path, RECORD_READ_LIMIT).ok()?)
+    super::snapshot::js_strict_eq(a.field(key), b.field(key))
 }
 
 /// The 0600 atomic rewrite every net uses. `false` on failure: TypeScript's write throws into the net's
 /// catch-all, which answers "uncorrected" and posts nothing.
 fn write_record(path: &Path, record: &Record) -> bool {
-    record
-        .to_json()
-        .is_ok_and(|text| fsx::atomic_write(path, text.as_bytes(), Some(MODE_OWNER_ONLY)).is_ok())
+    super::snapshot::write_record_at(path, record).is_ok()
 }
 
 /// `pidAlive(n)` on a record's JavaScript number.

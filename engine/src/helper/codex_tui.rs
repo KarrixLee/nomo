@@ -115,15 +115,8 @@ pub fn resolve_codex_tui_owner(
 
 /// `locateCodexOwnedTui(sessionId, record)`: direct pid / sentinel ownership, a cached correlation, or the
 /// strict cwd + start-time join; a lone machine-wide TUI or a cwd match alone is NOT enough.
-#[expect(
-    clippy::unused_async,
-    reason = "the shared signature the retire net and the idle reap await; today's process facts are kernel calls"
-)]
-pub async fn locate_codex_owned_tui(
-    env: &HelperEnv,
-    id: &SessionId,
-    record: &Record,
-) -> Option<Pid> {
+/// Synchronous: every process fact is one kernel call (plan 3.8), nothing to await.
+pub fn locate_codex_owned_tui(env: &HelperEnv, id: &SessionId, record: &Record) -> Option<Pid> {
     // First spend the same exact evidence the LAN parity path persists: direct hook/discovery ownership,
     // a cached correlation, or the strict daemon↔provisional cwd/start join.
     let candidates = super::discover::read_all_records(&env.paths.sessions_dir());
