@@ -64,6 +64,9 @@ pub struct BlobFields<'a> {
     pub detail: Option<&'a str>,
     /// Omitted for Claude (absent means Claude to every reader).
     pub agent: Agent,
+    /// An agent literal this build does not know (`unknownAgentAdapter`): sealed verbatim in the `agent`
+    /// slot in place of `agent`'s own key, so a rebuilt blob carries a newer integration's name back out.
+    pub unknown_agent: Option<&'a str>,
     pub turn_started_at: Option<UnixSeconds>,
     pub model: Option<&'a str>,
     /// The real event time in epoch SECONDS; the phone's honest age key, re-sent verbatim by heartbeats.
@@ -101,6 +104,7 @@ impl BlobFields<'_> {
             label,
             detail: None,
             agent,
+            unknown_agent: None,
             turn_started_at: None,
             model: None,
             at: None,
@@ -145,7 +149,7 @@ pub fn build_blob(f: &BlobFields<'_>) -> Result<BlobPlaintext, JsonError> {
     if let Some(detail) = non_empty(f.detail) {
         put("detail", detail.into());
     }
-    if let Some(agent) = f.agent.wire_key() {
+    if let Some(agent) = non_empty(f.unknown_agent).or(f.agent.wire_key()) {
         put("agent", agent.into());
     }
     if let Some(t) = f.turn_started_at {
