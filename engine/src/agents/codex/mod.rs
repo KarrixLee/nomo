@@ -3,6 +3,7 @@
 
 pub mod discover;
 pub mod ghost;
+pub mod live;
 pub mod locate;
 pub mod plan_picker;
 pub mod rollout;
