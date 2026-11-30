@@ -1,7 +1,21 @@
 //! The Claude/Codex status pipeline (`core/hook.ts`). Synchronous: no async runtime on the normal path.
 //!
-//! M2 brings the typed hook input and the op planner with the blob/envelope composition (needed by the
-//! foundation's vectors); the pipeline driver, guards, interrupt and stash arrive in M3.
+//! # The pipeline API (shared with the holds, M4, and the Cursor/Devin/Antigravity hooks, M5)
+//!
+//! A hook entry is, in order (plan 3.5):
+//! 1. [`read_stdin_event`] then [`HookInput::parse`] (bad JSON: exit 0, silent);
+//! 2. [`stands_down`]: another host (Cursor, Devin) runs this Claude-shaped hook;
+//! 3. [`stamp_liveness`] (`last-hook-<agent>`), before the pairing gate;
+//! 4. the pairing gate: [`crate::base::config::load_config`], else [`stash::stash_pending_event`] when a
+//!    pairing is pending (`load_pending_config`);
+//! 5. the agent's guards and plan ([`plan::plan_op`], [`plan::compose_frame`]), then [`seal_frame`]
+//!    (`buildEnvelope`), with `ts` from [`crate::wire::envelope::next_envelope_ts`];
+//! 6. the record write BEFORE anything is sent ([`crate::session::record::track_session_at`]);
+//! 7. [`crate::helper::ownership::ensure_helper`] once, then
+//!    [`crate::outbox::deliver::send_hook_frame`] (outbox, or a direct upload).
+//!
+//! [`run::run_hook`] is the whole Claude/Codex pipeline (`runHook`); the approval hold delegates to it
+//! for its no-hold fire-and-forget path. Every function here is best-effort and never fails loudly.
 
 pub mod guards;
 pub mod interrupt;
@@ -16,12 +30,237 @@ use std::io::Read;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-use crate::base::json::{LenientStr, LenientTrue, from_object_text};
+use crate::agents::Agent;
+use crate::base::fsx;
+use crate::base::json::{JsonError, LenientStr, LenientTrue, Present, from_object_text};
+use crate::base::paths::{EnvLookup, StatePaths, codex_home, process_env};
+use crate::base::procs::{self, Pid};
+use crate::base::seams::Seams;
+use crate::base::trace::TraceFile;
+use crate::crypto::SymmetricKey;
+use crate::wire::envelope::{Op, Prio};
+
+/// Everything a hook run reads from its process, read once at start-up: the state paths, the test
+/// seams, the session trace, the hook's parent (the agent process: `process.ppid`), and the environment
+/// facts the guards read. Built from the real process by [`HookEnv::from_process`]; tests build one with
+/// [`HookEnv::from_env`].
+#[derive(Debug)]
+pub struct HookEnv {
+    pub paths: StatePaths,
+    pub seams: Seams,
+    /// `session-trace.log`, with its rotate-once latch for this process.
+    pub trace: TraceFile,
+    /// The agent process that ran this hook (`process.ppid`: `run.sh` execs the binary in place).
+    pub hook_pid: Pid,
+    /// `$CODEX_HOME` or `~/.codex`.
+    pub codex_home: String,
+    /// `$HOME` (the notify self-repair names `<HOME>/.config/cc-status/hook-shim.sh`).
+    pub home: Option<String>,
+    /// `CURSOR_VERSION` is set (even empty): Cursor runs this hook.
+    pub cursor_version: bool,
+    /// `DEVIN_PROJECT_DIR` is set: Devin may run this hook.
+    pub devin_project_dir: bool,
+    /// `CLAUDE_CODE_ENTRYPOINT` (`claude-desktop` for a desktop-app window).
+    pub claude_entrypoint: Option<String>,
+}
+
+impl HookEnv {
+    /// The real process.
+    pub fn from_process() -> Self {
+        Self::from_env(&process_env, Pid(std::os::unix::process::parent_id()))
+    }
+
+    /// From an environment lookup and a given parent pid.
+    pub fn from_env(env: &impl EnvLookup, hook_pid: Pid) -> Self {
+        let paths = StatePaths::from_env(env);
+        Self {
+            trace: TraceFile::new(paths.session_trace()),
+            paths,
+            seams: Seams::from_env(env),
+            hook_pid,
+            codex_home: codex_home(env),
+            home: env("HOME"),
+            cursor_version: env("CURSOR_VERSION").is_some(),
+            devin_project_dir: env("DEVIN_PROJECT_DIR").is_some(),
+            claude_entrypoint: env("CLAUDE_CODE_ENTRYPOINT"),
+        }
+    }
+
+    /// `pidCommand`: a process's command line, without the suite's `NOMO_TEST_PROC_TAG` prefix.
+    pub fn pid_command(&self, pid: Pid) -> Option<String> {
+        let command = procs::command_line(pid)?;
+        match &self.seams.proc_tag {
+            Some(tag) => match command
+                .strip_prefix(tag.as_str())
+                .and_then(|r| r.strip_prefix(' '))
+            {
+                Some(rest) => Some(rest.to_owned()),
+                None => Some(command),
+            },
+            None => Some(command),
+        }
+        .filter(|c| !c.is_empty())
+    }
+
+    /// `pidAncestors(pid, 12)`.
+    pub fn ancestors(&self, pid: Pid) -> Vec<Pid> {
+        procs::ancestors(pid, procs::ANCESTOR_DEPTH)
+    }
+
+    /// The blob's `machine`: the config's friendly name, else the hostname without a trailing `.local`.
+    pub fn machine(&self, machine_name: Option<&str>) -> String {
+        machine(&self.seams, machine_name)
+    }
+
+    /// The uid the outbox's state-dir owner check compares against: `NOMO_TEST_UID`, else this process's
+    /// real uid (`process.getuid()`).
+    pub fn outbox_uid(&self) -> Option<u32> {
+        self.seams
+            .test_uid
+            .or_else(|| procs::process(Pid::current()).map(|p| p.uid))
+    }
+}
+
+/// The blob's `machine` (`config.machineName ?? hostname().replace(/\.local$/, "")`, `NOMO_TEST_HOSTNAME`
+/// standing in for the hostname): shared by the status pipeline and the approval hold (M4).
+pub fn machine(seams: &Seams, machine_name: Option<&str>) -> String {
+    if let Some(name) = machine_name {
+        return name.to_owned();
+    }
+    let host: std::borrow::Cow<'_, str> = match &seams.hostname {
+        Some(h) => h.as_str().into(),
+        None => hostname::get()
+            .map_or_else(|_| String::new(), |h| h.to_string_lossy().into_owned())
+            .into(),
+    };
+    host.strip_suffix(".local").unwrap_or(&host).to_owned()
+}
+
+/// The stand-down gate (plan 3.5 step 2): Cursor and Devin run Claude-shaped hooks with their own
+/// payloads, and only the CLAUDE entry is imported that way. Checked FIRST, before the liveness stamp.
+/// `raw` is the stdin text, re-read for a `transcript_path` key only when Devin's variable is set.
+pub fn stands_down(env: &HookEnv, agent: Agent, input: &HookInput<'_>, raw: &str) -> bool {
+    if agent != Agent::Claude {
+        return false;
+    }
+    // The two hosts' own predicates (one definition each, shared with their native entries), fed the
+    // variables this run read at start-up.
+    let host_env = |name: &str| match name {
+        "CURSOR_VERSION" if env.cursor_version => Some(String::new()),
+        "DEVIN_PROJECT_DIR" if env.devin_project_dir => Some(String::new()),
+        _ => None,
+    };
+    if crate::agents::cursor::host_invocation(input.cursor_version.0, &host_env) {
+        return true;
+    }
+    env.devin_project_dir && {
+        #[derive(Deserialize)]
+        struct Keys {
+            #[serde(default)]
+            transcript_path: Present,
+        }
+        let mut scratch = None;
+        let has_transcript =
+            from_object_text::<Keys>(raw, &mut scratch).is_some_and(|k| k.transcript_path.0);
+        crate::agents::devin::hook::host_invocation(has_transcript, &host_env)
+    }
+}
+
+/// The hook-liveness stamp `last-hook-<agent>` (epoch ms, umask mode), rewritten on EVERY run of the
+/// resolved agent BEFORE the pairing gate, so `status` can tell "hooks fire" from "the agent drops them"
+/// (Codex #16430/#30835). Best-effort.
+pub fn stamp_liveness(env: &HookEnv, agent: Agent) {
+    let _ = fsx::atomic_write(
+        &env.paths.last_hook(agent),
+        env.seams.clock.now().0.to_string().as_bytes(),
+        None,
+    );
+}
+
+/// One sealed frame (`buildEnvelope`'s result): the composed frame, the sealed blob and the envelope's
+/// exact JSON text.
+#[derive(Debug)]
+pub struct SealedFrame {
+    pub frame: plan::HookFrame,
+    pub sealed: String,
+    pub envelope_json: String,
+}
+
+/// Why a frame could not be sealed.
+#[derive(Debug, thiserror::Error)]
+pub enum SealError {
+    #[error("seal: {0}")]
+    Json(#[from] JsonError),
+    #[error("seal: {0}")]
+    Crypto(#[from] crate::crypto::CryptoError),
+}
+
+impl SealedFrame {
+    /// The hand-over view of this frame.
+    pub fn envelope(&self) -> crate::outbox::deliver::Envelope<'_> {
+        crate::outbox::deliver::Envelope {
+            session_id: self.frame.session.as_str(),
+            op: self.frame.plan.op,
+            prio: self.frame.plan.prio,
+            blob: Some(self.sealed.as_str()),
+            json: self.envelope_json.as_str(),
+        }
+    }
+}
+
+/// `buildEnvelope`: compose the event's frame ([`plan::compose_frame`]), seal its blob under the pairing
+/// key, and write the hook-shaped envelope `{v:2,sessionId,op,prio,ts,startedAt?,attentionKind?,blob}`
+/// with `ts = event.now`. `Ok(None)` when the event sends nothing.
+///
+/// # Errors
+///
+/// Serialisation or sealing failed (the caller swallows it: a hook never fails loudly).
+pub fn seal_frame(
+    event: &plan::HookEvent<'_>,
+    key: &SymmetricKey,
+) -> Result<Option<SealedFrame>, SealError> {
+    let Some(frame) = plan::compose_frame(event)? else {
+        return Ok(None);
+    };
+    let sealed = crate::crypto::blob::seal(key, frame.blob.text.as_bytes())?;
+    let envelope_json = frame
+        .envelope(event.now, event.started_at, &sealed)
+        .to_json()?;
+    Ok(Some(SealedFrame {
+        frame,
+        sealed,
+        envelope_json,
+    }))
+}
+
+/// A blob-less end `{v:2,sessionId,op:"end",prio:0,ts}`: the relay's HARD DELETE (the `/clear` retire, the
+/// companion-broker retire, the provisional reconcile).
+///
+/// # Errors
+///
+/// Only if serialisation fails (it cannot).
+pub fn bare_end_json(
+    session_id: &str,
+    ts: crate::base::clock::UnixMillis,
+) -> Result<String, JsonError> {
+    crate::wire::envelope::Envelope {
+        shape: crate::wire::envelope::Shape::Hook,
+        session_id,
+        op: Op::End,
+        prio: Prio::Normal,
+        ts,
+        started_at: None,
+        attention_kind: None,
+        blob: None,
+        at: None,
+    }
+    .to_json()
+}
 
 /// The agent's hook event on stdin, the fields the engine reads. Every field is lenient (a wrong type
 /// reads as absent, as TypeScript's `typeof` checks do) and borrowed from the stdin buffer; the open
 /// sub-objects (`tool_input`, `background_tasks`) stay raw JSON text until a reader needs them.
-#[derive(Default, Deserialize)]
+#[derive(Default, Clone, Deserialize)]
 pub struct HookInput<'a> {
     #[serde(borrow, default)]
     pub session_id: LenientStr<'a>,
@@ -55,6 +294,12 @@ pub struct HookInput<'a> {
     pub agent_id: LenientStr<'a>,
     #[serde(borrow, default)]
     pub agent_type: LenientStr<'a>,
+    /// Codex stamps the session's model on its per-turn hook payloads.
+    #[serde(borrow, default)]
+    pub model: LenientStr<'a>,
+    /// Cursor's base hook input field: its presence alone says Cursor is running this hook.
+    #[serde(default)]
+    pub cursor_version: Present,
 }
 
 /// The most hook stdin the engine will parse. Real events are kilobytes; a `tool_input` carrying a large

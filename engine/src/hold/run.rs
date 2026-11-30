@@ -30,7 +30,7 @@ use crate::base::clock::{Clock, UnixMillis};
 use crate::base::config::{Config, load_config};
 use crate::base::fsx;
 use crate::base::json::{JsonObject, LenientStr, from_object_text, parse_object, to_js_json};
-use crate::base::jsstr::{js_trim, utf16_len};
+use crate::base::jsstr::utf16_len;
 use crate::base::paths::{StatePaths, codex_home};
 use crate::base::seams::Seams;
 use crate::base::tier::{apply_tier, is_free_mode, tier_signal};
@@ -159,13 +159,27 @@ pub fn run_hold(call: &mut HoldCall<'_>, env: &HoldEnv<'_>) {
         }));
         return;
     };
-    runtime.block_on(async {
+    let step = runtime.block_on(async {
         let signals = Signals::install(&env.paths, env.seams.clock);
-        Hold::new(call, env, &tracer, &signals).run().await;
+        Hold::new(call, env, &tracer, &signals).run().await
     });
     // The loopback ticker and any upload still in flight die with the runtime; a blocking stdin read
     // (never left running on a normal path) must not hold the process open either.
     runtime.shutdown_background();
+    // The delegate is a whole status hook, which may build its own runtime for a direct upload: it runs
+    // off this one. The signal handlers stay installed, so a signal meanwhile is not fatal (TypeScript's
+    // handler also let the delegate finish), though it is no longer traced.
+    if step == Step::Delegate {
+        (call.delegate)();
+    }
+}
+
+/// What remains after the async part of a hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Done,
+    /// Paused approvals or a free pairing: the caller's plain flow runs instead.
+    Delegate,
 }
 
 /// `{event:"exit-event", code}`: the last line of every hook-mode run (TypeScript's `process.on("exit")`).
@@ -333,22 +347,6 @@ fn random_uuid() -> Option<String> {
         h.get(16..20)?,
         h.get(20..)?
     ))
-}
-
-/// `hostname()` (or `NOMO_TEST_HOSTNAME`), for a config without `machineName`.
-/// ponytail: one `/bin/hostname` child on macOS (no safe kernel call in the tree), only on this fallback.
-fn hostname(env: &dyn Fn(&str) -> Option<String>) -> String {
-    if let Some(name) = env("NOMO_TEST_HOSTNAME").filter(|n| !js_trim(n).is_empty()) {
-        return js_trim(&name).to_owned();
-    }
-    if let Ok(name) = std::fs::read_to_string("/proc/sys/kernel/hostname") {
-        return name.trim_end_matches('\n').to_owned();
-    }
-    std::process::Command::new("/bin/hostname")
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .map_or_else(String::new, |s| s.trim_end_matches('\n').to_owned())
 }
 
 /// The byte offset a JSON syntax error was reported at (digits only, never the text around it).
@@ -537,9 +535,13 @@ impl<'h, 'c> Hold<'h, 'c> {
         }
     }
 
-    async fn run(mut self) {
-        if let Err(e) = self.body().await {
-            self.exception(e);
+    async fn run(mut self) -> Step {
+        match self.body().await {
+            Ok(step) => step,
+            Err(e) => {
+                self.exception(e);
+                Step::Done
+            }
         }
     }
 
@@ -555,18 +557,17 @@ impl<'h, 'c> Hold<'h, 'c> {
         clippy::too_many_lines,
         reason = "the gate order is the contract (HD-06..17); one straight sequence, like runPermissionHook, keeps it readable"
     )]
-    async fn body(&mut self) -> Result<(), HoldError> {
+    async fn body(&mut self) -> Result<Step, HoldError> {
         let env = self.env;
         let agent = self.call.agent;
         // Cursor runs the Claude plugin's hooks itself: step aside before stdin is read.
         if agent == Agent::Claude && (env.env)("CURSOR_VERSION").is_some() {
-            return Ok(());
+            return Ok(Step::Done);
         }
         // Paused approvals, or a free pairing: the plain attention flow, never a hold.
         if fsx::flag_exists(&env.paths.no_hold()) || is_free_mode(&env.paths, env.seams.clock.now())
         {
-            (self.call.delegate)();
-            return Ok(());
+            return Ok(Step::Delegate);
         }
         let config = load_config(&env.paths);
         let raw = match std::mem::replace(&mut self.call.stdin, Stdin::Process) {
@@ -580,7 +581,7 @@ impl<'h, 'c> Hold<'h, 'c> {
         }
         let Some(config) = config else {
             self.exit(Exit::reason("unpaired"));
-            return Ok(());
+            return Ok(Step::Done);
         };
         let Some(raw) = raw else {
             // D13: an event past the stdin cap is ignored, like an unreadable one.
@@ -588,7 +589,7 @@ impl<'h, 'c> Hold<'h, 'c> {
                 error: Some("RangeError"),
                 ..Exit::reason("bad-stdin")
             });
-            return Ok(());
+            return Ok(Step::Done);
         };
         let parsed: Value = match serde_json::from_str(&raw) {
             Ok(v) => v,
@@ -602,7 +603,7 @@ impl<'h, 'c> Hold<'h, 'c> {
                         pos: Some(syntax_error_position(&raw, &e)),
                         ..Exit::reason("bad-stdin")
                     });
-                    return Ok(());
+                    return Ok(Step::Done);
                 }
             }
         };
@@ -611,7 +612,7 @@ impl<'h, 'c> Hold<'h, 'c> {
                 return Err(HoldError::AnswerNull); // `null.session_id`: TypeError, an exception exit
             }
             self.exit(Exit::reason("no-session-id"));
-            return Ok(());
+            return Ok(Step::Done);
         };
         let mut scratch = None;
         let input: HookInput<'_> = HookInput::parse(&raw, &mut scratch).unwrap_or_default();
@@ -619,18 +620,18 @@ impl<'h, 'c> Hold<'h, 'c> {
         let fields: PermissionFields<'_> =
             from_object_text(&raw, &mut scratch2).unwrap_or_default();
         if agent == Agent::Claude && fields.cursor_version.is_some() {
-            return Ok(()); // a Cursor payload: Cursor's own prompt
+            return Ok(Step::Done); // a Cursor payload: Cursor's own prompt
         }
         if agent == Agent::Claude
             && (env.env)("DEVIN_PROJECT_DIR").is_some()
             && fields.transcript_path.is_none()
         {
-            return Ok(()); // a Devin payload: Devin's own prompt
+            return Ok(Step::Done); // a Devin payload: Devin's own prompt
         }
         // D14: a session id that is not a safe file name is no session id.
         let Some(session) = input.session_id.non_empty().and_then(SessionId::parse) else {
             self.exit(Exit::reason("no-session-id"));
-            return Ok(());
+            return Ok(Step::Done);
         };
         let tool_name = input.tool_name.get().unwrap_or("");
         let agent_id = input.agent_id.get().unwrap_or("");
@@ -650,7 +651,7 @@ impl<'h, 'c> Hold<'h, 'c> {
                 agent_type: input.agent_type.get(),
                 ..Exit::reason("subagent")
             });
-            return Ok(());
+            return Ok(Step::Done);
         }
         // 2. Hold only for the interactive dialog modes; any other (auto, bypassPermissions, dontAsk, a
         //    future one) falls open. Codex never reports Claude's dialog modes: if it ever does, the exit
@@ -674,7 +675,7 @@ impl<'h, 'c> Hold<'h, 'c> {
                 codex_dialog_mode: codex_dialog_mode.then_some(true),
                 ..Exit::reason("mode")
             });
-            return Ok(());
+            return Ok(Step::Done);
         }
         if question_exempt {
             self.trace(&Trace::ModeGateBypass {
@@ -700,7 +701,7 @@ impl<'h, 'c> Hold<'h, 'c> {
                 );
                 if let Some(reason) = pass_through(policy.as_ref()) {
                     self.exit(Exit::reason(reason.reason()));
-                    return Ok(());
+                    return Ok(Step::Done);
                 }
                 self.trace(&Trace::CodexReviewer {
                     disposition: "hold",
@@ -717,7 +718,7 @@ impl<'h, 'c> Hold<'h, 'c> {
             && prompt_user_rule_matches(command, &env.seams.codex_requirements_path)
         {
             self.exit(Exit::reason("codex-prompt-user"));
-            return Ok(());
+            return Ok(Step::Done);
         }
 
         // ---- the card ------------------------------------------------------------------------------
@@ -740,17 +741,7 @@ impl<'h, 'c> Hold<'h, 'c> {
         let request_id = random_uuid().ok_or(HoldError::Seal)?;
         let now = self.now();
         let record = Record::read(&env.paths.sessions_dir(), &session);
-        let machine: Cow<'_, str> = config.machine_name.as_deref().map_or_else(
-            || {
-                // `.replace(/\.local$/, "")`: exactly that lowercase suffix, once.
-                let mut h = hostname(env.env);
-                if let Some(keep) = h.strip_suffix(".local").map(str::len) {
-                    h.truncate(keep);
-                }
-                Cow::Owned(h)
-            },
-            Cow::Borrowed,
-        );
+        let machine = crate::hook::machine(&env.seams, config.machine_name.as_deref());
         let frame = compose_frame(&HookEvent {
             input: &input,
             agent,
@@ -854,7 +845,7 @@ impl<'h, 'c> Hold<'h, 'c> {
         self.finish_full_text(uploads).await;
         if first.signalled {
             self.exit_on_signal(&g).await;
-            return Ok(());
+            return Ok(Step::Done);
         }
         let mut hold = first.hold;
         let mut reason = first.reason;
@@ -875,7 +866,7 @@ impl<'h, 'c> Hold<'h, 'c> {
                     stalled: (probe.status == 0).then_some(true),
                     ..Exit::reason("post-error")
                 });
-                return Ok(());
+                return Ok(Step::Done);
             }
             self.trace(&Trace::PostTimeoutLanded {
                 status: probe
@@ -899,7 +890,7 @@ impl<'h, 'c> Hold<'h, 'c> {
             };
             if !fresh {
                 self.exit(Exit::reason("hold-false"));
-                return Ok(());
+                return Ok(Step::Done);
             }
             self.trace(&Trace::HoldRetryWait {
                 delay_ms: u64::try_from(waits.hold_retry_delay.as_millis()).unwrap_or(u64::MAX),
@@ -908,7 +899,7 @@ impl<'h, 'c> Hold<'h, 'c> {
             let retry = self.post_decision(&mut g, 2, 1, waits).await;
             if retry.signalled {
                 self.exit_on_signal(&g).await;
-                return Ok(());
+                return Ok(Step::Done);
             }
             if !retry.posted {
                 self.mark_attention_stalled(&g);
@@ -916,7 +907,7 @@ impl<'h, 'c> Hold<'h, 'c> {
                     stalled: Some(true),
                     ..Exit::reason("hold-false")
                 });
-                return Ok(());
+                return Ok(Step::Done);
             }
             self.trace(&Trace::Hold {
                 hold: retry.hold,
@@ -924,7 +915,7 @@ impl<'h, 'c> Hold<'h, 'c> {
             });
             if !retry.hold {
                 self.exit(Exit::reason("hold-false"));
-                return Ok(());
+                return Ok(Step::Done);
             }
         }
 
@@ -967,7 +958,7 @@ impl<'h, 'c> Hold<'h, 'c> {
         }
         // `finally`: retire the marker this process stamped (compare-and-clear), settling the record first.
         self.retire(&fin, &g);
-        Ok(())
+        Ok(Step::Done)
     }
 
     /// The hold's `finally`: retire the marker (compare-and-clear) and settle the record inside it.
