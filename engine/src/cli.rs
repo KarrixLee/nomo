@@ -1,12 +1,13 @@
 //! The entry table. Names are the frozen `dist/<name>.mjs` / `hook-shim.sh` names (plan section 3.1).
 //!
-//! M2: no entry is implemented yet (the hooks arrive in M3), so every entry exits 0 and the stdin entries
-//! drain their input; the panic hook and the `--entries` contract with the behaviour suite are in place.
+//! Every entry exits 0 whatever happens (the hook contract). An entry not implemented yet still drains its
+//! stdin and exits 0; `--entries` names only the implemented ones (the contract with the behaviour suite).
 
 use std::ffi::OsString;
 
 use serde::Serialize;
 
+use crate::agents::Agent;
 use crate::base::paths::{StatePaths, process_env};
 use crate::base::seams::Seams;
 use crate::base::trace::TraceFile;
@@ -28,10 +29,10 @@ const STDIN_ENTRIES: &[&str] = &[
 
 /// Entries this build really implements, one per line on `nomo --entries` (the M2 contract with the
 /// behaviour suite, plan section 6.2: a case runs under `NOMO_ENGINE=rust` only when every entry it uses is
-/// listed here). Add a name only when that entry passes its cases. M2 implements no entry: empty.
-const IMPLEMENTED: &[&str] = &[];
+/// listed here). Add a name only when that entry passes its cases.
+const IMPLEMENTED: &[&str] = &["cc-status", "codex-status", "codex-notify"];
 
-pub fn run(entry: Option<&str>, _args: impl Iterator<Item = OsString>) -> i32 {
+pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
     install_panic_hook(entry.unwrap_or(""));
     match entry {
         Some("--entries") => {
@@ -44,6 +45,24 @@ pub fn run(entry: Option<&str>, _args: impl Iterator<Item = OsString>) -> i32 {
             ));
             0
         }
+        Some("cc-status") => {
+            run_status_hook(Agent::Claude);
+            0
+        }
+        Some("codex-status") => {
+            run_status_hook(Agent::Codex);
+            0
+        }
+        Some("codex-notify") => {
+            // The payload is the LAST argument (Codex appends exactly one JSON argument; `hook-shim.sh`
+            // may put a chained program before it).
+            let payload = args.last().unwrap_or_default();
+            crate::hook::notify::run_notify(
+                &crate::hook::HookEnv::from_process(),
+                &payload.to_string_lossy(),
+            );
+            0
+        }
         Some(name) if STDIN_ENTRIES.contains(&name) => {
             // Errors are swallowed: a hook exits 0 whatever happens (the hook contract).
             let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
@@ -54,6 +73,15 @@ pub fn run(entry: Option<&str>, _args: impl Iterator<Item = OsString>) -> i32 {
         // exit 0. Unknown or missing entry: exit 0 in silence.
         _ => 0,
     }
+}
+
+/// `cc-status` / `codex-status`: read the event from stdin (bounded, plan 5.6 D13) and run the pipeline.
+fn run_status_hook(agent: Agent) {
+    let Some(raw) = crate::hook::read_stdin_event(std::io::stdin().lock()) else {
+        return;
+    };
+    let env = crate::hook::HookEnv::from_process();
+    crate::hook::run::run_hook(&env, agent, &raw, &mut std::io::stdout().lock());
 }
 
 /// The one trace line a panic leaves. Only the entry and the source location: never the panic message,

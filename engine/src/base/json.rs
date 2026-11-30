@@ -528,6 +528,18 @@ impl<'de, K: Kind<'de>> Visitor<'de> for LenientVisitor<K> {
     }
 }
 
+/// Whether a key is PRESENT in an object, whatever its value (`"key" in obj`, including `null`). A field
+/// of this type is `false` when absent (`#[serde(default)]`) and `true` for any value; the value itself is
+/// skipped unparsed.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct KeyPresent(pub bool);
+
+impl<'de> de::Deserialize<'de> for KeyPresent {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        de::IgnoredAny::deserialize(deserializer).map(|_| KeyPresent(true))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -736,3 +748,4 @@ mod cost {
         }
     }
 }
+

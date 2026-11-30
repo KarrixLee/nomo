@@ -7,5 +7,7 @@ __pycache__/
 
 # Rust build output (docs/rust-engine-plan.md)
 engine/target/
+# Written from plugin.json by tools/dev-bin.sh (and by the release tooling, M11).
+engine/VERSION
 # Engine binaries: committed only on release/<ver> by CI (git add -f), never on feature branches.
 plugin/bin/

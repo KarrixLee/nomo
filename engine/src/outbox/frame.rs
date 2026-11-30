@@ -1,1 +1,427 @@
-//! Outbox frame files.
+//! The outbox frame file: its format and names, the atomic 0600 write into `outbox/` (0700), and the judge
+//! a courier applies before sending one (`outbox.ts` `OutboxFrame`, `checkOutboxFrame`, `parseOutboxName`,
+//! `writeOutboxFrame`).
+//!
+//! A frame is `{"v":1,"sessionId","op","prio","pairingId","agent","event","version","writtenAt","body"}`.
+//! `body` is the exact envelope the hook would have uploaded. No secret is stored: the courier reads the
+//! pairing secret from `config.json` when it sends, and `pairingId` keeps a frame sealed under an old
+//! pairing from ever going out under a new one. `event` is for the trace only.
+
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::io;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+
+use crate::base::clock::UnixMillis;
+use crate::base::fsx::{self, MODE_OWNER_ONLY};
+use crate::base::json::{JsonError, from_json_text, from_object_text, to_js_json};
+use crate::base::jsstr::utf16_len;
+use crate::base::paths::StatePaths;
+use crate::base::version::PluginVersion;
+use crate::wire::envelope::{Op, Prio};
+
+/// The frame format this build writes and understands; a courier leaves any other `v` alone.
+pub const OUTBOX_FRAME_VERSION: u8 = 1;
+/// A frame file is never bigger than this (the sealed blob is ≤ 3 KB); nothing past it is read.
+pub const OUTBOX_FRAME_MAX_BYTES: usize = 64 * 1024;
+/// The outbox directory's mode: only this user may list or plant frames.
+pub const OUTBOX_DIR_MODE: u32 = 0o700;
+
+/// One frame as a hook writes it. Field order is the file's key order.
+#[derive(Debug, Serialize)]
+pub struct NewFrame<'a> {
+    pub v: u8,
+    #[serde(rename = "sessionId")]
+    pub session_id: &'a str,
+    #[serde(serialize_with = "ser_op")]
+    pub op: Op,
+    #[serde(serialize_with = "ser_prio")]
+    pub prio: Prio,
+    #[serde(rename = "pairingId")]
+    pub pairing_id: &'a str,
+    /// The wire literal of the agent that sealed the frame.
+    pub agent: &'a str,
+    /// The hook event name, for the trace.
+    pub event: &'a str,
+    /// The sealing hook's version (`x-cc-version` when the courier sends it).
+    pub version: &'a str,
+    #[serde(rename = "writtenAt", serialize_with = "ser_millis")]
+    pub written_at: UnixMillis,
+    /// The envelope's exact JSON text.
+    pub body: &'a RawValue,
+}
+
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde's serialize_with signature")]
+fn ser_op<S: serde::Serializer>(op: &Op, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(op.as_str())
+}
+
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde's serialize_with signature")]
+fn ser_prio<S: serde::Serializer>(prio: &Prio, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_u8(prio.as_u8())
+}
+
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde's serialize_with signature")]
+fn ser_millis<S: serde::Serializer>(ms: &UnixMillis, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_i64(ms.0)
+}
+
+impl NewFrame<'_> {
+    /// `JSON.stringify(frame)`.
+    ///
+    /// # Errors
+    ///
+    /// Only if serialisation fails (it cannot for these fields).
+    pub fn to_json(&self) -> Result<String, JsonError> {
+        to_js_json(self)
+    }
+}
+
+/// Per-process counter for the rare process that writes two frames in one millisecond (the `/clear`
+/// retire plus the new session's own update): uniqueness is a property of the process, like the temp
+/// names in `fsx` (`frameCounter`).
+static FRAME_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// `<writtenAt, 13 digits>-<pid>-<n>.json`.
+fn frame_file_name(written_at: UnixMillis, pid: u32, n: u64) -> String {
+    format!("{:013}-{pid}-{n}.json", written_at.0.max(0))
+}
+
+/// `writeOutboxFrame`: create `outbox/` (0700) if needed and write the frame atomically 0600. Returns the
+/// file name.
+///
+/// # Errors
+///
+/// Any I/O error: the caller then uploads directly.
+pub fn write_outbox_frame(paths: &StatePaths, frame: &NewFrame<'_>) -> io::Result<String> {
+    let dir = paths.outbox_dir();
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(OUTBOX_DIR_MODE)
+        .create(&dir)?;
+    let name = frame_file_name(
+        frame.written_at,
+        std::process::id(),
+        FRAME_COUNTER.fetch_add(1, Ordering::Relaxed),
+    );
+    let text = frame.to_json().map_err(io::Error::other)?;
+    fsx::atomic_write(&dir.join(&name), text.as_bytes(), Some(MODE_OWNER_ONLY))?;
+    Ok(name)
+}
+
+/// What a frame file's name says (`parseOutboxName`): no stat, no read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutboxName {
+    pub written_at: i64,
+    /// `….held.json`: a failed `end` the courier keeps for retry (never counted as "stuck").
+    pub held: bool,
+}
+
+/// `/^(\d{13})-(\d+)-(\d+)(\.held)?\.json$/`.
+pub fn parse_outbox_name(name: &str) -> Option<OutboxName> {
+    let stem = name.strip_suffix(".json")?;
+    let (stem, held) = match stem.strip_suffix(".held") {
+        Some(s) => (s, true),
+        None => (stem, false),
+    };
+    let mut parts = stem.splitn(3, '-');
+    let written = parts.next()?;
+    let pid = parts.next()?;
+    let n = parts.next()?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if written.len() != 13 || !digits(written) || !digits(pid) || !digits(n) {
+        return None;
+    }
+    Some(OutboxName {
+        written_at: written.parse().ok()?,
+        held,
+    })
+}
+
+/// `/^(\d{13})-.*\.tmp$/`: an atomic write's temp file, never read; the courier deletes an old one.
+pub fn parse_outbox_tmp_name(name: &str) -> Option<i64> {
+    let written = name.get(..13)?;
+    if !written.bytes().all(|b| b.is_ascii_digit())
+        || name.get(13..14) != Some("-")
+        || !name.as_bytes().ends_with(b".tmp")
+        || name.len() < 18
+    {
+        return None;
+    }
+    written.parse().ok()
+}
+
+/// The name of a frame once the courier holds it for retry, and its plain name back.
+pub fn held_name(name: &str) -> String {
+    match name.strip_suffix(".json") {
+        Some(stem) => format!("{stem}.held.json"),
+        None => name.to_owned(),
+    }
+}
+
+pub fn plain_name(name: &str) -> String {
+    match name.strip_suffix(".held.json") {
+        Some(stem) => format!("{stem}.json"),
+        None => name.to_owned(),
+    }
+}
+
+/// A frame file's text: never through a link, at most one byte past [`OUTBOX_FRAME_MAX_BYTES`] (so an
+/// oversized file still reads as oversized).
+///
+/// # Errors
+///
+/// The I/O error when the file is gone, a link, or not a regular file.
+pub fn read_outbox_frame_text(path: &Path) -> io::Result<String> {
+    fsx::read_state_prefix(path, OUTBOX_FRAME_MAX_BYTES + 1)
+}
+
+/// A frame this build would send, as read back from a file.
+#[derive(Debug)]
+pub struct OutboxFrame {
+    pub session_id: String,
+    pub op: Op,
+    pub prio: Prio,
+    pub pairing_id: String,
+    pub agent: String,
+    pub event: String,
+    pub version: PluginVersion,
+    pub written_at: f64,
+    /// The envelope's JSON text, sent byte for byte.
+    pub body: Box<RawValue>,
+    /// The envelope's `blob`, the key the delivery bookkeeping binds to.
+    pub blob: Option<String>,
+}
+
+/// The judge's verdict on a frame file's text (`checkOutboxFrame`).
+#[derive(Debug)]
+pub enum FrameCheck {
+    /// A frame this build sends.
+    Send(OutboxFrame),
+    /// It claims this format but is not a valid frame, or is too big: dropped at once, never sent.
+    Malformed,
+    /// Not JSON, or another format version (a newer helper's, a writer caught mid-write): left alone.
+    Unknown,
+}
+
+/// Every key a hook envelope can carry; the courier sends the body as is, so it may carry nothing else.
+const BODY_KEYS: [&str; 8] = [
+    "v",
+    "sessionId",
+    "op",
+    "prio",
+    "ts",
+    "blob",
+    "startedAt",
+    "attentionKind",
+];
+
+fn raw_str(raw: &RawValue) -> Option<String> {
+    let text = raw.get();
+    if !text.starts_with('"') {
+        return None;
+    }
+    let mut scratch = None;
+    from_json_text::<String>(text, &mut scratch)
+}
+
+/// A finite JSON number (a number overflowing a double reads as `Infinity` in JavaScript: not finite).
+fn raw_finite(raw: &RawValue) -> Option<f64> {
+    serde_json::from_str::<f64>(raw.get())
+        .ok()
+        .filter(|n| n.is_finite())
+}
+
+fn raw_prio(raw: &RawValue) -> Option<Prio> {
+    let n = raw_finite(raw)?;
+    if n == 0.0 {
+        Some(Prio::Normal)
+    } else if (n - 1.0).abs() < f64::EPSILON {
+        Some(Prio::High)
+    } else {
+        None
+    }
+}
+
+/// `shortString`: a string of 1 to 64 UTF-16 units.
+fn short_string(raw: &RawValue) -> Option<String> {
+    raw_str(raw).filter(|s| (1..=64).contains(&utf16_len(s)))
+}
+
+/// `checkOutboxFrame`: [`FrameCheck::Send`] with the frame this build would send, [`FrameCheck::Malformed`]
+/// for this format gone wrong, [`FrameCheck::Unknown`] for anything else. A stranger who can write into
+/// the state directory reaches this parser, so every field is checked before anything trusts it.
+pub fn check_outbox_frame(raw: &str) -> FrameCheck {
+    if raw.len() > OUTBOX_FRAME_MAX_BYTES {
+        return FrameCheck::Malformed;
+    }
+    let mut scratch = None;
+    let Some(f) = from_object_text::<RawFrame<'_>>(raw, &mut scratch) else {
+        return FrameCheck::Unknown;
+    };
+    if f.v.and_then(raw_finite) != Some(f64::from(OUTBOX_FRAME_VERSION)) {
+        return FrameCheck::Unknown;
+    }
+    judge(&f).map_or(FrameCheck::Malformed, FrameCheck::Send)
+}
+
+#[derive(Deserialize)]
+/// A frame file's fields, unjudged (absent and `null` read alike: every top-level field is required).
+struct RawFrame<'a> {
+    #[serde(borrow, default)]
+    v: Option<&'a RawValue>,
+    #[serde(rename = "sessionId", borrow, default)]
+    session_id: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    op: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    prio: Option<&'a RawValue>,
+    #[serde(rename = "pairingId", borrow, default)]
+    pairing_id: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    agent: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    event: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    version: Option<&'a RawValue>,
+    #[serde(rename = "writtenAt", borrow, default)]
+    written_at: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    body: Option<&'a RawValue>,
+}
+
+fn judge(f: &RawFrame<'_>) -> Option<OutboxFrame> {
+    let session_id = f.session_id.and_then(raw_str).filter(|s| !s.is_empty())?;
+    let op_text = f.op.and_then(raw_str)?;
+    let op = Op::parse(&op_text)?;
+    let prio = f.prio.and_then(raw_prio)?;
+    let pairing_id = f.pairing_id.and_then(raw_str)?;
+    let written_at = f.written_at.and_then(raw_finite)?;
+    let version = f
+        .version
+        .and_then(raw_str)
+        .and_then(|v| PluginVersion::parse(&v))?;
+    let agent = f.agent.and_then(short_string)?;
+    let event = f.event.and_then(raw_str).filter(|e| utf16_len(e) <= 64)?;
+    let body = f.body?;
+    let mut body_scratch = None;
+    let fields: BTreeMap<Cow<'_, str>, &RawValue> =
+        from_object_text(body.get(), &mut body_scratch)?;
+    let field = |key: &str| fields.get(key).copied();
+    if field("sessionId").and_then(raw_str).as_deref() != Some(session_id.as_str())
+        || field("op").and_then(raw_str).as_deref() != Some(op_text.as_str())
+        || fields.keys().any(|k| !BODY_KEYS.contains(&k.as_ref()))
+        || field("v").and_then(raw_finite).is_none()
+        || field("ts").and_then(raw_finite).is_none()
+    {
+        return None;
+    }
+    if field("prio").is_some_and(|p| raw_prio(p).is_none()) {
+        return None;
+    }
+    let blob = match field("blob") {
+        Some(b) => Some(raw_str(b)?),
+        None => None,
+    };
+    if field("startedAt").is_some_and(|s| raw_finite(s).is_none())
+        || field("attentionKind").is_some_and(|a| short_string(a).is_none())
+    {
+        return None;
+    }
+    Some(OutboxFrame {
+        session_id,
+        op,
+        prio,
+        pairing_id,
+        agent,
+        event,
+        version,
+        written_at,
+        body: body.to_owned(),
+        blob,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BODY: &str = r#"{"v":2,"sessionId":"s1","op":"update","prio":0,"ts":1700000000000,"blob":"QUJD"}"#;
+
+    fn frame_text(body: &str) -> String {
+        let body: &RawValue = serde_json::from_str(body).unwrap();
+        NewFrame {
+            v: OUTBOX_FRAME_VERSION,
+            session_id: "s1",
+            op: Op::Update,
+            prio: Prio::Normal,
+            pairing_id: "0123456789abcdef0123456789abcdef",
+            agent: "claude",
+            event: "PreToolUse",
+            version: "2.5.4",
+            written_at: UnixMillis(1_700_000_000_123),
+            body,
+        }
+        .to_json()
+        .unwrap()
+    }
+
+    #[test]
+    fn a_written_frame_reads_back_and_its_shape_is_frozen() {
+        let text = frame_text(BODY);
+        assert_eq!(
+            text,
+            format!(r#"{{"v":1,"sessionId":"s1","op":"update","prio":0,"pairingId":"0123456789abcdef0123456789abcdef","agent":"claude","event":"PreToolUse","version":"2.5.4","writtenAt":1700000000123,"body":{BODY}}}"#)
+        );
+        let FrameCheck::Send(f) = check_outbox_frame(&text) else {
+            panic!("not sendable: {text}");
+        };
+        assert_eq!((f.session_id.as_str(), f.op, f.blob.as_deref()), ("s1", Op::Update, Some("QUJD")));
+        assert_eq!(f.body.get(), BODY);
+    }
+
+    #[test]
+    fn the_judge_refuses_what_it_should() {
+        let malformed = [
+            BODY.replace(r#""blob":"QUJD""#, r#""blob":null"#),
+            BODY.replace(r#""ts":1700000000000"#, r#""ts":1e400"#),
+            BODY.replace(r#""sessionId":"s1""#, r#""sessionId":"s2""#),
+            BODY.replace(r#""prio":0"#, r#""prio":2"#),
+            BODY.replace(r#""blob":"QUJD""#, r#""x-cc-role":"watchdog""#),
+            BODY.replace(r#""blob":"QUJD""#, r#""attentionKind":"""#),
+        ];
+        for body in &malformed {
+            assert!(matches!(check_outbox_frame(&frame_text(body)), FrameCheck::Malformed), "{body}");
+        }
+        assert!(matches!(check_outbox_frame(&frame_text(BODY).replace(r#""version":"2.5.4""#, r#""version":"2.5 4""#)), FrameCheck::Malformed));
+        assert!(matches!(check_outbox_frame(&frame_text(BODY).replace(r#""v":1"#, r#""v":2"#)), FrameCheck::Unknown));
+        assert!(matches!(check_outbox_frame("not json"), FrameCheck::Unknown));
+        assert!(matches!(check_outbox_frame("[1]"), FrameCheck::Unknown));
+        assert!(matches!(check_outbox_frame(&" ".repeat(OUTBOX_FRAME_MAX_BYTES + 1)), FrameCheck::Malformed));
+        // A blob-less end (the /clear retire) is a valid frame.
+        let end = r#"{"v":2,"sessionId":"s1","op":"update","prio":0,"ts":1}"#;
+        assert!(matches!(check_outbox_frame(&frame_text(end)), FrameCheck::Send(_)));
+    }
+
+    #[test]
+    fn names() {
+        assert_eq!(frame_file_name(UnixMillis(5), 42, 0), "0000000000005-42-0.json");
+        assert_eq!(
+            parse_outbox_name("1700000000123-42-0.json"),
+            Some(OutboxName { written_at: 1_700_000_000_123, held: false })
+        );
+        assert_eq!(parse_outbox_name("1700000000123-42-0.held.json").map(|n| n.held), Some(true));
+        for bad in ["170000000012-42-0.json", "1700000000123-42.json", "1700000000123-4x-0.json", "x.json"] {
+            assert_eq!(parse_outbox_name(bad), None, "{bad}");
+        }
+        assert_eq!(held_name("a.json"), "a.held.json");
+        assert_eq!(plain_name("a.held.json"), "a.json");
+        assert_eq!(parse_outbox_tmp_name("1700000000123-42-0.json.42.0.tmp"), Some(1_700_000_000_123));
+        assert_eq!(parse_outbox_tmp_name("1700000000123.tmp"), None);
+    }
+}

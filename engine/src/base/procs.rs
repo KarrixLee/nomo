@@ -122,6 +122,121 @@ pub fn tty_name(dev: TtyDev) -> Option<String> {
     platform::tty_name(dev)
 }
 
+/// Send SIGTERM to `pid`; true when it was delivered. Used only on the rare eviction of an outranked
+/// helper. ponytail: `/bin/kill` (one fork) instead of `kill(2)`, which needs `unsafe` or a new crate;
+/// add a vetted wrapper if a hot path ever signals.
+pub fn terminate(pid: Pid) -> bool {
+    if pid.0 <= 1 {
+        return false;
+    }
+    ["/bin/kill", "/usr/bin/kill"].iter().any(|kill| {
+        std::process::Command::new(kill)
+            .args(["-TERM", &pid.0.to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    })
+}
+
+/// The redaction mark a redacted command-line token becomes (`REDACTED`).
+pub const REDACTED: &str = "‹…›";
+/// The cap on a redacted command line, UTF-16 units (`REDACTED_COMMAND_MAX_CHARS`).
+pub const REDACTED_COMMAND_MAX_CHARS: usize = 256;
+
+/// Fixed classifier words, never user data (`KEPT_COMMAND_WORDS`: the headless, daemon-ring and fork
+/// flags, and the words the helper's Codex TUI and herdr matchers read off the persisted line).
+fn kept_command_word(word: &str) -> bool {
+    matches!(
+        word,
+        "-p" | "--print"
+            | "--output-format"
+            | "--fork-session"
+            | "--reply-on-resume"
+            | "--resume"
+            | "--bg-spare"
+            | "--bg-pty-host"
+            | "--origin"
+            | "daemon"
+            | "run"
+            | "transient"
+            | "app-server"
+            | "exec"
+            | "server"
+    )
+}
+
+/// Bare (PATH-resolved) executable names the classifiers match (`KEPT_BARE_EXECUTABLES`).
+fn kept_bare_executable(exe: &str) -> bool {
+    matches!(
+        exe,
+        "claude"
+            | "codex"
+            | "node"
+            | "bun"
+            | "herdr"
+            | "cursor-agent"
+            | "agent"
+            | "cursor"
+            | "Cursor"
+            | "devin"
+            | "agy"
+            | "antigravity"
+    )
+}
+
+/// NOM-242 (`redactCommandLine`): the ONE shape a process command line may take on disk (a record's
+/// `origin.ppid_command`, the trace's `create` line). A command line is unsafe to persist: an argument can
+/// be a secret (`--api-key sk-…`), and TypeScript's `ps` printed an empty-argv[0] process's first
+/// ENVIRONMENT variable as an argument. Classifiers keep reading the raw command line in memory.
+///
+/// Kept: the executable when it is an absolute path without `=` (at most 200 UTF-16 units) or a known
+/// agent name, and the fixed classifier words (a kept `--flag=value` as `--flag=‹…›`). Every other token
+/// becomes `‹…›`, a run of them one `‹…›`; capped at 256 UTF-16 units ending in `‹…›`. Idempotent.
+pub fn redact_command_line(command: &str) -> String {
+    use super::jsstr::{is_js_whitespace, utf16_len};
+    let mut tokens = js_trim(command).split(is_js_whitespace).filter(|t| !t.is_empty());
+    let exe = tokens.next().unwrap_or("");
+    let exe_kept = (exe.starts_with('/') && !exe.contains('=') && utf16_len(exe) <= 200)
+        || kept_bare_executable(exe);
+    let first = if exe_kept { exe } else { REDACTED };
+    let redacted_len = utf16_len(REDACTED);
+    let mut out = String::from(first);
+    let mut length = utf16_len(first);
+    let mut last_redacted = !exe_kept;
+    for tok in tokens {
+        // `tok.indexOf("=")` only for a flag, and only `eq > 0` splits it.
+        let eq = if tok.starts_with('-') { tok.find('=') } else { None }.filter(|i| *i > 0);
+        let word = eq.and_then(|i| tok.get(..i)).unwrap_or(tok);
+        let kept = if kept_command_word(word) {
+            if eq.is_some() {
+                format!("{word}={REDACTED}")
+            } else {
+                word.to_owned()
+            }
+        } else {
+            REDACTED.to_owned()
+        };
+        let is_redacted = kept == REDACTED;
+        if is_redacted && last_redacted {
+            continue;
+        }
+        if length + 1 + utf16_len(&kept) > REDACTED_COMMAND_MAX_CHARS - redacted_len - 1 {
+            if !last_redacted {
+                out.push(' ');
+                out.push_str(REDACTED);
+            }
+            break;
+        }
+        out.push(' ');
+        out.push_str(&kept);
+        length += 1 + utf16_len(&kept);
+        last_redacted = is_redacted;
+    }
+    out
+}
+
 /// The default ancestor walk depth (`pidAncestors(pid, 12)`).
 pub const ANCESTOR_DEPTH: usize = 12;
 
@@ -346,5 +461,16 @@ mod tests {
             .map(|p| p.pid.0)
             .collect();
         assert_eq!(scoped, vec![11, 12]);
+    }
+
+    #[test]
+    fn redact_command_line_vectors() {
+        use crate::crypto::vectors::{rows, str_at};
+        for r in rows("redact-command-line.json") {
+            let want = str_at(&r, "/expected");
+            let got = redact_command_line(str_at(&r, "/input/command"));
+            assert_eq!(got, want, "{}", str_at(&r, "/name"));
+            assert_eq!(redact_command_line(&got), got, "idempotent: {}", str_at(&r, "/name"));
+        }
     }
 }

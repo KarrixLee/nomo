@@ -1,1 +1,152 @@
-//! Session-creation guards, in today's order.
+//! What the status pipeline reads before it writes: the tracked sessions the creation guards consult,
+//! the live-hold yield, the provisional rows a Codex hook reconciles, and the `suppress` trace every
+//! silent would-have-created return leaves (`hook.ts` `readTrackedSessions`, `yieldsToLiveHold`,
+//! `sessionHoldIsLive`, `reconcileProvisional`'s scan; `session-state.ts` `stateHoldLive`).
+//!
+//! The guards themselves (which agent runs which, in which order) are in `run.rs`; their predicates are
+//! adapter logic in `agents/`.
+
+use std::path::Path;
+
+use serde::Serialize;
+
+use super::HookInput;
+use super::plan::{has_running_background_agent, is_permission_notification};
+use crate::agents::TrackedSession;
+use crate::agents::codex::discover::Provisional;
+use crate::base::clock::UnixMillis;
+use crate::base::procs::{self, Pid};
+use crate::session::SessionId;
+use crate::session::marker::{parse_hold, read_decision_hold_text};
+use crate::session::record::Record;
+
+/// A hold older than this is inert (`STATE_HOLD_MAX_AGE_MS`).
+pub const HOLD_MAX_AGE_MS: f64 = 600_000.0;
+
+/// Every `sessions/*.json` record with the id its file name gives, best-effort (an unreadable or corrupt
+/// file, or a name that is not a safe session id, is skipped).
+fn records(sessions_dir: &Path) -> impl Iterator<Item = (SessionId, Record)> {
+    std::fs::read_dir(sessions_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let id = SessionId::parse(name.strip_suffix(".json")?)?;
+            let record = Record::read(sessions_dir, &id)?;
+            Some((id, record))
+        })
+}
+
+/// `readTrackedSessions`: the ghost-check projection of every tracked session.
+pub fn read_tracked_sessions(sessions_dir: &Path) -> Vec<TrackedSession> {
+    records(sessions_dir)
+        .map(|(session_id, r)| TrackedSession {
+            pid: r.pid(),
+            provisional: r.provisional(),
+            agent: r.agent_literal().map(str::to_owned),
+            ts: r.ts_number().unwrap_or(0.0),
+            session_id,
+        })
+        .collect()
+}
+
+/// The provisional discovery rows on disk (`provisional === true` with a numeric pid).
+pub fn read_provisionals(sessions_dir: &Path) -> Vec<Provisional> {
+    records(sessions_dir)
+        .filter(|(_, r)| r.provisional())
+        .filter_map(|(session_id, r)| Some(Provisional { pid: r.pid()?, session_id }))
+        .collect()
+}
+
+/// `yieldsToLiveHold`: the MID-TURN events added after the approval hold existed yield to a live hold
+/// instead of writing over its card (the worker clears its decision overlay on any prio-0 frame, and the
+/// answerable card is then gone for good). Turn ends are NOT here: a turn cannot end while its own
+/// permission prompt is genuinely open, so a turn end under a "live" hold means the hold is an orphan.
+pub fn yields_to_live_hold(input: &HookInput<'_>) -> bool {
+    match input.event() {
+        "PostToolUseFailure" | "PreCompact" | "PostCompact" | "Elicitation" | "ElicitationResult" => true,
+        "Stop" => has_running_background_agent(input),
+        "Notification" => !is_permission_notification(input),
+        _ => false,
+    }
+}
+
+/// `sessionHoldIsLive` / `stateHoldLive`: a `.hold` marker with a non-empty blob, a finite `at` no older
+/// than [`HOLD_MAX_AGE_MS`], and a finite pid that is alive. No marker (the common case) is one failed read.
+pub fn session_hold_is_live(sessions_dir: &Path, session_id: &SessionId, now: UnixMillis) -> bool {
+    let Some(text) = read_decision_hold_text(sessions_dir, session_id) else {
+        return false;
+    };
+    let mut scratch = None;
+    let Some(hold) = parse_hold(&text, &mut scratch) else {
+        return false;
+    };
+    #[expect(clippy::cast_precision_loss, reason = "epoch milliseconds are far below 2^53")]
+    let now = now.0 as f64;
+    hold.blob.non_empty().is_some()
+        && hold.at.0.is_some_and(|at| at.is_finite() && now - at <= HOLD_MAX_AGE_MS)
+        && hold
+            .pid
+            .0
+            .filter(|p| p.is_finite())
+            .and_then(Pid::from_f64)
+            .is_some_and(procs::alive)
+}
+
+/// The `suppress` trace line: `{event, sessionId, agent, hook_event_name, source?, guard, reason, …extra}`.
+#[derive(Debug, Serialize)]
+pub struct SuppressTrace<'a> {
+    pub event: &'static str,
+    #[serde(rename = "sessionId")]
+    pub session_id: &'a str,
+    pub agent: &'static str,
+    pub hook_event_name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<&'a str>,
+    pub guard: &'static str,
+    pub reason: &'a str,
+    #[serde(rename = "brokerPid", skip_serializing_if = "Option::is_none")]
+    pub broker_pid: Option<u32>,
+    #[serde(rename = "brokerMatch", skip_serializing_if = "Option::is_none")]
+    pub broker_match: Option<&'static str>,
+    #[serde(rename = "predecessorSessionId", skip_serializing_if = "Option::is_none")]
+    pub predecessor_session_id: Option<&'a str>,
+    #[serde(rename = "effectiveSessionId", skip_serializing_if = "Option::is_none")]
+    pub effective_session_id: Option<&'a str>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::base::fsx::testdir::TestDir;
+
+    #[test]
+    fn hold_liveness() {
+        let dir = TestDir::new("hold");
+        let id = SessionId::parse("s1").unwrap();
+        let now = UnixMillis(10_000_000);
+        assert!(!session_hold_is_live(dir.path(), &id, now));
+        let me = std::process::id();
+        let write = |text: String| std::fs::write(dir.path().join("s1.hold"), text).unwrap();
+        write(format!(r#"{{"blob":"x","at":{},"pid":{me}}}"#, now.0));
+        assert!(session_hold_is_live(dir.path(), &id, now));
+        write(format!(r#"{{"blob":"x","at":{},"pid":{me}}}"#, now.0 - 600_001));
+        assert!(!session_hold_is_live(dir.path(), &id, now), "too old");
+        write(format!(r#"{{"blob":"","at":{},"pid":{me}}}"#, now.0));
+        assert!(!session_hold_is_live(dir.path(), &id, now), "no blob");
+        write(format!(r#"{{"blob":"x","at":{},"pid":999999999}}"#, now.0));
+        assert!(!session_hold_is_live(dir.path(), &id, now), "dead holder");
+    }
+
+    #[test]
+    fn yield_rules() {
+        let yields = |t: &'static str| yields_to_live_hold(&HookInput::parse(t, Box::leak(Box::new(None))).unwrap());
+        assert!(yields(r#"{"hook_event_name":"PreCompact"}"#));
+        assert!(yields(r#"{"hook_event_name":"Notification","notification_type":"agent_needs_input"}"#));
+        assert!(!yields(r#"{"hook_event_name":"Notification","notification_type":"permission_prompt"}"#));
+        assert!(!yields(r#"{"hook_event_name":"Stop"}"#));
+        assert!(yields(r#"{"hook_event_name":"Stop","background_tasks":[{"type":"subagent","status":"pending"}]}"#));
+        assert!(!yields(r#"{"hook_event_name":"StopFailure"}"#));
+    }
+}

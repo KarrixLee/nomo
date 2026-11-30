@@ -70,6 +70,12 @@ tokio = { version = "1", default-features = false, features = ["rt", "time"] }
 # (owner decision, NOM-227). Already in the tree under tokio and libproc; no new crate.
 libc = { version = "0.2", default-features = false }
 
+# `os.hostname()` for the blob's `machine` when the config carries no `machineName` (every re-paired
+# computer: re-pair drops it), on every hook. `gethostname(2)` needs `unsafe` and the engine allows none
+# outside base/procs/macos_argv.rs; this 100-line crate (djc, MIT) wraps exactly that call, and its only
+# dependencies, `libc` and `cfg-if`, are already in the tree. A fork of `hostname` would cost ~1 ms a hook.
+hostname = { version = "=0.4.2", default-features = false }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # Kernel process facts on macOS without `ps`/`lsof` (plan 3.8): the process list, `sysctl(KERN_PROC_PID)`
 # (parent, controlling tty, start time; readable for every user's process, like `ps`), the working
