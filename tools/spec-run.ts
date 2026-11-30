@@ -100,6 +100,9 @@ for (const o of outcomes) {
   const ok = o.code === 0 && o.failures === 0;
   bad ||= !ok;
   console.log(`  ${stress ? "copy" : "group"} ${o.i + 1}: ${groups[o.i]!.length} files, ${o.tests} tests, ${o.skipped} skipped, ${o.failures} failed, exit ${o.code}, ${o.s.toFixed(1)} s${ok ? "" : `  → ${o.log}`}`);
+  // bun's own summary lines for the group, as printed at the end of its log.
+  const summary = readFileSync(o.log, "utf8").split("\n").filter((l) => /^ \d+ (pass|fail|skip|todo)$|^Ran \d+ tests? across/.test(l)).map((l) => l.trim());
+  if (summary.length) console.log(`      bun: ${summary.join(" · ")}`);
   for (const name of o.failed) console.log(`      (fail) ${name.replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")}`);
 }
 console.log(`spec-run: ${bad ? "FAILED" : "passed"} in ${wall.toFixed(1)} s wall (NOMO_ENGINE=${process.env.NOMO_ENGINE ?? "ts"})`);
