@@ -2,11 +2,13 @@
 # sign-macos.sh — build, lipo, sign (Developer ID, hardened runtime) and notarise the macOS engine
 # (docs/rust-engine-plan.md section 4.5). Writes plugin/bin/nomo-darwin and prints its SHA-256.
 #
-# NOT YET RUN: it needs the owner's Developer ID. Fill the placeholders below (as environment
-# variables; CI reads them from secrets), then:
+# The signing steps need the owner's Developer ID (not provided yet). Fill the placeholders below (as
+# environment variables; CI reads them from secrets), then:
 #
 #   tools/sign-macos.sh                # build both architectures, sign, notarise
 #   tools/sign-macos.sh --no-notarize  # sign only (a local check of the identity)
+#   tools/sign-macos.sh --unsigned     # everything up to the signature: build, lipo, path check, install
+#                                      # (the dry run; the file it writes must never be committed)
 #
 # WHAT THE OWNER MUST PROVIDE (once):
 #   1. A "Developer ID Application" certificate (developer.apple.com > Certificates > +), exported from
@@ -39,7 +41,11 @@ BUNDLE_ID="gg.nomo.engine"
 # ────────────────────────────────────────────────────────────────────────────────────────────────────
 
 NOTARIZE=1
-[ "${1:-}" = "--no-notarize" ] && NOTARIZE=0
+SIGN=1
+case "${1:-}" in
+  --no-notarize) NOTARIZE=0 ;;
+  --unsigned) NOTARIZE=0; SIGN=0 ;;
+esac
 
 CARGO="$(command -v cargo || echo "$HOME/.cargo/bin/cargo")"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -49,7 +55,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"; [ -n "${KEYCHAIN:-}" ] && security delete-keychain "$KEYCHAIN" 2>/dev/null || true' EXIT
 
 placeholder() { case "$1" in *'<'*'>'*) return 0 ;; *) return 1 ;; esac; }
-placeholder "$SIGN_IDENTITY" && { echo "Set NOMO_SIGN_IDENTITY (see the header)." >&2; exit 2; }
+[ "$SIGN" = 1 ] && placeholder "$SIGN_IDENTITY" && { echo "Set NOMO_SIGN_IDENTITY (see the header)." >&2; exit 2; }
 if [ "$NOTARIZE" = 1 ]; then
   for v in "$NOTARY_KEY_PATH" "$NOTARY_KEY_ID" "$NOTARY_ISSUER_ID"; do
     placeholder "$v" && { echo "Set NOTARY_KEY_PATH, NOTARY_KEY_ID and NOTARY_ISSUER_ID (see the header)." >&2; exit 2; }
@@ -70,15 +76,18 @@ if [ -n "$CERT_P12_PATH" ]; then
   security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
 fi
 
-# 1. Build both architectures and join them.
+# 1. Build both architectures (through build-release.sh: builder paths remapped, run from engine/ so its
+#    .cargo/config.toml applies, engine/VERSION stamped) and join them.
 for t in aarch64-apple-darwin x86_64-apple-darwin; do
-  (cd "$ENGINE" && "$CARGO" build --release --locked --target "$t")
+  PATH="${CARGO%/*}:$PATH" "$ENGINE/build-release.sh" --locked --target "$t"
 done
 lipo -create -output "$WORK/nomo-darwin" \
   "$ENGINE/target/aarch64-apple-darwin/release/nomo" \
   "$ENGINE/target/x86_64-apple-darwin/release/nomo"
 [ "$(lipo -archs "$WORK/nomo-darwin")" = "x86_64 arm64" ] || { echo "universal file is missing an architecture" >&2; exit 1; }
+"$REPO/tools/check-release-binary.sh" "$WORK/nomo-darwin"
 
+if [ "$SIGN" = 1 ]; then
 # 2. Sign: hardened runtime, secure timestamp, stable identifier. No entitlements are needed (no JIT,
 #    no unsigned executable memory).
 codesign --force --sign "$SIGN_IDENTITY" --identifier "$BUNDLE_ID" --options runtime --timestamp "$WORK/nomo-darwin"
@@ -100,10 +109,11 @@ if [ "$NOTARIZE" = 1 ]; then
   # 5. A bare Mach-O cannot be stapled: nothing to do. Gatekeeper's online check now passes.
   spctl --assess --type execute --verbose=2 "$WORK/nomo-darwin" || true  # informational: spctl judges apps, not bare tools
 fi
+fi
 
 # 6. Install. cp keeps the bytes; never touch the file after this.
 mkdir -p "${OUT%/*}"
 cp "$WORK/nomo-darwin" "$OUT"
 chmod +x "$OUT"
-codesign --verify --strict "$OUT"
+[ "$SIGN" = 1 ] && codesign --verify --strict "$OUT"
 shasum -a 256 "$OUT"
