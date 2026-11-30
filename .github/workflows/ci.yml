@@ -51,6 +51,13 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup show active-toolchain # installs the toolchain rust-toolchain.toml pins
+      # tests/cross_engine.rs runs the TypeScript half (spec/m2-cross-engine.ts) under Bun: the same pinned
+      # action and version as the linux-launch job.
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+        working-directory: .
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
