@@ -43,8 +43,33 @@ const IMPLEMENTED: &[&str] = &[
     "antigravity-approve",
 ];
 
+/// Every entry name (plan section 3.1): a start of any of them keeps the hook shim current, as a start
+/// through `run.sh` did (plan 4.1). `--entries`, `--version` and unknown names do not.
+const ENTRIES: &[&str] = &[
+    "cc-status",
+    "cc-permission",
+    "codex-status",
+    "codex-permission",
+    "codex-notify",
+    "cursor-status",
+    "antigravity-status",
+    "antigravity-approve",
+    "devin-status",
+    "devin-approve",
+    "cc-watchdog",
+    "pair",
+    "unpair",
+    "reset",
+    "status-cmd",
+    "opencode-update",
+    "opencode-bridge",
+];
+
 pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
     install_panic_hook(entry.unwrap_or(""));
+    if entry.is_some_and(|e| ENTRIES.contains(&e)) {
+        crate::hook::shim_upkeep::keep_shim_current(&process_env);
+    }
     match entry {
         Some("cc-permission") => permission_entry(Agent::Claude, args),
         Some("codex-permission") => permission_entry(Agent::Codex, args),
