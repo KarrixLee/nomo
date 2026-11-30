@@ -476,7 +476,10 @@ async fn keep(
         }
         resent = matches!(update, Fix::Corrected | Fix::Pending);
     }
-    let greet = pairing_is_new || cx.services.lan_hint_due(lan_keyed.then_some(cx.config));
+    // D38: the greet stands down while the courier still owns this session (a greet that beats the
+    // courier's frame makes the relay drop that frame as stale); it is retried at the next sweep.
+    let greet = (pairing_is_new || cx.services.lan_hint_due(lan_keyed.then_some(cx.config)))
+        && !nets::heartbeat::greet_stands_down(cx, id);
     let kind = nets::heartbeat::heartbeat_kind_with(
         record,
         now,

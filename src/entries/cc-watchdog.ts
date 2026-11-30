@@ -64,6 +64,7 @@ import { rememberBounded } from "../core/bounded-set";
 import { startActivityLoop } from "../core/activity";
 import { startPresenceLoop } from "../core/presence";
 import { createCourier } from "../core/courier";
+import { sessionFrameFiles } from "../core/outbox";
 import type { Courier } from "../core/courier";
 
 // The transcript-tail interrupt PARSERS live in the agent adapters now (the two detections are
@@ -2975,6 +2976,17 @@ export function courierOwns(sessionId: string): boolean {
   return activeCourier?.owns(sessionId) ?? false;
 }
 
+/** D38 (2.5.5 Rust line, architect-approved, owner reviews): does the one-time greet beat stand down for
+ *  this session? Yes while the courier still OWNS it: the live courier has a frame of it waiting or on its
+ *  way, or another courier held its lock at the last scan (`courierOwns`), OR `outbox/` holds a frame file
+ *  (plain or held) of it right now (`sessionFrameFiles`) — a hook may have queued one after the courier's
+ *  pre-sweep scan. The greet re-sends the record's blob with a NEWER ts, so beating that frame makes the
+ *  relay drop the hook's own frame as stale. Standing down only delays the greet: it is claimed on
+ *  delivery, so the next sweep (once the frame is delivered) sends it. */
+export async function greetStandsDown(sessionId: string): Promise<boolean> {
+  return courierOwns(sessionId) || (await sessionFrameFiles(sessionId)).length > 0;
+}
+
 /** The longest an exit waits for the courier's last stats line before it goes anyway. */
 export const COURIER_STOP_CAP_MS = 1000;
 
@@ -4048,7 +4060,9 @@ async function sweep(config: Config | null, deps: SweepDeps = {}): Promise<Sweep
           if (pendingUpdate === "corrected") delivered = true;
           resent = pendingUpdate === "corrected" || pendingUpdate === "pending";
         }
-        const greet = pairingIsNew || lanHintPublisher.due(lanConfig);
+        // D38: the greet stands down while the courier still owns this session (see greetStandsDown): a
+        // greet that beats the courier's frame makes the relay drop that frame as stale. Retried next sweep.
+        const greet = (pairingIsNew || lanHintPublisher.due(lanConfig)) && !(await greetStandsDown(sessionId));
         const beatKind = heartbeatKind(record, now, heartbeatAt.get(sessionId), waitingBeatAt, netOwned || resent, greet);
         // The staleness beat is the ONLY thing keeping a hook-quiet session's stale-date armed, so it gets
         // the long budget (the default 2 s loses to a relay that answers in 2–3 s) and, in exchange,
