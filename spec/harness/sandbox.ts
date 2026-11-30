@@ -192,6 +192,9 @@ export class Sandbox {
       NOMO_NO_OPEN: "1",
       CLAUDE_CODE_ENTRYPOINT: "cli",
       NOMO_TEST_PROC_TAG: this.procTag,
+      // Which engine run.sh starts until the M13 switch-over (plan 4.1, its TRANSITION block): ts runs the
+      // bundle in dist/ even when a developer's plugin/bin holds a binary; rust never falls back to it.
+      NOMO_ENGINE: ENGINE,
       ...(opts.helper ? {} : { NOMO_SKIP_WATCHDOG: "1" }),
       ...opts.env,
     };
@@ -513,12 +516,22 @@ export class Sandbox {
     return helpersOf([this.root]).map(({ pid, args }) => ({ pid, args }));
   }
 
-  /** A copy of the plugin (scripts, dist, manifests, bin) at <root>/plugins/<host>/nomo/<version>/ for launch cases. */
+  /** A copy of the plugin at <root>/plugins/<host>/nomo/<version>/ for launch cases, shaped like the tree
+   *  the selected engine ships (plan 4.1): under ts, scripts + the TypeScript dist and NO bin/ (a feature
+   *  branch's tree, so a developer's built binary never answers a ts case); under rust, scripts + bin/ +
+   *  the forwarding dist/<entry>.mjs files `bun build.ts --forwarding` writes (what M13 commits). */
   pluginCopy(version = PLUGIN_VERSION, host = "cache"): string {
     const dest = join(this.root, "plugins", host, "nomo", version);
     mkdirSync(dirname(dest), { recursive: true });
     const r = spawnSync("/bin/cp", ["-R", PLUGIN, dest]);
     if (r.status !== 0) throw new Error(`pluginCopy: cp failed: ${r.stderr}`);
+    if (ENGINE === "ts") {
+      rmSync(join(dest, "bin"), { recursive: true, force: true });
+    } else {
+      for (const f of readdirSync(join(dest, "dist"))) if (f.endsWith(".mjs")) rmSync(join(dest, "dist", f));
+      const fw = spawnSync(process.execPath, [join(REPO, "build.ts"), "--forwarding", join(dest, "dist")], { encoding: "utf8" });
+      if (fw.status !== 0) throw new Error(`pluginCopy: forwarding files: ${fw.stderr}`);
+    }
     return dest;
   }
 
