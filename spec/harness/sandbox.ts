@@ -15,6 +15,14 @@ import { helpersOf, killHelpersOf, registerSandbox } from "./helpers";
 import { FakeRelay } from "./relay";
 import { Spawner } from "./spawner";
 
+/** The fake Codex app-server's script (spec/harness/fake-codex.ts). */
+export interface CodexScript {
+  connections?: string[];
+  loaded?: string[][];
+  errors?: Record<string, { code: number; message: string }>;
+  delays?: Record<string, number>;
+}
+
 export type Env = Record<string, string | undefined>;
 
 /** The fixed test pairing. Key and id are the `lan` vector's (spec/fixtures/cc-e2e-test-vectors.json), so
@@ -426,10 +434,11 @@ export class Sandbox {
 
   /** A stand-in Codex app-server (fake-codex.ts): its daemon listening on $CODEX_HOME's control socket and
    *  a fake `codex` whose `app-server proxy` speaks the websocket JSON-RPC on stdio. `script`:
-   *  `{connections?: ("ok"|"bad-accept"|"exit")[], loaded?: string[][]}` (see fake-codex.ts). Returns the
+   *  `{connections?: ("ok"|"bad-accept"|"exit")[], loaded?: string[][], errors?: {[method]: {code, message}},
+   *  delays?: {[method]: ms}}` (see fake-codex.ts; re-read per request, so `setScript` changes it mid-connection). Returns the
    *  log of what the helper did to it, the JSON-RPC messages it received, `send(msg)` (to every connected
    *  proxy; `{$raw: b64}` raw bytes, `{$endStdout: true}` closes the proxy's stdout) and `stop()`. */
-  async codexAppServer(script: { connections?: string[]; loaded?: string[][] } = {}) {
+  async codexAppServer(script: CodexScript = {}) {
     const dir = join(this.root, "fake-codex");
     const fake = join(import.meta.dir, "fake-codex.ts");
     const sock = join(this.codexHome, "app-server-control", "app-server-control.sock");
@@ -453,6 +462,8 @@ export class Sandbox {
       },
       waitFor: (what: string, pred: (msg: any) => boolean): Promise<any> =>
         this.waitFor(() => received().find(pred), { what: `the app-server to receive ${what}`, timeoutMs: 15_000 }),
+      /** Replace script.json (atomically); connected proxies read it on their next request. */
+      setScript: (next: CodexScript): void => { renameSync(this.write(join(dir, "script.json.tmp"), next), join(dir, "script.json")); },
       /** Stop the daemon: its socket goes away (connected proxies stay until you `send({$endStdout: true})`). */
       stop: async (): Promise<void> => { daemon.kill("SIGTERM"); await daemon.done; },
     };
