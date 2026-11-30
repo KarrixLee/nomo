@@ -2,9 +2,9 @@
 // old holders still name, the installed rev-4 shim, and the helper's build stamp.
 import { expect } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { ENGINE, PLUGIN, PLUGIN_VERSION, REPO, rustBinary, type Sandbox, spec } from "../../harness";
+import { PLUGIN, PLUGIN_VERSION, REPO, rebuildPluginCopy, rustBinary, type Sandbox, spec } from "../../harness";
 
 const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
 const toolUse = (id: string) => ({ session_id: id, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" }, cwd: "/tmp/p", transcript_path: "" });
@@ -49,9 +49,9 @@ spec("BS-NEW-07", "an installed rev-4 shim with a stale stamp finds the new plug
   expect(await sb.phone.open(done.json.blob)).toMatchObject({ status: "done", agent: "codex" });
 });
 
-spec("BS-NEW-08", "the helper's build stamp: an identical copy leaves it running, a rebuild replaces it once", { helper: true, env: quiet }, async (sb) => {
+spec("BS-NEW-08", "the helper's build stamp: an identical copy leaves it running, a rebuild replaces it once", { helper: true, env: quiet, timeoutMs: 600_000 }, async (sb) => {
   const [a, b, c] = ["a", "b", "c"].map((host) => sb.pluginCopy(PLUGIN_VERSION, host));
-  rebuild(c!);
+  rebuildPluginCopy(c!); // same version, another helper build stamp (spec/harness/rebuild.ts)
   const helper = await sb.helper.start({ pluginRoot: a });
   const first = pidfile(sb);
   expect(first).toMatchObject({ pid: helper.pid, version: PLUGIN_VERSION, build: expect.any(String) });
@@ -96,15 +96,6 @@ spec("BS-NEW-15", "the status hook's outbox path opens no socket: it queues the 
   const post = await sb.waitFor(() => sb.relay.find("POST /v1/cc/event").slice(before).find((q) => q.json.sessionId === "s1" && q.headers["x-cc-role"] === undefined), { what: "the courier's POST of s1" });
   expect(post.text).toBe(JSON.stringify(frame.body));
 });
-
-/** Make the plugin copy at `root` a different build of the same version. TypeScript stamps the helper
- *  bundle's bytes (shared.ts:1920); the Rust stamp is baked in at compile time (plan §4.6), so a Rust
- *  run needs a second binary built with another stamp. Deferred to M2, where the stamp's source is fixed:
- *  the harness then gets a way to build or patch that second binary. */
-function rebuild(root: string): void {
-  if (ENGINE === "rust") throw new Error("BS-NEW-08 under rust needs a second binary with another build stamp (deferred to M2, see rebuild())");
-  appendFileSync(join(root, "dist/cc-watchdog.mjs"), "\n// another build of the same version\n");
-}
 
 // ── Rust-only rows (planned differences): skipped under ts ───────────────────────────────────────
 
