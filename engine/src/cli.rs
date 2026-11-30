@@ -41,7 +41,6 @@ const IMPLEMENTED: &[&str] = &[
     "antigravity-status",
     "devin-approve",
     "antigravity-approve",
-    "cc-watchdog",
 ];
 
 pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
