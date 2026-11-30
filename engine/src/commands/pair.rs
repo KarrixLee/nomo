@@ -185,63 +185,23 @@ fn mint() -> Result<Minted, crypto::CryptoError> {
 /// `pairStart`: register the pairing, persist the PENDING config, open the page (or print the code under
 /// `--show-code`) and return. Exit code: 0 = success, wait next.
 async fn pair_start(env: &PairEnv, client: &RelayClient, show_code: bool) -> i32 {
-    let html = env.paths.pair_html();
     // A leftover page embedding an old (now revoked) QR secret or code must never be reused.
-    fsx::remove_if_present(&html);
+    fsx::remove_if_present(&env.paths.pair_html());
     let Ok(m) = mint() else {
         return fail("could not read the system's random source");
     };
-    let pc_eph_pub = b64::encode_url(&m.eph.public_sec1);
-
     // POST /pair/start BEFORE revoking any existing pairing: a failed start must not nuke a healthy
     // pairing (the old revoke-then-start bug left the user unpaired on a transient failure).
-    let Ok(body) = to_js_json(&StartBody {
-        pairing_id: &m.pairing_id,
-        pc_auth_hash: &kdf::sha256_hex(&m.pc_secret),
-        pc_eph_pub: &pc_eph_pub,
-    }) else {
-        return fail("could not encode the pairing request");
+    let reply = match register(env, client, &m).await {
+        Ok(reply) => reply,
+        Err(code) => return code,
     };
-    let start = Request {
-        method: Method::Post,
-        url: format!("{}/v1/cc/pair/start", env.worker_url),
-        headers: vec![(
-            "content-type",
-            HeaderValue::Plain("application/json".to_owned()),
-        )],
-        body: Some(bytes::Bytes::from(body)),
-        timeout: FETCH_TIMEOUT,
-    };
-    let Ok(response) = client.send(&start).await else {
-        print(&format!(
-            "Could not reach the worker at {} — check your network and try again.",
-            env.worker_url
-        ));
-        return 1;
-    };
-    match response.status {
-        429 => {
-            print("Too many pairing attempts from this network — wait an hour and try again.");
-            return 1;
-        }
-        409 => {
-            print("Pairing id collision with an existing pairing — just run pair again.");
-            return 1;
-        }
-        200..=299 => {}
-        status => {
-            print(&format!(
-                "The worker rejected the pairing request (HTTP {status}) — try again."
-            ));
-            return 1;
-        }
-    }
 
     // A pairing-v2 worker assigns a numeric `channel` (>= 1), the routing prefix of the typeable code. An
     // old worker (absent, not a number, no JSON body) gets the QR alone and a config with no codeIkm. The
     // code STRING is shown on the page only; codeIkm is persisted so `wait` / the helper can complete a
     // code claim without redoing the 600k-round PBKDF2.
-    let code = match start_channel(&response.body_text()) {
+    let code = match start_channel(&reply) {
         Some(channel) => {
             let mut random2 = crypto::random_bytes::<2>;
             let Ok(words) = random_code_words(&mut random2) else {
@@ -263,11 +223,79 @@ async fn pair_start(env: &PairEnv, client: &RelayClient, show_code: bool) -> i32
 
     // Persisted BEFORE the page opens, so `wait` or the helper can finish even if this process is killed
     // the instant after. Owner-only: it is key material.
+    if let Err(what) = write_pending(env, &m, code.as_ref().map(|(_, ikm)| ikm)) {
+        return fail(what);
+    }
+    // The helper completes a claimed-but-pending config if `wait` never runs (Ctrl-C, closed terminal).
+    ensure_helper(&env.paths.watchdog_pid(), env.seams.skip_helper);
+
+    let code = code.as_ref().map(|(c, _)| c.as_str());
+    // `--show-code` skips the browser only when there IS a code to read instead (an old worker has none,
+    // and then the QR is the only way in).
+    if let (true, Some(code)) = (show_code, code) {
+        print(&format!("One-time code: {code} · expires in 10 min"));
+        print(
+            "No browser page was opened (--show-code). Enter the code in the Nomo app: Sessions → \"Pair a Computer\" → \"Enter code\".",
+        );
+        return 0;
+    }
+    show_page(env, &m, code)
+}
+
+/// The `/pair/start` POST: the reply body on a 2xx; otherwise the one error line is printed and the exit
+/// code returned. Nothing is written on any failure.
+async fn register(env: &PairEnv, client: &RelayClient, m: &Minted) -> Result<String, i32> {
+    let body = to_js_json(&StartBody {
+        pairing_id: &m.pairing_id,
+        pc_auth_hash: &kdf::sha256_hex(&m.pc_secret),
+        pc_eph_pub: &b64::encode_url(&m.eph.public_sec1),
+    })
+    .map_err(|_| fail("could not encode the pairing request"))?;
+    let start = Request {
+        method: Method::Post,
+        url: format!("{}/v1/cc/pair/start", env.worker_url),
+        headers: vec![(
+            "content-type",
+            HeaderValue::Plain("application/json".to_owned()),
+        )],
+        body: Some(bytes::Bytes::from(body)),
+        timeout: FETCH_TIMEOUT,
+    };
+    let Ok(response) = client.send(&start).await else {
+        print(&format!(
+            "Could not reach the worker at {} — check your network and try again.",
+            env.worker_url
+        ));
+        return Err(1);
+    };
+    match response.status {
+        200..=299 => Ok(response.body_text().into_owned()),
+        429 => {
+            print("Too many pairing attempts from this network — wait an hour and try again.");
+            Err(1)
+        }
+        409 => {
+            print("Pairing id collision with an existing pairing — just run pair again.");
+            Err(1)
+        }
+        status => {
+            print(&format!(
+                "The worker rejected the pairing request (HTTP {status}) — try again."
+            ));
+            Err(1)
+        }
+    }
+}
+
+/// Write the PENDING `config.json` (0600, atomic). `Err` names what failed.
+fn write_pending(
+    env: &PairEnv,
+    m: &Minted,
+    code_ikm: Option<&crypto::SymmetricKey>,
+) -> Result<(), &'static str> {
     let qr_b64 = Zeroizing::new(b64::encode_url(m.qr_secret.as_ref()));
     let priv_b64 = Zeroizing::new(b64::encode_url(&m.eph.private_pkcs8));
-    let ikm_b64 = code
-        .as_ref()
-        .map(|(_, ikm)| Zeroizing::new(b64::encode_url(ikm.expose())));
+    let ikm_b64 = code_ikm.map(|ikm| Zeroizing::new(b64::encode_url(ikm.expose())));
     let pending = PendingOut {
         url: &env.worker_url,
         pairing_id: &m.pairing_id,
@@ -278,28 +306,20 @@ async fn pair_start(env: &PairEnv, client: &RelayClient, show_code: bool) -> i32
         // Bounds the helper's self-heal to the QR's 10-minute lifetime.
         created_at: env.now_ms(),
     };
-    let Ok(text) = to_js_json(&pending).map(Zeroizing::new) else {
-        return fail("could not encode the pending config");
-    };
-    if fsx::atomic_write(&env.paths.config(), text.as_bytes(), Some(MODE_OWNER_ONLY)).is_err() {
-        return fail("could not write config.json");
-    }
+    let text = to_js_json(&pending)
+        .map(Zeroizing::new)
+        .map_err(|_| "could not encode the pending config")?;
+    fsx::atomic_write(&env.paths.config(), text.as_bytes(), Some(MODE_OWNER_ONLY))
+        .map_err(|_| "could not write config.json")
+}
 
-    // The helper completes a claimed-but-pending config if `wait` never runs (Ctrl-C, closed terminal).
-    ensure_helper(&env.paths.watchdog_pid(), env.seams.skip_helper);
-
-    // `--show-code` skips the browser only when there IS a code to read instead (an old worker has none,
-    // and then the QR is the only way in).
-    if let (true, Some((code, _))) = (show_code, &code) {
-        print(&format!("One-time code: {code} · expires in 10 min"));
-        print(
-            "No browser page was opened (--show-code). Enter the code in the Nomo app: Sessions → \"Pair a Computer\" → \"Enter code\".",
-        );
-        return 0;
-    }
-
-    // SECURITY (E2E, blind worker): the QR carries qrSecret and the page the code, the HKDF inputs the
-    // worker must never see. Both live ONLY on this 0600 page, deleted the moment pairing completes.
+/// Write the 0600 pairing page, open it, and print the three (or two) lines.
+///
+/// SECURITY (E2E, blind worker): the QR carries qrSecret and the page the code, the HKDF inputs the worker
+/// must never see. Both live ONLY on this page, deleted the moment pairing completes; nothing secret (no
+/// QR art, no `nomo://pair` URL, no code words) is ever printed.
+fn show_page(env: &PairEnv, m: &Minted, code: Option<&str>) -> i32 {
+    let html = env.paths.pair_html();
     let url = build_pair_url(
         &env.worker_url,
         &m.pairing_id,
@@ -312,7 +332,7 @@ async fn pair_start(env: &PairEnv, client: &RelayClient, show_code: bool) -> i32
     };
     let page = render_pair_page(&PairPage {
         svg: &svg,
-        code: code.as_ref().map(|(c, _)| c.as_str()),
+        code,
         expires_at: env.now_ms() + MAX_WAIT_MS,
         // The page polls the worker itself and flips to "Paired ✓" / "expired". pcSecret already lives in
         // config.json (same folder, same 0600), and the page is deleted on completion.
@@ -336,6 +356,7 @@ async fn pair_start(env: &PairEnv, client: &RelayClient, show_code: bool) -> i32
     print(
         "This expires in 10 minutes. Keep this session open — the next step waits for your phone.",
     );
+    // Hidden on the page too (click to reveal); say how to see it either way.
     if code.is_some() {
         print(
             "The one-time code is hidden for privacy — click \"Tap to reveal code\" on the pairing page. If you can't open a browser, re-run with --show-code to read it in the terminal instead.",
@@ -592,10 +613,8 @@ async fn pair_wait(env: &PairEnv, client: &RelayClient, soft_timeout_ms: Option<
 /// redundant (run.sh installs it on every invocation), but `config.toml` never gets a second chance. Never
 /// overwrites an existing shim (a newer one may be there; run.sh owns that discipline).
 fn ensure_notify_program(root: &str, program: &str) -> bool {
-    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
-    // `access(X_OK)`. ponytail: the mode bits stand in for access(2)'s uid check; the shim sits 0700 in
-    // our own home, so the two only differ for a file someone else owns there.
-    if std::fs::metadata(program).is_ok_and(|m| m.permissions().mode() & 0o111 != 0) {
+    use std::os::unix::fs::DirBuilderExt as _;
+    if rustix::fs::access(program, rustix::fs::Access::EXEC_OK).is_ok() {
         return true;
     }
     let program = Path::new(program);
@@ -620,9 +639,11 @@ fn wire_notify(env: &PairEnv, root: &str) -> i32 {
     let toml_path = format!("{}/config.toml", env.codex_home);
     let program = nomo_notify_program(&env.home);
     let installed = ensure_notify_program(root, &program);
-    let toml = std::fs::read(&toml_path)
-        .map(|b| String::from_utf8_lossy(&b).into_owned())
-        .unwrap_or_default(); // no config.toml yet
+    // No config.toml yet reads as empty.
+    let toml = std::fs::read(&toml_path).map_or_else(
+        |_| String::new(),
+        |b| String::from_utf8_lossy(&b).into_owned(),
+    );
     let current = match parse_notify_from_toml(&toml) {
         // An assignment that is not a one-line string array: rewriting blind could corrupt the user's
         // config, so refuse and hand back the exact value to set.
