@@ -430,8 +430,6 @@ struct Actor {
     /// The helper's shared long-timeout back-off clock (`resendAllowed` / `noteResend`). A `Copy` value in
     /// an `Rc<Cell>`: the helper's nets and this task read and write it on one thread, no lock.
     resend: Rc<Cell<ResendBackoff>>,
-    /// Shared by the upload tasks (each holds it only for its one request).
-    relay: Rc<RelayClient>,
     /// The uid the state dir must belong to (`NOMO_TEST_UID` stands in for another owner).
     uid: u32,
     locks: SessionLocks,
@@ -476,12 +474,10 @@ impl Actor {
             .test_uid
             .unwrap_or_else(|| rustix::process::getuid().as_raw());
         let locks = SessionLocks::new(env.paths.outbox_locks_dir());
-        let relay = Rc::new(env.relay.clone());
         let stats_since = env.seams.clock.now().0;
         Self {
             env,
             resend,
-            relay,
             uid,
             locks,
             cache: HashMap::new(),
@@ -907,7 +903,8 @@ impl Actor {
         }
     }
 
-    /// `startSend`: reserve the frame, take its session's lock, re-check the file, then upload it.
+    /// `startSend`: take the session's lock, re-check the file, reserve the frame, then upload it. All of it
+    /// up to the spawn is synchronous, so no scan can plan the frame twice meanwhile.
     fn start_send(&mut self, entry: &Rc<PlanEntry>, config: &Rc<Config>) {
         let Some(s) = entry.sendable() else {
             return;
@@ -922,23 +919,20 @@ impl Actor {
         {
             return;
         }
-        self.in_flight.insert(
-            name.clone(),
-            Flight {
-                entry: Rc::clone(entry),
-                config: Rc::clone(config),
-                queued_ms: 0,
-            },
-        );
         if fs::symlink_metadata(self.outbox().join(&name)).is_err() {
             self.cache.remove(&name);
             self.session_done(&name, session); // already sent (and deleted) by the courier that held the lock before us
             return;
         }
         let queued_ms = u64::try_from((self.now() - entry.written_at).max(0)).unwrap_or(0);
-        if let Some(flight) = self.in_flight.get_mut(&name) {
-            flight.queued_ms = queued_ms;
-        }
+        self.in_flight.insert(
+            name.clone(),
+            Flight {
+                entry: Rc::clone(entry),
+                config: Rc::clone(config),
+                queued_ms,
+            },
+        );
         let ctx = self.deliver_ctx(config);
         let frame = frame_ref(&s.frame);
         if let Some(free) = settle_free(&ctx, &frame) {
@@ -957,8 +951,9 @@ impl Actor {
             s.frame.body.get().to_owned(),
         );
         request.timeout = COURIER_POST_TIMEOUT;
-        let relay = Rc::clone(&self.relay);
-        // Each upload task gets its own handle on the results channel (made to be shared by senders).
+        // The upload task owns its handles: the client (reqwest's shared pool, so the same warm
+        // connection) and the results channel's sender, both made to be cloned into tasks.
+        let relay = self.env.relay.clone();
         let results = self.upload_tx.clone();
         tokio::task::spawn_local(async move {
             let started = Instant::now();
