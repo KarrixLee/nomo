@@ -242,6 +242,7 @@ one place they are defined, also listed in the main README):
 | `NOMO_TEST_WATCHDOG_CHECK_LOG=<file>` | count the OpenCode plugin's full helper checks (BS-AG-323) |
 | `NOMO_TEST_HOSTNAME=<name>` | the machine-name fallback (BS-AG-329) |
 | `NOMO_TEST_WRITE_GATE=<file>` | a hook waits between helper-confirm and its frame write while `<file>` exists (BS-TR-10) |
+| `NOMO_TEST_COURIER_GATES=<dir>` | force two couriers' interleaving: the courier pauses while `<dir>/plan` exists (between listing the outbox and planning) and while `<dir>/lock` exists (before a session-lock attempt), with `<dir>/<point>.waiting` on disk meanwhile, removed once the step has run (BS-TR-402) |
 | `NOMO_TEST_UID=<uid>` | the outbox's state-dir owner check compares against `<uid>`, standing for a state dir another user owns (BS-TR-66, BS-TR-67) |
 | `NOMO_TEST_NOW_MS` | a process clock that starts elsewhere (prefer back-dated fixture files) |
 | `NOMO_TEST_PROC_TAG` | set by the harness: process-table scans see only this sandbox's tagged stand-ins. Never set it in a case |
