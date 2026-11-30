@@ -320,7 +320,8 @@ fn answer_line(r: &Request<'_>, answer: &PhoneAnswer<'_>) -> Option<String> {
     if map.len() != questions.len() {
         return None;
     }
-    // `{...toolInput.annotations, ...ours}`; ours: `{notes?, preview?}` in that order.
+    // `{...toolInput.annotations, ...ours}`; ours: `{notes?, preview?}` in that order. Only an object is
+    // merged (plan 5.6 D20: TypeScript would spread a string or an array as indexed entries).
     let merged = (!annotations.is_empty()).then(|| {
         let mut merged = match r.tool_input.get("annotations") {
             Some(Value::Object(existing)) => existing.clone(),

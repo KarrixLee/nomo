@@ -131,8 +131,8 @@ fn rule_grant(rule: &JsonObject) -> String {
     "similar".to_owned()
 }
 
-/// `MODE_GRANT`, as a closed table: a mode outside it is `similar` (see the M4 report: TypeScript's plain
-/// object also answers `toString`, `__proto__` and friends, which no agent sends).
+/// `MODE_GRANT`, as a closed table: a mode outside it is `similar` (plan 5.6 D19: TypeScript's plain object
+/// also answers `toString`, `__proto__` and friends, which no agent sends).
 fn mode_grant(mode: &str) -> &'static str {
     match mode {
         "acceptEdits" => "edits",
