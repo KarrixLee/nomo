@@ -15,6 +15,7 @@
 //! tagged stand-ins are seen, with the tag removed (`testScopedProcessTable`).
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use super::turn;
 use crate::base::clock::UnixMillis;
@@ -161,7 +162,7 @@ fn retired_at(record: &Record) -> Option<f64> {
 /// verdict from its rollout tail. `read_known` (the records on disk) runs only when some process looks
 /// like a TUI: with none, no record can change the (empty) answer, and the sweep skips reading them all.
 pub fn discover_live(
-    read_known: impl FnOnce() -> Vec<Record>,
+    read_known: impl FnOnce() -> Vec<Rc<Record>>,
     proc_tag: Option<&str>,
     codex_home: &str,
     now: UnixMillis,

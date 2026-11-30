@@ -25,8 +25,8 @@ use tokio::task::JoinHandle;
 
 use crate::base::clock::{Clock, UnixMillis};
 use crate::base::config::{Config, PairingId, load_config};
-use crate::base::fsx;
 use crate::base::json::{LenientStr, from_object_text, to_js_json};
+use crate::base::parsed_files::ParsedFiles;
 use crate::base::paths::StatePaths;
 use crate::base::seams::{Seams, scaled};
 use crate::base::tier::{clear_free_mode, is_not_pro_response, mark_free_mode, reset_gone_strikes};
@@ -112,18 +112,29 @@ pub fn parse_presence_record(text: &str) -> Option<PresenceRecord> {
     })
 }
 
-/// Every `sessions/*.json` record's presence facts; an unreadable or unparseable file is skipped.
+/// Every `sessions/*.json` record's presence facts; an unreadable or unparseable file is skipped. A file
+/// unchanged since the last check is not read again ([`ParsedFiles`], pruned here to this listing; NOM-246).
 /// Blocking file I/O: called through `spawn_blocking`.
-pub fn read_presence_records(sessions_dir: &Path) -> Vec<PresenceRecord> {
+pub fn read_presence_records(
+    sessions_dir: &Path,
+    files: &mut ParsedFiles<PresenceRecord>,
+) -> Vec<PresenceRecord> {
     let Ok(entries) = std::fs::read_dir(sessions_dir) else {
+        files.retain_listed(&[]);
         return Vec::new();
     };
-    entries
+    let names: Vec<String> = entries
         .flatten()
-        .filter(|e| e.file_name().to_string_lossy().ends_with(".json"))
-        .filter_map(|e| fsx::read_limited(&e.path(), RECORD_READ_LIMIT).ok())
-        .filter_map(|text| parse_presence_record(&text))
-        .collect()
+        .filter_map(|e| e.file_name().into_string().ok())
+        // Exactly `.json`, case and all (`name.endsWith(".json")`).
+        .filter(|name| name.strip_suffix(".json").is_some())
+        .collect();
+    let records = names
+        .iter()
+        .filter_map(|name| files.read(sessions_dir, name, RECORD_READ_LIMIT, parse_presence_record))
+        .collect();
+    files.retain_listed(&names);
+    records
 }
 
 /// The presence state (`Presence`), serialised as the POST body's first two keys and as the loop's key.
@@ -349,16 +360,25 @@ struct PresenceLoop {
     sent_key: Option<String>,
     last_attempt_at: Option<f64>,
     gone: mpsc::Sender<PairingId>,
+    /// The records' presence facts, each reused while its file is unchanged. BOUND: pruned to every
+    /// check's listing.
+    files: ParsedFiles<PresenceRecord>,
 }
 
 impl PresenceLoop {
     /// One check: read the records, POST when due. An unpaired computer sends nothing.
     async fn tick(&mut self) {
         let dir = self.paths.sessions_dir();
-        let Ok(records) = tokio::task::spawn_blocking(move || read_presence_records(&dir)).await
+        let mut files = std::mem::take(&mut self.files);
+        let Ok((records, files)) = tokio::task::spawn_blocking(move || {
+            let records = read_presence_records(&dir, &mut files);
+            (records, files)
+        })
+        .await
         else {
-            return; // the read task died: nothing honest to send this check
+            return; // the read task died (its parsed files with it): nothing honest to send this check
         };
+        self.files = files;
         let state = build_presence(&records);
         // The version rotation never triggers a POST of its own: it is not in the key.
         let Some(key) = state.key() else { return };
@@ -466,6 +486,7 @@ impl Presence {
             sent_key: None,
             last_attempt_at: None,
             gone: gone_tx,
+            files: ParsedFiles::default(),
         };
         Presence {
             gone,

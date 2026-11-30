@@ -9,6 +9,7 @@
 //! no discovery, so none of this ever touches a Claude session.
 
 use std::path::Path;
+use std::rc::Rc;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -31,13 +32,17 @@ use crate::wire::blob::{
 use super::envelope;
 use super::nets::ProvisionalEndTrace;
 use super::post::{self, PostDetail, PostOutcome};
+use super::record_cache::RecordCache;
 use super::run::Cycle;
 use super::sweep::RECORD_READ_LIMIT;
 
 /// Every record on disk with a usable id (`readAllRecordEntries`): `*.json` files that parse as an object.
 /// Corrupt or half-written files are skipped; no sessions dir yet is no records.
-pub fn read_all_entries(dir: &Path) -> Vec<(SessionId, Record)> {
-    read_all(dir)
+/// Served from the helper's [`RecordCache`]: a file unchanged since its last read is not parsed again.
+pub fn read_all_entries(records: &mut RecordCache, dir: &Path) -> Vec<(SessionId, Rc<Record>)> {
+    records
+        .read_all(dir)
+        .into_iter()
         .filter_map(|(stem, record)| Some((SessionId::parse(&stem)?, record)))
         .collect()
 }
@@ -232,7 +237,14 @@ pub async fn discover_live_sessions(cx: &mut Cycle<'_>) {
     let machine = crate::hook::machine(&cx.env.seams, cx.config.machine_name.as_deref());
     let home = codex_home(&process_env);
     let discovered = live::discover_live(
-        || read_all_records(&dir),
+        || {
+            cx.state
+                .records
+                .read_all(&dir)
+                .into_iter()
+                .map(|(_, record)| record)
+                .collect()
+        },
         cx.env.seams.proc_tag.as_deref(),
         &home,
         cx.env.now(),
@@ -297,7 +309,7 @@ pub async fn discover_live_sessions(cx: &mut Cycle<'_>) {
 /// (unpaired at hook time, or a race). Equality on pid: a real record and its provisional name the same
 /// TUI process. "Discovery-capable" comes from the adapter side ([`live::is_discovery_agent`]), so a
 /// future discovery-capable agent reconciles for free. Pure.
-pub fn provisionals_covered_by_real(entries: &[(SessionId, Record)]) -> Vec<&SessionId> {
+pub fn provisionals_covered_by_real(entries: &[(SessionId, Rc<Record>)]) -> Vec<&SessionId> {
     let real_pids: Vec<f64> = entries
         .iter()
         .filter(|(_, r)| !r.provisional() && live::is_discovery_agent(envelope::record_agent(r)))
@@ -319,7 +331,7 @@ pub fn provisionals_covered_by_real(entries: &[(SessionId, Record)]) -> Vec<&Ses
 /// that POST is delivered; a failed one is left for the next sweep.
 pub async fn reconcile_provisionals(cx: &mut Cycle<'_>) {
     let dir = cx.env.paths.sessions_dir();
-    let entries = read_all_entries(&dir);
+    let entries = read_all_entries(&mut cx.state.records, &dir);
     for id in provisionals_covered_by_real(&entries) {
         let end = envelope::end(id, cx.env.now(), None, None);
         let (outcome, detail) = post::post_event(cx, end, post::POST_TIMEOUT).await;
@@ -438,14 +450,14 @@ mod tests {
             if !name.starts_with("provisionalsCoveredByReal") {
                 continue;
             }
-            let entries: Vec<(SessionId, Record)> = row["input"]["entries"]
+            let entries: Vec<(SessionId, Rc<Record>)> = row["input"]["entries"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .map(|e| {
                     (
                         SessionId::parse(e["sessionId"].as_str().unwrap()).unwrap(),
-                        Record::parse(&e["rec"].to_string()).unwrap(),
+                        Rc::new(Record::parse(&e["rec"].to_string()).unwrap()),
                     )
                 })
                 .collect();

@@ -9,6 +9,7 @@ pub mod nets;
 pub mod ownership;
 pub mod pairing_heal;
 pub mod post;
+pub mod record_cache;
 pub mod replies;
 pub mod run;
 pub mod services;

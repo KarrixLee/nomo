@@ -54,6 +54,7 @@ use crate::wire::relay::RelayClient;
 
 use super::commands::{self, CommandState};
 use super::nets::pending_update::ResendBackoff;
+use super::record_cache::RecordCache;
 use super::services::{LAN_COMMAND_QUEUE_MAX, LanCommand, ServiceEnv, ServiceSinks, Services};
 use super::{discover, nets, ownership, pairing_heal, sweep};
 
@@ -127,6 +128,9 @@ pub struct HelperState {
     pub commands: CommandState,
     /// The LAN listener's command queue (bounded at [`LAN_COMMAND_QUEUE_MAX`]); `None` outside `run`.
     pub lan_commands: Option<mpsc::Receiver<LanCommand>>,
+    /// The parsed session records, each reused only while its file is the same version (reconcile, the
+    /// sweep and the settle tick). BOUND: pruned to the latest sweep's listing (`record_cache.rs`).
+    pub records: RecordCache,
 }
 
 impl HelperState {
@@ -142,6 +146,7 @@ impl HelperState {
             agy_runs: RunStateCache::default(),
             commands: CommandState::new(),
             lan_commands: None,
+            records: RecordCache::default(),
         }
     }
 

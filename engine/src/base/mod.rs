@@ -6,6 +6,7 @@ pub mod config;
 pub mod fsx;
 pub mod json;
 pub mod jsstr;
+pub mod parsed_files;
 pub mod paths;
 pub mod procs;
 pub mod seams;
