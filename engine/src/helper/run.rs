@@ -28,9 +28,10 @@
 //! Every exit is code 0 with no output. State that is module-global in TypeScript lives in
 //! [`HelperState`], owned by this loop; there are no statics.
 //!
-//! Threading: one current-thread runtime and one [`tokio::task::LocalSet`] (plan 3.3). Tasks spawned with
-//! `spawn_local` (the courier's sends) share small `Copy` state through `Rc<Cell<_>>` only, which needs no
-//! lock and cannot panic; everything else is owned here and passed down as `&mut`.
+//! Threading: one current-thread runtime and one [`tokio::task::LocalSet`] (plan 3.3). The courier is its
+//! own `spawn_local` actor, reached through channels and a `watch` snapshot; the only state shared across
+//! tasks is the resend back-off, a `Copy` value in an `Rc<Cell<_>>` (no lock, cannot panic). Everything
+//! else is owned here and passed down as `&mut`.
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -347,11 +348,11 @@ impl Lane {
         }
         // 2. Also what the settle tick uses between sweeps (`tickConfig = config`).
         self.tick_config = config::load_config(&env.paths);
-        let pairing = self.tick_config.as_ref().map(|c| c.pairing_id.clone());
         // 3. The courier's safety-net read BEFORE the sweep: repairs a watch miss, retries a held end when
         // the back-off allows, deletes everything when unpaired, refreshes what `owns` answers.
         courier.ensure_watching();
         courier.scan().await;
+        let pairing = self.tick_config.as_ref().map(|c| c.pairing_id.clone());
         // 4-6. The M7 hook points. Bridge work never sits on the sweep's path (its own deadline inside).
         services.bridge_sync(self.tick_config.as_ref()).await;
         state.codex_bridge_down = services.bridge_daemon_down();
@@ -557,6 +558,12 @@ pub fn settle_gone_strikes(
     delivered: bool,
 ) -> Strikes {
     if let Some(pairing) = gone_for {
+        // D31: the courier's uploads run beside the sweep and may tear this very pairing down (two gone
+        // answers) while the sweep is still posting with the config it loaded. A gone answer for a pairing
+        // config.json no longer holds counts for nothing: its strikes went with it.
+        if config::load_config(&env.paths).is_none_or(|c| &c.pairing_id != pairing) {
+            return Strikes::Retry;
+        }
         return if tier::record_gone_strike(&env.paths, pairing) >= tier::GONE_STRIKE_LIMIT {
             Strikes::Teardown
         } else {
