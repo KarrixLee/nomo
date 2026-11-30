@@ -251,6 +251,7 @@ async function runOcApproval(request, o) {
 import { spawn } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+var PROTO = 1;
 var LINE_MAX = 1024 * 1024;
 var REQUEST_TIMEOUT_MS = 15000;
 function bridgeArgv() {
@@ -265,6 +266,7 @@ class BridgeProcess {
   helloRequest;
   child;
   alive = false;
+  refused = false;
   nextId = 1;
   pending = new Map;
   handlers = [];
@@ -296,11 +298,25 @@ class BridgeProcess {
       this.alive = false;
       return this.hello = Promise.resolve(null);
     }
-    this.hello = this.request("hello", this.helloRequest).then((r) => r ? {
-      paired: r.paired === true,
-      ...typeof r.machine === "string" ? { machine: r.machine } : {},
-      ...typeof r.version === "string" ? { version: r.version } : {}
-    } : null);
+    this.hello = this.request("hello", { proto: PROTO, ...this.helloRequest }).then((r) => {
+      if (!r || typeof r.error === "string" && r.error !== "proto")
+        return null;
+      if (r.error === "proto" || r.proto !== PROTO) {
+        if (r.error !== "proto")
+          this.trace({ event: "oc-proto", plugin: PROTO, bridge: typeof r.proto === "number" ? r.proto : null });
+        this.refused = true;
+        protoRefused = true;
+        try {
+          this.child?.stdin?.end();
+        } catch {}
+        return null;
+      }
+      return {
+        paired: r.paired === true,
+        ...typeof r.machine === "string" ? { machine: r.machine } : {},
+        ...typeof r.version === "string" ? { version: r.version } : {}
+      };
+    });
     return this.hello;
   }
   died(child) {
@@ -350,7 +366,7 @@ class BridgeProcess {
       this.pending.delete(m.id);
       if (p.timer)
         clearTimeout(p.timer);
-      p.resolve(typeof m.error === "string" ? null : m);
+      p.resolve(m);
       return;
     }
     const event = toEvent(m);
@@ -384,6 +400,10 @@ class BridgeProcess {
       return false;
     }
   }
+  async ask(type, body, timeout = true) {
+    const r = await this.request(type, body, timeout);
+    return r && typeof r.error !== "string" ? r : null;
+  }
   request(type, body, timeout = true) {
     const id = this.nextId++;
     return new Promise((resolve) => {
@@ -406,12 +426,12 @@ class BridgeProcess {
   }
   async send(dir, frame, extra) {
     await this.hello;
-    const r = await this.request("send", { ...dir !== undefined ? { dir } : {}, frame, ...extra ? { extra } : {} });
+    const r = await this.ask("send", { ...dir !== undefined ? { dir } : {}, frame, ...extra ? { extra } : {} });
     return r ? { delivered: r.delivered === true, sealed: r.sealed === true } : null;
   }
   async hold(request) {
     await this.hello;
-    const r = await this.request("hold", { ...request }, false);
+    const r = await this.ask("hold", { ...request }, false);
     return r ? { line: typeof r.line === "string" ? r.line : null, granted: r.granted === true, delegated: r.delegated === true } : null;
   }
   cancel(requestId) {
@@ -419,11 +439,11 @@ class BridgeProcess {
   }
   async resolve(requestId) {
     await this.hello;
-    return (await this.request("resolve", { requestId }))?.ok === true;
+    return (await this.ask("resolve", { requestId }))?.ok === true;
   }
   async receipt(sessionId, mid, state) {
     await this.hello;
-    return (await this.request("receipt", { sessionId, mid, state }))?.ok === true;
+    return (await this.ask("receipt", { sessionId, mid, state }))?.ok === true;
   }
   trace(event) {
     this.write({ type: "trace", event });
@@ -437,7 +457,7 @@ class BridgeProcess {
     };
   }
   revive() {
-    if (!this.alive && this.users > 0)
+    if (!this.alive && !this.refused && this.users > 0)
       this.start();
   }
   retain() {
@@ -466,7 +486,10 @@ function toEvent(m) {
   return;
 }
 var shared;
+var protoRefused = false;
 async function connect(hello) {
+  if (protoRefused)
+    return null;
   try {
     const bridge = shared ?? new BridgeProcess({
       pid: process.pid,

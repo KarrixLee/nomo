@@ -112,18 +112,30 @@ function guardTick(): void {
 
 // ---- requests -------------------------------------------------------------------------------------
 
+/** The protocol versions this bridge serves (engine/src/opencode_bridge/proto.rs PROTOCOLS). */
+const PROTOCOLS = [1];
+
 function onHello(id: number, r: Json): Promise<void> {
+  const proto = num(r.proto) ?? 0;
+  const pid = num(r.pid);
+  const ppid = num(r.ppid);
+  if (!PROTOCOLS.includes(proto)) {
+    // A plugin speaking a protocol this bridge does not: say which it does, and leave. The plugin stays
+    // inert (fail-open) until OpenCode restarts.
+    ocTrace({ event: "oc-proto", plugin: proto, supported: PROTOCOLS });
+    process.stdout.write(`${JSON.stringify({ id, error: "proto", supported: PROTOCOLS })}\n`, () => process.exit(0));
+    return new Promise(() => {});
+  }
+  if (pid === undefined || pid <= 0 || ppid === undefined) { write({ id, error: "bad-request" }); return Promise.resolve(); }
   return loadConfig().then((config) => {
-    const pid = num(r.pid);
-    const ppid = num(r.ppid);
-    if (!config || pid === undefined || ppid === undefined) {
-      write({ id, paired: false, version: PLUGIN_VERSION });
+    if (!config) {
+      write({ id, proto, paired: false, version: PLUGIN_VERSION });
       return;
     }
     const controls = Array.isArray(r.controls) ? r.controls.filter((c): c is string => typeof c === "string") : undefined;
     const machine = config.machineName ?? hostname().replace(/\.local$/, "");
     hello = { config, machine, pid, ppid, ...(controls ? { controls } : {}) };
-    write({ id, paired: true, machine, version: PLUGIN_VERSION });
+    write({ id, proto, paired: true, machine, version: PLUGIN_VERSION });
     if (controls) {
       setInterval(() => { try { guardTick(); } catch { /* never */ } }, WATCHDOG_GUARD_MS).unref();
       let ticking = false;
@@ -260,7 +272,7 @@ async function onHold(id: number, r: Json): Promise<void> {
   } finally {
     holds.delete(requestId);
   }
-  write({ id, line: line ?? null, granted, delegated });
+  if (!signalled) write({ id, line: line ?? null, granted, delegated });
 }
 
 async function onResolve(id: number, r: Json): Promise<void> {
@@ -376,7 +388,7 @@ function dispatch(line: string): void {
   }
   switch (r.type) {
     case "hello": {
-      const answered = ready.then(() => onHello(id, r)).catch(() => write({ id, paired: false, version: PLUGIN_VERSION }));
+      const answered = ready.then(() => onHello(id, r)).catch(() => write({ id, proto: 1, paired: false, version: PLUGIN_VERSION }));
       ready = answered;
       return run(() => answered);
     }
@@ -411,4 +423,28 @@ process.stdin.on("data", (chunk: string) => {
   }
 });
 process.stdin.on("end", () => { closing = true; maybeExit(); });
+
+// SIGTERM / SIGINT / SIGHUP (OpenCode going away, a shutdown, a user's kill): every running hold ends
+// fail-open — no answer is written, so no reply is posted and OpenCode's own prompt stays — and its card is
+// withdrawn (/v1/cc/decision/resolve, all at once, 3 s cap, as a signalled hook hold does: NOM-234). Then exit.
+let signalled = false;
+async function onSignal(signal: string): Promise<void> {
+  if (signalled) return;
+  signalled = true;
+  ocTrace({ event: "signal", signal });
+  for (const hold of holds.values()) hold.abandoned = true;
+  const config = hello?.config;
+  if (config) {
+    await Promise.allSettled([...holds.keys()].map((requestId) => fetch(`${config.url}/v1/cc/decision/resolve`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json", "x-cc-pairing": config.pairingId, "x-cc-auth": config.pcSecret, "x-cc-version": PLUGIN_VERSION,
+      },
+      body: JSON.stringify({ requestId }),
+      signal: AbortSignal.timeout(3000),
+    })));
+  }
+  process.exit(0);
+}
+for (const s of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(s, () => { void onSignal(s); });
 process.stdin.on("error", () => { closing = true; maybeExit(); });

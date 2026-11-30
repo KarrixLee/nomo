@@ -38,7 +38,7 @@ async function handle(m: Record<string, unknown>): Promise<void> {
   const id = m.id;
   switch (m.type) {
     case "hello":
-      out({ id, paired: script.paired !== false, machine: "Test Mac", version: "0.0.0" });
+      out({ id, proto: 1, paired: script.paired !== false, machine: "Test Mac", version: "0.0.0" });
       return;
     case "send": {
       const f = m.frame as Record<string, unknown>;

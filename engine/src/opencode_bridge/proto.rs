@@ -2,7 +2,7 @@
 //! `nomo opencode-bridge` (plan 3.9). Every line is parsed into a typed, size-limited message here, and
 //! nowhere else; what does not parse is refused (RUST-STYLE 6: the plugin runs in another process).
 //!
-//! # The protocol (version 1)
+//! # The protocol (version 1, see [`PROTOCOLS`])
 //!
 //! One JSON object per `\n`-terminated UTF-8 line, at most [`LINE_MAX`] bytes, either way. A request
 //! that expects an answer carries a numeric `id`; its answer carries the same `id` and never a `type`.
@@ -10,7 +10,7 @@
 //!
 //! | Request (plugin → bridge) | Answer |
 //! | -- | -- |
-//! | `hello {id, pid, ppid, version, controls?}` | `{id, paired, machine?, version}` |
+//! | `hello {id, proto, pid, ppid, version, controls?}` | `{id, proto, paired, machine?, version}`, or `{id, error:"proto", supported}` and exit |
 //! | `send {id, dir?, frame, extra?}` | `{id, delivered, sealed}` |
 //! | `hold {id, requestId, input, detail?, grant?, cardExtra?}` | `{id, line, granted, delegated}` (when the hold ends) |
 //! | `cancel {requestId}` | none: the hold withdraws its card and answers `line: null` |
@@ -24,6 +24,11 @@
 //! | `interrupt {sessionId}` | the phone asked that session to stop (a fresh flag, already consumed) |
 //! | `helper {ok}` | the 2.x idle guard's verdict changed: is a helper of this version or newer running? |
 //!
+//! - `hello.proto` is the protocol the plugin speaks. The bridge serves any version in [`PROTOCOLS`] and
+//!   answers in it (`proto` echoes it). Any other — including none — is answered
+//!   `{id, error:"proto", supported:[…]}`, traced (`oc-proto`), and the bridge exits; the plugin then
+//!   stays inert (fails open) until OpenCode restarts. The plugin also refuses an answer whose `proto`
+//!   is not its own. Every later request assumes the hello's protocol.
 //! - `hello.pid`/`ppid` are the OpenCode server's: the record's `pid` and `origin.ppid`. `controls` (2.x
 //!   only; its presence marks a 2.x host) names what that OpenCode can honour from the phone, and turns on
 //!   the reply/interrupt watch and the idle guard.
@@ -50,6 +55,12 @@ use crate::session::SessionId;
 use crate::session::marker::{MessageId, Receipt};
 use crate::wire::blob::Status;
 use crate::wire::envelope::{Op, Prio};
+
+/// The protocol versions this bridge serves. A plugin is held in OpenCode's memory for the life of the
+/// server while the binary on disk can be updated under it, so `hello` names the plugin's version: a
+/// newer bridge keeps serving every older protocol listed here, and refuses any other (the plugin then
+/// stays inert until OpenCode restarts). Version 1: this module as written.
+pub const PROTOCOLS: &[u32] = &[1];
 
 /// The longest line either side writes or reads. A real request is a few KB; the largest is a hold whose
 /// tool input carries a long command.
@@ -98,6 +109,8 @@ pub struct Controls {
 /// `hello`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hello {
+    /// The protocol version the plugin speaks ([`PROTOCOLS`]); 0 when it named none.
+    pub proto: u32,
     /// The OpenCode server's pid (the record's `pid`).
     pub pid: Pid,
     /// Its parent (the record's `origin.ppid`).
@@ -204,6 +217,8 @@ pub enum Parsed {
 enum Wire {
     Hello {
         id: RequestNo,
+        #[serde(default)]
+        proto: u32,
         pid: u32,
         ppid: u32,
         #[serde(default)]
@@ -344,6 +359,7 @@ fn typed(wire: Wire) -> Result<Request, Refused> {
     Ok(match wire {
         Wire::Hello {
             id,
+            proto,
             pid,
             ppid,
             controls,
@@ -354,6 +370,7 @@ fn typed(wire: Wire) -> Result<Request, Refused> {
             Request::Hello(
                 id,
                 Hello {
+                    proto,
                     pid: Pid(pid),
                     ppid,
                     controls: controls.map(|names| Controls {
@@ -517,10 +534,20 @@ fn validate_trace(event: JsonObject) -> Result<JsonObject, Refused> {
 #[derive(Debug, Serialize)]
 pub struct HelloAnswer<'a> {
     pub id: RequestNo,
+    /// The protocol this bridge will speak with the plugin: the plugin's own.
+    pub proto: u32,
     pub paired: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub machine: Option<&'a str>,
     pub version: &'a str,
+}
+
+/// A `hello` in a protocol this bridge does not speak: it says which it does, then exits.
+#[derive(Debug, Serialize)]
+pub struct ProtoRefused {
+    pub id: RequestNo,
+    pub error: &'static str,
+    pub supported: &'static [u32],
 }
 
 #[derive(Debug, Serialize)]
@@ -585,12 +612,12 @@ mod tests {
     #[test]
     fn hello_marks_2x_by_its_controls() {
         let Request::Hello(id, h) = req(
-            r#"{"type":"hello","id":1,"pid":42,"ppid":7,"version":"2.5.4","controls":["reply","denyNote"]}"#,
+            r#"{"type":"hello","id":1,"proto":1,"pid":42,"ppid":7,"version":"2.5.4","controls":["reply","denyNote"]}"#,
         ) else {
             panic!()
         };
         assert_eq!(id, RequestNo(1));
-        assert_eq!((h.pid, h.ppid), (Pid(42), 7));
+        assert_eq!((h.proto, h.pid, h.ppid), (1, Pid(42), 7));
         assert_eq!(
             h.controls,
             Some(Controls {
@@ -601,7 +628,7 @@ mod tests {
         let Request::Hello(_, h) = req(r#"{"type":"hello","id":1,"pid":42,"ppid":7}"#) else {
             panic!()
         };
-        assert_eq!(h.controls, None);
+        assert_eq!((h.controls, h.proto), (None, 0)); // no proto named: refused by the bridge
         assert_eq!(
             parse(r#"{"type":"hello","id":3,"pid":0,"ppid":7}"#),
             Parsed::Bad(Some(RequestNo(3)))

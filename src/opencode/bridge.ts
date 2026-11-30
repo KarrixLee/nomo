@@ -22,6 +22,12 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+/** The bridge protocol this plugin speaks (engine/src/opencode_bridge/proto.rs PROTOCOLS). A bridge that does
+ *  not serve it — the binary on disk may be updated or downgraded under a plugin held in OpenCode's memory —
+ *  answers `{error:"proto"}` and exits; one that answers in another protocol is refused here. Either way
+ *  this OpenCode gets no Nomo until it restarts, and its own prompts keep working. */
+const PROTO = 1;
+
 /** The longest line either side writes (engine/src/opencode_bridge/proto.rs LINE_MAX). A request past it
  *  is never sent (fail-open), a reply past it kills the child. */
 const LINE_MAX = 1024 * 1024;
@@ -93,6 +99,8 @@ function bridgeArgv(): string[] {
 class BridgeProcess implements Bridge {
   private child: ChildProcess | undefined;
   private alive = false;
+  /** The bridge does not speak our protocol: never start it again (until OpenCode restarts). */
+  private refused = false;
   private nextId = 1;
   private readonly pending = new Map<number, Pending>();
   private readonly handlers: ((event: BridgeEvent) => boolean)[] = [];
@@ -126,11 +134,22 @@ class BridgeProcess implements Bridge {
       this.alive = false;
       return (this.hello = Promise.resolve(null));
     }
-    this.hello = this.request("hello", this.helloRequest).then((r) => (r ? {
-      paired: r.paired === true,
-      ...(typeof r.machine === "string" ? { machine: r.machine } : {}),
-      ...(typeof r.version === "string" ? { version: r.version } : {}),
-    } : null));
+    this.hello = this.request("hello", { proto: PROTO, ...this.helloRequest }).then((r) => {
+      if (!r || (typeof r.error === "string" && r.error !== "proto")) return null;
+      if (r.error === "proto" || r.proto !== PROTO) {
+        // The bridge traced its own refusal; a bridge that answered in another protocol is told here.
+        if (r.error !== "proto") this.trace({ event: "oc-proto", plugin: PROTO, bridge: typeof r.proto === "number" ? r.proto : null });
+        this.refused = true;
+        protoRefused = true;
+        try { this.child?.stdin?.end(); } catch { /* gone */ }
+        return null;
+      }
+      return {
+        paired: r.paired === true,
+        ...(typeof r.machine === "string" ? { machine: r.machine } : {}),
+        ...(typeof r.version === "string" ? { version: r.version } : {}),
+      };
+    });
     return this.hello;
   }
 
@@ -169,7 +188,7 @@ class BridgeProcess implements Bridge {
       if (!p) return;
       this.pending.delete(m.id);
       if (p.timer) clearTimeout(p.timer);
-      p.resolve(typeof m.error === "string" ? null : m);
+      p.resolve(m); // an `error` answer is the caller's to read (hello's `proto`), else it counts as none
       return;
     }
     const event = toEvent(m);
@@ -189,6 +208,12 @@ class BridgeProcess implements Bridge {
     const line = JSON.stringify(message);
     if (line.length > LINE_MAX) return false;
     try { this.child.stdin.write(`${line}\n`); return true; } catch { return false; }
+  }
+
+  /** A request whose `error` answer means "no answer". */
+  private async ask(type: string, body: Record<string, unknown>, timeout = true): Promise<Record<string, unknown> | null> {
+    const r = await this.request(type, body, timeout);
+    return r && typeof r.error !== "string" ? r : null;
   }
 
   /** One request with a reply. `timeout: false` for a hold, which is unbounded by design. */
@@ -211,13 +236,13 @@ class BridgeProcess implements Bridge {
 
   async send(dir: string | undefined, frame: BridgeFrame, extra?: Record<string, unknown>): Promise<SendReply | null> {
     await this.hello;
-    const r = await this.request("send", { ...(dir !== undefined ? { dir } : {}), frame, ...(extra ? { extra } : {}) });
+    const r = await this.ask("send", { ...(dir !== undefined ? { dir } : {}), frame, ...(extra ? { extra } : {}) });
     return r ? { delivered: r.delivered === true, sealed: r.sealed === true } : null;
   }
 
   async hold(request: HoldRequest): Promise<HoldReply | null> {
     await this.hello;
-    const r = await this.request("hold", { ...request }, false);
+    const r = await this.ask("hold", { ...request }, false);
     return r ? { line: typeof r.line === "string" ? r.line : null, granted: r.granted === true, delegated: r.delegated === true } : null;
   }
 
@@ -225,12 +250,12 @@ class BridgeProcess implements Bridge {
 
   async resolve(requestId: string): Promise<boolean> {
     await this.hello;
-    return (await this.request("resolve", { requestId }))?.ok === true;
+    return (await this.ask("resolve", { requestId }))?.ok === true;
   }
 
   async receipt(sessionId: string, mid: string, state: "d" | "x"): Promise<boolean> {
     await this.hello;
-    return (await this.request("receipt", { sessionId, mid, state }))?.ok === true;
+    return (await this.ask("receipt", { sessionId, mid, state }))?.ok === true;
   }
 
   trace(event: Record<string, unknown>): void { this.write({ type: "trace", event }); }
@@ -240,7 +265,7 @@ class BridgeProcess implements Bridge {
     return () => { const i = this.handlers.indexOf(handler); if (i >= 0) this.handlers.splice(i, 1); };
   }
 
-  revive(): void { if (!this.alive && this.users > 0) void this.start(); }
+  revive(): void { if (!this.alive && !this.refused && this.users > 0) void this.start(); }
 
   retain(): void { this.users += 1; }
 
@@ -264,11 +289,15 @@ function toEvent(m: Record<string, unknown>): BridgeEvent | undefined {
 
 /** The server-wide bridge, started by the first instance that asks. */
 let shared: BridgeProcess | undefined;
+/** Some bridge refused our protocol: every instance stays inert until OpenCode restarts (no retry, no
+ *  second trace line). */
+let protoRefused = false;
 
 /** Connect one plugin instance: start the shared bridge if none is running, and say who we are.
  *  Resolves the bridge and its hello, or null when no bridge could answer (the instance then stays inert,
  *  exactly like an unpaired machine). An unpaired answer releases the bridge again. */
 export async function connect(hello: { controls?: string[] }): Promise<{ bridge: Bridge; hello: HelloReply } | null> {
+  if (protoRefused) return null;
   try {
     const bridge = shared ?? new BridgeProcess({
       pid: process.pid, ppid: process.ppid, version: PLUGIN_VERSION,

@@ -1,5 +1,5 @@
 //! A line on the OpenCode bridge's stdin (plan 3.9): the plugin runs in another process, so every request
-//! type is parsed as hostile — hello, send (frame + 2.x extra keys), hold (request id, card extras),
+//! type is parsed as hostile — hello (with its protocol version), send (frame + 2.x extra keys), hold (request id, card extras),
 //! cancel, resolve, receipt and trace — and the line reader that splits stdin under its 1 MiB cap. Half
 //! the inputs are wrapped as each request type's JSON so the typed validation behind the tag is reached.
 //! Must never panic.
@@ -21,7 +21,7 @@ fuzz_target!(|data: &[u8]| {
         let body = String::from_utf8_lossy(rest);
         let _ = parse(&format!(r#"{{"type":"{kind}","id":1,{body}}}"#));
         let _ = parse(&format!(
-            r#"{{"type":"{kind}","id":1,"pid":2,"ppid":1,"requestId":"0f8fad5b-d9cb-469f-a165-70867728950e","input":"{{}}","sessionId":"ses_1","mid":"abcd1234","state":"d","frame":{body},"extra":{body},"cardExtra":{body},"event":{body}}}"#
+            r#"{{"type":"{kind}","id":1,"proto":1,"pid":2,"ppid":1,"requestId":"0f8fad5b-d9cb-469f-a165-70867728950e","input":"{{}}","sessionId":"ses_1","mid":"abcd1234","state":"d","frame":{body},"extra":{body},"cardExtra":{body},"event":{body}}}"#
         ));
     }
     // The stdin splitter: small caps make every boundary reachable.

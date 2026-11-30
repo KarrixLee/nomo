@@ -26,7 +26,7 @@ function bridge(sb: Sandbox, env: Record<string, string> = {}): { proc: Proc; sa
     },
   };
 }
-const hello = (controls?: string[]) => ({ type: "hello", id: 1, pid: 4242, ppid: 4241, version: PLUGIN_VERSION, ...(controls ? { controls } : {}) });
+const hello = (controls?: string[]) => ({ type: "hello", id: 1, proto: 1, pid: 4242, ppid: 4241, version: PLUGIN_VERSION, ...(controls ? { controls } : {}) });
 const frame = (sessionId: string, op: string, status: string) => ({ sessionId, op, prio: 0, status, title: "Work", startedAt: 1700000000000 });
 
 spec("BS-AG-703", "hello answers unpaired and paired (with the machine name); a line it cannot serve is answered bad-request or dropped, and the bridge keeps serving until stdin ends", ENTRY, async (sb) => {
@@ -36,7 +36,7 @@ spec("BS-AG-703", "hello answers unpaired and paired (with the machine name); a 
   unpaired.say(hello());
   unpaired.say({ type: "send", id: 2, frame: frame("ses_703", "start", "working") });
   expect(await unpaired.lines()).toEqual([
-    { id: 1, paired: false, version: PLUGIN_VERSION },
+    { id: 1, proto: 1, paired: false, version: PLUGIN_VERSION },
     { id: 2, delivered: false, sealed: false },
   ]);
 
@@ -51,7 +51,7 @@ spec("BS-AG-703", "hello answers unpaired and paired (with the machine name); a 
   paired.say({ type: "trace", event: { nested: { no: 1 } } });
   paired.say({ type: "resolve", id: 11, requestId: UUID_A });
   expect(await paired.lines()).toEqual([
-    { id: 1, paired: true, machine: "Test Mac", version: PLUGIN_VERSION },
+    { id: 1, proto: 1, paired: true, machine: "Test Mac", version: PLUGIN_VERSION },
     { id: 7, error: "bad-request" },
     { id: 8, error: "bad-request" },
     { id: 9, error: "bad-request" },
@@ -187,4 +187,93 @@ spec("BS-AG-707", "a bridge that dies mid-session is started again by the next e
   expect(ops).toContain("done"); // the event after the death reached the relay through a new bridge
   expect(ops.at(-1)).toBe("end");
   expect(sb.relay.find("POST /v1/cc/decision")).toHaveLength(1);
+});
+
+spec("BS-AG-708", "protocol mismatch, both ways: a bridge refuses a hello it does not speak (error, trace, exit); a plugin facing a bridge of another protocol stays inert until restart, and OpenCode is untouched", { ...ENTRY, timeoutMs: 60_000 }, async (sb) => {
+  // The bridge's side: a newer plugin (proto 99), and one that names none.
+  for (const proto of [99, undefined]) {
+    const proc = sb.start("opencode-bridge", { keepStdinOpen: true, timeoutMs: 15_000 });
+    proc.stdin!.write(`${JSON.stringify({ ...hello(), proto })}\n`);
+    proc.stdin!.write(`${JSON.stringify({ type: "send", id: 2, frame: frame("ses_708", "start", "working") })}\n`);
+    const r = await proc.done; // it leaves on its own: stdin was never closed
+    expect([proto, r.exitCode, r.timedOut]).toEqual([proto, 0, false]);
+    expect(r.stdout.split("\n").filter(Boolean).map((l) => JSON.parse(l))).toEqual([{ id: 1, error: "proto", supported: [1] }]);
+  }
+  expect(sb.trace("oc-proto", "permission-trace.log").map((t) => [t.plugin, t.supported, t.agent])).toEqual([[99, [1], "opencode"], [0, [1], "opencode"]]);
+  expect(sb.relay.requests).toEqual([]);
+
+  // The plugin's side: a stand-in bridge that answers in protocol 2, or refuses with `proto`. The plugin
+  // gives up for good: no frames, no hooks, one trace line sent where the bridge did not trace itself.
+  const log = join(sb.root, "tmp", "standin.log");
+  const script = sb.write(join(sb.root, "tmp", "standin.mjs"), `
+    import { appendFileSync } from "node:fs";
+    let buf = "";
+    process.stdin.on("data", (d) => {
+      buf += d;
+      for (let nl = buf.indexOf("\\n"); nl >= 0; nl = buf.indexOf("\\n")) {
+        const m = JSON.parse(buf.slice(0, nl)); buf = buf.slice(nl + 1);
+        appendFileSync(${JSON.stringify(log)}, JSON.stringify(m) + "\\n");
+        if (m.type === "hello") process.stdout.write(JSON.stringify(process.env.STANDIN === "refuse"
+          ? { id: m.id, error: "proto", supported: [2] } : { id: m.id, proto: 2, paired: true, version: "9.9.9" }) + "\\n");
+      }
+    });
+    process.stdin.on("end", () => { appendFileSync(${JSON.stringify(log)}, "closed\\n"); process.exit(0); });
+  `);
+  const standin = sb.write(join(sb.root, "tmp", "standin"), `#!/bin/sh\nexec "${join(sb.binDir, "bun")}" "${script}"\n`, { mode: 0o755 });
+  const ev = (type: string, properties: Record<string, unknown>) => ({ ev: { type, properties } });
+  for (const mode of ["answer", "refuse"]) {
+    sb.write(log, "");
+    const { calls } = await sb.opencode({
+      mode: "v1", client: {},
+      steps: [ev("session.created", { info: { id: "ses_708b", title: "W" } }), ev("session.status", { sessionID: "ses_708b", status: { type: "busy" } }), { sleep: 300 }],
+    }, { env: { NOMO_TEST_OPENCODE_BRIDGE: standin, STANDIN: mode } });
+    expect([mode, calls.find((c) => c.call === "init")]).toEqual([mode, { call: "init", hookKeys: [] }]);
+    const seen = sb.file(log).text.split("\n").filter(Boolean).map((l) => (l === "closed" ? l : JSON.parse(l).type ?? l));
+    expect([mode, seen]).toEqual([mode, mode === "answer" ? ["hello", "trace", "closed"] : ["hello", "closed"]]);
+  }
+  expect(sb.relay.requests).toEqual([]);
+});
+
+spec("BS-AG-709", "a signal ends the bridge promptly whatever ran before: a running hold's card is withdrawn within the 3 s cap and no decision line is written", { ...ENTRY, env: FAST, timeoutMs: 60_000 }, async (sb) => {
+  const S = "ses_709";
+  const input = JSON.stringify({ session_id: S, hook_event_name: "PermissionRequest", tool_name: "shell", tool_input: { command: "ls" } });
+  const signalled = async (proc: Proc) => {
+    const t0 = Date.now();
+    proc.kill("SIGTERM");
+    const r = await proc.done;
+    return { r, ms: Date.now() - t0, lines: r.stdout.split("\n").filter(Boolean).map((l) => JSON.parse(l)) };
+  };
+
+  // A hold open: withdrawn, no line for it, exit 0 at once.
+  const open = sb.start("opencode-bridge", { keepStdinOpen: true, timeoutMs: 20_000 });
+  open.stdin!.write(`${JSON.stringify(hello())}\n${JSON.stringify({ type: "hold", id: 2, requestId: UUID_A, input })}\n`);
+  await sb.relay.waitFor("POST /v1/cc/decision");
+  await sb.waitFor(() => sb.file(`sessions/${S}.hold`).exists, { what: "the hold marker" });
+  const a = await signalled(open);
+  expect([a.r.exitCode, a.r.timedOut, a.r.stderr]).toEqual([0, false, ""]);
+  expect(a.ms).toBeLessThan(3_500);
+  expect(a.lines.map((l) => l.id)).toEqual([1]);
+  expect(sb.relay.find("POST /v1/cc/decision/resolve").map((q) => q.json.requestId)).toContain(UUID_A);
+  expect(sb.trace("signal", "permission-trace.log").length).toBeGreaterThan(0);
+
+  // A hold that already ran (and was answered): the bridge still ends on SIGTERM, promptly.
+  const after = sb.start("opencode-bridge", { keepStdinOpen: true, timeoutMs: 20_000 });
+  after.stdin!.write(`${JSON.stringify(hello())}\n${JSON.stringify({ type: "hold", id: 2, requestId: UUID_B, input })}\n`);
+  await sb.phone.answerNextDecision({ decision: "allow" }, { count: 2 });
+  await sb.waitFor(() => !sb.file(`sessions/${S}.hold`).exists || null, { what: "the answered hold to end" });
+  await Bun.sleep(300);
+  const b = await signalled(after);
+  expect([b.r.exitCode, b.r.timedOut]).toEqual([0, false]);
+  expect(b.ms).toBeLessThan(2_000);
+
+  // A worker that never answers the withdrawal: the cap still holds.
+  sb.relay.on("POST /v1/cc/decision/resolve", { hang: true });
+  const hung = sb.start("opencode-bridge", { keepStdinOpen: true, timeoutMs: 20_000 });
+  hung.stdin!.write(`${JSON.stringify(hello())}\n${JSON.stringify({ type: "hold", id: 2, requestId: "16fd2706-8baf-433b-82eb-8c7fada847da", input })}\n`);
+  await sb.relay.waitFor("POST /v1/cc/decision", { count: 3 });
+  await sb.waitFor(() => sb.file(`sessions/${S}.hold`).exists, { what: "the third hold marker" });
+  const c = await signalled(hung);
+  expect([c.r.exitCode, c.r.timedOut]).toEqual([0, false]);
+  expect(c.ms).toBeLessThan(4_500);
+  expect(c.lines.map((l) => l.id)).toEqual([1]);
 });

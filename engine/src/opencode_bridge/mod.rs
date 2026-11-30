@@ -43,7 +43,8 @@ use crate::session::{ConversationId, SessionId};
 use crate::wire::relay::{self, Auth, RelayClient};
 
 use proto::{
-    BadRequest, Event, Hello, HelloAnswer, Hold, HoldAnswer, OkAnswer, RequestId, RequestNo,
+    BadRequest, Event, Hello, HelloAnswer, Hold, HoldAnswer, OkAnswer, PROTOCOLS, ProtoRefused,
+    RequestId, RequestNo,
 };
 
 /// Sessions this bridge sent frames for: the ones whose phone replies and interrupts it watches. The
@@ -61,6 +62,9 @@ const DRAIN_MAX: Duration = Duration::from_secs(10);
 const HELPER_TRUST_MS: f64 = 60_000.0;
 /// The 2.x idle guard's period (`WATCHDOG_GUARD_MS`), before `NOMO_TIME_SCALE`.
 const HELPER_GUARD_MS: f64 = 15_000.0;
+/// On SIGTERM/SIGINT/SIGHUP, the running holds' cards are withdrawn within this, then the bridge exits
+/// (the hold's own withdraw budget, NOM-234).
+const SIGNAL_WITHDRAW_CAP: Duration = Duration::from_secs(3);
 /// The phone's reply/interrupt watch period (the TypeScript plugin's 1 s pump).
 const REMOTE_TICK: Duration = Duration::from_secs(1);
 
@@ -121,6 +125,8 @@ struct Bridge {
     children: Vec<std::process::Child>,
     client: Option<RelayClient>,
     inflight: usize,
+    /// Leave at once (a hello in a protocol this bridge does not speak).
+    quit: bool,
     done_tx: mpsc::Sender<Done>,
     done_rx: mpsc::Receiver<Done>,
 }
@@ -151,18 +157,22 @@ impl Bridge {
             children: Vec::new(),
             client: None,
             inflight: 0,
+            quit: false,
             done_tx,
             done_rx,
         }
     }
 
     async fn run(mut self) {
+        // FOR THE WHOLE LIFETIME, before any hold runs: once a hold has installed tokio's handlers the
+        // default actions are gone, and OpenCode, a shutdown or a user's kill must still end the bridge.
+        let mut signals = install_signals();
         let mut lines = spawn_stdin_reader();
         let mut remote: Option<tokio::time::Interval> = None;
         let mut guard: Option<tokio::time::Interval> = None;
         let mut closing_since: Option<tokio::time::Instant> = None;
         loop {
-            if closing_since.is_some() && self.inflight == 0 {
+            if self.quit || closing_since.is_some() && self.inflight == 0 {
                 return;
             }
             let drain_deadline = closing_since.map(|t| t + DRAIN_MAX);
@@ -181,6 +191,10 @@ impl Bridge {
                     None => closing_since = Some(tokio::time::Instant::now()),
                 },
                 Some(done) = self.done_rx.recv() => self.finish(done),
+                name = next_signal(&mut signals) => {
+                    self.withdraw_holds(name).await;
+                    return;
+                }
                 () = tick(remote.as_mut()) => self.remote_tick(),
                 () = tick(guard.as_mut()) => self.guard_tick(),
                 () = sleep_until(drain_deadline) => return,
@@ -244,9 +258,25 @@ impl Bridge {
     }
 
     fn hello(&mut self, id: RequestNo, hello: Hello) {
+        if !PROTOCOLS.contains(&hello.proto) {
+            self.trace_line(&ProtoTrace {
+                event: "oc-proto",
+                plugin: hello.proto,
+                supported: PROTOCOLS,
+            });
+            write_line(&ProtoRefused {
+                id,
+                error: "proto",
+                supported: PROTOCOLS,
+            });
+            self.quit = true;
+            return;
+        }
+        let proto = hello.proto;
         let Some(config) = load_config(&self.paths) else {
             write_line(&HelloAnswer {
                 id,
+                proto,
                 paired: false,
                 machine: None,
                 version: PLUGIN_VERSION,
@@ -256,6 +286,7 @@ impl Bridge {
         let machine = crate::hook::machine(&self.seams, config.machine_name.as_deref());
         write_line(&HelloAnswer {
             id,
+            proto,
             paired: true,
             machine: Some(&machine),
             version: PLUGIN_VERSION,
@@ -355,6 +386,52 @@ impl Bridge {
         } else {
             refuse(id);
         }
+    }
+
+    /// A signal: every running hold ends fail-open (no answer is written, so no reply is ever posted and
+    /// OpenCode's own prompt stays) and its card is withdrawn (`/v1/cc/decision/resolve`), all at once and
+    /// within [`SIGNAL_WITHDRAW_CAP`], exactly as a signalled hook hold does (NOM-234). Then the bridge exits.
+    async fn withdraw_holds(&mut self, signal: &'static str) {
+        self.trace_line(&SignalTrace {
+            event: "signal",
+            signal,
+        });
+        for cancelled in self.holds.values() {
+            cancelled.store(true, Ordering::SeqCst);
+        }
+        let client = self.relay_client();
+        let (Some(session), Some(client)) = (self.session.as_ref(), client) else {
+            return;
+        };
+        let config = &session.config;
+        let withdrawals: Vec<_> = self
+            .holds
+            .keys()
+            .filter_map(|request_id| {
+                let body = serde_json::to_string(&ResolveBody {
+                    request_id: request_id.as_str(),
+                })
+                .ok()?;
+                let request = relay::decision_resolve_request(
+                    &config.url,
+                    Auth {
+                        pairing_id: &config.pairing_id,
+                        pc_secret: &config.pc_secret,
+                    },
+                    &PluginVersion::current(),
+                    body,
+                    SIGNAL_WITHDRAW_CAP,
+                );
+                let client = client.clone();
+                Some(tokio::spawn(async move { client.send(&request).await }))
+            })
+            .collect();
+        let _ = tokio::time::timeout(SIGNAL_WITHDRAW_CAP, async {
+            for withdrawal in withdrawals {
+                let _ = withdrawal.await;
+            }
+        })
+        .await;
     }
 
     // ---- resolve -----------------------------------------------------------------------------------
@@ -503,6 +580,19 @@ fn folder_of<'f>(
     folders
         .entry(key.to_owned())
         .or_insert_with(|| crate::session::folder::folder_identity(dir, None))
+}
+
+#[derive(Serialize)]
+struct SignalTrace {
+    event: &'static str,
+    signal: &'static str,
+}
+
+#[derive(Serialize)]
+struct ProtoTrace {
+    event: &'static str,
+    plugin: u32,
+    supported: &'static [u32],
 }
 
 #[derive(Serialize)]
@@ -671,6 +761,37 @@ fn write_raw(line: &str) {
         .write_all(line.as_bytes())
         .and_then(|()| out.write_all(b"\n"))
         .and_then(|()| out.flush());
+}
+
+// ---- signals --------------------------------------------------------------------------------------------
+
+type SignalStreams = Vec<(tokio::signal::unix::Signal, &'static str)>;
+
+/// SIGTERM, SIGINT and SIGHUP, caught for the bridge's whole life. One that cannot be installed is left
+/// to its default action (which ends the process, the outcome wanted anyway).
+fn install_signals() -> SignalStreams {
+    use tokio::signal::unix::{SignalKind, signal};
+    [
+        (SignalKind::terminate(), "SIGTERM"),
+        (SignalKind::interrupt(), "SIGINT"),
+        (SignalKind::hangup(), "SIGHUP"),
+    ]
+    .into_iter()
+    .filter_map(|(kind, name)| signal(kind).ok().map(|s| (s, name)))
+    .collect()
+}
+
+/// The next signal's name. Never resolves when none could be installed.
+async fn next_signal(streams: &mut SignalStreams) -> &'static str {
+    std::future::poll_fn(|cx| {
+        for (stream, name) in streams.iter_mut() {
+            if let std::task::Poll::Ready(Some(())) = stream.poll_recv(cx) {
+                return std::task::Poll::Ready(*name);
+            }
+        }
+        std::task::Poll::Pending
+    })
+    .await
 }
 
 // ---- timers ---------------------------------------------------------------------------------------------

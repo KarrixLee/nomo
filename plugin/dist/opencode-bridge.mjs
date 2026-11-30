@@ -7067,18 +7067,30 @@ function guardTick() {
     write({ type: "helper", ok });
   }
 }
+var PROTOCOLS = [1];
 function onHello(id, r) {
+  const proto = num(r.proto) ?? 0;
+  const pid = num(r.pid);
+  const ppid = num(r.ppid);
+  if (!PROTOCOLS.includes(proto)) {
+    ocTrace({ event: "oc-proto", plugin: proto, supported: PROTOCOLS });
+    process.stdout.write(`${JSON.stringify({ id, error: "proto", supported: PROTOCOLS })}
+`, () => process.exit(0));
+    return new Promise(() => {});
+  }
+  if (pid === undefined || pid <= 0 || ppid === undefined) {
+    write({ id, error: "bad-request" });
+    return Promise.resolve();
+  }
   return loadConfig().then((config) => {
-    const pid = num(r.pid);
-    const ppid = num(r.ppid);
-    if (!config || pid === undefined || ppid === undefined) {
-      write({ id, paired: false, version: PLUGIN_VERSION });
+    if (!config) {
+      write({ id, proto, paired: false, version: PLUGIN_VERSION });
       return;
     }
     const controls = Array.isArray(r.controls) ? r.controls.filter((c) => typeof c === "string") : undefined;
     const machine = config.machineName ?? hostname().replace(/\.local$/, "");
     hello = { config, machine, pid, ppid, ...controls ? { controls } : {} };
-    write({ id, paired: true, machine, version: PLUGIN_VERSION });
+    write({ id, proto, paired: true, machine, version: PLUGIN_VERSION });
     if (controls) {
       setInterval(() => {
         try {
@@ -7235,7 +7247,8 @@ async function onHold(id, r) {
   } finally {
     holds.delete(requestId);
   }
-  write({ id, line: line ?? null, granted, delegated });
+  if (!signalled2)
+    write({ id, line: line ?? null, granted, delegated });
 }
 async function onResolve(id, r) {
   const requestId = str(r.requestId);
@@ -7379,7 +7392,7 @@ function dispatch(line) {
   }
   switch (r.type) {
     case "hello": {
-      const answered = ready.then(() => onHello(id, r)).catch(() => write({ id, paired: false, version: PLUGIN_VERSION }));
+      const answered = ready.then(() => onHello(id, r)).catch(() => write({ id, proto: 1, paired: false, version: PLUGIN_VERSION }));
       ready = answered;
       return run(() => answered);
     }
@@ -7429,6 +7442,34 @@ process.stdin.on("end", () => {
   closing = true;
   maybeExit();
 });
+var signalled2 = false;
+async function onSignal(signal) {
+  if (signalled2)
+    return;
+  signalled2 = true;
+  ocTrace({ event: "signal", signal });
+  for (const hold of holds.values())
+    hold.abandoned = true;
+  const config = hello?.config;
+  if (config) {
+    await Promise.allSettled([...holds.keys()].map((requestId) => fetch(`${config.url}/v1/cc/decision/resolve`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-cc-pairing": config.pairingId,
+        "x-cc-auth": config.pcSecret,
+        "x-cc-version": PLUGIN_VERSION
+      },
+      body: JSON.stringify({ requestId }),
+      signal: AbortSignal.timeout(3000)
+    })));
+  }
+  process.exit(0);
+}
+for (const s of ["SIGTERM", "SIGINT", "SIGHUP"])
+  process.on(s, () => {
+    onSignal(s);
+  });
 process.stdin.on("error", () => {
   closing = true;
   maybeExit();
