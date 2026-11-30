@@ -7,6 +7,7 @@ use std::ffi::OsString;
 
 use serde::Serialize;
 
+use crate::agents::Agent;
 use crate::base::paths::{StatePaths, process_env};
 use crate::base::seams::Seams;
 use crate::base::trace::TraceFile;
@@ -31,9 +32,11 @@ const STDIN_ENTRIES: &[&str] = &[
 /// listed here). Add a name only when that entry passes its cases. M2 implements no entry: empty.
 const IMPLEMENTED: &[&str] = &[];
 
-pub fn run(entry: Option<&str>, _args: impl Iterator<Item = OsString>) -> i32 {
+pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
     install_panic_hook(entry.unwrap_or(""));
     match entry {
+        Some("cc-permission") => permission_entry(Agent::Claude, args),
+        Some("codex-permission") => permission_entry(Agent::Codex, args),
         Some("--entries") => {
             write_lines(IMPLEMENTED.iter().copied());
             0
@@ -54,6 +57,95 @@ pub fn run(entry: Option<&str>, _args: impl Iterator<Item = OsString>) -> i32 {
         // exit 0. Unknown or missing entry: exit 0 in silence.
         _ => 0,
     }
+}
+
+/// `cc-permission` / `codex-permission` (`entries/cc-permission.ts`, `codex-permission.ts`): `--check`
+/// anywhere prints the usage line; `off|on|status` as the first argument is the approvals switch;
+/// anything else is the `PermissionRequest` hold. Always exits 0 (the switch's `off` aside, see there).
+fn permission_entry(agent: Agent, args: impl Iterator<Item = OsString>) -> i32 {
+    use crate::hold::approvals;
+    let args: Vec<OsString> = args.collect();
+    if args.iter().any(|a| a == "--check") {
+        let usage = match agent {
+            Agent::Codex => {
+                "usage: codex-permission [off|on|status]  — Codex PermissionRequest hook; off/on/status toggle the local no-hold escape hatch (pause/resume remote approvals on this computer — shared with Claude Code)"
+            }
+            _ => {
+                "usage: cc-permission [off|on|status]  — PermissionRequest hook; off/on/status toggle the local no-hold escape hatch (pause/resume remote approvals on this computer)"
+            }
+        };
+        write_lines(std::iter::once(usage));
+        return 0;
+    }
+    let paths = StatePaths::from_env(&process_env);
+    if let Some(switch) = approvals::Switch::parse(args.first().and_then(|a| a.to_str())) {
+        return approvals::run(&paths, switch);
+    }
+    hold_entry(agent, paths)
+}
+
+/// The hold path of a permission entry: run the hold, then make sure its one line reached the pipe whole.
+///
+/// FLUSH BEFORE EXIT: the line can exceed the pipe buffer (an `ExitPlanMode` allow echoes the whole plan),
+/// and a process that exits mid-write truncates it at the buffer size; a truncated line is no decision at
+/// all. So the line is written from the moment it is decided (the record settle and marker retirement run
+/// meanwhile, as in TypeScript), and the exit waits for the write, bounded at 1 s so a reader that never
+/// reads cannot hang the hook (TypeScript's unref'd 1000 ms timer).
+fn hold_entry(agent: Agent, paths: StatePaths) -> i32 {
+    use crate::hold::run::{HoldCall, HoldEnv, Stdin, run_hold, trace_exit_event};
+    let seams = Seams::from_env(&process_env);
+    let clock = seams.clock;
+    let mut writer: Option<(std::time::Instant, std::sync::mpsc::Receiver<()>)> = None;
+    let mut emit = |line: String| {
+        let (done, finished) = std::sync::mpsc::channel();
+        let started = std::time::Instant::now();
+        std::thread::spawn(move || {
+            use std::io::Write as _;
+            let mut out = std::io::stdout().lock();
+            // A closed stdout (EPIPE) is not an error: the reader is gone, exit 0 regardless.
+            let _ = out
+                .write_all(line.as_bytes())
+                .and_then(|()| out.write_all(b"\n"))
+                .and_then(|()| out.flush());
+            let _ = done.send(());
+        });
+        writer = Some((started, finished));
+    };
+    let mut delegate = || delegate_status_hook(agent);
+    let env = HoldEnv {
+        paths,
+        seams,
+        env: &process_env,
+    };
+    run_hold(
+        &mut HoldCall {
+            agent,
+            stdin: Stdin::Process,
+            delegate: &mut delegate,
+            emit: &mut emit,
+            deadline_at: None,
+            abandoned: None,
+            stop: None,
+            grant: None,
+            detail: None,
+            card_extra: None,
+            hold_id: None,
+        },
+        &env,
+    );
+    if let Some((started, finished)) = writer {
+        let bound = std::time::Duration::from_millis(1000);
+        let _ = finished.recv_timeout(bound.saturating_sub(started.elapsed()));
+    }
+    trace_exit_event(&env.paths, clock, 0);
+    0
+}
+
+/// Paused approvals or a free pairing: the hold steps aside for the plain attention event (`runHook`).
+/// M3's status pipeline is not merged into this branch yet: until it is, the event is drained and nothing
+/// is sent, so the agent's own dialog appears exactly as with the hold stepping aside.
+fn delegate_status_hook(_agent: Agent) {
+    let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
 }
 
 /// The one trace line a panic leaves. Only the entry and the source location: never the panic message,
