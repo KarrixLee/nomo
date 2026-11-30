@@ -1,7 +1,7 @@
 // TR: LAN frame store (v1 `frames`, v2 `state`) and the state / read ops — ledger GAP fills
 // (checklist TR-63, TR-75, TR-84, TR-96, TR-97, TR-99, TR-100, TR-102).
 import { expect } from "bun:test";
-import { mkdirSync, renameSync, unlinkSync } from "node:fs";
+import { mkdirSync, renameSync, unlinkSync, utimesSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { crypto, expectJson, PLUGIN_VERSION, spec, TEST_PAIRING, type Sandbox } from "../../harness";
 
@@ -424,6 +424,11 @@ spec("BS-TR-103", "the frames wire never repeats a session's ts: the entering ca
  *  probe record has gone out): files written after this are judged by the store alone for a minute. */
 async function startAfterFirstSweep(sb: Sandbox, blob: string): Promise<void> {
   put(sb, "probe", { blob });
+  // The barrier is the first sweep's greet for this probe. The probe stands for a session from before the
+  // helper started, not a hook mid-send, so its file is back-dated past the greet's 4 s fresh-record
+  // stand-down (D38, NOM-246), which would otherwise hold the greet to the next sweep, a minute away.
+  const old = (Date.now() - 60_000) / 1000;
+  utimesSync(sb.path("sessions/probe.json"), old, old);
   await startLan(sb, 60_000);
   await sb.waitFor(() => sb.relay.find("POST /v1/cc/event").some((r) => r.json?.sessionId === "probe"), { what: "the start sweep's beat" });
   await Bun.sleep(300);
