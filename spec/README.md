@@ -13,7 +13,20 @@ bun test spec/ -t BS-HD-21        # one case
 NOMO_SPEC_KEEP=1 bun test spec/ -t BS-HD-21   # keep the sandbox dir to poke at
 NOMO_ENGINE=rust bun test spec/   # the Rust binary (skipped until it answers `nomo --entries`)
 bun tools/checklist-coverage.ts   # which checklist rows still need a case (--run: and pass, --list: every row)
+bun tools/spec-run.ts             # the same files on 4 concurrent `bun test`s, balanced by spec-durations.json (-j N)
+bun tools/spec-run.ts --stress 3  # 3 full copies at once: the race detector
 ```
+
+**Which run decides what:**
+
+- **The gate is the sequential run, `NOMO_ENGINE=ts bun test spec/`.** It must pass three times in a row
+  before a change lands. Nothing else replaces it.
+- `bun tools/spec-run.ts` is the fast check while you iterate (same files, split by measured duration).
+  `--record` after a passing run rewrites `spec/spec-durations.json`; a new file without a timing weighs
+  the median.
+- `bun tools/spec-run.ts --stress 3` runs three full copies at once. A case that passes alone but fails
+  here assumes timing or shares something (a fixed port or `/tmp` name, a file under the real `$HOME`);
+  fix the case, never the stress run. Run it after touching the harness or adding many cases.
 
 ## Rules for case builders
 
@@ -156,7 +169,8 @@ socket path must stay under 104 bytes, and Codex's control socket lives under `$
 | `await sb.pty(argv, steps, { env, cols, rows, waitS })` | `argv` on a real terminal driven by expect(1): each `[want, keys]` step waits for `want` then sends `keys` (`@sleep ms`, `@kill SIG`, `@cols n`, `@stty`). `{exitCode, out, run}`. Needs `/usr/bin/expect` (a Linux runner must install it); keep `want` short and ASCII (macOS expect 5.45 can SIGBUS on long multibyte patterns) |
 | `sb.legacy("2.5.3").run(entry, opts)` / `.start` | an entry of the vendored 2.5.3 release, always `run.sh <root>/dist/<entry>.mjs` |
 | `sb.helperProcesses()` | this sandbox's helper processes: started from this checkout's plugin or a sandbox copy AND running in the sandbox (never the developer's, never another case's) |
-| `sb.waitFor(fn, { what, timeoutMs })` | polls until `fn` returns something truthy; the timeout names `what` |
+| `sb.waitFor(fn, { what, timeoutMs })` | polls until `fn` returns something truthy; the timeout names `what` (see "Waiting" below) |
+| `await sb.lanReady()` | the helper's LAN listener answers a ping. Not the same as `lan.json` existing: the listener binds (and writes it) before its first sweep gives it the pairing key, and answers 400 until then. Call it before a first LAN request the case expects to succeed |
 
 ### Stand-ins
 
@@ -260,6 +274,20 @@ Its own WebCrypto (`harness/crypto.ts`), strict like the real phone (standard pa
 | `await sb.phone.answer({...})`, `await sb.phone.command({ kind, sessionId })` | sealed answer (ts in s) / command (ts in ms, fresh nonce) |
 | `await sb.phone.lan(op, payload, { ts, nonce, key })` | one request to the helper's LAN listener: `{status, nonce, reply}` |
 | `await sb.phone.claim({ deviceName, suspended, qrSecret, swapEphemeralKey })` | claims the LATEST pending pairing (`/pair/start`); the phone then holds the new key (`sb.phone.key`). `qrSecret` (another secret) or `swapEphemeralKey` make a tampered claim the engine must refuse |
+
+### Waiting
+
+Two kinds of wait, never mixed up:
+
+- **Something must happen** (a file appears and is whole, a request arrives, a process starts): wait for
+  exactly that with `sb.waitFor(() => …, { what })`, `sb.relay.waitFor(route, { count })` or
+  `app.waitFor(…)`. Never `Bun.sleep` and then look: a busy machine makes that a flake, an idle one makes it
+  slow. Check what makes the thing complete (a JSON file parses, a log line is whole), not just that it
+  exists. The bound is generous (default 10 s): it only decides how long a broken case takes to fail.
+- **Something must NOT happen** ("no second POST", "the card stays"): a fixed `Bun.sleep` window after a
+  barrier, with a comment saying what would land in it. Never shorten one to save time; a shorter window
+  proves less. The only way to make it quicker is a scale seam both engines honour (`NOMO_HOLD_POLL_MS`,
+  `NOMO_TIME_SCALE`, `NOMO_POLL_MS`), with the window written relative to the scale.
 
 ### Assertions
 
