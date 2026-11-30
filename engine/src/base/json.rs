@@ -402,8 +402,11 @@ fn u64_as_f64(value: u64) -> f64 {
 
 /// ECMAScript `Number::toString(x)` (ECMA-262 6.1.6.1.20), as `JSON.stringify` prints a number.
 ///
-/// Rust's `{:e}` gives the same shortest round-trip digits JS uses; only the layout differs (JS writes
-/// `1e+21`, `1.5`, `100`, `1e-7`, and `0` for negative zero). Non-finite values print `null`, as in JSON.
+/// Rust's `{:e}` gives the shortest round-trip digit COUNT JS uses; the digits themselves are then the
+/// correctly rounded ones at that length, because when two shortest candidates exist (the double sits
+/// exactly halfway, e.g. `1793166541739.78125` at 17 digits) ECMAScript takes the one closest to the
+/// value and, on a tie, the even one, where `{:e}` rounds the tie up. Only the layout differs otherwise
+/// (JS writes `1e+21`, `1.5`, `100`, `1e-7`, and `0` for negative zero). Non-finite values print `null`.
 pub fn js_number_text(x: f64) -> String {
     if !x.is_finite() {
         return "null".to_owned();
@@ -412,7 +415,15 @@ pub fn js_number_text(x: f64) -> String {
         return "0".to_owned();
     }
     let sign = if x < 0.0 { "-" } else { "" };
-    let sci = format!("{:e}", x.abs());
+    let shortest = format!("{:e}", x.abs());
+    let count = shortest
+        .split_once('e')
+        .map_or(shortest.as_str(), |(m, _)| m)
+        .chars()
+        .filter(char::is_ascii_digit)
+        .count();
+    // Exact-mode formatting rounds the exact binary value half-to-even at `count` digits.
+    let sci = format!("{:.*e}", count.saturating_sub(1), x.abs());
     let (mantissa, exponent) = sci.split_once('e').unwrap_or((sci.as_str(), "0"));
     let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
     let exponent: i32 = exponent.parse().unwrap_or(0);
@@ -712,6 +723,14 @@ mod tests {
             (f64::NAN, "null"),
         ] {
             assert_eq!(js_number_text(x), js, "{x:e}");
+        }
+        // Exactly halfway between two 17-digit decimals: ECMAScript picks the even last digit.
+        for (x, js) in [
+            (1_793_166_541_739.0 + 0.781_25, "1793166541739.7812"),
+            (0.5, "0.5"),
+            (2.5e-7, "2.5e-7"),
+        ] {
+            assert_eq!(js_number_text(x), js);
         }
     }
 
