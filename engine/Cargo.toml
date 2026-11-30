@@ -93,6 +93,12 @@ if-addrs = { version = "0.13", default-features = false }
 # WHATWG URL parsing for one card field (M4): a WebFetch summary is `new URL(url).host`, which lowercases,
 # punycodes and drops a default port. Already in the tree under reqwest; named directly, it adds no crate.
 url = { version = "2", default-features = false, features = ["std"] }
+# The approval hold's signal FLAG (rust/hold-signal-gap): `signal_hook::flag::register` sets an AtomicBool
+# inside the signal handler itself, with no `unsafe` in our code. Tokio's signal stream only reports a
+# signal once its driver runs, and the stretch between the hold's stdin read and its first card POST is
+# synchronous: a SIGTERM landing there was missed and the card went up anyway. signal-hook is the vetted
+# crate whose registry tokio already links (same author, same `signal-hook-registry`); no features.
+signal-hook = { version = "0.4", default-features = false }
 
 # Constants for opening state files safely (`O_NOFOLLOW`, `O_NONBLOCK`; base/fsx.rs) on every target, and on
 # macOS the one FFI call `sysctl(KERN_PROCARGS2)` in base/procs/macos_argv.rs: the engine's only `unsafe`

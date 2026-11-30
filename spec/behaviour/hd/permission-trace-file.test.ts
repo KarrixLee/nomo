@@ -1,6 +1,7 @@
 // HD: permission trace file — permission-trace.log, the hold's only diagnostic: one JSON line per event,
 // 0600, rotated once per process past 256 KiB.
 import { expect } from "bun:test";
+import { existsSync, rmSync } from "node:fs";
 import { spec } from "../../harness";
 
 const noSession = { hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command: "ls" }, permission_mode: "default" };
@@ -96,4 +97,29 @@ spec("BS-HD-65", "a withdrawing hold exit writes its exit line first, then a wit
     break;
   }
   expect(sb.relay.find("POST /v1/cc/decision")).toHaveLength(posts); // no card went up
+});
+
+// The gap BS-HD-65's third part hits only under load, held open on purpose: the hold has read its stdin and
+// built its card, and stops at NOMO_TEST_HOLD_GATE right before the first card POST; the signal lands
+// there. A signal before the card POST means no card at all (TypeScript's signalledNow() check), never a
+// card put up and then withdrawn.
+spec("BS-HD-400", "a signal that lands after stdin is read but before the first card POST puts no card up", async (sb) => {
+  const gate = sb.path("~/hold-gate");
+  const hook = sb.start("cc-permission", { stdin: { ...noSession, session_id: "s1" }, env: { NOMO_HOLD_POLL_MS: "100", NOMO_TEST_HOLD_GATE: gate } });
+  await sb.waitFor(() => existsSync(gate) || null, { what: "the hold at its first card POST" });
+  hook.kill("SIGTERM");
+  await Bun.sleep(300); // delivery: the signal is the process's before the gate opens
+  rmSync(gate);
+  const r = await hook.done;
+
+  expect([r.exitCode, r.stdout]).toEqual([0, ""]);
+  expect(sb.relay.find("POST /v1/cc/decision")).toHaveLength(0);
+  expect(sb.relay.find("POST /v1/cc/decision/resolve")).toHaveLength(0);
+  const mine = sb.trace(undefined, "permission-trace.log").filter((t) => t.pid === hook.pid);
+  expect(mine.some((t) => t.event === "signal" && t.signal === "SIGTERM")).toBe(true);
+  expect(mine.filter((t) => t.event === "posted")).toEqual([]);
+  const exit = mine.findIndex((t) => t.event === "exit");
+  expect(mine[exit]).toMatchObject({ event: "exit", reason: "abandoned", seq: 0 });
+  expect(mine.slice(exit + 1).find((t) => t.event === "withdraw")).toEqual({ ts: expect.any(Number), pid: hook.pid, event: "withdraw", reason: "abandoned", seq: 0, resolveSent: false, skipped: "no-card" });
+  expect(mine.at(-1)).toMatchObject({ event: "exit-event", code: 0 });
 });

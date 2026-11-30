@@ -39,7 +39,7 @@ import { b64url, Bytes, decryptBlob, deriveLanKey, encryptBlob } from "./crypto"
 // The ONE transcript classifier for "is Claude still parked on a user-blocking tool" — the watchdog's
 // dropped-PreToolUse backstop (adapter.ts) and this hold's local-answer watch must never drift apart.
 import { adapterFor, claudeTailPendingApproval, cursorHostInvocation, devinHostInvocation } from "./adapter";
-import { holdScale, hostname, scaled } from "./test-seams"; // hostname: os.hostname(), or NOMO_TEST_HOSTNAME
+import { holdScale, hostname, scaled, writeGate } from "./test-seams"; // hostname: os.hostname(), or NOMO_TEST_HOSTNAME
 // The relay's timing/give-up rules, shared verbatim with the Codex relay (codex-remote-input.ts) that
 // polls the SAME route with the same credentials. See decision-poll.ts for what is deliberately NOT
 // shared — the first-contact POST ceiling, which each caller bounds by what IT blocks.
@@ -194,7 +194,9 @@ export function localAnswerProbe(
  *  the shown set a second or two later. When the first POST says hold:false, wait this long and re-ask
  *  ONCE: a hold:false POST stores NO server record, so the re-POST is a fresh gate evaluation that now
  *  sees the shown session. Injectable via the sleep dep. */
-const HOLD_RETRY_DELAY_MS = scaled(4_000, holdScale()); // NOMO_HOLD_POLL_MS scales it (test-seams.ts)
+const HOLD_RETRY_DELAY_MS = scaled(4_000, holdScale());
+/** NOMO_TEST_HOLD_GATE (test seam, test-seams.ts): the pause right before the first card POST. */
+const HOLD_GATE = process.env.NOMO_TEST_HOLD_GATE; // NOMO_HOLD_POLL_MS scales it (test-seams.ts)
 /** The auto-add race is only possible while a session is YOUNG: the app adds a session to the island
  *  within a second or two of its first hook, so only a session whose local SessionRecord is this fresh
  *  (or which has no record yet — brand-new, not even tracked) can still be mid-add when its first
@@ -2480,6 +2482,7 @@ export async function runPermissionHook(
       } catch { /* best-effort, exactly like every other settle */ }
     };
 
+    await writeGate(HOLD_GATE); // NOMO_TEST_HOLD_GATE (test seam): unset, no pause
     const first = await postDecision(1, POST_MAX_ATTEMPTS);
     let { posted, hold } = first;
     let holdReason = first.reason;

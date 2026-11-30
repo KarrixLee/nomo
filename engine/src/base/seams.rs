@@ -62,6 +62,9 @@ pub struct Seams {
     /// `NOMO_TEST_WRITE_GATE`: a hook about to write its outbox frame creates this file and waits while it
     /// exists (at most 10 s).
     pub write_gate: Option<std::path::PathBuf>,
+    /// `NOMO_TEST_HOLD_GATE`: an approval hold about to POST its first card creates this file and waits
+    /// while it exists (at most 10 s), so a case can land a signal between stdin and the card.
+    pub hold_gate: Option<std::path::PathBuf>,
     /// `NOMO_TEST_COURIER_GATES=<dir>`: the courier pauses at two points while a file names them, so a case
     /// can force an interleaving: `<dir>/plan` at a scan before it plans (Rust: a doorbell scan, before its
     /// listing), `<dir>/lock` before a session-lock attempt, `<dir>/sweep` in the helper loop right before
@@ -132,6 +135,9 @@ impl Seams {
             hostname: trimmed(env, "NOMO_TEST_HOSTNAME"),
             test_platform: trimmed(env, "NOMO_TEST_PLATFORM"),
             write_gate: env("NOMO_TEST_WRITE_GATE")
+                .filter(|v| !v.is_empty())
+                .map(std::path::PathBuf::from),
+            hold_gate: env("NOMO_TEST_HOLD_GATE")
                 .filter(|v| !v.is_empty())
                 .map(std::path::PathBuf::from),
             courier_gates: env("NOMO_TEST_COURIER_GATES")

@@ -7869,6 +7869,7 @@ function localAnswerProbe(agent, toolName, transcriptPath, readTail) {
   };
 }
 var HOLD_RETRY_DELAY_MS = scaled(4000, holdScale());
+var HOLD_GATE = process.env.NOMO_TEST_HOLD_GATE;
 var FRESH_SESSION_MS = 60000;
 var MAX_UNKNOWN_ANSWER_READS = 3;
 var CODEX_POLICY_TAIL_BYTES = 8 * 1024 * 1024;
@@ -9300,6 +9301,7 @@ async function runPermissionHook(deps = {}, agent = "claude") {
         await (deps.settleHoldRecordFn ?? defaultSettleHoldRecord())(sessionId, await stalledPatch(at));
       } catch {}
     };
+    await writeGate(HOLD_GATE);
     const first = await postDecision(1, POST_MAX_ATTEMPTS);
     let { posted, hold } = first;
     let holdReason = first.reason;

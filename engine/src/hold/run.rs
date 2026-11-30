@@ -65,10 +65,12 @@ use super::poll::{
     MAX_UNKNOWN_ANSWER_READS, POST_FIRST_CONTACT_TIMEOUT, POST_MAX_ATTEMPTS, PollBudget, PollReply,
     RESOLVE_TIMEOUT, is_definitive, parse_poll_reply, parse_post_reply,
 };
-use super::{Exit, Trace, Tracer, Withdraw, race};
+use super::{Either, Exit, Trace, Tracer, Withdraw, race};
 
 /// A signalled process exits by this deadline even if the hold's withdraw never finishes.
 const SIGNAL_EXIT_GRACE: Duration = Duration::from_secs(10);
+/// How long an exit waits for the signal task to trace a signal the handler already caught.
+const SIGNAL_TRACE_WAIT: Duration = Duration::from_millis(500);
 
 /// Where the hold's event comes from.
 #[derive(Debug)]
@@ -199,11 +201,17 @@ pub fn trace_exit_event(paths: &StatePaths, clock: Clock, code: i32) {
 
 // ---- signals -------------------------------------------------------------------------------------
 
-/// Shared between the signal task and the hold: a flag and a wake-up. Shared ownership is the point (a
-/// task and the hold both hold it), and nothing contends: one writer, readers that only load.
+/// Shared between the signal handler, the signal task and the hold. Shared ownership is the point (the
+/// handler, a task and the hold all hold it), and nothing contends: writers only store, readers only load.
 #[derive(Debug, Default)]
 struct SignalState {
-    signalled: AtomicBool,
+    /// Set INSIDE the signal handler (`signal_hook::flag`), so it is true the instant a signal arrives,
+    /// whatever the runtime is doing. Tokio's stream only reports a signal once its driver turns, and the
+    /// stretch from the stdin read to the first card POST is synchronous: checked against the stream alone,
+    /// a SIGTERM landing there was missed and the card went up (rust/hold-signal-gap).
+    caught: Arc<AtomicBool>,
+    /// Set by the signal task once it has traced the signal (`{event:"signal"}`).
+    traced: AtomicBool,
     wake: tokio::sync::Notify,
 }
 
@@ -217,6 +225,15 @@ impl Signals {
     fn install(paths: &StatePaths, clock: Clock, trace_agent: Option<&'static str>) -> Self {
         use tokio::signal::unix::{SignalKind, signal};
         let state = Arc::new(SignalState::default());
+        for signum in [
+            signal_hook::consts::SIGTERM,
+            signal_hook::consts::SIGINT,
+            signal_hook::consts::SIGHUP,
+        ] {
+            // Registered beside tokio's own handler (the registry runs both). Failing to register only
+            // costs the synchronous flag; the stream below still catches the signal at the next turn.
+            let _ = signal_hook::flag::register(signum, Arc::clone(&state.caught));
+        }
         let kinds = [
             (SignalKind::terminate(), "SIGTERM"),
             (SignalKind::interrupt(), "SIGINT"),
@@ -245,7 +262,8 @@ impl Signals {
                 .await;
                 let Some(name) = name else { return };
                 tracer.trace(&Trace::Signal { signal: name });
-                task_state.signalled.store(true, Ordering::SeqCst);
+                task_state.caught.store(true, Ordering::SeqCst);
+                task_state.traced.store(true, Ordering::SeqCst);
                 task_state.wake.notify_waiters();
                 if !grace_armed {
                     grace_armed = true;
@@ -261,19 +279,46 @@ impl Signals {
         Self { state }
     }
 
+    /// Has a signal arrived? Exact at any moment (the handler's own flag).
     fn signalled(&self) -> bool {
-        self.state.signalled.load(Ordering::SeqCst)
+        self.state.caught.load(Ordering::SeqCst)
+    }
+
+    /// `signalledNow()` at a decision point that then EXITS: when a signal arrived, first let the signal
+    /// task write its `signal` line (one runtime turn, bounded), so the trace reads signal → exit as in
+    /// TypeScript, whose handler always ran before the check saw its flag.
+    async fn caught(&self) -> bool {
+        if !self.signalled() {
+            return false;
+        }
+        if !self.state.traced.load(Ordering::SeqCst) {
+            let mut traced = std::pin::pin!(self.state.wake.notified());
+            traced.as_mut().enable();
+            if !self.state.traced.load(Ordering::SeqCst) {
+                let mut bound = std::pin::pin!(tokio::time::sleep(SIGNAL_TRACE_WAIT));
+                let _ = race(&mut traced, &mut bound).await;
+            }
+        }
+        true
+    }
+
+    /// Resolves once a signal has arrived (a wait or the first card POST races it).
+    async fn arrived(&self) {
+        loop {
+            let mut woken = std::pin::pin!(self.state.wake.notified());
+            woken.as_mut().enable();
+            if self.signalled() {
+                return;
+            }
+            woken.await;
+        }
     }
 
     /// Sleep, or return the moment a signal arrives (D18: every wait, not only the poll sleep).
     async fn sleep(&self, duration: Duration) {
-        let mut woken = std::pin::pin!(self.state.wake.notified());
-        woken.as_mut().enable();
-        if self.signalled() {
-            return;
-        }
+        let mut arrived = std::pin::pin!(self.arrived());
         let mut sleeping = std::pin::pin!(tokio::time::sleep(duration));
-        let _ = race(&mut sleeping, &mut woken).await;
+        let _ = race(&mut sleeping, &mut arrived).await;
     }
 }
 
@@ -337,6 +382,19 @@ fn fetch_error_name(e: &RelayError) -> &'static str {
         RelayError::Timeout => "TimeoutError",
         RelayError::Transport | RelayError::Setup => "TypeError",
         RelayError::BodyTooLarge => "RangeError",
+    }
+}
+
+/// `NOMO_TEST_HOLD_GATE`: create the file, then wait while it exists, at most 10 s. A BLOCKING wait on
+/// purpose: in this engine the stretch from the stdin read to the first card POST is synchronous code, so
+/// the gate widens exactly that stretch (no runtime turn happens inside it).
+fn wait_at_hold_gate(gate: &std::path::Path) {
+    if std::fs::write(gate, "").is_err() {
+        return;
+    }
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while gate.exists() && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -856,6 +914,9 @@ impl<'h, 'c> Hold<'h, 'c> {
         let waits = HoldWaits::from_scale(env.seams.hold_scale);
 
         // ---- first contact ---------------------------------------------------------------------------
+        if let Some(gate) = &env.seams.hold_gate {
+            wait_at_hold_gate(gate);
+        }
         let first = self
             .post_decision(&mut g, 1, POST_MAX_ATTEMPTS, waits)
             .await;
@@ -1170,7 +1231,8 @@ impl<'h, 'c> Hold<'h, 'c> {
     ) -> PostResult {
         let mut out = PostResult::default();
         for attempt in 1..=max_attempts {
-            if self.signals.signalled() {
+            // `signalledNow()` before EVERY attempt: a signal before the card POST means no card at all.
+            if self.signals.caught().await {
                 out.signalled = true;
                 return out;
             }
@@ -1195,7 +1257,28 @@ impl<'h, 'c> Hold<'h, 'c> {
                 body,
                 POST_FIRST_CONTACT_TIMEOUT,
             );
-            match g.client.send(&request).await {
+            // The POST races the signal: one landing while it connects aborts it (D18), and the abandoned
+            // exit withdraws whatever the attempt may already have put up (`lastPostTs` is set).
+            let mut sending = std::pin::pin!(g.client.send(&request));
+            let mut arrived = std::pin::pin!(self.signals.arrived());
+            let sent = match race(&mut sending, &mut arrived).await {
+                Either::Left(sent) => sent,
+                Either::Right(()) => {
+                    self.trace(&Trace::Posted {
+                        request_id: g.request_id,
+                        round,
+                        attempt,
+                        status: 0,
+                        ts,
+                        hold: None,
+                        reason: None,
+                        error: Some("AbortError"),
+                    });
+                    out.signalled = true;
+                    return out;
+                }
+            };
+            match sent {
                 Ok(res) => {
                     let ok = (200..300).contains(&res.status);
                     if ok {
@@ -1280,6 +1363,7 @@ impl<'h, 'c> Hold<'h, 'c> {
     /// A signal stopped the hook before its hold began: nothing printed, and a card an earlier POST may have
     /// put up (a timed-out POST can still have landed) is withdrawn.
     async fn exit_on_signal(&self, g: &Granted<'_>) {
+        let _ = self.signals.caught().await; // the `signal` line first
         self.exit(Exit {
             seq: Some(0),
             ..Exit::reason("abandoned")
@@ -1393,7 +1477,7 @@ impl<'h, 'c> Hold<'h, 'c> {
             AnswerError::Null => HoldError::AnswerNull,
         })?;
         // A signal that arrived while this answer was on its way wins: the abandoned exit, never a line.
-        if self.signals.signalled() {
+        if self.signals.caught().await {
             fin.settle = Settle::Working;
             self.exit(Exit {
                 src: Some(src),
@@ -1501,7 +1585,7 @@ impl<'h, 'c> Hold<'h, 'c> {
             }
             // ABANDONED: a signal arrived, or the agent gave up on this hook.
             let abandoned =
-                self.signals.signalled() || self.call.abandoned.as_mut().is_some_and(|f| f());
+                self.signals.caught().await || self.call.abandoned.as_mut().is_some_and(|f| f());
             if abandoned {
                 fin.settle = Settle::Working;
                 self.exit(Exit {

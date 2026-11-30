@@ -40,6 +40,9 @@
 //   NOMO_TEST_WRITE_GATE=<file>      a hook that confirmed a helper and is about to write its outbox frame
 //                                    creates <file>, then waits while it exists (at most 10 s) — so a case
 //                                    can stop the helper in that window (default: no pause)
+//   NOMO_TEST_HOLD_GATE=<file>       an approval hold about to POST its first card creates <file>, then waits
+//                                    while it exists (at most 10 s) — so a case can land a signal between
+//                                    stdin and the card (default: no pause)
 //   NOMO_TEST_COURIER_GATES=<dir>    the courier pauses while <dir>/plan exists (between listing the outbox and
 //                                    planning), while <dir>/lock exists (before a session-lock attempt) and
 //                                    while <dir>/sweep exists (in the helper loop, right before the sweep),
