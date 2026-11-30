@@ -4,7 +4,7 @@
 // All logic: core/antigravity-approval.ts. PORTABILITY: bun AND node >= 18 — no `Bun.*` APIs.
 
 import {
-  ANTIGRAVITY_ENTRY_CAP_MS, ANTIGRAVITY_FALLBACK, markAntigravityApprovalTerminated, runAntigravityApproval,
+  ANTIGRAVITY_ENTRY_CAP_MS, ANTIGRAVITY_FALLBACK, runAntigravityApproval,
 } from "../core/antigravity-approval";
 
 /** Exit from the write's own callback: stdout is a pipe/file and process.exit does not wait for it
@@ -18,12 +18,9 @@ if (import.meta.main) {
   let done = false;
   const finish = (line: string) => { if (!done) { done = true; printAndExit(line); } };
   setTimeout(() => finish(ANTIGRAVITY_FALLBACK), ANTIGRAVITY_ENTRY_CAP_MS).unref();
-  // The wrapper's trap (Antigravity interrupted the hook): end the hold at its next round — which
-  // withdraws the phone's card — rather than die with it still up. Bounded by a hard exit.
-  process.on("SIGTERM", () => {
-    markAntigravityApprovalTerminated();
-    setTimeout(() => process.exit(0), 10_000).unref();
-  });
+  // NO signal handler here. The wrapper's trap (Antigravity interrupted the hook) SIGTERMs us; the
+  // shared hold (permission.ts's defaultTrace) withdraws the phone's card, then this exits. A second
+  // handler here would race it (NOM-234).
   const chunks: Buffer[] = [];
   try {
     for await (const chunk of process.stdin) chunks.push(chunk as Buffer);

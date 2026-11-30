@@ -305,18 +305,16 @@ export interface AntigravityApprovalDeps {
   run?: typeof runPermissionHook;
   /** Stop-flag check (tests). Default: the real flag in SESSIONS_DIR. */
   stopRequested?: (sessionId: string) => Promise<boolean>;
-  /** Has the hook's wrapper gone away (tests)? Default: our parent pid changed (reparented on its death)
-   *  or we were sent SIGTERM (the wrapper's trap). */
+  /** Has the hook's wrapper gone away (tests)? Default: our parent pid changed (reparented on its death).
+   *  The wrapper's trap SIGTERMs us instead; the shared hold handles that itself (permission.ts's
+   *  defaultTrace — the one signal path). */
   abandoned?: () => boolean;
   /** The plugin root Nomo's own skill commands are rebuilt under (tests). */
   pluginRoot?: string;
 }
 
-/** Set by the entry's SIGTERM handler (antigravity-approve.sh's trap on TERM/INT/HUP). */
-let terminated = false;
-export function markAntigravityApprovalTerminated(): void { terminated = true; }
 const parentAtStart = process.ppid;
-const defaultAbandoned = () => terminated || process.ppid !== parentAtStart;
+const defaultAbandoned = () => process.ppid !== parentAtStart;
 
 /** The deny line a phone Stop answers with. */
 export const ANTIGRAVITY_STOP_DENY = JSON.stringify({ decision: "deny", reason: ANTIGRAVITY_STOP_REASON });

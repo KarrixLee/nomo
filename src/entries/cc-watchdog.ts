@@ -53,16 +53,18 @@ import { resolveOnRelay } from "../core/codex-remote-input";
 import { CODEX_PROXY_STDOUT_ENDED } from "../core/codex-proxy-transport";
 import type { CodexAppServerSocketState, DecisionHold, PlanPickerTraceDecision } from "../core/shared";
 import {
-  AgentKind, AgentKindWire, appendCodexBridgeMarker, appendFittedPlanAndDebug, atomicWrite, CC_DIR, CCOp, CCStatus, codexAppServerSocketAvailable, codexAppServerSocketState, Config, completePendingPairing, DECISION_HOLD_SUFFIX, decisionHoldFileName, formatPlanPickerDebug, formatWatchdogPidfile,
+  AgentKind, AgentKindWire, agentKindOf, appendCodexBridgeMarker, appendFittedPlanAndDebug, atomicWrite, CC_DIR, CCOp, CCStatus, codexAppServerSocketAvailable, codexAppServerSocketState, Config, completePendingPairing, DECISION_HOLD_SUFFIX, decisionHoldFileName, formatPlanPickerDebug, formatWatchdogPidfile,
   startCodexAppServerDaemon,
   forgetDevinGrants, GONE_STRIKE_LIMIT, isFreeMode, lanBlockedByFreeMode, loadConfig, applyTierFromResponse, loadPendingConfig, localApprovalsState,
-  PAIR_HTML_FILE, PairPollResult, parseWatchdogPidfile, PendingConfig, pidAlive, PLUGIN_VERSION, readDecisionHoldAt, readPrefix, readSuffix, recordGoneStrike, removeRevokedConfig,
-  resetGoneStrikes, resolveGitDir, SessionRecord, sessionBranch, sidField, SESSIONS_DIR, traceSession, tracePlanPickerDecision, watchdogBuildDiffers,
-  carriedSessionKeys, recordVersionField, watchdogBuildStamp, watchdogHolderIsLive, WATCHDOG_PID_PATH, watchdogVersionOutranks, writeInterruptFlagAt,
+  PAIR_HTML_FILE, PairPollResult, parseWatchdogPidfile, PendingConfig, pidAlive, PLUGIN_VERSION, readDecisionHoldAt, readPrefix, readWatchdogPidfile, readSuffix, recordGoneStrike, removeRevokedConfig,
+  resetGoneStrikes, resolveGitDir, scrubTraceCommandLines, SessionRecord, sessionBranch, sidField, SESSIONS_DIR, traceSession, tracePlanPickerDecision, watchdogBuildDiffers,
+  carriedSessionKeys, recordVersionField, watchdogBuildStamp, watchdogHolderIsLive, WatchdogIdentityDeps, WATCHDOG_PID_PATH, watchdogVersionOutranks, writeInterruptFlagAt,
 } from "../core/shared";
 import { rememberBounded } from "../core/bounded-set";
 import { startActivityLoop } from "../core/activity";
 import { startPresenceLoop } from "../core/presence";
+import { createCourier } from "../core/courier";
+import type { Courier } from "../core/courier";
 
 // The transcript-tail interrupt PARSERS live in the agent adapters now (the two detections are
 // structurally different). Re-export them so existing importers/tests that reference "./cc-watchdog"
@@ -260,6 +262,19 @@ async function locateCodexOwnedTui(sessionId: string, record: SessionRecord): Pr
 function startedAtField(record: SessionRecord): { startedAt?: number } {
   return typeof record.sessionStartedAt === "number" && Number.isFinite(record.sessionStartedAt)
     ? { startedAt: record.sessionStartedAt } : {};
+}
+
+/** The clear `attentionKind` for an envelope that RE-SENDS the record's current op/prio (the heartbeat
+ *  and the title-repair/reseal rebuild) — the same discriminator the hook POSTed for this episode and
+ *  cached on the record (NOM-223). Without it a re-sent Codex question is an UNMARKED prio:1 update,
+ *  which the worker's decision-repost guard drops whenever the session's last approval was answered.
+ *  Gated like lanFrameContent: only on a live update/prio:1 frame, so a marker a `...record` spread
+ *  carried into a done/working record never rides. `held` withholds it while a remote-approval hold is
+ *  live: that hold's card is the truth, and an answer the relay has not settled yet must stay guarded
+ *  — a marked frame would bypass the guard and re-present the answered question. */
+function attentionKindField(record: SessionRecord, held = false): { attentionKind?: "userInput" } {
+  return !held && (record.op ?? "update") === "update" && record.prio === 1 && record.attentionKind === "userInput"
+    ? { attentionKind: "userInput" } : {};
 }
 
 /** The reap envelope for a dead-pid session: a v2 op:end with NO blob. The worker reuses the last
@@ -965,7 +980,8 @@ export async function correctPlanPickerVerification(
 /** The staleness-heartbeat envelope: re-send the record's stored blob verbatim under its stored
  *  op/prio with a fresh ts, so the worker re-pushes the SAME content-state and re-arms its stale-date
  *  without any state change. Null when the record carries no blob (a pre-v2 record) — nothing to
- *  re-send, so the session simply isn't heartbeated.
+ *  re-send, so the session simply isn't heartbeated. The clear `attentionKind` the hook POSTed rides
+ *  along too (attentionKindField, NOM-223) — every clear field of the hook's envelope is restated.
  *
  *  KEY-ROTATION GUARD: the stored blob is sealed under the E2E key of the pairing that was live when
  *  the hook wrote the record. A re-pair rotates pairing + key but leaves session records on disk, and
@@ -973,10 +989,15 @@ export async function correctPlanPickerVerification(
  *  Running" forever — observed 2026-07-10 after a re-pair). When `currentPairingId` is given, the
  *  record must carry the SAME pairingId to be heartbeated; a mismatch or a pre-fix record with no
  *  stamp yields null (the next real hook re-seals + restamps, restoring heartbeats). */
-export function buildHeartbeatEnvelope(sessionId: string, record: SessionRecord, now: number, currentPairingId?: string): object | null {
+export function buildHeartbeatEnvelope(
+  sessionId: string, record: SessionRecord, now: number, currentPairingId?: string, held = false,
+): object | null {
   if (typeof record.blob !== "string" || record.blob.length === 0) return null;
   if (currentPairingId !== undefined && record.pairingId !== currentPairingId) return null;
-  return { v: 2, sessionId, op: record.op ?? "update", prio: record.prio ?? 0, ts: now, blob: record.blob, ...startedAtField(record) };
+  return {
+    v: 2, sessionId, op: record.op ?? "update", prio: record.prio ?? 0, ts: now, blob: record.blob,
+    ...startedAtField(record), ...attentionKindField(record, held),
+  };
 }
 
 /** The outcome of one POST to /cc/event, from the watchdog's point of view:
@@ -1080,7 +1101,8 @@ export async function postEvent(
   // changed or its 5-minute refresh came due (so the overwhelming majority of POSTs are untouched).
   // Hoisted out of the try so the catch below can settle it: a hint on a POST that threw is NOT
   // published, and must be re-attached to the next one.
-  const lanHint = await lanHintPublisher.take(config);
+  // LAN-gated: no hint while any free-mode marker exists, even an expired one that lets this POST out.
+  const lanHint = await lanHintPublisher.take(lanConfigFor(config, opts.freeModePath));
   try {
     const payload = lanHint ? { ...body, lanHint } : body;
     const res = await fetch(`${config.url}/v1/cc/event`, {
@@ -1976,11 +1998,11 @@ export async function discoverLiveSessions(config: Config, deps: DiscoverDeps = 
   }
 }
 
-/** The agent a record belongs to (absent → claude, the historical default). WIRE-wide: a record this
- *  daemon rebuilds may have been written by a NEWER peer install whose agent kinds this build does not
- *  know, and that literal must reach adapterFor intact rather than be flattened to claude here. */
+/** The agent a record belongs to — agentKindOf, the same rule adapterFor applies (missing or empty →
+ *  claude). WIRE-wide: a record this daemon rebuilds may have been written by a NEWER peer install whose
+ *  agent kinds this build does not know, and that literal must reach adapterFor intact. */
 function recordAgent(record: SessionRecord): AgentKindWire {
-  return record.agent ?? "claude";
+  return agentKindOf(record.agent);
 }
 
 /** The sentinel ids of PROVISIONAL records whose pid is now also held by a REAL (non-provisional) record
@@ -2934,6 +2956,35 @@ export function shouldPendingDoneCheck(record: SessionRecord): boolean {
   return true;
 }
 
+// --- Hook outbox courier handle --------------------------------------------------------------
+//
+// The courier (core/courier.ts) uploads the frames hooks leave in the outbox. It lives in this process,
+// so the two debt nets below can ask it, in memory, whether it still has a frame of a session waiting or
+// on its way — and stand down while it does, so a net never double-sends what the courier is delivering
+// (and correctPendingDone keeps owning the session, which keeps the idle-retire net off it).
+
+/** The running loop's courier. Undefined outside a live run(). */
+let activeCourier: Courier | undefined;
+
+/** Does the live courier still have a frame of this session waiting or on its way? */
+export function courierOwns(sessionId: string): boolean {
+  return activeCourier?.owns(sessionId) ?? false;
+}
+
+/** The longest an exit waits for the courier's last stats line before it goes anyway. */
+export const COURIER_STOP_CAP_MS = 1000;
+
+/** Stop the courier and wait for its final outbox-stats line (and the fallback log it reads and deletes),
+ *  at most COURIER_STOP_CAP_MS. EVERY exit path awaits this before process.exit: run()'s `finally`
+ *  (normal, idle, unpaired, teardown, ownership loss) and the SIGTERM/SIGINT handler. An unawaited stop()
+ *  lost that line and leaked `outbox-fallbacks.<pid>.reading` on every exit (NOM-233). */
+export async function shutdownCourier(courier: Courier | undefined = activeCourier): Promise<void> {
+  if (!courier) return;
+  let cap: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([courier.stop(), new Promise<void>((r) => { cap = setTimeout(r, COURIER_STOP_CAP_MS); })]);
+  clearTimeout(cap);
+}
+
 /** Injectable seams for the undelivered-done net, mirroring IdleReapDeps. `now` clocks the re-POSTed
  *  envelope's ts (its blob `at` stays FROZEN at the record's real done time — see below). */
 export interface PendingDoneDeps extends DecisionHoldGateDeps {
@@ -2948,6 +2999,9 @@ export interface PendingDoneDeps extends DecisionHoldGateDeps {
   /** Diagnostics seam. Defaults to the session trace (argv-guarded), so "did this done ever reach the
    *  worker?" is answerable from the log instead of inferred from the row's disappearance. */
   trace?: (event: object) => void;
+  /** Does the hook-outbox courier still own this session (a frame waiting or on its way)? Defaults to
+   *  the live courier (courierOwns). */
+  courierOwns?: (sessionId: string) => boolean;
 }
 
 /** The undelivered-done reconcile for one tracked session. Gated by shouldPendingDoneCheck; the session
@@ -2982,6 +3036,10 @@ export async function correctPendingDone(
   const clock = deps.now ?? Date.now;
   try {
     if (!shouldPendingDoneCheck(record)) return "uncorrected";
+    // THE COURIER GATE: the hook's done frame is still in the outbox or on its way, so the debt is being
+    // paid right now. "pending", like the age grace below: this net keeps owning the session for the
+    // sweep (so the retire net stays off it) and re-checks next sweep. Untraced: not an attempt.
+    if ((deps.courierOwns ?? courierOwns)(sessionId)) return "pending";
     // THE AGE GRACE (see PENDING_DONE_GRACE_MS): the hook's own POST may still be in flight. "pending",
     // like the hold gate below — the debt is durable, and owning the sweep keeps every other net off a
     // record whose delivery is still undecided. Untraced: it is not an attempt.
@@ -3151,6 +3209,9 @@ export async function correctPendingUpdate(
   const reread = deps.readRecord ?? readRecordAt;
   try {
     if (!shouldPendingUpdateCheck(record) || !resendAllowed(now)) return "uncorrected";
+    // THE COURIER GATE: a newer frame of this session is waiting in the outbox or on its way — it carries
+    // the current state and will settle (or re-mark) the debt itself.
+    if ((deps.courierOwns ?? courierOwns)(sessionId)) return "uncorrected";
     // Untraced, unlike pending-done's hold line: a hold can stay open for an hour of 5 s sweeps.
     if (await decisionHoldIsLive(sessionId, now, deps)) return "uncorrected";
     const fresh = await reread(path);
@@ -3448,7 +3509,8 @@ function statusFromRecord(record: SessionRecord): CCStatus {
  *  `detail` sub-status (never cached on the record) — restored by the next real hook. */
 export async function buildTitleRepairEnvelope(
   sessionId: string, record: SessionRecord, title: string, now: number, e2eKey: Bytes, agent: AgentKindWire = "codex", at?: number,
-): Promise<{ v: 2; sessionId: string; op: CCOp; prio: 0 | 1; ts: number; blob: string; startedAt?: number }> {
+  held = false,
+): Promise<{ v: 2; sessionId: string; op: CCOp; prio: 0 | 1; ts: number; blob: string; startedAt?: number; attentionKind?: "userInput" }> {
   // Re-read live, exactly as buildDoneEnvelope does (see there).
   const branch = sessionBranch(record);
   const base = {
@@ -3475,7 +3537,7 @@ export async function buildTitleRepairEnvelope(
     event: "title", classifier: statusFromRecord(record), marker: record.pendingPlanPicker ? "p" : record.planPickerVerificationPending ? "v" : record.planPickerSettled ? "s" : "0", by: "wd",
   }) : undefined, codexBridgeIsDown());
   const blob = await encryptBlob(e2eKey, appendFittedPlanAndDebug(base, undefined, dbg));
-  return { v: 2, sessionId, op: record.op ?? "update", prio: record.prio ?? 0, ts: now, blob, ...startedAtField(record) };
+  return { v: 2, sessionId, op: record.op ?? "update", prio: record.prio ?? 0, ts: now, blob, ...startedAtField(record), ...attentionKindField(record, held) };
 }
 
 /** Gate: should this sweep try to repair a still-tracked session's title? The agent's own rule
@@ -3507,7 +3569,7 @@ export function titleRepairedRecord(record: SessionRecord, title: string, blob: 
  *  as the other nets. */
 export async function repairTitle(
   config: Config, path: string, sessionId: string, record: SessionRecord,
-  deps: { post?: (body: object) => Promise<PostOutcome>; resolve?: (sessionId: string) => string | undefined } = {},
+  deps: { post?: (body: object) => Promise<PostOutcome>; resolve?: (sessionId: string) => string | undefined } & DecisionHoldGateDeps = {},
 ): Promise<"corrected" | "uncorrected" | "revoked"> {
   try {
     if (!shouldRepairTitle(record)) return "uncorrected";
@@ -3542,7 +3604,8 @@ export async function repairTitle(
     // leave record.ts on the last real event), so a record-derived stamp is strictly older there and the
     // title frame of a watchdog-finished row is dropped as stale — on a 2xx, so it is never retried.
     const repairNow = Date.now();
-    const envelope = await buildTitleRepairEnvelope(sessionId, record, title, repairNow, config.e2eKey, adapter.kind, Math.floor(repairNow / 1000));
+    const held = record.attentionKind === "userInput" && await decisionHoldIsLive(sessionId, repairNow, deps);
+    const envelope = await buildTitleRepairEnvelope(sessionId, record, title, repairNow, config.e2eKey, adapter.kind, Math.floor(repairNow / 1000), held);
     const outcome = await (deps.post ?? ((body: object) => postEvent(config, body)))(envelope);
     if (outcome === "revoked") return "revoked"; // pairing gone → bubble up so the loop can tear down
     if (outcome !== "delivered") return "uncorrected"; // failed POST → keep the old record, retry next sweep
@@ -3670,6 +3733,8 @@ export function shouldWaitingHeartbeat(
 //   - the LAN hint travels ONLY as a passenger on /cc/event (createLanHintPublisher in
 //     core/lan-listener.ts attaches it, it has no request of its own), so the greet beat is also
 //     what gets the Mac's address to a freshly paired phone without waiting out the 5 min cadence.
+//     Since 2.5.4 it also fires whenever the current listener's lid has never been delivered
+//     (LanHintPublisher.due): a restart that bound before any POST, or a pairing that was Free.
 //
 // SCOPE — "new" means new TO THIS PROCESS, not new in wall-clock: Config carries no createdAt, and a
 // pairing age is not worth persisting for this. The cost of that approximation is exactly one extra
@@ -3823,6 +3888,9 @@ async function sweep(config: Config | null, deps: SweepDeps = {}): Promise<Sweep
   // a wifi flap at pair time is exactly the case this exists to cover.
   const pairingIsNew = config !== null && config.pairingId !== greetedPairingId;
   let greetDelivered = false;
+  // 2.5.4: the greet also carries a LAN hint the worker has never received for this listener instance (a
+  // restart's fresh lid, or a Free→Pro flip). Re-asked per session, so it costs one POST, not one each.
+  const lanConfig = lanConfigFor(config);
   for (const file of files) {
     if (!file.endsWith(".json")) continue;
     const path = `${SESSIONS_DIR}/${file}`;
@@ -3886,7 +3954,8 @@ async function sweep(config: Config | null, deps: SweepDeps = {}): Promise<Sweep
       // Idle-done RETIRE next: any terminal row whose last REAL event is >1 h old gets a blob-less
       // op:end. Codex retains only an invisible real-TUI owner marker, preventing discoverLive from
       // undoing the retirement; other rows delete normally. Working / needsAttention never qualify.
-      if (config && record && !pendingDoneHandled) {
+      // Same no-resurrection rule as the reap below: a retire is a blob-less end too.
+      if (config && record && !pendingDoneHandled && !courierOwns(sessionId)) {
         const retire = await retireDoneStale(config, path, sessionId, record, now);
         if (retire === "revoked") return { revoked: true };
         if (retire !== "skip") {
@@ -3975,13 +4044,17 @@ async function sweep(config: Config | null, deps: SweepDeps = {}): Promise<Sweep
           if (pendingUpdate === "corrected") delivered = true;
           resent = pendingUpdate === "corrected" || pendingUpdate === "pending";
         }
-        const beatKind = heartbeatKind(record, now, heartbeatAt.get(sessionId), waitingBeatAt, netOwned || resent, pairingIsNew);
+        const greet = pairingIsNew || lanHintPublisher.due(lanConfig);
+        const beatKind = heartbeatKind(record, now, heartbeatAt.get(sessionId), waitingBeatAt, netOwned || resent, greet);
         // The staleness beat is the ONLY thing keeping a hook-quiet session's stale-date armed, so it gets
         // the long budget (the default 2 s loses to a relay that answers in 2–3 s) and, in exchange,
         // shares the debt net's back-off so an offline Mac is not charged 5 s per quiet session per sweep.
         const slow = beatKind === "stale";
         if (beatKind !== "none" && !(slow && !resendAllowed(now))) {
-          const beat = buildHeartbeatEnvelope(sessionId, record, Date.now(), config.pairingId);
+          // A marked Codex question is withheld its mark while a hold is live (see attentionKindField);
+          // the marker read costs one file stat only for a record that carries the mark.
+          const held = record.attentionKind === "userInput" && await decisionHoldIsLive(sessionId, now);
+          const beat = buildHeartbeatEnvelope(sessionId, record, Date.now(), config.pairingId, held);
           // delivered only: a failed heartbeat mutates NOTHING (not the record, not even the throttle),
           // so quietness stays true and it's retried next sweep. A record with no stored blob yields
           // a null envelope — nothing to send, so it simply isn't heartbeated.
@@ -4004,6 +4077,15 @@ async function sweep(config: Config | null, deps: SweepDeps = {}): Promise<Sweep
           }
         }
       }
+      continue;
+    }
+    // NO RESURRECTION: the reap's and the stale path's blob-less end is the relay's HARD DELETE. While the
+    // courier still has a frame of this session waiting or on its way, that frame would land after the
+    // delete, find no row, and recreate it as a phantom nobody reaps. So the hard end waits:
+    // the courier finishes (or gives up on) its frames within its 5 s budget each, and the next sweep ends
+    // the session behind them. The agent is dead, so no new frame of this session can appear meanwhile.
+    if ((verdict === "end" || verdict === "stale") && config && record && courierOwns(sessionId)) {
+      remaining++;
       continue;
     }
     if (verdict === "end" && config && record) {
@@ -4051,15 +4133,15 @@ async function sweep(config: Config | null, deps: SweepDeps = {}): Promise<Sweep
  *  whether to tear the local pairing down NOW. Mirrors the hook's guard exactly — same counter file,
  *  same GONE_STRIKE_LIMIT — so a single transient gone from the watchdog behaves like a transient
  *  failure (retry next cycle, no teardown) and only a genuine revoke, which 404s every POST, reaches
- *  the limit. Returns true iff the caller should call removeRevokedConfig and exit. Exported so the
+ *  the limit. Returns true iff the caller should call removeRevokedConfig (and exit if it tore down). Exported so the
  *  strike-gate decision is unit-testable without driving the whole run() loop. Path injectable for
  *  tests. */
-export async function goneStrikeShouldTeardown(goneStrikesPath?: string): Promise<boolean> {
-  return (await recordGoneStrike(goneStrikesPath)) >= GONE_STRIKE_LIMIT;
+export async function goneStrikeShouldTeardown(pairingId: string, goneStrikesPath?: string): Promise<boolean> {
+  return (await recordGoneStrike(pairingId, goneStrikesPath)) >= GONE_STRIKE_LIMIT;
 }
 
-/** One watchdog cycle's verdict on the shared gone streak. `gone`: a /cc/event POST or a presence ping
- *  answered 404/410 → a strike via goneStrikeShouldTeardown ("teardown" at the limit, else "retry"). Do
+/** One watchdog cycle's verdict on the shared gone streak. `goneFor`: a /cc/event POST or a presence ping
+ *  answered 404/410 → a strike, against the pairingId that request was sent for, via goneStrikeShouldTeardown ("teardown" at the limit, else "retry"). Do
  *  NOT tear down on the first one — a single gone can be a transient/racing delete (worker redeploy, KV
  *  eventual consistency); a genuine revoke 404s every request, so the streak reaches GONE_STRIKE_LIMIT
  *  within a couple of cycles. Otherwise a delivered sweep proves the pairing alive and clears any stray
@@ -4067,9 +4149,9 @@ export async function goneStrikeShouldTeardown(goneStrikesPath?: string): Promis
  *  resetting on it would wipe every strike presence records, and a revoked free pairing would never
  *  tear down. Paths injectable for tests. */
 export async function settleGoneStrikes(
-  gone: boolean, delivered: boolean, paths: { goneStrikesPath?: string; freeModePath?: string } = {},
+  goneFor: string | null, delivered: boolean, paths: { goneStrikesPath?: string; freeModePath?: string } = {},
 ): Promise<"teardown" | "retry" | "ok"> {
-  if (gone) return (await goneStrikeShouldTeardown(paths.goneStrikesPath)) ? "teardown" : "retry";
+  if (goneFor !== null) return (await goneStrikeShouldTeardown(goneFor, paths.goneStrikesPath)) ? "teardown" : "retry";
   if (delivered && !(await isFreeMode(Date.now(), paths.freeModePath))) await resetGoneStrikes(paths.goneStrikesPath);
   return "ok";
 }
@@ -4498,6 +4580,12 @@ export function enforceWatchdogOwnership(shutdown: () => void, deps: WatchdogOwn
   return false;
 }
 
+/** Does ANOTHER live watchdog hold the pidfile now (a successor that started while we were retiring)? */
+export function successorHoldsPidfile(deps: WatchdogIdentityDeps & { pidPath?: string } = {}): boolean {
+  const holder = readWatchdogPidfile(deps.pidPath);
+  return holder !== null && holder.pid !== process.pid && watchdogHolderIsLive(holder.pid, deps);
+}
+
 /** Release the pidfile only if we still own it, so we never stomp a successor's claim. */
 function releaseSingleInstance(): void {
   try {
@@ -4558,6 +4646,8 @@ async function selfHealPairing(pending: PendingConfig): Promise<"continue" | "st
 
 async function run(): Promise<void> {
   if (!(await claimSingleInstance())) return; // another live watchdog owns the beat
+  // NOM-242: redact raw argv a pre-2.5.4 plugin left in the trace (once per start; no-op when clean).
+  await scrubTraceCommandLines();
   // Process-local fallback deadline for a pending config with no stamped createdAt (older `pair`):
   // bound the self-heal to PAIRING_TTL_MS from THIS watchdog's spawn so an unreachable worker can't
   // keep us polling forever.
@@ -4589,6 +4679,13 @@ async function run(): Promise<void> {
     onAnswer: (answer) => { void acceptLanAnswer(answer); },
   });
   activeLanListener = lan;
+  // The hook-outbox courier, only AFTER the single-instance claim like the LAN socket: one courier per
+  // machine. start() reads the folder once (frames a previous helper left) and watches it;
+  // the loop below re-reads it every sweep as the safety net. Held `end` retries ride the same back-off
+  // clock as the debt resends.
+  const courier = createCourier({ retryAllowed: resendAllowed, noteRetry: (delivered, now) => { noteResend(delivered, now); } });
+  activeCourier = courier;
+  await courier.start();
   // ONE stop, reached from all three teardown seams: run()'s `finally`, an ownership loss mid-sweep
   // (both via `shutdown`), and the SIGTERM/SIGINT handler (via activeLanShutdown, which default signal
   // handling reaches without running the `finally`). lan.stop() is idempotent, so overlapping seams are
@@ -4599,6 +4696,7 @@ async function run(): Promise<void> {
   const shutdown = (): void => {
     bridges.shutdown();
     stopLan();
+    void courier.stop(); // an ownerless daemon must not keep sending; `finally` awaits its last stats line
   };
   activeLanShutdown = stopLan;
   // The Antigravity settle tick, between sweeps (see ANTIGRAVITY_SETTLE_TICK_MS). Skips a tick while the
@@ -4619,10 +4717,10 @@ async function run(): Promise<void> {
   // pairing to Pro). Its answer also feeds the gone-strike streak: a free pairing sends no events, so
   // presence is the only request that can learn the phone revoked it (a 404/410 counts as a strike, any
   // tier answer proves the pairing alive).
-  let presenceGone = false;
+  let presenceGoneFor: string | null = null; // the pairing the gone presence ping was sent for
   const stopPresence = startPresenceLoop({
-    onResult: async (r) => {
-      if (r === "gone") presenceGone = true;
+    onResult: async (r, pairingId) => {
+      if (r === "gone") presenceGoneFor = pairingId;
       else if (r !== null) await resetGoneStrikes();
     },
   });
@@ -4635,6 +4733,11 @@ async function run(): Promise<void> {
       if (!enforceWatchdogOwnership(shutdown)) return;
       const config = await loadConfig(); // reload each cycle: a mid-pairing config may complete under us
       tickConfig = config;
+      // The courier's safety-net read, BEFORE the sweep: it repairs any fs.watch miss, retries a held end
+      // when the back-off allows, deletes everything when unpaired, and refreshes what the debt nets'
+      // courier gate sees. A watcher that died (folder re-made) is re-created first.
+      courier.ensureWatching();
+      await courier.scan();
       // A real Codex request_user_input response must return on the SAME shared app-server process, so
       // the bridge attaches through `codex app-server proxy` — but ONLY while that control socket exists
       // (re-probed every cycle) and never on the sweep's own await path. Fail-open in both directions: no
@@ -4667,17 +4770,20 @@ async function run(): Promise<void> {
       // Best-effort by construction — drainCommands swallows everything and returns a count.
       if (config) await enqueueDrainCommands(config);
       // A /cc/event POST or a presence ping came back gone (404/410) this sweep → one strike against the
-      // shared streak; teardown only at the limit (see settleGoneStrikes).
-      const strikes = await settleGoneStrikes(result.revoked || presenceGone, !result.revoked && result.delivered);
-      presenceGone = false;
-      if (strikes === "teardown") {
+      // shared streak; teardown only at the limit (see settleGoneStrikes). The sweep posted with `config`.
+      const goneFor = result.revoked && config ? config.pairingId : presenceGoneFor;
+      const strikes = await settleGoneStrikes(goneFor, !result.revoked && result.delivered);
+      presenceGoneFor = null;
+      if (strikes === "teardown" && goneFor !== null && await removeRevokedConfig(goneFor)) {
         // Confirmed gone: tear the stale config down so /status stops claiming "paired", then quit —
-        // the next hook (if any) starts a fresh, unpaired-inert cycle.
-        await removeRevokedConfig();
+        // the next hook (if any) starts a fresh, unpaired-inert cycle. Frames sealed for the gone
+        // pairing can never be delivered, so the outbox goes with it. removeRevokedConfig declines when
+        // the config on disk is no longer the gone pairing (a re-pair landed in between): keep running.
+        await courier.dropAll();
         return;
       }
-      if (strikes === "retry" || result.revoked) { // (a revoked sweep is always a strike; this narrows its type)
-        // First strike → treat as transient: retry next cycle instead of tearing down.
+      if (strikes !== "ok" || result.revoked) { // (a revoked sweep is always a strike; this narrows its type)
+        // First strike (or a teardown a re-pair overtook) → retry next cycle against the current config.
         await new Promise((r) => setTimeout(r, POLL_MS));
         continue;
       }
@@ -4709,29 +4815,46 @@ async function run(): Promise<void> {
         continue;
       }
       const nowMs = Date.now();
-      if (remaining > 0) lastActiveMs = nowMs; // a live session resets the idle-grace clock
-      if (remaining === 0) {
+      // A live session resets the idle-grace clock — and so do frames the courier still has to deliver:
+      // the daemon must never take the idle exit with work left in the outbox.
+      const outboxPending = courier.pending();
+      if (remaining > 0 || outboxPending > 0) lastActiveMs = nowMs;
+      if (remaining === 0 && outboxPending === 0) {
         // No sessions this sweep. Unpaired (or mid-pairing with no pending) → nothing to discover, so
         // retire immediately as before; the hook re-spawns us. Paired → linger through the idle grace so
         // discovery can surface the next freshly-opened Codex TUI, then retire once truly idle.
         if (!config) return;
-        if (nowMs - lastActiveMs >= IDLE_GRACE_MS) { idleExit = true; return; }
+        if (nowMs - lastActiveMs >= IDLE_GRACE_MS) {
+          // Hand the pidfile back FIRST, then read the outbox one last time. A hook that confirmed us
+          // checks the pidfile again only after writing its frame (outbox.ts ensureDrainerAfterWrite), so
+          // every frame is either on disk before this read or written by a hook that finds the pidfile
+          // gone and spawns a successor, which drains at start-up. A successor running alongside this
+          // drain is safe: couriers take a per-session lock (session-lock.ts).
+          releaseSingleInstance();
+          await courier.drainForExit();
+          idleExit = true;
+          return;
+        }
       }
       await new Promise((r) => setTimeout(r, POLL_MS));
     }
   } finally {
     clearInterval(settleTimer);
     stopActivity();
-    const presenceStopped = stopPresence(idleExit);
+    // Only an idle exit clears presence, and not when a successor a hook spawned meanwhile already holds
+    // the pidfile: it owns presence now (startPresenceLoop asks this right before the POST).
+    const presenceStopped = stopPresence(() => idleExit && !successorHoldsPidfile());
     shutdown(); // bridge child AND the LAN socket — a retired daemon must leave no listener behind
+    const courierStopped = shutdownCourier(courier);
     activeBridgeShutdown = undefined;
     activeCodexInterrupt = undefined;
     activeLanShutdown = undefined;
     activeLanListener = undefined;
+    activeCourier = undefined;
     releaseSingleInstance(); // auto-quit on empty: drop our pidfile so the next hook re-spawns
     // Retiring idle: one last presence clears a server copy that still says "coding" (only if it does).
     // After the pidfile release so a successor is never blocked on it; bounded by its 5 s timeout.
-    await presenceStopped;
+    await Promise.all([presenceStopped, courierStopped]);
   }
 }
 
@@ -4744,13 +4867,13 @@ if (import.meta.main) {
   // Graceful stop. ensureWatchdog SIGTERMs a version-mismatched incumbent so the new build can take over,
   // and default SIGTERM handling would skip run()'s `finally` — leaving the pidfile CLAIMED by a dead pid
   // (a stale lock the successor then has to `ps`-disprove). Release it here, kick the bridge's child off
-  // the same shutdown path, and give it a beat before exiting.
+  // the same shutdown path, and give it a beat before exiting — at least 250 ms, and until the courier's
+  // last stats line is written (shutdownCourier caps that at COURIER_STOP_CAP_MS).
   const onTerminate = (): void => {
     try { releaseSingleInstance(); } catch { /* nothing to release */ }
     try { activeBridgeShutdown?.(); } catch { /* best-effort */ }
     try { activeLanShutdown?.(); } catch { /* best-effort */ }
-    const exitTimer = setTimeout(() => process.exit(0), 250);
-    (exitTimer as unknown as { unref?: () => void }).unref?.();
+    void Promise.all([shutdownCourier(), new Promise((r) => setTimeout(r, 250))]).then(() => process.exit(0));
   };
   process.on("SIGTERM", onTerminate);
   process.on("SIGINT", onTerminate);

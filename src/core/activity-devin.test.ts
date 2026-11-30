@@ -11,7 +11,7 @@ let dir: string;
 let roots: Roots;
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "nomo-activity-devin-"));
-  roots = { claude: join(dir, "none"), codex: join(dir, "none"), opencode: join(dir, "none.db"), devin: join(dir, "sessions.db") };
+  roots = { claude: [join(dir, "none")], codex: join(dir, "none"), opencode: join(dir, "none.db"), devin: join(dir, "sessions.db") };
 });
 afterEach(() => { try { chmodSync(join(dir, "ro"), 0o755); } catch {} rmSync(dir, { recursive: true, force: true }); });
 

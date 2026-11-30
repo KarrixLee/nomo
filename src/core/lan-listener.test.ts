@@ -891,6 +891,38 @@ describe("sealed host-hint publisher", () => {
     expect(await createLanHintPublisher({ address: () => address, hosts: () => [] }).take(cfg)).toBeUndefined();
   });
 
+  // 2.5.4: a restarted watchdog that made no POST never published its new lid (22 h stale on a real Mac),
+  // and a 2.5.3 phone holding a dead lid resets its LAN cursor on every poll. `due` is what makes the sweep
+  // send one greet beat for the hint to ride on.
+  test("due: a fresh listener lid is due with no session event, until a POST actually delivers it", async () => {
+    const cfg = config();
+    let current = { port: 51234, lid: "lid-1" };
+    let hosts = ["192.168.1.42"];
+    const publisher = createLanHintPublisher({ address: () => current, hosts: () => hosts, now: () => 1_000_000 });
+    expect(publisher.due(cfg)).toBe(true);                  // bound, never POSTed → due
+    expect(typeof await publisher.take(cfg)).toBe("string");
+    publisher.settle(false);                                // the beat failed → still due, retried next sweep
+    expect(publisher.due(cfg)).toBe(true);
+    await publisher.take(cfg);
+    publisher.settle(true);
+    expect(publisher.due(cfg)).toBe(false);                 // delivered → no more beats
+    hosts = ["10.0.0.7"];
+    expect(publisher.due(cfg)).toBe(false);                 // a host change rides the next POST, never forces one
+    current = { port: 51234, lid: "lid-2" };                // same port, new instance (the restart case)
+    expect(publisher.due(cfg)).toBe(true);
+    expect(publisher.due(null)).toBe(false);                // unpaired / free-mode → never
+    expect(createLanHintPublisher({ address: () => null, hosts: () => hosts }).due(cfg)).toBe(false);
+    expect(createLanHintPublisher({ address: () => current, hosts: () => [] }).due(cfg)).toBe(false);
+  });
+
+  test("due: a hint that cannot be sealed never asks for a beat every sweep", async () => {
+    const cfg = config({ e2eKey: new Uint8Array(3) }); // a key encryptBlob refuses
+    const publisher = createLanHintPublisher({ address: () => address, hosts: () => ["192.168.1.42"] });
+    expect(publisher.due(cfg)).toBe(true);
+    expect(await publisher.take(cfg)).toBeUndefined();
+    expect(publisher.due(cfg)).toBe(false);
+  });
+
   test("a many-homed machine's host list is trimmed until the sealed hint fits the ceiling", async () => {
     const cfg = config();
     const many = Array.from({ length: 400 }, (_, i) => `2001:db8:${i.toString(16)}::dead:beef:cafe:${i}`);
@@ -1662,9 +1694,11 @@ describe("read — the unabridged pull (phase 4)", () => {
   test("serves the whole plan / permission detail, complete:true, straight off the record", async () => {
     const { dir, store } = await fed();
     const plan = `# Plan\n${"step\n".repeat(2000)}`;
-    await write(dir, "s1", { planFull: plan, permissionDetailFull: "ls -la\n".repeat(500) });
+    await write(dir, "s1", { planFull: plan, permissionDetailFull: "ls -la\n".repeat(500), permissionFullRequestId: "req-1" });
     expect(await store.readFull("s1", "plan")).toEqual({ content: plan, complete: true });
-    expect(await store.readFull("s1", "permission-detail")).toEqual({ content: "ls -la\n".repeat(500), complete: true });
+    // NOM-239: a permission copy names its hold; a plan (no hold) never does.
+    expect(await store.readFull("s1", "permission-detail"))
+      .toEqual({ content: "ls -la\n".repeat(500), complete: true, requestId: "req-1" });
   });
 
   test("a record clipped by the 256 K cap reports complete:false instead of pretending it ended there", async () => {
@@ -1749,13 +1783,30 @@ describe("read — the unabridged pull (phase 4)", () => {
     const cfg = config();
     const { dir, store } = await fed();
     const detail = "for f in *; do echo \"$f\"; done\n".repeat(300);
-    await write(dir, "s1", { permissionDetailFull: detail });
+    await write(dir, "s1", { permissionDetailFull: detail, permissionFullRequestId: "req-7" });
     const sdir = await stateDir();
     const { port } = await startListener({ statePath: join(sdir, "lan.json"), frames: store, cfg });
     const res = await post(port, await sealRequest(cfg, {
       op: "read", ts: Date.now(), nonce: nonce(), payload: { what: "permission-detail", sessionId: "s1" },
     }));
-    expect((await openResponse(cfg, res.json)).payload).toEqual({ ok: true, content: detail, complete: true });
+    expect((await openResponse(cfg, res.json)).payload)
+      .toEqual({ ok: true, content: detail, complete: true, requestId: "req-7" });
+  });
+
+  test("op:read serves the uncut question set (NOM-239) and echoes the hold it belongs to", async () => {
+    const cfg = config();
+    const { dir, store } = await fed();
+    const questions = JSON.stringify([{ q: `${"why? ".repeat(200)}SUNFLOWER`, o: ["A", "B"] }]);
+    await write(dir, "s1", { permissionQuestionsFull: questions, permissionFullRequestId: "req-q" });
+    const sdir = await stateDir();
+    const { port } = await startListener({ statePath: join(sdir, "lan.json"), frames: store, cfg });
+    const res = await post(port, await sealRequest(cfg, {
+      op: "read", ts: Date.now(), nonce: nonce(), payload: { what: "permission-questions", sessionId: "s1" },
+    }));
+    expect((await openResponse(cfg, res.json)).payload)
+      .toEqual({ ok: true, content: questions, complete: true, requestId: "req-q" });
+    expect(parseLanReadRequest({ what: "permission-questions", sessionId: "s1" }))
+      .toEqual({ what: "permission-questions", sessionId: "s1" });
   });
 
   test("every miss is the SAME sealed not-found — unknown session, wrong pairing, absent field", async () => {

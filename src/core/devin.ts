@@ -3,7 +3,7 @@
 // The Cursor recipe (core/cursor.ts): Devin's hooks are Claude-SHAPED (same event names, `session_id`,
 // `tool_name`), but the payload has no `transcript_path` and no `cwd`, only a prompt may create a row,
 // and the owning pid is not the hook's parent. So this is a small producer of its own that reuses the
-// shared seal/record/POST pieces (buildEnvelope, trackSessionAt, postOcEvent) and touches nothing in
+// shared seal/record/POST pieces (buildEnvelope, trackSessionAt, sendHookFrame) and touches nothing in
 // hook.ts.
 //
 //   Devin hook event                   → row status on the phone
@@ -20,7 +20,8 @@
 //
 // THE CONTRACT WITH DEVIN: observe, with ONE exception. This process prints nothing (so it can never
 // return a decision, block a prompt or rewrite a tool call), always exits 0 and swallows every error.
-// Devin waits for UserPromptSubmit, so that path does no sqlite read and at most one awaited 2 s POST.
+// Devin waits for UserPromptSubmit, so that path does no sqlite read and no network wait (the frame goes
+// into the outbox) — or, with no suitable helper confirmed, at most one awaited 2 s POST.
 //
 // THE EXCEPTION — PHONE INTERRUPT (devinAdapter.interrupt = "hook-flag"; verified devin 3000.11.234,
 // docs/devin-spike-2026-11-07.md): the watchdog stamps `<sessions>/<id>.interrupt`, and the next
@@ -34,12 +35,12 @@ import { unlink } from "node:fs/promises";
 import { hostname } from "node:os";
 import { devinAdapter, devinSessionMeta } from "./adapter";
 import { CURSOR_KEEPALIVE_MS, CURSOR_UNKNOWN_OWNER_PID } from "./cursor";
-import { buildEnvelope, INTERRUPT_STOP_REASON, markDoneDeliveredAt, OpPlan, trackSessionAt } from "./hook";
+import { buildEnvelope, INTERRUPT_STOP_REASON, OpPlan, trackSessionAt } from "./hook";
 import {
-  atomicWrite, clearInterruptFlagAt, Config, devinConfigDir, devinGrantsPath, ensureWatchdog, folderIdentity, lastHookPath, loadConfig, pidAlive, pidAncestors,
-  interruptFlagSetAt, pidCommand, readRecord, SESSIONS_DIR, SessionRecord, traceSession,
+  atomicWrite, clearInterruptFlagAt, Config, devinConfigDir, devinGrantsPath, ensureWatchdogStatus, folderIdentity, lastHookPath, loadConfig, pidAlive, pidAncestors,
+  interruptFlagSetAt, pidCommand, readRecord, SESSIONS_DIR, SessionRecord, traceSession, WatchdogStatus,
 } from "./shared";
-import { postOcEvent } from "../opencode/state";
+import { nextEnvelopeTs, SendHookFrameMeta, sendHookFrame } from "./outbox";
 
 export type DevinEventKind = "prompt" | "tool" | "ask" | "permission" | "stop" | "end";
 
@@ -187,8 +188,11 @@ export interface DevinHookDeps {
   env?: Record<string, string | undefined>;
   ownerPid?: () => number | undefined;
   sessionMeta?: (sessionId: string) => { title?: string; model?: string; cwd?: string };
-  post?: (config: Config, envelope: Record<string, unknown>) => Promise<boolean>;
-  ensureWatchdog?: () => void;
+  /** Hands the sealed frame over. Defaults to sendHookFrame — the outbox, or a direct upload
+   *  with the hook's full bookkeeping (core/outbox.ts). */
+  send?: (config: Config, envelope: Record<string, unknown>, meta: SendHookFrameMeta) => Promise<unknown>;
+  /** ensureWatchdogStatus; a test seam returning nothing reads as "no helper confirmed" (direct upload). */
+  ensureWatchdog?: () => WatchdogStatus | void;
   trace?: (event: object) => void;
   /** Writes the interrupt line to stdout (resolves once flushed, or on a closed pipe). */
   print?: (line: string) => Promise<void>;
@@ -269,8 +273,10 @@ export async function runDevinHook(raw: string, deps: DevinHookDeps = {}): Promi
     // An allow-listed input, NOT the payload: the id, the folder, and the event name (so PostToolUse
     // seals detail "thinking"). tool_input / prompt never reach buildBlob.
     const hookEventName = interrupted ? "Stop" : str(input.hook_event_name) ?? kind;
+    // The envelope ts never at or below the last one this session sealed (nextEnvelopeTs).
+    const envelopeTs = nextEnvelopeTs(record, now);
     const envelope = await buildEnvelope(
-      { session_id: sessionId, ...(cwd ? { cwd } : {}), hook_event_name: hookEventName }, machine, now, title,
+      { session_id: sessionId, ...(cwd ? { cwd } : {}), hook_event_name: hookEventName }, machine, envelopeTs, title,
       config.e2eKey, false, "devin", startedAt, plan.turnStartedAt, folder, model,
       { op: plan.op, prio: plan.prio, status: plan.status },
     );
@@ -281,14 +287,18 @@ export async function runDevinHook(raw: string, deps: DevinHookDeps = {}): Promi
       sessionsDir, sessionId, plan.op, plan.prio, plan.status, envelope.blob as string | undefined,
       machine, folder, "", "devin", startedAt, plan.turnStartedAt, plan.promptId, title,
       config.pairingId, model, false, pid, origin,
+      false, undefined, undefined, undefined, false, envelopeTs,
     );
     const trace = deps.trace ?? traceSession;
     if (!record) trace({ event: "create", sessionId, agent: "devin", hook_event_name: hookEventName, origin });
     else if (plan.op === "end") trace({ event: "retire", sessionId, agent: "devin", reason: "hook op:end" });
-    (deps.ensureWatchdog ?? ensureWatchdog)();
+    const helper = (deps.ensureWatchdog ?? ensureWatchdogStatus)() ?? undefined;
 
-    const delivered = await (deps.post ?? postOcEvent)(config, envelope);
-    if (delivered && plan.op === "done") await markDoneDeliveredAt(sessionsDir, sessionId);
+    // Into the outbox for the watchdog's courier, or uploaded directly when no suitable helper is
+    // confirmed. Either way deliverHookFrame does the bookkeeping: a done is confirmed only on a 2xx, a
+    // failed update leaves the updatePending debt, and a 404/410 counts a gone strike.
+    const frameMeta: SendHookFrameMeta = { agent: "devin", event: String(hookEventName ?? ""), ...(helper ? { helper } : {}) };
+    await (deps.send ?? ((c, e, m) => sendHookFrame(c, e, m, { sessionsDir })))(config, envelope, frameMeta);
   } catch {
     // Silence is the contract — nothing may surface into a Devin session.
   }

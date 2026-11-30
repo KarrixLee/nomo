@@ -10,7 +10,7 @@
 
 import { readdir, readFile } from "node:fs/promises";
 import {
-  AgentKindWire, clearFreeMode, Config, FREE_MODE_PATH, isNotProResponse, loadConfig, markFreeMode,
+  AgentKindWire, agentKindOf, clearFreeMode, Config, FREE_MODE_PATH, isNotProResponse, loadConfig, markFreeMode,
   PLUGIN_VERSION, SessionRecord, SESSIONS_DIR, watchdogVersionOutranks,
 } from "./shared";
 
@@ -36,7 +36,7 @@ export function buildPresence(records: SessionRecord[]): Presence {
   for (const r of records) {
     if (r.op === "done" || r.op === "end") continue;
     if (r.lastEvent !== "working" && r.lastEvent !== "needsAttention") continue;
-    coding.add(r.agent ?? "claude");
+    coding.add(agentKindOf(r.agent));
     if (r.lastEvent === "needsAttention") waiting = true;
   }
   return { coding: [...coding].slice(0, MAX_CODING), waiting };
@@ -55,7 +55,7 @@ export function presenceVersion(records: SessionRecord[], now: number): Presence
   for (const r of records) {
     const v = r.pluginVersion;
     if (typeof v !== "string" || v.length === 0) continue;
-    const agent = r.agent ?? "claude";
+    const agent = agentKindOf(r.agent);
     const held = best.get(agent);
     if (held === undefined || watchdogVersionOutranks(v, held)) best.set(agent, v);
   }
@@ -155,18 +155,20 @@ export interface PresenceLoopDeps {
   load?: () => Promise<Config | null>;
   read?: () => Promise<SessionRecord[]>;
   send?: (config: Config, presence: Presence, version?: PresenceVersion) => Promise<PresenceResult>;
-  /** Every answer, for the watchdog's gone-strike bookkeeping. */
-  onResult?: (result: PresenceResult) => void | Promise<void>;
+  /** Every answer, with the pairing it was sent for, for the watchdog's gone-strike bookkeeping. */
+  onResult?: (result: PresenceResult, pairingId: string) => void | Promise<void>;
   now?: () => number;
   /** Manual ticks for tests; the default is a PRESENCE_CHECK_MS interval. */
   schedule?: (tick: () => void) => () => void;
 }
 
 /** Watchdog hook: check the local state every PRESENCE_CHECK_MS and POST per presenceDue. Overlapping
- *  ticks are skipped; an unpaired computer sends nothing. Returns the stopper: `stop(true)` (the watchdog
- *  retiring idle) also posts one last empty presence if the server still holds a non-empty one, so the
- *  phone stops saying "Claude is coding" now instead of at the server's 180 s expiry. */
-export function startPresenceLoop(deps: PresenceLoopDeps = {}): (clear?: boolean) => Promise<void> {
+ *  ticks are skipped; an unpaired computer sends nothing. Returns the stopper. When the server still
+ *  holds a non-empty presence and `shouldClear()` says yes, it posts one last empty one, so the phone
+ *  stops saying "Claude is coding" now instead of at the server's 180 s expiry. `shouldClear` is asked
+ *  at the last moment, right before that POST: an idle-exiting watchdog has handed its pidfile back by
+ *  then, and a successor that started meanwhile owns presence — an empty one would clobber its "coding". */
+export function startPresenceLoop(deps: PresenceLoopDeps = {}): (shouldClear?: () => boolean) => Promise<void> {
   const load = deps.load ?? loadConfig;
   const read = deps.read ?? (() => readRecords(SESSIONS_DIR));
   const send = deps.send ?? ((config: Config, p: Presence, v?: PresenceVersion) => sendPresence(config, fetch, {}, p, v));
@@ -179,7 +181,7 @@ export function startPresenceLoop(deps: PresenceLoopDeps = {}): (clear?: boolean
     const result = await send(config, p, v);
     if (result === "pro" || result === "free") sentKey = key;
     else if (result === "gone") sentKey = null; // retry at the gap: a real revoke reaches its 2nd strike fast
-    await deps.onResult?.(result);
+    await deps.onResult?.(result, config.pairingId);
   };
   const tick = () => {
     if (busy) return;
@@ -198,13 +200,13 @@ export function startPresenceLoop(deps: PresenceLoopDeps = {}): (clear?: boolean
     return () => clearInterval(timer);
   })();
   tick();
-  return async (clear = false) => {
+  return async (shouldClear = () => false) => {
     unschedule();
     await busy;
-    if (!clear || sentKey === null || sentKey === EMPTY_KEY) return;
+    if (sentKey === null || sentKey === EMPTY_KEY) return;
     try {
       const config = await load();
-      if (config) await attempt(config, { coding: [], waiting: false }, EMPTY_KEY);
+      if (config && shouldClear()) await attempt(config, { coding: [], waiting: false }, EMPTY_KEY);
     } catch { /* best-effort */ }
   };
 }

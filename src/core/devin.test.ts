@@ -2,7 +2,7 @@
 // end-to-end passes through runDevinHook against a temp sessions dir with the POST captured. Nothing
 // here touches the network, the real ~/.local/share/devin, or the real Nomo state dir.
 
-import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
@@ -13,7 +13,8 @@ import {
   planDevin, runDevinHook,
 } from "./devin";
 import { createProcessHygiene, isolatedTestEnv } from "../test/process-hygiene";
-import { Config, interruptFlagSetAt, readRecord, SessionRecord, writeInterruptFlagAt } from "./shared";
+import { Config, interruptFlagSetAt, PLUGIN_VERSION, readRecord, SessionRecord, writeInterruptFlagAt } from "./shared";
+import { outboxPaths, parseOutboxFrame, parseOutboxName, sendHookFrame } from "./outbox";
 
 const KEY = new Uint8Array(32).fill(7);
 const CONFIG: Config = { url: "https://example.invalid", pairingId: "pairing-1", pcSecret: "secret", e2eKey: KEY };
@@ -98,7 +99,12 @@ async function harness(over: Partial<DevinHookDeps> = {}) {
     config: CONFIG, sessionsDir, stampPath: join(root, "last-hook-devin"), now: () => clock.now,
     env: { DEVIN_PROJECT_DIR: "/tmp/nomo-devin-fixture/api" },
     ownerPid: () => process.pid, sessionMeta: () => meta,
-    post: async (_c, envelope) => { posts.push(envelope); return true; },
+    // The REAL hand-over (outbox off) against an always-200 fake relay: a done is confirmed by
+    // deliverHookFrame exactly as in production.
+    send: async (c, envelope, m) => {
+      posts.push(envelope);
+      await sendHookFrame(c, envelope, m, { dir: root, sessionsDir, mode: "0", fetch: (async () => new Response("{}")) as unknown as typeof fetch });
+    },
     ensureWatchdog: () => {}, trace: () => {}, ...over,
   };
   return {
@@ -110,7 +116,31 @@ async function harness(over: Partial<DevinHookDeps> = {}) {
   };
 }
 
+
+/** The frames the DEFAULT hand-over left in the run's outbox (the test preload's temp CC_DIR)
+ *  for one session — read, then removed so no other test sees them. */
+async function takeOutboxFrames(sessionId: string): Promise<Record<string, unknown>[]> {
+  const dir = outboxPaths().outboxDir;
+  const out: Record<string, unknown>[] = [];
+  for (const name of await readdir(dir).catch(() => [] as string[])) {
+    if (!parseOutboxName(name)) continue;
+    const frame = parseOutboxFrame(await readFile(join(dir, name), "utf8"));
+    if (frame?.sessionId !== sessionId) continue;
+    out.push(frame as unknown as Record<string, unknown>);
+    await rm(join(dir, name), { force: true });
+  }
+  return out;
+}
+
 describe("runDevinHook", () => {
+  test("with a live helper the frame goes into the outbox (agent devin), no upload", async () => {
+    const h = await harness();
+    await h.fire(ev("UserPromptSubmit", { prompt: "fix the login bug" }), { send: undefined, ensureWatchdog: () => ({ confirmed: true, version: PLUGIN_VERSION }) });
+    const frames = await takeOutboxFrames(SID);
+    expect(frames).toHaveLength(1);
+    expect(frames[0]).toMatchObject({ agent: "devin", op: "start", body: { sessionId: SID, op: "start" } });
+  });
+
   test("seals agent:devin with the prompt title, then Devin's own title on Stop", async () => {
     const h = await harness();
     await h.fire(ev("UserPromptSubmit", { prompt: "fix the login bug" }));

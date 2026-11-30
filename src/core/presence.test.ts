@@ -120,23 +120,31 @@ describe("presence loop", () => {
     let records = initial;
     const sent: Presence[] = [];
     const results: PresenceResult[] = [];
+    const resultPairings: string[] = [];
     let tick = () => {};
     const stop = startPresenceLoop({
       load: async () => CONFIG,
       read: async () => records,
       send: async (_c, p) => { sent.push(p); return reply(); },
-      onResult: (r) => { results.push(r); },
+      onResult: (r, pairingId) => { results.push(r); resultPairings.push(pairingId); },
       now: () => clock,
       schedule: (t) => { tick = t; return () => { tick = () => {}; }; },
     });
     const flush = () => new Promise((r) => setTimeout(r, 5));
     return {
-      sent, results, stop,
+      sent, results, resultPairings, stop,
       set: (r: SessionRecord[]) => { records = r; },
       advance: async (ms: number) => { clock += ms; tick(); await flush(); },
       flush,
     };
   }
+
+  test("every answer names the pairing it was sent for (a gone strike must count toward that pairing only, NOM-241)", async () => {
+    const h = harness(() => "gone");
+    await h.flush();
+    expect(h.results).toEqual(["gone"]);
+    expect(h.resultPairings).toEqual([CONFIG.pairingId]);
+  });
 
   test("pings at once on a change (after the min gap), never more often, and heartbeats when idle", async () => {
     const h = harness();
@@ -188,22 +196,35 @@ describe("presence loop", () => {
     await h.stop();
   });
 
-  test("stop(true) clears a non-empty server presence; stop() and an already-empty one send nothing", async () => {
+  test("a stop that should clear clears a non-empty server presence; stop() and an already-empty one send nothing", async () => {
     const h = harness(undefined, working("working"));
     await h.flush();
     expect(h.sent).toEqual([{ coding: ["claude"], waiting: false }]);
-    await h.stop(true);
+    await h.stop(() => true);
     expect(h.sent.at(-1)).toEqual({ coding: [], waiting: false });
 
     const quiet = harness();
     await quiet.flush();
-    await quiet.stop(true); // server already holds the empty state
+    await quiet.stop(() => true); // server already holds the empty state
     expect(quiet.sent).toHaveLength(1);
 
     const takeover = harness(undefined, working("working"));
     await takeover.flush();
     await takeover.stop(); // ownership loss / SIGTERM: the successor owns presence
     expect(takeover.sent).toHaveLength(1);
+  });
+
+  test("the idle clear is decided at the LAST moment — a successor that took over meanwhile is never clobbered", async () => {
+    const h = harness(undefined, working("working"));
+    await h.flush();
+    let successorRunning = false;
+    const asked: boolean[] = [];
+    // The predicate is evaluated right before the POST, not when stop() is called.
+    const stopping = h.stop(() => { asked.push(true); return !successorRunning; });
+    successorRunning = true;
+    await stopping;
+    expect(asked).toHaveLength(1);
+    expect(h.sent).toEqual([{ coding: ["claude"], waiting: false }]); // no empty presence over the successor's
   });
 });
 

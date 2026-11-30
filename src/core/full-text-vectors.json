@@ -1,0 +1,204 @@
+{
+  "description": "NOM-239 full-text seal -> open vectors. blob = base64(iv12 || AES-256-GCM ciphertext || tag16) of the JSON plaintext {sessionId, what, requestId?, content, complete}, sealed under e2eKeyB64 (standard base64). Open with openFullText (src/core/shared.ts): accept ONLY when sessionId, what and requestId equal the ask (requestId absent on both sides for plan, required for permission-*), content is a non-blank string; complete counts only when it is the JSON boolean true; a missing or non-boolean complete (\"yes\", 1, null) does NOT reject the body, it reads as complete:false. requestId: null is not absent: a plan carrying it is rejected. expect:null = reject. The app mirrors this in ClaudeCodeSessionsClient.fetchFullText.",
+  "e2eKeyB64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+  "cases": [
+    {
+      "name": "questions: opens to the uncut set as a JSON string",
+      "blob": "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",
+      "ask": {
+        "sessionId": "sess-A",
+        "what": "permission-questions",
+        "requestId": "req-1"
+      },
+      "expect": {
+        "content": "[{\"q\":\"Which rollout plan should I use for the migration? Context sentence. Context sentence. Context sentence. Context sentence. Context sentence. Context sentence. Context sentence. Context sentence. Context sentence. Context sentence. Context sentence. Context sentence. Context sentence. Context sentence. Context sentence. Context sentence. Context sentence. Context sentence. Context sentence. Context sentence. …ends with the word SUNFLOWER.\",\"h\":\"Rollout\",\"o\":[\"Canary first, then a long qualifier a long qualifier a long qualifier a long qualifier a long qualifier a long qualifier \",\"Big bang\"],\"d\":[\"Ship to 1% then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly then widen slowly \",\"All at once.\"],\"p\":[\"```ts\\nflag('canary')\\n```\",null]},{\"q\":\"Which targets? 東京 and 🚀\",\"h\":\"Targets\",\"m\":true,\"o\":[\"iOS\",\"macOS\"],\"d\":[\"\",\"desktop\"]}]",
+        "complete": true
+      }
+    },
+    {
+      "name": "detail: opens to the whole command",
+      "blob": "jO/Zfofuz1y7++mF2j6/E+KXqo8XsSfUgsWgA2NvuthjjteLNBDpnClXLM+3Pst+uebig6i9U1cqsQNsWtw7qN/NUvDg4n7pY+V7lRu+ALGyGgeZCYWiKDPzfiGikIXXD2l1pJM2nDn3b2R+HHDm90mUirIKzn5/p/3HaGuhADf56AVH6asNwUKZWdXUsfEtrzukPd48lpY8aQm4Cz6swwbJMKg9klMM8hBdHcXIMCTsd2L1wGCRwjYsDZ7npYkTRqinpfetlwlUC2uC+HpTnFQGDT3RUhVGgGHtfxVaRLH9IIOlYtpTichCQ04UAX0fe32GlxjcL0oZEthDGZbNPRUCBwkJhE3uzRFQjavYk9eZwUtCvX72zVbzKrqJahiT6yZatB2BSNYm5YFAHJ0WVaC8Au0s+2MOASCMonDl032mjzEpfpQSh8HueD2cSjnwJ93QQvGNcSU8Wz2fyaVg/FFB75GFdtB57Wal0gtnulU5mjPNdpzHcgTblNUr70z9QShqcIYXkN4ChST6LpehlfawBf78I2TpiLHFptI0bkEvugdGLJVAsAWqdkrk6u9xmAUru0YKksZCGN52vbZprUeMOWooCbJvm9DtVWRHKBXwSqCPHy49O5fZcTYSi/w1fxUpP8QhF9hVUwkATw==",
+      "ask": {
+        "sessionId": "sess-A",
+        "what": "permission-detail",
+        "requestId": "req-2"
+      },
+      "expect": {
+        "content": "for f in $(git ls-files); do\n  echo \"$f\"\ndone # xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx END-OF-COMMAND",
+        "complete": true
+      }
+    },
+    {
+      "name": "plan: no hold, no requestId on either side",
+      "blob": "dMwWbIoUrDz7hKRjtVx3iznhw+SuCCJE/CBkMUtoO+seVUT6mICQRyNZomimJo0O1VjC07HLNoLcnKRgmNLZ+iWzJ0YzzPpfGZM46P//g2JhP2KW2986E1OOEGwIodeo6Rk5RDGztQS3l34RUcxmfoU2uj39HVdl1OqgWCsN7DG48ze2KTfnZpAJ8ylNzE1lLPWdGwctBqCl49poHNbbzK7AEvzUskyKynx+tlKjwn7S02W0HgTwx2tGukvAg4OLdmLNnnXSNS8pq3dGtlSqKKrMfnOoPrdAbyXwFz7I2J81Fy0Hg4PcPIk3hU0dW/7IskBJERfICPOMqRLsvSEisD6o2lY+a4+ROEOQZseMKPeRmLw7kzT2GswHQVLmE7wcm078ewZNLFWqCeXJD43FyxfczctOJhVqf5z5OEeLUY9jXtA9GDZH1oeiG9VyzKD+CE21fLAmEOltCtxrMF2xRjTij2Bki+yxE5F8ZvyV/l9tyh4EMMw4KvMr1wyZAIpjZyeNli1kTzgiYxQ3mbYhnmJ7X9DJlRVpV0GlaUVTERjMo/Lpbg==",
+      "ask": {
+        "sessionId": "sess-A",
+        "what": "plan",
+        "requestId": null
+      },
+      "expect": {
+        "content": "# Plan\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n- step\n",
+        "complete": true
+      }
+    },
+    {
+      "name": "REJECT questions asked for another hold (stale park)",
+      "blob": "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",
+      "ask": {
+        "sessionId": "sess-A",
+        "what": "permission-questions",
+        "requestId": "req-9"
+      },
+      "expect": null
+    },
+    {
+      "name": "REJECT questions served for another session",
+      "blob": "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",
+      "ask": {
+        "sessionId": "sess-B",
+        "what": "permission-questions",
+        "requestId": "req-1"
+      },
+      "expect": null
+    },
+    {
+      "name": "REJECT questions served as a permission-detail",
+      "blob": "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",
+      "ask": {
+        "sessionId": "sess-A",
+        "what": "permission-detail",
+        "requestId": "req-1"
+      },
+      "expect": null
+    },
+    {
+      "name": "REJECT detail served as permission-questions",
+      "blob": "jO/Zfofuz1y7++mF2j6/E+KXqo8XsSfUgsWgA2NvuthjjteLNBDpnClXLM+3Pst+uebig6i9U1cqsQNsWtw7qN/NUvDg4n7pY+V7lRu+ALGyGgeZCYWiKDPzfiGikIXXD2l1pJM2nDn3b2R+HHDm90mUirIKzn5/p/3HaGuhADf56AVH6asNwUKZWdXUsfEtrzukPd48lpY8aQm4Cz6swwbJMKg9klMM8hBdHcXIMCTsd2L1wGCRwjYsDZ7npYkTRqinpfetlwlUC2uC+HpTnFQGDT3RUhVGgGHtfxVaRLH9IIOlYtpTichCQ04UAX0fe32GlxjcL0oZEthDGZbNPRUCBwkJhE3uzRFQjavYk9eZwUtCvX72zVbzKrqJahiT6yZatB2BSNYm5YFAHJ0WVaC8Au0s+2MOASCMonDl032mjzEpfpQSh8HueD2cSjnwJ93QQvGNcSU8Wz2fyaVg/FFB75GFdtB57Wal0gtnulU5mjPNdpzHcgTblNUr70z9QShqcIYXkN4ChST6LpehlfawBf78I2TpiLHFptI0bkEvugdGLJVAsAWqdkrk6u9xmAUru0YKksZCGN52vbZprUeMOWooCbJvm9DtVWRHKBXwSqCPHy49O5fZcTYSi/w1fxUpP8QhF9hVUwkATw==",
+      "ask": {
+        "sessionId": "sess-A",
+        "what": "permission-questions",
+        "requestId": "req-2"
+      },
+      "expect": null
+    },
+    {
+      "name": "REJECT a permission pull that names no hold",
+      "blob": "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",
+      "ask": {
+        "sessionId": "sess-A",
+        "what": "permission-questions",
+        "requestId": null
+      },
+      "expect": null
+    },
+    {
+      "name": "REJECT a permission body sealed without requestId",
+      "blob": "EzsLu3cddOnEEe6Jmikn0ZMdU9vly9jjKtUn04PgAWApFHjmRy81WdkEYR3I0sixsS0m0EMEf+9L6n8QD3iIGifAvZCHaQuLd5xxlnectCaqAkA+n4ixR2g0P9B4un9YedHM+4RLp++l9oB5j5Kf0xSsmSzTJ8bG+Xcdh9zFzI+1saXryltva4X8BYIK6UlmO1MeSh2ijYA4KUvAF3sMIZJ1JAXIN6WpRqA81HxzByQABWw8V9iHTXITZ/EbvtdhkVzF7DqxatztTtssmfE94vIB37EQo0FSjL3R1kaPBl3UmJ11ml4Zbhsd9VWPDWUiiC/2dAmFC4hnQzfqQvKPDkmpUIJJKooRCu0qz34qbMlIR/o+sYeXEFEdMV9RRnYMX9IN44Az2VsJH2CslDeXqWP8HaH7dMtBNDMHDjwThbkNrsovd9G9HoX3yc2umnGuenqV9sOT1u19y5g2PHy2e6PVO8h7Bd1nKyKC6J7eLneF6QL/ST5mt/qHhsbgH7MzAi5kW1JzjKp8m1Gmet36GlAkurnaWrF/1/QZhfriwtr5lkHzaxFqh/Z4S4rmZKTFGtOoTowOJ+0Y3AfOA+BI0e3UqGnckIzYF2jLY2dDOfF1S6YOte7IRuM=",
+      "ask": {
+        "sessionId": "sess-A",
+        "what": "permission-detail",
+        "requestId": "req-2"
+      },
+      "expect": null
+    },
+    {
+      "name": "REJECT a plan body that carries a requestId",
+      "blob": "U6UOUWmf/PPhvn7PqM5K6HXTgo2wSOhc70DNE36vHkw6C2n3IIJXVKIOwkqIRN/Hfgug6HGJMg/RPDacZuct5eCgPOliVrAQglmXenz1Bv8w8K5ZFGYeNxBydJzV50K0pIWUN44rJQT4xpKO2tnMwgQQlVSwws5FBNHI2qGDPSsZKDwiBf6JUs2c8eHKAFLal7yF0bnlrRZx//noWmkAaW1g5Xqrg5pVR0hljePKJ4Qdg5ifCZGGeQ6xfW8vqWW4h7s3OT89jSxyU1KLSGMM80F99EfXUcVRzwIgG78Y0g4CKkZqwBAsqYyOiq2cUsGBy12OwKb9JC013rruz4gZciSXsD3I2iAg76puOJZq0+fOhWdf6zXtUCg8keNnKoFp1dYyj0wIF0WxztnMVpE+9KRg3WsNMDCWddlUykQmgdD9ChmC1If4N/hreR9ISd7LCqJC+6BvRW0Fw+dzArCgzdrShLrR7YFz5vZo8wrzGHHhsALvE18yH3Igz0LdYQ+bV/ADIl1OrPL4DAf9yIdh1DSAMN0rem/z+5cI6jTKCNbWhfLCrF9nZUu6zDo9GlryYUuFdnjJRUny",
+      "ask": {
+        "sessionId": "sess-A",
+        "what": "plan",
+        "requestId": null
+      },
+      "expect": null
+    },
+    {
+      "name": "REJECT sealed under another key",
+      "blob": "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",
+      "ask": {
+        "sessionId": "sess-A",
+        "what": "permission-questions",
+        "requestId": "req-1"
+      },
+      "expect": null
+    },
+    {
+      "name": "REJECT one flipped ciphertext bit",
+      "blob": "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",
+      "ask": {
+        "sessionId": "sess-A",
+        "what": "permission-questions",
+        "requestId": "req-1"
+      },
+      "expect": null
+    },
+    {
+      "name": "REJECT blank content",
+      "blob": "od7mSCcDnmL1ndQP8e9vrv5oG3DOFe/GwMkNwBtK6IzQhwkoQUJJDr2BACOFF/zQOxvZpgBAIU/Ad07BIK0eiUMnLgoh9JFgAPnUPWZOVY1WidRELVljV6OhJelJfSbf0lBLE+5Rm/bRrF8i0fJI6ptzyIZA9Zvf7B5bpwcMX22d/AY=",
+      "ask": {
+        "sessionId": "sess-A",
+        "what": "permission-questions",
+        "requestId": "req-1"
+      },
+      "expect": null
+    },
+    {
+      "name": "REJECT content that is a raw array, not a string",
+      "blob": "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",
+      "ask": {
+        "sessionId": "sess-A",
+        "what": "permission-questions",
+        "requestId": "req-1"
+      },
+      "expect": null
+    },
+    {
+      "name": "missing complete reads as complete:false",
+      "blob": "Xc9XAiJarJQbUQJ4jMj63FmS+WGBN6XBbIlapYScS52bw9VYeqInskqTEdBL97rEgjQV+b03egnkdCIVgiyjYC0gBpSAd+i3TJjy4ZInagX1xPWmoJ2e0XlCjAIB/fBaMsORlX4i2GtyoC/cqYAG9xyMDsxX5iHfUMGazD68HA5oUkyP86E49OKcYInJebjdfRw6Wdlf4tRBc3JM5DX5eFV5VExotWdzteWtrXwCf+ogjJu2WWbavTSeDOU0z1FSGVG8MblyNduy/DqvbtRokYdm2wnCUpc8/SL+RS07smXRgRSlqJjBBOPlRqm4m+BdMw97DuaPe07diJgv8AyTuXEMjV2EC8Wif6lxgTNoIaG+s1qInK8W9+FIf13rDvWviwNgkz7J/j3wMWbp5CuLjwV+tUUIr5kU/oACpmD7FaceE10ORYq5OqdA7EVNE9U6vUuhAOoySMOe2XPBrrZR+ZhLjpk02/1FvllWYQgbcyrQ/QPUFteqQ+0tF7+Orc7QpLdgbEeM+okU8sWpgY6/NaKogx60KMbY769uaqUwz2MROC05UNeNZQ6LwJ40lMzo9yPqh3huxzCFS7knfau3q1y2d/6re2dxZ9gpILwRcQRGqcn2daoQTepuFmM/",
+      "ask": {
+        "sessionId": "sess-A",
+        "what": "permission-detail",
+        "requestId": "req-2"
+      },
+      "expect": {
+        "content": "for f in $(git ls-files); do\n  echo \"$f\"\ndone # xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx END-OF-COMMAND",
+        "complete": false
+      }
+    },
+    {
+      "name": "REJECT a plan body carrying requestId: null (the key must be ABSENT, not null)",
+      "blob": "oXa5UTACGClgLj1xqPJaQFZmgc3qfl5HncnKQhFkMSX0BIeJ3yMWVy0WOQZj0Qwz6L9FSxJ5IDXbnOiNvq1+CvtBLwF5m5N/6FcLaQFLYROUhEBqwoMrSz0IxOyd+1HX4PRlLeLbfwbbCxMrxCrwmM1Xv5FJ7Y2kiJ8KvLmFIezf6TYesQ+J0fb+zMNSIK8+1zeQclXEns3XZMLwyAUMFEo3ReQMRyxMtU9nvG5wYGkQuWBHK5AdwDQLnBlgpSqbt5EdJqOIezSlJJTVV9FaTUKjg9FjaR6PXz4QjdrFvUKeOQ7NXX7UxHwbYSPXp5vykRxICyYtf54xYgpSwL/R3uCf6950Oq9PkHO6d0GgGjlV5t/l0WAcmpeIUHozU21i6rQSwDhdtdC5wjDe/Ax4ddRF/StBuuLsf/2ch+VtULpUG8ZBgzVOtcCXvI+3maSlxNgZ8RA078GvsIrdeYxMz0nNALgb5xnoBLcuz6RFvGToMGn/KeiWUYnfdwM0MQnlTRqKvb587D9DmQaF8c84dmWS/33Qkq6bR2Wk8jw7YI3urvmeZI+/Rq6EiUqoIY4Rns9PvBqG",
+      "ask": {
+        "sessionId": "sess-A",
+        "what": "plan",
+        "requestId": null
+      },
+      "expect": null
+    },
+    {
+      "name": "non-boolean complete (\"yes\") opens, but reads as complete:false",
+      "blob": "4FCwMWAxQbGxypdDE+EwWzvTcmxqH3DqSYslrmnZ5pxrXHHNpg4woMSOo6y3qWKqyZG3G7gwA6jzF1wsr8qj6q38+ewYW1t75U4XsDTZpnBLkxzeBookY5+fPO2M+z/JdJmpQxzqpaIyjyWfq8s9mbuhbJWpGhoog3UvgUMrj9g5hVOQxGGIF8ahLU3RV9ZGc01+M/CAhEJ0pLyuUvf9cGczB7KVdgDEXSMeX/uWQ8pGkk99I38V+TpCnlSlntPoUYeN9UjEvMT/nZKKSyR8u4JNsGRh2fd2MS8PXe/Qp8jV0WtDRlO18+nk+kC+1ev/IRdRi5i2l4gj0KvjrgTTGAAnkxaJ7wYu7Bb8tUhGhVcMcMvuXq+Ke258q8zJqhSVcEPjBxt5bu4N7i5rB3w5MbBOPmaWRyod2GheF4EfQlUfTmAlaa9CRPE/9fihQypLCyhNKp+TtlP3vSz3FKXiuSSEVjDVvBI89b7U9wyVqSvUSxjBi+Dd0didnWtFGLmLY2QWQUnuVcPH4GYjqRjwGOANYXGQYXSuu+HSNZsTsW0lnG6+Gj7M7PoLlDoVGOhgkbL2FvTavIsZ86LH/X+gOCelmx/f2TttYlPdTtJ0e9qNfCWyhpQqq+WfYGoxa9UmDQL76cGVf0UJZOOhbng=",
+      "ask": {
+        "sessionId": "sess-A",
+        "what": "permission-detail",
+        "requestId": "req-2"
+      },
+      "expect": {
+        "content": "for f in $(git ls-files); do\n  echo \"$f\"\ndone # xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx END-OF-COMMAND",
+        "complete": false
+      }
+    },
+    {
+      "name": "non-boolean complete (1) opens, but reads as complete:false",
+      "blob": "VFkA9UbuokIAFOnzzg1KTelwyvd8x0+1IMKKv2cp5uwuvzm1qGTqkay+g0GJclJwXj5fm6bin6H/AJtAeYsChX77I1eJJnY9NAGlCek77/hBCx/EJiY1HqNSRZOFagMe36IznbgW3iOFVMWN/E8DnVBHDgfheUPsBbEz2myDMI5zcnko5YE7NtVl2R48EWg6RB7pJnzCvAy8jxKfMrJWlWnnnTKbPcC1Ufp3BkgEbLwLPdAi1QepgMvxqFfB5VhFuPZliUu6XvcXTUTcR6IAj3dAhRxJ2cvN0VZC1QqCb6PPwSob9VOmBQkJYrCoSFMOIy/aUevsmHu8IR618OVHmeync/HNf281QZETMc6ytlM483Sumj7Supwl4ODu6NH9eRyIewS0dzBIQTO0/ziOcr+Btj5iXH6no8sluy3xv2LegPWY+blfVzmwiWLHEzbw8UgqRkPV0o4qQ11WLyZXJoqbfnrK+ocKpcDA0wK+ukD33fILbIvoqq+HPyAGh2mc2TkMnRZBnOpNQeIlDwPaVr5Y43ZiNvKwIcMZNiNIzJiSAxU2NujCdAMD13Rk/YEFqgoKeVtPYu72s7FcfooH2n1ubtLM/L5PtbrwAWXt2nbuhZ79GbUNVyEFd4X0xoLVtC0YEzM1/rciHw==",
+      "ask": {
+        "sessionId": "sess-A",
+        "what": "permission-detail",
+        "requestId": "req-2"
+      },
+      "expect": {
+        "content": "for f in $(git ls-files); do\n  echo \"$f\"\ndone # xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx END-OF-COMMAND",
+        "complete": false
+      }
+    }
+  ]
+}
