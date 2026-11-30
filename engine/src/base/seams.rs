@@ -71,6 +71,10 @@ pub struct Seams {
     /// the sweep. While paused it writes `<dir>/<point>.waiting`, removed once the step has run (at most 10 s
     /// per pause).
     pub courier_gates: Option<std::path::PathBuf>,
+    /// `NOMO_TEST_LAN_GATES=<dir>`: the LAN frame store's pass pauses after listing `sessions/` while
+    /// `<dir>/pass` exists, writing `<dir>/pass.waiting` while paused (at most 10 s), so a case can hold a
+    /// pass in flight across a re-pair.
+    pub lan_gates: Option<std::path::PathBuf>,
     /// `NOMO_TEST_UID`: the uid the outbox's state-dir owner check compares against.
     pub test_uid: Option<u32>,
     /// `NOMO_SKIP_WATCHDOG=1`: a hook never spawns the helper (existing seam).
@@ -141,6 +145,9 @@ impl Seams {
                 .filter(|v| !v.is_empty())
                 .map(std::path::PathBuf::from),
             courier_gates: env("NOMO_TEST_COURIER_GATES")
+                .filter(|v| !v.is_empty())
+                .map(std::path::PathBuf::from),
+            lan_gates: env("NOMO_TEST_LAN_GATES")
                 .filter(|v| !v.is_empty())
                 .map(std::path::PathBuf::from),
             test_uid: trimmed(env, "NOMO_TEST_UID")

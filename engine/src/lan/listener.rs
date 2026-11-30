@@ -171,12 +171,15 @@ impl ListenerOptions {
             echo_delay: Duration::from_secs_f64(echo_ms / 1000.0),
             keepalive: LAN_KEEPALIVE,
             request_timeout: LAN_REQUEST_TIMEOUT,
-            frames: FrameStoreOptions::new(
-                paths.sessions_dir(),
-                cc_sessions_dir,
-                seams.time_scale,
-                seams.clock,
-            ),
+            frames: FrameStoreOptions {
+                gate: seams.lan_gates.clone(),
+                ..FrameStoreOptions::new(
+                    paths.sessions_dir(),
+                    cc_sessions_dir,
+                    seams.time_scale,
+                    seams.clock,
+                )
+            },
         }
     }
 }
@@ -203,6 +206,9 @@ pub struct ListenerDeps {
 /// sealed under a key that no longer opens anything, and keeping them would only shrink the live window).
 struct Epoch {
     key: SymmetricKey,
+    /// The pairing this key belongs to, as the frame store numbers it: every store read a request makes
+    /// is scoped to it (TR-74, TR-101).
+    scope: ops::RequestScope,
     /// The one mutable piece shared by the request tasks. Contended by nothing: the helper runtime is one
     /// thread, and the lock is held for a contains+insert, never across an `.await`; it exists only because
     /// request tasks are spawned (`Send`).
@@ -286,7 +292,12 @@ impl LanListener {
     /// `K_lan` only when `pairingId | key` changed (HKDF is microseconds, so the new key is in place before
     /// this returns and no request can race it). Never blocks, never fails.
     pub fn sync(&mut self, config: Option<&Config>) {
-        self.frames
+        // ORDER (TR-74, TR-101): the store is re-pointed FIRST, under a new generation, and only then does
+        // the new key go live, stamped with that generation. The store catches up with a pending re-point
+        // before it answers any query, and answers a query only for its own generation, so nothing is
+        // served under the new key from the old pairing's map (nor the reverse).
+        let generation = self
+            .frames
             .sync(config.map(|c| (&c.pairing_id, &c.e2e_key)));
         let memo = config.map(|c| pairing_fingerprint(&c.pairing_id, &c.e2e_key));
         if memo != self.epoch_memo {
@@ -295,6 +306,10 @@ impl LanListener {
                 let key = kdf::derive_lan_key(&c.e2e_key, c.pairing_id.as_str()).ok()?;
                 Some(Arc::new(Epoch {
                     key,
+                    scope: ops::RequestScope {
+                        generation,
+                        pairing_id: c.pairing_id.clone(),
+                    },
                     seen: Mutex::new(BoundedSet::new(LAN_SEEN_NONCES_MAX)),
                 }))
             });
@@ -648,7 +663,7 @@ async fn serve(
 
     // Authenticated from here on: everything below answers SEALED.
     let peer_is_loopback = is_loopback_address(&peer.ip().to_string());
-    let payload = ops::dispatch(&ctx.ops, &envelope, peer_is_loopback)
+    let payload = ops::dispatch(&ctx.ops, &envelope, peer_is_loopback, &epoch.scope)
         .await
         .map_err(Some)?;
     let payload = RawValue::from_string(payload).map_err(|_| None)?;

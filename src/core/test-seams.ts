@@ -49,6 +49,10 @@
 //                                    writing <dir>/<point>.waiting while paused and removing it once that step
 //                                    has run (at most 10 s per pause) — so a case can force two couriers'
 //                                    interleaving (default: no pause)
+//   NOMO_TEST_LAN_GATES=<dir>        the LAN frame store's pass pauses after listing sessions/ while <dir>/pass
+//                                    exists, writing <dir>/pass.waiting until the pass is over (at most 10 s
+//                                    per pause) — so a case can hold a pass in flight across a re-pair
+//                                    (default: no pause)
 //   NOMO_CODEX_REQUIREMENTS_PATH=<p> the Codex requirements.toml the prompt-user gate reads
 //                                    (default /etc/codex/requirements.toml)
 //   NOMO_TEST_PROC_TAG=<tag>         whole-process-table scans (Codex TUI discovery and locate, the Codex
@@ -133,6 +137,17 @@ export async function writeGate(file: string | undefined = process.env.NOMO_TEST
  *  `<dir>/<point>.waiting` on disk meanwhile. Returns the callback that removes the marker once the guarded
  *  step has run. A no-op when unset or when the gate file is absent. */
 export async function courierGate(point: "plan" | "lock" | "sweep", dir: string | undefined = process.env.NOMO_TEST_COURIER_GATES): Promise<() => void> {
+  return pauseAtGate(dir, point);
+}
+
+/** NOMO_TEST_LAN_GATES: the LAN frame store's pass pauses after listing `sessions/` while `<dir>/pass`
+ *  exists (at most 10 s), with `<dir>/pass.waiting` on disk until the pass is over (call the returned
+ *  callback). A no-op when unset or when the gate file is absent. */
+export async function lanGate(point: "pass", dir: string | undefined = process.env.NOMO_TEST_LAN_GATES): Promise<() => void> {
+  return pauseAtGate(dir, point);
+}
+
+async function pauseAtGate(dir: string | undefined, point: string): Promise<() => void> {
   const none = (): void => {};
   if (!dir || !existsSync(`${dir}/${point}`)) return none;
   const marker = `${dir}/${point}.waiting`;

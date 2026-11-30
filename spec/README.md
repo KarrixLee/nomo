@@ -248,6 +248,7 @@ one place they are defined, also listed in the main README):
 | `NOMO_TEST_HOSTNAME=<name>` | the machine-name fallback (BS-AG-329) |
 | `NOMO_TEST_WRITE_GATE=<file>` | a hook waits between helper-confirm and its frame write while `<file>` exists (BS-TR-10) |
 | `NOMO_TEST_COURIER_GATES=<dir>` | force an interleaving: the courier pauses while `<dir>/plan` exists (a scan before it plans; in Rust a doorbell scan, before its one-step listing and plan) and while `<dir>/lock` exists (before a session-lock attempt), and the helper loop pauses while `<dir>/sweep` exists (right before the sweep), each with `<dir>/<point>.waiting` on disk meanwhile, removed once the step has run (BS-TR-402, BS-TR-403) |
+| `NOMO_TEST_LAN_GATES=<dir>` | hold a LAN frame-store pass in flight: the pass pauses after listing `sessions/` (before any record is judged against the pairing) while `<dir>/pass` exists, with `<dir>/pass.waiting` on disk until the pass is over (BS-TR-501) |
 | `NOMO_TEST_UID=<uid>` | the outbox's state-dir owner check compares against `<uid>`, standing for a state dir another user owns (BS-TR-66, BS-TR-67) |
 | `NOMO_TEST_NOW_MS` | a process clock that starts elsewhere (prefer back-dated fixture files) |
 | `NOMO_ENGINE` | set by the harness (ts or rust): which engine `run.sh` and the Antigravity wrappers start until M13. Never set it in a case (BS-NEW-108 unsets it to act as a user's machine) |

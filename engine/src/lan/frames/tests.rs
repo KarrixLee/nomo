@@ -106,6 +106,7 @@ impl Rig {
             cc_latched,
             proc_cache,
             probes: self.world.probes(),
+            gate: None,
         });
         self.store.apply(input)
     }
@@ -912,6 +913,7 @@ fn options(dir: &Path, world: &World, watch: bool) -> FrameStoreOptions {
         watch,
         probes: world.probes(),
         clock: Clock::real(),
+        gate: None,
     }
 }
 
@@ -920,9 +922,9 @@ fn live_record(dir: &Path, id: &str, blob: &str) {
     put(dir, id, &[("ts", now.into()), ("blob", blob.into())]);
 }
 
-fn resync(store: &mut FrameStore) {
+fn resync(store: &mut FrameStore) -> PairingGen {
     let p = pairing(7);
-    store.sync(Some((&p.id, &p.key)));
+    store.sync(Some((&p.id, &p.key)))
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -930,12 +932,12 @@ async fn a_long_poll_resolves_on_the_next_change_and_answers_empty_on_timeout() 
     let dir = TestDir::new("actor-poll");
     let world = World::default();
     let mut store = FrameStore::spawn(options(dir.path(), &world, false));
-    resync(&mut store);
+    let g = resync(&mut store);
     let client = store.client();
-    assert_eq!(client.frames(0, 50).await.frames.len(), 0);
+    assert_eq!(client.frames(g, 0, 50).await.frames.len(), 0);
     let waiting = tokio::spawn({
         let client = client.clone();
-        async move { client.frames(0, 5_000).await }
+        async move { client.frames(g, 0, 5_000).await }
     });
     tokio::time::sleep(Duration::from_millis(30)).await;
     let started = std::time::Instant::now();
@@ -945,8 +947,8 @@ async fn a_long_poll_resolves_on_the_next_change_and_answers_empty_on_timeout() 
     assert_eq!(slice.frames.len(), 1);
     assert!(started.elapsed() < Duration::from_millis(1_000));
     // waitMs 0 never holds, and a cursor that is behind answers at once.
-    assert_eq!(client.frames(slice.seq, 0).await.frames.len(), 0);
-    assert_eq!(client.frames(0, 5_000).await.frames.len(), 1);
+    assert_eq!(client.frames(g, slice.seq, 0).await.frames.len(), 0);
+    assert_eq!(client.frames(g, 0, 5_000).await.frames.len(), 1);
     store.stop();
 }
 
@@ -955,12 +957,12 @@ async fn the_waiter_list_is_capped_and_stop_releases_held_polls() {
     let dir = TestDir::new("actor-cap");
     let world = World::default();
     let mut store = FrameStore::spawn(options(dir.path(), &world, false));
-    resync(&mut store);
+    let g = resync(&mut store);
     let client = store.client();
     let mut held = Vec::new();
     for _ in 0..=LAN_FRAMES_WAITERS_MAX {
         let c = client.clone();
-        held.push(tokio::spawn(async move { c.frames(0, 10_000).await }));
+        held.push(tokio::spawn(async move { c.frames(g, 0, 10_000).await }));
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let started = std::time::Instant::now();
@@ -972,7 +974,7 @@ async fn the_waiter_list_is_capped_and_stop_releases_held_polls() {
     assert!(started.elapsed() < Duration::from_millis(1_000));
     let state_poll = {
         let c = client.clone();
-        tokio::spawn(async move { c.states(0, 10_000).await })
+        tokio::spawn(async move { c.states(g, 0, 10_000).await })
     };
     tokio::time::sleep(Duration::from_millis(20)).await;
     store.stop();
@@ -990,16 +992,16 @@ async fn a_complete_state_answer_is_never_held_once_the_map_had_content() {
     let world = World::default();
     live_record(dir.path(), "s1", "b1");
     let mut store = FrameStore::spawn(options(dir.path(), &world, false));
-    resync(&mut store);
+    let g = resync(&mut store);
     let client = store.client();
-    let first = client.states(0, 2_000).await;
+    let first = client.states(g, 0, 2_000).await;
     assert_eq!(first.sessions.len(), 1);
     world.kill(4242);
     resync(&mut store);
-    let ended = client.states(first.seq, 2_000).await;
+    let ended = client.states(g, first.seq, 2_000).await;
     assert!(ended.sessions[0].terminal);
     let started = std::time::Instant::now();
-    let whole = client.states(0, 5_000).await;
+    let whole = client.states(g, 0, 5_000).await;
     assert!(whole.complete && started.elapsed() < Duration::from_millis(500));
     store.stop();
 }
@@ -1009,12 +1011,12 @@ async fn the_watch_feed_picks_up_a_hook_write_with_no_reconcile_call() {
     let dir = TestDir::new("actor-watch");
     let world = World::default();
     let mut store = FrameStore::spawn(options(dir.path(), &world, true));
-    resync(&mut store);
+    let g = resync(&mut store);
     let client = store.client();
     tokio::time::sleep(Duration::from_millis(300)).await; // the bootstrap pass, and FSEvents arming
     let waiting = tokio::spawn({
         let c = client.clone();
-        async move { c.frames(0, 8_000).await }
+        async move { c.frames(g, 0, 8_000).await }
     });
     tokio::time::sleep(Duration::from_millis(100)).await;
     let started = std::time::Instant::now();
@@ -1039,9 +1041,116 @@ async fn a_store_with_no_session_dir_is_inert() {
     let mut opts = options(Path::new("/nonexistent"), &world, false);
     opts.sessions_dir = None;
     let mut store = FrameStore::spawn(opts);
-    resync(&mut store);
+    let g = resync(&mut store);
     let client = store.client();
-    assert_eq!(client.frames(0, 20).await.frames.len(), 0);
-    assert_eq!(client.read_full("s1".into(), ReadWhat::Plan).await, None);
+    assert_eq!(client.frames(g, 0, 20).await.frames.len(), 0);
+    let p = pairing(7);
+    assert_eq!(
+        client.read_full(&p.id, "s1".into(), ReadWhat::Plan).await,
+        None
+    );
+    store.stop();
+}
+
+// --- a re-pair (TR-74, TR-101, NOM-235): nothing crosses the pairing boundary -----------------------
+
+/// Another pairing: a different id AND key (what `pair` mints on a re-pair).
+fn other_pairing() -> Arc<PairingKey> {
+    Arc::new(PairingKey {
+        id: PairingId::parse("fedcba9876543210fedcba9876543210").unwrap(),
+        key: SymmetricKey::from_slice(&[9; 32]).unwrap(),
+    })
+}
+
+fn sync_to(store: &mut FrameStore, p: &PairingKey) -> PairingGen {
+    store.sync(Some((&p.id, &p.key)))
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn after_a_re_point_only_the_new_generation_is_served_and_old_queries_get_nothing() {
+    let dir = TestDir::new("actor-repoint");
+    let world = World::default();
+    live_record(dir.path(), "s1", "old-pairing-blob");
+    let mut store = FrameStore::spawn(options(dir.path(), &world, false));
+    let old = resync(&mut store);
+    let client = store.client();
+    let before = client.states(old, 0, 2_000).await;
+    assert_eq!(before.sessions.len(), 1);
+    // Re-pointed, and asked under the new generation with NO yield in between: the store must catch up
+    // with the re-point before answering, so the answer is the new pairing's (empty, complete) map.
+    let new = sync_to(&mut store, &other_pairing());
+    assert_ne!(new, old);
+    let after = client.states(new, before.seq, 0).await;
+    assert!(after.sessions.is_empty(), "{after:?}");
+    assert!(after.complete);
+    assert_eq!(client.frames(new, 0, 0).await.frames, Vec::new());
+    // A query still carrying the old generation (authenticated under the old key) gets nothing at all.
+    let stale = client.states(old, 0, 0).await;
+    assert!(stale.sessions.is_empty() && stale.seq == 0);
+    store.stop();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_held_poll_from_before_a_re_point_is_answered_empty_never_with_the_new_map() {
+    let dir = TestDir::new("actor-repoint-held");
+    let world = World::default();
+    let mut store = FrameStore::spawn(options(dir.path(), &world, false));
+    let old = resync(&mut store);
+    let client = store.client();
+    let seq = client.states(old, 0, 0).await.seq;
+    let held = {
+        let c = client.clone();
+        tokio::spawn(async move { c.states(old, seq, 10_000).await })
+    };
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let next = other_pairing();
+    let mut fields = vec![("pairingId", serde_json::Value::from(next.id.as_str()))];
+    fields.push(("ts", Clock::real().now().0.into()));
+    put(dir.path(), "s9", &fields);
+    let started = std::time::Instant::now();
+    sync_to(&mut store, &next);
+    let slice = held.await.unwrap();
+    assert!(slice.sessions.is_empty(), "{slice:?}");
+    assert!(started.elapsed() < Duration::from_millis(1_000));
+    store.stop();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_pass_in_flight_across_a_re_point_never_folds_the_old_pairing_back_in() {
+    // BS-TR-35's failure: a reconcile planned under the OLD pairing finished after the re-point and put
+    // s1's old-pairing blob back into the store answering the new key. NOMO_TEST_LAN_GATES holds that pass.
+    let dir = TestDir::new("actor-repoint-pass");
+    let gates = TestDir::new("actor-repoint-gates");
+    let world = World::default();
+    live_record(dir.path(), "s1", "old-pairing-blob");
+    let mut opts = options(dir.path(), &world, false);
+    opts.gate = Some(gates.path().to_path_buf());
+    std::fs::write(gates.path().join("pass"), "").unwrap();
+    let mut store = FrameStore::spawn(opts);
+    let old = resync(&mut store); // the first pass starts, under the old pairing, and parks at the gate
+    let waiting = gates.path().join("pass.waiting");
+    for _ in 0..200 {
+        if waiting.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(waiting.exists(), "the old pairing's pass is in flight");
+    let new = sync_to(&mut store, &other_pairing());
+    assert_ne!(new, old);
+    let client = store.client();
+    assert_eq!(client.states(new, 0, 0).await.sessions, Vec::new());
+    // Release the gate: the old pass lands, is dropped, and the new pairing's pass finds nothing of its own.
+    std::fs::remove_file(gates.path().join("pass")).unwrap();
+    for _ in 0..200 {
+        if !waiting.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let after = client.states(new, 0, 0).await;
+    assert!(after.sessions.is_empty(), "{after:?}");
+    assert_eq!(client.frames(new, 0, 0).await.frames, Vec::new());
     store.stop();
 }

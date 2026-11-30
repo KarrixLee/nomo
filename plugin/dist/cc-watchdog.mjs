@@ -148,6 +148,12 @@ async function writeGate(file = process.env.NOMO_TEST_WRITE_GATE) {
     await new Promise((r) => setTimeout(r, 20));
 }
 async function courierGate(point, dir = process.env.NOMO_TEST_COURIER_GATES) {
+  return pauseAtGate(dir, point);
+}
+async function lanGate(point, dir = process.env.NOMO_TEST_LAN_GATES) {
+  return pauseAtGate(dir, point);
+}
+async function pauseAtGate(dir, point) {
   const none = () => {};
   if (!dir || !existsSync(`${dir}/${point}`))
     return none;
@@ -6945,6 +6951,7 @@ function createLanFrameStore(deps = {}) {
     } catch {
       files = [];
     }
+    const gateDone = await lanGate("pass");
     let changed = false;
     let stateChanged = false;
     const seen = new Set;
@@ -7074,6 +7081,7 @@ function createLanFrameStore(deps = {}) {
       wake(waiters);
     if (stateChanged)
       wake(stateWaiters);
+    gateDone();
   };
   const store = {
     seq() {
