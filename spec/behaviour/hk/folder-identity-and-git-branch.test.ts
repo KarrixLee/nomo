@@ -13,7 +13,7 @@ async function blobAt(sb: Sandbox, id: string, cwd: string) {
   return sb.phone.open(sb.relay.events().at(-1).blob);
 }
 
-spec("BS-HK-33", "label/folderKey pin to the first cwd; branch follows HEAD (detached → 7 chars, capped at 60); no repo → no branch", opts, async (sb) => {
+spec("BS-HK-33", "label/folderKey pin to the first cwd; branch follows HEAD (detached → 7 chars, capped at 60); no repo → no branch", { ...opts, entries: ["cc-status"] }, async (sb) => {
   const repo = sb.path("~/repo");
   const head = `${repo}/.git/HEAD`;
   sb.write(head, "ref: refs/heads/feat/x\n");

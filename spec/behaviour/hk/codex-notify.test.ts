@@ -23,7 +23,7 @@ function planRollout(sb: Sandbox, id: string, completed: boolean): string {
   ]);
 }
 
-spec("BS-HK-60", "with no record, notify posts a Codex done titled from the input messages, tracks it, and settles it on 2xx", now0, async (sb) => {
+spec("BS-HK-60", "with no record, notify posts a Codex done titled from the input messages, tracks it, and settles it on 2xx", { ...now0, entries: ["codex-notify"] }, async (sb) => {
   const t0 = Date.now();
   const r = await notify(sb, payload("t1"));
 
@@ -62,7 +62,7 @@ spec("BS-HK-60", "with no record, notify posts a Codex done titled from the inpu
   expect(free).not.toHaveProperty("donePending");
 });
 
-spec("BS-HK-61", "notify ignores anything but an agent-turn-complete with a thread id", now0, async (sb) => {
+spec("BS-HK-61", "notify ignores anything but an agent-turn-complete with a thread id", { ...now0, entries: ["codex-notify"] }, async (sb) => {
   for (const arg of [JSON.stringify({ type: "other", "thread-id": "t1" }), payload(""), "not json{"]) {
     const r = await notify(sb, arg);
     expect(r.exitCode).toBe(0);
@@ -72,7 +72,7 @@ spec("BS-HK-61", "notify ignores anything but an agent-turn-complete with a thre
   expect(sb.relay.requests).toEqual([]);
 });
 
-spec("BS-HK-62", "a record that already finished this turn, awaits plan verification, or moved to another turn is left alone", now0, async (sb) => {
+spec("BS-HK-62", "a record that already finished this turn, awaits plan verification, or moved to another turn is left alone", { ...now0, entries: ["codex-notify"] }, async (sb) => {
   const guards: Record<string, unknown>[] = [{ sentDone: true, op: "done" }, { planPickerVerificationPending: true }, { turnId: "other" }];
   for (const [i, fields] of guards.entries()) {
     codexRecord(sb, `t${i}`, fields);
@@ -99,7 +99,7 @@ spec("BS-HK-63", "notify waits NOMO_NOTIFY_DEFER_MS and bails if the Stop hook d
   expect(sb.relay.events().map((e) => e.sessionId)).toEqual(["t2"]);
 });
 
-spec("BS-HK-64", "notify on a pending Plan picker raises a userInput attention; an unfinished plan leaves the verification marker", now0, async (sb) => {
+spec("BS-HK-64", "notify on a pending Plan picker raises a userInput attention; an unfinished plan leaves the verification marker", { ...now0, entries: ["codex-notify"] }, async (sb) => {
   codexRecord(sb, "p1", { transcript: planRollout(sb, "p1", true) });
   await notify(sb, payload("p1"));
   const pending = sb.relay.events().at(-1);
@@ -117,7 +117,7 @@ spec("BS-HK-64", "notify on a pending Plan picker raises a userInput attention; 
   expect(sb.file("sessions/p2.json").json()).toMatchObject({ op: "update", sentDone: false, planPickerVerificationPending: true });
 });
 
-spec("BS-HK-65", "notify takes no part in gone strikes: two 404s leave the pairing, no strike file, and no stderr", now0, async (sb) => {
+spec("BS-HK-65", "notify takes no part in gone strikes: two 404s leave the pairing, no strike file, and no stderr", { ...now0, entries: ["codex-notify"] }, async (sb) => {
   sb.relay.on("POST /v1/cc/event", { status: 404, json: { error: "not found" } });
   for (const id of ["t1", "t2"]) {
     const r = await notify(sb, payload(id));

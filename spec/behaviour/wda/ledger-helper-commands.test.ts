@@ -44,7 +44,7 @@ spec("BS-WDA-54", "a focus whose osascript fails does not release the live Codex
   expect(sb.relay.find("POST /v1/cc/decision/resolve")).toEqual([]);
 });
 
-spec("BS-WDA-55", "focus-terminal for an agent with no TUI locator (Cursor, Antigravity, Devin) is unsupported and runs no osascript", async (sb) => {
+spec("BS-WDA-55", "focus-terminal for an agent with no TUI locator (Cursor, Antigravity, Devin) is unsupported and runs no osascript", { entries: ["cc-watchdog"] }, async (sb) => {
   const agents = ["cursor", "antigravity", "devin"];
   for (const agent of agents) sb.record(agent, { agent, title: "T", lastEvent: "needsAttention", op: "update", prio: 1 });
   await deliver(sb, await Promise.all(agents.map(async (a) => [`c-${a}`, await sb.phone.command({ kind: "focus-terminal", sessionId: a })] as [string, string])));
@@ -53,7 +53,7 @@ spec("BS-WDA-55", "focus-terminal for an agent with no TUI locator (Cursor, Anti
   expect(sb.fakeCalls("osascript")).toEqual([]);
 });
 
-spec("BS-WDA-56", "the phone's interrupt is dispatched per agent: Antigravity, Devin and OpenCode flags; Cursor and unknown agents unsupported", async (sb) => {
+spec("BS-WDA-56", "the phone's interrupt is dispatched per agent: Antigravity, Devin and OpenCode flags; Cursor and unknown agents unsupported", { entries: ["cc-watchdog"] }, async (sb) => {
   const ids = { agy: "antigravity", dv: "devin", oc: "opencode", cur: "cursor", fut: "futureagent" } as const;
   for (const [id, agent] of Object.entries(ids)) sb.record(id, { agent, title: "T", lastEvent: "working", op: "update", turnId: "t1" });
   const sessions = () => sb.ls("sessions").filter((f) => !f.startsWith("trigger-"));
@@ -76,7 +76,7 @@ spec("BS-WDA-56", "the phone's interrupt is dispatched per agent: Antigravity, D
   expect(sb.relay.events().filter((e) => e.sessionId in ids)).toEqual([]);
 });
 
-spec("BS-WDA-57", "two messages with different mids to one Antigravity session in one batch are both queued; the same mid twice is a batch duplicate", async (sb) => {
+spec("BS-WDA-57", "two messages with different mids to one Antigravity session in one batch are both queued; the same mid twice is a batch duplicate", { entries: ["cc-watchdog"] }, async (sb) => {
   sb.record("ag1", { agent: "antigravity", title: "T", lastEvent: "working", op: "update", transcript: sb.path("~/.gemini/antigravity-cli/brain/ag1/transcript.jsonl") });
   await deliver(sb, [
     ["c1", await send(sb, "ag1", "mid-aaaaaaaa")],
@@ -93,7 +93,7 @@ spec("BS-WDA-57", "two messages with different mids to one Antigravity session i
   expect(sb.file("sessions/ag1.mid-bbbbbbbb.agy-reply").text).toBe("q");
 });
 
-spec("BS-WDA-58", "a non-reply agent's x receipt is written and published once; a cancel of nothing writes and publishes nothing", async (sb) => {
+spec("BS-WDA-58", "a non-reply agent's x receipt is written and published once; a cancel of nothing writes and publishes nothing", { entries: ["cc-watchdog"] }, async (sb) => {
   const blob = await sb.phone.seal({ status: "working", title: "T" });
   sb.record("s1", { lastEvent: "working", op: "update", blob });
   // A greet beat restates the stored blob verbatim; each receipt publish seals a NEW blob (fresh IV).

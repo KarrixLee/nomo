@@ -72,7 +72,7 @@ spec("BS-HD-130", "a pending Plan picker's daemon query is exactly thread/read {
   expect(app.received().filter((m) => m.method === "thread/read" && m.params?.includeTurns !== false)).toEqual([]);
 });
 
-spec("BS-HD-131", "an app-server disconnect retires every live question card, and the next connection never gets an answer for them", { timeoutMs: 45_000 }, async (sb) => {
+spec("BS-HD-131", "an app-server disconnect retires every live question card, and the next connection never gets an answer for them", { entries: ["cc-watchdog"], timeoutMs: 45_000 }, async (sb) => {
   const { app } = await bridgeUp(sb, { env: { NOMO_TIME_SCALE: "0.01" } }); // reconnect back-off 5 s → 50 ms
   app.send(userInput(7));
   app.send(userInput(8, [question({ question: "Second?" })]));
@@ -97,7 +97,7 @@ spec("BS-HD-131", "an app-server disconnect retires every live question card, an
   expect(sb.relay.find("POST /v1/cc/decision/resolve")).toHaveLength(2);
 });
 
-spec("BS-HD-132", "the phone's own answer or deny, then the app-server's resolution of it, never sends a resolve", { timeoutMs: 45_000 }, async (sb) => {
+spec("BS-HD-132", "the phone's own answer or deny, then the app-server's resolution of it, never sends a resolve", { entries: ["cc-watchdog"], timeoutMs: 45_000 }, async (sb) => {
   const { app } = await bridgeUp(sb);
   const answer = async (requestId: string, body: Record<string, unknown>) =>
     sb.relay.answer(requestId, await sb.phone.answer({ requestId, ...body } as { requestId: string; decision: string }));
@@ -121,7 +121,7 @@ spec("BS-HD-132", "the phone's own answer or deny, then the app-server's resolut
   expect(sb.relay.find("POST /v1/cc/decision/resolve")).toEqual([]);
 });
 
-spec("BS-HD-133", "after a successful handshake the reconnect delay starts again from the 5 s base", { timeoutMs: 45_000 }, async (sb) => {
+spec("BS-HD-133", "after a successful handshake the reconnect delay starts again from the 5 s base", { entries: ["cc-watchdog"], timeoutMs: 45_000 }, async (sb) => {
   const scale = 0.02; // NOMO_TIME_SCALE: base 5 s → 100 ms
   const base = 5_000 * scale;
   // Three failed attempts (back-off 100, 200, 400 ms), then a connection that completes its handshake.
@@ -142,7 +142,7 @@ spec("BS-HD-133", "after a successful handshake the reconnect delay starts again
   expect(next - dropped).toBeLessThan(base * 5);
 });
 
-spec("BS-HD-134", "a fragmented text message with an interleaved ping is reassembled into one message, and the ping is ponged", { timeoutMs: 45_000 }, async (sb) => {
+spec("BS-HD-134", "a fragmented text message with an interleaved ping is reassembled into one message, and the ping is ponged", { entries: ["cc-watchdog"], timeoutMs: 45_000 }, async (sb) => {
   const { app } = await bridgeUp(sb);
   const pid = spawned(app)[0]!;
   const text = Buffer.from(JSON.stringify(userInput(7, [question({ question: "Fragmented?" })])));
@@ -154,7 +154,7 @@ spec("BS-HD-134", "a fragmented text message with an interleaved ping is reassem
   expect(spawned(app)).toEqual([pid]); // the same connection carried it all
 });
 
-spec("BS-HD-135", "an inbound message of exactly 1 MiB is accepted; one byte over drops the connection", { timeoutMs: 60_000 }, async (sb) => {
+spec("BS-HD-135", "an inbound message of exactly 1 MiB is accepted; one byte over drops the connection", { entries: ["cc-watchdog"], timeoutMs: 60_000 }, async (sb) => {
   const MiB = 1 << 20;
   const padded = (msg: unknown, bytes: number) => {
     const text = JSON.stringify(msg);

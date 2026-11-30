@@ -31,7 +31,7 @@ const ITERM = "/Applications/iTerm.app/Contents/MacOS/iTerm2";
 
 // ── Terminal focus ─────────────────────────────────────────────────────────────────────────────
 
-spec("BS-AD-58", "an iTerm2-owned tty gets the exact session AppleScript and is reported via iterm2", async (sb) => {
+spec("BS-AD-58", "an iTerm2-owned tty gets the exact session AppleScript and is reported via iterm2", { entries: ["cc-watchdog"] }, async (sb) => {
   const tui = await sb.tty("codex", { parents: [ITERM] });
   sb.record("s1", { pid: tui.pid });
   sb.fakeBin("osascript", "echo ok");
@@ -58,7 +58,7 @@ spec("BS-AD-58", "an iTerm2-owned tty gets the exact session AppleScript and is 
   ].join("\n")]);
 });
 
-spec("BS-AD-59", "a tty whose ancestry names no known app is unsupported and runs no osascript", async (sb) => {
+spec("BS-AD-59", "a tty whose ancestry names no known app is unsupported and runs no osascript", { entries: ["cc-watchdog"] }, async (sb) => {
   const tui = await sb.tty("codex", { parents: ["sshd: karrix [priv]"] });
   sb.record("s1", { pid: tui.pid });
   sb.fakeBin("osascript", "echo ok");
@@ -67,7 +67,7 @@ spec("BS-AD-59", "a tty whose ancestry names no known app is unsupported and run
   expect(sb.fakeCalls("osascript")).toEqual([]);
 });
 
-spec("BS-AD-60", "herdr: an exact pane title is focused and its real-tty client's app raised; bad JSON, a failed tab focus and no client each end right", async (sb) => {
+spec("BS-AD-60", "herdr: an exact pane title is focused and its real-tty client's app raised; bad JSON, a failed tab focus and no client each end right", { entries: ["cc-watchdog"] }, async (sb) => {
   const panes = sb.path("~/panes.json");
   const focusExit = sb.path("~/focus-exit");
   sb.write(focusExit, "0");
@@ -161,7 +161,7 @@ spec("BS-AD-63", "a never-tracked Codex prompt whose transcript_path names a mis
 
 // ── "Open on Mac" TUI locate ─────────────────────────────────────────────────────────────────────
 
-spec("BS-AD-64", "Codex locate exits: record pid, live sentinel, dead sentinel, unique cwd, tied cwd, unmatched cwd, no TUI", { timeoutMs: 45_000 }, async (sb) => {
+spec("BS-AD-64", "Codex locate exits: record pid, live sentinel, dead sentinel, unique cwd, tied cwd, unmatched cwd, no TUI", { entries: ["cc-watchdog"], timeoutMs: 45_000 }, async (sb) => {
   sb.fakeBin("osascript", "exit 0");
   for (const d of ["~/a", "~/b", "~/c"]) mkdirSync(sb.path(d));
   const [a, b, c] = ["~/a", "~/b", "~/c"].map((d) => realpathSync(sb.path(d))); // as the kernel reports it
@@ -236,7 +236,7 @@ spec("BS-AD-65", "a Claude or OpenCode record whose pid is dead or unusable focu
   expect(sb.fakeCalls("herdr")).toEqual([]);
 });
 
-spec("BS-AD-66", "an OpenCode record whose pid IS the OpenCode app's main process raises that process", async (sb) => {
+spec("BS-AD-66", "an OpenCode record whose pid IS the OpenCode app's main process raises that process", { entries: ["cc-watchdog"] }, async (sb) => {
   sb.fakeBin("osascript", "exit 0");
   const { pid } = sb.liveProcess("/Applications/OpenCode.app/Contents/MacOS/OpenCode");
   sb.record("oc", { agent: "opencode", pid });
