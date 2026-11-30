@@ -56,6 +56,9 @@ pub struct Seams {
     pub proc_tag: Option<String>,
     /// `NOMO_TEST_HOSTNAME`: the hostname for the machine-name fallback.
     pub hostname: Option<String>,
+    /// `NOMO_TEST_PLATFORM`: the platform terminal focus believes it runs on (`platform()`): only
+    /// `darwin` focuses anything, so `linux` makes "Open on Mac" unsupported on a Mac (BS-AD-24).
+    pub test_platform: Option<String>,
     /// `NOMO_TEST_WRITE_GATE`: a hook about to write its outbox frame creates this file and waits while it
     /// exists (at most 10 s).
     pub write_gate: Option<std::path::PathBuf>,
@@ -118,6 +121,7 @@ impl Seams {
                 .unwrap_or_else(|| Self::DEFAULT_CODEX_REQUIREMENTS.to_owned()),
             proc_tag: trimmed(env, "NOMO_TEST_PROC_TAG"),
             hostname: trimmed(env, "NOMO_TEST_HOSTNAME"),
+            test_platform: trimmed(env, "NOMO_TEST_PLATFORM"),
             write_gate: env("NOMO_TEST_WRITE_GATE")
                 .filter(|v| !v.is_empty())
                 .map(std::path::PathBuf::from),
