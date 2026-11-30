@@ -12,3 +12,4 @@ pub mod seams;
 pub mod tier;
 pub mod trace;
 pub mod version;
+pub mod watch;

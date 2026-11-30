@@ -1,0 +1,469 @@
+//! The folder doorbell: rings when something in a folder changes, says nothing about what (the caller
+//! re-reads the folder). Shared by the courier (`outbox/`) and the LAN frame store (`sessions/`, CC's
+//! `~/.claude/sessions`). Replaces `notify`'s `FSEvents` backend on macOS (NOM-244).
+//!
+//! macOS: one kqueue `EVFILT_VNODE` watch on the folder itself, which fires when an entry is created,
+//! removed or renamed in or out (every writer of ours renames a finished temp file into place). Linking
+//! `FSEvents` cost every start of this binary, hooks included, about 1.25 ms of dyld work for a watcher only
+//! the helper runs. A folder whose files are rewritten IN PLACE (CC's own session files) also gets one
+//! watch per matching file ([`Files::AlsoWritesTo`]), bounded at [`MAX_FILE_WATCHES`].
+//!
+//! Everything else: `notify` (inotify), as before.
+//!
+//! Hostile input (RUST-STYLE 6, plan D36): the folder is opened by this module with `O_NOFOLLOW` and
+//! checked to be a real directory owned by this user, so a link or a foreign folder is never watched; a
+//! watched file is opened `O_NOFOLLOW|O_NONBLOCK` (a FIFO planted there can neither block nor be watched)
+//! and kept only if it is a regular file. Nothing here reads a byte of any file.
+
+use std::path::Path;
+
+/// The most files watched one by one in a folder: CC keeps one session file per live process, so a few
+/// dozen at most. Past it the extra files are not watched (the sweep's reconcile still reads them).
+pub const MAX_FILE_WATCHES: usize = 128;
+
+/// Which writes inside the folder ring, besides entries appearing, disappearing or being renamed.
+#[derive(Debug, Clone, Copy)]
+pub enum Files {
+    /// Only the folder's entries (every writer renames its file into place).
+    FolderOnly,
+    /// Also in-place writes to the files whose names match.
+    AlsoWritesTo(fn(&str) -> bool),
+}
+
+/// A live folder watch. Dropping it stops the watch.
+#[derive(Debug)]
+pub struct FolderWatch(imp::Watch);
+
+impl FolderWatch {
+    /// Watch `dir` and call `ring` (from another thread) on every change. `None` when the folder is
+    /// missing, is a link, is not a directory or is not this user's, or the watch could not be set up.
+    pub fn new(dir: &Path, files: Files, ring: impl Fn() + Send + 'static) -> Option<Self> {
+        imp::Watch::start(dir, files, ring).ok().map(Self)
+    }
+
+    /// `false` once the watch has ended: the folder was deleted, renamed or revoked (a re-made folder is a
+    /// new one, so the caller watches again), or the watch failed.
+    pub fn is_alive(&self) -> bool {
+        self.0.is_alive()
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod imp {
+    use std::collections::HashMap;
+    use std::ffi::OsString;
+    use std::fs::{File, OpenOptions};
+    use std::io;
+    use std::os::fd::AsRawFd as _;
+    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+    use std::os::unix::net::UnixStream;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread::JoinHandle;
+
+    use kqueue::{EventData, EventFilter, FilterFlag, Ident, Vnode};
+
+    use super::{Files, MAX_FILE_WATCHES};
+
+    /// The folder itself: a write is an entry change; delete, rename and revoke end the watch.
+    const FOLDER_FLAGS: FilterFlag = FilterFlag::NOTE_WRITE
+        .union(FilterFlag::NOTE_EXTEND)
+        .union(FilterFlag::NOTE_DELETE)
+        .union(FilterFlag::NOTE_RENAME)
+        .union(FilterFlag::NOTE_REVOKE);
+    /// A file rewritten in place.
+    const FILE_FLAGS: FilterFlag = FilterFlag::NOTE_WRITE
+        .union(FilterFlag::NOTE_EXTEND)
+        .union(FilterFlag::NOTE_DELETE)
+        .union(FilterFlag::NOTE_RENAME);
+
+    #[derive(Debug)]
+    pub struct Watch {
+        /// Closing it wakes the watch thread (EOF on its end), which then exits.
+        stop: Option<UnixStream>,
+        thread: Option<JoinHandle<()>>,
+        dead: Arc<AtomicBool>,
+    }
+
+    impl Watch {
+        pub fn start(
+            dir: &Path,
+            files: Files,
+            ring: impl Fn() + Send + 'static,
+        ) -> io::Result<Self> {
+            let folder = open_owned_folder(dir)?;
+            let (stop, stop_rx) = UnixStream::pair()?;
+            let mut kq = kqueue::Watcher::new()?;
+            kq.add_fd(folder.as_raw_fd(), EventFilter::EVFILT_VNODE, FOLDER_FLAGS)?;
+            kq.add_fd(
+                stop_rx.as_raw_fd(),
+                EventFilter::EVFILT_READ,
+                FilterFlag::empty(),
+            )?;
+            let mut file_watches = FileWatches {
+                dir: dir.to_path_buf(),
+                matches: match files {
+                    Files::FolderOnly => None,
+                    Files::AlsoWritesTo(matches) => Some(matches),
+                },
+                open: HashMap::new(),
+            };
+            file_watches.sync(&mut kq);
+            kq.watch()?;
+            let dead = Arc::new(AtomicBool::new(false));
+            let flag = Arc::clone(&dead);
+            let thread = std::thread::Builder::new()
+                .name("nomo-folder-watch".to_owned())
+                .spawn(move || {
+                    let ended = run(&mut kq, &folder, &stop_rx, &mut file_watches, &ring);
+                    if ended == Ended::Gone {
+                        flag.store(true, Ordering::Relaxed);
+                        ring();
+                    }
+                })?;
+            Ok(Self {
+                stop: Some(stop),
+                thread: Some(thread),
+                dead,
+            })
+        }
+
+        pub fn is_alive(&self) -> bool {
+            !self.dead.load(Ordering::Relaxed)
+                && self.thread.as_ref().is_some_and(|t| !t.is_finished())
+        }
+    }
+
+    impl Drop for Watch {
+        fn drop(&mut self) {
+            drop(self.stop.take());
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Ended {
+        /// The owner dropped the watch.
+        Stopped,
+        /// The folder went away, or kqueue failed: the owner should watch again.
+        Gone,
+    }
+
+    fn run(
+        kq: &mut kqueue::Watcher,
+        folder: &File,
+        stop: &UnixStream,
+        files: &mut FileWatches,
+        ring: &impl Fn(),
+    ) -> Ended {
+        let folder_fd = folder.as_raw_fd();
+        let stop_fd = stop.as_raw_fd();
+        loop {
+            // `None` only before `watch()` succeeded, which `start` made sure of.
+            let Some(event) = kq.poll_forever(None) else {
+                return Ended::Gone;
+            };
+            match (event.ident, event.data) {
+                (Ident::Fd(fd), _) if fd == stop_fd => return Ended::Stopped,
+                (Ident::Fd(fd), EventData::Vnode(change)) if fd == folder_fd => match change {
+                    Vnode::Delete | Vnode::Rename | Vnode::Revoke => return Ended::Gone,
+                    _ => {
+                        if files.sync(kq) && kq.watch().is_err() {
+                            return Ended::Gone;
+                        }
+                        ring();
+                    }
+                },
+                // A watched file was written (or went away: the folder's own event re-syncs the list).
+                (_, EventData::Vnode(_)) => ring(),
+                // A late event for a file watch already closed, or an interrupted wait: nothing to do.
+                (_, EventData::Error(e))
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::Interrupted
+                    ) => {}
+                // kqueue itself failed: never spin on it.
+                (_, EventData::Error(_)) => return Ended::Gone,
+                _ => {}
+            }
+        }
+    }
+
+    /// The folder, opened without following a link and only to be watched (`O_EVTONLY`: it never keeps a
+    /// volume from unmounting), refused unless it is a directory owned by this user (plan D36). `std` with
+    /// `libc` flags, as `fsx` opens state files (rustix has no `O_EVTONLY`).
+    fn open_owned_folder(dir: &Path) -> io::Result<File> {
+        let folder = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_EVTONLY)
+            .open(dir)?;
+        let meta = folder.metadata()?;
+        if !meta.is_dir() || meta.uid() != rustix::process::geteuid().as_raw() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "not a directory of ours",
+            ));
+        }
+        Ok(folder)
+    }
+
+    /// The per-file watches of a [`Files::AlsoWritesTo`] folder, kept in step with its entries.
+    struct FileWatches {
+        dir: PathBuf,
+        matches: Option<fn(&str) -> bool>,
+        /// Name → the open file and its `(dev, ino)` (a file renamed over the name is a new one).
+        open: HashMap<OsString, (File, (u64, u64))>,
+    }
+
+    impl FileWatches {
+        /// Watch the matching files now in the folder and drop the watches of those gone or replaced.
+        /// `true` when the set changed (the caller re-registers it with `watch()`).
+        fn sync(&mut self, kq: &mut kqueue::Watcher) -> bool {
+            let Some(matches) = self.matches else {
+                return false;
+            };
+            let mut present: HashMap<OsString, (u64, u64)> = HashMap::new();
+            if let Ok(entries) = std::fs::read_dir(&self.dir) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name();
+                    if present.len() >= MAX_FILE_WATCHES || !name.to_str().is_some_and(matches) {
+                        continue;
+                    }
+                    if let Ok(meta) = entry.metadata()
+                        && meta.is_file()
+                    {
+                        present.insert(name, (meta.dev(), meta.ino()));
+                    }
+                }
+            }
+            let before = self.open.len();
+            let mut changed = false;
+            self.open.retain(|name, (file, id)| {
+                let keep = present.get(name) == Some(id);
+                if !keep {
+                    let _ = kq.remove_fd(file.as_raw_fd(), EventFilter::EVFILT_VNODE);
+                }
+                keep
+            });
+            changed |= self.open.len() != before;
+            for (name, id) in present {
+                if self.open.contains_key(&name) {
+                    continue;
+                }
+                if let Some(file) = open_regular_for_events(&self.dir.join(&name), id)
+                    && kq
+                        .add_fd(file.as_raw_fd(), EventFilter::EVFILT_VNODE, FILE_FLAGS)
+                        .is_ok()
+                {
+                    self.open.insert(name, (file, id));
+                    changed = true;
+                }
+            }
+            changed
+        }
+    }
+
+    /// A file to watch: never through a link, never blocking on a FIFO, and only the regular file that the
+    /// listing saw (`id`).
+    fn open_regular_for_events(path: &Path, id: (u64, u64)) -> Option<File> {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_EVTONLY)
+            .open(path)
+            .ok()?;
+        let meta = file.metadata().ok()?;
+        (meta.is_file() && (meta.dev(), meta.ino()) == id).then_some(file)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod imp {
+    use std::io;
+    use std::os::unix::fs::MetadataExt as _;
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use notify::Watcher as _;
+
+    use super::Files;
+
+    #[derive(Debug)]
+    pub struct Watch {
+        _watcher: notify::RecommendedWatcher,
+        dead: Arc<AtomicBool>,
+        /// The folder and its `(dev, ino)` at start: inotify goes quiet on a deleted folder, and a re-made
+        /// one is a different folder.
+        dir: std::path::PathBuf,
+        id: (u64, u64),
+    }
+
+    impl Watch {
+        /// inotify reports writes inside a non-recursive folder watch, so `files` needs nothing more here.
+        pub fn start(
+            dir: &Path,
+            _files: Files,
+            ring: impl Fn() + Send + 'static,
+        ) -> io::Result<Self> {
+            let meta = std::fs::symlink_metadata(dir)?;
+            if !meta.is_dir() || meta.uid() != rustix::process::geteuid().as_raw() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "not a directory of ours",
+                ));
+            }
+            let dead = Arc::new(AtomicBool::new(false));
+            let flag = Arc::clone(&dead);
+            let mut watcher =
+                notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                    match event {
+                        // Opening or reading a file (our own scans) is no change: ignoring it keeps a scan
+                        // from ringing for the next one (inotify reports opens).
+                        Ok(e) if e.kind.is_access() => return,
+                        Ok(_) => {}
+                        Err(_) => flag.store(true, Ordering::Relaxed),
+                    }
+                    ring();
+                })
+                .map_err(io::Error::other)?;
+            watcher
+                .watch(dir, notify::RecursiveMode::NonRecursive)
+                .map_err(io::Error::other)?;
+            Ok(Self {
+                _watcher: watcher,
+                dead,
+                dir: dir.to_path_buf(),
+                id: (meta.dev(), meta.ino()),
+            })
+        }
+
+        pub fn is_alive(&self) -> bool {
+            !self.dead.load(Ordering::Relaxed)
+                && std::fs::symlink_metadata(&self.dir)
+                    .is_ok_and(|m| m.is_dir() && (m.dev(), m.ino()) == self.id)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::base::fsx::testdir::TestDir;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    fn counter() -> (Arc<AtomicUsize>, impl Fn() + Send + 'static) {
+        let rings = Arc::new(AtomicUsize::new(0));
+        let r = Arc::clone(&rings);
+        (rings, move || {
+            r.fetch_add(1, Ordering::SeqCst);
+        })
+    }
+
+    /// Wait (bounded) until `cond` holds.
+    fn eventually(cond: impl Fn() -> bool) -> bool {
+        let until = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < until {
+            if cond() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        cond()
+    }
+
+    #[test]
+    fn a_file_renamed_into_the_folder_rings() {
+        let dir = TestDir::new("watch-ring");
+        let (rings, ring) = counter();
+        let watch = FolderWatch::new(dir.path(), Files::FolderOnly, ring).unwrap();
+        std::fs::write(dir.path().join("f.tmp"), "x").unwrap();
+        std::fs::rename(dir.path().join("f.tmp"), dir.path().join("f.json")).unwrap();
+        assert!(eventually(|| rings.load(Ordering::SeqCst) > 0));
+        assert!(watch.is_alive());
+    }
+
+    /// A deleted folder ends the watch (and rings, so the owner looks); a re-made folder is watched again.
+    #[test]
+    fn a_replaced_folder_ends_the_watch_and_a_new_one_works() {
+        let dir = TestDir::new("watch-replace");
+        let folder = dir.path().join("outbox");
+        std::fs::create_dir(&folder).unwrap();
+        let (rings, ring) = counter();
+        let watch = FolderWatch::new(&folder, Files::FolderOnly, ring).unwrap();
+        std::fs::remove_dir(&folder).unwrap();
+        assert!(eventually(|| !watch.is_alive()));
+        assert!(rings.load(Ordering::SeqCst) > 0);
+        std::fs::create_dir(&folder).unwrap();
+        let (rings, ring) = counter();
+        let again = FolderWatch::new(&folder, Files::FolderOnly, ring).unwrap();
+        std::fs::write(folder.join("a.json"), "x").unwrap();
+        assert!(eventually(|| rings.load(Ordering::SeqCst) > 0));
+        assert!(again.is_alive());
+    }
+
+    #[test]
+    fn links_files_and_missing_folders_are_refused() {
+        let dir = TestDir::new("watch-refuse");
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        std::fs::write(dir.path().join("file"), "x").unwrap();
+        for path in [link, dir.path().join("file"), dir.path().join("missing")] {
+            assert!(
+                FolderWatch::new(&path, Files::FolderOnly, || {}).is_none(),
+                "{path:?}"
+            );
+        }
+    }
+
+    /// CC rewrites its session files in place: a matching file's write rings, a planted FIFO is never
+    /// opened in a way that blocks, and a file created after the watch started is picked up.
+    #[test]
+    fn in_place_writes_to_matching_files_ring() {
+        use std::io::Write as _;
+        let dir = TestDir::new("watch-files");
+        let existing = dir.path().join("1.json");
+        std::fs::write(&existing, "{}").unwrap();
+        make_fifo(&dir.path().join("2.json"));
+        let (rings, ring) = counter();
+        let _watch = FolderWatch::new(
+            dir.path(),
+            Files::AlsoWritesTo(|n| Path::new(n).extension().is_some_and(|e| e == "json")),
+            ring,
+        )
+        .unwrap();
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&existing)
+            .unwrap();
+        f.write_all(b" ").unwrap();
+        assert!(eventually(|| rings.load(Ordering::SeqCst) > 0));
+        // A file created later: its creation rings, then an in-place write to it rings again.
+        let later = dir.path().join("3.json");
+        std::fs::write(&later, "{}").unwrap();
+        assert!(eventually(|| rings.load(Ordering::SeqCst) > 1));
+        std::thread::sleep(Duration::from_millis(50));
+        let before = rings.load(Ordering::SeqCst);
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&later)
+            .unwrap();
+        f.write_all(b" ").unwrap();
+        assert!(eventually(|| rings.load(Ordering::SeqCst) > before));
+    }
+
+    /// A FIFO for the test, made by `mkfifo(1)` (the engine has no `mkfifo` call of its own).
+    fn make_fifo(path: &Path) {
+        let status = std::process::Command::new("mkfifo")
+            .arg(path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+}
