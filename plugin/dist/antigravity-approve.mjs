@@ -32,7 +32,7 @@ function skillCommand(root, key) {
 
 // src/core/adapter.ts
 import { execFile as execFile2, execFileSync as execFileSync2 } from "node:child_process";
-import { copyFileSync, existsSync as existsSync3, mkdtempSync, rmSync, statSync as statSync2 } from "node:fs";
+import { copyFileSync, existsSync as existsSync3, mkdtempSync, rmSync as rmSync2, statSync as statSync2 } from "node:fs";
 import { readdir as readdir2, readFile as readFile2, stat as stat2 } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import { promisify as promisify2 } from "node:util";
@@ -131,7 +131,7 @@ async function sha256Hex(s) {
 }
 
 // src/core/test-seams.ts
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { hostname as osHostname } from "node:os";
 function envMs(name, fallback, env = process.env) {
   const raw = env[name];
@@ -172,6 +172,24 @@ async function writeGate(file = process.env.NOMO_TEST_WRITE_GATE) {
   }
   for (const until = Date.now() + 1e4;existsSync(file) && Date.now() < until; )
     await new Promise((r) => setTimeout(r, 20));
+}
+async function courierGate(point, dir = process.env.NOMO_TEST_COURIER_GATES) {
+  const none = () => {};
+  if (!dir || !existsSync(`${dir}/${point}`))
+    return none;
+  const marker = `${dir}/${point}.waiting`;
+  try {
+    writeFileSync(marker, "");
+  } catch {
+    return none;
+  }
+  for (const until = Date.now() + 1e4;existsSync(`${dir}/${point}`) && Date.now() < until; )
+    await new Promise((r) => setTimeout(r, 10));
+  return () => {
+    try {
+      rmSync(marker, { force: true });
+    } catch {}
+  };
 }
 function disabledServices(env = process.env) {
   return new Set((env.NOMO_NO_SERVICES ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
@@ -3259,7 +3277,7 @@ function sqliteOne(db, sql, env = process.env, copyFallback = false) {
       } catch {
         out = run(`file:${db.split("/").map(encodeURIComponent).join("/")}?immutable=1`);
       } finally {
-        rmSync(tmp, { recursive: true, force: true });
+        rmSync2(tmp, { recursive: true, force: true });
       }
     }
     const cleaned = out.replace(/\s+/g, " ").trim();
@@ -3374,7 +3392,7 @@ function antigravityRunStates(db, now) {
   } catch {
     return;
   } finally {
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync2(tmp, { recursive: true, force: true });
   }
 }
 function antigravityRunStatus(sessionId, transcriptPath, now = Date.now()) {

@@ -153,3 +153,41 @@ spec("BS-TR-70", "the lock survey deletes only its own old leftovers (acquire te
   expect((await uploads(sb)).map((u) => u.sessionId)).toEqual(["dead"]);
   expect(sb.ls("outbox-locks")).toEqual([...kept].sort());
 });
+
+spec("BS-TR-402", "a frame whose lock attempt loses to another courier mid-scan never lets the session's next frame overtake it", { entries: ["cc-watchdog"], timeoutMs: 60_000 }, async (sb) => {
+  // NOMO_TEST_COURIER_GATES pauses the courier between listing and planning (`plan`) and before a lock
+  // attempt (`lock`), writing `<point>.waiting` meanwhile (removed once the step has run).
+  const gates = sb.path("~/gates");
+  mkdirSync(gates);
+  const gate = (p: string) => `${gates}/${p}`;
+  const waiting = (p: string) => sb.file(gate(`${p}.waiting`)).exists;
+  sb.record("warm", { pid: await sb.deadPid() });
+  await sb.helper.start({ env: { ...helperEnv, NOMO_POLL_MS: "60000", NOMO_TEST_COURIER_GATES: gates } });
+  await sb.waitFor(() => sb.relay.events().some((e) => e?.sessionId === "warm") || null, { what: "the helper's first sweep" });
+
+  // Another live courier holds session c's lock.
+  const lock = `outbox-locks/${lockName("c")}`;
+  sb.write(lock, `${sb.livePid()} 0123456789abcdef`);
+  sb.write(gate("plan"), "");
+  sb.write(gate("lock"), "");
+  const first = await writeFrame(sb, "c");
+  await sb.waitFor(() => waiting("plan"), { what: "the scan that lists the first frame" });
+  rmSync(gate("plan"));
+  await sb.waitFor(() => waiting("lock"), { what: "its lock attempt" });
+  // A second frame of c arrives while the first one's lock attempt is pending; its scan lists the folder
+  // and pauses before planning (a courier that cannot scan meanwhile simply lists it later).
+  sb.write(gate("plan"), "");
+  const second = await writeFrame(sb, "c");
+  await sb.waitFor(() => waiting("plan"), { what: "the scan that lists the second frame", timeoutMs: 2000 }).catch(() => undefined);
+  // The lock attempt loses to the other courier, which then lets go of c.
+  rmSync(gate("lock"));
+  await sb.waitFor(() => !waiting("lock"), { what: "the first frame's lock attempt to finish" });
+  rmSync(sb.path(lock));
+  await sb.waitFor(() => waiting("plan"), { what: "a scan paused before planning" });
+  rmSync(gate("plan"));
+  await writeFrame(sb, "d"); // a fresh look at the folder, whatever the paused scan decided
+  await sb.waitFor(() => sb.ls("outbox").length === 0, { what: "the outbox drained", timeoutMs: 15_000 });
+
+  const sent = (await uploads(sb)).filter((u) => u.sessionId === "c").map((u) => u.label);
+  expect(sent).toEqual([first, second]);
+});

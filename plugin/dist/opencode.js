@@ -3,7 +3,7 @@ import { execFile as execFile3, spawn as spawn2 } from "node:child_process";
 import { appendFileSync as appendFileSync4, readFileSync as readFileSync4 } from "node:fs";
 
 // src/core/test-seams.ts
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { hostname as osHostname } from "node:os";
 function envMs(name, fallback, env = process.env) {
   const raw = env[name];
@@ -1111,7 +1111,7 @@ import { basename as basename3 } from "node:path";
 
 // src/core/adapter.ts
 import { execFile as execFile2, execFileSync as execFileSync2 } from "node:child_process";
-import { copyFileSync, existsSync as existsSync3, mkdtempSync, rmSync, statSync as statSync2 } from "node:fs";
+import { copyFileSync, existsSync as existsSync3, mkdtempSync, rmSync as rmSync2, statSync as statSync2 } from "node:fs";
 import { readdir as readdir3, readFile as readFile3, stat as stat3 } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import { promisify as promisify2 } from "node:util";
@@ -2659,7 +2659,7 @@ function sqliteOne(db, sql, env = process.env, copyFallback = false) {
       } catch {
         out = run(`file:${db.split("/").map(encodeURIComponent).join("/")}?immutable=1`);
       } finally {
-        rmSync(tmp, { recursive: true, force: true });
+        rmSync2(tmp, { recursive: true, force: true });
       }
     }
     const cleaned = out.replace(/\s+/g, " ").trim();

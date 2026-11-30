@@ -36,6 +36,11 @@
 //   NOMO_TEST_WRITE_GATE=<file>      a hook that confirmed a helper and is about to write its outbox frame
 //                                    creates <file>, then waits while it exists (at most 10 s) — so a case
 //                                    can stop the helper in that window (default: no pause)
+//   NOMO_TEST_COURIER_GATES=<dir>    the courier pauses while <dir>/plan exists (between listing the outbox and
+//                                    planning) and while <dir>/lock exists (before a session-lock attempt),
+//                                    writing <dir>/<point>.waiting while paused and removing it once that step
+//                                    has run (at most 10 s per pause) — so a case can force two couriers'
+//                                    interleaving (default: no pause)
 //   NOMO_CODEX_REQUIREMENTS_PATH=<p> the Codex requirements.toml the prompt-user gate reads
 //                                    (default /etc/codex/requirements.toml)
 //   NOMO_TEST_PROC_TAG=<tag>         whole-process-table scans (Codex TUI discovery and locate, the Codex
@@ -56,7 +61,7 @@
 //
 // PORTABILITY: no Bun APIs (the bundle also runs under node).
 
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { hostname as osHostname } from "node:os";
 
 type Env = Record<string, string | undefined>;
@@ -114,6 +119,18 @@ export async function writeGate(file: string | undefined = process.env.NOMO_TEST
   if (!file) return;
   try { writeFileSync(file, ""); } catch { return; }
   for (const until = Date.now() + 10_000; existsSync(file) && Date.now() < until;) await new Promise((r) => setTimeout(r, 20));
+}
+
+/** NOMO_TEST_COURIER_GATES: pause at `point` while `<dir>/<point>` exists (at most 10 s), with
+ *  `<dir>/<point>.waiting` on disk meanwhile. Returns the callback that removes the marker once the guarded
+ *  step has run. A no-op when unset or when the gate file is absent. */
+export async function courierGate(point: "plan" | "lock", dir: string | undefined = process.env.NOMO_TEST_COURIER_GATES): Promise<() => void> {
+  const none = (): void => {};
+  if (!dir || !existsSync(`${dir}/${point}`)) return none;
+  const marker = `${dir}/${point}.waiting`;
+  try { writeFileSync(marker, ""); } catch { return none; }
+  for (const until = Date.now() + 10_000; existsSync(`${dir}/${point}`) && Date.now() < until;) await new Promise((r) => setTimeout(r, 10));
+  return () => { try { rmSync(marker, { force: true }); } catch { /* a test seam: best-effort */ } };
 }
 
 /** The helper services NOMO_NO_SERVICES switches off (lower-cased names; empty when unset). */

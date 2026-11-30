@@ -814,6 +814,7 @@ impl Actor {
                 })
             })
             .collect();
+        let gate = self.gate("plan");
         let plan = plan_outbox(&PlanInput {
             entries: &plannable,
             in_flight: &flights,
@@ -843,7 +844,26 @@ impl Actor {
                 self.start_send(entry, config);
             }
         }
+        drop(gate);
         self.emit_stats(now, false);
+    }
+
+    /// `NOMO_TEST_COURIER_GATES` (test seam): pause here while `<dir>/<point>` exists. The returned guard
+    /// removes `<dir>/<point>.waiting` when the guarded step is over. Blocking, on purpose: this actor's
+    /// steps are synchronous (a lock attempt, a plan), so there is nothing for it to do meanwhile.
+    fn gate(&self, point: &str) -> Option<GateMarker> {
+        let dir = self.env.seams.courier_gates.as_ref()?;
+        let gate = dir.join(point);
+        if !gate.exists() {
+            return None;
+        }
+        let marker = dir.join(format!("{point}.waiting"));
+        fs::write(&marker, "").ok()?;
+        let until = Instant::now() + Duration::from_secs(10);
+        while gate.exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Some(GateMarker(marker))
     }
 
     /// Delete one frame unsent, count it, and hand an owed start/update to the debt check.
@@ -900,10 +920,12 @@ impl Actor {
         let session = s.frame.session_id.as_str();
         // Another courier may own this session right now: then it sends, and this one looks again on its
         // next scan (the other's delete of the file rings our doorbell).
-        if !self
+        let gate = self.gate("lock");
+        let acquired = self
             .locks
-            .acquire(session, &self.env.trace, self.env.seams.clock.now())
-        {
+            .acquire(session, &self.env.trace, self.env.seams.clock.now());
+        drop(gate);
+        if !acquired {
             return;
         }
         if fs::symlink_metadata(self.outbox().join(&name)).is_err() {
@@ -1195,6 +1217,16 @@ impl Actor {
             upload_p90: pct(&s.uploads, 0.9),
             fallbacks: &fallbacks,
         });
+    }
+}
+
+/// A courier gate's `.waiting` marker, removed when the guarded step is over (test seam).
+#[derive(Debug)]
+struct GateMarker(std::path::PathBuf);
+
+impl Drop for GateMarker {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
     }
 }
 

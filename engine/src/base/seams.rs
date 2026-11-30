@@ -62,6 +62,11 @@ pub struct Seams {
     /// `NOMO_TEST_WRITE_GATE`: a hook about to write its outbox frame creates this file and waits while it
     /// exists (at most 10 s).
     pub write_gate: Option<std::path::PathBuf>,
+    /// `NOMO_TEST_COURIER_GATES=<dir>`: the courier pauses at two points while a file names them, so a case
+    /// can force an interleaving of two couriers: `<dir>/plan` between listing the outbox and planning,
+    /// `<dir>/lock` before a session-lock attempt. While paused it writes `<dir>/<point>.waiting`, and
+    /// removes it once the step has run (at most 10 s per pause).
+    pub courier_gates: Option<std::path::PathBuf>,
     /// `NOMO_TEST_UID`: the uid the outbox's state-dir owner check compares against.
     pub test_uid: Option<u32>,
     /// `NOMO_SKIP_WATCHDOG=1`: a hook never spawns the helper (existing seam).
@@ -123,6 +128,9 @@ impl Seams {
             hostname: trimmed(env, "NOMO_TEST_HOSTNAME"),
             test_platform: trimmed(env, "NOMO_TEST_PLATFORM"),
             write_gate: env("NOMO_TEST_WRITE_GATE")
+                .filter(|v| !v.is_empty())
+                .map(std::path::PathBuf::from),
+            courier_gates: env("NOMO_TEST_COURIER_GATES")
                 .filter(|v| !v.is_empty())
                 .map(std::path::PathBuf::from),
             test_uid: trimmed(env, "NOMO_TEST_UID")
