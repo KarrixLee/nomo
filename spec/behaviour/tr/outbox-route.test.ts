@@ -61,9 +61,18 @@ spec("BS-TR-03", "the kill switch (no-outbox file or NOMO_OUTBOX=0) sends direct
   }
 });
 
+/** SIGKILL the real helpers a hook spawned in this sandbox, and wait until they are gone. Engine-neutral
+ *  (plan 6.3: no `NOMO_RUNTIME` stub): the replacement a hook spawns is a real helper, and on any exit but
+ *  SIGKILL a helper drains `outbox-fallbacks` into its last outbox-stats line (NOM-233), which would take
+ *  away the line a case is reading. Stopped at once, it has done nothing yet: it never got to its exit. */
+async function stopSpawnedHelpers(sb: Sandbox): Promise<void> {
+  for (const h of sb.helperProcesses()) try { process.kill(h.pid, "SIGKILL"); } catch { /* gone */ }
+  await sb.waitFor(() => sb.helperProcesses().length === 0 || null, { what: "the spawned helpers gone" });
+}
+
 spec("BS-TR-04", "no confirmed helper, or one too old to drain, sends directly (no-helper / old-helper)", async (sb) => {
-  // The hook's spawn of a replacement helper must not start a real one here.
-  const env = { ...withHelper, NOMO_RUNTIME: "/usr/bin/true" };
+  // The hook's replacement helper is real; it is stopped before it can act (stopSpawnedHelpers).
+  const env = { ...withHelper, NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
   const variants: [string, () => void, string][] = [
     ["no pidfile", () => {}, "no-helper"],
     ["NOMO_SKIP_WATCHDOG=1 (nothing checked)", () => {}, "no-helper"],
@@ -76,6 +85,7 @@ spec("BS-TR-04", "no confirmed helper, or one too old to drain, sends directly (
     arrange();
     const sid = `s${i}`;
     await sb.run("cc-status", { stdin: toolUse(sid), env: i === 1 ? {} : env });
+    await stopSpawnedHelpers(sb);
     expect(sb.relay.find("POST /v1/cc/event").filter((q) => q.json?.sessionId === sid), what).toHaveLength(1);
     expect(queued(sb), what).toEqual([]);
     expect(fallbacks(sb).at(-1), what).toBe(reason);

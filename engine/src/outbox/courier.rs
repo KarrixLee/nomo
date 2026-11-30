@@ -1,27 +1,116 @@
-//! The courier: the helper's sender of hook frames from `outbox/` (`core/courier.ts` `createCourier`).
-//! One per machine, started only after the pidfile claim. Frames are sent with the HOOK's headers and
-//! version (never `x-cc-role`), ordered per session by `body.ts`, one session lane at a time, under the
-//! per-session lock (`outbox/locks.rs`); the merge plan is `outbox/planner.rs`.
-
-#![allow(
-    clippy::unused_async,
-    clippy::unused_async_trait_impl,
-    reason = "M6 in progress: the body is not ported yet"
-)]
+//! The courier: the helper side of the hook outbox, which uploads what the hooks leave there
+//! (`core/courier.ts` `createCourier`; the helper's use of it in `cc-watchdog.ts` `courierOwns`,
+//! `shutdownCourier`).
+//!
+//! The hook writes one file per update into `<CC_DIR>/outbox/` and exits. The courier, living inside the
+//! long-running helper, notices the file (a folder watch, tens of ms; the helper's 5 s sweep reads the
+//! folder too, as the safety net), uploads it with the HOOK's headers and version (never `x-cc-role`) on
+//! the warm connection with a 5 s budget, and deletes it. Design: docs/hook-outbox-design.md §2.3–2.6,
+//! §2.10, §2.11. The sending rules are the pure planner's (`outbox/planner.rs`).
+//!
+//! FAILURES go to the EXISTING nets — there is no second retry system. Each file is tried once and deleted:
+//! a failed start/update has become `updatePending` inside the delivery bookkeeping (the pending-update net
+//! re-sends it), a failed done keeps its `donePending` (the pending-done net). The one exception: a failed
+//! `end` — the only frame with no net, because its session file is already gone — is kept (renamed
+//! `.held.json`) and retried on the helper's shared back-off clock for at most an hour.
+//!
+//! The helper's pending-done / pending-update nets and its reap ask [`Courier::owns`] and stand down while
+//! a frame of that session is waiting or on its way, so the nets never race the courier.
+//!
+//! TWO COURIERS, ONE OUTBOX. Around an idle exit two helpers can run for a moment, each with its own
+//! in-flight set (`outbox/locks.rs`). A courier sends a session's frames only while it holds that
+//! session's lock, deletes every frame file BEFORE releasing it, and re-checks that its file still exists
+//! right after taking it — so no file is sent twice, and every send of one session comes from the one
+//! courier that knows all of that session's frames on their way (rules 3–5 hold across processes). `owns`
+//! also answers true for a session another live courier holds, so this process's nets and reap stand down
+//! for it too.
+//!
+//! SHAPE. All courier state is owned by ONE task (the actor below, spawned on the helper's `LocalSet`).
+//! It wakes on three channels: the helper's commands (scan, drain, drop-all, stop), the folder watch's
+//! doorbell, and the results of uploads, each of which runs as its own small task holding only its
+//! request. Every file operation is synchronous on the helper's one thread, so a scan never interleaves
+//! with another scan or with an upload's bookkeeping (TypeScript serialised them by hand). The helper's
+//! synchronous questions (`owns`, `pending`) read a snapshot the actor publishes on a `watch` channel
+//! after every step, before it answers any command.
 
 use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::Poll;
+use std::time::{Duration, Instant};
 
-use crate::helper::nets::pending_update::ResendBackoff;
+use notify::Watcher as _;
+use serde::Serialize;
+use tokio::sync::{mpsc, oneshot, watch};
+use zeroize::Zeroizing;
+
+use super::deliver::{
+    COURIER_POST_TIMEOUT, DeliverCtx, DeliverOpts, DeliverOutcome, DeliverResult, FrameRef, Poster,
+    settle_delivery, settle_free,
+};
+use super::frame::{
+    FrameCheck, OUTBOX_DIR_MODE, OutboxFrame, check_outbox_frame, held_name, parse_outbox_name,
+    parse_outbox_tmp_name, plain_name, read_outbox_frame_text,
+};
+use super::locks::{SessionLocks, session_lock_name};
+use super::planner::{Content, DropReason, InFlight, PlanEntry, PlanInput, Sendable, plan_outbox};
+use super::route::{FALLBACK_LOG_MAX_BYTES, FallbackReason, outbox_dir_problem};
+use crate::base::clock::UnixMillis;
+use crate::base::config::{Config, PairingId, parse_config};
+use crate::base::fsx::{self, ReadError};
+use crate::base::jsstr::js_trim;
+use crate::base::paths::StatePaths;
+use crate::base::procs::{self, Pid};
+use crate::base::seams::Seams;
+use crate::base::tier;
+use crate::base::trace::TraceFile;
+use crate::helper::nets::pending_update::{ResendBackoff, note_resend, resend_allowed};
 use crate::helper::run::HelperEnv;
 use crate::session::SessionId;
+use crate::session::record::mark_update_pending_at;
+use crate::wire::envelope::Op;
+use crate::wire::relay::{self, Auth, RelayClient, RelayError, Response, Role};
+
+/// Least time between two attempts at the same held end, so a failed end never hot-loops while the shared
+/// clock is still open.
+pub const HELD_RETRY_GAP_MS: i64 = 5000;
+/// An atomic write's temp file older than this is a crashed writer's: deleted.
+pub const OUTBOX_TMP_MAX_MS: i64 = 60_000;
+/// One `outbox-stats` line per window (and one on every exit).
+pub const OUTBOX_STATS_EVERY_MS: i64 = 600_000;
+/// Per stats window, at most this many wait and upload samples (the first ones).
+/// ponytail: keeps the first 2000 samples per window; a reservoir if windows ever get busier.
+pub const SAMPLE_CAP: usize = 2000;
+/// The helper waits at most this long for the courier's last stats line (`COURIER_STOP_CAP_MS`).
+pub const COURIER_STOP_CAP: Duration = Duration::from_millis(1000);
+/// At most this many parsed frames are cached by name. A healthy outbox never holds more than
+/// `OUTBOX_MAX_FILES` (200, hooks upload directly past it); a frame past the cap is simply read again at
+/// the next scan.
+pub const FRAME_CACHE_MAX: usize = 256;
+
+/// The fallback-log lines the stats line counts; nothing else in that file ever reaches the trace.
+const FALLBACK_REASONS: [FallbackReason; 6] = [
+    FallbackReason::Switch,
+    FallbackReason::NoHelper,
+    FallbackReason::OldHelper,
+    FallbackReason::Stuck,
+    FallbackReason::Full,
+    FallbackReason::WriteFailed,
+];
 
 /// What the courier needs from the helper at start-up.
 #[derive(Debug)]
 pub struct CourierEnv {
-    pub paths: crate::base::paths::StatePaths,
-    pub seams: crate::base::seams::Seams,
-    pub relay: crate::wire::relay::RelayClient,
+    pub paths: StatePaths,
+    pub seams: Seams,
+    pub relay: RelayClient,
+    /// A second writer of `session-trace.log` (the helper's own already rotated it).
+    pub trace: TraceFile,
 }
 
 impl CourierEnv {
@@ -29,50 +118,1214 @@ impl CourierEnv {
         Self {
             paths: env.paths.clone(),
             seams: env.seams.clone(),
+            // reqwest's client is a shared handle: the courier's uploads ride the same warm pool.
             relay: env.relay.clone(),
+            trace: TraceFile::appender(env.paths.session_trace()),
         }
     }
 }
 
-/// The running courier. M6 IN PROGRESS: the API is final, the body is not ported yet (it sends nothing).
+/// What the helper's synchronous questions are answered from: the actor's state after its last step.
+#[derive(Debug, Default)]
+struct View {
+    /// Plain frames still waiting, per session.
+    waiting: HashMap<String, usize>,
+    /// Frames on their way, per session.
+    flying: HashMap<String, usize>,
+    /// Held ends (waiting for their retry).
+    held: usize,
+    /// Lock names another live courier held at the last survey.
+    foreign: HashSet<String>,
+}
+
+type Reply = oneshot::Sender<()>;
+
+enum Command {
+    Start(Reply),
+    EnsureWatching,
+    Scan(Reply),
+    Drain(Reply),
+    DropAll(Reply),
+    Stop(Reply),
+}
+
+/// One upload's answer, from its task back to the actor.
+struct Uploaded {
+    name: String,
+    result: Result<Response, RelayError>,
+    ms: u64,
+}
+
+/// The running courier: a handle on the actor task.
 #[derive(Debug)]
 pub struct Courier {
-    env: CourierEnv,
-    resend: Rc<Cell<ResendBackoff>>,
+    commands: mpsc::UnboundedSender<Command>,
+    view: watch::Receiver<View>,
+}
+
+impl std::fmt::Debug for Command {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Command::Start(_) => "Start",
+            Command::EnsureWatching => "EnsureWatching",
+            Command::Scan(_) => "Scan",
+            Command::Drain(_) => "Drain",
+            Command::DropAll(_) => "DropAll",
+            Command::Stop(_) => "Stop",
+        })
+    }
 }
 
 impl Courier {
     /// `start()`: make `outbox/` (0700, only in a trusted state dir), watch it, scan once (frames a
-    /// previous helper left).
+    /// previous helper left). Must run inside the helper's `LocalSet` (the actor is a local task).
     pub async fn start(env: CourierEnv, resend: Rc<Cell<ResendBackoff>>) -> Self {
-        Self { env, resend }
+        let (commands, command_rx) = mpsc::unbounded_channel();
+        // Capacity 1: a doorbell. A ring while one is pending is the same ring, so a burst of folder
+        // events costs one scan and the channel can never grow.
+        let (wake_tx, wake_rx) = mpsc::channel(1);
+        // BOUND: one message per upload on its way (at most two per session, rules 3-5).
+        let (upload_tx, upload_rx) = mpsc::unbounded_channel();
+        let (view_tx, view) = watch::channel(View::default());
+        let actor = Actor::new(env, resend, wake_tx, upload_tx, view_tx);
+        tokio::task::spawn_local(actor.run(command_rx, wake_rx, upload_rx));
+        let courier = Self { commands, view };
+        courier.ask(Command::Start).await;
+        courier
     }
 
-    /// `ensureWatching()`: re-create a watcher that died (the folder was re-made).
+    /// Send one command and wait for the actor's answer (published state first, then the answer).
+    async fn ask(&self, command: impl FnOnce(Reply) -> Command) {
+        let (tx, rx) = oneshot::channel();
+        if self.commands.send(command(tx)).is_ok() {
+            let _ = rx.await;
+        }
+    }
+
+    /// `ensureWatching()`: re-create a watcher that died (the folder was re-made). Runs before the next
+    /// command (the channel keeps order).
     pub fn ensure_watching(&mut self) {
-        let _ = (&self.env, &self.resend);
+        let _ = self.commands.send(Command::EnsureWatching);
     }
 
-    /// `scan()`: the safety-net read the loop runs before every sweep.
-    pub async fn scan(&mut self) {}
+    /// `scan()`: the safety-net read the loop runs before every sweep. Resolves when this round of
+    /// planning (not the uploads) is done.
+    pub async fn scan(&mut self) {
+        self.ask(Command::Scan).await;
+    }
 
     /// `owns(sessionId)`: a frame of this session is waiting or in flight here, or another courier held its
     /// lock at the last scan. The reap and the retire wait while it is true (no resurrection).
-    pub fn owns(&self, _id: &SessionId) -> bool {
-        false
+    pub fn owns(&self, id: &SessionId) -> bool {
+        let view = self.view.borrow();
+        let id = id.as_str();
+        view.waiting.get(id).is_some_and(|n| *n > 0)
+            || view.flying.contains_key(id)
+            // Another courier (the idle-exiting predecessor, or a successor) was sending this session at
+            // the last scan. The helper scans right before its sweep asks, so the answer is fresh where it
+            // counts.
+            || view.foreign.contains(&session_lock_name(id))
     }
 
     /// `pending()`: frames waiting, in flight or held. A non-zero count keeps the helper from its idle exit.
     pub fn pending(&self) -> usize {
-        0
+        let view = self.view.borrow();
+        view.flying.values().sum::<usize>() + view.held + view.waiting.values().sum::<usize>()
     }
 
-    /// `drainForExit()`: one last scan, then wait until every send settled.
-    pub async fn drain_for_exit(&mut self) {}
+    /// `drainForExit()`: before the helper exits, AFTER it has handed its pidfile back: read the folder
+    /// once more and finish every upload. A frame that lands later is the next helper's (the hook's
+    /// `ensureDrainerAfterWrite`); so is a held end still waiting for its retry.
+    pub async fn drain_for_exit(&mut self) {
+        self.ask(Command::Drain).await;
+    }
 
-    /// `dropAll()`: delete every frame (the pairing is gone).
-    pub async fn drop_all(&mut self) {}
+    /// `dropAll()`: delete every frame file unsent (the pairing is gone).
+    pub async fn drop_all(&mut self) {
+        self.ask(Command::DropAll).await;
+    }
 
-    /// `shutdownCourier`: stop sending and write the last `outbox-stats` line (NOM-233), capped at 1 s.
-    pub async fn stop(&mut self) {}
+    /// `shutdownCourier`: stop watching and scanning, and write the final `outbox-stats` line (NOM-233:
+    /// on EVERY exit), waiting for it at most [`COURIER_STOP_CAP`]. Idempotent.
+    pub async fn stop(&mut self) {
+        let _ = tokio::time::timeout(COURIER_STOP_CAP, self.ask(Command::Stop)).await;
+    }
+}
+
+/// One wake-up of the actor.
+enum Event {
+    Command(Command),
+    Wake,
+    Uploaded(Uploaded),
+}
+
+/// One frame on its way.
+#[derive(Debug)]
+struct Flight {
+    /// Shared with the cache: the upload's bookkeeping needs the frame after a scan may have pruned it.
+    entry: Rc<PlanEntry>,
+    /// The pairing the frame is sent under (a re-pair mid-flight must not move its strikes).
+    config: Rc<Config>,
+    queued_ms: u64,
+}
+
+/// The pairing as the courier reads it before every batch.
+#[derive(Debug)]
+enum Pairing {
+    Paired(Config),
+    /// `config.json` is missing: every frame is deleted.
+    Unpaired,
+    /// It exists but does not parse as a completed pairing (half-written, mid-pairing): this scan sends
+    /// and deletes nothing, and the next one looks again.
+    Unknown,
+}
+
+/// A `{reason: n}` object of the stats line, keys in first-counted order (a JavaScript object).
+#[derive(Debug, Default)]
+struct Counts(Vec<(&'static str, u64)>);
+
+impl Counts {
+    fn bump(&mut self, key: &'static str) {
+        match self.0.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, n)) => *n += 1,
+            None => self.0.push((key, 1)),
+        }
+    }
+}
+
+impl Serialize for Counts {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap as _;
+        let mut map = s.serialize_map(Some(self.0.len()))?;
+        for (k, n) in &self.0 {
+            map.serialize_entry(k, n)?;
+        }
+        map.end()
+    }
+}
+
+/// One stats window.
+#[derive(Debug, Default)]
+struct Stats {
+    seen: u64,
+    sent: u64,
+    failed: u64,
+    merged: u64,
+    dropped: Counts,
+    /// BOUND: [`SAMPLE_CAP`].
+    waits: Vec<u64>,
+    /// BOUND: [`SAMPLE_CAP`].
+    uploads: Vec<u64>,
+}
+
+impl Stats {
+    fn sample(samples: &mut Vec<u64>, value: u64) {
+        if samples.len() < SAMPLE_CAP {
+            samples.push(value);
+        }
+    }
+}
+
+/// `pct(xs, p)`: the sample at index `floor(p*(n-1)+0.5)` of the sorted samples.
+fn pct(xs: &[u64], p: f64) -> Option<u64> {
+    let mut sorted = xs.to_vec();
+    sorted.sort_unstable();
+    let last = sorted.len().checked_sub(1)?;
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "n <= SAMPLE_CAP (2000) and p in [0, 1]: the index is a small exact non-negative integer"
+    )]
+    let index = ((p * last as f64 + 0.5).floor() as usize).min(last);
+    sorted.get(index).copied()
+}
+
+#[derive(Serialize)]
+struct StatsLine<'a> {
+    event: &'static str,
+    #[serde(rename = "windowMs")]
+    window_ms: i64,
+    written: u64,
+    sent: u64,
+    merged: u64,
+    failed: u64,
+    dropped: &'a Counts,
+    #[serde(rename = "waitP50", skip_serializing_if = "Option::is_none")]
+    wait_p50: Option<u64>,
+    #[serde(rename = "waitP90", skip_serializing_if = "Option::is_none")]
+    wait_p90: Option<u64>,
+    #[serde(rename = "waitMax", skip_serializing_if = "Option::is_none")]
+    wait_max: Option<u64>,
+    #[serde(rename = "uploadP50", skip_serializing_if = "Option::is_none")]
+    upload_p50: Option<u64>,
+    #[serde(rename = "uploadP90", skip_serializing_if = "Option::is_none")]
+    upload_p90: Option<u64>,
+    fallbacks: &'a Counts,
+}
+
+#[derive(Serialize)]
+struct Untrusted<'a> {
+    event: &'static str,
+    problem: &'a str,
+}
+
+#[derive(Serialize)]
+struct Malformed<'a> {
+    event: &'static str,
+    name: &'a str,
+}
+
+/// The folder watch. The watcher's thread only rings the doorbell; `dead` is how it says it failed.
+struct FolderWatch {
+    _watcher: notify::RecommendedWatcher,
+    /// The folder's `(dev, ino)` when it was watched: a re-made folder is a different one.
+    dir: (u64, u64),
+    /// Shared with the watcher's thread (an `Arc` because it is another OS thread).
+    dead: Arc<AtomicBool>,
+}
+
+impl std::fmt::Debug for FolderWatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FolderWatch")
+            .field("dir", &self.dir)
+            .finish_non_exhaustive()
+    }
+}
+
+fn dir_id(path: &Path) -> Option<(u64, u64)> {
+    fs::symlink_metadata(path)
+        .ok()
+        .filter(fs::Metadata::is_dir)
+        .map(|m| (m.dev(), m.ino()))
+}
+
+fn ms_since(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+fn frame_ref(frame: &OutboxFrame) -> FrameRef<'_> {
+    FrameRef {
+        session_id: &frame.session_id,
+        op: frame.op,
+        blob: frame.blob.as_deref(),
+        agent: &frame.agent,
+        event: &frame.event,
+        version: &frame.version,
+        body_json: frame.body.get(),
+    }
+}
+
+/// The once-per-courier trace lines already written.
+#[derive(Debug, Default)]
+struct Traced {
+    untrusted: bool,
+    malformed: bool,
+}
+
+/// The courier's state, owned by its one task.
+#[derive(Debug)]
+struct Actor {
+    env: CourierEnv,
+    /// The helper's shared long-timeout back-off clock (`resendAllowed` / `noteResend`). A `Copy` value in
+    /// an `Rc<Cell>`: the helper's nets and this task read and write it on one thread, no lock.
+    resend: Rc<Cell<ResendBackoff>>,
+    /// The uid the state dir must belong to (`NOMO_TEST_UID` stands in for another owner).
+    uid: u32,
+    locks: SessionLocks,
+    /// Parsed frames by name. Frame files are immutable once renamed in, so a name is read once. BOUND:
+    /// only names in the latest listing (pruned every scan), at most [`FRAME_CACHE_MAX`].
+    cache: HashMap<String, Rc<PlanEntry>>,
+    /// Frames on their way, by file name. BOUND: at most two per session (rules 3-5).
+    in_flight: HashMap<String, Flight>,
+    waiting: HashMap<String, usize>,
+    held_count: usize,
+    /// When each held end (keyed by its plain name, which does not change when it is held) was last
+    /// attempted by THIS courier. BOUND: names (plain or held) in the latest listing.
+    held_attempt_at: HashMap<String, i64>,
+    stats: Stats,
+    stats_since: i64,
+    stopped: bool,
+    /// An upload finished or the folder changed: plan again (`schedule()`).
+    rescan: bool,
+    /// Helper calls waiting in `drain_for_exit` until no upload is on its way.
+    drains: Vec<Reply>,
+    watch: Option<FolderWatch>,
+    wake_tx: mpsc::Sender<()>,
+    upload_tx: mpsc::UnboundedSender<Uploaded>,
+    view_tx: watch::Sender<View>,
+    traced: Traced,
+    /// Makes every fallback-log claim name unique within this process.
+    fallback_reads: u64,
+    /// The pairing a delivery of this courier tore down (gone-strike limit reached).
+    torn_down: Option<PairingId>,
+}
+
+impl Actor {
+    fn new(
+        env: CourierEnv,
+        resend: Rc<Cell<ResendBackoff>>,
+        wake_tx: mpsc::Sender<()>,
+        upload_tx: mpsc::UnboundedSender<Uploaded>,
+        view_tx: watch::Sender<View>,
+    ) -> Self {
+        let uid = env
+            .seams
+            .test_uid
+            .unwrap_or_else(|| rustix::process::getuid().as_raw());
+        let locks = SessionLocks::new(env.paths.outbox_locks_dir());
+        let stats_since = env.seams.clock.now().0;
+        Self {
+            env,
+            resend,
+            uid,
+            locks,
+            cache: HashMap::new(),
+            in_flight: HashMap::new(),
+            waiting: HashMap::new(),
+            held_count: 0,
+            held_attempt_at: HashMap::new(),
+            stats: Stats::default(),
+            stats_since,
+            stopped: false,
+            rescan: false,
+            drains: Vec::new(),
+            watch: None,
+            wake_tx,
+            upload_tx,
+            view_tx,
+            traced: Traced::default(),
+            fallback_reads: 0,
+            torn_down: None,
+        }
+    }
+
+    fn now(&self) -> i64 {
+        self.env.seams.clock.now().0
+    }
+
+    fn outbox(&self) -> PathBuf {
+        self.env.paths.outbox_dir()
+    }
+
+    fn trace<E: Serialize>(&self, event: &E) {
+        self.env.trace.write(self.env.seams.clock.now(), event);
+    }
+
+    async fn run(
+        mut self,
+        mut commands: mpsc::UnboundedReceiver<Command>,
+        mut wakes: mpsc::Receiver<()>,
+        mut uploads: mpsc::UnboundedReceiver<Uploaded>,
+    ) {
+        loop {
+            let event = std::future::poll_fn(|cx| {
+                match commands.poll_recv(cx) {
+                    Poll::Ready(Some(c)) => return Poll::Ready(Some(Event::Command(c))),
+                    // The helper dropped its handle: it is exiting.
+                    Poll::Ready(None) => return Poll::Ready(None),
+                    Poll::Pending => {}
+                }
+                if let Poll::Ready(Some(u)) = uploads.poll_recv(cx) {
+                    return Poll::Ready(Some(Event::Uploaded(u)));
+                }
+                if let Poll::Ready(Some(())) = wakes.poll_recv(cx) {
+                    return Poll::Ready(Some(Event::Wake));
+                }
+                Poll::Pending
+            })
+            .await;
+            let reply = match event {
+                None => return,
+                Some(Event::Command(command)) => self.command(command),
+                Some(Event::Wake) => {
+                    self.rescan = true;
+                    None
+                }
+                Some(Event::Uploaded(done)) => {
+                    self.uploaded(done);
+                    None
+                }
+            };
+            if self.rescan {
+                self.scan();
+            }
+            if self.in_flight.is_empty() && !self.rescan {
+                for drain in self.drains.drain(..) {
+                    let _ = drain.send(());
+                }
+            }
+            self.publish();
+            if let Some(reply) = reply {
+                let _ = reply.send(());
+            }
+        }
+    }
+
+    /// One helper command; the reply goes out after the state it changed is published.
+    fn command(&mut self, command: Command) -> Option<Reply> {
+        match command {
+            Command::Start(reply) => {
+                if self.dir_trusted() {
+                    let _ = fs::DirBuilder::new()
+                        .recursive(true)
+                        .mode(OUTBOX_DIR_MODE)
+                        .create(self.outbox());
+                }
+                self.ensure_watching();
+                self.scan();
+                Some(reply)
+            }
+            Command::EnsureWatching => {
+                self.ensure_watching();
+                None
+            }
+            Command::Scan(reply) => {
+                self.scan();
+                Some(reply)
+            }
+            Command::Drain(reply) => {
+                self.scan();
+                self.drains.push(reply);
+                None
+            }
+            Command::DropAll(reply) => {
+                self.drop_all();
+                Some(reply)
+            }
+            Command::Stop(reply) => {
+                if !self.stopped {
+                    // NOM-233: the last stats line on EVERY exit. Uploads already on their way finish
+                    // (their bookkeeping still runs if the helper lives long enough).
+                    self.emit_stats(self.now(), true);
+                    self.stopped = true;
+                    self.watch = None;
+                }
+                Some(reply)
+            }
+        }
+    }
+
+    /// Publish what `owns` and `pending` answer from.
+    fn publish(&self) {
+        let mut flying: HashMap<String, usize> = HashMap::new();
+        for flight in self.in_flight.values() {
+            if let Some(s) = flight.entry.sendable() {
+                *flying.entry(s.frame.session_id.clone()).or_default() += 1;
+            }
+        }
+        let foreign = self.locks.foreign_names();
+        self.view_tx.send_modify(|view| {
+            // A snapshot for the helper's synchronous questions: a copy of a few small maps per step.
+            view.waiting.clone_from(&self.waiting);
+            view.flying = flying;
+            view.held = self.held_count;
+            view.foreign = foreign;
+        });
+    }
+
+    /// `outboxDirProblem` as the courier asks it before every scan: in a state dir this user does not own,
+    /// or one reached through a link, it reads, sends, deletes and creates nothing (the hooks upload
+    /// directly and the owner's own helper drains what is left). Traced once per courier.
+    fn dir_trusted(&mut self) -> bool {
+        let problem = outbox_dir_problem(&self.env.paths, Some(self.uid));
+        if let Some(problem) = &problem
+            && !self.traced.untrusted
+        {
+            self.traced.untrusted = true;
+            self.trace(&Untrusted {
+                event: "outbox-untrusted",
+                problem,
+            });
+        }
+        problem.is_none()
+    }
+
+    /// `ensureWatching()`: (re)create the folder watch when there is none, it reported an error, or the
+    /// folder was re-made. A folder that is not a trusted one of ours is not watched (watching follows a
+    /// link; the scan refuses such a folder anyway).
+    fn ensure_watching(&mut self) {
+        if self.stopped {
+            return;
+        }
+        let outbox = self.outbox();
+        let current = dir_id(&outbox);
+        if let Some(w) = &self.watch
+            && !w.dead.load(Ordering::Relaxed)
+            && Some(w.dir) == current
+        {
+            return;
+        }
+        self.watch = None;
+        let Some(dir) = current else {
+            return; // folder missing: the next sweep re-creates it and tries again
+        };
+        if outbox_dir_problem(&self.env.paths, Some(self.uid)).is_some() {
+            return;
+        }
+        let dead = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&dead);
+        // The doorbell's sender moves to the watcher's thread (a tokio channel handle, made for that).
+        let wake = self.wake_tx.clone();
+        let handler = move |event: notify::Result<notify::Event>| {
+            match event {
+                // Opening or reading a file (our own scans) is no change: ignoring it keeps a scan from
+                // ringing for the next one (inotify reports opens).
+                Ok(e) if e.kind.is_access() => return,
+                Ok(_) => {}
+                Err(_) => flag.store(true, Ordering::Relaxed),
+            }
+            let _ = wake.try_send(());
+        };
+        let Ok(mut watcher) = notify::recommended_watcher(handler) else {
+            return;
+        };
+        if watcher
+            .watch(&outbox, notify::RecursiveMode::NonRecursive)
+            .is_ok()
+        {
+            self.watch = Some(FolderWatch {
+                _watcher: watcher,
+                dir,
+                dead,
+            });
+        }
+    }
+
+    /// The pairing, read before every batch (a re-pair or unpair takes effect at once).
+    fn load_pairing(&self) -> Pairing {
+        match fsx::read_limited(&self.env.paths.config(), 64 * 1024) {
+            Ok(raw) => parse_config(&Zeroizing::new(raw)).map_or(Pairing::Unknown, Pairing::Paired),
+            Err(ReadError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Pairing::Unpaired,
+            Err(_) => Pairing::Unknown,
+        }
+    }
+
+    fn unlink(&self, name: &str) {
+        let _ = fs::remove_file(self.outbox().join(name));
+    }
+
+    /// `scan()`: read the folder now and start whatever the rules allow. Never after `stop`.
+    fn scan(&mut self) {
+        self.rescan = false;
+        if !self.stopped {
+            self.scan_once();
+        }
+    }
+
+    fn scan_once(&mut self) {
+        if !self.dir_trusted() {
+            self.waiting.clear(); // owns nothing it is not sending, exactly like an unreadable folder below
+            self.held_count = 0;
+            return;
+        }
+        self.locks.survey();
+        let outbox = self.outbox();
+        let Ok(listing) = fs::read_dir(&outbox) else {
+            // Unreadable or gone: nothing here can be vouched for, so the courier owns nothing it is not
+            // actually sending — a stale `waiting` would keep the debt nets standing down forever.
+            self.waiting.clear();
+            self.held_count = 0;
+            let _ = fs::DirBuilder::new()
+                .recursive(true)
+                .mode(OUTBOX_DIR_MODE)
+                .create(&outbox);
+            self.ensure_watching();
+            return;
+        };
+        let names: Vec<String> = listing
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        let now = self.now();
+        let present: HashSet<&str> = names.iter().map(String::as_str).collect();
+        self.cache.retain(|name, _| present.contains(name.as_str()));
+        let entries: Vec<Rc<PlanEntry>> = names
+            .iter()
+            .filter_map(|name| self.entry_for(&outbox, name, now))
+            .collect();
+        self.plan_and_start(&entries, &present, now);
+    }
+
+    /// One listed name as a plan entry: `None` for a temp file (an old one is deleted), a frame on its way,
+    /// a name that is not ours, or a file that vanished. Known frames come from the cache.
+    fn entry_for(&mut self, outbox: &Path, name: &str, now: i64) -> Option<Rc<PlanEntry>> {
+        if let Some(written) = parse_outbox_tmp_name(name) {
+            if now - written > OUTBOX_TMP_MAX_MS {
+                self.unlink(name);
+            }
+            return None;
+        }
+        if self.in_flight.contains_key(name) {
+            return None;
+        }
+        if let Some(entry) = self.cache.get(name) {
+            return Some(Rc::clone(entry));
+        }
+        let parsed = parse_outbox_name(name)?; // not ours — never touched
+        // Gone between the listing and the read (another courier sent it), or not a regular file.
+        let text = read_outbox_frame_text(&outbox.join(name)).ok()?;
+        let content = match check_outbox_frame(&text) {
+            FrameCheck::Send(frame) => {
+                Sendable::new(frame).map_or(Content::Malformed, Content::Frame)
+            }
+            FrameCheck::Malformed => Content::Malformed,
+            FrameCheck::Unknown => Content::Unknown,
+        };
+        let entry = Rc::new(PlanEntry {
+            name: name.to_owned(),
+            written_at: parsed.written_at,
+            held: parsed.held,
+            content,
+        });
+        // Only a frame this build understands is cached: an unknown file is re-read next time (a foreign
+        // writer that is not atomic must not be judged on a half-written first look).
+        if entry.sendable().is_some() {
+            // ponytail: past FRAME_CACHE_MAX a frame is re-read (and counted as written) every scan; hooks
+            // stop queueing at 200 files, so only a planted flood gets there.
+            if self.cache.len() < FRAME_CACHE_MAX {
+                self.cache.insert(name.to_owned(), Rc::clone(&entry));
+            }
+            if !parsed.held {
+                self.stats.seen += 1;
+            }
+        }
+        Some(entry)
+    }
+
+    /// Read the pairing, plan, delete what the plan drops and start what it sends.
+    fn plan_and_start(&mut self, entries: &[Rc<PlanEntry>], present: &HashSet<&str>, now: i64) {
+        let config = match self.load_pairing() {
+            // Not "unpaired": delete nothing, send nothing, look again next scan.
+            Pairing::Unknown => return,
+            Pairing::Unpaired => None,
+            Pairing::Paired(config) => Some(Rc::new(config)),
+        };
+        // A held end attempted less than the gap ago sits this round out (it still counts for pending()).
+        let plannable: Vec<Rc<PlanEntry>> = entries
+            .iter()
+            .filter(|e| {
+                !e.held
+                    || self
+                        .held_attempt_at
+                        .get(&plain_name(&e.name))
+                        .is_none_or(|at| now - at >= HELD_RETRY_GAP_MS)
+            })
+            .map(Rc::clone)
+            .collect();
+        let flights: Vec<InFlight<'_>> = self
+            .in_flight
+            .iter()
+            .filter_map(|(name, f)| {
+                let s = f.entry.sendable()?;
+                Some(InFlight {
+                    name,
+                    session_id: &s.frame.session_id,
+                    ts: s.ts,
+                    written_at: f.entry.written_at,
+                    important: s.important(),
+                })
+            })
+            .collect();
+        let plan = plan_outbox(&PlanInput {
+            entries: &plannable,
+            in_flight: &flights,
+            pairing_id: config.as_deref().map(|c| c.pairing_id.as_str()),
+            now,
+            retry_allowed: resend_allowed(&self.resend, UnixMillis(now)),
+        });
+        let dropped: HashSet<&str> = plan.drop.iter().map(|(e, _)| e.name.as_str()).collect();
+        let held_count = entries
+            .iter()
+            .filter(|e| e.held && e.sendable().is_some() && !dropped.contains(e.name.as_str()))
+            .count();
+        let send: Vec<Rc<PlanEntry>> = plan.send.iter().map(|e| Rc::clone(e)).collect();
+        let drops: Vec<(Rc<PlanEntry>, DropReason)> =
+            plan.drop.iter().map(|(e, r)| (Rc::clone(e), *r)).collect();
+        let waiting = plan.waiting;
+        for (entry, reason) in drops {
+            self.drop_unsent(&entry, reason);
+        }
+        self.waiting = waiting;
+        self.held_count = held_count;
+        self.held_attempt_at.retain(|key, _| {
+            present.contains(key.as_str()) || present.contains(held_name(key).as_str())
+        });
+        if let Some(config) = &config {
+            for entry in &send {
+                self.start_send(entry, config);
+            }
+        }
+        self.emit_stats(now, false);
+    }
+
+    /// Delete one frame unsent, count it, and hand an owed start/update to the debt check.
+    fn drop_unsent(&mut self, entry: &PlanEntry, reason: DropReason) {
+        self.unlink(&entry.name);
+        self.cache.remove(&entry.name);
+        if reason == DropReason::Merged {
+            self.stats.merged += 1;
+        } else {
+            self.stats.dropped.bump(reason.as_str());
+        }
+        if reason == DropReason::Malformed && !self.traced.malformed {
+            self.traced.malformed = true;
+            self.trace(&Malformed {
+                event: "outbox-malformed",
+                name: &entry.name,
+            });
+        }
+        // A frame deleted unsent may leave the relay behind: hand it to the debt check, which only marks
+        // the session when its record still holds THIS frame's blob. Never for a merged (or superseded)
+        // frame: a newer frame of the session is on its way by definition, and when parallel hooks wrote
+        // the record out of ts order the record can still hold the OLDER blob — marking it would make the
+        // debt net re-send an older state as the newest.
+        if let Some(s) = entry.sendable()
+            && s.frame.op != Op::Done
+            && s.frame.op != Op::End
+            && matches!(reason, DropReason::Expired | DropReason::Pairing)
+            && let Some(id) = SessionId::parse(&s.frame.session_id)
+        {
+            let _ = mark_update_pending_at(
+                &self.env.paths.sessions_dir(),
+                &id,
+                s.frame.blob.as_deref(),
+            );
+        }
+    }
+
+    fn deliver_ctx<'a>(&'a self, config: &'a Config) -> DeliverCtx<'a> {
+        DeliverCtx {
+            paths: &self.env.paths,
+            config,
+            clock: self.env.seams.clock,
+            trace: &self.env.trace,
+        }
+    }
+
+    /// `startSend`: take the session's lock, re-check the file, reserve the frame, then upload it. All of it
+    /// up to the spawn is synchronous, so no scan can plan the frame twice meanwhile.
+    fn start_send(&mut self, entry: &Rc<PlanEntry>, config: &Rc<Config>) {
+        let Some(s) = entry.sendable() else {
+            return;
+        };
+        let name = entry.name.clone();
+        let session = s.frame.session_id.as_str();
+        // Another courier may own this session right now: then it sends, and this one looks again on its
+        // next scan (the other's delete of the file rings our doorbell).
+        if !self
+            .locks
+            .acquire(session, &self.env.trace, self.env.seams.clock.now())
+        {
+            return;
+        }
+        if fs::symlink_metadata(self.outbox().join(&name)).is_err() {
+            self.cache.remove(&name);
+            self.session_done(&name, session); // already sent (and deleted) by the courier that held the lock before us
+            return;
+        }
+        let queued_ms = u64::try_from((self.now() - entry.written_at).max(0)).unwrap_or(0);
+        self.in_flight.insert(
+            name.clone(),
+            Flight {
+                entry: Rc::clone(entry),
+                config: Rc::clone(config),
+                queued_ms,
+            },
+        );
+        let ctx = self.deliver_ctx(config);
+        let frame = frame_ref(&s.frame);
+        if let Some(free) = settle_free(&ctx, &frame) {
+            self.finish(&name, free);
+            return;
+        }
+        let mut request = relay::event_request(
+            &config.url,
+            Auth {
+                pairing_id: &config.pairing_id,
+                pc_secret: &config.pc_secret,
+            },
+            &s.frame.version,
+            tier::local_approvals(&self.env.paths),
+            Role::Hook,
+            s.frame.body.get().to_owned(),
+        );
+        request.timeout = COURIER_POST_TIMEOUT;
+        // The upload task owns its handles: the client (reqwest's shared pool, so the same warm
+        // connection) and the results channel's sender, both made to be cloned into tasks.
+        let relay = self.env.relay.clone();
+        let results = self.upload_tx.clone();
+        tokio::task::spawn_local(async move {
+            let started = Instant::now();
+            let result = relay.send(&request).await;
+            let ms = ms_since(started);
+            let _ = results.send(Uploaded { name, result, ms });
+        });
+    }
+
+    /// An upload's answer: the shared bookkeeping, then the file.
+    fn uploaded(&mut self, done: Uploaded) {
+        let Some(flight) = self.in_flight.get(&done.name) else {
+            return;
+        };
+        let (entry, config, queued_ms) = (
+            Rc::clone(&flight.entry),
+            Rc::clone(&flight.config),
+            flight.queued_ms,
+        );
+        let Some(s) = entry.sendable() else {
+            return;
+        };
+        let opts = DeliverOpts {
+            timeout: COURIER_POST_TIMEOUT,
+            by: Poster::Courier,
+            queued_ms: Some(queued_ms),
+            stderr: false,
+        };
+        // A gone answer for a pairing this courier already tore down (two frames of it were on their way
+        // when the second strike landed) is moot: the pairing, its config and its strikes are gone, and
+        // recording another strike would only bring `gone-strikes` back for a pairing that no longer
+        // exists. (TypeScript's answers interleave across awaits, so whether its late strike survives the
+        // teardown's delete is down to timing; BS-TR-98 expects none.)
+        let gone_status = done
+            .result
+            .as_ref()
+            .ok()
+            .map(|r| r.status)
+            .filter(|s| *s == 404 || *s == 410);
+        let result = match gone_status {
+            Some(status) if self.torn_down.as_ref() == Some(&config.pairing_id) => DeliverResult {
+                outcome: DeliverOutcome::Gone,
+                status: Some(status),
+                error: None,
+                ms: done.ms,
+                retryable: false,
+            },
+            _ => settle_delivery(
+                &self.deliver_ctx(&config),
+                &frame_ref(&s.frame),
+                &opts,
+                done.result,
+                done.ms,
+            ),
+        };
+        if result.outcome == DeliverOutcome::Teardown {
+            self.torn_down = Some(config.pairing_id.clone());
+        }
+        self.finish(&done.name, result);
+    }
+
+    /// After one delivery attempt (TR-44, TR-45): back-off clock, stats, then the file — deleted, held, or
+    /// everything dropped on a teardown — BEFORE the lock goes (the no-duplicate rule).
+    fn finish(&mut self, name: &str, result: DeliverResult) {
+        let Some(flight) = self.in_flight.get(name) else {
+            return;
+        };
+        let (entry, queued_ms) = (Rc::clone(&flight.entry), flight.queued_ms);
+        let Some(s) = entry.sendable() else {
+            return;
+        };
+        let now = self.now();
+        let delivered = result.outcome.settled();
+        // The shared back-off: a held end's attempt is a real retry (counted either way); any other
+        // delivery proves the network is back and clears it, as the debt nets' own deliveries do.
+        let (poll_ms, scale) = (self.env.seams.poll_ms, self.env.seams.time_scale);
+        if entry.held {
+            note_resend(&self.resend, delivered, UnixMillis(now), poll_ms, scale);
+        } else if result.outcome == DeliverOutcome::Delivered {
+            note_resend(&self.resend, true, UnixMillis(now), poll_ms, scale);
+        }
+        if !entry.held {
+            Stats::sample(&mut self.stats.waits, queued_ms);
+        }
+        if result.outcome != DeliverOutcome::Free {
+            Stats::sample(&mut self.stats.uploads, result.ms);
+        }
+        if delivered {
+            self.stats.sent += 1;
+        } else {
+            self.stats.failed += 1;
+        }
+        if result.outcome == DeliverOutcome::Teardown {
+            self.drop_all();
+        } else if s.frame.op == Op::End && !delivered && result.retryable {
+            // An end has no other net: keep it (held) and retry it on the shared back-off clock, at most
+            // once per HELD_RETRY_GAP_MS; the planner expires it an hour after the hook wrote it.
+            self.held_attempt_at.insert(plain_name(name), now);
+            if !entry.held {
+                let outbox = self.outbox();
+                if fs::rename(outbox.join(name), outbox.join(held_name(name))).is_err() {
+                    self.unlink(name);
+                }
+            }
+        } else {
+            self.unlink(name);
+        }
+        self.cache.remove(name);
+        self.session_done(name, &s.frame.session_id); // the file is gone (or held) BEFORE the lock goes
+        self.rescan = true; // the next frame of this session may go now
+    }
+
+    /// The frame is no longer on its way; the last one of its session lets the lock go.
+    fn session_done(&mut self, name: &str, session: &str) {
+        self.in_flight.remove(name);
+        let still_flying = self.in_flight.values().any(|f| {
+            f.entry
+                .sendable()
+                .is_some_and(|s| s.frame.session_id == session)
+        });
+        if !still_flying {
+            self.locks.release(session);
+        }
+    }
+
+    /// `dropAll()`: delete every frame file unsent (pairing torn down).
+    fn drop_all(&mut self) {
+        if !self.dir_trusted() {
+            return;
+        }
+        let outbox = self.outbox();
+        let Ok(listing) = fs::read_dir(&outbox) else {
+            return;
+        };
+        for entry in listing.flatten() {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if parse_outbox_name(&name).is_none() {
+                continue;
+            }
+            let _ = fs::remove_file(outbox.join(&name));
+            self.cache.remove(&name);
+        }
+        self.waiting.clear();
+        self.held_count = 0;
+    }
+
+    /// Count the fallback log's reasons and delete it. Rename first, then read: a hook appending between a
+    /// read and an unlink would be lost; after the rename it simply starts a fresh file. A `.reading` file
+    /// whose pid is dead is a reader that died mid-read (SIGKILL, power loss): it is claimed (renamed to
+    /// ours, so two couriers never count it twice), counted here and deleted. A live pid's is never
+    /// touched. Every name this process takes is unique (`<log>.<pid>.reading.<n>`). A claimed file is
+    /// read never through a link, only if it is a regular file, at most `FALLBACK_LOG_MAX_BYTES`, and only
+    /// lines naming a `FallbackReason` are counted — nothing else in it ever reaches the trace.
+    fn read_fallbacks(&mut self) -> Counts {
+        let mut counts = Counts::default();
+        if !self.dir_trusted() {
+            return counts;
+        }
+        let log = self.env.paths.outbox_fallbacks();
+        let pid = std::process::id();
+        let mut taken: Vec<PathBuf> = Vec::new();
+        let mine = self.claim_name(&log, pid);
+        if fs::rename(&log, &mine).is_ok() {
+            taken.push(mine);
+        }
+        let (Some(dir), Some(base)) = (log.parent(), log.file_name().and_then(|n| n.to_str()))
+        else {
+            return counts;
+        };
+        let stale_prefix = format!("{base}.");
+        if let Ok(listing) = fs::read_dir(dir) {
+            for entry in listing.flatten() {
+                let Ok(name) = entry.file_name().into_string() else {
+                    continue;
+                };
+                // `^<base>\.(\d+)\.reading`.
+                let owner = name
+                    .strip_prefix(&stale_prefix)
+                    .and_then(|rest| rest.split_once(".reading"))
+                    .map(|(digits, _)| digits)
+                    .filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+                    .and_then(|d| d.parse::<u32>().ok())
+                    .unwrap_or(0);
+                if owner == 0 || owner == pid || procs::alive(Pid(owner)) {
+                    continue;
+                }
+                let claimed = self.claim_name(&log, pid);
+                if fs::rename(dir.join(&name), &claimed).is_ok() {
+                    taken.push(claimed);
+                }
+            }
+        }
+        let limit = usize::try_from(FALLBACK_LOG_MAX_BYTES).unwrap_or(usize::MAX);
+        for path in taken {
+            let raw = fsx::read_state_prefix(&path, limit).unwrap_or_default();
+            let _ = fs::remove_file(&path);
+            for line in raw.split('\n') {
+                let reason = js_trim(line);
+                if let Some(known) = FALLBACK_REASONS.iter().find(|r| r.as_str() == reason) {
+                    counts.bump(known.as_str());
+                }
+            }
+        }
+        counts
+    }
+
+    fn claim_name(&mut self, log: &Path, pid: u32) -> PathBuf {
+        let n = self.fallback_reads;
+        self.fallback_reads += 1;
+        let mut name = log.as_os_str().to_owned();
+        name.push(format!(".{pid}.reading.{n}"));
+        PathBuf::from(name)
+    }
+
+    /// The `outbox-stats` line, every [`OUTBOX_STATS_EVERY_MS`] (and forced on stop), only when there was
+    /// traffic.
+    fn emit_stats(&mut self, now: i64, force: bool) {
+        if !force && now - self.stats_since < OUTBOX_STATS_EVERY_MS {
+            return;
+        }
+        let s = std::mem::take(&mut self.stats);
+        let since = std::mem::replace(&mut self.stats_since, now);
+        let fallbacks = self.read_fallbacks();
+        let traffic = s.seen
+            + s.sent
+            + s.failed
+            + s.merged
+            + u64::try_from(s.dropped.0.len() + fallbacks.0.len()).unwrap_or(u64::MAX);
+        if traffic == 0 {
+            return;
+        }
+        self.trace(&StatsLine {
+            event: "outbox-stats",
+            window_ms: now - since,
+            written: s.seen,
+            sent: s.sent,
+            merged: s.merged,
+            failed: s.failed,
+            dropped: &s.dropped,
+            wait_p50: pct(&s.waits, 0.5),
+            wait_p90: pct(&s.waits, 0.9),
+            wait_max: s.waits.iter().copied().max(),
+            upload_p50: pct(&s.uploads, 0.5),
+            upload_p90: pct(&s.uploads, 0.9),
+            fallbacks: &fallbacks,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::base::fsx::testdir::TestDir;
+
+    fn actor(dir: &Path) -> Actor {
+        let paths = StatePaths::at(dir);
+        let seams = Seams::from_env(&|_: &str| None);
+        let env = CourierEnv {
+            trace: TraceFile::new(paths.session_trace()),
+            paths,
+            seams,
+            relay: RelayClient::new().unwrap(),
+        };
+        let (wake_tx, _wake_rx) = mpsc::channel(1);
+        let (upload_tx, _upload_rx) = mpsc::unbounded_channel();
+        let (view_tx, _view) = watch::channel(View::default());
+        Actor::new(
+            env,
+            Rc::new(Cell::new(ResendBackoff::default())),
+            wake_tx,
+            upload_tx,
+            view_tx,
+        )
+    }
+
+    fn frame_text(session: &str, ts: i64) -> String {
+        format!(
+            r#"{{"v":1,"sessionId":"{session}","op":"update","prio":0,"pairingId":"0123456789abcdef0123456789abcdef","agent":"claude","event":"PostToolUse","version":"2.5.4","writtenAt":{ts},"body":{{"v":2,"sessionId":"{session}","op":"update","prio":0,"ts":{ts},"blob":"QUJD"}}}}"#
+        )
+    }
+
+    #[test]
+    fn percentiles_use_the_rounded_index() {
+        assert_eq!(pct(&[], 0.5), None);
+        assert_eq!(pct(&[7], 0.9), Some(7));
+        // floor(p*(n-1)+0.5): n=4, p=0.5 → index 2; p=0.9 → index 3.
+        assert_eq!(pct(&[40, 10, 30, 20], 0.5), Some(30));
+        assert_eq!(pct(&[40, 10, 30, 20], 0.9), Some(40));
+    }
+
+    #[test]
+    fn stats_samples_stop_at_the_cap() {
+        let mut samples = Vec::new();
+        for n in 0..(SAMPLE_CAP as u64 + 500) {
+            Stats::sample(&mut samples, n);
+        }
+        assert_eq!(samples.len(), SAMPLE_CAP);
+        assert_eq!(samples.last().copied(), Some(SAMPLE_CAP as u64 - 1));
+    }
+
+    #[test]
+    fn counts_keep_first_counted_order() {
+        let mut c = Counts::default();
+        c.bump("stuck");
+        c.bump("switch");
+        c.bump("stuck");
+        assert_eq!(
+            serde_json::to_string(&c).unwrap(),
+            r#"{"stuck":2,"switch":1}"#
+        );
+    }
+
+    /// The parsed-frame cache holds only names of the latest listing, never more than `FRAME_CACHE_MAX`.
+    #[test]
+    fn the_frame_cache_is_bounded_and_pruned_to_the_listing() {
+        let dir = TestDir::new("courier-cache");
+        let mut a = actor(dir.path());
+        let outbox = a.outbox();
+        fs::create_dir_all(&outbox).unwrap();
+        // A config that exists but does not parse: the scan reads and caches, then sends and deletes nothing.
+        fs::write(a.env.paths.config(), "{\"url\":").unwrap();
+        let now = a.now();
+        let total = FRAME_CACHE_MAX + 44;
+        for n in 0..total {
+            let ts = now + i64::try_from(n).unwrap();
+            fs::write(
+                outbox.join(format!("{ts:013}-1-{n}.json")),
+                frame_text(&format!("s{n}"), ts),
+            )
+            .unwrap();
+        }
+        a.scan_once();
+        assert_eq!(a.cache.len(), FRAME_CACHE_MAX);
+        assert_eq!(fs::read_dir(&outbox).unwrap().count(), total);
+        let mut names: Vec<PathBuf> = fs::read_dir(&outbox)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        names.sort();
+        for path in names.iter().skip(10) {
+            fs::remove_file(path).unwrap();
+        }
+        a.scan_once();
+        assert!(a.cache.len() <= 10, "{}", a.cache.len());
+        assert!(a.cache.keys().all(|name| outbox.join(name).exists()));
+    }
+
+    /// The fallback log: renamed, read never through a link and only for known reasons, then deleted.
+    #[test]
+    fn the_fallback_log_counts_only_known_reasons_and_never_follows_a_link() {
+        let dir = TestDir::new("courier-fallbacks");
+        let mut a = actor(dir.path());
+        let log = a.env.paths.outbox_fallbacks();
+        fs::write(&log, "stuck\nnot-a-reason\n switch \nstuck\n").unwrap();
+        let secret = dir.path().join("secret");
+        fs::write(&secret, "full\n").unwrap();
+        let mut dead = log.as_os_str().to_owned();
+        dead.push(".999999.reading.0");
+        std::os::unix::fs::symlink(&secret, PathBuf::from(&dead)).unwrap();
+        let counts = a.read_fallbacks();
+        assert_eq!(
+            serde_json::to_string(&counts).unwrap(),
+            r#"{"stuck":2,"switch":1}"#
+        );
+        assert_eq!(fs::read_to_string(&secret).unwrap(), "full\n");
+        let left: Vec<String> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.starts_with("outbox-fallbacks"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
 }
