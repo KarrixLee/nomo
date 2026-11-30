@@ -218,7 +218,7 @@ spec("BS-AD-65", "a Claude or OpenCode record whose pid is dead or unusable focu
   // between two sweeps (the first at start-up, the next an hour away).
   sb.record("keep"); // a live row, so the helper does not idle out
   await sb.helper.start({ env: { NOMO_NO_SERVICES: "bridge,activity,presence", NOMO_POLL_MS: "3600000" } });
-  await sb.waitFor(() => sb.file("lan.json").exists, { what: "lan.json (listener bound)" });
+  await sb.lanReady();
   const lanFocus = async (sessionId: string) => {
     const { nonce, reply } = await sb.phone.lan("command", { blob: await sb.phone.command({ kind: "focus-terminal", sessionId }) });
     expect(reply?.payload).toEqual({ ok: true });

@@ -28,10 +28,11 @@ spec("BS-HK-84", "a dead or garbage pidfile spawns a helper; an outranked holder
 
   // An older-version holder that logs SIGTERM and keeps running (a stand-in helper, as liveProcess makes one).
   const log = sb.path("~/term.log");
+  const ready = sb.path("~/term.ready"); // created once the handler is installed
   const holder = sb.startExec(["/usr/bin/env", "-i", "/usr/bin/perl", "-e",
-    '$0 = shift; my $f = shift; $SIG{TERM} = sub { open(my $h, ">>", $f); print $h "TERM\\n"; close $h }; sleep 1 while 1;',
-    `nomo-spec:${sb.parentPid} bun ${WATCHDOG}`, log], { timeoutMs: 120_000 });
-  await Bun.sleep(200); // let perl install its handler
+    '$0 = shift; my $f = shift; my $r = shift; $SIG{TERM} = sub { open(my $h, ">>", $f); print $h "TERM\\n"; close $h }; open(my $o, ">", $r); close $o; sleep 1 while 1;',
+    `nomo-spec:${sb.parentPid} bun ${WATCHDOG}`, log, ready], { timeoutMs: 120_000 });
+  await sb.waitFor(() => sb.file(ready).exists, { what: "the stand-in holder to install its SIGTERM handler" });
   sb.write("watchdog.pid", `${holder.pid} 2.5.3`);
   const terms = () => sb.file(log).text.split("\n").filter(Boolean).length;
   for (let run = 1; run <= 2; run++) {
