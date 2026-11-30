@@ -100,6 +100,18 @@ regex = { version = "1.13.2", default-features = false, features = ["std"] }
 # User-written Antigravity `regex:` permission rules only (plan 3.4): they are JavaScript RegExp syntax
 # (look-around, back-references), which `regex` refuses. Shares regex-automata/regex-syntax with `regex`.
 fancy-regex = { version = "0.20.2", default-features = false, features = ["std", "unicode"] }
+# SHA-1, only for the activity scanner's frozen dedupe ids (`h12` = base64(SHA-1)[0:12], on disk in
+# activity-days.json) and its payload hash (plan 3.4). RustCrypto, the same `digest` 0.11 as sha2: no new
+# transitive crate. Pinned exactly like the other RustCrypto crates.
+sha1 = { version = "=0.11.0", default-features = false }
+# Codex `.jsonl.zst` rollouts (plan 3.4, D4): a pure-Rust zstd DECODER, streamed (never a whole file in
+# memory), no C library. `hash` verifies a frame's content checksum, as libzstd (Node's zstd) does; its one
+# dependency is `twox-hash`.
+ruzstd = { version = "0.9.1", default-features = false, features = ["std", "hash"] }
+# Day buckets in the IANA zone pinned in activity-days.json (plan 3.4): reads the OS tz database
+# (`/usr/share/zoneinfo`, `TZ`, `/etc/localtime`), so no zone table in the binary; `tz-system` names the
+# computer's own zone like `Intl` does. Its one dependency is `jiff-core`.
+jiff = { version = "1.0.3", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Kernel process facts on macOS without `ps`/`lsof` (plan 3.8): the process list, `sysctl(KERN_PROC_PID)`

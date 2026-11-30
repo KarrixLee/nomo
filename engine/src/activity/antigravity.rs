@@ -1,1 +1,507 @@
-//! Antigravity data.
+//! Google Antigravity (desktop app + `agy` CLI) history (`core/activity-antigravity.ts`). Each conversation
+//! is a SQLite db `~/.gemini/{antigravity,antigravity-cli,antigravity-ide}/conversations/<uuid>.db`
+//! holding protobuf blobs (Windsurf `exa.*` protos). `.pb` conversations need the live language server
+//! and are skipped.
+//!
+//! TOKENS: `gen_metadata.data` → 1 (`chat_model`) → 4 (`ModelUsageStats`): 1 = model enum, 2 = input
+//! (uncached), 3 = output total (= 9 + 10), 4 = cache write, 5 = cache read, 9 = thinking, 10 = visible
+//! output; zeros are omitted. `chat_model` 17 (`retry_infos`) and `steps.metadata` 9 REPEAT that usage, so
+//! `gen_metadata`'s primary usage is the only source. TIME: `chat_model` 9.4 (`created_at`) when present,
+//! else the earliest `steps.metadata` 1 of the generation's step indices (root field 2, packed), else
+//! `trajectory_metadata_blob` 2. TURNS: steps with `step_type` 14 (`USER_INPUT`), timed by metadata 1.
+//!
+//! IDS: `ag:<uuid>:<gen idx>` / `ag:t:<uuid>:<step idx>`: stable, so a conversation present in two roots,
+//! or re-read after it grew, never counts twice. A db is re-opened only when its `.db` or `-wal`
+//! size/mtime changed. Any decode error skips that row, never the scan.
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::os::unix::fs::MetadataExt as _;
+
+use super::js::js_eq;
+use super::scan::{Cursor, CursorEntry, Scan};
+use super::sqlite::{ScanDb, SqlValue};
+use super::{Agent, Event, Kind, Tokens};
+use crate::base::json::js_number_text;
+use crate::base::jsstr::{is_js_whitespace, js_trim};
+
+// ── a minimal protobuf reader ───────────────────────────────────────────────────────────────────
+// Decodes ONE message level; nested messages are decoded explicitly at known paths (max depth 4), so
+// there is no recursion to bound. Numbers are JavaScript doubles, built the way TypeScript built them
+// (exact below 2^53, plenty for token counts).
+
+/// Why a blob is not a message (the TypeScript error texts).
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum DecodeError {
+    #[error("truncated varint")]
+    TruncatedVarint,
+    #[error("varint too long")]
+    VarintTooLong,
+    #[error("field 0")]
+    FieldZero,
+    #[error("truncated bytes")]
+    TruncatedBytes,
+    #[error("truncated fixed")]
+    TruncatedFixed,
+    #[error("wire type {}", js_number_text(*.0))]
+    WireType(f64),
+}
+
+/// One field's value: a varint, or a length-delimited slice (fixed32/fixed64 are skipped).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Value<'b> {
+    Varint(f64),
+    Bytes(&'b [u8]),
+}
+
+/// `(field number, value)`.
+pub type Field<'b> = (f64, Value<'b>);
+
+fn varint(buf: &[u8], mut pos: usize) -> Result<(f64, usize), DecodeError> {
+    let (mut value, mut scale) = (0.0f64, 1.0f64);
+    for _ in 0..10 {
+        let byte = *buf.get(pos).ok_or(DecodeError::TruncatedVarint)?;
+        pos += 1;
+        value += f64::from(byte & 0x7f) * scale;
+        if byte & 0x80 == 0 {
+            return Ok((value, pos));
+        }
+        scale *= 128.0;
+    }
+    Err(DecodeError::VarintTooLong)
+}
+
+/// `decode(b)`: one message level.
+///
+/// # Errors
+///
+/// A truncated value, field 0, or a group/unknown wire type.
+pub fn decode(buf: &[u8]) -> Result<Vec<Field<'_>>, DecodeError> {
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while pos < buf.len() {
+        let (tag, next) = varint(buf, pos)?;
+        pos = next;
+        let field = (tag / 8.0).floor();
+        let wire = tag % 8.0;
+        if js_eq(field, 0.0) {
+            return Err(DecodeError::FieldZero);
+        }
+        if js_eq(wire, 0.0) {
+            let (value, next) = varint(buf, pos)?;
+            pos = next;
+            out.push((field, Value::Varint(value)));
+        } else if js_eq(wire, 2.0) {
+            let (len, next) = varint(buf, pos)?;
+            pos = next;
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "a slice length is far below 2^53; compared the way TypeScript compared"
+            )]
+            let fits = (pos as f64) + len <= buf.len() as f64;
+            if !fits {
+                return Err(DecodeError::TruncatedBytes);
+            }
+            let end = pos
+                + crate::base::jsstr::js_exact_integer(len)
+                    .and_then(|l| usize::try_from(l).ok())
+                    .ok_or(DecodeError::TruncatedBytes)?;
+            let value = buf.get(pos..end).ok_or(DecodeError::TruncatedBytes)?;
+            out.push((field, Value::Bytes(value)));
+            pos = end;
+        } else if js_eq(wire, 1.0) || js_eq(wire, 5.0) {
+            pos += if js_eq(wire, 1.0) { 8 } else { 4 };
+            if pos > buf.len() {
+                return Err(DecodeError::TruncatedFixed);
+            }
+        } else {
+            return Err(DecodeError::WireType(wire));
+        }
+    }
+    Ok(out)
+}
+
+/// The first length-delimited occurrence of field `n`.
+fn bytes<'b>(f: &[Field<'b>], n: f64) -> Option<&'b [u8]> {
+    f.iter().find_map(|(k, v)| match v {
+        Value::Bytes(b) if js_eq(*k, n) => Some(*b),
+        _ => None,
+    })
+}
+
+/// The LAST varint occurrence of field `n` (protobuf's scalar rule); absent is 0.
+fn int(f: &[Field<'_>], n: f64) -> f64 {
+    f.iter()
+        .rev()
+        .find_map(|(k, v)| match v {
+            Value::Varint(x) if js_eq(*k, n) => Some(*x),
+            _ => None,
+        })
+        .unwrap_or(0.0)
+}
+
+/// Field `n` as UTF-8 text (`TextDecoder`: a leading BOM dropped, bad bytes replaced), trimmed; blank
+/// is none.
+fn text(f: &[Field<'_>], n: f64) -> Option<String> {
+    let b = bytes(f, n)?;
+    let b = b.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(b);
+    let decoded = String::from_utf8_lossy(b);
+    let t = js_trim(&decoded);
+    (!t.is_empty()).then(|| t.to_owned())
+}
+
+/// A `google.protobuf.Timestamp`-shaped `{1: seconds, 2: nanos}` → epoch ms; none when absent or s ≤ 0.
+fn ts_ms(b: Option<&[u8]>) -> Result<Option<f64>, DecodeError> {
+    let Some(b) = b else { return Ok(None) };
+    let f = decode(b)?;
+    let s = int(&f, 1.0);
+    Ok((s > 0.0).then(|| s * 1000.0 + (int(&f, 2.0).min(999_999_999.0) / 1e6).floor()))
+}
+
+// ── model names ─────────────────────────────────────────────────────────────────────────────────
+
+/// Placeholder enums seen without a label, from ccusage's antigravity adapter.
+fn placeholder(n: f64) -> Option<&'static str> {
+    Some(match crate::base::jsstr::js_exact_integer(n)? {
+        318 => "gemini-3.8-flash-high",
+        319 => "gemini-3.8-flash-medium",
+        320 => "gemini-3.8-flash-low",
+        298 => "gemini-3.7-flash-high",
+        299 => "gemini-3.7-flash-medium",
+        300 => "gemini-3.7-flash-low",
+        71 => "gemini-3.6-flash-high",
+        72 => "gemini-3.6-flash-medium",
+        73 => "gemini-3.6-flash-low",
+        16 | 36 | 37 => "gemini-3.1-pro",
+        35 => "claude-sonnet-4-6",
+        26 => "claude-opus-4-6",
+        _ => return None,
+    })
+}
+
+/// `agModel`: "Gemini 3.8 Flash (High)" → "gemini-3.8-flash-high"; no label → the usage's model enum
+/// (1000 + Mxxx).
+pub fn ag_model(label: Option<&str>, enum_id: f64) -> Option<String> {
+    if let Some(label) = label {
+        let lower = label.to_lowercase().replace(['(', ')'], " ");
+        let words: Vec<&str> = js_trim(&lower)
+            .split(is_js_whitespace)
+            .filter(|w| !w.is_empty())
+            .collect();
+        return Some(words.join("-"));
+    }
+    if enum_id >= 1000.0 {
+        let n = enum_id - 1000.0;
+        return Some(placeholder(n).map_or_else(
+            || format!("model_placeholder_m{}", js_number_text(n)),
+            str::to_owned,
+        ));
+    }
+    (enum_id > 0.0).then(|| format!("antigravity-model-{}", js_number_text(enum_id)))
+}
+
+// ── one conversation db ─────────────────────────────────────────────────────────────────────────
+
+/// `asBytes(x)`: a blob is its bytes; a falsy cell is nothing; any other cell became
+/// `new Uint8Array(x)`, a run of zero bytes (which never decodes: field 0) or a `RangeError`.
+enum Cell<'b> {
+    Nothing,
+    Bytes(&'b [u8]),
+    Broken,
+}
+
+fn as_bytes(v: &SqlValue) -> Cell<'_> {
+    match v {
+        SqlValue::Blob(b) => Cell::Bytes(b),
+        v if !v.truthy() => Cell::Nothing,
+        v => {
+            let n = v.to_number();
+            if n.is_nan() || n.trunc() == 0.0 {
+                Cell::Bytes(&[])
+            } else {
+                Cell::Broken
+            }
+        }
+    }
+}
+
+fn step_key(n: f64) -> u64 {
+    if n == 0.0 {
+        0
+    } else if n.is_nan() {
+        f64::NAN.to_bits()
+    } else {
+        n.to_bits()
+    }
+}
+
+/// `readAntigravityDb`: every event in one conversation db. A bad row is skipped; a missing `steps` or
+/// `gen_metadata` table is an error (the db is retried next scan).
+fn read_db(db: &ScanDb, uuid: &str, scan: &mut Scan<'_>) -> Result<(), rusqlite::Error> {
+    let mut step_ts: HashMap<u64, f64> = HashMap::new();
+    db.rows(
+        "select idx, step_type, metadata from steps",
+        f64::NAN,
+        &mut |row| {
+            let [idx, step_type, metadata] = row else {
+                return;
+            };
+            let t = match as_bytes(metadata) {
+                Cell::Nothing => Ok(None),
+                Cell::Bytes(b) => decode(b).and_then(|f| ts_ms(bytes(&f, 1.0))),
+                Cell::Broken => Err(DecodeError::FieldZero),
+            };
+            let Ok(Some(t)) = t else { return };
+            step_ts.insert(step_key(idx.to_number()), t);
+            if js_eq(step_type.to_number(), 14.0) {
+                scan.sink(&Event {
+                    ts: t,
+                    agent: Agent::Antigravity,
+                    session_id: Cow::Borrowed(uuid),
+                    kind: Kind::Turn,
+                    id: format!("ag:t:{uuid}:{}", idx.template()),
+                    model: None,
+                    tokens: None,
+                });
+            }
+        },
+    )?;
+    let mut traj: Option<f64> = None;
+    let mut stopped = false;
+    let _ = db.rows(
+        "select data from trajectory_metadata_blob",
+        f64::NAN,
+        &mut |row| {
+            if stopped || traj.is_some() {
+                return; // `??=` does not evaluate once set; an earlier throw ended the loop
+            }
+            let [data] = row else { return };
+            let t = match as_bytes(data) {
+                Cell::Bytes(b) => decode(b).and_then(|f| ts_ms(bytes(&f, 2.0))),
+                Cell::Nothing | Cell::Broken => Err(DecodeError::FieldZero),
+            };
+            match t {
+                Ok(t) => traj = t,
+                Err(_) => stopped = true,
+            }
+        },
+    );
+    db.rows("select idx, data from gen_metadata", f64::NAN, &mut |row| {
+        let [idx, data] = row else { return };
+        if let Ok(Some(ev)) = generation(uuid, idx, data, &step_ts, traj) {
+            scan.sink(&ev);
+        }
+    })
+}
+
+/// One `gen_metadata` row as an event; `Ok(None)` for a row with nothing to count or no time.
+fn generation<'u>(
+    uuid: &'u str,
+    idx: &SqlValue,
+    data: &SqlValue,
+    step_ts: &HashMap<u64, f64>,
+    traj: Option<f64>,
+) -> Result<Option<Event<'u>>, DecodeError> {
+    let Cell::Bytes(data) = as_bytes(data) else {
+        return Err(DecodeError::FieldZero);
+    };
+    let root = decode(data)?;
+    let cm = decode(bytes(&root, 1.0).ok_or(DecodeError::FieldZero)?)?;
+    let Some(usage) = bytes(&cm, 4.0) else {
+        return Ok(None);
+    };
+    let u = decode(usage)?;
+    let r9 = int(&u, 9.0);
+    let has10 = u.iter().any(|(n, _)| js_eq(*n, 10.0));
+    let tokens = Tokens {
+        i: int(&u, 2.0),
+        o: if has10 {
+            int(&u, 10.0)
+        } else {
+            (int(&u, 3.0) - r9).max(0.0)
+        },
+        cw: int(&u, 4.0),
+        cr: int(&u, 5.0),
+        r: r9,
+    };
+    if tokens.i == 0.0 && tokens.o == 0.0 && tokens.cw == 0.0 && tokens.cr == 0.0 && r9 == 0.0 {
+        return Ok(None); // a model-only row
+    }
+    let mut ts = match bytes(&cm, 9.0) {
+        Some(gi) => ts_ms(bytes(&decode(gi)?, 4.0))?,
+        None => None,
+    };
+    if ts.is_none() {
+        for (n, v) in &root {
+            if !js_eq(*n, 2.0) {
+                continue;
+            }
+            let mut idxs = Vec::new();
+            match v {
+                Value::Varint(x) => idxs.push(*x),
+                Value::Bytes(b) => {
+                    let mut p = 0;
+                    while p < b.len() {
+                        let (x, next) = varint(b, p)?;
+                        idxs.push(x);
+                        p = next;
+                    }
+                }
+            }
+            for i in idxs {
+                if let Some(t) = step_ts.get(&step_key(i))
+                    && ts.is_none_or(|cur| *t < cur)
+                {
+                    ts = Some(*t);
+                }
+            }
+        }
+    }
+    let Some(ts) = ts.or(traj) else {
+        return Ok(None);
+    };
+    Ok(Some(Event {
+        ts,
+        agent: Agent::Antigravity,
+        session_id: Cow::Borrowed(uuid),
+        kind: Kind::Assistant,
+        id: format!("ag:{uuid}:{}", idx.template()),
+        model: ag_model(text(&cm, 21.0).as_deref(), int(&u, 1.0)).map(Cow::Owned),
+        tokens: Some(tokens),
+    }))
+}
+
+// ── all conversations ───────────────────────────────────────────────────────────────────────────
+
+pub const AG_APPS: [&str; 3] = ["antigravity", "antigravity-cli", "antigravity-ide"];
+
+/// `^<lowercase uuid>\.db$` → the uuid.
+fn conversation_uuid(name: &str) -> Option<&str> {
+    let id = name.strip_suffix(".db")?;
+    let shape = id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_digit() || (b'a'..=b'f').contains(&b),
+        });
+    shape.then_some(id)
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "deliberate: Node's stat numbers are doubles (`mtimeMs = sec * 1e3 + nsec / 1e6`)"
+)]
+fn stat_numbers(m: &std::fs::Metadata) -> (f64, f64) {
+    (
+        m.len() as f64,
+        m.mtime() as f64 * 1000.0 + m.mtime_nsec() as f64 / 1e6,
+    )
+}
+
+/// `readAntigravity`: every conversation db of every surface under `gemini` (`~/.gemini`). An unchanged
+/// fingerprint skips the db; a failed open or read leaves no cursor entry, so it is retried next scan.
+pub fn read_antigravity(gemini: &str, cursor: &mut Cursor, scan: &mut Scan<'_>) {
+    for app in AG_APPS {
+        let dir = format!("{gemini}/{app}/conversations");
+        let Ok(listing) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for item in listing.flatten() {
+            let Some(name) = item.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let Some(uuid) = conversation_uuid(&name) else {
+                continue;
+            };
+            let path = format!("{dir}/{name}");
+            read_one(&path, uuid, cursor, scan);
+            scan.saw(path);
+        }
+    }
+}
+
+fn read_one(path: &str, uuid: &str, cursor: &mut Cursor, scan: &mut Scan<'_>) {
+    let Ok(st) = std::fs::metadata(path) else {
+        return;
+    };
+    let (size, mtime) = stat_numbers(&st);
+    let (wal_size, wal_mtime) =
+        std::fs::metadata(format!("{path}-wal")).map_or((0.0, 0.0), |w| stat_numbers(&w));
+    let fp = format!(
+        "{}:{}:{}:{}",
+        js_number_text(size),
+        js_number_text(mtime),
+        js_number_text(wal_size),
+        js_number_text(wal_mtime)
+    );
+    if cursor.get(path).and_then(|e| e.fp.as_deref()) == Some(fp.as_str()) {
+        return;
+    }
+    let Some(db) = ScanDb::open(path) else {
+        return;
+    };
+    if read_db(&db, uuid, scan).is_ok() {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "deliberate: the cursor's ino is a JavaScript number"
+        )]
+        let ino = st.ino() as f64;
+        cursor.insert(
+            path.to_owned(),
+            CursorEntry {
+                ino,
+                offset: 0.0,
+                cx: None,
+                fp: Some(fp),
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decoder_bounds() {
+        assert_eq!(decode(&[0x08, 0x80]), Err(DecodeError::TruncatedVarint));
+        assert_eq!(decode(&[0x00, 0x01]), Err(DecodeError::FieldZero));
+        assert_eq!(
+            decode(&[0x0b]).map_err(|e| e.to_string()),
+            Err("wire type 3".to_owned())
+        );
+        assert_eq!(
+            decode(&[0x0a, 0x05, 0x01]),
+            Err(DecodeError::TruncatedBytes)
+        );
+        assert_eq!(decode(&[0x0d, 0x01]), Err(DecodeError::TruncatedFixed));
+        assert_eq!(
+            decode(&[0x08, 0x96, 0x01, 0x12, 0x01, 0x41]).unwrap(),
+            vec![(1.0, Value::Varint(150.0)), (2.0, Value::Bytes(b"A"))]
+        );
+        assert_eq!(
+            decode(&[
+                0x08, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01
+            ]),
+            Err(DecodeError::VarintTooLong)
+        );
+    }
+
+    #[test]
+    fn model_names() {
+        assert_eq!(
+            ag_model(Some("Gemini 3.8 Flash (High)"), 0.0).as_deref(),
+            Some("gemini-3.8-flash-high")
+        );
+        assert_eq!(
+            ag_model(None, 1318.0).as_deref(),
+            Some("gemini-3.8-flash-high")
+        );
+        assert_eq!(
+            ag_model(None, 1999.0).as_deref(),
+            Some("model_placeholder_m999")
+        );
+        assert_eq!(ag_model(None, 7.0).as_deref(), Some("antigravity-model-7"));
+        assert_eq!(ag_model(None, 0.0), None);
+        assert_eq!(ag_model(Some("()"), 0.0).as_deref(), Some(""));
+    }
+}
