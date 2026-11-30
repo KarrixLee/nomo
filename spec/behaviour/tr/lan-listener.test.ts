@@ -175,14 +175,15 @@ spec("BS-TR-34", "the helper's LAN listener answers a sealed ping, and a bad op,
 
 spec("BS-TR-35", "a config.json rewritten with a new pairing re-keys the listener; state after rotation is complete", { entries: ["cc-watchdog"] }, async (sb) => {
   sb.record("s1", { blob: await sb.phone.seal({ status: "working" }) });
+  // Every net that can rewrite s1 under the new pairing (the re-pair reseal, NOM-174; the re-introduce,
+  // D78; any later one) does so only once the worker takes one of its POSTs. A worker that refuses every
+  // POST for s1 from before the helper exists leaves s1 in the old pairing whichever net posts first.
+  sb.relay.on("POST /v1/cc/event", (r) => (r.json?.sessionId === "s1" ? { status: 503, json: { error: "busy" } } : undefined));
   await startLan(sb);
   // The listener answers once it has the key; the store reads the records in its own pass after that.
   await sb.waitFor(async () => (await sb.phone.lan("state", { sinceSeq: 0, waitMs: 0 })).reply?.payload.sessions.length > 0, { what: "the state store's first pass over the records" });
   expect((await sb.phone.lan("state", { sinceSeq: 0, waitMs: 0 })).reply?.payload.sessions).toHaveLength(1);
 
-  // The re-pair reseal net (NOM-174) moves s1 under the new pairing once the worker takes its reseal; a
-  // worker that refuses it leaves s1 in the old pairing, however fast the sweep runs.
-  sb.relay.on("POST /v1/cc/event", (r) => (r.json?.sessionId === "s1" ? { status: 503, json: { error: "busy" } } : undefined));
   await rePair(sb); // old K_lan → 400, new → 200
   // The old pairing's record is voided; a cursor-0 answer under the new pairing is the whole (empty) map.
   const state = await sb.phone.lan("state", { sinceSeq: 0, waitMs: 0 });
