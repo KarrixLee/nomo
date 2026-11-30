@@ -1756,6 +1756,8 @@ describe("watchdog gone-strike gate (shared 2-strike teardown, not single-strike
   async function tmpStrikes(): Promise<{ path: string; cleanup: () => Promise<void> }> {
     const dir = await mkdtemp(join(tmpdir(), "cc-wd-strike-"));
     const path = join(dir, "gone-strikes");
+    // A strike persists only while config.json names its pairing (D39): pairing "p" is the current one.
+    await writeFile(join(dir, "config.json"), JSON.stringify({ pairingId: "p" }));
     return { path, cleanup: () => rm(dir, { recursive: true, force: true }) };
   }
   async function exists(p: string): Promise<boolean> {
@@ -1822,6 +1824,7 @@ describe("watchdog gone-strike gate (shared 2-strike teardown, not single-strike
     const { path, cleanup } = await tmpStrikes();
     const freeModePath = join(path, "..", "free-mode");
     try {
+      await writeFile(join(path, "..", "config.json"), JSON.stringify({ pairingId: "new" })); // re-paired
       expect(await settleGoneStrikes("old", false, { goneStrikesPath: path, freeModePath })).toBe("retry");
       expect(await settleGoneStrikes("new", false, { goneStrikesPath: path, freeModePath })).toBe("retry"); // 1, not 2
       expect(await readGoneStrikes("old", path)).toBe(0);

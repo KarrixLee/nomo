@@ -148,10 +148,24 @@ pub fn reset_gone_strikes(paths: &StatePaths) {
 
 /// Record one 404/410 for a request sent with `pairing_id` and return that pairing's new count; the
 /// caller tears down at [`GONE_STRIKE_LIMIT`]. A file left by another pairing counts as 0, so this writes
-/// 1 over it. Deliberately unlocked: two posters striking at once may lose an increment, and a late strike
-/// of a torn-down pairing may land after the teardown; both only delay a teardown by one event, and the
-/// strike is stamped with its own pairing so it never counts toward the next one. Written 0600 (NOM-241).
+/// 1 over it. Written 0600 (NOM-241).
+///
+/// ONLY THE CURRENT PAIRING'S STRIKES PERSIST (D39). Gone answers arrive from several processes at once (a
+/// hook, the courier's parallel uploads, the helper's sweep), and the teardown that the second strike
+/// triggers removes `config.json` and then this file. A gone answer that lands after that teardown used to
+/// write the file back for a pairing that no longer exists, where `status` and the next pairing saw it. So:
+/// - no strike is recorded unless `config.json` still names `pairing_id` (0 is returned: never a teardown);
+/// - after the write, `config.json` is checked again; if the teardown claimed it meanwhile, the strike just
+///   written is removed again (only while the file still names this pairing).
+///
+/// That ordering closes the race without a lock: the teardown renames `config.json` away BEFORE it removes
+/// this file, so either it runs after our re-check (and removes our write itself) or our re-check sees the
+/// config gone (and we remove it). Two posters striking at once may still lose an increment; that only
+/// delays a teardown by one event.
 pub fn record_gone_strike(paths: &StatePaths, pairing_id: &PairingId) -> u32 {
+    if !config_names(paths, pairing_id) {
+        return 0;
+    }
     let next = read_gone_strikes(paths, pairing_id).saturating_add(1);
     if let Ok(text) = to_js_json(&StrikeFileOut {
         pairing_id: pairing_id.as_str(),
@@ -163,7 +177,29 @@ pub fn record_gone_strike(paths: &StatePaths, pairing_id: &PairingId) -> u32 {
             Some(fsx::MODE_OWNER_ONLY),
         );
     }
+    if !config_names(paths, pairing_id) && read_gone_strikes(paths, pairing_id) > 0 {
+        fsx::remove_if_present(&paths.gone_strikes());
+    }
     next
+}
+
+/// Does the config file at `path` (completed or pending) name `pairing_id`? Only its `pairingId` is read.
+fn config_file_names(path: &Path, pairing_id: &PairingId) -> bool {
+    fsx::read_limited(path, CONFIG_CLAIM_READ_LIMIT).is_ok_and(|text| {
+        #[derive(serde::Deserialize)]
+        struct Owner<'a> {
+            #[serde(rename = "pairingId", borrow, default)]
+            pairing_id: LenientStr<'a>,
+        }
+        let mut scratch = None;
+        from_object_text::<Owner<'_>>(&text, &mut scratch)
+            .is_some_and(|o| o.pairing_id.get() == Some(pairing_id.as_str()))
+    })
+}
+
+/// Does `config.json` still name `pairing_id`?
+fn config_names(paths: &StatePaths, pairing_id: &PairingId) -> bool {
+    config_file_names(&paths.config(), pairing_id)
 }
 
 /// Per-process sequence for the claim name, so two teardowns in one process never share a temp.
@@ -187,16 +223,7 @@ pub fn remove_revoked_config(paths: &StatePaths, pairing_id: &PairingId) -> bool
     if std::fs::rename(&config, &claimed).is_err() {
         return false;
     }
-    let owner_matches = fsx::read_limited(&claimed, CONFIG_CLAIM_READ_LIMIT).is_ok_and(|text| {
-        #[derive(serde::Deserialize)]
-        struct Owner<'a> {
-            #[serde(rename = "pairingId", borrow, default)]
-            pairing_id: LenientStr<'a>,
-        }
-        let mut scratch = None;
-        from_object_text::<Owner<'_>>(&text, &mut scratch)
-            .is_some_and(|o| o.pairing_id.get() == Some(pairing_id.as_str()))
-    });
+    let owner_matches = config_file_names(&claimed, pairing_id);
     if !owner_matches {
         // EEXIST: a newer config is already in place, and it wins.
         let _ = std::fs::hard_link(&claimed, &config);
@@ -317,6 +344,17 @@ mod tests {
         let paths = StatePaths::at(dir.path());
         let a = PairingId::parse("0123456789abcdef0123456789abcdef").unwrap();
         let b = PairingId::parse("fedcba9876543210fedcba9876543210").unwrap();
+        let config_for = |id: &PairingId| {
+            std::fs::write(
+                paths.config(),
+                format!(r#"{{"pairingId":"{}"}}"#, id.as_str()),
+            )
+            .unwrap();
+        };
+        // D39: no config naming the pairing, no strike (a torn-down pairing's late answer).
+        assert_eq!(record_gone_strike(&paths, &a), 0);
+        assert!(!paths.gone_strikes().exists());
+        config_for(&a);
         assert_eq!(read_gone_strikes(&paths, &a), 0);
         assert_eq!(record_gone_strike(&paths, &a), 1);
         assert_eq!(
@@ -329,7 +367,14 @@ mod tests {
             0,
             "another pairing's strikes"
         );
+        assert_eq!(
+            record_gone_strike(&paths, &b),
+            0,
+            "b is not the current pairing"
+        );
+        config_for(&b);
         assert_eq!(record_gone_strike(&paths, &b), 1, "written over");
+        std::fs::remove_file(paths.config()).unwrap();
         for junk in [
             "1",
             "x",

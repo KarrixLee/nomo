@@ -282,6 +282,7 @@ describe("gone strikes never outlive their pairing (NOM-241)", () => {
 
   test("the strike file is 0600 and names its pairing", async () => {
     const r = await rig(gone);
+    await repair(r, CONFIG_B); // a strike persists only for the pairing config.json names (D39)
     await deliver(r, CONFIG_B);
     expect(JSON.parse(await readFile(r.paths.goneStrikes, "utf8"))).toEqual({ pairingId: "pair-2", n: 1 });
     expect((await stat(r.paths.goneStrikes)).mode & 0o777).toBe(0o600);

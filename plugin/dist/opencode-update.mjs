@@ -1275,9 +1275,23 @@ async function resetGoneStrikes(goneStrikesPath = GONE_STRIKES_PATH) {
   await unlink(goneStrikesPath).catch(() => {});
 }
 async function recordGoneStrike(pairingId, goneStrikesPath = GONE_STRIKES_PATH) {
+  const configPath = join(dirname(goneStrikesPath), "config.json");
+  if (!await configNamesPairing(configPath, pairingId))
+    return 0;
   const n = await readGoneStrikes(pairingId, goneStrikesPath) + 1;
   await atomicWrite(goneStrikesPath, JSON.stringify({ pairingId, n }), 384);
+  if (!await configNamesPairing(configPath, pairingId) && await readGoneStrikes(pairingId, goneStrikesPath) > 0) {
+    await unlink(goneStrikesPath).catch(() => {});
+  }
   return n;
+}
+async function configNamesPairing(configPath, pairingId) {
+  try {
+    const parsed = JSON.parse(await readFile(configPath, "utf8"));
+    return parsed?.pairingId === pairingId;
+  } catch {
+    return false;
+  }
 }
 function pidAlive(pid) {
   try {

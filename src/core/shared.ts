@@ -2677,7 +2677,7 @@ export async function resetGoneStrikes(goneStrikesPath = GONE_STRIKES_PATH): Pro
  *
  *  CONCURRENCY: this is a best-effort read-modify-write against the single counter file — NOT locked.
  *  Two POSTers that strike at the same instant can both read N and both write N+1, losing one
- *  increment; a late strike of an old pairing can overwrite the current one's. Both are deliberately
+ *  increment. A late strike of a pairing config.json no longer names is never written (see below). That is
  *  tolerated: they only DELAY teardown by one further gone event, and the invariants that matter — a
  *  SINGLE transient 404 never tears a healthy pairing down, and no strike ever counts toward a pairing
  *  it was not recorded against — are unaffected. Two DIFFERENT transient blips can't silently accumulate
@@ -2685,9 +2685,30 @@ export async function resetGoneStrikes(goneStrikesPath = GONE_STRIKES_PATH): Pro
  *  reach the limit within a few events. No file locking is used on purpose — the failure mode is
  *  bounded and benign. */
 export async function recordGoneStrike(pairingId: string, goneStrikesPath = GONE_STRIKES_PATH): Promise<number> {
+  // ONLY THE CURRENT PAIRING'S STRIKES PERSIST (D39, 2.5.5 line): a gone answer that lands after the
+  // teardown (another process's second strike) must not write the file back for a pairing that no longer
+  // exists. No strike unless config.json still names this pairing; and after the write, re-check: if the
+  // teardown claimed config.json meanwhile, take our strike back. removeRevokedConfig renames config.json
+  // away BEFORE it unlinks this file, so either it runs after our re-check (and removes our write) or our
+  // re-check sees the config gone.
+  const configPath = join(dirname(goneStrikesPath), "config.json");
+  if (!(await configNamesPairing(configPath, pairingId))) return 0;
   const n = (await readGoneStrikes(pairingId, goneStrikesPath)) + 1;
   await atomicWrite(goneStrikesPath, JSON.stringify({ pairingId, n }), 0o600);
+  if (!(await configNamesPairing(configPath, pairingId)) && (await readGoneStrikes(pairingId, goneStrikesPath)) > 0) {
+    await unlink(goneStrikesPath).catch(() => {});
+  }
   return n;
+}
+
+/** Does the config file (completed or pending) at `configPath` name `pairingId`? */
+async function configNamesPairing(configPath: string, pairingId: string): Promise<boolean> {
+  try {
+    const parsed = JSON.parse(await readFile(configPath, "utf8")) as { pairingId?: unknown } | null;
+    return parsed?.pairingId === pairingId;
+  } catch {
+    return false;
+  }
 }
 
 /** Liveness via signal 0: no signal is delivered, it's just an existence/permission probe.
