@@ -983,7 +983,8 @@ impl Actor {
             stderr: false,
         };
         // A gone answer for a pairing this courier already tore down (two frames of it were on their way
-        // when the second strike landed) is moot: the pairing, its config and its strikes are gone, and
+        // when the second strike landed), or that `config.json` no longer names (the helper's own loop tore
+        // it down meanwhile, D31), is moot: the pairing, its config and its strikes are gone, and
         // recording another strike would only bring `gone-strikes` back for a pairing that no longer
         // exists. (TypeScript's answers interleave across awaits, so whether its late strike survives the
         // teardown's delete is down to timing; BS-TR-98 expects none.)
@@ -994,13 +995,18 @@ impl Actor {
             .map(|r| r.status)
             .filter(|s| *s == 404 || *s == 410);
         let result = match gone_status {
-            Some(status) if self.torn_down.as_ref() == Some(&config.pairing_id) => DeliverResult {
-                outcome: DeliverOutcome::Gone,
-                status: Some(status),
-                error: None,
-                ms: done.ms,
-                retryable: false,
-            },
+            Some(status)
+                if self.torn_down.as_ref() == Some(&config.pairing_id)
+                    || !config_names(&self.env.paths, &config.pairing_id) =>
+            {
+                DeliverResult {
+                    outcome: DeliverOutcome::Gone,
+                    status: Some(status),
+                    error: None,
+                    ms: done.ms,
+                    retryable: false,
+                }
+            }
             _ => settle_delivery(
                 &self.deliver_ctx(&config),
                 &frame_ref(&s.frame),
@@ -1203,6 +1209,11 @@ impl Actor {
             fallbacks: &fallbacks,
         });
     }
+}
+
+/// Does `config.json` still hold this pairing (D31)? A missing, pending or other pairing's config does not.
+fn config_names(paths: &crate::base::paths::StatePaths, pairing: &PairingId) -> bool {
+    crate::base::config::load_config(paths).is_some_and(|c| &c.pairing_id == pairing)
 }
 
 #[cfg(test)]
