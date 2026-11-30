@@ -93,6 +93,48 @@ impl TraceFile {
     }
 }
 
+/// The most of a trace file [`scrub_command_lines`] reads: the file is truncated above 256 KiB, so a
+/// bigger one is not ours to rewrite.
+const SCRUB_READ_LIMIT: usize = 4 * 1024 * 1024;
+
+/// `scrubTraceCommandLines` (NOM-242): rewrite the trace once at helper start-up so no line keeps a raw
+/// `origin.ppid_command` a pre-2.5.4 plugin wrote. A line naming `"ppid_command"` is re-serialised with its
+/// origin's command redacted; one that does not parse is dropped (except a last, partial line). No
+/// change, no write. Absent or unreadable: nothing to scrub.
+pub fn scrub_command_lines(path: &std::path::Path) {
+    const KEY: &str = "\"ppid_command\"";
+    let Ok(text) = super::fsx::read_limited(path, SCRUB_READ_LIMIT) else {
+        return;
+    };
+    if !text.contains(KEY) {
+        return;
+    }
+    let lines: Vec<&str> = text.split('\n').collect();
+    let last = lines.len().saturating_sub(1);
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    for (i, line) in lines.iter().enumerate() {
+        let next = if line.contains(KEY) {
+            super::json::parse_object(line).map_or_else(String::new, |mut event| {
+                if let Some(serde_json::Value::Object(origin)) = event.get_mut("origin")
+                    && let Some(serde_json::Value::String(cmd)) = origin.get_mut("ppid_command")
+                {
+                    *cmd = super::procs::redact_command_line(cmd);
+                }
+                to_js_json(&event).unwrap_or_default()
+            })
+        } else {
+            (*line).to_owned()
+        };
+        if !next.is_empty() || i == last {
+            out.push(next);
+        }
+    }
+    let next = out.join("\n");
+    if next != text {
+        let _ = super::fsx::atomic_write(path, next.as_bytes(), Some(MODE_OWNER_ONLY));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,6 +181,25 @@ mod tests {
             started.elapsed() < std::time::Duration::from_secs(2),
             "a FIFO never blocks the trace"
         );
+    }
+
+    #[test]
+    fn scrub_redacts_raw_command_lines_once() {
+        let dir = TestDir::new("trace-scrub");
+        let path = dir.path().join("session-trace.log");
+        let raw = "{\"ts\":1,\"origin\":{\"cwd\":\"/p\",\"ppid_command\":\"claude --secret hunter2\"}}\nnot json \"ppid_command\"\n{\"ts\":2}\n";
+        std::fs::write(&path, raw).unwrap();
+        scrub_command_lines(&path);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("hunter2"), "{text}");
+        assert!(
+            !text.contains("not json"),
+            "an unparseable naming line is dropped"
+        );
+        assert!(text.ends_with("{\"ts\":2}\n"), "{text}");
+        let clean = std::fs::read_to_string(&path).unwrap();
+        scrub_command_lines(&path);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), clean, "idempotent");
     }
 
     #[test]

@@ -127,6 +127,43 @@ impl Record {
         }
     }
 
+    /// Any key's value, verbatim (`record[key]`), for the helper's nets that read keys this module has no
+    /// named accessor for. `None` when absent.
+    pub fn field(&self, key: &str) -> Option<&serde_json::Value> {
+        self.obj.get(key)
+    }
+
+    /// `typeof record[key] === "number"` (a finite number: D11 reads `1e400` as absent).
+    pub fn number_field(&self, key: &str) -> Option<f64> {
+        self.number(key)
+    }
+
+    /// `typeof record[key] === "string"`.
+    pub fn text_field(&self, key: &str) -> Option<&str> {
+        self.text(key)
+    }
+
+    /// `record[key] === true`.
+    pub fn flag(&self, key: &str) -> bool {
+        self.is_true(key)
+    }
+
+    /// The ordered object, for a writer that builds a new record from this one (`{...record, …}` with
+    /// open values a [`FieldValue`] cannot carry).
+    pub fn as_object(&self) -> &JsonObject {
+        &self.obj
+    }
+
+    /// A record from an ordered object (the inverse of [`Record::as_object`]).
+    pub fn from_object(obj: JsonObject) -> Self {
+        Record { obj }
+    }
+
+    /// Set any JSON value, keeping an existing key's slot (`{...record, [key]: value}`).
+    pub fn set_value(&mut self, key: &str, value: serde_json::Value) {
+        set_key(&mut self.obj, key, value);
+    }
+
     fn text(&self, key: &str) -> Option<&str> {
         self.obj.get(key).and_then(serde_json::Value::as_str)
     }
