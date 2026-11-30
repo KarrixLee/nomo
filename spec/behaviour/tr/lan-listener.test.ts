@@ -74,7 +74,7 @@ async function rePair(sb: Sandbox): Promise<void> {
   expect(await postSealed(port, old, { v: 1, op: "ping", ts: Date.now(), nonce: nonce(), payload: {} })).toEqual({ status: 400, text: "{}" });
 }
 
-spec("BS-TR-30", "anything but a well-formed POST /v1/lan is an opaque 400 {} with no-store", async (sb) => {
+spec("BS-TR-30", "anything but a well-formed POST /v1/lan is an opaque 400 {} with no-store", { entries: ["cc-watchdog"] }, async (sb) => {
   const port = await startLan(sb);
   const post = (path: string, body: string) => rawHttp(port, `POST ${path} HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: ${body.length}`, [body]);
   const chunk = `${(14_000).toString(16)}\r\n${"y".repeat(14_000)}\r\n`;
@@ -98,7 +98,7 @@ spec("BS-TR-30", "anything but a well-formed POST /v1/lan is an opaque 400 {} wi
   expect((await postSealed(port, kLan, { v: 1, op: "ping", ts: Date.now(), nonce: nonce(), payload: {} }, "/v1/lan?x=1")).status).toBe(200);
 });
 
-spec("BS-TR-31", "a body under the wrong key, or a decrypted envelope of the wrong shape, is 400 {}", async (sb) => {
+spec("BS-TR-31", "a body under the wrong key, or a decrypted envelope of the wrong shape, is 400 {}", { entries: ["cc-watchdog"] }, async (sb) => {
   const port = await startLan(sb);
   const kLan = await crypto.lanKey(sb.phone.key, sb.phone.pairingId);
   const env = (over: Record<string, unknown>) => ({ v: 1, op: "ping", ts: Date.now(), nonce: nonce(), payload: {}, ...over });
@@ -119,7 +119,7 @@ spec("BS-TR-31", "a body under the wrong key, or a decrypted envelope of the wro
   expect((await postSealed(port, kLan, env({ nonce: "n".repeat(64), op: "o".repeat(32) }))).status).toBe(200);
 });
 
-spec("BS-TR-32", "freshness (−120 s / +30 s) and the outer-nonce replay set; a re-key forgets old nonces", async (sb) => {
+spec("BS-TR-32", "freshness (−120 s / +30 s) and the outer-nonce replay set; a re-key forgets old nonces", { entries: ["cc-watchdog"] }, async (sb) => {
   await startLan(sb);
   const now = Date.now();
   expect((await sb.phone.lan("ping", {}, { ts: now - 121_000 })).status).toBe(400);
@@ -139,7 +139,7 @@ spec("BS-TR-32", "freshness (−120 s / +30 s) and the outer-nonce replay set; a
   expect((await sb.phone.lan("ping", {}, { nonce: "n-1" })).status).toBe(200);
 });
 
-spec("BS-TR-33", "with any free-mode marker (even an expired one), or no completed pairing, every LAN request is 400", async (sb) => {
+spec("BS-TR-33", "with any free-mode marker (even an expired one), or no completed pairing, every LAN request is 400", { entries: ["cc-watchdog"] }, async (sb) => {
   // Paired, but a free-mode marker long past its 15 min send TTL still keeps the listener keyed off.
   sb.write("free-mode", String(Date.now() - 3_600_000));
   await startLan(sb, false);
@@ -172,7 +172,7 @@ spec("BS-TR-34", "the helper's LAN listener answers a sealed ping, and a bad op,
   expect(bogus.reply?.payload).toEqual({ ok: false, err: "bad-op" });
 });
 
-spec("BS-TR-35", "a config.json rewritten with a new pairing re-keys the listener; state after rotation is complete", async (sb) => {
+spec("BS-TR-35", "a config.json rewritten with a new pairing re-keys the listener; state after rotation is complete", { entries: ["cc-watchdog"] }, async (sb) => {
   sb.record("s1", { blob: await sb.phone.seal({ status: "working" }) });
   await startLan(sb);
   expect((await sb.phone.lan("state", { sinceSeq: 0, waitMs: 0 })).reply?.payload.sessions).toHaveLength(1);
@@ -183,7 +183,7 @@ spec("BS-TR-35", "a config.json rewritten with a new pairing re-keys the listene
   expect(state.reply?.payload).toMatchObject({ ok: true, complete: true, sessions: [] });
 });
 
-spec("BS-TR-42", "the listener takes TCP on lan.json's port; stopping the helper closes it and releases a held frames", async (sb) => {
+spec("BS-TR-42", "the listener takes TCP on lan.json's port; stopping the helper closes it and releases a held frames", { entries: ["cc-watchdog"] }, async (sb) => {
   const port = await startLan(sb);
   const tcp = () => new Promise<void>((resolve, reject) => {
     const s = connect(port, "127.0.0.1").on("connect", () => { s.destroy(); resolve(); }).on("error", reject);

@@ -19,7 +19,7 @@ async function greetedHelper(sb: Sandbox, poll: number, env: Record<string, stri
   await sb.waitFor(() => postsFor(sb, "g").length === 1, { what: "the greet for g" });
 }
 
-spec("BS-WDB-19", "a session quiet for 6 minutes gets one heartbeat of its stored blob, on a 5 s budget, then none for 5 minutes", async (sb) => {
+spec("BS-WDB-19", "a session quiet for 6 minutes gets one heartbeat of its stored blob, on a 5 s budget, then none for 5 minutes", { entries: ["cc-watchdog"] }, async (sb) => {
   await greetedHelper(sb, 100);
   const blob = await sealed(sb);
   let slow = 1; // s1's first answer comes after 3 s: slower than the default 2 s budget
@@ -39,7 +39,7 @@ spec("BS-WDB-19", "a session quiet for 6 minutes gets one heartbeat of its store
   expect(sb.file(path).text).toBe(before);
 });
 
-spec("BS-WDB-20", "waiting sessions share one 5 s heartbeat clock for the whole pairing; each sweep waits a poll interval after its work", async (sb) => {
+spec("BS-WDB-20", "waiting sessions share one 5 s heartbeat clock for the whole pairing; each sweep waits a poll interval after its work", { entries: ["cc-watchdog"] }, async (sb) => {
   const POLL = 100;
   const SCALE = 0.1; // NOMO_TIME_SCALE: the 5 s waiting-beat clock becomes 500 ms; the 30 s window 3 s
   await greetedHelper(sb, POLL, { NOMO_TIME_SCALE: String(SCALE) });

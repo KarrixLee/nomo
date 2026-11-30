@@ -25,7 +25,7 @@ const startedAt = (pid: number) => Date.parse(Bun.spawnSync(["/bin/ps", "-o", "l
 const GHOSTTY = "/Applications/Ghostty.app/Contents/MacOS/ghostty";
 const activate = (bundleId: string) => ["-e", `tell application id "${bundleId}" to activate`];
 
-spec("BS-AD-27", "a Codex session's TUI is located by exact cwd, then the strictly closest start; a tie focuses nothing", async (sb) => {
+spec("BS-AD-27", "a Codex session's TUI is located by exact cwd, then the strictly closest start; a tie focuses nothing", { entries: ["cc-watchdog"] }, async (sb) => {
   mkdirSync(sb.path("~/w"));
   const cwd = realpathSync(sb.path("~/w")); // as the kernel reports it (/private/var/…)
   const a = await sb.tty("/opt/bin/codex", { parents: [GHOSTTY], cwd });
@@ -51,7 +51,7 @@ spec("BS-AD-27", "a Codex session's TUI is located by exact cwd, then the strict
   expect(await focus(sb, "nocwd")).toMatchObject({ result: "focused", pid: c.pid, reason: "only-candidate" });
 });
 
-spec("BS-AD-28", "a Codex DESKTOP session raises the ChatGPT app; without exactly one app process, nothing — even with a lone TUI", async (sb) => {
+spec("BS-AD-28", "a Codex DESKTOP session raises the ChatGPT app; without exactly one app process, nothing — even with a lone TUI", { entries: ["cc-watchdog"] }, async (sb) => {
   const rollout = sb.codexRollout("d1", [{ type: "session_meta", payload: { id: "d1", cwd: "/w", originator: "Codex Desktop" } }]);
   sb.record("d1", { agent: "codex", pid: sb.livePid(), transcript: rollout });
   const APP = "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT";
@@ -68,7 +68,7 @@ spec("BS-AD-28", "a Codex DESKTOP session raises the ChatGPT app; without exactl
   expect(sb.fakeCalls("osascript")).toHaveLength(1);
 });
 
-spec("BS-AD-29", "an OpenCode desktop session raises the OpenCode app's main process; a CLI session focuses nothing", async (sb) => {
+spec("BS-AD-29", "an OpenCode desktop session raises the OpenCode app's main process; a CLI session focuses nothing", { entries: ["cc-watchdog"] }, async (sb) => {
   const main = "/Applications/OpenCode.app/Contents/MacOS/OpenCode";
   const helper = "/Applications/OpenCode.app/Contents/Frameworks/OpenCode Helper.app/Contents/MacOS/OpenCode Helper --type=utility";
   const { pid } = sb.liveProcess("opencode", { parents: [main, helper] });

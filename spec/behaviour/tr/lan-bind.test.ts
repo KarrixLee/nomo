@@ -18,7 +18,7 @@ async function bind(sb: Sandbox, prevLid?: string): Promise<{ port: number; lid:
   return state;
 }
 
-spec("BS-TR-43", "lan.json {port,lid,createdAt} 0600: the port is reused across restarts, the lid never; corrupt or taken → fresh port", async (sb) => {
+spec("BS-TR-43", "lan.json {port,lid,createdAt} 0600: the port is reused across restarts, the lid never; corrupt or taken → fresh port", { entries: ["cc-watchdog"] }, async (sb) => {
   const t0 = Date.now();
   const first = await bind(sb);
   expect(sb.file("lan.json").mode).toBe("0600");
