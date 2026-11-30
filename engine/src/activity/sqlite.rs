@@ -427,6 +427,17 @@ pub fn antigravity_run_states(
     // An older schema without the newer columns still yields status + time.
     let newer = format!("{}, not_fully_idle", ms_sql("last_user_input_time"));
     let out = query(&newer).or_else(|_| query("'', ''")).ok()?;
+    let rows = run_state_rows(&out);
+    Some(RunStateSnapshot {
+        key,
+        read_at: now,
+        rows,
+    })
+}
+
+/// The run-state query's output (tab-separated, a line per conversation) → rows by conversation id. The
+/// values are the agent's data (untrusted); a line without an id is skipped.
+pub fn run_state_rows(out: &str) -> HashMap<String, AntigravityRunState> {
     let mut rows = HashMap::new();
     for line in out.split('\n') {
         let mut cols = line.split('\t');
@@ -456,11 +467,7 @@ pub fn antigravity_run_states(
             },
         );
     }
-    Some(RunStateSnapshot {
-        key,
-        read_at: now,
-        rows,
-    })
+    rows
 }
 
 // ── Devin ───────────────────────────────────────────────────────────────────────────────────────
@@ -485,6 +492,23 @@ pub struct DevinSessionMeta {
 /// Until its AI title lands Devin stores the first prompt cut at 77 chars + `...`, worse than our own
 /// word-cut prompt title, so that placeholder is no title. Any failure is the empty meta.
 pub fn devin_session_meta(session_id: &str, db: &Path) -> DevinSessionMeta {
+    if !sql_safe_id(session_id) {
+        return DevinSessionMeta::default();
+    }
+    query_one_cell(
+        db,
+        "select json_object('t',title,'m',model,'w',working_directory) from sessions where id=?1",
+        &[session_id],
+        Fallback::CopyThenImmutable,
+    )
+    .map_or_else(DevinSessionMeta::default, |cell| {
+        devin_meta_from_cell(&cell)
+    })
+}
+
+/// The `json_object('t',title,'m',model,'w',working_directory)` cell → the meta. The cell is the agent's
+/// data (untrusted): parsed leniently, any malformed shape is the empty meta.
+pub fn devin_meta_from_cell(cell: &str) -> DevinSessionMeta {
     fn s<'v>(v: &'v LenientStr<'_>) -> Option<&'v str> {
         v.get().map(js_trim).filter(|t| !t.is_empty())
     }
@@ -497,19 +521,8 @@ pub fn devin_session_meta(session_id: &str, db: &Path) -> DevinSessionMeta {
         #[serde(borrow, default)]
         w: LenientStr<'a>,
     }
-    if !sql_safe_id(session_id) {
-        return DevinSessionMeta::default();
-    }
-    let Some(cell) = query_one_cell(
-        db,
-        "select json_object('t',title,'m',model,'w',working_directory) from sessions where id=?1",
-        &[session_id],
-        Fallback::CopyThenImmutable,
-    ) else {
-        return DevinSessionMeta::default();
-    };
     let mut scratch = None;
-    let Some(row) = from_object_text::<Row<'_>>(&cell, &mut scratch) else {
+    let Some(row) = from_object_text::<Row<'_>>(cell, &mut scratch) else {
         return DevinSessionMeta::default();
     };
     let title = s(&row.t).filter(|t| !t.ends_with("..."));

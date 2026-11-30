@@ -53,3 +53,17 @@ path = "fuzz_targets/procargs2.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "agent_payloads"
+path = "fuzz_targets/agent_payloads.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "agent_files"
+path = "fuzz_targets/agent_files.rs"
+test = false
+doc = false
+bench = false
