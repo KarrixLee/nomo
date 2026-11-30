@@ -154,31 +154,48 @@ spec("BS-TR-08", "an outbox that cannot be written sends the hook directly (writ
   expect(fallbacks(sb)).toEqual(["write-failed"]);
 });
 
-spec("BS-TR-10", "a helper confirmed before the write but gone by then (pidfile removed) gets a replacement spawned after the frame is written", async (sb) => {
-  const spawns = join(sb.root, "tmp", "spawns.log");
-  const marker = sb.write(join(sb.root, "marker", "runtime"), `#!/bin/sh\necho "$*" >> '${spawns}'\n`, { mode: 0o755 });
+spec("BS-TR-10", "a helper confirmed before the write but gone by then (pidfile removed) gets a replacement spawned after the frame is written", { entries: ["cc-status", "cc-watchdog"] }, async (sb) => {
   const gate = join(sb.root, "tmp", "gate");
-  const env = { ...withHelper, NOMO_RUNTIME: marker, NOMO_TEST_WRITE_GATE: gate };
-  standInHelper(sb);
+  // The replacement is a real helper (observed for both engines); its services are off.
+  const quietHelper = { ...withHelper, NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
+  const standIn = standInHelper(sb);
+  const others = () => sb.helperProcesses().map((p) => p.pid).filter((p) => p !== standIn.pid);
 
   // Control: the helper still holds the pidfile after the write → nothing is spawned.
-  await sb.run("cc-status", { stdin: toolUse("s0"), env: { ...withHelper, NOMO_RUNTIME: marker } });
+  await sb.run("cc-status", { stdin: toolUse("s0"), env: quietHelper });
   expect(queued(sb)).toHaveLength(1);
+  await Bun.sleep(300);
+  expect(others()).toEqual([]);
 
   // The hook confirmed the helper and is held at the gate (test seam) just before writing; the helper lets go.
-  const before = queued(sb);
-  const hook = sb.start("cc-status", { stdin: toolUse(), env });
+  const fallbacksBefore = fallbacks(sb);
+  const hook = sb.start("cc-status", { stdin: toolUse(), env: { ...quietHelper, NOMO_TEST_WRITE_GATE: gate } });
   await sb.waitFor(() => existsSync(gate), { what: "the hook at the write gate" });
-  expect(existsSync(spawns)).toBe(false);
+  expect(others()).toEqual([]);
   rmSync(sb.path("watchdog.pid"));
   rmSync(gate);
   const r = await hook.done;
 
   expect(r.exitCode).toBe(0);
-  expect(queued(sb, before)).toHaveLength(1); // the frame was written, not uploaded
-  expect(directPosts(sb)).toEqual([]);
-  await sb.waitFor(() => existsSync(spawns), { what: "the replacement helper spawn" });
-  expect(sb.file(spawns).text.trim()).toMatch(/cc-watchdog\.mjs$/);
+  // The frame was written, not uploaded: a direct upload always notes its fallback reason first.
+  expect(fallbacks(sb)).toEqual(fallbacksBefore);
+  // The replacement, spawned after the write: a real helper of this build claims the pidfile, alone…
+  const replacement = await sb.waitFor(() => {
+    const [p, version] = (sb.file("watchdog.pid").exists ? sb.file("watchdog.pid").text : "").trim().split(/\s+/);
+    const pid = Number(p);
+    return pid && pid !== standIn.pid && others().includes(pid) ? { pid, version } : null;
+  }, { what: "the replacement helper spawn" });
+  expect(replacement.version).toBe(PLUGIN_VERSION);
+  const args = sb.helperProcesses().find((h) => h.pid === replacement.pid)!.args;
+  expect(args.endsWith("/cc-watchdog.mjs") || args.endsWith(" cc-watchdog")).toBe(true);
+  await Bun.sleep(300);
+  expect(others()).toEqual([replacement.pid]);
+  // …and its courier delivers the queued frame, once, as the hook frame it is (never `x-cc-role`; the
+  // helper's own posts for the session, which carry it, are not the frame).
+  const hookFrames = () => directPosts(sb).filter((p) => p.headers["x-cc-role"] === undefined);
+  await sb.waitFor(() => hookFrames().length >= 1 || null, { what: "the courier to deliver the queued frame" });
+  await Bun.sleep(200);
+  expect(hookFrames()).toHaveLength(1);
 });
 
 spec("BS-TR-09", "every helper exit writes its last outbox-stats line, counting its traffic and the hooks' fallbacks, and drains the capped fallback log", async (sb) => {
