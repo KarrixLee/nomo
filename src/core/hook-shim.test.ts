@@ -774,14 +774,21 @@ describe("both layouts: the engine binary (2.5.5) and run.sh + dist (2.5.4), rev
   });
 
   test("run.sh takes both spellings: an entry name and the old dist path start the same bundle (no binary: the transition)", async () => {
+    // HERMETIC: a user's environment, whatever this run inherited. isolatedTestEnv pins NOMO_ENGINE=ts for
+    // the TypeScript tests, which would forbid the binary this test adds below; NOMO_FORWARDED would make
+    // run.sh refuse the bundle. The root is a temp copy, so the checkout's plugin/bin plays no part.
+    const user = { NOMO_ENGINE: undefined, NOMO_FORWARDED: undefined, NOMO_DEV_BUILD: undefined, NOMO_DEV_UPKEEP: undefined };
     const home = await newHome();
     const root = await installRoot(join(home, "p", "2.5.5"));
-    const byName = await runShell([join(root, "scripts/run.sh"), "status-cmd", "claude"], home);
-    const byPath = await runShell([join(root, "scripts/run.sh"), join(root, "dist/status-cmd.mjs"), "claude"], home);
+    const byName = await runShell([join(root, "scripts/run.sh"), "status-cmd", "claude"], home, user);
+    const byPath = await runShell([join(root, "scripts/run.sh"), join(root, "dist/status-cmd.mjs"), "claude"], home, user);
     expect(byName).toEqual({ code: 0, stdout: `ran status-cmd @ ${root}\n`, stderr: "" });
     expect(byPath).toEqual(byName);
     await addEngine(root);
-    const viaBin = await runShell([join(root, "scripts/run.sh"), join(root, "dist/status-cmd.mjs"), "claude"], home);
+    const viaBin = await runShell([join(root, "scripts/run.sh"), join(root, "dist/status-cmd.mjs"), "claude"], home, user);
+    // …and NOMO_ENGINE=ts (until M13) still runs the bundle, with the binary right there.
+    const pinned = await runShell([join(root, "scripts/run.sh"), join(root, "dist/status-cmd.mjs"), "claude"], home, { ...user, NOMO_ENGINE: "ts" });
+    expect(pinned).toEqual(byName);
     expect(viaBin).toEqual({ code: 0, stdout: `bin status-cmd @ ${root}\n`, stderr: "" });
   });
 });
