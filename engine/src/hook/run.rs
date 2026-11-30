@@ -119,10 +119,10 @@ impl<'e> Lazy<'e> {
         })
     }
 
-    fn ancestor_args(&self) -> Vec<Option<String>> {
+    fn ancestor_args(&self) -> Vec<Option<&str>> {
         self.ancestor_commands()
             .iter()
-            .map(|(_, c)| c.clone())
+            .map(|(_, c)| c.as_deref())
             .collect()
     }
 
@@ -761,8 +761,7 @@ fn run(
     // Claude daemon fork/replay: the command names the old transcript; a tracked predecessor's row is
     // reused for this SessionStart (not a blanket suppression: a later real prompt under the new id takes
     // no alias and creates the continued fork normally).
-    let mut session_id = reported.clone();
-    let mut reused_fork_predecessor = false;
+    let mut fork_predecessor: Option<SessionId> = None;
     let mut alias_input: Option<HookInput<'_>> = None;
     if existing.is_none()
         && hook_name == "SessionStart"
@@ -784,9 +783,11 @@ fn run(
             i.session_id = LenientStr(Some(Cow::Owned(predecessor.as_str().to_owned())));
         }));
         existing = Some(predecessor_record);
-        reused_fork_predecessor = true;
-        session_id = predecessor;
+        fork_predecessor = Some(predecessor);
     }
+    // The effective session: the reported one, or the predecessor whose row the replay reuses.
+    let reused_fork_predecessor = fork_predecessor.is_some();
+    let session_id = fork_predecessor.as_ref().unwrap_or(&reported);
 
     // App-server child ghosts (Codex): a never-tracked empty child id sharing a pid with a tracked session.
     if existing.is_none()
@@ -928,7 +929,7 @@ fn run(
     // neither the LAN feed nor the worker's decision overlay loses the card. Never an interrupted event.
     if !interrupted
         && guards::yields_to_live_hold(&input)
-        && guards::session_hold_is_live(&sessions_dir, &session_id, clock.now())
+        && guards::session_hold_is_live(&sessions_dir, session_id, clock.now())
     {
         env.trace.write(
             clock.now(),
@@ -1080,7 +1081,7 @@ fn run(
     };
     let _ = track_session_at(
         &sessions_dir,
-        &session_id,
+        session_id,
         &Track {
             pid: record_pid,
             machine: &machine,

@@ -534,3 +534,106 @@ fn ensure_drainer_after_write(env: &SendEnv<'_>, helper: Option<&HelperStatus>) 
         let _ = ownership::ensure_helper(&pidfile_path, env.seams.skip_helper);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::base::config::parse_config;
+    use crate::base::fsx::testdir::TestDir;
+    use crate::session::record::Record;
+
+    const CONFIG: &str = r#"{"url":"http://127.0.0.1:9","pairingId":"0123456789abcdef0123456789abcdef","pcSecret":"s","e2eKeyB64":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"#;
+
+    fn response(status: u16, body: &str) -> Result<Response, RelayError> {
+        Ok(Response {
+            status,
+            body: body.as_bytes().to_vec(),
+        })
+    }
+
+    #[test]
+    fn the_bookkeeping_of_every_answer() {
+        let dir = TestDir::new("deliver");
+        let paths = StatePaths::at(dir.path());
+        std::fs::create_dir_all(paths.sessions_dir()).unwrap();
+        std::fs::write(paths.config(), CONFIG).unwrap();
+        let config = parse_config(CONFIG).unwrap();
+        let trace = TraceFile::new(paths.session_trace());
+        let ctx = DeliverCtx {
+            paths: &paths,
+            config: &config,
+            clock: Clock::real(),
+            trace: &trace,
+        };
+        let version = PluginVersion::current();
+        let record = |op: &str| {
+            format!(r#"{{"pid":1,"op":"{op}","blob":"B","donePending":true,"sentDone":true}}"#)
+        };
+        let frame = |op: Op| FrameRef {
+            session_id: "s1",
+            op,
+            blob: Some("B"),
+            agent: "claude",
+            event: "Stop",
+            version: &version,
+            body_json: "{}",
+        };
+        let opts = DeliverOpts {
+            timeout: HOOK_POST_TIMEOUT,
+            by: Poster::Hook,
+            queued_ms: None,
+            stderr: false,
+        };
+        let id = SessionId::parse("s1").unwrap();
+        let read = || Record::read(&paths.sessions_dir(), &id).unwrap();
+
+        // A delivered done clears its debt and writes last-send.
+        std::fs::write(paths.sessions_dir().join("s1.json"), record("done")).unwrap();
+        let r = settle_delivery(&ctx, &frame(Op::Done), &opts, response(200, "{}"), 3);
+        assert_eq!((r.outcome, r.retryable), (DeliverOutcome::Delivered, false));
+        assert!(!read().done_pending() && paths.last_send().exists());
+
+        // A retryable failure of an update leaves updatePending; a 401 does not.
+        std::fs::write(paths.sessions_dir().join("s1.json"), record("update")).unwrap();
+        let r = settle_delivery(&ctx, &frame(Op::Update), &opts, response(401, ""), 3);
+        assert_eq!((r.outcome, r.retryable), (DeliverOutcome::Failed, false));
+        assert!(!read().update_pending());
+        let r = settle_delivery(&ctx, &frame(Op::Update), &opts, response(503, ""), 3);
+        assert_eq!((r.outcome, r.retryable), (DeliverOutcome::Failed, true));
+        assert!(read().update_pending());
+
+        // No response: retryable, one post-failed line per streak.
+        let r = settle_delivery(
+            &ctx,
+            &frame(Op::Update),
+            &opts,
+            Err(RelayError::Timeout),
+            2000,
+        );
+        assert_eq!(
+            (r.outcome, r.error),
+            (DeliverOutcome::Failed, Some(PostError::Timeout))
+        );
+
+        // A not-Pro 403 marks free mode; the next delivery then sends nothing.
+        settle_delivery(
+            &ctx,
+            &frame(Op::Update),
+            &opts,
+            response(403, r#"{"error":"entitlement suspended"}"#),
+            3,
+        );
+        assert!(settle_free(&ctx, &frame(Op::Update)).is_some());
+        std::fs::remove_file(paths.free_mode()).unwrap();
+
+        // Two consecutive 404s tear down THIS pairing.
+        let r = settle_delivery(&ctx, &frame(Op::Update), &opts, response(404, ""), 3);
+        assert_eq!(r.outcome, DeliverOutcome::Gone);
+        assert!(paths.config().exists());
+        let r = settle_delivery(&ctx, &frame(Op::Update), &opts, response(410, ""), 3);
+        assert_eq!(r.outcome, DeliverOutcome::Teardown);
+        assert!(!paths.config().exists() && !paths.gone_strikes().exists());
+        let trace_text = std::fs::read_to_string(paths.session_trace()).unwrap();
+        assert!(trace_text.contains(r#""event":"post-failed","sessionId":"s1","agent":"claude","hook_event_name":"Stop","op":"update","by":"hook","status":401,"ms":3}"#), "{trace_text}");
+    }
+}

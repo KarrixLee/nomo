@@ -313,7 +313,7 @@ const DESKTOP_LAUNCHER: &str = "Claude.app/Contents/Helpers/disclaimer";
 /// bundled binary AND some ancestor is the `disclaimer` launcher. Either path anchor alone is not enough.
 pub fn desktop_invocation(
     self_args: Option<&str>,
-    ancestor_args: &[Option<String>],
+    ancestor_args: &[Option<&str>],
     entrypoint: Option<&str>,
 ) -> bool {
     if entrypoint == Some(DESKTOP_ENTRYPOINT) {
@@ -422,11 +422,11 @@ fn is_uuid(s: &str) -> bool {
 /// then the launchers and the headless tokens. `entrypoint` reaches only the allow-list.
 pub fn headless_invocation(
     self_args: Option<&str>,
-    ancestor_args: &[Option<String>],
+    ancestor_args: &[Option<&str>],
     entrypoint: Option<&str>,
 ) -> bool {
     let chain: Vec<&str> = std::iter::once(self_args)
-        .chain(ancestor_args.iter().map(Option::as_deref))
+        .chain(ancestor_args.iter().copied())
         .flatten()
         .filter(|s| !s.is_empty())
         .collect();
@@ -525,7 +525,7 @@ mod tests {
 
     #[test]
     fn invocation_classifiers() {
-        let none: [Option<String>; 0] = [];
+        let none: [Option<&str>; 0] = [];
         assert!(headless_invocation(
             Some("claude -p --output-format stream-json"),
             &none,
@@ -541,10 +541,10 @@ mod tests {
         let ring = Some("/bin/claude --bg-spare");
         assert!(!headless_invocation(
             ring,
-            &[Some("/usr/local/bin/claude".into())],
+            &[Some("/usr/local/bin/claude")],
             None
         ));
-        assert!(headless_invocation(ring, &[Some("claude -p".into())], None));
+        assert!(headless_invocation(ring, &[Some("claude -p")], None));
         assert!(headless_invocation(ring, &none, None));
         assert!(headless_invocation(
             Some("claude --fork-session --reply-on-resume"),
@@ -553,7 +553,7 @@ mod tests {
         ));
         let desktop_self = "/Users/u/Library/Application Support/Claude/claude-code/2.1.0/claude.app/Contents/MacOS/claude --output-format stream-json --plugin-dir /x/claude-mem/1";
         let launcher = [Some(
-            "/Applications/Claude.app/Contents/Helpers/disclaimer x".to_owned(),
+            "/Applications/Claude.app/Contents/Helpers/disclaimer x",
         )];
         assert!(desktop_invocation(Some(desktop_self), &launcher, None));
         assert!(!headless_invocation(Some(desktop_self), &launcher, None));

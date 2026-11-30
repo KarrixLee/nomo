@@ -33,7 +33,7 @@ fuzz_target!(|data: &[u8]| {
         assert!(!tok.contains('=') || (tok.starts_with('-') && tok.ends_with("=‹…›")), "{tok}");
     }
     let _ = claude::fork_resume_predecessor(Some(t));
-    let _ = claude::headless_invocation(Some(t), &[Some(t.to_owned())], None);
+    let _ = claude::headless_invocation(Some(t), &[Some(t)], None);
     let _ = ghost::is_codex_app_server(t);
     let _ = ghost::companion_broker_evidence(Pid(2), Some(t), &[(Pid(3), Some(t.to_owned()))]);
     let line = notify_wire::parse_notify_from_toml(t);
