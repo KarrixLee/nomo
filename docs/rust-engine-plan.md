@@ -398,8 +398,8 @@ The `run.sh` clause keeps the old path spelling on purpose. Every substring mark
 | Codex daemon holding an OLD line and a deleted root | old line, unchanged | `-x run.sh` fails → installed shim → stamp or cache scan → newest root |
 | Codex daemon holding a NEW line and a deleted root (the next update) | | `-x bin/…` and `-x run.sh` fail → shim, as above |
 | Codex `notify` in `config.toml` | unchanged (`hook-shim.sh codex-notify`) | the shim launches either layout (below) |
-| Installed shim, rev ≤ 4 | refreshed to rev 5 by the next engine start | until then it checks `-x run.sh` and `-f dist/<entry>.mjs`, both still shipped, and runs `run.sh <path>` → binary |
-| Installed shim, rev 5 | new | launches a root's `bin/nomo-<platform> <entry>` when present, else `run.sh dist/<entry>.mjs` (a 2.5.4 root: downgrade) |
+| Installed shim, rev ≤ 4 | refreshed to rev 6 by the next engine start | until then it checks `-x run.sh` and `-f dist/<entry>.mjs`, both still shipped, and runs `run.sh <path>` → binary |
+| Installed shim, rev 6 | new | launches a root's `bin/nomo-<platform> <entry>` when present, else `run.sh dist/<entry>.mjs` (a 2.5.4 root: downgrade) |
 | Cursor `~/.cursor/hooks.json` | the installer writes the new shape on its next run | old lines run `run.sh <path>` → binary; the installer's ownership check accepts both shapes, so a re-install replaces an old line instead of adding a second one |
 | Devin `~/.config/devin/config.json` | same as Cursor | same. The approval line keeps its shell as the hold's parent (no `exec`; Devin SIGKILLs that shell). The "one install wins" check (TypeScript `devinInstallerActive`, Rust `installer_active`) accepts both shapes |
 | Devin root `hooks.json` (native plugin) | new line, binary first | the old `[ -f run.sh ] && exec /bin/sh run.sh …` clause stays as the fallback, byte for byte, so a copy without exec bits still runs |
@@ -416,7 +416,7 @@ The `run.sh` clause keeps the old path spelling on purpose. Every substring mark
 - Install when the shim is missing, the recorded rev is older or junk, or the recorded root is gone or strictly older.
 - The shim is written first (0700), then the stamp (0600), both atomically, in a 0700 folder.
 - No write when nothing changed. Cost: one open and read of the stamp and one or two stats.
-- `run.sh` keeps its own copy of the block for the paths that still pass through it. `NOMO_SHIM_REV` is 5 in both, and a case pins them equal.
+- `run.sh` keeps its own copy of the block for the paths that still pass through it. `NOMO_SHIM_REV` is 6 in both, and a case pins them equal.
 
 **`run.sh` stays the launcher for everything that still names it.** It accepts both spellings of its first argument:
 
@@ -449,7 +449,7 @@ Then it runs the platform pick (with a `uname -m` fork only where the kernel fil
   - the two Antigravity wrappers;
   - the Cursor and Devin installer lines, and their ownership checks;
   - the Devin "one install wins" check in both engines;
-  - the shim's launch rule (rev 5);
+  - the shim's launch rule (rev 6);
   - shim upkeep in the engine.
 - **Skills, slash commands and the two auto-approval tables do not change** (see the table in 4.1).
 - **Claude:** the hook lines are not trust-gated, so nothing is asked.
@@ -604,7 +604,7 @@ The full contract with server line numbers is in `docs/rust-engine-facts.md`, pa
 
 - `PLUGIN_VERSION` comes from `plugin/.claude-plugin/plugin.json` through `build.ts` → `engine/VERSION` → `build.rs`. Unbuilt development runs report `0.0.0-dev` as today (the lowest version, so a dev build never evicts an installed helper).
 - Sent as `x-cc-version`, sealed as `pluginVersion` in blobs, written in session records, the pidfile and outbox frames, and printed by `status-cmd`. No `+rust` suffix anywhere.
-- Version compare is numeric per component, `+…` and `-…` stripped, unparseable means "do nothing" (`shared.ts:1958`). `NOMO_SHIM_REV` is 5 (option B, section 4.1): the rev-5 shim launches both layouts.
+- Version compare is numeric per component, `+…` and `-…` stripped, unparseable means "do nothing" (`shared.ts:1958`). `NOMO_SHIM_REV` is 5 (option B, section 4.1): the rev-6 shim launches both layouts.
 
 ### 5.5 Update, mixed versions, and downgrade
 
@@ -618,10 +618,10 @@ Mixed versions are normal, not an edge case: Claude's plugin and Codex's plugin 
 | Approval hold open across the update | The old hold process keeps polling with its own code; the Rust helper sees its `.hold` marker (same format) and leaves the row alone. | `.hold` format frozen |
 | Outbox files left by a TypeScript 2.5.4 hook | The Rust courier sends them; frame format `v:1` is unchanged. | section 5.1 |
 | Pairing started by TypeScript `pair`, completed by the Rust helper (or the reverse) | Pending config carries the PKCS#8 private key; both sides import it. | `p256` + `pkcs8`; covered by a cross-engine case |
-| Codex daemon with a stale plugin path | Old line: falls to the installed shim (rev 4 until the first engine start refreshes it) → newest plugin folder → `run.sh dist/codex-status.mjs` (rev 4) or `bin/nomo-<platform> codex-status` (rev 5) → Rust. New line: the same, after `-x bin/…` and `-x run.sh` both fail. | forwarding files exist; `run.sh` accepts the path form; the engine keeps the shim current (4.1) |
+| Codex daemon with a stale plugin path | Old line: falls to the installed shim (rev 4 until the first engine start refreshes it, or a stray dev rev 5) → newest plugin folder → `run.sh dist/codex-status.mjs` (rev 4) or `bin/nomo-<platform> codex-status` (rev 6) → Rust. New line: the same, after `-x bin/…` and `-x run.sh` both fail. | forwarding files exist; `run.sh` accepts the path form; the engine keeps the shim current (4.1) |
 | Old npm `nomo-ai` runs `node dist/opencode-update.mjs` | The forwarding file relays to `run.sh opencode-update`. | section 4.1 |
 | Old plugin folders left in Claude's cache | Harmless; they still run their own JavaScript if a live session points at them. | nothing shared but `CC_DIR` |
-| **Downgrade to 2.5.4** (TypeScript, shim rev 4) | Its `run.sh` never moves the installed rev-5 shim backwards. The rev-5 shim launches a 2.5.4 root through `run.sh dist/<entry>.mjs` (that root has no `bin/`). Its hook lines are the old ones. Same as the 2.5.3 row otherwise. | the rev-5 shim launches both layouts; rev only moves forward |
+| **Downgrade to 2.5.4** (TypeScript, shim rev 4) | Its `run.sh` never moves the installed rev-6 shim backwards. The rev-6 shim launches a 2.5.4 root through `run.sh dist/<entry>.mjs` (that root has no `bin/`). Its hook lines are the old ones. Same as the 2.5.3 row otherwise. | the rev-6 shim launches both layouts; rev only moves forward |
 | **Downgrade to 2.5.3** | 2.5.3 hooks find the Rust helper alive and newer and leave it; it keeps working on the same files until its 30-minute idle exit, then 2.5.3 spawns its own. `/nomo-cc:reset` forces it at once. Pairing, records, activity files are untouched. 2.5.3 ignores `outbox/`. The `runtime` cache file is still there for old `run.sh`. | no format change; shim rev unchanged |
 | Same version, TypeScript and Rust (only on a developer Mac with a 2.5.4 TypeScript checkout wired) | Build stamps differ, so each side's hook would evict the other's helper on every event. | **Rule for M12:** the shadow run uses its own `NOMO_CC_DIR`; the owner's dogfood starts with `reset` and no TypeScript 2.5.4 checkout wired to any agent. |
 

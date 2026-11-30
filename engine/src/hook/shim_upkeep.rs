@@ -15,14 +15,28 @@ use crate::base::fsx;
 use crate::base::paths::{EnvLookup, StatePaths};
 
 /// `NOMO_SHIM_REV` in `run.sh`: the revision of `scripts/hook-shim.sh` this plugin installs. A behaviour
-/// case pins the two equal (BS-NEW-101); bump both whenever `hook-shim.sh` changes.
-pub const SHIM_REV: u32 = 5;
+/// case pins the two equal (BS-NEW-100); bump both whenever `hook-shim.sh` changes. 6, not 5: an unreleased
+/// dev build installed a rev-5 shim on real machines, and a 5 would tie with it and never replace it
+/// (see `run.sh`).
+pub const SHIM_REV: u32 = 6;
 
 /// A stamp is one short line; anything longer is not ours and reads as junk.
 const STAMP_LIMIT: usize = 4096;
 
+/// Baked in by `build.rs` from `NOMO_DEV_BUILD=1` (tools/dev-bin.sh). Never set for a release.
+pub const DEV_BUILD: bool = matches!(env!("NOMO_DEV_BUILD").as_bytes(), b"1");
+
 /// Run the upkeep for this process: best-effort, silent, never fails the entry.
+///
+/// A DEV BUILD SKIPS IT. A developer runs `plugin/bin/nomo-…` by hand from a checkout, and the takeover rules
+/// would then point the user's real stamp at that checkout (its binary is newer by rev), so the real Codex
+/// `notify` and every shim fallback would start running a dev build. No path rule can tell a dev checkout
+/// from `~/.nomo` (a full clone, `engine/` included), so the build marks itself instead. `NOMO_DEV_UPKEEP=1`
+/// turns it back on, for the behaviour suite's sandboxes.
 pub fn keep_shim_current(env: &impl EnvLookup) {
+    if DEV_BUILD && env("NOMO_DEV_UPKEEP").as_deref() != Some("1") {
+        return;
+    }
     if env("HOME").is_none_or(|h| h.is_empty()) {
         return;
     }

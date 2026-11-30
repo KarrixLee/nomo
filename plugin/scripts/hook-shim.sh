@@ -56,7 +56,7 @@ shift
 # Everything below is addressed relative to HOME. Without it there is nothing to resolve.
 [ -n "$HOME" ] || exit 0
 
-# THE ENGINE FILE NAME for this machine (rev 5, plan 4.1): the same platform pick the hook lines use.
+# THE ENGINE FILE NAME for this machine (rev 6, plan 4.1): the same platform pick the hook lines use.
 # macOS takes the universal nomo-darwin; Linux reads the machine name from /proc/sys/kernel/arch (6.1+,
 # a built-in read). Only an older kernel forks `uname -m`, and only here, on the stale-root path.
 if [ -d /System/Library/CoreServices ]; then
@@ -91,7 +91,7 @@ nomo_notify() {
   exit 0
 }
 
-# Hand off to a candidate root, or return non-zero so the caller keeps looking. TWO LAYOUTS (rev 5): a
+# Hand off to a candidate root, or return non-zero so the caller keeps looking. TWO LAYOUTS (rev 6): a
 # root with an engine binary for this machine runs it directly (2.5.5 on); any other root needs the old
 # run.sh + dist/<entry>.mjs pair (2.5.4 and older, so a downgrade keeps working). Both tests of the old
 # layout matter: a root can survive with its scripts/ intact but WITHOUT the entry we were asked for (an

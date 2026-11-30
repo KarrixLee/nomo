@@ -74,10 +74,14 @@ nomo_atomic_copy() {
 # for an interactive command reads as "did nothing" — the one outcome this project treats as worse
 # than an error.
 # rev 4 (v2.3.4): the marketplace-checkout fallback scan is gone (NOM-134), so installed shims must refresh.
-# rev 5 (v2.5.5, NOM-245): launches a root's bin/nomo-<platform> directly when it has one, else the old
+# rev 5: NEVER RELEASED, but it exists in the wild. The parked omg-cloud-box dev branch (06505d4) installed a
+# rev-5 shim from a 2.3.x dev build, and every released run.sh since (rev 4) has left it alone because the rev
+# only moves forward. So the next shim had to skip 5: a rev 5 would tie with that stray copy and never
+# replace it.
+# rev 6 (v2.5.5, NOM-245): launches a root's bin/nomo-<platform> directly when it has one, else the old
 # run.sh + dist/<entry>.mjs layout (a 2.5.4 root after a downgrade). The engine installs it too
 # (hook/shim_upkeep.rs carries the same number; a behaviour case pins the two equal).
-NOMO_SHIM_REV=5
+NOMO_SHIM_REV=6
 
 # Numeric semver compare: true when $1 sorts strictly AFTER $2. A DELIBERATE TWIN of the function in
 # hook-shim.sh — run.sh has to stay a standalone file that works when nothing else on disk does, so it

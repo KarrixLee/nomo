@@ -637,6 +637,8 @@ describe("slash commands, Codex skills and OpenCode commands carry the shim fall
   }
 });
 
+// (NOMO_ENGINE=ts: these pin the TypeScript bundle's launch, run.sh's TRANSITION block until M13, which a
+// developer's plugin/bin binary would otherwise answer; plan 4.1.)
 // NOM-133: bun auto-loads <cwd>/bunfig.toml (its `preload` runs code) and <cwd>/.env* at startup, and a
 // hook's cwd is the user's project. run.sh passes bun `--config=/dev/null --env-file=/dev/null` and KEEPS
 // the cwd (a `cd /` broke version-manager shims, which resolve the runtime from it). node gets nothing.
@@ -656,7 +658,7 @@ describe("run.sh never lets bun read the project dir, and never moves the cwd (N
     const repo = await evilRepo(home);
     const entry = join(home, "probe.mjs");
     await writeFile(entry, `console.log(JSON.stringify({ cwd: process.cwd(), env: process.env.NOMO_FROM_DOTENV ?? null, local: process.env.NOMO_FROM_DOTENV_LOCAL ?? null }));\n`);
-    const proc = spawnTestProcess({ cmd: ["sh", RUN_SH, entry], cwd: repo, env: isolatedTestEnv(home), stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    const proc = spawnTestProcess({ cmd: ["sh", RUN_SH, entry], cwd: repo, env: isolatedTestEnv(home, { NOMO_ENGINE: "ts" }), stdin: "ignore", stdout: "pipe", stderr: "pipe" });
     const out = JSON.parse((await new Response(proc.stdout).text()).trim());
     await proc.exited;
     expect(out).toEqual({ cwd: await realpath(repo), env: null, local: null });
@@ -673,7 +675,7 @@ describe("run.sh never lets bun read the project dir, and never moves the cwd (N
     await writeFile(join(bin, name), '#!/bin/sh\nprintf \'%s\\n\' "$(pwd -P)" "$@"\n');
     await chmod(join(bin, name), 0o755);
     const proc = spawnTestProcess({
-      cmd: ["sh", RUN_SH, "/x/entry.mjs", "arg"], cwd: repo, env: isolatedTestEnv(home, { PATH: `${bin}:/usr/bin:/bin` }),
+      cmd: ["sh", RUN_SH, "/x/entry.mjs", "arg"], cwd: repo, env: isolatedTestEnv(home, { PATH: `${bin}:/usr/bin:/bin`, NOMO_ENGINE: "ts" }),
       stdin: "ignore", stdout: "pipe", stderr: "pipe",
     });
     const [cwd, ...argv] = (await new Response(proc.stdout).text()).trim().split("\n");
@@ -694,7 +696,7 @@ describe("run.sh never lets bun read the project dir, and never moves the cwd (N
   });
 });
 
-describe("both layouts: the engine binary (2.5.5) and run.sh + dist (2.5.4), rev-5 shim (NOM-245)", () => {
+describe("both layouts: the engine binary (2.5.5) and run.sh + dist (2.5.4), rev-6 shim (NOM-245)", () => {
   test("a live root with an engine binary: the manifest command execs it, stdin and all; run.sh never runs", async () => {
     const home = await newHome();
     const root = await installRoot(cachedRoot(home, ".codex", "nomo", "nomo", "2.5.5"));
@@ -726,7 +728,7 @@ describe("both layouts: the engine binary (2.5.5) and run.sh + dist (2.5.4), rev
     expect([r.code, r.stdout.trim(), r.stderr]).toEqual([0, `bin codex-status @ ${newest}`, ""]);
   });
 
-  test("DOWNGRADE: the rev-5 shim launches a 2.5.4 root (no bin/) through its run.sh and bundle", async () => {
+  test("DOWNGRADE: the rev-6 shim launches a 2.5.4 root (no bin/) through its run.sh and bundle", async () => {
     const home = await newHome();
     await placeShim(home);
     const old = await installRoot(cachedRoot(home, ".codex", "nomo", "nomo", "2.5.4"));
