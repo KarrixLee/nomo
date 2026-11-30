@@ -3,3 +3,4 @@
 pub mod approval;
 pub mod hook;
 pub mod inbox;
+pub mod settle;

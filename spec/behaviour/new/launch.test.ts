@@ -92,10 +92,14 @@ spec("BS-NEW-15", "the status hook's outbox path opens no socket: it queues the 
   expect([r.exitCode, r.stdout]).toEqual([0, ""]);
   expect(sb.ls("outbox")).toHaveLength(1);
   expect(sb.relay.requests.slice(before)).toEqual([]);
+  const frame = sb.file(`outbox/${sb.ls("outbox")[0]}`).json();
   // The courier delivers it once the helper runs again. (No child process: a dtruss/strace spot check in M3.)
+  // The helper's own beat for s1 (x-cc-role: watchdog, the record's blob) may race it: the helper may have
+  // been stopped mid-sweep, and that sweep then finds the record the hook just wrote. The courier's POST is
+  // the role-less one, and it carries the hook's frame body byte for byte.
   helper.kill("SIGCONT");
-  const post = await sb.waitFor(() => sb.relay.find("POST /v1/cc/event").slice(before).find((q) => q.json.sessionId === "s1"), { what: "the courier's POST of s1" });
-  expect(post.headers["x-cc-role"]).toBeUndefined();
+  const post = await sb.waitFor(() => sb.relay.find("POST /v1/cc/event").slice(before).find((q) => q.json.sessionId === "s1" && q.headers["x-cc-role"] === undefined), { what: "the courier's POST of s1" });
+  expect(post.text).toBe(JSON.stringify(frame.body));
 });
 
 /** Make the plugin copy at `root` a different build of the same version. TypeScript stamps the helper

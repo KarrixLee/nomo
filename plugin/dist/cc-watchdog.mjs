@@ -13517,6 +13517,9 @@ var activeCourier;
 function courierOwns(sessionId) {
   return activeCourier?.owns(sessionId) ?? false;
 }
+async function greetStandsDown(sessionId) {
+  return courierOwns(sessionId) || (await sessionFrameFiles(sessionId)).length > 0;
+}
 var COURIER_STOP_CAP_MS = 1000;
 async function shutdownCourier(courier = activeCourier) {
   if (!courier)
@@ -14166,7 +14169,7 @@ async function sweep(config, deps = {}) {
             delivered = true;
           resent = pendingUpdate === "corrected" || pendingUpdate === "pending";
         }
-        const greet = pairingIsNew || lanHintPublisher.due(lanConfig);
+        const greet = (pairingIsNew || lanHintPublisher.due(lanConfig)) && !await greetStandsDown(sessionId);
         const beatKind = heartbeatKind(record, now, heartbeatAt.get(sessionId), waitingBeatAt, netOwned || resent, greet);
         const slow = beatKind === "stale";
         if (beatKind !== "none" && !(slow && !resendAllowed(now))) {
@@ -14727,6 +14730,7 @@ export {
   enqueueDrainCommands,
   extractCommands,
   goneStrikeShouldTeardown,
+  greetStandsDown,
   hasInterruptMarker,
   heartbeatKind,
   isClaudeIdleReapEligible,

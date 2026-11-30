@@ -3,9 +3,11 @@
 
 pub mod discover;
 pub mod ghost;
+pub mod live;
 pub mod locate;
 pub mod plan_picker;
 pub mod rollout;
+pub mod turn;
 
 use serde::Deserialize;
 use serde_json::value::RawValue;

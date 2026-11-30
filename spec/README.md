@@ -145,6 +145,13 @@ know entry names yet (`--debug` builds faster). It writes `engine/VERSION` from 
 (so the binary reports the plugin's version) and removes it afterwards. Rebuild after every engine change:
 the suite never builds.
 
+**`NOMO_SPEC_FORCE_ENTRIES=cc-watchdog`** (comma-separated entry names) makes the harness treat those
+entries as implemented although `nomo --entries` does not list them. It exists for a builder's LOCAL runs
+while an entry is half-ported (M6, M7 and M8 all plug into `cc-watchdog`, which joins `--entries` only
+once every case that uses it passes): `NOMO_SPEC_FORCE_ENTRIES=cc-watchdog NOMO_ENGINE=rust bun test
+spec/behaviour/wdb/heartbeats.test.ts`. **Never use it for a gate run** (merge, milestone, release): the
+gate is `--entries` itself. Unknown names are ignored.
+
 **`engines: ["rust"]`** marks a case for a planned difference only the Rust engine has (BS-NEW-01, -04, -05,
 -14, -23): under ts it is skipped with `[rust only]` in its title, under rust the `nomo --entries` gate applies.
 

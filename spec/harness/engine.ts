@@ -38,7 +38,16 @@ export function rustReadiness(): { entries: Set<string> | null; reason?: string 
   if (!existsSync(bin)) return (readiness = { entries: null, reason: `${bin} is not built yet` });
   const out = spawnSync(bin, ["--entries"], { encoding: "utf8", timeout: 5000 });
   const names = out.status === 0 ? out.stdout.split("\n").map((s) => s.trim()).filter(Boolean) : [];
+  names.push(...forcedEntries());
   return (readiness = names.length ? { entries: new Set(names) } : { entries: null, reason: `${bin} --entries lists no implemented entries yet` });
+}
+
+/** `NOMO_SPEC_FORCE_ENTRIES=cc-watchdog[,…]`: treat the named entries as implemented although
+ *  `nomo --entries` does not list them yet. FOR A BUILDER'S LOCAL RUNS ONLY, while an entry is still being
+ *  ported (M6-M8 share `cc-watchdog`, which joins `--entries` only once every case that uses it passes).
+ *  Never set it for a gate run: a forced entry runs cases the binary has not been declared ready for. */
+export function forcedEntries(): string[] {
+  return (process.env.NOMO_SPEC_FORCE_ENTRIES ?? "").split(",").map((s) => s.trim()).filter((s) => (ENTRIES as readonly string[]).includes(s));
 }
 
 /** Every entry name the engines know (plan §3.1). */

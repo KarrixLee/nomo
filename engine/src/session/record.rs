@@ -127,6 +127,43 @@ impl Record {
         }
     }
 
+    /// Any key's value, verbatim (`record[key]`), for the helper's nets that read keys this module has no
+    /// named accessor for. `None` when absent.
+    pub fn field(&self, key: &str) -> Option<&serde_json::Value> {
+        self.obj.get(key)
+    }
+
+    /// `typeof record[key] === "number"` (a finite number: D11 reads `1e400` as absent).
+    pub fn number_field(&self, key: &str) -> Option<f64> {
+        self.number(key)
+    }
+
+    /// `typeof record[key] === "string"`.
+    pub fn text_field(&self, key: &str) -> Option<&str> {
+        self.text(key)
+    }
+
+    /// `record[key] === true`.
+    pub fn flag(&self, key: &str) -> bool {
+        self.is_true(key)
+    }
+
+    /// The ordered object, for a writer that builds a new record from this one (`{...record, …}` with
+    /// open values a [`FieldValue`] cannot carry).
+    pub fn as_object(&self) -> &JsonObject {
+        &self.obj
+    }
+
+    /// A record from an ordered object (the inverse of [`Record::as_object`]).
+    pub fn from_object(obj: JsonObject) -> Self {
+        Record { obj }
+    }
+
+    /// Set any JSON value, keeping an existing key's slot (`{...record, [key]: value}`).
+    pub fn set_value(&mut self, key: &str, value: serde_json::Value) {
+        set_key(&mut self.obj, key, value);
+    }
+
     fn text(&self, key: &str) -> Option<&str> {
         self.obj.get(key).and_then(serde_json::Value::as_str)
     }
@@ -262,6 +299,40 @@ impl Record {
             cwd: self.text("cwd"),
             git_dir: self.text("gitDir"),
         }
+    }
+    /// `record.machine` as stored (any string, empty included).
+    pub fn machine(&self) -> Option<&str> {
+        self.text("machine")
+    }
+    /// The parked unabridged plan (`planFull`).
+    pub fn plan_full(&self) -> Option<&str> {
+        self.text("planFull")
+    }
+    /// `record.attentionKind === "userInput"`; anything else is no discriminator.
+    pub fn attention_kind(&self) -> Option<AttentionKind> {
+        (self.text("attentionKind") == Some(AttentionKind::UserInput.as_str()))
+            .then_some(AttentionKind::UserInput)
+    }
+    /// NOM-45's "the worker was unreachable" stamp (finite number only).
+    pub fn attention_stalled_at(&self) -> Option<f64> {
+        self.number("attentionStalledAt").filter(|n| n.is_finite())
+    }
+    /// The uncut question set's JSON (`permissionQuestionsFull`, NOM-239), teed for the LAN `read` op.
+    pub fn permission_questions_full(&self) -> Option<&str> {
+        self.text("permissionQuestionsFull")
+    }
+    /// The hold the teed permission copies belong to (`permissionFullRequestId`, NOM-239).
+    pub fn permission_full_request_id(&self) -> Option<&str> {
+        self.text("permissionFullRequestId")
+    }
+    /// Codex only: the precision-correlated TUI pid (`tuiPid`, finite number only), the one process whose
+    /// death says a daemon-fronted session ended.
+    pub fn tui_pid(&self) -> Option<f64> {
+        self.number("tuiPid").filter(|n| n.is_finite())
+    }
+    /// `record.pid` as the raw JavaScript number (finite), for joins that compare numbers, not processes.
+    pub fn pid_number(&self) -> Option<f64> {
+        self.number("pid").filter(|n| n.is_finite())
     }
     /// The first creator's provenance, kept verbatim (it is an open object written by any version).
     /// `null` reads as absent (`record.origin ?? …`).

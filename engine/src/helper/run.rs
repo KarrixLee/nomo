@@ -1,1 +1,741 @@
-//! Lifecycle, start-up order, loop, idle exit, signals.
+//! The helper's lifecycle: start-up order, the 5 s loop, idle exit, signals (`cc-watchdog.ts` `run()`,
+//! `:4651-4906`, and the entry's signal handlers). The order of every step below is the contract (plan
+//! 3.7, facts "Sweep order"); `helper/sweep.rs` holds the per-record net order, and nothing else does.
+//!
+//! START (once):
+//!   1. claim the pidfile (lose → exit 0, pidfile untouched)
+//!   2. redact raw argv a pre-2.5.4 plugin left in the trace (NOM-242)
+//!   3. Codex bridge supervisor → LAN listener            ([`Services::start`], M7)
+//!   4. the courier: read the outbox once, watch it        (`outbox/courier.rs`)
+//!   5. the Antigravity settle tick (10 s, scaled)          (`nets/antigravity_settle.rs`)
+//!   6. activity loop → presence loop                       ([`Services::start_timers`], M8 / M7)
+//!
+//! ONE ITERATION (every `NOMO_POLL_MS`, default 5 s):
+//!   1. ownership check (lost → retire: services and courier stopped, exit)
+//!   2. load config (a mid-pairing config may complete under us)
+//!   3. courier: re-create a dead watcher, then its safety-net scan
+//!   4. bridge sync → 5. bridge down flag → 6. LAN re-key   (M7 hook points)
+//!   7. paired: provisional reconcile, then discovery
+//!   8. THE SWEEP (`sweep.rs`)
+//!   9. paired: drain phone commands buffered on this cycle's responses
+//!  10. gone-strike gate (sweep revoke or presence gone) → teardown at the limit
+//!  11. unpaired: pending-pairing self-heal, else exit
+//!  12. idle exit after `NOMO_IDLE_GRACE_MS` (30 min) with no session and an empty outbox
+//!  13. wait for the next iteration, serving the settle tick and LAN commands meanwhile
+//!
+//! `--sweep-once` (plan 6.3) runs ONE iteration, drains the courier, and exits through the same teardown.
+//!
+//! Every exit is code 0 with no output. State that is module-global in TypeScript lives in
+//! [`HelperState`], owned by this loop; there are no statics.
+//!
+//! Threading: one current-thread runtime and one [`tokio::task::LocalSet`] (plan 3.3). The courier is its
+//! own `spawn_local` actor, reached through channels and a `watch` snapshot; the only state shared across
+//! tasks is the resend back-off, a `Copy` value in an `Rc<Cell<_>>` (no lock, cannot panic). Everything
+//! else is owned here and passed down as `&mut`.
+
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
+use std::rc::Rc;
+use std::time::Duration;
+
+use tokio::sync::mpsc;
+
+use crate::agents::antigravity::settle::RunStateCache;
+use crate::base::clock::UnixMillis;
+use crate::base::config::{self, Config, PairingId};
+use crate::base::paths::{StatePaths, process_env};
+use crate::base::seams::{Seams, scaled};
+use crate::base::tier;
+use crate::base::trace::TraceFile;
+use crate::outbox::courier::{Courier, CourierEnv};
+use crate::session::SessionId;
+use crate::wire::relay::RelayClient;
+
+use super::commands::{self, CommandState};
+use super::nets::pending_update::ResendBackoff;
+use super::services::{LAN_COMMAND_QUEUE_MAX, LanCommand, ServiceEnv, ServiceSinks, Services};
+use super::{discover, nets, ownership, pairing_heal, sweep};
+
+/// The QR's pending-pairing lifetime (`PAIRING_TTL_MS`), the worker's 10-minute pending KV TTL. Past it a
+/// still-pending config can never complete, so the self-heal stops.
+pub const PAIRING_TTL_MS: i64 = 600_000;
+
+/// The Antigravity settle tick (`ANTIGRAVITY_SETTLE_TICK_MS`, scaled by `NOMO_TIME_SCALE`).
+const ANTIGRAVITY_SETTLE_TICK_MS: f64 = 10_000.0;
+
+/// How long the signal path waits before exiting, at least (`setTimeout(…, 250)` in the handler).
+const SIGNAL_EXIT_DELAY: Duration = Duration::from_millis(250);
+
+/// What is fixed for the life of the process.
+#[derive(Debug)]
+pub struct HelperEnv {
+    pub paths: StatePaths,
+    pub seams: Seams,
+    /// The one HTTP client (warm connection for the nets' POSTs).
+    pub relay: RelayClient,
+    /// `session-trace.log`, rotated at most once per process.
+    pub trace: TraceFile,
+    /// `--sweep-once`.
+    pub sweep_once: bool,
+}
+
+impl HelperEnv {
+    /// "Now", through the `NOMO_TEST_NOW_MS` seam.
+    pub fn now(&self) -> UnixMillis {
+        self.seams.clock.now()
+    }
+
+    /// One `session-trace.log` line (`traceSession`). Best-effort, local only.
+    pub fn trace<E: serde::Serialize + ?Sized>(&self, event: &E) {
+        self.trace.write(self.now(), event);
+    }
+
+    /// `POLL_MS`.
+    pub fn poll_interval(&self) -> Duration {
+        ms_duration(self.seams.poll_ms)
+    }
+}
+
+/// Every piece of in-memory state the TypeScript helper keeps in module globals (facts part 7, "Module-
+/// level mutable state"), owned by the loop. Each map states its bound.
+#[derive(Debug)]
+pub struct HelperState {
+    /// `heartbeatAt`: last delivered heartbeat per session. BOUND: entries exist only for session files
+    /// seen by the latest sweep ([`HelperState::prune_to`]); a removed session drops its entry.
+    pub heartbeat_at: HashMap<SessionId, UnixMillis>,
+    /// `doneAttemptsMem`: the corrective-done retry count's in-memory mirror (bound = max(disk, memory)).
+    /// BOUND: as `heartbeat_at`.
+    pub done_attempts: HashMap<SessionId, u32>,
+    /// `idleReapInFlight`: sessions the idle reap is sending a done for (the settle tick must not double it).
+    /// BOUND: an entry lives only for the duration of one reap.
+    pub idle_reap_in_flight: HashSet<SessionId>,
+    /// `resendBackoff`: shared with the courier's held-`end` retries (same back-off clock), so it is a
+    /// `Copy` value in an `Rc<Cell>`: one thread, no lock, no borrow that can fail.
+    pub resend: Rc<Cell<ResendBackoff>>,
+    /// `greetedPairingId`: the pairing this process has delivered its one-shot greet beat for.
+    pub greeted_pairing: Option<PairingId>,
+    /// `waitingBeatAt`: the last delivered waiting-session beat (one clock for all waiting sessions).
+    pub waiting_beat_at: Option<UnixMillis>,
+    /// `codexBridgeDown`, published each cycle from the bridge supervisor (step 5).
+    pub codex_bridge_down: bool,
+    /// `runStateCache`: Antigravity's run-state snapshot per summaries database (the idle reap and the
+    /// settle tick read it). BOUND: one entry per database path, two at most.
+    pub agy_runs: RunStateCache,
+    /// The phone-command buffer and its dedupe sets (`commandBuffer`, `executedCommandIds`,
+    /// `seenCommandNonces`), each bounded (see `commands.rs`).
+    pub commands: CommandState,
+    /// The LAN listener's command queue (bounded at [`LAN_COMMAND_QUEUE_MAX`]); `None` outside `run`.
+    pub lan_commands: Option<mpsc::Receiver<LanCommand>>,
+}
+
+impl HelperState {
+    pub fn new() -> Self {
+        Self {
+            heartbeat_at: HashMap::new(),
+            done_attempts: HashMap::new(),
+            idle_reap_in_flight: HashSet::new(),
+            resend: Rc::new(Cell::new(ResendBackoff::default())),
+            greeted_pairing: None,
+            waiting_beat_at: None,
+            codex_bridge_down: false,
+            agy_runs: RunStateCache::default(),
+            commands: CommandState::new(),
+            lan_commands: None,
+        }
+    }
+
+    /// The bound of the per-session maps: keep only sessions whose file the latest sweep listed. (A file
+    /// deleted by a hook, `reset` or the sweep itself never comes back under the same throttle.)
+    pub fn prune_to(&mut self, listed: &HashSet<SessionId>) {
+        self.heartbeat_at.retain(|id, _| listed.contains(id));
+        self.done_attempts.retain(|id, _| listed.contains(id));
+    }
+
+    /// `effectiveDoneAttempts`: the higher of the persisted counter and this process's mirror.
+    pub fn effective_done_attempts(&self, session_id: &SessionId, persisted: u32) -> u32 {
+        persisted.max(self.done_attempts.get(session_id).copied().unwrap_or(0))
+    }
+
+    /// `noteDoneAttempt`.
+    pub fn note_done_attempt(&mut self, session_id: &SessionId, attempts: u32) {
+        self.done_attempts.insert(session_id.clone(), attempts);
+    }
+
+    /// `clearDoneAttempts`.
+    pub fn clear_done_attempts(&mut self, session_id: &SessionId) {
+        self.done_attempts.remove(session_id);
+    }
+}
+
+impl Default for HelperState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// What a sweep-time net needs: the process facts, this cycle's (completed) config, the loop's state, the
+/// services and the courier. Created once per cycle and passed down by `&mut`.
+#[derive(Debug)]
+pub struct Cycle<'a> {
+    pub env: &'a HelperEnv,
+    pub config: &'a Config,
+    pub state: &'a mut HelperState,
+    pub services: &'a mut Services,
+    pub courier: &'a Courier,
+}
+
+/// The `cc-watchdog` entry after `setsid()`: run the helper to completion. Always 0.
+pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
+    let sweep_once = args.into_iter().any(|a| a == "--sweep-once");
+    let paths = StatePaths::from_env(&process_env);
+    let seams = Seams::from_env(&process_env);
+    let Ok(relay) = RelayClient::new() else {
+        return 0;
+    };
+    let trace = TraceFile::new(paths.session_trace());
+    let env = HelperEnv {
+        paths,
+        seams,
+        relay,
+        trace,
+        sweep_once,
+    };
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return 0;
+    };
+    let local = tokio::task::LocalSet::new();
+    local.block_on(&runtime, run(&env));
+    0
+}
+
+/// How the loop ended, for the teardown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Exit {
+    /// Any exit but the idle one (presence is not cleared).
+    Plain,
+    /// The idle grace elapsed: the pidfile was handed back first, and presence is cleared on the way out
+    /// unless a successor already holds the pidfile.
+    Idle,
+}
+
+/// `run()` plus the entry's SIGTERM/SIGINT handler.
+async fn run(env: &HelperEnv) {
+    // Installed before anything else, like the entry's `process.on("SIGTERM")`.
+    let mut signals = Signals::install();
+    if !ownership::claim_single_instance(&env.paths.watchdog_pid()) {
+        return; // another live helper owns the beat
+    }
+    // NOM-242: redact raw argv a pre-2.5.4 plugin left in the trace (once per start; no-op when clean).
+    crate::base::trace::scrub_command_lines(&env.paths.session_trace());
+
+    let (lan_tx, lan_rx) = mpsc::channel(LAN_COMMAND_QUEUE_MAX);
+    let service_env = ServiceEnv {
+        paths: &env.paths,
+        seams: &env.seams,
+    };
+    let mut services = Services::start(
+        service_env,
+        ServiceSinks {
+            lan_commands: lan_tx,
+        },
+    );
+    let mut state = HelperState::new();
+    state.lan_commands = Some(lan_rx);
+    let mut courier = Courier::start(CourierEnv::new(env), Rc::clone(&state.resend)).await;
+    services.start_timers(service_env);
+
+    let mut lane = Lane::new(env);
+    let outcome = race(
+        lane.run_loop(env, &mut state, &mut services, &mut courier),
+        signals.next(),
+    )
+    .await;
+    match outcome {
+        Raced::First(exit) => {
+            // finally (:4824-4840).
+            let clear = || {
+                exit == Exit::Idle && !ownership::successor_holds_pidfile(&env.paths.watchdog_pid())
+            };
+            services.shutdown();
+            ownership::release_single_instance(&env.paths.watchdog_pid());
+            let ((), ()) = futures_join(services.stop_timers(&clear), courier.stop()).await;
+        }
+        Raced::Second(()) => {
+            // The signal handler (:4853-4861): release, stop the children, then at least 250 ms and the
+            // courier's last stats line (capped inside `stop`).
+            ownership::release_single_instance(&env.paths.watchdog_pid());
+            services.shutdown();
+            let ((), ()) =
+                futures_join(courier.stop(), tokio::time::sleep(SIGNAL_EXIT_DELAY)).await;
+        }
+    }
+}
+
+/// The loop's own state that is not the sweep's: clocks, the settle tick, and the LAN command receiver.
+struct Lane {
+    /// `fallbackDeadline`: bounds the self-heal of a pending config with no stamped `createdAt`.
+    fallback_deadline: UnixMillis,
+    /// `lastActiveMs`: the last time a sweep saw a session or the courier had work.
+    last_active: UnixMillis,
+    /// The config the settle tick uses (`tickConfig`): the latest loaded.
+    tick_config: Option<Config>,
+    next_settle: tokio::time::Instant,
+    settle_every: Duration,
+}
+
+impl std::fmt::Debug for Lane {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Lane")
+            .field("fallback_deadline", &self.fallback_deadline)
+            .field("last_active", &self.last_active)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Whether the loop goes on after a pause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Flow {
+    Continue,
+    Stop(Exit),
+}
+
+impl Lane {
+    fn new(env: &HelperEnv) -> Self {
+        let now = env.now();
+        let settle_every = ms_duration(scaled(ANTIGRAVITY_SETTLE_TICK_MS, env.seams.time_scale));
+        Self {
+            fallback_deadline: UnixMillis(now.0 + PAIRING_TTL_MS),
+            last_active: now,
+            tick_config: None,
+            next_settle: tokio::time::Instant::now() + settle_every,
+            settle_every,
+        }
+    }
+
+    async fn run_loop(
+        &mut self,
+        env: &HelperEnv,
+        state: &mut HelperState,
+        services: &mut Services,
+        courier: &mut Courier,
+    ) -> Exit {
+        loop {
+            match self.iteration(env, state, services, courier).await {
+                Flow::Continue => {}
+                Flow::Stop(exit) => return exit,
+            }
+        }
+    }
+
+    /// One loop iteration, steps 1-13 of the module comment.
+    async fn iteration(
+        &mut self,
+        env: &HelperEnv,
+        state: &mut HelperState,
+        services: &mut Services,
+        courier: &mut Courier,
+    ) -> Flow {
+        // 1. A claim can be stolen or removed after start-up (upgrade takeover, reset, racing spawn). An
+        // ownerless helper must not touch sessions or keep its proxy child, LAN socket or courier.
+        if !ownership::is_rightful_owner(&env.paths.watchdog_pid()) {
+            services.shutdown();
+            courier.stop().await;
+            return Flow::Stop(Exit::Plain);
+        }
+        // 2. Also what the settle tick uses between sweeps (`tickConfig = config`).
+        self.tick_config = config::load_config(&env.paths);
+        // 3. The courier's safety-net read BEFORE the sweep: repairs a watch miss, retries a held end when
+        // the back-off allows, deletes everything when unpaired, refreshes what `owns` answers.
+        courier.ensure_watching();
+        courier.scan().await;
+        let pairing = self.tick_config.as_ref().map(|c| c.pairing_id.clone());
+        // 4-6. The M7 hook points. Bridge work never sits on the sweep's path (its own deadline inside).
+        services.bridge_sync(self.tick_config.as_ref()).await;
+        state.codex_bridge_down = services.bridge_daemon_down();
+        let lan_open = !tier::lan_blocked_by_free_mode(&env.paths);
+        services.lan_sync(self.tick_config.as_ref().filter(|_| lan_open));
+
+        let result = match &self.tick_config {
+            Some(config) => {
+                let mut cx = Cycle {
+                    env,
+                    config,
+                    state: &mut *state,
+                    services: &mut *services,
+                    courier: &*courier,
+                };
+                // 7. Reconcile first (retire any provisional whose real session reported), then discover,
+                // so a just-surfaced provisional counts in `remaining` this same cycle.
+                discover::reconcile_provisionals(&mut cx).await;
+                discover::discover_live_sessions(&mut cx).await;
+                // 8.
+                let result = sweep::sweep_paired(&mut cx).await;
+                // 9. Commands piggybacked on THIS cycle's responses, off the POST path.
+                commands::drain(&mut cx).await;
+                result
+            }
+            None => sweep::sweep_unpaired(env, state).await,
+        };
+        // 10. The presence answer is taken every cycle (`presenceGoneFor = null`), whatever the sweep did.
+        // `--sweep-once` has no next cycle to carry presence's first answer to: wait for it here (bounded by
+        // its 5 s timeout), so a one-shot run sees what TypeScript's slower iteration sees by the time it
+        // reaches this gate. The long-running helper never waits (a no-op after the first check).
+        if env.sweep_once {
+            services.settle_presence().await;
+        }
+        let presence_gone = services.take_presence_gone();
+        let gone_for = match (&result, pairing) {
+            (sweep::SweepResult::Revoked, Some(pairing)) => Some(pairing),
+            _ => presence_gone,
+        };
+        let delivered = matches!(
+            result,
+            sweep::SweepResult::Done {
+                delivered: true,
+                ..
+            }
+        );
+        let strikes = settle_gone_strikes(env, gone_for.as_ref(), delivered);
+        if strikes == Strikes::Teardown
+            && let Some(gone) = &gone_for
+            && tier::remove_revoked_config(&env.paths, gone)
+        {
+            // Frames sealed for the gone pairing can never be delivered: the outbox goes with it.
+            courier.drop_all().await;
+            return Flow::Stop(Exit::Plain);
+        }
+        let remaining = match result {
+            sweep::SweepResult::Done { remaining, .. } if strikes == Strikes::Ok => remaining,
+            _ => return self.pause_or_stop(env, state, services, courier).await,
+        };
+        // 11.
+        if self.tick_config.is_none() {
+            return self.unpaired(env, state, services, courier).await;
+        }
+        // 12. A live session or an undelivered frame resets the idle clock: never exit with outbox work.
+        let now = env.now();
+        let outbox_pending = courier.pending();
+        if remaining > 0 || outbox_pending > 0 {
+            self.last_active = now;
+        } else if f64_of(now.0 - self.last_active.0) >= env.seams.idle_grace_ms {
+            // Hand the pidfile back FIRST, then read the outbox one last time: a hook that confirmed us
+            // re-checks the pidfile after writing its frame, so every frame is either on disk before this
+            // read or written by a hook that finds the pidfile gone and spawns a successor (which drains
+            // at start-up; couriers take a per-session lock, so running alongside is safe).
+            ownership::release_single_instance(&env.paths.watchdog_pid());
+            courier.drain_for_exit().await;
+            return Flow::Stop(Exit::Idle);
+        }
+        // 13.
+        self.pause_or_stop(env, state, services, courier).await
+    }
+
+    /// Step 11, unpaired OR mid-pairing: self-heal a pending pairing through its window, else exit.
+    async fn unpaired(
+        &mut self,
+        env: &HelperEnv,
+        state: &mut HelperState,
+        services: &mut Services,
+        courier: &mut Courier,
+    ) -> Flow {
+        let Some(pending) = config::load_pending_config(&env.paths) else {
+            // Nothing pending: no key to send with and nothing to heal. Exit NOW: lingering is how a
+            // pre-rotation helper kept beating after an unpair/re-pair race.
+            return Flow::Stop(Exit::Plain);
+        };
+        if pairing_heal::pending_pairing_expired(&pending, env.now(), self.fallback_deadline) {
+            pairing_heal::remove_pending_config(&env.paths);
+            return Flow::Stop(Exit::Plain);
+        }
+        match pairing_heal::self_heal_pairing(env, &pending).await {
+            pairing_heal::Heal::Stop => Flow::Stop(Exit::Plain),
+            pairing_heal::Heal::Cleanup => {
+                pairing_heal::remove_pending_config(&env.paths);
+                Flow::Stop(Exit::Plain)
+            }
+            pairing_heal::Heal::Continue => self.pause_or_stop(env, state, services, courier).await,
+        }
+    }
+
+    /// The pause between iterations (`pauseOrStop`). Under `--sweep-once` there is no next iteration:
+    /// drain the outbox and stop. Otherwise wait `POLL_MS`, running the Antigravity settle tick when it
+    /// comes due and draining a LAN command the moment one arrives (`acceptLanCommand`'s immediate drain).
+    async fn pause_or_stop(
+        &mut self,
+        env: &HelperEnv,
+        state: &mut HelperState,
+        services: &mut Services,
+        courier: &mut Courier,
+    ) -> Flow {
+        if env.sweep_once {
+            courier.drain_for_exit().await;
+            return Flow::Stop(Exit::Plain);
+        }
+        let until = tokio::time::Instant::now() + env.poll_interval();
+        loop {
+            let now = tokio::time::Instant::now();
+            if now >= until {
+                return Flow::Continue;
+            }
+            if now >= self.next_settle {
+                self.next_settle = now + self.settle_every;
+                if let Some(config) = &self.tick_config {
+                    let mut cx = Cycle {
+                        env,
+                        config,
+                        state: &mut *state,
+                        services: &mut *services,
+                        courier: &*courier,
+                    };
+                    nets::antigravity_settle::settle_tick(&mut cx).await;
+                }
+                continue;
+            }
+            let wake = until.min(self.next_settle);
+            let Some(rx) = state.lan_commands.as_mut() else {
+                tokio::time::sleep_until(wake).await;
+                continue;
+            };
+            match tokio::time::timeout_at(wake, rx.recv()).await {
+                Ok(Some(command)) => {
+                    state.commands.accept_lan(command);
+                    // More may be queued behind it: they ride the same drain.
+                    while let Ok(more) = rx.try_recv() {
+                        state.commands.accept_lan(more);
+                    }
+                    if let Some(config) = &self.tick_config {
+                        let mut cx = Cycle {
+                            env,
+                            config,
+                            state: &mut *state,
+                            services: &mut *services,
+                            courier: &*courier,
+                        };
+                        commands::drain(&mut cx).await;
+                    }
+                }
+                // The sender lives in `Services` for the whole run; a closed channel only means the LAN
+                // service holds no sender. Sleep out the pause instead of spinning on it.
+                Ok(None) => tokio::time::sleep_until(wake).await,
+                Err(_elapsed) => {}
+            }
+        }
+    }
+}
+
+/// `acceptLanCommand`'s immediate drain: take every LAN command queued so far into the buffer and drain
+/// it at once. The TypeScript sink drains concurrently with the sweep; here the sweep calls this between
+/// records and the pause calls it the moment a command arrives, so a LAN tap waits at most for the record
+/// in hand, never for a whole sweep.
+pub async fn serve_lan_commands(cx: &mut Cycle<'_>) {
+    let mut taken = false;
+    while let Some(rx) = cx.state.lan_commands.as_mut()
+        && let Ok(command) = rx.try_recv()
+    {
+        cx.state.commands.accept_lan(command);
+        taken = true;
+    }
+    // Only a LAN arrival drains here (it takes the whole buffer, as TypeScript's splice does); commands the
+    // worker piggybacked wait for the loop's own drain after the sweep.
+    if taken {
+        commands::drain(cx).await;
+    }
+}
+
+/// `settleGoneStrikes`'s verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Strikes {
+    Teardown,
+    Retry,
+    Ok,
+}
+
+/// `settleGoneStrikes(goneFor, delivered)`: a gone answer is one strike against the pairing it was sent
+/// for (teardown only at the limit, NOM-241); otherwise a delivered sweep proves the pairing alive and
+/// clears a stray strike, except for a FREE pairing, whose "delivered" is the local short-circuit, not a
+/// 2xx (resetting on it would wipe every strike presence records).
+pub fn settle_gone_strikes(
+    env: &HelperEnv,
+    gone_for: Option<&PairingId>,
+    delivered: bool,
+) -> Strikes {
+    if let Some(pairing) = gone_for {
+        // D31: the courier's uploads run beside the sweep and may tear this very pairing down (two gone
+        // answers) while the sweep is still posting with the config it loaded. A gone answer for a pairing
+        // config.json no longer holds counts for nothing: its strikes went with it.
+        if config::load_config(&env.paths).is_none_or(|c| &c.pairing_id != pairing) {
+            return Strikes::Retry;
+        }
+        return if tier::record_gone_strike(&env.paths, pairing) >= tier::GONE_STRIKE_LIMIT {
+            Strikes::Teardown
+        } else {
+            Strikes::Retry
+        };
+    }
+    if delivered && !tier::is_free_mode(&env.paths, env.now()) {
+        tier::reset_gone_strikes(&env.paths);
+    }
+    Strikes::Ok
+}
+
+/// A millisecond seam value as a `Duration` (negative or NaN → 0).
+pub fn ms_duration(ms: f64) -> Duration {
+    Duration::from_secs_f64((ms / 1000.0).max(0.0))
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a difference of two epoch-ms clocks is far inside f64's exact integer range"
+)]
+fn f64_of(ms: i64) -> f64 {
+    ms as f64
+}
+
+// ---- small async plumbing (no macros crate: the runtime is built without `macros`) -----------------
+
+/// Which of two futures finished first.
+#[derive(Debug)]
+enum Raced<A, B> {
+    First(A),
+    Second(B),
+}
+
+/// Poll both futures; return the first to finish and drop the other (cancelling it at its await point).
+async fn race<A, B>(a: impl Future<Output = A>, b: impl Future<Output = B>) -> Raced<A, B> {
+    let mut a = std::pin::pin!(a);
+    let mut b = std::pin::pin!(b);
+    std::future::poll_fn(|cx| {
+        if let std::task::Poll::Ready(v) = a.as_mut().poll(cx) {
+            return std::task::Poll::Ready(Raced::First(v));
+        }
+        if let std::task::Poll::Ready(v) = b.as_mut().poll(cx) {
+            return std::task::Poll::Ready(Raced::Second(v));
+        }
+        std::task::Poll::Pending
+    })
+    .await
+}
+
+/// Run both futures to completion, concurrently.
+async fn futures_join<A, B>(a: impl Future<Output = A>, b: impl Future<Output = B>) -> (A, B) {
+    let mut a = std::pin::pin!(a);
+    let mut b = std::pin::pin!(b);
+    let mut ra = None;
+    let mut rb = None;
+    std::future::poll_fn(|cx| {
+        if ra.is_none()
+            && let std::task::Poll::Ready(v) = a.as_mut().poll(cx)
+        {
+            ra = Some(v);
+        }
+        if rb.is_none()
+            && let std::task::Poll::Ready(v) = b.as_mut().poll(cx)
+        {
+            rb = Some(v);
+        }
+        match (ra.take(), rb.take()) {
+            (Some(x), Some(y)) => std::task::Poll::Ready((x, y)),
+            (x, y) => {
+                ra = x;
+                rb = y;
+                std::task::Poll::Pending
+            }
+        }
+    })
+    .await
+}
+
+/// SIGTERM / SIGINT (the entry's `process.on`). A hook that outranks us SIGTERMs us; default handling
+/// would skip the teardown and leave the pidfile claimed by a dead pid.
+struct Signals {
+    streams: Vec<tokio::signal::unix::Signal>,
+}
+
+impl std::fmt::Debug for Signals {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Signals")
+            .field("streams", &self.streams.len())
+            .finish()
+    }
+}
+
+impl Signals {
+    fn install() -> Self {
+        use tokio::signal::unix::{SignalKind, signal};
+        Self {
+            streams: [SignalKind::terminate(), SignalKind::interrupt()]
+                .into_iter()
+                .filter_map(|kind| signal(kind).ok())
+                .collect(),
+        }
+    }
+
+    /// The next signal. Never resolves when no handler could be installed.
+    async fn next(&mut self) {
+        std::future::poll_fn(|cx| {
+            for stream in &mut self.streams {
+                if let std::task::Poll::Ready(Some(())) = stream.poll_recv(cx) {
+                    return std::task::Poll::Ready(());
+                }
+            }
+            std::task::Poll::Pending
+        })
+        .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(s: &str) -> SessionId {
+        SessionId::parse(s).unwrap()
+    }
+
+    #[test]
+    fn per_session_maps_are_bounded_by_the_listing() {
+        let mut state = HelperState::new();
+        for i in 0..1000 {
+            state
+                .heartbeat_at
+                .insert(id(&format!("s{i}")), UnixMillis(i));
+            state.note_done_attempt(&id(&format!("s{i}")), 1);
+        }
+        let listed: HashSet<SessionId> = [id("s1"), id("s2"), id("gone")].into_iter().collect();
+        state.prune_to(&listed);
+        assert_eq!(state.heartbeat_at.len(), 2);
+        assert_eq!(state.done_attempts.len(), 2);
+        state.prune_to(&HashSet::new());
+        assert!(state.heartbeat_at.is_empty() && state.done_attempts.is_empty());
+    }
+
+    #[test]
+    fn retry_bound_is_the_max_of_disk_and_memory() {
+        let mut state = HelperState::new();
+        let s = id("s");
+        assert_eq!(state.effective_done_attempts(&s, 2), 2);
+        state.note_done_attempt(&s, 4);
+        assert_eq!(state.effective_done_attempts(&s, 2), 4);
+        assert_eq!(state.effective_done_attempts(&s, 5), 5);
+        state.clear_done_attempts(&s);
+        assert_eq!(state.effective_done_attempts(&s, 0), 0);
+    }
+
+    #[test]
+    fn race_and_join() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let r = race(async { 1 }, std::future::pending::<()>()).await;
+            assert!(matches!(r, Raced::First(1)));
+            let (a, b) = futures_join(async { 1 }, async { 2 }).await;
+            assert_eq!((a, b), (1, 2));
+        });
+    }
+}
