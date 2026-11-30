@@ -50,6 +50,35 @@ pub struct PhoneAnswer<'a> {
     pub notes: Option<Value>,
 }
 
+/// Why an opened answer is not an answer at all (TypeScript threw: the hold fails open).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnswerError {
+    /// Not JSON (`JSON.parse` threw).
+    NotJson,
+    /// JSON `null` (`null.requestId` threw).
+    Null,
+}
+
+/// Read the phone's opened answer plaintext: `Ok(None)` for JSON that is not an object (its `requestId`
+/// reads as absent, so it can only be a mismatch).
+///
+/// # Errors
+///
+/// [`AnswerError`] where TypeScript threw.
+pub fn parse_phone_answer<'a>(
+    text: &'a str,
+    scratch: &'a mut Option<String>,
+) -> Result<Option<PhoneAnswer<'a>>, AnswerError> {
+    let mut probe = None;
+    let value: Value =
+        crate::base::json::from_json_text(text, &mut probe).ok_or(AnswerError::NotJson)?;
+    match value {
+        Value::Null => Err(AnswerError::Null),
+        Value::Object(_) => Ok(crate::base::json::from_object_text(text, scratch)),
+        _ => Ok(None),
+    }
+}
+
 /// What the hold must do with a matched answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {

@@ -54,7 +54,8 @@ use crate::wire::relay::{
 use super::card::{CardInput, Part, Spread, assemble};
 use super::codex_policy::{load_turn_policy, pass_through, prompt_user_rule_matches};
 use super::emit::{
-    Outcome, PhoneAnswer, Request as AnswerRequest, decide, is_answer_tool, stop_deny_line,
+    AnswerError, Outcome, Request as AnswerRequest, decide, is_answer_tool, parse_phone_answer,
+    stop_deny_line,
 };
 use super::grant::claude_grant_text;
 use super::local_answer::LocalAnswerProbe;
@@ -1375,10 +1376,11 @@ impl<'h, 'c> Hold<'h, 'c> {
     ) -> Result<Applied, HoldError> {
         let plain = blob::open(&g.config.e2e_key, answer_blob).map_err(|_| HoldError::Decrypt)?;
         let text = String::from_utf8_lossy(&plain);
-        let value: Value = serde_json::from_str(&text).map_err(|_| HoldError::AnswerSyntax)?;
-        if value.is_null() {
-            return Err(HoldError::AnswerNull);
-        }
+        let mut scratch = None;
+        let answer = parse_phone_answer(&text, &mut scratch).map_err(|e| match e {
+            AnswerError::NotJson => HoldError::AnswerSyntax,
+            AnswerError::Null => HoldError::AnswerNull,
+        })?;
         // A signal that arrived while this answer was on its way wins: the abandoned exit, never a line.
         if self.signals.signalled() {
             fin.settle = Settle::Working;
@@ -1397,11 +1399,6 @@ impl<'h, 'c> Hold<'h, 'c> {
             .await;
             return Ok(Applied::Done);
         }
-        let mut scratch = None;
-        let answer: Option<PhoneAnswer<'_>> = value
-            .is_object()
-            .then(|| from_object_text(&text, &mut scratch))
-            .flatten();
         let matched = answer
             .as_ref()
             .is_some_and(|a| a.request_id.get() == Some(g.request_id));
