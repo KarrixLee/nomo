@@ -77,6 +77,7 @@ const VERSION_MANIFESTS: [path: string, pick: (doc: any) => (string | undefined)
   [".agents/plugins/marketplace.json", (d) => (d.plugins ?? []).map((p: any) => p.version)],
   ["package.json", (d) => [d.version]],
   [".devin-plugin/plugin.json", (d) => [d.version]],
+  ["plugin/antigravity-plugin/plugin.json", (d) => [d.version]],
 ];
 
 const manifestVersion = async (path: string): Promise<any> =>
