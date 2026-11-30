@@ -10,7 +10,7 @@
 // there is no publish/CI step — the committed bundle is what runs. Re-run this script after any
 // source change so dist/ stays reproducible from source.
 
-import { rm } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -117,6 +117,36 @@ const ENTRYPOINTS = [
  *  that indirection is also what keeps an install from going stale across plugin upgrades. */
 const OPENCODE_ENTRY = join(HERE, "src", "opencode", "plugin.ts");
 
+/** A forwarding file (plan 4.1): what `dist/<entry>.mjs` becomes once the engine is the Rust binary. Old
+ *  holders still name these paths (rev ≤ 4 shims, Codex daemons holding old hook lines, Cursor/Devin
+ *  installs not re-run, old `nomo-ai`, which runs `node dist/opencode-update.mjs`). Named to run.sh, the
+ *  file is never executed; run directly by node or bun, it hands its argv and stdio to run.sh, which execs
+ *  bin/nomo-<platform>, and exits with its status. No engine code, ever. One template for all 16, so they
+ *  cannot drift. A missing run.sh (a broken install) exits 0 in silence, like every hook. */
+export function forwardingFile(entry: string): string {
+  // NOMO_FORWARDED: run.sh never hands such a call to a JavaScript runtime, which would run this file again.
+  return `// Nomo forwarding file (plan 4.1): the engine is bin/nomo-<platform>; this path stays for older callers.
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+const run = fileURLToPath(new URL("../scripts/run.sh", import.meta.url));
+const r = spawnSync(run, [${JSON.stringify(entry)}, ...process.argv.slice(2)], { stdio: "inherit", env: { ...process.env, NOMO_FORWARDED: "1" } });
+process.exit(r.status ?? 0);
+`;
+}
+
+/** Every engine entry that has a dist/<entry>.mjs today: the forwarding files' names. */
+const ENTRY_NAMES = ENTRYPOINTS.map((f) => f.slice(f.lastIndexOf("/") + 1).replace(/\.ts$/, ""));
+
+/** `bun build.ts --forwarding <dir>`: write the 16 forwarding files into <dir> and nothing else. The M13
+ *  switch-over makes this the default pass for plugin/dist (plan 4.6); until then the behaviour suite uses
+ *  it to give a NOMO_ENGINE=rust plugin copy the tree that will ship. */
+async function writeForwarding(dir: string): Promise<void> {
+  readVersion(); // the same manifest cross-check as a full build
+  await mkdir(dir, { recursive: true });
+  for (const entry of ENTRY_NAMES) await writeFile(join(dir, `${entry}.mjs`), forwardingFile(entry));
+  console.log(`Wrote ${ENTRY_NAMES.length} forwarding files into ${dir}`);
+}
+
 async function main(): Promise<void> {
   // The plugin's version is single-sourced from the Claude plugin manifest; inject it as a build-time
   // define so PLUGIN_VERSION (src/core/shared.ts) resolves to it in the committed dist/*.mjs bundles.
@@ -176,4 +206,11 @@ async function main(): Promise<void> {
   for (const n of names) console.log(`  ${n}`);
 }
 
-await main();
+const forwardingAt = process.argv.indexOf("--forwarding");
+if (forwardingAt !== -1) {
+  const dir = process.argv[forwardingAt + 1];
+  if (!dir) throw new Error("usage: bun build.ts --forwarding <dir>");
+  await writeForwarding(dir);
+} else {
+  await main();
+}

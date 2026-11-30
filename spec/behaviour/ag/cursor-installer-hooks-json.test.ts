@@ -19,7 +19,13 @@ function pluginRoot(sb: Sandbox, name = "plugin"): string {
 const node = (sb: Sandbox) => (existsSync(join(sb.binDir, "node")) ? join(sb.binDir, "node") : join(sb.binDir, "bun"));
 const runInstaller = (sb: Sandbox, root: string, args: string[] = [], env: Record<string, string> = {}) =>
   sb.exec([node(sb), join(root, "scripts", "cursor-install.mjs"), ...args], { env: { CURSOR_CONFIG_DIR: sb.path("~/.cursor"), ...env } });
-const ours = (root: string) => ({ command: `'${root}/scripts/run.sh' '${root}/dist/cursor-status.mjs'`, timeout: 10 });
+/** 2.5.4's entry: still ours, so a re-install replaces it (NOM-245). */
+const oursOld = (root: string) => ({ command: `'${root}/scripts/run.sh' '${root}/dist/cursor-status.mjs'`, timeout: 10 });
+/** Today's entry: the engine binary first (a fork-free platform pick), then 2.5.4's command byte for byte. */
+const ours = (root: string) => ({
+  command: `if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; [ -x '${root}/bin/'"$NOMOB" ] && exec '${root}/bin/'"$NOMOB" cursor-status; '${root}/scripts/run.sh' '${root}/dist/cursor-status.mjs'`,
+  timeout: 10,
+});
 const pretty = (doc: unknown) => `${JSON.stringify(doc, null, 2)}\n`;
 /** The Cursor config dir with a hooks.json holding `doc` (2-space JSON unless a string is given). */
 function cursorDir(sb: Sandbox, doc?: unknown): { dir: string; hooks: string } {
@@ -131,7 +137,7 @@ spec("BS-AG-144", "look-alike entries are not ours; a re-install from a moved ch
     postToolUse: [{ ...elsewhere, matcher: "*" }], // our shape plus a key of its own
     preCompact: [elsewhere], // not an event we register
   };
-  const { hooks } = cursorDir(sb, { version: 1, hooks: { ...lookalikes, sessionEnd: [ours("/old/plugin"), { command: "./theirs.sh" }] } });
+  const { hooks } = cursorDir(sb, { version: 1, hooks: { ...lookalikes, sessionEnd: [ours("/old/plugin"), { command: "./theirs.sh" }], sessionStart: [oursOld("/older/plugin")] } });
 
   await runInstaller(sb, r1);
   let doc = sb.file(hooks).json();
@@ -139,6 +145,7 @@ spec("BS-AG-144", "look-alike entries are not ours; a re-install from a moved ch
   expect(doc.hooks.postToolUse).toEqual([...lookalikes.postToolUse, ours(r1)]);
   expect(doc.hooks.preCompact).toEqual(lookalikes.preCompact);
   expect(doc.hooks.sessionEnd).toEqual([{ command: "./theirs.sh" }, ours(r1)]);
+  expect(doc.hooks.sessionStart).toEqual([ours(r1)]); // 2.5.4's line replaced, not doubled
 
   const r2 = pluginRoot(sb, "plugin-two");
   await runInstaller(sb, r2);

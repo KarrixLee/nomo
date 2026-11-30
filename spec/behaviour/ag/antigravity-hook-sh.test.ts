@@ -2,16 +2,18 @@
 // bundle detached, unless the phone has something for THIS conversation; then it passes the bundle's
 // first line through only when it is exactly that event's shape. The bundle is a stub run.sh here.
 import { expect } from "bun:test";
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
-import { spec, type Sandbox } from "../../harness";
+import { existsSync, mkdirSync } from "node:fs";
+import { basename, join } from "node:path";
+import { rustBinary, spec, type Sandbox } from "../../harness";
 
 const CONV = "c0ffee00-0000-4000-8000-000000000001";
 const INJECT = '{"injectSteps":[{"userMessage":"hi"}]}';
 const CONTINUE = '{"decision":"continue","reason":"x"}';
 const payload = JSON.stringify({ conversationId: CONV, workspacePaths: ["/w/proj"] });
 
-/** A plugin copy whose run.sh is `body` (sh); returns the wrapper path.
+/** A plugin copy whose run.sh is `body` (sh); returns the wrapper path. Under rust the copy has an engine
+ *  binary, which the wrapper starts instead of run.sh (plan 4.1), so the same stub stands in for it too: the
+ *  event is `$2` either way (`run.sh <dist>/antigravity-status.mjs <Event>`, `nomo-… antigravity-status <Event>`).
  *
  *  macOS assesses a freshly written executable on its first exec (0.4-0.9 s measured on a busy Mac, more in
  *  Low Power Mode, against ~20 ms for every exec after it). That is the OS's one-off cost for a new file, not
@@ -22,9 +24,12 @@ async function wrapperWith(sb: Sandbox, body: string): Promise<{ hook: string; s
   const root = sb.pluginCopy();
   const hook = join(root, "scripts/antigravity-hook.sh");
   const runSh = join(root, "scripts/run.sh");
+  const bin = join(root, "bin", basename(rustBinary(root)));
   const setRun = async (b: string) => {
-    sb.write(runSh, `#!/bin/sh\n[ "$2" = __warm ] && exit 0\n${b}\n`, { mode: 0o755 });
-    await sb.exec([runSh, "-", "__warm"]);
+    for (const f of existsSync(bin) ? [runSh, bin] : [runSh]) {
+      sb.write(f, `#!/bin/sh\n[ "$2" = __warm ] && exit 0\n${b}\n`, { mode: 0o755 });
+      await sb.exec([f, "-", "__warm"]);
+    }
   };
   await setRun(body);
   await sb.exec([hook, "__warm"]);

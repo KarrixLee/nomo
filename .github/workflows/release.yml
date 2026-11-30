@@ -1,0 +1,146 @@
+# The release build (plan 4.3-4.5, RELEASE.md "Engine binaries"): builds the three engine files from the
+# release commit, checks them, signs and notarises the macOS file, writes SHA256SUMS and commits all four to
+# the same release/<version> branch with `git add -f` (plugin/bin/ is ignored everywhere else).
+#
+# WHO CAN RUN IT, AND WITH WHAT (the repository is public):
+# - Only by hand (workflow_dispatch), which needs write access to the repository: no push, pull_request or
+#   pull_request_target trigger, so nothing from a fork can start it.
+# - Only on a release/* branch: every job checks the ref, and the signing secrets live in the `release`
+#   environment, whose deployment-branch rule allows release/* only (set in Settings > Environments).
+#   Repository-level secrets are not used.
+# - Third-party actions are pinned by commit. The token is read-only except in the one job that pushes.
+name: release
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  gate:
+    if: ${{ startsWith(github.ref, 'refs/heads/release/') }}
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain
+      - run: cargo install --locked cargo-deny@0.22.2 cargo-audit@0.23.0
+      - run: cargo deny --locked check
+      - run: cargo audit
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  # Static musl files with cargo-zigbuild, each on its own architecture so the result can be run and
+  # checked here. Always through engine/build-release.sh: builder paths remapped, run from engine/
+  # (.cargo/config.toml applies), engine/VERSION stamped from plugin.json, never a dev build.
+  linux:
+    needs: gate
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain && rustup target add ${{ matrix.arch }}-unknown-linux-musl
+      - run: cargo install --locked cargo-zigbuild@0.24.1 && pip3 install --user ziglang==0.17.1
+      - name: build
+        env:
+          NOMO_CARGO_BUILD: zigbuild
+        run: |
+          env -u NOMO_DEV_BUILD engine/build-release.sh --locked --target ${{ matrix.arch }}-unknown-linux-musl
+          mkdir -p out && cp engine/target/${{ matrix.arch }}-unknown-linux-musl/release/nomo out/nomo-linux-${{ matrix.arch }}
+      - name: check
+        run: |
+          f=out/nomo-linux-${{ matrix.arch }}
+          tools/check-release-binary.sh "$f"
+          file "$f" | grep -q 'statically linked'
+          want=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([0-9.]*\)".*/\1/p' plugin/.claude-plugin/plugin.json | head -n 1)
+          test "$("$f" --version)" = "$want"
+          if "$f" --dev-build; then echo "a developer's build" >&2; exit 1; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nomo-linux-${{ matrix.arch }}
+          path: out/nomo-linux-${{ matrix.arch }}
+          if-no-files-found: error
+
+  # Both architectures, lipo, the path check, Developer ID signature with hardened runtime, notarisation:
+  # tools/sign-macos.sh does all of it. The only job that can read the signing secrets.
+  macos:
+    needs: gate
+    # macos-latest: GitHub retired macos-14 runners; the macOS 12 floor comes from engine/.cargo/config.toml.
+    runs-on: macos-latest
+    environment: release
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain
+      - name: build, sign, notarise
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          NOMO_SIGN_IDENTITY: ${{ secrets.NOMO_SIGN_IDENTITY }}
+          NOTARY_KEY_P8_BASE64: ${{ secrets.NOTARY_KEY_P8_BASE64 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          umask 077
+          export MACOS_CERT_P12_PATH="$RUNNER_TEMP/cert.p12" NOTARY_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+          printf '%s' "$MACOS_CERT_P12_BASE64" | base64 --decode >"$MACOS_CERT_P12_PATH"
+          printf '%s' "$NOTARY_KEY_P8_BASE64" | base64 --decode >"$NOTARY_KEY_PATH"
+          trap 'rm -f "$MACOS_CERT_P12_PATH" "$NOTARY_KEY_PATH"' EXIT
+          env -u NOMO_DEV_BUILD tools/sign-macos.sh
+      - name: check
+        run: |
+          f=plugin/bin/nomo-darwin
+          want=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([0-9.]*\)".*/\1/p' plugin/.claude-plugin/plugin.json | head -n 1)
+          test "$("$f" --version)" = "$want"
+          if "$f" --dev-build; then echo "a developer's build" >&2; exit 1; fi
+          test "$(lipo -archs "$f")" = "x86_64 arm64"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nomo-darwin
+          path: plugin/bin/nomo-darwin
+          if-no-files-found: error
+
+  # The one job with a write token: the three files and SHA256SUMS, committed to this release branch.
+  # A push made with GITHUB_TOKEN starts no workflow, so this never re-triggers anything.
+  commit:
+    needs: [linux, macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: artifacts
+      - name: SHA256SUMS and commit
+        run: |
+          mkdir -p plugin/bin
+          for n in nomo-darwin nomo-linux-x86_64 nomo-linux-aarch64; do
+            cp "artifacts/$n/$n" "plugin/bin/$n"
+            chmod 755 "plugin/bin/$n"   # +x only: the macOS signature covers the bytes, not the mode
+          done
+          tools/check-release-binary.sh plugin/bin/nomo-*
+          (cd plugin/bin && sha256sum nomo-darwin nomo-linux-aarch64 nomo-linux-x86_64 >SHA256SUMS && cat SHA256SUMS)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f plugin/bin/nomo-darwin plugin/bin/nomo-linux-x86_64 plugin/bin/nomo-linux-aarch64 plugin/bin/SHA256SUMS
+          git commit -m "release: engine binaries for ${GITHUB_REF_NAME#release/} ($(git rev-parse --short HEAD))"
+          git push origin "HEAD:${GITHUB_REF_NAME}"

@@ -17,6 +17,9 @@ printf '%s\n' "$version" > "$repo/engine/VERSION"
 trap 'rm -f "$repo/engine/VERSION"' EXIT
 profile=release
 [ "${1:-}" = "--debug" ] && profile=debug
+# A developer's build (engine/build.rs): it never rewrites the real hook shim when run by hand from this
+# checkout, unless NOMO_DEV_UPKEEP=1 (the behaviour suite's sandboxes). Release builds never set it.
+export NOMO_DEV_BUILD=1
 if [ "$profile" = release ]; then
   "$repo/engine/build-release.sh"
 else

@@ -105,7 +105,7 @@ fn plain(s: &str) -> HeaderValue {
     HeaderValue::Plain(s.to_owned())
 }
 
-fn auth_headers(auth: Auth<'_>) -> [(&'static str, HeaderValue); 2] {
+pub fn auth_headers(auth: Auth<'_>) -> [(&'static str, HeaderValue); 2] {
     [
         ("x-cc-pairing", plain(auth.pairing_id.as_str())),
         (
