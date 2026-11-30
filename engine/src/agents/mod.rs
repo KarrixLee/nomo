@@ -13,6 +13,7 @@ pub mod devin;
 pub mod locate;
 pub mod owner;
 pub mod producer;
+pub mod tails;
 pub mod title;
 pub mod title_repair;
 
