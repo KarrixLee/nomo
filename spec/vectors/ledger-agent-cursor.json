@@ -1,0 +1,1771 @@
+{
+  "family": "ledger-agent-cursor",
+  "source": "src/core/cursor.ts (cursorEventKind, cursorSessionIds, cursorOwnerPid, planCursor); src/core/adapter.ts (cursorModel)",
+  "note": "cursorOwnerPid input: chain nearest first (command null = unreadable) and realpaths, the injected resolver as an argv0 → realpath map (missing = cannot tell). planCursor `now` is epoch ms; turnStartedAt is seconds. null expected = undefined / no plan.",
+  "rows": [
+    {
+      "name": "cursorEventKind/no hook_event_name: hookEventName spelling",
+      "input": {
+        "conversation_id": "8f2c1d7e-0000-4000-8000-000000000001",
+        "hookEventName": "stop"
+      },
+      "expected": "stop"
+    },
+    {
+      "name": "cursorEventKind/no hook_event_name: prompt → prompt",
+      "input": {
+        "conversation_id": "8f2c1d7e-0000-4000-8000-000000000001",
+        "prompt": "hi"
+      },
+      "expected": "prompt"
+    },
+    {
+      "name": "cursorEventKind/no hook_event_name: reason → end",
+      "input": {
+        "conversation_id": "8f2c1d7e-0000-4000-8000-000000000001",
+        "reason": "window_close"
+      },
+      "expected": "end"
+    },
+    {
+      "name": "cursorEventKind/no hook_event_name: tool_name → tool",
+      "input": {
+        "conversation_id": "8f2c1d7e-0000-4000-8000-000000000001",
+        "tool_name": "Read"
+      },
+      "expected": "tool"
+    },
+    {
+      "name": "cursorEventKind/no hook_event_name: status → stop",
+      "input": {
+        "conversation_id": "8f2c1d7e-0000-4000-8000-000000000001",
+        "status": "aborted"
+      },
+      "expected": "stop"
+    },
+    {
+      "name": "cursorEventKind/no hook_event_name: nothing → none",
+      "input": {
+        "conversation_id": "8f2c1d7e-0000-4000-8000-000000000001"
+      },
+      "expected": null
+    },
+    {
+      "name": "cursorSessionIds/conversation id first, both spellings",
+      "input": {
+        "session_id": "a",
+        "sessionId": "b",
+        "conversation_id": "c",
+        "conversationId": "d"
+      },
+      "expected": [
+        "c",
+        "d",
+        "a",
+        "b"
+      ]
+    },
+    {
+      "name": "cursorSessionIds/camelCase only",
+      "input": {
+        "conversationId": "only"
+      },
+      "expected": [
+        "only"
+      ]
+    },
+    {
+      "name": "cursorSessionIds/de-duplicated",
+      "input": {
+        "session_id": "8f2c1d7e-0000-4000-8000-000000000001",
+        "conversation_id": "8f2c1d7e-0000-4000-8000-000000000001"
+      },
+      "expected": [
+        "8f2c1d7e-0000-4000-8000-000000000001"
+      ]
+    },
+    {
+      "name": "cursorSessionIds/unsafe session_id dropped, safe conversation_id kept",
+      "input": {
+        "session_id": "../../etc/passwd",
+        "conversation_id": "ok-1"
+      },
+      "expected": [
+        "ok-1"
+      ]
+    },
+    {
+      "name": "cursorSessionIds/dot-led and non-string dropped",
+      "input": {
+        "session_id": ".hidden",
+        "conversation_id": 7
+      },
+      "expected": []
+    },
+    {
+      "name": "cursorOwnerPid/CLI: nearest cursor-agent",
+      "input": {
+        "chain": [
+          {
+            "pid": 30,
+            "command": "/bin/sh -c '/x/run.sh'"
+          },
+          {
+            "pid": 20,
+            "command": "cursor-agent"
+          },
+          {
+            "pid": 10,
+            "command": "-zsh"
+          }
+        ],
+        "realpaths": {}
+      },
+      "expected": 20
+    },
+    {
+      "name": "cursorOwnerPid/CLI: bundled node layout",
+      "input": {
+        "chain": [
+          {
+            "pid": 30,
+            "command": "/bin/sh -c '/x/run.sh'"
+          },
+          {
+            "pid": 21,
+            "command": "/Users/x/.local/share/cursor-agent/versions/2026.08.11/node /Users/x/.local/share/cursor-agent/versions/2026.08.11/index.js"
+          }
+        ],
+        "realpaths": {}
+      },
+      "expected": 21
+    },
+    {
+      "name": "cursorOwnerPid/desktop: outermost app, not the helper",
+      "input": {
+        "chain": [
+          {
+            "pid": 30,
+            "command": "/bin/sh -c '/x/run.sh'"
+          },
+          {
+            "pid": 40,
+            "command": "/Applications/Cursor.app/Contents/Frameworks/Cursor Helper (Plugin).app/Contents/MacOS/Cursor Helper (Plugin) --type=utility"
+          },
+          {
+            "pid": 41,
+            "command": "/Applications/Cursor.app/Contents/MacOS/Cursor"
+          }
+        ],
+        "realpaths": {}
+      },
+      "expected": 41
+    },
+    {
+      "name": "cursorOwnerPid/desktop: two app processes → the outermost",
+      "input": {
+        "chain": [
+          {
+            "pid": 30,
+            "command": "/bin/sh -c '/x/run.sh'"
+          },
+          {
+            "pid": 41,
+            "command": "/Applications/Cursor.app/Contents/MacOS/Cursor"
+          },
+          {
+            "pid": 42,
+            "command": "/Applications/Cursor.app/Contents/MacOS/Cursor"
+          }
+        ],
+        "realpaths": {}
+      },
+      "expected": 42
+    },
+    {
+      "name": "cursorOwnerPid/CLI inside Cursor's terminal → the CLI",
+      "input": {
+        "chain": [
+          {
+            "pid": 30,
+            "command": "/bin/sh -c '/x/run.sh'"
+          },
+          {
+            "pid": 20,
+            "command": "cursor-agent"
+          },
+          {
+            "pid": 41,
+            "command": "/Applications/Cursor.app/Contents/MacOS/Cursor"
+          }
+        ],
+        "realpaths": {}
+      },
+      "expected": 20
+    },
+    {
+      "name": "cursorOwnerPid/argument only, not an owner: vim /Users/k/dev/cursor",
+      "input": {
+        "chain": [
+          {
+            "pid": 30,
+            "command": "/bin/sh -c '/x/run.sh'"
+          },
+          {
+            "pid": 50,
+            "command": "vim /Users/k/dev/cursor"
+          }
+        ],
+        "realpaths": {}
+      },
+      "expected": null
+    },
+    {
+      "name": "cursorOwnerPid/argument only, not an owner: node /Users/k/cursor --x",
+      "input": {
+        "chain": [
+          {
+            "pid": 30,
+            "command": "/bin/sh -c '/x/run.sh'"
+          },
+          {
+            "pid": 50,
+            "command": "node /Users/k/cursor --x"
+          }
+        ],
+        "realpaths": {}
+      },
+      "expected": null
+    },
+    {
+      "name": "cursorOwnerPid/argument only, not an owner: tail -f /var/log/cursor-agent",
+      "input": {
+        "chain": [
+          {
+            "pid": 30,
+            "command": "/bin/sh -c '/x/run.sh'"
+          },
+          {
+            "pid": 50,
+            "command": "tail -f /var/log/cursor-agent"
+          }
+        ],
+        "realpaths": {}
+      },
+      "expected": null
+    },
+    {
+      "name": "cursorOwnerPid/argument only, not an owner: /usr/bin/vim /Applications/Cursor.app/Contents/MacOS/Cursor",
+      "input": {
+        "chain": [
+          {
+            "pid": 30,
+            "command": "/bin/sh -c '/x/run.sh'"
+          },
+          {
+            "pid": 50,
+            "command": "/usr/bin/vim /Applications/Cursor.app/Contents/MacOS/Cursor"
+          }
+        ],
+        "realpaths": {}
+      },
+      "expected": null
+    },
+    {
+      "name": "cursorOwnerPid/argument only, not an owner: node /Users/k/.local/share/cursor-agent/versions/1.2.3/index.js",
+      "input": {
+        "chain": [
+          {
+            "pid": 30,
+            "command": "/bin/sh -c '/x/run.sh'"
+          },
+          {
+            "pid": 50,
+            "command": "node /Users/k/.local/share/cursor-agent/versions/1.2.3/index.js"
+          }
+        ],
+        "realpaths": {}
+      },
+      "expected": null
+    },
+    {
+      "name": "cursorOwnerPid/argument only, not an owner: /bin/zsh -c cursor-agent",
+      "input": {
+        "chain": [
+          {
+            "pid": 30,
+            "command": "/bin/sh -c '/x/run.sh'"
+          },
+          {
+            "pid": 50,
+            "command": "/bin/zsh -c cursor-agent"
+          }
+        ],
+        "realpaths": {}
+      },
+      "expected": null
+    },
+    {
+      "name": "cursorOwnerPid/app under a path with a space, with args",
+      "input": {
+        "chain": [
+          {
+            "pid": 30,
+            "command": "/bin/sh -c '/x/run.sh'"
+          },
+          {
+            "pid": 51,
+            "command": "/Users/John Doe/Applications/Cursor.app/Contents/MacOS/Cursor --no-sandbox"
+          }
+        ],
+        "realpaths": {}
+      },
+      "expected": 51
+    },
+    {
+      "name": "cursorOwnerPid/cursor-agent with args",
+      "input": {
+        "chain": [
+          {
+            "pid": 30,
+            "command": "/bin/sh -c '/x/run.sh'"
+          },
+          {
+            "pid": 52,
+            "command": "/usr/local/bin/cursor-agent --resume abc"
+          }
+        ],
+        "realpaths": {}
+      },
+      "expected": 52
+    },
+    {
+      "name": "cursorOwnerPid/linux /opt/cursor/cursor",
+      "input": {
+        "chain": [
+          {
+            "pid": 30,
+            "command": "/bin/sh -c '/x/run.sh'"
+          },
+          {
+            "pid": 53,
+            "command": "/opt/cursor/cursor --type=x"
+          }
+        ],
+        "realpaths": {}
+      },
+      "expected": 53
+    },
+    {
+      "name": "cursorOwnerPid/agent unresolved → none",
+      "input": {
+        "chain": [
+          {
+            "pid": 30,
+            "command": "/bin/sh -c '/x/run.sh'"
+          },
+          {
+            "pid": 60,
+            "command": "/Users/x/.local/bin/agent chat"
+          }
+        ],
+        "realpaths": {}
+      },
+      "expected": null
+    },
+    {
+      "name": "cursorOwnerPid/agent resolving under cursor-agent → CLI",
+      "input": {
+        "chain": [
+          {
+            "pid": 30,
+            "command": "/bin/sh -c '/x/run.sh'"
+          },
+          {
+            "pid": 60,
+            "command": "/Users/x/.local/bin/agent chat"
+          }
+        ],
+        "realpaths": {
+          "/Users/x/.local/bin/agent": "/Users/x/.local/share/cursor-agent/versions/1.2.3/cursor-agent"
+        }
+      },
+      "expected": 60
+    },
+    {
+      "name": "cursorOwnerPid/agent resolving elsewhere → none",
+      "input": {
+        "chain": [
+          {
+            "pid": 30,
+            "command": "/bin/sh -c '/x/run.sh'"
+          },
+          {
+            "pid": 60,
+            "command": "/Users/x/.local/bin/agent chat"
+          }
+        ],
+        "realpaths": {
+          "/Users/x/.local/bin/agent": "/opt/some-other/agent"
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "cursorOwnerPid/vim agent never",
+      "input": {
+        "chain": [
+          {
+            "pid": 30,
+            "command": "/bin/sh -c '/x/run.sh'"
+          },
+          {
+            "pid": 61,
+            "command": "vim agent"
+          }
+        ],
+        "realpaths": {
+          "vim": "/x/cursor-agent/agent",
+          "agent": "/x/cursor-agent/agent"
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "cursorOwnerPid/no Cursor process → none",
+      "input": {
+        "chain": [
+          {
+            "pid": 30,
+            "command": "/bin/sh -c '/x/run.sh'"
+          },
+          {
+            "pid": 10,
+            "command": "-zsh"
+          },
+          {
+            "pid": 9,
+            "command": null
+          }
+        ],
+        "realpaths": {}
+      },
+      "expected": null
+    },
+    {
+      "name": "cursorOwnerPid/empty chain → none",
+      "input": {
+        "chain": [],
+        "realpaths": {}
+      },
+      "expected": null
+    },
+    {
+      "name": "planCursor/no record: prompt starts",
+      "input": {
+        "kind": "prompt",
+        "input": {
+          "conversation_id": "8f2c1d7e-0000-4000-8000-000000000001",
+          "generation_id": "gen-0001",
+          "model": "cursor-grok-4.6-high-fast",
+          "hook_event_name": "beforeSubmitPrompt",
+          "cursor_version": "2026.08.11-e8db854",
+          "workspace_roots": [
+            "/tmp/nomo-cursor-fixture/api"
+          ],
+          "user_email": "someone@example.com",
+          "transcript_path": null,
+          "prompt": "Fix the flaky retry test",
+          "attachments": []
+        },
+        "record": null,
+        "now": 1800000000000
+      },
+      "expected": {
+        "op": "start",
+        "prio": 0,
+        "status": "working",
+        "turnStartedAt": 1800000000,
+        "generation": "gen-0001"
+      }
+    },
+    {
+      "name": "planCursor/no record: start → nothing",
+      "input": {
+        "kind": "start",
+        "input": {
+          "conversation_id": "8f2c1d7e-0000-4000-8000-000000000001",
+          "generation_id": "gen-0001",
+          "model": "cursor-grok-4.6-high-fast",
+          "hook_event_name": "postToolUse",
+          "cursor_version": "2026.08.11-e8db854",
+          "workspace_roots": [
+            "/tmp/nomo-cursor-fixture/api"
+          ],
+          "user_email": "someone@example.com",
+          "transcript_path": null,
+          "tool_name": "Shell",
+          "tool_input": {
+            "command": "bun test"
+          },
+          "tool_output": "{}",
+          "tool_use_id": "t1",
+          "cwd": "/tmp/nomo-cursor-fixture/api",
+          "duration": 12
+        },
+        "record": null,
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "planCursor/no record: tool → nothing",
+      "input": {
+        "kind": "tool",
+        "input": {
+          "conversation_id": "8f2c1d7e-0000-4000-8000-000000000001",
+          "generation_id": "gen-0001",
+          "model": "cursor-grok-4.6-high-fast",
+          "hook_event_name": "postToolUse",
+          "cursor_version": "2026.08.11-e8db854",
+          "workspace_roots": [
+            "/tmp/nomo-cursor-fixture/api"
+          ],
+          "user_email": "someone@example.com",
+          "transcript_path": null,
+          "tool_name": "Shell",
+          "tool_input": {
+            "command": "bun test"
+          },
+          "tool_output": "{}",
+          "tool_use_id": "t1",
+          "cwd": "/tmp/nomo-cursor-fixture/api",
+          "duration": 12
+        },
+        "record": null,
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "planCursor/no record: stop → nothing",
+      "input": {
+        "kind": "stop",
+        "input": {
+          "conversation_id": "8f2c1d7e-0000-4000-8000-000000000001",
+          "generation_id": "gen-0001",
+          "model": "cursor-grok-4.6-high-fast",
+          "hook_event_name": "postToolUse",
+          "cursor_version": "2026.08.11-e8db854",
+          "workspace_roots": [
+            "/tmp/nomo-cursor-fixture/api"
+          ],
+          "user_email": "someone@example.com",
+          "transcript_path": null,
+          "tool_name": "Shell",
+          "tool_input": {
+            "command": "bun test"
+          },
+          "tool_output": "{}",
+          "tool_use_id": "t1",
+          "cwd": "/tmp/nomo-cursor-fixture/api",
+          "duration": 12
+        },
+        "record": null,
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "planCursor/no record: end → nothing",
+      "input": {
+        "kind": "end",
+        "input": {
+          "conversation_id": "8f2c1d7e-0000-4000-8000-000000000001",
+          "generation_id": "gen-0001",
+          "model": "cursor-grok-4.6-high-fast",
+          "hook_event_name": "postToolUse",
+          "cursor_version": "2026.08.11-e8db854",
+          "workspace_roots": [
+            "/tmp/nomo-cursor-fixture/api"
+          ],
+          "user_email": "someone@example.com",
+          "transcript_path": null,
+          "tool_name": "Shell",
+          "tool_input": {
+            "command": "bun test"
+          },
+          "tool_output": "{}",
+          "tool_use_id": "t1",
+          "cwd": "/tmp/nomo-cursor-fixture/api",
+          "duration": 12
+        },
+        "record": null,
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "planCursor/prompt on a done row → working, fresh anchor",
+      "input": {
+        "kind": "prompt",
+        "input": {
+          "generation_id": "gen-0002"
+        },
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999940000,
+          "transcript": "",
+          "lastEvent": "done",
+          "sentDone": true,
+          "op": "done",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0001"
+        },
+        "now": 1800000000000
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working",
+        "turnStartedAt": 1800000000,
+        "generation": "gen-0002"
+      }
+    },
+    {
+      "name": "planCursor/tool inside keep-alive → nothing",
+      "input": {
+        "kind": "tool",
+        "input": {
+          "conversation_id": "8f2c1d7e-0000-4000-8000-000000000001",
+          "generation_id": "gen-0001",
+          "model": "cursor-grok-4.6-high-fast",
+          "hook_event_name": "postToolUse",
+          "cursor_version": "2026.08.11-e8db854",
+          "workspace_roots": [
+            "/tmp/nomo-cursor-fixture/api"
+          ],
+          "user_email": "someone@example.com",
+          "transcript_path": null,
+          "tool_name": "Shell",
+          "tool_input": {
+            "command": "bun test"
+          },
+          "tool_output": "{}",
+          "tool_use_id": "t1",
+          "cwd": "/tmp/nomo-cursor-fixture/api",
+          "duration": 12
+        },
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999999000,
+          "transcript": "",
+          "lastEvent": "working",
+          "sentDone": false,
+          "op": "update",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0001"
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "planCursor/tool at keep-alive edge → update, cached anchor",
+      "input": {
+        "kind": "tool",
+        "input": {
+          "conversation_id": "8f2c1d7e-0000-4000-8000-000000000001",
+          "generation_id": "gen-0001",
+          "model": "cursor-grok-4.6-high-fast",
+          "hook_event_name": "postToolUse",
+          "cursor_version": "2026.08.11-e8db854",
+          "workspace_roots": [
+            "/tmp/nomo-cursor-fixture/api"
+          ],
+          "user_email": "someone@example.com",
+          "transcript_path": null,
+          "tool_name": "Shell",
+          "tool_input": {
+            "command": "bun test"
+          },
+          "tool_output": "{}",
+          "tool_use_id": "t1",
+          "cwd": "/tmp/nomo-cursor-fixture/api",
+          "duration": 12
+        },
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999985000,
+          "transcript": "",
+          "lastEvent": "working",
+          "sentDone": false,
+          "op": "update",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0001"
+        },
+        "now": 1800000000000
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working",
+        "turnStartedAt": 111,
+        "generation": "gen-0001"
+      }
+    },
+    {
+      "name": "planCursor/stopped row: tool of the stopped gen → nothing",
+      "input": {
+        "kind": "tool",
+        "input": {
+          "generation_id": "gen-0001"
+        },
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999940000,
+          "transcript": "",
+          "lastEvent": "done",
+          "sentDone": true,
+          "op": "done",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0001",
+          "stoppedGeneration": "gen-0001"
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "planCursor/stopped row: tool with no gen → nothing",
+      "input": {
+        "kind": "tool",
+        "input": {},
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999940000,
+          "transcript": "",
+          "lastEvent": "done",
+          "sentDone": true,
+          "op": "done",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0001",
+          "stoppedGeneration": "gen-0001"
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "planCursor/stopped row: tool of a foreign gen → nothing",
+      "input": {
+        "kind": "tool",
+        "input": {
+          "generation_id": "gen-0002"
+        },
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999940000,
+          "transcript": "",
+          "lastEvent": "done",
+          "sentDone": true,
+          "op": "done",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0001",
+          "stoppedGeneration": "gen-0001"
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "planCursor/bare-stopped row: tool of a foreign gen → nothing",
+      "input": {
+        "kind": "tool",
+        "input": {
+          "generation_id": "gen-0002"
+        },
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999940000,
+          "transcript": "",
+          "lastEvent": "done",
+          "sentDone": true,
+          "op": "done",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0001",
+          "stoppedGeneration": ""
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "planCursor/stopped row: prompt → working",
+      "input": {
+        "kind": "prompt",
+        "input": {
+          "generation_id": "gen-0002"
+        },
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999940000,
+          "transcript": "",
+          "lastEvent": "done",
+          "sentDone": true,
+          "op": "done",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0001",
+          "stoppedGeneration": "gen-0001"
+        },
+        "now": 1800000000000
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working",
+        "turnStartedAt": 1800000000,
+        "generation": "gen-0002"
+      }
+    },
+    {
+      "name": "planCursor/reaped row: tool of the turn → re-arm",
+      "input": {
+        "kind": "tool",
+        "input": {
+          "generation_id": "gen-0001"
+        },
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999940000,
+          "transcript": "",
+          "lastEvent": "done",
+          "sentDone": true,
+          "op": "done",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0001"
+        },
+        "now": 1800000000000
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working",
+        "turnStartedAt": 111,
+        "generation": "gen-0001"
+      }
+    },
+    {
+      "name": "planCursor/reaped row: tool with no gen → re-arm",
+      "input": {
+        "kind": "tool",
+        "input": {},
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999940000,
+          "transcript": "",
+          "lastEvent": "done",
+          "sentDone": true,
+          "op": "done",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0001"
+        },
+        "now": 1800000000000
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working",
+        "turnStartedAt": 111,
+        "generation": "gen-0001"
+      }
+    },
+    {
+      "name": "planCursor/reaped row: tool of a foreign gen → nothing",
+      "input": {
+        "kind": "tool",
+        "input": {
+          "generation_id": "gen-0002"
+        },
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999940000,
+          "transcript": "",
+          "lastEvent": "done",
+          "sentDone": true,
+          "op": "done",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0001"
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "planCursor/reaped row: its own stop → done with stoppedGeneration",
+      "input": {
+        "kind": "stop",
+        "input": {
+          "generation_id": "gen-0001"
+        },
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999940000,
+          "transcript": "",
+          "lastEvent": "done",
+          "sentDone": true,
+          "op": "done",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0001"
+        },
+        "now": 1800000000000
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done",
+        "turnStartedAt": 111,
+        "generation": "gen-0001",
+        "stoppedGeneration": "gen-0001"
+      }
+    },
+    {
+      "name": "planCursor/keep-alive keeps the prompt's generation",
+      "input": {
+        "kind": "tool",
+        "input": {
+          "generation_id": "gen-0002"
+        },
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999985000,
+          "transcript": "",
+          "lastEvent": "working",
+          "sentDone": false,
+          "op": "update",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0001"
+        },
+        "now": 1800000000000
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working",
+        "turnStartedAt": 111,
+        "generation": "gen-0001"
+      }
+    },
+    {
+      "name": "planCursor/stale stop for previous gen → nothing",
+      "input": {
+        "kind": "stop",
+        "input": {
+          "generation_id": "gen-0001",
+          "status": "completed"
+        },
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999940000,
+          "transcript": "",
+          "lastEvent": "working",
+          "sentDone": false,
+          "op": "update",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0002"
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "planCursor/own stop → done",
+      "input": {
+        "kind": "stop",
+        "input": {
+          "generation_id": "gen-0002"
+        },
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999940000,
+          "transcript": "",
+          "lastEvent": "working",
+          "sentDone": false,
+          "op": "update",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0002"
+        },
+        "now": 1800000000000
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done",
+        "turnStartedAt": 111,
+        "generation": "gen-0002",
+        "stoppedGeneration": "gen-0002"
+      }
+    },
+    {
+      "name": "planCursor/bare stop → done",
+      "input": {
+        "kind": "stop",
+        "input": {
+          "status": "completed"
+        },
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999940000,
+          "transcript": "",
+          "lastEvent": "working",
+          "sentDone": false,
+          "op": "update",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0002"
+        },
+        "now": 1800000000000
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done",
+        "turnStartedAt": 111,
+        "generation": "gen-0002",
+        "stoppedGeneration": "gen-0002"
+      }
+    },
+    {
+      "name": "planCursor/no-turnId row: gen stop is never foreign",
+      "input": {
+        "kind": "stop",
+        "input": {
+          "generation_id": "gen-0001"
+        },
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999940000,
+          "transcript": "",
+          "lastEvent": "working",
+          "sentDone": false,
+          "op": "update",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111
+        },
+        "now": 1800000000000
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done",
+        "turnStartedAt": 111,
+        "stoppedGeneration": "gen-0001"
+      }
+    },
+    {
+      "name": "planCursor/no-turnId row: bare stop → stoppedGeneration empty",
+      "input": {
+        "kind": "stop",
+        "input": {},
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999940000,
+          "transcript": "",
+          "lastEvent": "working",
+          "sentDone": false,
+          "op": "update",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111
+        },
+        "now": 1800000000000
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done",
+        "turnStartedAt": 111,
+        "stoppedGeneration": ""
+      }
+    },
+    {
+      "name": "planCursor/stop status completed → done prio 0",
+      "input": {
+        "kind": "stop",
+        "input": {
+          "generation_id": "gen-0001",
+          "status": "completed"
+        },
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999940000,
+          "transcript": "",
+          "lastEvent": "working",
+          "sentDone": false,
+          "op": "update",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0001"
+        },
+        "now": 1800000000000
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done",
+        "turnStartedAt": 111,
+        "generation": "gen-0001",
+        "stoppedGeneration": "gen-0001"
+      }
+    },
+    {
+      "name": "planCursor/stop status aborted → done prio 0",
+      "input": {
+        "kind": "stop",
+        "input": {
+          "generation_id": "gen-0001",
+          "status": "aborted"
+        },
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999940000,
+          "transcript": "",
+          "lastEvent": "working",
+          "sentDone": false,
+          "op": "update",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0001"
+        },
+        "now": 1800000000000
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done",
+        "turnStartedAt": 111,
+        "generation": "gen-0001",
+        "stoppedGeneration": "gen-0001"
+      }
+    },
+    {
+      "name": "planCursor/stop status error → done prio 0",
+      "input": {
+        "kind": "stop",
+        "input": {
+          "generation_id": "gen-0001",
+          "status": "error"
+        },
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999940000,
+          "transcript": "",
+          "lastEvent": "working",
+          "sentDone": false,
+          "op": "update",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0001"
+        },
+        "now": 1800000000000
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done",
+        "turnStartedAt": 111,
+        "generation": "gen-0001",
+        "stoppedGeneration": "gen-0001"
+      }
+    },
+    {
+      "name": "planCursor/duplicate stop → nothing",
+      "input": {
+        "kind": "stop",
+        "input": {
+          "generation_id": "gen-0001"
+        },
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999940000,
+          "transcript": "",
+          "lastEvent": "done",
+          "sentDone": true,
+          "op": "done",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0001",
+          "stoppedGeneration": "gen-0001"
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "planCursor/duplicate stop still owed (donePending) → done",
+      "input": {
+        "kind": "stop",
+        "input": {
+          "generation_id": "gen-0001"
+        },
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999940000,
+          "transcript": "",
+          "lastEvent": "done",
+          "sentDone": true,
+          "op": "done",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0001",
+          "stoppedGeneration": "gen-0001",
+          "donePending": true
+        },
+        "now": 1800000000000
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done",
+        "turnStartedAt": 111,
+        "generation": "gen-0001",
+        "stoppedGeneration": "gen-0001"
+      }
+    },
+    {
+      "name": "planCursor/end → end",
+      "input": {
+        "kind": "end",
+        "input": {
+          "conversation_id": "8f2c1d7e-0000-4000-8000-000000000001",
+          "generation_id": "gen-0001",
+          "model": "cursor-grok-4.6-high-fast",
+          "hook_event_name": "sessionEnd",
+          "cursor_version": "2026.08.11-e8db854",
+          "workspace_roots": [
+            "/tmp/nomo-cursor-fixture/api"
+          ],
+          "user_email": "someone@example.com",
+          "transcript_path": null,
+          "session_id": "8f2c1d7e-0000-4000-8000-000000000001",
+          "reason": "user_close"
+        },
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999940000,
+          "transcript": "",
+          "lastEvent": "working",
+          "sentDone": false,
+          "op": "update",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0001"
+        },
+        "now": 1800000000000
+      },
+      "expected": {
+        "op": "end",
+        "prio": 0,
+        "status": "done",
+        "turnStartedAt": 111,
+        "generation": "gen-0001"
+      }
+    },
+    {
+      "name": "planCursor/start on a row → nothing",
+      "input": {
+        "kind": "start",
+        "input": {
+          "conversation_id": "8f2c1d7e-0000-4000-8000-000000000001",
+          "generation_id": "gen-0001",
+          "model": "cursor-grok-4.6-high-fast",
+          "hook_event_name": "sessionStart",
+          "cursor_version": "2026.08.11-e8db854",
+          "workspace_roots": [
+            "/tmp/nomo-cursor-fixture/api"
+          ],
+          "user_email": "someone@example.com",
+          "transcript_path": null,
+          "session_id": "8f2c1d7e-0000-4000-8000-000000000001"
+        },
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999940000,
+          "transcript": "",
+          "lastEvent": "working",
+          "sentDone": false,
+          "op": "update",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0001"
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "planCursor/never attention: start on null",
+      "input": {
+        "kind": "start",
+        "input": {
+          "generation_id": "gen-0002"
+        },
+        "record": null,
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "planCursor/never attention: start on working",
+      "input": {
+        "kind": "start",
+        "input": {
+          "generation_id": "gen-0002"
+        },
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999940000,
+          "transcript": "",
+          "lastEvent": "working",
+          "sentDone": false,
+          "op": "update",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0001"
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "planCursor/never attention: start on done",
+      "input": {
+        "kind": "start",
+        "input": {
+          "generation_id": "gen-0002"
+        },
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999940000,
+          "transcript": "",
+          "lastEvent": "done",
+          "sentDone": true,
+          "op": "done",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0001"
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "planCursor/never attention: prompt on null",
+      "input": {
+        "kind": "prompt",
+        "input": {
+          "generation_id": "gen-0002"
+        },
+        "record": null,
+        "now": 1800000000000
+      },
+      "expected": {
+        "op": "start",
+        "prio": 0,
+        "status": "working",
+        "turnStartedAt": 1800000000,
+        "generation": "gen-0002"
+      }
+    },
+    {
+      "name": "planCursor/never attention: prompt on working",
+      "input": {
+        "kind": "prompt",
+        "input": {
+          "generation_id": "gen-0002"
+        },
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999940000,
+          "transcript": "",
+          "lastEvent": "working",
+          "sentDone": false,
+          "op": "update",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0001"
+        },
+        "now": 1800000000000
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working",
+        "turnStartedAt": 1800000000,
+        "generation": "gen-0002"
+      }
+    },
+    {
+      "name": "planCursor/never attention: prompt on done",
+      "input": {
+        "kind": "prompt",
+        "input": {
+          "generation_id": "gen-0002"
+        },
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999940000,
+          "transcript": "",
+          "lastEvent": "done",
+          "sentDone": true,
+          "op": "done",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0001"
+        },
+        "now": 1800000000000
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working",
+        "turnStartedAt": 1800000000,
+        "generation": "gen-0002"
+      }
+    },
+    {
+      "name": "planCursor/never attention: tool on null",
+      "input": {
+        "kind": "tool",
+        "input": {
+          "generation_id": "gen-0002"
+        },
+        "record": null,
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "planCursor/never attention: tool on working",
+      "input": {
+        "kind": "tool",
+        "input": {
+          "generation_id": "gen-0002"
+        },
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999940000,
+          "transcript": "",
+          "lastEvent": "working",
+          "sentDone": false,
+          "op": "update",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0001"
+        },
+        "now": 1800000000000
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working",
+        "turnStartedAt": 111,
+        "generation": "gen-0001"
+      }
+    },
+    {
+      "name": "planCursor/never attention: tool on done",
+      "input": {
+        "kind": "tool",
+        "input": {
+          "generation_id": "gen-0002"
+        },
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999940000,
+          "transcript": "",
+          "lastEvent": "done",
+          "sentDone": true,
+          "op": "done",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0001"
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "planCursor/never attention: stop on null",
+      "input": {
+        "kind": "stop",
+        "input": {
+          "generation_id": "gen-0002"
+        },
+        "record": null,
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "planCursor/never attention: stop on working",
+      "input": {
+        "kind": "stop",
+        "input": {
+          "generation_id": "gen-0002"
+        },
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999940000,
+          "transcript": "",
+          "lastEvent": "working",
+          "sentDone": false,
+          "op": "update",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0001"
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "planCursor/never attention: stop on done",
+      "input": {
+        "kind": "stop",
+        "input": {
+          "generation_id": "gen-0002"
+        },
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999940000,
+          "transcript": "",
+          "lastEvent": "done",
+          "sentDone": true,
+          "op": "done",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0001"
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "planCursor/never attention: end on null",
+      "input": {
+        "kind": "end",
+        "input": {
+          "generation_id": "gen-0002"
+        },
+        "record": null,
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "planCursor/never attention: end on working",
+      "input": {
+        "kind": "end",
+        "input": {
+          "generation_id": "gen-0002"
+        },
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999940000,
+          "transcript": "",
+          "lastEvent": "working",
+          "sentDone": false,
+          "op": "update",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0001"
+        },
+        "now": 1800000000000
+      },
+      "expected": {
+        "op": "end",
+        "prio": 0,
+        "status": "done",
+        "turnStartedAt": 111,
+        "generation": "gen-0001"
+      }
+    },
+    {
+      "name": "planCursor/never attention: end on done",
+      "input": {
+        "kind": "end",
+        "input": {
+          "generation_id": "gen-0002"
+        },
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "api",
+          "ts": 1799999940000,
+          "transcript": "",
+          "lastEvent": "done",
+          "sentDone": true,
+          "op": "done",
+          "prio": 0,
+          "agent": "cursor",
+          "turnStartedAt": 111,
+          "turnId": "gen-0001"
+        },
+        "now": 1800000000000
+      },
+      "expected": {
+        "op": "end",
+        "prio": 0,
+        "status": "done",
+        "turnStartedAt": 111,
+        "generation": "gen-0001"
+      }
+    },
+    {
+      "name": "cursorModel/model over model_id",
+      "input": {
+        "model": "a",
+        "model_id": "b"
+      },
+      "expected": "a"
+    },
+    {
+      "name": "cursorModel/model_id alone",
+      "input": {
+        "model_id": "b"
+      },
+      "expected": "b"
+    },
+    {
+      "name": "cursorModel/blank model → none",
+      "input": {
+        "model": ""
+      },
+      "expected": null
+    },
+    {
+      "name": "cursorModel/capped at 80",
+      "input": {
+        "model": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm"
+      },
+      "expected": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm"
+    }
+  ]
+}

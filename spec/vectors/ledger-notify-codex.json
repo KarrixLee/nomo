@@ -1,0 +1,73 @@
+{
+  "family": "ledger-notify-codex",
+  "source": "src/entries/codex-notify.ts (notifyFallbackTitle)",
+  "note": "input is the notify payload's input-messages value (null = undefined / not an array). null expected = undefined.",
+  "rows": [
+    {
+      "name": "notifyFallbackTitle/markdown cleaned",
+      "input": [
+        "**refactor** the parser"
+      ],
+      "expected": "refactor the parser"
+    },
+    {
+      "name": "notifyFallbackTitle/whitespace collapsed",
+      "input": [
+        "  fix\n\tthe   bug  "
+      ],
+      "expected": "fix the bug"
+    },
+    {
+      "name": "notifyFallbackTitle/skips <…> and [@…",
+      "input": [
+        "<local-command>",
+        "[@nomo-cc](x) pair",
+        "real ask"
+      ],
+      "expected": "real ask"
+    },
+    {
+      "name": "notifyFallbackTitle/skips [$…",
+      "input": [
+        "[$skill](x) run",
+        "second"
+      ],
+      "expected": "second"
+    },
+    {
+      "name": "notifyFallbackTitle/skips blank and non-string",
+      "input": [
+        "   ",
+        7,
+        "third"
+      ],
+      "expected": "third"
+    },
+    {
+      "name": "notifyFallbackTitle/empty array → none",
+      "input": [],
+      "expected": null
+    },
+    {
+      "name": "notifyFallbackTitle/only command-UI → none",
+      "input": [
+        "<cmd>"
+      ],
+      "expected": null
+    },
+    {
+      "name": "notifyFallbackTitle/not an array → none",
+      "input": null,
+      "expected": null
+    },
+    {
+      "name": "notifyFallbackTitle/objects only → none",
+      "input": [
+        {
+          "role": "user"
+        }
+      ],
+      "expected": null
+    }
+  ]
+}

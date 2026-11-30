@@ -1,0 +1,238 @@
+{
+  "family": "ledger-decision-local-answer",
+  "source": "src/core/permission.ts localAnswerProbe (+ src/core/adapter.ts claudeTailPendingApproval on each tail)",
+  "note": "Input: the probe's (agent, toolName, transcriptPath) and one transcript read per call (string tail, or {throws}). Expected: each call's result and every readTail(path, maxBytes) request.",
+  "rows": [
+    {
+      "name": "localAnswerProbe pending then answered flips true",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "transcriptPath": "/tmp/t.jsonl",
+        "reads": [
+          "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"AskUserQuestion\"}]}}",
+          "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"AskUserQuestion\"}]}}\n{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_1\"}]}}"
+        ]
+      },
+      "expected": {
+        "results": [
+          false,
+          true
+        ],
+        "readCalls": [
+          {
+            "path": "/tmp/t.jsonl",
+            "maxBytes": 64000
+          },
+          {
+            "path": "/tmp/t.jsonl",
+            "maxBytes": 64000
+          }
+        ]
+      }
+    },
+    {
+      "name": "localAnswerProbe a first read already not pending never releases",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "transcriptPath": "/tmp/t.jsonl",
+        "reads": [
+          "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"AskUserQuestion\"}]}}\n{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_1\"}]}}",
+          "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"AskUserQuestion\"}]}}\n{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_1\"}]}}"
+        ]
+      },
+      "expected": {
+        "results": [
+          false,
+          false
+        ],
+        "readCalls": [
+          {
+            "path": "/tmp/t.jsonl",
+            "maxBytes": 64000
+          },
+          {
+            "path": "/tmp/t.jsonl",
+            "maxBytes": 64000
+          }
+        ]
+      }
+    },
+    {
+      "name": "localAnswerProbe unreadable transcript",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "transcriptPath": "/tmp/t.jsonl",
+        "reads": [
+          {
+            "throws": "ENOENT"
+          }
+        ]
+      },
+      "expected": {
+        "results": [
+          false
+        ],
+        "readCalls": [
+          {
+            "path": "/tmp/t.jsonl",
+            "maxBytes": 64000
+          }
+        ]
+      }
+    },
+    {
+      "name": "localAnswerProbe throw after a pending read stays false",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "transcriptPath": "/tmp/t.jsonl",
+        "reads": [
+          "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"AskUserQuestion\"}]}}",
+          {
+            "throws": "ENOENT"
+          }
+        ]
+      },
+      "expected": {
+        "results": [
+          false,
+          false
+        ],
+        "readCalls": [
+          {
+            "path": "/tmp/t.jsonl",
+            "maxBytes": 64000
+          },
+          {
+            "path": "/tmp/t.jsonl",
+            "maxBytes": 64000
+          }
+        ]
+      }
+    },
+    {
+      "name": "localAnswerProbe a throw between pending and answered does not reset the latch",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "transcriptPath": "/tmp/t.jsonl",
+        "reads": [
+          "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"AskUserQuestion\"}]}}",
+          {
+            "throws": "ENOENT"
+          },
+          "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"AskUserQuestion\"}]}}\n{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_1\"}]}}"
+        ]
+      },
+      "expected": {
+        "results": [
+          false,
+          false,
+          true
+        ],
+        "readCalls": [
+          {
+            "path": "/tmp/t.jsonl",
+            "maxBytes": 64000
+          },
+          {
+            "path": "/tmp/t.jsonl",
+            "maxBytes": 64000
+          },
+          {
+            "path": "/tmp/t.jsonl",
+            "maxBytes": 64000
+          }
+        ]
+      }
+    },
+    {
+      "name": "localAnswerProbe tool gate ExitPlanMode is watched",
+      "input": {
+        "agent": "claude",
+        "toolName": "ExitPlanMode",
+        "transcriptPath": "/tmp/t.jsonl",
+        "reads": [
+          "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"ExitPlanMode\"}]}}",
+          "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"ExitPlanMode\"}]}}\n{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_1\"}]}}"
+        ]
+      },
+      "expected": {
+        "results": [
+          false,
+          true
+        ],
+        "readCalls": [
+          {
+            "path": "/tmp/t.jsonl",
+            "maxBytes": 64000
+          },
+          {
+            "path": "/tmp/t.jsonl",
+            "maxBytes": 64000
+          }
+        ]
+      }
+    },
+    {
+      "name": "localAnswerProbe tool gate Bash never reads or releases",
+      "input": {
+        "agent": "claude",
+        "toolName": "Bash",
+        "transcriptPath": "/tmp/t.jsonl",
+        "reads": [
+          "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"AskUserQuestion\"}]}}",
+          "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"AskUserQuestion\"}]}}\n{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_1\"}]}}"
+        ]
+      },
+      "expected": {
+        "results": [
+          false,
+          false
+        ],
+        "readCalls": []
+      }
+    },
+    {
+      "name": "localAnswerProbe disabled without a path",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "transcriptPath": "",
+        "reads": [
+          "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"AskUserQuestion\"}]}}",
+          "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"AskUserQuestion\"}]}}\n{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_1\"}]}}"
+        ]
+      },
+      "expected": {
+        "results": [
+          false,
+          false
+        ],
+        "readCalls": []
+      }
+    },
+    {
+      "name": "localAnswerProbe disabled for codex",
+      "input": {
+        "agent": "codex",
+        "toolName": "AskUserQuestion",
+        "transcriptPath": "/tmp/t.jsonl",
+        "reads": [
+          "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"AskUserQuestion\"}]}}",
+          "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"AskUserQuestion\"}]}}\n{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_1\"}]}}"
+        ]
+      },
+      "expected": {
+        "results": [
+          false,
+          false
+        ],
+        "readCalls": []
+      }
+    }
+  ]
+}

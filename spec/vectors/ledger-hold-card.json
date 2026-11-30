@@ -1,0 +1,1279 @@
+{
+  "family": "ledger-hold-card",
+  "source": "src/core/permission.ts buildPermissionSummary, buildPermissionDetail, claudeGrantText, grantEntry, joinGrant",
+  "note": "card rows: expected = {summary: buildPermissionSummary(toolName, toolInput), detail: buildPermissionDetail(toolName, toolInput)} (no precomputed diff). grant rows: claudeGrantText(toolName, suggestions, home), or grantEntry(kind, literal) / joinGrant(entries) when input.fn says so. Inputs use the text specs: {\"$rep\":s,\"n\":k} = s repeated k times, {\"$lines\":p,\"from\":a,\"to\":b,\"suffix\"?:x} = p+i+x+\"\\n\" for i in a..b (suffix default \"\"), {\"$cat\":[…]} = parts joined.",
+  "rows": [
+    {
+      "name": "card Bash multi-line command",
+      "input": {
+        "toolName": "Bash",
+        "toolInput": {
+          "command": "rm -rf build\necho done"
+        }
+      },
+      "expected": {
+        "summary": "rm -rf build",
+        "detail": "rm -rf build\necho done"
+      }
+    },
+    {
+      "name": "card Bash three-line command",
+      "input": {
+        "toolName": "Bash",
+        "toolInput": {
+          "command": "cd proj\nbun test\necho done"
+        }
+      },
+      "expected": {
+        "summary": "cd proj",
+        "detail": "cd proj\nbun test\necho done"
+      }
+    },
+    {
+      "name": "card Bash description wins",
+      "input": {
+        "toolName": "Bash",
+        "toolInput": {
+          "command": "exec \"$NOMOR/scripts/run.sh\"",
+          "description": "Run nomo-cc reset to clear stale sessions and stop watchdog"
+        }
+      },
+      "expected": {
+        "summary": "Run nomo-cc reset to clear stale sessions and stop watchdog",
+        "detail": "exec \"$NOMOR/scripts/run.sh\""
+      }
+    },
+    {
+      "name": "card Bash blank description",
+      "input": {
+        "toolName": "Bash",
+        "toolInput": {
+          "command": "rm -rf build",
+          "description": ""
+        }
+      },
+      "expected": {
+        "summary": "rm -rf build",
+        "detail": "rm -rf build"
+      }
+    },
+    {
+      "name": "card Bash long command",
+      "input": {
+        "toolName": "Bash",
+        "toolInput": {
+          "command": {
+            "$cat": [
+              "echo ",
+              {
+                "$rep": "x",
+                "n": 200
+              }
+            ]
+          }
+        }
+      },
+      "expected": {
+        "summary": "echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…",
+        "detail": "echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "name": "card Bash 1000-char command",
+      "input": {
+        "toolName": "Bash",
+        "toolInput": {
+          "command": {
+            "$rep": "x",
+            "n": 1000
+          }
+        }
+      },
+      "expected": {
+        "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…",
+        "detail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "name": "card Bash description capped in code points",
+      "input": {
+        "toolName": "Bash",
+        "toolInput": {
+          "command": "ls",
+          "description": {
+            "$rep": "😀",
+            "n": 200
+          }
+        }
+      },
+      "expected": {
+        "summary": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀…",
+        "detail": "ls"
+      }
+    },
+    {
+      "name": "card Bash missing command",
+      "input": {
+        "toolName": "Bash",
+        "toolInput": {}
+      },
+      "expected": {
+        "summary": "Bash",
+        "detail": ""
+      }
+    },
+    {
+      "name": "card shell multi-line no description",
+      "input": {
+        "toolName": "shell",
+        "toolInput": {
+          "command": "ls -la\necho hi"
+        }
+      },
+      "expected": {
+        "summary": "ls -la",
+        "detail": "ls -la\necho hi"
+      }
+    },
+    {
+      "name": "card local_shell multi-line no description",
+      "input": {
+        "toolName": "local_shell",
+        "toolInput": {
+          "command": "ls -la\necho hi"
+        }
+      },
+      "expected": {
+        "summary": "ls -la",
+        "detail": "ls -la\necho hi"
+      }
+    },
+    {
+      "name": "card shell one line",
+      "input": {
+        "toolName": "shell",
+        "toolInput": {
+          "command": "ls -la"
+        }
+      },
+      "expected": {
+        "summary": "ls -la",
+        "detail": "ls -la"
+      }
+    },
+    {
+      "name": "card shell two lines",
+      "input": {
+        "toolName": "shell",
+        "toolInput": {
+          "command": "git status\necho done"
+        }
+      },
+      "expected": {
+        "summary": "git status",
+        "detail": "git status\necho done"
+      }
+    },
+    {
+      "name": "card shell three lines",
+      "input": {
+        "toolName": "shell",
+        "toolInput": {
+          "command": "cd proj\nbun test\necho done"
+        }
+      },
+      "expected": {
+        "summary": "cd proj",
+        "detail": "cd proj\nbun test\necho done"
+      }
+    },
+    {
+      "name": "card local_shell two lines",
+      "input": {
+        "toolName": "local_shell",
+        "toolInput": {
+          "command": "bun test\necho ok"
+        }
+      },
+      "expected": {
+        "summary": "bun test",
+        "detail": "bun test\necho ok"
+      }
+    },
+    {
+      "name": "card local_shell git add",
+      "input": {
+        "toolName": "local_shell",
+        "toolInput": {
+          "command": "git add -p\ngit commit"
+        }
+      },
+      "expected": {
+        "summary": "git add -p",
+        "detail": "git add -p\ngit commit"
+      }
+    },
+    {
+      "name": "card shell long command",
+      "input": {
+        "toolName": "shell",
+        "toolInput": {
+          "command": {
+            "$cat": [
+              "echo ",
+              {
+                "$rep": "x",
+                "n": 200
+              }
+            ]
+          }
+        }
+      },
+      "expected": {
+        "summary": "echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…",
+        "detail": "echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "name": "card shell 1000-char command",
+      "input": {
+        "toolName": "shell",
+        "toolInput": {
+          "command": {
+            "$rep": "x",
+            "n": 1000
+          }
+        }
+      },
+      "expected": {
+        "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…",
+        "detail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "name": "card shell empty",
+      "input": {
+        "toolName": "shell",
+        "toolInput": {}
+      },
+      "expected": {
+        "summary": "shell",
+        "detail": ""
+      }
+    },
+    {
+      "name": "card local_shell empty",
+      "input": {
+        "toolName": "local_shell",
+        "toolInput": {}
+      },
+      "expected": {
+        "summary": "local_shell",
+        "detail": ""
+      }
+    },
+    {
+      "name": "card apply_patch description",
+      "input": {
+        "toolName": "apply_patch",
+        "toolInput": {
+          "description": "edit main.ts"
+        }
+      },
+      "expected": {
+        "summary": "edit main.ts",
+        "detail": "edit main.ts"
+      }
+    },
+    {
+      "name": "card apply_patch long description",
+      "input": {
+        "toolName": "apply_patch",
+        "toolInput": {
+          "description": {
+            "$rep": "y",
+            "n": 200
+          }
+        }
+      },
+      "expected": {
+        "summary": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy…",
+        "detail": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+      }
+    },
+    {
+      "name": "card apply_patch 900-char description",
+      "input": {
+        "toolName": "apply_patch",
+        "toolInput": {
+          "description": {
+            "$rep": "z",
+            "n": 900
+          }
+        }
+      },
+      "expected": {
+        "summary": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz…",
+        "detail": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+      }
+    },
+    {
+      "name": "card apply_patch empty",
+      "input": {
+        "toolName": "apply_patch",
+        "toolInput": {}
+      },
+      "expected": {
+        "summary": "apply_patch",
+        "detail": ""
+      }
+    },
+    {
+      "name": "card apply_patch fixture two files",
+      "input": {
+        "toolName": "apply_patch",
+        "toolInput": {
+          "command": "*** Begin Patch\n*** Update File: notes.txt\n@@\n-world\n+there\n*** Add File: todo.txt\n+buy milk\n*** End Patch"
+        }
+      },
+      "expected": {
+        "summary": "Edit 2 files",
+        "detail": "*** Begin Patch\n*** Update File: notes.txt\n@@\n-world\n+there\n*** Add File: todo.txt\n+buy milk\n*** End Patch"
+      }
+    },
+    {
+      "name": "card apply_patch one update",
+      "input": {
+        "toolName": "apply_patch",
+        "toolInput": {
+          "command": "*** Begin Patch\n*** Update File: src/notes.txt\n@@\n-a\n+b\n*** End Patch"
+        }
+      },
+      "expected": {
+        "summary": "Edit notes.txt",
+        "detail": "*** Begin Patch\n*** Update File: src/notes.txt\n@@\n-a\n+b\n*** End Patch"
+      }
+    },
+    {
+      "name": "card apply_patch one delete",
+      "input": {
+        "toolName": "apply_patch",
+        "toolInput": {
+          "command": "*** Begin Patch\n*** Delete File: x.txt\n*** End Patch"
+        }
+      },
+      "expected": {
+        "summary": "Delete x.txt",
+        "detail": "*** Begin Patch\n*** Delete File: x.txt\n*** End Patch"
+      }
+    },
+    {
+      "name": "card Edit file_path only",
+      "input": {
+        "toolName": "Edit",
+        "toolInput": {
+          "file_path": "/Users/x/proj/src/main.ts"
+        }
+      },
+      "expected": {
+        "summary": "main.ts",
+        "detail": "/Users/x/proj/src/main.ts"
+      }
+    },
+    {
+      "name": "card Write file_path only",
+      "input": {
+        "toolName": "Write",
+        "toolInput": {
+          "file_path": "/Users/x/proj/src/main.ts"
+        }
+      },
+      "expected": {
+        "summary": "main.ts",
+        "detail": "/Users/x/proj/src/main.ts"
+      }
+    },
+    {
+      "name": "card Read file_path only",
+      "input": {
+        "toolName": "Read",
+        "toolInput": {
+          "file_path": "/Users/x/proj/src/main.ts"
+        }
+      },
+      "expected": {
+        "summary": "main.ts",
+        "detail": "/Users/x/proj/src/main.ts"
+      }
+    },
+    {
+      "name": "card NotebookEdit file_path only",
+      "input": {
+        "toolName": "NotebookEdit",
+        "toolInput": {
+          "file_path": "/Users/x/proj/src/main.ts"
+        }
+      },
+      "expected": {
+        "summary": "main.ts",
+        "detail": "/Users/x/proj/src/main.ts"
+      }
+    },
+    {
+      "name": "card Edit missing file_path",
+      "input": {
+        "toolName": "Edit",
+        "toolInput": {}
+      },
+      "expected": {
+        "summary": "Edit",
+        "detail": ""
+      }
+    },
+    {
+      "name": "card WebFetch url",
+      "input": {
+        "toolName": "WebFetch",
+        "toolInput": {
+          "url": "https://example.com/a/b?q=1"
+        }
+      },
+      "expected": {
+        "summary": "example.com",
+        "detail": "https://example.com/a/b?q=1"
+      }
+    },
+    {
+      "name": "card WebSearch query",
+      "input": {
+        "toolName": "WebSearch",
+        "toolInput": {
+          "query": "how to nomo"
+        }
+      },
+      "expected": {
+        "summary": "how to nomo",
+        "detail": "how to nomo"
+      }
+    },
+    {
+      "name": "card WebSearch long query",
+      "input": {
+        "toolName": "WebSearch",
+        "toolInput": {
+          "query": {
+            "$rep": "q",
+            "n": 120
+          }
+        }
+      },
+      "expected": {
+        "summary": "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq…",
+        "detail": "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+      }
+    },
+    {
+      "name": "card ExitPlanMode no plan",
+      "input": {
+        "toolName": "ExitPlanMode",
+        "toolInput": {}
+      },
+      "expected": {
+        "summary": "Approve Claude's plan",
+        "detail": ""
+      }
+    },
+    {
+      "name": "card ExitPlanMode with plan",
+      "input": {
+        "toolName": "ExitPlanMode",
+        "toolInput": {
+          "plan": "# do a bunch of stuff"
+        }
+      },
+      "expected": {
+        "summary": "Approve Claude's plan",
+        "detail": "# do a bunch of stuff"
+      }
+    },
+    {
+      "name": "card unknown tool",
+      "input": {
+        "toolName": "SomethingElse",
+        "toolInput": {}
+      },
+      "expected": {
+        "summary": "SomethingElse",
+        "detail": ""
+      }
+    },
+    {
+      "name": "card unknown tool with command",
+      "input": {
+        "toolName": "SomethingElse",
+        "toolInput": {
+          "command": "x"
+        }
+      },
+      "expected": {
+        "summary": "SomethingElse",
+        "detail": ""
+      }
+    },
+    {
+      "name": "card mcp github",
+      "input": {
+        "toolName": "mcp__github__create_issue",
+        "toolInput": {}
+      },
+      "expected": {
+        "summary": "github · create issue",
+        "detail": ""
+      }
+    },
+    {
+      "name": "card mcp claude_ai connector",
+      "input": {
+        "toolName": "mcp__claude_ai_Google_Drive__search-files",
+        "toolInput": {}
+      },
+      "expected": {
+        "summary": "Google Drive · search files",
+        "detail": ""
+      }
+    },
+    {
+      "name": "card mcp demo with input",
+      "input": {
+        "toolName": "mcp__demo__delete_note",
+        "toolInput": {
+          "id": "n1"
+        }
+      },
+      "expected": {
+        "summary": "demo · delete note",
+        "detail": ""
+      }
+    },
+    {
+      "name": "card request_user_input",
+      "input": {
+        "toolName": "request_user_input",
+        "toolInput": {
+          "questions": [
+            {
+              "id": "choice",
+              "header": "Pick",
+              "question": "Which deployment should I use?",
+              "options": [
+                {
+                  "label": "Blue"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expected": {
+        "summary": "Which deployment should I use?",
+        "detail": ""
+      }
+    },
+    {
+      "name": "card AskUserQuestion CC payload",
+      "input": {
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Which testing approach should I use for the new parser?",
+              "header": "Testing",
+              "multiSelect": false,
+              "options": [
+                {
+                  "label": "Unit tests only",
+                  "description": "Fast and isolated; misses wiring bugs."
+                },
+                {
+                  "label": "Integration tests",
+                  "description": "Slower but exercises the real pipeline."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expected": {
+        "summary": "Which testing approach should I use for the new parser?",
+        "detail": ""
+      }
+    },
+    {
+      "name": "card AskUserQuestion 200-char question",
+      "input": {
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": {
+                "$rep": "q",
+                "n": 200
+              },
+              "options": [
+                {
+                  "label": "A"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expected": {
+        "summary": "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq…",
+        "detail": ""
+      }
+    },
+    {
+      "name": "card AskUserQuestion 900-char question",
+      "input": {
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": {
+                "$rep": "q",
+                "n": 900
+              },
+              "options": [
+                {
+                  "label": "A"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expected": {
+        "summary": "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq…",
+        "detail": ""
+      }
+    },
+    {
+      "name": "card AskUserQuestion no questions",
+      "input": {
+        "toolName": "AskUserQuestion",
+        "toolInput": {}
+      },
+      "expected": {
+        "summary": "AskUserQuestion",
+        "detail": ""
+      }
+    },
+    {
+      "name": "card AskUserQuestion no usable option",
+      "input": {
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Unanswerable?",
+              "options": []
+            }
+          ]
+        }
+      },
+      "expected": {
+        "summary": "AskUserQuestion",
+        "detail": ""
+      }
+    },
+    {
+      "name": "grant no suggestions Write",
+      "input": {
+        "fn": "claudeGrantText",
+        "toolName": "Write",
+        "suggestions": null,
+        "home": "/Users/me"
+      },
+      "expected": {
+        "grant": "tool:Write"
+      }
+    },
+    {
+      "name": "grant empty suggestions Write",
+      "input": {
+        "fn": "claudeGrantText",
+        "toolName": "Write",
+        "suggestions": [],
+        "home": "/Users/me"
+      },
+      "expected": {
+        "grant": "tool:Write"
+      }
+    },
+    {
+      "name": "grant no suggestions ExitPlanMode",
+      "input": {
+        "fn": "claudeGrantText",
+        "toolName": "ExitPlanMode",
+        "suggestions": null,
+        "home": "/Users/me"
+      },
+      "expected": {
+        "grant": "plans"
+      }
+    },
+    {
+      "name": "grant no suggestions mcp",
+      "input": {
+        "fn": "claudeGrantText",
+        "toolName": "mcp__github__create_issue",
+        "suggestions": null,
+        "home": "/Users/me"
+      },
+      "expected": {
+        "grant": "tool:mcp__github__create_issue"
+      }
+    },
+    {
+      "name": "grant shape cmd prefix",
+      "input": {
+        "fn": "claudeGrantText",
+        "toolName": "Bash",
+        "suggestions": [
+          {
+            "type": "addRules",
+            "behavior": "allow",
+            "destination": "localSettings",
+            "rules": [
+              {
+                "toolName": "Bash",
+                "ruleContent": "bun test:*"
+              }
+            ]
+          }
+        ],
+        "home": "/Users/me"
+      },
+      "expected": {
+        "grant": "cmd:bun test"
+      }
+    },
+    {
+      "name": "grant shape exact",
+      "input": {
+        "fn": "claudeGrantText",
+        "toolName": "Bash",
+        "suggestions": [
+          {
+            "type": "addRules",
+            "behavior": "allow",
+            "destination": "localSettings",
+            "rules": [
+              {
+                "toolName": "Bash",
+                "ruleContent": "git status"
+              }
+            ]
+          }
+        ],
+        "home": "/Users/me"
+      },
+      "expected": {
+        "grant": "exact"
+      }
+    },
+    {
+      "name": "grant shape domain",
+      "input": {
+        "fn": "claudeGrantText",
+        "toolName": "WebFetch",
+        "suggestions": [
+          {
+            "type": "addRules",
+            "behavior": "allow",
+            "destination": "localSettings",
+            "rules": [
+              {
+                "toolName": "WebFetch",
+                "ruleContent": "domain:example.com"
+              }
+            ]
+          }
+        ],
+        "home": "/Users/me"
+      },
+      "expected": {
+        "grant": "domain:example.com"
+      }
+    },
+    {
+      "name": "grant shape edit glob",
+      "input": {
+        "fn": "claudeGrantText",
+        "toolName": "Edit",
+        "suggestions": [
+          {
+            "type": "addRules",
+            "behavior": "allow",
+            "destination": "localSettings",
+            "rules": [
+              {
+                "toolName": "Edit",
+                "ruleContent": "src/**"
+              }
+            ]
+          }
+        ],
+        "home": "/Users/me"
+      },
+      "expected": {
+        "grant": "edit:src/**"
+      }
+    },
+    {
+      "name": "grant shape Read rule is similar",
+      "input": {
+        "fn": "claudeGrantText",
+        "toolName": "Read",
+        "suggestions": [
+          {
+            "type": "addRules",
+            "behavior": "allow",
+            "destination": "localSettings",
+            "rules": [
+              {
+                "toolName": "Read",
+                "ruleContent": "src/**"
+              }
+            ]
+          }
+        ],
+        "home": "/Users/me"
+      },
+      "expected": {
+        "grant": "similar"
+      }
+    },
+    {
+      "name": "grant shape one dir",
+      "input": {
+        "fn": "claudeGrantText",
+        "toolName": "Read",
+        "suggestions": [
+          {
+            "type": "addDirectories",
+            "directories": [
+              "/Users/me/other"
+            ],
+            "destination": "session"
+          }
+        ],
+        "home": "/Users/me"
+      },
+      "expected": {
+        "grant": "dir:~/other"
+      }
+    },
+    {
+      "name": "grant shape two dirs",
+      "input": {
+        "fn": "claudeGrantText",
+        "toolName": "Read",
+        "suggestions": [
+          {
+            "type": "addDirectories",
+            "directories": [
+              "/a",
+              "/b"
+            ],
+            "destination": "session"
+          }
+        ],
+        "home": "/Users/me"
+      },
+      "expected": {
+        "grant": "dirs:2"
+      }
+    },
+    {
+      "name": "grant shape mode acceptEdits",
+      "input": {
+        "fn": "claudeGrantText",
+        "toolName": "Edit",
+        "suggestions": [
+          {
+            "type": "setMode",
+            "mode": "acceptEdits",
+            "destination": "session"
+          }
+        ],
+        "home": "/Users/me"
+      },
+      "expected": {
+        "grant": "edits"
+      }
+    },
+    {
+      "name": "grant shape mode plan",
+      "input": {
+        "fn": "claudeGrantText",
+        "toolName": "Edit",
+        "suggestions": [
+          {
+            "type": "setMode",
+            "mode": "plan"
+          }
+        ],
+        "home": "/Users/me"
+      },
+      "expected": {
+        "grant": "planmode"
+      }
+    },
+    {
+      "name": "grant shape mode auto",
+      "input": {
+        "fn": "claudeGrantText",
+        "toolName": "Edit",
+        "suggestions": [
+          {
+            "type": "setMode",
+            "mode": "auto"
+          }
+        ],
+        "home": "/Users/me"
+      },
+      "expected": {
+        "grant": "automode"
+      }
+    },
+    {
+      "name": "grant shape mode unknown",
+      "input": {
+        "fn": "claudeGrantText",
+        "toolName": "Edit",
+        "suggestions": [
+          {
+            "type": "setMode",
+            "mode": "someNewMode"
+          }
+        ],
+        "home": "/Users/me"
+      },
+      "expected": {
+        "grant": "similar"
+      }
+    },
+    {
+      "name": "grant shape ExitPlanMode rule",
+      "input": {
+        "fn": "claudeGrantText",
+        "toolName": "ExitPlanMode",
+        "suggestions": [
+          {
+            "type": "addRules",
+            "behavior": "allow",
+            "destination": "localSettings",
+            "rules": [
+              {
+                "toolName": "ExitPlanMode"
+              }
+            ]
+          }
+        ],
+        "home": "/Users/me"
+      },
+      "expected": {
+        "grant": "plans"
+      }
+    },
+    {
+      "name": "grant star npm run *",
+      "input": {
+        "fn": "claudeGrantText",
+        "toolName": "Bash",
+        "suggestions": [
+          {
+            "type": "addRules",
+            "behavior": "allow",
+            "rules": [
+              {
+                "toolName": "Bash",
+                "ruleContent": "npm run *"
+              }
+            ]
+          }
+        ],
+        "home": "/Users/me"
+      },
+      "expected": {
+        "grant": "cmd:npm run *"
+      }
+    },
+    {
+      "name": "grant star git * --force",
+      "input": {
+        "fn": "claudeGrantText",
+        "toolName": "Bash",
+        "suggestions": [
+          {
+            "type": "addRules",
+            "behavior": "allow",
+            "rules": [
+              {
+                "toolName": "Bash",
+                "ruleContent": "git * --force"
+              }
+            ]
+          }
+        ],
+        "home": "/Users/me"
+      },
+      "expected": {
+        "grant": "cmd:git * --force"
+      }
+    },
+    {
+      "name": "grant star npm run *:*",
+      "input": {
+        "fn": "claudeGrantText",
+        "toolName": "Bash",
+        "suggestions": [
+          {
+            "type": "addRules",
+            "behavior": "allow",
+            "rules": [
+              {
+                "toolName": "Bash",
+                "ruleContent": "npm run *:*"
+              }
+            ]
+          }
+        ],
+        "home": "/Users/me"
+      },
+      "expected": {
+        "grant": "cmd:npm run *"
+      }
+    },
+    {
+      "name": "grant star none is exact",
+      "input": {
+        "fn": "claudeGrantText",
+        "toolName": "Bash",
+        "suggestions": [
+          {
+            "type": "addRules",
+            "behavior": "allow",
+            "rules": [
+              {
+                "toolName": "Bash",
+                "ruleContent": "npm run test"
+              }
+            ]
+          }
+        ],
+        "home": "/Users/me"
+      },
+      "expected": {
+        "grant": "exact"
+      }
+    },
+    {
+      "name": "grant several deduped",
+      "input": {
+        "fn": "claudeGrantText",
+        "toolName": "Bash",
+        "suggestions": [
+          {
+            "type": "addRules",
+            "behavior": "allow",
+            "rules": [
+              {
+                "toolName": "Bash",
+                "ruleContent": "git add:*"
+              },
+              {
+                "toolName": "Bash",
+                "ruleContent": "git commit:*"
+              },
+              {
+                "toolName": "Bash",
+                "ruleContent": "git add:*"
+              }
+            ]
+          },
+          {
+            "type": "addDirectories",
+            "directories": [
+              "/Users/me/x"
+            ]
+          }
+        ],
+        "home": "/Users/me"
+      },
+      "expected": {
+        "grant": "cmd:git add\ncmd:git commit\ndir:~/x"
+      }
+    },
+    {
+      "name": "grant several with unknown mode",
+      "input": {
+        "fn": "claudeGrantText",
+        "toolName": "Bash",
+        "suggestions": [
+          {
+            "type": "addRules",
+            "behavior": "allow",
+            "rules": [
+              {
+                "toolName": "Bash",
+                "ruleContent": "git add:*"
+              },
+              {
+                "toolName": "Bash",
+                "ruleContent": "git commit:*"
+              },
+              {
+                "toolName": "Bash",
+                "ruleContent": "git add:*"
+              }
+            ]
+          },
+          {
+            "type": "setMode",
+            "mode": "someNewMode"
+          }
+        ],
+        "home": "/Users/me"
+      },
+      "expected": {
+        "grant": "similar"
+      }
+    },
+    {
+      "name": "grant nothing survives the filter",
+      "input": {
+        "fn": "claudeGrantText",
+        "toolName": "Bash",
+        "suggestions": [
+          {
+            "type": "setMode",
+            "mode": "bypassPermissions"
+          },
+          {
+            "type": "addRules",
+            "behavior": "deny",
+            "rules": [
+              {
+                "toolName": "Bash"
+              }
+            ]
+          }
+        ],
+        "home": "/Users/me"
+      },
+      "expected": {
+        "grant": ""
+      }
+    },
+    {
+      "name": "grant literal first colon splits",
+      "input": {
+        "fn": "claudeGrantText",
+        "toolName": "Bash",
+        "suggestions": [
+          {
+            "type": "addRules",
+            "behavior": "allow",
+            "rules": [
+              {
+                "toolName": "Bash",
+                "ruleContent": "echo a:b *x* `y` [z]:*"
+              }
+            ]
+          }
+        ],
+        "home": "/Users/me"
+      },
+      "expected": {
+        "grant": "cmd:echo a:b *x* `y` [z]"
+      }
+    },
+    {
+      "name": "grant literal capped at 80",
+      "input": {
+        "fn": "claudeGrantText",
+        "toolName": "Bash",
+        "suggestions": [
+          {
+            "type": "addRules",
+            "behavior": "allow",
+            "rules": [
+              {
+                "toolName": "Bash",
+                "ruleContent": {
+                  "$cat": [
+                    {
+                      "$rep": "x",
+                      "n": 200
+                    },
+                    ":*"
+                  ]
+                }
+              }
+            ]
+          }
+        ],
+        "home": "/Users/me"
+      },
+      "expected": {
+        "grant": "cmd:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"
+      }
+    },
+    {
+      "name": "grant literal control chars",
+      "input": {
+        "fn": "grantEntry",
+        "kind": "cmd",
+        "literal": "a\ntool:Bash"
+      },
+      "expected": {
+        "grant": "cmd:a tool:Bash"
+      }
+    },
+    {
+      "name": "grant literal empty is similar",
+      "input": {
+        "fn": "grantEntry",
+        "kind": "cmd",
+        "literal": ""
+      },
+      "expected": {
+        "grant": "similar"
+      }
+    },
+    {
+      "name": "grant literal over 240 collapses",
+      "input": {
+        "fn": "joinGrant",
+        "entries": [
+          "cmd:0yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+          "cmd:1yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+          "cmd:2yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+          "cmd:3yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+          "cmd:4yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+          "cmd:5yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+          "cmd:6yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+          "cmd:7yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+          "cmd:8yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+          "cmd:9yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+        ]
+      },
+      "expected": {
+        "grant": "similar"
+      }
+    }
+  ]
+}

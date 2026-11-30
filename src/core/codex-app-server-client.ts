@@ -192,7 +192,7 @@ function parseRequestId(value: unknown): CodexRequestId | undefined {
     : undefined;
 }
 
-function parseThreadStatus(value: unknown): CodexThreadStatus | undefined {
+export function parseThreadStatus(value: unknown): CodexThreadStatus | undefined {
   const status = asRecord(value);
   if (!status || typeof status.type !== "string") return undefined;
   if (status.type === "notLoaded" || status.type === "idle" || status.type === "systemError") {
@@ -236,7 +236,7 @@ function parseQuestion(value: unknown): CodexUserInputQuestion | undefined {
   };
 }
 
-function parseUserInputParams(value: unknown): Omit<CodexUserInputRequest, "identity" | "receivedAtMs"> &
+export function parseUserInputParams(value: unknown): Omit<CodexUserInputRequest, "identity" | "receivedAtMs"> &
   Omit<CodexUserInputRequestIdentity, "connectionEpoch" | "requestId"> | undefined {
   const params = asRecord(value);
   if (!params || typeof params.threadId !== "string" || params.threadId.length === 0 ||
@@ -274,7 +274,7 @@ function identitiesEqual(a: CodexUserInputRequestIdentity, b: CodexUserInputRequ
     a.threadId === b.threadId && a.turnId === b.turnId && a.itemId === b.itemId;
 }
 
-function validAnswers(request: CodexUserInputRequest, answers: CodexUserInputAnswers): boolean {
+export function validAnswers(request: CodexUserInputRequest, answers: CodexUserInputAnswers): boolean {
   const keys = Object.keys(answers);
   if (keys.length !== request.questions.length) return false;
   const known = new Set(request.questions.map((q) => q.id));

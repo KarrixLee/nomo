@@ -1,0 +1,194 @@
+{
+  "family": "ledger-hook-plan-op",
+  "source": "src/core/hook.ts planOp(hookName, input, sentDone), detailForHook(hookName, toolName, toolInput)",
+  "note": "planOp expected null = the event sends nothing. detailForHook expected detail null = no detail key.",
+  "rows": [
+    {
+      "name": "planOp stop carrying a blocking tool_name AskUserQuestion is done",
+      "input": {
+        "hookName": "Stop",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "tool_name": "AskUserQuestion"
+        },
+        "sentDone": false
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done"
+      }
+    },
+    {
+      "name": "planOp session end carrying a blocking tool_name ExitPlanMode is end",
+      "input": {
+        "hookName": "SessionEnd",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "tool_name": "ExitPlanMode"
+        },
+        "sentDone": false
+      },
+      "expected": {
+        "op": "end",
+        "prio": 0,
+        "status": "done"
+      }
+    },
+    {
+      "name": "planOp prompt after a done is a working update",
+      "input": {
+        "hookName": "UserPromptSubmit",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x"
+        },
+        "sentDone": true
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working"
+      }
+    },
+    {
+      "name": "planOp tool use after a done is a working update",
+      "input": {
+        "hookName": "PreToolUse",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x"
+        },
+        "sentDone": true
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working"
+      }
+    },
+    {
+      "name": "planOp stop after a done stays done",
+      "input": {
+        "hookName": "Stop",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x"
+        },
+        "sentDone": true
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done"
+      }
+    },
+    {
+      "name": "planOp computer-use request_access needs attention",
+      "input": {
+        "hookName": "PreToolUse",
+        "input": {
+          "tool_name": "mcp__computer-use__request_access"
+        },
+        "sentDone": false
+      },
+      "expected": {
+        "op": "update",
+        "prio": 1,
+        "status": "needsAttention"
+      }
+    },
+    {
+      "name": "detailForHook codex tool apply_patch",
+      "input": {
+        "hookName": "PreToolUse",
+        "toolName": "apply_patch"
+      },
+      "expected": {
+        "detail": "editing"
+      }
+    },
+    {
+      "name": "detailForHook codex tool update_plan",
+      "input": {
+        "hookName": "PreToolUse",
+        "toolName": "update_plan"
+      },
+      "expected": {
+        "detail": "planning"
+      }
+    },
+    {
+      "name": "detailForHook codex tool view_image",
+      "input": {
+        "hookName": "PreToolUse",
+        "toolName": "view_image"
+      },
+      "expected": {
+        "detail": "reading"
+      }
+    },
+    {
+      "name": "detailForHook codex tool web_search",
+      "input": {
+        "hookName": "PreToolUse",
+        "toolName": "web_search"
+      },
+      "expected": {
+        "detail": "web"
+      }
+    },
+    {
+      "name": "detailForHook codex tool spawn_agent",
+      "input": {
+        "hookName": "PreToolUse",
+        "toolName": "spawn_agent"
+      },
+      "expected": {
+        "detail": "delegating"
+      }
+    },
+    {
+      "name": "detailForHook codex tool shell",
+      "input": {
+        "hookName": "PreToolUse",
+        "toolName": "shell"
+      },
+      "expected": {
+        "detail": "running"
+      }
+    },
+    {
+      "name": "detailForHook codex tool local_shell",
+      "input": {
+        "hookName": "PreToolUse",
+        "toolName": "local_shell"
+      },
+      "expected": {
+        "detail": "running"
+      }
+    },
+    {
+      "name": "detailForHook codex tool Bash",
+      "input": {
+        "hookName": "PreToolUse",
+        "toolName": "Bash"
+      },
+      "expected": {
+        "detail": "running"
+      }
+    },
+    {
+      "name": "detailForHook codex tool mcp__memory__create_entities",
+      "input": {
+        "hookName": "PreToolUse",
+        "toolName": "mcp__memory__create_entities"
+      },
+      "expected": {
+        "detail": null
+      }
+    }
+  ]
+}

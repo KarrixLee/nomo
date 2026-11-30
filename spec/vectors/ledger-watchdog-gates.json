@@ -1,0 +1,1246 @@
+{
+  "family": "ledger-watchdog-gates",
+  "source": "src/entries/cc-watchdog.ts (classifySession, isClaudeIdleReapEligible, shouldHeartbeat, heartbeatKind, shouldPendingDoneCheck, shouldInterruptCheck, shouldPendingApprovalCheck, shouldRepairTitle, provisionalsCoveredByReal, isRetireEligible, pendingPairingExpired, postOutcomeForStatus, planPickerPendingExpired)",
+  "note": "alivePids = the pids the injected liveness probe answers true for. transcriptMtimeMs = the injected transcript-mtime reader's answer (null = unreadable); rows without it use records with no transcript, so the default reader is never reached. adapter = the AgentAdapter passed (codex has the pending-approval classifier, claude has none). shouldHeartbeat/heartbeatKind call isClaudeIdleReapEligible with its default reader, which is never reached in these rows (no transcript, or an earlier gate decides). A non-finite pid cannot come out of JSON.parse, so only absent/null/string pids are vectored.",
+  "rows": [
+    {
+      "name": "classifySession null record → delete",
+      "input": {
+        "record": null,
+        "now": 1000000,
+        "alivePids": []
+      },
+      "expected": "delete"
+    },
+    {
+      "name": "classifySession no pid → delete",
+      "input": {
+        "record": {
+          "machine": "m",
+          "label": "l",
+          "ts": 1
+        },
+        "now": 1,
+        "alivePids": []
+      },
+      "expected": "delete"
+    },
+    {
+      "name": "classifySession null pid → delete",
+      "input": {
+        "record": {
+          "pid": null,
+          "machine": "m",
+          "label": "l",
+          "ts": 1
+        },
+        "now": 1,
+        "alivePids": []
+      },
+      "expected": "delete"
+    },
+    {
+      "name": "classifySession string pid → delete",
+      "input": {
+        "record": {
+          "pid": "4242",
+          "machine": "m",
+          "label": "l",
+          "ts": 1
+        },
+        "now": 1,
+        "alivePids": [
+          4242
+        ]
+      },
+      "expected": "delete"
+    },
+    {
+      "name": "classifySession no ts → delete",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "m",
+          "label": "l"
+        },
+        "now": 1,
+        "alivePids": [
+          4242
+        ]
+      },
+      "expected": "delete"
+    },
+    {
+      "name": "classifySession stale >24h dead pid → stale",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000
+        },
+        "now": 87400001,
+        "alivePids": []
+      },
+      "expected": "stale"
+    },
+    {
+      "name": "classifySession stale >24h live pid → stale",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000
+        },
+        "now": 87400001,
+        "alivePids": [
+          4242
+        ]
+      },
+      "expected": "stale"
+    },
+    {
+      "name": "classifySession exactly 24h dead pid → end",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000
+        },
+        "now": 87400000,
+        "alivePids": []
+      },
+      "expected": "end"
+    },
+    {
+      "name": "classifySession codex tuiPid dead, app-server pid live → end",
+      "input": {
+        "record": {
+          "pid": 937,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "agent": "codex",
+          "tuiPid": 64799
+        },
+        "now": 1000000,
+        "alivePids": [
+          937
+        ]
+      },
+      "expected": "end"
+    },
+    {
+      "name": "classifySession codex tuiPid live, app-server pid dead → keep",
+      "input": {
+        "record": {
+          "pid": 937,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "agent": "codex",
+          "tuiPid": 64799
+        },
+        "now": 1000000,
+        "alivePids": [
+          64799
+        ]
+      },
+      "expected": "keep"
+    },
+    {
+      "name": "isClaudeIdleReapEligible devin working quiet 30 min → eligible",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 98200000,
+          "agent": "devin",
+          "lastEvent": "working"
+        },
+        "now": 100000000
+      },
+      "expected": true
+    },
+    {
+      "name": "isClaudeIdleReapEligible devin working 1 ms under 30 min → not",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 98200001,
+          "agent": "devin",
+          "lastEvent": "working"
+        },
+        "now": 100000000
+      },
+      "expected": false
+    },
+    {
+      "name": "isClaudeIdleReapEligible cursor working quiet 30 min → eligible",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 98200000,
+          "agent": "cursor",
+          "lastEvent": "working"
+        },
+        "now": 100000000
+      },
+      "expected": true
+    },
+    {
+      "name": "isClaudeIdleReapEligible antigravity working quiet 30 min → eligible",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 98200000,
+          "agent": "antigravity",
+          "lastEvent": "working"
+        },
+        "now": 100000000
+      },
+      "expected": true
+    },
+    {
+      "name": "isClaudeIdleReapEligible resumed sessionStart no marker past 30 min → eligible",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 98200000,
+          "lastEvent": "sessionStart"
+        },
+        "now": 100000000
+      },
+      "expected": true
+    },
+    {
+      "name": "isClaudeIdleReapEligible awaitingPrompt + working past short clock → eligible",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 99979000,
+          "lastEvent": "working",
+          "op": "update",
+          "awaitingPrompt": true
+        },
+        "now": 100000000
+      },
+      "expected": true
+    },
+    {
+      "name": "isClaudeIdleReapEligible awaitingPrompt + needsAttention → not",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 99979000,
+          "lastEvent": "needsAttention",
+          "op": "start",
+          "awaitingPrompt": true
+        },
+        "now": 100000000
+      },
+      "expected": false
+    },
+    {
+      "name": "isClaudeIdleReapEligible awaitingPrompt + done → not",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 99979000,
+          "lastEvent": "done",
+          "op": "done",
+          "awaitingPrompt": true
+        },
+        "now": 100000000
+      },
+      "expected": false
+    },
+    {
+      "name": "isClaudeIdleReapEligible awaitingPrompt + codex → not",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 99979000,
+          "lastEvent": "sessionStart",
+          "op": "start",
+          "awaitingPrompt": true,
+          "agent": "codex"
+        },
+        "now": 100000000
+      },
+      "expected": false
+    },
+    {
+      "name": "isClaudeIdleReapEligible awaitingPrompt + opencode → not",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 99979000,
+          "lastEvent": "sessionStart",
+          "op": "start",
+          "awaitingPrompt": true,
+          "agent": "opencode"
+        },
+        "now": 100000000
+      },
+      "expected": false
+    },
+    {
+      "name": "isClaudeIdleReapEligible awaitingPrompt + provisional → not",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 99979000,
+          "lastEvent": "sessionStart",
+          "op": "start",
+          "awaitingPrompt": true,
+          "provisional": true
+        },
+        "now": 100000000
+      },
+      "expected": false
+    },
+    {
+      "name": "isClaudeIdleReapEligible awaitingPrompt transcript written inside short clock → not",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 99979000,
+          "lastEvent": "sessionStart",
+          "op": "start",
+          "awaitingPrompt": true,
+          "transcript": "/tmp/t.jsonl"
+        },
+        "now": 100000000,
+        "transcriptMtimeMs": 99981000
+      },
+      "expected": false
+    },
+    {
+      "name": "isClaudeIdleReapEligible awaitingPrompt transcript quiet past short clock → eligible",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 99979000,
+          "lastEvent": "sessionStart",
+          "op": "start",
+          "awaitingPrompt": true,
+          "transcript": "/tmp/t.jsonl"
+        },
+        "now": 100000000,
+        "transcriptMtimeMs": 99979000
+      },
+      "expected": true
+    },
+    {
+      "name": "isClaudeIdleReapEligible awaitingPrompt transcript unreadable → eligible",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 99979000,
+          "lastEvent": "sessionStart",
+          "op": "start",
+          "awaitingPrompt": true,
+          "transcript": "/tmp/t.jsonl"
+        },
+        "now": 100000000,
+        "transcriptMtimeMs": null
+      },
+      "expected": true
+    },
+    {
+      "name": "shouldHeartbeat reap-eligible working (30 min quiet) → no beat",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 98200000,
+          "lastEvent": "working"
+        },
+        "now": 100000000,
+        "lastHeartbeat": null,
+        "correctedThisSweep": false
+      },
+      "expected": false
+    },
+    {
+      "name": "shouldHeartbeat working 10 min quiet → beat",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 99400000,
+          "lastEvent": "working"
+        },
+        "now": 100000000,
+        "lastHeartbeat": null,
+        "correctedThisSweep": false
+      },
+      "expected": true
+    },
+    {
+      "name": "shouldHeartbeat awaitingPrompt row 10 min quiet → no beat",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 99400000,
+          "lastEvent": "sessionStart",
+          "op": "start",
+          "awaitingPrompt": true,
+          "blob": "B"
+        },
+        "now": 100000000,
+        "lastHeartbeat": null,
+        "correctedThisSweep": false
+      },
+      "expected": false
+    },
+    {
+      "name": "shouldHeartbeat same row without awaitingPrompt → beat",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 99400000,
+          "lastEvent": "sessionStart",
+          "op": "start",
+          "blob": "B"
+        },
+        "now": 100000000,
+        "lastHeartbeat": null,
+        "correctedThisSweep": false
+      },
+      "expected": true
+    },
+    {
+      "name": "shouldHeartbeat throttled 1 s after last beat → no beat",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 4700000
+        },
+        "now": 5000000,
+        "lastHeartbeat": 4999000,
+        "correctedThisSweep": false
+      },
+      "expected": false
+    },
+    {
+      "name": "shouldHeartbeat throttle 1 ms before re-arm → no beat",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 4700000
+        },
+        "now": 5000000,
+        "lastHeartbeat": 4700001,
+        "correctedThisSweep": false
+      },
+      "expected": false
+    },
+    {
+      "name": "shouldHeartbeat throttle re-arms exactly 5 min after last beat → beat",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 4700000
+        },
+        "now": 5000000,
+        "lastHeartbeat": 4700000,
+        "correctedThisSweep": false
+      },
+      "expected": true
+    },
+    {
+      "name": "shouldHeartbeat corrected this sweep → no beat",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 4700000
+        },
+        "now": 5000000,
+        "lastHeartbeat": null,
+        "correctedThisSweep": true
+      },
+      "expected": false
+    },
+    {
+      "name": "shouldHeartbeat working idle 2 h op:update → no beat (reap owns it)",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": -2200000,
+          "lastEvent": "working",
+          "op": "update",
+          "blob": "WORK"
+        },
+        "now": 5000000,
+        "lastHeartbeat": null,
+        "correctedThisSweep": false
+      },
+      "expected": false
+    },
+    {
+      "name": "heartbeatKind awaitingPrompt row past short clock, new pairing → none",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 99979000,
+          "lastEvent": "sessionStart",
+          "op": "start",
+          "awaitingPrompt": true,
+          "blob": "B"
+        },
+        "now": 100000000,
+        "lastHeartbeat": null,
+        "lastWaitingBeat": null,
+        "correctedThisSweep": false,
+        "pairingIsNew": true
+      },
+      "expected": "none"
+    },
+    {
+      "name": "heartbeatKind same row without awaitingPrompt, new pairing → greet",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 99979000,
+          "lastEvent": "sessionStart",
+          "op": "start",
+          "blob": "B"
+        },
+        "now": 100000000,
+        "lastHeartbeat": null,
+        "lastWaitingBeat": null,
+        "correctedThisSweep": false,
+        "pairingIsNew": true
+      },
+      "expected": "greet"
+    },
+    {
+      "name": "shouldPendingDoneCheck provisional donePending → skip",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "donePending": true,
+          "provisional": true
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "shouldPendingDoneCheck real donePending → check",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "donePending": true
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "done debt closes the other nets",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "lastEvent": "done",
+          "op": "done",
+          "sentDone": true,
+          "donePending": true,
+          "transcript": "/tmp/t.jsonl"
+        },
+        "interruptNow": 1000000,
+        "adapter": "codex",
+        "reapNow": 11000000,
+        "transcriptMtimeMs": null,
+        "heartbeatNow": 11000000,
+        "lastHeartbeat": null,
+        "correctedThisSweep": false
+      },
+      "expected": {
+        "shouldInterruptCheck": false,
+        "shouldPendingApprovalCheck": false,
+        "isClaudeIdleReapEligible": false,
+        "shouldHeartbeat": false
+      }
+    },
+    {
+      "name": "shouldRepairTitle claude title-less → no",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "title": ""
+        },
+        "now": 1000000
+      },
+      "expected": false
+    },
+    {
+      "name": "shouldRepairTitle codex provisional title-less → no",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "agent": "codex",
+          "provisional": true
+        },
+        "now": 1000000
+      },
+      "expected": false
+    },
+    {
+      "name": "shouldRepairTitle codex real title-less → yes",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "agent": "codex"
+        },
+        "now": 1000000
+      },
+      "expected": true
+    },
+    {
+      "name": "provisionalsCoveredByReal claude record and another provisional at the same pid → none",
+      "input": {
+        "entries": [
+          {
+            "sessionId": "codex-pid-100",
+            "rec": {
+              "pid": 100,
+              "machine": "mac",
+              "label": "proj",
+              "ts": 1000000,
+              "provisional": true,
+              "agent": "codex"
+            }
+          },
+          {
+            "sessionId": "real-claude",
+            "rec": {
+              "pid": 100,
+              "machine": "mac",
+              "label": "proj",
+              "ts": 1000000
+            }
+          },
+          {
+            "sessionId": "codex-pid-100-dup",
+            "rec": {
+              "pid": 100,
+              "machine": "mac",
+              "label": "proj",
+              "ts": 1000000,
+              "provisional": true,
+              "agent": "codex"
+            }
+          }
+        ]
+      },
+      "expected": []
+    },
+    {
+      "name": "provisionalsCoveredByReal real codex record at the same pid → covered",
+      "input": {
+        "entries": [
+          {
+            "sessionId": "codex-pid-100",
+            "rec": {
+              "pid": 100,
+              "machine": "mac",
+              "label": "proj",
+              "ts": 1000000,
+              "provisional": true,
+              "agent": "codex"
+            }
+          },
+          {
+            "sessionId": "real-a",
+            "rec": {
+              "pid": 100,
+              "machine": "mac",
+              "label": "proj",
+              "ts": 1000000,
+              "agent": "codex"
+            }
+          },
+          {
+            "sessionId": "codex-pid-200",
+            "rec": {
+              "pid": 200,
+              "machine": "mac",
+              "label": "proj",
+              "ts": 1000000,
+              "provisional": true,
+              "agent": "codex"
+            }
+          }
+        ]
+      },
+      "expected": [
+        "codex-pid-100"
+      ]
+    },
+    {
+      "name": "isRetireEligible lastEvent done, op absent, at horizon → yes",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 95500000,
+          "lastEvent": "done"
+        },
+        "now": 100000000
+      },
+      "expected": true
+    },
+    {
+      "name": "isRetireEligible lastEvent done, op absent, 1 ms under → no",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 95500001,
+          "lastEvent": "done"
+        },
+        "now": 100000000
+      },
+      "expected": false
+    },
+    {
+      "name": "isRetireEligible working 10× horizon → no",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 55000000,
+          "lastEvent": "working",
+          "op": "update"
+        },
+        "now": 100000000
+      },
+      "expected": false
+    },
+    {
+      "name": "isRetireEligible needsAttention 10× horizon → no",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 55000000,
+          "lastEvent": "needsAttention",
+          "op": "update",
+          "prio": 1
+        },
+        "now": 100000000
+      },
+      "expected": false
+    },
+    {
+      "name": "isRetireEligible working idle 2 h → no",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 92800000,
+          "lastEvent": "working",
+          "op": "update",
+          "blob": "WORK"
+        },
+        "now": 100000000
+      },
+      "expected": false
+    },
+    {
+      "name": "isRetireEligible codex provisional done → yes",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 77500000,
+          "agent": "codex",
+          "provisional": true,
+          "op": "done",
+          "lastEvent": "done"
+        },
+        "now": 100000000
+      },
+      "expected": true
+    },
+    {
+      "name": "isRetireEligible codex retired-owner marker → no",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 77500000,
+          "agent": "codex",
+          "op": "done",
+          "lastEvent": "done",
+          "retiredAt": 100000000
+        },
+        "now": 100000000
+      },
+      "expected": false
+    },
+    {
+      "name": "isRetireEligible claude provisional done → no",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 77500000,
+          "provisional": true,
+          "op": "done",
+          "lastEvent": "done"
+        },
+        "now": 100000000
+      },
+      "expected": false
+    },
+    {
+      "name": "isRetireEligible cursor provisional done → no",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 77500000,
+          "agent": "cursor",
+          "provisional": true,
+          "op": "done",
+          "lastEvent": "done"
+        },
+        "now": 100000000
+      },
+      "expected": false
+    },
+    {
+      "name": "shouldInterruptCheck needsAttention at age 0 → check",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 2000000,
+          "transcript": "/tmp/t.jsonl",
+          "lastEvent": "needsAttention"
+        },
+        "now": 2000000
+      },
+      "expected": true
+    },
+    {
+      "name": "shouldInterruptCheck needsAttention aged 1 h → check",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": -1600000,
+          "transcript": "/tmp/t.jsonl",
+          "lastEvent": "needsAttention"
+        },
+        "now": 2000000
+      },
+      "expected": true
+    },
+    {
+      "name": "shouldInterruptCheck done → skip",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1940000,
+          "transcript": "/tmp/t.jsonl",
+          "lastEvent": "done"
+        },
+        "now": 2000000
+      },
+      "expected": false
+    },
+    {
+      "name": "shouldInterruptCheck sessionStart → skip",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1940000,
+          "transcript": "/tmp/t.jsonl",
+          "lastEvent": "sessionStart"
+        },
+        "now": 2000000
+      },
+      "expected": false
+    },
+    {
+      "name": "shouldPendingApprovalCheck codex sessionStart → check",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "transcript": "/tmp/r.jsonl",
+          "lastEvent": "sessionStart",
+          "agent": "codex"
+        },
+        "adapter": "codex"
+      },
+      "expected": true
+    },
+    {
+      "name": "shouldPendingApprovalCheck codex lastEvent done → skip",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "transcript": "/tmp/r.jsonl",
+          "lastEvent": "done",
+          "agent": "codex"
+        },
+        "adapter": "codex"
+      },
+      "expected": false
+    },
+    {
+      "name": "shouldPendingApprovalCheck codex op done → skip",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "transcript": "/tmp/r.jsonl",
+          "lastEvent": "working",
+          "agent": "codex",
+          "op": "done"
+        },
+        "adapter": "codex"
+      },
+      "expected": false
+    },
+    {
+      "name": "shouldPendingApprovalCheck claude working (its adapter has a classifier) → check",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "transcript": "/tmp/r.jsonl",
+          "lastEvent": "working"
+        },
+        "adapter": "claude"
+      },
+      "expected": true
+    },
+    {
+      "name": "pendingPairingExpired no createdAt, 1 ms before fallback → live",
+      "input": {
+        "pending": {
+          "url": "https://w.test",
+          "pairingId": "p",
+          "pcSecret": "s"
+        },
+        "now": 999,
+        "fallbackDeadline": 1000
+      },
+      "expected": false
+    },
+    {
+      "name": "pendingPairingExpired no createdAt, at fallback → expired",
+      "input": {
+        "pending": {
+          "url": "https://w.test",
+          "pairingId": "p",
+          "pcSecret": "s"
+        },
+        "now": 1000,
+        "fallbackDeadline": 1000
+      },
+      "expected": true
+    },
+    {
+      "name": "postOutcomeForStatus 200",
+      "input": {
+        "status": 200
+      },
+      "expected": "delivered"
+    },
+    {
+      "name": "postOutcomeForStatus 204",
+      "input": {
+        "status": 204
+      },
+      "expected": "delivered"
+    },
+    {
+      "name": "postOutcomeForStatus 400",
+      "input": {
+        "status": 400
+      },
+      "expected": "failed"
+    },
+    {
+      "name": "postOutcomeForStatus 401",
+      "input": {
+        "status": 401
+      },
+      "expected": "failed"
+    },
+    {
+      "name": "postOutcomeForStatus 404",
+      "input": {
+        "status": 404
+      },
+      "expected": "revoked"
+    },
+    {
+      "name": "postOutcomeForStatus 409",
+      "input": {
+        "status": 409
+      },
+      "expected": "failed"
+    },
+    {
+      "name": "postOutcomeForStatus 410",
+      "input": {
+        "status": 410
+      },
+      "expected": "revoked"
+    },
+    {
+      "name": "postOutcomeForStatus 429",
+      "input": {
+        "status": 429
+      },
+      "expected": "failed"
+    },
+    {
+      "name": "postOutcomeForStatus 500",
+      "input": {
+        "status": 500
+      },
+      "expected": "failed"
+    },
+    {
+      "name": "planPickerPendingExpired verification marker at TTL → expired",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 8995000,
+          "agent": "codex",
+          "transcript": "/tmp/019fb1fc.jsonl",
+          "lastEvent": "working",
+          "op": "update",
+          "prio": 0,
+          "sentDone": false,
+          "planPickerVerificationPending": true,
+          "blob": "WORKING",
+          "title": "Validate the live picker",
+          "pairingId": "p",
+          "planPickerPendingSince": 5400000
+        },
+        "now": 9000000
+      },
+      "expected": true
+    },
+    {
+      "name": "planPickerPendingExpired verification marker 1 ms under TTL → live",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 8995000,
+          "agent": "codex",
+          "transcript": "/tmp/019fb1fc.jsonl",
+          "lastEvent": "working",
+          "op": "update",
+          "prio": 0,
+          "sentDone": false,
+          "planPickerVerificationPending": true,
+          "blob": "WORKING",
+          "title": "Validate the live picker",
+          "pairingId": "p",
+          "planPickerPendingSince": 5400001
+        },
+        "now": 9000000
+      },
+      "expected": false
+    },
+    {
+      "name": "planPickerPendingExpired attention marker at TTL → expired",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 8995000,
+          "agent": "codex",
+          "transcript": "/tmp/019fb1fc.jsonl",
+          "lastEvent": "needsAttention",
+          "op": "update",
+          "prio": 1,
+          "sentDone": false,
+          "blob": "WORKING",
+          "title": "Validate the live picker",
+          "pairingId": "p",
+          "pendingPlanPicker": true,
+          "planPickerPendingSince": 5400000
+        },
+        "now": 9000000
+      },
+      "expected": true
+    },
+    {
+      "name": "planPickerPendingExpired attention marker 1 ms under TTL → live",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 8995000,
+          "agent": "codex",
+          "transcript": "/tmp/019fb1fc.jsonl",
+          "lastEvent": "needsAttention",
+          "op": "update",
+          "prio": 1,
+          "sentDone": false,
+          "blob": "WORKING",
+          "title": "Validate the live picker",
+          "pairingId": "p",
+          "pendingPlanPicker": true,
+          "planPickerPendingSince": 5400001
+        },
+        "now": 9000000
+      },
+      "expected": false
+    },
+    {
+      "name": "planPickerPendingExpired no since, ts at TTL → expired",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 5400000,
+          "agent": "codex",
+          "transcript": "/tmp/019fb1fc.jsonl",
+          "lastEvent": "working",
+          "op": "update",
+          "prio": 0,
+          "sentDone": false,
+          "planPickerVerificationPending": true,
+          "blob": "WORKING",
+          "title": "Validate the live picker",
+          "pairingId": "p"
+        },
+        "now": 9000000
+      },
+      "expected": true
+    },
+    {
+      "name": "planPickerPendingExpired no marker → never",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 8995000,
+          "agent": "codex",
+          "transcript": "/tmp/019fb1fc.jsonl",
+          "lastEvent": "working",
+          "op": "update",
+          "prio": 0,
+          "sentDone": false,
+          "blob": "WORKING",
+          "title": "Validate the live picker",
+          "pairingId": "p",
+          "planPickerPendingSince": 0
+        },
+        "now": 9000000
+      },
+      "expected": false
+    }
+  ]
+}

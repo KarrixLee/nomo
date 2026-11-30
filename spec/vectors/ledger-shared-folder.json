@@ -1,0 +1,85 @@
+{
+  "family": "ledger-shared-folder",
+  "source": "src/core/shared.ts sessionBranch({cwd, gitDir})",
+  "note": "Each row builds `layout` under a fresh temp root; input.cwd and input.gitDir are relative to that root (null = absent). expected branch null = no branch key.",
+  "rows": [
+    {
+      "name": "sessionBranch dead cached gitDir falls back to a fresh walk",
+      "input": {
+        "layout": [
+          {
+            "path": "r/.git",
+            "kind": "dir"
+          },
+          {
+            "path": "r/.git/HEAD",
+            "kind": "file",
+            "content": "ref: refs/heads/main\n"
+          }
+        ],
+        "cwd": "r",
+        "gitDir": "r/gone/worktrees/x"
+      },
+      "expected": {
+        "branch": "main"
+      }
+    },
+    {
+      "name": "sessionBranch dead cached gitDir and no repo: no branch",
+      "input": {
+        "layout": [
+          {
+            "path": "bare",
+            "kind": "dir"
+          }
+        ],
+        "cwd": "bare",
+        "gitDir": "bare/gone"
+      },
+      "expected": {
+        "branch": null
+      }
+    },
+    {
+      "name": "sessionBranch live cached gitDir answers without a walk",
+      "input": {
+        "layout": [
+          {
+            "path": "r/.git",
+            "kind": "dir"
+          },
+          {
+            "path": "r/.git/HEAD",
+            "kind": "file",
+            "content": "ref: refs/heads/main\n"
+          },
+          {
+            "path": "elsewhere",
+            "kind": "dir"
+          }
+        ],
+        "cwd": "elsewhere/does/not/exist",
+        "gitDir": "r/.git"
+      },
+      "expected": {
+        "branch": "main"
+      }
+    },
+    {
+      "name": "sessionBranch cached gitDir with an unreadable HEAD re-derives the same dir: no branch",
+      "input": {
+        "layout": [
+          {
+            "path": "r/.git",
+            "kind": "dir"
+          }
+        ],
+        "cwd": "r",
+        "gitDir": "r/.git"
+      },
+      "expected": {
+        "branch": null
+      }
+    }
+  ]
+}

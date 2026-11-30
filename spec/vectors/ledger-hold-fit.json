@@ -1,0 +1,4331 @@
+{
+  "family": "ledger-hold-fit",
+  "source": "src/core/permission.ts fitPermissionDetail, fitPermissionDiff, permissionFrame, sealedBlobChars; runPermissionHook's card-frame glue",
+  "note": "BLOB_FIT_CHARS = 3008; sealedChars = sealedBlobChars(UTF-8 bytes of JSON.stringify(frame)). fit rows: expected.fittedText = JSON.stringify(fitPermissionDetail(base, detail, maxChars, questions, diffTail, fullQuestions)) and expected.sealedChars of permissionFrame(base, fitted.detail, fitted.omitted, fitted.questions ?? [], diffTail, fitted.questionsTruncated === true). fitDiff rows: expected.tailText = JSON.stringify(fitPermissionDiff(frame, parseV4APatch(patch), maxChars)), sealedChars of {...frame, ...tail}. frame rows replay runPermissionHook's seal site: summary; grant = claudeGrantText(toolName, suggestions, \"/Users/me\") for agent claude and not AskUserQuestion, else absent; permissionBase = {...base, status:\"decisionPending\", permissionSummary, permissionRequestId:\"req-fixed\", permissionToolName, permissionGrant?}; diff = buildPermissionDiff; detail = buildPermissionDetail(…, diff); diffTail = fitPermissionDiff({...permissionBase, permissionDetailOmitted: codePoints(detail)}, diff); fitted = fitPermissionDetail(permissionBase, detail, 3008, buildPermissionQuestions(ti), diffTail, buildPermissionQuestions(ti, false)); a shell tool whose fitted detail came back \"\" with a non-tool-name summary refits with permissionSummary = toolName and no questions/tail; expected.frameText = JSON.stringify(permissionFrame(permissionBase, fitted.detail, fitted.omitted, fitted.questions, diffTail, fitted.questionsTruncated === true)). The sweep row lists [titleLength, sealedChars, detailCodePoints, omitted] per base title length. Text specs as in ledger-hold-card.",
+  "rows": [
+    {
+      "name": "fit ladder full budget keeps d",
+      "input": {
+        "base": {
+          "status": "decisionPending",
+          "title": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+          "machine": "studio",
+          "label": "api-status",
+          "model": "claude-opus-5",
+          "permissionSummary": "Approve Claude's plan",
+          "permissionRequestId": "b3f1c2d4-5e6f-7a8b-9c0d-1e2f3a4b5c6d",
+          "permissionToolName": "ExitPlanMode"
+        },
+        "detail": "",
+        "maxChars": 672,
+        "questions": [
+          {
+            "q": "Choose",
+            "o": [
+              "Fast",
+              "Thorough"
+            ],
+            "d": [
+              "Smallest safe change",
+              "Include hardening"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "fittedText": "{\"detail\":\"\",\"omitted\":0,\"questions\":[{\"q\":\"Choose\",\"o\":[\"Fast\",\"Thorough\"],\"d\":[\"Smallest safe change\",\"Include hardening\"]}]}",
+        "sealedChars": 672
+      }
+    },
+    {
+      "name": "fit ladder bare budget sheds d",
+      "input": {
+        "base": {
+          "status": "decisionPending",
+          "title": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+          "machine": "studio",
+          "label": "api-status",
+          "model": "claude-opus-5",
+          "permissionSummary": "Approve Claude's plan",
+          "permissionRequestId": "b3f1c2d4-5e6f-7a8b-9c0d-1e2f3a4b5c6d",
+          "permissionToolName": "ExitPlanMode"
+        },
+        "detail": "",
+        "maxChars": 608,
+        "questions": [
+          {
+            "q": "Choose",
+            "o": [
+              "Fast",
+              "Thorough"
+            ],
+            "d": [
+              "Smallest safe change",
+              "Include hardening"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "fittedText": "{\"detail\":\"\",\"omitted\":0,\"questions\":[{\"q\":\"Choose\",\"o\":[\"Fast\",\"Thorough\"]}]}",
+        "sealedChars": 608
+      }
+    },
+    {
+      "name": "fit ladder 4 under bare drops the picker",
+      "input": {
+        "base": {
+          "status": "decisionPending",
+          "title": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+          "machine": "studio",
+          "label": "api-status",
+          "model": "claude-opus-5",
+          "permissionSummary": "Approve Claude's plan",
+          "permissionRequestId": "b3f1c2d4-5e6f-7a8b-9c0d-1e2f3a4b5c6d",
+          "permissionToolName": "ExitPlanMode"
+        },
+        "detail": "",
+        "maxChars": 604,
+        "questions": [
+          {
+            "q": "Choose",
+            "o": [
+              "Fast",
+              "Thorough"
+            ],
+            "d": [
+              "Smallest safe change",
+              "Include hardening"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "fittedText": "{\"detail\":\"\",\"omitted\":0}",
+        "sealedChars": 524
+      }
+    },
+    {
+      "name": "fit long description shortened",
+      "input": {
+        "base": {
+          "status": "decisionPending",
+          "title": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+          "machine": "studio",
+          "label": "api-status",
+          "model": "claude-opus-5",
+          "permissionSummary": "Approve Claude's plan",
+          "permissionRequestId": "b3f1c2d4-5e6f-7a8b-9c0d-1e2f3a4b5c6d",
+          "permissionToolName": "ExitPlanMode"
+        },
+        "detail": "",
+        "maxChars": 1451,
+        "questions": [
+          {
+            "q": "Choose",
+            "o": [
+              "Fast",
+              "Thorough"
+            ],
+            "d": [
+              "Smallest safe change",
+              "HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "fittedText": "{\"detail\":\"\",\"omitted\":0,\"questions\":[{\"q\":\"Choose\",\"o\":[\"Fast\",\"Thorough\"],\"d\":[\"Smallest safe change\",\"HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH…\"]}]}",
+        "sealedChars": 1188
+      }
+    },
+    {
+      "name": "fit 6000-char plan",
+      "input": {
+        "base": {
+          "status": "decisionPending",
+          "title": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+          "machine": "studio",
+          "label": "api-status",
+          "model": "claude-opus-5",
+          "permissionSummary": "Approve Claude's plan",
+          "permissionRequestId": "b3f1c2d4-5e6f-7a8b-9c0d-1e2f3a4b5c6d",
+          "permissionToolName": "ExitPlanMode"
+        },
+        "detail": {
+          "$rep": "p",
+          "n": 6000
+        },
+        "maxChars": 3008
+      },
+      "expected": {
+        "fittedText": "{\"detail\":\"pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp…\",\"omitted\":4192}",
+        "sealedChars": 3008
+      }
+    },
+    {
+      "name": "fit multi-byte plan",
+      "input": {
+        "base": {
+          "status": "decisionPending",
+          "title": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+          "machine": "studio",
+          "label": "api-status",
+          "model": "claude-opus-5",
+          "permissionSummary": "Approve Claude's plan",
+          "permissionRequestId": "b3f1c2d4-5e6f-7a8b-9c0d-1e2f3a4b5c6d",
+          "permissionToolName": "ExitPlanMode"
+        },
+        "detail": {
+          "$rep": "日本語のプラン",
+          "n": 500
+        },
+        "maxChars": 3008
+      },
+      "expected": {
+        "fittedText": "{\"detail\":\"日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン日本語のプラン…\",\"omitted\":2898}",
+        "sealedChars": 3008
+      }
+    },
+    {
+      "name": "fit previews kept at full budget",
+      "input": {
+        "base": {
+          "sessionId": "s",
+          "title": "t"
+        },
+        "detail": "",
+        "maxChars": 1240,
+        "questions": [
+          {
+            "q": "Layout?",
+            "o": [
+              "Grid"
+            ],
+            "d": [
+              "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"
+            ],
+            "p": [
+              "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "fittedText": "{\"detail\":\"\",\"omitted\":0,\"questions\":[{\"q\":\"Layout?\",\"o\":[\"Grid\"],\"d\":[\"DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD\"],\"p\":[\"PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP\"]}]}",
+        "sealedChars": 1240
+      }
+    },
+    {
+      "name": "fit previews shed one under",
+      "input": {
+        "base": {
+          "sessionId": "s",
+          "title": "t"
+        },
+        "detail": "",
+        "maxChars": 1239,
+        "questions": [
+          {
+            "q": "Layout?",
+            "o": [
+              "Grid"
+            ],
+            "d": [
+              "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"
+            ],
+            "p": [
+              "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "fittedText": "{\"detail\":\"\",\"omitted\":0,\"questions\":[{\"q\":\"Layout?\",\"o\":[\"Grid\"],\"d\":[\"DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD\"]}]}",
+        "sealedChars": 560
+      }
+    },
+    {
+      "name": "fit x survives to label-only",
+      "input": {
+        "base": {
+          "title": "t"
+        },
+        "detail": "",
+        "maxChars": 900,
+        "questions": [
+          {
+            "q": "Pick?",
+            "o": [
+              "A"
+            ],
+            "d": [
+              "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            ],
+            "x": true
+          }
+        ]
+      },
+      "expected": {
+        "fittedText": "{\"detail\":\"\",\"omitted\":0,\"questions\":[{\"q\":\"Pick?\",\"o\":[\"A\"],\"d\":[\"ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd…\"],\"x\":true}]}",
+        "sealedChars": 680
+      }
+    },
+    {
+      "name": "fit descriptions shed alone is a cut",
+      "input": {
+        "base": {
+          "status": "decisionPending",
+          "title": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt"
+        },
+        "detail": "",
+        "questions": [
+          {
+            "q": "Pick",
+            "o": [
+              "L0",
+              "L1",
+              "L2",
+              "L3"
+            ],
+            "d": [
+              "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            ]
+          }
+        ],
+        "fullQuestions": [
+          {
+            "q": "Pick",
+            "o": [
+              "L0",
+              "L1",
+              "L2",
+              "L3"
+            ],
+            "d": [
+              "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            ]
+          }
+        ],
+        "maxChars": 3008
+      },
+      "expected": {
+        "fittedText": "{\"detail\":\"\",\"omitted\":0,\"questions\":[{\"q\":\"Pick\",\"o\":[\"L0\",\"L1\",\"L2\",\"L3\"],\"d\":[\"ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd…\",\"ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd…\",\"ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd…\",\"ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd…\"]}],\"questionsTruncated\":true}",
+        "sealedChars": 2924
+      }
+    },
+    {
+      "name": "fitDiff huge patch keeps summary and a cut preview",
+      "input": {
+        "frame": {
+          "status": "decisionPending",
+          "permissionSummary": "Edit 2 files",
+          "permissionDetailOmitted": 20371
+        },
+        "patch": {
+          "$cat": [
+            "*** Begin Patch\n*** Update File: big.ts\n@@\n",
+            {
+              "$lines": "+line ",
+              "from": 0,
+              "to": 400,
+              "suffix": " xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            },
+            "*** Delete File: gone.ts\n*** End Patch"
+          ]
+        },
+        "maxChars": 3008
+      },
+      "expected": {
+        "tailText": "{\"diffSummary\":{\"files\":2,\"added\":400,\"removed\":0,\"removedUnknown\":true},\"diff\":{\"files\":[{\"path\":\"big.ts\",\"kind\":\"modified\",\"added\":400,\"removed\":0,\"hunks\":[{\"lines\":[{\"t\":\"add\",\"s\":\"line 0 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"},{\"t\":\"add\",\"s\":\"line 1 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"},{\"t\":\"add\",\"s\":\"line 2 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"},{\"t\":\"add\",\"s\":\"line 3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"},{\"t\":\"add\",\"s\":\"line 4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"},{\"t\":\"add\",\"s\":\"line 5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"},{\"t\":\"add\",\"s\":\"line 6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"},{\"t\":\"add\",\"s\":\"line 7 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"},{\"t\":\"add\",\"s\":\"line 8 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"},{\"t\":\"add\",\"s\":\"line 9 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"},{\"t\":\"add\",\"s\":\"line 10 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"},{\"t\":\"add\",\"s\":\"line 11 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"},{\"t\":\"add\",\"s\":\"line 12 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"},{\"t\":\"add\",\"s\":\"line 13 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"},{\"t\":\"add\",\"s\":\"line 14 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"},{\"t\":\"add\",\"s\":\"line 15 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"},{\"t\":\"add\",\"s\":\"line 16 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"},{\"t\":\"add\",\"s\":\"line 17 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"},{\"t\":\"add\",\"s\":\"line 18 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}]}]}],\"truncated\":true}}",
+        "sealedChars": 2104
+      }
+    },
+    {
+      "name": "fitDiff no room at all",
+      "input": {
+        "frame": {
+          "pad": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+        },
+        "patch": {
+          "$cat": [
+            "*** Begin Patch\n*** Update File: big.ts\n@@\n",
+            {
+              "$lines": "+line ",
+              "from": 0,
+              "to": 400,
+              "suffix": " xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            },
+            "*** Delete File: gone.ts\n*** End Patch"
+          ]
+        },
+        "maxChars": 3008
+      },
+      "expected": {
+        "tailText": "{}",
+        "sealedChars": 3120
+      }
+    },
+    {
+      "name": "fitDiff no files",
+      "input": {
+        "frame": {
+          "status": "decisionPending"
+        },
+        "patch": null,
+        "maxChars": 3008
+      },
+      "expected": {
+        "tailText": "{}",
+        "sealedChars": 76
+      }
+    },
+    {
+      "name": "frame Bash multi-line command",
+      "input": {
+        "base": {
+          "status": "needsAttention",
+          "title": "",
+          "machine": "m",
+          "label": "api-status",
+          "model": "claude-opus-5",
+          "at": 1795960992,
+          "folderKey": "0123456789abcdef",
+          "sid": "sess-1",
+          "pluginVersion": "0.0.0-dev"
+        },
+        "toolName": "Bash",
+        "toolInput": {
+          "command": "cd /Users/x/proj\nbun test\necho done"
+        },
+        "agent": "claude",
+        "suggestions": null
+      },
+      "expected": {
+        "frameText": "{\"status\":\"decisionPending\",\"title\":\"\",\"machine\":\"m\",\"label\":\"api-status\",\"model\":\"claude-opus-5\",\"at\":1795960992,\"folderKey\":\"0123456789abcdef\",\"sid\":\"sess-1\",\"pluginVersion\":\"0.0.0-dev\",\"permissionSummary\":\"cd /Users/x/proj\",\"permissionRequestId\":\"req-fixed\",\"permissionToolName\":\"Bash\",\"permissionDetail\":\"cd /Users/x/proj\\nbun test\\necho done\",\"permissionGrant\":\"tool:Bash\"}",
+        "sealedChars": 544
+      }
+    },
+    {
+      "name": "frame Edit with only file_path",
+      "input": {
+        "base": {
+          "status": "needsAttention",
+          "title": "",
+          "machine": "m",
+          "label": "api-status",
+          "model": "claude-opus-5",
+          "at": 1795960992,
+          "folderKey": "0123456789abcdef",
+          "sid": "sess-1",
+          "pluginVersion": "0.0.0-dev"
+        },
+        "toolName": "Edit",
+        "toolInput": {
+          "file_path": "/Users/x/proj/src/main.ts"
+        },
+        "agent": "claude",
+        "suggestions": null
+      },
+      "expected": {
+        "frameText": "{\"status\":\"decisionPending\",\"title\":\"\",\"machine\":\"m\",\"label\":\"api-status\",\"model\":\"claude-opus-5\",\"at\":1795960992,\"folderKey\":\"0123456789abcdef\",\"sid\":\"sess-1\",\"pluginVersion\":\"0.0.0-dev\",\"permissionSummary\":\"main.ts\",\"permissionRequestId\":\"req-fixed\",\"permissionToolName\":\"Edit\",\"permissionDetail\":\"/Users/x/proj/src/main.ts\",\"permissionGrant\":\"tool:Edit\"}",
+        "sealedChars": 516
+      }
+    },
+    {
+      "name": "frame unknown tool omits permissionDetail",
+      "input": {
+        "base": {
+          "status": "needsAttention",
+          "title": "",
+          "machine": "m",
+          "label": "api-status",
+          "model": "claude-opus-5",
+          "at": 1795960992,
+          "folderKey": "0123456789abcdef",
+          "sid": "sess-1",
+          "pluginVersion": "0.0.0-dev"
+        },
+        "toolName": "SomethingElse",
+        "toolInput": {},
+        "agent": "claude",
+        "suggestions": null
+      },
+      "expected": {
+        "frameText": "{\"status\":\"decisionPending\",\"title\":\"\",\"machine\":\"m\",\"label\":\"api-status\",\"model\":\"claude-opus-5\",\"at\":1795960992,\"folderKey\":\"0123456789abcdef\",\"sid\":\"sess-1\",\"pluginVersion\":\"0.0.0-dev\",\"permissionSummary\":\"SomethingElse\",\"permissionRequestId\":\"req-fixed\",\"permissionToolName\":\"SomethingElse\",\"permissionGrant\":\"tool:SomethingElse\"}",
+        "sealedChars": 484
+      }
+    },
+    {
+      "name": "frame AskUserQuestion CC payload",
+      "input": {
+        "base": {
+          "status": "needsAttention",
+          "title": "",
+          "machine": "m",
+          "label": "api-status",
+          "model": "claude-opus-5",
+          "at": 1795960992,
+          "folderKey": "0123456789abcdef",
+          "sid": "sess-1",
+          "pluginVersion": "0.0.0-dev"
+        },
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Which testing approach should I use for the new parser?",
+              "header": "Testing",
+              "multiSelect": false,
+              "options": [
+                {
+                  "label": "Unit tests only",
+                  "description": "Fast and isolated; misses wiring bugs."
+                },
+                {
+                  "label": "Integration tests",
+                  "description": "Slower but exercises the real pipeline."
+                }
+              ]
+            }
+          ]
+        },
+        "agent": "claude",
+        "suggestions": null
+      },
+      "expected": {
+        "frameText": "{\"status\":\"decisionPending\",\"title\":\"\",\"machine\":\"m\",\"label\":\"api-status\",\"model\":\"claude-opus-5\",\"at\":1795960992,\"folderKey\":\"0123456789abcdef\",\"sid\":\"sess-1\",\"pluginVersion\":\"0.0.0-dev\",\"permissionSummary\":\"Which testing approach should I use for the new parser?\",\"permissionRequestId\":\"req-fixed\",\"permissionToolName\":\"AskUserQuestion\",\"permissionQuestions\":[{\"q\":\"Which testing approach should I use for the new parser?\",\"h\":\"Testing\",\"o\":[\"Unit tests only\",\"Integration tests\"],\"d\":[\"Fast and isolated; misses wiring bugs.\",\"Slower but exercises the real pipeline.\"]}]}",
+        "sealedChars": 804
+      }
+    },
+    {
+      "name": "frame AskUserQuestion 9000-char question",
+      "input": {
+        "base": {
+          "status": "needsAttention",
+          "title": "",
+          "machine": "m",
+          "label": "api-status",
+          "model": "claude-opus-5",
+          "at": 1795960992,
+          "folderKey": "0123456789abcdef",
+          "sid": "sess-1",
+          "pluginVersion": "0.0.0-dev"
+        },
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": {
+                "$rep": "q",
+                "n": 9000
+              },
+              "options": [
+                {
+                  "label": "A"
+                },
+                {
+                  "label": "B"
+                }
+              ]
+            }
+          ]
+        },
+        "agent": "claude",
+        "suggestions": null
+      },
+      "expected": {
+        "frameText": "{\"status\":\"decisionPending\",\"title\":\"\",\"machine\":\"m\",\"label\":\"api-status\",\"model\":\"claude-opus-5\",\"at\":1795960992,\"folderKey\":\"0123456789abcdef\",\"sid\":\"sess-1\",\"pluginVersion\":\"0.0.0-dev\",\"permissionSummary\":\"qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq…\",\"permissionRequestId\":\"req-fixed\",\"permissionToolName\":\"AskUserQuestion\",\"permissionQuestions\":[{\"q\":\"qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq…\",\"o\":[\"A\",\"B\"]}],\"permissionQuestionsTruncated\":true}",
+        "sealedChars": 960
+      }
+    },
+    {
+      "name": "frame four fat questions drop the picker",
+      "input": {
+        "base": {
+          "status": "needsAttention",
+          "title": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+          "machine": "m",
+          "label": "api-status",
+          "model": "claude-opus-5",
+          "at": 1795960992,
+          "folderKey": "0123456789abcdef",
+          "sid": "sess-1",
+          "pluginVersion": "0.0.0-dev"
+        },
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": {
+                "$cat": [
+                  "0",
+                  "",
+                  {
+                    "$rep": "Q",
+                    "n": 400
+                  },
+                  ""
+                ]
+              },
+              "header": "Header12chr",
+              "multiSelect": true,
+              "options": [
+                {
+                  "label": {
+                    "$cat": [
+                      "0",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "1",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "2",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "3",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                }
+              ]
+            },
+            {
+              "question": {
+                "$cat": [
+                  "1",
+                  "",
+                  {
+                    "$rep": "Q",
+                    "n": 400
+                  },
+                  ""
+                ]
+              },
+              "header": "Header12chr",
+              "multiSelect": true,
+              "options": [
+                {
+                  "label": {
+                    "$cat": [
+                      "0",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "1",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "2",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "3",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                }
+              ]
+            },
+            {
+              "question": {
+                "$cat": [
+                  "2",
+                  "",
+                  {
+                    "$rep": "Q",
+                    "n": 400
+                  },
+                  ""
+                ]
+              },
+              "header": "Header12chr",
+              "multiSelect": true,
+              "options": [
+                {
+                  "label": {
+                    "$cat": [
+                      "0",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "1",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "2",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "3",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                }
+              ]
+            },
+            {
+              "question": {
+                "$cat": [
+                  "3",
+                  "",
+                  {
+                    "$rep": "Q",
+                    "n": 400
+                  },
+                  ""
+                ]
+              },
+              "header": "Header12chr",
+              "multiSelect": true,
+              "options": [
+                {
+                  "label": {
+                    "$cat": [
+                      "0",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "1",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "2",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "3",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "agent": "claude",
+        "suggestions": null
+      },
+      "expected": {
+        "frameText": "{\"status\":\"decisionPending\",\"title\":\"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\",\"machine\":\"m\",\"label\":\"api-status\",\"model\":\"claude-opus-5\",\"at\":1795960992,\"folderKey\":\"0123456789abcdef\",\"sid\":\"sess-1\",\"pluginVersion\":\"0.0.0-dev\",\"permissionSummary\":\"0QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ…\",\"permissionRequestId\":\"req-fixed\",\"permissionToolName\":\"AskUserQuestion\",\"permissionQuestionsTruncated\":true}",
+        "sealedChars": 736
+      }
+    },
+    {
+      "name": "frame three fat questions keep bare labels",
+      "input": {
+        "base": {
+          "status": "needsAttention",
+          "title": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+          "machine": "m",
+          "label": "api-status",
+          "model": "claude-opus-5",
+          "at": 1795960992,
+          "folderKey": "0123456789abcdef",
+          "sid": "sess-1",
+          "pluginVersion": "0.0.0-dev"
+        },
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": {
+                "$cat": [
+                  "0",
+                  "",
+                  {
+                    "$rep": "Q",
+                    "n": 400
+                  },
+                  ""
+                ]
+              },
+              "header": "Header12chr",
+              "multiSelect": true,
+              "options": [
+                {
+                  "label": {
+                    "$cat": [
+                      "0",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "1",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "2",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "3",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                }
+              ]
+            },
+            {
+              "question": {
+                "$cat": [
+                  "1",
+                  "",
+                  {
+                    "$rep": "Q",
+                    "n": 400
+                  },
+                  ""
+                ]
+              },
+              "header": "Header12chr",
+              "multiSelect": true,
+              "options": [
+                {
+                  "label": {
+                    "$cat": [
+                      "0",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "1",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "2",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "3",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                }
+              ]
+            },
+            {
+              "question": {
+                "$cat": [
+                  "2",
+                  "",
+                  {
+                    "$rep": "Q",
+                    "n": 400
+                  },
+                  ""
+                ]
+              },
+              "header": "Header12chr",
+              "multiSelect": true,
+              "options": [
+                {
+                  "label": {
+                    "$cat": [
+                      "0",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "1",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "2",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "3",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "agent": "claude",
+        "suggestions": null
+      },
+      "expected": {
+        "frameText": "{\"status\":\"decisionPending\",\"title\":\"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\",\"machine\":\"m\",\"label\":\"api-status\",\"model\":\"claude-opus-5\",\"at\":1795960992,\"folderKey\":\"0123456789abcdef\",\"sid\":\"sess-1\",\"pluginVersion\":\"0.0.0-dev\",\"permissionSummary\":\"0QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ…\",\"permissionRequestId\":\"req-fixed\",\"permissionToolName\":\"AskUserQuestion\",\"permissionQuestions\":[{\"q\":\"0QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ…\",\"h\":\"Header12chr\",\"m\":true,\"o\":[\"0LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL…\",\"1LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL…\",\"2LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL…\",\"3LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL…\"]},{\"q\":\"1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ…\",\"h\":\"Header12chr\",\"m\":true,\"o\":[\"0LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL…\",\"1LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL…\",\"2LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL…\",\"3LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL…\"]},{\"q\":\"2QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ…\",\"h\":\"Header12chr\",\"m\":true,\"o\":[\"0LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL…\",\"1LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL…\",\"2LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL…\",\"3LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL…\"]}],\"permissionQuestionsTruncated\":true}",
+        "sealedChars": 2944
+      }
+    },
+    {
+      "name": "frame four fat marked questions still say they were cut",
+      "input": {
+        "base": {
+          "status": "needsAttention",
+          "title": "",
+          "machine": "m",
+          "label": "api-status",
+          "model": "claude-opus-5",
+          "at": 1795960992,
+          "folderKey": "0123456789abcdef",
+          "sid": "sess-1",
+          "pluginVersion": "0.0.0-dev"
+        },
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": {
+                "$cat": [
+                  "0",
+                  " ",
+                  {
+                    "$rep": "Q",
+                    "n": 400
+                  },
+                  " SUNFLOWER-7f3a9c"
+                ]
+              },
+              "header": "H0",
+              "multiSelect": true,
+              "options": [
+                {
+                  "label": {
+                    "$cat": [
+                      "00",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "01",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "02",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "03",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                }
+              ]
+            },
+            {
+              "question": {
+                "$cat": [
+                  "1",
+                  " ",
+                  {
+                    "$rep": "Q",
+                    "n": 400
+                  },
+                  " SUNFLOWER-7f3a9c"
+                ]
+              },
+              "header": "H1",
+              "multiSelect": true,
+              "options": [
+                {
+                  "label": {
+                    "$cat": [
+                      "10",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "11",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "12",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "13",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                }
+              ]
+            },
+            {
+              "question": {
+                "$cat": [
+                  "2",
+                  " ",
+                  {
+                    "$rep": "Q",
+                    "n": 400
+                  },
+                  " SUNFLOWER-7f3a9c"
+                ]
+              },
+              "header": "H2",
+              "multiSelect": true,
+              "options": [
+                {
+                  "label": {
+                    "$cat": [
+                      "20",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "21",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "22",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "23",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                }
+              ]
+            },
+            {
+              "question": {
+                "$cat": [
+                  "3",
+                  " ",
+                  {
+                    "$rep": "Q",
+                    "n": 400
+                  },
+                  " SUNFLOWER-7f3a9c"
+                ]
+              },
+              "header": "H3",
+              "multiSelect": true,
+              "options": [
+                {
+                  "label": {
+                    "$cat": [
+                      "30",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "31",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "32",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                },
+                {
+                  "label": {
+                    "$cat": [
+                      "33",
+                      {
+                        "$rep": "L",
+                        "n": 200
+                      }
+                    ]
+                  },
+                  "description": {
+                    "$rep": "d",
+                    "n": 300
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "agent": "claude",
+        "suggestions": null
+      },
+      "expected": {
+        "frameText": "{\"status\":\"decisionPending\",\"title\":\"\",\"machine\":\"m\",\"label\":\"api-status\",\"model\":\"claude-opus-5\",\"at\":1795960992,\"folderKey\":\"0123456789abcdef\",\"sid\":\"sess-1\",\"pluginVersion\":\"0.0.0-dev\",\"permissionSummary\":\"0 QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ…\",\"permissionRequestId\":\"req-fixed\",\"permissionToolName\":\"AskUserQuestion\",\"permissionQuestionsTruncated\":true}",
+        "sealedChars": 576
+      }
+    },
+    {
+      "name": "frame codex shell command",
+      "input": {
+        "base": {
+          "status": "needsAttention",
+          "title": "",
+          "machine": "m",
+          "label": "api-status",
+          "agent": "codex",
+          "model": "claude-opus-5",
+          "at": 1795960992,
+          "folderKey": "0123456789abcdef",
+          "sid": "sess-1",
+          "pluginVersion": "0.0.0-dev"
+        },
+        "toolName": "shell",
+        "toolInput": {
+          "command": "rm -rf build\necho done"
+        },
+        "agent": "codex",
+        "suggestions": null
+      },
+      "expected": {
+        "frameText": "{\"status\":\"decisionPending\",\"title\":\"\",\"machine\":\"m\",\"label\":\"api-status\",\"agent\":\"codex\",\"model\":\"claude-opus-5\",\"at\":1795960992,\"folderKey\":\"0123456789abcdef\",\"sid\":\"sess-1\",\"pluginVersion\":\"0.0.0-dev\",\"permissionSummary\":\"rm -rf build\",\"permissionRequestId\":\"req-fixed\",\"permissionToolName\":\"shell\",\"permissionDetail\":\"rm -rf build\\necho done\"}",
+        "sealedChars": 500
+      }
+    },
+    {
+      "name": "frame sweep of base sizes stays under the cap",
+      "input": {
+        "base": {
+          "status": "needsAttention",
+          "title": null,
+          "machine": "m",
+          "label": "api-status",
+          "model": "claude-opus-5",
+          "at": 1795960992,
+          "folderKey": "0123456789abcdef",
+          "sid": "sess-1",
+          "pluginVersion": "0.0.0-dev"
+        },
+        "titleChar": "y",
+        "from": 1500,
+        "to": 1965,
+        "toolName": "Bash",
+        "toolInput": {
+          "command": {
+            "$rep": "c",
+            "n": 8000
+          }
+        },
+        "agent": "claude"
+      },
+      "expected": {
+        "results": [
+          [
+            1500,
+            3008,
+            288,
+            7713
+          ],
+          [
+            1501,
+            3008,
+            287,
+            7714
+          ],
+          [
+            1502,
+            3008,
+            286,
+            7715
+          ],
+          [
+            1503,
+            3008,
+            285,
+            7716
+          ],
+          [
+            1504,
+            3008,
+            284,
+            7717
+          ],
+          [
+            1505,
+            3008,
+            283,
+            7718
+          ],
+          [
+            1506,
+            3008,
+            282,
+            7719
+          ],
+          [
+            1507,
+            3008,
+            281,
+            7720
+          ],
+          [
+            1508,
+            3008,
+            280,
+            7721
+          ],
+          [
+            1509,
+            3008,
+            279,
+            7722
+          ],
+          [
+            1510,
+            3008,
+            278,
+            7723
+          ],
+          [
+            1511,
+            3008,
+            277,
+            7724
+          ],
+          [
+            1512,
+            3008,
+            276,
+            7725
+          ],
+          [
+            1513,
+            3008,
+            275,
+            7726
+          ],
+          [
+            1514,
+            3008,
+            274,
+            7727
+          ],
+          [
+            1515,
+            3008,
+            273,
+            7728
+          ],
+          [
+            1516,
+            3008,
+            272,
+            7729
+          ],
+          [
+            1517,
+            3008,
+            271,
+            7730
+          ],
+          [
+            1518,
+            3008,
+            270,
+            7731
+          ],
+          [
+            1519,
+            3008,
+            269,
+            7732
+          ],
+          [
+            1520,
+            3008,
+            268,
+            7733
+          ],
+          [
+            1521,
+            3008,
+            267,
+            7734
+          ],
+          [
+            1522,
+            3008,
+            266,
+            7735
+          ],
+          [
+            1523,
+            3008,
+            265,
+            7736
+          ],
+          [
+            1524,
+            3008,
+            264,
+            7737
+          ],
+          [
+            1525,
+            3008,
+            263,
+            7738
+          ],
+          [
+            1526,
+            3008,
+            262,
+            7739
+          ],
+          [
+            1527,
+            3008,
+            261,
+            7740
+          ],
+          [
+            1528,
+            3008,
+            260,
+            7741
+          ],
+          [
+            1529,
+            3008,
+            259,
+            7742
+          ],
+          [
+            1530,
+            3008,
+            258,
+            7743
+          ],
+          [
+            1531,
+            3008,
+            257,
+            7744
+          ],
+          [
+            1532,
+            3008,
+            256,
+            7745
+          ],
+          [
+            1533,
+            3008,
+            255,
+            7746
+          ],
+          [
+            1534,
+            3008,
+            254,
+            7747
+          ],
+          [
+            1535,
+            3008,
+            253,
+            7748
+          ],
+          [
+            1536,
+            3008,
+            252,
+            7749
+          ],
+          [
+            1537,
+            3008,
+            251,
+            7750
+          ],
+          [
+            1538,
+            3008,
+            250,
+            7751
+          ],
+          [
+            1539,
+            3008,
+            249,
+            7752
+          ],
+          [
+            1540,
+            3008,
+            248,
+            7753
+          ],
+          [
+            1541,
+            3008,
+            247,
+            7754
+          ],
+          [
+            1542,
+            3008,
+            246,
+            7755
+          ],
+          [
+            1543,
+            3008,
+            245,
+            7756
+          ],
+          [
+            1544,
+            3008,
+            244,
+            7757
+          ],
+          [
+            1545,
+            3008,
+            243,
+            7758
+          ],
+          [
+            1546,
+            3008,
+            242,
+            7759
+          ],
+          [
+            1547,
+            3008,
+            241,
+            7760
+          ],
+          [
+            1548,
+            3008,
+            240,
+            7761
+          ],
+          [
+            1549,
+            3008,
+            239,
+            7762
+          ],
+          [
+            1550,
+            3008,
+            238,
+            7763
+          ],
+          [
+            1551,
+            3008,
+            237,
+            7764
+          ],
+          [
+            1552,
+            3008,
+            236,
+            7765
+          ],
+          [
+            1553,
+            3008,
+            235,
+            7766
+          ],
+          [
+            1554,
+            3008,
+            234,
+            7767
+          ],
+          [
+            1555,
+            3008,
+            233,
+            7768
+          ],
+          [
+            1556,
+            3008,
+            232,
+            7769
+          ],
+          [
+            1557,
+            3008,
+            231,
+            7770
+          ],
+          [
+            1558,
+            3008,
+            230,
+            7771
+          ],
+          [
+            1559,
+            3008,
+            229,
+            7772
+          ],
+          [
+            1560,
+            3008,
+            228,
+            7773
+          ],
+          [
+            1561,
+            3008,
+            227,
+            7774
+          ],
+          [
+            1562,
+            3008,
+            226,
+            7775
+          ],
+          [
+            1563,
+            3008,
+            225,
+            7776
+          ],
+          [
+            1564,
+            3008,
+            224,
+            7777
+          ],
+          [
+            1565,
+            3008,
+            223,
+            7778
+          ],
+          [
+            1566,
+            3008,
+            222,
+            7779
+          ],
+          [
+            1567,
+            3008,
+            221,
+            7780
+          ],
+          [
+            1568,
+            3008,
+            220,
+            7781
+          ],
+          [
+            1569,
+            3008,
+            219,
+            7782
+          ],
+          [
+            1570,
+            3008,
+            218,
+            7783
+          ],
+          [
+            1571,
+            3008,
+            217,
+            7784
+          ],
+          [
+            1572,
+            3008,
+            216,
+            7785
+          ],
+          [
+            1573,
+            3008,
+            215,
+            7786
+          ],
+          [
+            1574,
+            3008,
+            214,
+            7787
+          ],
+          [
+            1575,
+            3008,
+            213,
+            7788
+          ],
+          [
+            1576,
+            3008,
+            212,
+            7789
+          ],
+          [
+            1577,
+            3008,
+            211,
+            7790
+          ],
+          [
+            1578,
+            3008,
+            210,
+            7791
+          ],
+          [
+            1579,
+            3008,
+            209,
+            7792
+          ],
+          [
+            1580,
+            3008,
+            208,
+            7793
+          ],
+          [
+            1581,
+            3008,
+            207,
+            7794
+          ],
+          [
+            1582,
+            3008,
+            206,
+            7795
+          ],
+          [
+            1583,
+            3008,
+            205,
+            7796
+          ],
+          [
+            1584,
+            3008,
+            204,
+            7797
+          ],
+          [
+            1585,
+            3008,
+            203,
+            7798
+          ],
+          [
+            1586,
+            3008,
+            202,
+            7799
+          ],
+          [
+            1587,
+            3008,
+            201,
+            7800
+          ],
+          [
+            1588,
+            3008,
+            200,
+            7801
+          ],
+          [
+            1589,
+            3008,
+            199,
+            7802
+          ],
+          [
+            1590,
+            3008,
+            198,
+            7803
+          ],
+          [
+            1591,
+            3008,
+            197,
+            7804
+          ],
+          [
+            1592,
+            3008,
+            196,
+            7805
+          ],
+          [
+            1593,
+            3008,
+            195,
+            7806
+          ],
+          [
+            1594,
+            3008,
+            194,
+            7807
+          ],
+          [
+            1595,
+            3008,
+            193,
+            7808
+          ],
+          [
+            1596,
+            3008,
+            192,
+            7809
+          ],
+          [
+            1597,
+            3008,
+            191,
+            7810
+          ],
+          [
+            1598,
+            3008,
+            190,
+            7811
+          ],
+          [
+            1599,
+            3008,
+            189,
+            7812
+          ],
+          [
+            1600,
+            3008,
+            188,
+            7813
+          ],
+          [
+            1601,
+            3008,
+            187,
+            7814
+          ],
+          [
+            1602,
+            3008,
+            186,
+            7815
+          ],
+          [
+            1603,
+            3008,
+            185,
+            7816
+          ],
+          [
+            1604,
+            3008,
+            184,
+            7817
+          ],
+          [
+            1605,
+            3008,
+            183,
+            7818
+          ],
+          [
+            1606,
+            3008,
+            182,
+            7819
+          ],
+          [
+            1607,
+            3008,
+            181,
+            7820
+          ],
+          [
+            1608,
+            3008,
+            180,
+            7821
+          ],
+          [
+            1609,
+            3008,
+            179,
+            7822
+          ],
+          [
+            1610,
+            3008,
+            178,
+            7823
+          ],
+          [
+            1611,
+            3008,
+            177,
+            7824
+          ],
+          [
+            1612,
+            3008,
+            176,
+            7825
+          ],
+          [
+            1613,
+            3008,
+            175,
+            7826
+          ],
+          [
+            1614,
+            3008,
+            174,
+            7827
+          ],
+          [
+            1615,
+            3008,
+            173,
+            7828
+          ],
+          [
+            1616,
+            3008,
+            172,
+            7829
+          ],
+          [
+            1617,
+            3008,
+            171,
+            7830
+          ],
+          [
+            1618,
+            3008,
+            170,
+            7831
+          ],
+          [
+            1619,
+            3008,
+            169,
+            7832
+          ],
+          [
+            1620,
+            3008,
+            168,
+            7833
+          ],
+          [
+            1621,
+            3008,
+            167,
+            7834
+          ],
+          [
+            1622,
+            3008,
+            166,
+            7835
+          ],
+          [
+            1623,
+            3008,
+            165,
+            7836
+          ],
+          [
+            1624,
+            3008,
+            164,
+            7837
+          ],
+          [
+            1625,
+            3008,
+            163,
+            7838
+          ],
+          [
+            1626,
+            3008,
+            162,
+            7839
+          ],
+          [
+            1627,
+            3008,
+            161,
+            7840
+          ],
+          [
+            1628,
+            3008,
+            160,
+            7841
+          ],
+          [
+            1629,
+            3008,
+            159,
+            7842
+          ],
+          [
+            1630,
+            3008,
+            158,
+            7843
+          ],
+          [
+            1631,
+            3008,
+            157,
+            7844
+          ],
+          [
+            1632,
+            3008,
+            156,
+            7845
+          ],
+          [
+            1633,
+            3008,
+            155,
+            7846
+          ],
+          [
+            1634,
+            3008,
+            154,
+            7847
+          ],
+          [
+            1635,
+            3008,
+            153,
+            7848
+          ],
+          [
+            1636,
+            3008,
+            152,
+            7849
+          ],
+          [
+            1637,
+            3008,
+            151,
+            7850
+          ],
+          [
+            1638,
+            3008,
+            150,
+            7851
+          ],
+          [
+            1639,
+            3008,
+            149,
+            7852
+          ],
+          [
+            1640,
+            3008,
+            148,
+            7853
+          ],
+          [
+            1641,
+            3008,
+            147,
+            7854
+          ],
+          [
+            1642,
+            3008,
+            146,
+            7855
+          ],
+          [
+            1643,
+            3008,
+            145,
+            7856
+          ],
+          [
+            1644,
+            3008,
+            144,
+            7857
+          ],
+          [
+            1645,
+            3008,
+            143,
+            7858
+          ],
+          [
+            1646,
+            3008,
+            142,
+            7859
+          ],
+          [
+            1647,
+            3008,
+            141,
+            7860
+          ],
+          [
+            1648,
+            3008,
+            140,
+            7861
+          ],
+          [
+            1649,
+            3008,
+            139,
+            7862
+          ],
+          [
+            1650,
+            3008,
+            138,
+            7863
+          ],
+          [
+            1651,
+            3008,
+            137,
+            7864
+          ],
+          [
+            1652,
+            3008,
+            136,
+            7865
+          ],
+          [
+            1653,
+            3008,
+            135,
+            7866
+          ],
+          [
+            1654,
+            3008,
+            134,
+            7867
+          ],
+          [
+            1655,
+            3008,
+            133,
+            7868
+          ],
+          [
+            1656,
+            3008,
+            132,
+            7869
+          ],
+          [
+            1657,
+            3008,
+            131,
+            7870
+          ],
+          [
+            1658,
+            3008,
+            130,
+            7871
+          ],
+          [
+            1659,
+            3008,
+            129,
+            7872
+          ],
+          [
+            1660,
+            3008,
+            128,
+            7873
+          ],
+          [
+            1661,
+            3008,
+            127,
+            7874
+          ],
+          [
+            1662,
+            3008,
+            126,
+            7875
+          ],
+          [
+            1663,
+            3008,
+            125,
+            7876
+          ],
+          [
+            1664,
+            3008,
+            124,
+            7877
+          ],
+          [
+            1665,
+            3008,
+            123,
+            7878
+          ],
+          [
+            1666,
+            3008,
+            122,
+            7879
+          ],
+          [
+            1667,
+            3008,
+            121,
+            7880
+          ],
+          [
+            1668,
+            3008,
+            120,
+            7881
+          ],
+          [
+            1669,
+            3008,
+            119,
+            7882
+          ],
+          [
+            1670,
+            3008,
+            118,
+            7883
+          ],
+          [
+            1671,
+            3008,
+            117,
+            7884
+          ],
+          [
+            1672,
+            3008,
+            116,
+            7885
+          ],
+          [
+            1673,
+            3008,
+            115,
+            7886
+          ],
+          [
+            1674,
+            3008,
+            114,
+            7887
+          ],
+          [
+            1675,
+            3008,
+            113,
+            7888
+          ],
+          [
+            1676,
+            3008,
+            112,
+            7889
+          ],
+          [
+            1677,
+            3008,
+            111,
+            7890
+          ],
+          [
+            1678,
+            3008,
+            110,
+            7891
+          ],
+          [
+            1679,
+            3008,
+            109,
+            7892
+          ],
+          [
+            1680,
+            3008,
+            108,
+            7893
+          ],
+          [
+            1681,
+            3008,
+            107,
+            7894
+          ],
+          [
+            1682,
+            3008,
+            106,
+            7895
+          ],
+          [
+            1683,
+            3008,
+            105,
+            7896
+          ],
+          [
+            1684,
+            3008,
+            104,
+            7897
+          ],
+          [
+            1685,
+            3008,
+            103,
+            7898
+          ],
+          [
+            1686,
+            3008,
+            102,
+            7899
+          ],
+          [
+            1687,
+            3008,
+            101,
+            7900
+          ],
+          [
+            1688,
+            3008,
+            100,
+            7901
+          ],
+          [
+            1689,
+            3008,
+            99,
+            7902
+          ],
+          [
+            1690,
+            3008,
+            98,
+            7903
+          ],
+          [
+            1691,
+            3008,
+            97,
+            7904
+          ],
+          [
+            1692,
+            3008,
+            96,
+            7905
+          ],
+          [
+            1693,
+            3008,
+            95,
+            7906
+          ],
+          [
+            1694,
+            3008,
+            94,
+            7907
+          ],
+          [
+            1695,
+            3008,
+            93,
+            7908
+          ],
+          [
+            1696,
+            3008,
+            92,
+            7909
+          ],
+          [
+            1697,
+            3008,
+            91,
+            7910
+          ],
+          [
+            1698,
+            3008,
+            90,
+            7911
+          ],
+          [
+            1699,
+            3008,
+            89,
+            7912
+          ],
+          [
+            1700,
+            3008,
+            88,
+            7913
+          ],
+          [
+            1701,
+            3008,
+            87,
+            7914
+          ],
+          [
+            1702,
+            3008,
+            86,
+            7915
+          ],
+          [
+            1703,
+            3008,
+            85,
+            7916
+          ],
+          [
+            1704,
+            3008,
+            84,
+            7917
+          ],
+          [
+            1705,
+            3008,
+            83,
+            7918
+          ],
+          [
+            1706,
+            3008,
+            82,
+            7919
+          ],
+          [
+            1707,
+            3008,
+            81,
+            7920
+          ],
+          [
+            1708,
+            3008,
+            80,
+            7921
+          ],
+          [
+            1709,
+            3008,
+            79,
+            7922
+          ],
+          [
+            1710,
+            3008,
+            78,
+            7923
+          ],
+          [
+            1711,
+            3008,
+            77,
+            7924
+          ],
+          [
+            1712,
+            3008,
+            76,
+            7925
+          ],
+          [
+            1713,
+            3008,
+            75,
+            7926
+          ],
+          [
+            1714,
+            3008,
+            74,
+            7927
+          ],
+          [
+            1715,
+            3008,
+            73,
+            7928
+          ],
+          [
+            1716,
+            3008,
+            72,
+            7929
+          ],
+          [
+            1717,
+            3008,
+            71,
+            7930
+          ],
+          [
+            1718,
+            3008,
+            70,
+            7931
+          ],
+          [
+            1719,
+            3008,
+            69,
+            7932
+          ],
+          [
+            1720,
+            3008,
+            68,
+            7933
+          ],
+          [
+            1721,
+            3008,
+            67,
+            7934
+          ],
+          [
+            1722,
+            3008,
+            66,
+            7935
+          ],
+          [
+            1723,
+            3008,
+            65,
+            7936
+          ],
+          [
+            1724,
+            3008,
+            64,
+            7937
+          ],
+          [
+            1725,
+            3008,
+            63,
+            7938
+          ],
+          [
+            1726,
+            3008,
+            62,
+            7939
+          ],
+          [
+            1727,
+            3008,
+            61,
+            7940
+          ],
+          [
+            1728,
+            3008,
+            60,
+            7941
+          ],
+          [
+            1729,
+            3008,
+            59,
+            7942
+          ],
+          [
+            1730,
+            3008,
+            58,
+            7943
+          ],
+          [
+            1731,
+            3008,
+            57,
+            7944
+          ],
+          [
+            1732,
+            3008,
+            56,
+            7945
+          ],
+          [
+            1733,
+            3008,
+            55,
+            7946
+          ],
+          [
+            1734,
+            3008,
+            54,
+            7947
+          ],
+          [
+            1735,
+            3008,
+            53,
+            7948
+          ],
+          [
+            1736,
+            3008,
+            52,
+            7949
+          ],
+          [
+            1737,
+            3008,
+            51,
+            7950
+          ],
+          [
+            1738,
+            3008,
+            50,
+            7951
+          ],
+          [
+            1739,
+            3008,
+            49,
+            7952
+          ],
+          [
+            1740,
+            3008,
+            48,
+            7953
+          ],
+          [
+            1741,
+            3008,
+            47,
+            7954
+          ],
+          [
+            1742,
+            3008,
+            46,
+            7955
+          ],
+          [
+            1743,
+            3008,
+            45,
+            7956
+          ],
+          [
+            1744,
+            3008,
+            44,
+            7957
+          ],
+          [
+            1745,
+            3008,
+            43,
+            7958
+          ],
+          [
+            1746,
+            3008,
+            42,
+            7959
+          ],
+          [
+            1747,
+            3008,
+            41,
+            7960
+          ],
+          [
+            1748,
+            3008,
+            40,
+            7961
+          ],
+          [
+            1749,
+            3008,
+            39,
+            7962
+          ],
+          [
+            1750,
+            3008,
+            38,
+            7963
+          ],
+          [
+            1751,
+            3008,
+            37,
+            7964
+          ],
+          [
+            1752,
+            3008,
+            36,
+            7965
+          ],
+          [
+            1753,
+            3008,
+            35,
+            7966
+          ],
+          [
+            1754,
+            3008,
+            34,
+            7967
+          ],
+          [
+            1755,
+            3008,
+            33,
+            7968
+          ],
+          [
+            1756,
+            3008,
+            32,
+            7969
+          ],
+          [
+            1757,
+            3008,
+            31,
+            7970
+          ],
+          [
+            1758,
+            3008,
+            30,
+            7971
+          ],
+          [
+            1759,
+            3008,
+            29,
+            7972
+          ],
+          [
+            1760,
+            3008,
+            28,
+            7973
+          ],
+          [
+            1761,
+            3008,
+            27,
+            7974
+          ],
+          [
+            1762,
+            3008,
+            26,
+            7975
+          ],
+          [
+            1763,
+            3008,
+            25,
+            7976
+          ],
+          [
+            1764,
+            3008,
+            24,
+            7977
+          ],
+          [
+            1765,
+            3008,
+            23,
+            7978
+          ],
+          [
+            1766,
+            3008,
+            22,
+            7979
+          ],
+          [
+            1767,
+            3008,
+            21,
+            7980
+          ],
+          [
+            1768,
+            3008,
+            20,
+            7981
+          ],
+          [
+            1769,
+            3008,
+            19,
+            7982
+          ],
+          [
+            1770,
+            3008,
+            18,
+            7983
+          ],
+          [
+            1771,
+            3008,
+            17,
+            7984
+          ],
+          [
+            1772,
+            3008,
+            16,
+            7985
+          ],
+          [
+            1773,
+            3008,
+            15,
+            7986
+          ],
+          [
+            1774,
+            3008,
+            14,
+            7987
+          ],
+          [
+            1775,
+            3008,
+            13,
+            7988
+          ],
+          [
+            1776,
+            3008,
+            12,
+            7989
+          ],
+          [
+            1777,
+            3008,
+            11,
+            7990
+          ],
+          [
+            1778,
+            3008,
+            10,
+            7991
+          ],
+          [
+            1779,
+            3008,
+            9,
+            7992
+          ],
+          [
+            1780,
+            3008,
+            8,
+            7993
+          ],
+          [
+            1781,
+            3008,
+            7,
+            7994
+          ],
+          [
+            1782,
+            3008,
+            6,
+            7995
+          ],
+          [
+            1783,
+            3008,
+            5,
+            7996
+          ],
+          [
+            1784,
+            3008,
+            4,
+            7997
+          ],
+          [
+            1785,
+            3008,
+            3,
+            7998
+          ],
+          [
+            1786,
+            3008,
+            2,
+            7999
+          ],
+          [
+            1787,
+            3008,
+            1,
+            8000
+          ],
+          [
+            1788,
+            3008,
+            78,
+            7923
+          ],
+          [
+            1789,
+            3008,
+            77,
+            7924
+          ],
+          [
+            1790,
+            3008,
+            76,
+            7925
+          ],
+          [
+            1791,
+            3008,
+            75,
+            7926
+          ],
+          [
+            1792,
+            3008,
+            74,
+            7927
+          ],
+          [
+            1793,
+            3008,
+            73,
+            7928
+          ],
+          [
+            1794,
+            3008,
+            72,
+            7929
+          ],
+          [
+            1795,
+            3008,
+            71,
+            7930
+          ],
+          [
+            1796,
+            3008,
+            70,
+            7931
+          ],
+          [
+            1797,
+            3008,
+            69,
+            7932
+          ],
+          [
+            1798,
+            3008,
+            68,
+            7933
+          ],
+          [
+            1799,
+            3008,
+            67,
+            7934
+          ],
+          [
+            1800,
+            3008,
+            66,
+            7935
+          ],
+          [
+            1801,
+            3008,
+            65,
+            7936
+          ],
+          [
+            1802,
+            3008,
+            64,
+            7937
+          ],
+          [
+            1803,
+            3008,
+            63,
+            7938
+          ],
+          [
+            1804,
+            3008,
+            62,
+            7939
+          ],
+          [
+            1805,
+            3008,
+            61,
+            7940
+          ],
+          [
+            1806,
+            3008,
+            60,
+            7941
+          ],
+          [
+            1807,
+            3008,
+            59,
+            7942
+          ],
+          [
+            1808,
+            3008,
+            58,
+            7943
+          ],
+          [
+            1809,
+            3008,
+            57,
+            7944
+          ],
+          [
+            1810,
+            3008,
+            56,
+            7945
+          ],
+          [
+            1811,
+            3008,
+            55,
+            7946
+          ],
+          [
+            1812,
+            3008,
+            54,
+            7947
+          ],
+          [
+            1813,
+            3008,
+            53,
+            7948
+          ],
+          [
+            1814,
+            3008,
+            52,
+            7949
+          ],
+          [
+            1815,
+            3008,
+            51,
+            7950
+          ],
+          [
+            1816,
+            3008,
+            50,
+            7951
+          ],
+          [
+            1817,
+            3008,
+            49,
+            7952
+          ],
+          [
+            1818,
+            3008,
+            48,
+            7953
+          ],
+          [
+            1819,
+            3008,
+            47,
+            7954
+          ],
+          [
+            1820,
+            3008,
+            46,
+            7955
+          ],
+          [
+            1821,
+            3008,
+            45,
+            7956
+          ],
+          [
+            1822,
+            3008,
+            44,
+            7957
+          ],
+          [
+            1823,
+            3008,
+            43,
+            7958
+          ],
+          [
+            1824,
+            3008,
+            42,
+            7959
+          ],
+          [
+            1825,
+            3008,
+            41,
+            7960
+          ],
+          [
+            1826,
+            3008,
+            40,
+            7961
+          ],
+          [
+            1827,
+            3008,
+            39,
+            7962
+          ],
+          [
+            1828,
+            3008,
+            38,
+            7963
+          ],
+          [
+            1829,
+            3008,
+            37,
+            7964
+          ],
+          [
+            1830,
+            3008,
+            36,
+            7965
+          ],
+          [
+            1831,
+            3008,
+            35,
+            7966
+          ],
+          [
+            1832,
+            3008,
+            34,
+            7967
+          ],
+          [
+            1833,
+            3008,
+            33,
+            7968
+          ],
+          [
+            1834,
+            3008,
+            32,
+            7969
+          ],
+          [
+            1835,
+            3008,
+            31,
+            7970
+          ],
+          [
+            1836,
+            3008,
+            30,
+            7971
+          ],
+          [
+            1837,
+            3008,
+            29,
+            7972
+          ],
+          [
+            1838,
+            3008,
+            28,
+            7973
+          ],
+          [
+            1839,
+            3008,
+            27,
+            7974
+          ],
+          [
+            1840,
+            3008,
+            26,
+            7975
+          ],
+          [
+            1841,
+            3008,
+            25,
+            7976
+          ],
+          [
+            1842,
+            3008,
+            24,
+            7977
+          ],
+          [
+            1843,
+            3008,
+            23,
+            7978
+          ],
+          [
+            1844,
+            3008,
+            22,
+            7979
+          ],
+          [
+            1845,
+            3008,
+            21,
+            7980
+          ],
+          [
+            1846,
+            3008,
+            20,
+            7981
+          ],
+          [
+            1847,
+            3008,
+            19,
+            7982
+          ],
+          [
+            1848,
+            3008,
+            18,
+            7983
+          ],
+          [
+            1849,
+            3008,
+            17,
+            7984
+          ],
+          [
+            1850,
+            3008,
+            16,
+            7985
+          ],
+          [
+            1851,
+            3008,
+            15,
+            7986
+          ],
+          [
+            1852,
+            3008,
+            14,
+            7987
+          ],
+          [
+            1853,
+            3008,
+            13,
+            7988
+          ],
+          [
+            1854,
+            3008,
+            12,
+            7989
+          ],
+          [
+            1855,
+            3008,
+            11,
+            7990
+          ],
+          [
+            1856,
+            3008,
+            10,
+            7991
+          ],
+          [
+            1857,
+            3008,
+            9,
+            7992
+          ],
+          [
+            1858,
+            3008,
+            8,
+            7993
+          ],
+          [
+            1859,
+            3008,
+            7,
+            7994
+          ],
+          [
+            1860,
+            3008,
+            6,
+            7995
+          ],
+          [
+            1861,
+            3008,
+            5,
+            7996
+          ],
+          [
+            1862,
+            3008,
+            4,
+            7997
+          ],
+          [
+            1863,
+            3008,
+            3,
+            7998
+          ],
+          [
+            1864,
+            3008,
+            2,
+            7999
+          ],
+          [
+            1865,
+            3008,
+            1,
+            8000
+          ],
+          [
+            1866,
+            2976,
+            0,
+            8000
+          ],
+          [
+            1867,
+            2980,
+            0,
+            8000
+          ],
+          [
+            1868,
+            2980,
+            0,
+            8000
+          ],
+          [
+            1869,
+            2980,
+            0,
+            8000
+          ],
+          [
+            1870,
+            2984,
+            0,
+            8000
+          ],
+          [
+            1871,
+            2984,
+            0,
+            8000
+          ],
+          [
+            1872,
+            2984,
+            0,
+            8000
+          ],
+          [
+            1873,
+            2988,
+            0,
+            8000
+          ],
+          [
+            1874,
+            2988,
+            0,
+            8000
+          ],
+          [
+            1875,
+            2988,
+            0,
+            8000
+          ],
+          [
+            1876,
+            2992,
+            0,
+            8000
+          ],
+          [
+            1877,
+            2992,
+            0,
+            8000
+          ],
+          [
+            1878,
+            2992,
+            0,
+            8000
+          ],
+          [
+            1879,
+            2996,
+            0,
+            8000
+          ],
+          [
+            1880,
+            2996,
+            0,
+            8000
+          ],
+          [
+            1881,
+            2996,
+            0,
+            8000
+          ],
+          [
+            1882,
+            3000,
+            0,
+            8000
+          ],
+          [
+            1883,
+            3000,
+            0,
+            8000
+          ],
+          [
+            1884,
+            3000,
+            0,
+            8000
+          ],
+          [
+            1885,
+            3004,
+            0,
+            8000
+          ],
+          [
+            1886,
+            3004,
+            0,
+            8000
+          ],
+          [
+            1887,
+            3004,
+            0,
+            8000
+          ],
+          [
+            1888,
+            3008,
+            0,
+            8000
+          ],
+          [
+            1889,
+            3008,
+            0,
+            8000
+          ],
+          [
+            1890,
+            3008,
+            0,
+            8000
+          ],
+          [
+            1891,
+            2968,
+            0,
+            0
+          ],
+          [
+            1892,
+            2972,
+            0,
+            0
+          ],
+          [
+            1893,
+            2972,
+            0,
+            0
+          ],
+          [
+            1894,
+            2972,
+            0,
+            0
+          ],
+          [
+            1895,
+            2976,
+            0,
+            0
+          ],
+          [
+            1896,
+            2976,
+            0,
+            0
+          ],
+          [
+            1897,
+            2976,
+            0,
+            0
+          ],
+          [
+            1898,
+            2980,
+            0,
+            0
+          ],
+          [
+            1899,
+            2980,
+            0,
+            0
+          ],
+          [
+            1900,
+            2980,
+            0,
+            0
+          ],
+          [
+            1901,
+            2984,
+            0,
+            0
+          ],
+          [
+            1902,
+            2984,
+            0,
+            0
+          ],
+          [
+            1903,
+            2984,
+            0,
+            0
+          ],
+          [
+            1904,
+            2988,
+            0,
+            0
+          ],
+          [
+            1905,
+            2988,
+            0,
+            0
+          ],
+          [
+            1906,
+            2988,
+            0,
+            0
+          ],
+          [
+            1907,
+            2992,
+            0,
+            0
+          ],
+          [
+            1908,
+            2992,
+            0,
+            0
+          ],
+          [
+            1909,
+            2992,
+            0,
+            0
+          ],
+          [
+            1910,
+            2996,
+            0,
+            0
+          ],
+          [
+            1911,
+            2996,
+            0,
+            0
+          ],
+          [
+            1912,
+            2996,
+            0,
+            0
+          ],
+          [
+            1913,
+            3000,
+            0,
+            0
+          ],
+          [
+            1914,
+            3000,
+            0,
+            0
+          ],
+          [
+            1915,
+            3000,
+            0,
+            0
+          ],
+          [
+            1916,
+            3004,
+            0,
+            0
+          ],
+          [
+            1917,
+            3004,
+            0,
+            0
+          ],
+          [
+            1918,
+            3004,
+            0,
+            0
+          ],
+          [
+            1919,
+            3008,
+            0,
+            0
+          ],
+          [
+            1920,
+            3008,
+            0,
+            0
+          ],
+          [
+            1921,
+            3008,
+            0,
+            0
+          ],
+          [
+            1922,
+            3012,
+            0,
+            0
+          ],
+          [
+            1923,
+            3012,
+            0,
+            0
+          ],
+          [
+            1924,
+            3012,
+            0,
+            0
+          ],
+          [
+            1925,
+            3016,
+            0,
+            0
+          ],
+          [
+            1926,
+            3016,
+            0,
+            0
+          ],
+          [
+            1927,
+            3016,
+            0,
+            0
+          ],
+          [
+            1928,
+            3020,
+            0,
+            0
+          ],
+          [
+            1929,
+            3020,
+            0,
+            0
+          ],
+          [
+            1930,
+            3020,
+            0,
+            0
+          ],
+          [
+            1931,
+            3024,
+            0,
+            0
+          ],
+          [
+            1932,
+            3024,
+            0,
+            0
+          ],
+          [
+            1933,
+            3024,
+            0,
+            0
+          ],
+          [
+            1934,
+            3028,
+            0,
+            0
+          ],
+          [
+            1935,
+            3028,
+            0,
+            0
+          ],
+          [
+            1936,
+            3028,
+            0,
+            0
+          ],
+          [
+            1937,
+            3032,
+            0,
+            0
+          ],
+          [
+            1938,
+            3032,
+            0,
+            0
+          ],
+          [
+            1939,
+            3032,
+            0,
+            0
+          ],
+          [
+            1940,
+            3036,
+            0,
+            0
+          ],
+          [
+            1941,
+            3036,
+            0,
+            0
+          ],
+          [
+            1942,
+            3036,
+            0,
+            0
+          ],
+          [
+            1943,
+            3040,
+            0,
+            0
+          ],
+          [
+            1944,
+            3040,
+            0,
+            0
+          ],
+          [
+            1945,
+            3040,
+            0,
+            0
+          ],
+          [
+            1946,
+            3044,
+            0,
+            0
+          ],
+          [
+            1947,
+            3044,
+            0,
+            0
+          ],
+          [
+            1948,
+            3044,
+            0,
+            0
+          ],
+          [
+            1949,
+            3048,
+            0,
+            0
+          ],
+          [
+            1950,
+            3048,
+            0,
+            0
+          ],
+          [
+            1951,
+            3048,
+            0,
+            0
+          ],
+          [
+            1952,
+            3052,
+            0,
+            0
+          ],
+          [
+            1953,
+            3052,
+            0,
+            0
+          ],
+          [
+            1954,
+            3052,
+            0,
+            0
+          ],
+          [
+            1955,
+            3056,
+            0,
+            0
+          ],
+          [
+            1956,
+            3056,
+            0,
+            0
+          ],
+          [
+            1957,
+            3056,
+            0,
+            0
+          ],
+          [
+            1958,
+            3060,
+            0,
+            0
+          ],
+          [
+            1959,
+            3060,
+            0,
+            0
+          ],
+          [
+            1960,
+            3060,
+            0,
+            0
+          ],
+          [
+            1961,
+            3064,
+            0,
+            0
+          ],
+          [
+            1962,
+            3064,
+            0,
+            0
+          ],
+          [
+            1963,
+            3064,
+            0,
+            0
+          ],
+          [
+            1964,
+            3068,
+            0,
+            0
+          ],
+          [
+            1965,
+            3068,
+            0,
+            0
+          ]
+        ]
+      }
+    }
+  ]
+}

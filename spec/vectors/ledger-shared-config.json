@@ -1,0 +1,43 @@
+{
+  "family": "ledger-shared-config",
+  "source": "src/core/shared.ts parsePendingConfig(raw)",
+  "note": "Same shape as m2-config's parsePendingConfig rows; every row here is not pending (pending null).",
+  "rows": [
+    {
+      "name": "parsePendingConfig no qrSecretB64",
+      "input": {
+        "raw": "{\"url\":\"https://worker.test\",\"pairingId\":\"x\",\"pcSecret\":\"y\"}"
+      },
+      "expected": {
+        "pending": null
+      }
+    },
+    {
+      "name": "parsePendingConfig no url",
+      "input": {
+        "raw": "{\"pairingId\":\"x\",\"pcSecret\":\"y\",\"qrSecretB64\":\"yMnKy8zNzs_Q0dLT1NXW1w\"}"
+      },
+      "expected": {
+        "pending": null
+      }
+    },
+    {
+      "name": "parsePendingConfig not json",
+      "input": {
+        "raw": "not json"
+      },
+      "expected": {
+        "pending": null
+      }
+    },
+    {
+      "name": "parsePendingConfig json number",
+      "input": {
+        "raw": "42"
+      },
+      "expected": {
+        "pending": null
+      }
+    }
+  ]
+}

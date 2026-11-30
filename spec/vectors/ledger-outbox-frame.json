@@ -1,0 +1,241 @@
+{
+  "family": "ledger-outbox-frame",
+  "source": "src/core/outbox.ts (checkOutboxFrame)",
+  "note": "input.raw is the file text, except the oversized row: input.oversized = {frame, padChars} means raw = JSON.stringify({...frame, pad: \"x\".repeat(padChars)}) (kept out of the file to stay small).",
+  "rows": [
+    {
+      "name": "checkOutboxFrame accepted: good",
+      "input": {
+        "raw": "{\"v\":1,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":0,\"pairingId\":\"p\",\"agent\":\"claude\",\"event\":\"e\",\"version\":\"2.5.4\",\"writtenAt\":1,\"body\":{\"v\":2,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":1,\"ts\":1800000000000,\"blob\":\"blob-update-1\",\"startedAt\":5,\"attentionKind\":\"userInput\"}}"
+      },
+      "expected": {
+        "v": 1,
+        "sessionId": "11111111-2222-3333-4444-555555555555",
+        "op": "update",
+        "prio": 0,
+        "pairingId": "p",
+        "agent": "claude",
+        "event": "e",
+        "version": "2.5.4",
+        "writtenAt": 1,
+        "body": {
+          "v": 2,
+          "sessionId": "11111111-2222-3333-4444-555555555555",
+          "op": "update",
+          "prio": 1,
+          "ts": 1800000000000,
+          "blob": "blob-update-1",
+          "startedAt": 5,
+          "attentionKind": "userInput"
+        }
+      }
+    },
+    {
+      "name": "checkOutboxFrame accepted: dev version",
+      "input": {
+        "raw": "{\"v\":1,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":0,\"pairingId\":\"p\",\"agent\":\"claude\",\"event\":\"e\",\"version\":\"0.0.0-dev+abc_1\",\"writtenAt\":1,\"body\":{\"v\":2,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":1,\"ts\":1800000000000,\"blob\":\"blob-update-1\",\"startedAt\":5,\"attentionKind\":\"userInput\"}}"
+      },
+      "expected": {
+        "v": 1,
+        "sessionId": "11111111-2222-3333-4444-555555555555",
+        "op": "update",
+        "prio": 0,
+        "pairingId": "p",
+        "agent": "claude",
+        "event": "e",
+        "version": "0.0.0-dev+abc_1",
+        "writtenAt": 1,
+        "body": {
+          "v": 2,
+          "sessionId": "11111111-2222-3333-4444-555555555555",
+          "op": "update",
+          "prio": 1,
+          "ts": 1800000000000,
+          "blob": "blob-update-1",
+          "startedAt": 5,
+          "attentionKind": "userInput"
+        }
+      }
+    },
+    {
+      "name": "checkOutboxFrame accepted: /clear retire body shape",
+      "input": {
+        "raw": "{\"v\":1,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":0,\"pairingId\":\"p\",\"agent\":\"claude\",\"event\":\"e\",\"version\":\"2.5.4\",\"writtenAt\":1,\"body\":{\"v\":2,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":0,\"ts\":1}}"
+      },
+      "expected": {
+        "v": 1,
+        "sessionId": "11111111-2222-3333-4444-555555555555",
+        "op": "update",
+        "prio": 0,
+        "pairingId": "p",
+        "agent": "claude",
+        "event": "e",
+        "version": "2.5.4",
+        "writtenAt": 1,
+        "body": {
+          "v": 2,
+          "sessionId": "11111111-2222-3333-4444-555555555555",
+          "op": "update",
+          "prio": 0,
+          "ts": 1
+        }
+      }
+    },
+    {
+      "name": "checkOutboxFrame malformed: extra body key",
+      "input": {
+        "raw": "{\"v\":1,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":0,\"pairingId\":\"p\",\"agent\":\"claude\",\"event\":\"e\",\"version\":\"2.5.4\",\"writtenAt\":1,\"body\":{\"v\":2,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":1,\"ts\":1800000000000,\"blob\":\"blob-update-1\",\"startedAt\":5,\"attentionKind\":\"userInput\",\"pcSecret\":\"x\"}}"
+      },
+      "expected": "malformed"
+    },
+    {
+      "name": "checkOutboxFrame malformed: array body",
+      "input": {
+        "raw": "{\"v\":1,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":0,\"pairingId\":\"p\",\"agent\":\"claude\",\"event\":\"e\",\"version\":\"2.5.4\",\"writtenAt\":1,\"body\":[]}"
+      },
+      "expected": "malformed"
+    },
+    {
+      "name": "checkOutboxFrame malformed: blob not a string",
+      "input": {
+        "raw": "{\"v\":1,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":0,\"pairingId\":\"p\",\"agent\":\"claude\",\"event\":\"e\",\"version\":\"2.5.4\",\"writtenAt\":1,\"body\":{\"v\":2,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":1,\"ts\":1800000000000,\"blob\":1,\"startedAt\":5,\"attentionKind\":\"userInput\"}}"
+      },
+      "expected": "malformed"
+    },
+    {
+      "name": "checkOutboxFrame malformed: startedAt not a number",
+      "input": {
+        "raw": "{\"v\":1,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":0,\"pairingId\":\"p\",\"agent\":\"claude\",\"event\":\"e\",\"version\":\"2.5.4\",\"writtenAt\":1,\"body\":{\"v\":2,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":1,\"ts\":1800000000000,\"blob\":\"blob-update-1\",\"startedAt\":\"soon\",\"attentionKind\":\"userInput\"}}"
+      },
+      "expected": "malformed"
+    },
+    {
+      "name": "checkOutboxFrame malformed: header-breaking version",
+      "input": {
+        "raw": "{\"v\":1,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":0,\"pairingId\":\"p\",\"agent\":\"claude\",\"event\":\"e\",\"version\":\"2.5.4\\r\\nx-cc-role: watchdog\",\"writtenAt\":1,\"body\":{\"v\":2,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":1,\"ts\":1800000000000,\"blob\":\"blob-update-1\",\"startedAt\":5,\"attentionKind\":\"userInput\"}}"
+      },
+      "expected": "malformed"
+    },
+    {
+      "name": "checkOutboxFrame malformed: empty version",
+      "input": {
+        "raw": "{\"v\":1,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":0,\"pairingId\":\"p\",\"agent\":\"claude\",\"event\":\"e\",\"version\":\"\",\"writtenAt\":1,\"body\":{\"v\":2,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":1,\"ts\":1800000000000,\"blob\":\"blob-update-1\",\"startedAt\":5,\"attentionKind\":\"userInput\"}}"
+      },
+      "expected": "malformed"
+    },
+    {
+      "name": "checkOutboxFrame malformed: 65-char version",
+      "input": {
+        "raw": "{\"v\":1,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":0,\"pairingId\":\"p\",\"agent\":\"claude\",\"event\":\"e\",\"version\":\"11111111111111111111111111111111111111111111111111111111111111111\",\"writtenAt\":1,\"body\":{\"v\":2,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":1,\"ts\":1800000000000,\"blob\":\"blob-update-1\",\"startedAt\":5,\"attentionKind\":\"userInput\"}}"
+      },
+      "expected": "malformed"
+    },
+    {
+      "name": "checkOutboxFrame malformed: no version",
+      "input": {
+        "raw": "{\"v\":1,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":0,\"pairingId\":\"p\",\"agent\":\"claude\",\"event\":\"e\",\"writtenAt\":1,\"body\":{\"v\":2,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":1,\"ts\":1800000000000,\"blob\":\"blob-update-1\",\"startedAt\":5,\"attentionKind\":\"userInput\"}}"
+      },
+      "expected": "malformed"
+    },
+    {
+      "name": "checkOutboxFrame malformed: bad op",
+      "input": {
+        "raw": "{\"v\":1,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"bogus\",\"prio\":0,\"pairingId\":\"p\",\"agent\":\"claude\",\"event\":\"e\",\"version\":\"2.5.4\",\"writtenAt\":1,\"body\":{\"v\":2,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":1,\"ts\":1800000000000,\"blob\":\"blob-update-1\",\"startedAt\":5,\"attentionKind\":\"userInput\"}}"
+      },
+      "expected": "malformed"
+    },
+    {
+      "name": "checkOutboxFrame malformed: empty sessionId",
+      "input": {
+        "raw": "{\"v\":1,\"sessionId\":\"\",\"op\":\"update\",\"prio\":0,\"pairingId\":\"p\",\"agent\":\"claude\",\"event\":\"e\",\"version\":\"2.5.4\",\"writtenAt\":1,\"body\":{\"v\":2,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":1,\"ts\":1800000000000,\"blob\":\"blob-update-1\",\"startedAt\":5,\"attentionKind\":\"userInput\"}}"
+      },
+      "expected": "malformed"
+    },
+    {
+      "name": "checkOutboxFrame malformed: prio 2",
+      "input": {
+        "raw": "{\"v\":1,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":2,\"pairingId\":\"p\",\"agent\":\"claude\",\"event\":\"e\",\"version\":\"2.5.4\",\"writtenAt\":1,\"body\":{\"v\":2,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":1,\"ts\":1800000000000,\"blob\":\"blob-update-1\",\"startedAt\":5,\"attentionKind\":\"userInput\"}}"
+      },
+      "expected": "malformed"
+    },
+    {
+      "name": "checkOutboxFrame malformed: body prio 2",
+      "input": {
+        "raw": "{\"v\":1,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":0,\"pairingId\":\"p\",\"agent\":\"claude\",\"event\":\"e\",\"version\":\"2.5.4\",\"writtenAt\":1,\"body\":{\"v\":2,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":2,\"ts\":1800000000000,\"blob\":\"blob-update-1\",\"startedAt\":5,\"attentionKind\":\"userInput\"}}"
+      },
+      "expected": "malformed"
+    },
+    {
+      "name": "checkOutboxFrame malformed: empty attentionKind",
+      "input": {
+        "raw": "{\"v\":1,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":0,\"pairingId\":\"p\",\"agent\":\"claude\",\"event\":\"e\",\"version\":\"2.5.4\",\"writtenAt\":1,\"body\":{\"v\":2,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":1,\"ts\":1800000000000,\"blob\":\"blob-update-1\",\"startedAt\":5,\"attentionKind\":\"\"}}"
+      },
+      "expected": "malformed"
+    },
+    {
+      "name": "checkOutboxFrame malformed: writtenAt not a number",
+      "input": {
+        "raw": "{\"v\":1,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":0,\"pairingId\":\"p\",\"agent\":\"claude\",\"event\":\"e\",\"version\":\"2.5.4\",\"writtenAt\":\"1\",\"body\":{\"v\":2,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":1,\"ts\":1800000000000,\"blob\":\"blob-update-1\",\"startedAt\":5,\"attentionKind\":\"userInput\"}}"
+      },
+      "expected": "malformed"
+    },
+    {
+      "name": "checkOutboxFrame malformed: 65-char event",
+      "input": {
+        "raw": "{\"v\":1,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":0,\"pairingId\":\"p\",\"agent\":\"claude\",\"event\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"version\":\"2.5.4\",\"writtenAt\":1,\"body\":{\"v\":2,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":1,\"ts\":1800000000000,\"blob\":\"blob-update-1\",\"startedAt\":5,\"attentionKind\":\"userInput\"}}"
+      },
+      "expected": "malformed"
+    },
+    {
+      "name": "checkOutboxFrame malformed: oversized",
+      "input": {
+        "oversized": {
+          "frame": {
+            "v": 1,
+            "sessionId": "11111111-2222-3333-4444-555555555555",
+            "op": "update",
+            "prio": 0,
+            "pairingId": "p",
+            "agent": "claude",
+            "event": "e",
+            "version": "2.5.4",
+            "writtenAt": 1,
+            "body": {
+              "v": 2,
+              "sessionId": "11111111-2222-3333-4444-555555555555",
+              "op": "update",
+              "prio": 1,
+              "ts": 1800000000000,
+              "blob": "blob-update-1",
+              "startedAt": 5,
+              "attentionKind": "userInput"
+            }
+          },
+          "padChars": 65536
+        }
+      },
+      "expected": "malformed"
+    },
+    {
+      "name": "checkOutboxFrame null: newer format",
+      "input": {
+        "raw": "{\"v\":2,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":0,\"pairingId\":\"p\",\"agent\":\"claude\",\"event\":\"e\",\"version\":\"2.5.4\",\"writtenAt\":1,\"body\":{\"anything\":true}}"
+      },
+      "expected": null
+    },
+    {
+      "name": "checkOutboxFrame null: torn JSON",
+      "input": {
+        "raw": "{half"
+      },
+      "expected": null
+    },
+    {
+      "name": "checkOutboxFrame null: JSON null",
+      "input": {
+        "raw": "null"
+      },
+      "expected": null
+    }
+  ]
+}

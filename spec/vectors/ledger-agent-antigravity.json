@@ -1,0 +1,501 @@
+{
+  "family": "ledger-agent-antigravity",
+  "source": "src/core/antigravity.ts (planAntigravity, antigravityEventKind, antigravityCwd, antigravityOwnerPid); src/core/adapter.ts (antigravityDataDirFor)",
+  "note": "antigravityOwnerPid input: chain nearest first (command null = unreadable). antigravityDataDirFor rows run with HOME = input.home; the path is resolve()-normalised before the /brain/ prefix check. null expected = undefined / no plan.",
+  "rows": [
+    {
+      "name": "planAntigravity/no record: turn starts",
+      "input": {
+        "kind": "turn",
+        "record": null,
+        "now": 1800000000000
+      },
+      "expected": {
+        "op": "start",
+        "prio": 0,
+        "status": "working",
+        "turnStartedAt": 1800000000
+      }
+    },
+    {
+      "name": "planAntigravity/no record: start → nothing",
+      "input": {
+        "kind": "start",
+        "record": null,
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "planAntigravity/no record: beat → nothing",
+      "input": {
+        "kind": "beat",
+        "record": null,
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "planAntigravity/no record: stop → nothing",
+      "input": {
+        "kind": "stop",
+        "record": null,
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "planAntigravity/turn on a done row → new turn anchor",
+      "input": {
+        "kind": "turn",
+        "record": {
+          "op": "done",
+          "lastEvent": "done",
+          "ts": 1799999940000,
+          "agent": "antigravity",
+          "turnStartedAt": 1
+        },
+        "now": 1800000000000
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working",
+        "turnStartedAt": 1800000000
+      }
+    },
+    {
+      "name": "planAntigravity/beat on a working row past keep-alive → cached anchor",
+      "input": {
+        "kind": "beat",
+        "record": {
+          "op": "update",
+          "lastEvent": "working",
+          "ts": 1799999940000,
+          "agent": "antigravity",
+          "turnStartedAt": 5
+        },
+        "now": 1800000000000
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working",
+        "turnStartedAt": 5
+      }
+    },
+    {
+      "name": "planAntigravity/beat inside keep-alive → nothing",
+      "input": {
+        "kind": "beat",
+        "record": {
+          "op": "update",
+          "lastEvent": "working",
+          "ts": 1799999985001,
+          "agent": "antigravity"
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "planAntigravity/turn on a working row inside keep-alive → nothing",
+      "input": {
+        "kind": "turn",
+        "record": {
+          "op": "update",
+          "lastEvent": "working",
+          "ts": 1799999999999,
+          "agent": "antigravity"
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "planAntigravity/beat on a done row → nothing",
+      "input": {
+        "kind": "beat",
+        "record": {
+          "op": "done",
+          "lastEvent": "done",
+          "ts": 1799999940000,
+          "agent": "antigravity"
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "planAntigravity/stop → done",
+      "input": {
+        "kind": "stop",
+        "record": {
+          "op": "update",
+          "lastEvent": "working",
+          "ts": 1799999940000,
+          "agent": "antigravity"
+        },
+        "now": 1800000000000
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done"
+      }
+    },
+    {
+      "name": "planAntigravity/second stop on a delivered done → nothing",
+      "input": {
+        "kind": "stop",
+        "record": {
+          "op": "done",
+          "lastEvent": "done",
+          "ts": 1799999940000,
+          "agent": "antigravity"
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "planAntigravity/stop on a done still owed → done",
+      "input": {
+        "kind": "stop",
+        "record": {
+          "op": "done",
+          "lastEvent": "done",
+          "ts": 1799999940000,
+          "agent": "antigravity",
+          "donePending": true
+        },
+        "now": 1800000000000
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done"
+      }
+    },
+    {
+      "name": "antigravityEventKind/argv SessionStart",
+      "input": {
+        "argName": "SessionStart",
+        "input": {}
+      },
+      "expected": "start"
+    },
+    {
+      "name": "antigravityEventKind/argv PreInvocation",
+      "input": {
+        "argName": "PreInvocation",
+        "input": {}
+      },
+      "expected": "turn"
+    },
+    {
+      "name": "antigravityEventKind/argv PostInvocation",
+      "input": {
+        "argName": "PostInvocation",
+        "input": {}
+      },
+      "expected": "beat"
+    },
+    {
+      "name": "antigravityEventKind/argv PostToolUse",
+      "input": {
+        "argName": "PostToolUse",
+        "input": {}
+      },
+      "expected": "beat"
+    },
+    {
+      "name": "antigravityEventKind/argv Stop",
+      "input": {
+        "argName": "Stop",
+        "input": {}
+      },
+      "expected": "stop"
+    },
+    {
+      "name": "antigravityEventKind/argv PreToolUse",
+      "input": {
+        "argName": "PreToolUse",
+        "input": {}
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityEventKind/argv wins over payload shape",
+      "input": {
+        "argName": "PreInvocation",
+        "input": {
+          "fullyIdle": true
+        }
+      },
+      "expected": "turn"
+    },
+    {
+      "name": "antigravityEventKind/no argv: invocationNum → beat",
+      "input": {
+        "argName": null,
+        "input": {
+          "invocationNum": 0
+        }
+      },
+      "expected": "beat"
+    },
+    {
+      "name": "antigravityEventKind/no argv: toolCall → beat",
+      "input": {
+        "argName": null,
+        "input": {
+          "toolCall": {}
+        }
+      },
+      "expected": "beat"
+    },
+    {
+      "name": "antigravityEventKind/no argv: fullyIdle → stop",
+      "input": {
+        "argName": null,
+        "input": {
+          "fullyIdle": true
+        }
+      },
+      "expected": "stop"
+    },
+    {
+      "name": "antigravityEventKind/no argv: terminationReason → stop",
+      "input": {
+        "argName": null,
+        "input": {
+          "terminationReason": "x"
+        }
+      },
+      "expected": "stop"
+    },
+    {
+      "name": "antigravityEventKind/no argv: executionNum → stop",
+      "input": {
+        "argName": null,
+        "input": {
+          "executionNum": 1
+        }
+      },
+      "expected": "stop"
+    },
+    {
+      "name": "antigravityEventKind/no argv: stop shape beats beat shape",
+      "input": {
+        "argName": null,
+        "input": {
+          "executionNum": 1,
+          "invocationNum": 0
+        }
+      },
+      "expected": "stop"
+    },
+    {
+      "name": "antigravityEventKind/no argv: nothing → none",
+      "input": {
+        "argName": null,
+        "input": {}
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityCwd/absolute path kept",
+      "input": {
+        "workspacePaths": [
+          "/a/b"
+        ]
+      },
+      "expected": "/a/b"
+    },
+    {
+      "name": "antigravityCwd/file:// URI decoded",
+      "input": {
+        "workspacePaths": [
+          "file:///a/my%20b"
+        ]
+      },
+      "expected": "/a/my b"
+    },
+    {
+      "name": "antigravityCwd/relative → none",
+      "input": {
+        "workspacePaths": [
+          "relative"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityCwd/missing → none",
+      "input": {},
+      "expected": null
+    },
+    {
+      "name": "antigravityCwd/empty string → none",
+      "input": {
+        "workspacePaths": [
+          ""
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityOwnerPid/nearest agy beats the app",
+      "input": [
+        {
+          "pid": 9,
+          "command": "sh"
+        },
+        {
+          "pid": 8,
+          "command": "/usr/local/bin/agy"
+        },
+        {
+          "pid": 1,
+          "command": "/Applications/Antigravity.app/Contents/MacOS/Antigravity --x"
+        }
+      ],
+      "expected": 8
+    },
+    {
+      "name": "antigravityOwnerPid/outermost app main executable",
+      "input": [
+        {
+          "pid": 9,
+          "command": "sh"
+        },
+        {
+          "pid": 3,
+          "command": "/Applications/Antigravity.app/Contents/MacOS/Antigravity --x"
+        },
+        {
+          "pid": 2,
+          "command": "/Applications/Antigravity.app/Contents/MacOS/Antigravity --x"
+        }
+      ],
+      "expected": 2
+    },
+    {
+      "name": "antigravityOwnerPid/app path as an argument is not it",
+      "input": [
+        {
+          "pid": 9,
+          "command": "vim /Applications/Antigravity.app/Contents/MacOS/Antigravity"
+        }
+      ],
+      "expected": null
+    },
+    {
+      "name": "antigravityOwnerPid/app under a path with a space",
+      "input": [
+        {
+          "pid": 9,
+          "command": "sh"
+        },
+        {
+          "pid": 4,
+          "command": "/Users/John Doe/Applications/Antigravity.app/Contents/MacOS/Antigravity"
+        }
+      ],
+      "expected": 4
+    },
+    {
+      "name": "antigravityOwnerPid/linux antigravity basename",
+      "input": [
+        {
+          "pid": 9,
+          "command": "sh"
+        },
+        {
+          "pid": 5,
+          "command": "/opt/antigravity/antigravity --y"
+        }
+      ],
+      "expected": 5
+    },
+    {
+      "name": "antigravityOwnerPid/unknown command and nothing else → none",
+      "input": [
+        {
+          "pid": 9,
+          "command": null
+        },
+        {
+          "pid": 8,
+          "command": "-zsh"
+        }
+      ],
+      "expected": null
+    },
+    {
+      "name": "antigravityDataDirFor/CLI dir",
+      "input": {
+        "home": "/h",
+        "transcriptPath": "/h/.gemini/antigravity-cli/brain/c0ffee00-0000-4000-8000-000000000001/.system_generated/logs/transcript_full.jsonl"
+      },
+      "expected": "/h/.gemini/antigravity-cli"
+    },
+    {
+      "name": "antigravityDataDirFor/app dir",
+      "input": {
+        "home": "/h",
+        "transcriptPath": "/h/.gemini/antigravity/brain/c0ffee00-0000-4000-8000-000000000001/x.jsonl"
+      },
+      "expected": "/h/.gemini/antigravity"
+    },
+    {
+      "name": "antigravityDataDirFor/foreign dir → none",
+      "input": {
+        "home": "/h",
+        "transcriptPath": "/tmp/evil/brain/x"
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityDataDirFor/no path → none",
+      "input": {
+        "home": "/h",
+        "transcriptPath": null
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityDataDirFor/traversal out of a known dir → none",
+      "input": {
+        "home": "/h",
+        "transcriptPath": "/h/.gemini/antigravity-cli/brain/../../../etc/passwd"
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityDataDirFor/traversal INTO a known dir → that dir",
+      "input": {
+        "home": "/h",
+        "transcriptPath": "/tmp/evil/../../h/.gemini/antigravity/brain/x"
+      },
+      "expected": "/h/.gemini/antigravity"
+    },
+    {
+      "name": "antigravityDataDirFor/sibling dir via .. → none",
+      "input": {
+        "home": "/h",
+        "transcriptPath": "/h/.gemini/antigravity-cli/../antigravity-x/brain/x"
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityDataDirFor/relative → none",
+      "input": {
+        "home": "/h",
+        "transcriptPath": ".gemini/antigravity/brain/x"
+      },
+      "expected": null
+    }
+  ]
+}

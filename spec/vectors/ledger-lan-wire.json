@@ -1,0 +1,204 @@
+{
+  "family": "ledger-lan-wire",
+  "source": "src/core/lan-wire.ts (parseLanState, isLoopbackAddress)",
+  "note": "parseLanState: input.raw is the lan.json text; null = no persisted state. isLoopbackAddress: input.address absent = undefined.",
+  "rows": [
+    {
+      "name": "parseLanState full",
+      "input": {
+        "raw": "{\"port\":51234,\"lid\":\"abc\",\"createdAt\":5}"
+      },
+      "expected": {
+        "port": 51234,
+        "lid": "abc",
+        "createdAt": 5
+      }
+    },
+    {
+      "name": "parseLanState createdAt defaults to 0",
+      "input": {
+        "raw": "{\"port\":51234,\"lid\":\"abc\"}"
+      },
+      "expected": {
+        "port": 51234,
+        "lid": "abc",
+        "createdAt": 0
+      }
+    },
+    {
+      "name": "parseLanState createdAt non-number defaults to 0",
+      "input": {
+        "raw": "{\"port\":51234,\"lid\":\"abc\",\"createdAt\":\"x\"}"
+      },
+      "expected": {
+        "port": 51234,
+        "lid": "abc",
+        "createdAt": 0
+      }
+    },
+    {
+      "name": "parseLanState port bounds: 1",
+      "input": {
+        "raw": "{\"port\":1,\"lid\":\"abc\"}"
+      },
+      "expected": {
+        "port": 1,
+        "lid": "abc",
+        "createdAt": 0
+      }
+    },
+    {
+      "name": "parseLanState port bounds: 65535",
+      "input": {
+        "raw": "{\"port\":65535,\"lid\":\"abc\"}"
+      },
+      "expected": {
+        "port": 65535,
+        "lid": "abc",
+        "createdAt": 0
+      }
+    },
+    {
+      "name": "parseLanState port bounds: 0",
+      "input": {
+        "raw": "{\"port\":0,\"lid\":\"abc\"}"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseLanState port bounds: 70000",
+      "input": {
+        "raw": "{\"port\":70000,\"lid\":\"abc\"}"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseLanState port not an integer",
+      "input": {
+        "raw": "{\"port\":5123.5,\"lid\":\"abc\"}"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseLanState port a string",
+      "input": {
+        "raw": "{\"port\":\"51234\",\"lid\":\"abc\"}"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseLanState lid empty",
+      "input": {
+        "raw": "{\"port\":51234,\"lid\":\"\"}"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseLanState lid 128 chars",
+      "input": {
+        "raw": "{\"port\":51234,\"lid\":\"llllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll\"}"
+      },
+      "expected": {
+        "port": 51234,
+        "lid": "llllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll",
+        "createdAt": 0
+      }
+    },
+    {
+      "name": "parseLanState lid 129 chars",
+      "input": {
+        "raw": "{\"port\":51234,\"lid\":\"lllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll\"}"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseLanState not json",
+      "input": {
+        "raw": "not json"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseLanState null",
+      "input": {
+        "raw": "null"
+      },
+      "expected": null
+    },
+    {
+      "name": "isLoopbackAddress 127.0.0.1",
+      "input": {
+        "address": "127.0.0.1"
+      },
+      "expected": true
+    },
+    {
+      "name": "isLoopbackAddress 127.0.0.53",
+      "input": {
+        "address": "127.0.0.53"
+      },
+      "expected": true
+    },
+    {
+      "name": "isLoopbackAddress ::1",
+      "input": {
+        "address": "::1"
+      },
+      "expected": true
+    },
+    {
+      "name": "isLoopbackAddress ::ffff:127.0.0.1",
+      "input": {
+        "address": "::ffff:127.0.0.1"
+      },
+      "expected": true
+    },
+    {
+      "name": "isLoopbackAddress 192.168.1.42",
+      "input": {
+        "address": "192.168.1.42"
+      },
+      "expected": false
+    },
+    {
+      "name": "isLoopbackAddress 10.0.0.7",
+      "input": {
+        "address": "10.0.0.7"
+      },
+      "expected": false
+    },
+    {
+      "name": "isLoopbackAddress ::ffff:192.168.1.42",
+      "input": {
+        "address": "::ffff:192.168.1.42"
+      },
+      "expected": false
+    },
+    {
+      "name": "isLoopbackAddress fd00::1",
+      "input": {
+        "address": "fd00::1"
+      },
+      "expected": false
+    },
+    {
+      "name": "isLoopbackAddress empty string",
+      "input": {
+        "address": ""
+      },
+      "expected": false
+    },
+    {
+      "name": "isLoopbackAddress absent",
+      "input": {},
+      "expected": false
+    },
+    {
+      "name": "isLoopbackAddress number 127",
+      "input": {
+        "address": 127
+      },
+      "expected": false
+    }
+  ]
+}
