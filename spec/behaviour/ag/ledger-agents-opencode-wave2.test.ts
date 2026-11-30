@@ -1,12 +1,12 @@
 // AG (ledger wave 2, NOM-226): OpenCode branches the unit tests pinned alone — the 2.x idle guard's cheap test
-// (src/opencode/v2.ts ocWatchdogServesUs) and the plugin's phone holds (src/opencode/approvals.ts), the core work
-// that moves behind `nomo opencode-bridge` in M10. The built plugin is driven by `sb.opencode`
-// (harness/opencode-driver.mjs); NOMO_TIME_SCALE shortens the 15 s guard interval and NOMO_TEST_WATCHDOG_CHECK_LOG
-// counts full helper checks (test seams, src/core/test-seams.ts).
+// and the plugin's phone holds, the core work that moved behind `nomo opencode-bridge` in M10 (plan 3.9). The built
+// plugin is driven by `sb.opencode` (harness/opencode-driver.mjs); NOMO_TIME_SCALE shortens the 15 s guard interval
+// and NOMO_TEST_WATCHDOG_CHECK_LOG counts full helper checks (test seams, src/core/test-seams.ts and
+// engine/src/base/seams.rs). A helper the bridge starts is observed for real (it claims watchdog.pid).
 import { expect } from "bun:test";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { PLUGIN, PLUGIN_VERSION, spec, type Sandbox } from "../../harness";
+import { PLUGIN_VERSION, spec, type Sandbox } from "../../harness";
 
 const FAST = { NOMO_HOLD_POLL_MS: "100" };
 const ev = (type: string, properties: Record<string, unknown>) => ({ ev: { type, properties } });
@@ -21,8 +21,6 @@ const eventsAfter = async (sb: Sandbox, sid: string, n: number) => Promise.all(s
   .map(async (q) => `${q.json.op} ${q.json.prio} ${q.json.blob ? (await sb.phone.open(q.json.blob)).status : "-"}`));
 
 spec("BS-AG-368", "the 2.x idle guard pays for the full helper check on a live OLDER helper, a missing pidfile, a pid-only pidfile and a junk pidfile (and evicts only the older helper); a live same-version holder costs nothing", async (sb) => {
-  const spawns = join(sb.root, "tmp", "spawns.log");
-  const runtime = sb.write(join(sb.root, "fakert", "bun"), `#!/bin/sh\necho "$NOMO_CC_DIR $*" >> '${spawns}'\n`, { mode: 0o755 });
   const ccFor = (name: string, pidfile?: string) => {
     const dir = join(sb.root, name);
     sb.write(join(dir, "config.json"), sb.pairing);
@@ -41,22 +39,25 @@ spec("BS-AG-368", "the 2.x idle guard pays for the full helper check on a live O
   const same = ccFor("cc-same", `${stranger} ${PLUGIN_VERSION}`);
   const scale = 0.1; // guard 15 s → 1.5 s
   const env = (dir: string) => ({
-    NOMO_CC_DIR: dir, NOMO_SKIP_WATCHDOG: undefined, NOMO_RUNTIME: runtime, NOMO_TIME_SCALE: String(scale),
-    NOMO_TEST_WATCHDOG_CHECK_LOG: join(dir, "checks.log"),
+    NOMO_CC_DIR: dir, NOMO_SKIP_WATCHDOG: undefined, NOMO_TIME_SCALE: String(scale),
+    NOMO_TEST_WATCHDOG_CHECK_LOG: join(dir, "checks.log"), NOMO_NO_SERVICES: "lan,bridge,activity,presence",
   });
   // No events: the only thing that can run a check is the idle guard's tick.
   await Promise.all([...Object.values(falls), same].map((dir) =>
     sb.opencode({ mode: "v2", steps: [{ sleep: 22_000 * scale }] }, { env: env(dir) })));
 
-  const lines = read(spawns).trim().split("\n");
   for (const [name, dir] of Object.entries(falls)) {
     expect([name, read(join(dir, "checks.log"))]).toEqual([name, expect.stringMatching(/^(check\n)+$/)]);
-    const mine = lines.filter((l) => l.startsWith(`${dir} `));
-    expect([name, mine.length > 0]).toEqual([name, true]);
-    expect(new Set(mine)).toEqual(new Set([`${dir} --config=/dev/null --env-file=/dev/null ${join(PLUGIN, "dist", "cc-watchdog.mjs")}`]));
+    // A helper of THIS version, started by the bridge, now holds that state dir.
+    const claimed = await sb.waitFor(() => {
+      const [p, version] = read(join(dir, "watchdog.pid")).trim().split(/\s+/);
+      const pid = Number.parseInt(p ?? "", 10);
+      return sb.helperProcesses().some((h) => h.pid === pid) ? version : null;
+    }, { what: `${name}: a helper to claim the pidfile` });
+    expect([name, claimed]).toEqual([name, PLUGIN_VERSION]);
   }
   expect(read(join(same, "checks.log"))).toBe("");
-  expect(lines.filter((l) => l.startsWith(`${same} `))).toEqual([]);
+  expect(read(join(same, "watchdog.pid"))).toBe(`${stranger} ${PLUGIN_VERSION}`);
   await sb.waitFor(() => !alive(older.pid), { what: "the older helper to be evicted" });
   expect(alive(stranger)).toBe(true); // a pid-only pidfile naming a non-helper is never signalled
 });
