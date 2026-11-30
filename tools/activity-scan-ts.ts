@@ -30,5 +30,5 @@ await save();
 console.log(`ts scan: ${state.rows.size} rows, ${Object.keys(cursor).length} cursor entries, ${Date.now() - started} ms`);
 if (process.argv.includes("--wait")) {
   console.log(`done ${process.pid}`);
-  for await (const _ of process.stdin) { /* until closed */ }
+  readFileSync(0); // until stdin closes
 }
