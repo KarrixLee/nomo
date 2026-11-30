@@ -16,7 +16,7 @@ const skill = (loop: string, script: string, args: string, reinstall: string) =>
 const pluginForm = (script: string, args: string) => skill(GLOB, script, args, "reinstall: devin plugins install KarrixLee/nomo");
 const installerForm = (root: string, script: string, args: string) => skill(`"${root}"`, script, args, "re-run: bunx nomo-ai --devin");
 
-spec("BS-AG-258", "only the exact safe skill commands (status, approvals on|status) are approved without the phone, and only when paired", S0, async (sb) => {
+spec("BS-AG-258", "only the exact safe skill commands (status, approvals on|status) are approved without the phone, and only when paired", { ...S0, entries: ["devin-approve"] }, async (sb) => {
   // Real path: both runtimes report the module's resolved path (TMPDIR /var is a symlink on macOS).
   const root = realpathSync(sb.pluginCopy());
   const run = (tool_input: Record<string, unknown>) =>
