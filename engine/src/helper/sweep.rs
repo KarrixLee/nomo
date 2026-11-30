@@ -236,7 +236,7 @@ pub async fn sweep_paired(cx: &mut Cycle<'_>) -> SweepResult {
                 super::replies::resume_stranded_replies(cx.env, Some(&mut *cx), &dir, id, record)
                     .await;
             }
-            match keep(
+            let kept = keep(
                 cx,
                 &entry.path,
                 id,
@@ -245,8 +245,10 @@ pub async fn sweep_paired(cx: &mut Cycle<'_>) -> SweepResult {
                 pairing_is_new,
                 lan_config.is_some(),
             )
-            .await
-            {
+            .await;
+            // A LAN command that arrived meanwhile is served between records, not after the whole sweep.
+            super::run::serve_lan_commands(cx).await;
+            match kept {
                 Kept::Revoked => return SweepResult::Revoked,
                 Kept::Removed { delivered: d } => delivered |= d,
                 Kept::Counted {
