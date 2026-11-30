@@ -165,6 +165,9 @@ fi
 # reads the machine name from /proc/sys/kernel/arch (Linux 6.1+, no fork), else forks `uname -m` once.
 # The names after nomo-linux- are exactly what uname -m prints, so there is no mapping table.
 nomo_arg=$1
+# Set only by a forwarding file (see below); read once and dropped, so it never reaches the engine's children.
+nomo_forwarded=$NOMO_FORWARDED
+unset NOMO_FORWARDED
 case "$nomo_arg" in
   */*) nomo_entry=${nomo_arg##*/}; nomo_entry=${nomo_entry%.mjs} ;;
   *) nomo_entry=$nomo_arg ;;
@@ -179,26 +182,33 @@ else
 fi
 nomo_bin="${nomo_root:-${0%/*}/..}/bin/$nomo_bin"
 
+# No engine to run: a hook stays silent; a command says why (and how to fix it) and exits 1.
+nomo_no_engine() {
+  case "$nomo_entry" in
+    pair|unpair|reset|status-cmd|opencode-update) ;;
+    cc-permission|codex-permission) case "$1" in on|off|status) ;; *) exit 0 ;; esac ;;
+    *) exit 0 ;;
+  esac
+  if [ -e "$nomo_bin" ]; then
+    printf '! The Nomo engine cannot run: %s\n' "$nomo_bin"
+    printf '→ Reinstall the plugin, or make it executable: chmod +x '"'"'%s'"'"'\n' "$nomo_bin"
+  else
+    printf 'Nomo has no engine for this system (%s %s).\n' "$(uname -s 2>/dev/null)" "$(uname -m 2>/dev/null)"
+  fi
+  exit 1
+}
+
 if [ "$NOMO_ENGINE" != ts ]; then
   [ -x "$nomo_bin" ] && exec "$nomo_bin" "$nomo_entry" "$@"
   # No engine to run. NOMO_ENGINE=rust (the behaviour suite) or a binary that is there but cannot run
   # means "this is an engine tree": answer now. Otherwise fall through to THE TRANSITION (until M13,
   # which deletes the condition and the block below it, leaving only this answer).
-  if [ "$NOMO_ENGINE" = rust ] || [ -e "$nomo_bin" ]; then
-    case "$nomo_entry" in
-      pair|unpair|reset|status-cmd|opencode-update) ;;
-      cc-permission|codex-permission) case "$1" in on|off|status) ;; *) exit 0 ;; esac ;;
-      *) exit 0 ;;
-    esac
-    if [ -e "$nomo_bin" ]; then
-      printf '! The Nomo engine cannot run: %s\n' "$nomo_bin"
-      printf '→ Reinstall the plugin, or make it executable: chmod +x '"'"'%s'"'"'\n' "$nomo_bin"
-    else
-      printf 'Nomo has no engine for this system (%s %s).\n' "$(uname -s 2>/dev/null)" "$(uname -m 2>/dev/null)"
-    fi
-    exit 1
-  fi
+  if [ "$NOMO_ENGINE" = rust ] || [ -e "$nomo_bin" ]; then nomo_no_engine "$@"; fi
 fi
+# A call a dist/<entry>.mjs FORWARDING file made (it sets NOMO_FORWARDED=1) must never reach the JavaScript
+# runtime: that runtime would run the forwarding file again, which calls this script again, without end.
+# It means an engine tree with no binary for this system.
+[ -n "$nomo_forwarded" ] && nomo_no_engine "$@"
 
 # ── THE TRANSITION (until M13, plan 4.1): the TypeScript engine in dist/ ──────────────────────────
 #

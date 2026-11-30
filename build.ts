@@ -121,11 +121,12 @@ const OPENCODE_ENTRY = join(HERE, "src", "opencode", "plugin.ts");
  *  bin/nomo-<platform>, and exits with its status. No engine code, ever. One template for all 16, so they
  *  cannot drift. A missing run.sh (a broken install) exits 0 in silence, like every hook. */
 export function forwardingFile(entry: string): string {
+  // NOMO_FORWARDED: run.sh never hands such a call to a JavaScript runtime, which would run this file again.
   return `// Nomo forwarding file (plan 4.1): the engine is bin/nomo-<platform>; this path stays for older callers.
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 const run = fileURLToPath(new URL("../scripts/run.sh", import.meta.url));
-const r = spawnSync(run, [${JSON.stringify(entry)}, ...process.argv.slice(2)], { stdio: "inherit" });
+const r = spawnSync(run, [${JSON.stringify(entry)}, ...process.argv.slice(2)], { stdio: "inherit", env: { ...process.env, NOMO_FORWARDED: "1" } });
 process.exit(r.status ?? 0);
 `;
 }

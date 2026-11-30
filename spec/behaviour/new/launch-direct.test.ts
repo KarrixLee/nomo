@@ -146,3 +146,15 @@ spec("BS-NEW-107", "a stray rev-5 shim (an unreleased dev build's) is replaced b
   expect(sb.file("hook-shim.stamp").text).toBe(`${SHIM_REV} ${root}\n`);
   expect(sb.file("hook-shim.sh").text).toBe(readFileSync(join(root, "scripts", "hook-shim.sh"), "utf8"));
 });
+
+spec("BS-NEW-108", "an engine tree with no binary for this system: a forwarding file answers once (a command says so, a hook is silent) and never loops", { engines: ["rust"], env: { ...quiet, NOMO_ENGINE: undefined }, entries: ["status-cmd", "cc-status"] }, async (sb) => {
+  const root = sb.pluginCopy();
+  rmSync(join(root, "bin"), { recursive: true, force: true });
+  // NOMO_ENGINE unset, as on a user's machine: run.sh's transition block must not run the forwarding file.
+  const cmd = await sb.exec(["node", join(root, "dist", "status-cmd.mjs"), "claude"], { timeoutMs: 10_000 });
+  expect([cmd.timedOut, cmd.exitCode]).toEqual([false, 1]);
+  expect(cmd.stdout).toMatch(/^Nomo has no engine for this system \(\S+ \S+\)\.\n$/);
+  const hook = await sb.exec(["node", join(root, "dist", "cc-status.mjs")], { stdin: prompt("s1"), timeoutMs: 10_000 });
+  expect([hook.timedOut, hook.exitCode, hook.stdout, hook.stderr]).toEqual([false, 0, "", ""]);
+  expect(sb.relay.requests).toEqual([]);
+});
