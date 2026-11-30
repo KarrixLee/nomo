@@ -295,11 +295,15 @@ fn read_db(db: &ScanDb, uuid: &str, scan: &mut Scan<'_>) -> Result<(), rusqlite:
 }
 
 /// One `gen_metadata` row as an event; `Ok(None)` for a row with nothing to count or no time.
-fn generation<'u>(
+///
+/// # Errors
+///
+/// The blob is not the message it should be (the row is skipped).
+pub fn generation<'u, S: std::hash::BuildHasher>(
     uuid: &'u str,
     idx: &SqlValue,
     data: &SqlValue,
-    step_ts: &HashMap<u64, f64>,
+    step_ts: &HashMap<u64, f64, S>,
     traj: Option<f64>,
 ) -> Result<Option<Event<'u>>, DecodeError> {
     let Cell::Bytes(data) = as_bytes(data) else {

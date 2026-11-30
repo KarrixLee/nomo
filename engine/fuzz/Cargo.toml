@@ -109,3 +109,24 @@ path = "fuzz_targets/agent_transcripts.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "activity_lines"
+path = "fuzz_targets/activity_lines.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "activity_rows"
+path = "fuzz_targets/activity_rows.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "activity_state"
+path = "fuzz_targets/activity_state.rs"
+test = false
+doc = false
+bench = false

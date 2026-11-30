@@ -55,90 +55,98 @@ pub fn read_devin(db_path: &str, scan: &mut Scan<'_>, since_ms: f64) {
     // The first copy of each id wins; the set holds the ids' 9-byte hashes, not the strings.
     let mut seen: HashSet<Hash9> = HashSet::new();
     let _ = db.rows(SQL, (since_ms / 1000.0).floor(), &mut |row| {
-        let [
-            row_id,
-            session,
-            created_at,
-            sm,
-            role,
-            mid,
-            inp,
-            req,
-            gm,
-            sg,
-            ca,
-            i,
-            o,
-            cr,
-            cw,
-        ] = row
-        else {
-            return;
-        };
-        let session_id = session.template();
-        if role.as_str() == Some("user") {
-            if inp.as_num() != Some(1.0) {
-                return;
-            }
-            let id = if mid.is_nullish() {
-                format!("dv:u:{session_id}:{}", row_id.template())
-            } else {
-                format!("dv:u:{}", mid.template())
-            };
-            if !seen.insert(h12(&id)) {
-                return;
-            }
-            scan.sink(&Event {
-                ts: created_at.to_number() * 1000.0,
-                agent: Agent::Devin,
-                session_id,
-                kind: Kind::Turn,
-                id,
-                model: None,
-                tokens: None,
-            });
-            return;
+        if let Some(ev) = row_event(row, &mut seen) {
+            scan.sink(&ev);
         }
-        let Some(req) = req.as_str().filter(|r| !r.is_empty()) else {
-            return;
-        };
-        if i.is_nullish() && o.is_nullish() {
-            return; // pending: no metrics yet
+    });
+}
+
+/// One row of the query as an event (the first copy of each id wins; `seen` holds the ids' hashes).
+/// `None` for a row that counts nothing or repeats an id.
+pub fn row_event<'r, S: std::hash::BuildHasher>(
+    row: &'r [SqlValue],
+    seen: &mut HashSet<Hash9, S>,
+) -> Option<Event<'r>> {
+    let [
+        row_id,
+        session,
+        created_at,
+        sm,
+        role,
+        mid,
+        inp,
+        req,
+        gm,
+        sg,
+        ca,
+        i,
+        o,
+        cr,
+        cw,
+    ] = row
+    else {
+        return None;
+    };
+    let session_id = session.template();
+    if role.as_str() == Some("user") {
+        if inp.as_num() != Some(1.0) {
+            return None;
         }
-        let id = format!("dv:{req}");
-        let hash = h12(&id);
-        if seen.contains(&hash) {
-            return;
-        }
-        // `Date.parse(sg) || Date.parse(ca)`: NaN and 0 both fall through.
-        let first = iso(sg);
-        let ts = if first.is_nan() || first == 0.0 {
-            iso(ca)
+        let id = if mid.is_nullish() {
+            format!("dv:u:{session_id}:{}", row_id.template())
         } else {
-            first
+            format!("dv:u:{}", mid.template())
         };
-        if !ts.is_finite() {
-            return;
+        if !seen.insert(h12(&id)) {
+            return None;
         }
-        seen.insert(hash);
-        let model = gm
-            .as_str()
-            .filter(|m| !m.is_empty())
-            .or_else(|| sm.as_str().filter(|m| !m.is_empty() && *m != "adaptive"));
-        scan.sink(&Event {
-            ts,
+        return Some(Event {
+            ts: created_at.to_number() * 1000.0,
             agent: Agent::Devin,
             session_id,
-            kind: Kind::Assistant,
-            model: model.map(|m| Cow::Owned(m.to_owned())),
-            tokens: Some(Tokens {
-                i: i.num(),
-                o: o.num(),
-                cw: cw.num(),
-                cr: cr.num(),
-                r: 0.0,
-            }),
+            kind: Kind::Turn,
             id,
+            model: None,
+            tokens: None,
         });
-    });
+    }
+    let req = req.as_str().filter(|r| !r.is_empty())?;
+    if i.is_nullish() && o.is_nullish() {
+        return None; // pending: no metrics yet
+    }
+    let id = format!("dv:{req}");
+    let hash = h12(&id);
+    if seen.contains(&hash) {
+        return None;
+    }
+    // `Date.parse(sg) || Date.parse(ca)`: NaN and 0 both fall through.
+    let first = iso(sg);
+    let ts = if first.is_nan() || first == 0.0 {
+        iso(ca)
+    } else {
+        first
+    };
+    if !ts.is_finite() {
+        return None;
+    }
+    seen.insert(hash);
+    let model = gm
+        .as_str()
+        .filter(|m| !m.is_empty())
+        .or_else(|| sm.as_str().filter(|m| !m.is_empty() && *m != "adaptive"));
+    Some(Event {
+        ts,
+        agent: Agent::Devin,
+        session_id,
+        kind: Kind::Assistant,
+        model: model.map(|m| Cow::Owned(m.to_owned())),
+        tokens: Some(Tokens {
+            i: i.num(),
+            o: o.num(),
+            cw: cw.num(),
+            cr: cr.num(),
+            r: 0.0,
+        }),
+        id,
+    })
 }

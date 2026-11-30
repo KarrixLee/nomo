@@ -72,33 +72,35 @@ pub fn read_opencode(db_path: &str, scan: &mut Scan<'_>, since_ms: f64) {
         return;
     };
     let _ = db.rows(LEGACY, since_ms, &mut |row| {
-        if let [id, sid, time, data, parent] = row {
-            fold(scan, id, sid, time, None, data, parent);
+        if let [id, sid, time, data, parent] = row
+            && let Some(ev) = message_event(id, sid, time, None, data, parent)
+        {
+            scan.sink(&ev);
         }
     });
     let _ = db.rows(V2, since_ms, &mut |row| {
-        if let [id, sid, time, ty, data, parent] = row {
-            fold(scan, id, sid, time, Some(ty), data, parent);
+        if let [id, sid, time, ty, data, parent] = row
+            && let Some(ev) = message_event(id, sid, time, Some(ty), data, parent)
+        {
+            scan.sink(&ev);
         }
     });
 }
 
-/// One message row of either table (`v2_type` is the v2 table's `type` column).
-fn fold(
-    scan: &mut Scan<'_>,
+/// One message row of either table as an event (`v2_type` is the v2 table's `type` column); `None`
+/// for a row that counts nothing. The `data` cell is OpenCode's JSON, parsed with `JSON.parse` rules.
+pub fn message_event<'v>(
     id: &SqlValue,
-    session: &SqlValue,
+    session: &'v SqlValue,
     time: &SqlValue,
     v2_type: Option<&SqlValue>,
     data: &SqlValue,
-    parent: &SqlValue,
-) {
+    parent: &'v SqlValue,
+) -> Option<Event<'v>> {
     let text = data.template();
     let mut scratch = None;
     // `JSON.parse(r.data)`: a row whose data is not JSON is skipped; JSON that is no object has no fields.
-    let Some(o) = from_json_text::<JsObj<Data<'_>>>(&text, &mut scratch) else {
-        return;
-    };
+    let o = from_json_text::<JsObj<Data<'_>>>(&text, &mut scratch)?;
     let o = o.get();
     let role = match v2_type {
         Some(ty) => ty.as_str(),
@@ -113,7 +115,7 @@ fn fold(
     let ts = time.to_number();
     let oc_id = format!("oc:{}", id.template());
     if role == Some("user") && !parent_truthy {
-        scan.sink(&Event {
+        return Some(Event {
             ts,
             agent: Agent::Opencode,
             session_id,
@@ -122,14 +124,13 @@ fn fold(
             model: None,
             tokens: None,
         });
-        return;
     }
-    let Some(d) = o else { return };
+    let d = o?;
     if role != Some("assistant")
         || !d.time.get().is_some_and(|t| t.completed.truthy())
         || !d.tokens.truthy
     {
-        return;
+        return None;
     }
     let k = d.tokens.get();
     let cache = k.and_then(|k| k.cache.get());
@@ -138,7 +139,7 @@ fn fold(
     } else {
         d.model_id.get()
     };
-    scan.sink(&Event {
+    Some(Event {
         ts,
         agent: Agent::Opencode,
         session_id,
@@ -152,5 +153,5 @@ fn fold(
             cr: cache.map_or(0.0, |c| num(c.read)),
             r: k.map_or(0.0, |k| num(k.reasoning)),
         }),
-    });
+    })
 }

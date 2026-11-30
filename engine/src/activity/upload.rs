@@ -229,6 +229,23 @@ pub fn run_cycle(c: &Cycle<'_>, send: &mut Send<'_>) -> Outcome {
     }
 }
 
+/// `reset`'s step 4 (M9 calls this): a forced cycle with the real roots, the computer's zone and a
+/// blocking upload, as `runActivityCycle({config, force: true})`. `now` is the process clock (the
+/// `NOMO_TEST_NOW_MS` seam included).
+pub fn run_reset_cycle(paths: &StatePaths, config: &Config, now: &dyn Fn() -> f64) -> Outcome {
+    let roots = || Roots::from_env(&crate::base::paths::process_env);
+    let cycle = Cycle {
+        config: Some(config),
+        paths,
+        roots: &roots,
+        zone: &Zone::system,
+        now,
+        scan: true,
+        force: true,
+    };
+    run_cycle(&cycle, &mut crate::wire::relay::send_blocking)
+}
+
 /// The line `reset` prints for a forced cycle's outcome (none when unpaired).
 pub fn reset_line(outcome: Outcome) -> Option<&'static str> {
     match outcome {

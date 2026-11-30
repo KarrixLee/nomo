@@ -505,6 +505,9 @@ pub fn for_each_line(
 
 /// Every frame of a zstd stream, decoded as it is read (Node's `zstdDecompressSync` semantics: frames in
 /// sequence, skippable frames skipped, a content checksum verified, the 128 MiB default window limit).
+/// The zstd frame decoder (`ruzstd`), reused across frames and files.
+pub type ZstdDecoder = ruzstd::decoding::FrameDecoder;
+
 /// `dec` is reused frame to frame and file to file: its window buffer is allocated once.
 pub fn zstd_reader<R: Read>(src: R, dec: &mut ruzstd::decoding::FrameDecoder) -> ZstdReader<'_, R> {
     ZstdReader {
