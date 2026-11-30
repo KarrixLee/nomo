@@ -47,6 +47,7 @@ const IMPLEMENTED: &[&str] = &[
     "status-cmd",
     "opencode-update",
     "opencode-bridge",
+    "cc-watchdog",
 ];
 
 /// Every entry name (plan section 3.1): a start of any of them keeps the hook shim current, as a start
