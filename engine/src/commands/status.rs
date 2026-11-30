@@ -449,6 +449,43 @@ fn hook_runtime() -> Option<(&'static str, String)> {
     None
 }
 
+/// The `Engine` row (M11, plan 4.1): the binary this status runs on (its real path), the plugin version baked into it, and the first 12 hex digits of its SHA-256:
+/// the digest `plugin/bin/SHA256SUMS` publishes for a release, so anyone can tell which build is installed
+/// (the Linux files are not signed; the macOS file's signature is checked by macOS itself). An unreadable
+/// file still names the path and version. A binary that cannot run never gets here: `run.sh` reports it
+/// with its fix.
+fn engine_row() -> String {
+    use sha2::{Digest as _, Sha256};
+    use std::io::Read as _;
+    // Its real path: the same file whichever link or forwarding file started it.
+    let exe = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .unwrap_or_default();
+    let digest = std::fs::File::open(&exe).ok().and_then(|mut f| {
+        let mut hasher = Sha256::new();
+        let mut buf = [0_u8; 16 * 1024];
+        loop {
+            match f.read(&mut buf) {
+                Ok(0) => break Some(hasher.finalize()),
+                Ok(n) => hasher.update(buf.get(..n)?),
+                Err(_) => break None,
+            }
+        }
+    });
+    let version = crate::base::version::PLUGIN_VERSION;
+    match digest {
+        Some(digest) => {
+            use std::fmt::Write as _;
+            let short = digest.iter().take(6).fold(String::new(), |mut s, byte| {
+                let _ = write!(s, "{byte:02x}"); // writing to a String cannot fail
+                s
+            });
+            format!("{} {version} (sha256 {short}…)", exe.display())
+        }
+        None => format!("{} {version}", exe.display()),
+    }
+}
+
 /// What the LAN leg reports, distilled from `session-trace.log` (`LanTraceSummary`): `(ts, …)`.
 #[derive(Debug, Default, Clone, PartialEq)]
 struct LanTrace {
@@ -974,6 +1011,8 @@ fn status_lines<E: EnvLookup>(
             out.push(cont(&format!("→ {fix}")));
         }
     }
+
+    out.push(row("Engine", &engine_row()));
 
     if paired {
         push_paired_rows(i, audience, reader_ui, &mut out);
