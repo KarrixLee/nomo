@@ -90,4 +90,24 @@ mod tests {
             r#"{"hook_event_name":"PreToolUse"}"#
         )));
     }
+
+    #[test]
+    fn clears_interrupt_flag_vectors() {
+        for row in crate::crypto::vectors::rows("ledger-hook-interrupt.json") {
+            let name = crate::crypto::vectors::str_at(&row, "/name");
+            let mut stdin = row["input"]["input"].as_object().cloned().unwrap();
+            stdin.insert(
+                "hook_event_name".to_owned(),
+                row["input"]["hookName"].clone(),
+            );
+            let text = serde_json::Value::Object(stdin).to_string();
+            let mut scratch = None;
+            let input = HookInput::parse(&text, &mut scratch).unwrap();
+            assert_eq!(
+                Some(clears_interrupt_flag(&input)),
+                row["expected"]["clears"].as_bool(),
+                "{name}"
+            );
+        }
+    }
 }

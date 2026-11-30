@@ -180,3 +180,27 @@ spec("BS-TR-102", "a dead reader's .reading claim that is a link is adopted and 
   expect(sb.file(secret).text).toBe("switch\nroot:*:0:0:secret\n");
   expect(sb.ls("").filter((n) => n.startsWith("outbox-fallbacks"))).toEqual([]);
 });
+
+spec("BS-TR-400", "the one-time greet beat stands down while the courier still owns the session: no greet before the hook's frame is answered, nothing stale (D38)", { env: { NOMO_OUTBOX: "force" }, timeoutMs: 30_000 }, async (sb) => {
+  // A real hook queues the session's start frame and writes its record; no helper runs yet.
+  await sb.run("cc-status", { stdin: { session_id: "s1", hook_event_name: "SessionStart", source: "startup", cwd: "/tmp/p", transcript_path: "" } });
+  expect(sb.ls("outbox")).toHaveLength(1);
+  expect(sb.file("sessions/s1.json").exists).toBe(true);
+  // The relay judges the courier's upload only after 1.5 s, so the helper's first sweeps find a record whose
+  // frame is still undelivered (and a greet sent meanwhile would make that frame arrive stale).
+  let frameJudgedAt = 0;
+  sb.relay.on("POST /v1/cc/event", async (req) => {
+    if (req.headers["x-cc-role"] === undefined) { await Bun.sleep(1500); frameJudgedAt = Date.now(); }
+    return undefined; // the normal worker answer, ordering included
+  });
+  await sb.helper.start({ env: { ...quiet, NOMO_POLL_MS: "100" } });
+  const greet = await sb.waitFor(() => postsFor(sb, "s1").find((r) => r.headers["x-cc-role"] === "watchdog" && r.status !== undefined), { what: "the greet beat for s1, answered" });
+  await Bun.sleep(300); // a few more sweeps: the greet is one-time
+  const frames = hookPosts(sb).filter((r) => r.json?.sessionId === "s1");
+  expect(frames.map((r) => r.json.op)).toEqual(["start"]);
+  expect(frameJudgedAt).toBeGreaterThan(0);
+  expect(greet.at).toBeGreaterThanOrEqual(frameJudgedAt); // no greet while the frame was undelivered
+  expect(postsFor(sb, "s1").filter((r) => r.headers["x-cc-role"] === "watchdog")).toHaveLength(1);
+  const dropped = (reply: unknown) => (typeof reply === "object" && reply !== null && "dropped" in reply ? reply.dropped : null);
+  expect(postsFor(sb, "s1").map((r) => [r.status, dropped(r.reply)])).toEqual([[200, null], [200, null]]);
+});

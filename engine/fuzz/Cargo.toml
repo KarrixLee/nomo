@@ -109,3 +109,17 @@ path = "fuzz_targets/agent_transcripts.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "helper_commands"
+path = "fuzz_targets/helper_commands.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pair_status"
+path = "fuzz_targets/pair_status.rs"
+test = false
+doc = false
+bench = false
