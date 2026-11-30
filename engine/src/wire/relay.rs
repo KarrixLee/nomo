@@ -223,6 +223,29 @@ pub fn decision_resolve_request(
     }
 }
 
+/// The presence ping's budget (`AbortSignal.timeout(5000)`).
+pub const PRESENCE_POST_TIMEOUT: Duration = Duration::from_millis(5000);
+
+/// `POST <url>/v1/cc/presence`: `content-type, x-cc-pairing, x-cc-auth, x-cc-version` (the helper's own
+/// version), 5 s.
+pub fn presence_request(
+    base_url: &str,
+    auth: Auth<'_>,
+    version: &PluginVersion,
+    body_json: String,
+) -> Request {
+    let mut headers = vec![("content-type", plain("application/json"))];
+    headers.extend(auth_headers(auth));
+    headers.push(("x-cc-version", plain(version.as_str())));
+    Request {
+        method: Method::Post,
+        url: format!("{base_url}/v1/cc/presence"),
+        headers,
+        body: Some(bytes::Bytes::from(body_json)),
+        timeout: PRESENCE_POST_TIMEOUT,
+    }
+}
+
 /// `GET <url>/v1/cc/pair/status?p=<pairingId>` with only `x-cc-auth`.
 pub fn pair_status_request(base_url: &str, auth: Auth<'_>, timeout: Duration) -> Request {
     let [_, secret] = auth_headers(auth);
