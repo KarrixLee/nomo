@@ -10,6 +10,8 @@
 # The plugin version: engine/VERSION is written from plugin/.claude-plugin/plugin.json for this build when
 # it is not there already, and removed afterwards (`cargo test` builds without it; its vectors pin the
 # unbundled 0.0.0-dev), so the binary reports the same PLUGIN_VERSION as the manifests (plan 5.4).
+# It never sets NOMO_DEV_BUILD (engine/build.rs); tools/dev-bin.sh exports it around this script for a
+# developer's build, and the release workflow builds with it unset and checks `nomo --dev-build` exits 1.
 # Usage: engine/build-release.sh [extra cargo args, e.g. --locked --target x86_64-apple-darwin]
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)

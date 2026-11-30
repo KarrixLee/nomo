@@ -90,6 +90,8 @@ pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
             write_lines(IMPLEMENTED.iter().copied());
             0
         }
+        // The release workflow's check that it never ships a developer's build: exit 1 for a release.
+        Some("--dev-build") => i32::from(!crate::hook::shim_upkeep::DEV_BUILD),
         // Exactly the plugin version (what `x-cc-version` and the pidfile carry), nothing else.
         Some("--version") => {
             write_lines(std::iter::once(PLUGIN_VERSION));
