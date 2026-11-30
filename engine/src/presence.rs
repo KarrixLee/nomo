@@ -415,7 +415,7 @@ impl PresenceLoop {
         }
     }
 
-    async fn run(mut self, mut stop: oneshot::Receiver<()>) -> Self {
+    async fn run(mut self, mut stop: oneshot::Receiver<()>, first: oneshot::Sender<()>) -> Self {
         let mut interval =
             tokio::time::interval(Duration::from_secs_f64(self.times.check_ms / 1000.0));
         // A check that outlasts the interval skips the ticks it missed (overlapping ticks are skipped).
@@ -425,6 +425,7 @@ impl PresenceLoop {
         // once still sends its one presence. `interval`'s first tick is immediate; this is it.
         interval.tick().await;
         self.tick().await;
+        let _ = first.send(()); // Err only when nobody waits for it
         loop {
             tokio::select! {
                 biased;
@@ -442,6 +443,8 @@ impl PresenceLoop {
 #[derive(Debug)]
 pub struct Presence {
     gone: mpsc::Receiver<PairingId>,
+    /// Resolves once the check at start has answered (`--sweep-once` waits on it); `None` once seen.
+    first: Option<oneshot::Receiver<()>>,
     stop: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<PresenceLoop>>,
 }
@@ -452,6 +455,7 @@ impl Presence {
     pub fn start(paths: &StatePaths, seams: &Seams, client: RelayClient) -> Self {
         let (gone_tx, gone) = mpsc::channel(GONE_QUEUE);
         let (stop_tx, stop_rx) = oneshot::channel();
+        let (first_tx, first_rx) = oneshot::channel();
         let state = PresenceLoop {
             client,
             // The loop task owns its copy for its lifetime; the run loop keeps its own.
@@ -465,8 +469,9 @@ impl Presence {
         };
         Presence {
             gone,
+            first: Some(first_rx),
             stop: Some(stop_tx),
-            task: Some(tokio::spawn(state.run(stop_rx))),
+            task: Some(tokio::spawn(state.run(stop_rx, first_tx))),
         }
     }
 
@@ -477,6 +482,13 @@ impl Presence {
             last = Some(pairing);
         }
         last
+    }
+
+    /// Wait until the check at start has answered (or its task ended). Returns at once afterwards.
+    pub async fn first_check_done(&mut self) {
+        if let Some(first) = self.first.take() {
+            let _ = first.await; // Err: the loop task ended without a check, nothing to wait for
+        }
     }
 
     /// Stop: no more checks, the one in flight awaited. Then, when the server still holds a non-empty

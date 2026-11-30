@@ -168,6 +168,12 @@ impl Services {
         self.presence.take_gone()
     }
 
+    /// Under `--sweep-once` only, before the gone-strike gate: wait until presence's check at start has
+    /// answered (or failed), so its gone answer is counted this one cycle. Returns at once afterwards.
+    pub async fn settle_presence(&mut self) {
+        self.presence.settle_first_check().await;
+    }
+
     // ---- calls from inside the sweep and the command drain ------------------------------------------
 
     /// `bridges.threadWaitState(threadId)`, for the Plan-picker nets.
@@ -311,7 +317,14 @@ impl PresenceService {
         }
     }
     fn take_gone(&mut self) -> Option<PairingId> {
-        self.0.as_mut().and_then(crate::presence::Presence::take_gone)
+        self.0
+            .as_mut()
+            .and_then(crate::presence::Presence::take_gone)
+    }
+    async fn settle_first_check(&mut self) {
+        if let Some(presence) = self.0.as_mut() {
+            presence.first_check_done().await;
+        }
     }
     async fn stop(&mut self, clear_presence: &dyn Fn() -> bool) {
         if let Some(presence) = self.0.as_mut() {
@@ -358,10 +371,13 @@ impl FocusService {
         let context = FocusContext::from_record(request.agent, request.session_id, request.record);
         // The blocking task owns its copies (it may outlive this future only if the runtime shuts down).
         let host = self.host.clone();
-        let outcome = tokio::task::spawn_blocking(move || focus_terminal(pid, Some(&context), &host))
-            .await
-            // A focus task cannot panic (`panic = "abort"`); a cancelled one is TypeScript's outer catch.
-            .unwrap_or(FocusOutcome::Failed(crate::focus::FocusFailure::OsascriptFailed));
+        let outcome =
+            tokio::task::spawn_blocking(move || focus_terminal(pid, Some(&context), &host))
+                .await
+                // A focus task cannot panic (`panic = "abort"`); a cancelled one is TypeScript's outer catch.
+                .unwrap_or(FocusOutcome::Failed(
+                    crate::focus::FocusFailure::OsascriptFailed,
+                ));
         match outcome {
             FocusOutcome::Focused { via, reason } => FocusResult::Focused {
                 via: via.as_str(),
