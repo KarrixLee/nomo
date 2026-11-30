@@ -45,6 +45,7 @@ const IMPLEMENTED: &[&str] = &[
 
 pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
     install_panic_hook(entry.unwrap_or(""));
+    panic_if_asked(entry);
     match entry {
         Some("cc-permission") => permission_entry(Agent::Claude, args),
         Some("codex-permission") => permission_entry(Agent::Codex, args),
@@ -443,6 +444,14 @@ fn install_panic_hook(entry: &str) {
         );
         std::process::exit(0);
     }));
+}
+
+/// The test switch `NOMO_TEST_PANIC=<entry>` (BS-NEW-14): that entry panics at once, so the suite can see
+/// the panic hook turn a crash into one trace line, exit 0 and empty stdout. One environment lookup; with
+/// the variable unset (every real run) it does nothing.
+fn panic_if_asked(entry: Option<&str>) {
+    let asked = entry.is_some_and(|e| process_env("NOMO_TEST_PANIC").as_deref() == Some(e));
+    assert!(!asked, "NOMO_TEST_PANIC");
 }
 
 /// A panic location without any directory above the source tree: the last two path components and the
