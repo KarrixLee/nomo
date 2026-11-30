@@ -109,3 +109,17 @@ path = "fuzz_targets/agent_transcripts.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "cc_session_file"
+path = "fuzz_targets/cc_session_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "herdr_panes"
+path = "fuzz_targets/herdr_panes.rs"
+test = false
+doc = false
+bench = false

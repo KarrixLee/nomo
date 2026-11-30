@@ -300,6 +300,27 @@ impl Record {
             git_dir: self.text("gitDir"),
         }
     }
+    /// `record.machine` as stored (any string, empty included).
+    pub fn machine(&self) -> Option<&str> {
+        self.text("machine")
+    }
+    /// The parked unabridged plan (`planFull`).
+    pub fn plan_full(&self) -> Option<&str> {
+        self.text("planFull")
+    }
+    /// `record.attentionKind === "userInput"`; anything else is no discriminator.
+    pub fn attention_kind(&self) -> Option<AttentionKind> {
+        (self.text("attentionKind") == Some(AttentionKind::UserInput.as_str()))
+            .then_some(AttentionKind::UserInput)
+    }
+    /// NOM-45's "the worker was unreachable" stamp (finite number only).
+    pub fn attention_stalled_at(&self) -> Option<f64> {
+        self.number("attentionStalledAt").filter(|n| n.is_finite())
+    }
+    /// `record.pid` as the raw JavaScript number (finite), for joins that compare numbers, not processes.
+    pub fn pid_number(&self) -> Option<f64> {
+        self.number("pid").filter(|n| n.is_finite())
+    }
     /// The first creator's provenance, kept verbatim (it is an open object written by any version).
     /// `null` reads as absent (`record.origin ?? …`).
     pub fn origin(&self) -> Option<&serde_json::Value> {
