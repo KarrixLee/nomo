@@ -1,0 +1,343 @@
+/** The plugin's line to the engine: ONE `nomo opencode-bridge` child per OpenCode server (plan 3.9).
+ *
+ *  Everything that touches the pairing, the state folder or the relay — sealing, session records, the
+ *  helper, the approval hold, the phone's replies and interrupts — lives in that child. This module only
+ *  starts it, speaks JSON lines to it (the protocol is written down once, in
+ *  engine/src/opencode_bridge/proto.rs) and routes what it says back. It imports nothing from the engine.
+ *
+ *  FAIL-OPEN, ALWAYS. Every call resolves — never rejects — and a bridge that is missing, slow or dead
+ *  answers `null`: the frame counts as undelivered, the hold as never granted, and OpenCode's own prompt
+ *  stays up. Nothing here may throw into OpenCode, block it, or print.
+ *
+ *  ONE PER SERVER. OpenCode 2.x's background service hosts every directory with one plugin instance each,
+ *  inside one process; the module is loaded once, so the instances share this child (`connect`). A request
+ *  that belongs to one instance carries that instance's directory (`send`), and an event for a session is
+ *  offered to each instance until one says it is its own.
+ *
+ *  RESTART: a dead child is started again by `revive()`, which the plugin calls once per OpenCode event
+ *  (plan 3.9: "restarts the bridge once per event"). A hold that was running in a dead child resolves
+ *  `null` — no reply is ever posted for it. */
+
+import { spawn, type ChildProcess } from "node:child_process";
+import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+/** The bridge protocol this plugin speaks (engine/src/opencode_bridge/proto.rs PROTOCOLS). A bridge that does
+ *  not serve it — the binary on disk may be updated or downgraded under a plugin held in OpenCode's memory —
+ *  answers `{error:"proto"}` and exits; one that answers in another protocol is refused here. Either way
+ *  this OpenCode gets no Nomo until it restarts, and its own prompts keep working. */
+const PROTO = 1;
+
+/** The longest line either side writes (engine/src/opencode_bridge/proto.rs LINE_MAX). A request past it
+ *  is never sent (fail-open), a reply past it kills the child. */
+const LINE_MAX = 1024 * 1024;
+/** A non-hold request unanswered this long means a wedged bridge: it is killed and the call fails open.
+ *  The slowest honest answer is a `send` whose plan upload takes its whole 5 s budget after a 2 s POST. */
+const REQUEST_TIMEOUT_MS = 15_000;
+
+/** One frame as the reducer planned it (state.ts OcFrame, minus the 2.x hints that ride in `extra`). */
+export interface BridgeFrame {
+  sessionId: string;
+  op: "start" | "update" | "done" | "end";
+  prio: 0 | 1;
+  status: "working" | "needsAttention" | "done";
+  detail?: string;
+  title?: string;
+  model?: string;
+  plan?: string;
+  startedAt: number;
+  turnStartedAt?: number;
+}
+
+export interface HelloReply { paired: boolean; machine?: string; version?: string }
+export interface SendReply { delivered: boolean; sealed: boolean }
+export interface HoldReply { line: string | null; granted: boolean; delegated: boolean }
+export interface HoldRequest {
+  requestId: string;
+  /** The synthesized hook stdin, as text (it is handed to the hold verbatim). */
+  input: string;
+  detail?: string;
+  grant?: string;
+  cardExtra?: Record<string, unknown>;
+}
+
+export type BridgeEvent =
+  | { type: "reply"; sessionId: string; mid: string; text: string }
+  | { type: "interrupt"; sessionId: string }
+  | { type: "helper"; ok: boolean };
+
+/** What the plugin asks of the engine. Every method resolves; `null` = no answer (fail open). */
+export interface Bridge {
+  send(dir: string | undefined, frame: BridgeFrame, extra?: Record<string, unknown>): Promise<SendReply | null>;
+  hold(request: HoldRequest): Promise<HoldReply | null>;
+  cancel(requestId: string): void;
+  resolve(requestId: string): Promise<boolean>;
+  receipt(sessionId: string, mid: string, state: "d" | "x"): Promise<boolean>;
+  trace(event: Record<string, unknown>): void;
+  /** Offer every event to `handler` (true = consumed; the next subscriber is not asked). Returns `stop`. */
+  subscribe(handler: (event: BridgeEvent) => boolean): () => void;
+  /** Start the child again if it died. Called once per OpenCode event. */
+  revive(): void;
+  /** One instance is done with it; the last one closes the child's stdin (it then finishes in-flight work and exits). */
+  release(): void;
+}
+
+interface Pending { resolve: (value: Record<string, unknown> | null) => void; timer?: ReturnType<typeof setTimeout> }
+
+/** This system's engine binary name, by the rule run.sh and the hook lines use (NOM-245): macOS (where
+ *  `/System/Library/CoreServices` exists) takes the universal `nomo-darwin`; Linux reads the machine name
+ *  from `/proc/sys/kernel/arch` (exactly what `uname -m` prints). Undefined when neither answers. */
+function engineName(): string | undefined {
+  if (existsSync("/System/Library/CoreServices")) return "nomo-darwin";
+  try {
+    const arch = readFileSync("/proc/sys/kernel/arch", "utf8").trim();
+    return arch ? `nomo-linux-${arch}` : undefined;
+  } catch { return undefined; }
+}
+
+/** The child's command line.
+ *  - `NOMO_TEST_OPENCODE_BRIDGE=<binary>` (test seam: a unit test's fake bridge, or a case pointing at
+ *    nothing) runs `<binary> opencode-bridge`.
+ *  - Otherwise this plugin root's engine, started DIRECTLY — this is in-process JavaScript, so no shell
+ *    sits in between (NOM-245): `<root>/bin/nomo-<platform> opencode-bridge`.
+ *  - When that binary is missing or not executable (an older layout), or `NOMO_ENGINE=ts` (the TypeScript
+ *    engine, until M13 — the same switch run.sh reads), the launcher every hook used:
+ *    `<root>/scripts/run.sh <root>/dist/opencode-bridge.mjs`, which runs whichever engine that tree has. */
+function bridgeArgv(): string[] {
+  const forced = process.env.NOMO_TEST_OPENCODE_BRIDGE;
+  if (forced) return [forced, "opencode-bridge"];
+  const dist = dirname(fileURLToPath(import.meta.url));
+  const root = join(dist, "..");
+  const name = process.env.NOMO_ENGINE === "ts" ? undefined : engineName();
+  if (name) {
+    const bin = join(root, "bin", name);
+    try {
+      accessSync(bin, constants.X_OK);
+      if (statSync(bin).isFile()) return [bin, "opencode-bridge"];
+    } catch { /* missing or not executable: the old launcher below */ }
+  }
+  return [join(root, "scripts", "run.sh"), join(dist, "opencode-bridge.mjs")];
+}
+
+class BridgeProcess implements Bridge {
+  private child: ChildProcess | undefined;
+  private alive = false;
+  /** The bridge does not speak our protocol: never start it again (until OpenCode restarts). */
+  private refused = false;
+  private nextId = 1;
+  private readonly pending = new Map<number, Pending>();
+  private readonly handlers: ((event: BridgeEvent) => boolean)[] = [];
+  private users = 0;
+  private buffer = "";
+  private dropping = false;
+  hello: Promise<HelloReply | null> = Promise.resolve(null);
+
+  constructor(private readonly helloRequest: Record<string, unknown>) {}
+
+  /** Spawn (or respawn) the child and say hello first: the bridge answers requests in order. */
+  start(): Promise<HelloReply | null> {
+    this.alive = false;
+    this.buffer = "";
+    this.dropping = false;
+    try {
+      const [cmd, ...args] = bridgeArgv();
+      const child = spawn(cmd!, args, { stdio: ["pipe", "pipe", "ignore"] });
+      this.child = child;
+      this.alive = true;
+      child.on("error", () => this.died(child));
+      child.on("exit", () => this.died(child));
+      child.stdin?.on("error", () => { /* EPIPE: the exit handler cleans up */ });
+      child.stdout?.setEncoding("utf8");
+      child.stdout?.on("data", (chunk: string) => this.read(chunk));
+      // Never keep OpenCode's event loop alive for our sake.
+      child.unref();
+      (child.stdout as { unref?: () => void } | null)?.unref?.();
+      (child.stdin as { unref?: () => void } | null)?.unref?.();
+    } catch {
+      this.alive = false;
+      return (this.hello = Promise.resolve(null));
+    }
+    this.hello = this.request("hello", { proto: PROTO, ...this.helloRequest }).then((r) => {
+      if (!r || (typeof r.error === "string" && r.error !== "proto")) return null;
+      if (r.error === "proto" || r.proto !== PROTO) {
+        // The bridge traced its own refusal; a bridge that answered in another protocol is told here.
+        if (r.error !== "proto") this.trace({ event: "oc-proto", plugin: PROTO, bridge: typeof r.proto === "number" ? r.proto : null });
+        this.refused = true;
+        protoRefused = true;
+        try { this.child?.stdin?.end(); } catch { /* gone */ }
+        return null;
+      }
+      return {
+        paired: r.paired === true,
+        ...(typeof r.machine === "string" ? { machine: r.machine } : {}),
+        ...(typeof r.version === "string" ? { version: r.version } : {}),
+      };
+    });
+    return this.hello;
+  }
+
+  private died(child: ChildProcess): void {
+    if (this.child !== child) return;
+    this.alive = false;
+    for (const [, p] of this.pending) { if (p.timer) clearTimeout(p.timer); p.resolve(null); }
+    this.pending.clear();
+  }
+
+  private read(chunk: string): void {
+    let rest = chunk;
+    for (;;) {
+      const nl = rest.indexOf("\n");
+      if (nl < 0) {
+        if (!this.dropping) this.buffer += rest;
+        if (this.buffer.length > LINE_MAX) this.kill(); // a bridge that floods is not ours to trust
+        return;
+      }
+      const line = this.buffer + rest.slice(0, nl);
+      rest = rest.slice(nl + 1);
+      this.buffer = "";
+      if (line.length > 0) this.message(line);
+    }
+  }
+
+  private message(line: string): void {
+    let m: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(line) as unknown;
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return;
+      m = parsed as Record<string, unknown>;
+    } catch { return; }
+    if (typeof m.id === "number") {
+      const p = this.pending.get(m.id);
+      if (!p) return;
+      this.pending.delete(m.id);
+      if (p.timer) clearTimeout(p.timer);
+      p.resolve(m); // an `error` answer is the caller's to read (hello's `proto`), else it counts as none
+      return;
+    }
+    const event = toEvent(m);
+    if (!event) return;
+    for (const handler of [...this.handlers]) {
+      try { if (handler(event)) return; } catch { /* one instance's bug must not starve the others */ }
+    }
+  }
+
+  private kill(): void {
+    try { this.child?.kill("SIGKILL"); } catch { /* gone */ }
+    if (this.child) this.died(this.child);
+  }
+
+  private write(message: Record<string, unknown>): boolean {
+    if (!this.alive || !this.child?.stdin) return false;
+    const line = JSON.stringify(message);
+    if (line.length > LINE_MAX) return false;
+    try { this.child.stdin.write(`${line}\n`); return true; } catch { return false; }
+  }
+
+  /** A request whose `error` answer means "no answer". */
+  private async ask(type: string, body: Record<string, unknown>, timeout = true): Promise<Record<string, unknown> | null> {
+    const r = await this.request(type, body, timeout);
+    return r && typeof r.error !== "string" ? r : null;
+  }
+
+  /** One request with a reply. `timeout: false` for a hold, which is unbounded by design. */
+  private request(type: string, body: Record<string, unknown>, timeout = true): Promise<Record<string, unknown> | null> {
+    const id = this.nextId++;
+    return new Promise((resolve) => {
+      const p: Pending = { resolve };
+      this.pending.set(id, p);
+      if (!this.write({ type, id, ...body })) {
+        this.pending.delete(id);
+        resolve(null);
+        return;
+      }
+      if (timeout) {
+        p.timer = setTimeout(() => { this.pending.delete(id); resolve(null); this.kill(); }, REQUEST_TIMEOUT_MS);
+        (p.timer as { unref?: () => void }).unref?.();
+      }
+    });
+  }
+
+  async send(dir: string | undefined, frame: BridgeFrame, extra?: Record<string, unknown>): Promise<SendReply | null> {
+    await this.hello;
+    const r = await this.ask("send", { ...(dir !== undefined ? { dir } : {}), frame, ...(extra ? { extra } : {}) });
+    return r ? { delivered: r.delivered === true, sealed: r.sealed === true } : null;
+  }
+
+  async hold(request: HoldRequest): Promise<HoldReply | null> {
+    await this.hello;
+    const r = await this.ask("hold", { ...request }, false);
+    return r ? { line: typeof r.line === "string" ? r.line : null, granted: r.granted === true, delegated: r.delegated === true } : null;
+  }
+
+  cancel(requestId: string): void { this.write({ type: "cancel", requestId }); }
+
+  async resolve(requestId: string): Promise<boolean> {
+    await this.hello;
+    return (await this.ask("resolve", { requestId }))?.ok === true;
+  }
+
+  async receipt(sessionId: string, mid: string, state: "d" | "x"): Promise<boolean> {
+    await this.hello;
+    return (await this.ask("receipt", { sessionId, mid, state }))?.ok === true;
+  }
+
+  trace(event: Record<string, unknown>): void { this.write({ type: "trace", event }); }
+
+  subscribe(handler: (event: BridgeEvent) => boolean): () => void {
+    this.handlers.push(handler);
+    return () => { const i = this.handlers.indexOf(handler); if (i >= 0) this.handlers.splice(i, 1); };
+  }
+
+  revive(): void { if (!this.alive && !this.refused && this.users > 0) void this.start(); }
+
+  retain(): void { this.users += 1; }
+
+  release(): void {
+    this.users = Math.max(0, this.users - 1);
+    if (this.users > 0) return;
+    if (shared === this) shared = undefined;
+    try { this.child?.stdin?.end(); } catch { /* gone */ }
+  }
+}
+
+function toEvent(m: Record<string, unknown>): BridgeEvent | undefined {
+  const s = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+  if (m.type === "reply" && s(m.sessionId) && s(m.mid) && typeof m.text === "string") {
+    return { type: "reply", sessionId: m.sessionId, mid: m.mid, text: m.text };
+  }
+  if (m.type === "interrupt" && s(m.sessionId)) return { type: "interrupt", sessionId: m.sessionId };
+  if (m.type === "helper" && typeof m.ok === "boolean") return { type: "helper", ok: m.ok };
+  return undefined;
+}
+
+/** The server-wide bridge, started by the first instance that asks. */
+let shared: BridgeProcess | undefined;
+/** Some bridge refused our protocol: every instance stays inert until OpenCode restarts (no retry, no
+ *  second trace line). */
+let protoRefused = false;
+
+/** Connect one plugin instance: start the shared bridge if none is running, and say who we are.
+ *  Resolves the bridge and its hello, or null when no bridge could answer (the instance then stays inert,
+ *  exactly like an unpaired machine). An unpaired answer releases the bridge again. */
+export async function connect(hello: { controls?: string[] }): Promise<{ bridge: Bridge; hello: HelloReply } | null> {
+  if (protoRefused) return null;
+  try {
+    const bridge = shared ?? new BridgeProcess({
+      pid: process.pid, ppid: process.ppid, version: PLUGIN_VERSION,
+      ...(hello.controls ? { controls: hello.controls } : {}),
+    });
+    if (!shared) { shared = bridge; void bridge.start(); }
+    bridge.retain();
+    const reply = await bridge.hello;
+    if (!reply?.paired) { bridge.release(); return null; }
+    return { bridge, hello: reply };
+  } catch {
+    return null;
+  }
+}
+
+// This bundle's version, injected by build.ts as a compile-time define (`__NOMO_VERSION__`, the same stamp as
+// every dist bundle); told to the bridge in hello.
+declare const __NOMO_VERSION__: string | undefined;
+const PLUGIN_VERSION: string = typeof __NOMO_VERSION__ === "string" ? __NOMO_VERSION__ : "0.0.0-dev";

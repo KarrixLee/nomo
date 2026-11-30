@@ -32,6 +32,19 @@ const ENTRIES = [
   "codex-notify", "pair", "unpair", "reset", "status-cmd", "opencode-update",
 ];
 
+/** The platform pick every hook line starts with (plan 4.1), and the engine file it names on this machine. */
+const PICK = "if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; ";
+const ENGINE = process.platform === "darwin" ? "nomo-darwin" : `nomo-linux-${process.arch === "arm64" ? "aarch64" : "x86_64"}`;
+
+/** Give an installed copy an engine binary for this machine (2.5.5's layout): a stand-in that logs
+ *  "bin <entry> @ <root> <argv json>" the way the stub bundles do. */
+async function addEngine(root: string): Promise<void> {
+  await mkdir(join(root, "bin"), { recursive: true });
+  await writeFile(join(root, "bin", ENGINE),
+    `#!/bin/sh\ne=$1; shift\nprintf 'bin %s @ %s\\n' "$e" '${root}'\nprintf 'bin %s @ %s %s\\n' "$e" '${root}' "$*" >>"$HOME/ran.log"\n`);
+  await chmod(join(root, "bin", ENGINE), 0o755);
+}
+
 /** The shim revision run.sh currently installs. Read from the script rather than hard-coded, so a
  *  future shim edit (which MUST bump this) doesn't fail these tests for the wrong reason. */
 const SHIM_REV = (/^NOMO_SHIM_REV=(\d+)$/m.exec(await readFile(RUN_SH, "utf8")) ?? [, "?"])[1]!;
@@ -169,6 +182,18 @@ describe("hook manifests carry the shim fallback", () => {
         // as a failed hook, which is the noise the whole design exists to avoid.
         expect(`${event}: ${command}`).toContain('[ -x "$NOMOS" ]');
         expect(`${event}: ${command}`).toContain("exit 0");
+      }
+    });
+
+    test(`${label}: every command tries the engine binary first, for the same entry, then run.sh, then the shim (NOM-245)`, async () => {
+      for (const { event, command } of await hookCommands(path)) {
+        const bundle = /dist\/([a-z-]+)\.mjs/.exec(command)?.[1];
+        const direct = `[ -n "$NOMOR" ] && [ -x "$NOMOR/bin/$NOMOB" ] && exec "$NOMOR/bin/$NOMOB" ${bundle};`;
+        expect(`${event}: ${command}`).toContain(PICK);
+        expect(`${event}: ${command}`).toContain(direct);
+        const at = (s: string) => command.indexOf(s);
+        expect([event, at(PICK) < at(direct), at(direct) < at('exec "$NOMOR/scripts/run.sh"'), at('exec "$NOMOR/scripts/run.sh"') < at('exec "$NOMOS"')])
+          .toEqual([event, true, true, true]);
       }
     });
 
@@ -612,6 +637,8 @@ describe("slash commands, Codex skills and OpenCode commands carry the shim fall
   }
 });
 
+// (NOMO_ENGINE=ts: these pin the TypeScript bundle's launch, run.sh's TRANSITION block until M13, which a
+// developer's plugin/bin binary would otherwise answer; plan 4.1.)
 // NOM-133: bun auto-loads <cwd>/bunfig.toml (its `preload` runs code) and <cwd>/.env* at startup, and a
 // hook's cwd is the user's project. run.sh passes bun `--config=/dev/null --env-file=/dev/null` and KEEPS
 // the cwd (a `cd /` broke version-manager shims, which resolve the runtime from it). node gets nothing.
@@ -631,7 +658,7 @@ describe("run.sh never lets bun read the project dir, and never moves the cwd (N
     const repo = await evilRepo(home);
     const entry = join(home, "probe.mjs");
     await writeFile(entry, `console.log(JSON.stringify({ cwd: process.cwd(), env: process.env.NOMO_FROM_DOTENV ?? null, local: process.env.NOMO_FROM_DOTENV_LOCAL ?? null }));\n`);
-    const proc = spawnTestProcess({ cmd: ["sh", RUN_SH, entry], cwd: repo, env: isolatedTestEnv(home), stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    const proc = spawnTestProcess({ cmd: ["sh", RUN_SH, entry], cwd: repo, env: isolatedTestEnv(home, { NOMO_ENGINE: "ts" }), stdin: "ignore", stdout: "pipe", stderr: "pipe" });
     const out = JSON.parse((await new Response(proc.stdout).text()).trim());
     await proc.exited;
     expect(out).toEqual({ cwd: await realpath(repo), env: null, local: null });
@@ -648,7 +675,7 @@ describe("run.sh never lets bun read the project dir, and never moves the cwd (N
     await writeFile(join(bin, name), '#!/bin/sh\nprintf \'%s\\n\' "$(pwd -P)" "$@"\n');
     await chmod(join(bin, name), 0o755);
     const proc = spawnTestProcess({
-      cmd: ["sh", RUN_SH, "/x/entry.mjs", "arg"], cwd: repo, env: isolatedTestEnv(home, { PATH: `${bin}:/usr/bin:/bin` }),
+      cmd: ["sh", RUN_SH, "/x/entry.mjs", "arg"], cwd: repo, env: isolatedTestEnv(home, { PATH: `${bin}:/usr/bin:/bin`, NOMO_ENGINE: "ts" }),
       stdin: "ignore", stdout: "pipe", stderr: "pipe",
     });
     const [cwd, ...argv] = (await new Response(proc.stdout).text()).trim().split("\n");
@@ -666,5 +693,102 @@ describe("run.sh never lets bun read the project dir, and never moves the cwd (N
     const r = await launchWith("node");
     expect(r.cwd).toBe(r.repo);
     expect(r.argv).toEqual(["/x/entry.mjs", "arg"]);
+  });
+});
+
+describe("both layouts: the engine binary (2.5.5) and run.sh + dist (2.5.4), rev-6 shim (NOM-245)", () => {
+  test("a live root with an engine binary: the manifest command execs it, stdin and all; run.sh never runs", async () => {
+    const home = await newHome();
+    const root = await installRoot(cachedRoot(home, ".codex", "nomo", "nomo", "2.5.5"));
+    await addEngine(root);
+    for (const { command } of await hookCommands(CODEX_HOOKS)) {
+      const r = await runHookCommand(home, command, { PLUGIN_ROOT: root });
+      expect([r.code, r.stdout.startsWith(`bin `), r.stdout.includes(`@ ${root}`), r.stderr]).toEqual([0, true, true, ""]);
+    }
+    expect(await readFile(join(home, "ran.log"), "utf8")).not.toContain(".mjs");
+  });
+
+  test("a live root without a binary for this machine falls to its run.sh (the old path spelling)", async () => {
+    const home = await newHome();
+    const root = await installRoot(cachedRoot(home, ".claude", "nomo", "nomo-cc", "2.5.5"));
+    await mkdir(join(root, "bin"), { recursive: true });
+    await writeFile(join(root, "bin", "nomo-some-other-system"), "#!/bin/sh\nexit 9\n", { mode: 0o755 });
+    const [{ command }] = await hookCommands(CLAUDE_HOOKS);
+    const r = await runHookCommand(home, command!, { CLAUDE_PLUGIN_ROOT: root });
+    expect([r.code, r.stdout.trim(), r.stderr]).toEqual([0, `ran cc-status @ ${root}`, ""]);
+  });
+
+  test("STALE ROOT, NEW LINE: a deleted root falls to the shim, which starts the newest copy's binary directly", async () => {
+    const home = await newHome();
+    await placeShim(home);
+    const newest = await installRoot(cachedRoot(home, ".codex", "nomo", "nomo", "2.5.6"));
+    await addEngine(newest);
+    const [{ command }] = await hookCommands(CODEX_HOOKS);
+    const r = await runHookCommand(home, command!, { PLUGIN_ROOT: join(home, "gone", "2.5.5") });
+    expect([r.code, r.stdout.trim(), r.stderr]).toEqual([0, `bin codex-status @ ${newest}`, ""]);
+  });
+
+  test("DOWNGRADE: the rev-6 shim launches a 2.5.4 root (no bin/) through its run.sh and bundle", async () => {
+    const home = await newHome();
+    await placeShim(home);
+    const old = await installRoot(cachedRoot(home, ".codex", "nomo", "nomo", "2.5.4"));
+    await writeFile(join(home, ".config/cc-status/hook-shim.stamp"), `${SHIM_REV} ${join(home, "gone", "2.5.5")}\n`);
+    const r = await runShim(home, "codex-status", "x");
+    expect([r.code, r.stdout.trim()]).toEqual([0, `ran codex-status @ ${old}`]);
+    expect(await waitForLog(home, "codex-status")).toContain(`codex-status @ ${old} ["x"]`);
+  });
+
+  test("the stamped root's binary wins, and argv after the entry reaches it verbatim", async () => {
+    const home = await newHome();
+    await placeShim(home);
+    const stamped = await installRoot(join(home, "somewhere", "2.5.5"));
+    await addEngine(stamped);
+    await writeFile(join(home, ".config/cc-status/hook-shim.stamp"), `${SHIM_REV} ${stamped}\n`);
+    const r = await runShim(home, "pair", "wait", "--timeout", "60");
+    expect([r.code, r.stdout.trim()]).toEqual([0, `bin pair @ ${stamped}`]);
+    expect(await waitForLog(home, "bin pair")).toContain(`bin pair @ ${stamped} wait --timeout 60`);
+  });
+
+  test("codex-notify on the binary layout: the payload reaches the engine, the chained program still runs", async () => {
+    const home = await newHome();
+    await placeShim(home);
+    const root = await installRoot(cachedRoot(home, ".codex", "nomo", "nomo", "2.5.5"));
+    await addEngine(root);
+    const prev = await installPrevNotify(home);
+    const payload = JSON.stringify({ type: "agent-turn-complete", "thread-id": "t" });
+    const r = await runShim(home, "codex-notify", "--", prev, "--flag", payload);
+    expect(r.code).toBe(0);
+    const log = await waitForLog(home, "bin codex-notify");
+    expect(log).toContain(`bin codex-notify @ ${root} ${payload}`);
+    expect(log).toContain(`prev --flag ${payload}`);
+  });
+
+  test("an installed rev-4 shim (2.5.4's) still launches a 2.5.5 root: run.sh and the dist/<entry>.mjs it checks are still shipped", async () => {
+    const home = await newHome();
+    await mkdir(join(home, ".config/cc-status"), { recursive: true, mode: 0o700 });
+    await writeFile(join(home, ".config/cc-status/hook-shim.sh"), await readFile(join(PLUGIN_DIR, "../spec/fixtures/2.5.3/scripts/hook-shim.sh"), "utf8"));
+    await chmod(join(home, ".config/cc-status/hook-shim.sh"), 0o700);
+    const root = await installRoot(cachedRoot(home, ".codex", "nomo", "nomo", "2.5.5"));
+    const r = await runShim(home, "codex-status");
+    expect([r.code, r.stdout.trim()]).toEqual([0, `ran codex-status @ ${root}`]);
+  });
+
+  test("run.sh takes both spellings: an entry name and the old dist path start the same bundle (no binary: the transition)", async () => {
+    // HERMETIC: a user's environment, whatever this run inherited. isolatedTestEnv pins NOMO_ENGINE=ts for
+    // the TypeScript tests, which would forbid the binary this test adds below; NOMO_FORWARDED would make
+    // run.sh refuse the bundle. The root is a temp copy, so the checkout's plugin/bin plays no part.
+    const user = { NOMO_ENGINE: undefined, NOMO_FORWARDED: undefined, NOMO_DEV_BUILD: undefined, NOMO_DEV_UPKEEP: undefined };
+    const home = await newHome();
+    const root = await installRoot(join(home, "p", "2.5.5"));
+    const byName = await runShell([join(root, "scripts/run.sh"), "status-cmd", "claude"], home, user);
+    const byPath = await runShell([join(root, "scripts/run.sh"), join(root, "dist/status-cmd.mjs"), "claude"], home, user);
+    expect(byName).toEqual({ code: 0, stdout: `ran status-cmd @ ${root}\n`, stderr: "" });
+    expect(byPath).toEqual(byName);
+    await addEngine(root);
+    const viaBin = await runShell([join(root, "scripts/run.sh"), join(root, "dist/status-cmd.mjs"), "claude"], home, user);
+    // …and NOMO_ENGINE=ts (until M13) still runs the bundle, with the binary right there.
+    const pinned = await runShell([join(root, "scripts/run.sh"), join(root, "dist/status-cmd.mjs"), "claude"], home, { ...user, NOMO_ENGINE: "ts" });
+    expect(pinned).toEqual(byName);
+    expect(viaBin).toEqual({ code: 0, stdout: `bin status-cmd @ ${root}\n`, stderr: "" });
   });
 });

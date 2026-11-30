@@ -15,29 +15,53 @@
  *
  *  To the PHONE they are both one thing: a decisionPending frame with Allow/Deny (or an option list).
  *  The decision transport — the /v1/cc/decision POST, the hold, the 3 s poll, the LAN loopback, the
- *  gone-strike caps, the on-disk hold marker, the fail-open posture — is already 100 % agent-blind, so
- *  this module builds a synthesized hook stdin, hands it to `runPermissionHook` whole, and translates
- *  the ONE decision line it emits back into an OpenCode HTTP call. There is no parallel hold machine
- *  here, and there must never be one.
- *
- *  ── THE LANDMINE ──────────────────────────────────────────────────────────────────────────────────
- *  `runPermissionHook`'s DEFAULT trace sink (permission.ts's defaultTrace) installs PROCESS-WIDE
- *  SIGTERM/SIGINT/SIGHUP/uncaughtException/unhandledRejection handlers that call `process.exit(0)`.
- *  That is correct for a short-lived hook process. We are running INSIDE OPENCODE'S SERVER PROCESS: it
- *  would hijack the user's Ctrl-C and kill their editor on any unhandled rejection anywhere in
- *  OpenCode. `trace` is therefore ALWAYS injected (ocTrace below) — never defaulted, not once, not in
- *  a test. `approvals.test.ts` asserts the process listener counts are unchanged across a full hold.
- *  For the same reason `readInput` (which would consume the server's stdin), `emit` (stdout) and
- *  `delegate` (which would call runHook, which reads stdin) are injected too.
+ *  gone-strike caps, the on-disk hold marker, the fail-open posture — is agent-blind and lives in the
+ *  engine: this module builds a synthesized hook stdin, asks the bridge to hold it (bridge.ts → the
+ *  engine's shared hold), and translates the ONE decision line it answers back into an OpenCode call.
+ *  There is no parallel hold machine here, and there must never be one.
  */
 
-import { appendFileSync, statSync, truncateSync } from "node:fs";
-import type { AgentKind, Config } from "../core/shared";
-import { PLUGIN_VERSION } from "../core/shared";
-import {
-  defaultWriteHold, foldersGrant, grantEntry, joinGrant, OPENCODE_QUESTION_TOOL, runPermissionHook, TRACE_PATH,
-} from "../core/permission";
-import type { PermissionHookDeps } from "../core/permission";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { homedir } from "node:os";
+import type { Bridge } from "./bridge";
+
+/** PINNED CROSS-REPO CONTRACT: the tool name of an OpenCode question card (see ocDecisionRequest). */
+export const OPENCODE_QUESTION_TOOL = "question";
+
+// ── The grant (`permissionGrant`): display-only, what an Always-allow tap REALLY grants ─────────────
+// Wire format (README "Approval holds"): "" | entry ("\n" entry)*, entry = kind | kind ":" literal. The
+// literal has no control characters and is capped; the phone shows it verbatim and an unknown kind as
+// "similar". The engine's own copy (for Claude Code's suggestions) lives in the hold; this is OpenCode's.
+const GRANT_LITERAL_MAX = 80;
+const GRANT_MAX = 240;
+
+/** One entry: `kind` or `kind:literal` (control chars → space, literal capped). Pure. */
+export function grantEntry(kind: string, literal?: string): string {
+  if (literal === undefined) return kind;
+  const clean = literal.replace(/[\u0000-\u001f\u007f]/g, " ");
+  if (clean.length === 0) return "similar";
+  return `${kind}:${clean.length <= GRANT_LITERAL_MAX ? clean : `${clean.slice(0, GRANT_LITERAL_MAX - 1)}…`}`;
+}
+
+/** Entries → the wire value: deduped, "\n"-joined; any `similar`, or a value over the cap, is `similar`. Pure. */
+export function joinGrant(entries: string[]): string {
+  const uniq = [...new Set(entries.filter((e) => e.length > 0))];
+  if (uniq.includes("similar")) return "similar";
+  const out = uniq.join("\n");
+  return out.length <= GRANT_MAX ? out : "similar";
+}
+
+/** `/Users/me/x` → `~/x` (display only). */
+function tildePath(path: string, home: string): string {
+  return home && (path === home || path.startsWith(`${home}/`)) ? `~${path.slice(home.length)}` : path;
+}
+
+/** `dir:<path>` for one folder, `dirs:<N>` for more. */
+function foldersGrant(dirs: string[], home: string = homedir()): string {
+  if (dirs.length === 0) return "";
+  return dirs.length === 1 ? grantEntry("dir", tildePath(dirs[0], home)) : grantEntry("dirs", String(dirs.length));
+}
 
 /** One pending human decision, normalized across the two channels. */
 export interface OcDecisionRequest {
@@ -313,8 +337,23 @@ type HeyApiPost = (o: { url: string; body?: unknown }) => Promise<{ response?: {
 export type OcPoster = ((reply: OcReply) => Promise<{ via: OcVia; status: number }>) & { via: OcVia };
 export type OcVia = "client" | "url";
 
+/** POST one reply to `url` over plain node:http(s) — the `serverUrl` fallback's transport. Resolves the
+ *  status; rejects on a transport failure (`TimeoutError` past 2 s). */
+export type UrlPoster = (url: URL, body: unknown) => Promise<number>;
+export const postUrl: UrlPoster = (url, body) => new Promise((resolve, reject) => {
+  const data = body === undefined ? undefined : JSON.stringify(body);
+  const req = (url.protocol === "https:" ? httpsRequest : httpRequest)(url, {
+    method: "POST",
+    headers: data === undefined ? {} : { "content-type": "application/json", "content-length": Buffer.byteLength(data) },
+  }, (res) => { res.resume(); resolve(res.statusCode ?? 0); });
+  const timer = setTimeout(() => req.destroy(Object.assign(new Error("timed out"), { name: "TimeoutError" })), 2000);
+  req.on("close", () => clearTimeout(timer));
+  req.on("error", reject);
+  req.end(data);
+});
+
 export function ocPost(
-  client: unknown, serverUrl: string | undefined, fetchFn: typeof fetch = fetch,
+  client: unknown, serverUrl: string | undefined, postFn: UrlPoster = postUrl,
 ): OcPoster | undefined {
   const post = (client as { _client?: { post?: HeyApiPost } } | null | undefined)?._client?.post;
   if (typeof post === "function") {
@@ -334,47 +373,16 @@ export function ocPost(
   }
   if (!serverUrl) return undefined;
   return Object.assign(async (reply: OcReply) => {
-    const res = await fetchFn(new URL(reply.path, serverUrl), {
-      method: "POST",
-      ...(reply.body === undefined ? {} : {
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(reply.body),
-      }),
-      signal: AbortSignal.timeout(2000),
-    });
-    return { via: "url" as const, status: res.status };
+    const status = await postFn(new URL(reply.path, serverUrl), reply.body);
+    return { via: "url" as const, status };
   }, { via: "url" as const });
-}
-
-// ---- the operational trace ------------------------------------------------------------------
-
-/** Same append-only single-line JSON log the Claude/Codex holds write (the debug-session-state skill
- *  reads it), MINUS the process-wide signal handlers — see this module's header. Deliberately a small
- *  duplication of permission.ts's private appender rather than a new export there: the whole point is
- *  that this sink installs NOTHING on `process`, and the safest way to guarantee that is to not be able
- *  to. Rotate-once matches defaultTrace, so an OpenCode-only machine (whose hooks never run and would
- *  therefore never rotate) cannot grow the log without bound. */
-const TRACE_MAX_BYTES = 256 * 1024;
-let rotated = false;
-export function ocTrace(event: object): void {
-  try {
-    if (!rotated) {
-      rotated = true;
-      try { if (statSync(TRACE_PATH).size > TRACE_MAX_BYTES) truncateSync(TRACE_PATH, 0); } catch { /* absent */ }
-    }
-    appendFileSync(
-      TRACE_PATH,
-      // `agent` LAST: this sink's tag is authoritative — a shared trace event can never overwrite it.
-      `${JSON.stringify({ ts: Date.now(), pid: process.pid, ...event, agent: "opencode" })}\n`,
-      { mode: 0o600 },
-    );
-  } catch { /* tracing is best-effort — never let it break the hold */ }
 }
 
 // ---- running one hold -----------------------------------------------------------------------
 
 export interface OcApprovalOptions {
-  config: Config;
+  /** The engine: the hold itself runs there, and every trace line goes there. */
+  bridge: Bridge;
   /** `input.client` — OpenCode's own `OpencodeClient`. THE reply transport; see `ocPost`. */
   client?: unknown;
   /** `input.serverUrl` stringified — a URL ending in "/", e.g. "http://127.0.0.1:4396/". Only used
@@ -384,21 +392,13 @@ export interface OcApprovalOptions {
   /** The plugin instance's pinned directory, for the blob's folder identity. */
   cwd?: string;
   /** The decision id the phone answers against. Generated by the CALLER so it can retire this hold
-   *  later (see ocResolveOnRelay) — `runPermissionHook` would otherwise mint one we never see. */
+   *  later (bridge `resolve`). It is also the hold's marker discriminator: every OpenCode hold of one
+   *  server shares one bridge process, so the pid alone cannot tell two concurrent holds apart. */
   requestId: string;
-  /** The local `no-hold` escape hatch's fallback. MUST be supplied: the default inside
-   *  `runPermissionHook` calls `runHook`, which reads `process.stdin` — inside OpenCode's server that
-   *  is a permanent hang. */
-  delegate: () => Promise<void>;
-  fetchFn?: typeof fetch;
-  trace?: (event: object) => void;
-  runHold?: (deps: PermissionHookDeps, agent: AgentKind) => Promise<void>;
-  /** TEST SEAM ONLY. The local no-hold escape-hatch flag, so a test can drive the hold arm without
-   *  depending on whether the developer running it has paused approvals on their own machine. */
-  noHoldPath?: string;
-  /** Extra keys sealed last on the card (PermissionHookDeps.cardExtra): 2.x's `controls`. The request's
-   *  own `projectGrant` is added here as `permissionProjectGrant`. */
+  /** Extra keys sealed last on the card: 2.x's `controls`. The request's own `projectGrant` is added here
+   *  as `permissionProjectGrant`. */
   cardExtra?: Record<string, unknown>;
+  postFn?: UrlPoster;
 }
 
 /** How one hold ended, for the caller that owns the row afterwards. */
@@ -407,9 +407,12 @@ export interface OcApprovalResult {
    *  record as working. */
   answered: boolean;
   /** The worker GRANTED the hold (its marker was stamped), so the hold's own exit settle wrote the
-   *  record. False = paused, refused by the worker, or the POST never landed: no card ever went up, no
+   *  record. False = paused, refused by the worker, the POST never landed, or the bridge died: no card
    *  settle ran, and nothing has painted the row. */
   granted: boolean;
+  /** The local no-hold switch (or a free pairing) stepped the hold aside: the row is the caller's to
+   *  paint as plain needsAttention, and OpenCode's own dialog takes the prompt. */
+  delegated: boolean;
 }
 
 /** The card's 2.x tail: `permissionProjectGrant` (omitted when the request saves nothing) + `cardExtra`.
@@ -419,64 +422,41 @@ function ocCardExtra(request: OcDecisionRequest, extra?: Record<string, unknown>
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-/** Hold ONE OpenCode decision on the phone, then reply to OpenCode with the answer.
+/** Hold ONE OpenCode decision on the phone (in the engine), then reply to OpenCode with the answer.
  *
  *  Never throws and never blocks the event firehose: the caller starts this detached (a permission hold
  *  is unbounded by design — the phone owns the dialog) and OpenCode's own TUI dialog stays up the whole
- *  time, so an unanswered hold degrades to "answer at your Mac" rather than wedging anything.
- *
- *  `answered` is true only when the phone's decision was emitted — the one exit on which the hold itself
- *  re-sealed the session record as working. Every other exit of a GRANTED hold (expired, superseded by
- *  an answer at the Mac, gave up, threw) leaves the record as the plain attention frame; an exit with no
- *  grant at all leaves it untouched. Either way the caller owns what the row shows next. */
+ *  time, so an unanswered hold degrades to "answer at your Mac" rather than wedging anything. A bridge
+ *  that dies mid-hold answers nothing: no reply is posted, OpenCode's prompt stays. */
 export async function runOcApproval(request: OcDecisionRequest, o: OcApprovalOptions): Promise<OcApprovalResult> {
-  const trace = o.trace ?? ocTrace;
-  let granted = false;
+  const trace = (event: Record<string, unknown>): void => o.bridge.trace(event);
   // The synthesized hook stdin. `permission_mode` and `agent_id` are ABSENT on purpose: absent mode is
   // the interactive arm (the hold), and an agent_id would take the subagent pass-through. The Codex
   // reviewer gate is `agent === "codex"` only, so "opencode" never reaches it either.
-  const stdin = JSON.stringify({
+  const input = JSON.stringify({
     session_id: request.sessionID,
     ...(o.cwd ? { cwd: o.cwd } : {}),
     hook_event_name: "PermissionRequest",
     tool_name: request.toolName,
     tool_input: request.toolInput,
   });
-  let line: string | undefined;
-  try {
-    await (o.runHold ?? runPermissionHook)({
-      readInput: async () => stdin,
-      loadConfigFn: async () => o.config,
-      emit: (l) => { line = l; },
-      randomUUID: () => o.requestId,
-      // EVERY OpenCode hold shares the resident server's pid, so the `.hold` marker's compare-and-clear
-      // needs a per-hold discriminator: without one, the first of two concurrent holds in a session to
-      // settle passed the pid compare against the SECOND's marker, unlinked it and re-sealed the record
-      // to working — taking down a live Allow/Deny card and masking its decisionPending. The decision id
-      // is already unique per hold (the caller mints it), so it IS the discriminator. The hook agents
-      // pass none and keep the pid-only rule they always had. See DecisionHold.holdId.
-      holdId: o.requestId,
-      // The marker is stamped exactly once per GRANTED hold, and only then — which makes this the one
-      // seam that knows a card really went up.
-      writeHoldFn: async (sessionId, hold) => { granted = true; await defaultWriteHold()(sessionId, hold); },
-      // The card's detail line for a permission the shared switch cannot render — see PERMISSION_TOOL's
-      // header. Undefined for everything else, which is every Claude/Codex hold and every mapped one.
-      detail: request.detail,
-      grant: request.grant,
-      cardExtra: ocCardExtra(request, o.cardExtra),
-      trace,
-      fetchFn: o.fetchFn,
-      delegate: o.delegate,
-      noHoldPath: o.noHoldPath,
-    }, "opencode");
-  } catch (e) {
-    trace({ event: "oc-hold-threw", kind: request.kind, error: (e as { name?: string })?.name ?? "Error" });
-    return { answered: false, granted }; // fail open — OpenCode's own dialog is still up
-  }
+  const cardExtra = ocCardExtra(request, o.cardExtra);
+  const held = await o.bridge.hold({
+    requestId: o.requestId,
+    input,
+    // The card's detail line for a permission the shared switch cannot render — see PERMISSION_TOOL's
+    // header. Undefined for every mapped one.
+    ...(request.detail !== undefined ? { detail: request.detail } : {}),
+    ...(request.grant !== undefined ? { grant: request.grant } : {}),
+    ...(cardExtra ? { cardExtra } : {}),
+  });
+  if (!held) return { answered: false, granted: false, delegated: false }; // fail open — OpenCode's dialog is still up
+  const { granted, delegated } = held;
+  const line = held.line ?? undefined;
   const reply = ocReplyFor(request, line);
-  if (!reply) { trace({ event: "oc-no-reply", kind: request.kind, id: request.id }); return { answered: line !== undefined, granted }; }
-  const post = ocPost(o.client, o.serverUrl, o.fetchFn);
-  if (!post) { trace({ event: "oc-replied", kind: request.kind, id: request.id, path: reply.path, status: 0, via: "none", error: "NoTransport" }); return { answered: true, granted }; }
+  if (!reply) { trace({ event: "oc-no-reply", kind: request.kind, id: request.id }); return { answered: line !== undefined, granted, delegated }; }
+  const post = ocPost(o.client, o.serverUrl, o.postFn);
+  if (!post) { trace({ event: "oc-replied", kind: request.kind, id: request.id, path: reply.path, status: 0, via: "none", error: "NoTransport" }); return { answered: true, granted, delegated }; }
   try {
     const { status } = await post(reply);
     trace({ event: "oc-replied", kind: request.kind, id: request.id, path: reply.path, via: post.via, status });
@@ -491,41 +471,5 @@ export async function runOcApproval(request: OcDecisionRequest, o: OcApprovalOpt
       message: String((e as { message?: unknown })?.message ?? "").slice(0, 200),
     });
   }
-  return { answered: true, granted };
-}
-
-/** Retire a hold this process is STILL polling for, because OpenCode resolved its request some other
- *  way. Three things do that, and all three land as an event we already see:
- *
- *   1. the user answered at the Mac (`permission.replied` / `question.replied` / `question.rejected`);
- *   2. THE REJECT CASCADE — `Permission.reply` with `reply:"reject"` fails every OTHER pending
- *      permission in the same session, publishing a `permission.replied {reply:"reject"}` for each;
- *   3. the ALWAYS cascade — `reply:"always"` also resolves every sibling whose patterns the new rule
- *      now covers, again publishing `permission.replied` per sibling.
- *
- *  So the sibling holds are retired by the ordinary replied-event path and need no bespoke cascade
- *  bookkeeping. This POST is the blob-free /v1/cc/decision/resolve transition (the same one
- *  cc-watchdog's LAN backstop echoes): it stamps the worker record `superseded`, the sibling's own poll
- *  loop reads that on its next 3 s tick and exits silently, and the phone's card drops. Best-effort by
- *  contract — the worker's poll-liveness sweep expires the card if this misses.
- *
- *  Deliberately NOT imported from codex-remote-input (which exports the identical call): that module
- *  pulls in the LAN listener's node:http server and the Codex app-server client, neither of which may
- *  ever be bundled into a plugin resident in the user's editor process. Same trade postOcEvent makes. */
-export async function ocResolveOnRelay(
-  config: Config, requestId: string, fetchFn: typeof fetch = fetch,
-): Promise<void> {
-  try {
-    await fetchFn(`${config.url}/v1/cc/decision/resolve`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-cc-pairing": config.pairingId,
-        "x-cc-auth": config.pcSecret,
-        "x-cc-version": PLUGIN_VERSION,
-      },
-      body: JSON.stringify({ requestId }),
-      signal: AbortSignal.timeout(2000),
-    });
-  } catch { /* fail open — the worker's liveness sweep expires the card */ }
+  return { answered: true, granted, delegated };
 }

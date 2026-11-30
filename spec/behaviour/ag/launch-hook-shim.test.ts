@@ -70,7 +70,7 @@ spec("BS-AG-23", "the scan takes only `nomo`/`nomo-cc` dirs from either cache, a
   standinRoot(sb, `${CODEX}/m/other/9.9.9`); // not Nomo
   standinRoot(sb, `${CODEX}/m/nomo/9.0.0`);
   sb.write(`${CODEX}/m/nomo/9.0.0/.orphaned_at`, "1700000000000"); // superseded
-  standinRoot(sb, `${CLAUDE}/x/nomo-cc/3.0.0`, ["pair"]); // complete, but without dist/cc-status.mjs
+  standinRoot(sb, `${CLAUDE}/x/nomo-cc/3.0.0`, ["pair"], { binary: false }); // an old-layout copy without dist/cc-status.mjs
   await shim(sb, ["cc-status"], { stdin: prompt });
 
   expect(ran(sb).map((r) => r.bundle)).toEqual([realpathSync(sb.path(`${CLAUDE}/my market/nomo-cc/2.5.4/dist/cc-status.mjs`))]);

@@ -83,6 +83,9 @@ export function isolatedTestEnv(
     // Dropped: the test preload points the RUN's CC dir at a temp dir; a spawned hook must derive its
     // state dir from the temp HOME above (tests that want a specific dir pass it in `overrides`).
     NOMO_CC_DIR: undefined,
+    // Pinned: these tests drive the TypeScript engine, so run.sh and the Antigravity wrappers must run the
+    // bundle in dist/ even when a developer's plugin/bin holds a built engine (plan 4.1, until M13).
+    NOMO_ENGINE: "ts",
     ...overrides,
   };
 }

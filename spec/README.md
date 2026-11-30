@@ -11,7 +11,7 @@ NOMO_ENGINE=ts bun test spec/     # everything (NOMO_ENGINE defaults to ts)
 bun test spec/behaviour/hk        # one part
 bun test spec/ -t BS-HD-21        # one case
 NOMO_SPEC_KEEP=1 bun test spec/ -t BS-HD-21   # keep the sandbox dir to poke at
-tools/dev-bin.sh                  # build the Rust engine into plugin/bin/ (until M11 ships run.sh's new tail)
+tools/dev-bin.sh                  # build the Rust engine (a developer's build) into plugin/bin/
 NOMO_ENGINE=rust bun test spec/   # the Rust binary (skipped until it answers `nomo --entries`)
 bun tools/checklist-coverage.ts   # which checklist rows still need a case (--run: and pass, --list: every row)
 bun tools/spec-run.ts             # the same files on 4 concurrent `bun test`s, balanced by spec-durations.json (-j N)
@@ -139,11 +139,15 @@ records every entry a case actually starts and FAILS the case when one of them i
 found by the scan, naming the `entries: [...]` to write, so a missing declaration is caught on
 TypeScript before it turns into a rust-only "does not implement".
 
-**Building for `NOMO_ENGINE=rust`** (until M11): `tools/dev-bin.sh` builds the release binary and copies it
-to `plugin/bin/nomo-<platform>`, which the harness runs directly while `plugin/scripts/run.sh` does not
-know entry names yet (`--debug` builds faster). It writes `engine/VERSION` from `plugin.json` for the build
-(so the binary reports the plugin's version) and removes it afterwards. Rebuild after every engine change:
-the suite never builds.
+**Building for `NOMO_ENGINE=rust`:** `tools/dev-bin.sh` builds the binary and copies it to `plugin/bin/nomo-<platform>`.
+Cases start entries as `plugin/scripts/run.sh <entry>` (plan 4.1), like a real hook (`--debug` builds faster).
+- It writes `engine/VERSION` from `plugin.json` for the build, so the binary reports the plugin's version, and removes
+  it afterwards.
+- It marks the build as a developer's (`NOMO_DEV_BUILD=1`). Such a build skips the hook-shim upkeep unless
+  `NOMO_DEV_UPKEEP=1`, which the upkeep cases set (BS-NEW-100…107).
+- The harness passes `NOMO_ENGINE` into every sandbox, so `run.sh`'s transition block runs TypeScript under ts even with a
+  binary in `plugin/bin`, and never under rust.
+- Rebuild after every engine change: the suite never builds.
 
 **`NOMO_SPEC_FORCE_ENTRIES=cc-watchdog`** (comma-separated entry names) makes the harness treat those
 entries as implemented although `nomo --entries` does not list them. It exists for a builder's LOCAL runs
@@ -199,7 +203,7 @@ socket path must stay under 104 bytes, and Codex's control socket lives under `$
 | Call | Does |
 | -- | -- |
 | `await sb.codexAppServer({ connections?, loaded? })` | a fake Codex app-server (`harness/fake-codex.ts`): its daemon on `$CODEX_HOME`'s control socket and a fake `codex` whose `app-server proxy` speaks websocket JSON-RPC. Returns `{log(), received(), send(msg), waitFor(what, pred), stop()}`; `send({$endStdout: true})` is "the daemon went away" |
-| `await sb.opencode(scenario, { env, argv })` | the built OpenCode plugin played by a fake OpenCode server (`harness/opencode-driver.mjs`, whose header documents scenarios): `{r, calls, directory}` |
+| `await sb.opencode(scenario, { env, argv })` | the built OpenCode plugin played by a fake OpenCode server (`harness/opencode-driver.mjs`, whose header documents scenarios), against the engine's real `opencode-bridge` (the entry scan adds it to every case that calls `.opencode(`): `{r, calls, directory}` |
 
 ### Processes and isolation
 
@@ -236,15 +240,18 @@ one place they are defined, also listed in the main README):
 | `NOMO_TIME_SCALE=0.01` | presence, activity ticks, LAN answer echo / TTL / frame grace / hint refresh, Antigravity settle tick, Codex reconnect back-off and daemon cooldown, resend back-off cap, waiting-beat clock, the OpenCode plugin's trust window / idle guard / window watcher |
 | `NOMO_CODEX_REQUIREMENTS_PATH` | the prompt-user gate's `requirements.toml` |
 | `NOMO_TEST_PLATFORM=linux` | terminal focus on a non-macOS machine (BS-AD-24) |
-| `NOMO_RUNTIME_CANDIDATES=/nope` | run.sh's / the OpenCode plugin's fixed runtime paths (a missing path = none), to reach the cache and the login-shell probe (BS-AG-04…08, -322) |
+| `NOMO_RUNTIME_CANDIDATES=/nope` | run.sh's fixed runtime paths (a missing path = none), to reach the cache and the login-shell probe (BS-AG-04…08) |
 | `NOMO_TEST_NUMBERED_PROMPT=1` | the installer's numbered fallback prompt (BS-AG-72) |
 | `NOMO_APPROVE_HOLD_DEADLINE_MS`, `NOMO_APPROVE_ENTRY_CAP_MS` | an Antigravity / Devin approval hold that ends unanswered (BS-AG-204, -268) |
-| `NOMO_TEST_WATCHDOG_CHECK_LOG=<file>` | count the OpenCode plugin's full helper checks (BS-AG-323) |
+| `NOMO_TEST_WATCHDOG_CHECK_LOG=<file>` | count the OpenCode bridge's full helper checks (BS-AG-323, -368) |
+| `NOMO_TEST_OPENCODE_BRIDGE=<bin>` | the OpenCode plugin starts `<bin> opencode-bridge` instead of its root's `bin/nomo-<platform>` (or the run.sh fallback). Unit tests point it at a fake bridge; a case may point it at nothing (BS-AG-322) or a stand-in (BS-AG-708) |
 | `NOMO_TEST_HOSTNAME=<name>` | the machine-name fallback (BS-AG-329) |
 | `NOMO_TEST_WRITE_GATE=<file>` | a hook waits between helper-confirm and its frame write while `<file>` exists (BS-TR-10) |
 | `NOMO_TEST_COURIER_GATES=<dir>` | force an interleaving: the courier pauses while `<dir>/plan` exists (a scan before it plans; in Rust a doorbell scan, before its one-step listing and plan) and while `<dir>/lock` exists (before a session-lock attempt), and the helper loop pauses while `<dir>/sweep` exists (right before the sweep), each with `<dir>/<point>.waiting` on disk meanwhile, removed once the step has run (BS-TR-402, BS-TR-403) |
 | `NOMO_TEST_UID=<uid>` | the outbox's state-dir owner check compares against `<uid>`, standing for a state dir another user owns (BS-TR-66, BS-TR-67) |
 | `NOMO_TEST_NOW_MS` | a process clock that starts elsewhere (prefer back-dated fixture files) |
+| `NOMO_ENGINE` | set by the harness (ts or rust): which engine `run.sh` and the Antigravity wrappers start until M13. Never set it in a case (BS-NEW-108 unsets it to act as a user's machine) |
+| `NOMO_DEV_UPKEEP=1` | a developer's engine build keeps the hook shim current, as a release build does (BS-NEW-100…107) |
 | `NOMO_TEST_PROC_TAG` | set by the harness: process-table scans see only this sandbox's tagged stand-ins. Never set it in a case |
 
 They shorten waits only; request timeouts and age gates never scale. Assert scaled numbers relative to the
@@ -263,7 +270,7 @@ scale you set. For one quiet sweep:
 | `sb.claudeTranscript(lines, name?)` | `~/.claude/projects/proj/<name>.jsonl`, returns the path |
 | `sb.codexRollout(id, lines, date?)` | `$CODEX_HOME/sessions/Y/M/D/rollout-…-<id>.jsonl` |
 | `sb.fakeBin(name, shBody)` / `sb.fakeCalls(name)` | a fake tool first on PATH that logs its argv / those argv (an arg may span lines, e.g. an AppleScript). It replaces a file or symlink of that name, never writes through one (`bin/bun` links to the real runtime) |
-| `sb.pluginCopy(version?)` | a copy of `plugin/` at `<root>/plugins/cache/nomo/<version>`; pass it as `pluginRoot` |
+| `sb.pluginCopy(version?)` | a copy of `plugin/` at `<root>/plugins/cache/nomo/<version>`; pass it as `pluginRoot`. Shaped like the selected engine's tree: under ts without `bin/`, under rust with `bin/` and the forwarding `dist/<entry>.mjs` files (`bun build.ts --forwarding`) |
 | `rebuildPluginCopy(root)` (import) | makes that copy ANOTHER BUILD of the same version: its helper build stamp differs and nothing else. Under ts one comment line is appended to `dist/cc-watchdog.mjs` (the bundle's bytes are the stamp); under rust the copy's `bin/nomo-<platform>` is replaced by a second binary built from the same engine sources plus one inert file under `src/` (the stamp is baked in at compile time, plan D5). That binary is a debug build cached in `engine/target/spec-rebuild/`, keyed by a hash of the engine sources and the plugin version: built once per engine change (about 20 s with the dependencies already compiled there), only when a case calls it (BS-NEW-08) |
 | `jsonl(lines)` | JSONL text |
 

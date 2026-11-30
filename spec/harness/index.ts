@@ -22,7 +22,7 @@ export interface CaseOptions extends SandboxOptions {
   /** Let the case pass with relay contract violations (only for cases that test the relay's refusals). */
   allowViolations?: boolean;
   /** The engine entries the case runs. Inferred from the case's source (entry names in quotes or paths,
-   *  `sb.helper.*` → cc-watchdog); declare it only when a name is built at run time. Under rust a case
+   *  `sb.helper.*` → cc-watchdog, `sb.opencode(…)` → opencode-bridge); declare it only when a name is built at run time. Under rust a case
    *  whose entries are not all in `nomo --entries` is skipped. */
   entries?: string[];
   /** The engines the case applies to (default both). A case for a planned difference that only the Rust
@@ -36,6 +36,8 @@ export function entriesUsed(fn: Function, declared?: string[]): string[] {
   const src = fn.toString();
   const used = new Set<string>(ENTRIES.filter((e) => new RegExp(`["'\`/]${e}(?:["'\`]|\\.mjs)`).test(src)));
   if (/\bhelper\.(start|startPastFirstSweep|sweepOnce)\b/.test(src)) used.add("cc-watchdog");
+  // The OpenCode plugin talks to the engine through `opencode-bridge` (plan 3.9), started by the plugin.
+  if (/\.opencode\(/.test(src)) used.add("opencode-bridge");
   return [...used];
 }
 type CaseFn = (sb: Sandbox) => Promise<void>;

@@ -22,7 +22,7 @@ Two things stay as they are, because they cannot move:
 - Hooks get faster and the helper uses less memory. Nothing else should be noticeable.
 - No re-pair. Same files under `~/.config/cc-status/`. Same messages to the server. The phone app needs no update.
 - A Mac no longer needs Bun or Node for Claude, Codex, Cursor, Devin or Antigravity hooks. (OpenCode users and anyone running `bunx nomo-ai` still have one.)
-- **Codex re-trust: none, if the owner accepts recommendation Q1.** The hook command lines stay byte-identical, because `run.sh` stays the launcher. The alternative costs every Codex user one `/hooks` re-trust, and mirroring stops until they do it.
+- **Codex re-trust: the same one step every update already asks for** (Codex hashes the whole plugin). Hook lines now start the binary directly (Q1 option B, owner-approved in NOM-245); every older holder still lands on the binary (section 4.1).
 - Going back to 2.5.3 keeps pairing and all state.
 
 ### What changes for releases
@@ -306,29 +306,33 @@ Same order of side effects as today. The order is the contract; the checklist ro
 
 Today `dist/opencode.js` inlines `core/hook`, `core/shared`, `core/permission`, `core/crypto` and `core/antigravity-inbox` (247 KB). If it kept them, the TypeScript engine would not be deleted, and every job would have two homes.
 
-**Design:** the plugin starts one child, `nomo opencode-bridge`, and talks JSON lines over its stdin/stdout. The plugin keeps what needs OpenCode's in-process objects: event parsing and translation (`v2.ts`), the session reducer and prompt registry (`state.ts`), the send chain, the reply transport (`client._client.post`, `ctx.permission.reply`), `ctx.session.prompt/interrupt`, and the `lsof` window watcher. Everything else is asked of the bridge:
+**Design:** the plugin starts one child, `nomo opencode-bridge`, and talks JSON lines over its stdin/stdout. The plugin keeps what needs OpenCode's in-process objects: event parsing and translation (`v2.ts`), the session reducer and prompt registry (`state.ts`), the send chain, the reply transport (`client._client.post`, `ctx.permission.reply`), `ctx.session.prompt/interrupt`, and the `lsof` window watcher. Everything else is asked of the bridge. As built in M10 (`engine/src/opencode_bridge/proto.rs` is the one written copy of the protocol; `src/opencode/bridge.ts` the plugin's side):
 
 | Request (plugin → bridge) | Reply | Replaces |
 | -- | -- | -- |
-| `hello {pid, cwd, version}` | `{paired, machine, version}` | `loadConfig`, `PLUGIN_VERSION` |
-| `folder {dir}` | `{label, folderKey, …}` | `folderIdentity` |
-| `send {sessionId, op, prio, status, title, model, plan, detail, startedAt, turnStartedAt, extra, origin}` | `{delivered, sealed}` | `buildEnvelope`, `trackSession`, `postFullText`, `postOcEvent`, `markDoneDelivered`, liveness stamp, `ensureWatchdog` |
-| `hold {input, requestId, detail, grant, cardExtra}` | `{decisionLine or null, granted}` (later) | `runPermissionHook` in-process |
-| `cancel {requestId}` | — | abort a running hold |
-| `resolve {requestId}` | `{ok}` | `POST /v1/cc/decision/resolve` |
-| `receipt {sessionId, mid, state}` | `{ok}` | `writeReceipt` |
-| `trace {event…}` | — | `ocTrace` |
+| `hello {id, proto, pid, ppid, version, controls?}` | `{id, proto, paired, machine?, version}`, or `{id, error:"proto", supported}` and exit | `loadConfig`, `PLUGIN_VERSION`; `controls` (2.x only) turns on the reply/interrupt watch and the idle guard |
+| `send {id, dir?, frame, extra?}` | `{id, delivered, sealed}` | `folderIdentity`, `buildEnvelope`, `trackSession`, `postFullText`, `postOcEvent`, `markDoneDelivered`, liveness stamp, `ensureWatchdog`, `readReceipts` |
+| `hold {id, requestId, input, detail?, grant?, cardExtra?}` | `{id, line, granted, delegated}` when the hold ends | `runPermissionHook` in-process |
+| `cancel {requestId}` | — | abort a running hold (it withdraws its card, `line: null`) |
+| `resolve {id, requestId}` | `{id, ok}` | `POST /v1/cc/decision/resolve` |
+| `receipt {id, sessionId, mid, state}` | `{id, ok}` | `writeReceipt` (`d` or `x`) |
+| `trace {event}` | — | `ocTrace` (a flat object of scalars) |
 
 | Event (bridge → plugin) | Meaning | Replaces |
 | -- | -- | -- |
-| `reply {sessionId, mid, text}` | a phone message for a session the plugin said it owns | the 1 s `SESSIONS_DIR` poll and `takeReplies` |
-| `interrupt {sessionId}` | phone asked to stop | `.oc-interrupt` poll |
-| `helper {ok}` | helper is running at this version or newer | the 15 s idle guard |
+| `reply {sessionId, mid, text}` | a phone message for a session this server sent frames for, already taken off disk | the 1 s `SESSIONS_DIR` poll and `takeReplies` |
+| `interrupt {sessionId}` | a fresh phone stop, flag already consumed (a stale one is traced and dropped by the bridge) | `.oc-interrupt` poll |
+| `helper {ok}` | the idle guard's verdict changed (informational; the guard itself runs in the bridge) | the 15 s idle guard |
 
-- The bridge is one small process per OpenCode server (target under 5 MB). The session record's `pid` stays the OpenCode server's pid, sent in `hello`.
-- If the bridge dies, the plugin restarts it once per event; running holds fail open (no reply is posted, OpenCode's own prompt stays).
-- The plugin finds the binary through `../scripts/run.sh opencode-bridge`, the same launcher as everything else.
-- The bridge's argv does not contain `cc-watchdog`, so it is never mistaken for the helper.
+- **One bridge per OpenCode server, shared by its plugin instances.** OpenCode 2.x's background service hosts every directory with one plugin instance each in one process; they share the module and so the child. `hello` therefore says who the SERVER is (its pid is the record's `pid`, its ppid the record's `origin.ppid`), not a directory; each `send` names its instance's directory (`dir`), whose folder identity the bridge resolves once and caches (64 directories). Events are offered to each instance until one owns the session. (Changed in M10: the first draft had `hello {cwd}` and a separate `folder {dir}` request, which cannot serve two directories on one bridge; `folder` was folded into `send`.)
+- **Answers come in order, work runs concurrently.** Sends and receipts are served in arrival order on the bridge's one loop (so a receipt is on disk before the frame that republishes it is sealed); a send's POST, a resolve and every hold run beside it, so a slow relay never holds up a hold. Holds run `hold::run::run_hold` on their own threads under the plugin's request id (the plugin mints it, to `resolve` the card later), at most 64 at once.
+- **Protocol version.** A plugin stays in OpenCode's memory for the server's life while the binary on disk can be updated (or downgraded) under it, so `hello` names the protocol the plugin speaks (`proto`, 1 today). The bridge serves every version it lists (`PROTOCOLS` in `proto.rs`; a newer bridge keeps the older ones) and answers in the plugin's (`proto` echoed). Any other, or none, is answered `{id, error:"proto", supported:[…]}`, traced once (`oc-proto` in `permission-trace.log`), and the bridge exits. The plugin likewise refuses an answer in another protocol (and traces it through that bridge). Either way the plugin fails open for good: no Nomo for that OpenCode until it restarts (no respawn, every instance inert), and OpenCode's own prompts keep working. Every later request assumes the hello's protocol. (Added at review, M10; BS-AG-708 pins both directions.)
+- **Signals.** SIGTERM, SIGINT and SIGHUP are handled for the bridge's whole life (once a hold has run, tokio's registry owns them, so leaving them to their default actions would make the bridge ignore them). On one, every running hold ends fail-open — no answer is written, so no reply is posted and OpenCode's own prompt stays — its card is withdrawn (`/v1/cc/decision/resolve`, all at once, 3 s cap, as a signalled hook hold does, NOM-234), and the bridge exits 0 (BS-AG-709).
+- **Typed and bounded.** Every line is parsed into a typed request (1 MiB per line either way; closed op, status, prio, control and receipt sets; a v4-shaped request id; `extra` and `cardExtra` as typed key sets; a trace event as at most 32 scalars). A malformed request with an `id` is answered `{id, error:"bad-request"}`, one without is dropped. Fuzzed (`opencode_bridge`).
+- **Failure.** If the bridge dies, the plugin restarts it once per event; running holds fail open (no reply is posted, OpenCode's own prompt stays). A non-hold request unanswered for 15 s means a wedged bridge: the plugin kills it and fails the call open. Stdin EOF ends the bridge after its in-flight sends and resolves (at most 10 s); running holds are abandoned and their markers pruned by the helper.
+- **Launch.** The plugin is in-process JavaScript, so it starts its root's engine itself, with no shell in between (NOM-245): `<root>/bin/nomo-<platform> opencode-bridge`, the platform picked by `run.sh`'s rule (`/System/Library/CoreServices` → `nomo-darwin`; Linux `/proc/sys/kernel/arch` → `nomo-linux-<arch>`). A root with no runnable binary (missing or not executable: an older layout), or `NOMO_ENGINE=ts` (the TypeScript twin `src/entries/opencode-bridge.ts`, until M13), uses `<root>/scripts/run.sh <root>/dist/opencode-bridge.mjs`, which runs whichever engine that tree has (BS-AG-710, -711). `NOMO_TEST_OPENCODE_BRIDGE=<binary>` (test seam) runs `<binary> opencode-bridge` instead. The bridge does not leave the plugin's process group (it ends with its stdin), and its argv never contains `cc-watchdog`, so it is never mistaken for the helper.
+- The bridge is one small process per OpenCode server (target under 5 MB; measured in M10, see the PR).
+- The bundle that stays in OpenCode carries no engine: BS-AG-702 fails if `dist/opencode.js` ever contains `crypto.subtle`, `fetch(`, a relay route or the pairing key again (247 KB before M10, 50 KB after).
 
 This is the one part of the plan that is a redesign, not a port. It gets its own milestone (M10) and its own cases.
 
@@ -365,33 +369,101 @@ Every launch today has the same shape: **`<root>/scripts/run.sh <root>/dist/<ent
 
 Consequence: **in the first Rust release, `scripts/run.sh` must exist and `dist/<entry>.mjs` must exist for every entry, whatever else we choose.** A Codex-only user whose daemon holds a stale plugin path falls through to the installed rev-4 shim, which refuses a plugin folder without `dist/<entry>.mjs`. Without those files that user's hooks die silently until the daemon restarts, which is the eight-day-outage class from `reference_plugin_version_pinned_paths`.
 
-So the design is:
+So the design (option B, owner-approved 30 Nov in NOM-245, "just make sure it works nicely") is: **hook lines start the binary directly, and every older path still lands on it.**
 
-- **`run.sh` stays the launcher.** It accepts both spellings of its first argument: an entry name (`cc-status`) or the old path form (`…/dist/cc-status.mjs`), which it reduces to the name with shell built-ins. Then:
-  - macOS (`[ -d /System/Library/CoreServices ]`): `exec "$root/bin/nomo-darwin" "$entry" "$@"` — a universal binary, so no `uname` fork.
-  - Linux: `exec "$root/bin/nomo-linux-$(uname -m)" "$entry" "$@"` — one `uname` fork, about 0.5 ms on Linux.
-  - No binary for this platform: exit 0 in silence for hooks; commands print `Nomo has no engine for this system (<os> <arch>).` and exit 1.
-- **`dist/<entry>.mjs` become forwarding files** (16 files, all generated from one 8-line template by `build.ts`). Run through `run.sh` they are never executed, only named. Run directly by a JavaScript runtime (old `nomo-ai` does `node dist/opencode-update.mjs`), the file `spawnSync`s `../scripts/run.sh <its own name> <args>` with inherited stdio and exits with its status. They contain no engine logic. They are a forwarding address, kept until the old holders have aged out (Q1).
+**The platform pick.** One rule, written the same way everywhere a hook line, wrapper or shim picks the binary. It uses shell built-ins only, so it costs no fork:
+
+```sh
+if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null
+```
+
+- macOS: the universal `nomo-darwin`.
+- Linux: `/proc/sys/kernel/arch` holds exactly what `uname -m` prints (`x86_64`, `aarch64`), so the file name needs no mapping. The file exists from Linux 6.1 (Dec 2022).
+- On an older kernel, `read` fails and the name stays `nomo-linux-`, which never exists. The line then takes its `run.sh` clause, which forks `uname -m` once (today's cost, about 0.5 ms). It never goes silent.
+- Rejected:
+  - a `bin/nomo` link made at first run: writing into the plugin folder changes Codex's content hash (trust) and persists a version-pinned path;
+  - per-platform manifests: every host takes one manifest per plugin;
+  - `$HOSTTYPE`: bash only, and Debian's `/bin/sh` is dash.
+
+**The new hook line** (Claude, 14 events; Codex, 10 events, with `${PLUGIN_ROOT}`) is today's line with one clause in front:
+
+```sh
+NOMOR="${CLAUDE_PLUGIN_ROOT}"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; <platform pick>; [ -n "$NOMOR" ] && [ -x "$NOMOR/bin/$NOMOB" ] && exec "$NOMOR/bin/$NOMOB" cc-status; [ -n "$NOMOR" ] && [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/cc-status.mjs"; [ -x "$NOMOS" ] && exec "$NOMOS" cc-status; exit 0
+```
+
+The `run.sh` clause keeps the old path spelling on purpose. Every substring marker that looks for `cc-status.mjs`, `codex-status.mjs`, `cursor-status.mjs` or `devin-status.mjs` (in `status-cmd`, `nomo-ai` and the installers) keeps matching both the old and the new lines without a change.
+
+**Every holder in the table above:**
+
+| Holder | After this release | Why it keeps working |
+| -- | -- | -- |
+| Claude `hooks.json` | new line | binary → `run.sh` (no binary for this system) → shim |
+| Codex `codex-hooks.json`, live daemon | new line | same |
+| Codex daemon holding an OLD line and a deleted root | old line, unchanged | `-x run.sh` fails → installed shim → stamp or cache scan → newest root |
+| Codex daemon holding a NEW line and a deleted root (the next update) | | `-x bin/…` and `-x run.sh` fail → shim, as above |
+| Codex `notify` in `config.toml` | unchanged (`hook-shim.sh codex-notify`) | the shim launches either layout (below) |
+| Installed shim, rev ≤ 4 | refreshed to rev 6 by the next engine start | until then it checks `-x run.sh` and `-f dist/<entry>.mjs`, both still shipped, and runs `run.sh <path>` → binary |
+| Installed shim, rev 6 | new | launches a root's `bin/nomo-<platform> <entry>` when present, else `run.sh dist/<entry>.mjs` (a 2.5.4 root: downgrade) |
+| Cursor `~/.cursor/hooks.json` | the installer writes the new shape on its next run | old lines run `run.sh <path>` → binary; the installer's ownership check accepts both shapes, so a re-install replaces an old line instead of adding a second one |
+| Devin `~/.config/devin/config.json` | same as Cursor | same. The approval line keeps its shell as the hold's parent (no `exec`; Devin SIGKILLs that shell). The "one install wins" check (TypeScript `devinInstallerActive`, Rust `installer_active`) accepts both shapes |
+| Devin root `hooks.json` (native plugin) | new line, binary first | the old `[ -f run.sh ] && exec /bin/sh run.sh …` clause stays as the fallback, byte for byte, so a copy without exec bits still runs |
+| Antigravity `~/.gemini/config/hooks.json` | unchanged (names the wrappers) | the wrappers, which ship in the plugin, start the binary directly and fall back to `run.sh` |
+| Skills and slash commands (all agents, shipped and copied) | unchanged, byte for byte | they run `run.sh dist/<entry>.mjs` → binary. A command saves nothing worth a change, and the copies in user config keep matching |
+| Devin and Antigravity auto-approval of Nomo's own commands | unchanged | they compare against the skill command strings, which did not change. So the old and the new form are the same form, and both tables still match byte for byte |
+| `nomo-ai` (old copies too) | unchanged launch | `run.sh dist/<entry>.mjs` → binary. `node dist/opencode-update.mjs` → forwarding file → `run.sh` → binary |
+| Direct `node dist/<entry>.mjs` | | forwarding file |
+
+**Shim upkeep moves into the engine.** Today `run.sh` keeps `hook-shim.sh` installed and its stamp current. A hook that no longer passes through `run.sh` would never install the shim on a fresh machine, and the next update would bring back the silent stale-daemon outage. So every start of `nomo <entry>` runs the same check `run.sh` runs (`hook/shim_upkeep.rs`), with the same rules:
+
+- Invoked as `<absolute root>/bin/nomo-<platform>` (argv[0], the twin of run.sh's `$0`), or skipped.
+- The stamp is `"<rev> <root>"`.
+- Install when the shim is missing, the recorded rev is older or junk, or the recorded root is gone or strictly older.
+- The shim is written first (0700), then the stamp (0600), both atomically, in a 0700 folder.
+- No write when nothing changed. Cost: one open and read of the stamp and one or two stats.
+- `run.sh` keeps its own copy of the block for the paths that still pass through it. `NOMO_SHIM_REV` is 6 in both, and a case pins them equal.
+- **A developer's build skips it.** `tools/dev-bin.sh` builds with `NOMO_DEV_BUILD=1`, which `engine/build.rs` bakes in; `build-release.sh` and the release workflow never set it, and the workflow checks `nomo --dev-build` exits 1.
+  - Why: a dev binary run by hand from a checkout would otherwise point the user's real stamp at that checkout. The real Codex `notify` and every shim fallback would then run a dev build.
+  - Why not a path rule: no path can tell a dev checkout from `~/.nomo`, which is a full clone with `engine/` inside.
+  - `NOMO_DEV_UPKEEP=1` turns the check back on for the behaviour suite's sandboxes.
+  - The cases: BS-NEW-105 (a dev build writes nothing) and BS-NEW-106 (a release build keeps the shim current with no opt-in).
+
+**`run.sh` stays the launcher for everything that still names it.** It accepts both spellings of its first argument:
+
+- an entry name (`cc-status`);
+- the old path form (`…/dist/cc-status.mjs`), which it reduces to the name with shell built-ins.
+
+Then it runs the platform pick (with a `uname -m` fork only where the kernel file is missing) and does:
+
+- `exec "$root/bin/nomo-<platform>" "$entry" "$@"` when that file is executable.
+- When the binary is missing:
+  - hooks exit 0 in silence;
+  - commands (`pair`, `unpair`, `reset`, `status-cmd`, `opencode-update`, and the `on|off|status` switch of a permission entry) print `Nomo has no engine for this system (<os> <arch>).` and exit 1.
+- When the binary is present but cannot run, commands print a `!` problem line and a `→` fix line instead.
+
+**Until M13 (the switch-over), `run.sh` carries one transition block.** `NOMO_ENGINE=ts` (set by the behaviour suite under ts) or no binary on an unset `NOMO_ENGINE` runs the TypeScript bundle exactly as before. `NOMO_ENGINE=rust` never does. M13 deletes the block, and the no-binary answer above becomes the only one. Feature branches carry no binary, so their hooks keep running TypeScript until then.
+
+**`dist/<entry>.mjs` become forwarding files** (16 files, all generated from one template by `bun build.ts --forwarding <dir>`; M13 makes that the default).
+
+- Run through `run.sh`, they are never executed, only named.
+- Run directly by a JavaScript runtime (old `nomo-ai` does `node dist/opencode-update.mjs`), the file `spawnSync`s `../scripts/run.sh <its own name> <args>` with inherited stdio and exits with its status.
+- They contain no engine logic. They are a forwarding address, kept until the old holders have aged out: rev ≤ 4 shims, old hook lines in Codex daemons, Cursor/Devin installs not yet re-run, and old `nomo-ai`.
 
 ### 4.2 Do the hook command lines change? (Codex re-trust)
 
-Two clean options. The plan is written so that only M11 differs.
+**Yes (option B, NOM-245).** Option A (keep every line byte-identical) was recommended only to spare Codex users a re-trust. That reason is gone: Codex keys hook trust on a hash of the whole plugin, so every update already asks for re-trust (`reference_codex_retrust_every_update`). Changing the lines adds no step for Codex users, and the release notes keep the line the 2.5.4 changelog already has ("Open Codex, type `/hooks`, approve the Nomo entries").
 
-**Option A (recommended): no command line changes in this release.** Every manifest, skill, installer and the shim stay byte-identical. `run.sh` is the documented launcher today and stays it; only what is behind it changes.
-
-- Codex: **no re-trust.** Cursor, Devin, Antigravity, OpenCode: no installer re-run needed, auto-approval of Nomo's own commands keeps matching.
-- The switch-over diff outside Rust is small: `run.sh` tail, `build.ts`, the OpenCode plugin, `README.md`.
-- Cost: hook lines keep naming `dist/cc-status.mjs`, a file that is now a forwarding file. That is a naming wart, not a trick: those files must exist anyway (section 4.1). And each hook pays one extra shell start (about 1.5 ms).
-- Follow-up issue, not this release: move manifests to `run.sh <entry>` (or to the binary directly) the next time a Codex re-trust is needed anyway, then drop the forwarding files two releases later.
-
-**Option B: change the lines now** to `exec "$NOMOR/scripts/run.sh" cc-status` (or straight to the binary).
-
-- Codex users must re-trust 10 hooks in `/hooks`. **Until they do, Codex sessions stop appearing on the phone** and approvals fall back to the terminal. Must be in the release notes, the What's New card and the docs, with one step: "Open Codex, type `/hooks`, approve the Nomo entries."
-- Installers, markers (`cursor-status.mjs`, `devin-status.mjs` substring checks in `status-cmd` and `nomo-ai`), ownership regexes, 30-odd skill command strings and the two byte-exact auto-approval tables all change, and must keep recognising the old shape. `NOMO_SHIM_REV` goes to 5 and the rev-5 shim must launch both layouts (needed for downgrade).
-- Still needs `run.sh` and the forwarding files for the stale-daemon case.
-- Gain: honest names in the manifests now, and (only if lines call the binary directly) about 1.5 ms per hook.
-
-Option A is not a workaround to dodge trust: it changes nothing a user or Codex can see, and it is what the owner's carve-out describes ("`run.sh` already being the documented launcher").
+- **Gain:** each hook skips one shell start and `run.sh` itself (measured in M11, section 7: 4–5 ms per hook on macOS).
+- **Cost, all in this release:**
+  - three manifests;
+  - the two Antigravity wrappers;
+  - the Cursor and Devin installer lines, and their ownership checks;
+  - the Devin "one install wins" check in both engines;
+  - the shim's launch rule (rev 6);
+  - shim upkeep in the engine.
+- **Skills, slash commands and the two auto-approval tables do not change** (see the table in 4.1).
+- **Claude:** the hook lines are not trust-gated, so nothing is asked.
+- **Cursor, Devin (installer route):** old lines keep working, and the speed-up arrives when the installer runs again (`bunx nomo-ai` re-runs it).
+- **Devin plugin and Antigravity:** the speed-up arrives with the plugin update itself.
 
 ### 4.3 Supported platforms and the build matrix
 
@@ -399,7 +471,7 @@ Verified from the repository: "Developed and tested on **macOS** and **Linux**. 
 
 | Target | File in `plugin/bin/` | Built on | Notes |
 | -- | -- | -- | -- |
-| `aarch64-apple-darwin` + `x86_64-apple-darwin` | `nomo-darwin` (universal, `lipo`) | GitHub Actions `macos-14` | Deployment target macOS 12. Signed and notarised. |
+| `aarch64-apple-darwin` + `x86_64-apple-darwin` | `nomo-darwin` (universal, `lipo`) | GitHub Actions `macos-latest` (macos-14 is retired) | Deployment target macOS 12. Signed and notarised. |
 | `x86_64-unknown-linux-musl` | `nomo-linux-x86_64` | `ubuntu-latest` with `cargo-zigbuild` | Static: no glibc version to match. |
 | `aarch64-unknown-linux-musl` | `nomo-linux-aarch64` | same | Static. |
 
@@ -449,10 +521,13 @@ Linux files are not signed; `SHA256SUMS` is committed beside them and `status-cm
 
 ### 4.6 What `build.ts` becomes
 
-- Still reads the six manifests and refuses to build on disagreement.
-- Pass 1: write the 16 forwarding files from one template.
-- Pass 2: bundle `src/opencode/plugin.ts` to `dist/opencode.js` (now a few tens of KB).
-- Writes `engine/VERSION` from the manifest; `engine/build.rs` bakes it in as `PLUGIN_VERSION` together with a build stamp (first 7 characters of the base-36 FNV-1a of `git rev-parse HEAD` plus the dirty flag). The build stamp replaces hashing the helper bundle on every hook (a 0.5 ms read today).
+- Still reads the seven manifests and refuses to build on disagreement.
+- Pass 1: write the 16 forwarding files from one template (`bun build.ts --forwarding <dir>` since M11; the default pass from M13). Each marks its call `NOMO_FORWARDED=1`, so `run.sh` can never hand it back to a JavaScript runtime (section 4.1).
+- Pass 2: bundle `src/opencode/plugin.ts` to `dist/opencode.js`.
+- **Built in M11, differently from first planned:**
+  - `engine/VERSION` is written by `engine/build-release.sh` (and `tools/dev-bin.sh`) around each build and removed afterwards, not by `build.ts`. A lasting file would make `cargo test` report the plugin version, and its vectors pin `0.0.0-dev`.
+  - The build stamp is the FNV-1a of the engine's sources, lock file and pinned toolchain (`engine/build.rs`, M2), not of `git rev-parse HEAD`. So two checkouts of one commit agree, and a dirty tree needs no flag.
+  - `NOMO_DEV_BUILD=1` (`tools/dev-bin.sh` only) marks a developer's build (section 4.1).
 
 ---
 
@@ -541,7 +616,7 @@ The full contract with server line numbers is in `docs/rust-engine-facts.md`, pa
 
 - `PLUGIN_VERSION` comes from `plugin/.claude-plugin/plugin.json` through `build.ts` → `engine/VERSION` → `build.rs`. Unbuilt development runs report `0.0.0-dev` as today (the lowest version, so a dev build never evicts an installed helper).
 - Sent as `x-cc-version`, sealed as `pluginVersion` in blobs, written in session records, the pidfile and outbox frames, and printed by `status-cmd`. No `+rust` suffix anywhere.
-- Version compare is numeric per component, `+…` and `-…` stripped, unparseable means "do nothing" (`shared.ts:1958`). `NOMO_SHIM_REV` stays 4 under option A.
+- Version compare is numeric per component, `+…` and `-…` stripped, unparseable means "do nothing" (`shared.ts:1958`). `NOMO_SHIM_REV` is 5 (option B, section 4.1): the rev-6 shim launches both layouts.
 
 ### 5.5 Update, mixed versions, and downgrade
 
@@ -555,9 +630,10 @@ Mixed versions are normal, not an edge case: Claude's plugin and Codex's plugin 
 | Approval hold open across the update | The old hold process keeps polling with its own code; the Rust helper sees its `.hold` marker (same format) and leaves the row alone. | `.hold` format frozen |
 | Outbox files left by a TypeScript 2.5.4 hook | The Rust courier sends them; frame format `v:1` is unchanged. | section 5.1 |
 | Pairing started by TypeScript `pair`, completed by the Rust helper (or the reverse) | Pending config carries the PKCS#8 private key; both sides import it. | `p256` + `pkcs8`; covered by a cross-engine case |
-| Codex daemon with a stale plugin path | Falls to the installed rev-4 shim → newest plugin folder → `run.sh dist/codex-status.mjs` → Rust. | forwarding files exist; `run.sh` accepts the path form |
+| Codex daemon with a stale plugin path | Old line: falls to the installed shim (rev 4 until the first engine start refreshes it, or a stray dev rev 5) → newest plugin folder → `run.sh dist/codex-status.mjs` (rev 4) or `bin/nomo-<platform> codex-status` (rev 6) → Rust. New line: the same, after `-x bin/…` and `-x run.sh` both fail. | forwarding files exist; `run.sh` accepts the path form; the engine keeps the shim current (4.1) |
 | Old npm `nomo-ai` runs `node dist/opencode-update.mjs` | The forwarding file relays to `run.sh opencode-update`. | section 4.1 |
 | Old plugin folders left in Claude's cache | Harmless; they still run their own JavaScript if a live session points at them. | nothing shared but `CC_DIR` |
+| **Downgrade to 2.5.4** (TypeScript, shim rev 4) | Its `run.sh` never moves the installed rev-6 shim backwards. The rev-6 shim launches a 2.5.4 root through `run.sh dist/<entry>.mjs` (that root has no `bin/`). Its hook lines are the old ones. Same as the 2.5.3 row otherwise. | the rev-6 shim launches both layouts; rev only moves forward |
 | **Downgrade to 2.5.3** | 2.5.3 hooks find the Rust helper alive and newer and leave it; it keeps working on the same files until its 30-minute idle exit, then 2.5.3 spawns its own. `/nomo-cc:reset` forces it at once. Pairing, records, activity files are untouched. 2.5.3 ignores `outbox/`. The `runtime` cache file is still there for old `run.sh`. | no format change; shim rev unchanged |
 | Same version, TypeScript and Rust (only on a developer Mac with a 2.5.4 TypeScript checkout wired) | Build stamps differ, so each side's hook would evict the other's helper on every event. | **Rule for M12:** the shadow run uses its own `NOMO_CC_DIR`; the owner's dogfood starts with `reset` and no TypeScript 2.5.4 checkout wired to any agent. |
 
@@ -604,7 +680,6 @@ Mixed versions are normal, not an edge case: Claude's plugin and Codex's plugin 
 | D37 | The courier's parsed-frame cache by file name is unbounded. | Pruned to the latest folder listing every scan and capped at 256 names; past the cap a frame is re-read each scan (its `written` stat may over-count). | Bounded memory (RUST-STYLE §1). Hooks stop queueing at 200 files, so only a planted flood reaches the cap. Proposed by M6 (NOM-229). |
 | D38 | The helper's one-time greet beat (a fresh pairing, or a LAN hint the worker has not seen) is sent for the first kept session a sweep reaches, whether or not the courier still owns that session. The greet re-sends the record's blob under a NEWER `ts`, so when it beats the courier's frame the relay drops the hook's own frame as stale. Under TypeScript the frame usually lands first only because a TypeScript hook takes ~50 ms; a Rust hook takes ~10 ms, so the greet would win far more often (BS-TR-134 failed one run in three). | The greet stands down while the courier still OWNS the session, and retries at the next sweep (it is claimed only on delivery, so it is delayed, never lost). "Owns" means either (a) the courier's state as of its last scan, which runs right before every sweep (`Courier::owns` / TS `courier.owns`): a plain frame of the session is waiting to start, a frame of it is in flight, or another live courier held its lock at that scan; or (b) `outbox/` holds a frame file of the session right now, plain or held (`session_frame_files` / TS `sessionFrameFiles`), because a hook may have queued one after that scan. Other beats (stale, waiting) are unchanged. Implemented in BOTH engines on the 2.5.5 line (`src/entries/cc-watchdog.ts` `greetStandsDown`; `release/2.5.4` untouched). | Proposed by M6, architect-approved; the owner reviews. Without it a real hook frame is dropped as stale in normal use. Proven by BS-TR-400, which fails in both engines with the stand-down removed. BS-WDB-21 still covers the greet reaching a session that has no courier frame. |
 | D39 | `recordGoneStrike` is an unlocked read-modify-write. Gone answers come from several processes at once (hooks, the courier's parallel uploads, the helper's sweep); one that lands AFTER another process's second strike tore the pairing down writes `gone-strikes` back as `{pairingId: <the torn-down pairing>, n: 1}`. The stray file outlives its pairing in the state folder, where every other file of that pairing is gone and the next pairing's config will sit beside it (NOM-241's stamp keeps it from counting there, but it is a dead pairing's state left behind; shipped in 2.5.4; caught by BS-TR-13 under load). | Only the current pairing's strikes persist: no strike is written unless `config.json` still names the pairing, and after the write `config.json` is checked again; if the teardown claimed it meanwhile, the strike just written is removed (only while the file still names that pairing). No lock is needed because the teardown renames `config.json` away BEFORE it removes the strike file. Implemented in BOTH engines on the 2.5.5 line (`base/tier.rs` `record_gone_strike`; `shared.ts` `recordGoneStrike`; `release/2.5.4` untouched). D31's guards (courier, loop) stay. | Visible only as that leftover file, which no longer appears: a teardown leaves no file of the dead pairing behind, whichever process answers last. (`status` does not read the strike file; nothing else changes.) Two posters striking at once may still lose an increment (unchanged; it only delays a teardown by one event). Proven by BS-TR-401 (a gone answer held at the relay until another hook's second strike has torn the pairing down), which fails in both engines with the unlocked write restored. BS-HK-68 changes with it: A's late gone answer after B's config landed now records nothing (A's file stays at `n:1`, inert for B) where it wrote `{A, n:2}` (checklist line for BS-HK-68 to be updated by the coordinator). Proposed by M6, architect-requested; the owner reviews. |
-| D77 | The undelivered-done net stands down while the courier owns the session as of its last scan (`courierOwns`) and for a 4 s grace after the record's `ts`; it does not look at `outbox/`. A hook's done frame queued after that scan is beaten by the net's own done, sent with a NEWER `ts`, and the relay drops the hook's frame as stale. Seen in the Rust engine under pressure (NOM-246: 1 in ~740 Codex `Stop`s, the net re-sent 8 ms after the hook wrote its frame); TypeScript's slower sweep did not show it in the same run, but has the same gap. | The net uses the same live owner check as the greet beat (D38), one shared function in both engines (`helper/nets/mod.rs` `courier_owns_now`; `cc-watchdog.ts` `courierOwnsNow`): the courier's last-scan state OR a frame file of the session in `outbox/` right now. Implemented in BOTH engines on the 2.5.5 line. | Visible only as the hook's done no longer being dropped as stale (the phone gets the hook's own done frame, not the helper's rebuild). Proven by BS-TR-403 (the hook's done frame lands after the courier's pre-sweep scan and before the sweep), which fails in both engines with the live check removed. Deliberately limited to the greet and the done net: those are the sends where the role decides what the phone shows (a done frame's role decides the phone's "Task finished"); the update-debt net and the retire/reap gates keep the last-scan check. Proposed by M6, architect-requested; the owner reviews. |
 | D40 | `acceptLanAnswer`'s `echo-failed` trace can never fire, because `resolveOnRelay` swallows every error. | Not implemented: Rust copies TypeScript and writes no line. Option for the owner: trace `{event:"lan",result:"echo-failed",requestId}` when the echo POST gets no response. | A diagnostic only; needs the owner's yes before it is added. Proposed by M7. |
 | D41 | node's listener has a 5 s idle keep-alive, a 10 s whole-request ceiling and a 60 s headers timeout. | hyper has one header-read timer, set to 5 s, covering the idle gap and the request head; the body read is bounded at 10 s, and a slow body gets `400 {}` traced `body-size` (node sent 408). | hyper has no separate knobs; the stricter bound is the safer side. Proposed by M7. |
 | D42 | The frame feed accepts any `<x>.json` name, serves an unknown `op` string verbatim and a fractional `ts` as is, and falls back to a b64url lid. | A name that is not a valid session id is skipped, an unknown op is served as `update`, `ts` is floored, and the lid is always a UUID v4. | Only hand-made files differ; NOM-235 boundary. Proposed by M7. |
@@ -621,6 +696,23 @@ Mixed versions are normal, not an edge case: Claude's plugin and Codex's plugin 
 | D53 | A transcript line is held in memory whole however long it is; a `.jsonl.zst` is decompressed into memory whole; a recursive listing walks any tree (it ends only on `ELOOP` or an error). | A line over 64 MiB is skipped (and consumed); a `.jsonl.zst` is streamed (decoded once to check it, again to feed it: a corrupt file still feeds nothing), with libzstd's default 128 MiB window limit; a listing past 200 000 folders or 2 000 000 entries counts as failed (no files, like any other listing error). | Bounded memory (RUST-STYLE 1, 6): a planted giant line or tree cannot balloon the helper. Real lines are a few MB, real trees a few thousand entries. Proposed by M8 (NOM-229). |
 | D54 | `db.all()` loads a whole table before any row is counted, so a read error part-way (a corrupt page) drops the table's every row for that scan. | Rows are streamed: the rows read before the error count. Also, the `immutable=1` fallback opens a percent-encoded URI (TypeScript spliced the raw path, so a path with `%`, `?` or `#` named another file). | Memory (an OpenCode `data` column is never all in memory at once) and correctness; counting is idempotent, so the next scan reads the same rows again. Proposed by M8 (NOM-229). |
 | D55 | `activity-days.json` is read whatever its size. | A file over 1 GiB is not loaded and the cycle does nothing that hour (it is never replaced by an empty state). State files follow D16 (a link at `activity-days.json` reads as absent). | A real file is a few MB (2.3 MB on the owner's Mac); a giant one is corrupt or planted, and starting over would overwrite the history. Proposed by M8 (NOM-229). |
+| D56 | The pairing page's CSP `connect-src` is `new URL(workerURL).origin`; a worker URL the WHATWG parser refuses throws there, after the pending config is written, and `pair` dies with a stack trace. | Such a URL gets `connect-src 'none'` (the page's live status poll is then blocked; the QR and code still work). | Cannot happen in practice: `/pair/start` already succeeded against the same URL. Proposed by M9 (NOM-230). |
+| D57 | `status-cmd` counts a session record that does not read or parse as an object (`null`, a number, an unreadable file) as Claude's, although its comment says such a record is attributed "to nobody"; and it reads the agent files (hooks.json, config.toml, Devin config and lock, the OpenCode stub), the session trace and the records whole. | Copied as is for the attribution (owner: count it for nobody, or fix the comment). Reads are bounded: agent files and the trace at 4 MiB, records at 16 MiB; a larger file reads as absent (state files also refuse links, D16). | Only a corrupt or planted file differs. Proposed by M9 (NOM-230). |
+| D58 | `opencode-update` reads the OpenCode stub and the checkout's `plugin.json` whole, through a link, whatever their size; a FIFO in the stub's place blocks the command. | Both are read up to 1 MiB, still following links: a stub over the limit reads as "exists but is not a Nomo stub", a manifest over it as "no readable manifest"; a stub that is not a regular file is skipped like an unreadable one. | Bounded memory on files a stranger can write; a real stub is two lines. Proposed by M9 (NOM-230). |
+| D59 | Where a command dies of an uncaught exception (`pair wait` given a 2xx `/pair/status` answer that is not JSON; `pair` unable to write `config.json` or `pair.html`, or a worker URL too long for a v10 QR), Bun prints a stack trace on stderr and exits 1. | The same exit 1 and the same stdout, with one plain stderr line (`nomo pair: <what failed>`) instead of the stack. | A user-facing command should not dump a stack. Proposed by M9 (NOM-230). |
+| D60 | `reset` keeps a session record whose `pid` is 0 or negative: `process.kill(0, 0)` addresses our own process group and `kill(-1, 0)` every process we may signal, so `pidAlive` says live and the record survives every reset (the panic button never clears it). | Copied exactly for now (`commands/reset.rs` `js_pid_alive`, `kill(-n, 0)` tests group n). Proposed: a non-positive pid is no process, so the record is cleared, like D32's hold markers. | Only a hand-made or corrupt record has such a pid. Proposed by M9 (NOM-230). |
+| D61 | `reset` reads `watchdog.pid` and every session record whole; `pair`'s `/pair/start` and `pair wait`'s `/pair/status` answers are read whole. | `watchdog.pid` up to 4 KiB (larger: a stale pidfile, removed, nothing killed) and records up to 4 MiB (larger: corrupt, cleared); a relay answer over 1 MiB is a transport failure (`Could not reach the worker …` / a network retry), the relay client's existing cap. | Bounded memory; real files are bytes to a few KB. Proposed by M9 (NOM-230). |
+| D65 | An OpenCode approval hold runs inside the OpenCode server, so its `.hold` marker's `pid` (and the marker blob's `dbg` breadcrumb) is the OpenCode server's pid. | The hold runs in `opencode-bridge`: the marker's `pid` is the bridge's. The session record's `pid` stays the OpenCode server's (`hello.pid`). | The marker then dies with the process that can finish the hold: if the bridge dies, its holds are gone and the helper's stale-hold prune removes their markers. Proposed by M10 (NOM-230). |
+| D66 | An unpaired OpenCode costs one `config.json` read at start-up. | The plugin starts the bridge once to ask (`hello`); unpaired, the bridge exits at once and the plugin stays inert. | The plugin carries no engine, so it cannot read the pairing itself. One short process start per OpenCode server start (measured 4.4 ms p50 for the binary's unpaired hello round trip; `run.sh` adds its usual floor, section 1). Proposed by M10. |
+| D67 | The 2.x phone reply/interrupt pump (1 s) runs in the plugin and treats a session it has never seen as its own after one `ctx.session.get` lookup (`owns()` adopts it). | The bridge watches the files only for sessions its server sent a frame for (4,096 newest); a session first met through a phone command is not adopted. After a bridge restart a session is watched again from its next frame. | Ownership must be settled before the bridge claims a file (two servers share the folder), and only the plugin can ask OpenCode. The phone can only command rows that frames opened, and it re-sends a message until it sees a receipt, so nothing is lost in practice. Proposed by M10. |
+| D68 | After a tick that delivered phone replies, the row is repainted once per session (`published`). | The row is repainted after each reply's receipt. | Replies arrive as one event each. Two replies within the same second cost one extra frame. Proposed by M10. |
+| D69 | The OpenCode hold uses the pairing read when OpenCode started (`ctx.config`), and the plugin's trace sink rotates `permission-trace.log` once per OpenCode process. | The shared hold reads `config.json` when it starts (like every hook's hold), and rotates the trace once per hold (like every hook); the bridge's own lines rotate once per bridge. | One hold, one code path (`run_hold`). A pairing redone while OpenCode runs is used by the next hold instead of the old key; the trace stays under its 256 KiB cap either way. Proposed by M10. |
+| D70 | The plugin's in-memory sets (known sessions, holds) are unbounded, and anything it hands the engine is in-process. | Bridge lines are at most 1 MiB; at most 64 holds run at once (more answer fail-open at once: OpenCode's own prompt); 4,096 owned sessions, 64 directories. A trace event from the plugin is written only if it is a flat object of at most 32 scalars. | Bounded memory and typed, size-limited parsing of every bridge message (RUST-STYLE 1 and 6). Real use is a handful of each. Proposed by M10. |
+| D71 | The card resolve (`POST /v1/cc/decision/resolve`) from the plugin sends `content-type` first, then the three pairing headers. | The bridge uses the hold's resolve request: `x-cc-pairing, x-cc-auth, x-cc-version, content-type`. | One request builder per route. HTTP header order carries no meaning and the worker reads the same four headers. Proposed by M10. |
+| D72 | With no client seam, the plugin replies to OpenCode's `serverUrl` with `fetch` (2 s abort). | It replies with `node:http(s)` (`POST`, the same JSON body and `content-type`, a bodyless reject without one, destroyed after 2 s). | The bundle that stays inside OpenCode carries no `fetch(` at all (BS-AG-702), so it can never grow a relay request back. The fallback is only taken when OpenCode's SDK has no `_client` seam. Proposed by M10. |
+| D75 | `run.sh`'s shim upkeep reads `hook-shim.stamp` through a symbolic link, and `-x` follows a linked shim. | The engine's twin of that upkeep (`hook/shim_upkeep.rs`, plan 4.1) reads the stamp as a state file (D16): a link, or anything but a regular file, reads as no stamp. The install then replaces the link itself with a real file (atomic rename), never writing through it. A dev build (`NOMO_DEV_BUILD`) skips the upkeep unless `NOMO_DEV_UPKEEP=1`. | State-folder rule (RUST-STYLE 6). No install of ours creates a link there. The dev gate keeps a hand-run dev binary from taking over the user's real stamp. Proposed by M11 (NOM-245). |
+| D76 | `run.sh` resolves a JavaScript runtime (PATH, fixed paths, the `runtime` cache, a login-shell probe, a negative cache) for every launch. | In the engine tree, `run.sh` execs `bin/nomo-<platform>` and resolves no runtime. The resolution lives on only in its TRANSITION block (the TypeScript engine, `NOMO_ENGINE=ts` or no binary), which M13 deletes, so BS-AG-01…08 run under ts only. Without a binary, a hook exits 0 in silence; a command prints `Nomo has no engine for this system (<os> <arch>).` (exit 1), or a `!`/`→` pair when the file is there but cannot run. | Plan 4.1: there is no JavaScript engine to start. The `runtime` cache file stays on disk for old `run.sh` copies (5.5). Proposed by M11 (NOM-245). |
+| D77 | The undelivered-done net stands down while the courier owns the session as of its last scan (`courierOwns`) and for a 4 s grace after the record's `ts`; it does not look at `outbox/`. A hook's done frame queued after that scan is beaten by the net's own done, sent with a NEWER `ts`, and the relay drops the hook's frame as stale. Seen in the Rust engine under pressure (NOM-246: 1 in ~740 Codex `Stop`s, the net re-sent 8 ms after the hook wrote its frame); TypeScript's slower sweep did not show it in the same run, but has the same gap. | The net uses the same live owner check as the greet beat (D38), one shared function in both engines (`helper/nets/mod.rs` `courier_owns_now`; `cc-watchdog.ts` `courierOwnsNow`): the courier's last-scan state OR a frame file of the session in `outbox/` right now. Implemented in BOTH engines on the 2.5.5 line. | Visible only as the hook's done no longer being dropped as stale (the phone gets the hook's own done frame, not the helper's rebuild). Proven by BS-TR-403 (the hook's done frame lands after the courier's pre-sweep scan and before the sweep), which fails in both engines with the live check removed. Deliberately limited to the greet and the done net: those are the sends where the role decides what the phone shows (a done frame's role decides the phone's "Task finished"); the update-debt net and the retire/reap gates keep the last-scan check. Proposed by M6, architect-requested; the owner reviews. |
 
 Not changed, though they look odd (listed so nobody "fixes" them): re-pair drops `machineName`; `last-send`/`free-mode`/`gone-strikes` use the umask mode; the LAN listener binds IPv4 only but advertises IPv6 hosts; `codex-notify` stamps `ts` with the raw clock and takes no part in gone strikes; the free-mode file means two different things to sending (15-minute TTL) and to LAN (existence).
 
@@ -669,6 +761,7 @@ Each one is small, documented in the README's development section, and inert unl
 | `NOMO_HOLD_POLL_MS=<ms>` | A hold's 3 s decision poll; its 500 ms jitter, 4 s re-ask and 1 s POST retry pause scale with it (also the Codex relay's poll). | Hold cases (BS-HD-17/18/21/32/33). Added in M1. |
 | `NOMO_TIME_SCALE=<0..1>` | Multiplies the helper's background intervals: presence 5/60/27 s, activity kick and re-pair tick, LAN answer echo 5 s, Antigravity settle tick 10 s, Codex reconnect back-off (5 s base, 300 s cap). | BS-AD-38/51, BS-WDA-21, BS-WDB-33, BS-HD-55. Added in M1. |
 | `NOMO_CODEX_REQUIREMENTS_PATH=<path>` | The Codex `requirements.toml` the prompt-user gate reads (default `/etc/codex/requirements.toml`). | BS-HD-14. Added in M1. |
+| `NOMO_TEST_PANIC=<entry>` | That entry panics at once, so the suite sees the panic hook turn a crash into one `panic` trace line, exit 0 and empty stdout. One environment lookup per start; inert unless set. | BS-NEW-14 (rust only). Added in M9 (`cli.rs` `panic_if_asked`). |
 | Existing: `NOMO_CC_DIR`, `NOMO_WORKER_URL`, `NOMO_SKIP_WATCHDOG`, `NOMO_OUTBOX`, `NOMO_NO_OPEN`, `NOMO_NOTIFY_DEFER_MS`, `CODEX_HOME`, `CURSOR_CONFIG_DIR`, `XDG_*`, `CLAUDE_CONFIG_DIR` | unchanged | `NOMO_RUNTIME` disappears; cases that used it to stub the helper spawn use `NOMO_SKIP_WATCHDOG=1` or a real stub process named `cc-watchdog`. |
 
 Scaling seams shorten waits only. Request timeouts and age gates (24 h stale, 30 min idle reap, 6 h upload) never scale; cases back-date fixture files for those. The full list with defaults lives in `src/core/test-seams.ts` (and in Rust in the module that mirrors it).
@@ -825,10 +918,17 @@ Order: M0 → M1 → M2 → (M3, M4, M5 in parallel) → (M6, M7, M8 in parallel
 
 ### M11. Packaging and release tooling
 
-- **Scope:** the `run.sh` tail; forwarding files; `build.ts`; `.gitignore` and the CI guard for `plugin/bin`; the GitHub Actions workflow (build matrix, sign, notarise, checksums, commit to `release/*`); `status-cmd` rows for "engine: <path> <version> <signature>"; `nomo-ai` message for a missing binary; README sections (Runtime and launch, Files on your computer, Building, Releasing, security notes: `feedback_readme_security_updates`); `RELEASE.md`; the docs changelog text. Under option B, also the manifest, skill, installer and shim changes.
+- **Scope:** the `run.sh` tail; forwarding files; `build.ts`; `.gitignore` and the CI guard for `plugin/bin`; the GitHub Actions workflow (build matrix, sign, notarise, checksums, commit to `release/*`); `status-cmd` rows for "engine: <path> <version> <signature>"; `nomo-ai` message for a missing binary; README sections (Runtime and launch, Files on your computer, Building, Releasing, security notes: `feedback_readme_security_updates`); `RELEASE.md`; the docs changelog text. Option B (NOM-245): the manifest, installer, wrapper and shim changes, and shim upkeep in the engine (section 4.1); skills stay byte-identical.
 - **Release builds go through `engine/build-release.sh`** (review N2, NOM-227): it remaps the builder's cargo, rustup and repository paths. A plain `cargo build --release` embeds them in the binary (panic locations and dependency paths name the builder's home folder); stable Rust has no `trim-paths` yet. The CI workflow calls the script, never `cargo build` directly, and a check greps the shipped binary for `/Users/` and `/home/`.
 - **Checklist:** AG rows for launcher, shim, manifests, build, versions.
-- **Done when:** launch cases pass for every holder in section 4.1 (both argument spellings, rev-4 shim, stale stamp, direct `node dist/x.mjs`); `hook-shim.test.ts` and `nomo-ai.test.ts` pass unchanged (option A); a release dry run on a scratch branch produces signed, notarised files whose hashes match `SHA256SUMS`.
+- **Done when:** launch cases pass for every holder in section 4.1 (both argument spellings, rev-4 shim, stale stamp, direct `node dist/x.mjs`); `hook-shim.test.ts` and `nomo-ai.test.ts` pass, extended to cover both line shapes (option B); a release dry run on a scratch branch produces signed, notarised files whose hashes match `SHA256SUMS`.
+- **Status (1 Dec, branch `rust/m11-packaging`):**
+  - Option B is built (sections 4.1, 4.2), with shim rev 6 and the dev-build gate.
+  - Forwarding files, the `run.sh` tail, the Engine row in `status-cmd`, and the `nomo-ai` engine warning are done.
+  - `ci.yml` covers fmt, clippy and tests on macOS and Linux; `cargo deny` and `cargo audit`; the plugin/bin guard; and the launch cases on native Linux x86_64 and aarch64.
+  - `release.yml` is written and reviewed for fork-PR safety. A local release dry run on a scratch branch built all three files, with clean path checks, `SHA256SUMS` and a `git add -f` commit, and was never pushed.
+  - The notarised run waits for the owner's six secrets (RELEASE.md, "Engine binaries").
+  - Bench (section 7): Claude 40.1 → 12.4 (behind `run.sh`) → 7.5 ms p50 (direct); D75, D76.
 
 ### M12. Parity gate
 
@@ -873,7 +973,7 @@ Order: M0 → M1 → M2 → (M3, M4, M5 in parallel) → (M6, M7, M8 in parallel
 Each has a recommendation. Q1–Q4 block M0; the rest can be answered by the milestone named.
 
 **Q1. Hook command lines: keep them (A) or change them now (B)?** (section 4.2)
-Recommendation: **A.** No Codex re-trust, no installer or skill changes, the smallest possible switch-over. The forwarding files are needed either way. Open a follow-up to tidy the lines at the next unavoidable re-trust.
+**Decided 30 Nov: B** (NOM-245, implemented in M11; section 4.1). Original recommendation: **A.** No Codex re-trust, no installer or skill changes, the smallest possible switch-over. The forwarding files are needed either way. Open a follow-up to tidy the lines at the next unavoidable re-trust.
 
 **Q2. Commit the compiled files in the plugin repository?** (section 4.4)
 Recommendation: **yes, at release only, built by CI.** It is how `dist/` already works, needs no network, and is transparent. M0 found Claude Code clones depth 1 (no history cost) but a Codex `git` marketplace clones the full history on add and on every upgrade, so those users pay about 5–6 MB more per release, for good. Cheapest mitigation: make the documented Codex `git` install use `--sparse .agents --sparse plugin` (a blobless clone that never fetches old binaries; confirm in M11 that the plugin installs from it). If that does not hold, move the binaries to a distribution-only repository whose history is reset each release.

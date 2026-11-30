@@ -115,6 +115,13 @@ pub struct HoldCall<'a> {
     pub card_extra: Option<JsonObject>,
     /// A per-hold discriminator for holds that share one process (OpenCode).
     pub hold_id: Option<String>,
+    /// The decision id, when the CALLER minted it so it can retire the card later (OpenCode: the plugin
+    /// resolves a card the user answered at the Mac). `None` mints a fresh v4 UUID. The caller vouches for
+    /// its shape: it lands in a URL path and the `.hold` marker.
+    pub request_id: Option<String>,
+    /// Called once, right before the `.hold` marker is stamped: the worker GRANTED the hold, so its exit
+    /// settle will write the record (OpenCode's `granted`, which tells the plugin who paints the row).
+    pub on_granted: Option<&'a mut dyn FnMut()>,
 }
 
 impl std::fmt::Debug for HoldCall<'_> {
@@ -145,10 +152,12 @@ impl std::fmt::Debug for HoldEnv<'_> {
 /// decision line, if any, has already gone through `call.emit`. Never fails: every error is traced and
 /// the hold steps aside. The caller exits 0 and writes `exit-event` ([`trace_exit_event`]).
 pub fn run_hold(call: &mut HoldCall<'_>, env: &HoldEnv<'_>) {
+    let trace_agent = super::trace_agent_tag(call.agent);
     let tracer = Tracer::new(
         TraceFile::new(env.paths.permission_trace()),
         env.seams.clock,
-    );
+    )
+    .tagged(trace_agent);
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -160,7 +169,7 @@ pub fn run_hold(call: &mut HoldCall<'_>, env: &HoldEnv<'_>) {
         return;
     };
     let step = runtime.block_on(async {
-        let signals = Signals::install(&env.paths, env.seams.clock);
+        let signals = Signals::install(&env.paths, env.seams.clock, trace_agent);
         Hold::new(call, env, &tracer, &signals).run().await
     });
     // The loopback ticker and any upload still in flight die with the runtime; a blocking stdin read
@@ -205,7 +214,7 @@ struct Signals {
 }
 
 impl Signals {
-    fn install(paths: &StatePaths, clock: Clock) -> Self {
+    fn install(paths: &StatePaths, clock: Clock, trace_agent: Option<&'static str>) -> Self {
         use tokio::signal::unix::{SignalKind, signal};
         let state = Arc::new(SignalState::default());
         let kinds = [
@@ -221,7 +230,7 @@ impl Signals {
         let trace_path = paths.permission_trace();
         let exit_paths = paths.clone();
         tokio::spawn(async move {
-            let tracer = Tracer::new(TraceFile::appender(trace_path), clock);
+            let tracer = Tracer::new(TraceFile::appender(trace_path), clock).tagged(trace_agent);
             let mut streams = streams;
             let mut grace_armed = false;
             loop {
@@ -743,7 +752,10 @@ impl<'h, 'c> Hold<'h, 'c> {
         } else {
             None
         };
-        let request_id = random_uuid().ok_or(HoldError::Seal)?;
+        let request_id = match self.call.request_id.take() {
+            Some(id) => id,
+            None => random_uuid().ok_or(HoldError::Seal)?,
+        };
         let now = self.now();
         let record = Record::read(&env.paths.sessions_dir(), &session);
         let machine = crate::hook::machine(&env.seams, config.machine_name.as_deref());
@@ -930,6 +942,9 @@ impl<'h, 'c> Hold<'h, 'c> {
         let hold_at = UnixMillis(self.now());
         // A seal failure must not cost the user their approval: the plain card is the marker's fallback.
         let marker_blob = blob::seal(&config.e2e_key, assembled.marker.as_bytes()).ok();
+        if let Some(granted) = self.call.on_granted.as_mut() {
+            granted();
+        }
         // Best-effort: a failed stamp costs the phone the LAN card; the worker poll still carries it.
         let _ = write_decision_hold(
             &env.paths.sessions_dir(),
@@ -1455,7 +1470,8 @@ impl<'h, 'c> Hold<'h, 'c> {
             waits.interval,
             self.env.paths.permission_trace(),
         )
-        .map_err(|_| HoldError::Seal)?;
+        .map_err(|_| HoldError::Seal)?
+        .tagged(super::trace_agent_tag(agent));
         let mut misses = 0_u32;
         let mut definitive = 0_u32;
         let mut unknown_blob: Option<String> = None;

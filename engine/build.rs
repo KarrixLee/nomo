@@ -37,6 +37,16 @@ fn main() {
     };
     println!("cargo:rustc-env=NOMO_PLUGIN_VERSION={version}");
 
+    // `NOMO_DEV_BUILD=1` marks a developer's build (tools/dev-bin.sh sets it; build-release.sh and the
+    // release workflow never do). A dev build never rewrites the user's real hook shim when it is run by
+    // hand from a checkout (hook/shim_upkeep.rs), unless `NOMO_DEV_UPKEEP=1` asks it to (sandboxes only).
+    println!("cargo:rerun-if-env-changed=NOMO_DEV_BUILD");
+    let dev = std::env::var("NOMO_DEV_BUILD").is_ok_and(|v| v == "1");
+    println!(
+        "cargo:rustc-env=NOMO_DEV_BUILD={}",
+        if dev { "1" } else { "0" }
+    );
+
     let mut files = Vec::new();
     collect(Path::new("src"), &mut files);
     // Everything that decides what the binary does: every file under src (not only .rs: an

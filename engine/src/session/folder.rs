@@ -34,6 +34,19 @@ pub struct FolderIdentity {
     pub git_dir: Option<String>,
 }
 
+impl FolderIdentity {
+    /// This identity as a pin, for a producer that pinned the folder itself (the OpenCode bridge resolves
+    /// each plugin instance's directory once and pins every frame to it).
+    pub fn as_pin(&self) -> FolderPin<'_> {
+        FolderPin {
+            label: Some(&self.label),
+            folder_key: self.folder_key.as_deref(),
+            cwd: self.cwd.as_deref(),
+            git_dir: self.git_dir.as_deref(),
+        }
+    }
+}
+
 /// A pin read from an existing record (or the bare label older callers pass).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FolderPin<'a> {

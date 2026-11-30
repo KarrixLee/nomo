@@ -23,6 +23,7 @@ pub mod notify;
 pub mod notify_wire;
 pub mod plan;
 pub mod run;
+pub mod shim_upkeep;
 pub mod stash;
 
 use std::io::Read;

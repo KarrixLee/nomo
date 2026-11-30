@@ -76,6 +76,9 @@ pub struct Seams {
     pub outbox_mode: OutboxMode,
     /// `NOMO_NOTIFY_DEFER_MS`: the Codex notify backstop's deferral (default 3000; existing seam).
     pub notify_defer_ms: f64,
+    /// `NOMO_TEST_WATCHDOG_CHECK_LOG`: the OpenCode bridge appends `check` to this file for every FULL
+    /// helper check it pays for (BS-AG-323, -368).
+    pub watchdog_check_log: Option<std::path::PathBuf>,
 }
 
 /// The `NOMO_OUTBOX` switch.
@@ -144,6 +147,9 @@ impl Seams {
                 _ => OutboxMode::Normal,
             },
             notify_defer_ms: notify_defer_ms(env),
+            watchdog_check_log: env("NOMO_TEST_WATCHDOG_CHECK_LOG")
+                .filter(|v| !v.is_empty())
+                .map(std::path::PathBuf::from),
         }
     }
 }
