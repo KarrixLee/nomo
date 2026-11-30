@@ -127,7 +127,7 @@ spec("BS-AG-09", "the first hook from a fresh plugin root installs the version-s
   expect(shim.mode).toBe("0700");
   expect(shim.text).toBe(readFileSync(join(root, "scripts/hook-shim.sh"), "utf8"));
   const stamp = sb.file("hook-shim.stamp");
-  expect(stamp.text).toBe(`4 ${root}\n`);
+  expect(stamp.text).toBe(`${SHIM_REV} ${root}\n`);
   expect(stamp.mode).toBe("0600");
   expect(sb.file("").mode).toBe("0700");
   expect(sb.relay.events()).toHaveLength(1); // the bundle ran

@@ -35,7 +35,7 @@ import { spawnSync } from "node:child_process";
 import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { emitKeypressEvents } from "node:readline";
 import { createInterface } from "node:readline/promises";
-import { homedir } from "node:os";
+import { homedir, machine, type as osType } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -1275,6 +1275,27 @@ function installedEntry(entry) {
   return best ? [join(best, "scripts", "run.sh"), [join(best, "dist", `${entry}.mjs`)]] : undefined;
 }
 
+/** The engine binary a plugin copy runs on this machine (plan 4.1): `bin/nomo-darwin`, or
+ *  `bin/nomo-linux-<uname -m>`. Why it cannot run, or undefined when it can. A copy without bin/ is a
+ *  2.5.4-or-older TypeScript copy, which runs on bun/node and has nothing to report. Hooks never say this
+ *  themselves (a hook stays silent whatever happens), so the installer is where a user hears it.
+ *  @param {string} root @returns {string | undefined} */
+function engineProblem(root) {
+  if (!existsSync(join(root, "bin"))) return undefined;
+  const arch = { x64: "x86_64", arm64: "aarch64" }[process.arch] ?? process.arch;
+  const name = process.platform === "darwin" ? "nomo-darwin" : process.platform === "linux" ? `nomo-linux-${arch}` : "";
+  const file = join(root, "bin", name);
+  if (!name || !existsSync(file)) {
+    return `Nomo has no engine for this system (${osType()} ${machine()}), so its hooks stay silent on this computer.`;
+  }
+  try {
+    accessSync(file, constants.X_OK);
+  } catch {
+    return `the Nomo engine cannot run: ${file}\n  Reinstall, or make it executable: chmod +x '${file}'`;
+  }
+  return undefined;
+}
+
 /** Run one command's entry with the terminal attached; its output and exit status are the command's.
  *  @param {string} name @param {string[]} rest */
 function runCommand(name, rest) {
@@ -1614,6 +1635,15 @@ async function main() {
   }
 
   const done = AGENTS.filter((a) => selected.has(a.id) && !failures.some((f) => f.agent === a));
+  // An install that worked but whose engine cannot run here would leave every hook silent: say so once,
+  // for the checkout (Cursor, Devin, Antigravity, OpenCode) and the copy the commands run.
+  if (done.length > 0 && !DRY) {
+    const roots = new Set([join(CHECKOUT, "plugin"), installedEntry("pair")?.[0].replace(/\/scripts\/run\.sh$/, "")].filter(Boolean));
+    for (const problem of new Set([...roots].map((r) => engineProblem(/** @type {string} */ (r))).filter(Boolean))) {
+      say(`${bold("Warning:")} ${problem}`);
+      say();
+    }
+  }
   // The short command: only once Nomo is actually here (a leg succeeded, or it already was).
   const nomoHere = done.length > 0 || AGENTS.some((a) => STATUS.get(a.id)?.installed);
   const short = nomoHere ? installShortCommand(!!args.noGlobal) : false;

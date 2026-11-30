@@ -134,7 +134,9 @@ spec("BS-AG-355", "status and Cursor: its own reader sees it lead, firing and re
   expect(own).not.toContain("NOT FIRING");
   // A healthy readout names no command at all (fixes print only on problems; see the two below).
   expect(own).not.toContain("→");
-  expect(own).not.toMatch(/\/nomo-|\$nomo-/);
+  // No slash-command or skill hint (`/nomo-status`, `$nomo-pair`). A path segment like the Engine row's
+  // `…/bin/nomo-darwin` (M11) is not a command: `/nomo-` must not follow a path character.
+  expect(own).not.toMatch(/(?<![\w.~-])\/nomo-|\$nomo-/);
 
   // The commands it names are the /nomo-pair family Cursor accepts: approvals paused points at the switch
   // in Claude Code (Cursor has none), and unpaired names Cursor's own /nomo-pair.

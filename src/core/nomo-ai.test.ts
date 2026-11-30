@@ -873,3 +873,40 @@ describe("one step: detected agents open ticked, then `Pair your phone now?`", (
     }
   });
 });
+
+describe("after an install, an engine that cannot run here is named (plan 4.1)", () => {
+  const ENGINE = process.platform === "darwin" ? "nomo-darwin" : `nomo-linux-${process.arch === "arm64" ? "aarch64" : "x86_64"}`;
+  /** The Claude leg succeeds and leaves a cache copy; `binSh` then shapes that copy's bin/ ("" = none). */
+  async function install(binSh: string): Promise<string> {
+    const h = await mkdtemp(join(tmpdir(), "nomo-ai-engine-"));
+    homes.push(h);
+    const root = join(h, ".claude", "plugins", "cache", "nomo", "nomo-cc", "2.5.5");
+    await mkdir(join(h, "bin"), { recursive: true });
+    await writeFile(join(h, "bin", "claude"), `#!/bin/sh\ncase "$*" in *"plugin install"*) ${fakeCopySh(root)} && cd '${root}' && ${binSh || ":"} ;; esac\nexit 0\n`, { mode: 0o755 });
+    const proc = spawnTestProcess({
+      cmd: [Bun.which("node")!, NOMO_AI, "--claude", "--no-global"], cwd: h, stdin: "ignore", stdout: "pipe", stderr: "pipe",
+      env: isolatedTestEnv(h, { NO_COLOR: "1", PATH: `${join(h, "bin")}:/usr/bin:/bin`, NOMO_CC_DIR: join(h, "cc") }),
+    });
+    const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    expect(await proc.exited).toBe(0);
+    return `${out}${err}`;
+  }
+
+  test("a 2.5.5 copy with no binary for this system: one warning, and the install still succeeds", async () => {
+    const out = await install("mkdir -p bin && : > bin/nomo-other");
+    expect(out).toMatch(/^Warning: Nomo has no engine for this system \(\S+ \S+\), so its hooks stay silent on this computer\.$/m);
+  });
+
+  test("a binary that is there but not executable: names the file and the fix", async () => {
+    const out = await install(`mkdir -p bin && : > bin/${ENGINE}`);
+    expect(out).toContain(`Warning: the Nomo engine cannot run: `);
+    expect(out).toContain(`/bin/${ENGINE}\n  Reinstall, or make it executable: chmod +x '`);
+  });
+
+  test("an executable binary, or a 2.5.4 copy with no bin/ at all: no warning", async () => {
+    for (const binSh of [`mkdir -p bin && : > bin/${ENGINE} && chmod +x bin/${ENGINE}`, ""]) {
+      const out = await install(binSh);
+      expect({ binSh, warned: out.includes("Warning:") }).toEqual({ binSh, warned: false });
+    }
+  });
+});

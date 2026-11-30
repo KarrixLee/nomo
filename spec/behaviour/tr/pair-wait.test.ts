@@ -165,3 +165,39 @@ async function flakyProxy(port: number, drops: number): Promise<{ url: string; s
   const addr = server.address();
   return { url: `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`, server, dropped: () => dropped };
 }
+
+spec("BS-TR-600", "a pairing started by one engine is completed by the other engine's pair wait, both ways", { entries: ["pair"], paired: false, timeoutMs: 60_000 }, async (sb) => {
+  // The vendored 2.5.3 release is the TypeScript side; "current" is whichever engine NOMO_ENGINE selects,
+  // so under rust this is TypeScript → Rust and Rust → TypeScript (plan 5.5: a pairing survives the switch).
+  const old = sb.legacy("2.5.3");
+  const completed = async (deviceName: string, acks: number) => {
+    const config = sb.file("config.json");
+    expect(config.mode).toBe("0600");
+    expectJson(config.json(), { url: sb.relay.url, pairingId: sb.phone.pairingId, pcSecret: expect.any(String), e2eKeyB64: crypto.b64url(sb.phone.key) });
+    // The key is the phone's: it opens a blob the phone sealed.
+    const blob = await sb.phone.seal({ hello: deviceName });
+    expect(await crypto.openText(crypto.fromB64url(config.json().e2eKeyB64), blob)).toBe(`{"hello":"${deviceName}"}`);
+    expect(sb.relay.find("POST /v1/cc/pair/ack")).toHaveLength(acks);
+    expect(sb.file("pair.html").exists).toBe(false);
+  };
+
+  // TypeScript starts (its pending config carries the WebCrypto PKCS#8 key), the current engine waits.
+  expect((await old.run("pair")).exitCode).toBe(0);
+  expect(Object.keys(sb.file("config.json").json())).toEqual(["url", "pairingId", "pcSecret", "qrSecretB64", "pcEphPrivB64", "createdAt"]);
+  await sb.phone.claim({ deviceName: "Phone A" });
+  let r = await wait(sb);
+  expect([r.exitCode, lines(r.stdout)]).toEqual([0, [WAITING, "Paired with Phone A ✓"]]);
+  await completed("Phone A", 1);
+
+  // The current engine re-pairs (with a code channel, so its pending config carries codeIkmB64 too) and
+  // TypeScript waits.
+  sb.relay.channel = 7;
+  r = await sb.run("pair");
+  expect(r.exitCode).toBe(0);
+  expect(r.stdout).toContain(`Revoking the previous pairing (pairing ${sb.phone.pairingId.slice(0, 8)}…) before starting fresh.`);
+  expect(Object.keys(sb.file("config.json").json())).toEqual(["url", "pairingId", "pcSecret", "qrSecretB64", "pcEphPrivB64", "codeIkmB64", "createdAt"]);
+  await sb.phone.claim({ deviceName: "Phone B" });
+  r = await old.run("pair", { args: ["wait"], timeoutMs: 30_000 });
+  expect([r.exitCode, lines(r.stdout)]).toEqual([0, [WAITING, "Paired with Phone B ✓"]]);
+  await completed("Phone B", 2);
+});

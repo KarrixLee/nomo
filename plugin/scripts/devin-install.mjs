@@ -53,17 +53,33 @@ export const APPROVAL_TIMEOUT = 86400;
 /** Seconds for the status hook: one awaited 2 s POST plus, on a session's first prompt, a few `ps`. */
 const STATUS_TIMEOUT = 10;
 
-/** Our two commands for ANY checkout root (the backreference keeps both paths under one root).
+/** Our two commands for ANY checkout root (the backreference keeps both paths under one root), as
+ *  2.5.4 and older wrote them. Still ours: a re-install replaces them in place.
  *  core/devin.ts DEVIN_INSTALLER_COMMAND is its TS twin (pinned equal by devin-install.test.ts). */
 export const OWNED = /^'([^']+\/)scripts\/run\.sh' '\1dist\/devin-(status|approve)\.mjs'(; exit 0)?$/;
+
+/** The platform pick every hook line uses (plan 4.1, NOM-245): shell built-ins only, no fork. macOS takes
+ *  the universal nomo-darwin; Linux reads `uname -m`'s answer from /proc/sys/kernel/arch (6.1+); on an
+ *  older kernel the name stays `nomo-linux-`, which never exists, and the line takes its run.sh clause. */
+export const PICK = "if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; ";
+
+/** Our two commands as 2.5.5 on writes them (devinHooks below): the engine binary first, then the old
+ *  command byte for byte. core/devin.ts DEVIN_INSTALLER_COMMAND_DIRECT is its TS twin (pinned equal). */
+export const OWNED_DIRECT = /^if \[ -d \/System\/Library\/CoreServices \]; then NOMOB=nomo-darwin; else read -r NOMOB <\/proc\/sys\/kernel\/arch; NOMOB=nomo-linux-\$NOMOB; fi 2>\/dev\/null; \[ -x '([^']+\/)bin\/'"\$NOMOB" \] && (?:exec '\1bin\/'"\$NOMOB" devin-status; '\1scripts\/run\.sh' '\1dist\/devin-status\.mjs'|\{ '\1bin\/'"\$NOMOB" devin-approve; exit 0; \}; '\1scripts\/run\.sh' '\1dist\/devin-approve\.mjs'; exit 0)$/;
+
+/** Is this command one of ours, in either shape? */
+export const owned = (command) => OWNED.test(command) || OWNED_DIRECT.test(command);
 
 const isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** The hooks object Nomo registers for a plugin checkout at `root`. */
 export function devinHooks(root) {
   const run = `'${root}/scripts/run.sh'`;
-  const S = () => ({ type: "command", command: `${run} '${root}/dist/devin-status.mjs'`, timeout: STATUS_TIMEOUT });
-  const A = () => ({ type: "command", command: `${run} '${root}/dist/devin-approve.mjs'; exit 0`, timeout: APPROVAL_TIMEOUT });
+  const bin = `'${root}/bin/'"$NOMOB"`;
+  // The engine binary directly (NOM-245), else the 2.5.4 command byte for byte (no binary for this
+  // system). The approval keeps its shell as the hold's parent (no exec; Devin SIGKILLs that shell).
+  const S = () => ({ type: "command", command: `${PICK}[ -x ${bin} ] && exec ${bin} devin-status; ${run} '${root}/dist/devin-status.mjs'`, timeout: STATUS_TIMEOUT });
+  const A = () => ({ type: "command", command: `${PICK}[ -x ${bin} ] && { ${bin} devin-approve; exit 0; }; ${run} '${root}/dist/devin-approve.mjs'; exit 0`, timeout: APPROVAL_TIMEOUT });
   return {
     UserPromptSubmit: [{ hooks: [S()] }],
     // Devin's question: held for the phone's answer (it fires PreToolUse, never PermissionRequest).
@@ -81,9 +97,14 @@ export function devinHooks(root) {
  *  (one install wins: this one). The approval command keeps the shell as the bundle's parent (no
  *  `exec`) for the same SIGKILL reason as above. */
 export function devinPluginHooks() {
-  const at = `R="\${DEVIN_PLUGIN_ROOT:-\${PLUGIN_ROOT:-}}"; [ -n "$R" ] && [ -f "$R/plugin/scripts/run.sh" ] && `;
+  const root = `R="\${DEVIN_PLUGIN_ROOT:-\${PLUGIN_ROOT:-}}"; `;
+  const at = `[ -n "$R" ] && [ -f "$R/plugin/scripts/run.sh" ] && `;
+  // The engine binary first (NOM-245); then the 2.5.4 clause byte for byte, which needs no exec bit.
+  const direct = (entry, exec) => exec
+    ? `[ -n "$R" ] && [ -x "$R/plugin/bin/$NOMOB" ] && exec "$R/plugin/bin/$NOMOB" ${entry} --via=devin-plugin; `
+    : `[ -n "$R" ] && [ -x "$R/plugin/bin/$NOMOB" ] && { "$R/plugin/bin/$NOMOB" ${entry} --via=devin-plugin; exit 0; }; `;
   const cmd = (bundle, exec) =>
-    `${at}${exec ? "exec " : ""}/bin/sh "$R/plugin/scripts/run.sh" "$R/plugin/dist/${bundle}" --via=devin-plugin; exit 0`;
+    `${root}${PICK}${direct(bundle.replace(/\.mjs$/, ""), exec)}${at}${exec ? "exec " : ""}/bin/sh "$R/plugin/scripts/run.sh" "$R/plugin/dist/${bundle}" --via=devin-plugin; exit 0`;
   const out = devinHooks("");
   for (const list of Object.values(out)) {
     for (const entry of list) {
@@ -112,7 +133,7 @@ export function devinPluginInstalled(lockText) {
 /** Is this hooks entry one WE wrote? Every command in it must be OWNED. */
 const isOurs = (entry) =>
   isObject(entry) && Array.isArray(entry.hooks) && entry.hooks.length > 0 &&
-  entry.hooks.every((h) => isObject(h) && typeof h.command === "string" && OWNED.test(h.command));
+  entry.hooks.every((h) => isObject(h) && typeof h.command === "string" && owned(h.command));
 
 /** JSONC → JSON: drops `//` and `/* *\/` comments, then trailing commas — never inside strings.
  *  `hadComments` is true when anything was dropped. */

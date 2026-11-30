@@ -66,6 +66,8 @@ pub enum PairPoll {
 pub struct CompleteOpts {
     pub timeout: Duration,
     pub ack_attempts: u32,
+    /// `NOMO_SKIP_WATCHDOG=1`: the stash flush's `ensureWatchdog` checks and spawns nothing, as in TypeScript.
+    pub skip_helper: bool,
 }
 
 /// `pendingPairingExpired`: `createdAt + PAIRING_TTL_MS`, else this process's fallback deadline.
@@ -93,6 +95,7 @@ pub async fn self_heal_pairing(env: &HelperEnv, pending: &PendingConfig) -> Heal
     let opts = CompleteOpts {
         timeout: relay::PAIR_POLL_TIMEOUT_HELPER,
         ack_attempts: 1,
+        skip_helper: env.seams.skip_helper,
     };
     match complete_pending_pairing(&env.relay, &env.paths, pending, opts, env.now()).await {
         // A concurrent completer may have written the completed config under us: then we simply stop.
@@ -403,7 +406,7 @@ async fn flush_stash_text(
             )
             .is_ok()
         {
-            super::ownership::ensure_helper(&paths.watchdog_pid(), false);
+            super::ownership::ensure_helper(&paths.watchdog_pid(), opts.skip_helper);
         }
     }
 }

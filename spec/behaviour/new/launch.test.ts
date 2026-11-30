@@ -2,7 +2,7 @@
 // old holders still name, the installed rev-4 shim, and the helper's build stamp.
 import { expect } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { PLUGIN, PLUGIN_VERSION, REPO, rebuildPluginCopy, rustBinary, type Sandbox, spec } from "../../harness";
 
@@ -12,12 +12,14 @@ const argsOf = (pid: number) => spawnSync("/bin/ps", ["-o", "args=", "-p", Strin
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const pidfile = (sb: Sandbox) => { const [pid, version, build] = sb.file("watchdog.pid").text.split(" "); return { pid: Number(pid), version, build }; };
 spec("BS-NEW-06", "dist/<entry>.mjs run directly by node or bun behaves exactly like run.sh", async (sb) => {
-  const viaRunSh = await sb.run("status-cmd", { args: ["claude"] });
+  // A plugin copy is the tree this engine ships: under rust its dist/ holds the forwarding files (plan 4.1).
+  const root = sb.pluginCopy();
+  const viaRunSh = await sb.run("status-cmd", { args: ["claude"], pluginRoot: root });
   expect(viaRunSh.exitCode).toBe(0);
   expect(viaRunSh.stdout).toStartWith(`Nomo ${PLUGIN_VERSION} · Claude Code\n`);
 
   for (const runtime of ["node", "bun"]) {
-    const direct = await sb.exec([runtime, join(PLUGIN, "dist/status-cmd.mjs"), "claude"]);
+    const direct = await sb.exec([runtime, join(root, "dist/status-cmd.mjs"), "claude"]);
     expect([runtime, direct.exitCode, direct.stdout]).toEqual([runtime, viaRunSh.exitCode, viaRunSh.stdout]);
   }
 });
@@ -158,7 +160,9 @@ spec("BS-NEW-23", "status-cmd names the engine binary and its version; a binary 
   const root = sb.pluginCopy();
   const bin = join(root, "bin", basename(rustBinary()));
   const ok = await sb.exec([join(root, "scripts/run.sh"), "status-cmd", "claude"]);
-  expect(ok.stdout).toMatch(new RegExp(`^.*${esc(bin)}.*${esc(PLUGIN_VERSION)}.*$`, "m")); // wording of the engine row: TBD in M11
+  // The engine row (M11): `Engine  <real path> <version> (sha256 <first 12 hex>…)`.
+  const sha = spawnSync("/usr/bin/shasum", ["-a", "256", bin], { encoding: "utf8" }).stdout.slice(0, 12);
+  expect(ok.stdout).toMatch(new RegExp(`^Engine +${esc(realpathSync(bin))} ${esc(PLUGIN_VERSION)} \\(sha256 ${sha}…\\)$`, "m"));
   chmodSync(bin, 0o644);
   const broken = await sb.exec([join(root, "scripts/run.sh"), "status-cmd", "claude"]);
   expect(broken.stdout).toMatch(/^! .+$/m); // the problem line
