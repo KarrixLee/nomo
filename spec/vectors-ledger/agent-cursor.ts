@@ -5,6 +5,8 @@
 import { cursorModel } from "../../src/core/adapter";
 import { CURSOR_KEEPALIVE_MS, cursorEventKind, cursorOwnerPid, cursorSessionIds, planCursor, type CursorEventKind } from "../../src/core/cursor";
 import type { SessionRecord } from "../../src/core/shared";
+import { shouldRepairTitle } from "../../src/entries/cc-watchdog";
+import { CURSOR_TITLE_REPAIR_MS } from "../../src/core/adapter";
 import type { LedgerFamily, LedgerRow } from "../gen-vectors-ledger";
 
 const CONV = "8f2c1d7e-0000-4000-8000-000000000001";
@@ -113,11 +115,19 @@ function rows(): LedgerRow[] {
     ["model over model_id", { model: "a", model_id: "b" }], ["model_id alone", { model_id: "b" }],
     ["blank model → none", { model: "" }], ["capped at 80", { model: "m".repeat(500) }],
   ] as [string, Record<string, unknown>][]) out.push({ name: `cursorModel/${name}`, input, expected: cursorModel(input) ?? null });
+  // shouldRepairTitle (the watchdog's title-repair gate) for a Cursor row: only a row that finished moments ago.
+  const T = 100_000_000_000;
+  const doneRec = (over: Record<string, unknown>) => ({ pid: 1, machine: "m", label: "l", ts: T - 1000, transcript: "", lastEvent: "done", sentDone: true, op: "done", prio: 0, agent: "cursor", title: "first prompt", ...over });
+  for (const [name, r] of [
+    ["done 1 s ago → yes", doneRec({})],
+    ["working (the hook's frames carry the title) → no", doneRec({ lastEvent: "working", op: "update" })],
+    ["done exactly CURSOR_TITLE_REPAIR_MS ago → no", doneRec({ ts: T - CURSOR_TITLE_REPAIR_MS })],
+  ] as const) out.push({ name: `shouldRepairTitle/cursor ${name}`, input: { record: r, now: T }, expected: shouldRepairTitle(r as unknown as SessionRecord, T) });
   return out;
 }
 
 export default {
-  source: "src/core/cursor.ts (cursorEventKind, cursorSessionIds, cursorOwnerPid, planCursor); src/core/adapter.ts (cursorModel)",
+  source: "src/core/cursor.ts (cursorEventKind, cursorSessionIds, cursorOwnerPid, planCursor); src/core/adapter.ts (cursorModel); src/entries/cc-watchdog.ts (shouldRepairTitle on Cursor rows)",
   note: "cursorOwnerPid input: chain nearest first (command null = unreadable) and realpaths, the injected resolver as an argv0 → realpath map (missing = cannot tell). planCursor `now` is epoch ms; turnStartedAt is seconds. null expected = undefined / no plan.",
   rows,
 } satisfies LedgerFamily;

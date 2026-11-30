@@ -1,6 +1,6 @@
 {
   "family": "ledger-agent-cursor",
-  "source": "src/core/cursor.ts (cursorEventKind, cursorSessionIds, cursorOwnerPid, planCursor); src/core/adapter.ts (cursorModel)",
+  "source": "src/core/cursor.ts (cursorEventKind, cursorSessionIds, cursorOwnerPid, planCursor); src/core/adapter.ts (cursorModel); src/entries/cc-watchdog.ts (shouldRepairTitle on Cursor rows)",
   "note": "cursorOwnerPid input: chain nearest first (command null = unreadable) and realpaths, the injected resolver as an argv0 → realpath map (missing = cannot tell). planCursor `now` is epoch ms; turnStartedAt is seconds. null expected = undefined / no plan.",
   "rows": [
     {
@@ -1766,6 +1766,66 @@
         "model": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm"
       },
       "expected": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm"
+    },
+    {
+      "name": "shouldRepairTitle/cursor done 1 s ago → yes",
+      "input": {
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "l",
+          "ts": 99999999000,
+          "transcript": "",
+          "lastEvent": "done",
+          "sentDone": true,
+          "op": "done",
+          "prio": 0,
+          "agent": "cursor",
+          "title": "first prompt"
+        },
+        "now": 100000000000
+      },
+      "expected": true
+    },
+    {
+      "name": "shouldRepairTitle/cursor working (the hook's frames carry the title) → no",
+      "input": {
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "l",
+          "ts": 99999999000,
+          "transcript": "",
+          "lastEvent": "working",
+          "sentDone": true,
+          "op": "update",
+          "prio": 0,
+          "agent": "cursor",
+          "title": "first prompt"
+        },
+        "now": 100000000000
+      },
+      "expected": false
+    },
+    {
+      "name": "shouldRepairTitle/cursor done exactly CURSOR_TITLE_REPAIR_MS ago → no",
+      "input": {
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "l",
+          "ts": 99999880000,
+          "transcript": "",
+          "lastEvent": "done",
+          "sentDone": true,
+          "op": "done",
+          "prio": 0,
+          "agent": "cursor",
+          "title": "first prompt"
+        },
+        "now": 100000000000
+      },
+      "expected": false
     }
   ]
 }

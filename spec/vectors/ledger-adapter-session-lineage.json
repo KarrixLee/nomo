@@ -1,7 +1,7 @@
 {
   "family": "ledger-adapter-session-lineage",
-  "source": "src/core/adapter.ts findProvisionalForPid, codexChildSessionGhost, codexTuiCandidates (filterCodexTuis = its pid-only projection)",
-  "note": "findProvisionalForPid: input.ancestors maps a pid to its ancestor chain (missing = none). codexTuiCandidates: input.rows are parseCodexProcs rows; expected.pids is filterCodexTuis.",
+  "source": "src/core/adapter.ts findProvisionalForPid, codexChildSessionGhost, codexTuiCandidates (filterCodexTuis = its pid-only projection), claudeForkResumePredecessor, claudeClearPredecessor, codexDesktopAppPid",
+  "note": "findProvisionalForPid: input.ancestors maps a pid to its ancestor chain (missing = none). codexTuiCandidates: input.rows are parseCodexProcs rows; expected.pids is filterCodexTuis. codexDesktopAppPid: input.ps is ps text (parseCodexProcs) or input.rows the parsed rows. Null = undefined.",
   "rows": [
     {
       "name": "findProvisionalForPid an ancestor of the hook pid matches",
@@ -320,6 +320,191 @@
       "expected": {
         "candidates": [],
         "pids": []
+      }
+    },
+    {
+      "name": "claudeForkResumePredecessor fork replay with a transcript path",
+      "input": {
+        "command": "claude --fork-session --resume /Users/x/.claude/projects/p/11111111-2222-4333-8444-555555555555.jsonl --reply-on-resume"
+      },
+      "expected": {
+        "predecessor": "11111111-2222-4333-8444-555555555555"
+      }
+    },
+    {
+      "name": "claudeForkResumePredecessor fork replay with --resume= and a quoted path holding a space",
+      "input": {
+        "command": "claude --fork-session --resume=\"/Users/x/a b/11111111-2222-4333-8444-555555555555.jsonl\" --reply-on-resume"
+      },
+      "expected": {
+        "predecessor": "11111111-2222-4333-8444-555555555555"
+      }
+    },
+    {
+      "name": "claudeForkResumePredecessor a plain resume is not a fork replay",
+      "input": {
+        "command": "claude --resume 11111111-2222-4333-8444-555555555555"
+      },
+      "expected": {
+        "predecessor": null
+      }
+    },
+    {
+      "name": "claudeForkResumePredecessor a fork without --reply-on-resume is not a replay",
+      "input": {
+        "command": "claude --fork-session --resume 11111111-2222-4333-8444-555555555555.jsonl"
+      },
+      "expected": {
+        "predecessor": null
+      }
+    },
+    {
+      "name": "claudeClearPredecessor newest same-pid claude row only",
+      "input": {
+        "sessionId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        "hookPid": 42,
+        "tracked": [
+          {
+            "sessionId": "11111111-2222-4333-8444-555555555555",
+            "pid": 42,
+            "ts": 10
+          },
+          {
+            "sessionId": "newer-old",
+            "pid": 42,
+            "ts": 20
+          },
+          {
+            "sessionId": "codex",
+            "pid": 42,
+            "ts": 30,
+            "agent": "codex"
+          },
+          {
+            "sessionId": "other-pid",
+            "pid": 99,
+            "ts": 40
+          }
+        ]
+      },
+      "expected": {
+        "predecessor": "newer-old"
+      }
+    },
+    {
+      "name": "claudeClearPredecessor an opencode row and an unknown literal on the pid are never retired",
+      "input": {
+        "sessionId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        "hookPid": 42,
+        "tracked": [
+          {
+            "sessionId": "oc",
+            "pid": 42,
+            "ts": 30,
+            "agent": "opencode"
+          },
+          {
+            "sessionId": "future",
+            "pid": 42,
+            "ts": 40,
+            "agent": "somethingnew"
+          }
+        ]
+      },
+      "expected": {
+        "predecessor": null
+      }
+    },
+    {
+      "name": "claudeClearPredecessor a keyless row behind newer foreign rows still matches",
+      "input": {
+        "sessionId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        "hookPid": 42,
+        "tracked": [
+          {
+            "sessionId": "oc",
+            "pid": 42,
+            "ts": 30,
+            "agent": "opencode"
+          },
+          {
+            "sessionId": "future",
+            "pid": 42,
+            "ts": 40,
+            "agent": "somethingnew"
+          },
+          {
+            "sessionId": "11111111-2222-4333-8444-555555555555",
+            "pid": 42,
+            "ts": 10
+          }
+        ]
+      },
+      "expected": {
+        "predecessor": "11111111-2222-4333-8444-555555555555"
+      }
+    },
+    {
+      "name": "claudeClearPredecessor an explicit agent claude matches",
+      "input": {
+        "sessionId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        "hookPid": 42,
+        "tracked": [
+          {
+            "sessionId": "11111111-2222-4333-8444-555555555555",
+            "pid": 42,
+            "ts": 10,
+            "agent": "claude"
+          }
+        ]
+      },
+      "expected": {
+        "predecessor": "11111111-2222-4333-8444-555555555555"
+      }
+    },
+    {
+      "name": "codexDesktopAppPid the app's own executable, not the app-server or renderer helper",
+      "input": {
+        "ps": "83329 ??       /Applications/ChatGPT.app/Contents/MacOS/ChatGPT\n83396 ??       /Applications/ChatGPT.app/Contents/Resources/codex -c features.code_mode_host=true app-server\n83409 ??       /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/151.0/Helpers/Codex (Renderer).app/Contents/MacOS/Codex (Renderer) --type=renderer\n16029 ttys017  codex"
+      },
+      "expected": {
+        "pid": 83329
+      }
+    },
+    {
+      "name": "codexDesktopAppPid helpers alone are no app",
+      "input": {
+        "ps": "83396 ??       /Applications/ChatGPT.app/Contents/Resources/codex -c features.code_mode_host=true app-server\n83409 ??       /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/151.0/Helpers/Codex (Renderer).app/Contents/MacOS/Codex (Renderer) --type=renderer\n16029 ttys017  codex"
+      },
+      "expected": {
+        "pid": null
+      }
+    },
+    {
+      "name": "codexDesktopAppPid a lone terminal TUI is no app",
+      "input": {
+        "ps": "16029 ttys017  codex"
+      },
+      "expected": {
+        "pid": null
+      }
+    },
+    {
+      "name": "codexDesktopAppPid two app processes (one a ~/Applications copy) is no guess",
+      "input": {
+        "rows": [
+          {
+            "pid": 1,
+            "args": "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT"
+          },
+          {
+            "pid": 2,
+            "args": "/Users/x/Applications/ChatGPT.app/Contents/MacOS/ChatGPT"
+          }
+        ]
+      },
+      "expected": {
+        "pid": null
       }
     }
   ]

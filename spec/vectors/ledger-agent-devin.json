@@ -1,7 +1,7 @@
 {
   "family": "ledger-agent-devin",
-  "source": "src/core/devin.ts (devinEventKind, devinOwnerPid, devinPluginInstalled)",
-  "note": "devinOwnerPid input is the ancestor chain nearest first; command null = the process's command could not be read (undefined in TS). null expected = undefined.",
+  "source": "src/core/devin.ts (devinEventKind, devinOwnerPid, devinPluginInstalled, planDevin, devinInstallerActive)",
+  "note": "devinOwnerPid input is the ancestor chain nearest first; command null = the process's command could not be read (undefined in TS). null expected = undefined. planDevin record null = no record. devinInstallerActive: the exists probe answers true exactly for the paths in liveCheckouts.",
   "rows": [
     {
       "name": "devinEventKind/UserPromptSubmit → prompt",
@@ -157,6 +157,128 @@
     {
       "name": "devinPluginInstalled/garbage text",
       "input": "{ not json",
+      "expected": false
+    },
+    {
+      "name": "planDevin/no record + tool",
+      "input": {
+        "kind": "tool",
+        "input": {
+          "prompt_id": "p1"
+        },
+        "record": null,
+        "now": 1751900000750
+      },
+      "expected": null
+    },
+    {
+      "name": "planDevin/no record + stop",
+      "input": {
+        "kind": "stop",
+        "input": {
+          "prompt_id": "p1"
+        },
+        "record": null,
+        "now": 1751900000750
+      },
+      "expected": null
+    },
+    {
+      "name": "planDevin/no record + permission",
+      "input": {
+        "kind": "permission",
+        "input": {
+          "prompt_id": "p1"
+        },
+        "record": null,
+        "now": 1751900000750
+      },
+      "expected": null
+    },
+    {
+      "name": "planDevin/no record + prompt",
+      "input": {
+        "kind": "prompt",
+        "input": {
+          "prompt_id": "p1"
+        },
+        "record": null,
+        "now": 1751900000750
+      },
+      "expected": {
+        "op": "start",
+        "prio": 0,
+        "status": "working",
+        "turnStartedAt": 1751900000,
+        "promptId": "p1"
+      }
+    },
+    {
+      "name": "devinInstallerActive/our command, live checkout",
+      "input": {
+        "text": "{\n  \"version\": 1,\n  \"hooks\": {\n    \"UserPromptSubmit\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"'/Users/u/.nomo/plugin/scripts/run.sh' '/Users/u/.nomo/plugin/dist/devin-status.mjs'\"\n          }\n        ]\n      }\n    ],\n    \"PermissionRequest\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"'/Users/u/.nomo/plugin/scripts/run.sh' '/Users/u/.nomo/plugin/dist/devin-approve.mjs'; exit 0\"\n          }\n        ]\n      }\n    ]\n  }\n}",
+        "liveCheckouts": [
+          "/Users/u/.nomo/plugin/scripts/run.sh"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "name": "devinInstallerActive/inside JSONC (comment + trailing comma), live checkout",
+      "input": {
+        "text": "// mine\n{\n  \"version\": 1,\n  \"hooks\": {\n    \"UserPromptSubmit\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"'/Users/u/.nomo/plugin/scripts/run.sh' '/Users/u/.nomo/plugin/dist/devin-status.mjs'\"\n          }\n        ]\n      }\n    ],\n    \"PermissionRequest\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"'/Users/u/.nomo/plugin/scripts/run.sh' '/Users/u/.nomo/plugin/dist/devin-approve.mjs'; exit 0\"\n          }\n        ]\n      }\n    ]\n  },\n}",
+        "liveCheckouts": [
+          "/Users/u/.nomo/plugin/scripts/run.sh"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "name": "devinInstallerActive/our command, checkout deleted",
+      "input": {
+        "text": "{\n  \"version\": 1,\n  \"hooks\": {\n    \"UserPromptSubmit\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"'/Users/u/.nomo/plugin/scripts/run.sh' '/Users/u/.nomo/plugin/dist/devin-status.mjs'\"\n          }\n        ]\n      }\n    ],\n    \"PermissionRequest\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"'/Users/u/.nomo/plugin/scripts/run.sh' '/Users/u/.nomo/plugin/dist/devin-approve.mjs'; exit 0\"\n          }\n        ]\n      }\n    ]\n  }\n}",
+        "liveCheckouts": []
+      },
+      "expected": false
+    },
+    {
+      "name": "devinInstallerActive/a stranger's hook",
+      "input": {
+        "text": "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"command\":\"./audit.sh\"}]}]}}",
+        "liveCheckouts": [
+          "/Users/u/.nomo/plugin/scripts/run.sh"
+        ]
+      },
+      "expected": false
+    },
+    {
+      "name": "devinInstallerActive/empty text",
+      "input": {
+        "text": "",
+        "liveCheckouts": [
+          "/Users/u/.nomo/plugin/scripts/run.sh"
+        ]
+      },
+      "expected": false
+    },
+    {
+      "name": "devinInstallerActive/garbage text",
+      "input": {
+        "text": "{ not json",
+        "liveCheckouts": [
+          "/Users/u/.nomo/plugin/scripts/run.sh"
+        ]
+      },
+      "expected": false
+    },
+    {
+      "name": "devinInstallerActive/version only, no hooks",
+      "input": {
+        "text": "{\"version\":1}",
+        "liveCheckouts": [
+          "/Users/u/.nomo/plugin/scripts/run.sh"
+        ]
+      },
       "expected": false
     }
   ]

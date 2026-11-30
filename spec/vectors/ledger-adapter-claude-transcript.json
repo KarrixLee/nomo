@@ -1,6 +1,6 @@
 {
   "family": "ledger-adapter-claude-transcript",
-  "source": "src/core/adapter.ts claudeTailPendingApproval(tail), hasInterruptMarker(line)",
+  "source": "src/core/adapter.ts claudeTailPendingApproval(tail), hasInterruptMarker(line), claudeAdapter.detectInterrupt(tail)",
   "rows": [
     {
       "name": "claudeTailPendingApproval a new question after an answered one is pending",
@@ -33,6 +33,24 @@
       "name": "claudeTailPendingApproval byte-sliced leading fragment skipped, trailing question counts",
       "input": {
         "tail": "{\"type\":\"assist\n{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_9\",\"name\":\"AskUserQuestion\",\"input\":{}}]}}"
+      },
+      "expected": {
+        "pending": true
+      }
+    },
+    {
+      "name": "claudeTailPendingApproval an unanswered ExitPlanMode is pending",
+      "input": {
+        "tail": "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_p\",\"name\":\"ExitPlanMode\",\"input\":{}}]}}"
+      },
+      "expected": {
+        "pending": true
+      }
+    },
+    {
+      "name": "claudeTailPendingApproval text beside the AskUserQuestion tool_use in one turn is still pending",
+      "input": {
+        "tail": "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"which?\"},{\"type\":\"tool_use\",\"id\":\"toolu_2\",\"name\":\"AskUserQuestion\",\"input\":{}}]}}"
       },
       "expected": {
         "pending": true
@@ -108,6 +126,33 @@
       },
       "expected": {
         "marker": false
+      }
+    },
+    {
+      "name": "claudeAdapter.detectInterrupt bare-string user message equal to the marker",
+      "input": {
+        "tail": "{\"type\":\"user\",\"message\":\"[Request interrupted by user]\"}"
+      },
+      "expected": {
+        "interrupted": true
+      }
+    },
+    {
+      "name": "claudeAdapter.detectInterrupt bare-string assistant message",
+      "input": {
+        "tail": "{\"type\":\"assistant\",\"message\":\"all done\"}"
+      },
+      "expected": {
+        "interrupted": false
+      }
+    },
+    {
+      "name": "claudeAdapter.detectInterrupt empty tail",
+      "input": {
+        "tail": ""
+      },
+      "expected": {
+        "interrupted": false
       }
     }
   ]

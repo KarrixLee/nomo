@@ -1,7 +1,7 @@
 {
   "family": "ledger-adapter-titles",
-  "source": "src/core/adapter.ts codexSessionTitle, codexThreadName, firstUserPrompt, aiTitle, sessionTitle",
-  "note": "expected title null = no title (the caller falls back).",
+  "source": "src/core/adapter.ts codexSessionTitle, codexThreadName, firstUserPrompt, aiTitle, sessionTitle, claudeAdapter.title",
+  "note": "expected title null = no title (the caller falls back). claudeAdapter.title rows: prefix \"\" and transcriptPath \"\" (no transcript), so only the hook input decides.",
   "rows": [
     {
       "name": "codexSessionTitle markdown is cleaned like the Claude fallback",
@@ -131,6 +131,78 @@
       },
       "expected": {
         "title": "Island timer fix"
+      }
+    },
+    {
+      "name": "claudeAdapter.title prompt fallback: a reminder-only prompt is no title",
+      "input": {
+        "input": {
+          "hook_event_name": "UserPromptSubmit",
+          "prompt": "<system-reminder>injected context</system-reminder>"
+        }
+      },
+      "expected": {
+        "title": null
+      }
+    },
+    {
+      "name": "claudeAdapter.title prompt fallback: the local-command Caveat wrapper is no title",
+      "input": {
+        "input": {
+          "hook_event_name": "UserPromptSubmit",
+          "prompt": "Caveat: The messages below were generated…"
+        }
+      },
+      "expected": {
+        "title": null
+      }
+    },
+    {
+      "name": "claudeAdapter.title prompt fallback: an appended reminder is stripped, the visible text kept",
+      "input": {
+        "input": {
+          "hook_event_name": "UserPromptSubmit",
+          "prompt": "Fix the bug<system-reminder>noise</system-reminder>"
+        }
+      },
+      "expected": {
+        "title": "Fix the bug"
+      }
+    },
+    {
+      "name": "claudeAdapter.title prompt fallback: command-name noise is no title",
+      "input": {
+        "input": {
+          "hook_event_name": "UserPromptSubmit",
+          "prompt": "<command-name>/model</command-name>"
+        }
+      },
+      "expected": {
+        "title": null
+      }
+    },
+    {
+      "name": "claudeAdapter.title prompt fallback: markdown is cleaned",
+      "input": {
+        "input": {
+          "hook_event_name": "UserPromptSubmit",
+          "prompt": "**Fix** the `title` bug"
+        }
+      },
+      "expected": {
+        "title": "Fix the title bug"
+      }
+    },
+    {
+      "name": "claudeAdapter.title no prompt fallback outside UserPromptSubmit",
+      "input": {
+        "input": {
+          "hook_event_name": "PreToolUse",
+          "prompt": "ignored"
+        }
+      },
+      "expected": {
+        "title": null
       }
     }
   ]

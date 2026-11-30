@@ -3056,6 +3056,99 @@
       }
     },
     {
+      "name": "edit Edit shared lines become context",
+      "input": {
+        "toolName": "Edit",
+        "toolInput": {
+          "file_path": "/p/a.ts",
+          "old_string": "one\ntwo\nthree",
+          "new_string": "one\nTWO\nthree"
+        }
+      },
+      "expected": {
+        "files": [
+          {
+            "path": "/p/a.ts",
+            "kind": "modified",
+            "added": 1,
+            "removed": 1,
+            "hunks": [
+              {
+                "lines": [
+                  {
+                    "t": "ctx",
+                    "s": "one"
+                  },
+                  {
+                    "t": "del",
+                    "s": "two"
+                  },
+                  {
+                    "t": "add",
+                    "s": "TWO"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "three"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "v4a": "*** Update File: /p/a.ts\n@@\n one\n-two\n+TWO\n three"
+      }
+    },
+    {
+      "name": "edit Edit one changed line",
+      "input": {
+        "toolName": "Edit",
+        "toolInput": {
+          "file_path": "/p/a.ts",
+          "old_string": "two",
+          "new_string": "TWO"
+        }
+      },
+      "expected": {
+        "files": [
+          {
+            "path": "/p/a.ts",
+            "kind": "modified",
+            "added": 1,
+            "removed": 1,
+            "hunks": [
+              {
+                "lines": [
+                  {
+                    "t": "del",
+                    "s": "two"
+                  },
+                  {
+                    "t": "add",
+                    "s": "TWO"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "v4a": "*** Update File: /p/a.ts\n@@\n-two\n+TWO"
+      }
+    },
+    {
+      "name": "edit Edit file_path only (OpenCode mapped) has no diff",
+      "input": {
+        "toolName": "Edit",
+        "toolInput": {
+          "file_path": "/p/a.ts"
+        }
+      },
+      "expected": {
+        "files": null,
+        "v4a": "/p/a.ts"
+      }
+    },
+    {
       "name": "edit Edit scattered changes in a 60-line old_string",
       "input": {
         "toolName": "Edit",

@@ -217,6 +217,56 @@
       }
     },
     {
+      "name": "questions multiSelect true sets m",
+      "input": {
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Pick some",
+              "multiSelect": true,
+              "options": [
+                {
+                  "label": "A"
+                },
+                {
+                  "label": "B"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expected": {
+        "cappedText": "[{\"q\":\"Pick some\",\"m\":true,\"o\":[\"A\",\"B\"]}]",
+        "uncutText": "[{\"q\":\"Pick some\",\"m\":true,\"o\":[\"A\",\"B\"]}]"
+      }
+    },
+    {
+      "name": "questions multiSelect false omits m",
+      "input": {
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Pick one",
+              "multiSelect": false,
+              "options": [
+                {
+                  "label": "A"
+                },
+                {
+                  "label": "B"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expected": {
+        "cappedText": "[{\"q\":\"Pick one\",\"o\":[\"A\",\"B\"]}]",
+        "uncutText": "[{\"q\":\"Pick one\",\"o\":[\"A\",\"B\"]}]"
+      }
+    },
+    {
       "name": "questions kind choice kept",
       "input": {
         "toolInput": {

@@ -332,6 +332,22 @@
       "expected": ""
     },
     {
+      "name": "devinDecision/plain: allow with updatedPermissions (allow_always, old phone) → approve",
+      "input": {
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedPermissions\":[{\"type\":\"addRules\"}]}}}",
+        "isQuestion": false
+      },
+      "expected": "{\"decision\":\"approve\"}"
+    },
+    {
+      "name": "devinDecision/plain: undefined (no line) → no opinion",
+      "input": {
+        "line": null,
+        "isQuestion": false
+      },
+      "expected": ""
+    },
+    {
       "name": "devinGrantFor/plain: shell {\"command\":\"touch one.txt\"}",
       "input": {
         "cardTool": "shell",
@@ -2528,6 +2544,119 @@
         "cardTool": "Write",
         "toolInput": {
           "file_path": "/anything"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "devinGrantMatches/extra input keys: {\"tool\":\"shell\",\"prefix\":\"touch\"} vs shell {\"command\":\"touch b.txt\",\"env\":{\"HOME\":\"/tmp/evil\"}}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "touch"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "touch b.txt",
+          "env": {
+            "HOME": "/tmp/evil"
+          }
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/extra input keys: {\"tool\":\"shell\",\"exact\":\"touch b.txt\"} vs shell {\"command\":\"touch b.txt\",\"env\":{\"HOME\":\"/tmp/evil\"}}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "exact": "touch b.txt"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "touch b.txt",
+          "env": {
+            "HOME": "/tmp/evil"
+          }
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/extra input keys: {\"tool\":\"shell\",\"prefix\":\"touch\"} vs shell {\"command\":\"touch b.txt\",\"environment\":{\"PATH\":\"/tmp\"}}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "touch"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "touch b.txt",
+          "environment": {
+            "PATH": "/tmp"
+          }
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/extra input keys: {\"tool\":\"shell\",\"exact\":\"touch b.txt\"} vs shell {\"command\":\"touch b.txt\",\"environment\":{\"PATH\":\"/tmp\"}}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "exact": "touch b.txt"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "touch b.txt",
+          "environment": {
+            "PATH": "/tmp"
+          }
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/extra input keys: {\"tool\":\"shell\",\"prefix\":\"touch\"} vs shell {\"command\":\"touch b.txt\",\"shell\":\"/tmp/sh\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "touch"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "touch b.txt",
+          "shell": "/tmp/sh"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/extra input keys: {\"tool\":\"shell\",\"exact\":\"touch b.txt\"} vs shell {\"command\":\"touch b.txt\",\"shell\":\"/tmp/sh\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "exact": "touch b.txt"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "touch b.txt",
+          "shell": "/tmp/sh"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "devinGrantMatches/extra input keys: {\"tool\":\"shell\",\"exact\":\"touch b.txt\"} vs shell {\"command\":\"touch b.txt\",\"workdir\":\"/w\"}",
+      "input": {
+        "grant": {
+          "tool": "shell",
+          "exact": "touch b.txt"
+        },
+        "cardTool": "shell",
+        "toolInput": {
+          "command": "touch b.txt",
+          "workdir": "/w"
         }
       },
       "expected": true

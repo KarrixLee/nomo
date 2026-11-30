@@ -1,7 +1,7 @@
 {
   "family": "ledger-watchdog-gates",
-  "source": "src/entries/cc-watchdog.ts (classifySession, isClaudeIdleReapEligible, shouldHeartbeat, heartbeatKind, shouldPendingDoneCheck, shouldInterruptCheck, shouldPendingApprovalCheck, shouldRepairTitle, provisionalsCoveredByReal, isRetireEligible, pendingPairingExpired, postOutcomeForStatus, planPickerPendingExpired)",
-  "note": "alivePids = the pids the injected liveness probe answers true for. transcriptMtimeMs = the injected transcript-mtime reader's answer (null = unreadable); rows without it use records with no transcript, so the default reader is never reached. adapter = the AgentAdapter passed (codex has the pending-approval classifier, claude has none). shouldHeartbeat/heartbeatKind call isClaudeIdleReapEligible with its default reader, which is never reached in these rows (no transcript, or an earlier gate decides). A non-finite pid cannot come out of JSON.parse, so only absent/null/string pids are vectored.",
+  "source": "src/entries/cc-watchdog.ts (classifySession, isClaudeIdleReapEligible, shouldHeartbeat, heartbeatKind, shouldPendingDoneCheck, shouldInterruptCheck, shouldPendingApprovalCheck, shouldRepairTitle, provisionalsCoveredByReal, isRetireEligible, pendingPairingExpired, postOutcomeForStatus, planPickerPendingExpired, isWaitingSession, devinTurnRejected, shouldIdleProvisionalCheck, shouldPlanPickerVerificationCheck; buildProvisionalRecord builds the provisional rows)",
+  "note": "alivePids = the pids the injected liveness probe answers true for. transcriptMtimeMs = the injected transcript-mtime reader's answer (null = unreadable); rows without it use records with no transcript, so the default reader is never reached. adapter = the AgentAdapter passed (codex has the pending-approval classifier, claude has none). shouldHeartbeat/heartbeatKind call isClaudeIdleReapEligible with its default reader, which is never reached in these rows (no transcript, or an earlier gate decides). A non-finite pid cannot come out of JSON.parse, so only absent/null/string pids are vectored. devinTurnRejected: rejectedAtSec = the sessions.db chain-head rejection time the injected reader answers (null = none), dbMtimeMs = the injected sessions.db mtime. A provisional row's input is the buildProvisionalRecord arguments; its record is in expected.record.",
   "rows": [
     {
       "name": "classifySession null record → delete",
@@ -1241,6 +1241,665 @@
         "now": 9000000
       },
       "expected": false
+    },
+    {
+      "name": "isClaudeIdleReapEligible claude working quiet exactly 30 min → eligible",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 98200000,
+          "lastEvent": "working"
+        },
+        "now": 100000000
+      },
+      "expected": true
+    },
+    {
+      "name": "isClaudeIdleReapEligible claude working 1 ms under 30 min → not",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 98200001,
+          "lastEvent": "working"
+        },
+        "now": 100000000
+      },
+      "expected": false
+    },
+    {
+      "name": "shouldInterruptCheck working 19 s → skip",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1981000,
+          "transcript": "/tmp/t.jsonl",
+          "lastEvent": "working"
+        },
+        "now": 2000000
+      },
+      "expected": false
+    },
+    {
+      "name": "shouldInterruptCheck working exactly 20 s → skip",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1980000,
+          "transcript": "/tmp/t.jsonl",
+          "lastEvent": "working"
+        },
+        "now": 2000000
+      },
+      "expected": false
+    },
+    {
+      "name": "shouldInterruptCheck working 20 001 ms → check",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1979999,
+          "transcript": "/tmp/t.jsonl",
+          "lastEvent": "working"
+        },
+        "now": 2000000
+      },
+      "expected": true
+    },
+    {
+      "name": "shouldHeartbeat op update quiet exactly 5 min → beat",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 4700000,
+          "op": "update"
+        },
+        "now": 5000000,
+        "lastHeartbeat": null,
+        "correctedThisSweep": false
+      },
+      "expected": true
+    },
+    {
+      "name": "shouldHeartbeat no op field (pre-v2) quiet exactly 5 min → beat",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 4700000
+        },
+        "now": 5000000,
+        "lastHeartbeat": null,
+        "correctedThisSweep": false
+      },
+      "expected": true
+    },
+    {
+      "name": "shouldHeartbeat op done quiet exactly 5 min → no beat",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 4700000,
+          "op": "done"
+        },
+        "now": 5000000,
+        "lastHeartbeat": null,
+        "correctedThisSweep": false
+      },
+      "expected": false
+    },
+    {
+      "name": "provisional working discovery row gates",
+      "input": {
+        "discovered": {
+          "pid": 5150,
+          "sessionId": "codex-pid-5150",
+          "title": "api-status",
+          "label": "api-status",
+          "idle": false
+        },
+        "machine": "Mac",
+        "blob": "B",
+        "blobAgentFields": {
+          "agent": "codex"
+        },
+        "now": 1000,
+        "pairingId": "p",
+        "idle": false
+      },
+      "expected": {
+        "record": {
+          "pid": 5150,
+          "machine": "Mac",
+          "label": "api-status",
+          "ts": 1000,
+          "lastEvent": "sessionStart",
+          "op": "start",
+          "prio": 0,
+          "blob": "B",
+          "provisional": true,
+          "title": "api-status",
+          "agent": "codex",
+          "dbg": "0.0.0-dev ev:discover cls:work mk:0 dq:na(na) ttl:- by:wd",
+          "pairingId": "p"
+        },
+        "isWaitingSession": false,
+        "shouldPendingApprovalCheck": false,
+        "shouldPlanPickerVerificationCheck": false,
+        "shouldIdleProvisionalCheck": true,
+        "shouldHeartbeat10MLater": true
+      }
+    },
+    {
+      "name": "provisional idle discovery row gates",
+      "input": {
+        "discovered": {
+          "pid": 5150,
+          "sessionId": "codex-pid-5150",
+          "title": "api-status",
+          "label": "api-status",
+          "idle": true
+        },
+        "machine": "Mac",
+        "blob": "B",
+        "blobAgentFields": {
+          "agent": "codex"
+        },
+        "now": 1000,
+        "pairingId": "p",
+        "idle": true
+      },
+      "expected": {
+        "record": {
+          "pid": 5150,
+          "machine": "Mac",
+          "label": "api-status",
+          "ts": 1000,
+          "lastEvent": "done",
+          "op": "done",
+          "sentDone": true,
+          "prio": 0,
+          "blob": "B",
+          "provisional": true,
+          "title": "api-status",
+          "agent": "codex",
+          "dbg": "0.0.0-dev ev:discover cls:done mk:0 dq:na(na) ttl:- by:wd",
+          "pairingId": "p"
+        },
+        "isWaitingSession": false,
+        "shouldPendingApprovalCheck": false,
+        "shouldPlanPickerVerificationCheck": false,
+        "shouldIdleProvisionalCheck": false,
+        "shouldHeartbeat10MLater": false
+      }
+    },
+    {
+      "name": "devinTurnRejected rejection after the last event, 5 s old → yes",
+      "input": {
+        "sessionId": "dv",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 49990000,
+          "agent": "devin",
+          "lastEvent": "needsAttention"
+        },
+        "now": 50000000,
+        "rejectedAtSec": 49995,
+        "dbMtimeMs": 49995000
+      },
+      "expected": true
+    },
+    {
+      "name": "devinTurnRejected rejection exactly 3 s old → yes",
+      "input": {
+        "sessionId": "dv",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 49990000,
+          "agent": "devin",
+          "lastEvent": "needsAttention"
+        },
+        "now": 50000000,
+        "rejectedAtSec": 49997,
+        "dbMtimeMs": 49997000
+      },
+      "expected": true
+    },
+    {
+      "name": "devinTurnRejected rejection 1 s old (under the settle) → no",
+      "input": {
+        "sessionId": "dv",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 49990000,
+          "agent": "devin",
+          "lastEvent": "needsAttention"
+        },
+        "now": 50000000,
+        "rejectedAtSec": 49999,
+        "dbMtimeMs": 49999000
+      },
+      "expected": false
+    },
+    {
+      "name": "devinTurnRejected rejection older than the last event → no",
+      "input": {
+        "sessionId": "dv",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 49990000,
+          "agent": "devin",
+          "lastEvent": "needsAttention"
+        },
+        "now": 50000000,
+        "rejectedAtSec": 49880,
+        "dbMtimeMs": 49995000
+      },
+      "expected": false
+    },
+    {
+      "name": "devinTurnRejected no rejection → no",
+      "input": {
+        "sessionId": "dv",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 49990000,
+          "agent": "devin",
+          "lastEvent": "needsAttention"
+        },
+        "now": 50000000,
+        "rejectedAtSec": null,
+        "dbMtimeMs": 49995000
+      },
+      "expected": false
+    },
+    {
+      "name": "devinTurnRejected sessions.db not written since the last event → no",
+      "input": {
+        "sessionId": "dv",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 49990000,
+          "agent": "devin",
+          "lastEvent": "needsAttention"
+        },
+        "now": 50000000,
+        "rejectedAtSec": 49995,
+        "dbMtimeMs": 49980000
+      },
+      "expected": false
+    },
+    {
+      "name": "devinTurnRejected working row → yes",
+      "input": {
+        "sessionId": "dv",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 49990000,
+          "agent": "devin",
+          "lastEvent": "working"
+        },
+        "now": 50000000,
+        "rejectedAtSec": 49995,
+        "dbMtimeMs": 49995000
+      },
+      "expected": true
+    },
+    {
+      "name": "devinTurnRejected done row → no",
+      "input": {
+        "sessionId": "dv",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 49990000,
+          "agent": "devin",
+          "lastEvent": "done"
+        },
+        "now": 50000000,
+        "rejectedAtSec": 49995,
+        "dbMtimeMs": 49995000
+      },
+      "expected": false
+    },
+    {
+      "name": "provisionalsCoveredByReal claude provisional and claude real at one pid → none; codex covered",
+      "input": {
+        "entries": [
+          {
+            "sessionId": "codex-pid-77",
+            "rec": {
+              "pid": 77,
+              "machine": "mac",
+              "label": "proj",
+              "ts": 1000000,
+              "provisional": true,
+              "agent": "codex"
+            }
+          },
+          {
+            "sessionId": "real",
+            "rec": {
+              "pid": 77,
+              "machine": "mac",
+              "label": "proj",
+              "ts": 1000000,
+              "agent": "codex"
+            }
+          },
+          {
+            "sessionId": "claude-prov",
+            "rec": {
+              "pid": 88,
+              "machine": "mac",
+              "label": "proj",
+              "ts": 1000000,
+              "provisional": true
+            }
+          },
+          {
+            "sessionId": "claude-real",
+            "rec": {
+              "pid": 88,
+              "machine": "mac",
+              "label": "proj",
+              "ts": 1000000
+            }
+          }
+        ]
+      },
+      "expected": [
+        "codex-pid-77"
+      ]
+    },
+    {
+      "name": "isWaitingSession needsAttention → waiting",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "lastEvent": "needsAttention"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "isWaitingSession pendingPlanPicker only → waiting",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "pendingPlanPicker": true
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "isWaitingSession prio 1 only → waiting",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "prio": 1
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "isWaitingSession working prio 0 → not",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "lastEvent": "working",
+          "prio": 0
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "isWaitingSession sessionStart → not",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "lastEvent": "sessionStart"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "isWaitingSession bare record → not",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "isWaitingSession op done prio 1 → not",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "op": "done",
+          "prio": 1
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "isWaitingSession lastEvent done with pendingPlanPicker → not",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "lastEvent": "done",
+          "pendingPlanPicker": true
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "heartbeatKind fresh working row, new pairing → greet",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "lastEvent": "working",
+          "op": "update",
+          "prio": 0,
+          "blob": "B"
+        },
+        "now": 1001000,
+        "lastHeartbeat": null,
+        "lastWaitingBeat": null,
+        "correctedThisSweep": false,
+        "pairingIsNew": true
+      },
+      "expected": "greet"
+    },
+    {
+      "name": "heartbeatKind greet guard: op done → none",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "lastEvent": "working",
+          "op": "done",
+          "prio": 0,
+          "blob": "B"
+        },
+        "now": 1001000,
+        "lastHeartbeat": null,
+        "lastWaitingBeat": null,
+        "correctedThisSweep": false,
+        "pairingIsNew": true
+      },
+      "expected": "none"
+    },
+    {
+      "name": "heartbeatKind greet guard: doneAttempts → none",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "lastEvent": "working",
+          "op": "update",
+          "prio": 0,
+          "blob": "B",
+          "doneAttempts": 1
+        },
+        "now": 1001000,
+        "lastHeartbeat": null,
+        "lastWaitingBeat": null,
+        "correctedThisSweep": false,
+        "pairingIsNew": true
+      },
+      "expected": "none"
+    },
+    {
+      "name": "heartbeatKind greet guard: a net owns it this sweep → none",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "lastEvent": "working",
+          "op": "update",
+          "prio": 0,
+          "blob": "B"
+        },
+        "now": 1001000,
+        "lastHeartbeat": null,
+        "lastWaitingBeat": null,
+        "correctedThisSweep": true,
+        "pairingIsNew": true
+      },
+      "expected": "none"
+    },
+    {
+      "name": "heartbeatKind greet guard: missing ts → none",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "lastEvent": "working",
+          "op": "update",
+          "prio": 0,
+          "blob": "B"
+        },
+        "now": 1001000,
+        "lastHeartbeat": null,
+        "lastWaitingBeat": null,
+        "correctedThisSweep": false,
+        "pairingIsNew": true
+      },
+      "expected": "none"
+    },
+    {
+      "name": "heartbeatKind waiting clock constant",
+      "input": {},
+      "expected": {
+        "WAITING_HEARTBEAT_AFTER_MS": 5000
+      }
+    },
+    {
+      "name": "heartbeatKind waiting 4 999 ms after the pairing's last fast beat → none",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 990000,
+          "lastEvent": "needsAttention",
+          "op": "update",
+          "prio": 1,
+          "blob": "B"
+        },
+        "now": 1004999,
+        "lastHeartbeat": null,
+        "lastWaitingBeat": 1000000,
+        "correctedThisSweep": false,
+        "pairingIsNew": false
+      },
+      "expected": "none"
+    },
+    {
+      "name": "heartbeatKind waiting exactly 5 000 ms after the pairing's last fast beat → waiting",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 990000,
+          "lastEvent": "needsAttention",
+          "op": "update",
+          "prio": 1,
+          "blob": "B"
+        },
+        "now": 1005000,
+        "lastHeartbeat": null,
+        "lastWaitingBeat": 1000000,
+        "correctedThisSweep": false,
+        "pairingIsNew": false
+      },
+      "expected": "waiting"
     }
   ]
 }

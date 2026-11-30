@@ -8,6 +8,7 @@ import type { DiscoveredSession } from "../../src/core/adapter";
 import { decryptBlob, encryptBlobWithIVForVectors } from "../../src/core/crypto";
 import {
   buildDoneEnvelope, buildHeartbeatEnvelope, buildNeedsAttentionEnvelope, buildProvisionalBlob, buildTitleRepairEnvelope, buildWorkingEnvelope,
+  setCodexBridgeDown,
 } from "../../src/entries/cc-watchdog";
 
 type R = Partial<SessionRecord> & Record<string, unknown>;
@@ -30,7 +31,7 @@ async function opened(env: object | null): Promise<unknown> {
 
 const family: LedgerFamily = {
   source: "src/entries/cc-watchdog.ts (buildDoneEnvelope, buildNeedsAttentionEnvelope, buildWorkingEnvelope, buildTitleRepairEnvelope, buildHeartbeatEnvelope, buildProvisionalBlob; OpenCode append-last keys via core/shared.ts carriedSessionKeys)",
-  note: "keyHex is the e2e key (32 × 0x09). A builder that seals returns expected {envelope, blob}: envelope.blob is \"<sealed>\" (random IV) and blob is the decrypted plaintext; buildProvisionalBlob's expected is {blob}. Heartbeat frames are not sealed here (they re-send record.blob verbatim). Every argument is named in input; a null argument is undefined. \"<PLUGIN_VERSION>\" in dbg stands for the running plugin version. Records and discoveries carry no cwd/gitDir, so no live branch is read. OpenCode record blobs are sealed with IV 12 × 0x07 so the input is fixed.",
+  note: "keyHex is the e2e key (32 × 0x09). A builder that seals returns expected {envelope, blob}: envelope.blob is \"<sealed>\" (random IV) and blob is the decrypted plaintext; buildProvisionalBlob's expected is {blob}. Heartbeat frames are not sealed here (they re-send record.blob verbatim). Every argument is named in input; a null argument is undefined. \"<PLUGIN_VERSION>\" in dbg stands for the running plugin version. Records and discoveries carry no cwd/gitDir, so no live branch is read. OpenCode record blobs are sealed with IV 12 × 0x07 so the input is fixed. Rows named \"…while the Codex bridge is down\" are built with the helper's cxbridge:down state set (the control socket missing); every other row with it clear.",
   rows: async () => {
     const rows: LedgerRow[] = [];
     const push = (name: string, input: Record<string, unknown>, expected: unknown) =>
@@ -113,6 +114,35 @@ const family: LedgerFamily = {
     await attn("opencode attention keeps only session-level keys", { sessionId: "ses_1", record: await oc("needsAttention"), now: 1, agent: "opencode" });
     await done("opencode corrective over a working blob inherits no outcome", { sessionId: "ses_1", record: await oc("working"), now: 1, agent: "opencode" });
     await done("claude record with opencode keys in its blob carries none", { sessionId: "s", record: await oc("done", "claude"), now: 1 });
+
+    // ── wave 2 (ledger fill) ──
+    await repair("codex working record keeps op/prio/status, title fixed, model kept", {
+      sessionId: "sess-9", record: rec({ agent: "codex", lastEvent: "working", op: "update", prio: 0, model: "gpt-5-codex" }), title: "Refactor the parser", now: 4242, agent: "codex",
+    });
+    const attnQ = async (name: string, a: { record: SessionRecord; agent: string; detail?: string; attentionKind?: "userInput" }) =>
+      push(`buildNeedsAttentionEnvelope ${name}`, { sessionId: "s", record: a.record, now: 5, agent: a.agent, at: 5, detail: a.detail ?? null, attentionKind: a.attentionKind ?? null },
+        await opened(await buildNeedsAttentionEnvelope("s", a.record, 5, KEY, a.agent as "claude", 5, a.detail, a.attentionKind)));
+    await attnQ("codex recovered question carries detail and attentionKind", { record: rec({ machine: "Mac", label: "proj" }), agent: "codex", detail: "Scope: Which API should the plan preserve?", attentionKind: "userInput" });
+    await attnQ("codex plain approval carries neither", { record: rec(), agent: "codex" });
+    await attnQ("claude question never carries attentionKind", { record: rec(), agent: "claude", detail: "Question?", attentionKind: "userInput" });
+
+    // the record's own integration version, never the helper's
+    const v240 = { pid: 1, machine: "m", label: "l", ts: 1, title: "t", agent: "opencode", pluginVersion: "2.4.0" } as SessionRecord;
+    await done("record pluginVersion 2.4.0 restated", { sessionId: "ses_1", record: v240, now: 1, agent: "opencode" });
+    await attn("record pluginVersion 2.4.0 restated", { sessionId: "ses_1", record: v240, now: 1, agent: "opencode" });
+
+    // cxbridge:down rides every Codex frame while the control socket is missing
+    setCodexBridgeDown(true);
+    try {
+      const bare = { pid: 1, machine: "m", label: "l", ts: 1, blob: "" } as SessionRecord;
+      await done("codex while the Codex bridge is down", { sessionId: "s1", record: bare, now: 1_000, agent: "codex" });
+      await working("codex while the Codex bridge is down", { sessionId: "s1", record: bare, now: 1_000, agent: "codex" });
+      await attn("codex while the Codex bridge is down", { sessionId: "s1", record: bare, now: 1_000, agent: "codex" });
+      await pb("codex discovery while the Codex bridge is down", { sessionId: "s1", pid: 2, label: "l", title: "t" } as DiscoveredSession, { agent: "codex" });
+      await done("claude while the Codex bridge is down", { sessionId: "s1", record: bare, now: 1_000 });
+    } finally {
+      setCodexBridgeDown(false);
+    }
 
     return rows;
   },

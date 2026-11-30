@@ -22,6 +22,15 @@
       }
     },
     {
+      "name": "codex session_meta: the top-level timestamp wins over a differing payload.timestamp",
+      "input": {
+        "prefix": "{\"timestamp\":\"2026-06-02T23:34:34.587Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"019e8ab0\",\"timestamp\":\"2026-06-02T23:34:34.452Z\"}}"
+      },
+      "expected": {
+        "startedAt": 1780443274587
+      }
+    },
+    {
       "name": "bad timestamp values then a good one",
       "input": {
         "prefix": "{\"timestamp\":12345}\n{\"timestamp\":\"not-a-date\"}\n{\"timestamp\":\"2026-06-02T23:34:34.587Z\"}"
