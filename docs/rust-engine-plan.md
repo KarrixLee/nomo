@@ -85,7 +85,14 @@ What the numbers say:
 | Helper footprint after 4 h | 43 MB | **≤ 12 MB** | ≤ 8 MB |
 | Helper RSS after 4 h | 174 MB | **≤ 25 MB** | ≤ 15 MB |
 | Helper idle CPU | 0.0% | 0.0% | |
-| Size of each compiled file | n/a (spike: 0.29 MB) | ≤ 5 MB per architecture | ≤ 3.5 MB |
+| Size of each compiled file | n/a (spike: 0.29 MB); M8 (30 Nov): arm64 4.63 MB, x86_64 5.17 MB | ≤ 5 MB arm64, ≤ 6 MB x86_64 (owner, 30 Nov: Intel code is larger; regex behaviour kept) | ≤ 3.5 MB |
+
+**File size, measured in M8 (30 Nov, release build, stripped).** With the activity scanner the engine was arm64 5.19 MB and x86_64 5.71 MB, over the old ≤ 5 MB per architecture. Two cuts that change no behaviour brought it to **arm64 4.63 MB, x86_64 5.17 MB** (`cargo bloat`: the bundled SQLite C code is the largest single item, ~0.88 MB of code):
+
+- **SQLite compile options** (`engine/.cargo/config.toml`, `LIBSQLITE3_FLAGS`, −319 KB arm64): FTS3/FTS5, R-tree, dbstat, STAT4, soundex, column metadata and extension loading are compiled out. No query of ours uses any of them; JSON stays (`json_extract`/`json_object` in the Devin and Cursor lookups), and the read-only, `immutable=1` and copy-fallback opens are untouched. STAT4 can only change a query plan, never a result. Checked: `cargo test`, the activity and agent-database cases, and a fresh scan of the owner's data byte-identical to the build without the cuts.
+- **Dependencies built for size** (`[profile.release.package."*"] opt-level = "z"`, −274 KB arm64): our crate, serde/serde_json, ruzstd and every crypto/TLS crate stay at `"s"`. A global `"z"` would have saved 847 KB but cost the activity scan +32% CPU, so it was not taken; this split showed no change in the hook bench or in the scan's CPU time.
+
+Not taken: cutting Unicode from user `regex:` rules (−231 KB; would change D23 behaviour; the owner kept regex behaviour and set x86_64 to ≤ 6 MB instead), extra `SQLITE_OMIT_*` options (17 KB more, and SQLite warns they may not work with the amalgamation), `SQLITE_OMIT_AUTOINIT` (breaks rusqlite, which never calls `sqlite3_initialize`).
 
 **Why the hook target moved (M0).** The do-nothing binary through the new `run.sh` tail is already 5.4–5.6 ms p50 and 6.0–6.2 ms p90, because macOS `/bin/sh` (bash behind a launcher) costs 3.4 ms before `run.sh`'s first line. The old ≤ 6 ms target left about 0.5 ms for the real work (read config, seal, write the record and the outbox file, check the helper's pidfile), which is too tight to be a pass/fail line. ≤ 7 ms p50 / ≤ 9 ms p90 leaves about 1.5 ms for that work and is still 4–5 times faster than today. The Rust-alone target is unchanged.
 
@@ -710,7 +717,7 @@ All numbers are taken the same way before (TypeScript, section 1) and after, on 
 | Helper CPU | `ps -o %cpu=,time=` over 24 h | CPU time ≤ today's for the same day |
 | Wake-ups | `top -l 2 -pid <pid> -stats idlew` | not higher than today |
 | Courier latency | `outbox-stats` trace lines | wait p90 ≤ 60 ms (the outbox design's bar) |
-| File size | `ls -l plugin/bin` | ≤ 5 MB per architecture |
+| File size | `ls -l plugin/bin` (stripped release build; M8 measured arm64 4.63 MB, x86_64 5.17 MB with the SQLite options and the per-package `opt-level`, section 1) | ≤ 5 MB arm64, ≤ 6 MB x86_64 (owner, 30 Nov: Intel code is larger; regex behaviour kept) |
 | Activity scan | wall time of a full rescan of the owner's data with an empty cursor | not slower than today |
 
 M0 measured a do-nothing Rust binary through `run.sh` first: 5.4–5.6 ms p50, above 5 ms, so the hook target was revised to p50 ≤ 7 ms / p90 ≤ 9 ms (section 1, "Why the hook target moved").
