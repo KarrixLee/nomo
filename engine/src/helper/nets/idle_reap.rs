@@ -24,7 +24,6 @@ use crate::helper::codex_tui::locate_codex_owned_tui;
 use crate::helper::envelope;
 use crate::helper::post::{self, PostOutcome};
 use crate::helper::run::Cycle;
-use crate::helper::sweep::RECORD_READ_LIMIT;
 
 /// The event-silence clock past which a hook-quiet session is considered idle (`CLAUDE_IDLE_REAP_MS`, 30
 /// min): a resumed-but-never-prompted TUI, or a long-finished one whose Stop was dropped. Deliberately ≫
@@ -175,50 +174,10 @@ pub(super) fn now_seconds(now: UnixMillis) -> f64 {
     floor_seconds(ms(now))
 }
 
-/// The persisted half of `effectiveDoneAttempts`: a finite `record.doneAttempts`, else 0. Only the helper
-/// writes it, always a small whole number; anything else is read conservatively (floored, at least 0).
-pub(super) fn persisted_done_attempts(record: &Record) -> u32 {
-    record.number_field("doneAttempts").map_or(0, |n| {
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "clamped to u32's range first; the helper only ever writes small whole numbers"
-        )]
-        let n = n.floor().clamp(0.0, f64::from(u32::MAX)) as u32;
-        n
-    })
-}
-
-/// The record's owner-only (0600) atomic rewrite at `path`: it holds the hostname, the cwd basename, the
-/// session pid and the absolute transcript path, so a rewrite must not widen its permissions.
-pub(super) fn write_at(path: &Path, record: &Record) -> io::Result<()> {
-    let text = record.to_json().map_err(io::Error::other)?;
-    fsx::atomic_write(path, text.as_bytes(), Some(0o600))
-}
-
-/// `readRecordAt`: the record at `path` now, `None` when absent, unreadable or not an object.
-pub(super) fn read_at(path: &Path) -> Option<Record> {
-    Record::parse(&fsx::read_limited(path, RECORD_READ_LIMIT).ok()?)
-}
-
-/// `recordMovedSince`: keyed on the three fields a real hook always rewrites — the event clock and the
-/// two state fields — compared the way `!==` does.
-fn record_moved_since(snapshot: &Record, fresh: &Record) -> bool {
-    ["ts", "lastEvent", "op"]
-        .into_iter()
-        .any(|k| !js_strict_equal(snapshot.field(k), fresh.field(k)))
-}
-
-/// `a === b` over two parsed JSON values (`None` = undefined). Objects and arrays are distinct values.
-fn js_strict_equal(a: Option<&Value>, b: Option<&Value>) -> bool {
-    match (a, b) {
-        (None, None) | (Some(Value::Null), Some(Value::Null)) => true,
-        (Some(Value::Number(x)), Some(Value::Number(y))) => x.as_f64() == y.as_f64(),
-        (Some(Value::String(x)), Some(Value::String(y))) => x == y,
-        (Some(Value::Bool(x)), Some(Value::Bool(y))) => x == y,
-        _ => false,
-    }
-}
+pub(super) use super::snapshot::{
+    persisted_done_attempts, read_record_at as read_at, record_moved_since,
+    write_record_at as write_at,
+};
 
 /// THE STALE-SNAPSHOT GUARD: has the record on disk stayed what the sweep read? A record that is GONE
 /// counts as moved — a `SessionEnd` deleted it, and writing would resurrect the row.
@@ -247,7 +206,7 @@ pub async fn correct_idle(
 /// Is this record reap-DECIDED? Claude-family agents keep the historical event/transcript clock; Codex
 /// additionally requires a correlated live TUI and a readable exact rollout proving the turn is idle (the
 /// record comes back with that TUI pid stamped); Antigravity may settle sooner on its own IDLE status.
-async fn reap_decided<'r>(
+fn reap_decided<'r>(
     cx: &mut Cycle<'_>,
     id: &SessionId,
     record: &'r Record,
@@ -268,7 +227,7 @@ async fn reap_decided<'r>(
             let transcript = record.transcript().filter(|t| !t.is_empty())?;
             let tui = match record.number_field("tuiPid") {
                 Some(pid) => Pid::from_f64(pid),
-                None => locate_codex_owned_tui(cx.env, id, record).await,
+                None => locate_codex_owned_tui(cx.env, id, record),
             }
             .filter(|pid| procs::alive(*pid))?;
             // Stricter than discovery's deliberately idle-biased probe: retirement may not translate an
@@ -331,7 +290,7 @@ async fn correct_once(
     // down if the record moved. Stricter than the done-debt net's null fallback on purpose: that net is
     // repaying a done a real Stop produced; this one is acting on a guess.
     let agent = envelope::record_agent(snapshot);
-    let Some(record) = reap_decided(cx, id, snapshot, now).await else {
+    let Some(record) = reap_decided(cx, id, snapshot, now) else {
         return Fix::Uncorrected;
     };
     // THE LIVE-HOLD GATE — the same rule the interrupt net applies: a session with an open Allow/Deny card
