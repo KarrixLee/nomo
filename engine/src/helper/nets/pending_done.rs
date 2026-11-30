@@ -109,6 +109,12 @@ struct PendingDoneTrace<'a> {
     error: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ms: Option<i64>,
+    /// The worker dropped this done as a watchdog restatement (D78).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dropped: Option<&'static str>,
+    /// This line is the D78 re-introduction (start, then the done again): the last POST of the two.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reintroduced: Option<bool>,
 }
 
 impl<'a> PendingDoneTrace<'a> {
@@ -124,6 +130,8 @@ impl<'a> PendingDoneTrace<'a> {
             status: None,
             error: None,
             ms: None,
+            dropped: None,
+            reintroduced: None,
         }
     }
 
@@ -141,9 +149,69 @@ impl<'a> PendingDoneTrace<'a> {
             status: detail.status,
             error: detail.error.map(post::PostError::as_str),
             ms: detail.ms,
+            dropped: detail.restated.then_some(post::RESTATEMENT_DROP),
             ..Self::new(id, outcome.as_str())
         }
     }
+}
+
+/// D78: the worker answered the done `dropped:"watchdog-restatement"`, so it has NO row for this session:
+/// the hook's start never reached it (both frames failed, and the done record wiped the start's own
+/// `updatePending` debt), or the row was dismissed or evicted before this turn. The worker drops a watchdog
+/// done for an unknown session by design (no resurrection from bookkeeping), so re-sending it again would
+/// lose the turn for good. But this debt is a REAL Stop the relay never heard, which the hook's own done
+/// would have reported. So the net introduces the session the way the hook would have, all `x-cc-role:
+/// watchdog`: an `op:"start"` with a fresh working blob (a watchdog start for an unknown id is discovery,
+/// which the worker accepts), then the done again with a `ts` at or above the start's. That done is a
+/// working → done TRANSITION, the same frame a Claude done re-send is, so the phone's "Task finished"
+/// behaves the same. Returns the last POST's outcome (the start's, when it did not land); the caller settles
+/// or retries on it exactly as for a plain re-send.
+async fn reintroduce(
+    cx: &mut Cycle<'_>,
+    id: &SessionId,
+    record: &Record,
+    attempts: u32,
+    at: Option<f64>,
+) -> PostOutcome {
+    let agent = envelope::record_agent(record);
+    let start_ts = cx.env.now();
+    let bridge_down = cx.state.codex_bridge_down;
+    let Some(mut start) = envelope::working(
+        id,
+        record,
+        agent,
+        start_ts,
+        &cx.config.e2e_key,
+        None,
+        bridge_down,
+    ) else {
+        return PostOutcome::Failed; // the seal failed: retried next sweep, inside the cap
+    };
+    // Same key, same place: the working envelope with only its op changed.
+    start.insert("op".to_owned(), "start".into());
+    let (mut outcome, mut detail) = post::post_event(cx, start, post::SLOW_POST_TIMEOUT).await;
+    if outcome == PostOutcome::Delivered {
+        // Never below the start's ts: a done older than the row it closes would be dropped as stale.
+        let done_ts = UnixMillis(cx.env.now().0.max(start_ts.0));
+        let Some(done) = envelope::done(
+            id,
+            record,
+            agent,
+            done_ts,
+            &cx.config.e2e_key,
+            at,
+            None,
+            bridge_down,
+        ) else {
+            return PostOutcome::Failed;
+        };
+        (outcome, detail) = post::post_event(cx, done, post::SLOW_POST_TIMEOUT).await;
+    }
+    cx.env.trace(&PendingDoneTrace {
+        reintroduced: Some(true),
+        ..PendingDoneTrace::attempt(id, outcome, attempts, at, &detail)
+    });
+    outcome
 }
 
 /// `correctPendingDone`. The session is already DECIDED done (a real Stop produced it), so the only
@@ -244,6 +312,11 @@ pub async fn correct(
     cx.env.trace(&PendingDoneTrace::attempt(
         id, outcome, attempts, at, &detail,
     ));
+    let outcome = if outcome == PostOutcome::Delivered && detail.restated {
+        reintroduce(cx, id, record, attempts, at).await
+    } else {
+        outcome
+    };
     match outcome {
         // Pairing gone → bubble up so the loop can tear down.
         PostOutcome::Revoked => Fix::Revoked,
@@ -359,12 +432,48 @@ mod tests {
             status: Some(503),
             error: None,
             ms: Some(12),
+            restated: false,
         };
         let line =
             PendingDoneTrace::attempt(&id, PostOutcome::Failed, 2, Some(1_700_000_000.0), &detail);
         assert_eq!(
             to_js_json(&line).unwrap(),
             r#"{"event":"pending-done","sessionId":"s1","outcome":"failed","attempts":2,"delivered":false,"at":1700000000,"status":503,"ms":12}"#
+        );
+        let restated = PostDetail {
+            status: Some(200),
+            error: None,
+            ms: Some(3),
+            restated: true,
+        };
+        let dropped = PendingDoneTrace::attempt(
+            &id,
+            PostOutcome::Delivered,
+            0,
+            Some(1_700_000_000.0),
+            &restated,
+        );
+        assert_eq!(
+            to_js_json(&dropped).unwrap(),
+            r#"{"event":"pending-done","sessionId":"s1","outcome":"delivered","attempts":0,"delivered":true,"at":1700000000,"status":200,"ms":3,"dropped":"watchdog-restatement"}"#
+        );
+        let reintroduced = PendingDoneTrace {
+            reintroduced: Some(true),
+            ..PendingDoneTrace::attempt(
+                &id,
+                PostOutcome::Delivered,
+                0,
+                Some(1_700_000_000.0),
+                &PostDetail {
+                    status: Some(200),
+                    ms: Some(4),
+                    ..PostDetail::default()
+                },
+            )
+        };
+        assert_eq!(
+            to_js_json(&reintroduced).unwrap(),
+            r#"{"event":"pending-done","sessionId":"s1","outcome":"delivered","attempts":0,"delivered":true,"at":1700000000,"status":200,"ms":4,"reintroduced":true}"#
         );
     }
 }

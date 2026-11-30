@@ -12639,6 +12639,7 @@ function lanConfigFor(config, freeModePath) {
   return config && !lanBlockedByFreeMode(freeModePath) ? config : null;
 }
 var POST_TIMEOUT_MS2 = 2000;
+var RESTATEMENT_DROP = "watchdog-restatement";
 async function postEvent(config, body, opts = {}) {
   if (await isFreeMode(Date.now(), opts.freeModePath))
     return "delivered";
@@ -12663,7 +12664,11 @@ async function postEvent(config, body, opts = {}) {
       lanHintPublisher.settle(outcome === "delivered");
     if (outcome === "delivered") {
       try {
-        bufferCommands(extractCommands(await res.json()));
+        const reply = await res.json();
+        if (detail && typeof reply === "object" && reply !== null && reply.dropped === RESTATEMENT_DROP) {
+          detail.restated = true;
+        }
+        bufferCommands(extractCommands(reply));
       } catch {}
     }
     return outcome;
@@ -13618,7 +13623,7 @@ async function correctPendingDone(config, path, sessionId, record, now, deps = {
     }
     const at = typeof record.ts === "number" && Number.isFinite(record.ts) ? Math.floor(record.ts / 1000) : undefined;
     const detail = {};
-    const outcome = await post(await buildDoneEnvelope(sessionId, record, clock(), config.e2eKey, agent, at), detail);
+    let outcome = await post(await buildDoneEnvelope(sessionId, record, clock(), config.e2eKey, agent, at), detail);
     traceFocus(deps, {
       event: "pending-done",
       sessionId,
@@ -13628,8 +13633,12 @@ async function correctPendingDone(config, path, sessionId, record, now, deps = {
       at,
       status: detail.status,
       error: detail.error,
-      ms: detail.ms
+      ms: detail.ms,
+      dropped: detail.restated ? RESTATEMENT_DROP : undefined
     });
+    if (outcome === "delivered" && detail.restated) {
+      outcome = await reintroduceSession(config, sessionId, record, agent, at, attempts, post, clock, deps);
+    }
     if (outcome === "revoked")
       return "revoked";
     if (outcome === "delivered") {
@@ -13653,6 +13662,29 @@ async function correctPendingDone(config, path, sessionId, record, now, deps = {
   } catch {
     return "uncorrected";
   }
+}
+async function reintroduceSession(config, sessionId, record, agent, at, attempts, post, clock, deps) {
+  const startTs = clock();
+  const start = { ...await buildWorkingEnvelope(sessionId, record, startTs, config.e2eKey, agent), op: "start" };
+  let detail = {};
+  let outcome = await post(start, detail);
+  if (outcome === "delivered") {
+    detail = {};
+    outcome = await post(await buildDoneEnvelope(sessionId, record, Math.max(clock(), startTs), config.e2eKey, agent, at), detail);
+  }
+  traceFocus(deps, {
+    event: "pending-done",
+    sessionId,
+    outcome,
+    attempts,
+    delivered: outcome === "delivered",
+    at,
+    status: detail.status,
+    error: detail.error,
+    ms: detail.ms,
+    reintroduced: true
+  });
+  return outcome;
 }
 var PENDING_UPDATE_POST_TIMEOUT_MS = PENDING_DONE_POST_TIMEOUT_MS;
 var RESEND_BACKOFF_MAX_MS = scaled(60000, timeScale());
@@ -14727,6 +14759,7 @@ export {
   PLAN_PICKER_VERIFY_MAX_MS,
   POLL_MS,
   RESEND_BACKOFF_MAX_MS,
+  RESTATEMENT_DROP,
   RETIRE_AFTER_MS,
   WAITING_HEARTBEAT_AFTER_MS,
   acceptLanAnswer,

@@ -9,6 +9,8 @@ spec("BS-AD-54", "a helper corrective keeps an unknown agent literal; an empty a
   const owed = { lastEvent: "done", sentDone: true, op: "done", donePending: true, ts: Date.now() - 60_000 };
   sb.record("z1", { agent: "zed", ...owed, title: "Z" });
   sb.record("e1", { agent: "", ...owed, title: "E" });
+  // The relay holds both rows (their starts landed): a row it lacks is re-introduced first (D78, BS-WDB-410).
+  for (const id of ["z1", "e1"]) sb.relay.sessions.set(id, { lastTs: owed.ts - 60_000, ended: false });
   await sb.helper.sweepOnce({ env: quiet });
 
   const blobOf = async (sid: string) => {

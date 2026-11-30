@@ -273,8 +273,8 @@ mod tests {
         let fresh = Record::parse(r#"{"op":"update","lastEvent":"working"}"#).unwrap();
         let detail = PostDetail {
             status: Some(404),
-            error: None,
             ms: Some(3),
+            ..PostDetail::default()
         };
         let line = ResendTrace::new(
             "pending-update",

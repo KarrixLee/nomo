@@ -7,7 +7,9 @@
 
 use std::time::{Duration, Instant};
 
-use crate::base::json::{JsonObject, set_key, to_js_json};
+use serde::Deserialize;
+
+use crate::base::json::{JsonObject, LenientStr, from_object_text, set_key, to_js_json};
 use crate::base::tier;
 use crate::base::version::PluginVersion;
 use crate::wire::relay::{self, Auth, RelayError, Role};
@@ -66,13 +68,34 @@ impl PostError {
     }
 }
 
-/// `PostDetail`: status code, error class and elapsed time ONLY (never a header, body or blob). All
-/// absent for a free-mode short-circuit (no request was made).
+/// `PostDetail`: status code, error class and elapsed time ONLY (never a header, body or blob), plus whether
+/// a 2xx said the worker dropped the frame as a watchdog restatement. All absent for a free-mode
+/// short-circuit (no request was made).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PostDetail {
     pub status: Option<u16>,
     pub error: Option<PostError>,
     pub ms: Option<i64>,
+    /// The 2xx body was `{dropped:"watchdog-restatement"}` (D78): the worker has NO row for the session, so
+    /// it threw away this watchdog `op:"done"` rather than create one from bookkeeping.
+    pub restated: bool,
+}
+
+/// The worker's `dropped` reason for a watchdog `op:"done"` on a session it has no row for (`cc.ts`
+/// `driveCCEnvelopeCore`, "NO RESURRECTION FROM BOOKKEEPING").
+pub const RESTATEMENT_DROP: &str = "watchdog-restatement";
+
+/// Does a 2xx body say the frame was dropped as a watchdog restatement? The relay's reply is a stranger's
+/// input: anything but a JSON object whose `dropped` is exactly that string is "no".
+fn restatement_dropped(body: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Body<'a> {
+        #[serde(borrow, default)]
+        dropped: LenientStr<'a>,
+    }
+    let mut scratch = None;
+    from_object_text::<Body<'_>>(body, &mut scratch)
+        .is_some_and(|b| b.dropped.get() == Some(RESTATEMENT_DROP))
 }
 
 /// `postEvent(config, body, {timeoutMs, detail})`. `envelope` is the clear v2 envelope in its built key
@@ -135,9 +158,11 @@ pub async fn post_event(
                     .settle_lan_hint(outcome == PostOutcome::Delivered);
             }
             if outcome == PostOutcome::Delivered {
+                let body = response.body_text();
+                detail.restated = restatement_dropped(&body);
                 cx.state
                     .commands
-                    .buffer(super::commands::extract_commands(&response.body_text()));
+                    .buffer(super::commands::extract_commands(&body));
             }
             (outcome, detail)
         }
@@ -172,6 +197,24 @@ mod tests {
         assert_eq!(PostOutcome::for_status(410), PostOutcome::Revoked);
         for s in [301, 400, 401, 403, 409, 429, 500, 503] {
             assert_eq!(PostOutcome::for_status(s), PostOutcome::Failed, "{s}");
+        }
+    }
+
+    #[test]
+    fn only_the_exact_restatement_reason_counts() {
+        assert!(restatement_dropped(
+            r#"{"ok":true,"dropped":"watchdog-restatement"}"#
+        ));
+        for body in [
+            r#"{"ok":true,"pushed":true}"#,
+            r#"{"ok":true,"dropped":"stale"}"#,
+            r#"{"ok":true,"dropped":["watchdog-restatement"]}"#,
+            r#"{"ok":true,"dropped":"watchdog-restatement "}"#,
+            r#""watchdog-restatement""#,
+            "not json",
+            "",
+        ] {
+            assert!(!restatement_dropped(body), "{body}");
         }
     }
 }

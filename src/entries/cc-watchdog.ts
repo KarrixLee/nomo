@@ -1085,7 +1085,14 @@ export interface PostDetail {
   status?: number;
   error?: "timeout" | "network";
   ms?: number;
+  /** The 2xx body was `{dropped:"watchdog-restatement"}` (D78): the worker has NO row for the session, so
+   *  it threw away this watchdog `op:"done"` rather than create one from bookkeeping. */
+  restated?: boolean;
 }
+
+/** The worker's `dropped` reason for a watchdog `op:"done"` on a session it has no row for (server
+ *  `driveCCEnvelopeCore`, "NO RESURRECTION FROM BOOKKEEPING"). */
+export const RESTATEMENT_DROP = "watchdog-restatement";
 
 /** POST a v2 envelope to the Worker with the per-pairing auth headers. `delivered` ONLY on a 2xx:
  *  a 401/500 is a FAILURE, not success — otherwise a bad secret or a Worker error would count as
@@ -1130,7 +1137,13 @@ export async function postEvent(
     // non-JSON body (captive portal, edge interposition, truncated read) must degrade to a plain
     // delivered, never throw out of a POST that already succeeded.
     if (outcome === "delivered") {
-      try { bufferCommands(extractCommands(await res.json())); } catch { /* not JSON → no commands */ }
+      try {
+        const reply: unknown = await res.json();
+        if (detail && typeof reply === "object" && reply !== null && (reply as { dropped?: unknown }).dropped === RESTATEMENT_DROP) {
+          detail.restated = true;
+        }
+        bufferCommands(extractCommands(reply));
+      } catch { /* not JSON → no commands */ }
     }
     return outcome;
   } catch (e) {
@@ -3105,14 +3118,17 @@ export async function correctPendingDone(
     // (the phone then falls back to its own receipt time, as it does for every pre-`at` frame).
     const at = typeof record.ts === "number" && Number.isFinite(record.ts) ? Math.floor(record.ts / 1000) : undefined;
     const detail: PostDetail = {};
-    const outcome = await post(await buildDoneEnvelope(sessionId, record, clock(), config.e2eKey, agent, at), detail);
+    let outcome = await post(await buildDoneEnvelope(sessionId, record, clock(), config.e2eKey, agent, at), detail);
     // One line per attempt, whatever happens: the retry ladder is otherwise invisible, and "did this done
     // ever reach the worker" is exactly the question a vanished row raises. `status` / `error` / `ms`
     // say WHY — a 2.00 s "failed" used to be only a guess at a timeout.
     traceFocus(deps, {
       event: "pending-done", sessionId, outcome, attempts, delivered: outcome === "delivered", at,
-      status: detail.status, error: detail.error, ms: detail.ms,
+      status: detail.status, error: detail.error, ms: detail.ms, dropped: detail.restated ? RESTATEMENT_DROP : undefined,
     });
+    if (outcome === "delivered" && detail.restated) {
+      outcome = await reintroduceSession(config, sessionId, record, agent, at, attempts, post, clock, deps);
+    }
     if (outcome === "revoked") return "revoked"; // pairing gone → bubble up so the loop can tear down
     if (outcome === "delivered") {
       // RE-READ before writing: the POST above took up to 5 s, and a user prompt landing in that window
@@ -3139,6 +3155,38 @@ export async function correctPendingDone(
   } catch {
     return "uncorrected";
   }
+}
+
+/** D78: the worker answered the done `dropped:"watchdog-restatement"`, so it has NO row for this session:
+ *  the hook's start never reached it (both frames failed, and the done record wiped the start's own
+ *  `updatePending` debt), or the row was dismissed or evicted before this turn. The worker drops a watchdog
+ *  done for an unknown session by design (no resurrection from bookkeeping), so re-sending it again would
+ *  lose the turn for good. But this debt is a REAL Stop the relay never heard, which the hook's own done
+ *  would have reported. So the net introduces the session the way the hook would have, all `x-cc-role:
+ *  watchdog`: an `op:"start"` with a fresh working blob (a watchdog start for an unknown id is discovery,
+ *  which the worker accepts), then the done again with a ts at or above the start's. That done is a
+ *  working → done TRANSITION, the same frame a Claude done re-send is, so the phone's "Task finished"
+ *  behaves the same. Returns the last POST's outcome (the start's, when it did not land); the caller
+ *  settles or retries on it exactly as for a plain re-send. */
+async function reintroduceSession(
+  config: Config, sessionId: string, record: SessionRecord, agent: AgentKindWire, at: number | undefined, attempts: number,
+  post: (body: object, detail: PostDetail) => Promise<PostOutcome>, clock: () => number, deps: PendingDoneDeps,
+): Promise<PostOutcome> {
+  const startTs = clock();
+  // Same key, same place: the working envelope with only its op changed.
+  const start = { ...(await buildWorkingEnvelope(sessionId, record, startTs, config.e2eKey, agent)), op: "start" };
+  let detail: PostDetail = {};
+  let outcome = await post(start, detail);
+  if (outcome === "delivered") {
+    detail = {};
+    // Never below the start's ts: a done older than the row it closes would be dropped as stale.
+    outcome = await post(await buildDoneEnvelope(sessionId, record, Math.max(clock(), startTs), config.e2eKey, agent, at), detail);
+  }
+  traceFocus(deps, {
+    event: "pending-done", sessionId, outcome, attempts, delivered: outcome === "delivered", at,
+    status: detail.status, error: detail.error, ms: detail.ms, reintroduced: true,
+  });
+  return outcome;
 }
 
 // --- Undelivered-update reconcile (a RUNNING session's hook POST never got an answer) -----------

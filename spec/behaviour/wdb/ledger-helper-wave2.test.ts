@@ -53,6 +53,7 @@ spec("BS-WDB-62", "a done debt is still paid under a stale hold: a dead holder's
   const holds = { d1: { pid: await sb.deadPid(), at: Date.now() }, d2: { pid: sb.livePid(), at: Date.now() - 11 * MIN } };
   for (const [id, h] of Object.entries(holds)) {
     sb.record(id, debt(Date.now() - 10_000));
+    sb.relay.sessions.set(id, { lastTs: Date.now() - 60_000, ended: false }); // the relay holds the row (D78)
     sb.write(`sessions/${id}.hold`, { blob: "card", ...h });
   }
   await sb.helper.sweepOnce({ env: quiet });

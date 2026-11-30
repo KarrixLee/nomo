@@ -349,7 +349,7 @@ Failures and the existing nets (the ticket: "don't add a second retry system"):
 
 - The courier tries each file **once**. Then it deletes the file.
 - A failed `start` or `update` (prio 0 or 1) becomes `updatePending`, exactly as a failed hook does today. `correctPendingUpdate` then re-sends on the next sweep.
-- A failed `done` keeps its `donePending`. `correctPendingDone` re-sends it.
+- A failed `done` keeps its `donePending`. `correctPendingDone` re-sends it. When the start failed too, the server has no row for the session and drops that watchdog `done` as a restatement; the net then sends a watchdog `start` first and the `done` again (D78, rust-engine-plan 5.6).
 - A failed `end` has no net today: the session file is already gone. See open question 5.
 - A file the courier deletes unsent (merged, too old, wrong pairing) is also handed to `markUpdatePendingAt`. That function only marks the session if the session file still holds that exact blob, so it never marks a newer state.
 
