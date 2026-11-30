@@ -21,7 +21,8 @@ use crate::base::paths::node::basename;
 const CODEX_ROLLOUT_HEAD_BYTES: usize = 1024 * 1024;
 /// The rollout tail searched for this turn's `turn_context`.
 const CODEX_POLICY_TAIL_BYTES: usize = 8 * 1024 * 1024;
-/// `requirements.toml` is a small admin-managed file; anything larger is not one and is not parsed.
+/// `requirements.toml` is a small admin-managed file; anything larger is not one and is not parsed (plan
+/// 5.6 D21).
 const REQUIREMENTS_READ_LIMIT: usize = 1024 * 1024;
 
 /// The turn's `approval_policy`, as far as the gate cares.

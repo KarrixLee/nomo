@@ -120,6 +120,15 @@ const CARDS: [string, "claude" | "codex", Record<string, unknown>][] = [
   ["codex request_user_input", "codex", tool("request_user_input", { questions: [{ id: "q1", question: "Fast or safe?", options: [{ label: "Fast" }] }] }, { turn_id: "t1" })],
 ];
 
+/** Raw texts whose key order JSON.parse changes: the Rust side must read them the same way. */
+const RAW = {
+  exitPlan: '{"plan":"p","10":"ten","2":"two","01":"lead","-1":"neg","0":{"b":1,"3":3,"a":2},"4294967295":"max","4294967294":"top"}',
+  questions: '{"questions":[{"question":"7","options":[{"label":"A"}]},{"question":"Why?","options":[{"label":"B"}]},{"question":"3","options":[{"label":"C","preview":"pv"}]}],"annotations":{"z":1,"5":"five"}}',
+  suggestions: '[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"ls:*","9":"x","1":"y"}],"behavior":"allow","2":"two","destination":"localSettings"}]',
+};
+const RAW_INPUT: Record<string, string> = { "exit plan echo with index-like keys": RAW.exitPlan, "question texts that are array indexes": RAW.questions };
+const RAW_SUGGESTIONS: Record<string, string> = { "allow_always suggestions with index-like keys": RAW.suggestions };
+
 const ANSWERS: [string, "claude" | "codex", Record<string, unknown>, Record<string, unknown>][] = [
   ["allow", "claude", bash({ command: "ls" }), { decision: "allow" }],
   ["codex allow", "codex", bash({ command: "ls" }, { turn_id: "t1" }), { decision: "allow" }],
@@ -147,6 +156,10 @@ const ANSWERS: [string, "claude" | "codex", Record<string, unknown>, Record<stri
   ["question duplicate texts", "claude", tool("AskUserQuestion", { questions: [{ question: "S", options: [{ label: "A" }] }, { question: "S", options: [{ label: "B" }] }] }), { decision: "answer", answers: ["A", "B"] }],
   ["codex question notes refused", "codex", tool("AskUserQuestion", { questions: [{ question: "S", options: [{ label: "A" }] }] }, { turn_id: "t1" }), { decision: "answer", answers: ["A"], notes: ["n"] }],
   ["mcp tool named question is not an answer tool", "claude", tool("question", { q: 1 }), { decision: "allow" }],
+  // JS property order (array-index keys first, ascending) survives the echo of tool_input and questions.
+  ["exit plan echo with index-like keys", "claude", { session_id: "s1", hook_event_name: "PermissionRequest", tool_name: "ExitPlanMode", permission_mode: "plan", tool_input: JSON.parse(RAW.exitPlan) }, { decision: "allow" }],
+  ["question texts that are array indexes", "claude", { session_id: "s1", hook_event_name: "PermissionRequest", tool_name: "AskUserQuestion", permission_mode: "default", tool_input: JSON.parse(RAW.questions) }, { decision: "answer", answers: ["A", "B", "C"], notes: [null, "n", null] }],
+  ["allow_always suggestions with index-like keys", "claude", bash({ command: "ls" }, { permission_suggestions: JSON.parse(RAW.suggestions) }), { decision: "allow_always" }],
 ];
 
 const FAMILIES: Record<string, Family> = {
@@ -176,7 +189,7 @@ const FAMILIES: Record<string, Family> = {
       for (const [name, agent, stdin, answer] of ANSWERS) {
         const r = await hold(agent, stdin, answer);
         const outcome = r.line !== undefined ? "emitted" : r.events.includes("answer-unknown-decision") ? "keep-polling" : "released";
-        rows.push({ name, input: { agent, toolName: stdin.tool_name, toolInput: stdin.tool_input, suggestions: stdin.permission_suggestions ?? null, answer: { requestId: REQUEST_ID, ...answer } }, expected: { outcome, line: r.line ?? null } });
+        rows.push({ name, input: { agent, toolName: stdin.tool_name, toolInput: stdin.tool_input, suggestions: stdin.permission_suggestions ?? null, answer: { requestId: REQUEST_ID, ...answer }, ...(RAW_INPUT[name] ? { toolInputRaw: RAW_INPUT[name] } : {}), ...(RAW_SUGGESTIONS[name] ? { suggestionsRaw: RAW_SUGGESTIONS[name] } : {}) }, expected: { outcome, line: r.line ?? null } });
       }
       return rows;
     },
@@ -236,6 +249,26 @@ const FAMILIES: Record<string, Family> = {
       } finally {
         rmSync(root, { recursive: true, force: true });
       }
+    },
+  },
+  "m4-json-order": {
+    source: "JSON.parse then JSON.stringify, and an object spread (V8): JavaScript property order",
+    note: "array-index keys (canonical decimal 0..2^32-2) first in ascending order, then the rest in insertion order. Rows give the raw text; `spread` adds keys in order like {...parsed, k: v}.",
+    rows: async () => {
+      const texts: [string, string, [string, unknown][]][] = [
+        ["mixed top level", '{"b":1,"1":2,"0":3,"10":4,"2":5,"01":6,"-1":7,"4294967294":8,"4294967295":9,"a":10,"1.0":11}', []],
+        ["nested and in arrays", '{"z":{"y":1,"3":2,"x":{"9":0,"k":1,"8":2}},"list":[{"q":1,"0":2},[{"5":1,"4":2}]],"7":true}', []],
+        ["no index keys keep insertion order", '{"zeta":1,"alpha":2,"Mid":3,"_":4}', []],
+        ["duplicate keys", '{"a":1,"2":2,"a":3,"1":4,"2":5}', []],
+        ["already ordered", '{"0":1,"1":2,"x":3}', []],
+        ["spread adds index keys", '{"b":1,"3":2,"a":3}', [["5", "five"], ["c", "c"], ["0", "zero"], ["3", "three"], ["4294967295", "max"]]],
+        ["spread adds an index key to a plain object", '{"status":"x","title":"t"}', [["12", { "b": 1, "1": 2 }], ["at", 5]]],
+      ];
+      return texts.map(([name, text, spread]) => {
+        let obj = JSON.parse(text);
+        for (const [k, v] of spread) obj = { ...obj, [k]: v };
+        return { name, input: { text, spread: spread.map(([k, v]) => ({ key: k, value: v })) }, expected: JSON.stringify(obj) };
+      });
     },
   },
   "m4-misc": {
