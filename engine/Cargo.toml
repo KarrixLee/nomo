@@ -75,6 +75,19 @@ libc = { version = "0.2", default-features = false }
 # outside base/procs/macos_argv.rs; this 100-line crate (djc, MIT) wraps exactly that call, and its only
 # dependencies, `libc` and `cfg-if`, are already in the tree. A fork of `hostname` would cost ~1 ms a hook.
 hostname = { version = "=0.4.2", default-features = false }
+# The one SQLite (plan 3.4, D2): the agent databases the hooks read titles from (Cursor's state.vscdb,
+# Antigravity's conversation_summaries.db, Devin's sessions.db) and the activity scanner's readers.
+# `bundled` compiles SQLite in, so no system library (Linux) and no `PATH` lookup of a `sqlite3` binary.
+# Opened read-only with no busy wait, as the `sqlite3 -readonly` child did (activity/sqlite.rs); `hooks`
+# for the progress handler that enforces the CLI's 300 ms timeout on a query.
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "hooks"] }
+# Our own patterns (plan 3.4), only on rare paths (approval matchers, prompt-title cleaning); the hot
+# status path matches by hand. No Unicode class tables: every pattern spells its classes out, because
+# JavaScript's `\s`/`\w`/`\b` differ from Unicode's (base/jsstr.rs). Already in the tree (bindgen).
+regex = { version = "1.13.2", default-features = false, features = ["std"] }
+# User-written Antigravity `regex:` permission rules only (plan 3.4): they are JavaScript RegExp syntax
+# (look-around, back-references), which `regex` refuses. Shares regex-automata/regex-syntax with `regex`.
+fancy-regex = { version = "0.20.2", default-features = false, features = ["std", "unicode"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Kernel process facts on macOS without `ps`/`lsof` (plan 3.8): the process list, `sysctl(KERN_PROC_PID)`

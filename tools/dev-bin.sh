@@ -6,13 +6,15 @@
 #   tools/dev-bin.sh            release profile (what users get; what bench-hook measures)
 #   tools/dev-bin.sh --debug    debug profile (faster to build)
 #
-# engine/VERSION is written from plugin/.claude-plugin/plugin.json first, so the binary reports the same
-# PLUGIN_VERSION the TypeScript build does (x-cc-version, pluginVersion, the pidfile).
+# engine/VERSION is written from plugin/.claude-plugin/plugin.json for the build, so the binary reports the
+# same PLUGIN_VERSION the TypeScript build does (x-cc-version, pluginVersion, the pidfile), and removed
+# after it: `cargo test` builds without it and its vectors pin the unbundled `0.0.0-dev`.
 set -eu
 repo=$(cd "$(dirname "$0")/.." && pwd)
 version=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([0-9.]*\)".*/\1/p' "$repo/plugin/.claude-plugin/plugin.json" | head -n 1)
 [ -n "$version" ] || { echo "dev-bin: no version in plugin.json" >&2; exit 1; }
 printf '%s\n' "$version" > "$repo/engine/VERSION"
+trap 'rm -f "$repo/engine/VERSION"' EXIT
 profile=release
 [ "${1:-}" = "--debug" ] && profile=debug
 if [ "$profile" = release ]; then

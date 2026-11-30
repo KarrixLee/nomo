@@ -309,20 +309,6 @@ const DESKTOP_BUNDLED_PATH_PARTS: [&str; 2] = [
 /// The desktop app's launcher between Electron and the bundled `claude`.
 const DESKTOP_LAUNCHER: &str = "Claude.app/Contents/Helpers/disclaimer";
 
-/// `cursorHostInvocation`: this hook runs INSIDE CURSOR (which imports Claude Code plugins and runs them
-/// with Cursor-shaped payloads): env `CURSOR_VERSION` present (even empty), or a `cursor_version` key in
-/// the payload.
-pub fn cursor_host_invocation(cursor_version_env: bool, payload_has_cursor_version: bool) -> bool {
-    cursor_version_env || payload_has_cursor_version
-}
-
-/// `devinHostInvocation`: this hook runs INSIDE DEVIN: env `DEVIN_PROJECT_DIR` present AND the payload
-/// has no `transcript_path` key (a real `claude` launched from a Devin `exec` inherits the variable, but
-/// its payloads always carry `transcript_path`).
-pub fn devin_host_invocation(devin_env: bool, payload_has_transcript_path: bool) -> bool {
-    devin_env && !payload_has_transcript_path
-}
-
 /// `claudeDesktopInvocation`: the entrypoint says so, or (fallback, never a veto) the invoker runs the
 /// bundled binary AND some ancestor is the `disclaimer` launcher. Either path anchor alone is not enough.
 pub fn desktop_invocation(

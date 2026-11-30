@@ -1,116 +1,83 @@
-//! Display-title cleaning shared by every agent (`adapter.ts` `cleanPromptTitle`, `truncateOnWord`,
-//! `displayTitleFromUserText`, and the ISO timestamp read behind `hook.ts` `transcriptStartMs`).
-//!
-//! The TypeScript versions are regular expressions; they are written out by hand here (no regex engine
-//! on the hook path, plan 3.2), each with the exact match semantics of its JavaScript pattern spelled out
-//! where it is not obvious. Lengths are UTF-16 units, as `.length`/`.slice` count them.
+//! Display titles from a user's own words: the word-boundary cap every generated title gets and the
+//! prompt cleaner (`truncateOnWord`, `cleanPromptTitle`, `displayTitleFromUserText` in `core/adapter.ts`).
+//! Used by the Cursor and Devin producers (the prompt is the title until the agent names the chat) and the
+//! agent-database title lookups (activity/sqlite.rs).
 
 use std::borrow::Cow;
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 use crate::base::jsstr::{
     collapse_js_whitespace, is_js_line_terminator, is_js_whitespace, js_trim, utf16_len,
     utf16_prefix,
 };
 
-/// The title cap (`TITLE_MAX`): the ellipsis of a cut title can add one unit (≤ 81).
+/// Title length cap, in UTF-16 units: the historical 80, so the phone/island layout is unchanged. The
+/// ellipsis on a cut title can add one (81), which the layout already tolerates.
 pub const TITLE_MAX: usize = 80;
 
-/// `truncateOnWord(s, 80)`: verbatim at or under the cap; past it, cut at the last space inside the cap
-/// (a single long word is hard-cut), strip trailing `[\s,;:.!?-]+`, append `…`.
-pub fn truncate_on_word(s: &str) -> Cow<'_, str> {
-    if utf16_len(s) <= TITLE_MAX {
+/// Cut on a WORD boundary with an ellipsis instead of a hard mid-word cut. At or under the cap the text is
+/// returned as is. Past it: back off to the last space inside the cap (no partial word survives), strip
+/// trailing punctuation and whitespace, append "…". A single long word falls back to a hard cut + "…".
+pub fn truncate_on_word(s: &str, max: usize) -> Cow<'_, str> {
+    if utf16_len(s) <= max {
         return Cow::Borrowed(s);
     }
-    let slice = utf16_prefix(s, TITLE_MAX);
-    // `lastIndexOf(" ")` (ASCII space only) and `> 0`: a space at index 0 does not count.
+    let slice = utf16_prefix(s, max);
     let cut = match slice.rfind(' ') {
         Some(i) if i > 0 => slice.get(..i).unwrap_or(&slice),
         _ => &slice,
     };
-    let stripped =
-        cut.trim_end_matches(|c: char| is_js_whitespace(c) || ",;:.!?-".contains(c));
-    Cow::Owned(format!("{stripped}…"))
+    let kept = cut.trim_end_matches(|c: char| is_js_whitespace(c) || ",;:.!?-".contains(c));
+    Cow::Owned(format!("{kept}…"))
 }
 
-/// `cleanPromptTitle`: strip the Markdown noise a raw prompt carries (backticks, paired `*`/`_` emphasis,
-/// `~~strike~~`, leading `#` headings), collapse whitespace, trim, then [`truncate_on_word`]. Paired
-/// markers only, so `snake_case` and `a*b` survive. May return `""` (all-noise input).
+/// The paired-marker Markdown patterns (`*em*`, `_em_`, `~~strike~~`). Paired, never a blanket strip, so
+/// `snake_case` and `a*b` survive. Compiled only when the text holds the marker character at all.
+static STARS: LazyLock<Regex> = LazyLock::new(|| constant_regex(r"\*{1,3}([^*]+?)\*{1,3}"));
+static UNDERSCORES: LazyLock<Regex> = LazyLock::new(|| constant_regex(r"_{1,3}([^_]+?)_{1,3}"));
+static STRIKE: LazyLock<Regex> = LazyLock::new(|| constant_regex(r"~~([^~]+?)~~"));
+
+#[expect(
+    clippy::expect_used,
+    reason = "the patterns are string constants that compile; tests::the_patterns_compile runs every one"
+)]
+fn constant_regex(pattern: &str) -> Regex {
+    Regex::new(pattern).expect("constant pattern compiles")
+}
+
+fn replace_all_with_group<'t>(re: &Regex, text: Cow<'t, str>) -> Cow<'t, str> {
+    match re.replace_all(&text, "$1") {
+        Cow::Borrowed(_) => text,
+        Cow::Owned(changed) => Cow::Owned(changed),
+    }
+}
+
+/// `cleanPromptTitle`: drop inline-code backticks, the paired Markdown markers and leading `#` heading
+/// markers, collapse whitespace, trim, cap on a word boundary. The text may be a RAW prompt (the Codex
+/// `UserPromptSubmit` fallback cleans the prompt as typed, line breaks included), so the heading step
+/// is the multiline rule written out ([`strip_headings`]). May return `""` (all-noise input).
 pub fn clean_prompt_title(text: &str) -> String {
-    let no_ticks: String = text.chars().filter(|&c| c != '`').collect();
-    let starred = strip_emphasis(&no_ticks, '*');
-    let underscored = strip_emphasis(&starred, '_');
-    let struck = strip_strike(&underscored);
-    let unheaded = strip_headings(&struck);
-    let collapsed = collapse_js_whitespace(&unheaded);
-    truncate_on_word(js_trim(&collapsed)).into_owned()
-}
-
-/// `.replace(/M{1,3}([^M]+?)M{1,3}/g, "$1")` for one marker character M.
-///
-/// A match can only start where at most three markers remain in the current run (more, and the greedy
-/// opening is followed by a marker, which `[^M]` refuses at every backtrack); the content is then the
-/// whole following non-marker run (the lazy group can only stop before a marker), which must be followed
-/// by a marker; the greedy closing takes up to three. No closing marker: no match at that position.
-fn strip_emphasis(s: &str, marker: char) -> Cow<'_, str> {
-    if !s.contains(marker) {
-        return Cow::Borrowed(s);
+    let mut t: Cow<'_, str> = if text.contains('`') {
+        Cow::Owned(text.replace('`', ""))
+    } else {
+        Cow::Borrowed(text)
+    };
+    if t.contains('*') {
+        t = replace_all_with_group(&STARS, t);
     }
-    let chars: Vec<char> = s.chars().collect();
-    let mut out = String::with_capacity(s.len());
-    let mut i = 0;
-    while i < chars.len() {
-        if chars.get(i) != Some(&marker) {
-            push_at(&mut out, &chars, i);
-            i += 1;
-            continue;
-        }
-        let run = count_from(&chars, i, |c| c == marker);
-        if run > 3 {
-            push_at(&mut out, &chars, i);
-            i += 1;
-            continue;
-        }
-        let content_start = i + run;
-        let content_len = count_from(&chars, content_start, |c| c != marker);
-        let close_start = content_start + content_len;
-        if content_len == 0 || close_start >= chars.len() {
-            push_at(&mut out, &chars, i);
-            i += 1;
-            continue;
-        }
-        let close = count_from(&chars, close_start, |c| c == marker).min(3);
-        out.extend(chars.get(content_start..close_start).unwrap_or(&[]));
-        i = close_start + close;
+    if t.contains('_') {
+        t = replace_all_with_group(&UNDERSCORES, t);
     }
-    Cow::Owned(out)
-}
-
-/// `.replace(/~~([^~]+?)~~/g, "$1")`: exactly two tildes, the whole following non-tilde run (at least one
-/// character), then exactly `~~`.
-fn strip_strike(s: &str) -> Cow<'_, str> {
-    if !s.contains("~~") {
-        return Cow::Borrowed(s);
+    if t.contains("~~") {
+        t = replace_all_with_group(&STRIKE, t);
     }
-    let chars: Vec<char> = s.chars().collect();
-    let mut out = String::with_capacity(s.len());
-    let mut i = 0;
-    while i < chars.len() {
-        let opens = chars.get(i) == Some(&'~') && chars.get(i + 1) == Some(&'~');
-        if opens {
-            let content_start = i + 2;
-            let content_len = count_from(&chars, content_start, |c| c != '~');
-            let close = content_start + content_len;
-            if content_len > 0 && chars.get(close) == Some(&'~') && chars.get(close + 1) == Some(&'~')
-            {
-                out.extend(chars.get(content_start..close).unwrap_or(&[]));
-                i = close + 2;
-                continue;
-            }
-        }
-        push_at(&mut out, &chars, i);
-        i += 1;
+    if let Cow::Owned(changed) = strip_headings(&t) {
+        t = Cow::Owned(changed);
     }
-    Cow::Owned(out)
+    let collapsed = collapse_js_whitespace(&t);
+    truncate_on_word(js_trim(&collapsed), TITLE_MAX).into_owned()
 }
 
 /// `.replace(/^\s*#{1,6}\s+/gm, "")`. At every line start (string start, or after a JS line terminator
@@ -153,8 +120,8 @@ fn push_at(out: &mut String, chars: &[char], i: usize) {
     }
 }
 
-/// `.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "")`: each opening tag up to the NEAREST
-/// closing tag; an opening tag with no closing one after it is left as it is.
+/// Remove every `<system-reminder>…</system-reminder>` block (the shortest closing tag after each opener).
+/// An opener with no closing tag after it stays, as the regex leaves it.
 fn strip_system_reminders(text: &str) -> Cow<'_, str> {
     const OPEN: &str = "<system-reminder>";
     const CLOSE: &str = "</system-reminder>";
@@ -163,22 +130,22 @@ fn strip_system_reminders(text: &str) -> Cow<'_, str> {
     }
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(start) = rest.find(OPEN) {
-        let after_open = rest.get(start + OPEN.len()..).unwrap_or("");
+    while let Some(open) = rest.find(OPEN) {
+        let after_open = rest.get(open + OPEN.len()..).unwrap_or("");
         let Some(close) = after_open.find(CLOSE) else {
             break;
         };
-        out.push_str(rest.get(..start).unwrap_or(""));
+        out.push_str(rest.get(..open).unwrap_or(""));
         rest = after_open.get(close + CLOSE.len()..).unwrap_or("");
     }
     out.push_str(rest);
     Cow::Owned(out)
 }
 
-/// `displayTitleFromUserText`: the one gauntlet deciding "is this user text a real ask?" for the Claude
-/// transcript scanner and the `UserPromptSubmit` fallback. Reminder blocks are stripped first; command
-/// and UI artifacts (a leading `<`, the local-command `Caveat:` wrapper, command tags mid-string) are
-/// refused; the rest is cleaned. Never `Some("")`.
+/// One raw user message as a display title, or `None` when it is command or UI noise. Reminder blocks are
+/// stripped first (a reminder-only message is rejected; a real prompt with an appended reminder keeps its
+/// visible text); a leading `<`, the local-command `Caveat:` wrapper and command tags anywhere are noise;
+/// the rest is Markdown-cleaned and word-capped. Never `Some("")`.
 pub fn display_title_from_user_text(text: &str) -> Option<String> {
     let stripped = strip_system_reminders(text);
     let collapsed = collapse_js_whitespace(&stripped);
@@ -309,6 +276,27 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crypto::vectors::{rows, str_at};
+
+    #[test]
+    fn the_patterns_compile() {
+        assert!(STARS.is_match("*x*"));
+        assert!(UNDERSCORES.is_match("_x_"));
+        assert!(STRIKE.is_match("~~x~~"));
+    }
+
+    #[test]
+    fn title_vectors() {
+        for r in rows("m5-title.json") {
+            let name = str_at(&r, "/name");
+            let text = str_at(&r, "/input/text");
+            let got = match str_at(&r, "/input/kind") {
+                "truncate" => Some(truncate_on_word(text, TITLE_MAX).into_owned()),
+                _ => display_title_from_user_text(text),
+            };
+            assert_eq!(got.as_deref(), r["expected"].as_str(), "{name}");
+        }
+    }
 
     #[test]
     fn markdown_noise_is_stripped_like_the_regexes() {
@@ -327,32 +315,6 @@ mod tests {
         for (input, want) in cases {
             assert_eq!(clean_prompt_title(input), want, "{input:?}");
         }
-        let long = "word ".repeat(30);
-        let t = clean_prompt_title(&long);
-        assert!(t.ends_with('…') && utf16_len(&t) <= 81, "{t}");
-        assert_eq!(truncate_on_word(&"x".repeat(90)), format!("{}…", "x".repeat(80)));
-        assert_eq!(
-            truncate_on_word(&format!("{} tail, words here", "a".repeat(70))),
-            format!("{} tail…", "a".repeat(70))
-        );
-    }
-
-    #[test]
-    fn user_text_gauntlet() {
-        assert_eq!(display_title_from_user_text("<command-name>/x</command-name>"), None);
-        assert_eq!(display_title_from_user_text("Caveat: local"), None);
-        assert_eq!(display_title_from_user_text("<system-reminder>r</system-reminder>"), None);
-        assert_eq!(
-            display_title_from_user_text("Fix it <system-reminder>a</system-reminder> now").as_deref(),
-            Some("Fix it now")
-        );
-        assert_eq!(
-            display_title_from_user_text("keep <system-reminder> open").as_deref(),
-            Some("keep <system-reminder> open"),
-            "an unclosed tag is not stripped"
-        );
-        assert_eq!(display_title_from_user_text("**"), Some("**".to_owned()));
-        assert_eq!(display_title_from_user_text("`"), None);
     }
 
     #[test]

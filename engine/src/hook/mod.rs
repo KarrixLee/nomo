@@ -32,7 +32,7 @@ use serde_json::value::RawValue;
 
 use crate::agents::Agent;
 use crate::base::fsx;
-use crate::base::json::{KeyPresent, LenientStr, LenientTrue, JsonError, from_object_text};
+use crate::base::json::{Present, LenientStr, LenientTrue, JsonError, from_object_text};
 use crate::base::paths::{EnvLookup, StatePaths, codex_home, process_env};
 use crate::base::procs::{self, Pid};
 use crate::base::seams::Seams;
@@ -134,18 +134,26 @@ pub fn stands_down(env: &HookEnv, agent: Agent, input: &HookInput<'_>, raw: &str
     if agent != Agent::Claude {
         return false;
     }
-    if crate::agents::claude::cursor_host_invocation(env.cursor_version, input.cursor_version.0) {
+    // The two hosts' own predicates (one definition each, shared with their native entries), fed the
+    // variables this run read at start-up.
+    let host_env = |name: &str| match name {
+        "CURSOR_VERSION" if env.cursor_version => Some(String::new()),
+        "DEVIN_PROJECT_DIR" if env.devin_project_dir => Some(String::new()),
+        _ => None,
+    };
+    if crate::agents::cursor::host_invocation(input.cursor_version.0, &host_env) {
         return true;
     }
     env.devin_project_dir && {
         #[derive(Deserialize)]
         struct Keys {
             #[serde(default)]
-            transcript_path: KeyPresent,
+            transcript_path: Present,
         }
         let mut scratch = None;
-        let has_transcript = from_object_text::<Keys>(raw, &mut scratch).is_some_and(|k| k.transcript_path.0);
-        crate::agents::claude::devin_host_invocation(true, has_transcript)
+        let has_transcript =
+            from_object_text::<Keys>(raw, &mut scratch).is_some_and(|k| k.transcript_path.0);
+        crate::agents::devin::hook::host_invocation(has_transcript, &host_env)
     }
 }
 
@@ -274,7 +282,7 @@ pub struct HookInput<'a> {
     pub model: LenientStr<'a>,
     /// Cursor's base hook input field: its presence alone says Cursor is running this hook.
     #[serde(default)]
-    pub cursor_version: KeyPresent,
+    pub cursor_version: Present,
 }
 
 /// The most hook stdin the engine will parse. Real events are kilobytes; a `tool_input` carrying a large

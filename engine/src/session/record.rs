@@ -215,10 +215,6 @@ impl Record {
     pub fn provisional(&self) -> bool {
         self.is_true("provisional")
     }
-    /// The transcript (rollout) path the record pinned.
-    pub fn transcript(&self) -> Option<&str> {
-        self.text("transcript")
-    }
     /// A Codex retired-owner marker's stamp (finite number only).
     pub fn retired_at(&self) -> Option<f64> {
         self.number("retiredAt").filter(|n| n.is_finite())
@@ -239,11 +235,23 @@ impl Record {
     pub fn ts_number(&self) -> Option<f64> {
         self.number("ts")
     }
+    pub fn permission_detail_full(&self) -> Option<&str> {
+        self.text("permissionDetailFull")
+    }
+    /// The turn id the producer parked (Cursor's `generation_id`, Devin's `prompt_id`, Codex's turn).
     pub fn turn_id(&self) -> Option<&str> {
         self.text("turnId")
     }
-    pub fn permission_detail_full(&self) -> Option<&str> {
-        self.text("permissionDetailFull")
+    /// Cursor only: the generation whose `stop` was seen (`""` when unknown still counts as seen).
+    pub fn stopped_generation(&self) -> Option<&str> {
+        self.text("stoppedGeneration")
+    }
+    /// Cursor only: when the owner lookup last found nothing (epoch ms, `typeof === "number"`).
+    pub fn owner_checked_at(&self) -> Option<f64> {
+        self.number("ownerCheckedAt")
+    }
+    pub fn transcript(&self) -> Option<&str> {
+        self.text("transcript")
     }
     /// The record's pinned folder (label, key and the local-only paths), for `folder_identity`.
     pub fn folder_pin(&self) -> FolderPin<'_> {

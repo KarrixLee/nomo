@@ -247,7 +247,7 @@ pub fn thread_name(index_content: &str, session_id: &str) -> Option<String> {
         let collapsed = collapse_js_whitespace(name);
         let cleaned = js_trim(&collapsed);
         if !cleaned.is_empty() {
-            found = Some(truncate_on_word(cleaned).into_owned());
+            found = Some(truncate_on_word(cleaned, crate::agents::title::TITLE_MAX).into_owned());
         }
     }
     found

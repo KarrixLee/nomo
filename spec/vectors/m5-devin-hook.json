@@ -1,0 +1,748 @@
+{
+  "family": "m5-devin-hook",
+  "source": "src/core/devin.ts devinEventKind, planDevin, devinOwnerPid, devinInstallerActive, devinPluginInstalled, DEVIN_INTERRUPT_LINE; src/core/adapter.ts devinHostInvocation",
+  "note": "kind installer: exists = the run.sh paths that exist. kind plan: record null = no row.",
+  "rows": [
+    {
+      "name": "interrupt line",
+      "input": {
+        "kind": "interrupt-line"
+      },
+      "expected": "{\"continue\":false,\"stopReason\":\"Interrupted from Nomo\"}"
+    },
+    {
+      "name": "kind prompt",
+      "input": {
+        "kind": "kind",
+        "input": {
+          "hook_event_name": "UserPromptSubmit"
+        }
+      },
+      "expected": "prompt"
+    },
+    {
+      "name": "kind tool",
+      "input": {
+        "kind": "kind",
+        "input": {
+          "hook_event_name": "PostToolUse"
+        }
+      },
+      "expected": "tool"
+    },
+    {
+      "name": "kind permission",
+      "input": {
+        "kind": "kind",
+        "input": {
+          "hook_event_name": "PermissionRequest"
+        }
+      },
+      "expected": "permission"
+    },
+    {
+      "name": "kind stop",
+      "input": {
+        "kind": "kind",
+        "input": {
+          "hook_event_name": "Stop"
+        }
+      },
+      "expected": "stop"
+    },
+    {
+      "name": "kind end",
+      "input": {
+        "kind": "kind",
+        "input": {
+          "hook_event_name": "SessionEnd"
+        }
+      },
+      "expected": "end"
+    },
+    {
+      "name": "kind ask",
+      "input": {
+        "kind": "kind",
+        "input": {
+          "hook_event_name": "PreToolUse",
+          "tool_name": "ask_user_question"
+        }
+      },
+      "expected": "ask"
+    },
+    {
+      "name": "kind other PreToolUse",
+      "input": {
+        "kind": "kind",
+        "input": {
+          "hook_event_name": "PreToolUse",
+          "tool_name": "exec"
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "kind SessionStart",
+      "input": {
+        "kind": "kind",
+        "input": {
+          "hook_event_name": "SessionStart"
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "kind none",
+      "input": {
+        "kind": "kind",
+        "input": {}
+      },
+      "expected": null
+    },
+    {
+      "name": "kind constructor",
+      "input": {
+        "kind": "kind",
+        "input": {
+          "hook_event_name": "constructor"
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "host env + object",
+      "input": {
+        "kind": "host",
+        "input": {
+          "session_id": "a"
+        },
+        "env": {
+          "DEVIN_PROJECT_DIR": ""
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "host transcript key present",
+      "input": {
+        "kind": "host",
+        "input": {
+          "transcript_path": null
+        },
+        "env": {
+          "DEVIN_PROJECT_DIR": "/w"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "host array",
+      "input": {
+        "kind": "host",
+        "input": [
+          1
+        ],
+        "env": {
+          "DEVIN_PROJECT_DIR": "/w"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "host no env",
+      "input": {
+        "kind": "host",
+        "input": {},
+        "env": {}
+      },
+      "expected": false
+    },
+    {
+      "name": "owner devin acp",
+      "input": {
+        "kind": "owner",
+        "chain": [
+          {
+            "pid": 1,
+            "command": "bash -c x"
+          },
+          {
+            "pid": 2,
+            "command": "/Users/me/.local/bin/devin acp"
+          },
+          {
+            "pid": 3,
+            "command": "devin"
+          }
+        ]
+      },
+      "expected": 2
+    },
+    {
+      "name": "owner argument never counts",
+      "input": {
+        "kind": "owner",
+        "chain": [
+          {
+            "pid": 4,
+            "command": "vim /Users/me/.local/bin/devin"
+          }
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "owner devinx",
+      "input": {
+        "kind": "owner",
+        "chain": [
+          {
+            "pid": 5,
+            "command": "/x/devinx"
+          }
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "owner bare",
+      "input": {
+        "kind": "owner",
+        "chain": [
+          {
+            "pid": 6,
+            "command": null
+          },
+          {
+            "pid": 7,
+            "command": "devin -p hi"
+          }
+        ]
+      },
+      "expected": 7
+    },
+    {
+      "name": "installer live",
+      "input": {
+        "kind": "installer",
+        "text": "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"command\":\"'/Users/me/.nomo/plugin/scripts/run.sh' '/Users/me/.nomo/plugin/dist/devin-status.mjs'\"}]}]}}",
+        "exists": [
+          "/Users/me/.nomo/plugin/scripts/run.sh"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "name": "installer approve with exit",
+      "input": {
+        "kind": "installer",
+        "text": "{\"x\":\"'/Users/me/.nomo/plugin/scripts/run.sh' '/Users/me/.nomo/plugin/dist/devin-approve.mjs'; exit 0\"}",
+        "exists": [
+          "/Users/me/.nomo/plugin/scripts/run.sh"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "name": "installer dead checkout",
+      "input": {
+        "kind": "installer",
+        "text": "{\"x\":\"'/Users/me/.nomo/plugin/scripts/run.sh' '/Users/me/.nomo/plugin/dist/devin-status.mjs'\"}",
+        "exists": []
+      },
+      "expected": false
+    },
+    {
+      "name": "installer different roots",
+      "input": {
+        "kind": "installer",
+        "text": "{\"x\":\"'/a/scripts/run.sh' '/b/dist/devin-status.mjs'\"}",
+        "exists": [
+          "/a/scripts/run.sh"
+        ]
+      },
+      "expected": false
+    },
+    {
+      "name": "installer jsonc comment counts",
+      "input": {
+        "kind": "installer",
+        "text": "{ // \"'/Users/me/.nomo/plugin/scripts/run.sh' '/Users/me/.nomo/plugin/dist/devin-status.mjs'\"\n}",
+        "exists": [
+          "/Users/me/.nomo/plugin/scripts/run.sh"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "name": "installer escaped slash",
+      "input": {
+        "kind": "installer",
+        "text": "{\"x\":\"'\\/r\\/scripts\\/run.sh' '\\/r\\/dist\\/devin-status.mjs'\"}",
+        "exists": [
+          "/r/scripts/run.sh"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "name": "installer bad escape skipped",
+      "input": {
+        "kind": "installer",
+        "text": "{\"x\":\"\\q\", \"y\":\"'/r/scripts/run.sh' '/r/dist/devin-status.mjs'\"}",
+        "exists": [
+          "/r/scripts/run.sh"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "name": "installer other entry",
+      "input": {
+        "kind": "installer",
+        "text": "{\"x\":\"'/Users/me/.nomo/plugin/scripts/run.sh' '/Users/me/.nomo/plugin/dist/cc-status.mjs'\"}",
+        "exists": [
+          "/Users/me/.nomo/plugin/scripts/run.sh"
+        ]
+      },
+      "expected": false
+    },
+    {
+      "name": "installer trailing junk",
+      "input": {
+        "kind": "installer",
+        "text": "{\"x\":\"'/Users/me/.nomo/plugin/scripts/run.sh' '/Users/me/.nomo/plugin/dist/devin-status.mjs' x\"}",
+        "exists": [
+          "/Users/me/.nomo/plugin/scripts/run.sh"
+        ]
+      },
+      "expected": false
+    },
+    {
+      "name": "installer unicode escape",
+      "input": {
+        "kind": "installer",
+        "text": "{\"x\":\"'\\u002fr/scripts/run.sh' '/r/dist/devin-status.mjs'\"}",
+        "exists": [
+          "/r/scripts/run.sh"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "name": "lock installed",
+      "input": {
+        "kind": "lock",
+        "text": "{\"resolved\":[{\"name\":\"x\"},{\"name\":\"nomo\"}]}"
+      },
+      "expected": true
+    },
+    {
+      "name": "lock not",
+      "input": {
+        "kind": "lock",
+        "text": "{\"resolved\":[{\"name\":\"nomox\"}]}"
+      },
+      "expected": false
+    },
+    {
+      "name": "lock not array",
+      "input": {
+        "kind": "lock",
+        "text": "{\"resolved\":{\"name\":\"nomo\"}}"
+      },
+      "expected": false
+    },
+    {
+      "name": "lock garbage",
+      "input": {
+        "kind": "lock",
+        "text": "{"
+      },
+      "expected": false
+    },
+    {
+      "name": "lock null",
+      "input": {
+        "kind": "lock",
+        "text": "null"
+      },
+      "expected": false
+    },
+    {
+      "name": "plan prompt creates",
+      "input": {
+        "kind": "plan",
+        "event": "prompt",
+        "input": {
+          "prompt_id": "p1"
+        },
+        "record": null,
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "start",
+        "prio": 0,
+        "status": "working",
+        "turnStartedAt": 1795960992,
+        "promptId": "p1"
+      }
+    },
+    {
+      "name": "plan tool without a row",
+      "input": {
+        "kind": "plan",
+        "event": "tool",
+        "input": {},
+        "record": null,
+        "now": 1795960992221
+      },
+      "expected": null
+    },
+    {
+      "name": "plan prompt updates",
+      "input": {
+        "kind": "plan",
+        "event": "prompt",
+        "input": {
+          "prompt_id": "p2"
+        },
+        "record": {
+          "agent": "devin",
+          "op": "update",
+          "lastEvent": "working",
+          "turnId": "p1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working",
+        "turnStartedAt": 1795960992,
+        "promptId": "p2"
+      }
+    },
+    {
+      "name": "plan tool throttled",
+      "input": {
+        "kind": "plan",
+        "event": "tool",
+        "input": {
+          "prompt_id": "p1"
+        },
+        "record": {
+          "agent": "devin",
+          "op": "update",
+          "lastEvent": "working",
+          "turnId": "p1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960991221
+        },
+        "now": 1795960992221
+      },
+      "expected": null
+    },
+    {
+      "name": "plan tool keep-alive",
+      "input": {
+        "kind": "plan",
+        "event": "tool",
+        "input": {
+          "prompt_id": "zz"
+        },
+        "record": {
+          "agent": "devin",
+          "op": "update",
+          "lastEvent": "working",
+          "turnId": "p1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working",
+        "turnStartedAt": 1795960000,
+        "promptId": "p1"
+      }
+    },
+    {
+      "name": "plan tool clears attention at once",
+      "input": {
+        "kind": "plan",
+        "event": "tool",
+        "input": {},
+        "record": {
+          "agent": "devin",
+          "op": "update",
+          "lastEvent": "needsAttention",
+          "turnId": "p1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960992211
+        },
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working",
+        "turnStartedAt": 1795960000,
+        "promptId": "p1"
+      }
+    },
+    {
+      "name": "plan tool re-arms same prompt on done",
+      "input": {
+        "kind": "plan",
+        "event": "tool",
+        "input": {
+          "prompt_id": "p1"
+        },
+        "record": {
+          "agent": "devin",
+          "op": "done",
+          "lastEvent": "working",
+          "turnId": "p1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working",
+        "turnStartedAt": 1795960000,
+        "promptId": "p1"
+      }
+    },
+    {
+      "name": "plan tool on done, other prompt",
+      "input": {
+        "kind": "plan",
+        "event": "tool",
+        "input": {
+          "prompt_id": "p2"
+        },
+        "record": {
+          "agent": "devin",
+          "op": "done",
+          "lastEvent": "working",
+          "turnId": "p1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": null
+    },
+    {
+      "name": "plan tool on done, no prompt id",
+      "input": {
+        "kind": "plan",
+        "event": "tool",
+        "input": {},
+        "record": {
+          "agent": "devin",
+          "op": "update",
+          "lastEvent": "done",
+          "turnId": "p1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": null
+    },
+    {
+      "name": "plan ask needs attention",
+      "input": {
+        "kind": "plan",
+        "event": "ask",
+        "input": {},
+        "record": {
+          "agent": "devin",
+          "op": "update",
+          "lastEvent": "working",
+          "turnId": "p1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "update",
+        "prio": 1,
+        "status": "needsAttention",
+        "turnStartedAt": 1795960000,
+        "promptId": "p1"
+      }
+    },
+    {
+      "name": "plan permission on done refused",
+      "input": {
+        "kind": "plan",
+        "event": "permission",
+        "input": {
+          "prompt_id": "p9"
+        },
+        "record": {
+          "agent": "devin",
+          "op": "done",
+          "lastEvent": "working",
+          "turnId": "p1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": null
+    },
+    {
+      "name": "plan permission on done same prompt",
+      "input": {
+        "kind": "plan",
+        "event": "permission",
+        "input": {
+          "prompt_id": "p1"
+        },
+        "record": {
+          "agent": "devin",
+          "op": "done",
+          "lastEvent": "working",
+          "turnId": "p1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "update",
+        "prio": 1,
+        "status": "needsAttention",
+        "turnStartedAt": 1795960000,
+        "promptId": "p1"
+      }
+    },
+    {
+      "name": "plan stop",
+      "input": {
+        "kind": "plan",
+        "event": "stop",
+        "input": {},
+        "record": {
+          "agent": "devin",
+          "op": "update",
+          "lastEvent": "working",
+          "turnId": "p1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done",
+        "turnStartedAt": 1795960000,
+        "promptId": "p1"
+      }
+    },
+    {
+      "name": "plan second stop delivered",
+      "input": {
+        "kind": "plan",
+        "event": "stop",
+        "input": {},
+        "record": {
+          "agent": "devin",
+          "op": "done",
+          "lastEvent": "working",
+          "turnId": "p1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": null
+    },
+    {
+      "name": "plan second stop pending",
+      "input": {
+        "kind": "plan",
+        "event": "stop",
+        "input": {},
+        "record": {
+          "agent": "devin",
+          "op": "done",
+          "lastEvent": "working",
+          "turnId": "p1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221,
+          "donePending": true
+        },
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done",
+        "turnStartedAt": 1795960000,
+        "promptId": "p1"
+      }
+    },
+    {
+      "name": "plan end",
+      "input": {
+        "kind": "plan",
+        "event": "end",
+        "input": {},
+        "record": {
+          "agent": "devin",
+          "op": "update",
+          "lastEvent": "working",
+          "turnId": "p1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "end",
+        "prio": 0,
+        "status": "done",
+        "turnStartedAt": 1795960000,
+        "promptId": "p1"
+      }
+    },
+    {
+      "name": "plan no turnId",
+      "input": {
+        "kind": "plan",
+        "event": "stop",
+        "input": {},
+        "record": {
+          "agent": "devin",
+          "op": "update",
+          "lastEvent": "working",
+          "turnId": "",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done",
+        "turnStartedAt": 1795960000
+      }
+    }
+  ]
+}

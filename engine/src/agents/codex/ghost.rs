@@ -11,7 +11,7 @@ use serde_json::value::RawValue;
 
 use super::rollout;
 use crate::agents::TrackedSession;
-use crate::base::json::{KeyPresent, LenientStr, from_json_text, from_object_text};
+use crate::base::json::{Present, LenientStr, from_json_text, from_object_text};
 use crate::base::jsstr::{is_js_whitespace, js_trim};
 use crate::base::procs::Pid;
 
@@ -57,7 +57,7 @@ fn subagent_source(source: &RawValue) -> bool {
     #[derive(Deserialize)]
     struct Variant {
         #[serde(default)]
-        subagent: KeyPresent,
+        subagent: Present,
     }
     let text = source.get();
     let mut scratch = None;
