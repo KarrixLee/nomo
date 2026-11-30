@@ -298,26 +298,29 @@ pub struct QueuedReply<'a> {
     pub ts: i64,
 }
 
-/// A reply's receipt, the one letter in its `.agy-reply` file.
+/// A reply's receipt, the one letter in its `.agy-reply` file: q queued · w waking (Nomo is starting an
+/// `agy` to resume the conversation) · d delivered · r resumed (the resumed run reached its first step) ·
+/// c cancelled · x refused (or a resumed run died before its first step). Forward-only: q < w < d/r; c and
+/// x are final.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Receipt {
     Queued,
-    Working,
+    Waking,
     Delivered,
-    Refused,
+    Resumed,
     Cancelled,
-    Expired,
+    Refused,
 }
 
 impl Receipt {
     pub const fn letter(self) -> &'static str {
         match self {
             Receipt::Queued => "q",
-            Receipt::Working => "w",
+            Receipt::Waking => "w",
             Receipt::Delivered => "d",
-            Receipt::Refused => "r",
+            Receipt::Resumed => "r",
             Receipt::Cancelled => "c",
-            Receipt::Expired => "x",
+            Receipt::Refused => "x",
         }
     }
 
@@ -325,11 +328,11 @@ impl Receipt {
     pub fn parse(text: &str) -> Option<Receipt> {
         Some(match crate::base::jsstr::js_trim(text) {
             "q" => Receipt::Queued,
-            "w" => Receipt::Working,
+            "w" => Receipt::Waking,
             "d" => Receipt::Delivered,
-            "r" => Receipt::Refused,
+            "r" => Receipt::Resumed,
             "c" => Receipt::Cancelled,
-            "x" => Receipt::Expired,
+            "x" => Receipt::Refused,
             _ => return None,
         })
     }

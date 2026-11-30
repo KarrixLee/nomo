@@ -156,10 +156,13 @@ impl CursorEventKind {
         Some(match name {
             "sessionStart" => CursorEventKind::Start,
             "beforeSubmitPrompt" => CursorEventKind::Prompt,
-            "postToolUse" | "postToolUseFailure" | "afterShellExecution" | "afterFileEdit"
-            | "afterMCPExecution" | "afterAgentThought" | "afterAgentResponse" => {
-                CursorEventKind::Tool
-            }
+            "postToolUse"
+            | "postToolUseFailure"
+            | "afterShellExecution"
+            | "afterFileEdit"
+            | "afterMCPExecution"
+            | "afterAgentThought"
+            | "afterAgentResponse" => CursorEventKind::Tool,
             "stop" => CursorEventKind::Stop,
             "sessionEnd" => CursorEventKind::End,
             _ => return None,

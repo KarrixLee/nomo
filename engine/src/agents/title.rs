@@ -8,7 +8,9 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::base::jsstr::{collapse_js_whitespace, is_js_whitespace, js_trim, utf16_len, utf16_prefix};
+use crate::base::jsstr::{
+    collapse_js_whitespace, is_js_whitespace, js_trim, utf16_len, utf16_prefix,
+};
 
 /// Title length cap, in UTF-16 units: the historical 80, so the phone/island layout is unchanged. The
 /// ellipsis on a cut title can add one (81), which the layout already tolerates.

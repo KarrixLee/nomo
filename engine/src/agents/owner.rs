@@ -90,14 +90,38 @@ mod tests {
     #[test]
     fn app_main_binary() {
         const B: &str = "/Cursor.app/Contents/MacOS/Cursor";
-        assert!(is_app_main_binary("/Applications/Cursor.app/Contents/MacOS/Cursor", B));
-        assert!(is_app_main_binary("/Users/John Doe/Cursor.app/Contents/MacOS/Cursor --x", B));
-        assert!(is_app_main_binary("/A/Cursor.app/Contents/MacOS/Cursor\u{3000}", B));
-        assert!(!is_app_main_binary("/A/Cursor.app/Contents/MacOS/CursorX", B));
-        assert!(!is_app_main_binary("vim /Applications/Cursor.app/Contents/MacOS/Cursor", B));
-        assert!(!is_app_main_binary("/usr/bin/x /Applications/Cursor.app/Contents/MacOS/Cursor", B));
-        assert!(!is_app_main_binary("/a\n/Cursor.app/Contents/MacOS/Cursor", B));
-        assert!(!is_app_main_binary("/Cursor.app/Contents/MacOS/Cursor", B), "needs a dir before the bundle");
+        assert!(is_app_main_binary(
+            "/Applications/Cursor.app/Contents/MacOS/Cursor",
+            B
+        ));
+        assert!(is_app_main_binary(
+            "/Users/John Doe/Cursor.app/Contents/MacOS/Cursor --x",
+            B
+        ));
+        assert!(is_app_main_binary(
+            "/A/Cursor.app/Contents/MacOS/Cursor\u{3000}",
+            B
+        ));
+        assert!(!is_app_main_binary(
+            "/A/Cursor.app/Contents/MacOS/CursorX",
+            B
+        ));
+        assert!(!is_app_main_binary(
+            "vim /Applications/Cursor.app/Contents/MacOS/Cursor",
+            B
+        ));
+        assert!(!is_app_main_binary(
+            "/usr/bin/x /Applications/Cursor.app/Contents/MacOS/Cursor",
+            B
+        ));
+        assert!(!is_app_main_binary(
+            "/a\n/Cursor.app/Contents/MacOS/Cursor",
+            B
+        ));
+        assert!(
+            !is_app_main_binary("/Cursor.app/Contents/MacOS/Cursor", B),
+            "needs a dir before the bundle"
+        );
         assert!(is_app_main_binary(
             "/x/Cursor.app/Contents/MacOS/CursorY /x/Cursor.app/Contents/MacOS/Cursor",
             "/Contents/MacOS/CursorY"
