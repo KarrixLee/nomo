@@ -45,7 +45,7 @@ use super::wire::{
 /// `NOMO_TIME_SCALE`).
 pub const LAN_ANSWER_ECHO_DELAY_MS: f64 = 5_000.0;
 /// Budget for the echo POST (the watchdog's `POST_TIMEOUT_MS`).
-const ECHO_POST_TIMEOUT: Duration = Duration::from_millis(2000);
+const ECHO_POST_TIMEOUT: Duration = Duration::from_millis(15_000);
 
 /// Why a request got the opaque 400. The reason goes to the trace only, never the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,14 +174,6 @@ struct Read<'a> {
 
 #[derive(Serialize)]
 struct ResolveBody<'a> {
-    #[serde(rename = "requestId")]
-    request_id: &'a str,
-}
-
-#[derive(Serialize)]
-struct EchoFailed<'a> {
-    event: &'static str,
-    result: &'static str,
     #[serde(rename = "requestId")]
     request_id: &'a str,
 }
@@ -370,19 +362,12 @@ fn spawn_echo(ctx: &OpsContext, request_id: &str) {
     );
     // `RelayClient` is a handle on one shared connection pool; this clone is a reference-count bump.
     let relay = ctx.relay.clone();
-    let trace = ctx.trace.clone();
     let delay = ctx.echo_delay;
-    let request_id = request_id.to_owned();
     tokio::spawn(async move {
         tokio::time::sleep(delay).await;
-        // Only a POST that got no answer is traced: the status is not checked (a 404 is the normal case).
-        // If this echo ALSO fails, the worker's own ~30 s poll-liveness sweep expires the record.
-        if relay.send(&request).await.is_err() {
-            trace.write(&EchoFailed {
-                event: "lan",
-                result: "echo-failed",
-                request_id: &request_id,
-            });
-        }
+        // `resolveOnRelay` swallows every failure (fail open: the worker's own ~30 s poll-liveness sweep
+        // expires the record), so TypeScript's `echo-failed` catch is never reached and no line is written
+        // in production. Copied: the outcome is ignored, and nothing is traced (proposed D40 would trace it).
+        let _ = relay.send(&request).await;
     });
 }
