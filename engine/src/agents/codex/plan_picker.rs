@@ -60,6 +60,12 @@ pub struct PickerEvidence {
     pub plan: Option<String>,
 }
 
+/// Does this agent classify a client-side wait after a completed turn (`adapter.completedTurnWaitState`)?
+/// Codex only: its TUI Plan picker.
+pub fn has_completed_turn_wait(agent: &str) -> bool {
+    agent == "codex"
+}
+
 /// `codexProposedPlanMarkdown`: the inner markdown of an exact `<proposed_plan>…</proposed_plan>`
 /// message (trimmed outside and inside the wrapper).
 pub fn proposed_plan_markdown(text: &str) -> Option<&str> {
