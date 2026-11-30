@@ -47,6 +47,7 @@ pub struct Record {
 const REDACTED_IN_DEBUG: &[&str] = &[
     "planFull",
     "permissionDetailFull",
+    "permissionQuestionsFull",
     "blob",
     "title",
     "origin",
@@ -497,25 +498,78 @@ pub fn mark_update_pending_at(
     })
 }
 
-/// `stampPermissionDetailFullAt`: tee the unabridged permission detail onto an existing record (`None`
-/// removes a copy an earlier prompt left); no record or no change, no write.
+/// The three record keys one hold's unabridged copies own (`permissionFullPatch`): `None` removes a key,
+/// which is how a hold with nothing cut clears an earlier hold's copies; the request id rides only beside
+/// a copy (NOM-239).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PermissionFull<'a> {
+    pub detail: Option<&'a str>,
+    pub questions: Option<&'a str>,
+    pub request_id: Option<&'a str>,
+}
+
+impl<'a> PermissionFull<'a> {
+    pub fn new(
+        detail: Option<&'a str>,
+        questions: Option<&'a str>,
+        request_id: Option<&'a str>,
+    ) -> Self {
+        let any = detail.is_some() || questions.is_some();
+        Self {
+            detail,
+            questions,
+            request_id: request_id.filter(|_| any),
+        }
+    }
+
+    fn fields(&self) -> [(&'static str, Option<&'a str>); 3] {
+        [
+            ("permissionDetailFull", self.detail),
+            ("permissionQuestionsFull", self.questions),
+            ("permissionFullRequestId", self.request_id),
+        ]
+    }
+}
+
+impl Record {
+    /// `record[key] === value` with `undefined` for `None`: a key holding anything but that exact string
+    /// (a number, `null`) differs.
+    fn text_field_is(&self, key: &str, value: Option<&str>) -> bool {
+        match (self.obj.get(key), value) {
+            (None, None) => true,
+            (Some(serde_json::Value::String(s)), Some(v)) => s == v,
+            _ => false,
+        }
+    }
+
+    /// `permissionFullChanged`: would writing these copies change the record? (The hold's no-IO fast path.)
+    pub fn permission_full_changed(&self, full: &PermissionFull<'_>) -> bool {
+        full.fields()
+            .iter()
+            .any(|(key, value)| !self.text_field_is(key, *value))
+    }
+}
+
+/// `stampPermissionDetailFullAt`: tee the unabridged permission detail and question set onto an existing
+/// record (NOM-44 phase 4, NOM-239) so a phone on the same network can pull them; no record or no change,
+/// no write.
 ///
 /// # Errors
 ///
 /// The rewrite's I/O error. An absent or unreadable record is `Ok(false)`.
-pub fn stamp_permission_detail_full_at(
+pub fn stamp_permission_full_at(
     sessions_dir: &Path,
     session_id: &SessionId,
-    full: Option<&str>,
+    full: &PermissionFull<'_>,
 ) -> io::Result<bool> {
     patch_at(sessions_dir, session_id, |r| {
-        if r.permission_detail_full() == full {
+        if !r.permission_full_changed(full) {
             return false;
         }
-        r.patch(&[(
-            "permissionDetailFull",
-            full.map_or(FieldValue::Absent, FieldValue::Text),
-        )]);
+        let fields = full
+            .fields()
+            .map(|(key, value)| (key, value.map_or(FieldValue::Absent, FieldValue::Text)));
+        r.patch(&fields);
         true
     })
 }
@@ -682,7 +736,12 @@ mod tests {
             } else if name.contains("markUpdatePending") {
                 mark_update_pending_at(d, &sid("r"), args["blob"].as_str()).unwrap();
             } else if name.contains("stampPermissionDetailFull") {
-                stamp_permission_detail_full_at(d, &sid("r"), args["value"].as_str()).unwrap();
+                stamp_permission_full_at(
+                    d,
+                    &sid("r"),
+                    &PermissionFull::new(args["value"].as_str(), None, None),
+                )
+                .unwrap();
             } else if name.contains("settle") {
                 let fields: Vec<(String, serde_json::Value)> = args["patch"]
                     .as_object()
