@@ -30,7 +30,13 @@ const STDIN_ENTRIES: &[&str] = &[
 /// Entries this build really implements, one per line on `nomo --entries` (the M2 contract with the
 /// behaviour suite, plan section 6.2: a case runs under `NOMO_ENGINE=rust` only when every entry it uses is
 /// listed here). Add a name only when that entry passes its cases.
-const IMPLEMENTED: &[&str] = &["cc-status", "codex-status", "codex-notify"];
+const IMPLEMENTED: &[&str] = &[
+    "cc-status",
+    "codex-status",
+    "codex-notify",
+    "cc-permission",
+    "codex-permission",
+];
 
 pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
     install_panic_hook(entry.unwrap_or(""));
