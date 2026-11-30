@@ -27,7 +27,9 @@ bun tools/spec-run.ts --stress 3  # 3 full copies at once: the race detector
   the median.
 - `bun tools/spec-run.ts --stress 3` runs three full copies at once. A case that passes alone but fails
   here assumes timing or shares something (a fixed port or `/tmp` name, a file under the real `$HOME`);
-  fix the case, never the stress run. Run it after touching the harness or adding many cases.
+  fix the case, never the stress run. Run it after touching the harness or adding many cases. One known
+  exception: a case that expects a port to be reused across a helper restart (BS-TR-43, `lan.json`'s port)
+  can lose that port to another copy in between; that collision is the stress run's, not the engine's.
 
 ## Rules for case builders
 
