@@ -184,6 +184,10 @@ pub async fn sweep_unpaired(env: &HelperEnv, state: &mut HelperState) -> SweepRe
 }
 
 /// The paired sweep, every net in the fixed order.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass in TypeScript's order, top to bottom, so the order can be checked against the source"
+)]
 pub async fn sweep_paired(cx: &mut Cycle<'_>) -> SweepResult {
     let dir = cx.env.paths.sessions_dir();
     let Some(names) = list_names(&dir) else {
