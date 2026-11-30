@@ -1,7 +1,18 @@
-//! Phone → Antigravity REPLIES, the hook side (`core/antigravity-inbox.ts`): taking the queued messages of
-//! a conversation for a `PreInvocation`'s `injectSteps`, the Stop's continue-nudge guard, the receipts the
-//! phone reads back, and the 24 h prune. The helper's side (queueing, cancelling, resuming an idle `agy`)
-//! arrives with the helper; the file formats and the receipt letters live in `session::marker`.
+//! Phone → Antigravity / OpenCode REPLIES (`core/antigravity-inbox.ts`). The hook side: taking the queued
+//! messages of a conversation for a `PreInvocation`'s `injectSteps`, the Stop's continue-nudge guard, the
+//! receipts the phone reads back, and the 24 h prune. The helper's side: routing an authenticated
+//! `send-message` / `cancel-message` (queue, resume an idle `agy` headless, or refuse), and the sweep's
+//! stranded-message resume. The file formats and the receipt letters live in `session::marker`.
+//!
+//! THE PATH: the phone seals a `send-message` command ({sessionId, mid, text}) and sends it on BOTH legs
+//! (LAN + the blind relay). The helper's drain authenticates it with every other command's gates and hands
+//! it to [`handle_reply_command`], which either
+//!   - QUEUES it (a turn is running, or an `agy` TUI is open and idle) as one file per message. The next
+//!     `PreInvocation` hook consumes every queued file and injects it as a real user message (verified agy
+//!     1.4.8); a message landing during the turn's last step is caught by the Stop hook's continue instead;
+//!   - RESUMES the conversation (an idle `agy` CLI conversation whose process is gone): a detached
+//!     `agy --conversation <id> --print=<text>` in the session's workspace. Its own hooks report the turn;
+//!   - REJECTS it (an idle Antigravity desktop-app conversation: nothing on this Mac can pick it up).
 //!
 //! RACE-SAFETY: every message is its own file, so writers never read-modify-write a shared queue. Taking
 //! and cancelling both start with an atomic rename of the message file: exactly one of them wins.
@@ -12,15 +23,21 @@
 
 use std::path::Path;
 
+use std::path::PathBuf;
+
 use crate::base::clock::UnixMillis;
 use crate::base::fsx;
-use crate::base::json::{LenientNumber, LenientStr, from_object_text};
-use crate::base::jsstr::js_to_number;
+use crate::base::json::{JsonObject, LenientNumber, LenientStr, from_object_text, set_key};
+use crate::base::jsstr::{js_exact_integer, js_to_number, js_trim};
+use crate::base::procs::Pid;
 use crate::session::ConversationId;
 use crate::session::marker::{
-    AGY_INBOX_SUFFIX, AGY_NUDGE_SUFFIX, AGY_RECEIPT_SUFFIX, AGY_RESUME_SUFFIX, MessageId, Receipt,
-    read_receipt, reply_text, write_receipt,
+    AGY_INBOX_SUFFIX, AGY_NUDGE_SUFFIX, AGY_RECEIPT_SUFFIX, AGY_RESUME_SUFFIX, MessageId,
+    QueuedReply, Receipt, enqueue_reply, read_receipt, reply_text, write_receipt, write_resume,
 };
+use crate::session::record::Record;
+
+use super::hook::Surface;
 
 /// Receipts kept per conversation (and carried in its blob).
 pub const RECEIPTS_MAX: usize = 16;
@@ -278,10 +295,431 @@ pub fn real_now_ms() -> f64 {
         .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
 }
 
+/// The receipts as the blob's append-last `replies` object (`{mid: letter}`), each mid placed as a
+/// JavaScript object places it (an all-digit mid is an array index).
+pub fn replies_object(receipts: &[(MessageId, Receipt)]) -> JsonObject {
+    let mut map = JsonObject::new();
+    for (mid, r) in receipts {
+        set_key(&mut map, mid.as_str(), r.letter().into());
+    }
+    map
+}
+
+// ---- the helper's side --------------------------------------------------------------------------------
+
+/// Do this agent's sessions take phone replies (`agent === "antigravity" || agent === "opencode"`)?
+/// Antigravity's hooks or OpenCode 2.x's resident plugin take the queue ([`reply_route`]).
+pub fn replies_supported(agent: &str) -> bool {
+    matches!(agent, "antigravity" | "opencode")
+}
+
+/// Withdraw a message that has not been delivered yet (`cancelReply`). True = cancelled (it will never
+/// reach the agent); false = already taken (its receipt says what happened).
+pub fn cancel_reply(dir: &Path, conv: &ConversationId, mid: &MessageId) -> bool {
+    let path = reply_file(dir, conv, mid, AGY_INBOX_SUFFIX);
+    let mut claimed = path.clone().into_os_string();
+    claimed.push(format!(".{}.cancel", std::process::id()));
+    let claimed = PathBuf::from(claimed);
+    if std::fs::rename(&path, &claimed).is_err() {
+        return false;
+    }
+    fsx::remove_if_present(&claimed);
+    // A failed write leaves the phone re-sending its cancel, which then reads "too late".
+    drop(write_receipt(dir, conv, mid, Receipt::Cancelled));
+    true
+}
+
+fn resume_file(dir: &Path, conv: &ConversationId) -> PathBuf {
+    dir.join(format!("{}{AGY_RESUME_SUFFIX}", conv.as_str()))
+}
+
+/// `<conv>.agy-resume` holds `<pid>`: the agy Nomo resumed the conversation in, so a second message queues
+/// behind it instead of starting a second agy on the same conversation, across helper restarts too (the
+/// record's own pid only moves at the resumed run's first hook). `Number(text) > 1`, else none.
+fn read_resume(dir: &Path, conv: &ConversationId) -> Option<f64> {
+    let text = fsx::read_limited(&resume_file(dir, conv), 64).ok()?;
+    let pid = js_to_number(js_trim(&text));
+    (pid > 1.0).then_some(pid)
+}
+
+/// `pidAlive(n)` for a JavaScript number: a fractional or out-of-range pid is no live process.
+fn alive_js(pid: f64, alive: &dyn Fn(Pid) -> bool) -> bool {
+    Pid::from_f64(pid).is_some_and(alive)
+}
+
+/// Move every `from` receipt of `conv` to `to`; the mids moved.
+fn move_receipts(dir: &Path, conv: &ConversationId, from: Receipt, to: Receipt) -> Vec<MessageId> {
+    mids_of(dir, conv, AGY_RECEIPT_SUFFIX)
+        .into_iter()
+        .filter(|mid| read_receipt(dir, conv, mid) == Some(from))
+        .inspect(|mid| drop(write_receipt(dir, conv, mid, to)))
+        .collect()
+}
+
+/// What a `send-message` for a session in this state does (`replyRoute`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Route {
+    /// The next `PreInvocation` / Stop (or OpenCode's resident plugin) delivers it.
+    Queue,
+    /// Start a headless `agy` on the conversation.
+    Resume,
+    /// Nothing on this Mac can deliver it.
+    Reject,
+}
+
+/// `record.cwd ?? record.origin?.cwd`, when it is a string.
+fn workspace(record: &Record) -> Option<&str> {
+    match record.field("cwd") {
+        Some(v) if !v.is_null() => v.as_str(),
+        _ => record
+            .origin()
+            .and_then(|o| o.get("cwd"))
+            .and_then(serde_json::Value::as_str),
+    }
+}
+
+/// `typeof record.pid === "number" && record.pid > 1 && alive(record.pid)`.
+fn record_pid_alive(record: &Record, alive: &dyn Fn(Pid) -> bool) -> bool {
+    record
+        .number_field("pid")
+        .is_some_and(|p| p > 1.0 && alive_js(p, alive))
+}
+
+/// `replyRoute(record, resumeAlive, alive)`:
+///   a turn is running                            → queue (next `PreInvocation` / Stop delivers it)
+///   a resume Nomo started is still running       → queue (its next step takes it)
+///   idle desktop-app conversation                → reject (only the Mac can continue it)
+///   idle, its process still alive (open agy TUI) → queue (never a second agy on one conversation)
+///   idle `agy` CLI conversation, process gone    → resume headless
+///   anything else (unknown surface, no cwd)      → reject
+pub fn reply_route(record: &Record, resume_alive: bool, alive: &dyn Fn(Pid) -> bool) -> Route {
+    // OpenCode 2.x (2.5.3): the resident plugin inside the OpenCode server takes the queue (src/opencode/
+    // remote.ts): busy or idle, `session.prompt` admits it. The record's pid IS that server: gone →
+    // nothing on this Mac can deliver it.
+    if record.agent_literal() == Some("opencode") {
+        return if record_pid_alive(record, alive) {
+            Route::Queue
+        } else {
+            Route::Reject
+        };
+    }
+    let done = record.text_field("op") == Some("done") || record.last_event() == Some("done");
+    if !done || resume_alive {
+        return Route::Queue;
+    }
+    let surface = Surface::of(record.transcript());
+    if surface == Some(Surface::App) {
+        return Route::Reject;
+    }
+    if record_pid_alive(record, alive) {
+        return Route::Queue;
+    }
+    if surface == Some(Surface::Cli) && workspace(record).is_some_and(|c| c.starts_with('/')) {
+        Route::Resume
+    } else {
+        Route::Reject
+    }
+}
+
+/// The `agy` to resume with (`agyBinary`): `NOMO_AGY_BIN` (tests), else the first `agy` on an ABSOLUTE
+/// `PATH` entry (a relative or empty one would resolve against whatever directory the helper runs in),
+/// else `~/.local/bin/agy` (where its installer puts it).
+pub fn agy_binary(env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
+    if let Some(bin) = env("NOMO_AGY_BIN").filter(|b| !b.is_empty()) {
+        return PathBuf::from(bin);
+    }
+    let path = env("PATH").unwrap_or_default();
+    for dir in path.split(':') {
+        let candidate = Path::new(dir).join("agy");
+        if Path::new(dir).is_absolute() && candidate.exists() {
+            return candidate;
+        }
+    }
+    Path::new(&env("HOME").unwrap_or_default()).join(".local/bin/agy")
+}
+
+/// Resume a conversation headless, detached from the helper (`spawnAgyResume`). `--print=` (not
+/// `-p <text>`) so a message that starts with "-" can never read as a flag. The child's pid, or `None`
+/// when it cannot be started (no binary, no workspace).
+///
+/// Detached as Node's `detached: true`: its own process group, stdio closed, the environment inherited.
+/// The child is REAPED on a thread of its own: Node's loop reaps its children, and an unreaped exited agy
+/// would stay a zombie that reads alive to `kill(pid, 0)`, so its `.agy-resume` would hold every later
+/// message in the queue and a died-before-first-step resume would never be refused. Holds nothing shared.
+pub fn spawn_agy_resume(conv: &ConversationId, cwd: &str, text: &str) -> Option<Pid> {
+    use std::os::unix::process::CommandExt;
+    let mut child = std::process::Command::new(agy_binary(&crate::base::paths::process_env))
+        .arg("--conversation")
+        .arg(conv.as_str())
+        .arg(format!("--print={text}"))
+        .current_dir(cwd)
+        .process_group(0)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let pid = Pid(child.id());
+    // ponytail: one short-lived thread per resume (a user tapping Reply on an idle conversation); a
+    // shared reaper only if resumes ever come in bulk.
+    let reaper = std::thread::Builder::new()
+        .name("agy-reaper".to_owned())
+        .spawn(move || drop(child.wait()));
+    // No thread, no reaper: the zombie lingers until the helper exits, which only delays the queue.
+    drop(reaper);
+    Some(pid)
+}
+
+/// The two effects a resume has outside the files: is a pid alive, and start an `agy`. Tests replace them.
+#[derive(Clone, Copy)]
+pub struct ReplyDeps<'a> {
+    pub alive: &'a dyn Fn(Pid) -> bool,
+    pub resume: &'a dyn Fn(&ConversationId, &str, &str) -> Option<Pid>,
+}
+
+impl std::fmt::Debug for ReplyDeps<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ReplyDeps")
+    }
+}
+
+impl ReplyDeps<'static> {
+    /// The real process table and the real spawn.
+    pub fn real() -> Self {
+        ReplyDeps {
+            alive: &crate::base::procs::alive,
+            resume: &spawn_agy_resume,
+        }
+    }
+}
+
+/// A queued message in the helper's hands: its file form plus the parsed mid.
+struct Pending {
+    mid: MessageId,
+    text: String,
+    ts: i64,
+}
+
+fn requeue(dir: &Path, conv: &ConversationId, p: &Pending) {
+    let reply = QueuedReply {
+        mid: p.mid.as_str(),
+        text: &p.text,
+        ts: p.ts,
+    };
+    // A failed write leaves the message's receipt `w` or `q`: the phone keeps re-sending it.
+    drop(enqueue_reply(dir, conv, &p.mid, &reply));
+}
+
+/// `resumeWithQueued`: resume an idle `agy` CLI conversation with every message still queued for it, plus
+/// `extra` (a new one). Receipts go `w` BEFORE the spawn (so the run's first `PreInvocation`, which
+/// confirms them `r`, always finds them however fast it gets there; the resume file can land after that
+/// hook). If agy cannot be started, everything is (re)queued for the next turn at the Mac. True = an agy
+/// was started.
+///
+/// TypeScript also keeps `resumingNow`, a per-process set of conversations being resumed, against two
+/// interleaved async resumes; this body is synchronous on the helper's one thread, so two can never
+/// interleave and the set has nothing to guard.
+fn resume_with_queued(
+    dir: &Path,
+    conv: &ConversationId,
+    record: &Record,
+    extra: Option<Pending>,
+    deps: ReplyDeps<'_>,
+) -> bool {
+    let mut all: Vec<Pending> = take_replies(dir, conv)
+        .into_iter()
+        .map(|r| Pending {
+            mid: r.mid,
+            text: r.text,
+            // ponytail: a message file's `ts` is the helper's own integer clock; a hand-edited fractional
+            // one is re-queued as 0 (ordering only).
+            ts: js_exact_integer(r.ts).unwrap_or(0),
+        })
+        .collect();
+    all.extend(extra);
+    if all.is_empty() {
+        return false;
+    }
+    for p in &all {
+        drop(write_receipt(dir, conv, &p.mid, Receipt::Waking));
+    }
+    let text = all
+        .iter()
+        .map(|p| p.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let started = workspace(record).and_then(|cwd| (deps.resume)(conv, cwd, &text));
+    if let Some(pid) = started {
+        drop(write_resume(dir, conv, pid));
+        return true;
+    }
+    // ponytail: w→q breaks forward-only if a publish caught the `w` in this instant (agy not even
+    // startable); the phone then shows "Waking" until the Mac delivers it (d). Gate the spawn on the binary
+    // existing before writing `w` if that ever matters.
+    for p in &all {
+        requeue(dir, conv, p);
+    }
+    false
+}
+
+/// What the sweep's stranded-reply net did (`sweepStrandedReplies`).
+#[derive(Debug, Default, PartialEq)]
+pub struct Stranded {
+    /// The `w` messages of a resume whose agy died before its first step, now refused (`x`).
+    pub refused: Vec<MessageId>,
+    /// A new agy was started for messages left in the queue.
+    pub resumed: bool,
+}
+
+/// The helper's net for a stranded message (queued while the owner agy, or Nomo's resume, was alive, or
+/// landing between the Stop hook's last look and the row going done): an idle `agy` CLI row whose process
+/// and resume are both gone, with a non-empty inbox, is resumed exactly as a fresh reply would be. First, a
+/// resume whose agy died before its first step has its messages refused (`x`).
+pub fn sweep_stranded_replies(
+    dir: &Path,
+    conv: &ConversationId,
+    record: &Record,
+    deps: ReplyDeps<'_>,
+) -> Stranded {
+    let mut out = Stranded::default();
+    if record.agent_literal() != Some("antigravity") {
+        return out;
+    }
+    let resume = read_resume(dir, conv);
+    if let Some(pid) = resume
+        && !alive_js(pid, deps.alive)
+    {
+        out.refused = move_receipts(dir, conv, Receipt::Waking, Receipt::Refused);
+        fsx::remove_if_present(&resume_file(dir, conv));
+    }
+    let resume_alive = resume.is_some_and(|pid| alive_js(pid, deps.alive));
+    if reply_route(record, resume_alive, deps.alive) != Route::Resume
+        || !has_queued_replies(dir, conv)
+    {
+        return out;
+    }
+    out.resumed = resume_with_queued(dir, conv, record, None, deps);
+    out
+}
+
+/// `send-message` or `cancel-message`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplyKind {
+    Send,
+    Cancel,
+}
+
+/// `ReplyCommandResult`: the trace vocabulary of a reply command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplyResult {
+    Queued,
+    Resumed,
+    Rejected,
+    Duplicate,
+    Cancelled,
+    TooLate,
+    Malformed,
+}
+
+impl ReplyResult {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ReplyResult::Queued => "reply-queued",
+            ReplyResult::Resumed => "reply-resumed",
+            ReplyResult::Rejected => "reply-rejected",
+            ReplyResult::Duplicate => "reply-duplicate",
+            ReplyResult::Cancelled => "reply-cancelled",
+            ReplyResult::TooLate => "reply-too-late",
+            ReplyResult::Malformed => "malformed",
+        }
+    }
+}
+
+/// `replyMessageId(v)`: the phone's message id when the sealed `mid` is a well-formed string.
+pub fn reply_message_id(v: Option<&serde_json::Value>) -> Option<MessageId> {
+    v.and_then(serde_json::Value::as_str)
+        .and_then(MessageId::parse)
+}
+
+/// The sealed `mid` and `text` of a reply command, as the phone wrote them (any JSON value, or absent).
+#[derive(Debug, Clone, Copy)]
+pub struct ReplyFields<'a> {
+    pub mid: Option<&'a serde_json::Value>,
+    pub text: Option<&'a serde_json::Value>,
+}
+
+/// `handleReplyCommand`: execute an authenticated send-message / cancel-message for an Antigravity or
+/// OpenCode session.
+pub fn handle_reply_command(
+    kind: ReplyKind,
+    dir: &Path,
+    conv: &ConversationId,
+    record: &Record,
+    fields: ReplyFields<'_>,
+    now: UnixMillis,
+    deps: ReplyDeps<'_>,
+) -> ReplyResult {
+    let Some(mid) = reply_message_id(fields.mid) else {
+        return ReplyResult::Malformed;
+    };
+    if kind == ReplyKind::Cancel {
+        return if cancel_reply(dir, conv, &mid) {
+            ReplyResult::Cancelled
+        } else {
+            ReplyResult::TooLate
+        };
+    }
+    let Some(text) = fields
+        .text
+        .and_then(serde_json::Value::as_str)
+        .and_then(reply_text)
+    else {
+        return ReplyResult::Malformed;
+    };
+    if read_receipt(dir, conv, &mid).is_some() {
+        return ReplyResult::Duplicate; // a re-send: already handled
+    }
+    let resume_alive = read_resume(dir, conv).is_some_and(|pid| alive_js(pid, deps.alive));
+    let pending = Pending {
+        mid,
+        text: text.to_owned(),
+        ts: now.0,
+    };
+    match reply_route(record, resume_alive, deps.alive) {
+        Route::Reject => {
+            drop(write_receipt(dir, conv, &pending.mid, Receipt::Refused));
+            ReplyResult::Rejected
+        }
+        // Anything still queued from before (an agy that quit before its next step) goes along, in order;
+        // if agy cannot be started, everything stays queued (the next turn at the Mac takes it).
+        Route::Resume => {
+            if resume_with_queued(dir, conv, record, Some(pending), deps) {
+                ReplyResult::Resumed
+            } else {
+                ReplyResult::Queued
+            }
+        }
+        Route::Queue => {
+            let reply = QueuedReply {
+                mid: pending.mid.as_str(),
+                text: &pending.text,
+                ts: pending.ts,
+            };
+            // TypeScript's `enqueueReply` throws on a failed message write and the handler reads that
+            // as malformed (no receipt publish).
+            match enqueue_reply(dir, conv, &pending.mid, &reply) {
+                Ok(()) => ReplyResult::Queued,
+                Err(_) => ReplyResult::Malformed,
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::session::marker::{QueuedReply, enqueue_reply, write_nudge};
+    use serde_json::json;
 
     fn conv() -> ConversationId {
         ConversationId::parse("c0ffee").unwrap()
@@ -372,5 +810,241 @@ mod tests {
         assert!(!d.join("x.mid_aaaaaa.agy-inbox.42.take").exists());
         assert!(d.join("keep.json").exists());
         assert!(is_stale_claim("a.b.agy-inbox.1.cancel") && !is_stale_claim("a.agy-inbox.x.take"));
+    }
+
+    fn record(json: &serde_json::Value) -> Record {
+        Record::parse(&json.to_string()).unwrap()
+    }
+
+    const CLI: &str = "/u/.gemini/antigravity-cli/brain/c0ffee/t.jsonl";
+    const APP: &str = "/u/.gemini/antigravity/brain/c0ffee/t.jsonl";
+
+    #[test]
+    fn route_table() {
+        let live = |p: Pid| p.0 == 42;
+        let r = |j: serde_json::Value, resume_alive: bool| {
+            reply_route(&record(&j), resume_alive, &live)
+        };
+        assert_eq!(r(json!({"lastEvent": "working"}), false), Route::Queue);
+        let idle = |extra: serde_json::Value| {
+            let mut j = json!({"op": "done", "lastEvent": "done", "pid": 7});
+            for (k, v) in extra.as_object().unwrap() {
+                j[k] = v.clone();
+            }
+            j
+        };
+        assert_eq!(
+            r(idle(json!({"transcript": CLI, "cwd": "/w"})), true),
+            Route::Queue
+        );
+        assert_eq!(
+            r(
+                idle(json!({"transcript": APP, "cwd": "/w", "pid": 42})),
+                false
+            ),
+            Route::Reject
+        );
+        assert_eq!(
+            r(
+                idle(json!({"transcript": CLI, "cwd": "/w", "pid": 42})),
+                false
+            ),
+            Route::Queue
+        );
+        assert_eq!(
+            r(idle(json!({"transcript": CLI, "cwd": "/w"})), false),
+            Route::Resume
+        );
+        assert_eq!(
+            r(
+                idle(json!({"transcript": CLI, "origin": {"cwd": "/o"}})),
+                false
+            ),
+            Route::Resume
+        );
+        assert_eq!(
+            r(
+                idle(json!({"transcript": CLI, "cwd": 5, "origin": {"cwd": "/o"}})),
+                false
+            ),
+            Route::Reject
+        );
+        assert_eq!(
+            r(idle(json!({"transcript": CLI, "cwd": "rel"})), false),
+            Route::Reject
+        );
+        assert_eq!(r(idle(json!({"cwd": "/w"})), false), Route::Reject);
+        assert_eq!(
+            r(json!({"agent": "opencode", "pid": 42, "op": "done"}), false),
+            Route::Queue
+        );
+        assert_eq!(
+            r(
+                json!({"agent": "opencode", "pid": 7, "lastEvent": "working"}),
+                true
+            ),
+            Route::Reject
+        );
+    }
+
+    #[test]
+    fn agy_binary_prefers_the_seam_then_an_absolute_path_entry() {
+        let dir = crate::base::fsx::testdir::TestDir::new("agybin");
+        let abs = dir.path().join("abs");
+        std::fs::create_dir_all(&abs).unwrap();
+        std::fs::write(abs.join("agy"), "").unwrap();
+        let path = format!("rel:{}:/nope", abs.display());
+        let env = |seam: Option<&'static str>, path: String| {
+            move |k: &str| match k {
+                "NOMO_AGY_BIN" => seam.map(str::to_owned),
+                "PATH" => Some(path.clone()),
+                "HOME" => Some("/h".to_owned()),
+                _ => None,
+            }
+        };
+        assert_eq!(
+            agy_binary(&env(Some("/x/agy"), path.clone())),
+            PathBuf::from("/x/agy")
+        );
+        assert_eq!(agy_binary(&env(Some(""), path)), abs.join("agy"));
+        assert_eq!(
+            agy_binary(&env(None, "rel:/nope".to_owned())),
+            PathBuf::from("/h/.local/bin/agy")
+        );
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one conversation's replies end to end, step by step"
+    )]
+    fn replies_queue_resume_and_requeue() {
+        let dir = crate::base::fsx::testdir::TestDir::new("agyreply");
+        let d = dir.path();
+        let c = conv();
+        let started = std::cell::RefCell::new(Vec::new());
+        let spawn_ok = |_: &ConversationId, cwd: &str, text: &str| {
+            started.borrow_mut().push((cwd.to_owned(), text.to_owned()));
+            Some(Pid(4242))
+        };
+        let dead = |_: Pid| false;
+        let deps = ReplyDeps {
+            alive: &dead,
+            resume: &spawn_ok,
+        };
+        let fields =
+            |mid: &serde_json::Value, text: &serde_json::Value| (mid.clone(), text.clone());
+        let send =
+            |rec: &Record, f: (serde_json::Value, serde_json::Value), deps: ReplyDeps<'_>| {
+                handle_reply_command(
+                    ReplyKind::Send,
+                    d,
+                    &c,
+                    rec,
+                    ReplyFields {
+                        mid: Some(&f.0),
+                        text: Some(&f.1),
+                    },
+                    UnixMillis(1000),
+                    deps,
+                )
+            };
+        let working = record(&json!({"agent": "antigravity", "lastEvent": "working"}));
+        assert_eq!(
+            send(
+                &working,
+                fields(&json!("mid-aaaaaaaa"), &json!("one")),
+                deps
+            ),
+            ReplyResult::Queued
+        );
+        assert_eq!(
+            send(
+                &working,
+                fields(&json!("mid-aaaaaaaa"), &json!("again")),
+                deps
+            ),
+            ReplyResult::Duplicate
+        );
+        assert_eq!(
+            send(&working, fields(&json!(5), &json!("x")), deps),
+            ReplyResult::Malformed
+        );
+        assert_eq!(
+            send(
+                &working,
+                fields(&json!("mid-cccccccc"), &json!("a\tb")),
+                deps
+            ),
+            ReplyResult::Malformed
+        );
+
+        // An idle CLI conversation: the left-over message rides along with the new one, in order.
+        let idle = record(
+            &json!({"agent": "antigravity", "op": "done", "pid": 7, "cwd": "/w", "transcript": CLI}),
+        );
+        assert_eq!(
+            send(&idle, fields(&json!("mid-bbbbbbbb"), &json!("two")), deps),
+            ReplyResult::Resumed
+        );
+        assert_eq!(
+            started.borrow().as_slice(),
+            [("/w".to_owned(), "one\n\ntwo".to_owned())]
+        );
+        let receipt = |m: &str| read_receipt(d, &c, &MessageId::parse(m).unwrap());
+        assert_eq!(
+            (receipt("mid-aaaaaaaa"), receipt("mid-bbbbbbbb")),
+            (Some(Receipt::Waking), Some(Receipt::Waking))
+        );
+        assert_eq!(
+            std::fs::read_to_string(d.join("c0ffee.agy-resume")).unwrap(),
+            "4242"
+        );
+        assert!(!has_queued_replies(d, &c));
+
+        // The resumed agy died before its first step: its `w` go `x`, the marker goes.
+        let out = sweep_stranded_replies(d, &c, &idle, deps);
+        assert_eq!(
+            out.refused
+                .iter()
+                .map(MessageId::as_str)
+                .collect::<Vec<_>>()
+                .len(),
+            2
+        );
+        assert!(!out.resumed);
+        assert_eq!(receipt("mid-aaaaaaaa"), Some(Receipt::Refused));
+        assert!(!d.join("c0ffee.agy-resume").exists());
+
+        // agy cannot be started: everything goes back to the queue as `q`.
+        let spawn_fail = |_: &ConversationId, _: &str, _: &str| None;
+        let failing = ReplyDeps {
+            alive: &dead,
+            resume: &spawn_fail,
+        };
+        assert_eq!(
+            send(
+                &idle,
+                fields(&json!("mid-dddddddd"), &json!("three")),
+                failing
+            ),
+            ReplyResult::Queued
+        );
+        assert_eq!(receipt("mid-dddddddd"), Some(Receipt::Queued));
+        assert!(has_queued_replies(d, &c));
+
+        // The sweep resumes the stranded message once; a cancel of a taken message is too late.
+        let out = sweep_stranded_replies(d, &c, &idle, deps);
+        assert!(out.resumed && out.refused.is_empty());
+        assert_eq!(started.borrow().last().unwrap().1, "three");
+        let mid = MessageId::parse("mid-dddddddd").unwrap();
+        assert!(!cancel_reply(d, &c, &mid));
+        let app =
+            record(&json!({"agent": "antigravity", "op": "done", "cwd": "/w", "transcript": APP}));
+        assert_eq!(
+            send(&app, fields(&json!("mid-eeeeeeee"), &json!("x")), deps),
+            ReplyResult::Rejected
+        );
+        assert_eq!(receipt("mid-eeeeeeee"), Some(Receipt::Refused));
     }
 }

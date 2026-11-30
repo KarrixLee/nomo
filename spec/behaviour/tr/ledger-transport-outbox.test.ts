@@ -51,11 +51,11 @@ spec("BS-TR-131", "one hook process writing two frames (a /clear retire end and 
   expect(frames.map((f) => `${f.sessionId}:${f.op}`).sort()).toEqual(["new:start", "old:end"]);
 });
 
-spec("BS-TR-132", "after the frame write, a pidfile naming a dead pid or a live non-helper gets a helper spawned; another live helper does not", async (sb) => {
-  const spawns = join(sb.root, "tmp", "spawns.log");
-  const runtime = sb.write(join(sb.root, "marker", "runtime"), `#!/bin/sh\necho "$*" >> '${spawns}'\n`, { mode: 0o755 });
+spec("BS-TR-132", "after the frame write, a pidfile naming a dead pid or a live non-helper gets a helper spawned; another live helper does not", { entries: ["cc-status", "cc-watchdog"] }, async (sb) => {
   const gate = join(sb.root, "tmp", "gate");
-  const env = { NOMO_SKIP_WATCHDOG: undefined, NOMO_RUNTIME: runtime, NOMO_TEST_WRITE_GATE: gate };
+  // The replacement is a real helper, observed the same way for both engines (plan 6.3: no NOMO_RUNTIME
+  // stub; as BS-TR-10); its services are off.
+  const env = { ...quiet, NOMO_SKIP_WATCHDOG: undefined, NOMO_TEST_WRITE_GATE: gate };
   const confirmed = sb.liveProcess("bun /opt/nomo/dist/cc-watchdog.mjs");
   const successor = sb.liveProcess("bun /opt/nomo/dist/cc-watchdog.mjs");
   const stranger = sb.liveProcess("sleep 600"); // a recycled pid: alive, not a helper
@@ -65,26 +65,42 @@ spec("BS-TR-132", "after the frame write, a pidfile naming a dead pid or a live 
     ["a live process that is not a helper", stranger.pid, true],
     ["another live helper took over", successor.pid, false],
   ];
+  const frames = (sid: string) => hookPosts(sb).filter((r) => r.json?.sessionId === sid);
   for (const [i, [what, holder, spawned]] of variants.entries()) {
-    rmSync(spawns, { force: true });
+    const sid = `s${i}`;
     sb.write("watchdog.pid", `${confirmed.pid} ${PLUGIN_VERSION}`);
     const before = sb.ls("outbox");
     // The hook confirms the helper, then waits at the write gate (test seam) while the pidfile changes hands.
-    const hook = sb.start("cc-status", { stdin: toolUse(`s${i}`), env });
+    const hook = sb.start("cc-status", { stdin: toolUse(sid), env });
     await sb.waitFor(() => existsSync(gate), { what: `the hook at the write gate (${what})` });
     sb.write("watchdog.pid", `${holder} ${PLUGIN_VERSION}`);
     rmSync(gate);
     expect((await hook.done).exitCode, what).toBe(0);
-    expect(sb.ls("outbox").filter((n) => !before.includes(n)), what).toHaveLength(1); // queued, not uploaded
+    // Queued, not uploaded: a direct upload always notes its fallback reason first.
+    expect(sb.file("outbox-fallbacks").exists, what).toBe(false);
     if (spawned) {
-      await sb.waitFor(() => existsSync(spawns), { what: `the replacement spawn (${what})` });
-      expect(sb.file(spawns).text.trim(), what).toMatch(/cc-watchdog\.mjs$/);
+      // A real helper of this build claims the pidfile, alone, and its courier delivers the frame once.
+      const replacement = await sb.waitFor(() => {
+        const [p, version] = (sb.file("watchdog.pid").exists ? sb.file("watchdog.pid").text : "").trim().split(/\s+/);
+        const pid = Number(p);
+        return pid && sb.helperProcesses().some((h) => h.pid === pid) ? { pid, version } : null;
+      }, { what: `the replacement spawn (${what})` });
+      expect(replacement.version, what).toBe(PLUGIN_VERSION);
+      const args = sb.helperProcesses().find((h) => h.pid === replacement.pid)!.args;
+      expect(args.endsWith("/cc-watchdog.mjs") || args.endsWith(" cc-watchdog"), what).toBe(true);
+      expect(sb.helperProcesses().map((h) => h.pid), what).toEqual([replacement.pid]);
+      await sb.waitFor(() => frames(sid).length >= 1 || null, { what: `the replacement's courier delivering the frame (${what})` });
+      await Bun.sleep(200);
+      expect(frames(sid), what).toHaveLength(1);
+      process.kill(replacement.pid, "SIGKILL"); // the next variant starts with no real helper
+      await sb.waitFor(() => sb.helperProcesses().length === 0 || null, { what: "the replacement gone" });
     } else {
       await Bun.sleep(500);
-      expect(existsSync(spawns), what).toBe(false);
+      expect(sb.helperProcesses(), what).toEqual([]);
+      expect(sb.ls("outbox").filter((n) => !before.includes(n)), what).toHaveLength(1); // still queued
+      expect(frames(sid), what).toEqual([]);
     }
   }
-  expect(hookPosts(sb)).toEqual([]);
 });
 
 spec("BS-TR-133", "a frame merged away by a newer one of its session is never marked owed, even when the record still holds its blob", async (sb) => {

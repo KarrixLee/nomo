@@ -130,3 +130,10 @@ path = "fuzz_targets/activity_state.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "helper_commands"
+path = "fuzz_targets/helper_commands.rs"
+test = false
+doc = false
+bench = false

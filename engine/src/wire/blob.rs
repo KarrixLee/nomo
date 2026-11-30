@@ -178,6 +178,20 @@ pub fn build_blob(f: &BlobFields<'_>) -> Result<BlobPlaintext, JsonError> {
     fit_plan_and_dbg(obj, f.plan, f.dbg)
 }
 
+/// `appendFittedPlanAndDebug` on a base object a caller built itself, in its own key order (the helper's
+/// blobs rebuilt from a session record: their `agent` may be a literal this build does not know).
+///
+/// # Errors
+///
+/// Only if the object cannot be serialised.
+pub fn fit_object(
+    obj: JsonObject,
+    plan: Option<&str>,
+    dbg: Option<&str>,
+) -> Result<BlobPlaintext, JsonError> {
+    fit_plan_and_dbg(obj, plan, dbg)
+}
+
 /// The sealed-blob character count of `obj` as JSON text.
 fn sealed_chars(obj: &JsonObject) -> Result<usize, JsonError> {
     Ok(sealed_blob_chars(to_js_json(obj)?.len()))

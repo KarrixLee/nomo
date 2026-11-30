@@ -38,6 +38,13 @@ aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "a
 hkdf = { version = "=0.13.0", default-features = false }
 hmac = { version = "=0.13.0", default-features = false }
 sha2 = { version = "=0.11.2", default-features = false }
+# SHA-1 only for names, never for security (plan 3.4 lists it): the courier's session lock file is
+# `outbox-locks/<sha1(sessionId) hex, first 24>.lock`, a name a TypeScript courier must find during a
+# mixed-version hand-over (M6), and later the activity ids (M8). RustCrypto on the same `digest` 0.11,
+# `cpufeatures` and `cfg-if` sha2 already links: it adds this one crate.
+# Also the activity scanner's frozen dedupe ids (`h12` = base64(SHA-1)[0:12], on disk in
+# activity-days.json) and its payload hash (M8).
+sha1 = { version = "=0.11.0", default-features = false }
 pbkdf2 = { version = "=0.13.0", default-features = false, features = ["hmac"] }
 p256 = { version = "=0.14.0", default-features = false, features = ["ecdh", "pkcs8", "alloc"] }
 # OS randomness for IVs, pairing secrets and key generation, as `crypto.getRandomValues` today. The 0.2
@@ -70,6 +77,16 @@ tokio = { version = "1", default-features = false, features = ["rt", "time", "si
 # WHATWG URL parsing for one card field (M4): a WebFetch summary is `new URL(url).host`, which lowercases,
 # punycodes and drops a default port. Already in the tree under reqwest; named directly, it adds no crate.
 url = { version = "2", default-features = false, features = ["std"] }
+# The courier's watch on `outbox/` (plan 3.4, M6), what `fs.watch` does today: a hook's frame starts
+# uploading within tens of milliseconds instead of at the next 5 s sweep (hook-outbox-design.md 2.4;
+# the sweep's scan stays the safety net). A rustix watcher was the alternative: inotify is safe there,
+# but kqueue's `kevent` is `unsafe`, and the engine allows none outside base/procs/macos_argv.rs.
+# FEATURE CHOICE (measured, see the M6 courier report): FSEvents on macOS (`macos_fsevent`), the
+# backend Node's `fs.watch` uses for a folder: no file descriptor per frame file (the kqueue backend
+# opens every new file in the folder, a FIFO planted there included) and no events for our own reads.
+# Linux gets inotify (no feature: always on there). Adds notify, notify-types, walkdir/same-file, log is
+# already in the tree; on macOS objc2-core-foundation/-services (Apple's C API, bindings only).
+notify = { version = "=8.2.2", default-features = false, features = ["macos_fsevent"] }
 
 # Constants for opening state files safely (`O_NOFOLLOW`, `O_NONBLOCK`; base/fsx.rs) on every target, and on
 # macOS the one FFI call `sysctl(KERN_PROCARGS2)` in base/procs/macos_argv.rs: the engine's only `unsafe`
@@ -100,10 +117,6 @@ regex = { version = "1.13.2", default-features = false, features = ["std"] }
 # User-written Antigravity `regex:` permission rules only (plan 3.4): they are JavaScript RegExp syntax
 # (look-around, back-references), which `regex` refuses. Shares regex-automata/regex-syntax with `regex`.
 fancy-regex = { version = "0.20.2", default-features = false, features = ["std", "unicode"] }
-# SHA-1, only for the activity scanner's frozen dedupe ids (`h12` = base64(SHA-1)[0:12], on disk in
-# activity-days.json) and its payload hash (plan 3.4). RustCrypto, the same `digest` 0.11 as sha2: no new
-# transitive crate. Pinned exactly like the other RustCrypto crates.
-sha1 = { version = "=0.11.0", default-features = false }
 # Codex `.jsonl.zst` rollouts (plan 3.4, D4): a pure-Rust zstd DECODER, streamed (never a whole file in
 # memory), no C library. `hash` verifies a frame's content checksum, as libzstd (Node's zstd) does; its one
 # dependency is `twox-hash`.
