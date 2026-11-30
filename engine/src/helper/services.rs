@@ -47,23 +47,10 @@ pub struct ServiceSinks {
 
 /// `CodexThreadWaitState`: whether the Codex app-server reports a thread blocked on user input. The
 /// Plan-picker nets ask this every sweep; `Unavailable` means "no bridge, do not decide from it".
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ThreadWaitState {
-    WaitingOnUserInput,
-    NotWaitingOnUserInput,
-    Unavailable,
-}
+pub use crate::codex_bridge::bridge::ThreadWaitState;
 
-/// `CodexTurnInterruptResult`: what `turn/interrupt` came back with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InterruptResult {
-    /// The app-server confirmed the turn aborted.
-    Sent,
-    /// No ready bridge (daemon down, bridge parked or stopping).
-    Unavailable,
-    /// Refused (stale turn id) or timed out.
-    Failed,
-}
+/// `CodexTurnInterruptResult`: what `turn/interrupt` came back with (`Sent` / `Unavailable` / `Failed`).
+pub use crate::codex_bridge::client::TurnInterruptResult as InterruptResult;
 
 /// The context terminal focus correlates a TUI with (`FocusContext`).
 #[derive(Debug)]
@@ -124,9 +111,13 @@ impl Services {
         let relay = RelayClient::new().ok();
         // The ONE answer store of this helper (`lanAnswerStore`): the listener writes it, the loopback
         // `answer-poll` serves it, and the in-process Codex relay reads it.
-        let answers = AnswerStore::default();
+        // Its 120 s TTL is scaled by NOMO_TIME_SCALE, as `LAN_ANSWER_TTL_MS` is (test seam).
+        let answers = AnswerStore::new(
+            crate::lan::answers::scaled_ttl_ms(env.seams.time_scale),
+            crate::lan::answers::LAN_ANSWER_STORE_MAX,
+        );
         Services {
-            bridge: BridgeService::start(env, off(Service::Bridge)),
+            bridge: BridgeService::start(env, off(Service::Bridge), relay.as_ref(), &answers),
             lan: LanService::start(env, off(Service::Lan), sinks, relay.as_ref(), &answers),
             presence: PresenceService::default(),
             activity: ActivityService,
@@ -323,33 +314,57 @@ impl LanService {
     }
 }
 
-/// OWNED BY M7: the Codex remote-input bridge supervisor (`createBridgeSupervisor`). No-op: behaves as a
-/// machine with no Codex daemon minus the attempt to start one (as `NOMO_NO_SERVICES=bridge`): never
-/// down, never waiting, never able to interrupt.
+/// OWNED BY M7: the Codex remote-input bridge supervisor (`createBridgeSupervisor`,
+/// `codex_bridge/supervisor.rs`). With `NOMO_NO_SERVICES=bridge` the supervisor still runs, with a probe
+/// that always says "no daemon" and no daemon start, exactly as TypeScript passes it (so `daemon_down`
+/// reads true while paired, there too). `None` only when no HTTP client could be built.
 #[derive(Debug, Default)]
-struct BridgeService;
+struct BridgeService(Option<crate::codex_bridge::supervisor::BridgeSupervisor>);
 
-#[allow(
-    clippy::unused_self,
-    clippy::unused_async,
-    clippy::unused_async_trait_impl,
-    reason = "the documented no-op body; M7/M8 replace it (and drop this allow)"
-)]
 impl BridgeService {
-    fn start(_env: ServiceEnv<'_>, _disabled: bool) -> Self {
-        BridgeService
+    fn start(
+        env: ServiceEnv<'_>,
+        disabled: bool,
+        relay: Option<&RelayClient>,
+        answers: &AnswerStore,
+    ) -> Self {
+        BridgeService(relay.map(|relay| {
+            crate::codex_bridge::supervisor::BridgeSupervisor::start(
+                env.paths,
+                env.seams,
+                disabled,
+                relay.clone(),
+                answers.share(),
+            )
+        }))
     }
-    async fn sync(&mut self, _config: Option<&Config>) {}
+    async fn sync(&mut self, config: Option<&Config>) {
+        if let Some(bridge) = self.0.as_mut() {
+            bridge.sync(config).await;
+        }
+    }
     fn daemon_down(&self) -> bool {
-        false
+        self.0
+            .as_ref()
+            .is_some_and(crate::codex_bridge::supervisor::BridgeSupervisor::daemon_down)
     }
-    async fn thread_wait_state(&mut self, _thread_id: &SessionId) -> ThreadWaitState {
-        ThreadWaitState::Unavailable
+    async fn thread_wait_state(&mut self, thread_id: &SessionId) -> ThreadWaitState {
+        match self.0.as_mut() {
+            Some(bridge) => bridge.thread_wait_state(thread_id).await,
+            None => ThreadWaitState::Unavailable,
+        }
     }
-    async fn interrupt_turn(&mut self, _thread_id: &SessionId, _turn_id: &str) -> InterruptResult {
-        InterruptResult::Unavailable
+    async fn interrupt_turn(&mut self, thread_id: &SessionId, turn_id: &str) -> InterruptResult {
+        match self.0.as_mut() {
+            Some(bridge) => bridge.interrupt_turn(thread_id, turn_id).await,
+            None => InterruptResult::Unavailable,
+        }
     }
-    fn shutdown(&mut self) {}
+    fn shutdown(&mut self) {
+        if let Some(bridge) = self.0.as_mut() {
+            bridge.shutdown();
+        }
+    }
 }
 
 /// OWNED BY M7: the presence loop (`startPresenceLoop`, `presence.rs`). `None` = off (disabled, or no

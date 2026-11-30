@@ -19,6 +19,17 @@ use crate::base::clock::UnixMillis;
 
 /// How long a stored answer is served, in both directions of clock skew (`LAN_ANSWER_TTL_MS`).
 pub const LAN_ANSWER_TTL_MS: i64 = 120_000;
+/// `LAN_ANSWER_TTL_MS` as the helper uses it: `scaled(120_000, NOMO_TIME_SCALE)`.
+pub fn scaled_ttl_ms(time_scale: f64) -> i64 {
+    let ms = crate::base::seams::scaled(120_000.0, time_scale);
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "scaled() of 120 000 by a factor in (0, 1] is a small positive whole number"
+    )]
+    let whole = ms as i64;
+    whole
+}
+
 /// FIFO cap on stored answers (`LAN_ANSWER_STORE_MAX`).
 pub const LAN_ANSWER_STORE_MAX: usize = 64;
 

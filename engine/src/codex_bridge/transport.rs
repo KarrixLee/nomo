@@ -14,7 +14,6 @@
 
 use std::future::Future;
 use std::pin::pin;
-use std::time::Duration;
 
 use serde_json::Value;
 use sha1::{Digest, Sha1};
@@ -43,11 +42,6 @@ const MAX_FRAME_HEADER_BYTES: usize = 10;
 const WEBSOCKET_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 /// How much of the proxy's stderr rides on its exit error (UTF-16 units, `slice(-4096)`).
 const STDERR_TAIL_UNITS: usize = 4096;
-/// After stdout ends, how long to wait for the child's exit status before calling it a stdout end. Node
-/// reports whichever of `exit` and stdout `end` its loop sees first (the two race); a child that is
-/// genuinely exiting is named by its exit code and stderr, which is the more useful line, and a proxy
-/// that only closed stdout (the daemon-down signal) keeps running and is named by the stdout end.
-const EXIT_AFTER_EOF_GRACE: Duration = Duration::from_millis(100);
 const READ_CHUNK: usize = 64 * 1024;
 
 /// Why a connection could not open or ended. Each `Display` is the exact TypeScript error text.
@@ -625,14 +619,12 @@ where
                 }
             }
             read = stdout.read(&mut buf) => match read {
-                Ok(0) => {
-                    // Prefer the exit of a child that is going away anyway (see EXIT_AFTER_EOF_GRACE).
-                    if !exited && let Ok(info) = tokio::time::timeout(EXIT_AFTER_EOF_GRACE, &mut exit).await {
-                        exited = true;
-                        break Some(exit_error(info, &stderr_tail));
-                    }
-                    break Some(TransportError::StdoutEnded);
-                }
+                // stdout's end wins over an exit that arrives with it, as in Node, whose stdout `end` reaches
+                // the transport before the child's `exit` when a proxy dies with its stdout (BS-HD-54: the
+                // daemon-down signal must be named even when the proxy crashes right after). A proxy that
+                // exits while something else holds its stdout open is named by its exit (BS-HD-136); the
+                // stdout read is polled before the exit in this biased select.
+                Ok(0) => break Some(TransportError::StdoutEnded),
                 Err(e) => break Some(TransportError::Stream(format!("read {}", errno_code(&e)))),
                 Ok(n) => {
                     if closing {
@@ -842,17 +834,33 @@ pub async fn open_codex_proxy() -> Result<Link, TransportError> {
     use std::os::unix::process::ExitStatusExt as _;
     use std::process::Stdio;
 
+    // stdin and stdout are SOCKET PAIRS, as Node's `spawn` makes them (libuv's `UV_CREATE_PIPE` is a
+    // `socketpair`), not pipes. It matters for the daemon-down signal: a proxy whose runtime "ends" its
+    // stdout shuts the socket's write side down, which the reader sees as EOF; on a pipe the same call can
+    // leave fd 1 open, and the stdout-ended error the supervisor matches never comes (BS-HD-54).
+    let socket_pair =
+        || -> Result<(std::os::unix::net::UnixStream, tokio::net::UnixStream), TransportError> {
+            let (child_end, ours) = std::os::unix::net::UnixStream::pair()
+                .map_err(|e| TransportError::Spawn(format!("spawn codex {}", errno_code(&e))))?;
+            ours.set_nonblocking(true)
+                .map_err(|e| TransportError::Spawn(format!("spawn codex {}", errno_code(&e))))?;
+            let ours = tokio::net::UnixStream::from_std(ours)
+                .map_err(|e| TransportError::Spawn(format!("spawn codex {}", errno_code(&e))))?;
+            Ok((child_end, ours))
+        };
+    let (child_stdin, our_stdin) = socket_pair()?;
+    let (child_stdout, our_stdout) = socket_pair()?;
     let mut child = tokio::process::Command::new("codex")
         .args(["app-server", "proxy"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
+        .stdin(Stdio::from(std::os::fd::OwnedFd::from(child_stdin)))
+        .stdout(Stdio::from(std::os::fd::OwnedFd::from(child_stdout)))
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| TransportError::Spawn(format!("spawn codex {}", errno_code(&e))))?;
-    let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-        let _ = child.start_kill();
-        return Err(TransportError::Closed);
-    };
+    // Only our write half of stdin is kept: dropping it is `stdin.end()` (a write shutdown, so the proxy
+    // reads EOF). Only the read half of stdout is used.
+    let (_, stdin) = our_stdin.into_split();
+    let (stdout, _) = our_stdout.into_split();
     let stderr = child.stderr.take();
     let pid = child.id();
     // The exit future owns the child; `terminate` runs before it is dropped, so the pid is still ours
@@ -882,6 +890,7 @@ pub async fn open_codex_proxy() -> Result<Link, TransportError> {
 )]
 mod tests {
     use super::*;
+    use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
 
     fn server_frame(opcode: u8, payload: &[u8], fin: bool) -> Vec<u8> {
