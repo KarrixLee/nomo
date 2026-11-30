@@ -118,6 +118,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "codex_ws_frames"
+path = "fuzz_targets/codex_ws_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "herdr_panes"
 path = "fuzz_targets/herdr_panes.rs"
 test = false
@@ -134,6 +141,13 @@ bench = false
 [[bin]]
 name = "lan_ops"
 path = "fuzz_targets/lan_ops.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "codex_jsonrpc"
+path = "fuzz_targets/codex_jsonrpc.rs"
 test = false
 doc = false
 bench = false
