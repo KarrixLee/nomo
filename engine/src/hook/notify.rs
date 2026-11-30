@@ -41,9 +41,11 @@ use crate::wire::blob::{
 use crate::wire::envelope::{AttentionKind, Op, Prio};
 use crate::wire::relay::{self, Auth};
 
-/// The notify payload's fields the backstop reads (verified on codex-cli 0.142.5, legacy notify path).
-#[derive(Deserialize)]
-struct Payload<'a> {
+/// The notify payload (verified on codex-cli 0.142.5, legacy notify path):
+/// `{"type":"agent-turn-complete","thread-id","turn-id","cwd","client","input-messages":[…],…}`. Any
+/// program that can run Codex's notify reaches this parser.
+#[derive(Debug, Deserialize)]
+pub struct NotifyPayload<'a> {
     #[serde(rename = "type", borrow, default)]
     kind: LenientStr<'a>,
     #[serde(rename = "thread-id", borrow, default)]
@@ -56,39 +58,46 @@ struct Payload<'a> {
     input_messages: Option<&'a RawValue>,
 }
 
-/// `synthStopInput`: an `agent-turn-complete` with a non-empty `thread-id` as the Stop-hook input the
-/// composer reads (`thread-id` → `session_id`), plus its input messages; `None` for anything else.
-fn synth_stop_input<'a>(payload: &Payload<'a>) -> Option<HookInput<'a>> {
-    if payload.kind.get() != Some("agent-turn-complete") {
-        return None;
+impl<'a> NotifyPayload<'a> {
+    /// The payload when the text is a JSON object; `scratch` holds a repaired copy when needed.
+    pub fn parse(raw: &'a str, scratch: &'a mut Option<String>) -> Option<Self> {
+        from_object_text(raw, scratch)
     }
-    payload.thread_id.non_empty()?;
-    Some(HookInput {
-        session_id: payload.thread_id.clone(),
-        hook_event_name: LenientStr(Some(Cow::Borrowed("Stop"))),
-        cwd: payload.cwd.clone(),
-        turn_id: payload.turn_id.clone(),
-        ..HookInput::default()
-    })
-}
 
-/// `notifyFallbackTitle`: the first usable input message (skipping empty, `<…>` command artifacts and
-/// `[$…`/`[@…` skill invocations), cleaned like a first prompt.
-fn fallback_title(input_messages: Option<&RawValue>) -> Option<String> {
-    let mut scratch = None;
-    let messages: Vec<&RawValue> = from_json_text(input_messages?.get(), &mut scratch)?;
-    messages.iter().find_map(|m| {
-        let mut m_scratch = None;
-        let text = m
-            .get()
-            .starts_with('"')
-            .then(|| from_json_text::<String>(m.get(), &mut m_scratch))
-            .flatten()?;
-        let collapsed = collapse_js_whitespace(&text);
-        let cleaned = js_trim(&collapsed);
-        (!cleaned.is_empty() && !cleaned.starts_with('<') && !is_skill_invocation(cleaned))
-            .then(|| clean_prompt_title(cleaned))
-    })
+    /// `synthStopInput`: an `agent-turn-complete` with a non-empty `thread-id` as the Stop-hook input the
+    /// composer reads (`thread-id` → `session_id`); `None` for anything else.
+    pub fn stop_input(&self) -> Option<HookInput<'a>> {
+        if self.kind.get() != Some("agent-turn-complete") {
+            return None;
+        }
+        self.thread_id.non_empty()?;
+        Some(HookInput {
+            session_id: self.thread_id.clone(),
+            hook_event_name: LenientStr(Some(Cow::Borrowed("Stop"))),
+            cwd: self.cwd.clone(),
+            turn_id: self.turn_id.clone(),
+            ..HookInput::default()
+        })
+    }
+
+    /// `notifyFallbackTitle`: the first usable input message (skipping empty, `<…>` command artifacts and
+    /// `[$…`/`[@…` skill invocations), cleaned like a first prompt.
+    pub fn fallback_title(&self) -> Option<String> {
+        let mut scratch = None;
+        let messages: Vec<&RawValue> = from_json_text(self.input_messages?.get(), &mut scratch)?;
+        messages.iter().find_map(|m| {
+            let mut m_scratch = None;
+            let text = m
+                .get()
+                .starts_with('"')
+                .then(|| from_json_text::<String>(m.get(), &mut m_scratch))
+                .flatten()?;
+            let collapsed = collapse_js_whitespace(&text);
+            let cleaned = js_trim(&collapsed);
+            (!cleaned.is_empty() && !cleaned.starts_with('<') && !is_skill_invocation(cleaned))
+                .then(|| clean_prompt_title(cleaned))
+        })
+    }
 }
 
 /// Should the backstop stand aside for this record? A newer turn owns it (stale notify), or the hooks
@@ -111,10 +120,10 @@ pub fn run_notify(env: &HookEnv, raw: &str) {
         return;
     };
     let mut scratch = None;
-    let Some(payload) = from_object_text::<Payload<'_>>(raw, &mut scratch) else {
+    let Some(payload) = NotifyPayload::parse(raw, &mut scratch) else {
         return;
     };
-    let Some(input) = synth_stop_input(&payload) else {
+    let Some(input) = payload.stop_input() else {
         return;
     };
     let Some(session_id) = input.session() else {
@@ -151,7 +160,7 @@ pub fn run_notify(env: &HookEnv, raw: &str) {
     // The session_index thread name (no transcript: this is the codex title chain with an empty prefix and
     // a Stop input), else the first usable input message.
     let title = rollout::index_title(session_id.as_str(), &env.codex_home)
-        .or_else(|| fallback_title(payload.input_messages));
+        .or_else(|| payload.fallback_title());
     let started_at = record.as_ref().and_then(Record::session_started_at);
     let turn_started_at = record.as_ref().and_then(Record::turn_started_at);
     let model = record
@@ -358,8 +367,10 @@ mod tests {
     fn payloads() {
         let synth = |raw: &'static str| {
             let scratch = Box::leak(Box::new(None));
-            from_object_text::<Payload<'_>>(raw, scratch)
-                .and_then(|p| synth_stop_input(&p).map(|i| i.session_id.get().map(str::to_owned)))
+            NotifyPayload::parse(raw, scratch).and_then(|p| {
+                p.stop_input()
+                    .map(|i| i.session_id.get().map(str::to_owned))
+            })
         };
         assert_eq!(
             synth(r#"{"type":"agent-turn-complete","thread-id":"t1"}"#),
@@ -370,13 +381,14 @@ mod tests {
             synth(r#"{"type":"agent-turn-complete","thread-id":""}"#),
             None
         );
-        let messages: &RawValue =
-            serde_json::from_str(r#"["", "<ctx>", "[$nomo:x](y)", 5, "  Fix   **the** bug "]"#)
-                .unwrap();
+        let title = |raw: &'static str| {
+            NotifyPayload::parse(raw, Box::leak(Box::new(None))).and_then(|p| p.fallback_title())
+        };
         assert_eq!(
-            fallback_title(Some(messages)).as_deref(),
+            title(r#"{"input-messages":["", "<ctx>", "[$nomo:x](y)", 5, "  Fix   **the** bug "]}"#)
+                .as_deref(),
             Some("Fix the bug")
         );
-        assert_eq!(fallback_title(None), None);
+        assert_eq!(title("{}"), None);
     }
 }

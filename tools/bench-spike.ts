@@ -13,9 +13,10 @@
 // cc-status dir, so the first call installs the shim there and every timed call takes the no-write path,
 // as on a user's machine.
 
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, chmodSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { NEW_TAIL, writeScratchRunSh } from "./run-sh-tail";
 
 const REPO = join(import.meta.dir, "..");
 const argRuns = process.argv.indexOf("--runs");
@@ -28,35 +29,7 @@ mkdirSync(join(PLUGIN, "scripts"), { recursive: true });
 mkdirSync(join(PLUGIN, "bin"), { recursive: true });
 mkdirSync(CC, { recursive: true, mode: 0o700 });
 
-// The new tail. Everything above the runtime-resolution half (the hook-shim upkeep) is kept verbatim.
-const NEW_TAIL = `# ── ENGINE LAUNCH (plan section 4.1) ─────────────────────────────────────────────────────────────
-# $1 is an entry name (cc-status) or the old path form (<root>/dist/cc-status.mjs) that every manifest
-# holds today; both reduce to the name with built-ins, no fork. The binary ignores names it does not know.
-nomo_entry=\${1##*/}
-nomo_entry=\${nomo_entry%.mjs}
-[ "$#" -gt 0 ] && shift
-case "$0" in */*) nomo_bin=\${0%/*}/../bin ;; *) nomo_bin=../bin ;; esac
-# macOS ships one universal file, so no uname fork there; Linux names files after uname -m.
-if [ -d /System/Library/CoreServices ]; then
-  nomo_bin=$nomo_bin/nomo-darwin
-else
-  nomo_bin=$nomo_bin/nomo-linux-$(uname -m 2>/dev/null)
-fi
-[ -x "$nomo_bin" ] && exec "$nomo_bin" "$nomo_entry" "$@"
-# No engine for this system: hooks stay silent (exit 0), commands say so.
-case "$nomo_entry" in
-  pair|unpair|reset|status-cmd|opencode-update)
-    echo "Nomo has no engine for this system ($(uname -s) $(uname -m))." >&2
-    exit 1 ;;
-esac
-exit 0
-`;
-const shipped = readFileSync(join(REPO, "plugin/scripts/run.sh"), "utf8");
-const cut = shipped.indexOf("# NEVER LET BUN READ THE USER'S REPO");
-if (cut < 0) throw new Error("run.sh layout changed: runtime block marker not found");
-const RUN_SH = join(PLUGIN, "scripts/run.sh");
-writeFileSync(RUN_SH, shipped.slice(0, cut) + NEW_TAIL);
-chmodSync(RUN_SH, 0o755);
+const RUN_SH = writeScratchRunSh(REPO, PLUGIN);
 // The tail alone, to split (b) into "starting a shell" and "the shim-upkeep block" (diagnostic row).
 const TAIL_SH = join(PLUGIN, "scripts/tail-only.sh");
 writeFileSync(TAIL_SH, "#!/bin/sh\n" + NEW_TAIL);
