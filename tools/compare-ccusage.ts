@@ -1,14 +1,18 @@
 // Dev check (not shipped): compare the activity scanner's per-agent token totals with ccusage's.
-// Usage: bun tools/compare-ccusage.ts [days=30]
-// Scans fresh into an in-memory state (never touches ~/.config/cc-status), runs ccusage locally with
+// Usage: bun tools/compare-ccusage.ts [days=30] [--days-file <activity-days.json>]
+// Scans fresh into an in-memory state (never touches ~/.config/cc-status), or with --days-file reads the
+// rows a scan already wrote there (the Rust engine's, for the M8 differential), runs ccusage locally with
 // telemetry off, and compares the last `days` complete days in the scanner's zone. Exits 1 when an agent
 // both tools read differs by more than 0.1%. Agents only one side reads (e.g. Devin) are listed, not judged.
-import { scanAll, defaultRoots, emptyState, localDate, type Cursor } from "../src/core/activity.ts";
+import { readFileSync } from "node:fs";
+import { scanAll, defaultRoots, emptyState, localDate, parseState, type Cursor } from "../src/core/activity.ts";
 
-const days = Number(process.argv[2] ?? 30);
-const state = emptyState();
+const fileAt = process.argv.indexOf("--days-file");
+const daysFile = fileAt > 0 ? process.argv[fileAt + 1] : undefined;
+const days = Number(process.argv.slice(2).find((a, i, all) => /^\d+$/.test(a) && all[i - 1] !== "--days-file") ?? 30);
+const state = daysFile ? parseState(readFileSync(daysFile, "utf8")) : emptyState();
 const cursor: Cursor = {};
-await scanAll(state, cursor, await defaultRoots(), Date.now());
+if (!daysFile) await scanAll(state, cursor, await defaultRoots(), Date.now());
 
 const tz = state.tz;
 const end = localDate(Date.now() - 86_400_000, tz); // yesterday: today is still moving

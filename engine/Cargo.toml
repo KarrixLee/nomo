@@ -43,6 +43,8 @@ sha2 = { version = "=0.11.2", default-features = false }
 # mixed-version hand-over (M6), the Codex app-server WebSocket accept key `base64(sha1(key + GUID))`
 # (RFC 6455, M7; the framing itself is ours, codex_bridge/transport.rs), and later the activity ids (M8). RustCrypto on the same `digest` 0.11,
 # `cpufeatures` and `cfg-if` sha2 already links: it adds this one crate.
+# Also the activity scanner's frozen dedupe ids (`h12` = base64(SHA-1)[0:12], on disk in
+# activity-days.json) and its payload hash (M8).
 sha1 = { version = "=0.11.0", default-features = false }
 pbkdf2 = { version = "=0.13.0", default-features = false, features = ["hmac"] }
 p256 = { version = "=0.14.0", default-features = false, features = ["ecdh", "pkcs8", "alloc"] }
@@ -131,6 +133,14 @@ regex = { version = "1.13.2", default-features = false, features = ["std"] }
 # User-written Antigravity `regex:` permission rules only (plan 3.4): they are JavaScript RegExp syntax
 # (look-around, back-references), which `regex` refuses. Shares regex-automata/regex-syntax with `regex`.
 fancy-regex = { version = "0.20.2", default-features = false, features = ["std", "unicode"] }
+# Codex `.jsonl.zst` rollouts (plan 3.4, D4): a pure-Rust zstd DECODER, streamed (never a whole file in
+# memory), no C library. `hash` verifies a frame's content checksum, as libzstd (Node's zstd) does; its one
+# dependency is `twox-hash`.
+ruzstd = { version = "0.9.1", default-features = false, features = ["std", "hash"] }
+# Day buckets in the IANA zone pinned in activity-days.json (plan 3.4): reads the OS tz database
+# (`/usr/share/zoneinfo`, `TZ`, `/etc/localtime`), so no zone table in the binary; `tz-system` names the
+# computer's own zone like `Intl` does. Its one dependency is `jiff-core`.
+jiff = { version = "1.0.3", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Kernel process facts on macOS without `ps`/`lsof` (plan 3.8): the process list, `sysctl(KERN_PROC_PID)`
@@ -179,7 +189,7 @@ print_stderr = "warn"
 [profile.release]
 # "s" (optimise for size): the hot path is short and I/O-bound, so -O3's extra inlining and
 # unrolling buy no measurable time, while a smaller file pages in faster on a cold start and
-# costs less in every clone (plan sections 4.4 and 7: <= 5 MB per architecture).
+# costs less in every clone (plan sections 1 and 7: <= 5 MB arm64, <= 6 MB x86_64).
 opt-level = "s"
 # Whole-program LTO across our crate and every dependency: drops unused code from crates we only
 # use a corner of (reqwest, rustls, tokio), which is most of the size, and lets small helpers
@@ -195,3 +205,42 @@ panic = "abort"
 # Strip symbols and debug info from the shipped file: about half the size of an unstripped
 # binary, and nothing reads them at run time. Crash triage uses a separate unstripped build.
 strip = true
+
+# Dependencies are built for size (`"z"`) and our own crate for speed-and-size (`"s"`, above): plan 7 measured
+# -274 KB with no change to the hook bench or the activity scan's CPU time, where a global `"z"` cost the scan
+# +32% CPU. These stay at `"s"` because they are on a hot path or are crypto:
+[profile.release.package."*"]
+opt-level = "z"
+# Every hook and every scanned line is parsed through serde/serde_json (and `"z"` here is where most of
+# the global-`"z"` scan slowdown came from).
+[profile.release.package.serde]
+opt-level = "s"
+[profile.release.package.serde_core]
+opt-level = "s"
+[profile.release.package.serde_json]
+opt-level = "s"
+# Decodes every Codex `.jsonl.zst` rollout the scan reads.
+[profile.release.package.ruzstd]
+opt-level = "s"
+# Crypto and TLS: the blob seal on every hook, HKDF/PBKDF2 at pairing, the relay's TLS. Not traded for size
+# (RUST-STYLE 6); left exactly as before.
+[profile.release.package.rustls]
+opt-level = "s"
+[profile.release.package.ring]
+opt-level = "s"
+[profile.release.package.aes-gcm]
+opt-level = "s"
+[profile.release.package.aes]
+opt-level = "s"
+[profile.release.package.ghash]
+opt-level = "s"
+[profile.release.package.polyval]
+opt-level = "s"
+[profile.release.package.sha1]
+opt-level = "s"
+[profile.release.package.sha2]
+opt-level = "s"
+[profile.release.package.hkdf]
+opt-level = "s"
+[profile.release.package.hmac]
+opt-level = "s"

@@ -3,7 +3,8 @@ import { Database } from "bun:sqlite";
 import { expect } from "bun:test";
 import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { spec } from "../../harness";
+import * as zlib from "node:zlib";
+import { type Sandbox, spec } from "../../harness";
 
 const at = (s: number) => new Date(Date.now() - 3_600_000 + s * 1000).toISOString();
 const reply = (id: string, s: number, output: number) => JSON.stringify({
@@ -101,4 +102,62 @@ spec("BS-AD-57", "Claude Desktop agent-mode transcripts are found up to three fo
   const full = sb.relay.find("POST /v1/cc/full").at(-1)!;
   expect((await sb.phone.open(full.json.blob)).days.map((d: { a: string; u: unknown }) => [d.a, d.u]))
     .toEqual([["claude", [{ m: "claude-test-1", i: 2, o: 10, cw: 0, cr: 0 }]]]);
+});
+
+// ── Codex .jsonl.zst rollouts (AD-94) and D4 (NEW-23) ──────────────────────────────────────────────
+/** A rollout Codex has archived as `.jsonl.zst` (compressed with Bun's own zstd). */
+const zstRollout = (sb: Sandbox, id: string, lines: object[]) => {
+  const text = lines.map((l) => JSON.stringify(l)).join("\n") + "\n";
+  const compress = (zlib as unknown as { zstdCompressSync: (b: Buffer) => Buffer }).zstdCompressSync;
+  return sb.write(`${sb.codexHome}/sessions/2026/01/01/rollout-2026-01-01T00-00-00-${id}.jsonl.zst`, compress(Buffer.from(text)));
+};
+/** One thread's rollout lines: a turn and one token event (cumulative `total`, this turn's `input`). */
+const thread = (created: number, turn: string, total: number, input: number) => {
+  const t = (s: number) => new Date(created * 1000 + s * 1000).toISOString();
+  return [
+    { timestamp: t(0), type: "session_meta", payload: {} },
+    { timestamp: t(0), type: "turn_context", payload: { model: "gpt-5" } },
+    { timestamp: t(1), type: "event_msg", payload: { type: "task_started", turn_id: turn } },
+    { timestamp: t(2), type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { total_tokens: total }, last_token_usage: { input_tokens: input, cached_input_tokens: 0, output_tokens: 0 } } } },
+  ];
+};
+/** The codex row of the summary the last `reset` uploaded. */
+const codexDay = async (sb: Sandbox) => {
+  const days = (await sb.phone.open(sb.relay.find("POST /v1/cc/full").at(-1)!.json.blob)).days;
+  return days.find((d: { a: string }) => d.a === "codex");
+};
+
+spec("BS-AD-401", "a Codex .jsonl.zst rollout is read whole, re-read when it changes, skipped while its size is unchanged", { entries: ["reset"] }, async (sb) => {
+  const created = Math.floor(Date.now() / 1000) - 3600;
+  const id = "019abcde-0000-7000-8000-000000000401";
+  const path = zstRollout(sb, id, thread(created, "turn-a", 70, 70));
+  await sb.run("reset");
+  expect(await codexDay(sb)).toMatchObject({ s: 1, t: 1, u: [{ m: "gpt-5", i: 70, o: 0, cw: 0, cr: 0 }] });
+  const entry = () => sb.file("activity-cursor.json").json<Record<string, { offset: number }>>()[path];
+  expect(entry().offset).toBe(statSync(path).size); // the compressed size: unchanged means skipped
+
+  // Codex rewrites the archive with one more turn: the whole file is decoded again, only the new turn adds.
+  zstRollout(sb, id, [...thread(created, "turn-a", 70, 70), ...thread(created + 5, "turn-b", 100, 30).slice(2)]);
+  await sb.run("reset");
+  expect(await codexDay(sb)).toMatchObject({ s: 1, t: 2, u: [{ m: "gpt-5", i: 100, o: 0, cw: 0, cr: 0 }] });
+});
+
+spec("BS-AD-400", "D4: a thread already counted from SQLite as cx:th keeps that row; its now-readable .jsonl.zst rollout adds no tokens again, while another thread's .zst counts", { engines: ["rust"], entries: ["reset"] }, async (sb) => {
+  const created = Math.floor(Date.now() / 1000) - 3600;
+  const backfilled = "019abcde-0000-7000-8000-000000000400";
+  const fresh = "019abcde-0000-7000-8000-000000000402";
+  const h12 = (s: string) => createHash("sha1").update(s).digest("base64").slice(0, 12);
+  // What a TypeScript engine without zstd wrote while this thread's rollout was unreadable: its SQLite
+  // total (500) under cx:th, and its turn under the cx:t id the rollout shares.
+  sb.write("activity-days.json", {
+    v: 1, lastUpload: 0, lastHash: "", lastPairing: "", lastVersion: "2.5.4", tz: "UTC",
+    days: [{ d: new Date(created * 1000).toISOString().slice(0, 10), a: "codex", s: 1, t: 1, b: Buffer.alloc(36).toString("base64"),
+      u: { "gpt-5": { i: 500, o: 0, cw: 0, cr: 0 } }, k: [h12(`cx:th:${backfilled}`), h12("cx:t:turn-1")], ss: [h12(backfilled)], ko: {} }],
+  });
+  zstRollout(sb, backfilled, thread(created, "turn-1", 500, 500));
+  zstRollout(sb, fresh, thread(created, "turn-2", 70, 70));
+  await sb.run("reset");
+
+  // 500 (the cx:th row, kept) + 70 (the other thread); TypeScript would count the 500 a second time.
+  expect(await codexDay(sb)).toMatchObject({ s: 2, t: 2, u: [{ m: "gpt-5", i: 570, o: 0, cw: 0, cr: 0 }] });
 });

@@ -670,7 +670,10 @@ where
                 exited = true;
                 break Some(exit_error(info, &stderr_tail));
             }
-            cmd = out_rx.recv(), if link.is_none() => match cmd {
+            // Disabled once the client dropped its link: a closed channel answers `None` at once on
+            // every poll, and in this biased select that arm would spin ahead of the close-echo arm
+            // forever (the proxy child was never stopped; BS-WDB-51/-64).
+            cmd = out_rx.recv(), if link.is_none() && !client_gone => match cmd {
                 Some(Outbound::Text { json, done }) => {
                     if closing {
                         let _ = done.send(Err(TransportError::NotOpen));
@@ -1289,6 +1292,38 @@ mod tests {
             })
             .unwrap();
         assert_eq!(rx.await.unwrap(), Err(TransportError::OutboundTooLarge));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_client_that_drops_its_link_gets_one_close_frame_and_the_process_stopped() {
+        // BS-WDB-51/-64: the bridge's teardown drops the link. The closed command channel must not keep
+        // winning the biased select ahead of the close write's completion, or the child is never stopped.
+        let (client_stdout, to_client) = duplex(4 << 20);
+        let (from_client, client_stdin) = duplex(4 << 20);
+        let (killed_tx, killed_rx) = oneshot::channel();
+        let task = tokio::spawn(connect(
+            client_stdout,
+            client_stdin,
+            None::<DuplexStream>,
+            std::future::pending(),
+            Box::new(move || {
+                let _ = killed_tx.send(());
+            }),
+        ));
+        let mut peer = Peer {
+            from_client,
+            to_client,
+        };
+        upgrade(&mut peer).await;
+        let link = task.await.unwrap().unwrap();
+        drop(link);
+        assert_eq!(read_client_frame(&mut peer).await.0 & 0x0f, 0x8);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), killed_rx)
+                .await
+                .is_ok(),
+            "the proxy child was never stopped"
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
