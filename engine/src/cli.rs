@@ -41,6 +41,11 @@ const IMPLEMENTED: &[&str] = &[
     "antigravity-status",
     "devin-approve",
     "antigravity-approve",
+    "pair",
+    "unpair",
+    "reset",
+    "status-cmd",
+    "opencode-update",
 ];
 
 pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
