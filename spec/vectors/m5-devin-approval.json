@@ -201,6 +201,24 @@
       "expected": "{\"session_id\":\"s\",\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":[{\"options\":[{\"label\":1}],\"multiSelect\":false}]}}"
     },
     {
+      "name": "stdin index-like keys reorder like a JS object",
+      "input": {
+        "kind": "stdin",
+        "raw": "{\"hook_event_name\":\"PermissionRequest\",\"session_id\":\"s\",\"tool_name\":\"exec\",\"tool_input\":{\"b\":1,\"10\":2,\"1\":3,\"01\":4,\"z\":{\"2\":1,\"x\":0,\"0\":2},\"command\":\"ls\"}}",
+        "cwd": null
+      },
+      "expected": "{\"session_id\":\"s\",\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"shell\",\"tool_input\":{\"1\":3,\"10\":2,\"b\":1,\"01\":4,\"z\":{\"0\":2,\"2\":1,\"x\":0},\"command\":\"ls\"}}"
+    },
+    {
+      "name": "stdin question with index-like keys",
+      "input": {
+        "kind": "stdin",
+        "raw": "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"s\",\"tool_name\":\"ask_user_question\",\"tool_input\":{\"questions\":[{\"question\":{\"10\":\"a\",\"1\":\"b\",\"01\":\"c\"},\"options\":[{\"label\":{\"3\":1,\"01\":2,\"0\":3},\"x\":1}],\"multi_select\":false}]}}",
+        "cwd": null
+      },
+      "expected": "{\"session_id\":\"s\",\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":[{\"question\":{\"1\":\"b\",\"10\":\"a\",\"01\":\"c\"},\"options\":[{\"label\":{\"0\":3,\"3\":1,\"01\":2}}],\"multiSelect\":false}]}}"
+    },
+    {
       "name": "lifecycle \"nomo pair\"",
       "input": {
         "kind": "lifecycle",
@@ -1208,6 +1226,15 @@
         "isQuestion": true
       },
       "expected": "{\"decision\":\"block\",\"reason\":\"The user answered from their phone (Nomo): \\\"2\\\" → y; \\\"10\\\" → x; \\\"b\\\" → 1. Use these answers and continue; do not ask the same question again.\"}"
+    },
+    {
+      "name": "decision question index-like and padded keys",
+      "input": {
+        "kind": "decision",
+        "line": "{\"hookSpecificOutput\":{\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"answers\":{\"01\":\"p\",\"b\":\"q\",\"10\":\"r\",\"1\":\"s\"},\"annotations\":{\"1\":{\"notes\":\"n1\"},\"01\":{\"notes\":\"n01\"}}}}}}",
+        "isQuestion": true
+      },
+      "expected": "{\"decision\":\"block\",\"reason\":\"The user answered from their phone (Nomo): \\\"1\\\" → s (note: n1); \\\"10\\\" → r; \\\"01\\\" → p (note: n01); \\\"b\\\" → q. Use these answers and continue; do not ask the same question again.\"}"
     }
   ]
 }

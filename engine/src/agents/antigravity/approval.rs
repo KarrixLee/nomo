@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 
 use super::hook::{AgyInput, STOP_REASON};
 use crate::base::clock::UnixMillis;
-use crate::base::json::{from_json_text, js_number_text, to_js_json};
+use crate::base::json::{js_number_text, parse_object, to_js_json};
 use crate::base::jsstr::{is_js_whitespace, js_to_number, js_trim};
 use crate::base::paths::{EnvLookup, node};
 use crate::session::SessionId;
@@ -108,13 +108,10 @@ pub fn load_rules(transcript_path: Option<&str>, env: &impl EnvLookup) -> Rules 
         ) else {
             continue;
         };
-        let mut scratch = None;
-        let Some(root) = from_json_text::<Value>(&text, &mut scratch) else {
+        // A non-object root has no `permissions` (`null.permissions` threw): no rules from this dir.
+        let Some(root) = parse_object(&text) else {
             continue;
         };
-        if root.is_null() {
-            continue; // `null.permissions` threw: no rules from this dir
-        }
         let Some(permissions) = root.get("permissions").filter(|p| !p.is_null()) else {
             continue;
         };
@@ -420,11 +417,7 @@ impl ToolCall {
     /// `input.toolCall` read the way TypeScript did (`call?.name`, `typeof call?.args === "object"`; an
     /// array's entries become index keys, as `Object.entries` lists them).
     pub fn of(input: &AgyInput<'_>) -> ToolCall {
-        let mut scratch = None;
-        let Some(Value::Object(mut call)) = input
-            .tool_call
-            .and_then(|raw| from_json_text::<Value>(raw.get(), &mut scratch))
-        else {
+        let Some(mut call) = input.tool_call.and_then(|raw| parse_object(raw.get())) else {
             return ToolCall::default();
         };
         let name = call
@@ -558,10 +551,7 @@ struct Deny<'a> {
 /// The hold's emitted `PermissionRequest` line → Antigravity's decision. Anything that is not a clean
 /// allow/deny (nothing emitted, an unparseable line) is the fallback.
 pub fn decision(line: Option<&str>) -> Cow<'static, str> {
-    let mut scratch = None;
-    let d = line
-        .filter(|l| !l.is_empty())
-        .and_then(|l| from_json_text::<Value>(l, &mut scratch));
+    let d = line.filter(|l| !l.is_empty()).and_then(parse_object);
     let d = d
         .as_ref()
         .and_then(|v| v.get("hookSpecificOutput"))
@@ -806,7 +796,9 @@ mod tests {
                 }
                 "decision" => json!(decision(i["line"].as_str())),
                 "retry" => {
-                    let text = i["input"].to_string();
+                    let text = i["raw"]
+                        .as_str()
+                        .map_or_else(|| i["input"].to_string(), str::to_owned);
                     let mut scratch = None;
                     let input = AgyInput::parse(&text, &mut scratch).unwrap();
                     json!(retry_key(&input, &ToolCall::of(&input)))

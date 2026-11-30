@@ -35,7 +35,9 @@ use serde_json::{Map, Value};
 
 use super::hook::{ASK_TOOL, DevinInput};
 use crate::base::fsx::{self, MODE_OWNER_ONLY};
-use crate::base::json::{from_json_text, js_number_text, to_js_json};
+use crate::base::json::{
+    array_index, from_json_text, js_number_text, js_property_order, parse_object, to_js_json,
+};
 use crate::base::jsstr::{utf16_len, utf16_prefix};
 use crate::session::SessionId;
 
@@ -109,13 +111,7 @@ impl PermissionStdin<'_> {
 /// `tool_input` when it is a plain object (arrays and everything else read as `{}`), with `JSON.parse`
 /// parity (key order, duplicate keys, number text).
 fn tool_input_object(raw: Option<&serde_json::value::RawValue>) -> Map<String, Value> {
-    let mut scratch = None;
-    raw.and_then(|r| from_json_text::<Value>(r.get(), &mut scratch))
-        .and_then(|v| match v {
-            Value::Object(m) => Some(m),
-            _ => None,
-        })
-        .unwrap_or_default()
+    raw.and_then(|r| parse_object(r.get())).unwrap_or_default()
 }
 
 /// Devin's `ask_user_question` input → Claude's `AskUserQuestion` shape (`multi_select` → `multiSelect`).
@@ -481,7 +477,12 @@ pub fn read_grants(path: &Path) -> Vec<Map<String, Value>> {
         return Vec::new();
     };
     let mut scratch = None;
-    let Some(Value::Array(list)) = from_json_text::<Value>(&text, &mut scratch) else {
+    let Some(mut root) = from_json_text::<Value>(&text, &mut scratch) else {
+        return Vec::new();
+    };
+    // Written back by store_grant: in JavaScript property order, as `JSON.parse` held it.
+    js_property_order(&mut root);
+    let Value::Array(list) = root else {
         return Vec::new();
     };
     list.into_iter()
@@ -532,8 +533,7 @@ pub fn store_grant(
 
 /// `hookSpecificOutput.decision` of the hold's emitted line, when it parses.
 fn decision_of(line: &str) -> Option<Map<String, Value>> {
-    let mut scratch = None;
-    let root = from_json_text::<Value>(line, &mut scratch)?;
+    let root = parse_object(line)?;
     match root.get("hookSpecificOutput")?.get("decision")? {
         Value::Object(d) => Some(d.clone()),
         _ => None,
@@ -575,35 +575,15 @@ fn js_string(v: &Value) -> Cow<'_, str> {
     }
 }
 
-/// A canonical array index (`"0"`, `"10"`, never `"01"`, below 2^32 − 1): `Object.entries` lists those
-/// keys first, in numeric order, before the others in insertion order.
-fn array_index(key: &str) -> Option<u32> {
-    let n: u32 = key.parse().ok()?;
-    (n != u32::MAX && n.to_string() == key).then_some(n)
-}
-
-/// `Object.entries(obj)` order.
-fn js_entries(obj: &Map<String, Value>) -> Vec<(&String, &Value)> {
-    let mut indexed: Vec<(u32, (&String, &Value))> = obj
-        .iter()
-        .filter_map(|(k, v)| array_index(k).map(|n| (n, (k, v))))
-        .collect();
-    indexed.sort_by_key(|(n, _)| *n);
-    indexed
-        .into_iter()
-        .map(|(_, e)| e)
-        .chain(obj.iter().filter(|(k, _)| array_index(k).is_none()))
-        .collect()
-}
-
 /// The phone's answers (Claude's `updatedInput.answers`, keyed by question text, valued by the picked
 /// label(s) or typed text, plus `annotations[q].notes`) as the block reason Devin's model reads. `None` =
 /// unrepresentable (the hold releases: Devin's own question card).
 fn answer_reason(updated_input: Option<&Value>) -> Option<String> {
     let input = updated_input.and_then(Value::as_object)?;
     let answers: Vec<(Cow<'_, str>, &Value)> = match input.get("answers")? {
-        Value::Object(o) => js_entries(o)
-            .into_iter()
+        // Parsed by parse_object: already in `Object.entries` order (array-index keys first).
+        Value::Object(o) => o
+            .iter()
             .map(|(k, v)| (Cow::Borrowed(k.as_str()), v))
             .collect(),
         Value::Array(a) => a
@@ -703,7 +683,9 @@ mod tests {
             let i = &r["input"];
             let got = match str_at(&r, "/input/kind") {
                 "stdin" => {
-                    let text = i["input"].to_string();
+                    let text = i["raw"]
+                        .as_str()
+                        .map_or_else(|| i["input"].to_string(), str::to_owned);
                     let mut scratch = None;
                     let input = DevinInput::parse(&text, &mut scratch).unwrap();
                     json!(permission_stdin(&input, i["cwd"].as_str()).map(|s| s.to_json().unwrap()))
@@ -740,14 +722,18 @@ mod tests {
         let d = dir.path();
         let id = SessionId::parse("brawny-shirt").unwrap();
         let path = crate::session::marker::devin_grants_path(d, &id);
-        std::fs::write(&path, r#"[{"tool":"Write","x":1.0},5,{"no":"tool"}]"#).unwrap();
+        std::fs::write(
+            &path,
+            r#"[{"tool":"Write","x":1.0,"10":1,"1":2},5,{"no":"tool"}]"#,
+        )
+        .unwrap();
         let input = json!({"command": "touch a"});
         let g = grant_for("shell", input.as_object().unwrap());
         store_grant(d, &id, &g).unwrap();
         store_grant(d, &id, &g).unwrap();
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            r#"[{"tool":"Write","x":1},{"tool":"shell","prefix":"touch"}]"#
+            r#"[{"1":2,"10":1,"tool":"Write","x":1},{"tool":"shell","prefix":"touch"}]"#
         );
         assert_eq!(
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,

@@ -1545,6 +1545,14 @@
       "expected": "{\"args\":{\"0\":1,\"1\":2},\"workspace\":null}"
     },
     {
+      "name": "retry index-like arg keys (raw text)",
+      "input": {
+        "kind": "retry",
+        "raw": "{\"toolCall\":{\"args\":{\"10\":1,\"1\":2,\"01\":3,\"b\":{\"2\":0,\"a\":1}}}}"
+      },
+      "expected": "{\"args\":{\"01\":3,\"1\":2,\"10\":1,\"b\":{\"2\":0,\"a\":1}},\"workspace\":null}"
+    },
+    {
       "name": "skill status",
       "input": {
         "kind": "skill",

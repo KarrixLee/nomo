@@ -26,20 +26,20 @@
 use serde::{Deserialize, Serialize};
 
 use super::super::owner::{Ancestor, argv0, basename, is_app_main_binary};
+use super::inbox;
+use crate::agents::Agent;
+use crate::agents::cursor::UNKNOWN_OWNER_PID;
 use crate::base::clock::{UnixMillis, UnixSeconds};
+use crate::base::config::load_config;
 use crate::base::json::{LenientFirstStr, LenientStr, Present, to_js_json};
 use crate::base::jsstr::{js_trim, utf16_prefix};
 use crate::base::paths::EnvLookup;
 use crate::base::procs::{self, Pid};
-use crate::session::SessionId;
-use crate::session::marker::{InterruptFlag, clear_interrupt_flag, interrupt_flag_set};
-use super::inbox;
-use crate::agents::Agent;
-use crate::agents::cursor::UNKNOWN_OWNER_PID;
-use crate::base::config::load_config;
 use crate::hook::plan::OpPlan;
 use crate::hook::{HookEnv, stamp_liveness};
 use crate::session::ConversationId;
+use crate::session::SessionId;
+use crate::session::marker::{InterruptFlag, clear_interrupt_flag, interrupt_flag_set};
 use crate::session::marker::{Receipt, write_nudge, write_receipt};
 use crate::session::record::Record;
 use crate::wire::blob::Status;
@@ -498,7 +498,8 @@ pub fn first_prompt(transcript_path: Option<&str>, env: &impl EnvLookup) -> Opti
         content: LenientStr<'a>,
     }
     crate::activity::sqlite::antigravity_data_dir_for(transcript_path, env)?;
-    let head = crate::base::fsx::read_prefix(std::path::Path::new(transcript_path?), 16_384).ok()?;
+    let head =
+        crate::base::fsx::read_prefix(std::path::Path::new(transcript_path?), 16_384).ok()?;
     let first = head.split('\n').next().unwrap_or("");
     let mut scratch = None;
     let line = crate::base::json::from_json_text::<Line<'_>>(first, &mut scratch)?;
@@ -599,7 +600,8 @@ pub fn run_hook(
         prune_stale_stops(&dir, now);
     }
     // Read before the Stop branch below clears it: a phone Stop beats a phone reply in the same hook.
-    let stop_pending_at_stop = sync && kind == AgyEventKind::Stop && stop_requested(&dir, &session, now);
+    let stop_pending_at_stop =
+        sync && kind == AgyEventKind::Stop && stop_requested(&dir, &session, now);
     // PHONE STOP, before pairing and the network: consume the flag, end the turn, report it done.
     if event == Some("PostInvocation") && sync && stop_requested(&dir, &session, now) {
         clear_stop(&dir, &session);
@@ -696,13 +698,17 @@ pub fn run_hook(
         .as_deref()
         .map(crate::base::paths::node::basename)
         .filter(|n| !n.is_empty());
-    let record_title = record.as_ref().and_then(Record::title).filter(|t| !t.is_empty());
+    let record_title = record
+        .as_ref()
+        .and_then(Record::title)
+        .filter(|t| !t.is_empty());
     let kept = record_title.filter(|t| Some(*t) != folder_name);
-    let title = crate::activity::sqlite::antigravity_chat_title(session.as_str(), transcript_opt, lookup)
-        .or_else(|| kept.map(str::to_owned))
-        .or_else(|| first_prompt(transcript_opt, lookup))
-        .or_else(|| record_title.map(str::to_owned))
-        .or_else(|| folder_name.map(str::to_owned));
+    let title =
+        crate::activity::sqlite::antigravity_chat_title(session.as_str(), transcript_opt, lookup)
+            .or_else(|| kept.map(str::to_owned))
+            .or_else(|| first_prompt(transcript_opt, lookup))
+            .or_else(|| record_title.map(str::to_owned))
+            .or_else(|| folder_name.map(str::to_owned));
     let model = input
         .model()
         .map(std::borrow::Cow::into_owned)
@@ -730,18 +736,24 @@ pub fn run_hook(
     // APPEND-LAST blob keys: where the conversation lives (the phone offers Reply on an idle `agy` CLI
     // row) and the reply receipts. Both omitted when there is nothing.
     let mut extra = crate::base::json::JsonObject::new();
-    if let Some(surface) = Surface::of(transcript_opt).or_else(|| Surface::of(input.artifact_directory_path.get())) {
-        extra.insert("surface".into(), surface.as_str().into());
+    if let Some(surface) =
+        Surface::of(transcript_opt).or_else(|| Surface::of(input.artifact_directory_path.get()))
+    {
+        crate::base::json::set_key(&mut extra, "surface", surface.as_str().into());
     }
-    #[expect(clippy::cast_possible_truncation, reason = "the real clock in whole epoch milliseconds")]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the real clock in whole epoch milliseconds"
+    )]
     let real_now = UnixMillis(inbox::real_now_ms() as i64);
     let receipts = inbox::read_receipts(&dir, &conv, real_now);
     if !receipts.is_empty() {
-        let map: crate::base::json::JsonObject = receipts
-            .iter()
-            .map(|(mid, r)| (mid.as_str().to_owned(), r.letter().into()))
-            .collect();
-        extra.insert("replies".into(), serde_json::Value::Object(map));
+        let mut map = crate::base::json::JsonObject::new();
+        for (mid, r) in &receipts {
+            // A mid is open-ended (an all-digit one is an array index): placed as a JS object places it.
+            crate::base::json::set_key(&mut map, mid.as_str(), r.letter().into());
+        }
+        crate::base::json::set_key(&mut extra, "replies", serde_json::Value::Object(map));
     }
     let origin_event = event.unwrap_or(kind.as_str());
     let frame = super::super::producer::Frame {

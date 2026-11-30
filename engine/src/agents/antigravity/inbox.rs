@@ -154,12 +154,6 @@ fn mtime_ms(path: &Path) -> Option<f64> {
     Some(d.as_secs_f64() * 1000.0)
 }
 
-/// A canonical array index (`Object.keys` lists those first, in numeric order).
-fn array_index(key: &str) -> Option<u32> {
-    let n: u32 = key.parse().ok()?;
-    (n != u32::MAX && n.to_string() == key).then_some(n)
-}
-
 /// A conversation's receipts as `(mid, receipt)` in the order the blob's `replies` object lists them:
 /// oldest first by mtime, except that all-digit mids (JavaScript integer-like keys) come first in numeric
 /// order. Beyond the newest [`RECEIPTS_MAX`], a receipt is deleted only once it is final (not q/w) AND older
@@ -200,7 +194,9 @@ pub fn read_receipts(
         .filter_map(|((mid, _), _)| read_receipt(dir, conv, &mid).map(|s| (mid, s)))
         .collect();
     // JavaScript object key order: integer-like keys first (ascending), the rest in insertion order.
-    kept.sort_by_key(|(mid, _)| array_index(mid.as_str()).map_or((1, 0), |n| (0, n)));
+    kept.sort_by_key(|(mid, _)| {
+        crate::base::json::array_index(mid.as_str()).map_or((1, 0), |n| (0, n))
+    });
     kept
 }
 
