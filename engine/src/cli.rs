@@ -38,6 +38,7 @@ const IMPLEMENTED: &[&str] = &[
     "codex-permission",
     "cursor-status",
     "devin-status",
+    "antigravity-status",
 ];
 
 pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
@@ -86,6 +87,10 @@ pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
                     &mut std::io::stdout().lock(),
                 );
             }
+            0
+        }
+        Some("antigravity-status") => {
+            antigravity_status_entry(args);
             0
         }
         Some("codex-notify") => {
@@ -192,6 +197,30 @@ fn hold_entry(agent: Agent, paths: StatePaths) -> i32 {
     }
     trace_exit_event(&env.paths, clock, 0);
     0
+}
+
+/// `antigravity-status <Event>` (`entries/antigravity-status.ts`): never outlives its hard cap, well
+/// under the 10 s timeout the installer registers (one 2 s POST, a 300 ms title read, the ancestor walk).
+/// Run by antigravity-hook.sh, which prints the `{}` Antigravity requires: this prints nothing but the one
+/// answer line of a synchronous run (`NOMO_AGY_SYNC=1`).
+fn antigravity_status_entry(mut args: impl Iterator<Item = OsString>) {
+    const HARD_CAP: std::time::Duration = std::time::Duration::from_millis(4_000);
+    std::thread::spawn(|| {
+        std::thread::sleep(HARD_CAP);
+        std::process::exit(0);
+    });
+    let event = args.next().map(|a| a.to_string_lossy().into_owned());
+    let Some(raw) = crate::hook::read_stdin_event(std::io::stdin().lock()) else {
+        return;
+    };
+    crate::agents::antigravity::hook::run_hook(
+        &crate::hook::HookEnv::from_process(),
+        &process_env,
+        &raw,
+        event.as_deref(),
+        process_env("NOMO_AGY_SYNC").as_deref() == Some("1"),
+        &mut std::io::stdout().lock(),
+    );
 }
 
 /// `cc-status` / `codex-status`: read the event from stdin (bounded, plan 5.6 D13) and run the pipeline.
