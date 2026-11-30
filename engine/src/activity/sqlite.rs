@@ -11,6 +11,7 @@
 //! as parameters rather than spliced, but every id is still checked against the shape the SQL splice
 //! needed, so exactly the same ids are looked up.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -201,7 +202,7 @@ impl PrivateTempDir {
         std::fs::copy(db, &target)?;
         let wal = with_suffix(db, "-wal");
         if wal.exists() {
-            std::fs::copy(&wal, self.0.join("c.db-wal"))?;
+            std::fs::copy(&wal, with_suffix(&target, "-wal"))?;
         }
         Ok(target)
     }
@@ -572,6 +573,200 @@ pub fn devin_rejected_at(session_id: &str, db: &Path) -> Option<f64> {
     )?;
     let at = js_to_number(&cell);
     at.is_finite().then_some(at)
+}
+
+// ── the activity scanner's databases ────────────────────────────────────────────────────────────
+
+/// A cell as the TypeScript scanner's `bun:sqlite` returned it: an integer is a JavaScript number, text
+/// is decoded with replacement characters, a blob is a `Uint8Array`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SqlValue {
+    Null,
+    Integer(i64),
+    Real(f64),
+    Text(String),
+    Blob(Vec<u8>),
+}
+
+impl SqlValue {
+    fn from_ref(v: ValueRef<'_>) -> SqlValue {
+        match v {
+            ValueRef::Null => SqlValue::Null,
+            ValueRef::Integer(i) => SqlValue::Integer(i),
+            ValueRef::Real(r) => SqlValue::Real(r),
+            ValueRef::Text(t) => SqlValue::Text(String::from_utf8_lossy(t).into_owned()),
+            ValueRef::Blob(b) => SqlValue::Blob(b.to_vec()),
+        }
+    }
+
+    /// `x == null`.
+    pub fn is_nullish(&self) -> bool {
+        matches!(self, SqlValue::Null)
+    }
+
+    /// The JavaScript number an integer cell became.
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "deliberate: bun:sqlite returns an integer cell as a JavaScript number (an f64)"
+    )]
+    fn int_as_js(i: i64) -> f64 {
+        i as f64
+    }
+
+    /// `String(x)` / `${x}`.
+    pub fn template(&self) -> Cow<'_, str> {
+        match self {
+            SqlValue::Null => Cow::Borrowed("null"),
+            SqlValue::Integer(i) => Cow::Owned(js_number_text(Self::int_as_js(*i))),
+            SqlValue::Real(r) => Cow::Owned(js_number_text(*r)),
+            SqlValue::Text(t) => Cow::Borrowed(t),
+            SqlValue::Blob(b) => {
+                Cow::Owned(b.iter().map(u8::to_string).collect::<Vec<_>>().join(","))
+            }
+        }
+    }
+
+    /// `Number(x)`.
+    pub fn to_number(&self) -> f64 {
+        match self {
+            SqlValue::Null => 0.0,
+            SqlValue::Integer(i) => Self::int_as_js(*i),
+            SqlValue::Real(r) => *r,
+            SqlValue::Text(t) => js_to_number(t),
+            SqlValue::Blob(_) => js_to_number(&self.template()),
+        }
+    }
+
+    /// `typeof x === "number" ? x : NaN`.
+    pub fn as_num(&self) -> Option<f64> {
+        match self {
+            SqlValue::Integer(i) => Some(Self::int_as_js(*i)),
+            SqlValue::Real(r) => Some(*r),
+            _ => None,
+        }
+    }
+
+    /// The scanner's `num()`: a finite number above 0, else 0.
+    pub fn num(&self) -> f64 {
+        self.as_num()
+            .filter(|n| n.is_finite() && *n > 0.0)
+            .unwrap_or(0.0)
+    }
+
+    /// `typeof x === "string" ? x : undefined`.
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            SqlValue::Text(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// JavaScript truthiness.
+    pub fn truthy(&self) -> bool {
+        match self {
+            SqlValue::Null => false,
+            SqlValue::Text(t) => !t.is_empty(),
+            SqlValue::Integer(i) => *i != 0,
+            SqlValue::Real(r) => *r != 0.0 && !r.is_nan(),
+            SqlValue::Blob(_) => true,
+        }
+    }
+
+    /// The value used directly as an event's session id: `addEvent` counts a session only when the id
+    /// is truthy, so a falsy cell is no session (D52: a non-text id counts by its printed form).
+    pub fn as_session(&self) -> Cow<'_, str> {
+        if self.truthy() {
+            self.template()
+        } else {
+            Cow::Borrowed("")
+        }
+    }
+}
+
+/// One of the scanner's token databases (Codex's `state_5.sqlite` / `thread_history_1.sqlite`,
+/// OpenCode's `opencode.db`, Devin's `sessions.db`, Antigravity's conversation dbs), opened the way
+/// `openReadOnly` in `core/activity.ts` did: read-only; with a `-wal` beside it only a plain read-only
+/// open (`immutable=1` would read a stale snapshot as if complete); without one, read-only then
+/// `immutable=1`; and when the read-only open of a WAL db fails (no `-shm` it may build, a read-only
+/// folder: Antigravity's dbs often sit like that), a private copy of db + `-wal`, deleted on close. No
+/// busy wait, like `bun:sqlite`, and no time budget, like the scanner's reads always had.
+#[derive(Debug)]
+pub struct ScanDb {
+    conn: Connection,
+    /// Dropped after `conn` (field order): the copy is removed once the connection is closed.
+    _copy: Option<PrivateTempDir>,
+}
+
+impl ScanDb {
+    /// `None` when the file does not exist or no open works.
+    pub fn open(path: &str) -> Option<ScanDb> {
+        let db = Path::new(path);
+        if !db.exists() {
+            return None;
+        }
+        let wal = with_suffix(db, "-wal").exists();
+        let ro = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        if let Some(conn) = Self::checked(Connection::open_with_flags(db, ro)) {
+            return Some(ScanDb { conn, _copy: None });
+        }
+        if !wal {
+            let uri = immutable_uri(db);
+            let conn = Self::checked(Connection::open_with_flags(
+                &uri,
+                ro | OpenFlags::SQLITE_OPEN_URI,
+            ))?;
+            return Some(ScanDb { conn, _copy: None });
+        }
+        let tmp = PrivateTempDir::create("nomo-ro-").ok()?;
+        let copy = tmp.copy_in(db).ok()?;
+        let conn = Self::checked(Connection::open_with_flags(
+            &copy,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        ))?;
+        Some(ScanDb {
+            conn,
+            _copy: Some(tmp),
+        })
+    }
+
+    /// No busy handler (rusqlite installs 5 s by default; `bun:sqlite` has none), then `select 1`.
+    fn checked(conn: rusqlite::Result<Connection>) -> Option<Connection> {
+        let conn = conn.ok()?;
+        conn.busy_timeout(Duration::ZERO).ok()?;
+        conn.query_row("select 1", [], |_| Ok(())).ok()?;
+        Some(conn)
+    }
+
+    /// Run `sql` with one numeric parameter (or none, `param` NaN) and hand each row to `each`, streamed.
+    ///
+    /// # Errors
+    ///
+    /// SQLite's error (no such table, a corrupt page part-way: the rows before it were handed over, D54).
+    pub fn rows(
+        &self,
+        sql: &str,
+        param: f64,
+        each: &mut dyn FnMut(&[SqlValue]),
+    ) -> rusqlite::Result<()> {
+        let mut stmt = self.conn.prepare(sql)?;
+        let columns = stmt.column_count();
+        let mut rows = if param.is_nan() {
+            stmt.query([])?
+        } else if let Some(i) = crate::base::jsstr::js_exact_integer(param) {
+            stmt.query([i])?
+        } else {
+            stmt.query([param])?
+        };
+        let mut cells = Vec::with_capacity(columns);
+        while let Some(row) = rows.next()? {
+            cells.clear();
+            for i in 0..columns {
+                cells.push(SqlValue::from_ref(row.get_ref(i)?));
+            }
+            each(&cells);
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

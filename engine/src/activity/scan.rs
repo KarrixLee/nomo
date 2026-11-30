@@ -1,1 +1,766 @@
-//! Scan driver.
+//! The scan driver: incremental file reading behind `activity-cursor.json`, the recursive listing, and
+//! one pass over every agent (`scanFile`, `listFiles`, `scanAll` in `core/activity.ts`).
+//!
+//! The cursor only saves work: correctness never depends on it (dedupe absorbs a re-read). Rows are saved
+//! BEFORE the cursor, so a crash between the two leaves the cursor behind.
+
+use std::collections::{HashSet, VecDeque};
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::os::unix::fs::MetadataExt as _;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use indexmap::IndexMap;
+use serde::Deserialize;
+
+use super::codex::CodexFileState;
+use super::js::{JsObj, JsPrim, js_eq};
+use super::state::{State, push_json_str};
+use super::{Agent, Event, Roots};
+use crate::base::json::{LenientStr, from_object_text, js_number_text};
+use crate::base::jsstr::js_exact_integer;
+
+/// Read size of one chunk of a transcript (TypeScript read 2 MiB at a time; the size changes nothing
+/// but memory).
+const CHUNK: usize = 256 * 1024;
+/// A long first backfill saves its progress this often, so a helper exit mid-way keeps it.
+pub const SAVE_EVERY_BYTES: u64 = 256 * 1024 * 1024;
+/// D53: one line longer than this cannot be a real event and is skipped unread (TypeScript held it in
+/// memory whole, without limit). Claude Code's largest lines (a big tool result) are a few MB.
+pub const MAX_LINE_BYTES: usize = 64 * 1024 * 1024;
+/// D53: a recursive listing that reaches this many directories or entries is treated like any other
+/// listing failure (no files), instead of walking on (a link loop already ends this way, by `ELOOP`).
+const MAX_LIST_DIRS: usize = 200_000;
+const MAX_LIST_ENTRIES: usize = 2_000_000;
+
+// ── the cursor ──────────────────────────────────────────────────────────────────────────────────
+
+/// One file's place: `{ino, offset, cx?}`, or an Antigravity db's `{ino, offset: 0, fp}`. `ino` and
+/// `offset` are JavaScript numbers (an inode above 2^53 was already rounded in older files; it is
+/// compared as the same double).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CursorEntry {
+    pub ino: f64,
+    pub offset: f64,
+    pub cx: Option<CodexFileState>,
+    pub fp: Option<String>,
+}
+
+/// `activity-cursor.json`: path → entry, in the file's order (new paths appended).
+pub type Cursor = IndexMap<String, CursorEntry>;
+
+#[derive(Deserialize, Default)]
+struct FileEntry<'a> {
+    #[serde(borrow, default)]
+    ino: JsPrim<'a>,
+    #[serde(borrow, default)]
+    offset: JsPrim<'a>,
+    #[serde(borrow, default)]
+    cx: JsObj<FileCx<'a>>,
+    #[serde(borrow, default)]
+    fp: LenientStr<'a>,
+}
+
+#[derive(Deserialize, Default)]
+struct FileCx<'a> {
+    #[serde(borrow, default)]
+    sid: LenientStr<'a>,
+    #[serde(borrow, default)]
+    m: LenientStr<'a>,
+    #[serde(borrow, default)]
+    sub: JsPrim<'a>,
+    #[serde(borrow, default)]
+    parent: LenientStr<'a>,
+    #[serde(borrow, default)]
+    fork: LenientStr<'a>,
+    #[serde(borrow, default)]
+    skip: JsPrim<'a>,
+}
+
+/// `JSON.parse(text) ?? {}`; anything unreadable is the empty cursor (D50: so is a non-object one, and
+/// an entry that is not an object or a `cx` without a string `sid` is dropped).
+pub fn parse_cursor(text: &str) -> Cursor {
+    #[derive(Deserialize)]
+    struct Entries<'a>(#[serde(borrow)] IndexMapEntries<'a>);
+    let mut scratch = None;
+    let Some(Entries(IndexMapEntries(entries))) =
+        from_object_text::<Entries<'_>>(text, &mut scratch)
+    else {
+        return Cursor::new();
+    };
+    let mut cursor = Cursor::with_capacity(entries.len());
+    for (path, e) in entries {
+        let Some(e) = e.obj else { continue };
+        let num = |p: &JsPrim<'_>| p.as_num().unwrap_or(f64::NAN);
+        let cx = e.cx.obj.and_then(|cx| {
+            let sid = cx.sid.get()?.to_owned();
+            let own = |s: &LenientStr<'_>| s.get().map(str::to_owned);
+            Some(CodexFileState {
+                sid,
+                m: own(&cx.m),
+                sub: cx.sub.truthy(),
+                parent: own(&cx.parent),
+                fork: own(&cx.fork),
+                skip: cx.skip.truthy(),
+            })
+        });
+        cursor.insert(
+            path,
+            CursorEntry {
+                ino: num(&e.ino),
+                offset: num(&e.offset),
+                cx,
+                fp: e.fp.get().map(str::to_owned),
+            },
+        );
+    }
+    cursor
+}
+
+/// Object entries in document order (a repeated key keeps its first slot and takes the last value).
+struct IndexMapEntries<'a>(IndexMap<String, JsObj<FileEntry<'a>>>);
+
+impl<'de: 'a, 'a> Deserialize<'de> for IndexMapEntries<'a> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V<'a>(std::marker::PhantomData<&'a ()>);
+        impl<'de: 'a, 'a> serde::de::Visitor<'de> for V<'a> {
+            type Value = IndexMapEntries<'a>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut out = IndexMap::new();
+                while let Some((k, v)) =
+                    map.next_entry::<LenientStr<'de>, JsObj<FileEntry<'a>>>()?
+                {
+                    if let Some(k) = k.0 {
+                        out.insert(k.into_owned(), v);
+                    }
+                }
+                Ok(IndexMapEntries(out))
+            }
+        }
+        d.deserialize_map(V(std::marker::PhantomData))
+    }
+}
+
+/// `JSON.stringify(cursor)`.
+pub fn serialize_cursor(cursor: &Cursor) -> String {
+    let mut out = String::with_capacity(cursor.len() * 160);
+    out.push('{');
+    for (n, (path, e)) in cursor.iter().enumerate() {
+        if n > 0 {
+            out.push(',');
+        }
+        push_json_str(&mut out, path);
+        out.push_str(":{\"ino\":");
+        out.push_str(&js_number_text(e.ino));
+        out.push_str(",\"offset\":");
+        out.push_str(&js_number_text(e.offset));
+        if let Some(cx) = &e.cx {
+            out.push_str(",\"cx\":");
+            cx.push_json(&mut out);
+        }
+        if let Some(fp) = &e.fp {
+            out.push_str(",\"fp\":");
+            push_json_str(&mut out, fp);
+        }
+        out.push('}');
+    }
+    out.push('}');
+    out
+}
+
+// ── one scan ────────────────────────────────────────────────────────────────────────────────────
+
+/// What one scan carries between readers: the state events fold into, the paths seen (every cursor entry
+/// not seen is dropped at the end), and the checkpoint every [`SAVE_EVERY_BYTES`].
+pub struct Scan<'s> {
+    pub state: &'s mut State,
+    /// Set when the helper is stopping: the readers stop at the next file (what was read is kept).
+    stop: &'s AtomicBool,
+    /// Reused by every file this scan reads.
+    pub bufs: Buffers,
+    seen: HashSet<String>,
+    since_save: u64,
+    checkpoint: &'s mut dyn FnMut(&State, &Cursor),
+}
+
+impl std::fmt::Debug for Scan<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Scan")
+            .field("seen", &self.seen.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'s> Scan<'s> {
+    pub fn new(
+        state: &'s mut State,
+        stop: &'s AtomicBool,
+        checkpoint: &'s mut dyn FnMut(&State, &Cursor),
+    ) -> Self {
+        Scan {
+            state,
+            stop,
+            bufs: Buffers::default(),
+            seen: HashSet::new(),
+            since_save: 0,
+            checkpoint,
+        }
+    }
+
+    pub fn sink(&mut self, ev: &Event<'_>) {
+        self.state.add_event(ev);
+    }
+
+    /// The helper is stopping: a reader returns before its next file.
+    pub fn stopping(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    /// Mark a path as seen this scan (its cursor entry survives).
+    pub fn saw(&mut self, path: String) {
+        self.seen.insert(path);
+    }
+
+    /// `n` more bytes read; a checkpoint every [`SAVE_EVERY_BYTES`].
+    pub fn progress(&mut self, n: u64, cursor: &Cursor) {
+        self.since_save += n;
+        if self.since_save >= SAVE_EVERY_BYTES {
+            self.since_save = 0;
+            (self.checkpoint)(self.state, cursor);
+        }
+    }
+}
+
+/// `scanAll`: every agent into `state`, moving `cursor`. Each reader stands alone: one failing never
+/// stops the others. The SQLite readers re-query only the hot window once their agent has any row.
+/// `stop` (the helper exiting) ends the scan at the next file; the cursor entries of the files not
+/// reached are kept, so the next scan picks up where this one stopped.
+pub fn scan_all(
+    state: &mut State,
+    cursor: &mut Cursor,
+    roots: &Roots,
+    now: f64,
+    stop: &AtomicBool,
+    checkpoint: &mut dyn FnMut(&State, &Cursor),
+) {
+    let mut scan = Scan::new(state, stop, checkpoint);
+    let since = |scan: &Scan<'_>, agent: Agent| {
+        if scan.state.has_agent(agent) {
+            now - super::state::HOT_DAYS * super::state::DAY_MS
+        } else {
+            0.0
+        }
+    };
+    super::claude::read_claude(&roots.claude, cursor, &mut scan);
+    let codex_since = since(&scan, Agent::Codex);
+    super::codex::read_codex(&roots.codex, cursor, &mut scan, codex_since);
+    let opencode_since = since(&scan, Agent::Opencode);
+    super::opencode::read_opencode(&roots.opencode, &mut scan, opencode_since);
+    if let Some(devin) = &roots.devin {
+        let devin_since = since(&scan, Agent::Devin);
+        super::devin::read_devin(devin, &mut scan, devin_since);
+    }
+    if let Some(gemini) = &roots.antigravity {
+        super::antigravity::read_antigravity(gemini, cursor, &mut scan);
+    }
+    if scan.stopping() {
+        return; // an unfinished scan saw only some paths: prune nothing
+    }
+    let seen = scan.seen;
+    cursor.retain(|path, _| seen.contains(path));
+}
+
+// ── reading one file ────────────────────────────────────────────────────────────────────────────
+
+/// The buffers one scan reuses for every file it reads: the read chunk, a line that spans chunks, and the
+/// zstd decoder with its window. Allocated once per scan instead of once per file, because the allocator
+/// keeps each freed large block for a while, and a scan of a few thousand files otherwise left tens of MB
+/// of freed buffers counted in the helper's footprint (NOM-224).
+pub struct Buffers {
+    chunk: Vec<u8>,
+    line: Vec<u8>,
+    zstd: ruzstd::decoding::FrameDecoder,
+}
+
+impl Default for Buffers {
+    fn default() -> Self {
+        Buffers {
+            chunk: Vec::new(),
+            line: Vec::new(),
+            zstd: ruzstd::decoding::FrameDecoder::new(),
+        }
+    }
+}
+
+impl std::fmt::Debug for Buffers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Buffers")
+            .field("chunk", &self.chunk.capacity())
+            .field("line", &self.line.capacity())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Lines' share of [`Buffers`].
+#[derive(Debug, Default)]
+pub struct LineBuffers {
+    chunk: Vec<u8>,
+    line: Vec<u8>,
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "deliberate: sizes and inodes are JavaScript numbers in the cursor file, rounded the same way"
+)]
+fn js_num(n: u64) -> f64 {
+    n as f64
+}
+
+/// `scanFile`: feed the unread tail of one JSONL (or a whole changed `.jsonl.zst`) to `on_line`, one
+/// complete non-empty line at a time, and move the cursor. Re-reads from 0 when the inode changed or the
+/// file shrank. A trailing line with no newline yet waits for the next scan. Returns the bytes read.
+///
+/// # Errors
+///
+/// The I/O error that stopped the read. The cursor is then left as it was, except that a reused entry's
+/// Codex parse state keeps what the lines already fed taught it (TypeScript mutated it in place too).
+#[expect(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "TypeScript's `.endsWith(\".zst\")` was case-sensitive"
+)]
+pub fn scan_file(
+    path: &str,
+    cursor: &mut Cursor,
+    bufs: &mut Buffers,
+    on_line: &mut dyn FnMut(&str, &mut CursorEntry),
+) -> io::Result<u64> {
+    let meta = std::fs::metadata(path)?;
+    let (ino, size) = (js_num(meta.ino()), js_num(meta.len()));
+    let same = cursor
+        .get(path)
+        .is_some_and(|p| js_eq(p.ino, ino) && size >= p.offset);
+    let prev_offset = cursor.get(path).filter(|_| same).map_or(0.0, |p| p.offset);
+    let mut fresh = (!same).then(|| CursorEntry {
+        ino,
+        offset: 0.0,
+        cx: cursor
+            .get(path)
+            .and_then(|p| p.cx.as_ref())
+            .map(|cx| CodexFileState::new(&cx.sid)),
+        fp: None,
+    });
+    if path.ends_with(".zst") {
+        if same && js_eq(prev_offset, size) {
+            return Ok(0);
+        }
+        // Decoded once to check it (a corrupt or truncated file feeds nothing, as a whole-file decompress
+        // that throws fed nothing), then again to feed it: never the whole text in memory.
+        let mut file = open_regular_follow(path)?;
+        let Buffers { chunk, line, zstd } = bufs;
+        let mut lines = LineBuffers {
+            chunk: std::mem::take(chunk),
+            line: std::mem::take(line),
+        };
+        let checked = for_each_line(zstd_reader(&mut file, zstd), true, &mut lines, &mut |_| {})
+            .and_then(|_| file.seek(SeekFrom::Start(0)));
+        let fed = checked.and_then(|_| {
+            let entry = entry_for(cursor, path, fresh.as_mut());
+            entry.offset = 0.0;
+            let mut fed = |text: &str| on_line(text, &mut *entry);
+            for_each_line(zstd_reader(&mut file, zstd), true, &mut lines, &mut fed)
+        });
+        (*chunk, *line) = (lines.chunk, lines.line);
+        fed?;
+        let entry = entry_for(cursor, path, fresh.as_mut());
+        entry.offset = size;
+        commit(cursor, path, fresh);
+        return Ok(meta.len());
+    }
+    let start = entry_for(cursor, path, fresh.as_mut()).offset;
+    if start >= size {
+        commit(cursor, path, fresh);
+        return Ok(0);
+    }
+    let start_bytes = js_exact_integer(start)
+        .and_then(|s| u64::try_from(s).ok())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "offset out of range"))?;
+    let mut file = open_regular_follow(path)?;
+    file.seek(SeekFrom::Start(start_bytes))?;
+    let entry = entry_for(cursor, path, fresh.as_mut());
+    let mut fed = |line: &str| on_line(line, &mut *entry);
+    let mut lines = LineBuffers {
+        chunk: std::mem::take(&mut bufs.chunk),
+        line: std::mem::take(&mut bufs.line),
+    };
+    let read = for_each_line(
+        file.take(meta.len() - start_bytes),
+        false,
+        &mut lines,
+        &mut fed,
+    );
+    (bufs.chunk, bufs.line) = (lines.chunk, lines.line);
+    let consumed = read?;
+    entry.offset = js_num(start_bytes + consumed);
+    commit(cursor, path, fresh);
+    Ok(meta
+        .len()
+        .saturating_sub(if same { start_bytes } else { 0 }))
+}
+
+/// The entry being read into: the fresh one, or the cursor's own (reused in place).
+fn entry_for<'c>(
+    cursor: &'c mut Cursor,
+    path: &str,
+    fresh: Option<&'c mut CursorEntry>,
+) -> &'c mut CursorEntry {
+    match fresh {
+        Some(e) => e,
+        None => cursor.entry(path.to_owned()).or_default(),
+    }
+}
+
+/// `cursor[path] = entry`: an existing key keeps its slot.
+fn commit(cursor: &mut Cursor, path: &str, fresh: Option<CursorEntry>) {
+    if let Some(e) = fresh {
+        cursor.insert(path.to_owned(), e);
+    }
+}
+
+/// Open for reading, through a link (agents' files may be links), but only a regular file: a FIFO or a
+/// device at a transcript's name never blocks the scan.
+fn open_regular_follow(path: &str) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    Ok(file)
+}
+
+/// Feed every complete (`\n`-terminated), non-empty line of `src` to `on_line`, UTF-8 decoded with
+/// replacement characters (`\r` kept). Returns the bytes consumed: everything up to and including the
+/// last newline. A trailing partial line is left unconsumed, unless `tail` (a whole decompressed file is
+/// `split("\n")`, so its last piece counts too). A line over [`MAX_LINE_BYTES`] is skipped.
+///
+/// # Errors
+///
+/// The reader's I/O error.
+pub fn for_each_line(
+    mut src: impl Read,
+    tail: bool,
+    bufs: &mut LineBuffers,
+    on_line: &mut dyn FnMut(&str),
+) -> io::Result<u64> {
+    let LineBuffers { chunk, line } = bufs;
+    chunk.resize(CHUNK, 0);
+    line.clear();
+    let mut consumed = 0u64;
+    let mut pending = 0u64; // bytes of the current partial line, kept or skipped
+    let mut skipping = false;
+    loop {
+        let n = match src.read(chunk) {
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if n == 0 {
+            if tail && !skipping && !line.is_empty() {
+                on_line(&String::from_utf8_lossy(line));
+            }
+            line.clear();
+            return Ok(consumed);
+        }
+        let buf = chunk.get(..n).unwrap_or_default();
+        let mut at = 0;
+        while let Some(nl) = buf
+            .get(at..)
+            .and_then(|b| b.iter().position(|c| *c == b'\n'))
+        {
+            let part = buf.get(at..at + nl).unwrap_or_default();
+            if !skipping {
+                let whole: &[u8] = if line.is_empty() {
+                    part
+                } else {
+                    line.extend_from_slice(part);
+                    line
+                };
+                if !whole.is_empty() && whole.len() <= MAX_LINE_BYTES {
+                    on_line(&String::from_utf8_lossy(whole));
+                }
+            }
+            consumed += pending + u64::try_from(nl).unwrap_or(0) + 1;
+            pending = 0;
+            line.clear();
+            skipping = false;
+            at += nl + 1;
+        }
+        let rest = buf.get(at..).unwrap_or_default();
+        pending += u64::try_from(rest.len()).unwrap_or(0);
+        if !skipping {
+            if line.len() + rest.len() > MAX_LINE_BYTES {
+                skipping = true;
+                line.clear();
+                line.shrink_to(CHUNK);
+            } else {
+                line.extend_from_slice(rest);
+            }
+        }
+    }
+}
+
+// ── zstd ────────────────────────────────────────────────────────────────────────────────────────
+
+/// Every frame of a zstd stream, decoded as it is read (Node's `zstdDecompressSync` semantics: frames in
+/// sequence, skippable frames skipped, a content checksum verified, the 128 MiB default window limit).
+/// The zstd frame decoder (`ruzstd`), reused across frames and files.
+pub type ZstdDecoder = ruzstd::decoding::FrameDecoder;
+
+/// `dec` is reused frame to frame and file to file: its window buffer is allocated once.
+pub fn zstd_reader<R: Read>(src: R, dec: &mut ruzstd::decoding::FrameDecoder) -> ZstdReader<'_, R> {
+    ZstdReader {
+        src: BufReader::with_capacity(64 * 1024, src),
+        dec,
+        in_frame: false,
+    }
+}
+
+pub struct ZstdReader<'d, R: Read> {
+    src: BufReader<R>,
+    dec: &'d mut ruzstd::decoding::FrameDecoder,
+    in_frame: bool,
+}
+
+impl<R: Read> std::fmt::Debug for ZstdReader<'_, R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ZstdReader")
+    }
+}
+
+impl<R: Read> Read for ZstdReader<'_, R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        use ruzstd::decoding::BlockDecodingStrategy;
+        use ruzstd::decoding::errors::{FrameDecoderError, ReadFrameHeaderError};
+        loop {
+            if self.in_frame {
+                let dec = &mut *self.dec;
+                while dec.can_collect() == 0 && !dec.is_finished() {
+                    dec.decode_blocks(&mut self.src, BlockDecodingStrategy::UptoBlocks(1))
+                        .map_err(io::Error::other)?;
+                }
+                let n = dec.read(out)?;
+                if n > 0 || out.is_empty() {
+                    return Ok(n);
+                }
+                if let (Some(want), Some(got)) =
+                    (dec.get_checksum_from_data(), dec.get_calculated_checksum())
+                    && want != got
+                {
+                    return Err(io::Error::other("zstd checksum mismatch"));
+                }
+                self.in_frame = false;
+            }
+            if self.src.fill_buf()?.is_empty() {
+                return Ok(0);
+            }
+            match self.dec.init(&mut self.src) {
+                Ok(()) => self.in_frame = true,
+                Err(FrameDecoderError::ReadFrameHeaderError(ReadFrameHeaderError::SkipFrame {
+                    length,
+                    ..
+                })) => {
+                    let skipped = io::copy(
+                        &mut (&mut self.src).take(u64::from(length)),
+                        &mut io::sink(),
+                    )?;
+                    if skipped < u64::from(length) {
+                        return Err(io::Error::other("truncated skippable frame"));
+                    }
+                }
+                Err(e) => return Err(io::Error::other(e)),
+            }
+        }
+    }
+}
+
+// ── listing ─────────────────────────────────────────────────────────────────────────────────────
+
+/// `listFiles(dir, match)`: `readdir(dir, {recursive: true})` as Bun does it (the helper's runtime),
+/// filtered on the relative name and joined back to `dir`. Breadth first, each directory in the order the
+/// OS lists it; a link to a directory is followed (a dangling one is a plain entry). Any other failure
+/// anywhere in the tree (an unreadable folder, `ELOOP` from a link loop) is a failure of the whole
+/// listing: no files, exactly as TypeScript's `catch { return [] }` read it.
+pub fn list_files(dir: &str, matches: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut queue: VecDeque<(String, bool)> = VecDeque::from([(String::new(), false)]);
+    let (mut dirs, mut entries) = (0usize, 0usize);
+    while let Some((rel, via_link)) = queue.pop_front() {
+        dirs += 1;
+        if dirs > MAX_LIST_DIRS {
+            return Vec::new();
+        }
+        let abs = if rel.is_empty() {
+            dir.to_owned()
+        } else {
+            format!("{dir}/{rel}")
+        };
+        let listing = match std::fs::read_dir(&abs) {
+            Ok(listing) => listing,
+            Err(e)
+                if via_link
+                    && (e.kind() == io::ErrorKind::NotFound
+                        || e.raw_os_error() == Some(libc::ENOTDIR)) =>
+            {
+                continue; // a link to a file, or a dangling link: an entry, not a folder
+            }
+            Err(_) => return Vec::new(),
+        };
+        for item in listing {
+            let Ok(item) = item else { return Vec::new() };
+            entries += 1;
+            if entries > MAX_LIST_ENTRIES {
+                return Vec::new();
+            }
+            let Some(name) = item.file_name().to_str().map(str::to_owned) else {
+                continue; // not UTF-8: a JavaScript string of it would not reopen the file either
+            };
+            let rel_name = if rel.is_empty() {
+                name
+            } else {
+                format!("{rel}/{name}")
+            };
+            if matches(&rel_name) {
+                out.push(format!("{dir}/{rel_name}"));
+            }
+            match item.file_type() {
+                Ok(t) if t.is_dir() => queue.push_back((rel_name, false)),
+                Ok(t) if t.is_symlink() => queue.push_back((rel_name, true)),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::base::fsx::testdir::TestDir;
+
+    fn lines(text: &[u8]) -> (Vec<String>, u64) {
+        let mut got = Vec::new();
+        let n = for_each_line(text, false, &mut LineBuffers::default(), &mut |l| {
+            got.push(l.to_owned());
+        })
+        .unwrap();
+        (got, n)
+    }
+
+    #[test]
+    fn complete_lines_only_and_empty_ones_skipped() {
+        assert_eq!(lines(b"a\n\nb\r\nc"), (vec!["a".into(), "b\r".into()], 6));
+        assert_eq!(lines(b""), (vec![], 0));
+        assert_eq!(lines(b"\xff\n"), (vec!["\u{fffd}".into()], 2));
+    }
+
+    #[test]
+    fn an_overlong_line_is_skipped_but_consumed() {
+        let mut text = vec![b'x'; MAX_LINE_BYTES + 10];
+        text.extend_from_slice(b"\nok\n");
+        let (got, n) = lines(&text);
+        assert_eq!(got, vec!["ok".to_owned()]);
+        assert_eq!(n, u64::try_from(text.len()).unwrap());
+    }
+
+    #[test]
+    fn the_cursor_round_trips() {
+        let text = r#"{"/a.jsonl":{"ino":5,"offset":10,"cx":{"sid":"s","fork":"p","skip":1,"sub":1,"parent":"q","m":"gpt"}},"/b.db":{"ino":7,"offset":0,"fp":"1:2.5:0:0"}}"#;
+        assert_eq!(serialize_cursor(&parse_cursor(text)), text);
+        assert!(parse_cursor("[]").is_empty());
+        assert!(parse_cursor("{\"x\":5}").is_empty());
+    }
+
+    #[test]
+    fn listing_is_breadth_first_follows_dir_links_and_fails_whole() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = TestDir::new("list");
+        let root = dir.path().join("r");
+        for d in ["a/b", "c"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::create_dir_all(dir.path().join("other")).unwrap();
+        for f in ["1.jsonl", "a/2.jsonl", "a/b/3.jsonl", "c/4.jsonl"] {
+            std::fs::write(root.join(f), "").unwrap();
+        }
+        std::fs::write(dir.path().join("other/5.jsonl"), "").unwrap();
+        std::os::unix::fs::symlink(dir.path().join("other"), root.join("link")).unwrap();
+        std::os::unix::fs::symlink("/nonexistent", root.join("dangling.jsonl")).unwrap();
+        let r = root.to_string_lossy().into_owned();
+        let mut got: Vec<String> = list_files(&r, |n| n.rsplit('.').next() == Some("jsonl"))
+            .into_iter()
+            .map(|p| p.trim_start_matches(&format!("{r}/")).to_owned())
+            .collect();
+        // Within one folder the OS order rules; across levels, shallower first.
+        let depth = |p: &String| p.matches('/').count();
+        assert!(got.windows(2).all(|w| depth(&w[0]) <= depth(&w[1])));
+        got.sort();
+        assert_eq!(
+            got,
+            [
+                "1.jsonl",
+                "a/2.jsonl",
+                "a/b/3.jsonl",
+                "c/4.jsonl",
+                "dangling.jsonl",
+                "link/5.jsonl"
+            ]
+        );
+        std::fs::set_permissions(root.join("c"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let failed = list_files(&r, |_| true);
+        std::fs::set_permissions(root.join("c"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            failed.is_empty(),
+            "one unreadable folder empties the whole listing, as in TypeScript"
+        );
+    }
+
+    #[test]
+    fn scan_file_reads_appends_and_restarts_on_a_new_inode() {
+        let dir = TestDir::new("scanfile");
+        let path = dir.path().join("s.jsonl").to_string_lossy().into_owned();
+        let mut cursor = Cursor::new();
+        let mut seen = Vec::new();
+        let mut bufs = Buffers::default();
+        std::fs::write(&path, "a\nb").unwrap();
+        let n = scan_file(&path, &mut cursor, &mut bufs, &mut |l, _| {
+            seen.push(l.to_owned());
+        })
+        .unwrap();
+        assert_eq!((n, cursor[&path].offset), (3, 2.0));
+        std::fs::write(&path, "a\nbc\n").unwrap(); // same inode, grew
+        scan_file(&path, &mut cursor, &mut bufs, &mut |l, _| {
+            seen.push(l.to_owned());
+        })
+        .unwrap();
+        assert_eq!(seen, ["a", "bc"]);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, "z\n").unwrap();
+        scan_file(&path, &mut cursor, &mut bufs, &mut |l, _| {
+            seen.push(l.to_owned());
+        })
+        .unwrap();
+        assert_eq!(seen.last().map(String::as_str), Some("z"));
+        assert_eq!(cursor[&path].offset, 2.0);
+    }
+}
