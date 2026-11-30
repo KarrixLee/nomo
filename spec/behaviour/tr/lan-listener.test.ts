@@ -1,6 +1,6 @@
 // TR: LAN listener — HTTP server and envelope (checklist TR-60…TR-76).
 import { expect } from "bun:test";
-import { unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { crypto, expectJson, spec, TEST_PAIRING, type Sandbox } from "../../harness";
 
@@ -175,18 +175,45 @@ spec("BS-TR-34", "the helper's LAN listener answers a sealed ping, and a bad op,
 
 spec("BS-TR-35", "a config.json rewritten with a new pairing re-keys the listener; state after rotation is complete", { entries: ["cc-watchdog"] }, async (sb) => {
   sb.record("s1", { blob: await sb.phone.seal({ status: "working" }) });
+  // Every net that can rewrite s1 under the new pairing (the re-pair reseal, NOM-174; the re-introduce,
+  // D78; any later one) does so only once the worker takes one of its POSTs. A worker that refuses every
+  // POST for s1 from before the helper exists leaves s1 in the old pairing whichever net posts first.
+  sb.relay.on("POST /v1/cc/event", (r) => (r.json?.sessionId === "s1" ? { status: 503, json: { error: "busy" } } : undefined));
   await startLan(sb);
   // The listener answers once it has the key; the store reads the records in its own pass after that.
   await sb.waitFor(async () => (await sb.phone.lan("state", { sinceSeq: 0, waitMs: 0 })).reply?.payload.sessions.length > 0, { what: "the state store's first pass over the records" });
   expect((await sb.phone.lan("state", { sinceSeq: 0, waitMs: 0 })).reply?.payload.sessions).toHaveLength(1);
 
-  // The re-pair reseal net (NOM-174) moves s1 under the new pairing once the worker takes its reseal; a
-  // worker that refuses it leaves s1 in the old pairing, however fast the sweep runs.
-  sb.relay.on("POST /v1/cc/event", (r) => (r.json?.sessionId === "s1" ? { status: 503, json: { error: "busy" } } : undefined));
   await rePair(sb); // old K_lan → 400, new → 200
   // The old pairing's record is voided; a cursor-0 answer under the new pairing is the whole (empty) map.
   const state = await sb.phone.lan("state", { sinceSeq: 0, waitMs: 0 });
   expect(state.reply?.payload).toMatchObject({ ok: true, complete: true, sessions: [] });
+});
+
+spec("BS-TR-501", "a reconcile in flight across a re-pair never puts the old pairing's row back under the new key", { entries: ["cc-watchdog"], timeoutMs: 45_000 }, async (sb) => {
+  // NOMO_TEST_LAN_GATES holds a frame-store pass after its listing, before any record is judged against
+  // the pairing, so the re-pair lands while that pass is in flight (TR-74, TR-101).
+  const gates = sb.path("~/lan-gates");
+  mkdirSync(gates, { recursive: true });
+  sb.record("s1", { blob: await sb.phone.seal({ status: "working" }) });
+  // As in BS-TR-35: no net may move s1 into the new pairing, so whatever is served is the store's doing.
+  sb.relay.on("POST /v1/cc/event", (r) => (r.json?.sessionId === "s1" ? { status: 503, json: { error: "busy" } } : undefined));
+  await sb.helper.start({ env: { ...lanOnly, NOMO_TEST_LAN_GATES: gates } });
+  await sb.waitFor(async () => sb.file("lan.json").exists && (await sb.phone.lan("state", { sinceSeq: 0, waitMs: 0 })).reply?.payload?.sessions?.length > 0, { what: "the first pass over the records", timeoutMs: 15_000 });
+
+  writeFileSync(`${gates}/pass`, "");
+  await sb.waitFor(() => existsSync(`${gates}/pass.waiting`), { what: "a pass parked at the gate" });
+  await rePair(sb); // old K_lan → 400, new → 200, while the old pairing's pass is still in flight
+  const during = await sb.phone.lan("state", { sinceSeq: 0, waitMs: 0 });
+  expect(during.reply?.payload).toMatchObject({ ok: true, complete: true, sessions: [] });
+
+  // The parked pass lands, and the next one runs under the new pairing: s1 (old pairing) stays out.
+  unlinkSync(`${gates}/pass`);
+  await sb.waitFor(() => !existsSync(`${gates}/pass.waiting`), { what: "the parked pass to finish" });
+  await Bun.sleep(500); // several 100 ms sweeps, each with its reconcile
+  const after = await sb.phone.lan("state", { sinceSeq: 0, waitMs: 0 });
+  expect(after.reply?.payload.sessions).toEqual([]);
+  expect((await sb.phone.lan("frames", { sinceSeq: 0, waitMs: 0 })).reply?.payload.frames).toEqual([]);
 });
 
 spec("BS-TR-42", "the listener takes TCP on lan.json's port; stopping the helper closes it and releases a held frames", { entries: ["cc-watchdog"] }, async (sb) => {

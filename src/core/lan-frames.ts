@@ -56,7 +56,7 @@ import { computeSessionState, parseCcSessionFile } from "./session-state";
 import type { CcSessionFile, SessionState } from "./session-state";
 import { agentKindOf, DECISION_HOLD_SUFFIX, decisionHoldFileName, pickCarriedKeys, pidAlive, recordFullTextIsComplete, SESSIONS_DIR } from "./shared";
 import type { AgentKindWire, CCOp, DecisionHold, SessionRecord } from "./shared";
-import { scaled, timeScale } from "./test-seams";
+import { lanGate, scaled, timeScale } from "./test-seams";
 
 const execFileP = promisify(execFile);
 
@@ -665,6 +665,9 @@ export function createLanFrameStore(deps: LanFrameStoreDeps = {}): LanFrameStore
     } catch {
       files = []; // no store yet — every known session reads as gone below, which is the honest answer
     }
+    // NOMO_TEST_LAN_GATES `pass` (test seam): unset, no pause. Held here, after the listing and BEFORE any
+    // record is judged against `pairingId`, so a case can land a re-pair while this pass is in flight.
+    const gateDone = await lanGate("pass");
     let changed = false;
     let stateChanged = false;
     const seen = new Set<string>();
@@ -835,6 +838,7 @@ export function createLanFrameStore(deps: LanFrameStoreDeps = {}): LanFrameStore
     }
     if (changed) wake(waiters);
     if (stateChanged) wake(stateWaiters);
+    gateDone(); // the pass is over: a held case sees pass.waiting go
   };
 
   const store: LanFrameStore = {

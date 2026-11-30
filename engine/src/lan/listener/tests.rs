@@ -618,12 +618,16 @@ async fn answer_poll_off_loopback_is_byte_identical_to_an_unknown_op() {
     let text = envelope("answer-poll", "n", now_ms(), r#"{"requestId":"req-1"}"#);
     let mut scratch = None;
     let env = parse_envelope(&text, &mut scratch).unwrap();
+    let scope = ops::RequestScope {
+        generation: crate::lan::frames::PairingGen(1),
+        pairing_id: cfg.pairing_id.clone(),
+    };
     assert_eq!(
-        ops::dispatch(&ctx, &env, false).await.unwrap(),
+        ops::dispatch(&ctx, &env, false, &scope).await.unwrap(),
         r#"{"ok":false,"err":"bad-op"}"#
     );
     assert_eq!(
-        ops::dispatch(&ctx, &env, true).await.unwrap(),
+        ops::dispatch(&ctx, &env, true, &scope).await.unwrap(),
         r#"{"status":"answered","answerBlob":"secret-blob"}"#
     );
 }

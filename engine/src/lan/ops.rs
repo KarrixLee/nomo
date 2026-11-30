@@ -34,7 +34,7 @@ use crate::base::version::PluginVersion;
 use crate::lan::answers::{AnswerStore, PutOutcome};
 use crate::wire::relay::{Auth, RelayClient, decision_resolve_request};
 
-use super::frames::{FrameClient, LanFrame, LanSessionState};
+use super::frames::{FrameClient, LanFrame, LanSessionState, PairingGen};
 use super::listener::{LanAddress, LanTrace};
 use super::wire::{
     AnswerError, LanEnvelope, LanOp, parse_answer, parse_command, parse_frames_request,
@@ -194,6 +194,14 @@ fn bad_op() -> String {
     })
 }
 
+/// The pairing a request was authenticated under (the listener's key epoch): every store read it makes
+/// is scoped to it, so a re-pair landing mid-request can never mix two pairings' data and keys.
+#[derive(Debug)]
+pub struct RequestScope {
+    pub generation: PairingGen,
+    pub pairing_id: PairingId,
+}
+
 /// Run one authenticated op; the sealed payload's JSON text, or the reason for the opaque 400.
 /// `peer_is_loopback` is the `answer-poll` gate (the socket's peer address, checked by the listener).
 ///
@@ -204,6 +212,7 @@ pub async fn dispatch(
     ctx: &OpsContext,
     envelope: &LanEnvelope<'_>,
     peer_is_loopback: bool,
+    scope: &RequestScope,
 ) -> Result<String, Reject> {
     let payload = envelope.payload;
     match envelope.op {
@@ -248,7 +257,10 @@ pub async fn dispatch(
         LanOp::Frames => {
             let request = parse_frames_request(payload).ok_or(Reject::FramesPayload)?;
             let lid = lid_of(ctx);
-            let slice = ctx.frames.frames(request.since_seq, request.wait_ms).await;
+            let slice = ctx
+                .frames
+                .frames(scope.generation, request.since_seq, request.wait_ms)
+                .await;
             // `ok:true` is load-bearing beside the data: the phone classifies EVERY reply on `payload.ok`,
             // and a data-bearing reply without it reads as "listener too old for this op".
             Ok(json(&Frames {
@@ -263,7 +275,10 @@ pub async fn dispatch(
             // because an old Mac answering `bad-op` is a fallback the phone already knows how to take.
             let request = parse_frames_request(payload).ok_or(Reject::StatePayload)?;
             let lid = lid_of(ctx);
-            let slice = ctx.frames.states(request.since_seq, request.wait_ms).await;
+            let slice = ctx
+                .frames
+                .states(scope.generation, request.since_seq, request.wait_ms)
+                .await;
             Ok(json(&States {
                 ok: true,
                 seq: slice.seq,
@@ -275,7 +290,10 @@ pub async fn dispatch(
         }
         LanOp::Read => {
             let request = parse_read_request(payload).ok_or(Reject::ReadPayload)?;
-            let hit = ctx.frames.read_full(request.session_id, request.what).await;
+            let hit = ctx
+                .frames
+                .read_full(&scope.pairing_id, request.session_id, request.what)
+                .await;
             Ok(match &hit {
                 Some(r) => json(&Read {
                     ok: true,

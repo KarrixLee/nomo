@@ -494,6 +494,20 @@ pub struct PairingKey {
     pub key: SymmetricKey,
 }
 
+/// Which pairing the store and a request belong to: bumped by [`FrameStore::sync`] every time the pairing
+/// (id or key) changes, and carried by the listener's key epoch, so every query names the pairing it was
+/// authenticated under. The store answers a query only for its own generation (TR-74, TR-101, NOM-235):
+/// nothing is ever served across a re-pair, in either direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PairingGen(pub u64);
+
+/// What crosses to the store's task on a re-point: the generation and the pairing (`None` = unpaired).
+#[derive(Debug, Clone, Default)]
+struct Repoint {
+    generation: PairingGen,
+    pairing: Option<Arc<PairingKey>>,
+}
+
 impl std::fmt::Debug for PairingKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PairingKey")
@@ -989,6 +1003,9 @@ pub struct PassPlan {
     pub cc_latched: bool,
     pub proc_cache: HashMap<u32, Option<i64>>,
     pub probes: Probes,
+    /// `NOMO_TEST_LAN_GATES=<dir>` (test seam): the pass pauses after listing the store while `<dir>/pass`
+    /// exists (at most 10 s), with `<dir>/pass.waiting` on disk meanwhile.
+    pub gate: Option<PathBuf>,
 }
 
 fn pid_u32(n: Option<f64>) -> Option<u32> {
@@ -1000,6 +1017,34 @@ fn pid_u32(n: Option<f64>) -> Option<u32> {
 /// file for a Claude session, and ONE liveness probe per pid, then compute both feeds' per-session
 /// conclusions. Every read is NOM-235-hardened (`fsx::read_limited`: no symlink, regular files only,
 /// size-capped), and every file name is parsed as a [`SessionId`] before a path is built from it.
+/// `NOMO_TEST_LAN_GATES` `pass` (test seam), blocking (a pass runs on the blocking pool): while
+/// `<dir>/pass` exists, wait (at most 10 s) with `<dir>/pass.waiting` on disk; the marker goes when the
+/// returned guard drops, at the end of the pass. Lets a case hold a pass in flight across a re-pair.
+fn pass_gate(dir: Option<&Path>) -> Option<GateMarker> {
+    let dir = dir?;
+    let gate = dir.join("pass");
+    if !gate.exists() {
+        return None;
+    }
+    let marker = dir.join("pass.waiting");
+    std::fs::write(&marker, "").ok()?;
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while gate.exists() && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Some(GateMarker(marker))
+}
+
+/// The pass gate's `.waiting` marker, removed when the pass is over (test seam).
+#[derive(Debug)]
+struct GateMarker(PathBuf);
+
+impl Drop for GateMarker {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 pub fn gather(plan: &PassPlan) -> PassInput {
     let at = plan.at;
     // No store yet: every known session reads as gone, the honest answer.
@@ -1011,6 +1056,7 @@ pub fn gather(plan: &PassPlan) -> PassInput {
                 .collect()
         },
     );
+    let _paused = pass_gate(plan.gate.as_deref());
     let held: HashSet<&str> = names
         .iter()
         .filter_map(|n| n.strip_suffix(DECISION_HOLD_SUFFIX))
@@ -1238,6 +1284,8 @@ pub struct FrameStoreOptions {
     pub watch: bool,
     pub probes: Probes,
     pub clock: Clock,
+    /// `NOMO_TEST_LAN_GATES` (test seam; `None` in production).
+    pub gate: Option<PathBuf>,
 }
 
 impl FrameStoreOptions {
@@ -1263,17 +1311,20 @@ impl FrameStoreOptions {
             watch: true,
             probes: Probes::system(),
             clock,
+            gate: None,
         }
     }
 }
 
 enum Query {
     Frames {
+        generation: PairingGen,
         since: u64,
         wait: bool,
         reply: oneshot::Sender<FramesSlice>,
     },
     States {
+        generation: PairingGen,
         since: u64,
         wait: bool,
         reply: oneshot::Sender<StateSlice>,
@@ -1285,8 +1336,9 @@ enum Query {
 /// The owner's handle (held by the listener): re-point, reconcile, stop.
 #[derive(Debug)]
 pub struct FrameStore {
-    pairing: watch::Sender<Option<Arc<PairingKey>>>,
+    pairing: watch::Sender<Repoint>,
     fingerprint: Option<[u8; 32]>,
+    generation: PairingGen,
     reconcile: Arc<Notify>,
     stop: Arc<Notify>,
     client: FrameClient,
@@ -1297,7 +1349,6 @@ pub struct FrameStore {
 #[derive(Debug, Clone)]
 pub struct FrameClient {
     queries: mpsc::Sender<Query>,
-    pairing: watch::Receiver<Option<Arc<PairingKey>>>,
     sessions_dir: Option<PathBuf>,
     clock: Clock,
 }
@@ -1312,18 +1363,18 @@ impl FrameStore {
     /// Start the store's task (and arm its watchers, so the phone's very first request is answered from a
     /// map that is already warm). Must be called inside the helper's runtime.
     pub fn spawn(options: FrameStoreOptions) -> FrameStore {
-        let (pairing_tx, pairing_rx) = watch::channel(None);
+        let (pairing_tx, pairing_rx) = watch::channel(Repoint::default());
         let (query_tx, query_rx) = mpsc::channel(QUERY_QUEUE);
         let reconcile = Arc::new(Notify::new());
         let stop = Arc::new(Notify::new());
         let client = FrameClient {
             queries: query_tx,
-            pairing: pairing_rx.clone(),
             sessions_dir: options.sessions_dir.clone(),
             clock: options.clock,
         };
         let actor = Actor {
             store: Store::new(options.retire_grace_ms),
+            generation: PairingGen::default(),
             waiters: VecDeque::new(),
             state_waiters: VecDeque::new(),
             stopped: false,
@@ -1338,6 +1389,7 @@ impl FrameStore {
         FrameStore {
             pairing: pairing_tx,
             fingerprint: None,
+            generation: PairingGen::default(),
             reconcile,
             stop,
             client,
@@ -1350,20 +1402,29 @@ impl FrameStore {
     }
 
     /// Every sweep: point the feed at the current pairing (`None` = unpaired/free) and reconcile. A copy
-    /// of the key crosses to the store's task only when the pairing actually changed. Never blocks.
-    pub fn sync(&mut self, pairing: Option<(&PairingId, &SymmetricKey)>) {
+    /// of the key crosses to the store's task only when the pairing actually changed, under a new
+    /// [`PairingGen`]. Returns the generation the listener must stamp on the key epoch it serves with:
+    /// the store answers a query only for its own generation, and catches up with a pending re-point
+    /// before it answers anything, so nothing is served under a new key until the store belongs to the
+    /// new pairing (TR-74, TR-101). Never blocks.
+    pub fn sync(&mut self, pairing: Option<(&PairingId, &SymmetricKey)>) -> PairingGen {
         let fingerprint = pairing.map(|(id, key)| pairing_fingerprint(id, key));
         if fingerprint != self.fingerprint {
             self.fingerprint = fingerprint;
+            self.generation = PairingGen(self.generation.0 + 1);
             let next = pairing.and_then(|(id, key)| {
                 Some(Arc::new(PairingKey {
                     id: id.clone(),
                     key: SymmetricKey::from_slice(key.expose()).ok()?,
                 }))
             });
-            self.pairing.send_replace(next);
+            self.pairing.send_replace(Repoint {
+                generation: self.generation,
+                pairing: next,
+            });
         }
         self.reconcile.notify_one();
+        self.generation
     }
 
     /// Tear down the watchers and answer EVERY held poll (a held response must never outlive the listener
@@ -1384,19 +1445,35 @@ impl Drop for FrameStore {
 impl FrameClient {
     /// `wait`: `since`, but holding up to `wait_ms` when there is nothing new (resolves early on any change
     /// and on stop; on timeout answers whatever is there now, usually nothing).
-    pub async fn frames(&self, since: u64, wait_ms: u64) -> FramesSlice {
+    pub async fn frames(&self, generation: PairingGen, since: u64, wait_ms: u64) -> FramesSlice {
         let ask = |wait| {
             let (reply, rx) = oneshot::channel();
-            (Query::Frames { since, wait, reply }, rx)
+            (
+                Query::Frames {
+                    generation,
+                    since,
+                    wait,
+                    reply,
+                },
+                rx,
+            )
         };
         self.ask(ask, wait_ms).await
     }
 
     /// `waitStates`: the v2 twin. A `complete` answer is never held once the map has had content.
-    pub async fn states(&self, since: u64, wait_ms: u64) -> StateSlice {
+    pub async fn states(&self, generation: PairingGen, since: u64, wait_ms: u64) -> StateSlice {
         let ask = |wait| {
             let (reply, rx) = oneshot::channel();
-            (Query::States { since, wait, reply }, rx)
+            (
+                Query::States {
+                    generation,
+                    since,
+                    wait,
+                    reply,
+                },
+                rx,
+            )
         };
         self.ask(ask, wait_ms).await
     }
@@ -1421,14 +1498,17 @@ impl FrameClient {
         rx.await.unwrap_or_default()
     }
 
-    /// The `read` op: a fresh disk read under the store's current pairing, off the runtime thread.
-    pub async fn read_full(&self, session_id: String, what: ReadWhat) -> Option<FullRead> {
+    /// The `read` op: a fresh disk read, off the runtime thread, under the pairing the REQUEST was
+    /// authenticated with (not whatever the store points at by then: a re-pair landing between the two
+    /// must never hand the new pairing's text to the old key, nor the reverse).
+    pub async fn read_full(
+        &self,
+        pairing: &PairingId,
+        session_id: String,
+        what: ReadWhat,
+    ) -> Option<FullRead> {
         let dir = self.sessions_dir.clone()?;
-        let pairing = self
-            .pairing
-            .borrow()
-            .as_ref()
-            .map(|p| p.id.as_str().to_owned());
+        let pairing = Some(pairing.as_str().to_owned());
         let now = self.clock.now();
         tokio::task::spawn_blocking(move || {
             read_full(&dir, pairing.as_deref(), &session_id, what, now)
@@ -1450,6 +1530,8 @@ impl FrameClient {
 
 struct Actor {
     store: Store,
+    /// The pairing generation the store belongs to (the last re-point applied).
+    generation: PairingGen,
     waiters: VecDeque<(u64, oneshot::Sender<FramesSlice>)>,
     state_waiters: VecDeque<(u64, oneshot::Sender<StateSlice>)>,
     stopped: bool,
@@ -1481,9 +1563,12 @@ fn cc_session_file(name: &str) -> bool {
     Path::new(name).extension().is_some_and(|e| e == "json")
 }
 
-async fn join_pass(pass: &mut Option<JoinHandle<PassInput>>) -> Option<PassInput> {
+/// A pass in flight, and the pairing generation it was planned under.
+type InFlight = (PairingGen, JoinHandle<PassInput>);
+
+async fn join_pass(pass: &mut Option<InFlight>) -> Option<(PairingGen, PassInput)> {
     match pass {
-        Some(handle) => handle.await.ok(),
+        Some((generation, handle)) => handle.await.ok().map(|input| (*generation, input)),
         None => std::future::pending().await,
     }
 }
@@ -1499,7 +1584,7 @@ impl Actor {
     async fn run(
         mut self,
         mut queries: mpsc::Receiver<Query>,
-        mut pairing: watch::Receiver<Option<Arc<PairingKey>>>,
+        mut pairing: watch::Receiver<Repoint>,
         reconcile: Arc<Notify>,
         stop: Arc<Notify>,
     ) {
@@ -1509,7 +1594,7 @@ impl Actor {
             Option<crate::base::watch::FolderWatch>,
         ) = (None, None);
         self.arm(&mut watchers, &poke_tx);
-        let mut pass: Option<JoinHandle<PassInput>> = None;
+        let mut pass: Option<InFlight> = None;
         let mut again = false;
         let mut debounce: Option<Instant> = None;
         loop {
@@ -1518,8 +1603,7 @@ impl Actor {
                 () = stop.notified() => break,
                 res = pairing.changed() => {
                     if res.is_err() { break; }
-                    let next = pairing.borrow_and_update().clone();
-                    want_pass = self.store.set_pairing(next);
+                    want_pass = self.repoint(&mut pairing);
                 }
                 () = reconcile.notified() => want_pass = true,
                 Some(()) = poke_rx.recv() => {
@@ -1531,10 +1615,19 @@ impl Actor {
                 }
                 done = join_pass(&mut pass) => {
                     pass = None;
-                    if let Some(input) = done {
-                        let (changed, state_changed) = self.store.apply(input);
-                        if changed { self.wake_frames(); }
-                        if state_changed { self.wake_states(); }
+                    match done {
+                        // Planned under the pairing the store still belongs to: fold it in.
+                        Some((generation, input)) if generation == self.generation => {
+                            let (changed, state_changed) = self.store.apply(input);
+                            if changed { self.wake_frames(); }
+                            if state_changed { self.wake_states(); }
+                        }
+                        // Planned under a pairing that was re-pointed away mid-pass: its records were
+                        // judged against the OLD pairing, and folding them in would put an old-pairing
+                        // blob back into a store that now answers the new key (BS-TR-35). Dropped; a
+                        // pass under the current pairing follows.
+                        Some(_) => again = true,
+                        None => {}
                     }
                     // Belt and braces: a watcher that errored out (or a directory that did not exist at
                     // start) gets another chance after every pass.
@@ -1543,6 +1636,12 @@ impl Actor {
                 }
                 query = queries.recv() => {
                     let Some(query) = query else { break };
+                    // A re-point is published BEFORE the listener swaps to the key it belongs to, so a query
+                    // authenticated under a new key may be read here before the re-point arm ran: catch up
+                    // first, so nothing is answered from a store that still holds the old pairing.
+                    if pairing.has_changed().unwrap_or(false) {
+                        want_pass = self.repoint(&mut pairing);
+                    }
                     self.answer(query);
                 }
             }
@@ -1550,7 +1649,7 @@ impl Actor {
                 if pass.is_some() {
                     again = true;
                 } else {
-                    pass = self.start_pass();
+                    pass = self.start_pass().map(|handle| (self.generation, handle));
                 }
             }
         }
@@ -1600,6 +1699,23 @@ impl Actor {
         }
     }
 
+    /// Apply the pending re-point: the store takes the new pairing (clearing both maps on a rotation) and
+    /// generation in one step, and every held long-poll, all authenticated under the previous
+    /// generation, is answered empty at once rather than later with the new pairing's map. Returns whether
+    /// a pass is wanted (a rotation).
+    fn repoint(&mut self, pairing: &mut watch::Receiver<Repoint>) -> bool {
+        let next = pairing.borrow_and_update().clone();
+        let rotated = self.store.set_pairing(next.pairing);
+        self.generation = next.generation;
+        for (_, tx) in self.waiters.drain(..) {
+            let _ = tx.send(FramesSlice::default());
+        }
+        for (_, tx) in self.state_waiters.drain(..) {
+            let _ = tx.send(StateSlice::default());
+        }
+        rotated
+    }
+
     fn start_pass(&self) -> Option<JoinHandle<PassInput>> {
         let sessions_dir = self.options.sessions_dir.clone()?;
         let (pairing_id, cc_latched, proc_cache) = self.store.plan_facts();
@@ -1611,6 +1727,7 @@ impl Actor {
             cc_latched,
             proc_cache,
             probes: self.options.probes.clone(),
+            gate: self.options.gate.clone(),
         };
         Some(tokio::task::spawn_blocking(move || gather(&plan)))
     }
@@ -1618,7 +1735,20 @@ impl Actor {
     fn answer(&mut self, query: Query) {
         let now = self.options.clock.now();
         match query {
-            Query::Frames { since, wait, reply } => {
+            // A query authenticated under another pairing generation gets nothing from this store.
+            Query::Frames {
+                generation, reply, ..
+            } if generation != self.generation => {
+                let _ = reply.send(FramesSlice::default());
+            }
+            Query::States {
+                generation, reply, ..
+            } if generation != self.generation => {
+                let _ = reply.send(StateSlice::default());
+            }
+            Query::Frames {
+                since, wait, reply, ..
+            } => {
                 let slice = self.store.since(since, now);
                 if self.stopped || !wait || !slice.frames.is_empty() {
                     let _ = reply.send(slice);
@@ -1633,7 +1763,9 @@ impl Actor {
                     }
                 }
             }
-            Query::States { since, wait, reply } => {
+            Query::States {
+                since, wait, reply, ..
+            } => {
                 let slice = self.store.states(since, now);
                 // A `complete` answer is never held once the map has ever carried anything: the phone's
                 // link-up handoff waits on exactly that response. `state_seq() > 0` keeps it from becoming
