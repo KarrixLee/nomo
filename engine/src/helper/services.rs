@@ -259,10 +259,13 @@ impl LanService {
 }
 
 /// OWNED BY M7: the Codex remote-input bridge supervisor (`createBridgeSupervisor`). No-op: behaves as a
-/// machine with no Codex daemon minus the attempt to start one (as `NOMO_NO_SERVICES=bridge`): never
-/// down, never waiting, never able to interrupt.
+/// machine with no Codex daemon minus the attempt to start one (as `NOMO_NO_SERVICES=bridge`, whose probe
+/// always answers "no socket"): while paired the daemon reads as DOWN (so Codex blobs carry
+/// `cxbridge:down`), while unpaired it does not; never waiting, never able to interrupt.
 #[derive(Debug, Default)]
-struct BridgeService;
+struct BridgeService {
+    down: bool,
+}
 
 #[allow(
     clippy::unused_self,
@@ -272,11 +275,14 @@ struct BridgeService;
 )]
 impl BridgeService {
     fn start(_env: ServiceEnv<'_>, _disabled: bool) -> Self {
-        BridgeService
+        BridgeService::default()
     }
-    async fn sync(&mut self, _config: Option<&Config>) {}
+    async fn sync(&mut self, config: Option<&Config>) {
+        // The supervisor's sync with a probe that never finds the socket: down while paired.
+        self.down = config.is_some();
+    }
     fn daemon_down(&self) -> bool {
-        false
+        self.down
     }
     async fn thread_wait_state(&mut self, _thread_id: &SessionId) -> ThreadWaitState {
         ThreadWaitState::Unavailable
