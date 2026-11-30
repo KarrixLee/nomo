@@ -72,7 +72,7 @@ spec("BS-WDB-21", "the first session a helper sees gets one greet beat, retried 
   await sb.waitFor(() => postsFor(sb, "s1").length === 3, { what: "the greet, after two failures" });
   await Bun.sleep(1000);
 
-  const posts = postsFor(sb, "s1");
+  const posts = await Promise.all(postsFor(sb, "s1").map((r) => sb.relay.answered(r)));
   expect(posts.map((r) => r.status)).toEqual([500, 500, 200]);
   for (const p of posts) expectJson(p.json, { v: 2, sessionId: "s1", op: "update", prio: 0, ts: expect.any(Number), blob });
 });

@@ -55,10 +55,10 @@ spec("BS-AD-49", "an older worker's 400 to the version keys gets an immediate re
   sb.record("a", { lastEvent: "working", op: "update" });
   sb.relay.on(ROUTE, (req) => (req.json?.agent !== undefined ? { status: 400, json: { error: "bad presence" } } : undefined));
   await sb.helper.start({ env: scaled });
-  await sb.relay.waitFor(ROUTE, { count: 3, timeoutMs: 10_000 });
+  await sb.relay.waitFor(ROUTE, { count: 3, timeoutMs: 10_000, answered: true });
   await sb.helper.stop();
 
-  const [probe, resend, refresh] = sb.relay.find(ROUTE);
+  const [probe, resend, refresh] = await Promise.all(sb.relay.find(ROUTE).map((q) => sb.relay.answered(q)));
   expect(probe!.json).toEqual({ coding: ["claude"], waiting: false, agent: "claude", pluginVersion: PLUGIN_VERSION });
   expect(probe!.status).toBe(400);
   expect(resend!.json).toEqual({ coding: ["claude"], waiting: false });

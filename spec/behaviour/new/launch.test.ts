@@ -80,7 +80,12 @@ spec("BS-NEW-08", "the helper's build stamp: an identical copy leaves it running
 });
 
 spec("BS-NEW-15", "the status hook's outbox path opens no socket: it queues the frame and only the courier posts it", { helper: true, env: quiet }, async (sb) => {
+  // A new helper greets the first session it sees once (x-cc-role: watchdog, BS-WDB-21). Spend that greet
+  // on another session first, or after SIGCONT it races the courier's POST of s1 and the case reads
+  // whichever lands first.
+  sb.record("warm", { blob: await sb.phone.seal({ status: "working", sid: "warm" }) });
   const helper = await sb.helper.start();
+  await sb.waitFor(() => sb.relay.find("POST /v1/cc/event").find((q) => q.json.sessionId === "warm" && q.status === 200), { what: "the helper's greet beat for the other session" });
   // A stopped helper still holds the pidfile (the hook takes the outbox path) but cannot send anything,
   // so every request that arrives while it is stopped is the hook's own.
   helper.kill("SIGSTOP");

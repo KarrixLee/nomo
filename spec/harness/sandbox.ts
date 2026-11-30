@@ -367,6 +367,22 @@ export class Sandbox {
     /** `cc-watchdog --sweep-once`: one loop iteration, outbox drained, exit. */
     sweepOnce: (opts: RunOptions = {}): Promise<RunResult> =>
       this.run("cc-watchdog", { ...opts, args: ["--sweep-once", ...(opts.args ?? [])] }),
+    /** `start`, then wait until the helper's FIRST SWEEP is over, for a case that writes a row the first
+     *  sweep must not see (a dead-pid record the next sweep, far away, would reap). Neither `watchdog.pid`
+     *  nor `lan.json` (both written before the first sweep) nor a LAN ping (keyed at the cycle's start)
+     *  proves that. The barrier: a dead-pid probe row is written first, and a phone command for it is
+     *  queued on the relay; the first sweep reaps the probe, its watchdog POST carries the command back,
+     *  and the helper drains commands only after the sweep, tracing the command by its id. Leaves one
+     *  probe end POST and one `focus-terminal` trace line (id `first-sweep-<n>`, result for a session that
+     *  no longer exists) behind. */
+    startPastFirstSweep: async (opts: RunOptions = {}): Promise<Proc> => {
+      const id = `first-sweep-${++this.seq}`;
+      this.record(id, { pid: await this.deadPid() });
+      this.relay.queueCommand(await this.phone.command({ kind: "focus-terminal", sessionId: id }), id);
+      const proc = await this.helper.start(opts);
+      await this.waitFor(() => this.trace("focus-terminal").some((t) => t.id === id), { what: "the helper's first sweep to finish (its piggybacked command drained)" });
+      return proc;
+    },
   };
 
   // ── files ────────────────────────────────────────────────────────────────────────────────────
@@ -547,6 +563,16 @@ export class Sandbox {
       if (Date.now() > deadline) throw new Error(`timed out after ${o.timeoutMs ?? 10_000} ms waiting for ${o.what}`);
       await Bun.sleep(o.intervalMs ?? 20);
     }
+  }
+
+  /** Wait until the helper's LAN listener answers a sealed ping with 200. `lan.json` alone is not enough:
+   *  the listener writes it when it binds, but learns the pairing key only on the helper's first sweep
+   *  (after the courier scan and the Codex bridge sync), and until then answers every request 400. Use it
+   *  before a case's first LAN request whose success the case asserts. The ping is one extra
+   *  authenticated request (its own nonce, a `lan` trace line). */
+  async lanReady(o: { timeoutMs?: number } = {}): Promise<void> {
+    await this.waitFor(async () => this.file("lan.json").exists && (await this.phone.lan("ping").catch(() => undefined))?.status === 200,
+      { what: "the LAN listener to answer a ping (lan.json written and the pairing key loaded)", timeoutMs: o.timeoutMs });
   }
 
   // ── debugging ────────────────────────────────────────────────────────────────────────────────

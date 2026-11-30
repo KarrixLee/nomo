@@ -35,7 +35,7 @@ export function entriesUsed(fn: Function, declared?: string[]): string[] {
   if (declared) return declared;
   const src = fn.toString();
   const used = new Set<string>(ENTRIES.filter((e) => new RegExp(`["'\`/]${e}(?:["'\`]|\\.mjs)`).test(src)));
-  if (/\bhelper\.(start|sweepOnce)\b/.test(src)) used.add("cc-watchdog");
+  if (/\bhelper\.(start|startPastFirstSweep|sweepOnce)\b/.test(src)) used.add("cc-watchdog");
   return [...used];
 }
 type CaseFn = (sb: Sandbox) => Promise<void>;
