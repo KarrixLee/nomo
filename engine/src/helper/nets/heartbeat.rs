@@ -327,4 +327,73 @@ mod tests {
             BeatKind::None
         );
     }
+
+    #[test]
+    fn heartbeat_gate_vectors() {
+        // These rows also exercise the shared idle-reap predicate (`is_idle_reap_eligible`): a row the reap
+        // wants is never beaten back to "working". None of them carries a transcript, so no stat runs.
+        let ms = |v: &serde_json::Value| {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "vector clocks are integral epoch ms"
+            )]
+            v.as_f64().map(|n| UnixMillis(n as i64))
+        };
+        let mut seen = 0;
+        for row in crate::crypto::vectors::rows("ledger-watchdog-gates.json") {
+            let name = crate::crypto::vectors::str_at(&row, "/name");
+            let input = &row["input"];
+            let expected = &row["expected"];
+            if name == "heartbeatKind waiting clock constant" {
+                assert_eq!(
+                    Some(waiting_interval_ms(1.0)),
+                    expected["WAITING_HEARTBEAT_AFTER_MS"].as_f64()
+                );
+                seen += 1;
+                continue;
+            }
+            let is = |prefix: &str| name.starts_with(prefix);
+            if !(is("shouldHeartbeat") || is("heartbeatKind") || is("isWaitingSession")) {
+                continue;
+            }
+            let record = rec(&input["record"].to_string());
+            if is("isWaitingSession") {
+                assert_eq!(
+                    Some(is_waiting_session(&record)),
+                    expected.as_bool(),
+                    "{name}"
+                );
+                seen += 1;
+                continue;
+            }
+            let now = ms(&input["now"]).unwrap();
+            let last = ms(&input["lastHeartbeat"]);
+            let owned = input["correctedThisSweep"].as_bool().unwrap();
+            if is("shouldHeartbeat") {
+                assert_eq!(
+                    Some(should_heartbeat(&record, now, last, owned)),
+                    expected.as_bool(),
+                    "{name}"
+                );
+            } else {
+                let kind = heartbeat_kind(
+                    &record,
+                    now,
+                    last,
+                    ms(&input["lastWaitingBeat"]),
+                    owned,
+                    input["pairingIsNew"].as_bool().unwrap(),
+                );
+                let literal = match kind {
+                    BeatKind::None => "none",
+                    BeatKind::Stale => "stale",
+                    BeatKind::Waiting => "waiting",
+                    BeatKind::Greet => "greet",
+                };
+                assert_eq!(Some(literal), expected.as_str(), "{name}");
+            }
+            seen += 1;
+        }
+        assert!(seen >= 30, "{seen}");
+    }
 }

@@ -40,6 +40,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 
+use crate::agents::antigravity::settle::RunStateCache;
 use crate::base::clock::UnixMillis;
 use crate::base::config::{self, Config, PairingId};
 use crate::base::paths::{StatePaths, process_env};
@@ -117,6 +118,9 @@ pub struct HelperState {
     pub waiting_beat_at: Option<UnixMillis>,
     /// `codexBridgeDown`, published each cycle from the bridge supervisor (step 5).
     pub codex_bridge_down: bool,
+    /// `runStateCache`: Antigravity's run-state snapshot per summaries database (the idle reap and the
+    /// settle tick read it). BOUND: one entry per database path, two at most.
+    pub agy_runs: RunStateCache,
     /// The phone-command buffer and its dedupe sets (`commandBuffer`, `executedCommandIds`,
     /// `seenCommandNonces`), each bounded (see `commands.rs`).
     pub commands: CommandState,
@@ -132,6 +136,7 @@ impl HelperState {
             greeted_pairing: None,
             waiting_beat_at: None,
             codex_bridge_down: false,
+            agy_runs: RunStateCache::default(),
             commands: CommandState::new(),
         }
     }
@@ -471,7 +476,14 @@ impl Lane {
             if now >= self.next_settle {
                 self.next_settle = now + self.settle_every;
                 if let Some(config) = &self.tick_config {
-                    nets::antigravity_settle::settle_tick(env, config, state).await;
+                    let mut cx = Cycle {
+                        env,
+                        config,
+                        state: &mut *state,
+                        services: &mut *services,
+                        courier: &*courier,
+                    };
+                    nets::antigravity_settle::settle_tick(&mut cx).await;
                 }
                 continue;
             }

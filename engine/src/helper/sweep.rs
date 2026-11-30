@@ -599,4 +599,38 @@ mod tests {
             Verdict::Keep
         );
     }
+
+    #[test]
+    fn classify_session_vectors() {
+        let mut seen = 0;
+        for row in crate::crypto::vectors::rows("ledger-watchdog-gates.json") {
+            let name = crate::crypto::vectors::str_at(&row, "/name");
+            if !name.starts_with("classifySession") {
+                continue;
+            }
+            let input = &row["input"];
+            let record = Record::parse(&input["record"].to_string());
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "vector clocks are integral epoch ms"
+            )]
+            let now = UnixMillis(input["now"].as_f64().unwrap() as i64);
+            let alive_pids: Vec<u64> = input["alivePids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(serde_json::Value::as_u64)
+                .collect();
+            let alive = |p: Pid| alive_pids.contains(&u64::from(p.0));
+            let verdict = match classify_session(record.as_ref(), now, &alive) {
+                Verdict::Keep => "keep",
+                Verdict::End => "end",
+                Verdict::Stale => "stale",
+                Verdict::Delete => "delete",
+            };
+            assert_eq!(Some(verdict), row["expected"].as_str(), "{name}");
+            seen += 1;
+        }
+        assert_eq!(seen, 10);
+    }
 }
