@@ -2,19 +2,25 @@
 // bundle detached, unless the phone has something for THIS conversation; then it passes the bundle's
 // first line through only when it is exactly that event's shape. The bundle is a stub run.sh here.
 import { expect } from "bun:test";
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
-import { spec, type Sandbox } from "../../harness";
+import { existsSync, mkdirSync } from "node:fs";
+import { basename, join } from "node:path";
+import { rustBinary, spec, type Sandbox } from "../../harness";
 
 const CONV = "c0ffee00-0000-4000-8000-000000000001";
 const INJECT = '{"injectSteps":[{"userMessage":"hi"}]}';
 const CONTINUE = '{"decision":"continue","reason":"x"}';
 const payload = JSON.stringify({ conversationId: CONV, workspacePaths: ["/w/proj"] });
 
-/** A plugin copy whose run.sh is `body` (sh); returns the wrapper path. */
+/** A plugin copy whose run.sh is `body` (sh); returns the wrapper path. Under rust the copy has an engine
+ *  binary, which the wrapper starts instead of run.sh (plan 4.1), so the same stub stands in for it too: the
+ *  event is `$2` either way (`run.sh <dist>/antigravity-status.mjs <Event>`, `nomo-… antigravity-status <Event>`). */
 function wrapperWith(sb: Sandbox, body: string): { hook: string; setRun(body: string): void } {
   const root = sb.pluginCopy();
-  const setRun = (b: string) => { sb.write(join(root, "scripts/run.sh"), `#!/bin/sh\n${b}\n`, { mode: 0o755 }); };
+  const bin = join(root, "bin", basename(rustBinary(root)));
+  const setRun = (b: string) => {
+    sb.write(join(root, "scripts/run.sh"), `#!/bin/sh\n${b}\n`, { mode: 0o755 });
+    if (existsSync(bin)) sb.write(bin, `#!/bin/sh\n${b}\n`, { mode: 0o755 });
+  };
   setRun(body);
   return { hook: join(root, "scripts/antigravity-hook.sh"), setRun };
 }

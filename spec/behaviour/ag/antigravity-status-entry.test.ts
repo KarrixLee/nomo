@@ -2,8 +2,9 @@
 // Antigravity of the entry's stdout (BS-AG-171 is cited first by the EPIPE-safe write row; it drives the
 // wrapper with stub bundles, since the wrapper is the reader that line goes to).
 import { expect } from "bun:test";
-import { join } from "node:path";
-import { spec } from "../../harness";
+import { existsSync } from "node:fs";
+import { basename, join } from "node:path";
+import { rustBinary, spec } from "../../harness";
 
 const CONV = "c0ffee00-0000-4000-8000-000000000001";
 const TERMINATE = '{"terminationBehavior":"terminate"}';
@@ -20,6 +21,7 @@ spec("BS-AG-185", "a relay that never answers cannot keep the entry past its har
 spec("BS-AG-171", "with a stop pending, the wrapper passes through only the exact terminate line, whatever the bundle does", async (sb) => {
   const root = sb.pluginCopy();
   const hook = join(root, "scripts/antigravity-hook.sh");
+  const bin = join(root, "bin", basename(rustBinary(root)));
   sb.write(`sessions/${CONV}.agy-interrupt`, { at: Date.now() });
   const stubs: [string, string][] = [
     [`printf '%s\\n' '${TERMINATE}'`, `${TERMINATE}\n`],          // (a)
@@ -31,6 +33,8 @@ spec("BS-AG-171", "with a stop pending, the wrapper passes through only the exac
   ];
   for (const [body, want] of stubs) {
     sb.write(join(root, "scripts/run.sh"), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    // Under rust the wrapper starts the copy's engine binary instead (plan 4.1): the same stub stands in.
+    if (existsSync(bin)) sb.write(bin, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
     const r = await sb.exec([hook, "PostInvocation"], { stdin: { conversationId: CONV } });
     expect([body, r.exitCode, r.stdout]).toEqual([body, 0, want]);
   }
