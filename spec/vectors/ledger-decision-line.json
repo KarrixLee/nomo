@@ -1,0 +1,1410 @@
+{
+  "family": "ledger-decision-line",
+  "source": "src/core/permission.ts emitDecision (answerLine, allowLine, denyLine, extrasArray, resolveAnswer), answerExtrasAccepted, buildPermissionQuestions",
+  "note": "emitDecision rows: input {agent, toolName, toolInput, answer} (suggestions absent); expected {outcome, lines}. answerExtrasAccepted rows: input {cap, other, notes} (cap null = absent).",
+  "rows": [
+    {
+      "name": "answer keeps metadata and replaces answers",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Which testing approach should I use for the new parser?",
+              "header": "Testing",
+              "multiSelect": false,
+              "options": [
+                {
+                  "label": "Unit tests only",
+                  "description": "Fast and isolated; misses wiring bugs."
+                },
+                {
+                  "label": "Integration tests",
+                  "description": "Slower but exercises the real pipeline."
+                }
+              ]
+            }
+          ],
+          "answers": {
+            "stale": "value"
+          },
+          "metadata": {
+            "source": "cli",
+            "nested": {
+              "k": 1
+            }
+          }
+        },
+        "answer": {
+          "decision": "answer",
+          "answers": [
+            "Integration tests"
+          ]
+        }
+      },
+      "expected": {
+        "outcome": "emitted",
+        "lines": [
+          "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"questions\":[{\"question\":\"Which testing approach should I use for the new parser?\",\"header\":\"Testing\",\"multiSelect\":false,\"options\":[{\"label\":\"Unit tests only\",\"description\":\"Fast and isolated; misses wiring bugs.\"},{\"label\":\"Integration tests\",\"description\":\"Slower but exercises the real pipeline.\"}]}],\"answers\":{\"Which testing approach should I use for the new parser?\":\"Integration tests\"},\"metadata\":{\"source\":\"cli\",\"nested\":{\"k\":1}}}}}}"
+        ]
+      }
+    },
+    {
+      "name": "release on an empty 2nd answer",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "First?",
+              "options": [
+                {
+                  "label": "A"
+                },
+                {
+                  "label": "B"
+                }
+              ]
+            },
+            {
+              "question": "Second?",
+              "options": [
+                {
+                  "label": "C"
+                },
+                {
+                  "label": "D"
+                }
+              ]
+            }
+          ]
+        },
+        "answer": {
+          "decision": "answer",
+          "answers": [
+            "B",
+            ""
+          ]
+        }
+      },
+      "expected": {
+        "outcome": "released",
+        "lines": []
+      }
+    },
+    {
+      "name": "release on a whitespace 2nd answer",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "First?",
+              "options": [
+                {
+                  "label": "A"
+                },
+                {
+                  "label": "B"
+                }
+              ]
+            },
+            {
+              "question": "Second?",
+              "options": [
+                {
+                  "label": "C"
+                },
+                {
+                  "label": "D"
+                }
+              ]
+            }
+          ]
+        },
+        "answer": {
+          "decision": "answer",
+          "answers": [
+            "B",
+            "   "
+          ]
+        }
+      },
+      "expected": {
+        "outcome": "released",
+        "lines": []
+      }
+    },
+    {
+      "name": "release on a short answers array",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "First?",
+              "options": [
+                {
+                  "label": "A"
+                },
+                {
+                  "label": "B"
+                }
+              ]
+            },
+            {
+              "question": "Second?",
+              "options": [
+                {
+                  "label": "C"
+                },
+                {
+                  "label": "D"
+                }
+              ]
+            }
+          ]
+        },
+        "answer": {
+          "decision": "answer",
+          "answers": [
+            "B"
+          ]
+        }
+      },
+      "expected": {
+        "outcome": "released",
+        "lines": []
+      }
+    },
+    {
+      "name": "release on a non-string 2nd answer",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "First?",
+              "options": [
+                {
+                  "label": "A"
+                },
+                {
+                  "label": "B"
+                }
+              ]
+            },
+            {
+              "question": "Second?",
+              "options": [
+                {
+                  "label": "C"
+                },
+                {
+                  "label": "D"
+                }
+              ]
+            }
+          ]
+        },
+        "answer": {
+          "decision": "answer",
+          "answers": [
+            "B",
+            null
+          ]
+        }
+      },
+      "expected": {
+        "outcome": "released",
+        "lines": []
+      }
+    },
+    {
+      "name": "skipped malformed question does not shift answers",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "options": [
+                {
+                  "label": "X"
+                }
+              ]
+            },
+            {
+              "question": "Real?",
+              "options": [
+                {
+                  "label": "A"
+                },
+                {
+                  "label": "B"
+                }
+              ]
+            }
+          ]
+        },
+        "answer": {
+          "decision": "answer",
+          "answers": [
+            "A"
+          ]
+        }
+      },
+      "expected": {
+        "outcome": "emitted",
+        "lines": [
+          "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"questions\":[{\"options\":[{\"label\":\"X\"}]},{\"question\":\"Real?\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}],\"answers\":{\"Real?\":\"A\"}}}}}"
+        ]
+      }
+    },
+    {
+      "name": "middle option-less question dropped on both ends (answer)",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "First?",
+              "options": [
+                {
+                  "label": "A"
+                },
+                {
+                  "label": "B"
+                }
+              ]
+            },
+            {
+              "question": "Middle, unanswerable?",
+              "options": []
+            },
+            {
+              "question": "Third?",
+              "options": [
+                {
+                  "label": "C"
+                },
+                {
+                  "label": "D"
+                }
+              ]
+            }
+          ]
+        },
+        "answer": {
+          "decision": "answer",
+          "answers": [
+            "A",
+            "C"
+          ]
+        }
+      },
+      "expected": {
+        "outcome": "emitted",
+        "lines": [
+          "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"questions\":[{\"question\":\"First?\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]},{\"question\":\"Middle, unanswerable?\",\"options\":[]},{\"question\":\"Third?\",\"options\":[{\"label\":\"C\"},{\"label\":\"D\"}]}],\"answers\":{\"First?\":\"A\",\"Third?\":\"C\"}}}}}"
+        ]
+      }
+    },
+    {
+      "name": "middle option-less question dropped on both ends (shown questions)",
+      "input": {
+        "toolInput": {
+          "questions": [
+            {
+              "question": "First?",
+              "options": [
+                {
+                  "label": "A"
+                },
+                {
+                  "label": "B"
+                }
+              ]
+            },
+            {
+              "question": "Middle, unanswerable?",
+              "options": []
+            },
+            {
+              "question": "Third?",
+              "options": [
+                {
+                  "label": "C"
+                },
+                {
+                  "label": "D"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expected": [
+        {
+          "q": "First?",
+          "o": [
+            "A",
+            "B"
+          ]
+        },
+        {
+          "q": "Third?",
+          "o": [
+            "C",
+            "D"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "multi-select of two long labels",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Which?",
+              "multiSelect": true,
+              "options": [
+                {
+                  "label": "Alpha aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                },
+                {
+                  "label": "Bravo bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                }
+              ]
+            }
+          ]
+        },
+        "answer": {
+          "decision": "answer",
+          "answers": [
+            "Alpha aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…, Bravo bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb…"
+          ]
+        }
+      },
+      "expected": {
+        "outcome": "emitted",
+        "lines": [
+          "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"questions\":[{\"question\":\"Which?\",\"multiSelect\":true,\"options\":[{\"label\":\"Alpha aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},{\"label\":\"Bravo bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}]}],\"answers\":{\"Which?\":\"Alpha aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, Bravo bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}}}}"
+        ]
+      }
+    },
+    {
+      "name": "label containing a comma",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Which?",
+              "options": [
+                {
+                  "label": "Yes, do it"
+                },
+                {
+                  "label": "No"
+                }
+              ]
+            }
+          ]
+        },
+        "answer": {
+          "decision": "answer",
+          "answers": [
+            "Yes, do it"
+          ]
+        }
+      },
+      "expected": {
+        "outcome": "emitted",
+        "lines": [
+          "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"questions\":[{\"question\":\"Which?\",\"options\":[{\"label\":\"Yes, do it\"},{\"label\":\"No\"}]}],\"answers\":{\"Which?\":\"Yes, do it\"}}}}}"
+        ]
+      }
+    },
+    {
+      "name": "release on blank answers",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Which testing approach should I use for the new parser?",
+              "header": "Testing",
+              "multiSelect": false,
+              "options": [
+                {
+                  "label": "Unit tests only",
+                  "description": "Fast and isolated; misses wiring bugs."
+                },
+                {
+                  "label": "Integration tests",
+                  "description": "Slower but exercises the real pipeline."
+                }
+              ]
+            }
+          ]
+        },
+        "answer": {
+          "decision": "answer",
+          "answers": [
+            "",
+            "   "
+          ]
+        }
+      },
+      "expected": {
+        "outcome": "released",
+        "lines": []
+      }
+    },
+    {
+      "name": "release on a missing answers key",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Which testing approach should I use for the new parser?",
+              "header": "Testing",
+              "multiSelect": false,
+              "options": [
+                {
+                  "label": "Unit tests only",
+                  "description": "Fast and isolated; misses wiring bugs."
+                },
+                {
+                  "label": "Integration tests",
+                  "description": "Slower but exercises the real pipeline."
+                }
+              ]
+            }
+          ]
+        },
+        "answer": {
+          "decision": "answer"
+        }
+      },
+      "expected": {
+        "outcome": "released",
+        "lines": []
+      }
+    },
+    {
+      "name": "release on a non-array answers",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Which testing approach should I use for the new parser?",
+              "header": "Testing",
+              "multiSelect": false,
+              "options": [
+                {
+                  "label": "Unit tests only",
+                  "description": "Fast and isolated; misses wiring bugs."
+                },
+                {
+                  "label": "Integration tests",
+                  "description": "Slower but exercises the real pipeline."
+                }
+              ]
+            }
+          ]
+        },
+        "answer": {
+          "decision": "answer",
+          "answers": "Unit tests only"
+        }
+      },
+      "expected": {
+        "outcome": "released",
+        "lines": []
+      }
+    },
+    {
+      "name": "release on non-string answer elements",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Which testing approach should I use for the new parser?",
+              "header": "Testing",
+              "multiSelect": false,
+              "options": [
+                {
+                  "label": "Unit tests only",
+                  "description": "Fast and isolated; misses wiring bugs."
+                },
+                {
+                  "label": "Integration tests",
+                  "description": "Slower but exercises the real pipeline."
+                }
+              ]
+            }
+          ]
+        },
+        "answer": {
+          "decision": "answer",
+          "answers": [
+            {
+              "label": "Unit tests only"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "outcome": "released",
+        "lines": []
+      }
+    },
+    {
+      "name": "release on a garbage multi-select piece",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Which testing approach should I use for the new parser?",
+              "header": "Testing",
+              "multiSelect": false,
+              "options": [
+                {
+                  "label": "Unit tests only",
+                  "description": "Fast and isolated; misses wiring bugs."
+                },
+                {
+                  "label": "Integration tests",
+                  "description": "Slower but exercises the real pipeline."
+                }
+              ]
+            }
+          ]
+        },
+        "answer": {
+          "decision": "answer",
+          "answers": [
+            "Unit tests only, nonsense"
+          ]
+        }
+      },
+      "expected": {
+        "outcome": "released",
+        "lines": []
+      }
+    },
+    {
+      "name": "over-length multi-select is refused not sliced",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Which?",
+              "multiSelect": true,
+              "options": [
+                {
+                  "label": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL"
+                },
+                {
+                  "label": "Yes"
+                },
+                {
+                  "label": "Yes and more"
+                }
+              ]
+            }
+          ]
+        },
+        "answer": {
+          "decision": "answer",
+          "answers": [
+            "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL, Yes and more"
+          ]
+        }
+      },
+      "expected": {
+        "outcome": "released",
+        "lines": []
+      }
+    },
+    {
+      "name": "answer on a non-question tool releases",
+      "input": {
+        "agent": "claude",
+        "toolName": "Bash",
+        "toolInput": {
+          "command": "rm -rf build"
+        },
+        "answer": {
+          "decision": "answer",
+          "answers": [
+            "yes"
+          ]
+        }
+      },
+      "expected": {
+        "outcome": "released",
+        "lines": []
+      }
+    },
+    {
+      "name": "bare allow on a question releases",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Which testing approach should I use for the new parser?",
+              "header": "Testing",
+              "multiSelect": false,
+              "options": [
+                {
+                  "label": "Unit tests only",
+                  "description": "Fast and isolated; misses wiring bugs."
+                },
+                {
+                  "label": "Integration tests",
+                  "description": "Slower but exercises the real pipeline."
+                }
+              ]
+            }
+          ]
+        },
+        "answer": {
+          "decision": "allow"
+        }
+      },
+      "expected": {
+        "outcome": "released",
+        "lines": []
+      }
+    },
+    {
+      "name": "bare allow_always on a question releases",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Which testing approach should I use for the new parser?",
+              "header": "Testing",
+              "multiSelect": false,
+              "options": [
+                {
+                  "label": "Unit tests only",
+                  "description": "Fast and isolated; misses wiring bugs."
+                },
+                {
+                  "label": "Integration tests",
+                  "description": "Slower but exercises the real pipeline."
+                }
+              ]
+            }
+          ]
+        },
+        "answer": {
+          "decision": "allow_always"
+        }
+      },
+      "expected": {
+        "outcome": "released",
+        "lines": []
+      }
+    },
+    {
+      "name": "deny on a question is honoured",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Which testing approach should I use for the new parser?",
+              "header": "Testing",
+              "multiSelect": false,
+              "options": [
+                {
+                  "label": "Unit tests only",
+                  "description": "Fast and isolated; misses wiring bugs."
+                },
+                {
+                  "label": "Integration tests",
+                  "description": "Slower but exercises the real pipeline."
+                }
+              ]
+            }
+          ]
+        },
+        "answer": {
+          "decision": "deny"
+        }
+      },
+      "expected": {
+        "outcome": "emitted",
+        "lines": [
+          "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\",\"message\":\"Denied from phone\"}}}"
+        ]
+      }
+    },
+    {
+      "name": "claude tool named question is ordinary",
+      "input": {
+        "agent": "claude",
+        "toolName": "question",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Which testing approach should I use for the new parser?",
+              "header": "Testing",
+              "multiSelect": false,
+              "options": [
+                {
+                  "label": "Unit tests only",
+                  "description": "Fast and isolated; misses wiring bugs."
+                },
+                {
+                  "label": "Integration tests",
+                  "description": "Slower but exercises the real pipeline."
+                }
+              ]
+            }
+          ]
+        },
+        "answer": {
+          "decision": "allow"
+        }
+      },
+      "expected": {
+        "outcome": "emitted",
+        "lines": [
+          "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\"}}}"
+        ]
+      }
+    },
+    {
+      "name": "opencode question releases a bare allow",
+      "input": {
+        "agent": "opencode",
+        "toolName": "question",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Which testing approach should I use for the new parser?",
+              "header": "Testing",
+              "multiSelect": false,
+              "options": [
+                {
+                  "label": "Unit tests only",
+                  "description": "Fast and isolated; misses wiring bugs."
+                },
+                {
+                  "label": "Integration tests",
+                  "description": "Slower but exercises the real pipeline."
+                }
+              ]
+            }
+          ]
+        },
+        "answer": {
+          "decision": "allow"
+        }
+      },
+      "expected": {
+        "outcome": "released",
+        "lines": []
+      }
+    },
+    {
+      "name": "codex AskUserQuestion releases a bare allow",
+      "input": {
+        "agent": "codex",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Which testing approach should I use for the new parser?",
+              "header": "Testing",
+              "multiSelect": false,
+              "options": [
+                {
+                  "label": "Unit tests only",
+                  "description": "Fast and isolated; misses wiring bugs."
+                },
+                {
+                  "label": "Integration tests",
+                  "description": "Slower but exercises the real pipeline."
+                }
+              ]
+            }
+          ]
+        },
+        "answer": {
+          "decision": "allow"
+        }
+      },
+      "expected": {
+        "outcome": "released",
+        "lines": []
+      }
+    },
+    {
+      "name": "allow_mode on a question releases",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Pick?",
+              "multiSelect": true,
+              "options": [
+                {
+                  "label": "A"
+                },
+                {
+                  "label": "B"
+                },
+                {
+                  "label": "C"
+                }
+              ]
+            }
+          ]
+        },
+        "answer": {
+          "decision": "allow_mode",
+          "mode": "acceptEdits"
+        }
+      },
+      "expected": {
+        "outcome": "released",
+        "lines": []
+      }
+    },
+    {
+      "name": "label mismatch with Other still releases",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Pick?",
+              "multiSelect": true,
+              "options": [
+                {
+                  "label": "A"
+                },
+                {
+                  "label": "B"
+                },
+                {
+                  "label": "C"
+                }
+              ]
+            }
+          ]
+        },
+        "answer": {
+          "decision": "answer",
+          "answers": [
+            "Z"
+          ],
+          "other": [
+            "x"
+          ]
+        }
+      },
+      "expected": {
+        "outcome": "released",
+        "lines": []
+      }
+    },
+    {
+      "name": "malformed extras release: other of the wrong length",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Pick?",
+              "multiSelect": true,
+              "options": [
+                {
+                  "label": "A"
+                },
+                {
+                  "label": "B"
+                },
+                {
+                  "label": "C"
+                }
+              ]
+            }
+          ]
+        },
+        "answer": {
+          "decision": "answer",
+          "answers": [
+            "A"
+          ],
+          "other": [
+            "a",
+            "b"
+          ]
+        }
+      },
+      "expected": {
+        "outcome": "released",
+        "lines": []
+      }
+    },
+    {
+      "name": "malformed extras release: notes of the wrong length",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Pick?",
+              "multiSelect": true,
+              "options": [
+                {
+                  "label": "A"
+                },
+                {
+                  "label": "B"
+                },
+                {
+                  "label": "C"
+                }
+              ]
+            }
+          ]
+        },
+        "answer": {
+          "decision": "answer",
+          "answers": [
+            "A"
+          ],
+          "notes": []
+        }
+      },
+      "expected": {
+        "outcome": "released",
+        "lines": []
+      }
+    },
+    {
+      "name": "malformed extras release: other not an array",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Pick?",
+              "multiSelect": true,
+              "options": [
+                {
+                  "label": "A"
+                },
+                {
+                  "label": "B"
+                },
+                {
+                  "label": "C"
+                }
+              ]
+            }
+          ]
+        },
+        "answer": {
+          "decision": "answer",
+          "answers": [
+            "A"
+          ],
+          "other": "a"
+        }
+      },
+      "expected": {
+        "outcome": "released",
+        "lines": []
+      }
+    },
+    {
+      "name": "malformed extras release: a non-string note",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Pick?",
+              "multiSelect": true,
+              "options": [
+                {
+                  "label": "A"
+                },
+                {
+                  "label": "B"
+                },
+                {
+                  "label": "C"
+                }
+              ]
+            }
+          ]
+        },
+        "answer": {
+          "decision": "answer",
+          "answers": [
+            "A"
+          ],
+          "notes": [
+            5
+          ]
+        }
+      },
+      "expected": {
+        "outcome": "released",
+        "lines": []
+      }
+    },
+    {
+      "name": "malformed extras release: other over 500 chars",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Pick?",
+              "multiSelect": true,
+              "options": [
+                {
+                  "label": "A"
+                },
+                {
+                  "label": "B"
+                },
+                {
+                  "label": "C"
+                }
+              ]
+            }
+          ]
+        },
+        "answer": {
+          "decision": "answer",
+          "answers": [
+            "A"
+          ],
+          "other": [
+            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          ]
+        }
+      },
+      "expected": {
+        "outcome": "released",
+        "lines": []
+      }
+    },
+    {
+      "name": "answer echoes the full preview",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Layout?",
+              "options": [
+                {
+                  "label": "Grid",
+                  "preview": "```\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n```"
+                },
+                {
+                  "label": "List"
+                },
+                {
+                  "label": "Cards",
+                  "preview": "## cards"
+                }
+              ]
+            }
+          ]
+        },
+        "answer": {
+          "decision": "answer",
+          "answers": [
+            "Grid"
+          ]
+        }
+      },
+      "expected": {
+        "outcome": "emitted",
+        "lines": [
+          "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"questions\":[{\"question\":\"Layout?\",\"options\":[{\"label\":\"Grid\",\"preview\":\"```\\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\n```\"},{\"label\":\"List\"},{\"label\":\"Cards\",\"preview\":\"## cards\"}]}],\"answers\":{\"Layout?\":\"Grid\"},\"annotations\":{\"Layout?\":{\"preview\":\"```\\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\n```\"}}}}}}"
+        ]
+      }
+    },
+    {
+      "name": "preview merges with notes",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Layout?",
+              "options": [
+                {
+                  "label": "Grid",
+                  "preview": "```\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n```"
+                },
+                {
+                  "label": "List"
+                },
+                {
+                  "label": "Cards",
+                  "preview": "## cards"
+                }
+              ]
+            }
+          ]
+        },
+        "answer": {
+          "decision": "answer",
+          "answers": [
+            "Cards"
+          ],
+          "notes": [
+            "why not"
+          ]
+        }
+      },
+      "expected": {
+        "outcome": "emitted",
+        "lines": [
+          "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"questions\":[{\"question\":\"Layout?\",\"options\":[{\"label\":\"Grid\",\"preview\":\"```\\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\n```\"},{\"label\":\"List\"},{\"label\":\"Cards\",\"preview\":\"## cards\"}]}],\"answers\":{\"Layout?\":\"Cards\"},\"annotations\":{\"Layout?\":{\"notes\":\"why not\",\"preview\":\"## cards\"}}}}}}"
+        ]
+      }
+    },
+    {
+      "name": "preview merges with notes: a preview-less option adds none",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Layout?",
+              "options": [
+                {
+                  "label": "Grid",
+                  "preview": "```\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n```"
+                },
+                {
+                  "label": "List"
+                },
+                {
+                  "label": "Cards",
+                  "preview": "## cards"
+                }
+              ]
+            }
+          ]
+        },
+        "answer": {
+          "decision": "answer",
+          "answers": [
+            "List"
+          ]
+        }
+      },
+      "expected": {
+        "outcome": "emitted",
+        "lines": [
+          "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"questions\":[{\"question\":\"Layout?\",\"options\":[{\"label\":\"Grid\",\"preview\":\"```\\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\n```\"},{\"label\":\"List\"},{\"label\":\"Cards\",\"preview\":\"## cards\"}]}],\"answers\":{\"Layout?\":\"List\"}}}}}"
+        ]
+      }
+    },
+    {
+      "name": "no preview with Other text after a pick",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Layout?",
+              "options": [
+                {
+                  "label": "Grid",
+                  "preview": "```\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n```"
+                },
+                {
+                  "label": "List"
+                },
+                {
+                  "label": "Cards",
+                  "preview": "## cards"
+                }
+              ]
+            }
+          ]
+        },
+        "answer": {
+          "decision": "answer",
+          "answers": [
+            "Grid"
+          ],
+          "other": [
+            "something else"
+          ]
+        }
+      },
+      "expected": {
+        "outcome": "emitted",
+        "lines": [
+          "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"questions\":[{\"question\":\"Layout?\",\"options\":[{\"label\":\"Grid\",\"preview\":\"```\\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\n```\"},{\"label\":\"List\"},{\"label\":\"Cards\",\"preview\":\"## cards\"}]}],\"answers\":{\"Layout?\":\"Grid, something else\"}}}}}"
+        ]
+      }
+    },
+    {
+      "name": "no preview with Other text and no pick",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Layout?",
+              "options": [
+                {
+                  "label": "Grid",
+                  "preview": "```\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n```"
+                },
+                {
+                  "label": "List"
+                },
+                {
+                  "label": "Cards",
+                  "preview": "## cards"
+                }
+              ]
+            }
+          ]
+        },
+        "answer": {
+          "decision": "answer",
+          "answers": [
+            ""
+          ],
+          "other": [
+            "something else"
+          ]
+        }
+      },
+      "expected": {
+        "outcome": "emitted",
+        "lines": [
+          "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"questions\":[{\"question\":\"Layout?\",\"options\":[{\"label\":\"Grid\",\"preview\":\"```\\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\n```\"},{\"label\":\"List\"},{\"label\":\"Cards\",\"preview\":\"## cards\"}]}],\"answers\":{\"Layout?\":\"something else\"}}}}}"
+        ]
+      }
+    },
+    {
+      "name": "answerExtrasAccepted cap=true other=[\"o\"] notes=[\"n\"]",
+      "input": {
+        "cap": true,
+        "other": [
+          "o"
+        ],
+        "notes": [
+          "n"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "name": "answerExtrasAccepted cap=other other=[\"o\"] notes=[\"\"]",
+      "input": {
+        "cap": "other",
+        "other": [
+          "o"
+        ],
+        "notes": [
+          ""
+        ]
+      },
+      "expected": true
+    },
+    {
+      "name": "answerExtrasAccepted cap=other other=[\"\"] notes=[\"n\"]",
+      "input": {
+        "cap": "other",
+        "other": [
+          ""
+        ],
+        "notes": [
+          "n"
+        ]
+      },
+      "expected": false
+    },
+    {
+      "name": "answerExtrasAccepted cap=null other=[\"o\"] notes=[\"\"]",
+      "input": {
+        "cap": null,
+        "other": [
+          "o"
+        ],
+        "notes": [
+          ""
+        ]
+      },
+      "expected": false
+    },
+    {
+      "name": "answerExtrasAccepted cap=null other=[\"\"] notes=[\"\"]",
+      "input": {
+        "cap": null,
+        "other": [
+          ""
+        ],
+        "notes": [
+          ""
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

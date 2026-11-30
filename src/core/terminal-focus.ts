@@ -185,7 +185,7 @@ const HERDR_FUZZY_SIGNAL: Partial<Record<AgentKindWire, (pane: HerdrPane, contex
   // a stale kind still fails to compile.
 } satisfies Partial<Record<AgentKind, (pane: HerdrPane, context: FocusContext) => boolean>>;
 
-function correlateHerdrPane(context: FocusContext, panes: HerdrPane[]): HerdrPane | undefined {
+export function correlateHerdrPane(context: FocusContext, panes: HerdrPane[]): HerdrPane | undefined {
   // The EXACT signal first: herdr publishes the agent's own session id on the pane, so the id the
   // command already named is ground truth and short-circuits everything below — no title, no cwd, no
   // status tie-break. Correlating by title instead is what made "Open on Mac" fail for any pane still

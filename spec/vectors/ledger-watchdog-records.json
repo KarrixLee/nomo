@@ -1,0 +1,771 @@
+{
+  "family": "ledger-watchdog-records",
+  "source": "src/entries/cc-watchdog.ts (titleRepairedRecord, buildProvisionalRecord, recordMovedSince, pendingDoneSettleWrite, pendingDoneRetryWrite; buildHeartbeatEnvelope for the restamp check)",
+  "note": "\"<PLUGIN_VERSION>\" in a dbg string stands for the running plugin version. buildProvisionalRecord rows use discoveries with no cwd, so no gitDir/cwd/tuiCwd/branch is resolved. expected null = the guard writes nothing.",
+  "rows": [
+    {
+      "name": "titleRepairedRecord stale pairingId replaced",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "agent": "codex",
+          "pairingId": "old-pairing"
+        },
+        "title": "Refactor the parser",
+        "blob": "NEWBLOB",
+        "pairingId": "current-pairing"
+      },
+      "expected": {
+        "pid": 4242,
+        "machine": "mac",
+        "label": "proj",
+        "ts": 1000000,
+        "agent": "codex",
+        "pairingId": "current-pairing",
+        "title": "Refactor the parser",
+        "blob": "NEWBLOB"
+      }
+    },
+    {
+      "name": "titleRepairedRecord missing pairingId stamped",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "agent": "codex"
+        },
+        "title": "t",
+        "blob": "B",
+        "pairingId": "current-pairing"
+      },
+      "expected": {
+        "pid": 4242,
+        "machine": "mac",
+        "label": "proj",
+        "ts": 1000000,
+        "agent": "codex",
+        "title": "t",
+        "blob": "B",
+        "pairingId": "current-pairing"
+      }
+    },
+    {
+      "name": "titleRepairedRecord empty pairingId keeps the old stamp",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "agent": "codex",
+          "pairingId": "old-pairing"
+        },
+        "title": "t",
+        "blob": "B",
+        "pairingId": ""
+      },
+      "expected": {
+        "pid": 4242,
+        "machine": "mac",
+        "label": "proj",
+        "ts": 1000000,
+        "agent": "codex",
+        "pairingId": "old-pairing",
+        "title": "t",
+        "blob": "B"
+      }
+    },
+    {
+      "name": "titleRepairedRecord then heartbeat passes the key-rotation guard",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "agent": "codex",
+          "op": "update",
+          "prio": 0,
+          "pairingId": "old-pairing"
+        },
+        "title": "Refactor the parser",
+        "blob": "NEWBLOB",
+        "pairingId": "current-pairing",
+        "heartbeat": {
+          "sessionId": "s",
+          "now": 99,
+          "currentPairingId": "current-pairing"
+        }
+      },
+      "expected": {
+        "heartbeatBefore": null,
+        "heartbeatAfter": {
+          "v": 2,
+          "sessionId": "s",
+          "op": "update",
+          "prio": 0,
+          "ts": 99,
+          "blob": "NEWBLOB"
+        }
+      }
+    },
+    {
+      "name": "buildProvisionalRecord working codex discovery",
+      "input": {
+        "discovered": {
+          "pid": 5150,
+          "sessionId": "codex-pid-5150",
+          "title": "api-status",
+          "label": "api-status"
+        },
+        "machine": "Mac",
+        "blob": "BLOB",
+        "blobAgentFields": {
+          "agent": "codex"
+        },
+        "now": 4242,
+        "pairingId": null,
+        "idle": false
+      },
+      "expected": {
+        "pid": 5150,
+        "machine": "Mac",
+        "label": "api-status",
+        "ts": 4242,
+        "lastEvent": "sessionStart",
+        "op": "start",
+        "prio": 0,
+        "blob": "BLOB",
+        "provisional": true,
+        "title": "api-status",
+        "agent": "codex",
+        "dbg": "<PLUGIN_VERSION> ev:discover cls:work mk:0 dq:na(na) ttl:- by:wd"
+      }
+    },
+    {
+      "name": "buildProvisionalRecord idle codex discovery with pairing",
+      "input": {
+        "discovered": {
+          "pid": 5150,
+          "sessionId": "codex-pid-5150",
+          "title": "api-status",
+          "label": "api-status",
+          "idle": true
+        },
+        "machine": "Mac",
+        "blob": "BLOB",
+        "blobAgentFields": {
+          "agent": "codex"
+        },
+        "now": 4242,
+        "pairingId": "p1",
+        "idle": true
+      },
+      "expected": {
+        "pid": 5150,
+        "machine": "Mac",
+        "label": "api-status",
+        "ts": 4242,
+        "lastEvent": "done",
+        "op": "done",
+        "sentDone": true,
+        "prio": 0,
+        "blob": "BLOB",
+        "provisional": true,
+        "title": "api-status",
+        "agent": "codex",
+        "dbg": "<PLUGIN_VERSION> ev:discover cls:done mk:0 dq:na(na) ttl:- by:wd",
+        "pairingId": "p1"
+      }
+    },
+    {
+      "name": "buildProvisionalRecord title-less discovery stores no title",
+      "input": {
+        "discovered": {
+          "pid": 5150,
+          "sessionId": "codex-pid-5150",
+          "label": "api-status"
+        },
+        "machine": "Mac",
+        "blob": "BLOB",
+        "blobAgentFields": {
+          "agent": "codex"
+        },
+        "now": 1,
+        "pairingId": null,
+        "idle": false
+      },
+      "expected": {
+        "pid": 5150,
+        "machine": "Mac",
+        "label": "api-status",
+        "ts": 1,
+        "lastEvent": "sessionStart",
+        "op": "start",
+        "prio": 0,
+        "blob": "BLOB",
+        "provisional": true,
+        "agent": "codex",
+        "dbg": "<PLUGIN_VERSION> ev:discover cls:work mk:0 dq:na(na) ttl:- by:wd"
+      }
+    },
+    {
+      "name": "buildProvisionalRecord empty agent fields omit agent and dbg",
+      "input": {
+        "discovered": {
+          "pid": 5150,
+          "sessionId": "codex-pid-5150",
+          "title": "api-status",
+          "label": "api-status"
+        },
+        "machine": "Mac",
+        "blob": "BLOB",
+        "blobAgentFields": {},
+        "now": 1,
+        "pairingId": null,
+        "idle": false
+      },
+      "expected": {
+        "pid": 5150,
+        "machine": "Mac",
+        "label": "api-status",
+        "ts": 1,
+        "lastEvent": "sessionStart",
+        "op": "start",
+        "prio": 0,
+        "blob": "BLOB",
+        "provisional": true,
+        "title": "api-status"
+      }
+    },
+    {
+      "name": "buildProvisionalRecord unknown agent literal carried",
+      "input": {
+        "discovered": {
+          "pid": 5150,
+          "sessionId": "codex-pid-5150",
+          "title": "api-status",
+          "label": "api-status"
+        },
+        "machine": "Mac",
+        "blob": "BLOB",
+        "blobAgentFields": {
+          "agent": "some-future-agent"
+        },
+        "now": 5000,
+        "pairingId": "p1",
+        "idle": false
+      },
+      "expected": {
+        "pid": 5150,
+        "machine": "Mac",
+        "label": "api-status",
+        "ts": 5000,
+        "lastEvent": "sessionStart",
+        "op": "start",
+        "prio": 0,
+        "blob": "BLOB",
+        "provisional": true,
+        "title": "api-status",
+        "agent": "some-future-agent",
+        "pairingId": "p1"
+      }
+    },
+    {
+      "name": "recordMovedSince identical → not moved",
+      "input": {
+        "snapshot": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 8940000,
+          "lastEvent": "done",
+          "op": "done",
+          "sentDone": true,
+          "donePending": true,
+          "blob": "B"
+        },
+        "fresh": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 8940000,
+          "lastEvent": "done",
+          "op": "done",
+          "sentDone": true,
+          "donePending": true,
+          "blob": "B"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "recordMovedSince ts differs → moved",
+      "input": {
+        "snapshot": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 8940000,
+          "lastEvent": "done",
+          "op": "done",
+          "sentDone": true,
+          "donePending": true,
+          "blob": "B"
+        },
+        "fresh": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 8940001,
+          "lastEvent": "done",
+          "op": "done",
+          "sentDone": true,
+          "donePending": true,
+          "blob": "B"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "recordMovedSince lastEvent differs → moved",
+      "input": {
+        "snapshot": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 8940000,
+          "lastEvent": "done",
+          "op": "done",
+          "sentDone": true,
+          "donePending": true,
+          "blob": "B"
+        },
+        "fresh": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 8940000,
+          "lastEvent": "working",
+          "op": "done",
+          "sentDone": true,
+          "donePending": true,
+          "blob": "B"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "recordMovedSince op differs → moved",
+      "input": {
+        "snapshot": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 8940000,
+          "lastEvent": "done",
+          "op": "done",
+          "sentDone": true,
+          "donePending": true,
+          "blob": "B"
+        },
+        "fresh": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 8940000,
+          "lastEvent": "done",
+          "op": "update",
+          "sentDone": true,
+          "donePending": true,
+          "blob": "B"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "recordMovedSince blob re-seal only → not moved",
+      "input": {
+        "snapshot": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 8940000,
+          "lastEvent": "done",
+          "op": "done",
+          "sentDone": true,
+          "donePending": true,
+          "blob": "B"
+        },
+        "fresh": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 8940000,
+          "lastEvent": "done",
+          "op": "done",
+          "sentDone": true,
+          "donePending": true,
+          "blob": "other"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "pendingDoneSettleWrite unchanged → settled",
+      "input": {
+        "snapshot": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 8940000,
+          "lastEvent": "done",
+          "op": "done",
+          "sentDone": true,
+          "donePending": true,
+          "blob": "B"
+        },
+        "fresh": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 8940000,
+          "lastEvent": "done",
+          "op": "done",
+          "sentDone": true,
+          "donePending": true,
+          "blob": "B"
+        },
+        "settled": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 8940000,
+          "lastEvent": "done",
+          "op": "done",
+          "sentDone": true,
+          "blob": "B"
+        }
+      },
+      "expected": {
+        "pid": 4242,
+        "machine": "mac",
+        "label": "proj",
+        "ts": 8940000,
+        "lastEvent": "done",
+        "op": "done",
+        "sentDone": true,
+        "blob": "B"
+      }
+    },
+    {
+      "name": "pendingDoneSettleWrite unreadable → settled",
+      "input": {
+        "snapshot": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 8940000,
+          "lastEvent": "done",
+          "op": "done",
+          "sentDone": true,
+          "donePending": true,
+          "blob": "B"
+        },
+        "fresh": null,
+        "settled": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 8940000,
+          "lastEvent": "done",
+          "op": "done",
+          "sentDone": true,
+          "blob": "B"
+        }
+      },
+      "expected": {
+        "pid": 4242,
+        "machine": "mac",
+        "label": "proj",
+        "ts": 8940000,
+        "lastEvent": "done",
+        "op": "done",
+        "sentDone": true,
+        "blob": "B"
+      }
+    },
+    {
+      "name": "pendingDoneSettleWrite moved to working → nothing",
+      "input": {
+        "snapshot": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 8940000,
+          "lastEvent": "done",
+          "op": "done",
+          "sentDone": true,
+          "donePending": true,
+          "blob": "B"
+        },
+        "fresh": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 9000000,
+          "lastEvent": "working",
+          "op": "update",
+          "sentDone": true,
+          "blob": "B"
+        },
+        "settled": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 8940000,
+          "lastEvent": "done",
+          "op": "done",
+          "sentDone": true,
+          "blob": "B"
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "pendingDoneSettleWrite moved but still done → fresh minus debt",
+      "input": {
+        "snapshot": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 8940000,
+          "lastEvent": "done",
+          "op": "done",
+          "sentDone": true,
+          "donePending": true,
+          "blob": "B"
+        },
+        "fresh": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 9000000,
+          "lastEvent": "done",
+          "op": "done",
+          "sentDone": true,
+          "donePending": true,
+          "blob": "B",
+          "title": "newer",
+          "doneAttempts": 2
+        },
+        "settled": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 8940000,
+          "lastEvent": "done",
+          "op": "done",
+          "sentDone": true,
+          "blob": "B"
+        }
+      },
+      "expected": {
+        "pid": 4242,
+        "machine": "mac",
+        "label": "proj",
+        "ts": 9000000,
+        "lastEvent": "done",
+        "op": "done",
+        "sentDone": true,
+        "blob": "B",
+        "title": "newer"
+      }
+    },
+    {
+      "name": "pendingDoneSettleWrite moved, done, debt already cleared → nothing",
+      "input": {
+        "snapshot": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 8940000,
+          "lastEvent": "done",
+          "op": "done",
+          "sentDone": true,
+          "donePending": true,
+          "blob": "B"
+        },
+        "fresh": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 9000000,
+          "lastEvent": "done",
+          "op": "done",
+          "sentDone": true,
+          "blob": "B"
+        },
+        "settled": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 8940000,
+          "lastEvent": "done",
+          "op": "done",
+          "sentDone": true,
+          "blob": "B"
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "pendingDoneRetryWrite unreadable → snapshot + attempts",
+      "input": {
+        "snapshot": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 8940000,
+          "lastEvent": "done",
+          "op": "done",
+          "sentDone": true,
+          "donePending": true,
+          "blob": "B"
+        },
+        "fresh": null,
+        "attempts": 3
+      },
+      "expected": {
+        "pid": 4242,
+        "machine": "mac",
+        "label": "proj",
+        "ts": 8940000,
+        "lastEvent": "done",
+        "op": "done",
+        "sentDone": true,
+        "donePending": true,
+        "blob": "B",
+        "doneAttempts": 3
+      }
+    },
+    {
+      "name": "pendingDoneRetryWrite unchanged → fresh + attempts",
+      "input": {
+        "snapshot": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 8940000,
+          "lastEvent": "done",
+          "op": "done",
+          "sentDone": true,
+          "donePending": true,
+          "blob": "B"
+        },
+        "fresh": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 8940000,
+          "lastEvent": "done",
+          "op": "done",
+          "sentDone": true,
+          "donePending": true,
+          "blob": "B",
+          "title": "fresh"
+        },
+        "attempts": 3
+      },
+      "expected": {
+        "pid": 4242,
+        "machine": "mac",
+        "label": "proj",
+        "ts": 8940000,
+        "lastEvent": "done",
+        "op": "done",
+        "sentDone": true,
+        "donePending": true,
+        "blob": "B",
+        "title": "fresh",
+        "doneAttempts": 3
+      }
+    },
+    {
+      "name": "pendingDoneRetryWrite moved to working → nothing",
+      "input": {
+        "snapshot": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 8940000,
+          "lastEvent": "done",
+          "op": "done",
+          "sentDone": true,
+          "donePending": true,
+          "blob": "B"
+        },
+        "fresh": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 9000000,
+          "lastEvent": "working",
+          "op": "update",
+          "sentDone": true,
+          "donePending": true,
+          "blob": "B"
+        },
+        "attempts": 3
+      },
+      "expected": null
+    },
+    {
+      "name": "pendingDoneRetryWrite moved but still done → fresh + attempts",
+      "input": {
+        "snapshot": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 8940000,
+          "lastEvent": "done",
+          "op": "done",
+          "sentDone": true,
+          "donePending": true,
+          "blob": "B"
+        },
+        "fresh": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 9000000,
+          "lastEvent": "done",
+          "op": "done",
+          "sentDone": true,
+          "donePending": true,
+          "blob": "B",
+          "title": "newer"
+        },
+        "attempts": 3
+      },
+      "expected": {
+        "pid": 4242,
+        "machine": "mac",
+        "label": "proj",
+        "ts": 9000000,
+        "lastEvent": "done",
+        "op": "done",
+        "sentDone": true,
+        "donePending": true,
+        "blob": "B",
+        "title": "newer",
+        "doneAttempts": 3
+      }
+    }
+  ]
+}

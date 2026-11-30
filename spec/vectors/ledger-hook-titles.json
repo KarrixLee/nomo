@@ -1,0 +1,124 @@
+{
+  "family": "ledger-hook-titles",
+  "source": "src/core/adapter.ts codexSessionTitle, firstUserPrompt, aiTitle",
+  "note": "expected title null = no title (the caller falls back).",
+  "rows": [
+    {
+      "name": "codexSessionTitle first user_message after session_meta, turn_context and response_item noise, whitespace collapsed",
+      "input": {
+        "transcript": "{\"timestamp\":\"t\",\"type\":\"session_meta\",\"payload\":{\"session_id\":\"s\",\"cwd\":\".\"}}\n{\"timestamp\":\"t\",\"type\":\"turn_context\",\"payload\":{\"cwd\":\".\",\"model\":\"gpt-5-codex\"}}\n{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"Fix the flaky test   in\\nCI\",\"kind\":\"plain\"}}\n{\"timestamp\":\"t\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[]}}\n{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"a later prompt\",\"kind\":\"plain\"}}"
+      },
+      "expected": {
+        "title": "Fix the flaky test in CI"
+      }
+    },
+    {
+      "name": "codexSessionTitle empty and <-wrapped messages are skipped",
+      "input": {
+        "transcript": "{\"timestamp\":\"t\",\"type\":\"session_meta\",\"payload\":{\"session_id\":\"s\",\"cwd\":\".\"}}\n{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"\",\"kind\":\"plain\"}}\n{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"<environment_context>cwd=/x</environment_context>\",\"kind\":\"plain\"}}\n{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"the real ask\",\"kind\":\"plain\"}}"
+      },
+      "expected": {
+        "title": "the real ask"
+      }
+    },
+    {
+      "name": "codexSessionTitle [$…] skill and [@…] plugin invocations are skipped",
+      "input": {
+        "transcript": "{\"timestamp\":\"t\",\"type\":\"session_meta\",\"payload\":{\"session_id\":\"s\",\"cwd\":\".\"}}\n{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"[$nomo:nomo-pair](/Users/x/.codex/plugins/nomo/skills/SKILL.md)\",\"kind\":\"plain\"}}\n{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"[@nomo-cc](plugin://nomo-cc@nomo) pair\",\"kind\":\"plain\"}}\n{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"the real ask\",\"kind\":\"plain\"}}"
+      },
+      "expected": {
+        "title": "the real ask"
+      }
+    },
+    {
+      "name": "codexSessionTitle [@…] plugin invocation alone is skipped",
+      "input": {
+        "transcript": "{\"timestamp\":\"t\",\"type\":\"session_meta\",\"payload\":{\"session_id\":\"s\",\"cwd\":\".\"}}\n{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"[@nomo-cc](plugin://nomo-cc@nomo) pair\",\"kind\":\"plain\"}}\n{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"the real ask\",\"kind\":\"plain\"}}"
+      },
+      "expected": {
+        "title": "the real ask"
+      }
+    },
+    {
+      "name": "codexSessionTitle empty prefix",
+      "input": {
+        "transcript": ""
+      },
+      "expected": {
+        "title": null
+      }
+    },
+    {
+      "name": "codexSessionTitle no user_message",
+      "input": {
+        "transcript": "{\"timestamp\":\"t\",\"type\":\"session_meta\",\"payload\":{\"session_id\":\"s\",\"cwd\":\".\"}}\n{\"timestamp\":\"t\",\"type\":\"turn_context\",\"payload\":{\"cwd\":\".\",\"model\":\"gpt-5-codex\"}}\n{\"timestamp\":\"t\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[]}}"
+      },
+      "expected": {
+        "title": null
+      }
+    },
+    {
+      "name": "codexSessionTitle bad json",
+      "input": {
+        "transcript": "not json\n{bad"
+      },
+      "expected": {
+        "title": null
+      }
+    },
+    {
+      "name": "firstUserPrompt markdown emphasis and backticks",
+      "input": {
+        "transcript": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"**Fix** the `parseConfig` bug in _cc-shared_\"}}"
+      },
+      "expected": {
+        "title": "Fix the parseConfig bug in cc-shared"
+      }
+    },
+    {
+      "name": "firstUserPrompt leading # heading marker",
+      "input": {
+        "transcript": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"# Refactor the watchdog loop\"}}"
+      },
+      "expected": {
+        "title": "Refactor the watchdog loop"
+      }
+    },
+    {
+      "name": "aiTitle no ai-title row",
+      "input": {
+        "transcript": "{\"type\":\"user\",\"message\":{\"content\":\"hi\"}}"
+      },
+      "expected": {
+        "title": null
+      }
+    },
+    {
+      "name": "aiTitle empty aiTitle",
+      "input": {
+        "transcript": "{\"type\":\"ai-title\",\"aiTitle\":\"\"}"
+      },
+      "expected": {
+        "title": null
+      }
+    },
+    {
+      "name": "aiTitle empty prefix",
+      "input": {
+        "transcript": ""
+      },
+      "expected": {
+        "title": null
+      }
+    },
+    {
+      "name": "aiTitle bad json",
+      "input": {
+        "transcript": "not json\n{bad"
+      },
+      "expected": {
+        "title": null
+      }
+    }
+  ]
+}

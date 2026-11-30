@@ -1,0 +1,4243 @@
+{
+  "family": "ledger-hold-diff",
+  "source": "src/core/permission.ts parseV4APatch, buildPermissionDiff, buildPermissionDetail (rendered V4A)",
+  "note": "parse rows: expected.files = parseV4APatch(patch). edit rows: expected.files = buildPermissionDiff(toolName, toolInput) (null = undefined) and expected.v4a = buildPermissionDetail(toolName, toolInput). Write rows: input.old (when present) is written to input.toolInput.file_path first (\"<root>\" = a fresh temp dir; absent old = no such file); paths in expected are rewritten to \"<root>\". The seeded row lists 300 Edit cases [old_string, new_string] (the TS test's LCG, pre-rolled) with [added, removed, hunkCount, v4a] each; every case is a minimal edit script (added + removed = |a| + |b| − 2·LCS). The cap row is pinned by counts, hunk count and sha256 of JSON.stringify(files). Text specs as in ledger-hold-card.",
+  "rows": [
+    {
+      "name": "parse V4A delete move and context header",
+      "input": {
+        "patch": "*** Begin Patch\n*** Delete File: old.txt\n*** Update File: a.ts\n*** Move to: b.ts\n@@ function f() {\n x\n-y\n*** End Patch"
+      },
+      "expected": {
+        "files": [
+          {
+            "path": "old.txt",
+            "kind": "deleted",
+            "added": 0,
+            "removed": null,
+            "hunks": []
+          },
+          {
+            "path": "b.ts",
+            "kind": "renamed",
+            "added": 0,
+            "removed": 1,
+            "hunks": [
+              {
+                "header": "function f() {",
+                "lines": [
+                  {
+                    "t": "ctx",
+                    "s": "x"
+                  },
+                  {
+                    "t": "del",
+                    "s": "y"
+                  }
+                ]
+              }
+            ],
+            "from": "a.ts"
+          }
+        ]
+      }
+    },
+    {
+      "name": "edit seeded minimal edit scripts",
+      "input": {
+        "toolName": "Edit",
+        "file_path": "/p",
+        "cases": [
+          [
+            "b\nc\nd\nc\nc\nd\nd\na",
+            "a\na\nd\na\nb\na\na\nc\nd\nd\nc\na\nc"
+          ],
+          [
+            "a\nd\na\nd\na\na",
+            "c\nd\nd\nd\nc\na\nb\na\nc\nb"
+          ],
+          [
+            "d\nb\nd\nc",
+            "b\nc"
+          ],
+          [
+            "b\nd\nc\nb\nc",
+            "b\nc\na\na\nc\nc\nb\nb"
+          ],
+          [
+            "a\nd\na\na\nd\nc",
+            "d\na\nb\nb\nc\nc\na\na"
+          ],
+          [
+            "a\nb\nd\nd\nb\nb\nc\nb",
+            "d\nb\nc\na"
+          ],
+          [
+            "c\nb\na\nd\nb\na\nb\nd\nb\na\nb\na",
+            "b\nc\nc\nd\nc\nd\nb\na\nb\nb\nd\nc\nd"
+          ],
+          [
+            "c\nd\nb\nc\nd\nb\nb\nc\nd\nd",
+            "a\nb"
+          ],
+          [
+            "",
+            "c"
+          ],
+          [
+            "a\nc\nb\na\nc\nc\nd\nd\na\nc\na",
+            "b\nb\nc\na\nd\nb\nb\nc\nb\nc\nd"
+          ],
+          [
+            "d\na\nc\nc\na\nc",
+            "c\na\nd\nb\nb\nd\nd\na\nd\nb"
+          ],
+          [
+            "a",
+            ""
+          ],
+          [
+            "d\nc\na\nb\nd\nb\na\na\na\nc",
+            "b\nc\na\nd\na\nd\na\nb"
+          ],
+          [
+            "c",
+            "c\na\na\na\na\nb"
+          ],
+          [
+            "",
+            "b\na\na\nb\nb\nc\nd\nc\nc\na\nb\nd\nd"
+          ],
+          [
+            "a\nc\nc\na\na\nb",
+            "b\nc\nc"
+          ],
+          [
+            "c\nd\nc\na\nc\nc\nc\nd\nd\nc\nc",
+            "b\nd\nb\nd\nd\nd\nd\nc\na\nc\na\nc"
+          ],
+          [
+            "",
+            "a\nd\nd\na\nb\na\nc\na\nb\na\nb\nd\nd"
+          ],
+          [
+            "b\nd\nc\nc\na\nc\nc\na\nb\na\na\nb",
+            "c\nd\nc\nc"
+          ],
+          [
+            "d\nd\nc\nc\na\na\nb\nd\nc\na\na\nd",
+            "c\nd\nb\na\na\nc\nc\nb\nc\na"
+          ],
+          [
+            "a\nd\nd\na",
+            "b\nd\nd\na\na"
+          ],
+          [
+            "c",
+            "c\nd\na\nc"
+          ],
+          [
+            "d\nc\nc\nc\nd\nc\nc\nd\nc\na\nb\nd\nd",
+            "c\na\nc\nb\nd\nc\na\nd\nc\na\nd\na\na"
+          ],
+          [
+            "c\nd\na\nc\nc",
+            "a\nb\nb\na\nc\nb\na"
+          ],
+          [
+            "d",
+            "d\nd\nd\na\nd\na\nb"
+          ],
+          [
+            "c\na\na\nb",
+            "d\nc"
+          ],
+          [
+            "a\nc\nb\na\na\nc\na\nc\nd",
+            "c\na\na\na\na\na\na\nc\na"
+          ],
+          [
+            "a\nd\na\nb\na\nd",
+            "a\nb\nd\na\na\nd\nd\nb\nd\nc"
+          ],
+          [
+            "c\nc\nb\nd\na\nb\nd\nd\nb\na\nb",
+            "c\nb\nc\nd\nc\nd\nc"
+          ],
+          [
+            "a\nd\nb\nb\na\nb",
+            "d\nc\nc\nd\nb\nd\nc\nb\na\na"
+          ],
+          [
+            "b\nc\nd\nb\na\nb\na",
+            "a\na\nc\na"
+          ],
+          [
+            "c\na",
+            "d\nd\nc\nb\nc\nc\nc\nc"
+          ],
+          [
+            "a\na\na\nb\nb\nd\nb\nd\nd\nb",
+            "a\nb\nd\nc\nc\nc\nc\nb\nb"
+          ],
+          [
+            "d\na\nb\nd",
+            ""
+          ],
+          [
+            "c\nc\nb\na\nc\nb\na\nb\na\nb\nd\nd",
+            "a\na\na\nc"
+          ],
+          [
+            "c\nb\nc\na\nb\nc\nb\na",
+            "b\na\nb\nb\nb\na\nb\nb\nc\nd"
+          ],
+          [
+            "b\nb\nd\na\na\nd\nc\nc\na",
+            "c\nb\nd"
+          ],
+          [
+            "d\na\nc\nb\nd\nd\nc\nd",
+            "c\nb\na\na\na"
+          ],
+          [
+            "c\nc\nb\nd\nd",
+            "b\nb\nc\nc\na\nd\nb\nb\nc\nb\na"
+          ],
+          [
+            "",
+            "b\nb\na\na"
+          ],
+          [
+            "a\nb\nb\nb\nb\nc",
+            "a\nc\nd\nd\na"
+          ],
+          [
+            "b\nd\nc\nd\na\na\na",
+            "b"
+          ],
+          [
+            "d\nd\nb\nc\nb\nc\na\na",
+            ""
+          ],
+          [
+            "d\nb",
+            "c\nc\na\na\nd\nb\nb\na\nb\nb\nc"
+          ],
+          [
+            "b\na\na\nb\na",
+            "c\nb\nc\nc\nb\nd\nc"
+          ],
+          [
+            "c\na",
+            "d\nc\nb\nc\nc\nb\nc"
+          ],
+          [
+            "a\nd\na\nd\nd\nb\nc\nd",
+            "b\na\na\nb\nd\nc"
+          ],
+          [
+            "d\nd\nc\nd\na\nd\na\nd\nd\nc\nd\nc",
+            "b\nd"
+          ],
+          [
+            "b\nd\nc\na\na\nc\nb\na\nd",
+            "a\nd\nc\na"
+          ],
+          [
+            "b\nd\nb\nb",
+            "a"
+          ],
+          [
+            "c\nc",
+            "c\nd\nb\nd\na"
+          ],
+          [
+            "",
+            ""
+          ],
+          [
+            "a\nd\nd\na",
+            "b\nd\nd"
+          ],
+          [
+            "a\nb\nd\nc\na\na\nd\nd",
+            "d\nd\na\nb\nc\nb\na\nd\nd\nc\nc\nd"
+          ],
+          [
+            "d\nc\na\na\na\nc\nd\nb\na",
+            "b\na\nc\nc\nc\nb\nb\nb\na\na\nd\nc"
+          ],
+          [
+            "b",
+            ""
+          ],
+          [
+            "a\na\nd\na\nd",
+            "c\nb"
+          ],
+          [
+            "d\nc\nb\nb\nd\nd",
+            "d"
+          ],
+          [
+            "d",
+            "c\nc\nb\nc\nd\na\nc\na"
+          ],
+          [
+            "c\nc\nb\nb\na\nb\nc\nb\na\nd",
+            "c\nd\nd\nd\nb\nb\na\nc\nb\nd"
+          ],
+          [
+            "a\nd\nc\nc\nb\nb\nc",
+            "b\nd\na\nc\nc\nd\nb\nb\na\nb\nd\na\nb"
+          ],
+          [
+            "c\na\nb\nb\nc\nd\na\nd\nb\nb\nb",
+            "b\nd\nb\nc"
+          ],
+          [
+            "",
+            "d\nd\nc\nb\na\nb"
+          ],
+          [
+            "d\na\nc\na\nb\nb\nd\nb\nc\nc",
+            "a\nc"
+          ],
+          [
+            "b\nb\nb\nc\nc\nc\nb\na\na\na\na\nb\nc",
+            ""
+          ],
+          [
+            "",
+            ""
+          ],
+          [
+            "d\na",
+            "a\nb\na\na\na\nc\nd\nc\na\nc\nc\nd"
+          ],
+          [
+            "b\nb\nc\nd\nd\na\nc\nd\nd\nd\nd\nb\nd",
+            "c\nd\nc\nd\na\nb\na\nc\nd"
+          ],
+          [
+            "d\nc\nb\nc\nb\nd\nc\nc\nc",
+            "d\nb\nc"
+          ],
+          [
+            "c\nc\na\nd\nb\nd",
+            "a\nd\na\na\nb\nd"
+          ],
+          [
+            "d\nc\na\na\nd",
+            "a\na\nc"
+          ],
+          [
+            "c\na\nb\nc\na\nb\nc\na\na\nc\nd\nd",
+            "b"
+          ],
+          [
+            "",
+            "d\nc\nb\na\nb\nd"
+          ],
+          [
+            "d\na\nc\nc\na\nb\na\nc\na\nc\nc\nb\nd",
+            "b\nd\nc\nc\nb\nc\na\nd\nb\nd"
+          ],
+          [
+            "a",
+            "a\nc\nd\nb\na\na"
+          ],
+          [
+            "c\nb\nb\na\nd\nb",
+            "a\nd"
+          ],
+          [
+            "b\nb\nd\nd",
+            "b\nc\nd\nb\na"
+          ],
+          [
+            "c\nc\nd",
+            "d\nb"
+          ],
+          [
+            "",
+            "c\nc\nb\na\nc\nb\nb\nb\nb"
+          ],
+          [
+            "b\nb\nc\nb\nc\nd\na\na\na\na\nc\nb\na",
+            "a\na\nd\nc"
+          ],
+          [
+            "a\na\nc",
+            "b\nb\nb\nc\nc\nb\nd"
+          ],
+          [
+            "b\nc\nb",
+            "c\na\nc\nd\nb\nb\nd\na\nd\nd"
+          ],
+          [
+            "a\nd\nb\nc\na\nc\nd\na\nd\nd",
+            "b"
+          ],
+          [
+            "",
+            "c\nd\na\nb\nb\nb\nd"
+          ],
+          [
+            "",
+            "d\nd\na\nd\nb\nc\nb"
+          ],
+          [
+            "a\nc\na\nc\nc\na\nd\nd\nd\nd\nd",
+            "a\nd"
+          ],
+          [
+            "b\nb\nc\nc\nc\nc\na\nc\nc\na",
+            ""
+          ],
+          [
+            "d\nb\nc\na\nd\nd\nb\nd\nc\nc",
+            "b\nb\nd\nd"
+          ],
+          [
+            "b\nb\na\nb\nd\nb\nc\nd\nc\nb\nb\na\nc",
+            "b\na\na\nd\na\nd\na"
+          ],
+          [
+            "b\nc\nc\nd\nd",
+            "a\na\nd\nd\nc"
+          ],
+          [
+            "",
+            "b\nd\nc\nc\nd\nc\nd\nc\na\nb\nd\nb\nb"
+          ],
+          [
+            "c\nd\nc\nc\na\nb",
+            "c"
+          ],
+          [
+            "b\nc\nc\nc\na\nb\nc\na\nb",
+            "c\na\nb\nc\nc\na\nb\nd\na\nd\nd\nc"
+          ],
+          [
+            "a\nc\nc\nd\nc",
+            "a\nd"
+          ],
+          [
+            "c\nc\nc\nd\nd\nc\nd\nd\nd",
+            "c\nd\nb\nd\nb\nd\nc\nb\nb\na\nd\nb"
+          ],
+          [
+            "d\na\na\na",
+            "b\nd\nd\nc\nc\nb\nb\nc\na"
+          ],
+          [
+            "d\nd\nc\nd\na\nd\nc\nc\nc\nb\na",
+            "d\na\nc\na\nb\nd\na\nb\na\na\nd\nd"
+          ],
+          [
+            "d\nb\nd",
+            "b\nc\nc\nc\nd\na\nb\nb"
+          ],
+          [
+            "b\nc\nb\nc\nc\na\na\nb",
+            "d\na\nd\nb\na\nb\nb"
+          ],
+          [
+            "a\na\nb\nc\na\nd",
+            "c\nc\nb"
+          ],
+          [
+            "d\nc\na",
+            "c"
+          ],
+          [
+            "b\nc\nc\nc\na\nb\nc\nc\nc",
+            "b\nb\nc\nb\na\nd\na"
+          ],
+          [
+            "c\nd\na\nb\nc\nd\nd\nd\na\nc\nc\nc\nc",
+            "c\nc\nc\nb\nb\na\na\nd\nd\nb\na\nb"
+          ],
+          [
+            "c\na\na\nd\nd\nb\nc\nd\nc",
+            "d\na\na\nc"
+          ],
+          [
+            "",
+            "a\nd\nb\nc\nd"
+          ],
+          [
+            "d\nc\nc\na\na\nc\na\nd\nb\nd\nc",
+            "a\nb\nc\nc\nc"
+          ],
+          [
+            "c\nc\na\nd\nd\nb\na\nb\na",
+            ""
+          ],
+          [
+            "a",
+            "a"
+          ],
+          [
+            "d\nb\nb\nd\nb\nc\nc\nc\nc\nd\na\nb",
+            "c\nd\nb\nc\nb\nc\na\nd\nd\nd\nd"
+          ],
+          [
+            "a\na\nc\nc\nc\nb\nb\na\na\na\nd\nc",
+            ""
+          ],
+          [
+            "",
+            "d\nb\nc\nc\nc\nb\nd\nd\nd\nc\nb\nb"
+          ],
+          [
+            "b\nb\nc\nd\nb\na\nb\na\nb\na",
+            "d"
+          ],
+          [
+            "b\nd\na\nd\nd\na\nc\na\nd",
+            "b"
+          ],
+          [
+            "c",
+            "b\na\na\na\na\nc\na\na\na\nb\nb\na"
+          ],
+          [
+            "c\nb\nb\nc\nc\nb\nb",
+            "b\na\na\nc\na\nb\nd\nd\nb\na"
+          ],
+          [
+            "b\nc\nc\nd\na\nd\nd\na",
+            "b\na\nb\nd\nb\nc\nb"
+          ],
+          [
+            "b\nb\nc\nb\na\nc\nb",
+            "d\nd\nb\nd\na\nd"
+          ],
+          [
+            "d\nd",
+            "b\nd\nd"
+          ],
+          [
+            "b\nc\nb\nc",
+            "d\nd\nc\nc\na\nb\na"
+          ],
+          [
+            "c\nb\na\nd\nc\na\nd",
+            "d\na\nb\nc\nd\nc\na\nc\nb\nb\nb"
+          ],
+          [
+            "d\nc\nd\nb\nc\na\nd\nc\nb\na\nc\na",
+            "d\nc\nb\na\nb\na\nb\nd\nd\nc\nb"
+          ],
+          [
+            "d\nc\na",
+            "b\nd\nb\na\na"
+          ],
+          [
+            "c\nc\na\nb\na",
+            "c\nb"
+          ],
+          [
+            "b\nc\nd\na\nb\nc\nb",
+            "a\na\na\nb\nc\nb\nd"
+          ],
+          [
+            "d\nd\nc\nd\na\na\nc\nd\nb\nb\nd\na",
+            "a\nb\nb\nc\nb\nb\nd\nc\nd\nc\nb"
+          ],
+          [
+            "a\nd\nb\nc",
+            "b\nd\nc\nd\nd\nb\nc\nc\nc"
+          ],
+          [
+            "c\nb\nd\nd\nb\nc\nc\nb\nc\nc",
+            "a\nc\nc\nd\nb\na\nc\nb\nb"
+          ],
+          [
+            "c\nc\na\na\nb\nd\nd\nd\na\na\na",
+            "b\na\na\nb\na\nd\nb"
+          ],
+          [
+            "a\nc\nd\na\nc\nd\nc\nd\na",
+            "b\nc\na\nc\nb\nc\nd\na"
+          ],
+          [
+            "c\nb\nc\nd\nd\nb\nd\na\na\na",
+            ""
+          ],
+          [
+            "c\nd\nd\nc\nc\nd\nc\nb\nc\nc",
+            "a\nb\na\nb\nc\nd\nd\nd\na\nb"
+          ],
+          [
+            "c",
+            "c\na"
+          ],
+          [
+            "d\nd\na\nc\na\nc\nc\na\na",
+            "c\nd\nb\na\na\nd\nc\na\na\nc"
+          ],
+          [
+            "d\na\na\nd\nd",
+            "b\nd\nc\na\na\nd\na\na\na"
+          ],
+          [
+            "b\na\na\nc",
+            "c\nd\nb\na\nc\nc\nc\nc\nc"
+          ],
+          [
+            "a\nd\nb\nc",
+            "c\nb\nb\nc\nb\nc\nb\na\na\na\nd"
+          ],
+          [
+            "d\nb\nc\nd\nd\na\nb",
+            "c\na\nc\nc\na"
+          ],
+          [
+            "a\na\nd\nc",
+            "c\na"
+          ],
+          [
+            "b\nc\na\nb\nb\nd\nb\nb\nb",
+            "a"
+          ],
+          [
+            "b\na\nd\nb\nc\nb\nd\nb\na",
+            ""
+          ],
+          [
+            "c",
+            "a\nd\nb\nb\nc\nc\nc"
+          ],
+          [
+            "a\nd\nc\nd\nd\nc\nb\nc\na\nb",
+            "b\nb\nb\nc\na\nb\nb\na\nd\nb"
+          ],
+          [
+            "a\nc\nb",
+            "a\nc\nb\na"
+          ],
+          [
+            "c\na\na\nc\nd\nc\na\na\nd",
+            "d\nd\nb\na\nb\nb\nd\nc\nd\nb"
+          ],
+          [
+            "a\nd\na\na\nd\na\nb\nd",
+            "d\nc\nb\nb\na\nb\nc"
+          ],
+          [
+            "a\nc\na\na\nd\na\nd",
+            "b\nb\na\nb\nd\nd\na\nb\na\nd\nc\na"
+          ],
+          [
+            "a\na\nc\na\nd\nb\nb\nd\nb\nc",
+            ""
+          ],
+          [
+            "d\nc\na\nb\nc\nd\nd\nd\nb\nd",
+            "b\nb\na\nc\nd\nc"
+          ],
+          [
+            "c\nb\nc\nc\nb\nd",
+            "d\nc\nb\nb\nb\nb\nd\na\nb\nd\na"
+          ],
+          [
+            "b\na\na\nc\nd\na\nb\nb\na\nb",
+            "a\nc\nd\nb\nd\na\nd\na"
+          ],
+          [
+            "d\nd\nd\na\nd\nc\nd\nd\nc",
+            "b\nd\nd\nb\nc\nc\nc\na"
+          ],
+          [
+            "c",
+            "d\nb\nb\na\nd\na\na\nc"
+          ],
+          [
+            "d\nb\nb\nd\nb\nc",
+            "c\na\nd\nd\nb\nc\nb\na\na"
+          ],
+          [
+            "c\na\na\nc\na\nb\na\nb\nd\nc\nd\na\na",
+            ""
+          ],
+          [
+            "d\nd\nc\na\na\nc\nb\nb\nc\nb\na\na",
+            "b\nb\nc"
+          ],
+          [
+            "a\nb\nc",
+            "a"
+          ],
+          [
+            "a\nc\nb\nb\nb",
+            "d\na\nc\nd\nc\nc"
+          ],
+          [
+            "b\nd\nb",
+            "c\nd\nb\nb\nd"
+          ],
+          [
+            "b",
+            "b\nb\nb\nb\nd\nd\nb\nc\na\nd"
+          ],
+          [
+            "b\na\nb\nc\nb\na\na\na\nb",
+            "c\na\nc"
+          ],
+          [
+            "",
+            "d\nd\na\na\na\nd\nd"
+          ],
+          [
+            "b\nc\nd",
+            "c"
+          ],
+          [
+            "b\nd\nc\nd\nc",
+            ""
+          ],
+          [
+            "c\na\nc\nd\nc\nc\na\nc\na",
+            "d\nc\nd\nb\nc\nb\nd\nd\nc"
+          ],
+          [
+            "b\nd\nd\nb",
+            ""
+          ],
+          [
+            "b\na\na\nd\nb",
+            "c\nb\nd\nb\na\nb\na\na\nb\na\nd\nb\nb"
+          ],
+          [
+            "c\nb\nd\nc\nb",
+            "b\nd\na\na\na"
+          ],
+          [
+            "c\na\nd\nb\nc\na\nc\nb\nb\na\nd",
+            "b\nd\nb\nd\nb\nb\nb\nb"
+          ],
+          [
+            "b\nb\nc\nc\nd\na\nc\nc\nd\na\nb\nd\na",
+            "c\nb\nb\na\na\nc\nd\nd\nc\nc"
+          ],
+          [
+            "b\nd\nc",
+            ""
+          ],
+          [
+            "a\nd\nb\nc\nd\nc\nb\nc\nd",
+            ""
+          ],
+          [
+            "a\nb\na\nc\nd\nd\nc\nc\nb\na\nc\nb",
+            "a\na\na\na\nb"
+          ],
+          [
+            "b\nd\nb",
+            "c\na"
+          ],
+          [
+            "a\nd\nc\nd\nb\nd\nd\nd\nc\nc\na\nc",
+            "a\nc\nd\na\nd\nc\nc\na\na"
+          ],
+          [
+            "c\nc\na\nd\nb\na\na\nc\nb\nd\na",
+            "c\nb\nb\nc"
+          ],
+          [
+            "c\na\nb\nc\nd\nc\nc\nd\nd\nc\nd\nd",
+            "b\nd\nd\nd\na\nd\na\nb\na\na\nc\na\na"
+          ],
+          [
+            "b\nc\nc\nb",
+            "b\nd\nd\nb\na\nd\na"
+          ],
+          [
+            "a\nd\na\na\nc",
+            "b\nc\nb\na\na\nb\nb\na"
+          ],
+          [
+            "d\nb\na\nc\na\nb\nd\nb\nc\nb\nd\nb",
+            "b\nc\nb\nb\na"
+          ],
+          [
+            "d\na\nb\nd\na\na\nd\nb\na",
+            "c\nc\nc"
+          ],
+          [
+            "a\nb\nd\na\nd\nd\nc\nd\nd\nb\nd",
+            "c\nc\nc\nc\nb\na\nc\na\nb"
+          ],
+          [
+            "b\nc\nd",
+            "c\nc\na\nb\nc\na\nb\nb\na\nc\nc\nb\na"
+          ],
+          [
+            "d\nc\nb\nb\nc\nd\nc\na\nb\nb\nd\nb",
+            "d\nd"
+          ],
+          [
+            "d\na\nb\nd\nd",
+            "b\nc\nd\na\nd\nd\nc\nc\nc"
+          ],
+          [
+            "b\nc\nd\nc",
+            "a\nb\na\nd"
+          ],
+          [
+            "a\na\nc\nd\nd\nb\nb\nb\nb",
+            "b\nb\nd\nd\nd\nd\nd\na\nd\nd"
+          ],
+          [
+            "d",
+            "d\nb\nb\nb\nb\nd\na\nb\nd\nb\nd\nd"
+          ],
+          [
+            "c",
+            "a\nc\na\nc"
+          ],
+          [
+            "a\nb\na\nc\nb\na\nb",
+            "c\nc\nd"
+          ],
+          [
+            "c\nc\nd\nb\nb\nb\nb\nc\na\nd\nc\nd",
+            "c\nb\na\nc\nd\nd"
+          ],
+          [
+            "d",
+            "c\nb\nb\na\nc"
+          ],
+          [
+            "c\nc\nb\na\nd\na\nc\nb\na\nb\nb\nb",
+            "c\nb\na\nc\nc\na"
+          ],
+          [
+            "d",
+            "b"
+          ],
+          [
+            "d\nb\nd\na\na",
+            "a\nb\nc\nd\nd\nb\nc\na\nd\na\nd"
+          ],
+          [
+            "a",
+            "b\na\nc\na\na\nc\nb\nb\nc\nd"
+          ],
+          [
+            "c\na\na\nd\na\nb",
+            "d\nb\nd\nc\na\nb"
+          ],
+          [
+            "b\nd\nc\nd\na\na\nd",
+            "a\na\na\nb"
+          ],
+          [
+            "a",
+            "b\nc\na\na\nb\nb"
+          ],
+          [
+            "a\nb\nb",
+            "c\na\nb\nc\na\nc\na\nc\na\nd\nd"
+          ],
+          [
+            "b\nc\nc\nc\nd\nd",
+            "a\nc\nb\nd\nc\na\nc\nb"
+          ],
+          [
+            "a\nd\nc\nc\nd\na\nd\na\na",
+            "d\na\na\na\na\nc\nc\nb"
+          ],
+          [
+            "a\nd\na\nd",
+            ""
+          ],
+          [
+            "c\nc\nd\nc\nc\nd",
+            "c\na\na\na\nc\nd\na\nc\nd\nb\nd"
+          ],
+          [
+            "d\nb\nb\nd\nd\nd",
+            "b\nc\nd\nc\nd\nd\na\nb\nd\na\nc\nc\na"
+          ],
+          [
+            "b\nc\na\nb\nd\na",
+            "a\nd\na\nb\nc"
+          ],
+          [
+            "",
+            "d"
+          ],
+          [
+            "b\nd\nd\nd\na\nb\nb\nd\nd\na\nd",
+            "b\nc\nd\nb\na\na\nd\nc\nd\nd"
+          ],
+          [
+            "c\nb",
+            "c\na\nc\nb"
+          ],
+          [
+            "c\na\nb\nc",
+            "c\nb\na\nc\nb"
+          ],
+          [
+            "a\nc\nc\nb\nb\nc\nc\nb\nc\na\na",
+            "d\nd\nd"
+          ],
+          [
+            "c\na\na\na\na\nc\nb\na\nc",
+            "d\na"
+          ],
+          [
+            "a",
+            "c\nc\nd"
+          ],
+          [
+            "d\nc\na\nc",
+            "a\nd\nc\na\nd\nd\na\nb"
+          ],
+          [
+            "b\nd\nb\nc\nd\nb\nd\na\na\nd\nc\nd\nc",
+            "a\nc\na\nd\nc\nd"
+          ],
+          [
+            "a\nc\na\nc\nc\nc\nc\na\nd\nc\nb\nd\nb",
+            "b\nb\nb\nd\na\nc\nb\nb\nb\nb\nd\nb\nc"
+          ],
+          [
+            "d\na\nd\nb\nb\nb\nb\na\nd\nb\nb",
+            "d\nb\nd\nc"
+          ],
+          [
+            "b\nb\na\nb\nb\nb\na\na\nd\nb",
+            "b\nd\nd\nb\na\nd\nb\nb\na\nb\na"
+          ],
+          [
+            "c\nd\na\nb\nd\na",
+            "d"
+          ],
+          [
+            "a",
+            "c\nc"
+          ],
+          [
+            "c\nd\na\nb\na\na\na",
+            "a\nd\na\nb\nc\nd\na"
+          ],
+          [
+            "d\na\na\nc\nc\nc\nc",
+            "a\na\nd\na\nb\nb\nb\nc\nc"
+          ],
+          [
+            "c\na\nd",
+            "b\nb\nb\nb\nd\nb\nd\nc"
+          ],
+          [
+            "b\nb\na\nd\nc\nd\nc\nb\nb\na\na\nb\nd",
+            ""
+          ],
+          [
+            "b\nc\nd",
+            "b\nc\na"
+          ],
+          [
+            "d\nd\na\nc\nd\na\nd\na\nc",
+            "c\nd\nb"
+          ],
+          [
+            "a\na\nb\na\nb\na",
+            "b\nb\na\nc\nd"
+          ],
+          [
+            "b\nb\na\na\nd\nd\na\na\na\nc\nc\nd\nd",
+            "c\nc\nb\nb\na\nd\nb\nb\nb\nd\nb\nd\nd"
+          ],
+          [
+            "d\na\nc\nb\nd\nb\nd\nd\na\na\nd\nc",
+            "a\nc\nb\nb\nd\nb\nc\nc\nc\nc\na"
+          ],
+          [
+            "c\nb",
+            "a\nd\nd\nb\nc\nb\na\na\nd"
+          ],
+          [
+            "a\nc\nb\nc\na\nc\nb\nc\nb",
+            "b\na\nc\nc\nd\nb\nb\nd\nd\nb\na"
+          ],
+          [
+            "d\nd\na\nb\nc\na\na\nd\nd\nc",
+            "b\nc\nc\nc\na\nd\nd\na\nd\na"
+          ],
+          [
+            "",
+            "b"
+          ],
+          [
+            "c",
+            "a\na\nc\nc\nb\na\na\nb\nb\nd\nd"
+          ],
+          [
+            "c\na\nc\nd\nc\nc",
+            "b\nb\nc\na\nb\na\nc\na"
+          ],
+          [
+            "b",
+            "b\nd\nc\nb\nc\na\nd\nc"
+          ],
+          [
+            "a\na\na\nc\nb\na\nc",
+            ""
+          ],
+          [
+            "d\nb\nb",
+            "a\nd"
+          ],
+          [
+            "a\nd\nc\nc\nc\nb\na\na\nd\nd\nb\nb\nb",
+            "b\nb\na\nc\nc\nd\nb\nc\na\na"
+          ],
+          [
+            "d\nc\nb\nd\na\na\nc\nd\nb\nd\nb\nb\nd",
+            "b\na\na\nd\na\nd\nb\nc\na"
+          ],
+          [
+            "a\na\nb\na\na\na\nd\nd",
+            "a\nd\nc\nd\nb"
+          ],
+          [
+            "a\nb\nb\nb\nb\nb\nb",
+            "a\nb\na\nb"
+          ],
+          [
+            "d\nb\nb\na\nc\nb\na\nb\nb",
+            "a\nd\nd\nc\nd\na\nb\na\na"
+          ],
+          [
+            "d\na\na\nc\na\nd\nb",
+            "b\na\nb\nb\na\nb\nd\nb\na\na\na\nd"
+          ],
+          [
+            "b\na\nb\nd",
+            ""
+          ],
+          [
+            "d\na\na\na\nd\nb\nb\nb\nb",
+            "a\nd\na\nc\na\nb\nd\nd\nd\nc\nb\na\na"
+          ],
+          [
+            "b\nb\nc",
+            "b"
+          ],
+          [
+            "d\nd\nc\na\nd\na\nd\nd\nd\nc\nd\nc\na",
+            ""
+          ],
+          [
+            "a\nd\na",
+            "d\nc\nb\na\nb\nb\nd\nb\nc\nb"
+          ],
+          [
+            "a\nd\na\nd\nd\nd\nc\nb",
+            "c\nd\na\nd\nb\na\nb\na\nb\nd\nc\nb"
+          ],
+          [
+            "d\nb\nc",
+            "a\nb\nb\nc\nb\nd\nc\na\nc\na\nd"
+          ],
+          [
+            "c\nc\na\nb",
+            "a\nc\na"
+          ],
+          [
+            "a\na\nd",
+            ""
+          ],
+          [
+            "d\nc\nd\nb\nd\nb\nc\nb\nd\nb\na\nc",
+            ""
+          ],
+          [
+            "c\na\na\na\nd",
+            "d\nb\nc\nd\nb\nd\na\nc\nc\nc"
+          ],
+          [
+            "b\nc\na\nc\na",
+            ""
+          ],
+          [
+            "c\na\na\nc\nc\na\na",
+            "d\na\nd\nd\nb\nc\nb\nc\nc\nc"
+          ],
+          [
+            "b\nb\nc\nb\nd\na\na\nb\nd\nc\na\nc",
+            "a\na\nc\nc\nb\nd"
+          ],
+          [
+            "b\nc\nc\nb\na",
+            "d"
+          ],
+          [
+            "c\na\nd\nd\nb\na\na",
+            "c\nd\nd\na\na\nc\nd"
+          ],
+          [
+            "c\nd\nb\na\nb\nd\nb\nd\nb\nd\na\nd",
+            "d\na\nc\nc\nb\na\nc\na\nb\na\nc"
+          ],
+          [
+            "b\na\nc\nb\nd\nd\nd\na\nd\nd\nb\na",
+            "d\nc\na\nb\na\na"
+          ],
+          [
+            "c\nd\na",
+            "d\na\nc\nb\nc\na\nc\nc\nb\nd\nb\nd"
+          ],
+          [
+            "b\nc\nc",
+            "a\nc\nb\nb\nc\na\nb"
+          ],
+          [
+            "c\nc\nc\nb\nc\nd",
+            "c\nb\na\nb\nc\na"
+          ],
+          [
+            "d\nb\nb\nb\nd\na\nc\nb\na\nd\nc\nb",
+            "d\nd\nc\nd\nd\nd\nd"
+          ],
+          [
+            "d\na\na\na\na\nd\nb\nc\nc\nc\nb\nb\nb",
+            "c\nc\nd\na\nc\nc\na\nc\na\nc"
+          ],
+          [
+            "",
+            "d\nb\nc\nc\nd\na\na\nd\nb\nc"
+          ],
+          [
+            "b\nd\nc\na\nb\nc\na\nc\nd\na\nd\na\nb",
+            "b\na\nb\na\nc\na\nb\nc\nc\nb\nc\nb\nc"
+          ],
+          [
+            "",
+            "d\nb\nd\nb\nb\na\nb\nb"
+          ],
+          [
+            "a\na\na\nd\na\nd\nb\nb\nd\nc\nc\nb",
+            "b\na\nb\nc\na\nc\nd\nb"
+          ],
+          [
+            "b\na\nb\nc\nb\nb\nc\nc\nb\nb\nd\na",
+            "c\nc\nb\na\na\nb\na\nc"
+          ],
+          [
+            "a\nd\nc\nc\nd\nb\nc\nd",
+            "d\nc\nd"
+          ],
+          [
+            "a\nd\na\na\nd\nc\na\nc\nc\na\nd\na\nc",
+            "b"
+          ],
+          [
+            "b\nc\nb",
+            "c\nb\na\nb\nb\nc\nb\nb\nc"
+          ],
+          [
+            "c\na\nb\nc\na\nc\nd\nb\na\na\na\nb",
+            "a\na\nc\nc\nb\nc\na\nb"
+          ],
+          [
+            "d\nb\na\nd\na",
+            ""
+          ],
+          [
+            "a\nc\na\nd\nb\nc\nc\na\nc",
+            "d\nc\nb\na\na\nb\nb\nd\nc\na\nd"
+          ],
+          [
+            "c\nd\nc\na\nd\nd\nd\nb\nc\na\nd\nc",
+            "a\nb\nc"
+          ],
+          [
+            "a",
+            "d\nb\nd\na\nc\nc\nd\nd\nb\nd"
+          ],
+          [
+            "",
+            "a\nc\nd\nc"
+          ],
+          [
+            "d\nc\nc\nd\nc\nb\nc\nd\na\nb",
+            "d\na\na\nc\nc\nd"
+          ],
+          [
+            "",
+            "d"
+          ],
+          [
+            "a\nc\nc\na\nc\nd\nc\na",
+            "c\na\nb\nc\nb\na\nb\na\nc\nd\nb\nd"
+          ],
+          [
+            "b\na\na\nd\nc\nd\nb\nb\nc",
+            "d\nd"
+          ],
+          [
+            "b\na\na\nb\nc\na\nc\na\nc\nb\na",
+            "c\nb\nb\nb\nc\na\na\nc\nc\nc"
+          ],
+          [
+            "a\nc\nc\nb\nc\nd\na\nb\nd\nb",
+            "a\na\nc"
+          ],
+          [
+            "a\nd\nd\nd\na",
+            "d\na"
+          ],
+          [
+            "c\nc\na\na\na\nb\na\nc\na\nc",
+            "c\nc\nc\nb\nc\nd\nb\nc\nd\na\nb"
+          ],
+          [
+            "b\nb\nd\na\nc\nc\nd\na\na",
+            "b\nb"
+          ],
+          [
+            "b\nd\nd\nc\nd\nc\na\nc",
+            "c\na\na\nb\nb\nd\nb\nb\nd\nd\nb"
+          ],
+          [
+            "d\nd\nc\nd\nb\na\nb\nd\na\nc\nc\nb\na",
+            "a\nc\nb\nd\nc\nc\nd\nc"
+          ],
+          [
+            "",
+            "d\nd\nb\nc\na\na\nb\na\na\na"
+          ],
+          [
+            "b\nd\nb\na\na\nc\nc\nb\nb\nb\nb\nc\na",
+            "b\nc\nd\nd\nb\nd\nd\nb"
+          ],
+          [
+            "c\nc\nd\nb",
+            "d\nd\nb\nb\nb\nb\nb\nc\nd\nc"
+          ],
+          [
+            "c\na\na\na\nb\na\na\nd\nb\nb\nb\nd",
+            "d\nd\na\nc\nc\nb\nc\nc\nd\nb"
+          ],
+          [
+            "",
+            "a\nc\na\nc\nd\na\nc\nb\na\na\nc\nc"
+          ],
+          [
+            "b\na\nb",
+            "a\nd\nb\na\nd"
+          ],
+          [
+            "c\nd\nb\nb\na\nd",
+            "a\nc\na"
+          ],
+          [
+            "b\nb\nb\nb\na\na\nd\nb\nb",
+            "a\na\nc\nd\nc\nc\na\nc\nc\nc\nd\na\na"
+          ],
+          [
+            "a\na\nb\nd\nb\nc",
+            "c\nd\na\na\nc\nc\nd\na\nb"
+          ]
+        ]
+      },
+      "expected": {
+        "results": [
+          [
+            8,
+            3,
+            1,
+            "*** Update File: /p\n@@\n+a\n+a\n+d\n+a\n b\n+a\n+a\n c\n d\n-c\n-c\n d\n-d\n+c\n a\n+c"
+          ],
+          [
+            6,
+            2,
+            1,
+            "*** Update File: /p\n@@\n-a\n+c\n d\n-a\n d\n+d\n+c\n a\n+b\n a\n+c\n+b"
+          ],
+          [
+            0,
+            2,
+            1,
+            "*** Update File: /p\n@@\n-d\n b\n-d\n c"
+          ],
+          [
+            5,
+            2,
+            1,
+            "*** Update File: /p\n@@\n b\n-d\n c\n-b\n+a\n+a\n c\n+c\n+b\n+b"
+          ],
+          [
+            5,
+            3,
+            1,
+            "*** Update File: /p\n@@\n-a\n d\n a\n-a\n-d\n+b\n+b\n c\n+c\n+a\n+a"
+          ],
+          [
+            1,
+            5,
+            1,
+            "*** Update File: /p\n@@\n-a\n-b\n d\n-d\n b\n-b\n c\n-b\n+a"
+          ],
+          [
+            7,
+            6,
+            1,
+            "*** Update File: /p\n@@\n-c\n b\n-a\n+c\n+c\n d\n-b\n-a\n-b\n+c\n d\n b\n a\n b\n-a\n+b\n+d\n+c\n+d"
+          ],
+          [
+            1,
+            9,
+            1,
+            "*** Update File: /p\n@@\n-c\n-d\n+a\n b\n-c\n-d\n-b\n-b\n-c\n-d\n-d"
+          ],
+          [
+            1,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+c"
+          ],
+          [
+            6,
+            6,
+            1,
+            "*** Update File: /p\n@@\n+b\n+b\n+c\n a\n+d\n+b\n+b\n c\n b\n-a\n c\n-c\n d\n-d\n-a\n-c\n-a"
+          ],
+          [
+            8,
+            4,
+            1,
+            "*** Update File: /p\n@@\n-d\n-a\n c\n-c\n a\n-c\n+d\n+b\n+b\n+d\n+d\n+a\n+d\n+b"
+          ],
+          [
+            0,
+            1,
+            1,
+            "*** Update File: /p\n@@\n-a"
+          ],
+          [
+            3,
+            5,
+            1,
+            "*** Update File: /p\n@@\n-d\n+b\n c\n a\n-b\n d\n-b\n a\n+d\n a\n-a\n-c\n+b"
+          ],
+          [
+            5,
+            0,
+            1,
+            "*** Update File: /p\n@@\n c\n+a\n+a\n+a\n+a\n+b"
+          ],
+          [
+            13,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+b\n+a\n+a\n+b\n+b\n+c\n+d\n+c\n+c\n+a\n+b\n+d\n+d"
+          ],
+          [
+            1,
+            4,
+            1,
+            "*** Update File: /p\n@@\n-a\n+b\n c\n c\n-a\n-a\n-b"
+          ],
+          [
+            7,
+            6,
+            1,
+            "*** Update File: /p\n@@\n-c\n+b\n d\n-c\n-a\n-c\n-c\n-c\n+b\n d\n d\n+d\n+d\n c\n+a\n+c\n+a\n c"
+          ],
+          [
+            13,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+a\n+d\n+d\n+a\n+b\n+a\n+c\n+a\n+b\n+a\n+b\n+d\n+d"
+          ],
+          [
+            1,
+            9,
+            1,
+            "*** Update File: /p\n@@\n-b\n+c\n d\n c\n c\n-a\n-c\n-c\n-a\n-b\n-a\n-a\n-b"
+          ],
+          [
+            4,
+            6,
+            1,
+            "*** Update File: /p\n@@\n-d\n-d\n c\n-c\n+d\n+b\n a\n a\n+c\n+c\n b\n-d\n c\n a\n-a\n-d"
+          ],
+          [
+            2,
+            1,
+            1,
+            "*** Update File: /p\n@@\n-a\n+b\n d\n d\n+a\n a"
+          ],
+          [
+            3,
+            0,
+            1,
+            "*** Update File: /p\n@@\n c\n+d\n+a\n+c"
+          ],
+          [
+            5,
+            5,
+            1,
+            "*** Update File: /p\n@@\n-d\n c\n+a\n c\n-c\n+b\n d\n c\n-c\n+a\n d\n c\n a\n-b\n d\n-d\n+a\n+a"
+          ],
+          [
+            5,
+            3,
+            1,
+            "*** Update File: /p\n@@\n-c\n-d\n a\n+b\n+b\n+a\n c\n-c\n+b\n+a"
+          ],
+          [
+            6,
+            0,
+            1,
+            "*** Update File: /p\n@@\n d\n+d\n+d\n+a\n+d\n+a\n+b"
+          ],
+          [
+            1,
+            3,
+            1,
+            "*** Update File: /p\n@@\n+d\n c\n-a\n-a\n-b"
+          ],
+          [
+            4,
+            4,
+            1,
+            "*** Update File: /p\n@@\n-a\n c\n-b\n a\n a\n-c\n a\n+a\n+a\n+a\n c\n-d\n+a"
+          ],
+          [
+            5,
+            1,
+            1,
+            "*** Update File: /p\n@@\n a\n+b\n d\n a\n-b\n a\n d\n+d\n+b\n+d\n+c"
+          ],
+          [
+            3,
+            7,
+            1,
+            "*** Update File: /p\n@@\n c\n-c\n b\n+c\n d\n-a\n-b\n+c\n d\n-d\n-b\n-a\n-b\n+c"
+          ],
+          [
+            6,
+            2,
+            1,
+            "*** Update File: /p\n@@\n-a\n d\n+c\n+c\n+d\n b\n+d\n+c\n b\n a\n-b\n+a"
+          ],
+          [
+            2,
+            5,
+            1,
+            "*** Update File: /p\n@@\n-b\n-c\n-d\n-b\n a\n-b\n+a\n+c\n a"
+          ],
+          [
+            7,
+            1,
+            1,
+            "*** Update File: /p\n@@\n+d\n+d\n c\n-a\n+b\n+c\n+c\n+c\n+c"
+          ],
+          [
+            4,
+            5,
+            1,
+            "*** Update File: /p\n@@\n a\n-a\n-a\n b\n-b\n d\n+c\n+c\n+c\n+c\n b\n-d\n-d\n b"
+          ],
+          [
+            0,
+            4,
+            1,
+            "*** Update File: /p\n@@\n-d\n-a\n-b\n-d"
+          ],
+          [
+            1,
+            9,
+            1,
+            "*** Update File: /p\n@@\n-c\n-c\n-b\n a\n-c\n-b\n a\n-b\n a\n-b\n-d\n-d\n+c"
+          ],
+          [
+            5,
+            3,
+            1,
+            "*** Update File: /p\n@@\n-c\n b\n-c\n a\n b\n-c\n b\n+b\n a\n+b\n+b\n+c\n+d"
+          ],
+          [
+            1,
+            7,
+            1,
+            "*** Update File: /p\n@@\n+c\n b\n-b\n d\n-a\n-a\n-d\n-c\n-c\n-a"
+          ],
+          [
+            3,
+            6,
+            1,
+            "*** Update File: /p\n@@\n-d\n-a\n c\n b\n-d\n-d\n-c\n-d\n+a\n+a\n+a"
+          ],
+          [
+            8,
+            2,
+            1,
+            "*** Update File: /p\n@@\n+b\n+b\n c\n c\n-b\n+a\n d\n-d\n+b\n+b\n+c\n+b\n+a"
+          ],
+          [
+            4,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+b\n+b\n+a\n+a"
+          ],
+          [
+            3,
+            4,
+            1,
+            "*** Update File: /p\n@@\n a\n-b\n-b\n-b\n-b\n c\n+d\n+d\n+a"
+          ],
+          [
+            0,
+            6,
+            1,
+            "*** Update File: /p\n@@\n b\n-d\n-c\n-d\n-a\n-a\n-a"
+          ],
+          [
+            0,
+            8,
+            1,
+            "*** Update File: /p\n@@\n-d\n-d\n-b\n-c\n-b\n-c\n-a\n-a"
+          ],
+          [
+            9,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+c\n+c\n+a\n+a\n d\n b\n+b\n+a\n+b\n+b\n+c"
+          ],
+          [
+            5,
+            3,
+            1,
+            "*** Update File: /p\n@@\n+c\n b\n-a\n-a\n+c\n+c\n b\n-a\n+d\n+c"
+          ],
+          [
+            6,
+            1,
+            1,
+            "*** Update File: /p\n@@\n+d\n c\n-a\n+b\n+c\n+c\n+b\n+c"
+          ],
+          [
+            2,
+            4,
+            1,
+            "*** Update File: /p\n@@\n+b\n a\n-d\n a\n-d\n-d\n b\n-c\n d\n+c"
+          ],
+          [
+            1,
+            11,
+            1,
+            "*** Update File: /p\n@@\n+b\n d\n-d\n-c\n-d\n-a\n-d\n-a\n-d\n-d\n-c\n-d\n-c"
+          ],
+          [
+            1,
+            6,
+            1,
+            "*** Update File: /p\n@@\n-b\n+a\n d\n c\n a\n-a\n-c\n-b\n-a\n-d"
+          ],
+          [
+            1,
+            4,
+            1,
+            "*** Update File: /p\n@@\n-b\n-d\n-b\n-b\n+a"
+          ],
+          [
+            4,
+            1,
+            1,
+            "*** Update File: /p\n@@\n c\n-c\n+d\n+b\n+d\n+a"
+          ],
+          [
+            0,
+            0,
+            0,
+            "*** Update File: /p"
+          ],
+          [
+            1,
+            2,
+            1,
+            "*** Update File: /p\n@@\n-a\n+b\n d\n d\n-a"
+          ],
+          [
+            6,
+            2,
+            1,
+            "*** Update File: /p\n@@\n+d\n+d\n a\n b\n-d\n c\n+b\n a\n-a\n d\n+d\n+c\n+c\n d"
+          ],
+          [
+            8,
+            5,
+            1,
+            "*** Update File: /p\n@@\n-d\n-c\n+b\n a\n-a\n-a\n c\n-d\n+c\n+c\n b\n+b\n+b\n a\n+a\n+d\n+c"
+          ],
+          [
+            0,
+            1,
+            1,
+            "*** Update File: /p\n@@\n-b"
+          ],
+          [
+            2,
+            5,
+            1,
+            "*** Update File: /p\n@@\n-a\n-a\n-d\n-a\n-d\n+c\n+b"
+          ],
+          [
+            0,
+            5,
+            1,
+            "*** Update File: /p\n@@\n d\n-c\n-b\n-b\n-d\n-d"
+          ],
+          [
+            7,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+c\n+c\n+b\n+c\n d\n+a\n+c\n+a"
+          ],
+          [
+            3,
+            3,
+            1,
+            "*** Update File: /p\n@@\n c\n-c\n+d\n+d\n+d\n b\n b\n a\n-b\n c\n b\n-a\n d"
+          ],
+          [
+            8,
+            2,
+            1,
+            "*** Update File: /p\n@@\n-a\n+b\n d\n+a\n c\n c\n+d\n b\n b\n-c\n+a\n+b\n+d\n+a\n+b"
+          ],
+          [
+            1,
+            8,
+            1,
+            "*** Update File: /p\n@@\n-c\n-a\n b\n-b\n-c\n d\n-a\n-d\n b\n-b\n-b\n+c"
+          ],
+          [
+            6,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+d\n+d\n+c\n+b\n+a\n+b"
+          ],
+          [
+            0,
+            8,
+            1,
+            "*** Update File: /p\n@@\n-d\n a\n-c\n-a\n-b\n-b\n-d\n-b\n-c\n c"
+          ],
+          [
+            0,
+            13,
+            1,
+            "*** Update File: /p\n@@\n-b\n-b\n-b\n-c\n-c\n-c\n-b\n-a\n-a\n-a\n-a\n-b\n-c"
+          ],
+          [
+            0,
+            0,
+            0,
+            "*** Update File: /p"
+          ],
+          [
+            10,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+a\n+b\n+a\n+a\n+a\n+c\n d\n+c\n a\n+c\n+c\n+d"
+          ],
+          [
+            3,
+            7,
+            1,
+            "*** Update File: /p\n@@\n-b\n-b\n c\n d\n-d\n-a\n c\n d\n-d\n-d\n-d\n+a\n b\n+a\n+c\n d"
+          ],
+          [
+            0,
+            6,
+            1,
+            "*** Update File: /p\n@@\n d\n-c\n b\n-c\n-b\n-d\n-c\n-c\n c"
+          ],
+          [
+            2,
+            2,
+            1,
+            "*** Update File: /p\n@@\n-c\n-c\n a\n d\n+a\n+a\n b\n d"
+          ],
+          [
+            1,
+            3,
+            1,
+            "*** Update File: /p\n@@\n-d\n-c\n a\n a\n-d\n+c"
+          ],
+          [
+            0,
+            11,
+            1,
+            "*** Update File: /p\n@@\n-c\n-a\n b\n-c\n-a\n-b\n-c\n-a\n-a\n-c\n-d\n-d"
+          ],
+          [
+            6,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+d\n+c\n+b\n+a\n+b\n+d"
+          ],
+          [
+            2,
+            5,
+            1,
+            "*** Update File: /p\n@@\n+b\n d\n-a\n c\n c\n-a\n b\n-a\n c\n a\n-c\n-c\n+d\n b\n d"
+          ],
+          [
+            5,
+            0,
+            1,
+            "*** Update File: /p\n@@\n a\n+c\n+d\n+b\n+a\n+a"
+          ],
+          [
+            0,
+            4,
+            1,
+            "*** Update File: /p\n@@\n-c\n-b\n-b\n a\n d\n-b"
+          ],
+          [
+            3,
+            2,
+            1,
+            "*** Update File: /p\n@@\n b\n-b\n+c\n d\n-d\n+b\n+a"
+          ],
+          [
+            1,
+            2,
+            1,
+            "*** Update File: /p\n@@\n-c\n-c\n d\n+b"
+          ],
+          [
+            9,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+c\n+c\n+b\n+a\n+c\n+b\n+b\n+b\n+b"
+          ],
+          [
+            1,
+            10,
+            1,
+            "*** Update File: /p\n@@\n-b\n-b\n-c\n-b\n-c\n-d\n a\n a\n-a\n-a\n+d\n c\n-b\n-a"
+          ],
+          [
+            6,
+            2,
+            1,
+            "*** Update File: /p\n@@\n-a\n-a\n+b\n+b\n+b\n c\n+c\n+b\n+d"
+          ],
+          [
+            8,
+            1,
+            1,
+            "*** Update File: /p\n@@\n-b\n c\n+a\n+c\n+d\n b\n+b\n+d\n+a\n+d\n+d"
+          ],
+          [
+            0,
+            9,
+            1,
+            "*** Update File: /p\n@@\n-a\n-d\n b\n-c\n-a\n-c\n-d\n-a\n-d\n-d"
+          ],
+          [
+            7,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+c\n+d\n+a\n+b\n+b\n+b\n+d"
+          ],
+          [
+            7,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+d\n+d\n+a\n+d\n+b\n+c\n+b"
+          ],
+          [
+            0,
+            9,
+            1,
+            "*** Update File: /p\n@@\n a\n-c\n-a\n-c\n-c\n-a\n-d\n-d\n-d\n-d\n d"
+          ],
+          [
+            0,
+            10,
+            1,
+            "*** Update File: /p\n@@\n-b\n-b\n-c\n-c\n-c\n-c\n-a\n-c\n-c\n-a"
+          ],
+          [
+            1,
+            7,
+            1,
+            "*** Update File: /p\n@@\n-d\n b\n-c\n-a\n-d\n-d\n b\n d\n-c\n-c\n+d"
+          ],
+          [
+            2,
+            8,
+            1,
+            "*** Update File: /p\n@@\n b\n-b\n a\n-b\n+a\n d\n-b\n-c\n+a\n d\n-c\n-b\n-b\n a\n-c"
+          ],
+          [
+            3,
+            3,
+            1,
+            "*** Update File: /p\n@@\n-b\n-c\n-c\n+a\n+a\n d\n d\n+c"
+          ],
+          [
+            13,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+b\n+d\n+c\n+c\n+d\n+c\n+d\n+c\n+a\n+b\n+d\n+b\n+b"
+          ],
+          [
+            0,
+            5,
+            1,
+            "*** Update File: /p\n@@\n c\n-d\n-c\n-c\n-a\n-b"
+          ],
+          [
+            6,
+            3,
+            1,
+            "*** Update File: /p\n@@\n-b\n c\n-c\n-c\n a\n b\n c\n+c\n a\n b\n+d\n+a\n+d\n+d\n+c"
+          ],
+          [
+            0,
+            3,
+            1,
+            "*** Update File: /p\n@@\n a\n-c\n-c\n d\n-c"
+          ],
+          [
+            7,
+            4,
+            1,
+            "*** Update File: /p\n@@\n c\n-c\n-c\n d\n+b\n d\n+b\n+d\n c\n+b\n+b\n+a\n d\n-d\n-d\n+b"
+          ],
+          [
+            7,
+            2,
+            1,
+            "*** Update File: /p\n@@\n+b\n d\n-a\n-a\n+d\n+c\n+c\n+b\n+b\n+c\n a"
+          ],
+          [
+            6,
+            5,
+            1,
+            "*** Update File: /p\n@@\n d\n-d\n+a\n c\n-d\n a\n+b\n d\n-c\n-c\n-c\n+a\n b\n a\n+a\n+d\n+d"
+          ],
+          [
+            6,
+            1,
+            1,
+            "*** Update File: /p\n@@\n-d\n b\n+c\n+c\n+c\n d\n+a\n+b\n+b"
+          ],
+          [
+            4,
+            5,
+            1,
+            "*** Update File: /p\n@@\n+d\n+a\n+d\n b\n-c\n-b\n-c\n-c\n a\n-a\n+b\n b"
+          ],
+          [
+            2,
+            5,
+            1,
+            "*** Update File: /p\n@@\n-a\n-a\n-b\n c\n-a\n-d\n+c\n+b"
+          ],
+          [
+            0,
+            2,
+            1,
+            "*** Update File: /p\n@@\n-d\n c\n-a"
+          ],
+          [
+            4,
+            6,
+            1,
+            "*** Update File: /p\n@@\n b\n-c\n-c\n-c\n-a\n b\n c\n-c\n-c\n+b\n+a\n+d\n+a"
+          ],
+          [
+            7,
+            8,
+            1,
+            "*** Update File: /p\n@@\n c\n-d\n-a\n-b\n c\n+c\n+b\n+b\n+a\n+a\n d\n d\n-d\n+b\n a\n-c\n-c\n-c\n-c\n+b"
+          ],
+          [
+            1,
+            6,
+            1,
+            "*** Update File: /p\n@@\n-c\n+d\n a\n a\n-d\n-d\n-b\n-c\n-d\n c"
+          ],
+          [
+            5,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+a\n+d\n+b\n+c\n+d"
+          ],
+          [
+            2,
+            8,
+            1,
+            "*** Update File: /p\n@@\n-d\n-c\n-c\n a\n-a\n-c\n-a\n-d\n b\n-d\n+c\n+c\n c"
+          ],
+          [
+            0,
+            9,
+            1,
+            "*** Update File: /p\n@@\n-c\n-c\n-a\n-d\n-d\n-b\n-a\n-b\n-a"
+          ],
+          [
+            0,
+            0,
+            0,
+            "*** Update File: /p"
+          ],
+          [
+            6,
+            7,
+            1,
+            "*** Update File: /p\n@@\n+c\n d\n b\n+c\n b\n-d\n-b\n c\n-c\n-c\n-c\n-d\n a\n-b\n+d\n+d\n+d\n+d"
+          ],
+          [
+            0,
+            12,
+            1,
+            "*** Update File: /p\n@@\n-a\n-a\n-c\n-c\n-c\n-b\n-b\n-a\n-a\n-a\n-d\n-c"
+          ],
+          [
+            12,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+d\n+b\n+c\n+c\n+c\n+b\n+d\n+d\n+d\n+c\n+b\n+b"
+          ],
+          [
+            0,
+            9,
+            1,
+            "*** Update File: /p\n@@\n-b\n-b\n-c\n d\n-b\n-a\n-b\n-a\n-b\n-a"
+          ],
+          [
+            0,
+            8,
+            1,
+            "*** Update File: /p\n@@\n b\n-d\n-a\n-d\n-d\n-a\n-c\n-a\n-d"
+          ],
+          [
+            11,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+b\n+a\n+a\n+a\n+a\n c\n+a\n+a\n+a\n+b\n+b\n+a"
+          ],
+          [
+            6,
+            3,
+            1,
+            "*** Update File: /p\n@@\n-c\n b\n-b\n+a\n+a\n c\n-c\n+a\n b\n+d\n+d\n b\n+a"
+          ],
+          [
+            4,
+            5,
+            1,
+            "*** Update File: /p\n@@\n b\n-c\n-c\n-d\n a\n+b\n d\n-d\n-a\n+b\n+c\n+b"
+          ],
+          [
+            4,
+            5,
+            1,
+            "*** Update File: /p\n@@\n+d\n+d\n b\n-b\n-c\n-b\n+d\n a\n-c\n-b\n+d"
+          ],
+          [
+            1,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+b\n d\n d"
+          ],
+          [
+            5,
+            2,
+            1,
+            "*** Update File: /p\n@@\n-b\n+d\n+d\n c\n-b\n c\n+a\n+b\n+a"
+          ],
+          [
+            7,
+            3,
+            1,
+            "*** Update File: /p\n@@\n-c\n-b\n+d\n a\n+b\n+c\n d\n c\n a\n-d\n+c\n+b\n+b\n+b"
+          ],
+          [
+            4,
+            5,
+            1,
+            "*** Update File: /p\n@@\n d\n c\n-d\n b\n-c\n a\n-d\n-c\n b\n a\n+b\n+d\n+d\n c\n-a\n+b"
+          ],
+          [
+            3,
+            1,
+            1,
+            "*** Update File: /p\n@@\n+b\n d\n-c\n+b\n+a\n a"
+          ],
+          [
+            0,
+            3,
+            1,
+            "*** Update File: /p\n@@\n c\n-c\n-a\n b\n-a"
+          ],
+          [
+            3,
+            3,
+            1,
+            "*** Update File: /p\n@@\n-b\n-c\n-d\n a\n+a\n+a\n b\n c\n b\n+d"
+          ],
+          [
+            6,
+            7,
+            1,
+            "*** Update File: /p\n@@\n-d\n-d\n-c\n-d\n a\n-a\n+b\n+b\n c\n-d\n b\n b\n d\n-a\n+c\n+d\n+c\n+b"
+          ],
+          [
+            6,
+            1,
+            1,
+            "*** Update File: /p\n@@\n-a\n+b\n d\n+c\n+d\n+d\n b\n+c\n+c\n c"
+          ],
+          [
+            4,
+            5,
+            1,
+            "*** Update File: /p\n@@\n+a\n c\n-b\n+c\n d\n-d\n b\n+a\n c\n-c\n b\n-c\n-c\n+b"
+          ],
+          [
+            3,
+            7,
+            1,
+            "*** Update File: /p\n@@\n-c\n-c\n+b\n a\n a\n b\n-d\n-d\n-d\n a\n-a\n-a\n+d\n+b"
+          ],
+          [
+            2,
+            3,
+            1,
+            "*** Update File: /p\n@@\n-a\n+b\n c\n-d\n a\n c\n-d\n+b\n c\n d\n a"
+          ],
+          [
+            0,
+            10,
+            1,
+            "*** Update File: /p\n@@\n-c\n-b\n-c\n-d\n-d\n-b\n-d\n-a\n-a\n-a"
+          ],
+          [
+            5,
+            5,
+            1,
+            "*** Update File: /p\n@@\n+a\n+b\n+a\n+b\n c\n d\n d\n-c\n-c\n d\n-c\n+a\n b\n-c\n-c"
+          ],
+          [
+            1,
+            0,
+            1,
+            "*** Update File: /p\n@@\n c\n+a"
+          ],
+          [
+            4,
+            3,
+            1,
+            "*** Update File: /p\n@@\n+c\n d\n-d\n+b\n a\n-c\n a\n+d\n c\n-c\n a\n a\n+c"
+          ],
+          [
+            5,
+            1,
+            1,
+            "*** Update File: /p\n@@\n+b\n d\n+c\n a\n a\n d\n-d\n+a\n+a\n+a"
+          ],
+          [
+            6,
+            1,
+            1,
+            "*** Update File: /p\n@@\n+c\n+d\n b\n a\n-a\n+c\n+c\n+c\n+c\n c"
+          ],
+          [
+            9,
+            2,
+            1,
+            "*** Update File: /p\n@@\n-a\n-d\n+c\n b\n+b\n c\n+b\n+c\n+b\n+a\n+a\n+a\n+d"
+          ],
+          [
+            3,
+            5,
+            1,
+            "*** Update File: /p\n@@\n-d\n-b\n c\n-d\n-d\n a\n-b\n+c\n+c\n+a"
+          ],
+          [
+            1,
+            3,
+            1,
+            "*** Update File: /p\n@@\n-a\n-a\n-d\n c\n+a"
+          ],
+          [
+            0,
+            8,
+            1,
+            "*** Update File: /p\n@@\n-b\n-c\n a\n-b\n-b\n-d\n-b\n-b\n-b"
+          ],
+          [
+            0,
+            9,
+            1,
+            "*** Update File: /p\n@@\n-b\n-a\n-d\n-b\n-c\n-b\n-d\n-b\n-a"
+          ],
+          [
+            6,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+a\n+d\n+b\n+b\n+c\n+c\n c"
+          ],
+          [
+            6,
+            6,
+            1,
+            "*** Update File: /p\n@@\n-a\n-d\n-c\n-d\n-d\n-c\n b\n+b\n+b\n c\n a\n+b\n+b\n+a\n+d\n b"
+          ],
+          [
+            1,
+            0,
+            1,
+            "*** Update File: /p\n@@\n a\n c\n b\n+a"
+          ],
+          [
+            6,
+            5,
+            1,
+            "*** Update File: /p\n@@\n-c\n+d\n+d\n+b\n a\n-a\n-c\n+b\n+b\n d\n c\n-a\n-a\n d\n+b"
+          ],
+          [
+            4,
+            5,
+            1,
+            "*** Update File: /p\n@@\n-a\n d\n+c\n+b\n+b\n a\n-a\n-d\n-a\n b\n-d\n+c"
+          ],
+          [
+            7,
+            2,
+            1,
+            "*** Update File: /p\n@@\n+b\n+b\n a\n-c\n+b\n+d\n+d\n a\n+b\n a\n d\n+c\n a\n-d"
+          ],
+          [
+            0,
+            10,
+            1,
+            "*** Update File: /p\n@@\n-a\n-a\n-c\n-a\n-d\n-b\n-b\n-d\n-b\n-c"
+          ],
+          [
+            3,
+            7,
+            1,
+            "*** Update File: /p\n@@\n-d\n-c\n-a\n b\n+b\n+a\n c\n d\n-d\n-d\n-b\n-d\n+c"
+          ],
+          [
+            7,
+            2,
+            1,
+            "*** Update File: /p\n@@\n+d\n c\n b\n-c\n-c\n b\n+b\n+b\n d\n+a\n+b\n+d\n+a"
+          ],
+          [
+            3,
+            5,
+            1,
+            "*** Update File: /p\n@@\n-b\n a\n-a\n c\n d\n-a\n b\n-b\n+d\n a\n-b\n+d\n+a"
+          ],
+          [
+            4,
+            5,
+            1,
+            "*** Update File: /p\n@@\n+b\n d\n d\n-d\n-a\n-d\n+b\n c\n-d\n-d\n c\n+c\n+a"
+          ],
+          [
+            7,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+d\n+b\n+b\n+a\n+d\n+a\n+a\n c"
+          ],
+          [
+            5,
+            2,
+            1,
+            "*** Update File: /p\n@@\n+c\n+a\n d\n-b\n-b\n d\n b\n c\n+b\n+a\n+a"
+          ],
+          [
+            0,
+            13,
+            1,
+            "*** Update File: /p\n@@\n-c\n-a\n-a\n-c\n-a\n-b\n-a\n-b\n-d\n-c\n-d\n-a\n-a"
+          ],
+          [
+            0,
+            9,
+            1,
+            "*** Update File: /p\n@@\n-d\n-d\n-c\n-a\n-a\n-c\n b\n b\n c\n-b\n-a\n-a"
+          ],
+          [
+            0,
+            2,
+            1,
+            "*** Update File: /p\n@@\n a\n-b\n-c"
+          ],
+          [
+            4,
+            3,
+            1,
+            "*** Update File: /p\n@@\n+d\n a\n c\n-b\n-b\n-b\n+d\n+c\n+c"
+          ],
+          [
+            3,
+            1,
+            1,
+            "*** Update File: /p\n@@\n-b\n+c\n d\n b\n+b\n+d"
+          ],
+          [
+            9,
+            0,
+            1,
+            "*** Update File: /p\n@@\n b\n+b\n+b\n+b\n+d\n+d\n+b\n+c\n+a\n+d"
+          ],
+          [
+            1,
+            7,
+            1,
+            "*** Update File: /p\n@@\n-b\n-a\n-b\n c\n-b\n a\n-a\n-a\n-b\n+c"
+          ],
+          [
+            7,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+d\n+d\n+a\n+a\n+a\n+d\n+d"
+          ],
+          [
+            0,
+            2,
+            1,
+            "*** Update File: /p\n@@\n-b\n c\n-d"
+          ],
+          [
+            0,
+            5,
+            1,
+            "*** Update File: /p\n@@\n-b\n-d\n-c\n-d\n-c"
+          ],
+          [
+            5,
+            5,
+            1,
+            "*** Update File: /p\n@@\n+d\n c\n-a\n+d\n+b\n c\n+b\n d\n+d\n c\n-c\n-a\n-c\n-a"
+          ],
+          [
+            0,
+            4,
+            1,
+            "*** Update File: /p\n@@\n-b\n-d\n-d\n-b"
+          ],
+          [
+            8,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+c\n b\n+d\n+b\n a\n+b\n a\n+a\n+b\n+a\n d\n+b\n b"
+          ],
+          [
+            3,
+            3,
+            1,
+            "*** Update File: /p\n@@\n-c\n b\n d\n-c\n-b\n+a\n+a\n+a"
+          ],
+          [
+            4,
+            7,
+            1,
+            "*** Update File: /p\n@@\n-c\n-a\n+b\n d\n b\n-c\n-a\n-c\n+d\n b\n b\n-a\n-d\n+b\n+b"
+          ],
+          [
+            4,
+            7,
+            1,
+            "*** Update File: /p\n@@\n+c\n b\n b\n-c\n-c\n-d\n a\n+a\n c\n-c\n d\n-a\n-b\n d\n-a\n+c\n+c"
+          ],
+          [
+            0,
+            3,
+            1,
+            "*** Update File: /p\n@@\n-b\n-d\n-c"
+          ],
+          [
+            0,
+            9,
+            1,
+            "*** Update File: /p\n@@\n-a\n-d\n-b\n-c\n-d\n-c\n-b\n-c\n-d"
+          ],
+          [
+            1,
+            8,
+            1,
+            "*** Update File: /p\n@@\n a\n-b\n a\n-c\n-d\n-d\n-c\n-c\n-b\n a\n-c\n+a\n b"
+          ],
+          [
+            2,
+            3,
+            1,
+            "*** Update File: /p\n@@\n-b\n-d\n-b\n+c\n+a"
+          ],
+          [
+            2,
+            5,
+            1,
+            "*** Update File: /p\n@@\n a\n-d\n c\n d\n-b\n+a\n d\n-d\n-d\n c\n c\n a\n-c\n+a"
+          ],
+          [
+            1,
+            8,
+            1,
+            "*** Update File: /p\n@@\n c\n-c\n-a\n-d\n b\n-a\n-a\n-c\n b\n-d\n-a\n+c"
+          ],
+          [
+            8,
+            7,
+            1,
+            "*** Update File: /p\n@@\n-c\n-a\n b\n-c\n d\n-c\n-c\n d\n d\n-c\n+a\n d\n-d\n+a\n+b\n+a\n+a\n+c\n+a\n+a"
+          ],
+          [
+            5,
+            2,
+            1,
+            "*** Update File: /p\n@@\n b\n-c\n-c\n+d\n+d\n b\n+a\n+d\n+a"
+          ],
+          [
+            5,
+            2,
+            1,
+            "*** Update File: /p\n@@\n+b\n+c\n+b\n a\n-d\n a\n+b\n+b\n a\n-c"
+          ],
+          [
+            1,
+            8,
+            1,
+            "*** Update File: /p\n@@\n-d\n b\n-a\n c\n-a\n b\n-d\n b\n-c\n-b\n-d\n-b\n+a"
+          ],
+          [
+            3,
+            9,
+            1,
+            "*** Update File: /p\n@@\n-d\n-a\n-b\n-d\n-a\n-a\n-d\n-b\n-a\n+c\n+c\n+c"
+          ],
+          [
+            5,
+            7,
+            1,
+            "*** Update File: /p\n@@\n-a\n+c\n+c\n+c\n+c\n b\n-d\n a\n-d\n-d\n c\n-d\n-d\n+a\n b\n-d"
+          ],
+          [
+            11,
+            1,
+            1,
+            "*** Update File: /p\n@@\n+c\n+c\n+a\n b\n c\n-d\n+a\n+b\n+b\n+a\n+c\n+c\n+b\n+a"
+          ],
+          [
+            0,
+            10,
+            1,
+            "*** Update File: /p\n@@\n d\n-c\n-b\n-b\n-c\n d\n-c\n-a\n-b\n-b\n-d\n-b"
+          ],
+          [
+            5,
+            1,
+            1,
+            "*** Update File: /p\n@@\n+b\n+c\n d\n a\n-b\n d\n d\n+c\n+c\n+c"
+          ],
+          [
+            2,
+            2,
+            1,
+            "*** Update File: /p\n@@\n+a\n b\n-c\n+a\n d\n-c"
+          ],
+          [
+            7,
+            6,
+            1,
+            "*** Update File: /p\n@@\n+b\n+b\n+d\n+d\n+d\n+d\n+d\n a\n-a\n-c\n d\n d\n-b\n-b\n-b\n-b"
+          ],
+          [
+            11,
+            0,
+            1,
+            "*** Update File: /p\n@@\n d\n+b\n+b\n+b\n+b\n+d\n+a\n+b\n+d\n+b\n+d\n+d"
+          ],
+          [
+            3,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+a\n+c\n+a\n c"
+          ],
+          [
+            2,
+            6,
+            1,
+            "*** Update File: /p\n@@\n-a\n-b\n-a\n c\n-b\n-a\n-b\n+c\n+d"
+          ],
+          [
+            1,
+            7,
+            1,
+            "*** Update File: /p\n@@\n c\n-c\n-d\n b\n-b\n-b\n-b\n-c\n a\n-d\n c\n+d\n d"
+          ],
+          [
+            5,
+            1,
+            1,
+            "*** Update File: /p\n@@\n-d\n+c\n+b\n+b\n+a\n+c"
+          ],
+          [
+            1,
+            7,
+            1,
+            "*** Update File: /p\n@@\n c\n-c\n b\n a\n-d\n-a\n c\n-b\n+c\n a\n-b\n-b\n-b"
+          ],
+          [
+            1,
+            1,
+            1,
+            "*** Update File: /p\n@@\n-d\n+b"
+          ],
+          [
+            7,
+            1,
+            1,
+            "*** Update File: /p\n@@\n+a\n+b\n+c\n d\n+d\n b\n+c\n+a\n d\n a\n-a\n+d"
+          ],
+          [
+            9,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+b\n a\n+c\n+a\n+a\n+c\n+b\n+b\n+c\n+d"
+          ],
+          [
+            3,
+            3,
+            1,
+            "*** Update File: /p\n@@\n-c\n-a\n-a\n d\n+b\n+d\n+c\n a\n b"
+          ],
+          [
+            2,
+            5,
+            1,
+            "*** Update File: /p\n@@\n-b\n-d\n-c\n-d\n a\n a\n-d\n+a\n+b"
+          ],
+          [
+            5,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+b\n+c\n a\n+a\n+b\n+b"
+          ],
+          [
+            9,
+            1,
+            1,
+            "*** Update File: /p\n@@\n+c\n a\n b\n-b\n+c\n+a\n+c\n+a\n+c\n+a\n+d\n+d"
+          ],
+          [
+            5,
+            3,
+            1,
+            "*** Update File: /p\n@@\n+a\n+c\n b\n+d\n c\n+a\n c\n-c\n-d\n-d\n+b"
+          ],
+          [
+            4,
+            5,
+            1,
+            "*** Update File: /p\n@@\n-a\n d\n-c\n-c\n-d\n a\n-d\n a\n a\n+a\n+c\n+c\n+b"
+          ],
+          [
+            0,
+            4,
+            1,
+            "*** Update File: /p\n@@\n-a\n-d\n-a\n-d"
+          ],
+          [
+            6,
+            1,
+            1,
+            "*** Update File: /p\n@@\n c\n+a\n+a\n+a\n c\n d\n+a\n c\n-c\n+d\n+b\n d"
+          ],
+          [
+            9,
+            2,
+            1,
+            "*** Update File: /p\n@@\n-d\n b\n-b\n+c\n d\n+c\n d\n d\n+a\n+b\n+d\n+a\n+c\n+c\n+a"
+          ],
+          [
+            2,
+            3,
+            1,
+            "*** Update File: /p\n@@\n-b\n-c\n a\n-b\n d\n a\n+b\n+c"
+          ],
+          [
+            1,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+d"
+          ],
+          [
+            4,
+            5,
+            1,
+            "*** Update File: /p\n@@\n b\n+c\n d\n-d\n-d\n-a\n b\n-b\n+a\n+a\n d\n+c\n d\n-a\n d"
+          ],
+          [
+            2,
+            0,
+            1,
+            "*** Update File: /p\n@@\n c\n+a\n+c\n b"
+          ],
+          [
+            2,
+            1,
+            1,
+            "*** Update File: /p\n@@\n c\n-a\n b\n+a\n c\n+b"
+          ],
+          [
+            3,
+            11,
+            1,
+            "*** Update File: /p\n@@\n-a\n-c\n-c\n-b\n-b\n-c\n-c\n-b\n-c\n-a\n-a\n+d\n+d\n+d"
+          ],
+          [
+            1,
+            8,
+            1,
+            "*** Update File: /p\n@@\n-c\n+d\n a\n-a\n-a\n-a\n-c\n-b\n-a\n-c"
+          ],
+          [
+            3,
+            1,
+            1,
+            "*** Update File: /p\n@@\n-a\n+c\n+c\n+d"
+          ],
+          [
+            5,
+            1,
+            1,
+            "*** Update File: /p\n@@\n+a\n d\n c\n a\n-c\n+d\n+d\n+a\n+b"
+          ],
+          [
+            1,
+            8,
+            1,
+            "*** Update File: /p\n@@\n-b\n-d\n-b\n+a\n c\n-d\n-b\n-d\n a\n-a\n d\n c\n d\n-c"
+          ],
+          [
+            8,
+            8,
+            1,
+            "*** Update File: /p\n@@\n+b\n+b\n+b\n+d\n a\n c\n-a\n-c\n-c\n-c\n-c\n-a\n-d\n-c\n b\n+b\n+b\n+b\n d\n b\n+c"
+          ],
+          [
+            1,
+            8,
+            1,
+            "*** Update File: /p\n@@\n d\n-a\n-d\n b\n-b\n-b\n-b\n-a\n d\n-b\n-b\n+c"
+          ],
+          [
+            4,
+            3,
+            1,
+            "*** Update File: /p\n@@\n b\n+d\n+d\n b\n a\n+d\n b\n b\n-b\n a\n-a\n-d\n b\n+a"
+          ],
+          [
+            0,
+            5,
+            1,
+            "*** Update File: /p\n@@\n-c\n d\n-a\n-b\n-d\n-a"
+          ],
+          [
+            2,
+            1,
+            1,
+            "*** Update File: /p\n@@\n-a\n+c\n+c"
+          ],
+          [
+            3,
+            3,
+            1,
+            "*** Update File: /p\n@@\n-c\n+a\n d\n a\n b\n-a\n-a\n+c\n+d\n a"
+          ],
+          [
+            5,
+            3,
+            1,
+            "*** Update File: /p\n@@\n-d\n a\n a\n-c\n-c\n+d\n+a\n+b\n+b\n+b\n c\n c"
+          ],
+          [
+            7,
+            2,
+            1,
+            "*** Update File: /p\n@@\n-c\n-a\n+b\n+b\n+b\n+b\n d\n+b\n+d\n+c"
+          ],
+          [
+            0,
+            13,
+            1,
+            "*** Update File: /p\n@@\n-b\n-b\n-a\n-d\n-c\n-d\n-c\n-b\n-b\n-a\n-a\n-b\n-d"
+          ],
+          [
+            1,
+            1,
+            1,
+            "*** Update File: /p\n@@\n b\n c\n-d\n+a"
+          ],
+          [
+            1,
+            7,
+            1,
+            "*** Update File: /p\n@@\n-d\n-d\n-a\n c\n d\n-a\n-d\n-a\n-c\n+b"
+          ],
+          [
+            2,
+            3,
+            1,
+            "*** Update File: /p\n@@\n-a\n-a\n b\n-a\n b\n a\n+c\n+d"
+          ],
+          [
+            6,
+            6,
+            1,
+            "*** Update File: /p\n@@\n+c\n+c\n b\n b\n a\n-a\n d\n+b\n+b\n+b\n d\n-a\n-a\n-a\n-c\n-c\n+b\n d\n d"
+          ],
+          [
+            5,
+            6,
+            1,
+            "*** Update File: /p\n@@\n-d\n a\n c\n b\n-d\n b\n d\n-d\n-a\n-a\n-d\n+b\n c\n+c\n+c\n+c\n+a"
+          ],
+          [
+            7,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+a\n+d\n+d\n+b\n c\n b\n+a\n+a\n+d"
+          ],
+          [
+            6,
+            4,
+            1,
+            "*** Update File: /p\n@@\n-a\n-c\n b\n-c\n a\n c\n-b\n c\n+d\n b\n+b\n+d\n+d\n+b\n+a"
+          ],
+          [
+            5,
+            5,
+            1,
+            "*** Update File: /p\n@@\n-d\n-d\n-a\n b\n c\n+c\n+c\n a\n-a\n d\n d\n-c\n+a\n+d\n+a"
+          ],
+          [
+            1,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+b"
+          ],
+          [
+            10,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+a\n+a\n c\n+c\n+b\n+a\n+a\n+b\n+b\n+d\n+d"
+          ],
+          [
+            5,
+            3,
+            1,
+            "*** Update File: /p\n@@\n+b\n+b\n c\n a\n+b\n+a\n c\n-d\n-c\n-c\n+a"
+          ],
+          [
+            7,
+            0,
+            1,
+            "*** Update File: /p\n@@\n b\n+d\n+c\n+b\n+c\n+a\n+d\n+c"
+          ],
+          [
+            0,
+            7,
+            1,
+            "*** Update File: /p\n@@\n-a\n-a\n-a\n-c\n-b\n-a\n-c"
+          ],
+          [
+            1,
+            2,
+            1,
+            "*** Update File: /p\n@@\n+a\n d\n-b\n-b"
+          ],
+          [
+            4,
+            7,
+            1,
+            "*** Update File: /p\n@@\n+b\n+b\n a\n-d\n c\n c\n-c\n+d\n b\n+c\n a\n a\n-d\n-d\n-b\n-b\n-b"
+          ],
+          [
+            3,
+            7,
+            1,
+            "*** Update File: /p\n@@\n-d\n-c\n b\n-d\n a\n a\n-c\n d\n-b\n+a\n d\n b\n-b\n-d\n+c\n+a"
+          ],
+          [
+            2,
+            5,
+            1,
+            "*** Update File: /p\n@@\n a\n-a\n-b\n-a\n-a\n-a\n d\n+c\n d\n+b"
+          ],
+          [
+            1,
+            4,
+            1,
+            "*** Update File: /p\n@@\n a\n b\n-b\n-b\n-b\n-b\n+a\n b"
+          ],
+          [
+            5,
+            5,
+            1,
+            "*** Update File: /p\n@@\n-d\n-b\n-b\n a\n+d\n+d\n c\n-b\n+d\n a\n b\n-b\n+a\n+a"
+          ],
+          [
+            7,
+            2,
+            1,
+            "*** Update File: /p\n@@\n+b\n+a\n+b\n+b\n+a\n+b\n d\n+b\n a\n a\n-c\n a\n d\n-b"
+          ],
+          [
+            0,
+            4,
+            1,
+            "*** Update File: /p\n@@\n-b\n-a\n-b\n-d"
+          ],
+          [
+            8,
+            4,
+            1,
+            "*** Update File: /p\n@@\n+a\n d\n a\n+c\n a\n-a\n+b\n d\n+d\n+d\n+c\n b\n-b\n-b\n-b\n+a\n+a"
+          ],
+          [
+            0,
+            2,
+            1,
+            "*** Update File: /p\n@@\n b\n-b\n-c"
+          ],
+          [
+            0,
+            13,
+            1,
+            "*** Update File: /p\n@@\n-d\n-d\n-c\n-a\n-d\n-a\n-d\n-d\n-d\n-c\n-d\n-c\n-a"
+          ],
+          [
+            8,
+            1,
+            1,
+            "*** Update File: /p\n@@\n-a\n d\n+c\n+b\n a\n+b\n+b\n+d\n+b\n+c\n+b"
+          ],
+          [
+            6,
+            2,
+            1,
+            "*** Update File: /p\n@@\n-a\n+c\n d\n a\n d\n-d\n+b\n+a\n+b\n+a\n+b\n d\n c\n b"
+          ],
+          [
+            9,
+            1,
+            1,
+            "*** Update File: /p\n@@\n-d\n+a\n b\n+b\n c\n+b\n+d\n+c\n+a\n+c\n+a\n+d"
+          ],
+          [
+            1,
+            2,
+            1,
+            "*** Update File: /p\n@@\n+a\n c\n-c\n a\n-b"
+          ],
+          [
+            0,
+            3,
+            1,
+            "*** Update File: /p\n@@\n-a\n-a\n-d"
+          ],
+          [
+            0,
+            12,
+            1,
+            "*** Update File: /p\n@@\n-d\n-c\n-d\n-b\n-d\n-b\n-c\n-b\n-d\n-b\n-a\n-c"
+          ],
+          [
+            8,
+            3,
+            1,
+            "*** Update File: /p\n@@\n+d\n+b\n c\n-a\n-a\n-a\n d\n+b\n+d\n+a\n+c\n+c\n+c"
+          ],
+          [
+            0,
+            5,
+            1,
+            "*** Update File: /p\n@@\n-b\n-c\n-a\n-c\n-a"
+          ],
+          [
+            7,
+            4,
+            1,
+            "*** Update File: /p\n@@\n-c\n+d\n a\n-a\n+d\n+d\n+b\n c\n+b\n c\n-a\n-a\n+c\n+c"
+          ],
+          [
+            2,
+            8,
+            1,
+            "*** Update File: /p\n@@\n-b\n-b\n-c\n-b\n-d\n a\n a\n-b\n-d\n c\n-a\n c\n+b\n+d"
+          ],
+          [
+            1,
+            5,
+            1,
+            "*** Update File: /p\n@@\n-b\n-c\n-c\n-b\n-a\n+d"
+          ],
+          [
+            2,
+            2,
+            1,
+            "*** Update File: /p\n@@\n c\n-a\n d\n d\n-b\n a\n a\n+c\n+d"
+          ],
+          [
+            6,
+            7,
+            1,
+            "*** Update File: /p\n@@\n-c\n d\n+a\n+c\n+c\n b\n a\n+c\n+a\n b\n-d\n-b\n-d\n-b\n-d\n a\n-d\n+c"
+          ],
+          [
+            2,
+            8,
+            1,
+            "*** Update File: /p\n@@\n-b\n-a\n-c\n-b\n d\n-d\n-d\n+c\n a\n-d\n-d\n b\n+a\n a"
+          ],
+          [
+            10,
+            1,
+            1,
+            "*** Update File: /p\n@@\n-c\n d\n a\n+c\n+b\n+c\n+a\n+c\n+c\n+b\n+d\n+b\n+d"
+          ],
+          [
+            5,
+            1,
+            1,
+            "*** Update File: /p\n@@\n+a\n+c\n b\n+b\n c\n-c\n+a\n+b"
+          ],
+          [
+            3,
+            3,
+            1,
+            "*** Update File: /p\n@@\n c\n-c\n-c\n b\n+a\n+b\n c\n-d\n+a"
+          ],
+          [
+            3,
+            8,
+            1,
+            "*** Update File: /p\n@@\n d\n-b\n-b\n-b\n d\n-a\n c\n-b\n-a\n d\n-c\n-b\n+d\n+d\n+d"
+          ],
+          [
+            5,
+            8,
+            1,
+            "*** Update File: /p\n@@\n+c\n+c\n d\n a\n-a\n-a\n-a\n-d\n-b\n c\n c\n+a\n c\n-b\n-b\n-b\n+a\n+c"
+          ],
+          [
+            10,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+d\n+b\n+c\n+c\n+d\n+a\n+a\n+d\n+b\n+c"
+          ],
+          [
+            6,
+            6,
+            1,
+            "*** Update File: /p\n@@\n b\n-d\n-c\n a\n b\n-c\n a\n c\n-d\n a\n-d\n-a\n b\n+c\n+c\n+b\n+c\n+b\n+c"
+          ],
+          [
+            8,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+d\n+b\n+d\n+b\n+b\n+a\n+b\n+b"
+          ],
+          [
+            3,
+            7,
+            1,
+            "*** Update File: /p\n@@\n+b\n a\n-a\n-a\n-d\n-a\n-d\n b\n-b\n-d\n c\n+a\n c\n+d\n b"
+          ],
+          [
+            3,
+            7,
+            1,
+            "*** Update File: /p\n@@\n-b\n-a\n-b\n c\n-b\n-b\n c\n-c\n b\n+a\n+a\n b\n-d\n a\n+c"
+          ],
+          [
+            0,
+            5,
+            1,
+            "*** Update File: /p\n@@\n-a\n d\n-c\n-c\n-d\n-b\n c\n d"
+          ],
+          [
+            1,
+            13,
+            1,
+            "*** Update File: /p\n@@\n-a\n-d\n-a\n-a\n-d\n-c\n-a\n-c\n-c\n-a\n-d\n-a\n-c\n+b"
+          ],
+          [
+            6,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+c\n b\n+a\n+b\n+b\n c\n b\n+b\n+c"
+          ],
+          [
+            2,
+            6,
+            1,
+            "*** Update File: /p\n@@\n-c\n a\n-b\n-c\n a\n c\n-d\n+c\n b\n-a\n-a\n+c\n a\n b"
+          ],
+          [
+            0,
+            5,
+            1,
+            "*** Update File: /p\n@@\n-d\n-b\n-a\n-d\n-a"
+          ],
+          [
+            6,
+            4,
+            1,
+            "*** Update File: /p\n@@\n-a\n+d\n c\n+b\n a\n-d\n+a\n b\n+b\n+d\n c\n-c\n a\n-c\n+d"
+          ],
+          [
+            0,
+            9,
+            1,
+            "*** Update File: /p\n@@\n-c\n-d\n-c\n a\n-d\n-d\n-d\n b\n-c\n-a\n-d\n c"
+          ],
+          [
+            9,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+d\n+b\n+d\n a\n+c\n+c\n+d\n+d\n+b\n+d"
+          ],
+          [
+            4,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+a\n+c\n+d\n+c"
+          ],
+          [
+            2,
+            6,
+            1,
+            "*** Update File: /p\n@@\n d\n+a\n+a\n c\n c\n d\n-c\n-b\n-c\n-d\n-a\n-b"
+          ],
+          [
+            1,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+d"
+          ],
+          [
+            7,
+            3,
+            1,
+            "*** Update File: /p\n@@\n+c\n a\n+b\n c\n-c\n+b\n a\n+b\n+a\n c\n d\n-c\n-a\n+b\n+d"
+          ],
+          [
+            0,
+            7,
+            1,
+            "*** Update File: /p\n@@\n-b\n-a\n-a\n d\n-c\n d\n-b\n-b\n-c"
+          ],
+          [
+            4,
+            5,
+            1,
+            "*** Update File: /p\n@@\n+c\n b\n-a\n-a\n b\n+b\n c\n a\n-c\n a\n c\n-b\n-a\n+c\n+c"
+          ],
+          [
+            1,
+            8,
+            1,
+            "*** Update File: /p\n@@\n a\n-c\n-c\n-b\n-c\n-d\n a\n-b\n-d\n-b\n+c"
+          ],
+          [
+            0,
+            3,
+            1,
+            "*** Update File: /p\n@@\n-a\n-d\n-d\n d\n a"
+          ],
+          [
+            6,
+            5,
+            1,
+            "*** Update File: /p\n@@\n c\n c\n-a\n-a\n-a\n+c\n b\n-a\n c\n-a\n+d\n+b\n c\n+d\n+a\n+b"
+          ],
+          [
+            0,
+            7,
+            1,
+            "*** Update File: /p\n@@\n b\n b\n-d\n-a\n-c\n-c\n-d\n-a\n-a"
+          ],
+          [
+            7,
+            4,
+            1,
+            "*** Update File: /p\n@@\n+c\n+a\n+a\n b\n+b\n d\n+b\n+b\n d\n-c\n d\n-c\n-a\n-c\n+b"
+          ],
+          [
+            3,
+            8,
+            1,
+            "*** Update File: /p\n@@\n-d\n-d\n+a\n c\n-d\n b\n-a\n-b\n d\n-a\n c\n c\n-b\n-a\n+d\n+c"
+          ],
+          [
+            10,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+d\n+d\n+b\n+c\n+a\n+a\n+b\n+a\n+a\n+a"
+          ],
+          [
+            4,
+            9,
+            1,
+            "*** Update File: /p\n@@\n b\n+c\n d\n+d\n b\n-a\n-a\n-c\n-c\n+d\n+d\n b\n-b\n-b\n-b\n-c\n-a"
+          ],
+          [
+            8,
+            2,
+            1,
+            "*** Update File: /p\n@@\n-c\n-c\n d\n+d\n b\n+b\n+b\n+b\n+b\n+c\n+d\n+c"
+          ],
+          [
+            6,
+            8,
+            1,
+            "*** Update File: /p\n@@\n-c\n+d\n+d\n a\n-a\n-a\n+c\n+c\n b\n-a\n-a\n+c\n+c\n d\n b\n-b\n-b\n-d"
+          ],
+          [
+            12,
+            0,
+            1,
+            "*** Update File: /p\n@@\n+a\n+c\n+a\n+c\n+d\n+a\n+c\n+b\n+a\n+a\n+c\n+c"
+          ],
+          [
+            3,
+            1,
+            1,
+            "*** Update File: /p\n@@\n-b\n a\n+d\n b\n+a\n+d"
+          ],
+          [
+            1,
+            4,
+            1,
+            "*** Update File: /p\n@@\n+a\n c\n-d\n-b\n-b\n a\n-d"
+          ],
+          [
+            10,
+            6,
+            1,
+            "*** Update File: /p\n@@\n-b\n-b\n-b\n-b\n a\n a\n+c\n d\n-b\n-b\n+c\n+c\n+a\n+c\n+c\n+c\n+d\n+a\n+a"
+          ],
+          [
+            5,
+            2,
+            1,
+            "*** Update File: /p\n@@\n+c\n+d\n a\n a\n-b\n+c\n+c\n d\n+a\n b\n-c"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "edit Edit shared lines become context",
+      "input": {
+        "toolName": "Edit",
+        "toolInput": {
+          "file_path": "/p/a.ts",
+          "old_string": "one\ntwo\nthree",
+          "new_string": "one\nTWO\nthree"
+        }
+      },
+      "expected": {
+        "files": [
+          {
+            "path": "/p/a.ts",
+            "kind": "modified",
+            "added": 1,
+            "removed": 1,
+            "hunks": [
+              {
+                "lines": [
+                  {
+                    "t": "ctx",
+                    "s": "one"
+                  },
+                  {
+                    "t": "del",
+                    "s": "two"
+                  },
+                  {
+                    "t": "add",
+                    "s": "TWO"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "three"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "v4a": "*** Update File: /p/a.ts\n@@\n one\n-two\n+TWO\n three"
+      }
+    },
+    {
+      "name": "edit Edit one changed line",
+      "input": {
+        "toolName": "Edit",
+        "toolInput": {
+          "file_path": "/p/a.ts",
+          "old_string": "two",
+          "new_string": "TWO"
+        }
+      },
+      "expected": {
+        "files": [
+          {
+            "path": "/p/a.ts",
+            "kind": "modified",
+            "added": 1,
+            "removed": 1,
+            "hunks": [
+              {
+                "lines": [
+                  {
+                    "t": "del",
+                    "s": "two"
+                  },
+                  {
+                    "t": "add",
+                    "s": "TWO"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "v4a": "*** Update File: /p/a.ts\n@@\n-two\n+TWO"
+      }
+    },
+    {
+      "name": "edit Edit file_path only (OpenCode mapped) has no diff",
+      "input": {
+        "toolName": "Edit",
+        "toolInput": {
+          "file_path": "/p/a.ts"
+        }
+      },
+      "expected": {
+        "files": null,
+        "v4a": "/p/a.ts"
+      }
+    },
+    {
+      "name": "edit Edit scattered changes in a 60-line old_string",
+      "input": {
+        "toolName": "Edit",
+        "toolInput": {
+          "file_path": "/p/a.ts",
+          "old_string": "row 0\nrow 1\nrow 2\nrow 3\nrow 4\nrow 5\nrow 6\nrow 7\nrow 8\nrow 9\nrow 10\nrow 11\nrow 12\nrow 13\nrow 14\nrow 15\nrow 16\nrow 17\nrow 18\nrow 19\nrow 20\nrow 21\nrow 22\nrow 23\nrow 24\nrow 25\nrow 26\nrow 27\nrow 28\nrow 29\nrow 30\nrow 31\nrow 32\nrow 33\nrow 34\nrow 35\nrow 36\nrow 37\nrow 38\nrow 39\nrow 40\nrow 41\nrow 42\nrow 43\nrow 44\nrow 45\nrow 46\nrow 47\nrow 48\nrow 49\nrow 50\nrow 51\nrow 52\nrow 53\nrow 54\nrow 55\nrow 56\nrow 57\nrow 58\nrow 59",
+          "new_string": "row 0\nrow 1\nrow 2\nrow 3\nrow 4\nrow 5!\nrow 6\nrow 7\nrow 8\nrow 9\nrow 10\nrow 11\nrow 12\nrow 13\nrow 14\nrow 15\nrow 16\nrow 17\nrow 18\nrow 19\nrow 20\nrow 21\nrow 22\nrow 23\nrow 24\nrow 25\nrow 26\nrow 27\nrow 28\nrow 29\nrow 30!\nrow 31\nrow 32\nrow 33\nrow 34\nrow 35\nrow 36\nrow 37\nrow 38\nrow 39\nrow 40\nrow 41\nrow 42\nrow 43\nrow 44\nrow 45\nrow 46\nrow 47\nrow 48\nrow 49\nrow 50\nrow 51\nrow 52\nrow 53\nrow 54\nrow 55!\nrow 56\nrow 57\nrow 58\nrow 59"
+        }
+      },
+      "expected": {
+        "files": [
+          {
+            "path": "/p/a.ts",
+            "kind": "modified",
+            "added": 3,
+            "removed": 3,
+            "hunks": [
+              {
+                "lines": [
+                  {
+                    "t": "ctx",
+                    "s": "row 2"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "row 3"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "row 4"
+                  },
+                  {
+                    "t": "del",
+                    "s": "row 5"
+                  },
+                  {
+                    "t": "add",
+                    "s": "row 5!"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "row 6"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "row 7"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "row 8"
+                  }
+                ]
+              },
+              {
+                "lines": [
+                  {
+                    "t": "ctx",
+                    "s": "row 27"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "row 28"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "row 29"
+                  },
+                  {
+                    "t": "del",
+                    "s": "row 30"
+                  },
+                  {
+                    "t": "add",
+                    "s": "row 30!"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "row 31"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "row 32"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "row 33"
+                  }
+                ]
+              },
+              {
+                "lines": [
+                  {
+                    "t": "ctx",
+                    "s": "row 52"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "row 53"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "row 54"
+                  },
+                  {
+                    "t": "del",
+                    "s": "row 55"
+                  },
+                  {
+                    "t": "add",
+                    "s": "row 55!"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "row 56"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "row 57"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "row 58"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "v4a": "*** Update File: /p/a.ts\n@@\n row 2\n row 3\n row 4\n-row 5\n+row 5!\n row 6\n row 7\n row 8\n@@\n row 27\n row 28\n row 29\n-row 30\n+row 30!\n row 31\n row 32\n row 33\n@@\n row 52\n row 53\n row 54\n-row 55\n+row 55!\n row 56\n row 57\n row 58"
+      }
+    },
+    {
+      "name": "edit MultiEdit one hunk per edit",
+      "input": {
+        "toolName": "MultiEdit",
+        "toolInput": {
+          "file_path": "/p/a.ts",
+          "edits": [
+            {
+              "old_string": "a",
+              "new_string": "b"
+            },
+            {
+              "old_string": "c",
+              "new_string": ""
+            }
+          ]
+        }
+      },
+      "expected": {
+        "files": [
+          {
+            "path": "/p/a.ts",
+            "kind": "modified",
+            "added": 1,
+            "removed": 2,
+            "hunks": [
+              {
+                "lines": [
+                  {
+                    "t": "del",
+                    "s": "a"
+                  },
+                  {
+                    "t": "add",
+                    "s": "b"
+                  }
+                ]
+              },
+              {
+                "lines": [
+                  {
+                    "t": "del",
+                    "s": "c"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "v4a": "*** Update File: /p/a.ts\n@@\n-a\n+b\n@@\n-c"
+      }
+    },
+    {
+      "name": "edit Write to a missing file is added",
+      "input": {
+        "toolName": "Write",
+        "toolInput": {
+          "file_path": "/does/not/exist/new.txt",
+          "content": "x\ny\n"
+        }
+      },
+      "expected": {
+        "files": [
+          {
+            "path": "/does/not/exist/new.txt",
+            "kind": "added",
+            "added": 2,
+            "removed": 0,
+            "hunks": [
+              {
+                "lines": [
+                  {
+                    "t": "add",
+                    "s": "x"
+                  },
+                  {
+                    "t": "add",
+                    "s": "y"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "v4a": "*** Add File: /does/not/exist/new.txt\n+x\n+y"
+      }
+    },
+    {
+      "name": "edit Write 16 lines over by 13",
+      "input": {
+        "toolName": "Write",
+        "old": {
+          "$lines": "old ",
+          "from": 0,
+          "to": 16
+        },
+        "toolInput": {
+          "file_path": "<root>/retry.ts",
+          "content": {
+            "$lines": "new ",
+            "from": 0,
+            "to": 13
+          }
+        }
+      },
+      "expected": {
+        "files": [
+          {
+            "path": "<root>/retry.ts",
+            "kind": "modified",
+            "added": 13,
+            "removed": 16,
+            "hunks": [
+              {
+                "lines": [
+                  {
+                    "t": "del",
+                    "s": "old 0"
+                  },
+                  {
+                    "t": "del",
+                    "s": "old 1"
+                  },
+                  {
+                    "t": "del",
+                    "s": "old 2"
+                  },
+                  {
+                    "t": "del",
+                    "s": "old 3"
+                  },
+                  {
+                    "t": "del",
+                    "s": "old 4"
+                  },
+                  {
+                    "t": "del",
+                    "s": "old 5"
+                  },
+                  {
+                    "t": "del",
+                    "s": "old 6"
+                  },
+                  {
+                    "t": "del",
+                    "s": "old 7"
+                  },
+                  {
+                    "t": "del",
+                    "s": "old 8"
+                  },
+                  {
+                    "t": "del",
+                    "s": "old 9"
+                  },
+                  {
+                    "t": "del",
+                    "s": "old 10"
+                  },
+                  {
+                    "t": "del",
+                    "s": "old 11"
+                  },
+                  {
+                    "t": "del",
+                    "s": "old 12"
+                  },
+                  {
+                    "t": "del",
+                    "s": "old 13"
+                  },
+                  {
+                    "t": "del",
+                    "s": "old 14"
+                  },
+                  {
+                    "t": "del",
+                    "s": "old 15"
+                  },
+                  {
+                    "t": "add",
+                    "s": "new 0"
+                  },
+                  {
+                    "t": "add",
+                    "s": "new 1"
+                  },
+                  {
+                    "t": "add",
+                    "s": "new 2"
+                  },
+                  {
+                    "t": "add",
+                    "s": "new 3"
+                  },
+                  {
+                    "t": "add",
+                    "s": "new 4"
+                  },
+                  {
+                    "t": "add",
+                    "s": "new 5"
+                  },
+                  {
+                    "t": "add",
+                    "s": "new 6"
+                  },
+                  {
+                    "t": "add",
+                    "s": "new 7"
+                  },
+                  {
+                    "t": "add",
+                    "s": "new 8"
+                  },
+                  {
+                    "t": "add",
+                    "s": "new 9"
+                  },
+                  {
+                    "t": "add",
+                    "s": "new 10"
+                  },
+                  {
+                    "t": "add",
+                    "s": "new 11"
+                  },
+                  {
+                    "t": "add",
+                    "s": "new 12"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "v4a": "*** Update File: <root>/retry.ts\n@@\n-old 0\n-old 1\n-old 2\n-old 3\n-old 4\n-old 5\n-old 6\n-old 7\n-old 8\n-old 9\n-old 10\n-old 11\n-old 12\n-old 13\n-old 14\n-old 15\n+new 0\n+new 1\n+new 2\n+new 3\n+new 4\n+new 5\n+new 6\n+new 7\n+new 8\n+new 9\n+new 10\n+new 11\n+new 12"
+      }
+    },
+    {
+      "name": "edit Write one changed line in 500",
+      "input": {
+        "toolName": "Write",
+        "old": {
+          "$lines": "line ",
+          "from": 0,
+          "to": 500
+        },
+        "toolInput": {
+          "file_path": "<root>/big.ts",
+          "content": {
+            "$cat": [
+              {
+                "$lines": "line ",
+                "from": 0,
+                "to": 250
+              },
+              "CHANGED\n",
+              {
+                "$lines": "line ",
+                "from": 251,
+                "to": 500
+              }
+            ]
+          }
+        }
+      },
+      "expected": {
+        "files": [
+          {
+            "path": "<root>/big.ts",
+            "kind": "modified",
+            "added": 1,
+            "removed": 1,
+            "hunks": [
+              {
+                "lines": [
+                  {
+                    "t": "ctx",
+                    "s": "line 247"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 248"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 249"
+                  },
+                  {
+                    "t": "del",
+                    "s": "line 250"
+                  },
+                  {
+                    "t": "add",
+                    "s": "CHANGED"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 251"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 252"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 253"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "v4a": "*** Update File: <root>/big.ts\n@@\n line 247\n line 248\n line 249\n-line 250\n+CHANGED\n line 251\n line 252\n line 253"
+      }
+    },
+    {
+      "name": "edit Write ten scattered changes in 1000",
+      "input": {
+        "toolName": "Write",
+        "old": {
+          "$lines": "line ",
+          "from": 0,
+          "to": 1000
+        },
+        "toolInput": {
+          "file_path": "<root>/scatter.ts",
+          "content": {
+            "$cat": [
+              {
+                "$lines": "line ",
+                "from": 0,
+                "to": 50
+              },
+              "CHANGED 50\n",
+              {
+                "$lines": "line ",
+                "from": 51,
+                "to": 150
+              },
+              "CHANGED 150\n",
+              {
+                "$lines": "line ",
+                "from": 151,
+                "to": 250
+              },
+              "CHANGED 250\n",
+              {
+                "$lines": "line ",
+                "from": 251,
+                "to": 350
+              },
+              "CHANGED 350\n",
+              {
+                "$lines": "line ",
+                "from": 351,
+                "to": 450
+              },
+              "CHANGED 450\n",
+              {
+                "$lines": "line ",
+                "from": 451,
+                "to": 550
+              },
+              "CHANGED 550\n",
+              {
+                "$lines": "line ",
+                "from": 551,
+                "to": 650
+              },
+              "CHANGED 650\n",
+              {
+                "$lines": "line ",
+                "from": 651,
+                "to": 750
+              },
+              "CHANGED 750\n",
+              {
+                "$lines": "line ",
+                "from": 751,
+                "to": 850
+              },
+              "CHANGED 850\n",
+              {
+                "$lines": "line ",
+                "from": 851,
+                "to": 950
+              },
+              "CHANGED 950\n",
+              {
+                "$lines": "line ",
+                "from": 951,
+                "to": 1000
+              }
+            ]
+          }
+        }
+      },
+      "expected": {
+        "files": [
+          {
+            "path": "<root>/scatter.ts",
+            "kind": "modified",
+            "added": 10,
+            "removed": 10,
+            "hunks": [
+              {
+                "lines": [
+                  {
+                    "t": "ctx",
+                    "s": "line 47"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 48"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 49"
+                  },
+                  {
+                    "t": "del",
+                    "s": "line 50"
+                  },
+                  {
+                    "t": "add",
+                    "s": "CHANGED 50"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 51"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 52"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 53"
+                  }
+                ]
+              },
+              {
+                "lines": [
+                  {
+                    "t": "ctx",
+                    "s": "line 147"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 148"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 149"
+                  },
+                  {
+                    "t": "del",
+                    "s": "line 150"
+                  },
+                  {
+                    "t": "add",
+                    "s": "CHANGED 150"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 151"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 152"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 153"
+                  }
+                ]
+              },
+              {
+                "lines": [
+                  {
+                    "t": "ctx",
+                    "s": "line 247"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 248"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 249"
+                  },
+                  {
+                    "t": "del",
+                    "s": "line 250"
+                  },
+                  {
+                    "t": "add",
+                    "s": "CHANGED 250"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 251"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 252"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 253"
+                  }
+                ]
+              },
+              {
+                "lines": [
+                  {
+                    "t": "ctx",
+                    "s": "line 347"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 348"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 349"
+                  },
+                  {
+                    "t": "del",
+                    "s": "line 350"
+                  },
+                  {
+                    "t": "add",
+                    "s": "CHANGED 350"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 351"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 352"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 353"
+                  }
+                ]
+              },
+              {
+                "lines": [
+                  {
+                    "t": "ctx",
+                    "s": "line 447"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 448"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 449"
+                  },
+                  {
+                    "t": "del",
+                    "s": "line 450"
+                  },
+                  {
+                    "t": "add",
+                    "s": "CHANGED 450"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 451"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 452"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 453"
+                  }
+                ]
+              },
+              {
+                "lines": [
+                  {
+                    "t": "ctx",
+                    "s": "line 547"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 548"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 549"
+                  },
+                  {
+                    "t": "del",
+                    "s": "line 550"
+                  },
+                  {
+                    "t": "add",
+                    "s": "CHANGED 550"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 551"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 552"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 553"
+                  }
+                ]
+              },
+              {
+                "lines": [
+                  {
+                    "t": "ctx",
+                    "s": "line 647"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 648"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 649"
+                  },
+                  {
+                    "t": "del",
+                    "s": "line 650"
+                  },
+                  {
+                    "t": "add",
+                    "s": "CHANGED 650"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 651"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 652"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 653"
+                  }
+                ]
+              },
+              {
+                "lines": [
+                  {
+                    "t": "ctx",
+                    "s": "line 747"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 748"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 749"
+                  },
+                  {
+                    "t": "del",
+                    "s": "line 750"
+                  },
+                  {
+                    "t": "add",
+                    "s": "CHANGED 750"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 751"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 752"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 753"
+                  }
+                ]
+              },
+              {
+                "lines": [
+                  {
+                    "t": "ctx",
+                    "s": "line 847"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 848"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 849"
+                  },
+                  {
+                    "t": "del",
+                    "s": "line 850"
+                  },
+                  {
+                    "t": "add",
+                    "s": "CHANGED 850"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 851"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 852"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 853"
+                  }
+                ]
+              },
+              {
+                "lines": [
+                  {
+                    "t": "ctx",
+                    "s": "line 947"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 948"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 949"
+                  },
+                  {
+                    "t": "del",
+                    "s": "line 950"
+                  },
+                  {
+                    "t": "add",
+                    "s": "CHANGED 950"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 951"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 952"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 953"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "v4a": "*** Update File: <root>/scatter.ts\n@@\n line 47\n line 48\n line 49\n-line 50\n+CHANGED 50\n line 51\n line 52\n line 53\n@@\n line 147\n line 148\n line 149\n-line 150\n+CHANGED 150\n line 151\n line 152\n line 153\n@@\n line 247\n line 248\n line 249\n-line 250\n+CHANGED 250\n line 251\n line 252\n line 253\n@@\n line 347\n line 348\n line 349\n-line 350\n+CHANGED 350\n line 351\n line 352\n line 353\n@@\n line 447\n line 448\n line 449\n-line 450\n+CHANGED 450\n line 451\n line 452\n line 453\n@@\n line 547\n line 548\n line 549\n-line 550\n+CHANGED 550\n line 551\n line 552\n line 553\n@@\n line 647\n line 648\n line 649\n-line 650\n+CHANGED 650\n line 651\n line 652\n line 653\n@@\n line 747\n line 748\n line 749\n-line 750\n+CHANGED 750\n line 751\n line 752\n line 753\n@@\n line 847\n line 848\n line 849\n-line 850\n+CHANGED 850\n line 851\n line 852\n line 853\n@@\n line 947\n line 948\n line 949\n-line 950\n+CHANGED 950\n line 951\n line 952\n line 953"
+      }
+    },
+    {
+      "name": "edit Write overlapping context merges",
+      "input": {
+        "toolName": "Write",
+        "old": {
+          "$lines": "line ",
+          "from": 0,
+          "to": 40
+        },
+        "toolInput": {
+          "file_path": "<root>/merge.ts",
+          "content": {
+            "$cat": [
+              {
+                "$lines": "line ",
+                "from": 0,
+                "to": 10
+              },
+              {
+                "$lines": "line ",
+                "from": 11,
+                "to": 16
+              },
+              "ins a\nins b\n",
+              {
+                "$lines": "line ",
+                "from": 16,
+                "to": 30
+              },
+              "THIRTY\n",
+              {
+                "$lines": "line ",
+                "from": 31,
+                "to": 40
+              }
+            ]
+          }
+        }
+      },
+      "expected": {
+        "files": [
+          {
+            "path": "<root>/merge.ts",
+            "kind": "modified",
+            "added": 3,
+            "removed": 2,
+            "hunks": [
+              {
+                "lines": [
+                  {
+                    "t": "ctx",
+                    "s": "line 7"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 8"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 9"
+                  },
+                  {
+                    "t": "del",
+                    "s": "line 10"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 11"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 12"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 13"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 14"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 15"
+                  },
+                  {
+                    "t": "add",
+                    "s": "ins a"
+                  },
+                  {
+                    "t": "add",
+                    "s": "ins b"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 16"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 17"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 18"
+                  }
+                ]
+              },
+              {
+                "lines": [
+                  {
+                    "t": "ctx",
+                    "s": "line 27"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 28"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 29"
+                  },
+                  {
+                    "t": "del",
+                    "s": "line 30"
+                  },
+                  {
+                    "t": "add",
+                    "s": "THIRTY"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 31"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 32"
+                  },
+                  {
+                    "t": "ctx",
+                    "s": "line 33"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "v4a": "*** Update File: <root>/merge.ts\n@@\n line 7\n line 8\n line 9\n-line 10\n line 11\n line 12\n line 13\n line 14\n line 15\n+ins a\n+ins b\n line 16\n line 17\n line 18\n@@\n line 27\n line 28\n line 29\n-line 30\n+THIRTY\n line 31\n line 32\n line 33"
+      }
+    },
+    {
+      "name": "edit Write over the diff cap",
+      "input": {
+        "toolName": "Write",
+        "old": {
+          "$lines": "l",
+          "from": 0,
+          "to": 20000
+        },
+        "toolInput": {
+          "file_path": "<root>/rotated.txt",
+          "content": {
+            "$cat": [
+              {
+                "$lines": "l",
+                "from": 10000,
+                "to": 20000
+              },
+              {
+                "$lines": "l",
+                "from": 0,
+                "to": 10000
+              }
+            ]
+          }
+        }
+      },
+      "expected": {
+        "kind": "modified",
+        "added": 20000,
+        "removed": 20000,
+        "hunks": 1,
+        "filesSha256": "b70236f540ab64a6b4f83667a52a82848e6f21ea8fb9e57ef342e86400fe2f2d",
+        "v4aSha256": "4c3e2b4501762dc2d1b025485e6acefe89abf76c2866ff2f2c9d9ea3e1a72060",
+        "v4aLines": 40002
+      }
+    }
+  ]
+}
