@@ -41,6 +41,11 @@ const IMPLEMENTED: &[&str] = &[
     "antigravity-status",
     "devin-approve",
     "antigravity-approve",
+    "pair",
+    "unpair",
+    "reset",
+    "status-cmd",
+    "opencode-update",
 ];
 
 /// Every entry name (plan section 3.1): a start of any of them keeps the hook shim current, as a start
@@ -70,6 +75,7 @@ pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
     if entry.is_some_and(|e| ENTRIES.contains(&e)) {
         crate::hook::shim_upkeep::keep_shim_current(&process_env);
     }
+    panic_if_asked(entry);
     match entry {
         Some("cc-permission") => permission_entry(Agent::Claude, args),
         Some("codex-permission") => permission_entry(Agent::Codex, args),
@@ -146,14 +152,24 @@ pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
             }
             0
         }
+        // The user commands (M9): interactive, they never read stdin and set their own exit code.
+        Some(name @ ("pair" | "unpair" | "reset" | "status-cmd" | "opencode-update")) => {
+            let args: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
+            match name {
+                "pair" => crate::commands::pair::main(&args),
+                "unpair" => crate::commands::unpair::main(&args),
+                "reset" => crate::commands::reset::main(&args),
+                "status-cmd" => crate::commands::status::main(&args),
+                _ => crate::commands::opencode_update::main(&args),
+            }
+        }
         Some(name) if STDIN_ENTRIES.contains(&name) => {
             // Errors are swallowed: a hook exits 0 whatever happens (the hook contract).
             let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
             0
         }
-        // The other entries (codex-notify, cc-watchdog, the commands, opencode-bridge) never read
-        // stdin: the helper is detached and a command may sit on a terminal. Not implemented yet:
-        // exit 0. Unknown or missing entry: exit 0 in silence.
+        // The other entry (opencode-bridge) never reads stdin; not implemented yet: exit 0. Unknown or
+        // missing entry: exit 0 in silence.
         _ => 0,
     }
 }
@@ -272,7 +288,7 @@ fn hold_entry(agent: Agent, paths: StatePaths) -> i32 {
 /// bundle's `<root>/dist/<entry>.mjs` → `<root>`, and Node and Bun both report a main module by its REAL
 /// path (so did the installer that wrote the skill files); `current_exe` on macOS is the path as invoked,
 /// hence the canonicalize.
-fn plugin_root() -> String {
+pub fn plugin_root() -> String {
     std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .ok()
@@ -458,6 +474,14 @@ fn install_panic_hook(entry: &str) {
         );
         std::process::exit(0);
     }));
+}
+
+/// The test switch `NOMO_TEST_PANIC=<entry>` (BS-NEW-14): that entry panics at once, so the suite can see
+/// the panic hook turn a crash into one trace line, exit 0 and empty stdout. One environment lookup; with
+/// the variable unset (every real run) it does nothing.
+fn panic_if_asked(entry: Option<&str>) {
+    let asked = entry.is_some_and(|e| process_env("NOMO_TEST_PANIC").as_deref() == Some(e));
+    assert!(!asked, "NOMO_TEST_PANIC");
 }
 
 /// A panic location without any directory above the source tree: the last two path components and the
