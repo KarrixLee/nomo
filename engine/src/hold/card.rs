@@ -22,11 +22,12 @@ use crate::base::json::{JsonError, JsonObject, to_js_json};
 use crate::base::jsstr::{code_point_len, code_point_prefix, js_trim, utf16_len, utf16_prefix};
 use crate::base::paths::node::basename;
 use crate::crypto::blob::sealed_blob_chars;
-use crate::wire::blob::{BLOB_FIT_CHARS, DBG_BLOB_TEXT_MAX_CHARS};
+use crate::wire::blob::{BLOB_FIT_CHARS, DBG_BLOB_TEXT_MAX_CHARS, full_text_for_record};
 
 use super::diff::{DiffFile, DiffPreview, DiffSummary, DiffTail, parse_v4a_patch, render_v4a};
 use super::questions::{
-    OPENCODE_QUESTION_TOOL, PermissionQuestion, cap_wire_text, question_candidate, usable_questions,
+    Caps, OPENCODE_QUESTION_TOOL, PermissionQuestion, build_permission_questions, cap_wire_text,
+    question_candidate, questions_full_text, usable_questions,
 };
 
 /// Sanity bound on the raw detail before fitting: nothing near it could ever fit, and it bounds the
@@ -354,6 +355,106 @@ pub fn fit_permission_detail<'q>(
         omitted,
         questions: kept,
         questions_truncated,
+    })
+}
+
+/// Everything one card is built from.
+#[derive(Debug, Clone, Copy)]
+pub struct CardInput<'a> {
+    /// The session's plain attention frame (`buildBlob`).
+    pub base: &'a JsonObject,
+    pub tool_name: &'a str,
+    pub tool_input: &'a JsonObject,
+    pub request_id: &'a str,
+    pub grant: Option<&'a str>,
+    /// Extra card keys sealed last (OpenCode 2.x); `None` or empty means none.
+    pub card_extra: Option<&'a JsonObject>,
+    /// The caller's detail instead of the built one (OpenCode).
+    pub detail: Option<&'a str>,
+    /// The `.hold` marker's breadcrumb (`formatDecisionHoldDebug`).
+    pub marker_dbg: &'a str,
+}
+
+/// One card, as texts: the worker's copy, the `.hold` marker's copy (the same frame plus `dbg`), and the
+/// unabridged copies to tee and park when the fit cut something.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssembledCard {
+    pub card: String,
+    pub marker: String,
+    /// `fullTextForRecord(rawDetail, fitted.detail)`.
+    pub detail_full: Option<String>,
+    /// NOM-239: the uncut question set as JSON, when the card's set was cut.
+    pub questions_full_text: Option<String>,
+}
+
+/// Build the card exactly as `runPermissionHook` does: summary, diff, detail; the diff preview fitted
+/// first (against the worst-case omitted count, so the full-text pointer always fits beside it), then the
+/// questions and the detail; and the shell refit, where a model-written description that crowded the
+/// command out gives the summary back to the bare tool name.
+///
+/// # Errors
+///
+/// Only if a value cannot be serialised.
+pub fn assemble(input: &CardInput<'_>) -> Result<AssembledCard, JsonError> {
+    let (tool_name, tool_input) = (input.tool_name, input.tool_input);
+    let summary = build_permission_summary(tool_name, tool_input);
+    let mut card = CardBase {
+        base: input.base,
+        summary: Cow::Borrowed(summary.as_str()),
+        request_id: input.request_id,
+        tool_name,
+        grant: input.grant,
+        card_tail: input.card_extra.filter(|e| !e.is_empty()),
+    };
+    let diff_files = super::diff::build_permission_diff(tool_name, tool_input);
+    let raw_detail: Cow<'_, str> = match input.detail {
+        Some(d) => Cow::Borrowed(d),
+        None => build_permission_detail(tool_name, tool_input, diff_files.as_deref()),
+    };
+    let worst_omitted = code_point_len(&raw_detail);
+    let diff_tail = super::diff::fit_permission_diff(diff_files.as_deref(), |summary, preview| {
+        card.diff_fit_chars(worst_omitted, summary, preview)
+            .is_ok_and(|chars| chars <= BLOB_FIT_CHARS)
+    });
+    let questions_full = build_permission_questions(tool_input, Caps::Uncut);
+    let questions = build_permission_questions(tool_input, Caps::Wire);
+    let mut fitted = fit_permission_detail(
+        &card,
+        &raw_detail,
+        BLOB_FIT_CHARS,
+        &questions,
+        &diff_tail,
+        Some(&questions_full),
+    )?;
+    if fitted.detail.is_empty()
+        && !raw_detail.is_empty()
+        && summary != tool_name
+        && matches!(tool_name, "Bash" | "shell" | "local_shell")
+    {
+        card.summary = Cow::Borrowed(tool_name);
+        // As TypeScript: refitted with no questions and no diff tail (a shell tool has neither).
+        fitted = fit_permission_detail(
+            &card,
+            &raw_detail,
+            BLOB_FIT_CHARS,
+            &[],
+            &DiffTail::default(),
+            None,
+        )?;
+    }
+    let frame = CardFrame {
+        card: &card,
+        detail: &fitted.detail,
+        omitted: fitted.omitted,
+        questions: &fitted.questions,
+        tail: &diff_tail,
+        questions_truncated: fitted.questions_truncated,
+    };
+    Ok(AssembledCard {
+        card: frame.to_json(None)?,
+        marker: frame.with_debug(input.marker_dbg)?,
+        detail_full: full_text_for_record(Some(&raw_detail), Some(&fitted.detail)),
+        questions_full_text: questions_full_text(&questions_full, fitted.questions_truncated),
     })
 }
 

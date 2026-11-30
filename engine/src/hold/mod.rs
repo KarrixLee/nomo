@@ -308,3 +308,218 @@ mod tests {
         );
     }
 }
+
+/// The M4 golden vectors (`spec/vectors/m4-*.json`, generated from the TypeScript engine by
+/// `spec/gen-vectors-m4.ts`; the card and decision-line families drive the REAL `runPermissionHook`).
+#[cfg(test)]
+mod vector_tests {
+    use serde_json::Value;
+
+    use crate::agents::Agent;
+    use crate::base::json::{JsonObject, from_object_text, parse_object};
+    use crate::crypto::vectors::{rows, str_at};
+    use crate::wire::blob::format_decision_hold_debug;
+
+    fn agent(v: &Value) -> Agent {
+        Agent::parse(str_at(v, "/input/agent")).unwrap()
+    }
+
+    fn object(v: &Value) -> JsonObject {
+        parse_object(&v.to_string()).unwrap()
+    }
+
+    #[test]
+    fn card_vectors() {
+        for r in rows("m4-card.json") {
+            let name = str_at(&r, "/name");
+            let i = &r["input"];
+            let base = parse_object(str_at(&r, "/input/base")).unwrap();
+            let tool_input = object(&i["toolInput"]);
+            let request_id = str_at(&r, "/input/requestId");
+            let pid = u32::try_from(i["pid"].as_u64().unwrap()).unwrap();
+            let assembled = super::card::assemble(&super::card::CardInput {
+                base: &base,
+                tool_name: str_at(&r, "/input/toolName"),
+                tool_input: &tool_input,
+                request_id,
+                grant: i["grant"].as_str(),
+                card_extra: None,
+                detail: None,
+                marker_dbg: &format_decision_hold_debug(request_id, pid, None),
+            })
+            .unwrap();
+            let e = &r["expected"];
+            assert_eq!(assembled.card, str_at(&r, "/expected/card"), "{name}: card");
+            assert_eq!(
+                assembled.marker,
+                str_at(&r, "/expected/marker"),
+                "{name}: marker"
+            );
+            assert_eq!(
+                assembled.detail_full.as_deref(),
+                e["detailFull"].as_str(),
+                "{name}: detailFull"
+            );
+            assert_eq!(
+                assembled.questions_full_text.as_deref(),
+                e["questionsFull"].as_str(),
+                "{name}: questionsFull"
+            );
+        }
+    }
+
+    #[test]
+    fn decision_line_vectors() {
+        let dir = crate::base::fsx::testdir::TestDir::new("m4-lines");
+        let tracer = super::Tracer::new(
+            crate::base::trace::TraceFile::new(dir.path().join("t.log")),
+            crate::base::clock::Clock::real(),
+        );
+        for r in rows("m4-lines.json") {
+            let name = str_at(&r, "/name");
+            let tool_input = object(&r["input"]["toolInput"]);
+            let suggestions = Some(&r["input"]["suggestions"]).filter(|s| !s.is_null());
+            let answer_text = r["input"]["answer"].to_string();
+            let mut scratch = None;
+            let answer: super::emit::PhoneAnswer<'_> =
+                from_object_text(&answer_text, &mut scratch).unwrap();
+            let outcome = super::emit::decide(
+                &super::emit::Request {
+                    agent: agent(&r),
+                    tool_name: str_at(&r, "/input/toolName"),
+                    tool_input: &tool_input,
+                    suggestions,
+                },
+                &answer,
+                &tracer,
+            );
+            let (kind, line) = match &outcome {
+                super::emit::Outcome::Emitted(l) => ("emitted", Some(l.as_str())),
+                super::emit::Outcome::Released => ("released", None),
+                super::emit::Outcome::KeepPolling => ("keep-polling", None),
+            };
+            assert_eq!(kind, str_at(&r, "/expected/outcome"), "{name}");
+            // Plan 5.6 D1: where TypeScript's UTF-16 cut keeps half an emoji (sealed as a `\udXXX` escape),
+            // Rust keeps U+FFFD.
+            let want = r["expected"]["line"]
+                .as_str()
+                .map(|l| l.replace("\\ud83d", "\u{FFFD}"));
+            assert_eq!(line, want.as_deref(), "{name}");
+        }
+    }
+
+    #[test]
+    fn grant_vectors() {
+        for r in rows("m4-grant.json") {
+            let name = str_at(&r, "/name");
+            let i = &r["input"];
+            let got = match str_at(&r, "/input/kind") {
+                "claude" => super::grant::claude_grant_text(
+                    str_at(&r, "/input/toolName"),
+                    Some(&i["suggestions"]).filter(|s| !s.is_null()),
+                    str_at(&r, "/input/home"),
+                ),
+                "entry" => {
+                    super::grant::grant_entry(str_at(&r, "/input/entryKind"), i["literal"].as_str())
+                }
+                _ => super::grant::join_grant(
+                    &i["entries"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|e| e.as_str().unwrap().to_owned())
+                        .collect::<Vec<_>>(),
+                ),
+            };
+            assert_eq!(got, str_at(&r, "/expected"), "{name}");
+        }
+    }
+
+    #[test]
+    fn codex_policy_vectors() {
+        use super::codex_policy::{
+            ApprovalPolicy, prompt_user_rule_matches_text, turn_policy_from_rollout,
+        };
+        for r in rows("m4-codex-policy.json") {
+            let name = str_at(&r, "/name");
+            if str_at(&r, "/input/kind") == "prompt-user" {
+                assert_eq!(
+                    prompt_user_rule_matches_text(
+                        str_at(&r, "/input/command"),
+                        str_at(&r, "/input/text")
+                    ),
+                    r["expected"].as_bool().unwrap(),
+                    "{name}"
+                );
+                continue;
+            }
+            let got =
+                turn_policy_from_rollout(str_at(&r, "/input/text"), str_at(&r, "/input/turnId"));
+            let e = &r["expected"];
+            let Some(got) = got else {
+                assert!(e.is_null(), "{name}");
+                continue;
+            };
+            let policy = match &e["approvalPolicy"] {
+                Value::String(s) if s == "never" => ApprovalPolicy::Never,
+                Value::String(s) if s == "on-request" => ApprovalPolicy::OnRequest,
+                Value::String(s) if s == "granular" => ApprovalPolicy::Granular,
+                Value::String(s) if s == "untrusted" => ApprovalPolicy::Untrusted,
+                Value::Object(_) => ApprovalPolicy::Structured,
+                _ => ApprovalPolicy::Other,
+            };
+            assert_eq!(got.approval_policy, policy, "{name}");
+            assert_eq!(
+                got.approvals_reviewer.as_deref(),
+                e["approvalsReviewer"].as_str(),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn misc_vectors() {
+        for r in rows("m4-misc.json") {
+            let name = str_at(&r, "/name");
+            let i = &r["input"];
+            match str_at(&r, "/input/kind") {
+                "pending" => assert_eq!(
+                    crate::agents::claude::tail_pending_approval(str_at(&r, "/input/tail")),
+                    r["expected"].as_bool().unwrap(),
+                    "{name}"
+                ),
+                "budget" => {
+                    let mut b = super::poll::PollBudget::default();
+                    for ms in i["observe"].as_array().unwrap() {
+                        b.observe(ms.as_i64().unwrap());
+                    }
+                    let got: Vec<u64> = i["seqs"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|s| {
+                            u64::try_from(
+                                b.next(u32::try_from(s.as_u64().unwrap()).unwrap())
+                                    .as_millis(),
+                            )
+                            .unwrap()
+                        })
+                        .collect();
+                    let want: Vec<u64> = r["expected"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|v| v.as_u64().unwrap())
+                        .collect();
+                    assert_eq!(got, want, "{name}");
+                }
+                _ => assert_eq!(
+                    super::loopback::parse_lan_state(str_at(&r, "/input/raw"))
+                        .map(|s| u64::from(s.port)),
+                    r["expected"].as_u64(),
+                    "{name}"
+                ),
+            }
+        }
+    }
+}

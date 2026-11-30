@@ -30,7 +30,7 @@ use crate::base::clock::{Clock, UnixMillis};
 use crate::base::config::{Config, load_config};
 use crate::base::fsx;
 use crate::base::json::{JsonObject, LenientStr, from_object_text, parse_object, to_js_json};
-use crate::base::jsstr::{code_point_len, js_trim, utf16_len};
+use crate::base::jsstr::{js_trim, utf16_len};
 use crate::base::paths::{StatePaths, codex_home};
 use crate::base::seams::Seams;
 use crate::base::tier::{apply_tier, is_free_mode, tier_signal};
@@ -44,22 +44,15 @@ use crate::session::marker::{DecisionHold, clear_decision_hold, write_decision_h
 use crate::session::record::{
     FieldValue, PermissionFull, Record, settle_decision_hold_record_at, stamp_permission_full_at,
 };
-use crate::wire::blob::{
-    BLOB_FIT_CHARS, Status, format_decision_hold_debug, full_text_for_record,
-    record_full_text_is_complete,
-};
+use crate::wire::blob::{Status, format_decision_hold_debug, record_full_text_is_complete};
 use crate::wire::envelope::{Op, Prio};
 use crate::wire::relay::{
     Auth, RelayClient, RelayError, Response, decision_poll_request, decision_request,
     decision_resolve_request, full_text_request,
 };
 
-use super::card::{
-    CardBase, CardFrame, DetailFit, Part, Spread, build_permission_detail,
-    build_permission_summary, fit_permission_detail,
-};
+use super::card::{CardInput, Part, Spread, assemble};
 use super::codex_policy::{load_turn_policy, pass_through, prompt_user_rule_matches};
-use super::diff::{DiffTail, build_permission_diff, fit_permission_diff};
 use super::emit::{
     Outcome, PhoneAnswer, Request as AnswerRequest, decide, is_answer_tool, stop_deny_line,
 };
@@ -71,7 +64,6 @@ use super::poll::{
     MAX_UNKNOWN_ANSWER_READS, POST_FIRST_CONTACT_TIMEOUT, POST_MAX_ATTEMPTS, PollBudget, PollReply,
     RESOLVE_TIMEOUT, is_definitive, parse_poll_reply, parse_post_reply,
 };
-use super::questions::{Caps, build_permission_questions, questions_full_text};
 use super::{Exit, Trace, Tracer, Withdraw, race};
 
 /// A signalled process exits by this deadline even if the hold's withdraw never finishes.
@@ -745,7 +737,6 @@ impl<'h, 'c> Hold<'h, 'c> {
             None
         };
         let request_id = random_uuid().ok_or(HoldError::Seal)?;
-        let summary = build_permission_summary(tool_name, tool_input);
         let now = self.now();
         let record = Record::read(&env.paths.sessions_dir(), &session);
         let machine: Cow<'_, str> = config.machine_name.as_deref().map_or_else(
@@ -784,62 +775,22 @@ impl<'h, 'c> Hold<'h, 'c> {
         .ok_or(HoldError::Json)?;
         let base = parse_object(&frame.blob.text).ok_or(HoldError::Json)?;
         let card_extra = self.call.card_extra.as_ref().filter(|e| !e.is_empty());
-        let mut card = CardBase {
+        let pid = std::process::id();
+        // ONE card frame, built once: the worker's copy and the `.hold` marker's are the same text, the
+        // marker's only adding the `dbg` breadcrumb (nomo #67).
+        let assembled = assemble(&CardInput {
             base: &base,
-            summary: Cow::Borrowed(summary.as_str()),
-            request_id: &request_id,
             tool_name,
+            tool_input,
+            request_id: &request_id,
             grant: grant.as_deref(),
-            card_tail: card_extra,
-        };
-        let diff_files = build_permission_diff(tool_name, tool_input);
-        let raw_detail: Cow<'_, str> = match &self.call.detail {
-            Some(d) => Cow::Borrowed(d.as_str()),
-            None => build_permission_detail(tool_name, tool_input, diff_files.as_deref()),
-        };
-        // NOM-166: the diff preview is fitted FIRST against the head plus the worst-case omitted count, so
-        // the full-text pointer always fits beside it; then the detail takes what is left.
-        let worst_omitted = code_point_len(&raw_detail);
-        let diff_tail = fit_permission_diff(diff_files.as_deref(), |summary, preview| {
-            card.diff_fit_chars(worst_omitted, summary, preview)
-                .is_ok_and(|chars| chars <= BLOB_FIT_CHARS)
-        });
-        let questions_full = build_permission_questions(tool_input, Caps::Uncut);
-        let questions = build_permission_questions(tool_input, Caps::Wire);
-        let mut fitted: DetailFit<'_> = fit_permission_detail(
-            &card,
-            &raw_detail,
-            BLOB_FIT_CHARS,
-            &questions,
-            &diff_tail,
-            Some(&questions_full),
-        )?;
-        // Shell cards: the command outranks the model-written description. If the description crowded the
-        // command out entirely, the summary falls back to the bare tool name and the detail is fitted again.
-        if fitted.detail.is_empty()
-            && !raw_detail.is_empty()
-            && summary != tool_name
-            && matches!(tool_name, "Bash" | "shell" | "local_shell")
-        {
-            card.summary = Cow::Borrowed(tool_name);
-            fitted = fit_permission_detail(
-                &card,
-                &raw_detail,
-                BLOB_FIT_CHARS,
-                &[],
-                &DiffTail::default(),
-                None,
-            )?;
-        }
-        // NOM-44 phase 4 / NOM-239: the unabridged copies, teed onto the record BEFORE the card goes out
-        // (the phone must never see a card before the content it may pull is on disk).
-        let detail_full = full_text_for_record(Some(&raw_detail), Some(&fitted.detail));
-        let questions_full_text = questions_full_text(&questions_full, fitted.questions_truncated);
-        let full = PermissionFull::new(
-            detail_full.as_deref(),
-            questions_full_text.as_deref(),
-            Some(&request_id),
-        );
+            card_extra,
+            detail: self.call.detail.as_deref(),
+            marker_dbg: &format_decision_hold_debug(&request_id, pid, None),
+        })?;
+        let detail_full = assembled.detail_full.as_deref();
+        let questions_full_text = assembled.questions_full_text.as_deref();
+        let full = PermissionFull::new(detail_full, questions_full_text, Some(&request_id));
         if record
             .as_ref()
             .is_some_and(|r| r.permission_full_changed(&full))
@@ -853,8 +804,8 @@ impl<'h, 'c> Hold<'h, 'c> {
         // before the card POST, awaited after it (no latency for the card). `requestId` is sealed in, so a
         // pull can never be answered with a previous hold's text.
         let uploads: Vec<_> = [
-            ("permission-detail", detail_full.as_deref()),
-            ("permission-questions", questions_full_text.as_deref()),
+            ("permission-detail", detail_full),
+            ("permission-questions", questions_full_text),
         ]
         .into_iter()
         .filter_map(|(what, content)| {
@@ -869,15 +820,7 @@ impl<'h, 'c> Hold<'h, 'c> {
             )
         })
         .collect();
-        let card_frame = CardFrame {
-            card: &card,
-            detail: &fitted.detail,
-            omitted: fitted.omitted,
-            questions: &fitted.questions,
-            tail: &diff_tail,
-            questions_truncated: fitted.questions_truncated,
-        };
-        let blob = seal(&config.e2e_key, &card_frame.to_json(None)?)?;
+        let blob = seal(&config.e2e_key, &assembled.card)?;
         // OpenCode 2.x's session-level `controls` rides the plain frames too.
         let plain: Cow<'_, JsonObject> = match card_extra.and_then(|e| e.get("controls")) {
             Some(controls @ Value::Array(_)) => {
@@ -988,12 +931,8 @@ impl<'h, 'c> Hold<'h, 'c> {
         // Stamp the same card beside the record (plus a `dbg` breadcrumb), so the LAN feed can serve it and
         // outrank the plain attention frame; awaited before the poll loop.
         let hold_at = UnixMillis(self.now());
-        let pid = std::process::id();
         // A seal failure must not cost the user their approval: the plain card is the marker's fallback.
-        let marker_blob = card_frame
-            .with_debug(&format_decision_hold_debug(&request_id, pid, None))
-            .ok()
-            .and_then(|json| blob::seal(&config.e2e_key, json.as_bytes()).ok());
+        let marker_blob = blob::seal(&config.e2e_key, assembled.marker.as_bytes()).ok();
         // Best-effort: a failed stamp costs the phone the LAN card; the worker poll still carries it.
         let _ = write_decision_hold(
             &env.paths.sessions_dir(),
