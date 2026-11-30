@@ -2,7 +2,7 @@
 // old holders still name, the installed rev-4 shim, and the helper's build stamp.
 import { expect } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { PLUGIN, PLUGIN_VERSION, REPO, rebuildPluginCopy, rustBinary, type Sandbox, spec } from "../../harness";
 
@@ -155,7 +155,9 @@ spec("BS-NEW-23", "status-cmd names the engine binary and its version; a binary 
   const root = sb.pluginCopy();
   const bin = join(root, "bin", basename(rustBinary()));
   const ok = await sb.exec([join(root, "scripts/run.sh"), "status-cmd", "claude"]);
-  expect(ok.stdout).toMatch(new RegExp(`^.*${esc(bin)}.*${esc(PLUGIN_VERSION)}.*$`, "m")); // wording of the engine row: TBD in M11
+  // The engine row (M11): `Engine  <real path> <version> (sha256 <first 12 hex>…)`.
+  const sha = spawnSync("/usr/bin/shasum", ["-a", "256", bin], { encoding: "utf8" }).stdout.slice(0, 12);
+  expect(ok.stdout).toMatch(new RegExp(`^Engine +${esc(realpathSync(bin))} ${esc(PLUGIN_VERSION)} \\(sha256 ${sha}…\\)$`, "m"));
   chmodSync(bin, 0o644);
   const broken = await sb.exec([join(root, "scripts/run.sh"), "status-cmd", "claude"]);
   expect(broken.stdout).toMatch(/^! .+$/m); // the problem line

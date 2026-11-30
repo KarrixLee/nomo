@@ -25,7 +25,7 @@ process.stdout.write(line);
 
 /** A plugin root at `dir` (absolute or `~/…`): real run.sh (+ hook-shim.sh unless `shim: false`) and a
  *  stand-in `dist/<entry>.mjs` per entry. Returns the absolute root. */
-export function standinRoot(sb: Sandbox, dir: string, entries: string[] = ["cc-status"], opts: { shim?: boolean } = {}): string {
+export function standinRoot(sb: Sandbox, dir: string, entries: string[] = ["cc-status"], opts: { shim?: boolean; binary?: boolean } = {}): string {
   const root = sb.path(dir);
   sb.write(join(root, "scripts", "run.sh"), readFileSync(RUN_SH), { mode: 0o755 });
   if (opts.shim !== false) sb.write(join(root, "scripts", "hook-shim.sh"), readFileSync(HOOK_SHIM), { mode: 0o755 });
@@ -33,7 +33,9 @@ export function standinRoot(sb: Sandbox, dir: string, entries: string[] = ["cc-s
   // Under rust the root has the engine layout too (plan 4.1): a stand-in bin/nomo-<platform> that hands
   // its entry to that entry's stand-in bundle (on bun, as run.sh picks it), so every launch path (hook line, shim, run.sh) that reaches
   // the binary records the same {bundle, args, stdin} line the TypeScript layout does.
-  if (ENGINE === "rust") {
+  // `binary: false` makes an old-layout (2.5.4-or-older) root under rust too: only such a root can lack an
+  // entry, since a binary serves every entry.
+  if (ENGINE === "rust" && opts.binary !== false) {
     sb.write(join(root, "bin", basename(rustBinary(root))), `#!/bin/sh\ne=$1; shift\nexec bun "\${0%/bin/*}/dist/$e.mjs" "$@"\n`, { mode: 0o755 });
   }
   return root;

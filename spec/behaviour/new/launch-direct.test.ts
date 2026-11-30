@@ -1,13 +1,16 @@
 // NEW: launch rows added by NOM-245 (plan 4.1): the engine keeps the hook shim current now that hook lines
-// skip run.sh, a downgrade to the TypeScript line keeps working through the rev-5 shim, and the forwarding
+// skip run.sh, a downgrade to the TypeScript line keeps working through the rev-6 shim, and the forwarding
 // dist/<entry>.mjs files hand a direct `node dist/x.mjs` to the engine.
 import { expect } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { PLUGIN, PLUGIN_VERSION, REPO, type Sandbox, spec } from "../../harness";
+import { PLUGIN, PLUGIN_VERSION, REPO, rebuildPluginCopy, type Sandbox, spec } from "../../harness";
 
 const quiet = { NOMO_OUTBOX: "0" };
+/** The suite's engine is a developer's build (tools/dev-bin.sh), which skips shim upkeep unless asked
+ *  (plan 4.1). Cases about the upkeep itself ask; BS-NEW-105/106 pin the gate both ways. */
+const upkeep = { ...quiet, NOMO_DEV_UPKEEP: "1" };
 const SHIM_REV = /^NOMO_SHIM_REV=(\d+)$/m.exec(readFileSync(join(PLUGIN, "scripts", "run.sh"), "utf8"))![1]!;
 const claudeLine = (JSON.parse(readFileSync(join(PLUGIN, "hooks", "hooks.json"), "utf8")) as { hooks: Record<string, { hooks: { command: string }[] }[]> })
   .hooks.UserPromptSubmit![0]!.hooks[0]!.command;
@@ -18,9 +21,10 @@ const codexPrompt = (sb: Sandbox, id: string) => ({
   session_id: id, turn_id: "u1", hook_event_name: "UserPromptSubmit", prompt: "Fix the bug", cwd: "/tmp/p",
   transcript_path: sb.codexRollout(id, [{ type: "session_meta", payload: { id } }]),
 });
+const ENGINE_FILE = process.platform === "darwin" ? "nomo-darwin" : `nomo-linux-${process.arch === "arm64" ? "aarch64" : "x86_64"}`;
 const mtime = (sb: Sandbox, p: string) => statSync(sb.file(p).path).mtimeMs;
 
-spec("BS-NEW-100", "a hook started straight from its line installs the version-stable shim and stamp itself (run.sh's rev, its modes); a second start writes nothing", { engines: ["rust"], installShim: false, env: quiet, entries: ["cc-status"] }, async (sb) => {
+spec("BS-NEW-100", "a hook started straight from its line installs the version-stable shim and stamp itself (run.sh's rev, its modes); a second start writes nothing", { engines: ["rust"], installShim: false, env: upkeep, entries: ["cc-status"] }, async (sb) => {
   const root = sb.pluginCopy();
   rmSync(join(root, "scripts", "run.sh")); // only the engine can have done it
   const first = await sb.exec(["/bin/sh", "-c", claudeLine], { env: { CLAUDE_PLUGIN_ROOT: root }, stdin: prompt("s1") });
@@ -40,7 +44,7 @@ spec("BS-NEW-100", "a hook started straight from its line installs the version-s
   expect([mtime(sb, "hook-shim.sh"), mtime(sb, "hook-shim.stamp")]).toEqual([shimAt, stampAt]);
 });
 
-spec("BS-NEW-101", "the engine moves the shim only forward and takes the stamp only from a gone or older root, like run.sh", { engines: ["rust"], installShim: false, env: quiet, entries: ["cc-status"] }, async (sb) => {
+spec("BS-NEW-101", "the engine moves the shim only forward and takes the stamp only from a gone or older root, like run.sh", { engines: ["rust"], installShim: false, env: upkeep, entries: ["cc-status"] }, async (sb) => {
   const root = sb.pluginCopy("2.5.5", "a");
   const older = sb.pluginCopy("2.5.4", "b");
   const newer = sb.pluginCopy("2.5.6", "c");
@@ -63,8 +67,8 @@ spec("BS-NEW-101", "the engine moves the shim only forward and takes the stamp o
   }
 });
 
-spec("BS-NEW-102", "downgrade to the TypeScript line: its run.sh leaves the rev-5 shim alone, and with the new copy deleted the shim starts the old one", { installShim: false, env: quiet, entries: ["codex-status"] }, async (sb) => {
-  // 2.5.5 in Codex's cache: its first hook installs the rev-5 shim (run.sh under ts, the engine under rust).
+spec("BS-NEW-102", "downgrade to the TypeScript line: its run.sh leaves the rev-6 shim alone, and with the new copy deleted the shim starts the old one", { installShim: false, env: upkeep, entries: ["codex-status"] }, async (sb) => {
+  // 2.5.5 in Codex's cache: its first hook installs the rev-6 shim (run.sh under ts, the engine under rust).
   const cache = sb.path("~/.codex/plugins/cache/nomo/nomo");
   mkdirSync(cache, { recursive: true });
   const current = join(cache, PLUGIN_VERSION);
@@ -110,4 +114,35 @@ spec("BS-NEW-104", "the forwarding files are generated, one per entry, and carry
     const text = readFileSync(join(root, "dist", f), "utf8");
     expect([f, text.split("\n").length <= 8, text.includes(`["${f.replace(/\.mjs$/, "")}", ...process.argv.slice(2)]`), text.includes("../scripts/run.sh")]).toEqual([f, true, true, true]);
   }
+});
+
+spec("BS-NEW-105", "a developer's build run straight from its line never writes the shim or stamp (no NOMO_DEV_UPKEEP)", { engines: ["rust"], installShim: false, env: quiet, entries: ["cc-status"] }, async (sb) => {
+  const root = sb.pluginCopy();
+  expect((await sb.exec([join(root, "bin", ENGINE_FILE), "--dev-build"])).exitCode).toBe(0); // the suite's binary is a dev build
+  const r = await sb.exec(["/bin/sh", "-c", claudeLine], { env: { CLAUDE_PLUGIN_ROOT: root }, stdin: prompt("s1") });
+  expect([r.exitCode, r.stdout]).toEqual([0, ""]);
+  expect(sb.relay.events()).toHaveLength(1); // the hook itself ran
+  expect([sb.file("hook-shim.sh").exists, sb.file("hook-shim.stamp").exists]).toEqual([false, false]);
+});
+
+spec("BS-NEW-106", "a release build (no dev flag) keeps the shim current with no opt-in", { engines: ["rust"], installShim: false, env: quiet, entries: ["cc-status"], timeoutMs: 600_000 }, async (sb) => {
+  const root = sb.pluginCopy();
+  rebuildPluginCopy(root); // a second binary, built without NOMO_DEV_BUILD (spec/harness/rebuild.ts)
+  const bin = join(root, "bin", ENGINE_FILE);
+  expect((await sb.exec([bin, "--dev-build"])).exitCode).toBe(1);
+  const r = await sb.exec(["/bin/sh", "-c", claudeLine], { env: { CLAUDE_PLUGIN_ROOT: root }, stdin: prompt("s1") });
+  expect(r.exitCode).toBe(0);
+  expect([sb.file("hook-shim.stamp").text, sb.file("hook-shim.sh").mode]).toEqual([`${SHIM_REV} ${root}\n`, "0700"]);
+});
+
+spec("BS-NEW-107", "a stray rev-5 shim (an unreleased dev build's) is replaced by the first hook, whichever engine runs it", { installShim: false, env: upkeep, entries: ["cc-status"] }, async (sb) => {
+  const root = sb.pluginCopy();
+  const live = sb.pluginCopy("2.3.53", "stray"); // the root the stray stamp names is still installed
+  sb.write("hook-shim.sh", "#!/bin/sh\n# a rev-5 shim from omg-cloud-box (06505d4)\nexit 0\n", { mode: 0o700 });
+  sb.write("hook-shim.stamp", `5 ${live}\n`);
+  expect(Number(SHIM_REV)).toBeGreaterThan(5);
+  const r = await sb.exec(["/bin/sh", "-c", claudeLine], { env: { CLAUDE_PLUGIN_ROOT: root }, stdin: prompt("s1") });
+  expect(r.exitCode).toBe(0);
+  expect(sb.file("hook-shim.stamp").text).toBe(`${SHIM_REV} ${root}\n`);
+  expect(sb.file("hook-shim.sh").text).toBe(readFileSync(join(root, "scripts", "hook-shim.sh"), "utf8"));
 });
