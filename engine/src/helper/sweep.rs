@@ -168,8 +168,7 @@ pub async fn sweep_unpaired(env: &HelperEnv, state: &mut HelperState) -> SweepRe
                 && !is_retired_marker(record)
                 && record.agent_literal() == Some("antigravity")
             {
-                nets::antigravity_settle::resume_stranded_replies(env, None, &dir, id, record)
-                    .await;
+                super::replies::resume_stranded_replies(env, None, &dir, id, record).await;
             }
             remaining += 1;
             continue;
@@ -234,14 +233,8 @@ pub async fn sweep_paired(cx: &mut Cycle<'_>) -> SweepResult {
                 continue;
             }
             if record.agent_literal() == Some("antigravity") {
-                nets::antigravity_settle::resume_stranded_replies(
-                    cx.env,
-                    Some(&mut *cx),
-                    &dir,
-                    id,
-                    record,
-                )
-                .await;
+                super::replies::resume_stranded_replies(cx.env, Some(&mut *cx), &dir, id, record)
+                    .await;
             }
             match keep(
                 cx,

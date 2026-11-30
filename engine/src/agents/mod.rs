@@ -10,6 +10,7 @@ pub mod claude;
 pub mod codex;
 pub mod cursor;
 pub mod devin;
+pub mod locate;
 pub mod owner;
 pub mod producer;
 pub mod title;
