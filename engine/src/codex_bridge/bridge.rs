@@ -64,7 +64,7 @@ pub fn wait_state_of(status: &Result<ThreadStatus, String>) -> ThreadWaitState {
     }
 }
 
-enum Command {
+pub(crate) enum Command {
     Start(oneshot::Sender<bool>),
     Stop(oneshot::Sender<()>),
     Refresh(oneshot::Sender<()>),
@@ -86,6 +86,13 @@ pub struct BridgeHandle {
 }
 
 impl BridgeHandle {
+    /// A handle whose commands land on the returned receiver (the supervisor's tests stand in for a bridge).
+    #[cfg(test)]
+    pub(crate) fn test_pair() -> (Self, mpsc::UnboundedReceiver<Command>) {
+        let (commands, rx) = mpsc::unbounded_channel();
+        (Self { commands }, rx)
+    }
+
     async fn ask<T>(&self, make: impl FnOnce(oneshot::Sender<T>) -> Command, gone: T) -> T {
         let (reply, rx) = oneshot::channel();
         if self.commands.send(make(reply)).is_err() {
