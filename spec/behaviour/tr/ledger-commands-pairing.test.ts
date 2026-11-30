@@ -58,7 +58,7 @@ spec("BS-TR-85", "a pairing another completer finished under the wait is success
     const r = await wait(sb);
     expect({ reply, exit: r.exitCode, out: lines(r.stdout) }).toEqual({ reply, exit: 0, out: [WAITING, line] });
     expect(sb.relay.find("GET /v1/cc/pair/status")).toHaveLength(before + 1);
-    expect(sb.file("config.json").json()).toEqual(completed);
+    expect(sb.file("config.json").json<unknown>()).toEqual(completed);
   }
   expect(sb.relay.find("POST /v1/cc/pair/ack")).toEqual([]);
 });
@@ -104,7 +104,7 @@ spec("BS-TR-92", "with no claim the wait polls every 3 s until its bound closes,
     expect(polls[i]!.at - polls[i - 1]!.at).toBeGreaterThanOrEqual(2_900);
     expect(polls[i]!.at - polls[i - 1]!.at).toBeLessThan(4_500);
   }
-  expect(sb.file("config.json").json()).toEqual(noCreatedAt);
+  expect(sb.file("config.json").json<unknown>()).toEqual(noCreatedAt);
 });
 
 spec("BS-TR-88", "unpair revokes a pending (never claimed) pairing with its own credentials, then removes it", { paired: false }, async (sb) => {

@@ -108,6 +108,6 @@ spec("BS-WDB-59", "a presence gone answer that lands after a re-pair counts agai
   expect(sb.relay.find("POST /v1/cc/presence").filter((r) => r.headers["x-cc-pairing"] === TEST_PAIRING.pairingId).map((r) => r.status)).toEqual([404]);
   expect(fromB()[0]!.status).toBe(404);
   expect(running(sb, h.pid)).toBe(true); // A's strike 2 found B on disk; B's own 404 was B's strike 1
-  expect(sb.file("config.json").json()).toEqual(B);
+  expect(sb.file("config.json").json<unknown>()).toEqual(B);
   await sb.helper.stop();
 });
