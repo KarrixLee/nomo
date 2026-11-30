@@ -148,7 +148,7 @@ spec("BS-AG-197", "a phone-allowed command leaves one 90 s pass for its identica
   expect((await unheld(sb, RETRY)).card).toBe(true);
 });
 
-spec("BS-AG-198", "Nomo's own safe skill commands auto-approve byte for byte when paired; every near miss asks the phone", async (sb) => {
+spec("BS-AG-198", "Nomo's own safe skill commands auto-approve byte for byte when paired; every near miss asks the phone", { entries: ["antigravity-approve"] }, async (sb) => {
   const R = realpathSync(sb.pluginCopy()); // the bundle knows its root by its real path
   established(sb);
   const line = (script: string, args = "") => `'${R}/scripts/run.sh' '${R}/dist/${script}'${args ? ` ${args}` : ""}`;

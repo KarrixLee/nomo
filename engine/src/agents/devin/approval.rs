@@ -34,16 +34,24 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use super::hook::{ASK_TOOL, DevinInput};
+use crate::agents::Agent;
+use crate::base::clock::UnixMillis;
+use crate::base::config::load_config;
 use crate::base::fsx::{self, MODE_OWNER_ONLY};
-use crate::base::json::{from_json_text, js_number_text, to_js_json};
-use crate::base::jsstr::{utf16_len, utf16_prefix};
+use crate::base::json::{
+    array_index, from_json_text, js_number_text, js_property_order, parse_object, to_js_json,
+};
+use crate::base::jsstr::utf16_len;
+use crate::hold::grant::grant_entry;
+use crate::hold::run::{HoldCall, HoldEnv, Stdin, run_hold, trace_exit_event};
+use crate::hook::HookEnv;
 use crate::session::SessionId;
 
 /// Devin honours `"timeout": 86400` (a 610 s hold was answered and the tool ran).
-pub const APPROVAL_TIMEOUT_S: u64 = 86_400;
+pub const APPROVAL_TIMEOUT_S: u32 = 86_400;
 /// The hold's own deadline (T − 600 s) sits strictly inside the entry's cap (T − 300 s), inside T.
-pub const HOLD_DEADLINE_MS: u64 = (APPROVAL_TIMEOUT_S - 600) * 1000;
-pub const ENTRY_CAP_MS: u64 = (APPROVAL_TIMEOUT_S - 300) * 1000;
+pub const HOLD_DEADLINE_MS: u32 = (APPROVAL_TIMEOUT_S - 600) * 1000;
+pub const ENTRY_CAP_MS: u32 = (APPROVAL_TIMEOUT_S - 300) * 1000;
 
 /// The approve line.
 pub const APPROVE: &str = r#"{"decision":"approve"}"#;
@@ -109,13 +117,7 @@ impl PermissionStdin<'_> {
 /// `tool_input` when it is a plain object (arrays and everything else read as `{}`), with `JSON.parse`
 /// parity (key order, duplicate keys, number text).
 fn tool_input_object(raw: Option<&serde_json::value::RawValue>) -> Map<String, Value> {
-    let mut scratch = None;
-    raw.and_then(|r| from_json_text::<Value>(r.get(), &mut scratch))
-        .and_then(|v| match v {
-            Value::Object(m) => Some(m),
-            _ => None,
-        })
-        .unwrap_or_default()
+    raw.and_then(|r| parse_object(r.get())).unwrap_or_default()
 }
 
 /// Devin's `ask_user_question` input → Claude's `AskUserQuestion` shape (`multi_select` → `multiSelect`).
@@ -406,33 +408,9 @@ pub fn grant_for<'a>(card_tool: &'a str, tool_input: &'a Map<String, Value>) -> 
 pub fn grant_text(card_tool: &str, tool_input: &Map<String, Value>) -> String {
     let g = grant_for(card_tool, tool_input);
     match (g.prefix, g.exact) {
-        (Some(prefix), _) => grant_entry("cmd", prefix),
+        (Some(prefix), _) => grant_entry("cmd", Some(prefix)),
         (None, Some(_)) => "exact".to_owned(),
-        (None, None) => grant_entry("tool", g.tool),
-    }
-}
-
-/// `grantEntry(kind, literal)`: control characters become spaces, an empty literal is `similar`, a long
-/// one is cut to 80 UTF-16 units with `…`.
-fn grant_entry(kind: &str, literal: &str) -> String {
-    const GRANT_LITERAL_MAX: usize = 80;
-    let clean: String = literal
-        .chars()
-        .map(|c| {
-            if c <= '\u{1f}' || c == '\u{7f}' {
-                ' '
-            } else {
-                c
-            }
-        })
-        .collect();
-    if clean.is_empty() {
-        return "similar".to_owned();
-    }
-    if utf16_len(&clean) <= GRANT_LITERAL_MAX {
-        format!("{kind}:{clean}")
-    } else {
-        format!("{kind}:{}…", utf16_prefix(&clean, GRANT_LITERAL_MAX - 1))
+        (None, None) => grant_entry("tool", Some(g.tool)),
     }
 }
 
@@ -481,7 +459,12 @@ pub fn read_grants(path: &Path) -> Vec<Map<String, Value>> {
         return Vec::new();
     };
     let mut scratch = None;
-    let Some(Value::Array(list)) = from_json_text::<Value>(&text, &mut scratch) else {
+    let Some(mut root) = from_json_text::<Value>(&text, &mut scratch) else {
+        return Vec::new();
+    };
+    // Written back by store_grant: in JavaScript property order, as `JSON.parse` held it.
+    js_property_order(&mut root);
+    let Value::Array(list) = root else {
         return Vec::new();
     };
     list.into_iter()
@@ -532,8 +515,7 @@ pub fn store_grant(
 
 /// `hookSpecificOutput.decision` of the hold's emitted line, when it parses.
 fn decision_of(line: &str) -> Option<Map<String, Value>> {
-    let mut scratch = None;
-    let root = from_json_text::<Value>(line, &mut scratch)?;
+    let root = parse_object(line)?;
     match root.get("hookSpecificOutput")?.get("decision")? {
         Value::Object(d) => Some(d.clone()),
         _ => None,
@@ -575,35 +557,15 @@ fn js_string(v: &Value) -> Cow<'_, str> {
     }
 }
 
-/// A canonical array index (`"0"`, `"10"`, never `"01"`, below 2^32 − 1): `Object.entries` lists those
-/// keys first, in numeric order, before the others in insertion order.
-fn array_index(key: &str) -> Option<u32> {
-    let n: u32 = key.parse().ok()?;
-    (n != u32::MAX && n.to_string() == key).then_some(n)
-}
-
-/// `Object.entries(obj)` order.
-fn js_entries(obj: &Map<String, Value>) -> Vec<(&String, &Value)> {
-    let mut indexed: Vec<(u32, (&String, &Value))> = obj
-        .iter()
-        .filter_map(|(k, v)| array_index(k).map(|n| (n, (k, v))))
-        .collect();
-    indexed.sort_by_key(|(n, _)| *n);
-    indexed
-        .into_iter()
-        .map(|(_, e)| e)
-        .chain(obj.iter().filter(|(k, _)| array_index(k).is_none()))
-        .collect()
-}
-
 /// The phone's answers (Claude's `updatedInput.answers`, keyed by question text, valued by the picked
 /// label(s) or typed text, plus `annotations[q].notes`) as the block reason Devin's model reads. `None` =
 /// unrepresentable (the hold releases: Devin's own question card).
 fn answer_reason(updated_input: Option<&Value>) -> Option<String> {
     let input = updated_input.and_then(Value::as_object)?;
     let answers: Vec<(Cow<'_, str>, &Value)> = match input.get("answers")? {
-        Value::Object(o) => js_entries(o)
-            .into_iter()
+        // Parsed by parse_object: already in `Object.entries` order (array-index keys first).
+        Value::Object(o) => o
+            .iter()
             .map(|(k, v)| (Cow::Borrowed(k.as_str()), v))
             .collect(),
         Value::Array(a) => a
@@ -685,6 +647,94 @@ pub fn decision(line: Option<&str>, is_question: bool) -> String {
     }
 }
 
+/// One Devin `PermissionRequest` (or `ask_user_question` `PreToolUse`) → Devin's decision line, or `""` for no
+/// opinion (`runDevinApproval`). `root` is the plugin root Nomo's own skill commands are rebuilt under;
+/// `abandoned` says Devin gave up on the hook (it SIGKILLs our parent shell: our parent pid changes).
+/// Never fails.
+pub fn run_approval(
+    hook_env: &HookEnv,
+    lookup: &dyn Fn(&str) -> Option<String>,
+    raw: &str,
+    root: &str,
+    abandoned: &mut dyn FnMut() -> bool,
+    hold_deadline_ms: f64,
+) -> String {
+    let Some(project_dir) = lookup("DEVIN_PROJECT_DIR") else {
+        return String::new();
+    };
+    let mut scratch = None;
+    let Some(input) = DevinInput::parse(raw, &mut scratch) else {
+        return String::new();
+    };
+    let Some(request) = permission_stdin(&input, Some(project_dir.as_str())) else {
+        return String::new();
+    };
+    let Ok(stdin) = request.to_json() else {
+        return String::new();
+    };
+    let Some(session) = SessionId::parse(request.session_id) else {
+        return String::new();
+    };
+    // Nothing below auto-approves on an unpaired computer: Devin's own prompt decides. A grants file a
+    // crashed session left behind must not outlive the pairing.
+    let paired = load_config(&hook_env.paths).is_some();
+    // Nomo's OWN safe skill commands never become a phone card: only byte for byte the skill's command.
+    if paired && is_own_exec(&request, root) {
+        return APPROVE.to_owned();
+    }
+    // An Always-allow grant answers at once (before the pause gate and any card), except for anything
+    // that pairs, unpairs, resets, uninstalls or touches Nomo's state: that always asks.
+    let sessions_dir = hook_env.paths.sessions_dir();
+    if paired
+        && !request.is_question()
+        && !request_touches_lifecycle(&request)
+        && granted(&sessions_dir, &session, &request)
+    {
+        return APPROVE.to_owned();
+    }
+    let mut line: Option<String> = None;
+    let mut emit = |l: String| line = Some(l);
+    // Paused approvals: the status producer posts the yellow heads-up, from this process.
+    let mut delegate = || super::hook::run_hook(hook_env, &lookup, raw, &mut std::io::sink());
+    let env = HoldEnv {
+        paths: hook_env.paths.clone(),
+        seams: hook_env.seams.clone(),
+        env: lookup,
+    };
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a millisecond budget below a day, from a whole-number seam"
+    )]
+    let deadline_at = UnixMillis(env.seams.clock.now().0 + hold_deadline_ms as i64);
+    run_hold(
+        &mut HoldCall {
+            agent: Agent::Devin,
+            stdin: Stdin::Given(stdin),
+            delegate: &mut delegate,
+            emit: &mut emit,
+            deadline_at: Some(deadline_at),
+            abandoned: Some(abandoned),
+            stop: None,
+            grant: Some(grant_text(request.tool_name, &request.tool_input)),
+            detail: None,
+            card_extra: None,
+            hold_id: None,
+        },
+        &env,
+    );
+    trace_exit_event(&env.paths, env.seams.clock, 0);
+    let is_question = request.is_question();
+    if !is_question && grants_always(line.as_deref()) {
+        // Best effort: no grant just means the next request asks again.
+        let _ = store_grant(
+            &sessions_dir,
+            &session,
+            &grant_for(request.tool_name, &request.tool_input),
+        );
+    }
+    decision(line.as_deref(), is_question)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -703,7 +753,9 @@ mod tests {
             let i = &r["input"];
             let got = match str_at(&r, "/input/kind") {
                 "stdin" => {
-                    let text = i["input"].to_string();
+                    let text = i["raw"]
+                        .as_str()
+                        .map_or_else(|| i["input"].to_string(), str::to_owned);
                     let mut scratch = None;
                     let input = DevinInput::parse(&text, &mut scratch).unwrap();
                     json!(permission_stdin(&input, i["cwd"].as_str()).map(|s| s.to_json().unwrap()))
@@ -740,14 +792,18 @@ mod tests {
         let d = dir.path();
         let id = SessionId::parse("brawny-shirt").unwrap();
         let path = crate::session::marker::devin_grants_path(d, &id);
-        std::fs::write(&path, r#"[{"tool":"Write","x":1.0},5,{"no":"tool"}]"#).unwrap();
+        std::fs::write(
+            &path,
+            r#"[{"tool":"Write","x":1.0,"10":1,"1":2},5,{"no":"tool"}]"#,
+        )
+        .unwrap();
         let input = json!({"command": "touch a"});
         let g = grant_for("shell", input.as_object().unwrap());
         store_grant(d, &id, &g).unwrap();
         store_grant(d, &id, &g).unwrap();
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            r#"[{"tool":"Write","x":1},{"tool":"shell","prefix":"touch"}]"#
+            r#"[{"1":2,"10":1,"tool":"Write","x":1},{"tool":"shell","prefix":"touch"}]"#
         );
         assert_eq!(
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,

@@ -335,6 +335,13 @@ const FAMILIES: Record<string, Family> = {
         }, undefined],
       ];
       for (const [name, input, cwd] of stdins) rows.push({ name: `stdin ${name}`, input: { kind: "stdin", input, cwd: j(cwd) }, expected: j(devinPermissionStdin(input, cwd)) });
+      // Raw stdin text with index-like keys out of JavaScript's order: `raw` is the exact text (a parsed
+      // `input` would already be reordered), so the echo's key order is really proven.
+      const raws: [string, string][] = [
+        ["index-like keys reorder like a JS object", '{"hook_event_name":"PermissionRequest","session_id":"s","tool_name":"exec","tool_input":{"b":1,"10":2,"1":3,"01":4,"z":{"2":1,"x":0,"0":2},"command":"ls"}}'],
+        ["question with index-like keys", '{"hook_event_name":"PreToolUse","session_id":"s","tool_name":"ask_user_question","tool_input":{"questions":[{"question":{"10":"a","1":"b","01":"c"},"options":[{"label":{"3":1,"01":2,"0":3},"x":1}],"multi_select":false}]}}'],
+      ];
+      for (const [name, raw] of raws) rows.push({ name: `stdin ${name}`, input: { kind: "stdin", raw, cwd: null }, expected: j(devinPermissionStdin(JSON.parse(raw), undefined)) });
 
       const lifecycle = [
         "nomo pair", "NOMO 'pair'", "bunx nomo-ai@2.5.4 unpair", "nomo-ai --uninstall", "npx nomo-ai reset",
@@ -429,6 +436,8 @@ const FAMILIES: Record<string, Family> = {
         ["question answers null", allow({ updatedInput: { answers: null } }), true],
         ["question nested object answer", allow({ updatedInput: { answers: { Q: { a: 1 } } } }), true],
         ["question integer-like keys", allow({ updatedInput: { answers: { "b": "1", "10": "x", "2": "y" } } }), true],
+        // A literal line (not JSON.stringify'd) so the answers' keys arrive out of JavaScript's order.
+        ["question index-like and padded keys", '{"hookSpecificOutput":{"decision":{"behavior":"allow","updatedInput":{"answers":{"01":"p","b":"q","10":"r","1":"s"},"annotations":{"1":{"notes":"n1"},"01":{"notes":"n01"}}}}}}', true],
       ];
       for (const [name, line, isQuestion] of decisions) rows.push({ name: `decision ${name}`, input: { kind: "decision", line: j(line), isQuestion }, expected: devinDecision(line, isQuestion) });
       return rows;
@@ -579,6 +588,8 @@ const FAMILIES: Record<string, Family> = {
         ["array args", { toolCall: { args: [1, 2] } }],
       ];
       for (const [name, input] of keys) rows.push({ name: `retry ${name}`, input: { kind: "retry", input }, expected: antigravityRetryKey(input) });
+      const rawKey = '{"toolCall":{"args":{"10":1,"1":2,"01":3,"b":{"2":0,"a":1}}}}';
+      rows.push({ name: "retry index-like arg keys (raw text)", input: { kind: "retry", raw: rawKey }, expected: antigravityRetryKey(JSON.parse(rawKey)) });
       const skills: [string, string][] = [
         ["status", agySkill(ROOT, "status-cmd.mjs", "antigravity --plain")],
         ["status verbose", agySkill(ROOT, "status-cmd.mjs", "antigravity")],

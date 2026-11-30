@@ -25,10 +25,14 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use super::hook::{AgyInput, STOP_REASON};
+use crate::agents::Agent;
 use crate::base::clock::UnixMillis;
-use crate::base::json::{from_json_text, js_number_text, to_js_json};
+use crate::base::config::load_config;
+use crate::base::json::{js_number_text, parse_object, to_js_json};
 use crate::base::jsstr::{is_js_whitespace, js_to_number, js_trim};
 use crate::base::paths::{EnvLookup, node};
+use crate::hold::run::{HoldCall, HoldEnv, Stdin, Stop, run_hold, trace_exit_event};
+use crate::hook::HookEnv;
 use crate::session::SessionId;
 
 /// No phone answer: defer to Antigravity's own policy.
@@ -41,9 +45,9 @@ pub const STOP_DENY_LINE: &str = r#"{"decision":"deny","reason":"Stopped from ph
 /// Hook budget, mirroring Claude Code's `PermissionRequest`: each layer strictly inside the next so the hook
 /// timeout (which BLOCKS the tool) is never reached: hold deadline (T − 600 s) < the entry's fallback cap
 /// (T − 300 s) < the wrapper's kill guard (T − 120 s) < T.
-pub const APPROVAL_TIMEOUT_S: u64 = 86_400;
-pub const HOLD_DEADLINE_MS: u64 = (APPROVAL_TIMEOUT_S - 600) * 1000;
-pub const ENTRY_CAP_MS: u64 = (APPROVAL_TIMEOUT_S - 300) * 1000;
+pub const APPROVAL_TIMEOUT_S: u32 = 86_400;
+pub const HOLD_DEADLINE_MS: u32 = (APPROVAL_TIMEOUT_S - 600) * 1000;
+pub const ENTRY_CAP_MS: u32 = (APPROVAL_TIMEOUT_S - 300) * 1000;
 
 /// The card the phone already draws for a tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -66,7 +70,7 @@ impl CardTool {
 
 /// Antigravity tool → card. CLI names (agy 1.4.8) and the desktop/IDE names from its hooks docs. A closed
 /// table: a name such as `constructor` is no tool (TypeScript's `in` looked through the prototype; see the
-/// plan's D12 for the same rule on tool details).
+/// plan 5.6 D22, the same rule as D12).
 pub const CARD_TOOLS: [(&str, CardTool); 6] = [
     ("run_command", CardTool::Shell),
     ("write_file", CardTool::Write),
@@ -108,13 +112,10 @@ pub fn load_rules(transcript_path: Option<&str>, env: &impl EnvLookup) -> Rules 
         ) else {
             continue;
         };
-        let mut scratch = None;
-        let Some(root) = from_json_text::<Value>(&text, &mut scratch) else {
+        // A non-object root has no `permissions` (`null.permissions` threw): no rules from this dir.
+        let Some(root) = parse_object(&text) else {
             continue;
         };
-        if root.is_null() {
-            continue; // `null.permissions` threw: no rules from this dir
-        }
         let Some(permissions) = root.get("permissions").filter(|p| !p.is_null()) else {
             continue;
         };
@@ -420,11 +421,7 @@ impl ToolCall {
     /// `input.toolCall` read the way TypeScript did (`call?.name`, `typeof call?.args === "object"`; an
     /// array's entries become index keys, as `Object.entries` lists them).
     pub fn of(input: &AgyInput<'_>) -> ToolCall {
-        let mut scratch = None;
-        let Some(Value::Object(mut call)) = input
-            .tool_call
-            .and_then(|raw| from_json_text::<Value>(raw.get(), &mut scratch))
-        else {
+        let Some(mut call) = input.tool_call.and_then(|raw| parse_object(raw.get())) else {
             return ToolCall::default();
         };
         let name = call
@@ -558,10 +555,7 @@ struct Deny<'a> {
 /// The hold's emitted `PermissionRequest` line → Antigravity's decision. Anything that is not a clean
 /// allow/deny (nothing emitted, an unparseable line) is the fallback.
 pub fn decision(line: Option<&str>) -> Cow<'static, str> {
-    let mut scratch = None;
-    let d = line
-        .filter(|l| !l.is_empty())
-        .and_then(|l| from_json_text::<Value>(l, &mut scratch));
+    let d = line.filter(|l| !l.is_empty()).and_then(parse_object);
     let d = d
         .as_ref()
         .and_then(|v| v.get("hookSpecificOutput"))
@@ -764,6 +758,93 @@ pub fn take_allow(dir: &Path, session_id: &SessionId, key: &str, now: UnixMillis
 /// What a tool denied because of the phone's Stop tells the agent (re-exported for the hold).
 pub const STOP_DENY_REASON: &str = STOP_REASON;
 
+/// One `PreToolUse` → exactly one decision line (`runAntigravityApproval`). `root` is the plugin root (Nomo's
+/// skill commands are rebuilt under it; writes under it always go to the phone). Never fails: every path
+/// without a phone answer is [`FALLBACK_LINE`].
+pub fn run_approval(
+    hook_env: &HookEnv,
+    lookup: &dyn Fn(&str) -> Option<String>,
+    raw: &str,
+    root: &str,
+    abandoned: &mut dyn FnMut() -> bool,
+    hold_deadline_ms: f64,
+) -> Cow<'static, str> {
+    let mut scratch = None;
+    let Some(input) = AgyInput::parse(raw, &mut scratch) else {
+        return Cow::Borrowed(FALLBACK_LINE);
+    };
+    let call = ToolCall::of(&input);
+    let rules = load_rules(input.transcript_path.non_empty(), &lookup);
+    let state_dir = hook_env.paths.root().to_string_lossy().into_owned();
+    let Some(request) = approval_request(&input, &call, &rules, &[root, &state_dir]) else {
+        return Cow::Borrowed(FALLBACK_LINE);
+    };
+    let dir = hook_env.paths.sessions_dir();
+    let clock = hook_env.seams.clock;
+    let mut stop_requested = || super::hook::stop_requested(&dir, &request.session_id, clock.now());
+    if stop_requested() {
+        return Cow::Borrowed(STOP_DENY_LINE);
+    }
+    // Nomo's OWN commands never become a phone card, but only when paired and only byte for byte.
+    let command = request.command();
+    let retry_key = command.map(|_| retry_key(&input, &call));
+    if let Some(key) = retry_key.as_deref()
+        && take_allow(&dir, &request.session_id, key, clock.now())
+    {
+        return Cow::Borrowed(AUTO_APPROVE_LINE);
+    }
+    if command.is_some_and(|c| is_nomo_skill_command(c, root))
+        && load_config(&hook_env.paths).is_some()
+    {
+        return Cow::Borrowed(AUTO_APPROVE_LINE);
+    }
+    let Ok(stdin) = to_js_json(&request.stdin()) else {
+        return Cow::Borrowed(FALLBACK_LINE);
+    };
+    let mut line: Option<String> = None;
+    let mut emit = |l: String| line = Some(l);
+    // Paused approvals: nothing to post, Antigravity's own prompt follows.
+    let mut delegate = || {};
+    let env = HoldEnv {
+        paths: hook_env.paths.clone(),
+        seams: hook_env.seams.clone(),
+        env: lookup,
+    };
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a millisecond budget below a day, from a whole-number seam"
+    )]
+    let deadline_at = UnixMillis(clock.now().0 + hold_deadline_ms as i64);
+    run_hold(
+        &mut HoldCall {
+            agent: Agent::Antigravity,
+            stdin: Stdin::Given(stdin),
+            delegate: &mut delegate,
+            emit: &mut emit,
+            deadline_at: Some(deadline_at),
+            abandoned: Some(abandoned),
+            stop: Some(Stop {
+                requested: &mut stop_requested,
+                reason: STOP_REASON,
+            }),
+            grant: None,
+            detail: None,
+            card_extra: None,
+            hold_id: None,
+        },
+        &env,
+    );
+    trace_exit_event(&env.paths, clock, 0);
+    // An abandoned hold has already withdrawn the card and settled the row as WORKING inside the hold.
+    let answer = decision(line.as_deref());
+    if let Some(key) = retry_key.as_deref()
+        && answer == AUTO_APPROVE_LINE
+    {
+        remember_allow(&dir, &request.session_id, key, clock.now());
+    }
+    answer
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -806,7 +887,9 @@ mod tests {
                 }
                 "decision" => json!(decision(i["line"].as_str())),
                 "retry" => {
-                    let text = i["input"].to_string();
+                    let text = i["raw"]
+                        .as_str()
+                        .map_or_else(|| i["input"].to_string(), str::to_owned);
                     let mut scratch = None;
                     let input = AgyInput::parse(&text, &mut scratch).unwrap();
                     json!(retry_key(&input, &ToolCall::of(&input)))

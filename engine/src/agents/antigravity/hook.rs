@@ -26,13 +26,21 @@
 use serde::{Deserialize, Serialize};
 
 use super::super::owner::{Ancestor, argv0, basename, is_app_main_binary};
+use super::inbox;
+use crate::agents::Agent;
+use crate::agents::cursor::UNKNOWN_OWNER_PID;
 use crate::base::clock::{UnixMillis, UnixSeconds};
+use crate::base::config::load_config;
 use crate::base::json::{LenientFirstStr, LenientStr, Present, to_js_json};
 use crate::base::jsstr::{js_trim, utf16_prefix};
 use crate::base::paths::EnvLookup;
 use crate::base::procs::{self, Pid};
+use crate::hook::plan::OpPlan;
+use crate::hook::{HookEnv, stamp_liveness};
+use crate::session::ConversationId;
 use crate::session::SessionId;
 use crate::session::marker::{InterruptFlag, clear_interrupt_flag, interrupt_flag_set};
+use crate::session::marker::{Receipt, write_nudge, write_receipt};
 use crate::session::record::Record;
 use crate::wire::blob::Status;
 use crate::wire::envelope::{Op, Prio};
@@ -476,6 +484,302 @@ impl Surface {
             None
         }
     }
+}
+
+/// First-prompt fallback for a conversation the database has not titled yet: the transcript's first line
+/// is `{"type":"USER_INPUT","content":"<USER_REQUEST>\n…\n</USER_REQUEST>…"}`. Only a transcript inside a
+/// known data dir is read, and only its first 16 KB.
+pub fn first_prompt(transcript_path: Option<&str>, env: &impl EnvLookup) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Line<'a> {
+        #[serde(borrow, default, rename = "type")]
+        kind: LenientStr<'a>,
+        #[serde(borrow, default)]
+        content: LenientStr<'a>,
+    }
+    crate::activity::sqlite::antigravity_data_dir_for(transcript_path, env)?;
+    let head =
+        crate::base::fsx::read_prefix(std::path::Path::new(transcript_path?), 16_384).ok()?;
+    let first = head.split('\n').next().unwrap_or("");
+    let mut scratch = None;
+    let line = crate::base::json::from_json_text::<Line<'_>>(first, &mut scratch)?;
+    if line.kind.get() != Some("USER_INPUT") {
+        return None;
+    }
+    let content = line.content.get()?;
+    let inner = content
+        .split_once("<USER_REQUEST>")
+        .and_then(|(_, rest)| rest.split_once("</USER_REQUEST>"))
+        .map_or(content, |(inner, _)| inner);
+    super::super::title::display_title_from_user_text(inner)
+}
+
+#[derive(Serialize)]
+struct ReplyTrace<'a> {
+    event: &'static str,
+    #[serde(rename = "sessionId")]
+    session_id: &'a str,
+    agent: &'static str,
+    result: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    count: Option<usize>,
+}
+
+/// The run's ONE stdout line on a synchronous run: the answer, or (release) an empty line once it is known
+/// there is none. The wrapper stops waiting at the first line; the rest of the run goes on behind it.
+struct Answer<'o, W: std::io::Write> {
+    out: &'o mut W,
+    sync: bool,
+    answered: bool,
+}
+
+impl<W: std::io::Write> Answer<'_, W> {
+    fn say(&mut self, line: &str) {
+        self.answered = true;
+        // Flushed at once (the wrapper is waiting); a gone reader is nothing to act on.
+        crate::hook::interrupt::write_interrupt_line(self.out, line);
+    }
+
+    fn release(&mut self) {
+        if self.sync && !self.answered {
+            self.say("");
+        }
+    }
+}
+
+/// One hook invocation (`runAntigravityHook`). `event` is argv (Antigravity's payload names no event);
+/// `sync` is `NOMO_AGY_SYNC=1`, the wrapper's foreground run whose stdout Antigravity reads. Prints at most
+/// one line, only on a sync run. Never fails.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the gates and the reply handling run in one fixed order (the contract), kept in one place"
+)]
+pub fn run_hook(
+    env: &HookEnv,
+    lookup: &impl EnvLookup,
+    raw: &str,
+    event: Option<&str>,
+    sync: bool,
+    out: &mut impl std::io::Write,
+) {
+    let mut scratch = None;
+    let Some(input) = AgyInput::parse(raw, &mut scratch) else {
+        return;
+    };
+    let Some(session) = input.session() else {
+        return;
+    };
+    let Some(conv) = ConversationId::parse(session.as_str()) else {
+        return;
+    };
+    let now = env.seams.clock.now();
+    // Liveness stamp before every gate below (pairing included).
+    stamp_liveness(env, Agent::Antigravity);
+    let Some(mut kind) = event_kind(event, &input).filter(|k| *k != AgyEventKind::Start) else {
+        return;
+    };
+    let dir = env.paths.sessions_dir();
+    let mut answer = Answer {
+        out,
+        sync,
+        answered: false,
+    };
+    let trace_reply = |result: &'static str, count: Option<usize>| {
+        env.trace.write(
+            env.seams.clock.now(),
+            &ReplyTrace {
+                event: "reply",
+                session_id: session.as_str(),
+                agent: Agent::Antigravity.as_str(),
+                result,
+                count,
+            },
+        );
+    };
+    if event == Some("PostInvocation") && sync {
+        prune_stale_stops(&dir, now);
+    }
+    // Read before the Stop branch below clears it: a phone Stop beats a phone reply in the same hook.
+    let stop_pending_at_stop =
+        sync && kind == AgyEventKind::Stop && stop_requested(&dir, &session, now);
+    // PHONE STOP, before pairing and the network: consume the flag, end the turn, report it done.
+    if event == Some("PostInvocation") && sync && stop_requested(&dir, &session, now) {
+        clear_stop(&dir, &session);
+        answer.say(TERMINATE_LINE);
+        env.trace.write(
+            env.seams.clock.now(),
+            &ReplyTrace {
+                event: "interrupt",
+                session_id: session.as_str(),
+                agent: Agent::Antigravity.as_str(),
+                result: "terminated",
+                count: None,
+            },
+        );
+        kind = AgyEventKind::Stop;
+    } else if kind == AgyEventKind::Stop {
+        clear_stop(&dir, &session); // the turn ended on its own: the stop is moot
+    }
+    let Some(config) = load_config(&env.paths) else {
+        return; // not paired: inert
+    };
+    let record = Record::read(&dir, &session);
+    if record
+        .as_ref()
+        .is_some_and(|r| r.agent_literal() != Some(Agent::Antigravity.as_str()))
+    {
+        return;
+    }
+    let record_done = record
+        .as_ref()
+        .is_some_and(|r| r.op() == Some(Op::Done) || r.last_event() == Some("done"));
+    // A new turn (first model call over a finished row) must never be stopped by the last one's flag.
+    if kind == AgyEventKind::Turn && record_done {
+        clear_stop(&dir, &session);
+    }
+    // PHONE REPLIES, only on the wrapper's synchronous runs (a detached run must never consume a message
+    // it cannot hand over). PreInvocation injects every queued message, unless a phone Stop is pending
+    // (never feed a turn being terminated); a Stop with a message that arrived during the last step
+    // continues, at most once per nudge window.
+    let mut replies_changed = false;
+    if sync && event == Some("PreInvocation") {
+        inbox::prune_stale_replies(&dir, inbox::real_now_ms());
+        if !stop_requested(&dir, &session, now) {
+            let replies = inbox::take_replies(&dir, &conv);
+            if !replies.is_empty() {
+                if let Ok(line) = inject_line(replies.iter().map(|r| r.text.as_str())) {
+                    answer.say(&line);
+                }
+                for r in &replies {
+                    // Only once handed over. A failed write leaves the `q`: the phone re-sends.
+                    let _ = write_receipt(&dir, &conv, &r.mid, Receipt::Delivered);
+                }
+                inbox::clear_nudge(&dir, &conv);
+                trace_reply("injected", Some(replies.len()));
+                replies_changed = true;
+            }
+        }
+    } else if sync
+        && event == Some("Stop")
+        && kind == AgyEventKind::Stop
+        && !stop_pending_at_stop
+        // a row already done = a phone Stop just terminated this turn (its PostInvocation ate the flag)
+        && !record_done
+        && inbox::has_queued_replies(&dir, &conv)
+        && !inbox::nudged_recently(&dir, &conv, now)
+    {
+        let _ = write_nudge(&dir, &conv, now);
+        answer.say(CONTINUE_LINE);
+        trace_reply("continued", None);
+        kind = AgyEventKind::Beat; // the turn goes on
+    }
+    answer.release();
+    // A run Nomo resumed from a phone reply reached its first model call: its messages are now `r`.
+    if event == Some("PreInvocation") && inbox::confirm_resume(&dir, &conv) {
+        replies_changed = true;
+    }
+    // A delivery receipt must reach the phone now, not after the keep-alive throttle.
+    let Some(plan) = plan(kind, record.as_ref(), now).or_else(|| {
+        replies_changed.then(|| AgyPlan::working(record.as_ref().and_then(Record::turn_started_at)))
+    }) else {
+        return;
+    };
+    let machine = env.machine(config.machine_name.as_deref());
+    let cwd = input.cwd();
+    let transcript = input
+        .transcript_path
+        .non_empty()
+        .or_else(|| record.as_ref().and_then(Record::transcript))
+        .unwrap_or("");
+    let transcript_opt = Some(transcript).filter(|t| !t.is_empty());
+    // Antigravity's own title (there once the first turn completes), else what the row had, else the first
+    // prompt off the transcript, else the folder's name. A row still titled with the folder keeps looking.
+    let folder_name = cwd
+        .as_deref()
+        .map(crate::base::paths::node::basename)
+        .filter(|n| !n.is_empty());
+    let record_title = record
+        .as_ref()
+        .and_then(Record::title)
+        .filter(|t| !t.is_empty());
+    let kept = record_title.filter(|t| Some(*t) != folder_name);
+    let title =
+        crate::activity::sqlite::antigravity_chat_title(session.as_str(), transcript_opt, lookup)
+            .or_else(|| kept.map(str::to_owned))
+            .or_else(|| first_prompt(transcript_opt, lookup))
+            .or_else(|| record_title.map(str::to_owned))
+            .or_else(|| folder_name.map(str::to_owned));
+    let model = input
+        .model()
+        .map(std::borrow::Cow::into_owned)
+        .or_else(|| record.as_ref().and_then(Record::model).map(str::to_owned));
+    let started_at = record
+        .as_ref()
+        .and_then(Record::session_started_at)
+        .unwrap_or(now);
+    // Looked up once, when the row is created. A dead owner is replaced by the live hook parent: the
+    // conversation was resumed in a new process (`agy --conversation`, from the terminal or a phone reply).
+    let mut pid = record.as_ref().and_then(Record::pid);
+    if let Some(p) = pid
+        && p != UNKNOWN_OWNER_PID
+        && !pid_alive(p)
+        && let Some(parent) = hook_parent(lookup, &pid_alive)
+    {
+        pid = Some(parent);
+    }
+    let pid = pid.unwrap_or_else(|| {
+        hook_parent(lookup, &pid_alive)
+            .or_else(|| owner_pid(&super::super::owner::ancestor_chain(env)))
+            .filter(|p| pid_alive(*p))
+            .unwrap_or(UNKNOWN_OWNER_PID)
+    });
+    // APPEND-LAST blob keys: where the conversation lives (the phone offers Reply on an idle `agy` CLI
+    // row) and the reply receipts. Both omitted when there is nothing.
+    let mut extra = crate::base::json::JsonObject::new();
+    if let Some(surface) =
+        Surface::of(transcript_opt).or_else(|| Surface::of(input.artifact_directory_path.get()))
+    {
+        crate::base::json::set_key(&mut extra, "surface", surface.as_str().into());
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the real clock in whole epoch milliseconds"
+    )]
+    let real_now = UnixMillis(inbox::real_now_ms() as i64);
+    let receipts = inbox::read_receipts(&dir, &conv, real_now);
+    if !receipts.is_empty() {
+        let mut map = crate::base::json::JsonObject::new();
+        for (mid, r) in &receipts {
+            // A mid is open-ended (an all-digit one is an array index): placed as a JS object places it.
+            crate::base::json::set_key(&mut map, mid.as_str(), r.letter().into());
+        }
+        crate::base::json::set_key(&mut extra, "replies", serde_json::Value::Object(map));
+    }
+    let origin_event = event.unwrap_or(kind.as_str());
+    let frame = super::super::producer::Frame {
+        agent: Agent::Antigravity,
+        session: &session,
+        plan: OpPlan {
+            op: plan.op,
+            prio: plan.prio,
+            status: plan.status,
+        },
+        record: record.as_ref(),
+        cwd: cwd.as_deref(),
+        hook_event_name: None,
+        machine: &machine,
+        title: title.as_deref(),
+        model: model.as_deref(),
+        started_at,
+        turn_started_at: plan.turn_started_at,
+        turn_id: None,
+        transcript,
+        pid,
+        origin_event,
+        send_event: None,
+        extra: (!extra.is_empty()).then_some(&extra),
+    };
+    super::super::producer::emit(env, &config, &frame, || {});
 }
 
 #[cfg(test)]

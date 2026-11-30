@@ -5,7 +5,7 @@
 //! The ancestor walk itself is `base::procs`; the per-agent rules are in each agent's module.
 
 use crate::base::jsstr::{is_js_line_terminator, is_js_whitespace};
-use crate::base::procs::{self, Pid};
+use crate::base::procs::Pid;
 
 /// One ancestor: its pid and its command line (`None` when unreadable).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,15 +60,14 @@ pub fn is_app_main_binary(command: &str, bundle: &str) -> bool {
     false
 }
 
-/// The hook's ancestor chain, nearest first: our parent, then up to [`procs::ANCESTOR_DEPTH`] of its
-/// ancestors, each with its command line (`[process.ppid, ...pidAncestors(process.ppid)]`).
-pub fn ancestor_chain() -> Vec<Ancestor> {
-    let parent = Pid(std::os::unix::process::parent_id());
-    std::iter::once(parent)
-        .chain(procs::ancestors(parent, procs::ANCESTOR_DEPTH))
+/// The hook's ancestor chain, nearest first: the process that ran the hook, then up to 12 of its
+/// ancestors, each with its command line (`[process.ppid, ...pidAncestors(process.ppid)]`, `pidCommand`).
+pub fn ancestor_chain(env: &crate::hook::HookEnv) -> Vec<Ancestor> {
+    std::iter::once(env.hook_pid)
+        .chain(env.ancestors(env.hook_pid))
         .map(|pid| Ancestor {
             pid,
-            command: procs::command_line(pid),
+            command: env.pid_command(pid),
         })
         .collect()
 }

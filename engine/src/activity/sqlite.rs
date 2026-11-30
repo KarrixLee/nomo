@@ -60,6 +60,12 @@ enum ReadError {
 ///
 /// SQLite's open error.
 pub fn open_read_only(db: &Path, budget: Duration, uri: bool) -> rusqlite::Result<Connection> {
+    if !uri && wal_without_shm(db) {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+            Some("WAL database without -shm (read-only)".to_owned()),
+        ));
+    }
     let mut flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     if uri {
         flags |= OpenFlags::SQLITE_OPEN_URI;
@@ -67,6 +73,19 @@ pub fn open_read_only(db: &Path, budget: Duration, uri: bool) -> rusqlite::Resul
     let mut conn = Connection::open_with_flags(db, flags)?;
     limit(&mut conn, budget)?;
     Ok(conn)
+}
+
+/// A WAL-mode database (header bytes 18 and 19 both 2) with no `-shm` beside it. The system `sqlite3
+/// -readonly` the TypeScript engine ran refuses such a file ("unable to open database file"), where the
+/// bundled library would read the main file and miss the WAL: refused here the same way, so Cursor gets
+/// no title and Antigravity/Devin read their private copy (db + wal) as before.
+fn wal_without_shm(db: &Path) -> bool {
+    use std::io::Read as _;
+    let mut header = [0u8; 20];
+    let is_wal = std::fs::File::open(db)
+        .and_then(|mut f| f.read_exact(&mut header))
+        .is_ok_and(|()| header.get(18..20) == Some(&[2, 2]));
+    is_wal && !with_suffix(db, "-shm").exists()
 }
 
 /// A private copy is opened read-write (it is ours), as the CLI ran on it.

@@ -14,15 +14,19 @@ use std::path::Path;
 
 use serde::Deserialize;
 
+use super::Agent;
 use super::owner::{Ancestor, argv0, basename, is_app_main_binary};
 use crate::base::clock::{UnixMillis, UnixSeconds};
+use crate::base::config::load_config;
 use crate::base::fsx::{self, MODE_OWNER_ONLY};
 use crate::base::json::{LenientFirstStr, LenientStr, LenientTrue, Present};
 use crate::base::jsstr::{js_trim, utf16_prefix};
 use crate::base::paths::EnvLookup;
 use crate::base::procs::Pid;
+use crate::hook::plan::OpPlan;
+use crate::hook::{HookEnv, stamp_liveness};
 use crate::session::SessionId;
-use crate::session::record::Record;
+use crate::session::record::{FieldValue, Record};
 use crate::wire::blob::Status;
 use crate::wire::envelope::{Op, Prio};
 
@@ -418,6 +422,170 @@ pub fn mark_ignored(dir: &Path, ids: &[SessionId], now: UnixMillis) {
 /// Is any candidate id parked? Existence only: an unpruned old marker still suppresses.
 pub fn is_ignored(dir: &Path, ids: &[SessionId]) -> bool {
     ids.iter().any(|id| dir.join(id.as_str()).exists())
+}
+
+/// One hook invocation, start to finish (`runCursorHook`). Never prints, never fails. The order of the
+/// gates is the contract: host check → stamp → kind/ids → background mark (before pairing) → sessionStart
+/// return → pairing → row lookup → foreign-agent guard → plan → ignore check (only for a row about to be
+/// created) → owner → frame, record, patch, trace, hand-over.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the gates run in one fixed order (the contract); split up, the order would be spread over helpers"
+)]
+pub fn run_hook(env: &HookEnv, lookup: &impl EnvLookup, raw: &str) {
+    let mut scratch = None;
+    let Some(input) = CursorInput::parse(raw, &mut scratch) else {
+        return;
+    };
+    if !host_invocation(input.cursor_version.0, lookup) {
+        return;
+    }
+    let now = env.seams.clock.now();
+    // Before every gate below, pairing included: status-cmd reads it to tell "hooks are firing" from
+    // "Cursor never loaded them".
+    stamp_liveness(env, Agent::Cursor);
+    let ids = session_ids(&input);
+    let (Some(kind), Some(first_id)) = (event_kind(&input), ids.first()) else {
+        return;
+    };
+    // Cloud/background agents are out of scope; the flag is honoured wherever it appears and remembered
+    // for the events of the same session that do not carry it.
+    let ignored_dir = env.paths.cursor_ignored_dir();
+    if input.is_background_agent.0 {
+        mark_ignored(&ignored_dir, &ids, now);
+        return;
+    }
+    if kind == CursorEventKind::Start {
+        return; // stamp only
+    }
+    let Some(config) = load_config(&env.paths) else {
+        return; // not paired: inert
+    };
+    // Re-read the id on EVERY event (the CLI's `/clear` starts a new chat with no sessionStart), and prefer
+    // a candidate already tracked so sessionEnd's `session_id` and the others' `conversation_id` meet.
+    let sessions_dir = env.paths.sessions_dir();
+    let (session, record) = ids
+        .iter()
+        .find_map(|id| Record::read(&sessions_dir, id).map(|r| (id, Some(r))))
+        .unwrap_or((first_id, None));
+    // A record another agent kind wrote under the same id is not ours to rewrite.
+    if record
+        .as_ref()
+        .is_some_and(|r| r.agent_literal() != Some(Agent::Cursor.as_str()))
+    {
+        return;
+    }
+    let Some(plan) = plan(kind, &input, record.as_ref(), now) else {
+        return;
+    };
+    if record.is_none() && is_ignored(&ignored_dir, &ids) {
+        return;
+    }
+    let machine = env.machine(config.machine_name.as_deref());
+    let cwd = input.cwd();
+    // Cursor's own chat name, looked up only on a frame going out anyway (a keep-alive or the stop), never
+    // on the prompt Cursor waits on. Until then the first prompt, which a later prompt never replaces.
+    let chat_title = matches!(kind, CursorEventKind::Tool | CursorEventKind::Stop)
+        .then(|| {
+            crate::activity::sqlite::cursor_chat_title(
+                session.as_str(),
+                &crate::activity::sqlite::cursor_state_db(lookup),
+            )
+        })
+        .flatten();
+    let title = chat_title
+        .or_else(|| record.as_ref().and_then(Record::title).map(str::to_owned))
+        .or_else(|| {
+            input
+                .prompt
+                .get()
+                .and_then(super::title::display_title_from_user_text)
+        });
+    let model = model(&input)
+        .map(std::borrow::Cow::into_owned)
+        .or_else(|| record.as_ref().and_then(Record::model).map(str::to_owned));
+    let started_at = record
+        .as_ref()
+        .and_then(Record::session_started_at)
+        .unwrap_or(now);
+    let transcript = input
+        .transcript_path
+        .non_empty()
+        .or_else(|| record.as_ref().and_then(Record::transcript))
+        .unwrap_or("");
+    // The owner is resolved when the row is created, and retried from a prompt while still unknown, but
+    // only once the last "not found" is OWNER_RETRY_MS old. Every other event reuses the record's pid.
+    let mut pid = record.as_ref().and_then(Record::pid);
+    // Every writer stamps whole epoch milliseconds, so the floor never changes a real value.
+    let mut owner_checked_at = record
+        .as_ref()
+        .and_then(Record::owner_checked_at)
+        .and_then(UnixMillis::from_js);
+    let retry_due = pid == Some(UNKNOWN_OWNER_PID)
+        && kind == CursorEventKind::Prompt
+        && owner_checked_at.is_none_or(|at| now.0 - at.0 >= OWNER_RETRY_MS);
+    if pid.is_none() || retry_due {
+        let found = owner_pid(&super::owner::ancestor_chain(env), &resolve_real_path)
+            .filter(|p| crate::base::procs::alive(*p))
+            .unwrap_or(UNKNOWN_OWNER_PID);
+        pid = Some(found);
+        owner_checked_at = Some(now);
+    }
+    let pid = pid.unwrap_or(UNKNOWN_OWNER_PID);
+    if pid != UNKNOWN_OWNER_PID {
+        owner_checked_at = None;
+    }
+    let origin_event = input.hook_event_name.non_empty().unwrap_or(kind.as_str());
+    // A prompt opens a new turn and so DROPS the stop marker; a stop sets it; the rest carry it forward.
+    let stopped_generation = plan.stopped_generation.or_else(|| {
+        (kind != CursorEventKind::Prompt)
+            .then(|| record.as_ref().and_then(Record::stopped_generation))
+            .flatten()
+    });
+    let frame = super::producer::Frame {
+        agent: Agent::Cursor,
+        session,
+        plan: OpPlan {
+            op: plan.op,
+            prio: plan.prio,
+            status: plan.status,
+        },
+        record: record.as_ref(),
+        cwd,
+        hook_event_name: None,
+        machine: &machine,
+        title: title.as_deref(),
+        model: model.as_deref(),
+        started_at,
+        turn_started_at: plan.turn_started_at,
+        turn_id: plan.generation,
+        transcript,
+        pid,
+        origin_event,
+        send_event: None,
+        extra: None,
+    };
+    super::producer::emit(env, &config, &frame, || {
+        // The record is rebuilt whole and has no slot for Cursor's own keys: patched on right behind it
+        // (read-modify-write; both keys end up last, an absent one is removed).
+        if plan.op == Op::End || (stopped_generation.is_none() && owner_checked_at.is_none()) {
+            return;
+        }
+        let Some(mut written) = Record::read(&sessions_dir, session) else {
+            return;
+        };
+        written.patch(&[
+            (
+                "stoppedGeneration",
+                stopped_generation.map_or(FieldValue::Absent, FieldValue::Text),
+            ),
+            (
+                "ownerCheckedAt",
+                owner_checked_at.map_or(FieldValue::Absent, |at| FieldValue::Int(at.0)),
+            ),
+        ]);
+        let _ = written.write(&sessions_dir, session);
+    });
 }
 
 #[cfg(test)]

@@ -29,11 +29,20 @@ use serde_json::value::RawValue;
 
 use super::super::cursor::KEEPALIVE_MS;
 use super::super::owner::{Ancestor, argv0};
+use crate::activity::sqlite::{DevinSessionMeta, devin_session_meta, devin_sessions_db};
+use crate::agents::Agent;
+use crate::agents::cursor::UNKNOWN_OWNER_PID;
 use crate::base::clock::{UnixMillis, UnixSeconds};
+use crate::base::config::load_config;
 use crate::base::json::{LenientStr, Present};
 use crate::base::paths::{EnvLookup, devin_config_dir};
 use crate::base::procs::Pid;
+use crate::hook::plan::OpPlan;
+use crate::hook::{HookEnv, stamp_liveness};
 use crate::session::SessionId;
+use crate::session::marker::{
+    InterruptFlag, clear_interrupt_flag, devin_grants_path, interrupt_flag_set,
+};
 use crate::session::record::Record;
 use crate::wire::blob::Status;
 use crate::wire::envelope::{Op, Prio};
@@ -341,6 +350,151 @@ pub fn plugin_stands_down<S: AsRef<str>>(args: &[S], env: &impl EnvLookup) -> bo
         DEVIN_CONFIG_READ_LIMIT,
     )
     .is_ok_and(|text| installer_active(&text, &|p| std::path::Path::new(p).exists()))
+}
+
+#[derive(serde::Serialize)]
+struct InterruptTrace<'a> {
+    event: &'static str,
+    #[serde(rename = "sessionId")]
+    session_id: &'a str,
+    agent: &'static str,
+    result: &'static str,
+}
+
+/// One hook invocation, start to finish (`runDevinHook`). Prints only the phone-interrupt line; never
+/// fails. The order is the contract: object check → `DEVIN_PROJECT_DIR` present → stamp → kind/id →
+/// flag clear / grants delete / interrupt print (even unpaired, before any network) → pairing → foreign
+/// row → plan → frame.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the gates run in one fixed order (the contract); split up, the order would be spread over helpers"
+)]
+pub fn run_hook(env: &HookEnv, lookup: &impl EnvLookup, raw: &str, out: &mut impl std::io::Write) {
+    let mut scratch = None;
+    let Some(input) = DevinInput::parse(raw, &mut scratch) else {
+        return;
+    };
+    // Present, even empty: Devin is calling (an empty value just gives no folder).
+    let Some(project_dir) = lookup("DEVIN_PROJECT_DIR") else {
+        return;
+    };
+    let now = env.seams.clock.now();
+    stamp_liveness(env, Agent::Devin);
+    let (Some(kind), Some(session)) = (event_kind(&input), input.session()) else {
+        return;
+    };
+    let sessions_dir = env.paths.sessions_dir();
+    // PHONE INTERRUPT, before every other gate and any network call. A turn boundary retires the flag so
+    // it can never reach the next turn.
+    let mut interrupted = false;
+    match kind {
+        DevinEventKind::Prompt | DevinEventKind::Stop | DevinEventKind::End => {
+            clear_interrupt_flag(&sessions_dir, &session, InterruptFlag::Claude);
+            if kind == DevinEventKind::End {
+                // The session is over: its Always-allow grants go with it.
+                crate::base::fsx::remove_if_present(&devin_grants_path(&sessions_dir, &session));
+            }
+        }
+        DevinEventKind::Tool
+            if interrupt_flag_set(&sessions_dir, &session, now, InterruptFlag::Claude) =>
+        {
+            interrupted = true;
+            crate::hook::interrupt::write_interrupt_line(out, INTERRUPT_LINE);
+            env.trace.write(
+                now,
+                &InterruptTrace {
+                    event: "interrupt",
+                    session_id: session.as_str(),
+                    agent: Agent::Devin.as_str(),
+                    result: "stopped",
+                },
+            );
+        }
+        _ => {}
+    }
+    let Some(config) = load_config(&env.paths) else {
+        return; // not paired: inert
+    };
+    let record = Record::read(&sessions_dir, &session);
+    if record
+        .as_ref()
+        .is_some_and(|r| r.agent_literal() != Some(Agent::Devin.as_str()))
+    {
+        return; // another agent's row is not ours to rewrite
+    }
+    // An interrupted turn gets no Stop hook, so the tool event that stopped it stands in for one.
+    let planned_kind = if interrupted {
+        DevinEventKind::Stop
+    } else {
+        kind
+    };
+    let Some(plan) = plan(planned_kind, &input, record.as_ref(), now) else {
+        return;
+    };
+    // Devin's own title/model, only on frames going out anyway after the prompt: never on the prompt
+    // (Devin waits on it, and a new session has no title yet).
+    let meta = if matches!(kind, DevinEventKind::Prompt | DevinEventKind::End) {
+        DevinSessionMeta::default()
+    } else {
+        devin_session_meta(session.as_str(), &devin_sessions_db(lookup))
+    };
+    let machine = env.machine(config.machine_name.as_deref());
+    let cwd = Some(project_dir.as_str())
+        .filter(|d| !d.is_empty())
+        .or(meta.cwd.as_deref());
+    let title = meta
+        .title
+        .or_else(|| record.as_ref().and_then(Record::title).map(str::to_owned))
+        .or_else(|| {
+            input
+                .prompt
+                .get()
+                .and_then(super::super::title::display_title_from_user_text)
+        });
+    let model = meta
+        .model
+        .as_deref()
+        .or_else(|| record.as_ref().and_then(Record::model));
+    let started_at = record
+        .as_ref()
+        .and_then(Record::session_started_at)
+        .unwrap_or(now);
+    // The owner is resolved once, when the row is created (the ancestor walk is the slow part).
+    let pid = record.as_ref().and_then(Record::pid).unwrap_or_else(|| {
+        owner_pid(&super::super::owner::ancestor_chain(env))
+            .filter(|p| crate::base::procs::alive(*p))
+            .unwrap_or(UNKNOWN_OWNER_PID)
+    });
+    let hook_event_name = if interrupted {
+        "Stop"
+    } else {
+        input.hook_event_name.non_empty().unwrap_or(kind.as_str())
+    };
+    let frame = super::super::producer::Frame {
+        agent: Agent::Devin,
+        session: &session,
+        plan: OpPlan {
+            op: plan.op,
+            prio: plan.prio,
+            status: plan.status,
+        },
+        record: record.as_ref(),
+        cwd,
+        // Allow-listed: the event name, so a PostToolUse seals detail "thinking".
+        hook_event_name: Some(hook_event_name),
+        machine: &machine,
+        title: title.as_deref(),
+        model,
+        started_at,
+        turn_started_at: plan.turn_started_at,
+        turn_id: plan.prompt_id,
+        transcript: "",
+        pid,
+        origin_event: hook_event_name,
+        send_event: Some(hook_event_name),
+        extra: None,
+    };
+    super::super::producer::emit(env, &config, &frame, || {});
 }
 
 #[cfg(test)]
