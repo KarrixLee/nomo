@@ -170,10 +170,13 @@ impl RelayHandle {
 }
 
 /// Start one phone-backed question without blocking the app-server reader loop.
+///
+/// `on_done` runs once when the relay has finished (the bridge forgets the handle then).
 pub fn start_codex_remote_input(
     request: Arc<UserInputRequest>,
     deps: Arc<RelayDeps>,
     app: AppServer,
+    on_done: Box<dyn FnOnce() + Send>,
 ) -> RelayHandle {
     let request_id = crate::hold::run::random_uuid().unwrap_or_default();
     let (abort, abort_rx) = watch::channel(false);
@@ -188,7 +191,11 @@ pub fn start_codex_remote_input(
     };
     RelayHandle {
         request_id,
-        completion: tokio::spawn(task.run()),
+        completion: tokio::spawn(async move {
+            let result = task.run().await;
+            on_done();
+            result
+        }),
         abort,
         hold_created,
         deps,
@@ -1047,7 +1054,7 @@ fn truthy(value: &Value) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::base::clock::Clock;
     use crate::base::config::{PairingId, PcSecret};
@@ -1140,22 +1147,22 @@ mod tests {
     // ---- a scripted relay on 127.0.0.1:0 ---------------------------------------------------------
 
     #[derive(Debug, Clone)]
-    struct Seen {
-        method: String,
-        path: String,
-        headers: Vec<(String, String)>,
-        body: String,
+    pub(crate) struct Seen {
+        pub method: String,
+        pub path: String,
+        pub headers: Vec<(String, String)>,
+        pub body: String,
     }
 
-    type Script = Arc<dyn Fn(&Seen) -> (u16, String) + Send + Sync>;
+    pub(crate) type Script = Arc<dyn Fn(&Seen) -> (u16, String) + Send + Sync>;
 
-    struct FakeRelay {
-        url: String,
+    pub(crate) struct FakeRelay {
+        pub url: String,
         seen: Arc<Mutex<Vec<Seen>>>,
     }
 
     impl FakeRelay {
-        async fn start(script: Script) -> Self {
+        pub async fn start(script: Script) -> Self {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
             let seen = Arc::new(Mutex::new(Vec::new()));
@@ -1211,22 +1218,26 @@ mod tests {
             Self { url, seen }
         }
 
-        fn find(&self, method: &str, prefix: &str) -> Vec<Seen> {
+        pub fn find(&self, method: &str, prefix: &str) -> Vec<Seen> {
             self.seen
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|s| s.method == method && s.path.starts_with(prefix))
+                .filter(|s| {
+                    s.method == method
+                        && (s.path == prefix
+                            || (prefix.ends_with('/') && s.path.starts_with(prefix)))
+                })
                 .cloned()
                 .collect()
         }
     }
 
-    fn key() -> SymmetricKey {
+    pub(crate) fn key() -> SymmetricKey {
         SymmetricKey::from_slice(&KEY).unwrap()
     }
 
-    fn phone_answer(answer: &Value) -> String {
+    pub(crate) fn phone_answer(answer: &Value) -> String {
         blob::seal(&key(), answer.to_string().as_bytes()).unwrap()
     }
 
@@ -1348,8 +1359,12 @@ mod tests {
         ))
         .await;
         let mut e = env(&relay, codex_record(), json!([question("How fast?")])).await;
-        let mut handle =
-            start_codex_remote_input(Arc::clone(&e.request), Arc::clone(&e.deps), e.app.clone());
+        let mut handle = start_codex_remote_input(
+            Arc::clone(&e.request),
+            Arc::clone(&e.deps),
+            e.app.clone(),
+            Box::new(|| {}),
+        );
         let answered = e.fake.sent().await;
         assert_eq!(
             answered,
@@ -1448,8 +1463,12 @@ mod tests {
         let relay =
             FakeRelay::start(Arc::new(|_: &Seen| (200, r#"{"hold":true}"#.to_owned()))).await;
         let mut e = env(&relay, codex_record(), json!([question("Lan?")])).await;
-        let handle =
-            start_codex_remote_input(Arc::clone(&e.request), Arc::clone(&e.deps), e.app.clone());
+        let handle = start_codex_remote_input(
+            Arc::clone(&e.request),
+            Arc::clone(&e.deps),
+            e.app.clone(),
+            Box::new(|| {}),
+        );
         // Store the answer as soon as the card's requestId is known.
         let id = handle.request_id.clone();
         e.deps.answers.put(
@@ -1471,16 +1490,24 @@ mod tests {
         let relay = FakeRelay::start(answering(json!({"decision": "answer"}))).await;
         let e = env(&relay, codex_record(), json!([question("Paused?")])).await;
         std::fs::write(e.paths.no_hold(), "").unwrap();
-        let handle =
-            start_codex_remote_input(Arc::clone(&e.request), Arc::clone(&e.deps), e.app.clone());
+        let handle = start_codex_remote_input(
+            Arc::clone(&e.request),
+            Arc::clone(&e.deps),
+            e.app.clone(),
+            Box::new(|| {}),
+        );
         assert_eq!(
             handle.completion.await.unwrap(),
             RemoteInputResult::Unsupported
         );
         std::fs::remove_file(e.paths.no_hold()).unwrap();
         std::fs::write(e.paths.free_mode(), e.deps.seams.clock.now().0.to_string()).unwrap();
-        let handle =
-            start_codex_remote_input(Arc::clone(&e.request), Arc::clone(&e.deps), e.app.clone());
+        let handle = start_codex_remote_input(
+            Arc::clone(&e.request),
+            Arc::clone(&e.deps),
+            e.app.clone(),
+            Box::new(|| {}),
+        );
         assert_eq!(
             handle.completion.await.unwrap(),
             RemoteInputResult::Unsupported
@@ -1491,8 +1518,12 @@ mod tests {
             json!({"agent": "claude"}).to_string(),
         )
         .unwrap();
-        let handle =
-            start_codex_remote_input(Arc::clone(&e.request), Arc::clone(&e.deps), e.app.clone());
+        let handle = start_codex_remote_input(
+            Arc::clone(&e.request),
+            Arc::clone(&e.deps),
+            e.app.clone(),
+            Box::new(|| {}),
+        );
         assert_eq!(
             handle.completion.await.unwrap(),
             RemoteInputResult::Unsupported
@@ -1513,8 +1544,12 @@ mod tests {
         }))
         .await;
         let e = env(&relay, codex_record(), json!([question("Gone?")])).await;
-        let handle =
-            start_codex_remote_input(Arc::clone(&e.request), Arc::clone(&e.deps), e.app.clone());
+        let handle = start_codex_remote_input(
+            Arc::clone(&e.request),
+            Arc::clone(&e.deps),
+            e.app.clone(),
+            Box::new(|| {}),
+        );
         assert_eq!(
             handle.completion.await.unwrap(),
             RemoteInputResult::TransportError
@@ -1530,8 +1565,12 @@ mod tests {
         }))
         .await;
         let mut e = env(&relay, codex_record(), json!([question("Garbage?")])).await;
-        let handle =
-            start_codex_remote_input(Arc::clone(&e.request), Arc::clone(&e.deps), e.app.clone());
+        let handle = start_codex_remote_input(
+            Arc::clone(&e.request),
+            Arc::clone(&e.deps),
+            e.app.clone(),
+            Box::new(|| {}),
+        );
         assert_eq!(
             handle.completion.await.unwrap(),
             RemoteInputResult::TransportError
@@ -1561,8 +1600,12 @@ mod tests {
         }))
         .await;
         let e = env(&relay, codex_record(), json!([question("Live?")])).await;
-        let mut handle =
-            start_codex_remote_input(Arc::clone(&e.request), Arc::clone(&e.deps), e.app.clone());
+        let mut handle = start_codex_remote_input(
+            Arc::clone(&e.request),
+            Arc::clone(&e.deps),
+            e.app.clone(),
+            Box::new(|| {}),
+        );
         while relay.find("GET", "/v1/cc/decision/").is_empty() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -1583,6 +1626,7 @@ mod tests {
             Arc::clone(&e2.request),
             Arc::clone(&e2.deps),
             e2.app.clone(),
+            Box::new(|| {}),
         );
         let retire = early.retire().unwrap();
         assert_eq!(
@@ -1601,8 +1645,12 @@ mod tests {
         .await;
         let long = "L".repeat(300);
         let mut e = env(&relay, codex_record(), json!([question(&long)])).await;
-        let handle =
-            start_codex_remote_input(Arc::clone(&e.request), Arc::clone(&e.deps), e.app.clone());
+        let handle = start_codex_remote_input(
+            Arc::clone(&e.request),
+            Arc::clone(&e.deps),
+            e.app.clone(),
+            Box::new(|| {}),
+        );
         let _ = e.fake.sent().await;
         assert_eq!(
             handle.completion.await.unwrap(),
