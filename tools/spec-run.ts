@@ -37,6 +37,7 @@ const num = (flag: string, fallback: number) => {
 const stress = own.includes("--stress") ? num("--stress", 3) : 0;
 const jobs = num("-j", 4);
 const record = own.includes("--record");
+if (record && (process.env.NOMO_ENGINE ?? "ts") !== "ts") throw new Error("spec-run: --record keeps the ts timings (rust skips cases until their entries land); record under NOMO_ENGINE=ts");
 // Positional arguments narrow the run to files under those paths (e.g. spec/behaviour/hk).
 const only = own.filter((a, i) => !a.startsWith("-") && !["-j", "--stress"].includes(own[i - 1] ?? "")).map((a) => relative(REPO, resolve(a)));
 
@@ -69,7 +70,7 @@ console.log(stress
   ? `spec-run: ${stress} full copies of ${files.length} files at once (stress)`
   : `spec-run: ${files.length} files in ${groups.length} groups (≈${groups.map((g) => Math.round(g.reduce((s, f) => s + weight(f), 0))).join(" / ")} s by spec-durations.json)`);
 
-interface Outcome { i: number; code: number | null; s: number; log: string; junit: string; tests: number; failures: number; failed: string[] }
+interface Outcome { i: number; code: number | null; s: number; log: string; junit: string; tests: number; failures: number; skipped: number; failed: string[] }
 
 function runGroup(list: string[], i: number): Promise<Outcome> {
   const log = join(dir, `group-${i + 1}.log`);
@@ -86,7 +87,7 @@ function runGroup(list: string[], i: number): Promise<Outcome> {
       const top = /<testsuites\b[^>]*>/.exec(xml)?.[0] ?? "";
       const attr = (name: string) => Number(new RegExp(`\\b${name}="(\\d+)"`).exec(top)?.[1] ?? 0);
       const failed = [...xml.matchAll(/<testcase\s+name="([^"]*)"[^>]*>\s*<failure/g)].map((m) => m[1]!);
-      resolve({ i, code, s: (performance.now() - t0) / 1000, log, junit, tests: attr("tests"), failures: attr("failures"), failed });
+      resolve({ i, code, s: (performance.now() - t0) / 1000, log, junit, tests: attr("tests"), failures: attr("failures"), skipped: attr("skipped"), failed });
     });
   });
 }
@@ -98,10 +99,10 @@ let bad = false;
 for (const o of outcomes) {
   const ok = o.code === 0 && o.failures === 0;
   bad ||= !ok;
-  console.log(`  ${stress ? "copy" : "group"} ${o.i + 1}: ${groups[o.i]!.length} files, ${o.tests} tests, ${o.failures} failed, exit ${o.code}, ${o.s.toFixed(1)} s${ok ? "" : `  → ${o.log}`}`);
+  console.log(`  ${stress ? "copy" : "group"} ${o.i + 1}: ${groups[o.i]!.length} files, ${o.tests} tests, ${o.skipped} skipped, ${o.failures} failed, exit ${o.code}, ${o.s.toFixed(1)} s${ok ? "" : `  → ${o.log}`}`);
   for (const name of o.failed) console.log(`      (fail) ${name.replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")}`);
 }
-console.log(`spec-run: ${bad ? "FAILED" : "passed"} in ${wall.toFixed(1)} s wall`);
+console.log(`spec-run: ${bad ? "FAILED" : "passed"} in ${wall.toFixed(1)} s wall (NOMO_ENGINE=${process.env.NOMO_ENGINE ?? "ts"})`);
 
 if (record && !stress && !bad) {
   // Per-file time = the sum of its cases' times in the group's junit report.
