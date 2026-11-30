@@ -548,7 +548,11 @@ impl Actor {
                 }
             };
             if self.rescan {
+                // NOMO_TEST_COURIER_GATES `plan` (test seam): a doorbell scan waits here, BEFORE its listing
+                // (this scan is one synchronous step), without blocking the helper's thread.
+                let gate = self.gate_async("plan").await;
                 self.scan();
+                drop(gate);
             }
             if self.in_flight.is_empty() && !self.rescan {
                 for drain in self.drains.drain(..) {
@@ -814,7 +818,6 @@ impl Actor {
                 })
             })
             .collect();
-        let gate = self.gate("plan");
         let plan = plan_outbox(&PlanInput {
             entries: &plannable,
             in_flight: &flights,
@@ -844,8 +847,12 @@ impl Actor {
                 self.start_send(entry, config);
             }
         }
-        drop(gate);
         self.emit_stats(now, false);
+    }
+
+    /// [`Self::gate`] without blocking the thread (the doorbell scan's `plan` point).
+    async fn gate_async(&self, point: &str) -> Option<GateMarker> {
+        gate_wait_async(self.env.seams.courier_gates.as_deref(), point).await
     }
 
     /// `NOMO_TEST_COURIER_GATES` (test seam): pause here while `<dir>/<point>` exists. The returned guard
@@ -1220,9 +1227,27 @@ impl Actor {
     }
 }
 
+/// `NOMO_TEST_COURIER_GATES` (test seam), awaited: while `<dir>/<point>` exists, wait (at most 10 s) with
+/// `<dir>/<point>.waiting` on disk; the returned marker removes it when dropped. Also the helper loop's
+/// `sweep` point (`helper/run.rs`).
+pub async fn gate_wait_async(dir: Option<&std::path::Path>, point: &str) -> Option<GateMarker> {
+    let dir = dir?;
+    let gate = dir.join(point);
+    if !gate.exists() {
+        return None;
+    }
+    let marker = dir.join(format!("{point}.waiting"));
+    fs::write(&marker, "").ok()?;
+    let until = tokio::time::Instant::now() + Duration::from_secs(10);
+    while gate.exists() && tokio::time::Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    Some(GateMarker(marker))
+}
+
 /// A courier gate's `.waiting` marker, removed when the guarded step is over (test seam).
 #[derive(Debug)]
-struct GateMarker(std::path::PathBuf);
+pub struct GateMarker(std::path::PathBuf);
 
 impl Drop for GateMarker {
     fn drop(&mut self) {

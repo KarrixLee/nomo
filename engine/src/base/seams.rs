@@ -63,9 +63,10 @@ pub struct Seams {
     /// exists (at most 10 s).
     pub write_gate: Option<std::path::PathBuf>,
     /// `NOMO_TEST_COURIER_GATES=<dir>`: the courier pauses at two points while a file names them, so a case
-    /// can force an interleaving of two couriers: `<dir>/plan` between listing the outbox and planning,
-    /// `<dir>/lock` before a session-lock attempt. While paused it writes `<dir>/<point>.waiting`, and
-    /// removes it once the step has run (at most 10 s per pause).
+    /// can force an interleaving: `<dir>/plan` at a scan before it plans (Rust: a doorbell scan, before its
+    /// listing), `<dir>/lock` before a session-lock attempt, `<dir>/sweep` in the helper loop right before
+    /// the sweep. While paused it writes `<dir>/<point>.waiting`, removed once the step has run (at most 10 s
+    /// per pause).
     pub courier_gates: Option<std::path::PathBuf>,
     /// `NOMO_TEST_UID`: the uid the outbox's state-dir owner check compares against.
     pub test_uid: Option<u32>,

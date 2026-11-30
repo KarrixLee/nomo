@@ -372,8 +372,14 @@ impl Lane {
                 // so a just-surfaced provisional counts in `remaining` this same cycle.
                 discover::reconcile_provisionals(&mut cx).await;
                 discover::discover_live_sessions(&mut cx).await;
-                // 8.
+                // 8. (NOMO_TEST_COURIER_GATES `sweep`, a test seam: wait here while `<dir>/sweep` exists.)
+                let gate = crate::outbox::courier::gate_wait_async(
+                    env.seams.courier_gates.as_deref(),
+                    "sweep",
+                )
+                .await;
                 let result = sweep::sweep_paired(&mut cx).await;
+                drop(gate);
                 // 9. Commands piggybacked on THIS cycle's responses, off the POST path.
                 commands::drain(&mut cx).await;
                 result

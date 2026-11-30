@@ -13556,7 +13556,7 @@ var activeCourier;
 function courierOwns(sessionId) {
   return activeCourier?.owns(sessionId) ?? false;
 }
-async function greetStandsDown(sessionId) {
+async function courierOwnsNow(sessionId) {
   return courierOwns(sessionId) || (await sessionFrameFiles(sessionId)).length > 0;
 }
 var COURIER_STOP_CAP_MS = 1000;
@@ -13584,7 +13584,7 @@ async function correctPendingDone(config, path, sessionId, record, now, deps = {
   try {
     if (!shouldPendingDoneCheck(record))
       return "uncorrected";
-    if ((deps.courierOwns ?? courierOwns)(sessionId))
+    if (deps.courierOwns ? deps.courierOwns(sessionId) : await courierOwnsNow(sessionId))
       return "pending";
     const age = now - record.ts;
     if (age >= 0 && age < PENDING_DONE_GRACE_MS)
@@ -14208,7 +14208,7 @@ async function sweep(config, deps = {}) {
             delivered = true;
           resent = pendingUpdate === "corrected" || pendingUpdate === "pending";
         }
-        const greet = (pairingIsNew || lanHintPublisher.due(lanConfig)) && !await greetStandsDown(sessionId);
+        const greet = (pairingIsNew || lanHintPublisher.due(lanConfig)) && !await courierOwnsNow(sessionId);
         const beatKind = heartbeatKind(record, now, heartbeatAt.get(sessionId), waitingBeatAt, netOwned || resent, greet);
         const slow = beatKind === "stale";
         if (beatKind !== "none" && !(slow && !resendAllowed(now))) {
@@ -14612,9 +14612,11 @@ async function run() {
         await reconcileProvisionalsSweep(config);
         await discoverLiveSessions(config);
       }
+      const sweepGateDone = await courierGate("sweep");
       const result = await sweep(config, {
         threadWaitState: (threadId) => bridges.threadWaitState(threadId)
       });
+      sweepGateDone();
       if (config)
         await enqueueDrainCommands(config);
       const goneFor = result.revoked && config ? config.pairingId : presenceGoneFor;
@@ -14759,6 +14761,7 @@ export {
   correctResolvedPlanPicker,
   correlateCodexTuiPid,
   courierOwns,
+  courierOwnsNow,
   createBridgeSupervisor,
   decisionHoldIsLive,
   devinTurnRejected,
@@ -14769,7 +14772,6 @@ export {
   enqueueDrainCommands,
   extractCommands,
   goneStrikeShouldTeardown,
-  greetStandsDown,
   hasInterruptMarker,
   heartbeatKind,
   isClaudeIdleReapEligible,

@@ -37,7 +37,8 @@
 //                                    creates <file>, then waits while it exists (at most 10 s) — so a case
 //                                    can stop the helper in that window (default: no pause)
 //   NOMO_TEST_COURIER_GATES=<dir>    the courier pauses while <dir>/plan exists (between listing the outbox and
-//                                    planning) and while <dir>/lock exists (before a session-lock attempt),
+//                                    planning), while <dir>/lock exists (before a session-lock attempt) and
+//                                    while <dir>/sweep exists (in the helper loop, right before the sweep),
 //                                    writing <dir>/<point>.waiting while paused and removing it once that step
 //                                    has run (at most 10 s per pause) — so a case can force two couriers'
 //                                    interleaving (default: no pause)
@@ -124,7 +125,7 @@ export async function writeGate(file: string | undefined = process.env.NOMO_TEST
 /** NOMO_TEST_COURIER_GATES: pause at `point` while `<dir>/<point>` exists (at most 10 s), with
  *  `<dir>/<point>.waiting` on disk meanwhile. Returns the callback that removes the marker once the guarded
  *  step has run. A no-op when unset or when the gate file is absent. */
-export async function courierGate(point: "plan" | "lock", dir: string | undefined = process.env.NOMO_TEST_COURIER_GATES): Promise<() => void> {
+export async function courierGate(point: "plan" | "lock" | "sweep", dir: string | undefined = process.env.NOMO_TEST_COURIER_GATES): Promise<() => void> {
   const none = (): void => {};
   if (!dir || !existsSync(`${dir}/${point}`)) return none;
   const marker = `${dir}/${point}.waiting`;

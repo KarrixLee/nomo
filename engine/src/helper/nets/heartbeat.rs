@@ -166,22 +166,6 @@ pub fn waiting_interval_ms(time_scale: f64) -> f64 {
     scaled(WAITING_HEARTBEAT_AFTER_MS, time_scale)
 }
 
-/// D38 (architect-approved, owner reviews): does the one-time greet beat stand down for this session? Yes
-/// while the courier still OWNS it, precisely:
-/// - the courier's last scan (run right before this sweep) left a plain frame of it waiting to start, or
-///   has one on its way, or another live courier held its lock ([`crate::outbox::courier::Courier::owns`]);
-/// - or `outbox/` holds a frame file (plain or held) of it right now
-///   ([`crate::outbox::route::session_frame_files`]): a hook may have queued one after that scan, while
-///   this very sweep was running.
-///
-/// The greet re-sends the record's blob under a NEWER `ts`, so a greet that beats the courier's frame makes
-/// the relay drop the hook's own frame as stale. Standing down only delays it: the greet is claimed on
-/// delivery, so the next sweep after the frame is delivered sends it. Only asked when a greet is due.
-pub fn greet_stands_down(cx: &Cycle<'_>, id: &SessionId) -> bool {
-    cx.courier.owns(id)
-        || !crate::outbox::route::session_frame_files(&cx.env.paths, id.as_str()).is_empty()
-}
-
 /// What [`beat`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Beat {

@@ -1,6 +1,6 @@
 // TR: Outbox and courier — ledger wave-2 fills (checklist TR-12/13, TR-24, TR-35, TR-51, TR-154, TR-155, WDB-63).
 import { expect } from "bun:test";
-import { existsSync, readdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { PLUGIN_VERSION, spec, TEST_PAIRING, type Sandbox } from "../../harness";
 
@@ -204,4 +204,31 @@ spec("BS-TR-400", "the one-time greet beat stands down while the courier still o
   const dropped = (reply: unknown) => (typeof reply === "object" && reply !== null && "dropped" in reply ? reply.dropped : null);
   await Promise.all(postsFor(sb, "s1").map((r) => sb.relay.answered(r)));
   expect(postsFor(sb, "s1").map((r) => [r.status, dropped(r.reply)])).toEqual([[200, null], [200, null]]);
+});
+
+spec("BS-TR-403", "the undelivered-done net stands down while the hook's own done frame is in the outbox, even before the courier has seen it (D40)", { timeoutMs: 60_000 }, async (sb) => {
+  // NOMO_TEST_COURIER_GATES: `sweep` pauses the helper loop right before the sweep, `plan` pauses a courier
+  // scan before it plans (each writes `<point>.waiting`, removed once the step has run).
+  const gates = sb.path("~/gates");
+  mkdirSync(gates);
+  const gate = (p: string) => `${gates}/${p}`;
+  const waiting = (p: string) => sb.file(gate(`${p}.waiting`)).exists;
+  // A done the relay never got (donePending), long past the 4 s grace.
+  const blob = await sb.phone.seal({ status: "done", label: "s1" });
+  sb.record("s1", { op: "done", lastEvent: "done", sentDone: true, donePending: true, blob, ts: Date.now() - 30_000 });
+  sb.write(gate("sweep"), "");
+  await sb.helper.start({ env: { ...quiet, NOMO_POLL_MS: "60000", NOMO_TEST_COURIER_GATES: gates } });
+  await sb.waitFor(() => waiting("sweep"), { what: "the first sweep, paused" });
+  // The hook's done frame lands after the courier's pre-sweep scan; the courier has not planned it yet.
+  sb.write(gate("plan"), "");
+  await writeFrame(sb, { sessionId: "s1", op: "done", blob });
+  await sb.waitFor(() => waiting("plan"), { what: "the courier's scan of the new frame, paused" });
+  rmSync(gate("sweep"));
+  await sb.waitFor(() => !waiting("sweep"), { what: "the sweep to finish" });
+  rmSync(gate("plan"));
+  await sb.waitFor(() => sb.ls("outbox").length === 0, { what: "the courier to deliver the frame" });
+
+  expect(postsFor(sb, "s1").filter((r) => r.headers["x-cc-role"] === "watchdog")).toEqual([]); // no re-sent done
+  const frames = hookPosts(sb).filter((r) => r.json?.sessionId === "s1");
+  expect(frames.map((r) => [r.json.op, r.status, (r.reply as { dropped?: string } | undefined)?.dropped ?? null])).toEqual([["done", 200, null]]);
 });
