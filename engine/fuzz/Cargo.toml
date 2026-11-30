@@ -109,3 +109,17 @@ path = "fuzz_targets/agent_transcripts.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "codex_ws_frames"
+path = "fuzz_targets/codex_ws_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "codex_jsonrpc"
+path = "fuzz_targets/codex_jsonrpc.rs"
+test = false
+doc = false
+bench = false
