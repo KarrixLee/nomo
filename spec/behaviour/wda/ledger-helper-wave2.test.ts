@@ -172,6 +172,10 @@ spec("BS-WDA-68", "under an expired free-mode mark a 409 answer leaves the LAN f
   const answers = () => sb.phone.lan("ping", {}, { port }).then((r) => r.status === 200, () => false);
   sb.record("s1", { pid: await sb.deadPid() });
   await sb.relay.waitFor("POST /v1/cc/event", { count: 3 }); // three 409s
+  // Barrier: a row written now is posted only by a LATER sweep, so the cycle that handled the third 409
+  // (and its LAN re-key) has finished. Without it a 400 could come from a listener with no key yet.
+  sb.record("probe", { pid: await sb.deadPid() });
+  await sb.waitFor(() => sb.relay.find("POST /v1/cc/event").some((r) => r.json?.sessionId === "probe"), { what: "a later sweep (the probe row posted)" });
   expect(await answers()).toBe(false);
   expect(sb.file("free-mode").exists).toBe(true);
   for (const r of sb.relay.find("POST /v1/cc/event")) expect(r.json).not.toHaveProperty("lanHint");
