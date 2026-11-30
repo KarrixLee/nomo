@@ -185,6 +185,7 @@ socket path must stay under 104 bytes, and Codex's control socket lives under `$
 | `sb.parentPid` | the hook's parent without `parentArgv`: the sandbox's `spec-sandbox` process, alive until close (the pid a Claude record stores) |
 | `sb.helper.sweepOnce(opts)` | `cc-watchdog --sweep-once`: one iteration, outbox drained, exit |
 | `sb.helper.start(opts)` / `sb.helper.stop()` | a long-running helper (resolves once it holds `watchdog.pid`) / SIGTERM it. `proc.kill("SIGSTOP")` pauses it: it still holds the pidfile but sends nothing, so whatever reaches the relay meanwhile came from a hook (BS-NEW-15) |
+| `sb.helper.startPastFirstSweep(opts)` | `start`, then wait until its FIRST SWEEP is over (a dead-pid probe row plus a queued phone command; the command is drained only after the sweep). Use it before writing a row the first sweep must not see. `watchdog.pid`, `lan.json` and a LAN ping all come BEFORE the first sweep |
 | `await sb.tty(argv, { cwd, parents })` | a live process with a real controlling terminal (script(1)'s pty), `ps` command line `argv`, cwd `cwd`, under `parents` (outermost first; `script` sits between them and the process): `{pid, tty, kill()}` |
 | `sb.livePid()`, `sb.liveProcess(argv?, { parents, cwd })`, `await sb.deadPid()` | pids for records: alive for the whole case / alive until you `kill()`, and with `argv` its `ps` command line is exactly that (a stand-in `codex` TUI, `cc-watchdog`, `ChatGPT.app`), under `parents` / exited and reaped |
 | `await sb.pty(argv, steps, { env, cols, rows, waitS })` | `argv` on a real terminal driven by expect(1): each `[want, keys]` step waits for `want` then sends `keys` (`@sleep ms`, `@kill SIG`, `@cols n`, `@stty`). `{exitCode, out, run}`. Needs `/usr/bin/expect` (a Linux runner must install it); keep `want` short and ASCII (macOS expect 5.45 can SIGBUS on long multibyte patterns) |
@@ -312,6 +313,9 @@ Two kinds of wait, never mixed up:
   `await sb.relay.answered(req)`; `req.answeredAt` is set once it is final. Reading the answer right after a
   sender that waited for it has exited (a hook, `sweepOnce`) is fine; after a wait on a running helper, a
   courier or the OpenCode driver, it is not.
+- **The helper's first sweep** is over only when `sb.helper.startPastFirstSweep(opts)` returns. A row written
+  after `sb.helper.start` / `lan.json` / `sb.lanReady()` can still be seen by the first sweep (the Rust
+  engine's first sweep lands ~20 ms after the bind).
 - **Something must NOT happen** ("no second POST", "the card stays"): a fixed `Bun.sleep` window after a
   barrier, with a comment saying what would land in it. Never shorten one to save time; a shorter window
   proves less. The only way to make it quicker is a scale seam both engines honour (`NOMO_HOLD_POLL_MS`,

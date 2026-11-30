@@ -217,7 +217,8 @@ spec("BS-AD-65", "a Claude or OpenCode record whose pid is dead or unusable focu
   // A sweep would retire a dead-pid record before its command drains, so the commands come over the LAN
   // between two sweeps (the first at start-up, the next an hour away).
   sb.record("keep"); // a live row, so the helper does not idle out
-  await sb.helper.start({ env: { NOMO_NO_SERVICES: "bridge,activity,presence", NOMO_POLL_MS: "3600000" } });
+  // The rows below must be written after the first sweep (lan.json and the LAN key both come before it).
+  await sb.helper.startPastFirstSweep({ env: { NOMO_NO_SERVICES: "bridge,activity,presence", NOMO_POLL_MS: "3600000" } });
   await sb.lanReady();
   const lanFocus = async (sessionId: string) => {
     const { nonce, reply } = await sb.phone.lan("command", { blob: await sb.phone.command({ kind: "focus-terminal", sessionId }) });
