@@ -39,6 +39,7 @@ spec("BS-NEW-13", "NOMO_NO_SERVICES starts the helper without them; an argument 
   // No switch, and `test` on the command line (which once meant "test mode"): every service runs.
   await sb.helper.start({ args: ["test"], env: fast });
   await sb.waitFor(() => sb.file("lan.json").exists, { what: "the LAN listener to bind and write lan.json" });
+  await sb.lanReady(); // lan.json is written at bind; the key arrives on the first sweep
   expect((await sb.phone.lan("ping")).reply?.payload).toEqual({ ok: true });
   await sb.relay.waitFor("POST /v1/cc/presence");
   await sb.relay.waitFor("POST /v1/cc/full");

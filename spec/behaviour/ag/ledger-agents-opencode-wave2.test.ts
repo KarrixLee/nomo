@@ -47,6 +47,8 @@ spec("BS-AG-368", "the 2.x idle guard pays for the full helper check on a live O
   // No events: the only thing that can run a check is the idle guard's tick.
   await Promise.all([...Object.values(falls), same].map((dir) =>
     sb.opencode({ mode: "v2", steps: [{ sleep: 22_000 * scale }] }, { env: env(dir) })));
+  // A check's spawn is detached: its stand-in runtime can log after the plugin's process has exited.
+  await sb.waitFor(() => Object.values(falls).every((dir) => read(spawns).split("\n").some((l) => l.startsWith(`${dir} `))), { what: "each paid check's detached helper spawn to land" });
 
   const lines = read(spawns).trim().split("\n");
   for (const [name, dir] of Object.entries(falls)) {

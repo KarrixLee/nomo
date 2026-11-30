@@ -106,7 +106,7 @@ spec("BS-HD-148", "a LAN answer stored while a worker GET is in flight beats tha
   release();
 
   expect(await app.waitFor("the LAN answer", (m) => m.id === 7 && "result" in m)).toEqual({ id: 7, result: { answers: { q1: { answers: ["Fast"] } } } });
-  const [get] = getsOf(sb, post.json.requestId);
+  const get = await sb.relay.answered(getsOf(sb, post.json.requestId)[0]!);
   expect(get!.reply).toEqual({ status: "expired" });
   await holdGone(sb);
   expect(getsOf(sb, post.json.requestId)).toHaveLength(1);
