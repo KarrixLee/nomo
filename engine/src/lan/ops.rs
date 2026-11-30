@@ -302,6 +302,37 @@ pub async fn dispatch(
     }
 }
 
+/// The payload half of [`dispatch`] with no side effects: whether this op's payload parser accepts it
+/// (the `lan_request` / `lan_ops` fuzz targets drive every parser through it).
+///
+/// # Errors
+///
+/// The [`Reject`] [`dispatch`] would answer.
+pub fn check_payload(op: LanOp, payload: &serde_json::value::RawValue) -> Result<(), Reject> {
+    match op {
+        LanOp::Ping | LanOp::Unknown => Ok(()),
+        LanOp::Command => parse_command(payload)
+            .map(drop)
+            .ok_or(Reject::CommandPayload),
+        LanOp::Answer => parse_answer(payload).map(drop).map_err(|e| match e {
+            AnswerError::RequestId => Reject::AnswerRequestId,
+            AnswerError::Blob => Reject::AnswerBlob,
+        }),
+        LanOp::AnswerPoll => parse_request_id(payload)
+            .map(drop)
+            .ok_or(Reject::AnswerPollRequestId),
+        LanOp::Frames => parse_frames_request(payload)
+            .map(drop)
+            .ok_or(Reject::FramesPayload),
+        LanOp::State => parse_frames_request(payload)
+            .map(drop)
+            .ok_or(Reject::StatePayload),
+        LanOp::Read => parse_read_request(payload)
+            .map(drop)
+            .ok_or(Reject::ReadPayload),
+    }
+}
+
 fn lid_of(ctx: &OpsContext) -> String {
     ctx.address
         .borrow()

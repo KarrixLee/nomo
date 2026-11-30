@@ -553,6 +553,37 @@ struct Wrapped<'a> {
     p: &'a str,
 }
 
+/// The outer body (TR-69): a JSON object with a non-empty string `p` (`json` when it is not JSON at all,
+/// `shape` otherwise). Pure; also what the `lan_request` fuzz target drives.
+///
+/// # Errors
+///
+/// [`Reject::Json`] or [`Reject::Shape`].
+pub fn read_outer(raw: &str) -> Result<String, Reject> {
+    let mut scratch = None;
+    let Some(outer) = from_object_text::<Outer<'_>>(raw, &mut scratch) else {
+        let mut probe = None;
+        return Err(
+            if from_json_text::<serde::de::IgnoredAny>(raw, &mut probe).is_some() {
+                Reject::Shape
+            } else {
+                Reject::Json
+            },
+        );
+    };
+    outer.p.non_empty().map(str::to_owned).ok_or(Reject::Shape)
+}
+
+/// Open `p` under `K_lan`: the plaintext, decoded as `TextDecoder` does. Pure.
+///
+/// # Errors
+///
+/// [`Reject::Decrypt`] for anything the GCM tag refuses.
+pub fn open_inner(key: &SymmetricKey, p: &str) -> Result<String, Reject> {
+    let plain = blob::open(key, p).map_err(|_| Reject::Decrypt)?;
+    Ok(String::from_utf8_lossy(&plain).into_owned())
+}
+
 /// The request path: the `{"p":…}` response body and the op name, or the reject reason (`None` for an
 /// unexpected failure, answered like every other rejection and not traced, as TypeScript's catch-all).
 async fn serve(
@@ -588,22 +619,9 @@ async fn serve(
     };
     let raw = String::from_utf8_lossy(&bytes);
 
-    let mut scratch = None;
-    let Some(outer) = from_object_text::<Outer<'_>>(&raw, &mut scratch) else {
-        let mut probe = None;
-        return Err(Some(
-            if from_json_text::<serde::de::IgnoredAny>(&raw, &mut probe).is_some() {
-                Reject::Shape
-            } else {
-                Reject::Json
-            },
-        ));
-    };
-    let p = outer.p.non_empty().ok_or(Some(Reject::Shape))?;
-
+    let p = read_outer(&raw).map_err(Some)?;
     let epoch = ctx.epoch.borrow().clone().ok_or(Some(Reject::Unpaired))?;
-    let plain = blob::open(&epoch.key, p).map_err(|_| Some(Reject::Decrypt))?;
-    let plain = String::from_utf8_lossy(&plain);
+    let plain = open_inner(&epoch.key, &p).map_err(Some)?;
     let mut scratch = None;
     let envelope = parse_envelope(&plain, &mut scratch).map_err(|e| {
         Some(match e {

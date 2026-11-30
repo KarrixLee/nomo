@@ -240,7 +240,7 @@ fn a_mac_authored_state_without_a_key_is_absent() {
         attention_kind: None,
     };
     assert!(!store.commit_state("s1", plain.clone(), NOW));
-    assert!(store.states(0, UnixMillis(NOW)).sessions.is_empty());
+    assert_eq!(store.states(0, UnixMillis(NOW)).sessions.len(), 0);
     store.set_pairing(Some(pairing(7)));
     assert!(store.commit_state("s1", plain.clone(), NOW));
     assert!(
@@ -326,7 +326,7 @@ fn rapid_updates_coalesce_into_one_frame_and_since_filters() {
         2,
         "seq ascending, one per session"
     );
-    assert!(rig.frames(newer.seq).frames.is_empty());
+    assert_eq!(rig.frames(newer.seq).frames.len(), 0);
     assert_eq!(
         rig.frames(newer.seq + 100).frames.len(),
         2,
@@ -381,17 +381,10 @@ fn a_dead_pid_is_terminal_and_a_persistent_dead_record_stays_retired() {
         1,
         "kept as a hidden tombstone while the file exists"
     );
-    assert!(
-        rig.store
-            .since(0, UnixMillis(NOW + 80_000))
-            .frames
-            .is_empty()
-    );
-    assert!(
-        rig.store
-            .states(0, UnixMillis(NOW + 80_000))
-            .sessions
-            .is_empty()
+    assert_eq!(rig.store.since(0, UnixMillis(NOW + 80_000)).frames.len(), 0);
+    assert_eq!(
+        rig.store.states(0, UnixMillis(NOW + 80_000)).sessions.len(),
+        0
     );
 }
 
@@ -406,8 +399,8 @@ fn records_the_feed_cannot_render_are_skipped() {
     );
     std::fs::write(rig.path().join("corrupt.json"), "{nope").unwrap();
     rig.pass(NOW);
-    assert!(rig.frames(0).frames.is_empty());
-    assert!(rig.states(0).sessions.is_empty());
+    assert_eq!(rig.frames(0).frames.len(), 0);
+    assert_eq!(rig.states(0).sessions.len(), 0);
 }
 
 #[test]
@@ -424,7 +417,7 @@ fn a_pairing_rotation_voids_every_cached_frame() {
         rig.store.set_pairing(Some(pairing(8))),
         "same id, new key: a rotation"
     );
-    assert!(rig.frames(0).frames.is_empty());
+    assert_eq!(rig.frames(0).frames.len(), 0);
     rig.pass(NOW);
     assert_eq!(
         rig.frames(0).frames[0].seq,
@@ -904,7 +897,7 @@ fn a_planted_symlink_record_is_never_followed() {
     )
     .unwrap();
     rig.pass(NOW);
-    assert!(rig.frames(0).frames.is_empty());
+    assert_eq!(rig.frames(0).frames.len(), 0);
 }
 
 // --- the actor ---------------------------------------------------------------------------------------
@@ -939,7 +932,7 @@ async fn a_long_poll_resolves_on_the_next_change_and_answers_empty_on_timeout() 
     let mut store = FrameStore::spawn(options(dir.path(), &world, false));
     resync(&mut store);
     let client = store.client();
-    assert!(client.frames(0, 50).await.frames.is_empty());
+    assert_eq!(client.frames(0, 50).await.frames.len(), 0);
     let waiting = tokio::spawn({
         let client = client.clone();
         async move { client.frames(0, 5_000).await }
@@ -952,7 +945,7 @@ async fn a_long_poll_resolves_on_the_next_change_and_answers_empty_on_timeout() 
     assert_eq!(slice.frames.len(), 1);
     assert!(started.elapsed() < Duration::from_millis(1_000));
     // waitMs 0 never holds, and a cursor that is behind answers at once.
-    assert!(client.frames(slice.seq, 0).await.frames.is_empty());
+    assert_eq!(client.frames(slice.seq, 0).await.frames.len(), 0);
     assert_eq!(client.frames(0, 5_000).await.frames.len(), 1);
     store.stop();
 }
@@ -985,9 +978,9 @@ async fn the_waiter_list_is_capped_and_stop_releases_held_polls() {
     store.stop();
     store.stop(); // idempotent
     for h in held {
-        assert!(h.await.unwrap().frames.is_empty());
+        assert_eq!(h.await.unwrap().frames.len(), 0);
     }
-    assert!(state_poll.await.unwrap().sessions.is_empty());
+    assert_eq!(state_poll.await.unwrap().sessions.len(), 0);
     assert!(started.elapsed() < Duration::from_millis(2_000));
 }
 
@@ -1048,7 +1041,7 @@ async fn a_store_with_no_session_dir_is_inert() {
     let mut store = FrameStore::spawn(opts);
     resync(&mut store);
     let client = store.client();
-    assert!(client.frames(0, 20).await.frames.is_empty());
+    assert_eq!(client.frames(0, 20).await.frames.len(), 0);
     assert_eq!(client.read_full("s1".into(), ReadWhat::Plan).await, None);
     store.stop();
 }

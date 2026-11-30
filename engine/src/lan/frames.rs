@@ -808,6 +808,21 @@ impl Store {
             seen.insert(id);
         }
 
+        let (gone, vanished) = self.retire_unseen(&seen, at);
+        changed |= gone;
+        state_changed |= vanished;
+        self.settle_latch(fresh_pid, consulted, answered);
+        self.proc_start_cache
+            .retain(|pid, _| live_pids.contains(pid));
+        self.cc_seen_pids.retain(|pid| live_pids.contains(pid));
+        (changed, state_changed)
+    }
+
+    /// Sessions whose record is gone: one terminal frame / state each, then, past the grace, out of the
+    /// served maps. Returns (v1 changed, v2 changed).
+    fn retire_unseen(&mut self, seen: &HashSet<String>, at: i64) -> (bool, bool) {
+        let mut changed = false;
+        let mut state_changed = false;
         let gone: Vec<(String, FrameContent)> = self
             .entries
             .iter()
@@ -841,7 +856,12 @@ impl Store {
         self.state_entries
             .retain(|id, e| e.retired_at.is_none_or(|r| at - r <= grace) || seen.contains(id));
 
-        // The capability latch and its re-arm.
+        (changed, state_changed)
+    }
+
+    /// The capability latch and its re-arm: a pass that consulted CC and got no usable status anywhere
+    /// counts against the streak; one that got one, or saw a pid never probed before, clears it.
+    fn settle_latch(&mut self, fresh_pid: bool, consulted: bool, answered: bool) {
         if fresh_pid {
             self.cc_miss_streak = 0;
             self.cc_latched_off = false;
@@ -851,10 +871,6 @@ impl Store {
                 self.cc_latched_off = true;
             }
         }
-        self.proc_start_cache
-            .retain(|pid, _| live_pids.contains(pid));
-        self.cc_seen_pids.retain(|pid| live_pids.contains(pid));
-        (changed, state_changed)
     }
 
     /// `since`: everything stamped after `since_seq`, newest state per session, seq ascending. A cursor
@@ -1047,52 +1063,24 @@ pub fn gather(plan: &PassPlan) -> PassInput {
         } else {
             None
         };
-        let (mut cc, mut cc_proc_started_at, mut consulted, mut answered) =
-            (None, None, false, false);
-        if let (true, Some(dir)) = (ask_cc && !plan.cc_latched, plan.cc_sessions_dir.as_deref()) {
-            consulted = true;
-            cc = record_pid.and_then(|pid| read_cc_file(dir, pid));
-            answered = cc
-                .as_ref()
-                .is_some_and(|c| matches!(c.status.as_deref(), Some("busy" | "idle")));
-            cc_proc_started_at = record_pid.and_then(|pid| {
-                if let Some(cached) = plan.proc_cache.get(&pid) {
-                    return *cached;
-                }
-                if let Some((_, taken)) = new_probes.iter().find(|(p, _)| *p == pid) {
-                    return *taken;
-                }
-                let start = (probes.proc_started_at)(Pid(pid));
-                new_probes.push((pid, start));
-                start
-            });
-        }
-        // A daemon-fronted Codex row's record pid can be an immortal app-server; once the helper has
-        // correlated the real TUI, that `tuiPid` is the only process whose death says the session ended.
-        let state_pid = if record.agent_literal() == Some("codex") && record.tui_pid().is_some() {
-            record.tui_pid()
+        let consulted = ask_cc && !plan.cc_latched && plan.cc_sessions_dir.is_some();
+        let (cc, cc_proc_started_at) = if consulted {
+            consult_cc(plan, record_pid, &mut new_probes)
         } else {
-            record.pid_number()
+            (None, None)
         };
-        let pid_alive = probe(state_pid, &mut alive);
-        let hold_pid_alive = marker.as_ref().is_some_and(|m| probe(m.pid.0, &mut alive));
-        #[expect(clippy::cast_precision_loss, reason = "epoch ms are exact in a double")]
-        let input = SessionStateInput {
-            session_id: id,
-            record: Some(&record),
-            pairing_id: pairing,
-            hold: marker.as_ref(),
-            pid_alive,
-            hold_pid_alive,
-            cc: cc.as_ref(),
-            cc_proc_started_at: cc_proc_started_at.map(|ms| ms as f64),
-            correctives: Correctives::default(),
-            now: at,
-        };
-        let v2 = compute_session_state(&input)
-            .ok()
-            .flatten()
-            .map(|s| ComputedState::of(&s));
+        let answered = cc
+            .as_ref()
+            .is_some_and(|c| matches!(c.status.as_deref(), Some("busy" | "idle")));
+        let v2 = compute_v2(
+            id,
+            &record,
+            pairing,
+            marker.as_ref(),
+            (cc.as_ref(), cc_proc_started_at),
+            at,
+            &mut alive,
+        );
         files.push(FileFacts::Record(Box::new(RecordFacts {
             id: id.to_owned(),
             v1_live,
@@ -1109,6 +1097,70 @@ pub fn gather(plan: &PassPlan) -> PassInput {
         files,
         new_probes,
     }
+}
+
+/// The v2 display state of one record (`computeSessionState`), owned.
+fn compute_v2(
+    id: &str,
+    record: &Record,
+    pairing: Option<&str>,
+    marker: Option<&HoldMarker<'_>>,
+    (cc, cc_proc_started_at): (Option<&CcSessionFile>, Option<i64>),
+    at: UnixMillis,
+    alive: &mut impl FnMut(Pid) -> bool,
+) -> Option<ComputedState> {
+    // A daemon-fronted Codex row's record pid can be an immortal app-server; once the helper has
+    // correlated the real TUI, that `tuiPid` is the only process whose death says the session ended.
+    let state_pid = if record.agent_literal() == Some("codex") && record.tui_pid().is_some() {
+        record.tui_pid()
+    } else {
+        record.pid_number()
+    };
+    let pid_alive = probe(state_pid, alive);
+    let hold_pid_alive = marker.is_some_and(|m| probe(m.pid.0, alive));
+    #[expect(clippy::cast_precision_loss, reason = "epoch ms are exact in a double")]
+    let input = SessionStateInput {
+        session_id: id,
+        record: Some(record),
+        pairing_id: pairing,
+        hold: marker,
+        pid_alive,
+        hold_pid_alive,
+        cc,
+        cc_proc_started_at: cc_proc_started_at.map(|ms| ms as f64),
+        correctives: Correctives::default(),
+        now: at,
+    };
+    compute_session_state(&input)
+        .ok()
+        .flatten()
+        .map(|s| ComputedState::of(&s))
+}
+
+/// CC's file for a Claude session's pid and that pid's process start (probed at most ONCE per pid: the
+/// store's cache, else this pass's earlier probe, else a new one recorded in `new_probes`).
+fn consult_cc(
+    plan: &PassPlan,
+    record_pid: Option<u32>,
+    new_probes: &mut Vec<(u32, Option<i64>)>,
+) -> (Option<CcSessionFile>, Option<i64>) {
+    let Some(pid) = record_pid else {
+        return (None, None);
+    };
+    let cc = plan
+        .cc_sessions_dir
+        .as_deref()
+        .and_then(|dir| read_cc_file(dir, pid));
+    let start = if let Some(cached) = plan.proc_cache.get(&pid) {
+        *cached
+    } else if let Some((_, taken)) = new_probes.iter().find(|(p, _)| *p == pid) {
+        *taken
+    } else {
+        let start = (plan.probes.proc_started_at)(Pid(pid));
+        new_probes.push((pid, start));
+        start
+    };
+    (cc, start)
 }
 
 /// CC's own file for a pid (`<ccdir>/<pid>.json`), or `None`.

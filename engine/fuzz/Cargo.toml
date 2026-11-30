@@ -109,3 +109,17 @@ path = "fuzz_targets/agent_transcripts.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "lan_request"
+path = "fuzz_targets/lan_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lan_ops"
+path = "fuzz_targets/lan_ops.rs"
+test = false
+doc = false
+bench = false
