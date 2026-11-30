@@ -3164,7 +3164,7 @@ export async function correctPendingDone(
  *  lose the turn for good. But this debt is a REAL Stop the relay never heard, which the hook's own done
  *  would have reported. So the net introduces the session the way the hook would have, all `x-cc-role:
  *  watchdog`: an `op:"start"` with a fresh working blob (a watchdog start for an unknown id is discovery,
- *  which the worker accepts), then the done again with a ts at or above the start's. That done is a
+ *  which the worker accepts), then the done again with a ts strictly above the start's. That done is a
  *  working → done TRANSITION, the same frame a Claude done re-send is, so the phone's "Task finished"
  *  behaves the same. Returns the last POST's outcome (the start's, when it did not land); the caller
  *  settles or retries on it exactly as for a plain re-send. */
@@ -3179,8 +3179,9 @@ async function reintroduceSession(
   let outcome = await post(start, detail);
   if (outcome === "delivered") {
     detail = {};
-    // Never below the start's ts: a done older than the row it closes would be dropped as stale.
-    outcome = await post(await buildDoneEnvelope(sessionId, record, Math.max(clock(), startTs), config.e2eKey, agent, at), detail);
+    // Strictly above the start's ts: a session's ts only ever rises (and a done older than the row it
+    // closes would be dropped as stale).
+    outcome = await post(await buildDoneEnvelope(sessionId, record, Math.max(clock(), startTs + 1), config.e2eKey, agent, at), detail);
   }
   traceFocus(deps, {
     event: "pending-done", sessionId, outcome, attempts, delivered: outcome === "delivered", at,

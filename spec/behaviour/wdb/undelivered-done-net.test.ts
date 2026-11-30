@@ -128,7 +128,7 @@ spec("BS-WDB-410", "an Antigravity turn whose start AND done both hit 503 reache
   expect(ok.map((r) => `${r.json.op}:${role(r)}`)).toEqual(["start:watchdog", "done:watchdog"]);
   const done = ok.at(-1)!;
   expect(sb.relay.sessions.get(CONV)).toEqual({ lastTs: done.json.ts, ended: false });
-  expect(ok[0]!.json.ts).toBeLessThanOrEqual(done.json.ts);
+  expect(ok[0]!.json.ts).toBeLessThan(done.json.ts);
   expect(await sb.phone.open(ok[0]!.json.blob)).toMatchObject({ status: "working", agent: "antigravity" });
   expect(await sb.phone.open(done.json.blob)).toMatchObject({ status: "done", agent: "antigravity" });
   expect(posts(sb).filter((r) => dropped(r) === "stale")).toEqual([]);

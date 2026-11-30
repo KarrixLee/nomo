@@ -13670,7 +13670,7 @@ async function reintroduceSession(config, sessionId, record, agent, at, attempts
   let outcome = await post(start, detail);
   if (outcome === "delivered") {
     detail = {};
-    outcome = await post(await buildDoneEnvelope(sessionId, record, Math.max(clock(), startTs), config.e2eKey, agent, at), detail);
+    outcome = await post(await buildDoneEnvelope(sessionId, record, Math.max(clock(), startTs + 1), config.e2eKey, agent, at), detail);
   }
   traceFocus(deps, {
     event: "pending-done",
