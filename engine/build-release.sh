@@ -12,6 +12,8 @@
 # unbundled 0.0.0-dev), so the binary reports the same PLUGIN_VERSION as the manifests (plan 5.4).
 # It never sets NOMO_DEV_BUILD (engine/build.rs); tools/dev-bin.sh exports it around this script for a
 # developer's build, and the release workflow builds with it unset and checks `nomo --dev-build` exits 1.
+# NOMO_CARGO_BUILD picks the cargo subcommand (default `build`; the release workflow's Linux builds use
+# `zigbuild`, cargo-zigbuild, for static musl files).
 # Usage: engine/build-release.sh [extra cargo args, e.g. --locked --target x86_64-apple-darwin]
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -26,4 +28,4 @@ cargo_home=${CARGO_HOME:-$HOME/.cargo}
 rustup_home=${RUSTUP_HOME:-$HOME/.rustup}
 export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$cargo_home=cargo --remap-path-prefix=$rustup_home=rustup --remap-path-prefix=$repo=nomo"
 cd "$here"
-cargo build --release "$@"
+cargo "${NOMO_CARGO_BUILD:-build}" --release "$@"

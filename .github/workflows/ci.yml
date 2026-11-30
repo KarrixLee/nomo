@@ -1,0 +1,107 @@
+# CI for every push and pull request (plan 4.4, RUST-STYLE 6). No secrets, a read-only token, and nothing
+# that runs code from a pull request with any privilege: pull_request (never pull_request_target), so a
+# fork's PR runs here with an empty secret store. The release build lives in release.yml.
+name: ci
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  # A 5 MB binary never slips into a feature commit: plugin/bin/ is committed only on release/* by
+  # release.yml. Skipped for release/* and main (and for a PR from a release branch into main).
+  plugin-bin-guard:
+    if: ${{ !startsWith(github.head_ref || github.ref_name, 'release/') && (github.head_ref || github.ref_name) != 'main' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: no plugin/bin files in this push or pull request
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then base=$(git merge-base "$PR_BASE" HEAD)
+          elif [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ]; then base=$BEFORE
+          else base=$(git merge-base origin/main HEAD); fi
+          tools/check-no-binaries.sh "$base" HEAD
+
+  # fmt, clippy (-D warnings) and the unit and integration tests, on both systems the engine ships for.
+  # Always from engine/, so engine/.cargo/config.toml applies (SQLite flags, the macOS 12 floor).
+  engine:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain # installs the toolchain rust-toolchain.toml pins
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  # Licences, advisories, banned and duplicate crates; RustSec advisories. On every push (RUST-STYLE 6).
+  supply-chain:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain
+      - run: cargo install --locked cargo-deny@0.22.2 cargo-audit@0.23.0
+      - run: cargo deny --locked check
+      - run: cargo audit
+
+  # Plan 4.1 on Linux: the hook lines pick nomo-linux-<arch> from /proc/sys/kernel/arch with no fork, and
+  # every launch path reaches the engine. Native runners for both architectures; the engine is a
+  # developer's build (tools/dev-bin.sh), as for any NOMO_ENGINE=rust run.
+  linux-launch:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        with:
+          bun-version: 1.4.4
+      - run: rustup show active-toolchain
+      - name: the platform pick names this machine's binary, without uname
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          read -r a </proc/sys/kernel/arch
+          test "$a" = "$ARCH" && test "$a" = "$(uname -m)"
+      - run: tools/dev-bin.sh
+      - run: test -x "plugin/bin/nomo-linux-${{ matrix.arch }}"
+      - run: bun install --frozen-lockfile
+      - name: launch cases, both engines
+        run: |
+          for e in rust ts; do
+            NOMO_ENGINE=$e bun test spec/behaviour/ag/launch-direct-lines.test.ts spec/behaviour/new/launch-direct.test.ts spec/behaviour/ag/launch-hook-shim.test.ts spec/behaviour/ag/launch-host-manifests.test.ts
+          done
