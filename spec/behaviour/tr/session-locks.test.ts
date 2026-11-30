@@ -46,7 +46,7 @@ async function twoHelpers(sb: Sandbox): Promise<number[]> {
   return [first.pid, second.pid];
 }
 
-spec("BS-TR-25", "a courier holds `outbox-locks/<sha1 24 hex>.lock` (`<pid> <16 hex>`) while it sends, and two couriers never send one session at once", async (sb) => {
+spec("BS-TR-25", "a courier holds `outbox-locks/<sha1 24 hex>.lock` (`<pid> <16 hex>`) while it sends, and two couriers never send one session at once", { entries: ["cc-watchdog"] }, async (sb) => {
   let inFlight = 0, most = 0;
   let release!: () => void;
   const gate = new Promise<void>((r) => { release = r; });
@@ -118,7 +118,7 @@ spec("BS-TR-27", "a lock folder of ours that refuses lock files: frames are stil
   expect(sb.trace("outbox-lock-unavailable")).toHaveLength(1);
 });
 
-spec("BS-TR-28", "two couriers draining one outbox send each of 20 frames exactly once, each session in ts order", async (sb) => {
+spec("BS-TR-28", "two couriers draining one outbox send each of 20 frames exactly once, each session in ts order", { entries: ["cc-watchdog"] }, async (sb) => {
   sb.relay.on("POST /v1/cc/event", (r) => (r.headers["x-cc-role"] ? undefined : { delayMs: 20, status: 200, json: { ok: true } }));
   await twoHelpers(sb);
   const written: Record<string, string[]> = { a: [], b: [], c: [] };

@@ -51,6 +51,33 @@ pub struct Seams {
     pub proc_scope_root: Option<u32>,
     /// `NOMO_CODEX_REQUIREMENTS_PATH`.
     pub codex_requirements_path: String,
+    /// `NOMO_TEST_PROC_TAG`: the suite's stand-in processes carry `<tag> ` in front of their command line;
+    /// a single process's command line loses that tag, and whole-table scans see only tagged processes.
+    pub proc_tag: Option<String>,
+    /// `NOMO_TEST_HOSTNAME`: the hostname for the machine-name fallback.
+    pub hostname: Option<String>,
+    /// `NOMO_TEST_WRITE_GATE`: a hook about to write its outbox frame creates this file and waits while it
+    /// exists (at most 10 s).
+    pub write_gate: Option<std::path::PathBuf>,
+    /// `NOMO_TEST_UID`: the uid the outbox's state-dir owner check compares against.
+    pub test_uid: Option<u32>,
+    /// `NOMO_SKIP_WATCHDOG=1`: a hook never spawns the helper (existing seam).
+    pub skip_helper: bool,
+    /// `NOMO_OUTBOX`: `0` turns the outbox off, `force` treats the helper as confirmed (existing seam).
+    pub outbox_mode: OutboxMode,
+    /// `NOMO_NOTIFY_DEFER_MS`: the Codex notify backstop's deferral (default 3000; existing seam).
+    pub notify_defer_ms: f64,
+}
+
+/// The `NOMO_OUTBOX` switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutboxMode {
+    /// Unset or any other value: the normal route rules.
+    Normal,
+    /// `0`: every frame is uploaded directly.
+    Off,
+    /// `force`: a frame may be queued without a confirmed helper.
+    Force,
 }
 
 impl Seams {
@@ -58,6 +85,7 @@ impl Seams {
     pub const DEFAULT_IDLE_GRACE_MS: f64 = 1_800_000.0;
     pub const DEFAULT_HOLD_POLL_MS: f64 = 3000.0;
     pub const DEFAULT_CODEX_REQUIREMENTS: &'static str = "/etc/codex/requirements.toml";
+    pub const DEFAULT_NOTIFY_DEFER_MS: f64 = 3000.0;
 
     pub fn from_env(env: &impl EnvLookup) -> Self {
         let hold_ms = env_ms(env, "NOMO_HOLD_POLL_MS", Self::DEFAULT_HOLD_POLL_MS);
@@ -88,8 +116,52 @@ impl Seams {
             codex_requirements_path: env("NOMO_CODEX_REQUIREMENTS_PATH")
                 .filter(|v| !v.is_empty())
                 .unwrap_or_else(|| Self::DEFAULT_CODEX_REQUIREMENTS.to_owned()),
+            proc_tag: trimmed(env, "NOMO_TEST_PROC_TAG"),
+            hostname: trimmed(env, "NOMO_TEST_HOSTNAME"),
+            write_gate: env("NOMO_TEST_WRITE_GATE")
+                .filter(|v| !v.is_empty())
+                .map(std::path::PathBuf::from),
+            test_uid: trimmed(env, "NOMO_TEST_UID")
+                .filter(|v| v.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|v| v.parse().ok()),
+            skip_helper: env("NOMO_SKIP_WATCHDOG").as_deref() == Some("1"),
+            outbox_mode: match env("NOMO_OUTBOX").as_deref() {
+                Some("0") => OutboxMode::Off,
+                Some("force") => OutboxMode::Force,
+                _ => OutboxMode::Normal,
+            },
+            notify_defer_ms: notify_defer_ms(env),
         }
     }
+}
+
+/// A variable trimmed (JS `trim`), `None` when unset or blank.
+fn trimmed(env: &impl EnvLookup, name: &str) -> Option<String> {
+    env(name)
+        .map(|v| js_trim(&v).to_owned())
+        .filter(|v| !v.is_empty())
+}
+
+/// `NOMO_NOTIFY_DEFER_MS` as `Number(env)`: any finite non-negative number, else the default. Unlike
+/// [`env_ms`], an empty value is `Number("") = 0`, a valid zero (`codex-notify.ts` `notifyDeferMs`).
+fn notify_defer_ms(env: &impl EnvLookup) -> f64 {
+    match env("NOMO_NOTIFY_DEFER_MS") {
+        Some(raw) => {
+            let n = js_to_number(&raw);
+            if n.is_finite() && n >= 0.0 {
+                n
+            } else {
+                Seams::DEFAULT_NOTIFY_DEFER_MS
+            }
+        }
+        None => Seams::DEFAULT_NOTIFY_DEFER_MS,
+    }
+}
+
+/// `lowerOnlyMs`: a millisecond seam that can only LOWER a production budget (`min(envMs, fallback)`):
+/// `NOMO_APPROVE_HOLD_DEADLINE_MS`, `NOMO_APPROVE_ENTRY_CAP_MS` for the Devin/Antigravity approval holds.
+pub fn lower_only_ms(env: &impl EnvLookup, name: &str, fallback: f64) -> f64 {
+    env_ms(env, name, fallback).min(fallback)
 }
 
 /// A millisecond setting, or `fallback` when unset, blank, negative or not a number (`envMs`).
@@ -151,6 +223,42 @@ mod tests {
         assert!(s.disabled.is_empty());
         assert_eq!(s.proc_scope_root, None);
         assert_eq!(s.codex_requirements_path, "/etc/codex/requirements.toml");
+        assert_eq!(
+            (s.proc_tag, s.hostname, s.write_gate, s.test_uid),
+            (None, None, None, None)
+        );
+        assert!(!s.skip_helper);
+        assert_eq!(s.outbox_mode, OutboxMode::Normal);
+        assert_eq!(s.notify_defer_ms, 3000.0);
+    }
+
+    #[test]
+    fn hook_seams() {
+        let s = seams(&[
+            ("NOMO_TEST_PROC_TAG", " spec-1 "),
+            ("NOMO_TEST_HOSTNAME", ""),
+            ("NOMO_TEST_UID", "501"),
+            ("NOMO_SKIP_WATCHDOG", "1"),
+            ("NOMO_OUTBOX", "force"),
+            ("NOMO_NOTIFY_DEFER_MS", ""),
+        ]);
+        assert_eq!(s.proc_tag.as_deref(), Some("spec-1"));
+        assert_eq!(s.hostname, None);
+        assert_eq!(s.test_uid, Some(501));
+        assert!(s.skip_helper);
+        assert_eq!(s.outbox_mode, OutboxMode::Force);
+        assert_eq!(s.notify_defer_ms, 0.0, "Number(\"\") is 0");
+        assert_eq!(seams(&[("NOMO_TEST_UID", "-1")]).test_uid, None);
+        assert!(!seams(&[("NOMO_SKIP_WATCHDOG", "true")]).skip_helper);
+        assert_eq!(seams(&[("NOMO_OUTBOX", "0")]).outbox_mode, OutboxMode::Off);
+        assert_eq!(
+            seams(&[("NOMO_NOTIFY_DEFER_MS", "-5")]).notify_defer_ms,
+            3000.0
+        );
+        assert_eq!(
+            seams(&[("NOMO_NOTIFY_DEFER_MS", "250")]).notify_defer_ms,
+            250.0
+        );
     }
 
     #[test]

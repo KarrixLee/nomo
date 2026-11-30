@@ -6,15 +6,15 @@
 //! `parseInt`-compatible on purpose: every old reader does `parseInt(raw.trim(), 10)` and still gets the
 //! pid, and a bare-pid file from an old build reads here as "version unknown", i.e. older.
 //!
-//! M2 brings the parse, the identity test and the eviction DECISION as pure functions; spawning the
-//! helper and signalling the incumbent arrive with the hook pipeline and the helper (M3/M6).
+//! The parse, the identity test and the eviction DECISION are pure functions; [`ensure_helper`] acts on
+//! them for a hook (signal an outranked incumbent once, spawn `nomo cc-watchdog`).
 
 use std::path::Path;
 
 use crate::base::fsx;
 use crate::base::jsstr::{is_js_whitespace, js_parse_int, js_trim};
 use crate::base::procs::{self, Pid};
-use crate::base::version::{build_differs, version_outranks};
+use crate::base::version::{BUILD_STAMP, PLUGIN_VERSION, build_differs, version_outranks};
 
 /// A pidfile is a few dozen bytes; anything bigger is not ours.
 const PIDFILE_READ_LIMIT: usize = 4096;
@@ -142,6 +142,84 @@ pub fn ensure_decision(
             }
         }
     }
+}
+
+/// What [`ensure_helper`] found (`WatchdogStatus`): `confirmed` only when a live helper of an acceptable
+/// build was ALREADY running (a spawn is never a confirmation), with its pidfile version and pid — the
+/// outbox's routing rule reads both.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HelperStatus {
+    pub confirmed: bool,
+    pub version: Option<String>,
+    pub pid: Option<Pid>,
+}
+
+/// `ensureWatchdogStatus`: make sure the helper runs THIS build or a newer one. A live helper this build
+/// outranks (older, bare pid, or the same version built from other sources) is sent SIGTERM once, so it
+/// releases the pidfile through its normal shutdown; a dead, recycled, absent or garbage pidfile gets a
+/// fresh helper beside it with no signal. `skip` is `NOMO_SKIP_WATCHDOG=1`: nothing is checked or spawned.
+///
+/// The check itself is kernel queries only (no child process). SPAWNS a detached `nomo cc-watchdog`
+/// when needed.
+pub fn ensure_helper(pidfile_path: &Path, skip: bool) -> HelperStatus {
+    if skip {
+        return HelperStatus::default();
+    }
+    let my_euid = rustix::process::geteuid().as_raw();
+    let pidfile = read_pidfile(pidfile_path);
+    let holder = pidfile
+        .as_ref()
+        .map_or(Holder::Absent, |p| holder(p, my_euid));
+    match ensure_decision(holder, PLUGIN_VERSION, Some(BUILD_STAMP)) {
+        EnsureDecision::Confirmed { pid, version } => HelperStatus {
+            confirmed: true,
+            version,
+            pid: Some(pid),
+        },
+        EnsureDecision::Spawn { evict } => {
+            if let Some(pid) = evict {
+                // Raced its own exit: spawn anyway.
+                let _ = procs::terminate(pid);
+            }
+            spawn_helper();
+            HelperStatus::default()
+        }
+    }
+}
+
+/// Is `pid` still the live helper holding the pidfile (`watchdogHolderIsLive`)? For a caller that already
+/// confirmed a helper and only asks whether that one is still there.
+pub fn holder_is_live(pidfile: &Pidfile) -> bool {
+    matches!(
+        holder(pidfile, rustix::process::geteuid().as_raw()),
+        Holder::Live { .. }
+    )
+}
+
+/// Start `<this binary> cc-watchdog`, detached like Node's `detached: true`: stdio closed, never waited on
+/// (the hook exits at once and the helper is re-parented), and in a NEW SESSION, which the helper's entry
+/// makes itself with `setsid()` as its very first action (`cli.rs`). The entry name keeps `cc-watchdog`
+/// in the helper's command line, which is how released TypeScript hooks recognise it (plan 3.1, risk 3).
+fn spawn_helper() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = spawn_detached(&exe, &["cc-watchdog"]);
+    }
+}
+
+/// Spawn `program args…` with stdio closed and in THIS process's group: `setsid()` refuses a process-group
+/// leader (EPERM), so the child must not be made one here; it calls `setsid()` itself and becomes the
+/// leader of its own session and group. The caller drops the handle (a hook exits right away).
+///
+/// # Errors
+///
+/// The spawn's I/O error.
+pub fn spawn_detached(program: &Path, args: &[&str]) -> std::io::Result<std::process::Child> {
+    std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
 }
 
 #[cfg(test)]

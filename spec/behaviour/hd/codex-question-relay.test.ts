@@ -34,7 +34,11 @@ const postAsking = async (sb: Sandbox, text: string) => {
 const answerFrom = async (sb: Sandbox, requestId: string, answer: Record<string, unknown>) =>
   sb.relay.answer(requestId, await sb.phone.answer({ requestId, ...answer } as { requestId: string; decision: string }));
 
-spec("BS-HD-48", "a Codex question becomes a phone card, and the phone's answer goes back to the app-server", { timeoutMs: 45_000 }, async (sb) => {
+// The helper is started by `relay()` above, outside the case bodies the harness scans for entries, so the
+// cases declare them: under rust they run once the helper (M6/M7) is implemented.
+const RELAY_ENTRIES = ["cc-watchdog", "cc-permission"];
+
+spec("BS-HD-48", "a Codex question becomes a phone card, and the phone's answer goes back to the app-server", { entries: RELAY_ENTRIES, timeoutMs: 45_000 }, async (sb) => {
   const { app, helper } = await bridgeUp(sb);
   app.send(userInput(7));
 
@@ -76,7 +80,7 @@ spec("BS-HD-48", "a Codex question becomes a phone card, and the phone's answer 
     .toEqual({ id: 8, result: { answers: { q1: { answers: ["None of the above", "user_note: warp speed"] } } } });
 });
 
-spec("BS-HD-49", "a phone Deny interrupts the Codex turn instead of answering", { timeoutMs: 45_000 }, async (sb) => {
+spec("BS-HD-49", "a phone Deny interrupts the Codex turn instead of answering", { entries: RELAY_ENTRIES, timeoutMs: 45_000 }, async (sb) => {
   const { app } = await bridgeUp(sb);
   app.send(userInput(7));
   const post = await sb.relay.waitFor("POST /v1/cc/decision");
@@ -90,7 +94,7 @@ spec("BS-HD-49", "a phone Deny interrupts the Codex turn instead of answering", 
   expect(sb.file(`sessions/${T}.json`).json()).toMatchObject({ prio: 0, lastEvent: "working" });
 });
 
-spec("BS-HD-50", "with remote approvals paused locally a Codex question never reaches the phone", { timeoutMs: 45_000 }, async (sb) => {
+spec("BS-HD-50", "with remote approvals paused locally a Codex question never reaches the phone", { entries: RELAY_ENTRIES, timeoutMs: 45_000 }, async (sb) => {
   sb.write("no-hold", "");
   const { app } = await bridgeUp(sb);
   app.send(userInput(7, [question({ question: "Paused?" })]));
@@ -107,7 +111,7 @@ spec("BS-HD-50", "with remote approvals paused locally a Codex question never re
   expect((await sb.phone.open(posts[0]!.json.blob)).permissionSummary).toBe("Resumed?");
 });
 
-spec("BS-HD-51", "a question resolved at the Mac retires the phone card; a resolution for another thread does not", { timeoutMs: 45_000 }, async (sb) => {
+spec("BS-HD-51", "a question resolved at the Mac retires the phone card; a resolution for another thread does not", { entries: RELAY_ENTRIES, timeoutMs: 45_000 }, async (sb) => {
   const { app } = await bridgeUp(sb);
   app.send(userInput(7));
   const post = await sb.relay.waitFor("POST /v1/cc/decision");
@@ -126,7 +130,7 @@ spec("BS-HD-51", "a question resolved at the Mac retires the phone card; a resol
   expect(resolve.headers).toMatchObject({ "content-type": "application/json", "x-cc-pairing": expect.any(String), "x-cc-auth": expect.any(String) });
 });
 
-spec("BS-HD-52", "questions the phone cannot render honestly are never sent", { timeoutMs: 45_000 }, async (sb) => {
+spec("BS-HD-52", "questions the phone cannot render honestly are never sent", { entries: RELAY_ENTRIES, timeoutMs: 45_000 }, async (sb) => {
   const { app } = await bridgeUp(sb);
   const refused: [string, unknown[]][] = [
     ["a secret question", [question({ isSecret: true })]],
@@ -144,7 +148,7 @@ spec("BS-HD-52", "questions the phone cannot render honestly are never sent", { 
   expect((await sb.phone.open(posts[0]!.json.blob)).permissionSummary).toBe("Renderable?");
 });
 
-spec("BS-HD-57", "a worker the relay cannot reach: two attempts, a resolve, a reconnecting row; two 404 polls end the relay", { timeoutMs: 45_000 }, async (sb) => {
+spec("BS-HD-57", "a worker the relay cannot reach: two attempts, a resolve, a reconnecting row; two 404 polls end the relay", { entries: RELAY_ENTRIES, timeoutMs: 45_000 }, async (sb) => {
   // A fast transport failure: while `dropPosts` the relay resets decision POSTs without answering.
   let dropPosts = true;
   sb.relay.on("POST /v1/cc/decision", () => (dropPosts ? { drop: true } : undefined));
@@ -170,7 +174,7 @@ spec("BS-HD-57", "a worker the relay cannot reach: two attempts, a resolve, a re
   expect(sb.relay.find(`GET /v1/cc/decision/${post.json.requestId}`)).toHaveLength(2);
 });
 
-spec("BS-HD-58", "an answer delivered over the LAN reaches the app-server without waiting for the worker poll", { timeoutMs: 45_000 }, async (sb) => {
+spec("BS-HD-58", "an answer delivered over the LAN reaches the app-server without waiting for the worker poll", { entries: RELAY_ENTRIES, timeoutMs: 45_000 }, async (sb) => {
   // Production poll cadence (3 s): a LAN answer that waited for the next worker poll would take seconds.
   const { app } = await bridgeUp(sb, { services: "activity,presence", pollMs: "3000" });
   await sb.waitFor(() => sb.file("lan.json").exists || null, { what: "the LAN listener" });
@@ -192,7 +196,7 @@ spec("BS-HD-58", "an answer delivered over the LAN reaches the app-server withou
   expect(deliveredAt - t0).toBeLessThan(1_500);
 });
 
-spec("BS-HD-64", "a cut Codex question says so, and its uncut set is parked sealed and bound to the thread and hold, and teed for the LAN", { timeoutMs: 45_000 }, async (sb) => {
+spec("BS-HD-64", "a cut Codex question says so, and its uncut set is parked sealed and bound to the thread and hold, and teed for the LAN", { entries: RELAY_ENTRIES, timeoutMs: 45_000 }, async (sb) => {
   const marker = "SUNFLOWER-7f3a9c";
   const long = `How much? ${"Context. ".repeat(40)}${marker}`;
   const { app } = await bridgeUp(sb);

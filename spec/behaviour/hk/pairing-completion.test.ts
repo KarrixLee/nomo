@@ -13,7 +13,7 @@ async function startPairing(sb: Sandbox) {
 const wait = (sb: Sandbox) => sb.run("pair", { args: ["wait", "--timeout", "5"] });
 const lastLine = (s: string) => s.trim().split("\n").at(-1);
 
-spec("BS-HK-58", "a claimed pairing completes config.json (0600), clears pair.html and Devin grants, sets the tier, and acks", { paired: false }, async (sb) => {
+spec("BS-HK-58", "a claimed pairing completes config.json (0600), clears pair.html and Devin grants, sets the tier, and acks", { entries: ["pair"], paired: false }, async (sb) => {
   const pending = await startPairing(sb);
   sb.write("sessions/old.devin-allow", "{}");
   sb.write("sessions/other.devin-allow", "{}");
@@ -59,7 +59,7 @@ spec("BS-HK-58", "a claimed pairing completes config.json (0600), clears pair.ht
   expect(sb.file("config.json").exists).toBe(false);
 });
 
-spec("BS-HK-59", "completion flushes the stashed event as a sealed POST and tracks it; a stale or dead-pid stash is dropped", { paired: false }, async (sb) => {
+spec("BS-HK-59", "completion flushes the stashed event as a sealed POST and tracks it; a stale or dead-pid stash is dropped", { entries: ["codex-status", "pair"], paired: false }, async (sb) => {
   // The hook itself stashes while pairing is pending; its pid (the hook's parent) is this live runner.
   await startPairing(sb);
   await sb.run("codex-status", { stdin: { session_id: "c1", turn_id: "t1", hook_event_name: "UserPromptSubmit", prompt: "Fix the parser", cwd: "/tmp/p", transcript_path: "" } });
@@ -91,7 +91,7 @@ spec("BS-HK-59", "completion flushes the stashed event as a sealed POST and trac
   expect(sb.relay.events()).toHaveLength(1);
 });
 
-spec("BS-HK-69", "pairing completion deletes the gone-strike file before the new config is written, whatever pairing it names", { paired: false }, async (sb) => {
+spec("BS-HK-69", "pairing completion deletes the gone-strike file before the new config is written, whatever pairing it names", { entries: ["pair"], paired: false }, async (sb) => {
   for (const strike of ["old", "same", "bare"] as const) {
     const pending = await startPairing(sb);
     const text = strike === "bare" ? "1" : JSON.stringify({ pairingId: strike === "same" ? pending.pairingId : "ffffffffffffffffffffffffffffffff", n: 1 });

@@ -54,7 +54,7 @@ spec("BS-AG-189", "run_command becomes the phone's shell card; a phone Allow ans
   });
 });
 
-spec("BS-AG-194", "a local deny rule keeps the call local: loose command words, normalized paths, uncompilable regex", async (sb) => {
+spec("BS-AG-194", "a local deny rule keeps the call local: loose command words, normalized paths, uncompilable regex", { entries: ["antigravity-approve"] }, async (sb) => {
   established(sb);
   const transcriptPath = join(sb.home, ".gemini/antigravity-cli/brain", CONV, "transcript_full.jsonl");
   const rules = (deny: string[]) => sb.write("~/.gemini/antigravity-cli/settings.json", { permissions: { deny } });
@@ -76,7 +76,7 @@ spec("BS-AG-194", "a local deny rule keeps the call local: loose command words, 
   expect(sb.relay.requests.length).toBe(n);
 });
 
-spec("BS-AG-195", "allow rules are strict prefixes; ask wins over allow; regex allow never passes; path rules stop at the folder", async (sb) => {
+spec("BS-AG-195", "allow rules are strict prefixes; ask wins over allow; regex allow never passes; path rules stop at the folder", { entries: ["antigravity-approve"] }, async (sb) => {
   established(sb);
   const rules = (permissions: Record<string, string[]>) => sb.write("~/.gemini/antigravity-cli/settings.json", { permissions });
   const run = (CommandLine: string) => decide(sb, payload("run_command", { CommandLine }));
@@ -97,7 +97,7 @@ spec("BS-AG-195", "allow rules are strict prefixes; ask wins over allow; regex a
   expect((await decide(sb, payload("write_file", { Path: `${WS}/srcx/a.ts` }))).card).toBe(true);
 });
 
-spec("BS-AG-196", "writes into Nomo's own state or plugin root always reach the phone, even under write_file(*)", async (sb) => {
+spec("BS-AG-196", "writes into Nomo's own state or plugin root always reach the phone, even under write_file(*)", { entries: ["antigravity-approve"] }, async (sb) => {
   established(sb);
   sb.write("~/.gemini/antigravity-cli/settings.json", { permissions: { allow: ["write_file(*)"] } });
 

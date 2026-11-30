@@ -1,13 +1,21 @@
-//! The `Agent` enum and the `AgentAdapter` trait. Adapter logic lives here, never as `if agent == codex` elsewhere.
+//! The `Agent` enum and what differs per agent. Adapter logic lives in this module's children, never as
+//! `if agent == codex` branches in `hook/` or `helper/` (`adapter.ts` `AgentAdapter`, `adapterFor`).
 //!
-//! M2 brings the enum and the per-agent tool-detail tables the blob needs; the adapter trait arrives with
-//! the hook pipeline (M3).
+//! The TypeScript `AgentAdapter` interface has six implementations with optional seams; the Rust hook
+//! pipeline needs only Claude's and Codex's, so they are plain functions in `claude.rs` and `codex/`,
+//! dispatched once by [`Agent`] in `hook/run.rs` and `hook/guards.rs` (no trait with one caller).
 
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod cursor;
 pub mod devin;
+pub mod owner;
+pub mod producer;
+pub mod title;
+
+use crate::base::procs::Pid;
+use crate::session::SessionId;
 
 /// The integrations this engine speaks for (`AgentKind`). The wire literal is part of the contract: it is
 /// sealed as the blob's `agent`, stored as the record's `agent`, and names `last-hook-<agent>`.
@@ -58,6 +66,56 @@ impl Agent {
     }
 }
 
+/// The phone-interrupt mechanism an agent uses (`AgentAdapter.interrupt`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InterruptMode {
+    /// The status hook reads a flag file and stops the turn with one stdout line (Claude, OpenCode).
+    HookFlag,
+    /// The helper interrupts the turn over Codex's app-server.
+    AppServer,
+    /// No phone interrupt from the status hook.
+    None,
+}
+
+impl Agent {
+    /// How this agent's turn is interrupted from the phone (`adapter.interrupt`).
+    pub const fn interrupt_mode(self) -> InterruptMode {
+        match self {
+            Agent::Claude | Agent::OpenCode => InterruptMode::HookFlag,
+            Agent::Codex => InterruptMode::AppServer,
+            Agent::Cursor | Agent::Antigravity | Agent::Devin => InterruptMode::None,
+        }
+    }
+}
+
+/// One tracked session as the creation guards see it (`TrackedSessionLite`): a thin projection of a
+/// record on disk and its file name.
+#[derive(Debug, Clone)]
+pub struct TrackedSession {
+    pub session_id: SessionId,
+    /// A whole-number `pid` (a fractional or non-number one can never equal a hook's pid).
+    pub pid: Option<Pid>,
+    /// `provisional === true`.
+    pub provisional: bool,
+    /// The record's `agent` when it is a string, verbatim (a newer peer install may stamp a literal this
+    /// build does not know: each reader asks for the ONE kind it wants).
+    pub agent: Option<String>,
+    /// `ts ?? 0` for ordering.
+    pub ts: f64,
+}
+
+impl TrackedSession {
+    /// `agentKindOf(agent) === "claude"`: missing, empty or non-string means Claude.
+    pub fn is_claude(&self) -> bool {
+        matches!(self.agent.as_deref(), None | Some("" | "claude"))
+    }
+
+    /// `agent === "codex"`, exactly.
+    pub fn is_codex(&self) -> bool {
+        self.agent.as_deref() == Some("codex")
+    }
+}
+
 /// The sub-status key a tool maps to, before it runs (`TOOL_DETAIL`: the Claude and Codex tables merged;
 /// they share no names, so one lookup serves whichever agent fired). Unknown tools, MCP tools included,
 /// get no detail rather than a wrong guess.
@@ -76,6 +134,67 @@ pub fn clip_detail(text: &str) -> String {
         text.to_owned()
     } else {
         format!("{}…", code_point_prefix(text, USER_INPUT_DETAIL_MAX - 1))
+    }
+}
+
+/// What an agent's question-answer channel carries beside the picked labels (`AgentAdapter.answerExtras`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnswerExtras {
+    /// Typed "Other" text and per-question notes.
+    All,
+    /// Typed "Other" only (Codex, NOM-63: the app-server answer has no notes field).
+    OtherOnly,
+    /// Neither.
+    None,
+}
+
+/// The approval-hold capabilities (M4), as exhaustive matches: a seventh agent must fail to compile here
+/// rather than inherit whichever answer it happened to fall into (`HOLD_BLOCKS_DIALOG`'s rule).
+impl Agent {
+    /// `HOLD_BLOCKS_DIALOG`: does a hold on this agent freeze a user-facing dialog while it runs? It
+    /// decides one thing: whether the initial decision POST retries after a TIMEOUT (never where a
+    /// dialog is frozen behind it; always where nothing waits on it).
+    pub const fn hold_blocks_dialog(self) -> bool {
+        match self {
+            Agent::Claude | Agent::Codex | Agent::Antigravity | Agent::Devin => true,
+            // OpenCode's own prompt is already on screen; Cursor never holds.
+            Agent::OpenCode | Agent::Cursor => false,
+        }
+    }
+
+    /// `AgentAdapter.allowMode`: can an Allow carry `updatedPermissions` (`setMode`)? Codex rejects the
+    /// whole decision when that field is present.
+    pub const fn allows_mode_switch(self) -> bool {
+        matches!(self, Agent::Claude)
+    }
+
+    /// `AgentAdapter.answerExtras`.
+    pub const fn answer_extras(self) -> AnswerExtras {
+        match self {
+            Agent::Claude | Agent::Devin => AnswerExtras::All,
+            Agent::Codex => AnswerExtras::OtherOnly,
+            Agent::OpenCode | Agent::Cursor | Agent::Antigravity => AnswerExtras::None,
+        }
+    }
+}
+
+/// `^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$`: the conservative id shape the Cursor, Devin and Antigravity
+/// producers accept from stdin before an id becomes a file name (no slash, no leading dot, bounded).
+/// Stricter than [`crate::session::SessionId::parse`], which every id then also passes.
+pub fn hook_safe_id(id: &str) -> Option<crate::session::SessionId> {
+    let bytes = id.as_bytes();
+    let first_ok = bytes
+        .first()
+        .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-');
+    let ok = first_ok
+        && bytes.len() <= 128
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    if ok {
+        crate::session::SessionId::parse(id)
+    } else {
+        None
     }
 }
 

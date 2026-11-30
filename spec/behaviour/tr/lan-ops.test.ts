@@ -17,7 +17,7 @@ function rejects(sb: Sandbox): string[] {
   return lines.slice(Math.max(0, lines.findIndex((l) => l.result === "ok"))).filter((l) => l.result === "reject").map((l) => l.why);
 }
 
-spec("BS-TR-36", "a LAN command is acked at once and executed; its worker twin is a replay; the blob cap is 20 480", async (sb) => {
+spec("BS-TR-36", "a LAN command is acked at once and executed; its worker twin is a replay; the blob cap is 20 480", { entries: ["cc-watchdog"] }, async (sb) => {
   sb.record("s1", { lastEvent: "working", op: "update" });
   await startLan(sb);
   const blob = await sb.phone.command({ kind: "interrupt-session", sessionId: "s1" });
@@ -55,7 +55,7 @@ async function lanAt(sb: Sandbox, host: string, op: string, payload: Record<stri
   return body.p ? JSON.parse(await crypto.openText(k, body.p)).payload : null;
 }
 
-spec("BS-TR-37", "answer: first writer wins, loopback-only answer-poll, one delayed decision/resolve echo", async (sb) => {
+spec("BS-TR-37", "answer: first writer wins, loopback-only answer-poll, one delayed decision/resolve echo", { entries: ["cc-watchdog"] }, async (sb) => {
   await startLan(sb);
   const first = await sb.phone.answer({ requestId: "r1", decision: "allow" });
   const second = await sb.phone.answer({ requestId: "r1", decision: "deny" });
@@ -94,7 +94,7 @@ spec("BS-TR-37", "answer: first writer wins, loopback-only answer-poll, one dela
   expect((await sb.phone.lan("answer-poll", { requestId: "r1" })).reply?.payload).toEqual({ status: "pending" });
 });
 
-spec("BS-TR-41", "read serves planFull / permissionDetailFull fresh from disk; every miss is not-found", async (sb) => {
+spec("BS-TR-41", "read serves planFull / permissionDetailFull fresh from disk; every miss is not-found", { entries: ["cc-watchdog"] }, async (sb) => {
   const plan = "# Plan\n\nstep ".repeat(500);
   // A permission copy is served only with the hold it belongs to (NOM-239, BS-TR-72), so this one names it.
   sb.record("s1", { planFull: plan, permissionDetailFull: "rm -rf build\n…[truncated]", permissionFullRequestId: "req-1" });
@@ -120,7 +120,7 @@ spec("BS-TR-41", "read serves planFull / permissionDetailFull fresh from disk; e
   expect(rejects(sb)).toEqual(["read-payload", "read-payload", "read-payload"]);
 });
 
-spec("BS-TR-72", "read of a permission copy names its hold; a copy with no hold on record is never served", async (sb) => {
+spec("BS-TR-72", "read of a permission copy names its hold; a copy with no hold on record is never served", { entries: ["cc-watchdog"] }, async (sb) => {
   const questions = JSON.stringify([{ q: `Which? ${"x".repeat(400)}`, h: "Pick", o: ["A", "B"], d: ["", ""] }]);
   const plan = "# Plan\n\nstep ".repeat(500);
   sb.record("held", { planFull: plan, permissionQuestionsFull: questions, permissionDetailFull: "rm -rf build", permissionFullRequestId: "req-1" });

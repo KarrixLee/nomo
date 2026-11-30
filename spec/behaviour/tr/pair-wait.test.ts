@@ -75,7 +75,7 @@ spec("BS-TR-52", "pair wait: no pairing → exit 1, already paired → no reques
   }
 });
 
-spec("BS-TR-53", "pair wait gives up with the exact line on expiry, a gone pairing and a rejected poll; --timeout is a soft exit 0", { paired: false, timeoutMs: 40_000 }, async (sb) => {
+spec("BS-TR-53", "pair wait gives up with the exact line on expiry, a gone pairing and a rejected poll; --timeout is a soft exit 0", { entries: ["pair"], paired: false, timeoutMs: 40_000 }, async (sb) => {
   // Created 11 minutes ago: expired before any request; config and page removed.
   sb.write("config.json", { ...pending(Date.now() - 11 * 60_000), url: sb.relay.url });
   sb.write("pair.html", "<html>");

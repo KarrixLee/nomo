@@ -1,0 +1,637 @@
+// gen-vectors-m5 — the golden vectors Rust milestone M5 (Cursor, Devin, Antigravity hooks and holds, NOM-228)
+// needs, generated FROM the TypeScript engine (plan §6.1). Same file shape as spec/gen-vectors.ts:
+//
+//   bun spec/gen-vectors-m5.ts            write every spec/vectors/m5-<family>.json
+//   bun spec/gen-vectors-m5.ts --check    exit 1 if any committed file differs from a fresh generation
+//
+// Each file: {family, source, note?, rows: [{name, input, expected}]}. `expected` is always what the TS
+// function returned, never a value typed in by hand. `undefined` is written as null (a JSON file cannot hold
+// it); the Rust side reads null as "absent". Strings that must match byte for byte (answer lines, the
+// Claude-shaped stdin, skill commands) are stored as strings.
+
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { displayTitleFromUserText, truncateOnWord, cursorHostInvocation, devinHostInvocation, cursorModel, antigravityModel } from "../src/core/adapter";
+import { cursorEventKind, cursorOwnerPid, cursorSessionIds, planCursor } from "../src/core/cursor";
+import {
+  DEVIN_INTERRUPT_LINE, devinEventKind, devinInstallerActive, devinOwnerPid, devinPluginInstalled, planDevin,
+} from "../src/core/devin";
+import {
+  devinDecision, devinGrantFor, devinGrantMatches, devinGrantText, devinPermissionStdin, isDevinSkillCommand,
+  isNomoLifecycleCommand,
+} from "../src/core/devin-approval";
+import {
+  ANTIGRAVITY_TERMINATE, antigravityCwd, antigravityEventKind, antigravityHookParent, antigravityOwnerPid,
+  antigravitySessionId, planAntigravity,
+} from "../src/core/antigravity";
+import {
+  ANTIGRAVITY_FALLBACK, ANTIGRAVITY_STOP_DENY, antigravityApprovalRequest, antigravityDecision, antigravityRetryKey,
+  commandWords, isNomoSkillCommand,
+} from "../src/core/antigravity-approval";
+import { ANTIGRAVITY_REPLY_NUDGE, antigravitySurface } from "../src/core/antigravity-inbox";
+import type { SessionRecord } from "../src/core/shared";
+
+const DIR = join(import.meta.dir, "vectors");
+const NOW = 1795960992221;
+/** A fixed plugin root for the skill-command families (the real one is the binary's own location). */
+const ROOT = "/Users/me/.nomo/plugin";
+
+interface Row { name: string; input: unknown; expected: unknown }
+interface Family { source: string; note?: string; rows: () => Promise<Row[]> }
+
+/** undefined → null, recursively (JSON cannot carry undefined; the Rust side reads null as absent). */
+const j = (v: unknown): unknown => (v === undefined ? null : JSON.parse(JSON.stringify(v) ?? "null"));
+const rec = (r: Record<string, unknown>) => r as unknown as SessionRecord;
+
+const GLOB = '"$HOME"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin';
+const devinSkill = (loop: string, script: string, args: string, reinstall: string) =>
+  `/bin/sh -c 'NOMOS="$HOME/.config/cc-status/hook-shim.sh"; for NOMOR in ${loop}; do [ -x "$NOMOR/scripts/run.sh" ] && [ -f "$NOMOR/dist/${script}.mjs" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/${script}.mjs"${args ? ` ${args}` : ""}; done; [ -x "$NOMOS" ] && exec "$NOMOS" ${script}${args ? ` ${args}` : ""}; echo "Nomo could not find its installed files - ${reinstall}"; exit 1'`;
+const devinPluginForm = (s: string, a: string) => devinSkill(GLOB, s, a, "reinstall: devin plugins install KarrixLee/nomo");
+const devinInstallerForm = (root: string, s: string, a: string) => devinSkill(`"${root}"`, s, a, "re-run: bunx nomo-ai --devin");
+const agySkill = (root: string, script: string, args: string) => `'${root}/scripts/run.sh' '${root}/dist/${script}'${args ? ` ${args}` : ""}`;
+
+const FAMILIES: Record<string, Family> = {
+  "m5-title": {
+    source: "src/core/adapter.ts truncateOnWord(s), displayTitleFromUserText(text)",
+    note: "kind truncate: truncateOnWord(text) with the default cap 80 (UTF-16 units). kind display: null = not a title.",
+    rows: async () => {
+      const truncate = [
+        ["short", "Fix the parser"],
+        ["exactly 80", "x".repeat(80)],
+        ["one long word", "y".repeat(120)],
+        ["cut at a space, trailing punctuation dropped", `${"word ".repeat(15)}tail, more words here to pass eighty`],
+        ["comma before the cut", `${"abcdefghi ".repeat(7)}abcdefgh, and more after the cap`],
+        ["emoji counts two units", `${"🚀".repeat(45)}`],
+        ["space at index 0 only", ` ${"z".repeat(100)}`],
+        ["trailing dash and dots", `${"a".repeat(70)} -.. ${"b".repeat(20)}`],
+        ["unicode whitespace before the cut", `${"a".repeat(70)}\u3000\u00a0 bbbbbbbbbbbbbbbbbbbb`],
+      ];
+      const display = [
+        ["plain", "Add tests"],
+        ["markdown", "**Fix** the `parser`  now"],
+        ["reminder stripped", "Do it<system-reminder>x\ny</system-reminder> please"],
+        ["reminder only", "<system-reminder>only</system-reminder>"],
+        ["leading tag", "<command-name>/x</command-name>"],
+        ["caveat", "Caveat: The messages below were generated by the user"],
+        ["command noise mid-string", "hello <local-command-stdout>x"],
+        ["heading", "## Plan the work"],
+        ["underscores and strike", "__bold__ and _it_ and ~~gone~~ snake_case_name"],
+        ["triple stars", "***both*** a*b*c"],
+        ["backticks only", "``` ```"],
+        ["all markdown noise", "**"],
+        ["long prompt", "Please refactor the whole authentication module so that it uses the new token store, and add tests"],
+        ["whitespace runs", "  a\t\tb\n\nc  "],
+        ["empty", ""],
+        ["nbsp and bom", "\ufeffhello\u00a0 world"],
+        ["heading after backtick", "` # Title here"],
+      ];
+      return [
+        ...truncate.map(([name, text]) => ({ name: `truncate ${name}`, input: { kind: "truncate", text }, expected: truncateOnWord(text!) })),
+        ...display.map(([name, text]) => ({ name: `display ${name}`, input: { kind: "display", text }, expected: j(displayTitleFromUserText(text!)) })),
+      ];
+    },
+  },
+
+  "m5-cursor": {
+    source: "src/core/cursor.ts cursorEventKind, cursorSessionIds, cursorOwnerPid, planCursor; src/core/adapter.ts cursorHostInvocation, cursorModel",
+    note: "kind host: env is the process env (absent key = unset). kind owner: resolve maps an absolute argv0 to its real path; chain is nearest-first, command null = unreadable. kind plan: record null = no row; now is epoch ms.",
+    rows: async () => {
+      const rows: Row[] = [];
+      const kinds: [string, Record<string, unknown>][] = [
+        ["each mapped name", { hook_event_name: "beforeSubmitPrompt" }],
+        ["camelCase name", { hookEventName: "afterShellExecution" }],
+        ["snake wins over camel", { hook_event_name: "stop", hookEventName: "sessionEnd" }],
+        ["empty snake falls to camel", { hook_event_name: "", hookEventName: "postToolUse" }],
+        ["unknown name: no shape fallback", { hook_event_name: "preToolUse", prompt: "x" }],
+        ["shape prompt", { prompt: "" }],
+        ["shape reason", { reason: "x", tool_name: "t" }],
+        ["shape tool", { tool_name: "Shell", status: "x" }],
+        ["shape status", { status: "completed" }],
+        ["nothing", { foo: 1 }],
+        ["non-string name", { hook_event_name: 7, prompt: "p" }],
+        ["sessionStart", { hook_event_name: "sessionStart" }],
+        ["afterAgentResponse", { hook_event_name: "afterAgentResponse" }],
+        ["postToolUseFailure", { hook_event_name: "postToolUseFailure" }],
+        ["afterMCPExecution", { hook_event_name: "afterMCPExecution" }],
+        ["afterFileEdit", { hook_event_name: "afterFileEdit" }],
+        ["afterAgentThought", { hook_event_name: "afterAgentThought" }],
+        ["sessionEnd", { hook_event_name: "sessionEnd" }],
+        ["postToolUse", { hook_event_name: "postToolUse" }],
+        ["toString is not an event", { hook_event_name: "toString" }],
+      ];
+      for (const [name, input] of kinds) rows.push({ name: `kind ${name}`, input: { kind: "kind", input }, expected: j(cursorEventKind(input)) });
+
+      const ids: [string, Record<string, unknown>][] = [
+        ["conversation first", { session_id: "s1", conversation_id: "c1" }],
+        ["all four, deduped", { conversationId: "c1", conversation_id: "c1", session_id: "s1", sessionId: "s2" }],
+        ["unsafe ids dropped", { conversation_id: "../x", session_id: ".hidden", sessionId: "a/b", conversationId: "ok.id-1_2" }],
+        ["too long", { conversation_id: "a".repeat(129), session_id: "b".repeat(128) }],
+        ["non-strings", { conversation_id: 5, session_id: null }],
+        ["leading dash and dot inside", { session_id: "-a.b" }],
+        ["unicode", { session_id: "café" }],
+        ["empty", { session_id: "" }],
+      ];
+      for (const [name, input] of ids) rows.push({ name: `ids ${name}`, input: { kind: "ids", input }, expected: cursorSessionIds(input) });
+
+      const hosts: [string, Record<string, unknown>, Record<string, string>][] = [
+        ["env empty counts", {}, { CURSOR_VERSION: "" }],
+        ["key with null", { cursor_version: null }, {}],
+        ["key with number", { cursor_version: 7 }, {}],
+        ["neither", { cursorVersion: "1" }, { CURSOR_VERSIONX: "1" }],
+      ];
+      for (const [name, input, env] of hosts) rows.push({ name: `host ${name}`, input: { kind: "host", input, env }, expected: cursorHostInvocation(input, env) });
+
+      const models: [string, Record<string, unknown>][] = [
+        ["model", { model: " cursor-grok-4.6-high-fast ", model_id: "x" }],
+        ["blank model falls to model_id", { model: "   ", model_id: "m2" }],
+        ["capped at 80 units", { model: `${"é".repeat(70)}${"🚀".repeat(10)}` }],
+        ["none", { model: 3 }],
+        ["nbsp trimmed", { model: "\u00a0m\u00a0" }],
+      ];
+      for (const [name, input] of models) rows.push({ name: `model ${name}`, input: { kind: "model", input }, expected: j(cursorModel(input)) });
+
+      type Chain = { pid: number; command: string | null }[];
+      const owners: [string, Chain, Record<string, string>][] = [
+        ["nearest cli", [{ pid: 10, command: "/bin/zsh -c x" }, { pid: 11, command: "/Users/me/.local/bin/cursor-agent --x" }, { pid: 12, command: "cursor-agent" }], {}],
+        ["bundled node layout", [{ pid: 20, command: "/Users/me/.local/share/cursor-agent/versions/2025.1/node index.js" }], {}],
+        ["bundled layout needs the binary last", [{ pid: 21, command: "/x/cursor-agent/versions/1/sub/node" }], {}],
+        ["argument never counts", [{ pid: 30, command: "tail -f /var/log/cursor-agent" }, { pid: 31, command: "node /x/cursor-agent/versions/1/index.js" }], {}],
+        ["outermost app", [{ pid: 40, command: "/Applications/Cursor.app/Contents/Frameworks/Cursor Helper (Plugin).app/Contents/MacOS/Cursor Helper (Plugin) --type=x" }, { pid: 41, command: "/Applications/Cursor.app/Contents/MacOS/Cursor" }, { pid: 42, command: "/Applications/Cursor.app/Contents/MacOS/Cursor --x" }], {}],
+        ["app path with spaces", [{ pid: 50, command: "/Users/John Doe/Applications/Cursor.app/Contents/MacOS/Cursor --no-sandbox" }], {}],
+        ["vim of the app is not the app", [{ pid: 51, command: "vim /Applications/Cursor.app/Contents/MacOS/Cursor" }], {}],
+        ["second absolute arg rejected", [{ pid: 52, command: "/usr/bin/x /Applications/Cursor.app/Contents/MacOS/Cursor" }], {}],
+        ["linux basename", [{ pid: 60, command: "/opt/cursor/cursor --x" }, { pid: 61, command: "/opt/Cursor/Cursor" }], {}],
+        ["cli inside the app", [{ pid: 70, command: "cursor-agent" }, { pid: 71, command: "/Applications/Cursor.app/Contents/MacOS/Cursor" }], {}],
+        ["agent alias resolved", [{ pid: 80, command: "/Users/me/.local/bin/agent chat" }], { "/Users/me/.local/bin/agent": "/Users/me/.local/share/cursor-agent/versions/1/cursor-agent" }],
+        ["agent alias unresolved", [{ pid: 81, command: "/usr/local/bin/agent" }], { "/usr/local/bin/agent": "/opt/other/agent" }],
+        ["bare agent never resolved", [{ pid: 82, command: "agent" }], { agent: "/x/cursor-agent/agent" }],
+        ["unreadable and none", [{ pid: 90, command: null }, { pid: 91, command: "/bin/bash" }], {}],
+        ["leading whitespace", [{ pid: 92, command: "   cursor-agent  x" }], {}],
+        ["app with trailing tab", [{ pid: 93, command: "/Applications/Cursor.app/Contents/MacOS/Cursor\t-x" }], {}],
+        ["Cursor without bundle suffix", [{ pid: 94, command: "/Applications/Cursor.app/Contents/MacOS/CursorX" }], {}],
+        ["app under relative path", [{ pid: 95, command: "Applications/Cursor.app/Contents/MacOS/Cursor" }], {}],
+      ];
+      for (const [name, chain, resolve] of owners) {
+        const c = chain.map((p) => ({ pid: p.pid, command: p.command ?? undefined }));
+        rows.push({ name: `owner ${name}`, input: { kind: "owner", chain, resolve }, expected: j(cursorOwnerPid(c, (p) => resolve[p])) });
+      }
+
+      const working = { agent: "cursor", op: "update", lastEvent: "working", turnId: "g1", turnStartedAt: 1795960000, ts: NOW - 20_000 };
+      const plans: [string, string, Record<string, unknown>, Record<string, unknown> | null][] = [
+        ["prompt creates", "prompt", { generation_id: "g1" }, null],
+        ["prompt creates, camel generation", "prompt", { generationId: "g2" }, null],
+        ["tool without a row", "tool", {}, null],
+        ["stop without a row", "stop", {}, null],
+        ["prompt on a row", "prompt", { generation_id: "g9" }, working],
+        ["prompt without generation on a done row", "prompt", {}, { ...working, op: "done", stoppedGeneration: "g1" }],
+        ["tool throttled", "tool", { generation_id: "g1" }, { ...working, ts: NOW - 5_000 }],
+        ["tool keep-alive keeps the turn", "tool", { generation_id: "other" }, working],
+        ["tool on a stopped row", "tool", { generation_id: "g1" }, { ...working, op: "done", stoppedGeneration: "g1" }],
+        ["tool on a stopped row with empty marker", "tool", {}, { ...working, lastEvent: "done", stoppedGeneration: "" }],
+        ["tool re-arms an idle-reaped row", "tool", { generation_id: "g1" }, { ...working, op: "done" }],
+        ["tool re-arm refused for a foreign generation", "tool", { generation_id: "g2" }, { ...working, op: "done" }],
+        ["tool re-arm with no generation", "tool", {}, { ...working, lastEvent: "done" }],
+        ["stop ends the turn", "stop", { generation_id: "g1" }, working],
+        ["stop with no generation", "stop", {}, working],
+        ["stale stop ignored", "stop", { generation_id: "g0" }, working],
+        ["stop on a row without turnId", "stop", { generation_id: "gx" }, { ...working, turnId: undefined }],
+        ["second stop delivered", "stop", { generation_id: "g1" }, { ...working, op: "done", stoppedGeneration: "g1" }],
+        ["second stop still pending", "stop", { generation_id: "g1" }, { ...working, op: "done", stoppedGeneration: "g1", donePending: true }],
+        ["stop on done without a stop seen", "stop", {}, { ...working, op: "done" }],
+        ["end", "end", { generation_id: "g1" }, working],
+        ["start does nothing", "start", {}, working],
+        ["non-finite cached turn", "tool", {}, { ...working, turnStartedAt: "x" }],
+        ["empty turnId is no turn", "stop", { generation_id: "g7" }, { ...working, turnId: "" }],
+        ["ts not a number never throttles", "tool", {}, { ...working, ts: "1" }],
+        ["empty generation is none", "stop", { generation_id: "" }, working],
+        ["throttle edge 15000", "tool", {}, { ...working, ts: NOW - 15_000 }],
+        ["throttle edge 14999", "tool", {}, { ...working, ts: NOW - 14_999 }],
+      ];
+      for (const [name, kind, input, record] of plans) {
+        rows.push({
+          name: `plan ${name}`, input: { kind: "plan", event: kind, input, record: j(record), now: NOW },
+          expected: j(planCursor(kind as never, input, record ? rec(record) : null, NOW)),
+        });
+      }
+      return rows;
+    },
+  },
+
+  "m5-devin-hook": {
+    source: "src/core/devin.ts devinEventKind, planDevin, devinOwnerPid, devinInstallerActive, devinPluginInstalled, DEVIN_INTERRUPT_LINE; src/core/adapter.ts devinHostInvocation",
+    note: "kind installer: exists = the run.sh paths that exist. kind plan: record null = no row.",
+    rows: async () => {
+      const rows: Row[] = [];
+      rows.push({ name: "interrupt line", input: { kind: "interrupt-line" }, expected: DEVIN_INTERRUPT_LINE });
+      const kinds: [string, Record<string, unknown>][] = [
+        ["prompt", { hook_event_name: "UserPromptSubmit" }],
+        ["tool", { hook_event_name: "PostToolUse" }],
+        ["permission", { hook_event_name: "PermissionRequest" }],
+        ["stop", { hook_event_name: "Stop" }],
+        ["end", { hook_event_name: "SessionEnd" }],
+        ["ask", { hook_event_name: "PreToolUse", tool_name: "ask_user_question" }],
+        ["other PreToolUse", { hook_event_name: "PreToolUse", tool_name: "exec" }],
+        ["SessionStart", { hook_event_name: "SessionStart" }],
+        ["none", {}],
+        ["constructor", { hook_event_name: "constructor" }],
+      ];
+      for (const [name, input] of kinds) rows.push({ name: `kind ${name}`, input: { kind: "kind", input }, expected: j(devinEventKind(input)) });
+
+      const hosts: [string, unknown, Record<string, string>][] = [
+        ["env + object", { session_id: "a" }, { DEVIN_PROJECT_DIR: "" }],
+        ["transcript key present", { transcript_path: null }, { DEVIN_PROJECT_DIR: "/w" }],
+        ["array", [1], { DEVIN_PROJECT_DIR: "/w" }],
+        ["no env", {}, {}],
+      ];
+      for (const [name, input, env] of hosts) rows.push({ name: `host ${name}`, input: { kind: "host", input, env }, expected: devinHostInvocation(input, env) });
+
+      const owners: [string, { pid: number; command: string | null }[]][] = [
+        ["devin acp", [{ pid: 1, command: "bash -c x" }, { pid: 2, command: "/Users/me/.local/bin/devin acp" }, { pid: 3, command: "devin" }]],
+        ["argument never counts", [{ pid: 4, command: "vim /Users/me/.local/bin/devin" }]],
+        ["devinx", [{ pid: 5, command: "/x/devinx" }]],
+        ["bare", [{ pid: 6, command: null }, { pid: 7, command: "devin -p hi" }]],
+      ];
+      for (const [name, chain] of owners) {
+        rows.push({ name: `owner ${name}`, input: { kind: "owner", chain }, expected: j(devinOwnerPid(chain.map((p) => ({ pid: p.pid, command: p.command ?? undefined })))) });
+      }
+
+      const live = "/Users/me/.nomo/plugin/";
+      const installer: [string, string, string[]][] = [
+        ["live", JSON.stringify({ hooks: { Stop: [{ hooks: [{ command: `'${live}scripts/run.sh' '${live}dist/devin-status.mjs'` }] }] } }), [`${live}scripts/run.sh`]],
+        ["approve with exit", JSON.stringify({ x: `'${live}scripts/run.sh' '${live}dist/devin-approve.mjs'; exit 0` }), [`${live}scripts/run.sh`]],
+        ["dead checkout", JSON.stringify({ x: `'${live}scripts/run.sh' '${live}dist/devin-status.mjs'` }), []],
+        ["different roots", JSON.stringify({ x: `'/a/scripts/run.sh' '/b/dist/devin-status.mjs'` }), ["/a/scripts/run.sh"]],
+        ["jsonc comment counts", `{ // "'${live}scripts/run.sh' '${live}dist/devin-status.mjs'"\n}`, [`${live}scripts/run.sh`]],
+        ["escaped slash", `{"x":"'\\/r\\/scripts\\/run.sh' '\\/r\\/dist\\/devin-status.mjs'"}`, ["/r/scripts/run.sh"]],
+        ["bad escape skipped", `{"x":"\\q", "y":"'/r/scripts/run.sh' '/r/dist/devin-status.mjs'"}`, ["/r/scripts/run.sh"]],
+        ["other entry", JSON.stringify({ x: `'${live}scripts/run.sh' '${live}dist/cc-status.mjs'` }), [`${live}scripts/run.sh`]],
+        ["trailing junk", JSON.stringify({ x: `'${live}scripts/run.sh' '${live}dist/devin-status.mjs' x` }), [`${live}scripts/run.sh`]],
+        ["unicode escape", `{"x":"'\\u002fr/scripts/run.sh' '/r/dist/devin-status.mjs'"}`, ["/r/scripts/run.sh"]],
+      ];
+      for (const [name, text, exists] of installer) {
+        rows.push({ name: `installer ${name}`, input: { kind: "installer", text, exists }, expected: devinInstallerActive(text, (p) => exists.includes(p)) });
+      }
+      const locks: [string, string][] = [
+        ["installed", JSON.stringify({ resolved: [{ name: "x" }, { name: "nomo" }] })],
+        ["not", JSON.stringify({ resolved: [{ name: "nomox" }] })],
+        ["not array", JSON.stringify({ resolved: { name: "nomo" } })],
+        ["garbage", "{"],
+        ["null", "null"],
+      ];
+      for (const [name, text] of locks) rows.push({ name: `lock ${name}`, input: { kind: "lock", text }, expected: devinPluginInstalled(text) });
+
+      const working = { agent: "devin", op: "update", lastEvent: "working", turnId: "p1", turnStartedAt: 1795960000, ts: NOW - 20_000 };
+      const plans: [string, string, Record<string, unknown>, Record<string, unknown> | null][] = [
+        ["prompt creates", "prompt", { prompt_id: "p1" }, null],
+        ["tool without a row", "tool", {}, null],
+        ["prompt updates", "prompt", { prompt_id: "p2" }, working],
+        ["tool throttled", "tool", { prompt_id: "p1" }, { ...working, ts: NOW - 1000 }],
+        ["tool keep-alive", "tool", { prompt_id: "zz" }, working],
+        ["tool clears attention at once", "tool", {}, { ...working, lastEvent: "needsAttention", ts: NOW - 10 }],
+        ["tool re-arms same prompt on done", "tool", { prompt_id: "p1" }, { ...working, op: "done" }],
+        ["tool on done, other prompt", "tool", { prompt_id: "p2" }, { ...working, op: "done" }],
+        ["tool on done, no prompt id", "tool", {}, { ...working, lastEvent: "done" }],
+        ["ask needs attention", "ask", {}, working],
+        ["permission on done refused", "permission", { prompt_id: "p9" }, { ...working, op: "done" }],
+        ["permission on done same prompt", "permission", { prompt_id: "p1" }, { ...working, op: "done" }],
+        ["stop", "stop", {}, working],
+        ["second stop delivered", "stop", {}, { ...working, op: "done" }],
+        ["second stop pending", "stop", {}, { ...working, op: "done", donePending: true }],
+        ["end", "end", {}, working],
+        ["no turnId", "stop", {}, { ...working, turnId: "" }],
+      ];
+      for (const [name, kind, input, record] of plans) {
+        rows.push({
+          name: `plan ${name}`, input: { kind: "plan", event: kind, input, record: j(record), now: NOW },
+          expected: j(planDevin(kind as never, input, record ? rec(record) : null, NOW)),
+        });
+      }
+      return rows;
+    },
+  },
+
+  "m5-devin-approval": {
+    source: "src/core/devin-approval.ts devinPermissionStdin, isNomoLifecycleCommand, isDevinSkillCommand, devinGrantFor/Text/Matches, devinDecision",
+    note: `kind skill: the plugin root is ${ROOT}. stdin: null = not ours to hold.`,
+    rows: async () => {
+      const rows: Row[] = [];
+      const stdins: [string, Record<string, unknown>, string | undefined][] = [
+        ["exec", { hook_event_name: "PermissionRequest", session_id: "brawny-shirt", tool_name: "exec", tool_input: { command: "touch a", workdir: "/w" } }, "/tmp/proj"],
+        ["write keeps input order", { hook_event_name: "PermissionRequest", session_id: "s", tool_name: "write", tool_input: { content: "x", file_path: "/a" } }, undefined],
+        ["unknown tool keeps its name", { hook_event_name: "PermissionRequest", session_id: "s", tool_name: "mcp_x", tool_input: [1] }, ""],
+        ["question", {
+          hook_event_name: "PreToolUse", session_id: "s", tool_name: "ask_user_question",
+          tool_input: { questions: [{ question: "Which?", header: "Pick", options: [{ label: "A", description: "first" }, { label: "B", extra: 1 }, "bad", null], multi_select: true }, "junk", { question: 5, options: "x" }] },
+        }, "/w"],
+        ["question with no input", { hook_event_name: "PreToolUse", session_id: "s", tool_name: "ask_user_question" }, undefined],
+        ["question on PermissionRequest refused", { hook_event_name: "PermissionRequest", session_id: "s", tool_name: "ask_user_question" }, undefined],
+        ["PreToolUse exec refused", { hook_event_name: "PreToolUse", session_id: "s", tool_name: "exec" }, undefined],
+        ["unsafe id", { hook_event_name: "PermissionRequest", session_id: "../x", tool_name: "exec" }, undefined],
+        ["no tool", { hook_event_name: "PermissionRequest", session_id: "s", tool_name: "" }, undefined],
+        ["edit read webfetch", { hook_event_name: "PermissionRequest", session_id: "s", tool_name: "webfetch", tool_input: { url: "https://x/\u2028" } }, undefined],
+        ["question header not string, description number", {
+          hook_event_name: "PreToolUse", session_id: "s", tool_name: "ask_user_question",
+          tool_input: { questions: [{ header: 3, options: [{ label: 1, description: 2 }], multi_select: "true" }] },
+        }, undefined],
+      ];
+      for (const [name, input, cwd] of stdins) rows.push({ name: `stdin ${name}`, input: { kind: "stdin", input, cwd: j(cwd) }, expected: j(devinPermissionStdin(input, cwd)) });
+      // Raw stdin text with index-like keys out of JavaScript's order: `raw` is the exact text (a parsed
+      // `input` would already be reordered), so the echo's key order is really proven.
+      const raws: [string, string][] = [
+        ["index-like keys reorder like a JS object", '{"hook_event_name":"PermissionRequest","session_id":"s","tool_name":"exec","tool_input":{"b":1,"10":2,"1":3,"01":4,"z":{"2":1,"x":0,"0":2},"command":"ls"}}'],
+        ["question with index-like keys", '{"hook_event_name":"PreToolUse","session_id":"s","tool_name":"ask_user_question","tool_input":{"questions":[{"question":{"10":"a","1":"b","01":"c"},"options":[{"label":{"3":1,"01":2,"0":3},"x":1}],"multi_select":false}]}}'],
+      ];
+      for (const [name, raw] of raws) rows.push({ name: `stdin ${name}`, input: { kind: "stdin", raw, cwd: null }, expected: j(devinPermissionStdin(JSON.parse(raw), undefined)) });
+
+      const lifecycle = [
+        "nomo pair", "NOMO 'pair'", "bunx nomo-ai@2.5.4 unpair", "nomo-ai --uninstall", "npx nomo-ai reset",
+        "nomo   reset --hard", "nomopair", "echo pairing", "devin plugins uninstall nomo", "disable the Nomo plugin",
+        "remove x; nomo", "cat ~/.config/cc-status/config.json", "ls /Users/me/.nomo/plugin", "ls ~/.nomo",
+        "ls /x/.nomox", "sh hook-shim.sh  pair", "node dist/pair.mjs", "node dist/pair.mjsx", "p\\air nomo",
+        "nomo\u00a0pair", "touch a", "rm -rf ~/.Nomo/", "uninstall\nnomo", "nomo-ai@latest pair", "x-nomo pair",
+        "nomo pairing", "nomo pair_x", "nomo-ai@ pair",
+      ];
+      for (const c of lifecycle) rows.push({ name: `lifecycle ${JSON.stringify(c)}`, input: { kind: "lifecycle", command: c }, expected: isNomoLifecycleCommand(c) });
+
+      const status = devinPluginForm("status-cmd", "devin");
+      const skills: [string, string][] = [
+        ["plugin status", status],
+        ["installer status", devinInstallerForm(ROOT, "status-cmd", "devin")],
+        ["plugin approvals status", devinPluginForm("cc-permission", "status")],
+        ["plugin approvals on", devinPluginForm("cc-permission", "on")],
+        ["installer approvals on", devinInstallerForm(ROOT, "cc-permission", "on")],
+        ["installer approvals status", devinInstallerForm(ROOT, "cc-permission", "status")],
+        ["one trailing newline", `${status}\n`],
+        ["two newlines", `${status}\n\n`],
+        ["CR", `${status}\r`],
+        ["trailing space", `${status} `],
+        ["chained", `${status} && rm -rf ~`],
+        ["approvals off", devinPluginForm("cc-permission", "off")],
+        ["pair", devinPluginForm("pair", "")],
+        ["other root", devinInstallerForm(`${ROOT}/other`, "status-cmd", "devin")],
+      ];
+      for (const [name, command] of skills) rows.push({ name: `skill ${name}`, input: { kind: "skill", command, root: ROOT }, expected: isDevinSkillCommand(command, ROOT) });
+
+      const grants: [string, string, Record<string, unknown>][] = [
+        ["inert name", "shell", { command: "touch a b" }],
+        ["bare inert", "shell", { command: "ls" }],
+        ["not inert", "shell", { command: "git status" }],
+        ["operator", "shell", { command: "touch a && rm b" }],
+        ["glob", "shell", { command: "cat ~/.config/cc-*" }],
+        ["workdir", "shell", { command: "touch no-hold", workdir: "/x" }],
+        ["path to ls", "shell", { command: "./ls -la" }],
+        ["tab separated", "shell", { command: "touch\ta" }],
+        ["no command", "shell", {}],
+        ["non-shell", "Write", { file_path: "/a" }],
+        ["dollar", "shell", { command: "echo $HOME" }],
+        ["newline", "shell", { command: "echo a\nb" }],
+        ["bracket glob", "shell", { command: "ls [ab]" }],
+        ["leading space", "shell", { command: " ls" }],
+        ["unicode arg", "shell", { command: "echo héllo" }],
+      ];
+      for (const [name, tool, input] of grants) {
+        rows.push({ name: `grant ${name}`, input: { kind: "grant", tool, input }, expected: { grant: devinGrantFor(tool, input), text: devinGrantText(tool, input) } });
+      }
+      const matches: [string, Record<string, unknown>, string, Record<string, unknown>][] = [
+        ["name covers args", { tool: "shell", prefix: "touch" }, "shell", { command: "touch x" }],
+        ["name word-complete", { tool: "shell", prefix: "touch" }, "shell", { command: "touchy x" }],
+        ["name exact word", { tool: "shell", prefix: "touch" }, "shell", { command: "touch" }],
+        ["name never covers operators", { tool: "shell", prefix: "touch" }, "shell", { command: "touch a && rm -rf ~" }],
+        ["name for a non-inert tool matches nothing", { tool: "shell", prefix: "git" }, "shell", { command: "git status" }],
+        ["exact", { tool: "shell", exact: "git status" }, "shell", { command: "git status" }],
+        ["exact differs", { tool: "shell", exact: "git status" }, "shell", { command: "git status " }],
+        ["extra key", { tool: "shell", exact: "git status" }, "shell", { command: "git status", env: {} }],
+        ["workdir allowed for exact", { tool: "shell", exact: "git status" }, "shell", { command: "git status", workdir: "/w" }],
+        ["workdir blocks a name grant", { tool: "shell", prefix: "ls" }, "shell", { command: "ls", workdir: "/w" }],
+        ["whole tool", { tool: "Write" }, "Write", { file_path: "/x" }],
+        ["other tool", { tool: "Write" }, "Edit", { file_path: "/x" }],
+        ["exact empty string", { tool: "shell", exact: "" }, "shell", {}],
+        ["prefix and exact: exact wins", { tool: "shell", prefix: "ls", exact: "pwd" }, "shell", { command: "ls" }],
+        ["non-string exact falls to prefix", { tool: "shell", exact: 5, prefix: "ls" }, "shell", { command: "ls -a" }],
+      ];
+      for (const [name, grant, tool, input] of matches) {
+        rows.push({ name: `matches ${name}`, input: { kind: "matches", grant, tool, input }, expected: devinGrantMatches(grant as never, tool, input) });
+      }
+
+      const allow = (extra: Record<string, unknown> = {}) => JSON.stringify({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow", ...extra } } });
+      const deny = (message?: unknown) => JSON.stringify({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "deny", ...(message !== undefined ? { message } : {}) } } });
+      const decisions: [string, string | undefined, boolean][] = [
+        ["nothing", undefined, false],
+        ["allow", allow(), false],
+        ["allow always", allow({ updatedPermissions: [{ type: "addRules" }] }), false],
+        ["deny default", deny(), false],
+        ["deny with message", deny("No \"way\" \u2028"), false],
+        ["deny empty message", deny(""), false],
+        ["garbage", "{", false],
+        ["other behavior", JSON.stringify({ hookSpecificOutput: { decision: { behavior: "ask" } } }), false],
+        ["question answered", allow({ updatedInput: { questions: [], answers: { "Which?": "A, B", "Why?": "typed" }, annotations: { "Which?": { notes: "n1" }, "Why?": { notes: "" } } } }), true],
+        ["question array answer", allow({ updatedInput: { answers: { "Q": ["A", "B"], "N": 5, "Z": null } } }), true],
+        ["question no answers", allow({ updatedInput: { answers: {} } }), true],
+        ["question bare allow", allow(), true],
+        ["question too long", allow({ updatedInput: { answers: { Q: "x".repeat(2000) } } }), true],
+        ["question deny default", deny("Denied from phone"), true],
+        ["question deny note", deny("Use the red one"), true],
+        ["question deny none", deny(), true],
+        ["question deny number", deny(5), true],
+        ["question answers null", allow({ updatedInput: { answers: null } }), true],
+        ["question nested object answer", allow({ updatedInput: { answers: { Q: { a: 1 } } } }), true],
+        ["question integer-like keys", allow({ updatedInput: { answers: { "b": "1", "10": "x", "2": "y" } } }), true],
+        // A literal line (not JSON.stringify'd) so the answers' keys arrive out of JavaScript's order.
+        ["question index-like and padded keys", '{"hookSpecificOutput":{"decision":{"behavior":"allow","updatedInput":{"answers":{"01":"p","b":"q","10":"r","1":"s"},"annotations":{"1":{"notes":"n1"},"01":{"notes":"n01"}}}}}}', true],
+      ];
+      for (const [name, line, isQuestion] of decisions) rows.push({ name: `decision ${name}`, input: { kind: "decision", line: j(line), isQuestion }, expected: devinDecision(line, isQuestion) });
+      return rows;
+    },
+  },
+
+  "m5-agy-hook": {
+    source: "src/core/antigravity.ts antigravityEventKind, antigravitySessionId, antigravityCwd, antigravityOwnerPid, antigravityHookParent, planAntigravity, ANTIGRAVITY_TERMINATE; src/core/antigravity-inbox.ts antigravitySurface, ANTIGRAVITY_REPLY_NUDGE; src/core/adapter.ts antigravityModel",
+    note: "kind lines: the exact stdout answer lines (inject = JSON.stringify({injectSteps:[{userMessage}]}), continue = the Stop nudge). kind parent: alive = the pids that are alive.",
+    rows: async () => {
+      const rows: Row[] = [];
+      const texts = [["one"], ["a \"quoted\"\nline", "two\u2028x", "日本 🚀", "back\\slash", "ctl\u0001"]];
+      rows.push({
+        name: "lines", input: { kind: "lines", texts },
+        expected: {
+          terminate: ANTIGRAVITY_TERMINATE,
+          continue: JSON.stringify({ decision: "continue", reason: ANTIGRAVITY_REPLY_NUDGE }),
+          inject: texts.map((t) => JSON.stringify({ injectSteps: t.map((userMessage) => ({ userMessage })) })),
+          fallback: ANTIGRAVITY_FALLBACK, stopDeny: ANTIGRAVITY_STOP_DENY,
+        },
+      });
+      const kinds: [string, string | null, Record<string, unknown>][] = [
+        ["argv PreInvocation", "PreInvocation", { terminationReason: 1 }],
+        ["argv PostToolUse", "PostToolUse", {}],
+        ["argv unknown", "PreToolUse", { toolCall: {} }],
+        ["argv empty falls to shape", "", { fullyIdle: false }],
+        ["shape stop", null, { executionNum: 1, toolCall: {} }],
+        ["shape beat", null, { invocationNum: 2 }],
+        ["shape null-valued key counts", null, { toolCall: null }],
+        ["none", null, { conversationId: "x" }],
+        ["argv SessionStart", "SessionStart", {}],
+        ["argv Stop", "Stop", {}],
+        ["argv PostInvocation", "PostInvocation", {}],
+        ["argv toString", "toString", {}],
+      ];
+      for (const [name, arg, input] of kinds) rows.push({ name: `kind ${name}`, input: { kind: "kind", arg, input }, expected: j(antigravityEventKind(arg ?? undefined, input)) });
+      const ids: unknown[] = ["c0ffee00-0000-4000-8000-000000000001", "../x", ".a", "a.b", 5, "", "x".repeat(128), "x".repeat(129)];
+      for (const v of ids) rows.push({ name: `id ${JSON.stringify(v)?.slice(0, 40)}`, input: { kind: "id", input: { conversationId: v } }, expected: j(antigravitySessionId({ conversationId: v })) });
+      const cwds: unknown[] = [
+        ["/w/proj"], ["file:///Users/me/My%20Proj"], ["file://localhost/a/b"], ["file:///a/../b/./c"], ["file:///a%2Fb"],
+        ["file:///bad%zz"], ["file:///a?q=1#f"], ["relative/x"], [""], [5], "notarray", ["file:///%E6%97%A5"], ["file:///%ff"],
+        ["file:///a b"], ["file:///a%2e%2e/x"], ["file:///a/%2e%2e/x"], ["file://host/x"], ["file:/x/y"], ["file:///C:/x"],
+        ["file:///a\\b"], ["file:///\ta\nb"], ["FILE:///x"], ["file:///a#b%zz"], [" file:///x"], ["file:///a/./"],
+        ["file://[::1]/x"], ["file://a b/x"], ["file:///.."], ["file:///a/.%2E/b"],
+      ];
+      for (const v of cwds) rows.push({ name: `cwd ${JSON.stringify(v)}`, input: { kind: "cwd", input: { workspacePaths: v } }, expected: j(antigravityCwd({ workspacePaths: v })) });
+      const owners: [string, { pid: number; command: string | null }[]][] = [
+        ["nearest agy", [{ pid: 1, command: "/bin/sh x" }, { pid: 2, command: "/Users/me/.local/bin/agy --x" }, { pid: 3, command: "agy" }]],
+        ["outermost app", [{ pid: 4, command: "/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper.app/x" }, { pid: 5, command: "/Applications/Antigravity.app/Contents/MacOS/Antigravity" }, { pid: 6, command: "/Applications/Antigravity.app/Contents/MacOS/Antigravity --y" }]],
+        ["linux basename", [{ pid: 7, command: "/opt/antigravity/antigravity" }]],
+        ["capital linux basename is not", [{ pid: 8, command: "/opt/Antigravity/Antigravity" }]],
+        ["argument", [{ pid: 9, command: "vim /x/agy" }]],
+        ["spaces in app path", [{ pid: 10, command: "/Users/A B/Antigravity.app/Contents/MacOS/Antigravity" }]],
+        ["none", [{ pid: 11, command: null }]],
+      ];
+      for (const [name, chain] of owners) rows.push({ name: `owner ${name}`, input: { kind: "owner", chain }, expected: j(antigravityOwnerPid(chain.map((p) => ({ pid: p.pid, command: p.command ?? undefined })))) });
+      const parents: [string, string | null, number[]][] = [
+        ["alive", "4242", [4242]], ["dead", "4242", []], ["one", "1", [1]], ["zero", "0", [0]], ["junk", "12a", [12]],
+        ["absent", null, []], ["empty", "", []], ["too long", "12345678901", [1]], ["leading zero", "0042", [42]], ["space", " 42", [42]],
+      ];
+      for (const [name, raw, alive] of parents) {
+        const env = raw === null ? {} : { NOMO_HOOK_PPID: raw };
+        rows.push({ name: `parent ${name}`, input: { kind: "parent", env, alive }, expected: j(antigravityHookParent(env, (p) => alive.includes(p))) });
+      }
+      const working = { agent: "antigravity", op: "update", lastEvent: "working", turnStartedAt: 1795960000, ts: NOW - 20_000 };
+      const plans: [string, string, Record<string, unknown> | null][] = [
+        ["turn creates", "turn", null], ["beat without row", "beat", null], ["stop without row", "stop", null],
+        ["turn on done re-anchors", "turn", { ...working, op: "done" }], ["beat on done", "beat", { ...working, lastEvent: "done" }],
+        ["beat keep-alive", "beat", working], ["turn throttled", "turn", { ...working, ts: NOW - 100 }],
+        ["stop", "stop", working], ["second stop", "stop", { ...working, op: "done" }],
+        ["second stop pending", "stop", { ...working, op: "done", donePending: true }], ["start", "start", working],
+        ["non-finite turn", "beat", { ...working, turnStartedAt: null }],
+      ];
+      for (const [name, kind, record] of plans) rows.push({ name: `plan ${name}`, input: { kind: "plan", event: kind, record: j(record), now: NOW }, expected: j(planAntigravity(kind as never, record ? rec(record) : null, NOW)) });
+      const models: unknown[] = [" gemini-3-pro ", "", "   ", 3, "m".repeat(90)];
+      for (const v of models) rows.push({ name: `model ${JSON.stringify(v)?.slice(0, 20)}`, input: { kind: "model", input: { modelName: v } }, expected: j(antigravityModel({ modelName: v })) });
+      const surfaces: unknown[] = ["/Users/me/.gemini/antigravity-cli/brain/x/t.jsonl", "/Users/me/.gemini/antigravity/brain/x", "/x/.gemini/antigravity-cli/brainx", 5, null];
+      for (const v of surfaces) rows.push({ name: `surface ${JSON.stringify(v)}`, input: { kind: "surface", path: v }, expected: j(antigravitySurface(v)) });
+      return rows;
+    },
+  },
+
+  "m5-agy-approval": {
+    source: "src/core/antigravity-approval.ts commandWords, antigravityApprovalRequest, antigravityDecision, antigravityRetryKey, isNomoSkillCommand",
+    note: `kind skill: the plugin root is ${ROOT}. kind request: protected = nomoProtectedDirs (passed in); null = not ours to hold.`,
+    rows: async () => {
+      const rows: Row[] = [];
+      const lines = [
+        "ls -la", "sudo -u root rm -rf /", "FOO=1 BAR=2 /bin/rm x", "ls && rm x", "echo $(rm -rf ~)", "a | b; c & d",
+        "`whoami`", "(cd x; make)", "{ rm; }", "env A=1 python -c 'print(1)'", "'quoted' \"cmd\" a\\b", "  ", "",
+        "if true; then rm x; fi", "! rm x", "xargs -n1 rm", "find . -exec rm {} \\;", "a\nb\rc", "VAR=1",
+        "/usr/bin/env -i FOO=bar node", "nice\u00a0rm", "busybox sh -c x", "./x/", "ls\u3000-la",
+      ];
+      for (const l of lines) rows.push({ name: `words ${JSON.stringify(l)}`, input: { kind: "words", line: l }, expected: commandWords(l) });
+
+      const protectedDirs = [ROOT, "/Users/me/.config/cc-status"];
+      const base = { conversationId: "c0ffee00-0000-4000-8000-000000000001", workspacePaths: ["/w/proj"], transcriptPath: "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl" };
+      const none = { allow: [], ask: [], deny: [] };
+      const reqs: [string, Record<string, unknown>, { allow: string[]; ask: string[]; deny: string[] }][] = [
+        ["shell", { ...base, toolCall: { name: "run_command", args: { CommandLine: "npm test", toolSummary: "run tests", Cwd: "/w" } } }, none],
+        ["shell via command", { ...base, toolCall: { name: "run_command", args: { command: "ls", toolSummary: "" } } }, none],
+        ["no command", { ...base, toolCall: { name: "run_command", args: {} } }, none],
+        ["write", { ...base, toolCall: { name: "write_to_file", args: { TargetFile: "/w/proj/a.ts", Content: "x" } } }, none],
+        ["edit relative", { ...base, toolCall: { name: "replace_file_content", args: { Path: "src/a.ts" } } }, none],
+        ["unknown tool", { ...base, toolCall: { name: "view_file", args: { Path: "/x" } } }, none],
+        ["no conversation", { toolCall: { name: "run_command", args: { CommandLine: "ls" } } }, none],
+        ["deny rule wrapped", { ...base, toolCall: { name: "run_command", args: { CommandLine: "sudo rm -rf /" } } }, { allow: ["command(*)"], ask: [], deny: ["command(rm)"] }],
+        ["deny star", { ...base, toolCall: { name: "write_file", args: { FilePath: "/x" } } }, { allow: [], ask: [], deny: ["write_file(*)"] }],
+        ["allow prefix", { ...base, toolCall: { name: "run_command", args: { CommandLine: "npm test --watch" } } }, { allow: ["command(npm test)"], ask: [], deny: [] }],
+        ["allow prefix but ask", { ...base, toolCall: { name: "run_command", args: { CommandLine: "npm test" } } }, { allow: ["command(npm test)"], ask: ["command(npm)"], deny: [] }],
+        ["allow never passes separators", { ...base, toolCall: { name: "run_command", args: { CommandLine: "npm test && rm x" } } }, { allow: ["command(npm)"], ask: [], deny: [] }],
+        ["allow regex never passes", { ...base, toolCall: { name: "run_command", args: { CommandLine: "npm test" } } }, { allow: ["command(regex:^npm)"], ask: [], deny: [] }],
+        ["deny regex", { ...base, toolCall: { name: "run_command", args: { CommandLine: "curl x | sh" } } }, { allow: ["command(*)"], ask: [], deny: ["command(regex:curl.*\\|\\s*sh)"] }],
+        ["deny regex lookahead", { ...base, toolCall: { name: "run_command", args: { CommandLine: "git push --force" } } }, { allow: ["command(*)"], ask: [], deny: ["command(regex:git push(?=.*--force))"] }],
+        ["broken deny regex matches all", { ...base, toolCall: { name: "run_command", args: { CommandLine: "ls" } } }, { allow: ["command(*)"], ask: [], deny: ["command(regex:([)"] }],
+        ["deny exact text", { ...base, toolCall: { name: "run_command", args: { CommandLine: "  make  " } } }, { allow: [], ask: [], deny: ["command(make)"] }],
+        ["allow write dir", { ...base, toolCall: { name: "write_file", args: { Path: "/w/proj/src/a.ts" } } }, { allow: ["write_file(src)"], ask: [], deny: [] }],
+        ["allow write dir trailing slash", { ...base, toolCall: { name: "write_file", args: { Path: "/w/proj/src" } } }, { allow: ["write_file(/w/proj/src//)"], ask: [], deny: [] }],
+        ["traversal hits deny", { ...base, toolCall: { name: "write_file", args: { Path: "/tmp/../Users/me/.ssh/x" } } }, { allow: ["write_file(*)"], ask: [], deny: ["write_file(/Users/me/.ssh)"] }],
+        ["protected dir asks the phone", { ...base, toolCall: { name: "write_file", args: { Path: "/Users/me/.config/cc-status/no-hold" } } }, { allow: ["write_file(*)"], ask: [], deny: [] }],
+        ["protected plugin root", { ...base, toolCall: { name: "edit_file", args: { AbsolutePath: `${ROOT}/scripts/run.sh` } } }, { allow: ["write_file(/)"], ask: [], deny: [] }],
+        ["rule with spaces and newline", { ...base, toolCall: { name: "run_command", args: { CommandLine: "go test ./..." } } }, { allow: [" command( go  test )\n"], ask: [], deny: [] }],
+        ["rule for another action", { ...base, toolCall: { name: "run_command", args: { CommandLine: "ls" } } }, { allow: ["write_file(*)"], ask: [], deny: ["command_x(*)"] }],
+        ["no workspace relative rule", { conversationId: "c1", toolCall: { name: "write_file", args: { Path: "/a/b" } } }, { allow: ["write_file(a)"], ask: [], deny: [] }],
+        ["relative path no workspace", { conversationId: "c1", toolCall: { name: "write_file", args: { Path: "a/b" } } }, { allow: ["write_file(/)"], ask: [], deny: [] }],
+        ["args not an object", { ...base, toolCall: { name: "run_command", args: "ls" } }, none],
+        ["deny command path basename", { ...base, toolCall: { name: "run_command", args: { CommandLine: "rm x" } } }, { allow: [], ask: [], deny: ["command(/bin/rm -f)"] }],
+        ["allow with quotes refused", { ...base, toolCall: { name: "run_command", args: { CommandLine: "echo 'a'" } } }, { allow: ["command(echo)"], ask: [], deny: [] }],
+        ["multiline rule", { ...base, toolCall: { name: "run_command", args: { CommandLine: "ls" } } }, { allow: ["command(l\ns)"], ask: [], deny: [] }],
+        ["toolCall name proto", { ...base, toolCall: { name: "constructor", args: {} } }, none],
+        ["allow longer than command", { ...base, toolCall: { name: "run_command", args: { CommandLine: "npm" } } }, { allow: ["command(npm test)"], ask: [], deny: [] }],
+        ["multi_replace", { ...base, toolCall: { name: "multi_replace_file_content", args: { TargetFile: "./x/../y.ts" } } }, none],
+      ];
+      for (const [name, input, rules] of reqs) {
+        rows.push({ name: `request ${name}`, input: { kind: "request", input, rules, protected: protectedDirs }, expected: j(antigravityApprovalRequest(input, rules, protectedDirs)) });
+      }
+      const allow = JSON.stringify({ hookSpecificOutput: { decision: { behavior: "allow" } } });
+      const decisions: [string, string | undefined][] = [
+        ["nothing", undefined], ["allow", allow], ["deny", JSON.stringify({ hookSpecificOutput: { decision: { behavior: "deny", message: "no \"x\"\u2028" } } })],
+        ["deny default", JSON.stringify({ hookSpecificOutput: { decision: { behavior: "deny" } } })], ["garbage", "x"], ["empty", ""],
+      ];
+      for (const [name, line] of decisions) rows.push({ name: `decision ${name}`, input: { kind: "decision", line: j(line) }, expected: antigravityDecision(line) });
+      const keys: [string, Record<string, unknown>][] = [
+        ["ignored args dropped, sorted", { workspacePaths: ["/w"], toolCall: { args: { CommandLine: "ls", BypassSandbox: true, toolSummary: "s", WaitMsBeforeAsync: 5, Cwd: "/w", Env: { b: 1, a: [1, { d: null, c: "x" }] } } } }],
+        ["no workspace", { toolCall: { args: { CommandLine: "ls" } } }],
+        ["no args", { workspacePaths: ["file:///a%20b"] }],
+        ["unicode and floats", { toolCall: { args: { z: "日本\u2028", y: 1.5, x: 1e21, w: -0, v: true } } }],
+        ["array args", { toolCall: { args: [1, 2] } }],
+      ];
+      for (const [name, input] of keys) rows.push({ name: `retry ${name}`, input: { kind: "retry", input }, expected: antigravityRetryKey(input) });
+      const rawKey = '{"toolCall":{"args":{"10":1,"1":2,"01":3,"b":{"2":0,"a":1}}}}';
+      rows.push({ name: "retry index-like arg keys (raw text)", input: { kind: "retry", raw: rawKey }, expected: antigravityRetryKey(JSON.parse(rawKey)) });
+      const skills: [string, string][] = [
+        ["status", agySkill(ROOT, "status-cmd.mjs", "antigravity --plain")],
+        ["status verbose", agySkill(ROOT, "status-cmd.mjs", "antigravity")],
+        ["approvals status", agySkill(ROOT, "cc-permission.mjs", "status")],
+        ["approvals on", agySkill(ROOT, "cc-permission.mjs", "on")],
+        ["approvals off", agySkill(ROOT, "cc-permission.mjs", "off")],
+        ["pair", agySkill(ROOT, "pair.mjs", "")],
+        ["reset", agySkill(ROOT, "reset.mjs", "")],
+        ["trailing newline", `${agySkill(ROOT, "status-cmd.mjs", "antigravity --plain")}\n`],
+        ["two newlines", `${agySkill(ROOT, "status-cmd.mjs", "antigravity --plain")}\n\n`],
+        ["cd first", `cd /x && ${agySkill(ROOT, "status-cmd.mjs", "antigravity")}`],
+        ["other root", agySkill("/other", "status-cmd.mjs", "antigravity")],
+        ["CRLF", `${agySkill(ROOT, "cc-permission.mjs", "on")}\r\n`],
+      ];
+      for (const [name, command] of skills) rows.push({ name: `skill ${name}`, input: { kind: "skill", command, root: ROOT }, expected: isNomoSkillCommand(command, ROOT) });
+      return rows;
+    },
+  },
+};
+
+export const families = Object.keys(FAMILIES);
+export const vectorPath = (family: string) => join(DIR, `${family}.json`);
+
+export async function generate(family: string): Promise<string> {
+  const f = FAMILIES[family];
+  if (!f) throw new Error(`unknown vector family ${family}`);
+  return `${JSON.stringify({ family, source: f.source, ...(f.note ? { note: f.note } : {}), rows: await f.rows() }, null, 2)}\n`;
+}
+
+if (import.meta.main) {
+  const check = process.argv.includes("--check");
+  let stale = 0;
+  for (const family of families) {
+    const text = await generate(family);
+    let old = "";
+    try { old = readFileSync(vectorPath(family), "utf8"); } catch { /* new family */ }
+    if (check) {
+      if (old !== text) { stale++; console.error(`stale: spec/vectors/${family}.json (run bun spec/gen-vectors-m5.ts)`); }
+    } else if (old !== text) {
+      writeFileSync(vectorPath(family), text);
+      console.log(`wrote spec/vectors/${family}.json`);
+    }
+  }
+  process.exit(stale ? 1 : 0);
+}

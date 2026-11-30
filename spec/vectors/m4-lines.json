@@ -1,0 +1,977 @@
+{
+  "family": "m4-lines",
+  "source": "src/core/permission.ts runPermissionHook (real): the decision line a phone answer becomes, or none",
+  "note": "outcome: emitted (line), released (no line, hold over), keep-polling (an unknown verb: the hold reads on, then lets go after 3 identical reads).",
+  "rows": [
+    {
+      "name": "allow",
+      "input": {
+        "agent": "claude",
+        "toolName": "Bash",
+        "toolInput": {
+          "command": "ls"
+        },
+        "suggestions": null,
+        "answer": {
+          "requestId": "0f4c3e2a-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "decision": "allow"
+        }
+      },
+      "expected": {
+        "outcome": "emitted",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\"}}}"
+      }
+    },
+    {
+      "name": "codex allow",
+      "input": {
+        "agent": "codex",
+        "toolName": "Bash",
+        "toolInput": {
+          "command": "ls"
+        },
+        "suggestions": null,
+        "answer": {
+          "requestId": "0f4c3e2a-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "decision": "allow"
+        }
+      },
+      "expected": {
+        "outcome": "emitted",
+        "line": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\"}}}"
+      }
+    },
+    {
+      "name": "deny default",
+      "input": {
+        "agent": "claude",
+        "toolName": "Bash",
+        "toolInput": {
+          "command": "ls"
+        },
+        "suggestions": null,
+        "answer": {
+          "requestId": "0f4c3e2a-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "decision": "deny"
+        }
+      },
+      "expected": {
+        "outcome": "emitted",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\",\"message\":\"Denied from phone\"}}}"
+      }
+    },
+    {
+      "name": "deny blank",
+      "input": {
+        "agent": "claude",
+        "toolName": "Bash",
+        "toolInput": {
+          "command": "ls"
+        },
+        "suggestions": null,
+        "answer": {
+          "requestId": "0f4c3e2a-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "decision": "deny",
+          "message": "   "
+        }
+      },
+      "expected": {
+        "outcome": "emitted",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\",\"message\":\"Denied from phone\"}}}"
+      }
+    },
+    {
+      "name": "deny trimmed",
+      "input": {
+        "agent": "claude",
+        "toolName": "Bash",
+        "toolInput": {
+          "command": "ls"
+        },
+        "suggestions": null,
+        "answer": {
+          "requestId": "0f4c3e2a-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "decision": "deny",
+          "message": "  use bun  "
+        }
+      },
+      "expected": {
+        "outcome": "emitted",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\",\"message\":\"use bun\"}}}"
+      }
+    },
+    {
+      "name": "deny 600 chars",
+      "input": {
+        "agent": "claude",
+        "toolName": "Bash",
+        "toolInput": {
+          "command": "ls"
+        },
+        "suggestions": null,
+        "answer": {
+          "requestId": "0f4c3e2a-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "decision": "deny",
+          "message": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm🚀mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm"
+        }
+      },
+      "expected": {
+        "outcome": "emitted",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\",\"message\":\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\\ud83d\"}}}"
+      }
+    },
+    {
+      "name": "allow_always narrowed",
+      "input": {
+        "agent": "claude",
+        "toolName": "Bash",
+        "toolInput": {
+          "command": "ls"
+        },
+        "suggestions": [
+          {
+            "type": "addRules",
+            "rules": [
+              {
+                "toolName": "Bash",
+                "ruleContent": "bun test:*"
+              }
+            ],
+            "behavior": "allow",
+            "destination": "localSettings"
+          },
+          {
+            "type": "addRules",
+            "rules": [
+              {
+                "toolName": "Bash",
+                "ruleContent": "rm:*"
+              }
+            ],
+            "behavior": "deny",
+            "destination": "localSettings"
+          },
+          {
+            "type": "setMode",
+            "mode": "bypassPermissions",
+            "destination": "session"
+          },
+          {
+            "type": "addDirectories",
+            "directories": [
+              "/tmp/x"
+            ],
+            "destination": "localSettings"
+          }
+        ],
+        "answer": {
+          "requestId": "0f4c3e2a-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "decision": "allow_always"
+        }
+      },
+      "expected": {
+        "outcome": "emitted",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedPermissions\":[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Bash\",\"ruleContent\":\"bun test:*\"}],\"behavior\":\"allow\",\"destination\":\"session\"},{\"type\":\"addDirectories\",\"directories\":[\"/tmp/x\"],\"destination\":\"session\"}]}}}"
+      }
+    },
+    {
+      "name": "allow_always none offered",
+      "input": {
+        "agent": "claude",
+        "toolName": "Bash",
+        "toolInput": {
+          "command": "ls"
+        },
+        "suggestions": null,
+        "answer": {
+          "requestId": "0f4c3e2a-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "decision": "allow_always"
+        }
+      },
+      "expected": {
+        "outcome": "emitted",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedPermissions\":[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Bash\"}],\"behavior\":\"allow\",\"destination\":\"session\"}]}}}"
+      }
+    },
+    {
+      "name": "allow_always all dropped",
+      "input": {
+        "agent": "claude",
+        "toolName": "Bash",
+        "toolInput": {
+          "command": "ls"
+        },
+        "suggestions": [
+          {
+            "type": "addRules",
+            "rules": [
+              {
+                "toolName": "Bash",
+                "ruleContent": "rm:*"
+              }
+            ],
+            "behavior": "deny",
+            "destination": "localSettings"
+          },
+          {
+            "type": "setMode",
+            "mode": "bypassPermissions",
+            "destination": "session"
+          }
+        ],
+        "answer": {
+          "requestId": "0f4c3e2a-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "decision": "allow_always"
+        }
+      },
+      "expected": {
+        "outcome": "emitted",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\"}}}"
+      }
+    },
+    {
+      "name": "codex allow_always",
+      "input": {
+        "agent": "codex",
+        "toolName": "Bash",
+        "toolInput": {
+          "command": "ls"
+        },
+        "suggestions": [
+          {
+            "type": "addRules",
+            "rules": [
+              {
+                "toolName": "Bash",
+                "ruleContent": "bun test:*"
+              }
+            ],
+            "behavior": "allow",
+            "destination": "localSettings"
+          },
+          {
+            "type": "addRules",
+            "rules": [
+              {
+                "toolName": "Bash",
+                "ruleContent": "rm:*"
+              }
+            ],
+            "behavior": "deny",
+            "destination": "localSettings"
+          },
+          {
+            "type": "setMode",
+            "mode": "bypassPermissions",
+            "destination": "session"
+          },
+          {
+            "type": "addDirectories",
+            "directories": [
+              "/tmp/x"
+            ],
+            "destination": "localSettings"
+          }
+        ],
+        "answer": {
+          "requestId": "0f4c3e2a-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "decision": "allow_always"
+        }
+      },
+      "expected": {
+        "outcome": "emitted",
+        "line": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\"}}}"
+      }
+    },
+    {
+      "name": "allow_mode",
+      "input": {
+        "agent": "claude",
+        "toolName": "Bash",
+        "toolInput": {
+          "command": "ls"
+        },
+        "suggestions": null,
+        "answer": {
+          "requestId": "0f4c3e2a-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "decision": "allow_mode",
+          "mode": "acceptEdits"
+        }
+      },
+      "expected": {
+        "outcome": "emitted",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedPermissions\":[{\"type\":\"setMode\",\"mode\":\"acceptEdits\",\"destination\":\"session\"}]}}}"
+      }
+    },
+    {
+      "name": "codex allow_mode",
+      "input": {
+        "agent": "codex",
+        "toolName": "Bash",
+        "toolInput": {
+          "command": "ls"
+        },
+        "suggestions": null,
+        "answer": {
+          "requestId": "0f4c3e2a-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "decision": "allow_mode",
+          "mode": "auto"
+        }
+      },
+      "expected": {
+        "outcome": "emitted",
+        "line": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\"}}}"
+      }
+    },
+    {
+      "name": "allow_mode unknown mode",
+      "input": {
+        "agent": "claude",
+        "toolName": "Bash",
+        "toolInput": {
+          "command": "ls"
+        },
+        "suggestions": null,
+        "answer": {
+          "requestId": "0f4c3e2a-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "decision": "allow_mode",
+          "mode": "yolo"
+        }
+      },
+      "expected": {
+        "outcome": "keep-polling",
+        "line": null
+      }
+    },
+    {
+      "name": "unknown verb",
+      "input": {
+        "agent": "claude",
+        "toolName": "Bash",
+        "toolInput": {
+          "command": "ls"
+        },
+        "suggestions": null,
+        "answer": {
+          "requestId": "0f4c3e2a-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "decision": "future-verb"
+        }
+      },
+      "expected": {
+        "outcome": "keep-polling",
+        "line": null
+      }
+    },
+    {
+      "name": "exit plan allow",
+      "input": {
+        "agent": "claude",
+        "toolName": "ExitPlanMode",
+        "toolInput": {
+          "plan": "# P\n1. x",
+          "planFilePath": "/tmp/p.md",
+          "n": 1.5
+        },
+        "suggestions": null,
+        "answer": {
+          "requestId": "0f4c3e2a-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "decision": "allow"
+        }
+      },
+      "expected": {
+        "outcome": "emitted",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"plan\":\"# P\\n1. x\",\"planFilePath\":\"/tmp/p.md\",\"n\":1.5}}}}"
+      }
+    },
+    {
+      "name": "exit plan allow_always",
+      "input": {
+        "agent": "claude",
+        "toolName": "ExitPlanMode",
+        "toolInput": {
+          "plan": "# P"
+        },
+        "suggestions": null,
+        "answer": {
+          "requestId": "0f4c3e2a-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "decision": "allow_always"
+        }
+      },
+      "expected": {
+        "outcome": "emitted",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"plan\":\"# P\"},\"updatedPermissions\":[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"ExitPlanMode\"}],\"behavior\":\"allow\",\"destination\":\"session\"}]}}}"
+      }
+    },
+    {
+      "name": "question bare allow released",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Which rollout should I use? Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. It ends with SUNFLOWER-7f3a9c.",
+              "header": "Rollout",
+              "options": [
+                {
+                  "label": "Canary qualifier qualifier qualifier qualifier qualifier qualifier qualifier qualifier SUNFLOWER-7f3a9c",
+                  "description": "Ship slowly widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen SUNFLOWER-7f3a9c"
+                },
+                {
+                  "label": "Big bang",
+                  "description": "All at once.",
+                  "preview": "```ts\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxSUNFLOWER-7f3a9c\n```"
+                }
+              ]
+            },
+            {
+              "question": "Which targets? 東京 🚀",
+              "header": "Targets",
+              "multiSelect": true,
+              "options": [
+                {
+                  "label": "iOS"
+                },
+                {
+                  "label": "macOS",
+                  "description": "desktop"
+                }
+              ]
+            }
+          ]
+        },
+        "suggestions": null,
+        "answer": {
+          "requestId": "0f4c3e2a-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "decision": "allow"
+        }
+      },
+      "expected": {
+        "outcome": "released",
+        "line": null
+      }
+    },
+    {
+      "name": "question deny honoured",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Which rollout should I use? Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. It ends with SUNFLOWER-7f3a9c.",
+              "header": "Rollout",
+              "options": [
+                {
+                  "label": "Canary qualifier qualifier qualifier qualifier qualifier qualifier qualifier qualifier SUNFLOWER-7f3a9c",
+                  "description": "Ship slowly widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen SUNFLOWER-7f3a9c"
+                },
+                {
+                  "label": "Big bang",
+                  "description": "All at once.",
+                  "preview": "```ts\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxSUNFLOWER-7f3a9c\n```"
+                }
+              ]
+            },
+            {
+              "question": "Which targets? 東京 🚀",
+              "header": "Targets",
+              "multiSelect": true,
+              "options": [
+                {
+                  "label": "iOS"
+                },
+                {
+                  "label": "macOS",
+                  "description": "desktop"
+                }
+              ]
+            }
+          ]
+        },
+        "suggestions": null,
+        "answer": {
+          "requestId": "0f4c3e2a-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "decision": "deny",
+          "message": "no"
+        }
+      },
+      "expected": {
+        "outcome": "emitted",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\",\"message\":\"no\"}}}"
+      }
+    },
+    {
+      "name": "question answer full labels",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Which rollout should I use? Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. It ends with SUNFLOWER-7f3a9c.",
+              "header": "Rollout",
+              "options": [
+                {
+                  "label": "Canary qualifier qualifier qualifier qualifier qualifier qualifier qualifier qualifier SUNFLOWER-7f3a9c",
+                  "description": "Ship slowly widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen SUNFLOWER-7f3a9c"
+                },
+                {
+                  "label": "Big bang",
+                  "description": "All at once.",
+                  "preview": "```ts\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxSUNFLOWER-7f3a9c\n```"
+                }
+              ]
+            },
+            {
+              "question": "Which targets? 東京 🚀",
+              "header": "Targets",
+              "multiSelect": true,
+              "options": [
+                {
+                  "label": "iOS"
+                },
+                {
+                  "label": "macOS",
+                  "description": "desktop"
+                }
+              ]
+            }
+          ]
+        },
+        "suggestions": null,
+        "answer": {
+          "requestId": "0f4c3e2a-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "decision": "answer",
+          "answers": [
+            "Canary qualifier qualifier qualifier qualifier qualifier qualifier qualifier qualifier SUNFLOWER-7f3a9c",
+            "iOS, macOS"
+          ]
+        }
+      },
+      "expected": {
+        "outcome": "emitted",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"questions\":[{\"question\":\"Which rollout should I use? Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. It ends with SUNFLOWER-7f3a9c.\",\"header\":\"Rollout\",\"options\":[{\"label\":\"Canary qualifier qualifier qualifier qualifier qualifier qualifier qualifier qualifier SUNFLOWER-7f3a9c\",\"description\":\"Ship slowly widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen SUNFLOWER-7f3a9c\"},{\"label\":\"Big bang\",\"description\":\"All at once.\",\"preview\":\"```ts\\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxSUNFLOWER-7f3a9c\\n```\"}]},{\"question\":\"Which targets? 東京 🚀\",\"header\":\"Targets\",\"multiSelect\":true,\"options\":[{\"label\":\"iOS\"},{\"label\":\"macOS\",\"description\":\"desktop\"}]}],\"answers\":{\"Which rollout should I use? Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. It ends with SUNFLOWER-7f3a9c.\":\"Canary qualifier qualifier qualifier qualifier qualifier qualifier qualifier qualifier SUNFLOWER-7f3a9c\",\"Which targets? 東京 🚀\":\"iOS, macOS\"}}}}}"
+      }
+    },
+    {
+      "name": "question answer capped label, other, notes, preview",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Which rollout should I use? Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. It ends with SUNFLOWER-7f3a9c.",
+              "header": "Rollout",
+              "options": [
+                {
+                  "label": "Canary qualifier qualifier qualifier qualifier qualifier qualifier qualifier qualifier SUNFLOWER-7f3a9c",
+                  "description": "Ship slowly widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen SUNFLOWER-7f3a9c"
+                },
+                {
+                  "label": "Big bang",
+                  "description": "All at once.",
+                  "preview": "```ts\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxSUNFLOWER-7f3a9c\n```"
+                }
+              ]
+            },
+            {
+              "question": "Which targets? 東京 🚀",
+              "header": "Targets",
+              "multiSelect": true,
+              "options": [
+                {
+                  "label": "iOS"
+                },
+                {
+                  "label": "macOS",
+                  "description": "desktop"
+                }
+              ]
+            }
+          ],
+          "annotations": {
+            "keep": 1
+          }
+        },
+        "suggestions": null,
+        "answer": {
+          "requestId": "0f4c3e2a-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "decision": "answer",
+          "answers": [
+            "Big bang",
+            ""
+          ],
+          "other": [
+            null,
+            "typed"
+          ],
+          "notes": [
+            "n",
+            null
+          ]
+        }
+      },
+      "expected": {
+        "outcome": "emitted",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"questions\":[{\"question\":\"Which rollout should I use? Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. It ends with SUNFLOWER-7f3a9c.\",\"header\":\"Rollout\",\"options\":[{\"label\":\"Canary qualifier qualifier qualifier qualifier qualifier qualifier qualifier qualifier SUNFLOWER-7f3a9c\",\"description\":\"Ship slowly widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen SUNFLOWER-7f3a9c\"},{\"label\":\"Big bang\",\"description\":\"All at once.\",\"preview\":\"```ts\\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxSUNFLOWER-7f3a9c\\n```\"}]},{\"question\":\"Which targets? 東京 🚀\",\"header\":\"Targets\",\"multiSelect\":true,\"options\":[{\"label\":\"iOS\"},{\"label\":\"macOS\",\"description\":\"desktop\"}]}],\"annotations\":{\"keep\":1,\"Which rollout should I use? Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. It ends with SUNFLOWER-7f3a9c.\":{\"notes\":\"n\",\"preview\":\"```ts\\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxSUNFLOWER-7f3a9c\\n```\"}},\"answers\":{\"Which rollout should I use? Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. It ends with SUNFLOWER-7f3a9c.\":\"Big bang\",\"Which targets? 東京 🚀\":\"typed\"}}}}}"
+      }
+    },
+    {
+      "name": "question answer unmatched",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Which rollout should I use? Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. It ends with SUNFLOWER-7f3a9c.",
+              "header": "Rollout",
+              "options": [
+                {
+                  "label": "Canary qualifier qualifier qualifier qualifier qualifier qualifier qualifier qualifier SUNFLOWER-7f3a9c",
+                  "description": "Ship slowly widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen SUNFLOWER-7f3a9c"
+                },
+                {
+                  "label": "Big bang",
+                  "description": "All at once.",
+                  "preview": "```ts\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxSUNFLOWER-7f3a9c\n```"
+                }
+              ]
+            },
+            {
+              "question": "Which targets? 東京 🚀",
+              "header": "Targets",
+              "multiSelect": true,
+              "options": [
+                {
+                  "label": "iOS"
+                },
+                {
+                  "label": "macOS",
+                  "description": "desktop"
+                }
+              ]
+            }
+          ]
+        },
+        "suggestions": null,
+        "answer": {
+          "requestId": "0f4c3e2a-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "decision": "answer",
+          "answers": [
+            "Z",
+            "iOS"
+          ]
+        }
+      },
+      "expected": {
+        "outcome": "released",
+        "line": null
+      }
+    },
+    {
+      "name": "question answer too short",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Which rollout should I use? Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. Context. It ends with SUNFLOWER-7f3a9c.",
+              "header": "Rollout",
+              "options": [
+                {
+                  "label": "Canary qualifier qualifier qualifier qualifier qualifier qualifier qualifier qualifier SUNFLOWER-7f3a9c",
+                  "description": "Ship slowly widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen widen SUNFLOWER-7f3a9c"
+                },
+                {
+                  "label": "Big bang",
+                  "description": "All at once.",
+                  "preview": "```ts\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxSUNFLOWER-7f3a9c\n```"
+                }
+              ]
+            },
+            {
+              "question": "Which targets? 東京 🚀",
+              "header": "Targets",
+              "multiSelect": true,
+              "options": [
+                {
+                  "label": "iOS"
+                },
+                {
+                  "label": "macOS",
+                  "description": "desktop"
+                }
+              ]
+            }
+          ]
+        },
+        "suggestions": null,
+        "answer": {
+          "requestId": "0f4c3e2a-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "decision": "answer",
+          "answers": [
+            "Big bang"
+          ]
+        }
+      },
+      "expected": {
+        "outcome": "released",
+        "line": null
+      }
+    },
+    {
+      "name": "question answer over 500",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "F",
+              "options": [
+                {
+                  "label": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                }
+              ]
+            }
+          ]
+        },
+        "suggestions": null,
+        "answer": {
+          "requestId": "0f4c3e2a-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "decision": "answer",
+          "answers": [
+            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          ]
+        }
+      },
+      "expected": {
+        "outcome": "released",
+        "line": null
+      }
+    },
+    {
+      "name": "question duplicate texts",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "S",
+              "options": [
+                {
+                  "label": "A"
+                }
+              ]
+            },
+            {
+              "question": "S",
+              "options": [
+                {
+                  "label": "B"
+                }
+              ]
+            }
+          ]
+        },
+        "suggestions": null,
+        "answer": {
+          "requestId": "0f4c3e2a-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "decision": "answer",
+          "answers": [
+            "A",
+            "B"
+          ]
+        }
+      },
+      "expected": {
+        "outcome": "released",
+        "line": null
+      }
+    },
+    {
+      "name": "codex question notes refused",
+      "input": {
+        "agent": "codex",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "S",
+              "options": [
+                {
+                  "label": "A"
+                }
+              ]
+            }
+          ]
+        },
+        "suggestions": null,
+        "answer": {
+          "requestId": "0f4c3e2a-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "decision": "answer",
+          "answers": [
+            "A"
+          ],
+          "notes": [
+            "n"
+          ]
+        }
+      },
+      "expected": {
+        "outcome": "released",
+        "line": null
+      }
+    },
+    {
+      "name": "mcp tool named question is not an answer tool",
+      "input": {
+        "agent": "claude",
+        "toolName": "question",
+        "toolInput": {
+          "q": 1
+        },
+        "suggestions": null,
+        "answer": {
+          "requestId": "0f4c3e2a-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "decision": "allow"
+        }
+      },
+      "expected": {
+        "outcome": "emitted",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\"}}}"
+      }
+    },
+    {
+      "name": "exit plan echo with index-like keys",
+      "input": {
+        "agent": "claude",
+        "toolName": "ExitPlanMode",
+        "toolInput": {
+          "0": {
+            "3": 3,
+            "b": 1,
+            "a": 2
+          },
+          "2": "two",
+          "10": "ten",
+          "4294967294": "top",
+          "plan": "p",
+          "01": "lead",
+          "-1": "neg",
+          "4294967295": "max"
+        },
+        "suggestions": null,
+        "answer": {
+          "requestId": "0f4c3e2a-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "decision": "allow"
+        },
+        "toolInputRaw": "{\"plan\":\"p\",\"10\":\"ten\",\"2\":\"two\",\"01\":\"lead\",\"-1\":\"neg\",\"0\":{\"b\":1,\"3\":3,\"a\":2},\"4294967295\":\"max\",\"4294967294\":\"top\"}"
+      },
+      "expected": {
+        "outcome": "emitted",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"0\":{\"3\":3,\"b\":1,\"a\":2},\"2\":\"two\",\"10\":\"ten\",\"4294967294\":\"top\",\"plan\":\"p\",\"01\":\"lead\",\"-1\":\"neg\",\"4294967295\":\"max\"}}}}"
+      }
+    },
+    {
+      "name": "question texts that are array indexes",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "7",
+              "options": [
+                {
+                  "label": "A"
+                }
+              ]
+            },
+            {
+              "question": "Why?",
+              "options": [
+                {
+                  "label": "B"
+                }
+              ]
+            },
+            {
+              "question": "3",
+              "options": [
+                {
+                  "label": "C",
+                  "preview": "pv"
+                }
+              ]
+            }
+          ],
+          "annotations": {
+            "5": "five",
+            "z": 1
+          }
+        },
+        "suggestions": null,
+        "answer": {
+          "requestId": "0f4c3e2a-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "decision": "answer",
+          "answers": [
+            "A",
+            "B",
+            "C"
+          ],
+          "notes": [
+            null,
+            "n",
+            null
+          ]
+        },
+        "toolInputRaw": "{\"questions\":[{\"question\":\"7\",\"options\":[{\"label\":\"A\"}]},{\"question\":\"Why?\",\"options\":[{\"label\":\"B\"}]},{\"question\":\"3\",\"options\":[{\"label\":\"C\",\"preview\":\"pv\"}]}],\"annotations\":{\"z\":1,\"5\":\"five\"}}"
+      },
+      "expected": {
+        "outcome": "emitted",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"questions\":[{\"question\":\"7\",\"options\":[{\"label\":\"A\"}]},{\"question\":\"Why?\",\"options\":[{\"label\":\"B\"}]},{\"question\":\"3\",\"options\":[{\"label\":\"C\",\"preview\":\"pv\"}]}],\"annotations\":{\"3\":{\"preview\":\"pv\"},\"5\":\"five\",\"z\":1,\"Why?\":{\"notes\":\"n\"}},\"answers\":{\"3\":\"C\",\"7\":\"A\",\"Why?\":\"B\"}}}}}"
+      }
+    },
+    {
+      "name": "allow_always suggestions with index-like keys",
+      "input": {
+        "agent": "claude",
+        "toolName": "Bash",
+        "toolInput": {
+          "command": "ls"
+        },
+        "suggestions": [
+          {
+            "2": "two",
+            "type": "addRules",
+            "rules": [
+              {
+                "1": "y",
+                "9": "x",
+                "toolName": "Bash",
+                "ruleContent": "ls:*"
+              }
+            ],
+            "behavior": "allow",
+            "destination": "localSettings"
+          }
+        ],
+        "answer": {
+          "requestId": "0f4c3e2a-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "decision": "allow_always"
+        },
+        "suggestionsRaw": "[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Bash\",\"ruleContent\":\"ls:*\",\"9\":\"x\",\"1\":\"y\"}],\"behavior\":\"allow\",\"2\":\"two\",\"destination\":\"localSettings\"}]"
+      },
+      "expected": {
+        "outcome": "emitted",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedPermissions\":[{\"2\":\"two\",\"type\":\"addRules\",\"rules\":[{\"1\":\"y\",\"9\":\"x\",\"toolName\":\"Bash\",\"ruleContent\":\"ls:*\"}],\"behavior\":\"allow\",\"destination\":\"session\"}]}}}"
+      }
+    }
+  ]
+}

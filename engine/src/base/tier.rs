@@ -4,8 +4,10 @@
 use std::path::Path;
 
 use super::clock::UnixMillis;
+use super::config::PairingId;
 use super::fsx;
-use super::jsstr::{js_parse_int, js_to_number};
+use super::json::{LenientNumber, LenientStr, from_object_text, to_js_json};
+use super::jsstr::js_to_number;
 use super::paths::StatePaths;
 
 /// How long one "not Pro" answer counts; the presence loop refreshes it every minute (`FREE_MODE_TTL_MS`).
@@ -86,26 +88,54 @@ pub fn apply_tier(paths: &StatePaths, signal: TierSignal, now: UnixMillis) {
     }
 }
 
-/// The consecutive-gone count: missing, unparseable or ≤ 0 reads as 0, so a corrupt marker restarts the
+/// The strike file's shape since NOM-241: `{"pairingId":<id>,"n":<count>}`.
+#[derive(serde::Deserialize)]
+struct StrikeFile<'a> {
+    #[serde(rename = "pairingId", borrow, default)]
+    pairing_id: LenientStr<'a>,
+    #[serde(default)]
+    n: LenientNumber,
+}
+
+#[derive(serde::Serialize)]
+struct StrikeFileOut<'a> {
+    #[serde(rename = "pairingId")]
+    pairing_id: &'a str,
+    n: u32,
+}
+
+/// The consecutive-gone count FOR `pairing_id` (NOM-241): a strike belongs to the pairing its gone
+/// request was sent with. A file naming another pairing, a pre-2.5.4 bare count, `pairingId: null`, or a
+/// missing / unparseable / non-positive-integer `n` reads as 0, so a stale or corrupt marker restarts the
 /// count rather than ever tearing a pairing down early.
-pub fn read_gone_strikes(paths: &StatePaths) -> u32 {
-    fsx::read_limited(&paths.gone_strikes(), MARKER_READ_LIMIT)
-        .ok()
-        .and_then(|t| js_parse_int(&t))
-        .filter(|n| n.is_finite() && *n > 0.0)
-        .map_or(0, |n| {
+pub fn read_gone_strikes(paths: &StatePaths, pairing_id: &PairingId) -> u32 {
+    let Ok(text) = fsx::read_limited(&paths.gone_strikes(), MARKER_READ_LIMIT) else {
+        return 0;
+    };
+    let mut scratch = None;
+    let Some(file) = from_object_text::<StrikeFile<'_>>(&text, &mut scratch) else {
+        return 0;
+    };
+    if file.pairing_id.get() != Some(pairing_id.as_str()) {
+        return 0;
+    }
+    // `Number.isInteger(n) && n > 0`.
+    match file.n.0 {
+        Some(n) if n.fract() == 0.0 && n > 0.0 => {
             if n >= f64::from(u32::MAX) {
                 u32::MAX
             } else {
                 n_to_u32(n)
             }
-        })
+        }
+        _ => 0,
+    }
 }
 
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    reason = "callers pass a finite value in 1..u32::MAX"
+    reason = "callers pass a whole number in 1..u32::MAX"
 )]
 fn n_to_u32(n: f64) -> u32 {
     n as u32
@@ -116,27 +146,76 @@ pub fn reset_gone_strikes(paths: &StatePaths) {
     fsx::remove_if_present(&paths.gone_strikes());
 }
 
-/// Record one 404/410 and return the new count; the caller tears down at [`GONE_STRIKE_LIMIT`].
-/// Deliberately unlocked: two posters striking at once may lose an increment, which only delays a
-/// teardown by one event, and one strike alone is always below the limit. Umask-default mode, as today.
-pub fn record_gone_strike(paths: &StatePaths) -> u32 {
-    let next = read_gone_strikes(paths).saturating_add(1);
-    let _ = fsx::atomic_write(&paths.gone_strikes(), next.to_string().as_bytes(), None);
+/// Record one 404/410 for a request sent with `pairing_id` and return that pairing's new count; the
+/// caller tears down at [`GONE_STRIKE_LIMIT`]. A file left by another pairing counts as 0, so this writes
+/// 1 over it. Deliberately unlocked: two posters striking at once may lose an increment, and a late strike
+/// of a torn-down pairing may land after the teardown; both only delay a teardown by one event, and the
+/// strike is stamped with its own pairing so it never counts toward the next one. Written 0600 (NOM-241).
+pub fn record_gone_strike(paths: &StatePaths, pairing_id: &PairingId) -> u32 {
+    let next = read_gone_strikes(paths, pairing_id).saturating_add(1);
+    if let Ok(text) = to_js_json(&StrikeFileOut {
+        pairing_id: pairing_id.as_str(),
+        n: next,
+    }) {
+        let _ = fsx::atomic_write(
+            &paths.gone_strikes(),
+            text.as_bytes(),
+            Some(fsx::MODE_OWNER_ONLY),
+        );
+    }
     next
 }
 
-/// The revoke teardown (`removeRevokedConfig`): config, last-send, gone-strikes and free-mode go, so
-/// `status` stops reporting "paired" the moment the phone forgets this computer.
-pub fn remove_revoked_config(paths: &StatePaths) {
+/// Per-process sequence for the claim name, so two teardowns in one process never share a temp.
+static CLAIM_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The revoke teardown (`removeRevokedConfig`, NOM-241): `config.json` is CLAIMED with one atomic rename
+/// to a private `config.json.<pid>.<n>.tmp` (every reader skips `.tmp`) and only that claimed copy is read.
+/// When it belongs to `pairing_id` (the pairing that collected the strikes) it is deleted with last-send,
+/// gone-strikes and free-mode, and the result is true. Anything else (a re-pair landed in between, an
+/// unreadable file) is put back with `link()`, which never overwrites a config written meanwhile, and
+/// nothing is deleted. No config: false.
+pub fn remove_revoked_config(paths: &StatePaths, pairing_id: &PairingId) -> bool {
+    let config = paths.config();
+    let mut claim_name = config.clone().into_os_string();
+    claim_name.push(format!(
+        ".{}.{}.tmp",
+        std::process::id(),
+        CLAIM_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let claimed = std::path::PathBuf::from(claim_name);
+    if std::fs::rename(&config, &claimed).is_err() {
+        return false;
+    }
+    let owner_matches = fsx::read_limited(&claimed, CONFIG_CLAIM_READ_LIMIT).is_ok_and(|text| {
+        #[derive(serde::Deserialize)]
+        struct Owner<'a> {
+            #[serde(rename = "pairingId", borrow, default)]
+            pairing_id: LenientStr<'a>,
+        }
+        let mut scratch = None;
+        from_object_text::<Owner<'_>>(&text, &mut scratch)
+            .is_some_and(|o| o.pairing_id.get() == Some(pairing_id.as_str()))
+    });
+    if !owner_matches {
+        // EEXIST: a newer config is already in place, and it wins.
+        let _ = std::fs::hard_link(&claimed, &config);
+        fsx::remove_if_present(&claimed);
+        return false;
+    }
     for path in [
-        paths.config(),
+        claimed,
         paths.last_send(),
         paths.gone_strikes(),
         paths.free_mode(),
     ] {
         fsx::remove_if_present(&path);
     }
+    true
 }
+
+/// A config is a few hundred bytes; the claimed copy is read with the config reader's own bound.
+const CONFIG_CLAIM_READ_LIMIT: usize = 64 * 1024;
 
 /// This computer's remote-approvals switch, as it goes on the wire in `x-cc-approvals`. The worker
 /// accepts ONLY the exact lowercase `on` and `off` and silently ignores anything else, hence an enum.
@@ -233,33 +312,61 @@ mod tests {
     }
 
     #[test]
-    fn gone_strikes_and_teardown() {
+    fn gone_strikes_belong_to_one_pairing_and_teardown_claims_first() {
         let dir = TestDir::new("strikes");
         let paths = StatePaths::at(dir.path());
-        assert_eq!(read_gone_strikes(&paths), 0);
-        assert_eq!(record_gone_strike(&paths), 1);
-        assert_eq!(record_gone_strike(&paths), 2);
-        std::fs::write(paths.gone_strikes(), "x").unwrap();
-        assert_eq!(read_gone_strikes(&paths), 0);
-        std::fs::write(paths.gone_strikes(), "3 junk").unwrap();
-        assert_eq!(read_gone_strikes(&paths), 3);
-        reset_gone_strikes(&paths);
-        assert_eq!(read_gone_strikes(&paths), 0);
-        for p in [
-            paths.config(),
-            paths.last_send(),
-            paths.gone_strikes(),
-            paths.free_mode(),
+        let a = PairingId::parse("0123456789abcdef0123456789abcdef").unwrap();
+        let b = PairingId::parse("fedcba9876543210fedcba9876543210").unwrap();
+        assert_eq!(read_gone_strikes(&paths, &a), 0);
+        assert_eq!(record_gone_strike(&paths, &a), 1);
+        assert_eq!(
+            std::fs::read_to_string(paths.gone_strikes()).unwrap(),
+            r#"{"pairingId":"0123456789abcdef0123456789abcdef","n":1}"#
+        );
+        assert_eq!(record_gone_strike(&paths, &a), 2);
+        assert_eq!(
+            read_gone_strikes(&paths, &b),
+            0,
+            "another pairing's strikes"
+        );
+        assert_eq!(record_gone_strike(&paths, &b), 1, "written over");
+        for junk in [
+            "1",
+            "x",
+            r#"{"pairingId":null,"n":3}"#,
+            r#"{"pairingId":"0123456789abcdef0123456789abcdef","n":1.5}"#,
+            r#"{"pairingId":"0123456789abcdef0123456789abcdef","n":0}"#,
         ] {
+            std::fs::write(paths.gone_strikes(), junk).unwrap();
+            assert_eq!(read_gone_strikes(&paths, &a), 0, "{junk}");
+        }
+        reset_gone_strikes(&paths);
+        assert_eq!(read_gone_strikes(&paths, &a), 0);
+
+        // Teardown of A while B's config is on disk: B survives, nothing else goes.
+        let b_config = r#"{"pairingId":"fedcba9876543210fedcba9876543210"}"#;
+        std::fs::write(paths.config(), b_config).unwrap();
+        std::fs::write(paths.last_send(), "1").unwrap();
+        assert!(!remove_revoked_config(&paths, &a));
+        assert_eq!(std::fs::read_to_string(paths.config()).unwrap(), b_config);
+        assert!(paths.last_send().exists());
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            2,
+            "no claim file left"
+        );
+        // Teardown of B: config and the file set go.
+        for p in [paths.gone_strikes(), paths.free_mode()] {
             std::fs::write(p, "x").unwrap();
         }
-        remove_revoked_config(&paths);
+        assert!(remove_revoked_config(&paths, &b));
         assert!(
             !paths.config().exists()
                 && !paths.free_mode().exists()
                 && !paths.gone_strikes().exists()
                 && !paths.last_send().exists()
         );
+        assert!(!remove_revoked_config(&paths, &b), "no config");
     }
 
     #[test]

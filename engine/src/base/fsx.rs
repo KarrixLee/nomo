@@ -132,6 +132,21 @@ pub fn read_suffix(path: &Path, max_bytes: usize) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
+/// Up to `max_bytes` from the start of a STATE file (under `CC_DIR`): never through a link, never a
+/// FIFO or device (`readFileNoFollow`), UTF-8 decoded with replacement characters. A larger file is not an
+/// error: its first `max_bytes` come back, so a caller can tell "oversized" from "unreadable".
+///
+/// # Errors
+///
+/// The I/O error when the file is missing, a link, not a regular file, or unreadable.
+pub fn read_state_prefix(path: &Path, max_bytes: usize) -> io::Result<String> {
+    let file = open_regular(path, Links::Refuse)?;
+    let mut buf = Vec::with_capacity(max_bytes.min(1 << 16));
+    file.take(u64::try_from(max_bytes).unwrap_or(u64::MAX))
+        .read_to_end(&mut buf)?;
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
 /// Why a size-limited read failed.
 #[derive(Debug, thiserror::Error)]
 pub enum ReadError {

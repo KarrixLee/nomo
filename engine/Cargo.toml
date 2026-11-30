@@ -62,13 +62,44 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-
 # Already in the tree under reqwest; no new crate.
 bytes = { version = "1", default-features = false, features = ["std"] }
 # The runtime reqwest needs, current-thread only (plan 3.3). A hook builds one only when it must upload
-# directly; the normal hook path never starts it.
-tokio = { version = "1", default-features = false, features = ["rt", "time"] }
+# directly; the normal hook path never starts it. `signal` + `sync` (M4, plan 3.3 and 3.6): an approval
+# hold must catch SIGTERM/SIGINT/SIGHUP to withdraw its phone card before it exits (NOM-234), and a
+# signal wakes every wait at once (D18). `signal` adds `signal-hook-registry` (tokio's own, the one
+# vetted way to install a handler without `unsafe` in our code); `sync` (Notify) adds no crate.
+tokio = { version = "1", default-features = false, features = ["rt", "time", "signal", "sync"] }
+# WHATWG URL parsing for one card field (M4): a WebFetch summary is `new URL(url).host`, which lowercases,
+# punycodes and drops a default port. Already in the tree under reqwest; named directly, it adds no crate.
+url = { version = "2", default-features = false, features = ["std"] }
 
 # Constants for opening state files safely (`O_NOFOLLOW`, `O_NONBLOCK`; base/fsx.rs) on every target, and on
 # macOS the one FFI call `sysctl(KERN_PROCARGS2)` in base/procs/macos_argv.rs: the engine's only `unsafe`
 # (owner decision, NOM-227). Already in the tree under tokio and libproc; no new crate.
 libc = { version = "0.2", default-features = false }
+
+# `os.hostname()` for the blob's `machine` when the config carries no `machineName` (every re-paired
+# computer: re-pair drops it), on every hook. `gethostname(2)` needs `unsafe` and the engine allows none
+# outside base/procs/macos_argv.rs; this 100-line crate (djc, MIT) wraps exactly that call, and its only
+# dependencies, `libc` and `cfg-if`, are already in the tree. A fork of `hostname` would cost ~1 ms a hook.
+hostname = { version = "=0.4.2", default-features = false }
+# The process calls the hook and helper make, without `unsafe` (RUST-STYLE section 4: the engine's only
+# `unsafe` is base/procs/macos_argv.rs): `kill(2)` to SIGTERM an outranked helper (instead of forking
+# `/bin/kill`), `setsid(2)` so the helper runs in its own session like Node's `detached: true`, and
+# `getuid`/`geteuid` for the state-dir and helper-identity checks. bytecodealliance's vetted syscall
+# layer; only `process`, no `std` default. Its libc backend on macOS reuses `libc`/`errno`/`bitflags`.
+rustix = { version = "=1.1.6", default-features = false, features = ["process"] }
+# The one SQLite (plan 3.4, D2): the agent databases the hooks read titles from (Cursor's state.vscdb,
+# Antigravity's conversation_summaries.db, Devin's sessions.db) and the activity scanner's readers.
+# `bundled` compiles SQLite in, so no system library (Linux) and no `PATH` lookup of a `sqlite3` binary.
+# Opened read-only with no busy wait, as the `sqlite3 -readonly` child did (activity/sqlite.rs); `hooks`
+# for the progress handler that enforces the CLI's 300 ms timeout on a query.
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "hooks"] }
+# Our own patterns (plan 3.4), only on rare paths (approval matchers, prompt-title cleaning); the hot
+# status path matches by hand. No Unicode class tables: every pattern spells its classes out, because
+# JavaScript's `\s`/`\w`/`\b` differ from Unicode's (base/jsstr.rs). Already in the tree (bindgen).
+regex = { version = "1.13.2", default-features = false, features = ["std"] }
+# User-written Antigravity `regex:` permission rules only (plan 3.4): they are JavaScript RegExp syntax
+# (look-around, back-references), which `regex` refuses. Shares regex-automata/regex-syntax with `regex`.
+fancy-regex = { version = "0.20.2", default-features = false, features = ["std", "unicode"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Kernel process facts on macOS without `ps`/`lsof` (plan 3.8): the process list, `sysctl(KERN_PROC_PID)`
