@@ -244,7 +244,7 @@ one place they are defined, also listed in the main README):
 | `NOMO_TEST_NUMBERED_PROMPT=1` | the installer's numbered fallback prompt (BS-AG-72) |
 | `NOMO_APPROVE_HOLD_DEADLINE_MS`, `NOMO_APPROVE_ENTRY_CAP_MS` | an Antigravity / Devin approval hold that ends unanswered (BS-AG-204, -268) |
 | `NOMO_TEST_WATCHDOG_CHECK_LOG=<file>` | count the OpenCode bridge's full helper checks (BS-AG-323, -368) |
-| `NOMO_TEST_OPENCODE_BRIDGE=<bin>` | the OpenCode plugin starts `<bin> opencode-bridge`; `sb.opencode` sets it to the Rust binary under rust until run.sh knows entry names (M11). A case may point it at nothing (BS-AG-322) |
+| `NOMO_TEST_OPENCODE_BRIDGE=<bin>` | the OpenCode plugin starts `<bin> opencode-bridge` instead of its root's `bin/nomo-<platform>` (or the run.sh fallback). Unit tests point it at a fake bridge; a case may point it at nothing (BS-AG-322) or a stand-in (BS-AG-708) |
 | `NOMO_TEST_HOSTNAME=<name>` | the machine-name fallback (BS-AG-329) |
 | `NOMO_TEST_WRITE_GATE=<file>` | a hook waits between helper-confirm and its frame write while `<file>` exists (BS-TR-10) |
 | `NOMO_TEST_UID=<uid>` | the outbox's state-dir owner check compares against `<uid>`, standing for a state dir another user owns (BS-TR-66, BS-TR-67) |

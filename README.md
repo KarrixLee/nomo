@@ -635,7 +635,8 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
   the six `commands/nomo-*.md` with the plugin path baked in. `--project` targets `./.opencode/`.
 - The plugin runs inside OpenCode's process and carries **no engine**: no pairing key, no sealing, no
   relay requests, no writes under `~/.config/cc-status`. It starts one `opencode-bridge` child per OpenCode
-  server through `scripts/run.sh` and talks JSON lines to it over that child's stdin/stdout — a pipe, no
+  server — its root's `bin/nomo-<platform>`, directly (`scripts/run.sh` only for a root without one) — and
+  talks JSON lines to it over that child's stdin/stdout — a pipe, no
   socket or port. The child does all of that work (the same engine as the hooks) and exits when its stdin
   closes, i.e. with OpenCode; if it dies, the plugin starts it again on the next event, and a phone
   approval that was waiting falls back to OpenCode's own prompt.
@@ -792,7 +793,7 @@ unless set, and no real install sets them:
 | `NOMO_TEST_NUMBERED_PROMPT=1` | the installer uses its numbered fallback prompt instead of the arrow picker |
 | `NOMO_APPROVE_HOLD_DEADLINE_MS`, `NOMO_APPROVE_ENTRY_CAP_MS` | lower the Antigravity / Devin approval hold's deadline and entry cap |
 | `NOMO_TEST_WATCHDOG_CHECK_LOG=<file>` | the OpenCode bridge logs each full helper check to `<file>` |
-| `NOMO_TEST_OPENCODE_BRIDGE=<bin>` | the OpenCode plugin starts `<bin> opencode-bridge` instead of `scripts/run.sh dist/opencode-bridge.mjs` |
+| `NOMO_TEST_OPENCODE_BRIDGE=<bin>` | the OpenCode plugin starts `<bin> opencode-bridge` instead of its root's `bin/nomo-<platform>` |
 | `NOMO_TEST_HOSTNAME=<name>` | the hostname used when `config.json` has no machine name |
 | `NOMO_TEST_WRITE_GATE=<file>` | a hook pauses between confirming the helper and writing its outbox frame while `<file>` exists |
 | `NOMO_TEST_UID=<uid>` | the outbox's state-dir owner check compares the state dir, `outbox/` and `outbox-locks/` against `<uid>` instead of the process's own uid |

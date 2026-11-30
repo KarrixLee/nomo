@@ -121,7 +121,7 @@ const OPENCODE_ENTRY = join(HERE, "src", "opencode", "plugin.ts");
  *  holders still name these paths (rev ≤ 4 shims, Codex daemons holding old hook lines, Cursor/Devin
  *  installs not re-run, old `nomo-ai`, which runs `node dist/opencode-update.mjs`). Named to run.sh, the
  *  file is never executed; run directly by node or bun, it hands its argv and stdio to run.sh, which execs
- *  bin/nomo-<platform>, and exits with its status. No engine code, ever. One template for all 16, so they
+ *  bin/nomo-<platform>, and exits with its status. No engine code, ever. One template for all 17, so they
  *  cannot drift. A missing run.sh (a broken install) exits 0 in silence, like every hook. */
 export function forwardingFile(entry: string): string {
   // NOMO_FORWARDED: run.sh never hands such a call to a JavaScript runtime, which would run this file again.
@@ -137,7 +137,7 @@ process.exit(r.status ?? 0);
 /** Every engine entry that has a dist/<entry>.mjs today: the forwarding files' names. */
 const ENTRY_NAMES = ENTRYPOINTS.map((f) => f.slice(f.lastIndexOf("/") + 1).replace(/\.ts$/, ""));
 
-/** `bun build.ts --forwarding <dir>`: write the 16 forwarding files into <dir> and nothing else. The M13
+/** `bun build.ts --forwarding <dir>`: write the 17 forwarding files into <dir> and nothing else. The M13
  *  switch-over makes this the default pass for plugin/dist (plan 4.6); until then the behaviour suite uses
  *  it to give a NOMO_ENGINE=rust plugin copy the tree that will ship. */
 async function writeForwarding(dir: string): Promise<void> {

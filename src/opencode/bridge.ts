@@ -19,6 +19,7 @@
  *  `null` — no reply is ever posted for it. */
 
 import { spawn, type ChildProcess } from "node:child_process";
+import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -84,16 +85,39 @@ export interface Bridge {
 
 interface Pending { resolve: (value: Record<string, unknown> | null) => void; timer?: ReturnType<typeof setTimeout> }
 
-/** The child's command line: `NOMO_TEST_OPENCODE_BRIDGE=<binary>` (test seam: the suite's Rust binary until
- *  run.sh knows entry names, or a unit test's fake bridge) runs `<binary> opencode-bridge`; otherwise the
- *  same launcher as every hook, beside this bundle: `<plugin>/scripts/run.sh <plugin>/dist/opencode-bridge.mjs`.
- *  The `dist/` spelling, not the bare entry name, works with every run.sh: the TypeScript one runs the
- *  bundle, the Rust one (M11) maps it to `opencode-bridge`. */
+/** This system's engine binary name, by the rule run.sh and the hook lines use (NOM-245): macOS (where
+ *  `/System/Library/CoreServices` exists) takes the universal `nomo-darwin`; Linux reads the machine name
+ *  from `/proc/sys/kernel/arch` (exactly what `uname -m` prints). Undefined when neither answers. */
+function engineName(): string | undefined {
+  if (existsSync("/System/Library/CoreServices")) return "nomo-darwin";
+  try {
+    const arch = readFileSync("/proc/sys/kernel/arch", "utf8").trim();
+    return arch ? `nomo-linux-${arch}` : undefined;
+  } catch { return undefined; }
+}
+
+/** The child's command line.
+ *  - `NOMO_TEST_OPENCODE_BRIDGE=<binary>` (test seam: a unit test's fake bridge, or a case pointing at
+ *    nothing) runs `<binary> opencode-bridge`.
+ *  - Otherwise this plugin root's engine, started DIRECTLY — this is in-process JavaScript, so no shell
+ *    sits in between (NOM-245): `<root>/bin/nomo-<platform> opencode-bridge`.
+ *  - When that binary is missing or not executable (an older layout), or `NOMO_ENGINE=ts` (the TypeScript
+ *    engine, until M13 — the same switch run.sh reads), the launcher every hook used:
+ *    `<root>/scripts/run.sh <root>/dist/opencode-bridge.mjs`, which runs whichever engine that tree has. */
 function bridgeArgv(): string[] {
   const forced = process.env.NOMO_TEST_OPENCODE_BRIDGE;
   if (forced) return [forced, "opencode-bridge"];
   const dist = dirname(fileURLToPath(import.meta.url));
-  return [join(dist, "..", "scripts", "run.sh"), join(dist, "opencode-bridge.mjs")];
+  const root = join(dist, "..");
+  const name = process.env.NOMO_ENGINE === "ts" ? undefined : engineName();
+  if (name) {
+    const bin = join(root, "bin", name);
+    try {
+      accessSync(bin, constants.X_OK);
+      if (statSync(bin).isFile()) return [bin, "opencode-bridge"];
+    } catch { /* missing or not executable: the old launcher below */ }
+  }
+  return [join(root, "scripts", "run.sh"), join(dist, "opencode-bridge.mjs")];
 }
 
 class BridgeProcess implements Bridge {

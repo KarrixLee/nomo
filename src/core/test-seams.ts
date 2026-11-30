@@ -33,10 +33,9 @@
 //                                    only be lowered
 //   NOMO_TEST_WATCHDOG_CHECK_LOG=<f> the OpenCode bridge appends one line to <f> per full watchdog check
 //                                    (ensureWatchdog: pidfile + identity); default: no log
-//   NOMO_TEST_OPENCODE_BRIDGE=<bin>  the OpenCode plugin starts `<bin> opencode-bridge` instead of
-//                                    `scripts/run.sh dist/opencode-bridge.mjs` (the suite's Rust binary until
-//                                    run.sh knows entry names, or a unit test's fake bridge); read by
-//                                    src/opencode/bridge.ts, which imports nothing from here
+//   NOMO_TEST_OPENCODE_BRIDGE=<bin>  the OpenCode plugin starts `<bin> opencode-bridge` instead of its root's
+//                                    bin/nomo-<platform> (a unit test's fake bridge, a case's stand-in);
+//                                    read by src/opencode/bridge.ts, which imports nothing from here
 //   NOMO_TEST_HOSTNAME=<name>        os.hostname() for the machine-name fallback (default os.hostname())
 //   NOMO_TEST_WRITE_GATE=<file>      a hook that confirmed a helper and is about to write its outbox frame
 //                                    creates <file>, then waits while it exists (at most 10 s) — so a case

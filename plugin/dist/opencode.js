@@ -249,17 +249,38 @@ async function runOcApproval(request, o) {
 
 // src/opencode/bridge.ts
 import { spawn } from "node:child_process";
+import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 var PROTO = 1;
 var LINE_MAX = 1024 * 1024;
 var REQUEST_TIMEOUT_MS = 15000;
+function engineName() {
+  if (existsSync("/System/Library/CoreServices"))
+    return "nomo-darwin";
+  try {
+    const arch = readFileSync("/proc/sys/kernel/arch", "utf8").trim();
+    return arch ? `nomo-linux-${arch}` : undefined;
+  } catch {
+    return;
+  }
+}
 function bridgeArgv() {
   const forced = process.env.NOMO_TEST_OPENCODE_BRIDGE;
   if (forced)
     return [forced, "opencode-bridge"];
   const dist = dirname(fileURLToPath(import.meta.url));
-  return [join(dist, "..", "scripts", "run.sh"), join(dist, "opencode-bridge.mjs")];
+  const root = join(dist, "..");
+  const name = process.env.NOMO_ENGINE === "ts" ? undefined : engineName();
+  if (name) {
+    const bin = join(root, "bin", name);
+    try {
+      accessSync(bin, constants.X_OK);
+      if (statSync(bin).isFile())
+        return [bin, "opencode-bridge"];
+    } catch {}
+  }
+  return [join(root, "scripts", "run.sh"), join(dist, "opencode-bridge.mjs")];
 }
 
 class BridgeProcess {

@@ -499,13 +499,12 @@ export class Sandbox {
     const directory = join(this.root, "work", "api");
     mkdirSync(directory, { recursive: true });
     const file = this.write(join(this.root, "tmp", `oc-${n}.json`), { dist: join(PLUGIN, "dist", "opencode.js"), log, directory, ...scenario });
-    // The plugin starts its bridge itself (`<plugin>/scripts/run.sh <plugin>/dist/opencode-bridge.mjs`). Until
-    // run.sh knows entry names (M11) that launcher runs the TypeScript bridge, so under rust the plugin is
-    // pointed at the binary through its test seam, the same way `entryArgv` execs it directly.
-    const bridge = entryArgv("opencode-bridge");
-    const seam = bridge[1] === "opencode-bridge" && !bridge[0]!.endsWith("/run.sh") ? { NOMO_TEST_OPENCODE_BRIDGE: bridge[0] } : {};
+    // The plugin starts its bridge itself: `<plugin>/bin/nomo-<platform> opencode-bridge` (NOM-245), or
+    // `scripts/run.sh dist/opencode-bridge.mjs` under NOMO_ENGINE=ts (the TypeScript twin, until M13). Recorded
+    // as a started entry so the declaration guard and the rust gate see it.
+    entryArgv("opencode-bridge");
     const r = await this.exec([process.execPath, join(import.meta.dir, "opencode-driver.mjs"), file, ...(opts.argv ?? [])],
-      { env: { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", ...seam, ...opts.env }, timeoutMs: 60_000 });
+      { env: { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", ...opts.env }, timeoutMs: 60_000 });
     const calls = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
     return { r, calls, directory };
   }

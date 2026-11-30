@@ -109,7 +109,7 @@ spec("BS-NEW-103", "a hook run as `node dist/<entry>.mjs` or `bun dist/<entry>.m
 spec("BS-NEW-104", "the forwarding files are generated, one per entry, and carry no engine code", { engines: ["rust"] }, async (sb) => {
   const root = sb.pluginCopy();
   const names = spawnSync("/bin/ls", [join(root, "dist")], { encoding: "utf8" }).stdout.split("\n").filter((f) => f.endsWith(".mjs"));
-  expect(names.length).toBe(16);
+  expect(names.length).toBe(17); // 16 entries + opencode-bridge (M10)
   for (const f of names) {
     const text = readFileSync(join(root, "dist", f), "utf8");
     expect([f, text.split("\n").length <= 8, text.includes(`["${f.replace(/\.mjs$/, "")}", ...process.argv.slice(2)]`), text.includes("../scripts/run.sh")]).toEqual([f, true, true, true]);
