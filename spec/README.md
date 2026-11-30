@@ -11,6 +11,7 @@ NOMO_ENGINE=ts bun test spec/     # everything (NOMO_ENGINE defaults to ts)
 bun test spec/behaviour/hk        # one part
 bun test spec/ -t BS-HD-21        # one case
 NOMO_SPEC_KEEP=1 bun test spec/ -t BS-HD-21   # keep the sandbox dir to poke at
+tools/dev-bin.sh                  # build the Rust engine into plugin/bin/ (until M11 ships run.sh's new tail)
 NOMO_ENGINE=rust bun test spec/   # the Rust binary (skipped until it answers `nomo --entries`)
 bun tools/checklist-coverage.ts   # which checklist rows still need a case (--run: and pass, --list: every row)
 ```
@@ -116,7 +117,15 @@ Options: everything `sandbox` takes, plus `timeoutMs` (default 30 s), `allowViol
 **Under `NOMO_ENGINE=rust`** a case runs only when every entry it uses is listed by `nomo --entries` (the M2
 contract); otherwise it is skipped with `[rust lacks: <entries>]` in its title. The entries are read from
 the case's source (entry names in quotes or `dist/<entry>.mjs` paths; `sb.helper.*` means `cc-watchdog`).
-Pass `entries: [...]` only when the name is built at run time.
+Only the case's OWN function is read: a case that starts an entry through a file-level helper (a `wait()`,
+`focus()` or `sweepWith()` defined beside the cases) must declare every entry it uses with
+`entries: [...]`, and so must a case whose entry name is built at run time.
+
+**Building for `NOMO_ENGINE=rust`** (until M11): `tools/dev-bin.sh` builds the release binary and copies it
+to `plugin/bin/nomo-<platform>`, which the harness runs directly while `plugin/scripts/run.sh` does not
+know entry names yet (`--debug` builds faster). It writes `engine/VERSION` from `plugin.json` for the build
+(so the binary reports the plugin's version) and removes it afterwards. Rebuild after every engine change:
+the suite never builds.
 
 **`engines: ["rust"]`** marks a case for a planned difference only the Rust engine has (BS-NEW-01, -04, -05,
 -14, -23): under ts it is skipped with `[rust only]` in its title, under rust the `nomo --entries` gate applies.
