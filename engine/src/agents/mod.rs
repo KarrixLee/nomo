@@ -13,6 +13,7 @@ pub mod devin;
 pub mod locate;
 pub mod owner;
 pub mod producer;
+pub mod tails;
 pub mod title;
 
 use crate::base::procs::Pid;
