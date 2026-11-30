@@ -772,8 +772,9 @@ and `build.ts` checks only the JSON):
 - `plugin/.codex-plugin/plugin.json` (`nomo`)
 - `package.json` (the `nomo-ai` npm bootstrapper)
 - `.devin-plugin/plugin.json` (the native Devin plugin, `nomo`)
+- `plugin/antigravity-plugin/plugin.json` (the Antigravity plugin, `nomo`)
 
-OpenCode has no manifest; its checkout is its version. `bun build.ts` refuses to build when the six
+OpenCode has no manifest; its checkout is its version. `bun build.ts` refuses to build when the seven
 disagree. `package.json` carries the version only so `bunx nomo-ai --version` is quotable in a bug
 report. The npm publish is manual — `npm pack --dry-run` first: the tarball is `bin/` plus
 `package.json`, `README.md` and `LICENSE`, nothing else.
