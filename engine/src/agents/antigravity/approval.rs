@@ -70,7 +70,7 @@ impl CardTool {
 
 /// Antigravity tool → card. CLI names (agy 1.4.8) and the desktop/IDE names from its hooks docs. A closed
 /// table: a name such as `constructor` is no tool (TypeScript's `in` looked through the prototype; see the
-/// plan's D12 for the same rule on tool details).
+/// plan 5.6 D22, the same rule as D12).
 pub const CARD_TOOLS: [(&str, CardTool); 6] = [
     ("run_command", CardTool::Shell),
     ("write_file", CardTool::Write),
