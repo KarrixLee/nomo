@@ -517,10 +517,13 @@ Linux files are not signed; `SHA256SUMS` is committed beside them and `status-cm
 
 ### 4.6 What `build.ts` becomes
 
-- Still reads the six manifests and refuses to build on disagreement.
-- Pass 1: write the 16 forwarding files from one template.
-- Pass 2: bundle `src/opencode/plugin.ts` to `dist/opencode.js` (now a few tens of KB).
-- Writes `engine/VERSION` from the manifest; `engine/build.rs` bakes it in as `PLUGIN_VERSION` together with a build stamp (first 7 characters of the base-36 FNV-1a of `git rev-parse HEAD` plus the dirty flag). The build stamp replaces hashing the helper bundle on every hook (a 0.5 ms read today).
+- Still reads the seven manifests and refuses to build on disagreement.
+- Pass 1: write the 16 forwarding files from one template (`bun build.ts --forwarding <dir>` since M11; the default pass from M13). Each marks its call `NOMO_FORWARDED=1`, so `run.sh` can never hand it back to a JavaScript runtime (section 4.1).
+- Pass 2: bundle `src/opencode/plugin.ts` to `dist/opencode.js`.
+- **Built in M11, differently from first planned:**
+  - `engine/VERSION` is written by `engine/build-release.sh` (and `tools/dev-bin.sh`) around each build and removed afterwards, not by `build.ts`. A lasting file would make `cargo test` report the plugin version, and its vectors pin `0.0.0-dev`.
+  - The build stamp is the FNV-1a of the engine's sources, lock file and pinned toolchain (`engine/build.rs`, M2), not of `git rev-parse HEAD`. So two checkouts of one commit agree, and a dirty tree needs no flag.
+  - `NOMO_DEV_BUILD=1` (`tools/dev-bin.sh` only) marks a developer's build (section 4.1).
 
 ---
 
@@ -905,6 +908,13 @@ Order: M0 → M1 → M2 → (M3, M4, M5 in parallel) → (M6, M7, M8 in parallel
 - **Release builds go through `engine/build-release.sh`** (review N2, NOM-227): it remaps the builder's cargo, rustup and repository paths. A plain `cargo build --release` embeds them in the binary (panic locations and dependency paths name the builder's home folder); stable Rust has no `trim-paths` yet. The CI workflow calls the script, never `cargo build` directly, and a check greps the shipped binary for `/Users/` and `/home/`.
 - **Checklist:** AG rows for launcher, shim, manifests, build, versions.
 - **Done when:** launch cases pass for every holder in section 4.1 (both argument spellings, rev-4 shim, stale stamp, direct `node dist/x.mjs`); `hook-shim.test.ts` and `nomo-ai.test.ts` pass, extended to cover both line shapes (option B); a release dry run on a scratch branch produces signed, notarised files whose hashes match `SHA256SUMS`.
+- **Status (1 Dec, branch `rust/m11-packaging`):**
+  - Option B is built (sections 4.1, 4.2), with shim rev 6 and the dev-build gate.
+  - Forwarding files, the `run.sh` tail, the Engine row in `status-cmd`, and the `nomo-ai` engine warning are done.
+  - `ci.yml` covers fmt, clippy and tests on macOS and Linux; `cargo deny` and `cargo audit`; the plugin/bin guard; and the launch cases on native Linux x86_64 and aarch64.
+  - `release.yml` is written and reviewed for fork-PR safety. A local release dry run on a scratch branch built all three files, with clean path checks, `SHA256SUMS` and a `git add -f` commit, and was never pushed.
+  - The notarised run waits for the owner's six secrets (RELEASE.md, "Engine binaries").
+  - Bench (section 7): Claude 40.1 → 12.4 (behind `run.sh`) → 7.5 ms p50 (direct); D75, D76.
 
 ### M12. Parity gate
 
