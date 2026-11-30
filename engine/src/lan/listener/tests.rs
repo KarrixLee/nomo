@@ -402,12 +402,15 @@ async fn the_port_is_reused_and_the_lid_never_is() {
     assert_ne!(second.lid, first.lid);
     first.listener.stop();
     second.listener.stop();
+    // The aborted accept tasks drop their sockets once the runtime gets to them.
+    tokio::time::sleep(Duration::from_millis(50)).await;
     let mut third = start_in(TestDir::new("lan-bind-c"), options(&dir), None).await;
     assert_eq!(third.port, second.port);
     assert_ne!(third.lid, second.lid);
     let persisted = parse_lan_state(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
     assert_eq!(persisted.lid, third.lid);
     third.listener.stop();
+    tokio::time::sleep(Duration::from_millis(50)).await;
     let fourth = start_in(TestDir::new("lan-bind-d"), options(&dir), None).await;
     assert_eq!(fourth.port, third.port);
     assert_ne!(fourth.lid, third.lid);
@@ -536,22 +539,15 @@ async fn an_answer_is_stored_answered_ok_and_echoed_exactly_once() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_failed_echo_is_traced_and_never_fails_the_response() {
-    // Nothing listens on the discard port: the echo gets no response.
+async fn a_failed_echo_is_not_traced_and_never_fails_the_response() {
+    // Nothing listens on the discard port: the echo gets no response. TypeScript's `resolveOnRelay`
+    // swallows that, so its `echo-failed` catch never runs: no line (proposed D40 would add one).
     let cfg = config();
     let rig = start(Some(&cfg)).await;
     let payload = r#"{"requestId":"req-9","answerBlob":"B"}"#;
     assert_eq!(call(&rig, &cfg, "answer", payload).await.0, 200);
-    for _ in 0..100 {
-        if rig
-            .trace()
-            .contains(r#""result":"echo-failed","requestId":"req-9"}"#)
-        {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("no echo-failed line: {}", rig.trace());
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!rig.trace().contains("echo-failed"), "{}", rig.trace());
 }
 
 #[tokio::test(flavor = "current_thread")]

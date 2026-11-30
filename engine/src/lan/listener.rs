@@ -262,7 +262,12 @@ impl LanListener {
             },
             request_timeout: options.request_timeout,
         });
-        let task = tokio::spawn(bind_and_serve(options, ctx, address_tx.clone(), settled_tx));
+        let bound = bind(&options);
+        settled_tx.send_replace(true);
+        let task = bound.map(|(socket, addr)| {
+            address_tx.send_replace(Some(addr));
+            tokio::spawn(accept_loop(options, ctx, socket))
+        });
         LanListener {
             frames,
             answers: deps.answers,
@@ -272,7 +277,7 @@ impl LanListener {
             auth_memo: None,
             address: address_tx,
             settled: settled_rx,
-            task: Some(task),
+            task,
         }
     }
 
@@ -388,7 +393,11 @@ fn new_lid() -> Option<String> {
 /// a restart everything it cached IS void (both counters and both maps start again at zero); re-serving the
 /// old lid made a phone keep a DEAD instance's v2 cursor, so it never got the complete map that alone may
 /// seed LAN ownership (2026-08-03). A new process is a new lid, and the rotation is persisted.
-async fn bind(options: &ListenerOptions) -> Option<(TcpListener, LanAddress)> {
+/// Bind on the caller's stack, as node's `server.listen` does (its bind is synchronous; only the callback
+/// waits a tick): the helper's first watchdog POST must already see the bound address, or the host hint
+/// misses the first POST after bind (BS-TR-44). A bind is a couple of syscalls plus `lan.json`'s atomic
+/// write, never a wait on the network.
+fn bind(options: &ListenerOptions) -> Option<(TcpListener, LanAddress)> {
     let trace = &options.trace;
     let persisted = fsx::read_limited(&options.state_path, LAN_STATE_READ_LIMIT)
         .ok()
@@ -396,13 +405,13 @@ async fn bind(options: &ListenerOptions) -> Option<(TcpListener, LanAddress)> {
     let mut reused = false;
     let mut socket = None;
     if let Some(state) = persisted
-        && let Ok(s) = TcpListener::bind((options.host, state.port)).await
+        && let Some(s) = bind_std((options.host, state.port))
     {
         reused = true;
         socket = Some(s);
     }
     if socket.is_none() {
-        socket = TcpListener::bind((options.host, 0)).await.ok();
+        socket = bind_std((options.host, 0));
     }
     let Some(socket) = socket else {
         trace.write(&TraceResult {
@@ -455,19 +464,14 @@ async fn bind(options: &ListenerOptions) -> Option<(TcpListener, LanAddress)> {
     Some((socket, LanAddress { port, lid }))
 }
 
-async fn bind_and_serve(
-    options: ListenerOptions,
-    ctx: Arc<Ctx>,
-    address: watch::Sender<Option<LanAddress>>,
-    settled: watch::Sender<bool>,
-) {
-    let bound = bind(&options).await;
-    let Some((socket, addr)) = bound else {
-        settled.send_replace(true);
-        return;
-    };
-    address.send_replace(Some(addr));
-    settled.send_replace(true);
+/// A std bind turned into a tokio listener (needs the runtime, which `start` runs inside).
+fn bind_std(addr: (Ipv4Addr, u16)) -> Option<TcpListener> {
+    let socket = std::net::TcpListener::bind(addr).ok()?;
+    socket.set_nonblocking(true).ok()?;
+    TcpListener::from_std(socket).ok()
+}
+
+async fn accept_loop(options: ListenerOptions, ctx: Arc<Ctx>, socket: TcpListener) {
     // Every connection is a task in this set: aborting this task drops the set, which aborts them all.
     let mut connections: JoinSet<()> = JoinSet::new();
     loop {

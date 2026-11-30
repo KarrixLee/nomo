@@ -21,6 +21,7 @@ use crate::base::config::{Config, PairingId};
 use crate::base::paths::StatePaths;
 use crate::base::procs::Pid;
 use crate::base::seams::{Seams, Service};
+use crate::lan::answers::AnswerStore;
 use crate::session::SessionId;
 use crate::session::record::Record;
 use crate::wire::relay::RelayClient;
@@ -31,12 +32,9 @@ pub const LAN_COMMAND_QUEUE_MAX: usize = 32;
 
 /// One authenticated LAN `op:"command"` (`LanCommand`): the outer nonce and the still-sealed inner blob.
 /// The loop stamps the id `lan:<nonce>` and drains it through the same eight gates as a worker command
-/// (`acceptLanCommand`). The inner blob is opened by the drain, never by the listener.
-#[derive(Debug)]
-pub struct LanCommand {
-    pub nonce: String,
-    pub blob: String,
-}
+/// (`acceptLanCommand`). The inner blob is opened by the drain, never by the listener. The listener's own
+/// type, so the channel needs no conversion.
+pub use crate::lan::ops::LanCommand;
 
 /// What a service may hand back to the loop. Created by [`Services::start`]; the receiving halves live
 /// in the run loop.
@@ -124,9 +122,12 @@ impl Services {
         // One HTTP client for every service (reqwest's pool inside; `Clone` shares it). If it cannot be
         // built, the services that post stay off, as TypeScript's would with no `fetch`.
         let relay = RelayClient::new().ok();
+        // The ONE answer store of this helper (`lanAnswerStore`): the listener writes it, the loopback
+        // `answer-poll` serves it, and the in-process Codex relay reads it.
+        let answers = AnswerStore::default();
         Services {
             bridge: BridgeService::start(env, off(Service::Bridge)),
-            lan: LanService::start(env, off(Service::Lan), sinks),
+            lan: LanService::start(env, off(Service::Lan), sinks, relay.as_ref(), &answers),
             presence: PresenceService::default(),
             activity: ActivityService,
             focus: FocusService::start(env),
@@ -204,7 +205,9 @@ impl Services {
 
     /// `lanHintPublisher.due(lanConfig)`: has the worker never seen this listener's hint (the sweep then
     /// sends the one-shot greet beat that carries it)?
-    pub fn lan_hint_due(&self, lan_config: Option<&Config>) -> bool {
+    ///
+    /// `&mut self` (changed in M7): asking may refresh the 5 s interface cache, as in TypeScript.
+    pub fn lan_hint_due(&mut self, lan_config: Option<&Config>) -> bool {
         self.lan.hint_due(lan_config)
     }
 
@@ -242,33 +245,82 @@ impl Services {
 // (activity). Today each is the no-op TypeScript runs when the service is disabled.
 // ================================================================================================
 
-/// OWNED BY M7: the LAN listener (`createLanListener`) and the sealed host-hint publisher
-/// (`createLanHintPublisher`). No-op: no socket, no hint, no answer store (as `NOMO_NO_SERVICES=lan`).
+/// OWNED BY M7: the LAN listener (`createLanListener`, `lan/listener.rs`) and the sealed host-hint publisher
+/// (`createLanHintPublisher`, `lan/hint.rs`). `None` = off (`NOMO_NO_SERVICES=lan`, or no HTTP client): no
+/// socket, no hint, no answer store.
 #[derive(Debug, Default)]
-struct LanService;
+struct LanService(Option<LanParts>);
 
-#[allow(
-    clippy::unused_self,
-    clippy::unused_async,
-    clippy::unused_async_trait_impl,
-    reason = "the documented no-op body; M7/M8 replace it (and drop this allow)"
-)]
+#[derive(Debug)]
+struct LanParts {
+    listener: crate::lan::listener::LanListener,
+    hint: crate::lan::hint::LanHint,
+    clock: crate::base::clock::Clock,
+}
+
 impl LanService {
-    fn start(_env: ServiceEnv<'_>, _disabled: bool, _sinks: ServiceSinks) -> Self {
-        LanService
+    fn start(
+        env: ServiceEnv<'_>,
+        disabled: bool,
+        sinks: ServiceSinks,
+        relay: Option<&RelayClient>,
+        answers: &AnswerStore,
+    ) -> Self {
+        use crate::lan::listener::{
+            LanListener, LanTrace, ListenerDeps, ListenerOptions, cc_sessions_dir,
+        };
+        let Some(relay) = relay.filter(|_| !disabled) else {
+            return LanService(None);
+        };
+        let home = crate::base::paths::process_env("HOME");
+        let listener = LanListener::start(
+            ListenerOptions::production(env.paths, env.seams, cc_sessions_dir(home.as_deref())),
+            ListenerDeps {
+                answers: answers.share(),
+                commands: sinks.lan_commands,
+                relay: relay.clone(),
+            },
+        );
+        let hint = crate::lan::hint::LanHint::new(
+            listener.address_watch(),
+            env.seams.time_scale,
+            LanTrace::new(env.paths.session_trace(), env.seams.clock),
+        );
+        LanService(Some(LanParts {
+            listener,
+            hint,
+            clock: env.seams.clock,
+        }))
     }
-    fn sync(&mut self, _config: Option<&Config>) {}
-    fn take_hint(&mut self, _lan_config: Option<&Config>) -> Option<String> {
-        None
+    fn sync(&mut self, config: Option<&Config>) {
+        if let Some(lan) = self.0.as_mut() {
+            lan.listener.sync(config);
+        }
     }
-    fn settle_hint(&mut self, _delivered: bool) {}
-    fn hint_due(&self, _lan_config: Option<&Config>) -> bool {
-        false
+    fn take_hint(&mut self, lan_config: Option<&Config>) -> Option<String> {
+        let lan = self.0.as_mut()?;
+        lan.hint.take(lan_config, lan.clock.now())
     }
-    fn store_answer(&mut self, _request_id: &str, _answer_blob: &str, _now_ms: i64) -> bool {
-        false
+    fn settle_hint(&mut self, delivered: bool) {
+        if let Some(lan) = self.0.as_mut() {
+            lan.hint.settle(delivered);
+        }
     }
-    fn stop(&mut self) {}
+    fn hint_due(&mut self, lan_config: Option<&Config>) -> bool {
+        self.0
+            .as_mut()
+            .is_some_and(|lan| lan.hint.due(lan_config, lan.clock.now()))
+    }
+    fn store_answer(&mut self, request_id: &str, answer_blob: &str, now_ms: i64) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|lan| lan.listener.store_answer(request_id, answer_blob, now_ms))
+    }
+    fn stop(&mut self) {
+        if let Some(lan) = self.0.as_mut() {
+            lan.listener.stop();
+        }
+    }
 }
 
 /// OWNED BY M7: the Codex remote-input bridge supervisor (`createBridgeSupervisor`). No-op: behaves as a
