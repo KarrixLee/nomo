@@ -187,6 +187,10 @@ impl Record {
     pub fn model(&self) -> Option<&str> {
         self.text("model")
     }
+    /// The machine name a producer stamped (the Codex question frame's fallback before the hostname).
+    pub fn machine(&self) -> Option<&str> {
+        self.text("machine")
+    }
     pub fn pairing_id(&self) -> Option<&str> {
         self.text("pairingId")
     }

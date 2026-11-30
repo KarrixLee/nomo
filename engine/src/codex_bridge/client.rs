@@ -260,7 +260,7 @@ fn non_empty_str<'a>(obj: &'a JsonObject, key: &str) -> Option<&'a str> {
     obj.get(key)?.as_str().filter(|s| !s.is_empty())
 }
 
-fn parse_question(value: &Value) -> Option<UserInputQuestion> {
+pub(crate) fn parse_question(value: &Value) -> Option<UserInputQuestion> {
     let q = value.as_object()?;
     let id = non_empty_str(q, "id")?;
     let header = q.get("header")?.as_str()?;
