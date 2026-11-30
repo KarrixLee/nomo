@@ -12,11 +12,17 @@
 // token sums, sealed with the pairing's e2eKey. No project names or paths (`p` is reserved, unsent).
 //
 // IDEMPOTENCE: every event has a stable id (CC message.id+requestId, Codex turn_id / cumulative token
-// total, OpenCode message id). A HOT row (day within HOT_DAYS) keeps the short hashes of the ids and
+// total, OpenCode message id — the same `oc:` id in its old `message` and new `session_message` tables,
+// so a message in both counts once). A forked Codex rollout starts with a copy of its parent's token
+// events under its own session id: those are skipped by matching the parent (parseCodexLine). A HOT row (day within HOT_DAYS) keeps the short hashes of the ids and
 // session ids it counted, so re-reading a line — a shrunk/replaced file, a crashed run, CC copying
 // history into a resumed transcript — never counts twice. Older rows are FROZEN (hashes dropped) and
 // accept no more events; a day with no row yet is accepted (nothing was counted for it), then frozen at
 // the end of the run. The cursor only saves work; correctness never depends on it.
+//
+// DAYS: bucketed in the time zone pinned in the state on its first scan (State.tz), not the Mac's
+// current zone, so travelling never moves an hour of tokens to another day. Rows a pre-pin plugin saved
+// in another zone are not repaired.
 //
 // TOKENS: i = uncached input, cr = cache read, cw = cache write, o = output EXCLUDING reasoning,
 // r = reasoning output (omitted when 0). o + r = all output tokens for every agent.
@@ -26,7 +32,9 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, createReadStream, existsSync, mkdtempSync, rmSync } from "node:fs";
-import { readdir, readFile, stat } from "node:fs/promises";
+import type { Dirent } from "node:fs";
+import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
+import { pipeline } from "node:stream";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import * as zlib from "node:zlib";
@@ -80,19 +88,42 @@ interface Row {
   ko?: Record<string, number | [number, number]>;
 }
 /** lastPairing = the pairingId the last upload went to; the relay keeps the blob PER PAIRING.
- *  lastVersion = the PLUGIN_VERSION that made it ("" in older files = treated as a different version). */
-export interface State { lastUpload: number; lastHash: string; lastPairing: string; lastVersion: string; rows: Map<string, Row> }
+ *  lastVersion = the PLUGIN_VERSION that made it ("" in older files = treated as a different version).
+ *  tz = the IANA zone days are bucketed in: the Mac's zone when the state was made (a file from before
+ *  2.5.4 has none and adopts the current zone on load, once — its rows stay where they are). */
+export interface State { lastUpload: number; lastHash: string; lastPairing: string; lastVersion: string; tz: string; rows: Map<string, Row> }
 
-export const emptyState = (): State => ({ lastUpload: 0, lastHash: "", lastPairing: "", lastVersion: "", rows: new Map() });
+const macZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+export const emptyState = (): State => ({ lastUpload: 0, lastHash: "", lastPairing: "", lastVersion: "", tz: macZone(), rows: new Map() });
 
 const h12 = (s: string) => createHash("sha1").update(s).digest("base64").slice(0, 12);
-const pad = (n: number) => String(n).padStart(2, "0");
 
-/** YYYY-MM-DD in the Mac's local timezone. */
-export function localDate(ts: number): string {
-  const d = new Date(ts);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const fmts = new Map<string, Intl.DateTimeFormat>();
+const zoneCache = new Map<string, [string, number]>();
+/** [YYYY-MM-DD, minute of the day] of `ts` in zone `tz`. Every zone offset (and so every local midnight
+ *  and DST jump) sits on a UTC quarter hour, so the day and hour are fixed within one: Intl runs once
+ *  per quarter hour, the minute is added. Throws on an unknown zone (parseState filters those out). */
+function zoned(ts: number, tz: string): [string, number] {
+  const q = Math.floor(ts / 900_000) * 900_000;
+  const key = `${tz}|${q}`;
+  let hit = zoneCache.get(key);
+  if (!hit) {
+    let f = fmts.get(tz);
+    if (!f) fmts.set(tz, f = new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }));
+    const p: Record<string, string> = {};
+    for (const x of f.formatToParts(q)) p[x.type] = x.value;
+    hit = [`${p.year}-${p.month}-${p.day}`, Number(p.hour) * 60 + Number(p.minute)];
+    if (zoneCache.size > 50_000) zoneCache.clear();
+    zoneCache.set(key, hit);
+  }
+  return [hit[0], hit[1] + Math.floor((ts - q) / 60_000)];
 }
+
+/** YYYY-MM-DD of `ts` in zone `tz` (default: the Mac's current zone). */
+export function localDate(ts: number, tz = macZone()): string { return zoned(ts, tz)[0]; }
+
+/** The calendar day `step` days from YYYY-MM-DD `d` (zone-free date arithmetic). */
+const addDays = (d: string, step: number) => new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10) + step)).toISOString().slice(0, 10);
 
 /** Fold one event in. Returns whether it counted (false = duplicate, frozen day or bad ts).
  *  CC writes one line per content block of a message, repeating message.id+requestId; output (and its
@@ -104,14 +135,13 @@ export function addEvent(state: State, ev: ActivityEvent): boolean {
   // A finite ts can still be past Date's range (±8.64e15): localDate would then be "NaN-NaN-NaN" and the
   // row would be uploaded forever. Refused here for every agent.
   if (!Number.isFinite(ev.ts) || Number.isNaN(new Date(ev.ts).getTime())) return false;
-  const t = new Date(ev.ts);
-  const d = localDate(ev.ts);
+  const [d, minute] = zoned(ev.ts, state.tz);
   const id = h12(ev.id);
   const key = `${d}|${ev.agent}`;
   let row = state.rows.get(key);
   if (row?.k?.has(id)) return grow(row, id, ev);
-  for (const step of [-1, 1]) { // calendar neighbours (noon: safe across DST)
-    const nb = state.rows.get(`${localDate(new Date(t.getFullYear(), t.getMonth(), t.getDate() + step, 12).getTime())}|${ev.agent}`);
+  for (const step of [-1, 1]) { // calendar neighbours
+    const nb = state.rows.get(`${addDays(d, step)}|${ev.agent}`);
     if (nb?.k?.has(id)) return grow(nb, id, ev);
   }
   if (!row) {
@@ -129,7 +159,7 @@ export function addEvent(state: State, ev: ActivityEvent): boolean {
     m.i += ev.tokens.i; m.o += ev.tokens.o; m.cw += ev.tokens.cw; m.cr += ev.tokens.cr;
     if (ev.tokens.r) m.r = (m.r ?? 0) + ev.tokens.r;
   }
-  const slot = t.getHours() * 12 + Math.floor(t.getMinutes() / 5); // 0..287, MSB-first in each byte
+  const slot = Math.floor(minute / 5); // 0..287, MSB-first in each byte
   row.bits[slot >> 3] |= 0x80 >> (slot & 7);
   return true;
 }
@@ -153,8 +183,8 @@ function grow(row: Row, id: string, ev: ActivityEvent): boolean {
 
 /** Drop dedupe state from rows older than HOT_DAYS (they accept nothing more) and rows past MAX_DAYS. */
 export function freeze(state: State, now: number): void {
-  const hot = localDate(now - HOT_DAYS * 86_400_000);
-  const keep = localDate(now - MAX_DAYS * 86_400_000);
+  const hot = localDate(now - HOT_DAYS * 86_400_000, state.tz);
+  const keep = localDate(now - MAX_DAYS * 86_400_000, state.tz);
   for (const [key, row] of state.rows) {
     if (row.d < keep) state.rows.delete(key);
     else if (row.d < hot) { delete row.k; delete row.ss; delete row.ko; }
@@ -166,7 +196,7 @@ export function serializeState(state: State): string {
     d: r.d, a: r.a, s: r.s, t: r.t, b: Buffer.from(r.bits).toString("base64"), u: r.u,
     ...(r.k ? { k: [...r.k], ss: [...r.ss!], ko: r.ko ?? {} } : {}),
   }));
-  return JSON.stringify({ v: 1, lastUpload: state.lastUpload, lastHash: state.lastHash, lastPairing: state.lastPairing, lastVersion: state.lastVersion, days });
+  return JSON.stringify({ v: 1, lastUpload: state.lastUpload, lastHash: state.lastHash, lastPairing: state.lastPairing, lastVersion: state.lastVersion, tz: state.tz, days });
 }
 
 export function parseState(text: string): State {
@@ -177,6 +207,7 @@ export function parseState(text: string): State {
     st.lastHash = typeof o.lastHash === "string" ? o.lastHash : "";
     st.lastPairing = typeof o.lastPairing === "string" ? o.lastPairing : ""; // absent in older files
     st.lastVersion = typeof o.lastVersion === "string" ? o.lastVersion : ""; // absent before 2.4.2
+    if (typeof o.tz === "string") try { zoned(0, o.tz); st.tz = o.tz; } catch { /* unknown zone: keep the Mac's */ } // absent before 2.5.4
     for (const r of o.days ?? []) {
       const bits = new Uint8Array(36);
       bits.set(Buffer.from(String(r.b ?? ""), "base64").subarray(0, 36));
@@ -199,7 +230,7 @@ export function buildPayload(state: State, now: number, mid?: string) {
     }));
   while (days.length > 1 && JSON.stringify(days).length > MAX_PAYLOAD_CHARS) days.shift();
   // mid appended last: optional, old apps ignore it (v stays 1).
-  return { v: 1 as const, gen: now, tz: Intl.DateTimeFormat().resolvedOptions().timeZone, days, ...(mid ? { mid } : {}) };
+  return { v: 1 as const, gen: now, tz: state.tz, days, ...(mid ? { mid } : {}) };
 }
 
 // --- line parsers (pure) -----------------------------------------------------------------------
@@ -241,16 +272,29 @@ export function parseClaudeLine(line: string): ActivityEvent | null {
 }
 
 /** Per-rollout parse state, persisted in the cursor so an incremental read mid-file still knows the
- *  thread's model and whether it is a subagent (whose "turns" are not the person's). */
-export interface CodexFileState { sid: string; m?: string; sub?: 1; parent?: string }
+ *  thread's model, whether it is a subagent (whose "turns" are not the person's), and — for a fork —
+ *  the thread it was forked from and whether its copied head is still being skipped. All optional:
+ *  an older cursor entry has none (a fork it was already part-way through then counts in full). */
+export interface CodexFileState { sid: string; m?: string; sub?: 1; parent?: string; fork?: string; skip?: 1 }
 
-export function parseCodexLine(line: string, st: CodexFileState): ActivityEvent | null {
+/** A token_count event's identity for fork matching: cumulative total + this turn's in/cached/out. */
+export const codexTokenKey = (info: any): string => {
+  const l = info?.last_token_usage ?? {};
+  return `${info?.total_token_usage?.total_tokens}|${l.input_tokens}|${l.cached_input_tokens}|${l.output_tokens}`;
+};
+
+/** `forkKeys(threadId)`: the codexTokenKey set of that thread's rollout, or null when it can't be read
+ *  (then the fork counts in full). A forked rollout begins with a copy of its parent's token events;
+ *  they are skipped while they match the parent, and the first non-zero event that doesn't ends the
+ *  skip for good. Zero-usage events are skipped too while it lasts, never end it. */
+export function parseCodexLine(line: string, st: CodexFileState, forkKeys: (id: string) => Set<string> | null = () => null): ActivityEvent | null {
   if (!line.includes('"session_meta"') && !line.includes('"turn_context"') && !line.includes('"task_started"') && !line.includes('"token_count"')) return null;
   let o: any;
   try { o = JSON.parse(line); } catch { return null; }
   const p = o?.payload;
   if (!p || typeof p !== "object") return null;
   if (o.type === "session_meta") {
+    if (typeof p.forked_from_id === "string" && p.forked_from_id && !st.fork) { st.fork = p.forked_from_id; st.skip = 1; }
     const src = p.source;
     if (src && typeof src === "object" && src.subagent) {
       st.sub = 1;
@@ -271,6 +315,11 @@ export function parseCodexLine(line: string, st: CodexFileState): ActivityEvent 
     const last = p.info?.last_token_usage;
     const total = p.info?.total_token_usage?.total_tokens;
     if (!last || typeof total !== "number") return null;
+    if (st.skip) {
+      const keys = st.fork ? forkKeys(st.fork) : null;
+      if (keys && (keys.has(codexTokenKey(p.info)) || num(last.input_tokens) + num(last.output_tokens) === 0)) return null;
+      delete st.skip;
+    }
     const cached = num(last.cached_input_tokens);
     const r = num(last.reasoning_output_tokens);
     return {
@@ -293,8 +342,9 @@ const breathe = () => new Promise((r) => setTimeout(r, 5)); // low priority: let
 const hasZstd = typeof (zlib as any).zstdDecompressSync === "function";
 
 /** Read the unread tail of one JSONL (or a whole .jsonl.zst) and feed complete lines to `onLine`.
- *  Re-reads from 0 when the inode changed or the file shrank. Returns bytes read. */
-export async function scanFile(path: string, cursor: Cursor, onLine: (line: string, e: CursorEntry) => void): Promise<number> {
+ *  Re-reads from 0 when the inode changed or the file shrank. Returns bytes read. A promise `onLine`
+ *  returns is awaited before the next line (readCodex loads a fork's parent that way). */
+export async function scanFile(path: string, cursor: Cursor, onLine: (line: string, e: CursorEntry) => void | Promise<void>): Promise<number> {
   const st = await stat(path);
   const prev = cursor[path];
   const same = prev && prev.ino === st.ino && st.size >= prev.offset;
@@ -303,7 +353,7 @@ export async function scanFile(path: string, cursor: Cursor, onLine: (line: stri
     if (same && prev.offset === st.size) return 0;
     const text = (zlib as any).zstdDecompressSync(await readFile(path)).toString("utf8") as string;
     entry.offset = 0;
-    for (const line of text.split("\n")) if (line) onLine(line, entry);
+    for (const line of text.split("\n")) if (line) { const wait = onLine(line, entry); if (wait) await wait; }
     entry.offset = st.size;
     cursor[path] = entry;
     return st.size;
@@ -316,7 +366,7 @@ export async function scanFile(path: string, cursor: Cursor, onLine: (line: stri
     const buf: Buffer = carry.length ? Buffer.concat([carry, chunk]) : chunk;
     const nl = buf.lastIndexOf(10);
     if (nl < 0) { carry = buf; continue; }
-    for (const line of buf.subarray(0, nl).toString("utf8").split("\n")) if (line) onLine(line, entry);
+    for (const line of buf.subarray(0, nl).toString("utf8").split("\n")) if (line) { const wait = onLine(line, entry); if (wait) await wait; }
     consumed += nl + 1;
     carry = buf.subarray(nl + 1);
     await breathe();
@@ -374,9 +424,45 @@ export async function openReadOnly(path: string): Promise<RoDb | null> {
 
 // --- per-agent readers -------------------------------------------------------------------------
 
-export interface Roots { claude: string; codex: string; opencode: string; devin?: string; antigravity?: string /* ~/.gemini */ }
-export const defaultRoots = (): Roots => ({
-  claude: `${process.env.HOME}/.claude/projects`,
+/** claude: every Claude Code projects dir (missing ones are skipped by the reader). */
+export interface Roots { claude: string[]; codex: string; opencode: string; devin?: string; antigravity?: string /* ~/.gemini */ }
+
+/** How far below local-agent-mode-sessions a transcript dir can sit: `<uuid>/<uuid>/local_*` holds the
+ *  `.claude/projects`. Nothing deeper is listed. */
+const AGENT_MODE_DEPTH = 3;
+
+/** Claude Desktop's agent-mode transcript dirs (`.claude/projects`) under `root`. Walked async, through
+ *  real directories only — a link is never followed — and at most AGENT_MODE_DEPTH levels down, so a
+ *  planted link loop or a deep tree can neither stall the helper's event loop nor walk forever. */
+async function agentModeRoots(root: string): Promise<string[]> {
+  const found: string[] = [];
+  const isDir = async (path: string): Promise<boolean> => (await lstat(path).catch(() => null))?.isDirectory() === true;
+  const walk = async (dir: string, depth: number): Promise<void> => {
+    if (depth > 0 && await isDir(`${dir}/.claude/projects`) && await isDir(`${dir}/.claude`)) { found.push(`${dir}/.claude/projects`); return; }
+    if (depth === AGENT_MODE_DEPTH) return;
+    let entries: Dirent[];
+    try { entries = await readdir(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) if (e.isDirectory() && e.name !== ".claude") await walk(`${dir}/${e.name}`, depth + 1);
+  };
+  await walk(root, 0);
+  return found;
+}
+
+/** ~/.claude, ~/.config/claude, each CLAUDE_CONFIG_DIR entry (comma-separated, a second account) — all
+ *  `<dir>/projects` — plus Claude Desktop's agent-mode transcripts (agentModeRoots). The same file reached
+ *  twice (a symlink, a repeated dir) is read once. */
+export async function claudeRoots(env = process.env): Promise<string[]> {
+  const home = env.HOME;
+  const dirs = [`${home}/.claude`, `${home}/.config/claude`, ...(env.CLAUDE_CONFIG_DIR ?? "").split(",").map((d) => d.trim()).filter(Boolean)]
+    .map((d) => `${d.replace(/\/+$/, "")}/projects`);
+  dirs.push(...await agentModeRoots(`${home}/Library/Application Support/Claude/local-agent-mode-sessions`));
+  const unique = [...new Set(dirs)];
+  const present = await Promise.all(unique.map((d) => stat(d).then(() => true, () => false)));
+  return unique.filter((_, i) => present[i]);
+}
+
+export const defaultRoots = async (): Promise<Roots> => ({
+  claude: await claudeRoots(),
   codex: codexHome(),
   opencode: `${process.env.XDG_DATA_HOME || `${process.env.HOME}/.local/share`}/opencode/opencode.db`,
   devin: `${process.env.XDG_DATA_HOME || `${process.env.HOME}/.local/share`}/devin/cli/sessions.db`,
@@ -386,12 +472,55 @@ export const defaultRoots = (): Roots => ({
 type Sink = (ev: ActivityEvent) => void;
 type Progress = (bytes: number) => Promise<void>;
 
-async function readClaude(root: string, cursor: Cursor, sink: Sink, progress: Progress, seen: Set<string>): Promise<void> {
-  for (const f of await listFiles(root, (n) => n.endsWith(".jsonl"))) {
-    seen.add(f);
-    try {
-      await progress(await scanFile(f, cursor, (line) => { const ev = parseClaudeLine(line); if (ev) sink(ev); }));
-    } catch { /* unreadable file: skip */ }
+async function readClaude(roots: string[], cursor: Cursor, sink: Sink, progress: Progress, seen: Set<string>): Promise<void> {
+  const real = new Set<string>();
+  for (const root of roots) {
+    for (const f of await listFiles(root, (n) => n.endsWith(".jsonl"))) {
+      try {
+        const rp = await realpath(f);
+        if (real.has(rp)) continue; // reached through another root
+        real.add(rp);
+        seen.add(f);
+        await progress(await scanFile(f, cursor, (line) => { const ev = parseClaudeLine(line); if (ev) sink(ev); }));
+      } catch { /* unreadable file: skip */ }
+    }
+  }
+}
+
+/** A fork's parent rollout is read at most this far (decompressed); past it the fork counts in full. Real
+ *  rollouts are a few MB: this only bounds a corrupt or hostile `.zst`. */
+export const FORK_PARENT_MAX_BYTES = 256 * 1024 * 1024;
+
+/** The codexTokenKey set of one rollout (`.jsonl` or `.jsonl.zst`), STREAMED — never the whole file in
+ *  memory, never more than `maxBytes` of (decompressed) text — or null when it can't be read in full. */
+export async function readForkKeys(path: string, maxBytes = FORK_PARENT_MAX_BYTES): Promise<Set<string> | null> {
+  const zst = path.endsWith(".zst");
+  if (zst && typeof (zlib as any).createZstdDecompress !== "function") return null;
+  const source = createReadStream(path);
+  const stream: NodeJS.ReadableStream = zst ? pipeline(source, (zlib as any).createZstdDecompress(), () => {}) : source;
+  const keys = new Set<string>();
+  const take = (line: string): void => {
+    if (!line.includes('"token_count"')) return;
+    try { const o = JSON.parse(line); if (o?.payload?.type === "token_count" && o.payload.info) keys.add(codexTokenKey(o.payload.info)); } catch { /* skip */ }
+  };
+  let total = 0;
+  let carry: Buffer = Buffer.alloc(0);
+  try {
+    for await (const chunk of stream as AsyncIterable<Buffer>) {
+      total += chunk.length;
+      if (total > maxBytes) return null; // leaving the loop destroys the stream (and the decompressor)
+      const buf: Buffer = carry.length ? Buffer.concat([carry, chunk]) : chunk;
+      const nl = buf.lastIndexOf(10);
+      if (nl < 0) { carry = buf; continue; }
+      for (const line of buf.subarray(0, nl).toString("utf8").split("\n")) take(line);
+      carry = buf.subarray(nl + 1);
+    }
+    take(carry.toString("utf8"));
+    return keys;
+  } catch {
+    return null;
+  } finally {
+    source.destroy();
   }
 }
 
@@ -400,14 +529,29 @@ const UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\
 async function readCodex(home: string, cursor: Cursor, sink: Sink, progress: Progress, seen: Set<string>, sinceMs: number, days: State): Promise<void> {
   const readable = (n: string) => /rollout-.*\.jsonl$/.test(n) || (hasZstd && /rollout-.*\.jsonl\.zst$/.test(n));
   const files = [...await listFiles(`${home}/sessions`, readable), ...await listFiles(`${home}/archived_sessions`, readable)];
+  const byId = new Map<string, string>();
+  for (const f of files) { const id = f.match(UUID_RE)?.[1]; if (id) byId.set(id, f); }
+  // Parent key sets, read only when a fork is met (rare) and once per scan, streamed (readForkKeys).
+  // parseCodexLine asks synchronously, so a parent is loaded BEFORE the lines that need it: a fork names
+  // its parent on its first line (session_meta), and a mid-file resume already knows it from the cursor.
+  const parents = new Map<string, Set<string> | null>();
+  const loadParent = async (id: string): Promise<void> => {
+    if (parents.has(id)) return;
+    const f = byId.get(id);
+    parents.set(id, f ? await readForkKeys(f) : null);
+  };
+  const forkKeys = (id: string) => parents.get(id) ?? null;
   for (const f of files) {
     seen.add(f);
     const sid = f.match(UUID_RE)?.[1] ?? f;
     try {
+      const known = cursor[f]?.cx?.fork;
+      if (known) await loadParent(known);
       await progress(await scanFile(f, cursor, (line, e) => {
         e.cx ??= { sid };
-        const ev = parseCodexLine(line, e.cx);
+        const ev = parseCodexLine(line, e.cx, forkKeys);
         if (ev) sink(ev);
+        if (e.cx.fork && !parents.has(e.cx.fork)) return loadParent(e.cx.fork);
       }));
     } catch { /* skip */ }
   }
@@ -455,29 +599,35 @@ async function readCodex(home: string, cursor: Cursor, sink: Sink, progress: Pro
 }
 
 // ponytail: OpenCode's pre-SQLite storage/message/*.json history is skipped (migrated into the db).
+// OpenCode 2.4+ writes messages to session_message (role in the `type` column, model at data.model.id;
+// sessions in session_v2), older builds to message (data.role, data.modelID; sessions in session). A db
+// can hold both, with many messages in both under the same id: same `oc:` id, so they count once.
 async function readOpenCode(dbPath: string, sink: Sink, sinceMs: number): Promise<void> {
   const db = await openReadOnly(dbPath);
   if (!db) return;
-  try {
-    const rows = db.all(
-      "select m.id, m.session_id, m.time_created, m.data, s.parent_id from message m left join session s on s.id = m.session_id where m.time_created >= ?",
-      sinceMs,
-    );
+  const fold = (rows: any[], v2: boolean) => {
     for (const r of rows) {
       let o: any;
       try { o = JSON.parse(r.data); } catch { continue; }
+      const role = v2 ? r.type : o?.role;
       const sessionId = r.parent_id ?? r.session_id;
       const ts = Number(r.time_created);
-      if (o?.role === "user" && !r.parent_id) sink({ ts, agent: "opencode", sessionId, kind: "turn", id: `oc:${r.id}` });
-      else if (o?.role === "assistant" && o.time?.completed && o.tokens) {
+      if (role === "user" && !r.parent_id) sink({ ts, agent: "opencode", sessionId, kind: "turn", id: `oc:${r.id}` });
+      else if (role === "assistant" && o?.time?.completed && o.tokens) {
         const k = o.tokens;
+        const model = v2 ? o.model?.id : o.modelID;
         sink({
           ts, agent: "opencode", sessionId, kind: "assistant", id: `oc:${r.id}`,
-          model: typeof o.modelID === "string" ? o.modelID : undefined,
+          model: typeof model === "string" ? model : undefined,
           tokens: { i: num(k.input), o: num(k.output), cw: num(k.cache?.write), cr: num(k.cache?.read), ...(num(k.reasoning) ? { r: num(k.reasoning) } : {}) },
         });
       }
     }
+  };
+  try {
+    // Each table on its own: a build may lack either one.
+    try { fold(db.all("select m.id, m.session_id, m.time_created, m.data, s.parent_id from message m left join session s on s.id = m.session_id where m.time_created >= ?", sinceMs), false); } catch { /* no legacy table */ }
+    try { fold(db.all("select m.id, m.session_id, m.time_created, m.type, m.data, s.parent_id from session_message m left join session_v2 s on s.id = m.session_id where m.time_created >= ? and m.type in ('user', 'assistant')", sinceMs), true); } catch { /* before OpenCode 2.4 */ }
   } finally { db.close(); }
 }
 
@@ -569,7 +719,7 @@ export async function runActivityCycle(deps: CycleDeps = {}): Promise<ActivityOu
   };
   const scan = deps.scan !== false;
   if (scan) {
-    await scanAll(state, cursor, deps.roots ?? defaultRoots(), now(), save);
+    await scanAll(state, cursor, deps.roots ?? await defaultRoots(), now(), save);
     freeze(state, now());
   }
   const mid = await loadMachineId(deps.midPath ?? `${dirname(daysPath)}/machine-id`).catch(() => undefined);

@@ -220,4 +220,36 @@ describe("reset (end-to-end with injected seams)", () => {
       expect(r.all).not.toContain("activity");
     });
   });
+
+  test("the outbox frames (and held ends) of every row it clears are dropped first; a live row's stay", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "nomo-reset-outbox-"));
+    const sessions = join(dir, "sessions");
+    const outbox = join(dir, "outbox");
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(sessions, { recursive: true });
+    await mkdir(outbox, { recursive: true });
+    await writeFile(join(sessions, "dead.json"), JSON.stringify(rec({ pid: 111 })));
+    await writeFile(join(sessions, "live.json"), JSON.stringify(rec({ pid: 222 })));
+    const frameFor = (sessionId: string, op: string) => JSON.stringify({
+      v: 1, sessionId, op, prio: 0, pairingId: "p-1", agent: "claude", event: "e", version: "2.5.4", writtenAt: Date.now(),
+      body: { v: 2, sessionId, op, prio: 0, ts: Date.now(), blob: "b" },
+    });
+    const t = Date.now();
+    await writeFile(join(outbox, `${t}-1-0.json`), frameFor("dead", "update"));
+    await writeFile(join(outbox, `${t}-1-1.held.json`), frameFor("dead", "end"));
+    await writeFile(join(outbox, `${t}-1-2.json`), frameFor("live", "update"));
+    let outboxAtFirstPost: string[] | undefined;
+    const fetchFn = (async () => {
+      outboxAtFirstPost ??= (await readdir(outbox)).sort();
+      return new Response("{}");
+    }) as unknown as typeof fetch;
+    await reset({
+      print: () => {}, fetchFn, loadConfigFn: async () => CONFIG, sessionsDir: sessions,
+      watchdogPidPath: join(dir, "watchdog.pid"), isAlive: (pid) => pid === 222, commandOf: () => undefined,
+      killPid: () => {}, activityCycle: async () => "skipped" as never,
+    });
+    // Gone BEFORE the end went out, so no later courier can replay them over the hard-deleted row.
+    expect(outboxAtFirstPost).toEqual([`${t}-1-2.json`]);
+    expect((await readdir(outbox)).sort()).toEqual([`${t}-1-2.json`]);
+  });
 });

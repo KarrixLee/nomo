@@ -10,7 +10,7 @@
 // and node >= 18 — no `Bun.*` APIs. File IO goes through node:fs/promises; base64 decode goes
 // through the portable crypto.ts helpers. Task 2.3 bundles these .ts files to a single .mjs.
 
-import { access, chmod, open, readdir, readFile, rename, stat, mkdir, unlink, writeFile } from "node:fs/promises";
+import { access, chmod, link, open, readdir, readFile, rename, stat, mkdir, unlink, writeFile } from "node:fs/promises";
 import { appendFileSync, existsSync, readFileSync, statSync, truncateSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -122,8 +122,27 @@ export function appendCodexBridgeMarker(dbg: string | undefined, down: boolean):
  *  `NOMO_CC_DIR` moves ALL of it (end-to-end tests run a real agent against a throwaway state dir; the
  *  shell scripts honour the same variable). Unset — every real install — it is ~/.config/cc-status. */
 export const CC_DIR = process.env.NOMO_CC_DIR || `${process.env.HOME}/.config/cc-status`;
+/** The state files under a state root — the ONE place their names live. The live constants below are
+ *  this applied to CC_DIR; code that takes a root (the hook outbox, its tests) applies it to that. */
+export function stateFilePaths(dir: string) {
+  return {
+    config: `${dir}/config.json`,
+    sessionsDir: `${dir}/sessions`,
+    trace: `${dir}/session-trace.log`,
+    watchdogPid: `${dir}/watchdog.pid`,
+    lastSend: `${dir}/last-send`,
+    sendFail: `${dir}/last-send-fail`,
+    goneStrikes: `${dir}/gone-strikes`,
+    noHold: `${dir}/no-hold`,
+    freeMode: `${dir}/free-mode`,
+    // The hook outbox's folders (core/outbox.ts) — here so unpair can delete them without bundling the outbox.
+    outboxDir: `${dir}/outbox`,
+    lockDir: `${dir}/outbox-locks`,
+  };
+}
+const LIVE_STATE = stateFilePaths(CC_DIR);
 /** Append-only, local-only session lifecycle/state-machine trace next to config.json. */
-export const SESSION_TRACE_PATH = `${CC_DIR}/session-trace.log`;
+export const SESSION_TRACE_PATH = LIVE_STATE.trace;
 const SESSION_TRACE_MAX_BYTES = 256 * 1024;
 let sessionTraceRotated = false;
 
@@ -137,6 +156,27 @@ export function traceSession(event: object, path: string = SESSION_TRACE_PATH): 
     }
     appendFileSync(path, `${JSON.stringify({ ts: Date.now(), pid: process.pid, ...event })}\n`, { mode: 0o600 });
   } catch { /* tracing must never surface into an agent session */ }
+}
+
+/** NOM-242: a pre-2.5.4 plugin wrote the RAW argv into the `create` lines' `origin.ppid_command`. The
+ *  watchdog runs this once per start to redact those lines in place; idempotent, and no write at all
+ *  when nothing changes. A line that carries the field but won't parse is dropped.
+ *  ponytail: a hook line appended between the read and the rename is lost — diagnostics only, and the
+ *  window is one ≤256 KB read; lock the file if trace completeness ever matters. */
+export async function scrubTraceCommandLines(path: string = SESSION_TRACE_PATH): Promise<void> {
+  try {
+    const text = await readFile(path, "utf8");
+    if (!text.includes("\"ppid_command\"")) return;
+    const next = text.split("\n").map((line) => {
+      if (!line.includes("\"ppid_command\"")) return line;
+      try {
+        const event = JSON.parse(line);
+        if (typeof event?.origin === "object" && event.origin !== null) event.origin = redactOrigin(event.origin);
+        return JSON.stringify(event);
+      } catch { return ""; }
+    }).filter((line, i, all) => line.length > 0 || i === all.length - 1).join("\n");
+    if (next !== text) await atomicWrite(path, next, 0o600);
+  } catch { /* absent / unreadable: nothing to scrub */ }
 }
 
 export interface PlanPickerTraceDecision {
@@ -171,19 +211,20 @@ export function tracePlanPickerDecision(
   }, path);
 }
 /** One `<session_id>.json` per live session — written by the hook, reaped by the watchdog. */
-export const SESSIONS_DIR = `${CC_DIR}/sessions`;
+export const SESSIONS_DIR = LIVE_STATE.sessionsDir;
 /** Single-instance handle/lock for the watchdog process. */
-export const WATCHDOG_PID_PATH = `${CC_DIR}/watchdog.pid`;
+export const WATCHDOG_PID_PATH = LIVE_STATE.watchdogPid;
 /** The hook touches this (epoch-ms text) after a successful POST; Task 2.2's status command reads it. */
-export const LAST_SEND_PATH = `${CC_DIR}/last-send`;
+export const LAST_SEND_PATH = LIVE_STATE.lastSend;
 /** Epoch-ms of the hook POST failure that OPENED the current failure streak (see hook.ts
  *  traceSendFailure). A streak ends when LAST_SEND_PATH is next written, so nothing ever clears this. */
-export const SEND_FAIL_PATH = `${CC_DIR}/last-send-fail`;
+export const SEND_FAIL_PATH = LIVE_STATE.sendFail;
 /** Consecutive "pairing is gone" strike counter (small integer text), sitting next to LAST_SEND_PATH.
  *  The hook's POST path increments this on a 404/410 response and tears the pairing down at
  *  GONE_STRIKE_LIMIT, so a revoked pairing stops POSTing forever instead of 404ing on every tool use.
- *  Any success or non-gone status clears it, and removeRevokedConfig deletes it on teardown. */
-export const GONE_STRIKES_PATH = `${CC_DIR}/gone-strikes`;
+ *  Any success or non-gone status clears it, and removeRevokedConfig deletes it on teardown. Each
+ *  strike is stamped with its pairingId (NOM-241, see the gone-strike counter section). */
+export const GONE_STRIKES_PATH = LIVE_STATE.goneStrikes;
 /** How many CONSECUTIVE gone (404/410) responses the hook must see before it tears the local pairing
  *  down. Two, not one: a single 404 can be a transient/racing delete, so we require a second to confirm
  *  the pairing is really gone before deleting the credential-bearing config. */
@@ -194,7 +235,7 @@ export const GONE_STRIKE_LIMIT = 2;
  *  It lives HERE (not in permission.ts, which re-exports it) because every /cc/event POSTer must
  *  report it — and permission.ts already imports this module, so the reverse import would be a
  *  cycle. */
-export const NO_HOLD_PATH = `${CC_DIR}/no-hold`;
+export const NO_HOLD_PATH = LIVE_STATE.noHold;
 
 // --- Free mode (2.5.0 free pairing) -----------------------------------------------------------
 //
@@ -210,7 +251,7 @@ export const NO_HOLD_PATH = `${CC_DIR}/no-hold`;
 // never a reason to tear the pairing down — only 404/410 gone strikes do that.
 
 /** Epoch-ms text: the last time the server said this pairing is not Pro. */
-export const FREE_MODE_PATH = `${CC_DIR}/free-mode`;
+export const FREE_MODE_PATH = LIVE_STATE.freeMode;
 /** How long one "not Pro" answer counts. The presence loop refreshes it every minute. */
 export const FREE_MODE_TTL_MS = 15 * 60_000;
 
@@ -443,7 +484,7 @@ export function recordFullTextIsComplete(value: string): boolean {
 
 /** What a full-text upload is a copy OF. Rides in the clear body (so the blind worker can key the
  *  record) AND inside the sealed plaintext (so the phone can check them against what it asked for). */
-export type FullTextKind = "plan" | "permission-detail";
+export type FullTextKind = "plan" | "permission-detail" | "permission-questions";
 
 /** The event/decision POSTs' 2 s idiom, widened for a payload that is up to ~350 KB of base64 rather
  *  than a ~3 KB frame. It never delays anything the user is waiting on: the upload rides in PARALLEL
@@ -497,6 +538,36 @@ export async function postFullText(
     await applyTierFromResponse(res);
   } catch (e) {
     trace?.({ event: "full-text", what, chars: content.length, status: 0, error: (e as { name?: string })?.name ?? "Error" });
+  }
+}
+
+/** What a full text is bound to — the labels the phone ASKED for. */
+export interface FullTextExpect { sessionId: string; what: FullTextKind; requestId?: string }
+
+/** THE VERIFY HELPER the phone mirrors (ClaudeCodeSessionsClient.fetchFullText; vectors in
+ *  full-text-vectors.json). Opens a parked full-text blob under the pairing key and returns
+ *  `{content, complete}` ONLY when the plaintext's own labels are exactly the ones asked for:
+ *  `sessionId` and `what` equal, and `requestId` equal — absent on both sides for a `plan` (no hold),
+ *  and REQUIRED for both permission kinds (a pull that names no hold, or a body that names none or
+ *  another, is refused: no lenient branch). Anything else — wrong key, tampered bytes, another
+ *  session's / field's / hold's text, a non-string or blank `content`, a `requestId: null` on a plan
+ *  (null is not absent) — is null, which every caller reads as "keep the inline preview". `complete`
+ *  counts only as the JSON boolean true: missing or non-boolean ("yes", 1) opens as complete:false,
+ *  never a rejection (the text is still the bound text; only the "whole" claim is withheld). Never throws. */
+export async function openFullText(
+  e2eKey: Bytes, blob: string, expect: FullTextExpect,
+): Promise<{ content: string; complete: boolean } | null> {
+  try {
+    const needsHold = expect.what !== "plan";
+    if (needsHold && !(typeof expect.requestId === "string" && expect.requestId.length > 0)) return null;
+    const p = await decryptBlob(e2eKey, blob) as Record<string, unknown> | null;
+    if (typeof p !== "object" || p === null) return null;
+    if (p.sessionId !== expect.sessionId || p.what !== expect.what) return null;
+    if (needsHold ? p.requestId !== expect.requestId : p.requestId !== undefined) return null;
+    if (typeof p.content !== "string" || p.content.trim().length === 0) return null;
+    return { content: p.content, complete: p.complete === true };
+  } catch {
+    return null;
   }
 }
 
@@ -599,6 +670,14 @@ export type AgentKind = "claude" | "codex" | "opencode" | "cursor" | "antigravit
  *  passthrough adapter. This mirrors iOS, where `CCAgent.from(blobValue:)` maps unknown → .claude for
  *  RENDERING only and never rewrites what it was sent. */
 export type AgentKindWire = AgentKind | (string & {});
+
+/** THE agent a record (or blob) names — the one rule every reader shares, adapterFor included. A
+ *  missing, empty or non-string value is CORRUPT, not unknown, and keeps the historical claude default;
+ *  any other literal passes through untouched (see AgentKindWire). NOM-234: the watchdog's own
+ *  `?? "claude"` let `agent: ""` through as an unknown agent, so such a row was never idle-reaped. */
+export function agentKindOf(agent: unknown): AgentKindWire {
+  return typeof agent === "string" && agent.length > 0 ? agent : "claude";
+}
 
 /** Codex's config home — `$CODEX_HOME` when set & non-empty, else `~/.codex`. Mirrors codex's own
  *  `find_codex_home` (codex-rs/utils/home-dir): the env var wins, otherwise the default dot-dir. Used
@@ -1103,6 +1182,8 @@ export interface SessionOrigin {
   agent_type?: string;
   cwd?: string;
   ppid: number;
+  /** The invoking process's command line, REDACTED (redactCommandLine): executable + classifier flags,
+   *  every value/positional `‹…›`. Never the raw `ps` argv (NOM-242). */
   ppid_command?: string;
 }
 
@@ -1344,6 +1425,22 @@ export interface SessionRecord {
    *  `pid` is then CURSOR_UNKNOWN_OWNER_PID). A negative cache: a prompt re-walks the process ancestry
    *  only once this is CURSOR_OWNER_RETRY_MS old. Absent once an owner is known. */
   ownerCheckedAt?: number;
+  /** APPENDED LAST. The `ts` of the newest envelope a hook sealed for this session — local
+   *  only, never in a blob. The next hook stamps `max(now, lastEnvTs + 1)` (nextEnvelopeTs), so a Mac
+   *  clock that jumps BACKWARDS cannot make the relay drop every later event as older than the one it
+   *  holds, and the courier's per-session ts order stays the order the hooks fired in. Written with the
+   *  record (atomically, before the outbox file), so there is no separate counter to corrupt. */
+  lastEnvTs?: number;
+  /** APPENDED LAST (NOM-239). The UNCUT AskUserQuestion / request_user_input question set, as the JSON
+   *  string the `permission-questions` pull serves — present ONLY when the decision card's
+   *  `permissionQuestions` had to be cut (the blob then carries `permissionQuestionsTruncated`). Patched
+   *  by stampPermissionDetailFullAt with `permissionDetailFull`, same lifetime: the next ordinary hook
+   *  rewrite drops it. */
+  permissionQuestionsFull?: string;
+  /** APPENDED LAST (NOM-239). The hold (`permissionRequestId`) the two permission full copies above
+   *  belong to. The LAN `read` reply echoes it, so the phone checks the binding on LAN exactly as it does
+   *  on the sealed worker copy. Present only while one of them is. */
+  permissionFullRequestId?: string;
 }
 
 /** The plaintext a pending-pairing flush needs to POST the pairing session the instant the shared key
@@ -1421,7 +1518,7 @@ export function parseConfig(raw: string): Config | null {
  *  config (which leaves the hook inert — silence is the contract). */
 export async function loadConfig(): Promise<Config | null> {
   try {
-    return parseConfig(await readFile(`${CC_DIR}/config.json`, "utf8"));
+    return parseConfig(await readFile(LIVE_STATE.config, "utf8"));
   } catch {
     return null;
   }
@@ -1517,7 +1614,7 @@ export function parsePendingConfig(raw: string): PendingConfig | null {
 
 /** Read + validate a pending config from ~/.config/cc-status/config.json. Null when absent, unreadable,
  *  completed, or otherwise not a valid pending config. */
-export async function loadPendingConfig(configPath = `${CC_DIR}/config.json`): Promise<PendingConfig | null> {
+export async function loadPendingConfig(configPath = LIVE_STATE.config): Promise<PendingConfig | null> {
   try {
     return parsePendingConfig(await readFile(configPath, "utf8"));
   } catch {
@@ -1772,6 +1869,9 @@ export async function completePendingPairing(
   const freeModePath = freeModePathBeside(configPath);
   if (body.suspended === true) await markFreeMode(freeModePath);
   else await clearFreeMode(freeModePath);
+  // Likewise the new pairing starts with no gone strikes. A strike is already stamped with the pairing it
+  // was recorded against and never counts for another (NOM-241); this just leaves no stale file behind.
+  await resetGoneStrikes(stateFilePaths(dirname(configPath)).goneStrikes);
 
   // Belt-and-suspenders: lock down any pre-existing file ahead of the atomicWrite (which already
   // writes the replacement at 0600 regardless).
@@ -1935,19 +2035,22 @@ export function watchdogBuildDiffers(incumbent: string | undefined, current: str
  *  (watchdogBuildDiffers), which is what keeps a fix rebuilt in place from running nowhere. Pure. */
 export function watchdogVersionOutranks(mine: string, incumbent: string | undefined): boolean {
   if (incumbent === undefined) return true;
-  const parse = (v: string): number[] | undefined => {
-    const core = v.trim().split("+")[0]!.split("-")[0]!;
-    if (core.length === 0) return undefined;
-    const parts = core.split(".").map((p) => (/^\d+$/.test(p) ? Number(p) : Number.NaN));
-    return parts.some((n) => !Number.isFinite(n)) ? undefined : parts;
-  };
-  const a = parse(mine), b = parse(incumbent);
+  const a = versionCore(mine), b = versionCore(incumbent);
   if (a === undefined || b === undefined) return false;
   for (let i = 0; i < Math.max(a.length, b.length); i++) {
     const x = a[i] ?? 0, y = b[i] ?? 0;
     if (x !== y) return x > y;
   }
   return false;
+}
+
+/** A version's numeric core ("2.5.4+codex.1" / "0.0.0-dev" → [2,5,4] / [0,0,0]); undefined when it is
+ *  not plain dotted numbers. Pure. */
+export function versionCore(v: string): number[] | undefined {
+  const core = v.trim().split("+")[0]!.split("-")[0]!;
+  if (core.length === 0) return undefined;
+  const parts = core.split(".").map((p) => (/^\d+$/.test(p) ? Number(p) : Number.NaN));
+  return parts.some((n) => !Number.isFinite(n)) ? undefined : parts;
 }
 
 /** Render the pidfile contents for THIS process (see the format note above). The build stamp is
@@ -1970,6 +2073,15 @@ export function parseWatchdogPidfile(raw: string): WatchdogPidfile | null {
     ...(typeof versionField === "string" && versionField.length > 0 ? { version: versionField } : {}),
     ...(typeof buildField === "string" && buildField.length > 0 ? { build: buildField } : {}),
   };
+}
+
+/** The watchdog pidfile at `path`, parsed. Null when it is absent, unreadable or names no usable pid. */
+export function readWatchdogPidfile(path: string = WATCHDOG_PID_PATH): WatchdogPidfile | null {
+  try {
+    return parseWatchdogPidfile(readFileSync(path, "utf8"));
+  } catch {
+    return null;
+  }
 }
 
 /** Injectable process-identity seams (so both claim paths are testable with a fake `ps`). */
@@ -2025,18 +2137,36 @@ export interface EnsureWatchdogDeps extends WatchdogIdentityDeps {
  *
  *  RETURNS whether a live watchdog of an acceptable build was CONFIRMED already running — i.e. this
  *  call had nothing to do. Every other outcome is false: spawned, opted out, or the check itself threw.
- *  The one-shot hooks ignore it (their per-invocation cost is inherent). The RESIDENT OpenCode plugin
+ *  The one-shot hooks read it (through ensureWatchdogStatus) to decide whether a frame may be left in
+ *  the outbox for the helper or must be uploaded directly (core/outbox.ts). The RESIDENT OpenCode plugin
  *  uses it to cache that positive for a while, because the check costs a ~341 KB read+hash plus a `ps`
  *  fork and would otherwise run on every frame inside OpenCode's own event loop. Only the POSITIVE is
  *  cacheable: a false answer must be re-checked on the very next call, or a dead daemon — the thing
  *  that reaps rows when the editor dies — would never be respawned. */
 export function ensureWatchdog(deps: EnsureWatchdogDeps = {}): boolean {
+  return ensureWatchdogStatus(deps).confirmed;
+}
+
+/** ensureWatchdog's full answer: `confirmed` is exactly ensureWatchdog's boolean, and `version` is the
+ *  pidfile version of the live holder it confirmed (absent when nothing was confirmed, or the holder's
+ *  pidfile carried no version). The hook outbox (core/outbox.ts) reads both: a frame may only be left
+ *  for a helper that is running NOW and is new enough to drain the outbox. Same cost as ensureWatchdog —
+ *  it is the same check, it just stops throwing the holder's version away. */
+export interface WatchdogStatus {
+  confirmed: boolean;
+  version?: string;
+  /** The confirmed holder's pid — the hook re-checks after writing an outbox frame that this helper
+   *  still holds the pidfile (it may have let go to exit idle in between). */
+  pid?: number;
+}
+
+export function ensureWatchdogStatus(deps: EnsureWatchdogDeps = {}): WatchdogStatus {
   try {
     // Real-entry E2E tests exercise the hook in a child process. They do not need a second, detached
     // daemon to validate hook behavior, and a detached child cannot be joined by Bun's test runner.
     // Keep the opt-out explicit (never inferred from NODE_ENV) so production behavior is unchanged
     // unless a caller deliberately requests it.
-    if (process.env.NOMO_SKIP_WATCHDOG === "1") return false;
+    if (process.env.NOMO_SKIP_WATCHDOG === "1") return { confirmed: false };
     const pidPath = deps.pidPath ?? WATCHDOG_PID_PATH;
     const version = deps.version ?? PLUGIN_VERSION;
     const build = "build" in deps ? deps.build : watchdogBuildStamp();
@@ -2056,22 +2186,22 @@ export function ensureWatchdog(deps: EnsureWatchdogDeps = {}): boolean {
       if (holder.version === version) {
         // Same VERSION: only the build stamp can tell us anything. Identical bundle → nothing to do;
         // the same version rebuilt in place (the dev loop) → retire the stale bundle. Unchanged.
-        if (!watchdogBuildDiffers(holder.build, build)) return true;
+        if (!watchdogBuildDiffers(holder.build, build)) return { confirmed: true, version: holder.version, pid: holder.pid };
       } else if (!watchdogVersionOutranks(version, holder.version)) {
         // A DIFFERENT version we do not outrank: an equal-but-differently-spelled stamp, a NEWER peer
         // install (OpenCode vs Claude Code — see note (3) above), or a version we cannot parse. Leave
         // the running daemon alone and do not spawn a second one; the newest build owns the daemon.
-        return true;
+        return { confirmed: true, ...(holder.version !== undefined ? { version: holder.version } : {}), pid: holder.pid };
       }
       try { killPid(holder.pid, "SIGTERM"); } catch { /* raced its own exit — spawn anyway */ }
     }
     spawnWatchdog();
     // A spawn is NOT a confirmation: the daemon is detached and best-effort, so the next caller must
     // look again (and will then find it live, and only THEN may cache that).
-    return false;
+    return { confirmed: false };
   } catch {
     // Couldn't start it → the Worker's staleness eviction / the next hook still applies.
-    return false;
+    return { confirmed: false };
   }
 }
 
@@ -2098,22 +2228,42 @@ export async function readRecord(sessionId: string, sessionsDir: string = SESSIO
  *  a failed tee costs the phone the truncated copy it would have had anyway. */
 export async function stampPermissionDetailFullAt(
   sessionsDir: string, sessionId: string, permissionDetailFull: string | undefined,
+  permissionQuestionsFull?: string, requestId?: string,
 ): Promise<void> {
   try {
     const record = await readRecord(sessionId, sessionsDir);
     if (!record) return;
-    if (record.permissionDetailFull === permissionDetailFull) return; // nothing would change
-    await atomicWrite(`${sessionsDir}/${sessionId}.json`, JSON.stringify({ ...record, permissionDetailFull }), 0o600);
+    const patch = permissionFullPatch(permissionDetailFull, permissionQuestionsFull, requestId);
+    if (!permissionFullChanged(record, patch)) return; // nothing would change
+    await atomicWrite(`${sessionsDir}/${sessionId}.json`, JSON.stringify({ ...record, ...patch }), 0o600);
   } catch {
     // Bookkeeping is best-effort, exactly like trackSession's own write.
   }
 }
 
+/** The three record keys one hold's full copies own. `undefined` drops a key on stringify, which is
+ *  how a hold with nothing cut clears an earlier hold's copies; the request id rides only beside a copy. */
+export function permissionFullPatch(
+  permissionDetailFull: string | undefined, permissionQuestionsFull: string | undefined, requestId: string | undefined,
+): Pick<SessionRecord, "permissionDetailFull" | "permissionQuestionsFull" | "permissionFullRequestId"> {
+  const any = permissionDetailFull !== undefined || permissionQuestionsFull !== undefined;
+  return { permissionDetailFull, permissionQuestionsFull, permissionFullRequestId: any ? requestId : undefined };
+}
+
+/** Would writing `patch` change the record? The permission hook's no-IO fast path and the stamp share it. */
+export function permissionFullChanged(
+  record: Partial<SessionRecord>, patch: ReturnType<typeof permissionFullPatch>,
+): boolean {
+  return record.permissionDetailFull !== patch.permissionDetailFull
+    || record.permissionQuestionsFull !== patch.permissionQuestionsFull
+    || record.permissionFullRequestId !== patch.permissionFullRequestId;
+}
+
 /** Production wrapper for the fixed on-disk sessions root (tests inject a temp dir). */
 export async function stampPermissionDetailFull(
-  sessionId: string, permissionDetailFull: string | undefined,
+  sessionId: string, permissionDetailFull: string | undefined, permissionQuestionsFull?: string, requestId?: string,
 ): Promise<void> {
-  return stampPermissionDetailFullAt(SESSIONS_DIR, sessionId, permissionDetailFull);
+  return stampPermissionDetailFullAt(SESSIONS_DIR, sessionId, permissionDetailFull, permissionQuestionsFull, requestId);
 }
 
 // ---- the remote-approval HOLD marker (the LAN channel's decision-pending guard) ------------------
@@ -2408,6 +2558,8 @@ export async function readSuffix(path: string, maxBytes: number): Promise<string
   }
 }
 
+let atomicWriteSeq = 0;
+
 /** Crash-safe write: a fully-written temp file renamed over the target, so a concurrent reader
  *  never sees a half-written pid/record (rename is atomic on the same filesystem).
  *
@@ -2418,9 +2570,19 @@ export async function readSuffix(path: string, maxBytes: number): Promise<string
  *  through atomicWrite). */
 export async function atomicWrite(path: string, data: string, mode?: number): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
-  const tmp = `${path}.${process.pid}.tmp`;
-  await writeFile(tmp, data, mode !== undefined ? { mode } : undefined);
-  await rename(tmp, path);
+  // Unique PER WRITE, not per process: the watchdog's courier rewrites a session record
+  // (markDoneDeliveredAt / markUpdatePendingAt) while the same process's sweep may be rewriting it too.
+  // Sharing one temp file, both would open it truncating and write from offset 0, and a shorter record
+  // over a longer one would leave a mixed, unparseable file. Still `<path>.<pid>…tmp`, so every reader
+  // that skips `.tmp` (and the courier's temp cleanup) is unaffected. The last rename wins.
+  const tmp = `${path}.${process.pid}.${atomicWriteSeq++}.tmp`;
+  try {
+    await writeFile(tmp, data, mode !== undefined ? { mode } : undefined);
+    await rename(tmp, path);
+  } catch (e) {
+    await unlink(tmp).catch(() => {}); // a unique name would otherwise be left behind forever
+    throw e;
+  }
 }
 
 /** Best-effort teardown of the local pairing after the server has DEFINITIVELY revoked it (a
@@ -2428,64 +2590,99 @@ export async function atomicWrite(path: string, data: string, mode?: number): Pr
  *  marker, the gone-strike counter AND the free-mode marker, mirroring `unpair`, so /status stops reporting "paired" the
  *  moment the phone forgets this machine. Shared by the hook (its 2-strike gone path) and the watchdog
  *  (its revoke sweep) so the teardown stays identical. Paths are injectable so tests can point at a
- *  temp HOME; the defaults are the live locations. Tolerates already-gone files (ENOENT). */
+ *  temp HOME; the defaults are the live locations. Tolerates already-gone files (ENOENT).
+ *
+ *  ONLY THE REVOKED PAIRING (NOM-241): `pairingId` is the pairing whose requests collected the strikes.
+ *  A re-pair that landed in between (a new config.json) must survive, so nothing is deleted unless the
+ *  config on disk is still that pairing's. The check can't delete a config written after it: the config
+ *  is first CLAIMED with one atomic rename to a private temp name, and only that claimed copy is read and
+ *  judged. A match is deleted with its file set; anything else is put back with link(), which never
+ *  overwrites, so a config written meanwhile wins (it would have replaced the claimed one anyway). The
+ *  residual: while a non-matching config is claimed (microseconds, only in this race) config.json is
+ *  absent and a hook starting right then skips one event as unpaired. Also tolerated: the next pairing's
+ *  free-mode marker (written just BEFORE its config) can be cleared by a teardown of the old config,
+ *  which fails open to Pro until presence re-marks it within a minute. Returns true iff it tore down. */
 export async function removeRevokedConfig(
-  configPath = `${CC_DIR}/config.json`,
+  pairingId: string,
+  configPath = LIVE_STATE.config,
   lastSendPath = LAST_SEND_PATH,
   goneStrikesPath = GONE_STRIKES_PATH,
   freeModePath = freeModePathBeside(configPath),
-): Promise<void> {
-  await unlink(configPath).catch(() => {});
+): Promise<boolean> {
+  const claimed = `${configPath}.${process.pid}.${atomicWriteSeq++}.tmp`; // `.tmp`: every reader skips it
+  try {
+    await rename(configPath, claimed);
+  } catch {
+    return false; // no config: already torn down or unpaired — and a pending pairing's files are not ours
+  }
+  let owner: unknown;
+  try { owner = (JSON.parse(await readFile(claimed, "utf8")) as { pairingId?: unknown } | null)?.pairingId; } catch { /* unreadable */ }
+  if (owner !== pairingId) {
+    await link(claimed, configPath).catch(() => {}); // EEXIST: a newer config is already in place
+    await unlink(claimed).catch(() => {});
+    return false;
+  }
+  await unlink(claimed).catch(() => {});
   await unlink(lastSendPath).catch(() => {});
   await unlink(goneStrikesPath).catch(() => {});
   await clearFreeMode(freeModePath); // the tier belonged to the gone pairing
+  return true;
 }
 
 // --- Shared consecutive-gone strike counter -------------------------------------------------
 //
-// ONE counter file (GONE_STRIKES_PATH), shared by BOTH POSTers to /v1/cc/event — the hook's tool-use
-// POST path AND the watchdog's sweep. A genuinely revoked pairing 404s (or 410s) EVERY POST from
-// either process, so the combined streak reaches GONE_STRIKE_LIMIT within a couple of events and the
-// pairing tears down; a single transient/racing 404 from either never tears down because the next
-// delivered event from either resets it. Counting hook + watchdog against one streak (rather than two
-// separate counters) is deliberate: they hit the same endpoint for the same pairing, so "gone" is a
-// property of the pairing, not of the process observing it — and it means the watchdog can no longer
-// nuke a healthy config on one transient 404 the way its old single-strike teardown did.
+// ONE counter file (GONE_STRIKES_PATH), shared by EVERY POSTer that can learn the pairing is gone — the
+// hook's upload (direct or through the courier, deliverHookFrame), the watchdog's sweep and its presence
+// ping. A genuinely revoked pairing 404s (or 410s) EVERY request from all of them, so the combined streak
+// reaches GONE_STRIKE_LIMIT within a couple of events and the pairing tears down; a single transient/
+// racing 404 from any of them never tears down because the next non-gone answer resets it. "Gone" is a
+// property of the pairing, not of the process observing it — hence one streak, not one per process.
+//
+// A STRIKE BELONGS TO ONE PAIRING (NOM-241). The file is `{"pairingId":…,"n":…}`: each strike is recorded
+// against the pairingId of the config the gone REQUEST was sent with, and a read counts it only for that
+// same pairingId. So a strike can never outlive its pairing, whatever the interleaving: the unlocked
+// read-then-write below can land AFTER removeRevokedConfig (an in-flight POST of the torn-down pairing
+// 404ing late) and recreate the file, but it is stamped with the dead pairingId, and the next pairing's
+// first 404 starts at 1 instead of tearing a healthy new pairing down. pairingIds are fresh per `pair`,
+// so a stale file is simply inert (pairing completion still deletes it; a pre-2.5.4 bare count reads 0).
 
-/** Read the consecutive-gone strike count. Missing / unparseable / non-positive → 0, so a corrupt or
- *  absent marker simply restarts the count rather than ever tearing a pairing down early. Path is
- *  injectable so tests can point at a temp dir. */
-export async function readGoneStrikes(goneStrikesPath = GONE_STRIKES_PATH): Promise<number> {
+/** Read the consecutive-gone strike count for `pairingId`. A file for another pairing, a pre-2.5.4 bare
+ *  count, missing / unparseable / non-positive → 0, so a stale or corrupt marker simply restarts the
+ *  count rather than ever tearing a pairing down early. Path is injectable so tests can point at a temp
+ *  dir. */
+export async function readGoneStrikes(pairingId: string, goneStrikesPath = GONE_STRIKES_PATH): Promise<number> {
   try {
-    const n = parseInt(await readFile(goneStrikesPath, "utf8"), 10);
-    return Number.isFinite(n) && n > 0 ? n : 0;
+    const f = JSON.parse(await readFile(goneStrikesPath, "utf8")) as { pairingId?: unknown; n?: unknown } | null;
+    return f?.pairingId === pairingId && Number.isInteger(f.n) && (f.n as number) > 0 ? f.n as number : 0;
   } catch {
     return 0;
   }
 }
 
-/** Clear the strike counter — any delivered event or non-gone status from EITHER POSTer breaks the
+/** Clear the strike counter — any delivered event or non-gone status from ANY POSTer breaks the
  *  consecutive-gone streak, so a later real revoke still needs its own GONE_STRIKE_LIMIT gone
  *  responses. Tolerates an already-absent file. */
 export async function resetGoneStrikes(goneStrikesPath = GONE_STRIKES_PATH): Promise<void> {
   await unlink(goneStrikesPath).catch(() => {});
 }
 
-/** Record one gone (404/410) response and return the NEW consecutive-strike count; the caller tears
- *  the pairing down when the return value is >= GONE_STRIKE_LIMIT.
+/** Record one gone (404/410) response to a request sent for `pairingId` and return that pairing's NEW
+ *  consecutive-strike count; the caller tears the pairing down when the return value is >=
+ *  GONE_STRIKE_LIMIT. A file left by another pairing counts as 0, so this writes 1 over it.
  *
  *  CONCURRENCY: this is a best-effort read-modify-write against the single counter file — NOT locked.
- *  Two POSTers (e.g. two parallel sessions' hooks, or a hook and the watchdog) that strike at the same
- *  instant can both read N and both write N+1, losing one increment. That is deliberately tolerated: a
- *  lost increment only DELAYS teardown by one further gone event, and the invariant that matters — a
- *  SINGLE transient 404 never tears a healthy pairing down — is unaffected (one strike is always < the
- *  limit). Two DIFFERENT transient blips can't silently accumulate either, because any delivered event
- *  between them calls resetGoneStrikes and zeroes the streak. Repeated genuine gones DO reach the limit
- *  within a few events. No file locking is used on purpose — the failure mode is bounded and benign. */
-export async function recordGoneStrike(goneStrikesPath = GONE_STRIKES_PATH): Promise<number> {
-  const next = (await readGoneStrikes(goneStrikesPath)) + 1;
-  await atomicWrite(goneStrikesPath, String(next));
-  return next;
+ *  Two POSTers that strike at the same instant can both read N and both write N+1, losing one
+ *  increment; a late strike of an old pairing can overwrite the current one's. Both are deliberately
+ *  tolerated: they only DELAY teardown by one further gone event, and the invariants that matter — a
+ *  SINGLE transient 404 never tears a healthy pairing down, and no strike ever counts toward a pairing
+ *  it was not recorded against — are unaffected. Two DIFFERENT transient blips can't silently accumulate
+ *  either, because any non-gone answer between them calls resetGoneStrikes. Repeated genuine gones DO
+ *  reach the limit within a few events. No file locking is used on purpose — the failure mode is
+ *  bounded and benign. */
+export async function recordGoneStrike(pairingId: string, goneStrikesPath = GONE_STRIKES_PATH): Promise<number> {
+  const n = (await readGoneStrikes(pairingId, goneStrikesPath)) + 1;
+  await atomicWrite(goneStrikesPath, JSON.stringify({ pairingId, n }), 0o600);
+  return n;
 }
 
 /** Liveness via signal 0: no signal is delivered, it's just an existence/permission probe.
@@ -2541,6 +2738,63 @@ export function pidCommand(pid: number): string | undefined {
   } catch {
     return undefined; // no such pid / ps failed → unknown command line
   }
+}
+
+/** NOM-242. The ONE shape a process command line may take on disk. `ps` argv is unsafe to persist: an
+ *  argument can be a secret (`--api-key sk-…`), and a process with an EMPTY argv[0] (`exec -a ""`,
+ *  1Password does it) makes macOS `ps` shift every argument and print its first ENVIRONMENT variable
+ *  as one (`9 SECRETX=hunter2`). Classifiers keep reading the raw argv in memory (pidCommand); anything
+ *  written to a record or trace goes through here first.
+ *
+ *  Kept: the executable when it is an absolute path or one of the agent names the owner/locate
+ *  classifiers match, and the fixed flag/subcommand words the classifiers key on. Everything else —
+ *  every flag value, positional, unknown flag, and any `NAME=value` token — becomes `‹…›` (a run of
+ *  them collapses to one). Hard-capped at REDACTED_COMMAND_MAX_CHARS. Idempotent: its output redacts
+ *  to itself, so re-applying it to an already-redacted record is a no-op. */
+export const REDACTED = "‹…›";
+export const REDACTED_COMMAND_MAX_CHARS = 256;
+/** Fixed words, never user data. Sources: adapter.ts CLAUDE_HEADLESS_ARG_TOKENS (-p --print
+ *  --output-format), CLAUDE_SELF_DAEMON_MARKERS (daemon run --origin transient, --bg-pty-host,
+ *  --bg-spare), claudeHeadlessInvocation/claudeForkResumePredecessor (--fork-session
+ *  --reply-on-resume --resume); cc-watchdog.ts correlateCodexTuiPid/resolveCodexTuiOwner, which read
+ *  the PERSISTED line (app-server, exec); terminal-focus.ts isHerdrServer (server). */
+const KEPT_COMMAND_WORDS = new Set([
+  "-p", "--print", "--output-format", "--fork-session", "--reply-on-resume", "--resume",
+  "--bg-spare", "--bg-pty-host", "--origin", "daemon", "run", "transient", "app-server", "exec", "server",
+]);
+/** Bare (PATH-resolved) executable names the classifiers match. Anything else bare — `-zsh`, or a
+ *  shifted first ARGUMENT standing where argv[0] should be — is redacted. */
+const KEPT_BARE_EXECUTABLES = new Set([
+  "claude", "codex", "node", "bun", "herdr", "cursor-agent", "agent", "cursor", "Cursor", "devin", "agy", "antigravity",
+]);
+
+export function redactCommandLine(command: string): string {
+  const [exe = "", ...args] = command.trim().split(/\s+/);
+  // An absolute path keeps its directories: the watchdog's correlateCodexTuiPid reads `/standalone/`
+  // off the persisted line. An env string can't pass: it always carries `=`.
+  const out = [/^\/[^=]{0,199}$/.test(exe) || KEPT_BARE_EXECUTABLES.has(exe) ? exe : REDACTED];
+  let length = out[0].length;
+  for (const tok of args) {
+    const eq = tok.startsWith("-") ? tok.indexOf("=") : -1;
+    const word = eq > 0 ? tok.slice(0, eq) : tok;
+    const kept = KEPT_COMMAND_WORDS.has(word) ? (eq > 0 ? `${word}=${REDACTED}` : word) : REDACTED;
+    if (kept === REDACTED && out[out.length - 1] === REDACTED) continue;
+    if (length + 1 + kept.length > REDACTED_COMMAND_MAX_CHARS - REDACTED.length - 1) {
+      if (out[out.length - 1] !== REDACTED) out.push(REDACTED);
+      break;
+    }
+    out.push(kept);
+    length += 1 + kept.length;
+  }
+  return out.join(" ");
+}
+
+/** A record origin as it may be written: ppid_command redacted. Applied by the record writer too, so a
+ *  record minted by a pre-2.5.4 plugin (raw argv) is scrubbed on its next write. */
+export function redactOrigin<T extends { ppid_command?: string }>(origin: T): T {
+  return typeof origin.ppid_command === "string"
+    ? { ...origin, ppid_command: redactCommandLine(origin.ppid_command) }
+    : origin;
 }
 
 export interface CodexCompanionBrokerEvidence {

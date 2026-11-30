@@ -4,14 +4,14 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Bytes, decryptBlob, encryptBlob } from "../core/crypto";
-import { createLanAnswerStore } from "../core/lan-listener";
+import { createLanAnswerStore, createLanHintPublisher } from "../core/lan-listener";
 import type { DecisionHold, PlanPickerTraceDecision, SessionRecord } from "../core/shared";
 import { GONE_STRIKE_LIMIT, isFreeMode, markFreeMode, readGoneStrikes, recordGoneStrike, removeRevokedConfig, resetGoneStrikes, tracePlanPickerDecision } from "../core/shared";
 import { addEvent, emptyState, maybeUpload } from "../core/activity";
 import {
   acceptLanAnswer, acceptLanCommand, enqueueDrainCommands, LAN_ANSWER_ECHO_DELAY_MS, LAN_COMMAND_ID_PREFIX,
   buildDoneEnvelope, buildEndEnvelope, buildHeartbeatEnvelope, buildNeedsAttentionEnvelope, buildProvisionalBlob,
-  buildProvisionalEnvelope, buildProvisionalRecord, buildStartEnvelope, buildTitleRepairEnvelope, classifySession,
+  buildProvisionalEnvelope, buildProvisionalRecord, buildStartEnvelope, buildTitleRepairEnvelope, classifySession, repairTitle,
   claudeTailPendingApproval, codexLastTurnEvent, codexTailPendingApproval, correctIdleClaude, correctInterrupt,
   CODEX_TUI_SESSION_START_SKEW_MS, correlateCodexTuiPid, resolveCodexTuiOwner,
   COMMAND_FUTURE_SKEW_MS, COMMAND_TTL_MS, commandIsFresh,
@@ -132,6 +132,13 @@ describe("isClaudeIdleReapEligible (a resumed Claude session gone silent past th
   test("a working Claude session idle ≥30 min → eligible; just under → not", () => {
     expect(isClaudeIdleReapEligible(rec({ lastEvent: "working", ts: now - REAP_MS }), now)).toBe(true);
     expect(isClaudeIdleReapEligible(rec({ lastEvent: "working", ts: now - REAP_MS + 1 }), now)).toBe(false);
+  });
+
+  // adapterFor treats a missing/empty agent as claude (corrupt, not unknown — row AD-01); the reaper must
+  // agree, or an `agent: ""` row is never reaped and stays "working" until the worker's sweep (NOM-234).
+  test("an empty agent is claude here too: reaped exactly like a Claude row", () => {
+    expect(isClaudeIdleReapEligible(rec({ agent: "", lastEvent: "working", ts: now - REAP_MS }), now)).toBe(true);
+    expect(isClaudeIdleReapEligible(rec({ agent: "", lastEvent: "working", ts: now - REAP_MS + 1 }), now)).toBe(false);
   });
 
   test("a resumed session (lastEvent sessionStart) idle past the grace → eligible", () => {
@@ -753,6 +760,38 @@ describe("buildTitleRepairEnvelope (re-POST current state with only the title fi
     expect(env.prio).toBe(1);
     const blob = await decryptBlob(KEY, env.blob) as Record<string, unknown>;
     expect(blob.status).toBe("needsAttention");
+  });
+});
+
+describe("buildTitleRepairEnvelope keeps a Codex question's mark (NOM-223)", () => {
+  test("a userInput record's repair/reseal frame carries attentionKind; a live hold withholds it", async () => {
+    const q = rec({ agent: "codex", lastEvent: "needsAttention", op: "update", prio: 1, attentionKind: "userInput" });
+    expect(await buildTitleRepairEnvelope("s", q, "t", 7, KEY, "codex")).toMatchObject({ prio: 1, attentionKind: "userInput" });
+    expect(await buildTitleRepairEnvelope("s", q, "t", 7, KEY, "codex", 1, true)).not.toHaveProperty("attentionKind");
+    expect(await buildTitleRepairEnvelope("s", { ...q, prio: 0, lastEvent: "working" }, "t", 7, KEY, "codex")).not.toHaveProperty("attentionKind");
+  });
+});
+
+describe("repairTitle withholds a question's mark while its approval hold is live (NOM-223)", () => {
+  test("no hold → the repair frame keeps attentionKind; a live hold → it goes out unmarked", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "wd-title-mark-"));
+    try {
+      const path = join(dir, "s.json");
+      const q = rec({ agent: "codex", lastEvent: "needsAttention", op: "update", prio: 1, attentionKind: "userInput", pairingId: "p", ts: 1_000 });
+      const posts: Record<string, unknown>[] = [];
+      const post = async (b: object) => { posts.push(b as Record<string, unknown>); return "failed" as const; };
+      await writeFile(path, JSON.stringify(q));
+      await repairTitle(cfg(), path, "s", q, { post, resolve: () => "Pick a plan", readDecisionHoldFn: async () => null });
+      await repairTitle(cfg(), path, "s", q, {
+        post, resolve: () => "Pick a plan",
+        readDecisionHoldFn: async () => ({ blob: "CARD", pid: 77, at: Date.now() }), holdPidAliveFn: () => true,
+      });
+      expect(posts).toHaveLength(2);
+      expect(posts[0]).toMatchObject({ prio: 1, attentionKind: "userInput" });
+      expect(posts[1]).not.toHaveProperty("attentionKind");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -1479,6 +1518,21 @@ describe("buildHeartbeatEnvelope (re-send the stored blob to re-arm staleness)",
     const r = rec({ op: "done", prio: 1, blob: "B" });
     expect(buildHeartbeatEnvelope("s", r, 5)).toMatchObject({ op: "done", prio: 1, blob: "B" });
   });
+  test("NOM-223: a re-sent Codex question keeps its clear `userInput` mark (else the worker drops it as a stale decision re-post)", () => {
+    const q = rec({ agent: "codex", lastEvent: "needsAttention", op: "update", prio: 1, blob: "Q", attentionKind: "userInput", sessionStartedAt: 700 });
+    expect(buildHeartbeatEnvelope("s", q, 5))
+      .toEqual({ v: 2, sessionId: "s", op: "update", prio: 1, ts: 5, blob: "Q", startedAt: 700, attentionKind: "userInput" });
+  });
+  test("NOM-223: the mark rides ONLY a live update/prio:1 frame, and never while an approval hold is live", () => {
+    const q = rec({ op: "update", prio: 1, blob: "Q", attentionKind: "userInput" });
+    // A marker a `...record` spread carried into a working/done record must not ride.
+    expect(buildHeartbeatEnvelope("s", { ...q, prio: 0 }, 5)).not.toHaveProperty("attentionKind");
+    expect(buildHeartbeatEnvelope("s", { ...q, op: "done" }, 5)).not.toHaveProperty("attentionKind");
+    // A plain approval has none to keep.
+    expect(buildHeartbeatEnvelope("s", { ...q, attentionKind: undefined }, 5)).not.toHaveProperty("attentionKind");
+    // Held: the guard must keep refusing it until the relay settles the answered card.
+    expect(buildHeartbeatEnvelope("s", q, 5, undefined, true)).not.toHaveProperty("attentionKind");
+  });
   test("null when the record has no stored blob (a pre-v2 record) — nothing to heartbeat", () => {
     expect(buildHeartbeatEnvelope("s", rec(), 5)).toBeNull();
     expect(buildHeartbeatEnvelope("s", rec({ blob: "" }), 5)).toBeNull();
@@ -1712,8 +1766,8 @@ describe("watchdog gone-strike gate (shared 2-strike teardown, not single-strike
     const { path, cleanup } = await tmpStrikes();
     try {
       // GONE_STRIKE_LIMIT is 2, so the first strike is below the teardown threshold.
-      expect(await goneStrikeShouldTeardown(path)).toBe(false);
-      expect(await readGoneStrikes(path)).toBe(1);
+      expect(await goneStrikeShouldTeardown("p", path)).toBe(false);
+      expect(await readGoneStrikes("p", path)).toBe(1);
     } finally {
       await cleanup();
     }
@@ -1722,9 +1776,9 @@ describe("watchdog gone-strike gate (shared 2-strike teardown, not single-strike
   test("a second consecutive watchdog gone response DOES tear down (reaches GONE_STRIKE_LIMIT)", async () => {
     const { path, cleanup } = await tmpStrikes();
     try {
-      expect(await goneStrikeShouldTeardown(path)).toBe(false); // strike 1
-      expect(await goneStrikeShouldTeardown(path)).toBe(true);   // strike 2 → teardown
-      expect(await readGoneStrikes(path)).toBe(GONE_STRIKE_LIMIT);
+      expect(await goneStrikeShouldTeardown("p", path)).toBe(false); // strike 1
+      expect(await goneStrikeShouldTeardown("p", path)).toBe(true);   // strike 2 → teardown
+      expect(await readGoneStrikes("p", path)).toBe(GONE_STRIKE_LIMIT);
     } finally {
       await cleanup();
     }
@@ -1733,10 +1787,10 @@ describe("watchdog gone-strike gate (shared 2-strike teardown, not single-strike
   test("a delivered sweep between two watchdog gones resets the streak → no false teardown", async () => {
     const { path, cleanup } = await tmpStrikes();
     try {
-      expect(await goneStrikeShouldTeardown(path)).toBe(false); // strike 1
-      await resetGoneStrikes(path);                              // a delivered POST cleared it
+      expect(await goneStrikeShouldTeardown("p", path)).toBe(false); // strike 1
+      await resetGoneStrikes(path);                                   // a delivered POST cleared it
       expect(await exists(path)).toBe(false);
-      expect(await goneStrikeShouldTeardown(path)).toBe(false); // strike 1 again — NOT 2
+      expect(await goneStrikeShouldTeardown("p", path)).toBe(false); // strike 1 again — NOT 2
     } finally {
       await cleanup();
     }
@@ -1748,17 +1802,30 @@ describe("watchdog gone-strike gate (shared 2-strike teardown, not single-strike
     try {
       // Revoked free pairing: presence 404s, the sweep's short-circuited posts report "delivered".
       await markFreeMode(freeModePath);
-      expect(await settleGoneStrikes(true, false, { goneStrikesPath: path, freeModePath })).toBe("retry"); // strike 1
-      expect(await settleGoneStrikes(false, true, { goneStrikesPath: path, freeModePath })).toBe("ok");   // free → no reset
-      expect(await readGoneStrikes(path)).toBe(1);
-      expect(await settleGoneStrikes(true, false, { goneStrikesPath: path, freeModePath })).toBe("teardown"); // strike 2
+      expect(await settleGoneStrikes("p", false, { goneStrikesPath: path, freeModePath })).toBe("retry"); // strike 1
+      expect(await settleGoneStrikes(null, true, { goneStrikesPath: path, freeModePath })).toBe("ok");   // free → no reset
+      expect(await readGoneStrikes("p", path)).toBe(1);
+      expect(await settleGoneStrikes("p", false, { goneStrikesPath: path, freeModePath })).toBe("teardown"); // strike 2
       // Pro: a real delivered sweep still breaks the streak (one transient 404 can't accumulate).
       await resetGoneStrikes(path);
       await rm(freeModePath, { force: true });
-      expect(await settleGoneStrikes(true, false, { goneStrikesPath: path, freeModePath })).toBe("retry");
-      expect(await settleGoneStrikes(false, true, { goneStrikesPath: path, freeModePath })).toBe("ok");
+      expect(await settleGoneStrikes("p", false, { goneStrikesPath: path, freeModePath })).toBe("retry");
+      expect(await settleGoneStrikes(null, true, { goneStrikesPath: path, freeModePath })).toBe("ok");
       expect(await exists(path)).toBe(false);
-      expect(await settleGoneStrikes(true, false, { goneStrikesPath: path, freeModePath })).toBe("retry"); // 1 again, not 2
+      expect(await settleGoneStrikes("p", false, { goneStrikesPath: path, freeModePath })).toBe("retry"); // 1 again, not 2
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("settleGoneStrikes: a gone for another pairing (a presence ping in flight across a re-pair) never counts toward this one", async () => {
+    const { path, cleanup } = await tmpStrikes();
+    const freeModePath = join(path, "..", "free-mode");
+    try {
+      expect(await settleGoneStrikes("old", false, { goneStrikesPath: path, freeModePath })).toBe("retry");
+      expect(await settleGoneStrikes("new", false, { goneStrikesPath: path, freeModePath })).toBe("retry"); // 1, not 2
+      expect(await readGoneStrikes("old", path)).toBe(0);
+      expect(await readGoneStrikes("new", path)).toBe(1);
     } finally {
       await cleanup();
     }
@@ -1768,9 +1835,9 @@ describe("watchdog gone-strike gate (shared 2-strike teardown, not single-strike
     const { path, cleanup } = await tmpStrikes();
     const dir = join(path, "..");
     try {
-      await writeFile(join(dir, "config.json"), "{}");
+      await writeFile(join(dir, "config.json"), JSON.stringify({ pairingId: "p" }));
       await markFreeMode(join(dir, "free-mode"));
-      await removeRevokedConfig(join(dir, "config.json"), join(dir, "last-send"), path);
+      expect(await removeRevokedConfig("p", join(dir, "config.json"), join(dir, "last-send"), path)).toBe(true);
       expect(await exists(join(dir, "config.json"))).toBe(false);
       expect(await exists(join(dir, "free-mode"))).toBe(false);
     } finally {
@@ -1782,12 +1849,12 @@ describe("watchdog gone-strike gate (shared 2-strike teardown, not single-strike
     const { path, cleanup } = await tmpStrikes();
     try {
       // The hook's POST path records a gone strike (recordGoneStrike) …
-      expect(await recordGoneStrike(path)).toBe(1);
+      expect(await recordGoneStrike("p", path)).toBe(1);
       // … and the watchdog's next gone response, counting the SAME file, hits the limit and tears down.
       // This is the designed semantic: both POST to the same /cc/event for the same pairing, so a
       // genuine revoke 404s BOTH — combining their strikes reaches teardown faster while a lone
       // transient blip from either never does.
-      expect(await goneStrikeShouldTeardown(path)).toBe(true);
+      expect(await goneStrikeShouldTeardown("p", path)).toBe(true);
     } finally {
       await cleanup();
     }
@@ -4811,6 +4878,13 @@ describe("correctPendingUpdate (re-send a running session's state the relay neve
     expect(newer.updatePending).toBe(true);
   });
 
+  test("NOM-223: a Codex question whose hook POST failed is re-sent WITH its userInput mark", async () => {
+    const q = owed({ agent: "codex", lastEvent: "needsAttention", prio: 1, blob: "QUESTION", attentionKind: "userInput" });
+    const w = world(q);
+    expect(await correctPendingUpdate(cfg(), "/tmp/s.json", "s", q, NOW, { ...w.seams, now: () => NOW + 7 })).toBe("corrected");
+    expect(w.posts).toEqual([{ v: 2, sessionId: "s", op: "update", prio: 1, ts: NOW + 7, blob: "QUESTION", attentionKind: "userInput" }]);
+  });
+
   test("a live approval hold defers the resend: nothing posted, debt kept", async () => {
     const w = world(owed({ lastEvent: "needsAttention", prio: 1 }));
     const v = await correctPendingUpdate(cfg(), "/tmp/s.json", "s", w.disk!, NOW, {
@@ -4987,6 +5061,20 @@ describe("free mode in the watchdog", () => {
     stubFetch(200, "{}");
     expect(await postEvent(CONFIG, buildEndEnvelope("s1", Date.now(), rec()), { freeModePath })).toBe("delivered");
     expect(lanConfigFor(CONFIG, freeModePath)).toBe(CONFIG);
+  });
+
+  // 2.5.4: a pairing that was Free sent no events, so nothing published the LAN hint after the flip.
+  test("Free→Pro flip: the lid becomes due the moment the marker clears; never while any marker exists", async () => {
+    const freeModePath = join(dir, "free-mode");
+    const publisher = createLanHintPublisher({ address: () => ({ port: 51234, lid: "lid-1" }), hosts: () => ["192.168.1.42"] });
+    await markFreeMode(freeModePath);
+    expect(publisher.due(lanConfigFor(CONFIG, freeModePath))).toBe(false); // Free: no forced beat
+    expect(await publisher.take(lanConfigFor(CONFIG, freeModePath))).toBeUndefined(); // …and no hint
+    await writeFile(freeModePath, String(Date.now() - 16 * 60_000)); // expired: events flow, LAN does not
+    expect(publisher.due(lanConfigFor(CONFIG, freeModePath))).toBe(false);
+    expect(await publisher.take(lanConfigFor(CONFIG, freeModePath))).toBeUndefined();
+    await rm(freeModePath); // presence (or a 2xx) answered "pro"
+    expect(publisher.due(lanConfigFor(CONFIG, freeModePath))).toBe(true);
   });
 
   // 409 {"error":"pairing not claimed"}: the server refuses a still-pending pairing on session routes (the

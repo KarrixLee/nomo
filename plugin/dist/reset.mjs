@@ -3,13 +3,14 @@ var __require = /* @__PURE__ */ createRequire(import.meta.url);
 
 // src/entries/reset.ts
 import { execFileSync as execFileSync2 } from "node:child_process";
-import { readdir as readdir4, readFile as readFile3, unlink as unlink2 } from "node:fs/promises";
-import { basename as basename2 } from "node:path";
+import { readdir as readdir5, readFile as readFile4, unlink as unlink3 } from "node:fs/promises";
+import { basename as basename2, dirname as dirname3 } from "node:path";
 
 // src/core/activity.ts
 import { createHash as createHash2, randomUUID } from "node:crypto";
 import { copyFileSync, createReadStream, existsSync as existsSync2, mkdtempSync, rmSync } from "node:fs";
-import { readdir as readdir3, readFile as readFile2, stat as stat3 } from "node:fs/promises";
+import { lstat, readdir as readdir3, readFile as readFile2, realpath, stat as stat3 } from "node:fs/promises";
+import { pipeline } from "node:stream";
 import { tmpdir } from "node:os";
 import { dirname as dirname2, join as join2 } from "node:path";
 import * as zlib from "node:zlib";
@@ -341,13 +342,13 @@ async function sha256Hex(s) {
 }
 
 // src/core/shared.ts
-import { access, chmod, open, readdir as readdir2, readFile, rename, stat as stat2, mkdir, unlink, writeFile } from "node:fs/promises";
+import { access, chmod, link, open, readdir as readdir2, readFile, rename, stat as stat2, mkdir, unlink, writeFile } from "node:fs/promises";
 import { appendFileSync, existsSync, readFileSync, statSync, truncateSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-var PLUGIN_VERSION = "2.5.3";
+var PLUGIN_VERSION = "2.5.4";
 var DBG_BLOB_TEXT_MAX_CHARS = 200;
 function debugToken(value) {
   if (value === "-")
@@ -373,7 +374,23 @@ function appendCodexBridgeMarker(dbg, down) {
   return Array.from(next).length <= DBG_BLOB_TEXT_MAX_CHARS ? next : bare;
 }
 var CC_DIR = process.env.NOMO_CC_DIR || `${process.env.HOME}/.config/cc-status`;
-var SESSION_TRACE_PATH = `${CC_DIR}/session-trace.log`;
+function stateFilePaths(dir) {
+  return {
+    config: `${dir}/config.json`,
+    sessionsDir: `${dir}/sessions`,
+    trace: `${dir}/session-trace.log`,
+    watchdogPid: `${dir}/watchdog.pid`,
+    lastSend: `${dir}/last-send`,
+    sendFail: `${dir}/last-send-fail`,
+    goneStrikes: `${dir}/gone-strikes`,
+    noHold: `${dir}/no-hold`,
+    freeMode: `${dir}/free-mode`,
+    outboxDir: `${dir}/outbox`,
+    lockDir: `${dir}/outbox-locks`
+  };
+}
+var LIVE_STATE = stateFilePaths(CC_DIR);
+var SESSION_TRACE_PATH = LIVE_STATE.trace;
 var SESSION_TRACE_MAX_BYTES = 256 * 1024;
 var sessionTraceRotated = false;
 function traceSession(event, path = SESSION_TRACE_PATH) {
@@ -387,6 +404,29 @@ function traceSession(event, path = SESSION_TRACE_PATH) {
     }
     appendFileSync(path, `${JSON.stringify({ ts: Date.now(), pid: process.pid, ...event })}
 `, { mode: 384 });
+  } catch {}
+}
+async function scrubTraceCommandLines(path = SESSION_TRACE_PATH) {
+  try {
+    const text = await readFile(path, "utf8");
+    if (!text.includes('"ppid_command"'))
+      return;
+    const next = text.split(`
+`).map((line) => {
+      if (!line.includes('"ppid_command"'))
+        return line;
+      try {
+        const event = JSON.parse(line);
+        if (typeof event?.origin === "object" && event.origin !== null)
+          event.origin = redactOrigin(event.origin);
+        return JSON.stringify(event);
+      } catch {
+        return "";
+      }
+    }).filter((line, i, all) => line.length > 0 || i === all.length - 1).join(`
+`);
+    if (next !== text)
+      await atomicWrite(path, next, 384);
   } catch {}
 }
 function tracePlanPickerDecision(sessionId, decision, path) {
@@ -404,14 +444,14 @@ function tracePlanPickerDecision(sessionId, decision, path) {
     doneBy: decision.doneBy ?? null
   }, path);
 }
-var SESSIONS_DIR = `${CC_DIR}/sessions`;
-var WATCHDOG_PID_PATH = `${CC_DIR}/watchdog.pid`;
-var LAST_SEND_PATH = `${CC_DIR}/last-send`;
-var SEND_FAIL_PATH = `${CC_DIR}/last-send-fail`;
-var GONE_STRIKES_PATH = `${CC_DIR}/gone-strikes`;
+var SESSIONS_DIR = LIVE_STATE.sessionsDir;
+var WATCHDOG_PID_PATH = LIVE_STATE.watchdogPid;
+var LAST_SEND_PATH = LIVE_STATE.lastSend;
+var SEND_FAIL_PATH = LIVE_STATE.sendFail;
+var GONE_STRIKES_PATH = LIVE_STATE.goneStrikes;
 var GONE_STRIKE_LIMIT = 2;
-var NO_HOLD_PATH = `${CC_DIR}/no-hold`;
-var FREE_MODE_PATH = `${CC_DIR}/free-mode`;
+var NO_HOLD_PATH = LIVE_STATE.noHold;
+var FREE_MODE_PATH = LIVE_STATE.freeMode;
 var FREE_MODE_TTL_MS = 15 * 60000;
 async function isFreeMode(now = Date.now(), path = FREE_MODE_PATH) {
   return isFreeModeSync(now, path);
@@ -591,6 +631,9 @@ var PAIR_HTML_FILE = "pair.html";
 var PAIR_HTML_PATH = `${CC_DIR}/${PAIR_HTML_FILE}`;
 var HERE = dirname(fileURLToPath(import.meta.url));
 var WATCHDOG_PATH = existsSync(`${HERE}/cc-watchdog.mjs`) ? `${HERE}/cc-watchdog.mjs` : `${HERE}/../entries/cc-watchdog.ts`;
+function agentKindOf(agent) {
+  return typeof agent === "string" && agent.length > 0 ? agent : "claude";
+}
 function codexHome() {
   const env = process.env.CODEX_HOME;
   return env && env.length > 0 ? env : `${process.env.HOME}/.codex`;
@@ -866,7 +909,7 @@ function parseConfig(raw) {
 }
 async function loadConfig() {
   try {
-    return parseConfig(await readFile(`${CC_DIR}/config.json`, "utf8"));
+    return parseConfig(await readFile(LIVE_STATE.config, "utf8"));
   } catch {
     return null;
   }
@@ -919,7 +962,7 @@ function parsePendingConfig(raw) {
     createdAt: typeof c.createdAt === "number" && Number.isFinite(c.createdAt) ? c.createdAt : undefined
   };
 }
-async function loadPendingConfig(configPath = `${CC_DIR}/config.json`) {
+async function loadPendingConfig(configPath = LIVE_STATE.config) {
   try {
     return parsePendingConfig(await readFile(configPath, "utf8"));
   } catch {
@@ -1050,6 +1093,7 @@ async function completePendingPairing(pending, configPath, opts = {}) {
     await markFreeMode(freeModePath);
   else
     await clearFreeMode(freeModePath);
+  await resetGoneStrikes(stateFilePaths(dirname(configPath)).goneStrikes);
   try {
     await chmod(configPath, CONFIG_MODE);
   } catch {}
@@ -1102,14 +1146,7 @@ function watchdogBuildDiffers(incumbent, current) {
 function watchdogVersionOutranks(mine, incumbent) {
   if (incumbent === undefined)
     return true;
-  const parse = (v) => {
-    const core = v.trim().split("+")[0].split("-")[0];
-    if (core.length === 0)
-      return;
-    const parts = core.split(".").map((p) => /^\d+$/.test(p) ? Number(p) : Number.NaN);
-    return parts.some((n) => !Number.isFinite(n)) ? undefined : parts;
-  };
-  const a = parse(mine), b = parse(incumbent);
+  const a = versionCore(mine), b = versionCore(incumbent);
   if (a === undefined || b === undefined)
     return false;
   for (let i = 0;i < Math.max(a.length, b.length); i++) {
@@ -1118,6 +1155,13 @@ function watchdogVersionOutranks(mine, incumbent) {
       return x > y;
   }
   return false;
+}
+function versionCore(v) {
+  const core = v.trim().split("+")[0].split("-")[0];
+  if (core.length === 0)
+    return;
+  const parts = core.split(".").map((p) => /^\d+$/.test(p) ? Number(p) : Number.NaN);
+  return parts.some((n) => !Number.isFinite(n)) ? undefined : parts;
 }
 function formatWatchdogPidfile(pid, version = PLUGIN_VERSION, build) {
   return `${pid} ${version}${typeof build === "string" && build.length > 0 ? ` ${build}` : ""}`;
@@ -1133,6 +1177,13 @@ function parseWatchdogPidfile(raw) {
     ...typeof buildField === "string" && buildField.length > 0 ? { build: buildField } : {}
   };
 }
+function readWatchdogPidfile(path = WATCHDOG_PID_PATH) {
+  try {
+    return parseWatchdogPidfile(readFileSync(path, "utf8"));
+  } catch {
+    return null;
+  }
+}
 function watchdogHolderIsLive(pid, deps = {}) {
   const isAlive = deps.isAlive ?? pidAlive;
   const commandOf = deps.commandOf ?? pidCommand;
@@ -1146,9 +1197,12 @@ function watchdogHolderIsLive(pid, deps = {}) {
   return isWatchdogCommand(cmd);
 }
 function ensureWatchdog(deps = {}) {
+  return ensureWatchdogStatus(deps).confirmed;
+}
+function ensureWatchdogStatus(deps = {}) {
   try {
     if (process.env.NOMO_SKIP_WATCHDOG === "1")
-      return false;
+      return { confirmed: false };
     const pidPath = deps.pidPath ?? WATCHDOG_PID_PATH;
     const version = deps.version ?? PLUGIN_VERSION;
     const build = "build" in deps ? deps.build : watchdogBuildStamp();
@@ -1169,18 +1223,18 @@ function ensureWatchdog(deps = {}) {
     if (holder && watchdogHolderIsLive(holder.pid, deps)) {
       if (holder.version === version) {
         if (!watchdogBuildDiffers(holder.build, build))
-          return true;
+          return { confirmed: true, version: holder.version, pid: holder.pid };
       } else if (!watchdogVersionOutranks(version, holder.version)) {
-        return true;
+        return { confirmed: true, ...holder.version !== undefined ? { version: holder.version } : {}, pid: holder.pid };
       }
       try {
         killPid(holder.pid, "SIGTERM");
       } catch {}
     }
     spawnWatchdog();
-    return false;
+    return { confirmed: false };
   } catch {
-    return false;
+    return { confirmed: false };
   }
 }
 async function readRecord(sessionId, sessionsDir = SESSIONS_DIR) {
@@ -1190,18 +1244,26 @@ async function readRecord(sessionId, sessionsDir = SESSIONS_DIR) {
     return null;
   }
 }
-async function stampPermissionDetailFullAt(sessionsDir, sessionId, permissionDetailFull) {
+async function stampPermissionDetailFullAt(sessionsDir, sessionId, permissionDetailFull, permissionQuestionsFull, requestId) {
   try {
     const record = await readRecord(sessionId, sessionsDir);
     if (!record)
       return;
-    if (record.permissionDetailFull === permissionDetailFull)
+    const patch = permissionFullPatch(permissionDetailFull, permissionQuestionsFull, requestId);
+    if (!permissionFullChanged(record, patch))
       return;
-    await atomicWrite(`${sessionsDir}/${sessionId}.json`, JSON.stringify({ ...record, permissionDetailFull }), 384);
+    await atomicWrite(`${sessionsDir}/${sessionId}.json`, JSON.stringify({ ...record, ...patch }), 384);
   } catch {}
 }
-async function stampPermissionDetailFull(sessionId, permissionDetailFull) {
-  return stampPermissionDetailFullAt(SESSIONS_DIR, sessionId, permissionDetailFull);
+function permissionFullPatch(permissionDetailFull, permissionQuestionsFull, requestId) {
+  const any = permissionDetailFull !== undefined || permissionQuestionsFull !== undefined;
+  return { permissionDetailFull, permissionQuestionsFull, permissionFullRequestId: any ? requestId : undefined };
+}
+function permissionFullChanged(record, patch) {
+  return record.permissionDetailFull !== patch.permissionDetailFull || record.permissionQuestionsFull !== patch.permissionQuestionsFull || record.permissionFullRequestId !== patch.permissionFullRequestId;
+}
+async function stampPermissionDetailFull(sessionId, permissionDetailFull, permissionQuestionsFull, requestId) {
+  return stampPermissionDetailFullAt(SESSIONS_DIR, sessionId, permissionDetailFull, permissionQuestionsFull, requestId);
 }
 var DECISION_HOLD_SUFFIX = ".hold";
 function decisionHoldFileName(sessionId) {
@@ -1329,22 +1391,44 @@ async function readSuffix(path, maxBytes) {
     await fh.close();
   }
 }
+var atomicWriteSeq = 0;
 async function atomicWrite(path, data, mode) {
   await mkdir(dirname(path), { recursive: true });
-  const tmp = `${path}.${process.pid}.tmp`;
-  await writeFile(tmp, data, mode !== undefined ? { mode } : undefined);
-  await rename(tmp, path);
+  const tmp = `${path}.${process.pid}.${atomicWriteSeq++}.tmp`;
+  try {
+    await writeFile(tmp, data, mode !== undefined ? { mode } : undefined);
+    await rename(tmp, path);
+  } catch (e) {
+    await unlink(tmp).catch(() => {});
+    throw e;
+  }
 }
-async function removeRevokedConfig(configPath = `${CC_DIR}/config.json`, lastSendPath = LAST_SEND_PATH, goneStrikesPath = GONE_STRIKES_PATH, freeModePath = freeModePathBeside(configPath)) {
-  await unlink(configPath).catch(() => {});
+async function removeRevokedConfig(pairingId, configPath = LIVE_STATE.config, lastSendPath = LAST_SEND_PATH, goneStrikesPath = GONE_STRIKES_PATH, freeModePath = freeModePathBeside(configPath)) {
+  const claimed = `${configPath}.${process.pid}.${atomicWriteSeq++}.tmp`;
+  try {
+    await rename(configPath, claimed);
+  } catch {
+    return false;
+  }
+  let owner;
+  try {
+    owner = JSON.parse(await readFile(claimed, "utf8"))?.pairingId;
+  } catch {}
+  if (owner !== pairingId) {
+    await link(claimed, configPath).catch(() => {});
+    await unlink(claimed).catch(() => {});
+    return false;
+  }
+  await unlink(claimed).catch(() => {});
   await unlink(lastSendPath).catch(() => {});
   await unlink(goneStrikesPath).catch(() => {});
   await clearFreeMode(freeModePath);
+  return true;
 }
-async function readGoneStrikes(goneStrikesPath = GONE_STRIKES_PATH) {
+async function readGoneStrikes(pairingId, goneStrikesPath = GONE_STRIKES_PATH) {
   try {
-    const n = parseInt(await readFile(goneStrikesPath, "utf8"), 10);
-    return Number.isFinite(n) && n > 0 ? n : 0;
+    const f = JSON.parse(await readFile(goneStrikesPath, "utf8"));
+    return f?.pairingId === pairingId && Number.isInteger(f.n) && f.n > 0 ? f.n : 0;
   } catch {
     return 0;
   }
@@ -1352,10 +1436,10 @@ async function readGoneStrikes(goneStrikesPath = GONE_STRIKES_PATH) {
 async function resetGoneStrikes(goneStrikesPath = GONE_STRIKES_PATH) {
   await unlink(goneStrikesPath).catch(() => {});
 }
-async function recordGoneStrike(goneStrikesPath = GONE_STRIKES_PATH) {
-  const next = await readGoneStrikes(goneStrikesPath) + 1;
-  await atomicWrite(goneStrikesPath, String(next));
-  return next;
+async function recordGoneStrike(pairingId, goneStrikesPath = GONE_STRIKES_PATH) {
+  const n = await readGoneStrikes(pairingId, goneStrikesPath) + 1;
+  await atomicWrite(goneStrikesPath, JSON.stringify({ pairingId, n }), 384);
+  return n;
 }
 function pidAlive(pid) {
   try {
@@ -1394,6 +1478,62 @@ function pidCommand(pid) {
   } catch {
     return;
   }
+}
+var REDACTED = "‹…›";
+var REDACTED_COMMAND_MAX_CHARS = 256;
+var KEPT_COMMAND_WORDS = new Set([
+  "-p",
+  "--print",
+  "--output-format",
+  "--fork-session",
+  "--reply-on-resume",
+  "--resume",
+  "--bg-spare",
+  "--bg-pty-host",
+  "--origin",
+  "daemon",
+  "run",
+  "transient",
+  "app-server",
+  "exec",
+  "server"
+]);
+var KEPT_BARE_EXECUTABLES = new Set([
+  "claude",
+  "codex",
+  "node",
+  "bun",
+  "herdr",
+  "cursor-agent",
+  "agent",
+  "cursor",
+  "Cursor",
+  "devin",
+  "agy",
+  "antigravity"
+]);
+function redactCommandLine(command) {
+  const [exe = "", ...args] = command.trim().split(/\s+/);
+  const out = [/^\/[^=]{0,199}$/.test(exe) || KEPT_BARE_EXECUTABLES.has(exe) ? exe : REDACTED];
+  let length = out[0].length;
+  for (const tok of args) {
+    const eq = tok.startsWith("-") ? tok.indexOf("=") : -1;
+    const word = eq > 0 ? tok.slice(0, eq) : tok;
+    const kept = KEPT_COMMAND_WORDS.has(word) ? eq > 0 ? `${word}=${REDACTED}` : word : REDACTED;
+    if (kept === REDACTED && out[out.length - 1] === REDACTED)
+      continue;
+    if (length + 1 + kept.length > REDACTED_COMMAND_MAX_CHARS - REDACTED.length - 1) {
+      if (out[out.length - 1] !== REDACTED)
+        out.push(REDACTED);
+      break;
+    }
+    out.push(kept);
+    length += 1 + kept.length;
+  }
+  return out.join(" ");
+}
+function redactOrigin(origin) {
+  return typeof origin.ppid_command === "string" ? { ...origin, ppid_command: redactCommandLine(origin.ppid_command) } : origin;
 }
 function codexCompanionBrokerEvidence(pid, ancestorsOf = pidAncestors, commandOf = pidCommand) {
   const appServer = /(?:^|[\/\s"'])codex(?:\.exe)?(?:["']?)\s+app-server(?:$|\s)/;
@@ -1450,25 +1590,44 @@ async function loadMachineId(path) {
   await atomicWrite(path, mid, 384);
   return mid;
 }
-var emptyState = () => ({ lastUpload: 0, lastHash: "", lastPairing: "", lastVersion: "", rows: new Map });
+var macZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+var emptyState = () => ({ lastUpload: 0, lastHash: "", lastPairing: "", lastVersion: "", tz: macZone(), rows: new Map });
 var h12 = (s) => createHash2("sha1").update(s).digest("base64").slice(0, 12);
-var pad = (n) => String(n).padStart(2, "0");
-function localDate(ts) {
-  const d = new Date(ts);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+var fmts = new Map;
+var zoneCache = new Map;
+function zoned(ts, tz) {
+  const q = Math.floor(ts / 900000) * 900000;
+  const key = `${tz}|${q}`;
+  let hit = zoneCache.get(key);
+  if (!hit) {
+    let f = fmts.get(tz);
+    if (!f)
+      fmts.set(tz, f = new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }));
+    const p = {};
+    for (const x of f.formatToParts(q))
+      p[x.type] = x.value;
+    hit = [`${p.year}-${p.month}-${p.day}`, Number(p.hour) * 60 + Number(p.minute)];
+    if (zoneCache.size > 50000)
+      zoneCache.clear();
+    zoneCache.set(key, hit);
+  }
+  return [hit[0], hit[1] + Math.floor((ts - q) / 60000)];
 }
+function localDate(ts, tz = macZone()) {
+  return zoned(ts, tz)[0];
+}
+var addDays = (d, step) => new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10) + step)).toISOString().slice(0, 10);
 function addEvent(state, ev) {
   if (!Number.isFinite(ev.ts) || Number.isNaN(new Date(ev.ts).getTime()))
     return false;
-  const t = new Date(ev.ts);
-  const d = localDate(ev.ts);
+  const [d, minute] = zoned(ev.ts, state.tz);
   const id = h12(ev.id);
   const key = `${d}|${ev.agent}`;
   let row = state.rows.get(key);
   if (row?.k?.has(id))
     return grow(row, id, ev);
   for (const step of [-1, 1]) {
-    const nb = state.rows.get(`${localDate(new Date(t.getFullYear(), t.getMonth(), t.getDate() + step, 12).getTime())}|${ev.agent}`);
+    const nb = state.rows.get(`${addDays(d, step)}|${ev.agent}`);
     if (nb?.k?.has(id))
       return grow(nb, id, ev);
   }
@@ -1497,7 +1656,7 @@ function addEvent(state, ev) {
     if (ev.tokens.r)
       m.r = (m.r ?? 0) + ev.tokens.r;
   }
-  const slot = t.getHours() * 12 + Math.floor(t.getMinutes() / 5);
+  const slot = Math.floor(minute / 5);
   row.bits[slot >> 3] |= 128 >> (slot & 7);
   return true;
 }
@@ -1518,8 +1677,8 @@ function grow(row, id, ev) {
   return true;
 }
 function freeze(state, now) {
-  const hot = localDate(now - HOT_DAYS * 86400000);
-  const keep = localDate(now - MAX_DAYS * 86400000);
+  const hot = localDate(now - HOT_DAYS * 86400000, state.tz);
+  const keep = localDate(now - MAX_DAYS * 86400000, state.tz);
   for (const [key, row] of state.rows) {
     if (row.d < keep)
       state.rows.delete(key);
@@ -1540,7 +1699,7 @@ function serializeState(state) {
     u: r.u,
     ...r.k ? { k: [...r.k], ss: [...r.ss], ko: r.ko ?? {} } : {}
   }));
-  return JSON.stringify({ v: 1, lastUpload: state.lastUpload, lastHash: state.lastHash, lastPairing: state.lastPairing, lastVersion: state.lastVersion, days });
+  return JSON.stringify({ v: 1, lastUpload: state.lastUpload, lastHash: state.lastHash, lastPairing: state.lastPairing, lastVersion: state.lastVersion, tz: state.tz, days });
 }
 function parseState(text) {
   const st = emptyState();
@@ -1550,6 +1709,11 @@ function parseState(text) {
     st.lastHash = typeof o.lastHash === "string" ? o.lastHash : "";
     st.lastPairing = typeof o.lastPairing === "string" ? o.lastPairing : "";
     st.lastVersion = typeof o.lastVersion === "string" ? o.lastVersion : "";
+    if (typeof o.tz === "string")
+      try {
+        zoned(0, o.tz);
+        st.tz = o.tz;
+      } catch {}
     for (const r of o.days ?? []) {
       const bits = new Uint8Array(36);
       bits.set(Buffer.from(String(r.b ?? ""), "base64").subarray(0, 36));
@@ -1579,7 +1743,7 @@ function buildPayload(state, now, mid) {
   }));
   while (days.length > 1 && JSON.stringify(days).length > MAX_PAYLOAD_CHARS)
     days.shift();
-  return { v: 1, gen: now, tz: Intl.DateTimeFormat().resolvedOptions().timeZone, days, ...mid ? { mid } : {} };
+  return { v: 1, gen: now, tz: state.tz, days, ...mid ? { mid } : {} };
 }
 var num2 = (x) => typeof x === "number" && Number.isFinite(x) && x > 0 ? x : 0;
 var NON_PROMPT = ["<task-notification>", "<bash-stdout>", "<bash-stderr>", "<local-command-stdout>", "<local-command-stderr>", "<local-command-caveat>"];
@@ -1631,7 +1795,11 @@ function parseClaudeLine(line) {
     return null;
   return { ts, agent: "claude", sessionId: sid, kind: "turn", id: `cc:u:${o.uuid ?? `${sid}:${o.timestamp}`}` };
 }
-function parseCodexLine(line, st) {
+var codexTokenKey = (info) => {
+  const l = info?.last_token_usage ?? {};
+  return `${info?.total_token_usage?.total_tokens}|${l.input_tokens}|${l.cached_input_tokens}|${l.output_tokens}`;
+};
+function parseCodexLine(line, st, forkKeys = () => null) {
   if (!line.includes('"session_meta"') && !line.includes('"turn_context"') && !line.includes('"task_started"') && !line.includes('"token_count"'))
     return null;
   let o;
@@ -1644,6 +1812,10 @@ function parseCodexLine(line, st) {
   if (!p || typeof p !== "object")
     return null;
   if (o.type === "session_meta") {
+    if (typeof p.forked_from_id === "string" && p.forked_from_id && !st.fork) {
+      st.fork = p.forked_from_id;
+      st.skip = 1;
+    }
     const src = p.source;
     if (src && typeof src === "object" && src.subagent) {
       st.sub = 1;
@@ -1672,6 +1844,12 @@ function parseCodexLine(line, st) {
     const total = p.info?.total_token_usage?.total_tokens;
     if (!last || typeof total !== "number")
       return null;
+    if (st.skip) {
+      const keys = st.fork ? forkKeys(st.fork) : null;
+      if (keys && (keys.has(codexTokenKey(p.info)) || num2(last.input_tokens) + num2(last.output_tokens) === 0))
+        return null;
+      delete st.skip;
+    }
     const cached = num2(last.cached_input_tokens);
     const r = num2(last.reasoning_output_tokens);
     return {
@@ -1706,8 +1884,11 @@ async function scanFile(path, cursor, onLine) {
     entry.offset = 0;
     for (const line of text.split(`
 `))
-      if (line)
-        onLine(line, entry);
+      if (line) {
+        const wait = onLine(line, entry);
+        if (wait)
+          await wait;
+      }
     entry.offset = st.size;
     cursor[path] = entry;
     return st.size;
@@ -1728,8 +1909,11 @@ async function scanFile(path, cursor, onLine) {
     }
     for (const line of buf.subarray(0, nl).toString("utf8").split(`
 `))
-      if (line)
-        onLine(line, entry);
+      if (line) {
+        const wait = onLine(line, entry);
+        if (wait)
+          await wait;
+      }
     consumed += nl + 1;
     carry = buf.subarray(nl + 1);
     await breathe();
@@ -1789,38 +1973,139 @@ async function openReadOnly(path) {
     return null;
   }
 }
-var defaultRoots = () => ({
-  claude: `${process.env.HOME}/.claude/projects`,
+var AGENT_MODE_DEPTH = 3;
+async function agentModeRoots(root) {
+  const found = [];
+  const isDir = async (path) => (await lstat(path).catch(() => null))?.isDirectory() === true;
+  const walk = async (dir, depth) => {
+    if (depth > 0 && await isDir(`${dir}/.claude/projects`) && await isDir(`${dir}/.claude`)) {
+      found.push(`${dir}/.claude/projects`);
+      return;
+    }
+    if (depth === AGENT_MODE_DEPTH)
+      return;
+    let entries;
+    try {
+      entries = await readdir3(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries)
+      if (e.isDirectory() && e.name !== ".claude")
+        await walk(`${dir}/${e.name}`, depth + 1);
+  };
+  await walk(root, 0);
+  return found;
+}
+async function claudeRoots(env = process.env) {
+  const home = env.HOME;
+  const dirs = [`${home}/.claude`, `${home}/.config/claude`, ...(env.CLAUDE_CONFIG_DIR ?? "").split(",").map((d) => d.trim()).filter(Boolean)].map((d) => `${d.replace(/\/+$/, "")}/projects`);
+  dirs.push(...await agentModeRoots(`${home}/Library/Application Support/Claude/local-agent-mode-sessions`));
+  const unique = [...new Set(dirs)];
+  const present = await Promise.all(unique.map((d) => stat3(d).then(() => true, () => false)));
+  return unique.filter((_, i) => present[i]);
+}
+var defaultRoots = async () => ({
+  claude: await claudeRoots(),
   codex: codexHome(),
   opencode: `${process.env.XDG_DATA_HOME || `${process.env.HOME}/.local/share`}/opencode/opencode.db`,
   devin: `${process.env.XDG_DATA_HOME || `${process.env.HOME}/.local/share`}/devin/cli/sessions.db`,
   antigravity: `${process.env.HOME}/.gemini`
 });
-async function readClaude(root, cursor, sink, progress, seen) {
-  for (const f of await listFiles(root, (n) => n.endsWith(".jsonl"))) {
-    seen.add(f);
+async function readClaude(roots, cursor, sink, progress, seen) {
+  const real = new Set;
+  for (const root of roots) {
+    for (const f of await listFiles(root, (n) => n.endsWith(".jsonl"))) {
+      try {
+        const rp = await realpath(f);
+        if (real.has(rp))
+          continue;
+        real.add(rp);
+        seen.add(f);
+        await progress(await scanFile(f, cursor, (line) => {
+          const ev = parseClaudeLine(line);
+          if (ev)
+            sink(ev);
+        }));
+      } catch {}
+    }
+  }
+}
+var FORK_PARENT_MAX_BYTES = 268435456;
+async function readForkKeys(path, maxBytes = FORK_PARENT_MAX_BYTES) {
+  const zst = path.endsWith(".zst");
+  if (zst && typeof zlib.createZstdDecompress !== "function")
+    return null;
+  const source = createReadStream(path);
+  const stream = zst ? pipeline(source, zlib.createZstdDecompress(), () => {}) : source;
+  const keys = new Set;
+  const take = (line) => {
+    if (!line.includes('"token_count"'))
+      return;
     try {
-      await progress(await scanFile(f, cursor, (line) => {
-        const ev = parseClaudeLine(line);
-        if (ev)
-          sink(ev);
-      }));
+      const o = JSON.parse(line);
+      if (o?.payload?.type === "token_count" && o.payload.info)
+        keys.add(codexTokenKey(o.payload.info));
     } catch {}
+  };
+  let total = 0;
+  let carry = Buffer.alloc(0);
+  try {
+    for await (const chunk of stream) {
+      total += chunk.length;
+      if (total > maxBytes)
+        return null;
+      const buf = carry.length ? Buffer.concat([carry, chunk]) : chunk;
+      const nl = buf.lastIndexOf(10);
+      if (nl < 0) {
+        carry = buf;
+        continue;
+      }
+      for (const line of buf.subarray(0, nl).toString("utf8").split(`
+`))
+        take(line);
+      carry = buf.subarray(nl + 1);
+    }
+    take(carry.toString("utf8"));
+    return keys;
+  } catch {
+    return null;
+  } finally {
+    source.destroy();
   }
 }
 var UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl(\.zst)?$/;
 async function readCodex(home, cursor, sink, progress, seen, sinceMs, days) {
   const readable = (n) => /rollout-.*\.jsonl$/.test(n) || hasZstd && /rollout-.*\.jsonl\.zst$/.test(n);
   const files = [...await listFiles(`${home}/sessions`, readable), ...await listFiles(`${home}/archived_sessions`, readable)];
+  const byId = new Map;
+  for (const f of files) {
+    const id = f.match(UUID_RE)?.[1];
+    if (id)
+      byId.set(id, f);
+  }
+  const parents = new Map;
+  const loadParent = async (id) => {
+    if (parents.has(id))
+      return;
+    const f = byId.get(id);
+    parents.set(id, f ? await readForkKeys(f) : null);
+  };
+  const forkKeys = (id) => parents.get(id) ?? null;
   for (const f of files) {
     seen.add(f);
     const sid = f.match(UUID_RE)?.[1] ?? f;
     try {
+      const known = cursor[f]?.cx?.fork;
+      if (known)
+        await loadParent(known);
       await progress(await scanFile(f, cursor, (line, e) => {
         e.cx ??= { sid };
-        const ev = parseCodexLine(line, e.cx);
+        const ev = parseCodexLine(line, e.cx, forkKeys);
         if (ev)
           sink(ev);
+        if (e.cx.fork && !parents.has(e.cx.fork))
+          return loadParent(e.cx.fork);
       }));
     } catch {}
   }
@@ -1878,8 +2163,7 @@ async function readOpenCode(dbPath, sink, sinceMs) {
   const db = await openReadOnly(dbPath);
   if (!db)
     return;
-  try {
-    const rows = db.all("select m.id, m.session_id, m.time_created, m.data, s.parent_id from message m left join session s on s.id = m.session_id where m.time_created >= ?", sinceMs);
+  const fold = (rows, v2) => {
     for (const r of rows) {
       let o;
       try {
@@ -1887,23 +2171,33 @@ async function readOpenCode(dbPath, sink, sinceMs) {
       } catch {
         continue;
       }
+      const role = v2 ? r.type : o?.role;
       const sessionId = r.parent_id ?? r.session_id;
       const ts = Number(r.time_created);
-      if (o?.role === "user" && !r.parent_id)
+      if (role === "user" && !r.parent_id)
         sink({ ts, agent: "opencode", sessionId, kind: "turn", id: `oc:${r.id}` });
-      else if (o?.role === "assistant" && o.time?.completed && o.tokens) {
+      else if (role === "assistant" && o?.time?.completed && o.tokens) {
         const k = o.tokens;
+        const model = v2 ? o.model?.id : o.modelID;
         sink({
           ts,
           agent: "opencode",
           sessionId,
           kind: "assistant",
           id: `oc:${r.id}`,
-          model: typeof o.modelID === "string" ? o.modelID : undefined,
+          model: typeof model === "string" ? model : undefined,
           tokens: { i: num2(k.input), o: num2(k.output), cw: num2(k.cache?.write), cr: num2(k.cache?.read), ...num2(k.reasoning) ? { r: num2(k.reasoning) } : {} }
         });
       }
     }
+  };
+  try {
+    try {
+      fold(db.all("select m.id, m.session_id, m.time_created, m.data, s.parent_id from message m left join session s on s.id = m.session_id where m.time_created >= ?", sinceMs), false);
+    } catch {}
+    try {
+      fold(db.all("select m.id, m.session_id, m.time_created, m.type, m.data, s.parent_id from session_message m left join session_v2 s on s.id = m.session_id where m.time_created >= ? and m.type in ('user', 'assistant')", sinceMs), true);
+    } catch {}
   } finally {
     db.close();
   }
@@ -1997,7 +2291,7 @@ async function runActivityCycle(deps = {}) {
   };
   const scan = deps.scan !== false;
   if (scan) {
-    await scanAll(state, cursor, deps.roots ?? defaultRoots(), now(), save);
+    await scanAll(state, cursor, deps.roots ?? await defaultRoots(), now(), save);
     freeze(state, now());
   }
   const mid = await loadMachineId(deps.midPath ?? `${dirname2(daysPath)}/machine-id`).catch(() => {
@@ -2053,6 +2347,447 @@ function terminalCommand(cmd, recordPath = SHORT_COMMAND_PATH) {
   return `nomo ${cmd} (or bunx nomo-ai ${cmd})`;
 }
 
+// src/core/outbox.ts
+import { closeSync, constants as fsConstants, fstatSync, openSync, writeSync } from "node:fs";
+import { lstat as lstat2, mkdir as mkdir2, open as open2, readdir as readdir4, readFile as readFile3, unlink as unlink2 } from "node:fs/promises";
+var OUTBOX_FRAME_VERSION = 1;
+var OUTBOX_MAX_FILES = 200;
+var OUTBOX_MIN_HELPER_VERSION = "2.5.4";
+var FALLBACK_LOG_MAX_BYTES = 16 * 1024;
+var HOOK_POST_TIMEOUT_MS = 2000;
+var COURIER_POST_TIMEOUT_MS = 5000;
+var HELD_RETRY_GAP_MS = 5000;
+var OUTBOX_STUCK_MS = 15000;
+var LOCK_STALE_MS = 30000;
+var OUTBOX_TMP_MAX_MS = 60000;
+var OUTBOX_EXPIRE_MS = 10 * 60000;
+var OUTBOX_STATS_EVERY_MS = 10 * 60000;
+var OUTBOX_HELD_END_MAX_MS = 60 * 60000;
+var OUTBOX_UNKNOWN_MAX_MS = 24 * 60 * 60000;
+var OUTBOX_NAME = /^(\d{13})-(\d+)-(\d+)(\.held)?\.json$/;
+var OUTBOX_TMP_NAME = /^(\d{13})-.*\.tmp$/;
+var FALLBACK_REASONS = ["switch", "no-helper", "old-helper", "stuck", "full", "write-failed"];
+function outboxPaths(env = {}) {
+  const dir = env.dir ?? CC_DIR;
+  const state = stateFilePaths(dir);
+  return {
+    ...state,
+    dir,
+    sessionsDir: env.sessionsDir ?? state.sessionsDir,
+    killSwitch: `${dir}/no-outbox`,
+    fallbacks: `${dir}/outbox-fallbacks`,
+    stuckMarker: `${dir}/outbox-stuck`
+  };
+}
+function traceFor(env, paths) {
+  return env.trace ?? ((event) => traceSession(event, paths.trace));
+}
+var NO_FOLLOW = (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+async function readFileNoFollow(path, maxBytes) {
+  const fh = await open2(path, fsConstants.O_RDONLY | NO_FOLLOW);
+  try {
+    const st = await fh.stat();
+    if (!st.isFile())
+      throw new Error("not a regular file");
+    const buf = Buffer.alloc(Math.min(st.size, maxBytes));
+    let n = 0;
+    while (n < buf.length) {
+      const { bytesRead } = await fh.read(buf, n, buf.length - n, n);
+      if (bytesRead === 0)
+        break;
+      n += bytesRead;
+    }
+    return buf.toString("utf8", 0, n);
+  } finally {
+    await fh.close().catch(() => {});
+  }
+}
+async function outboxDirProblem(env = {}) {
+  const paths = outboxPaths(env);
+  const uid = env.uid ?? process.getuid?.();
+  const check = async (name, path, mayBeAbsent) => {
+    try {
+      const st = await lstat2(path);
+      if (st.isSymbolicLink())
+        return `${name}:link`;
+      if (!st.isDirectory())
+        return `${name}:not-dir`;
+      return uid !== undefined && st.uid !== uid ? `${name}:owner` : undefined;
+    } catch (e) {
+      return mayBeAbsent && e?.code === "ENOENT" ? undefined : `${name}:unreadable`;
+    }
+  };
+  const found = await Promise.all([check("state", paths.dir, false), check("outbox", paths.outboxDir, true), check("locks", paths.lockDir, true)]);
+  return found.find((p) => p !== undefined);
+}
+var OPS = new Set(["start", "update", "done", "end"]);
+var OUTBOX_FRAME_MAX_BYTES = 64 * 1024;
+var BODY_KEYS = new Set(["v", "sessionId", "op", "prio", "ts", "blob", "startedAt", "attentionKind"]);
+var VERSION_RE = /^[\w.+-]{1,64}$/;
+var finite = (x) => typeof x === "number" && Number.isFinite(x);
+var shortString = (x) => typeof x === "string" && x.length > 0 && x.length <= 64;
+function checkOutboxFrame(raw) {
+  if (Buffer.byteLength(raw) > OUTBOX_FRAME_MAX_BYTES)
+    return "malformed";
+  let f;
+  try {
+    f = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof f !== "object" || f === null || f.v !== OUTBOX_FRAME_VERSION)
+    return null;
+  const body = f.body;
+  if (typeof f.sessionId !== "string" || f.sessionId.length === 0)
+    return "malformed";
+  if (typeof f.op !== "string" || !OPS.has(f.op) || f.prio !== 0 && f.prio !== 1)
+    return "malformed";
+  if (typeof f.pairingId !== "string" || !finite(f.writtenAt))
+    return "malformed";
+  if (typeof f.version !== "string" || !VERSION_RE.test(f.version) || !shortString(f.agent) || typeof f.event !== "string" || f.event.length > 64)
+    return "malformed";
+  if (typeof body !== "object" || body === null || Array.isArray(body) || body.sessionId !== f.sessionId || body.op !== f.op)
+    return "malformed";
+  if (Object.keys(body).some((k) => !BODY_KEYS.has(k)) || !finite(body.v) || !finite(body.ts))
+    return "malformed";
+  if (body.prio !== undefined && body.prio !== 0 && body.prio !== 1 || body.blob !== undefined && typeof body.blob !== "string")
+    return "malformed";
+  if (body.startedAt !== undefined && !finite(body.startedAt) || body.attentionKind !== undefined && !shortString(body.attentionKind))
+    return "malformed";
+  return f;
+}
+function parseOutboxFrame(raw) {
+  const checked = checkOutboxFrame(raw);
+  return typeof checked === "object" ? checked : null;
+}
+var readOutboxFrameText = (path) => readFileNoFollow(path, OUTBOX_FRAME_MAX_BYTES + 1);
+function parseOutboxName(name) {
+  const m = OUTBOX_NAME.exec(name);
+  return m ? { writtenAt: Number(m[1]), held: m[4] !== undefined } : null;
+}
+var heldName = (name) => name.replace(/\.json$/, ".held.json");
+var plainName = (name) => name.replace(/\.held\.json$/, ".json");
+var frameCounter = 0;
+async function writeOutboxFrame(frame, env = {}) {
+  const paths = outboxPaths(env);
+  await mkdir2(paths.outboxDir, { recursive: true, mode: 448 });
+  const name = `${String(Math.max(0, Math.floor(frame.writtenAt))).padStart(13, "0")}-${process.pid}-${frameCounter++}.json`;
+  await atomicWrite(`${paths.outboxDir}/${name}`, JSON.stringify(frame), 384);
+  return name;
+}
+function nextEnvelopeTs(record, now) {
+  const last = record?.lastEnvTs;
+  return typeof last === "number" && Number.isFinite(last) ? Math.max(now, Math.floor(last) + 1) : now;
+}
+async function markDoneDeliveredAt(sessionsDir, sessionId, blob) {
+  try {
+    const record = await readRecord(sessionId, sessionsDir);
+    if (!record || record.donePending !== true)
+      return;
+    if (blob !== undefined && record.blob !== blob)
+      return;
+    await atomicWrite(`${sessionsDir}/${sessionId}.json`, JSON.stringify({ ...record, donePending: undefined }), 384);
+  } catch {}
+}
+async function markDoneDelivered(sessionId) {
+  return markDoneDeliveredAt(SESSIONS_DIR, sessionId);
+}
+async function markUpdatePendingAt(sessionsDir, sessionId, blob) {
+  try {
+    const record = await readRecord(sessionId, sessionsDir);
+    if (!record || !blob || record.blob !== blob || record.op === "done" || record.updatePending === true)
+      return;
+    await atomicWrite(`${sessionsDir}/${sessionId}.json`, JSON.stringify({ ...record, updatePending: true }), 384);
+  } catch {}
+}
+async function traceSendFailure(event, failPath = outboxPaths().sendFail, lastSendPath = outboxPaths().lastSend, trace = traceSession) {
+  try {
+    const stamp = async (path) => {
+      try {
+        return Number.parseInt((await readFile3(path, "utf8")).trim(), 10) || 0;
+      } catch {
+        return 0;
+      }
+    };
+    const streakStart = await stamp(failPath);
+    if (streakStart > 0 && streakStart > await stamp(lastSendPath))
+      return false;
+    await atomicWrite(failPath, String(Date.now()));
+    trace({ event: "post-failed", ...event });
+    return true;
+  } catch {
+    return false;
+  }
+}
+function hookEventHeaders(config, approvals, version = PLUGIN_VERSION) {
+  return {
+    "content-type": "application/json",
+    "x-cc-pairing": config.pairingId,
+    "x-cc-auth": config.pcSecret,
+    "x-cc-version": version,
+    "x-cc-approvals": approvals
+  };
+}
+function retryableStatus(status) {
+  return status === 409 || status === 429 || status >= 500;
+}
+async function deliverHookFrame(config, frame, opts, env = {}) {
+  const paths = outboxPaths(env);
+  const clock = env.now ?? Date.now;
+  const trace = traceFor(env, paths);
+  const started = clock();
+  const owesUpdate = frame.op !== "done" && frame.op !== "end";
+  const blob = typeof frame.body.blob === "string" ? frame.body.blob : undefined;
+  try {
+    if (await isFreeMode(clock(), paths.freeMode)) {
+      if (frame.op === "done")
+        await markDoneDeliveredAt(paths.sessionsDir, frame.sessionId, blob);
+      return { outcome: "free", ms: 0, retryable: false };
+    }
+    const failure = {
+      sessionId: frame.sessionId,
+      agent: frame.agent,
+      hook_event_name: frame.event,
+      op: frame.op,
+      by: opts.by,
+      ...typeof opts.queuedMs === "number" ? { queuedMs: opts.queuedMs } : {}
+    };
+    let res;
+    try {
+      res = await (env.fetch ?? fetch)(`${config.url}/v1/cc/event`, {
+        method: "POST",
+        headers: hookEventHeaders(config, await localApprovalsState(paths.noHold), frame.version ?? PLUGIN_VERSION),
+        body: JSON.stringify(frame.body),
+        signal: AbortSignal.timeout(opts.timeoutMs)
+      });
+    } catch (e) {
+      const error = e?.name === "TimeoutError" ? "timeout" : "network";
+      const ms = clock() - started;
+      if (owesUpdate)
+        await markUpdatePendingAt(paths.sessionsDir, frame.sessionId, blob);
+      await traceSendFailure({ ...failure, ms, error }, paths.sendFail, paths.lastSend, trace);
+      return { outcome: "failed", error, ms, retryable: true };
+    }
+    const ms = clock() - started;
+    if (!res.ok)
+      await traceSendFailure({ ...failure, status: res.status, ms }, paths.sendFail, paths.lastSend, trace);
+    await applyTierFromResponse(res, paths.freeMode);
+    await res.arrayBuffer().catch(() => {
+      return;
+    });
+    if (res.ok) {
+      await atomicWrite(paths.lastSend, String(Date.now())).catch(() => {});
+      await resetGoneStrikes(paths.goneStrikes);
+      if (frame.op === "done")
+        await markDoneDeliveredAt(paths.sessionsDir, frame.sessionId, blob);
+      return { outcome: "delivered", status: res.status, ms, retryable: false };
+    }
+    if (res.status === 404 || res.status === 410) {
+      const strikes = await recordGoneStrike(config.pairingId, paths.goneStrikes);
+      if (strikes >= GONE_STRIKE_LIMIT && await removeRevokedConfig(config.pairingId, paths.config, paths.lastSend, paths.goneStrikes, paths.freeMode)) {
+        if (opts.stderr ?? opts.by === "hook") {
+          process.stderr.write(`[nomo-cc] pairing gone server-side (HTTP ${res.status}) — removed local pairing; re-pair with \`nomo-cc pair\` to reconnect
+`);
+        }
+        return { outcome: "teardown", status: res.status, ms, retryable: false };
+      }
+      return { outcome: "gone", status: res.status, ms, retryable: false };
+    }
+    await resetGoneStrikes(paths.goneStrikes);
+    const retryable = retryableStatus(res.status);
+    if (retryable && owesUpdate)
+      await markUpdatePendingAt(paths.sessionsDir, frame.sessionId, blob);
+    return { outcome: "failed", status: res.status, ms, retryable };
+  } catch {
+    return { outcome: "failed", ms: clock() - started, retryable: false };
+  }
+}
+function helperCanDrain(version, mine = PLUGIN_VERSION) {
+  if (version === undefined)
+    return false;
+  if (version === mine)
+    return true;
+  const a = versionCore(version), b = versionCore(OUTBOX_MIN_HELPER_VERSION);
+  if (a === undefined || b === undefined)
+    return false;
+  for (let i = 0;i < Math.max(a.length, b.length); i++) {
+    const x = a[i] ?? 0, y = b[i] ?? 0;
+    if (x !== y)
+      return x > y;
+  }
+  return true;
+}
+async function outboxRoute(helper, env = {}) {
+  const paths = outboxPaths(env);
+  const mode = env.mode ?? process.env.NOMO_OUTBOX ?? "";
+  if (mode === "0")
+    return { ok: false, reason: "switch" };
+  if (await flagExists(paths.killSwitch))
+    return { ok: false, reason: "switch" };
+  if (mode !== "force") {
+    if (!helper?.confirmed)
+      return { ok: false, reason: "no-helper" };
+    if (!helperCanDrain(helper.version))
+      return { ok: false, reason: "old-helper" };
+  }
+  let names;
+  try {
+    names = await readdir4(paths.outboxDir);
+  } catch {
+    names = [];
+  }
+  const now = (env.now ?? Date.now)();
+  let files = 0;
+  let oldestStuck;
+  let stuckCount = 0;
+  for (const name of names) {
+    const parsed = parseOutboxName(name);
+    if (!parsed)
+      continue;
+    files++;
+    if (!parsed.held && now - parsed.writtenAt > OUTBOX_STUCK_MS) {
+      if (!parseOutboxFrame(await readOutboxFrameText(`${paths.outboxDir}/${name}`).catch(() => "")))
+        continue;
+      stuckCount++;
+      if (oldestStuck === undefined || parsed.writtenAt < oldestStuck)
+        oldestStuck = parsed.writtenAt;
+    }
+  }
+  if (files >= OUTBOX_MAX_FILES)
+    return { ok: false, reason: "full" };
+  if (oldestStuck !== undefined) {
+    await traceStuckOnce(oldestStuck, stuckCount, files, now, paths, traceFor(env, paths));
+    return { ok: false, reason: "stuck" };
+  }
+  return { ok: true };
+}
+async function traceStuckOnce(oldest, stuck, files, now, paths, trace) {
+  try {
+    const marked = Number.parseInt((await readFile3(paths.stuckMarker, "utf8").catch(() => "")).trim(), 10);
+    if (Number.isFinite(marked) && marked >= oldest)
+      return;
+    await atomicWrite(paths.stuckMarker, String(oldest), 384);
+    trace({ event: "outbox-stuck", stuck, files, oldestMs: now - oldest });
+  } catch {}
+}
+function noteFallback(reason, env = {}) {
+  const paths = outboxPaths(env);
+  let fd;
+  try {
+    fd = openSync(paths.fallbacks, fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | NO_FOLLOW, 384);
+    const st = fstatSync(fd);
+    if (st.isFile() && st.size < FALLBACK_LOG_MAX_BYTES)
+      writeSync(fd, `${reason}
+`);
+  } catch {} finally {
+    if (fd !== undefined)
+      try {
+        closeSync(fd);
+      } catch {}
+  }
+}
+async function sessionFrameFiles(sessionId, env = {}) {
+  const paths = outboxPaths(env);
+  let names;
+  try {
+    names = await readdir4(paths.outboxDir);
+  } catch {
+    return [];
+  }
+  const mine = [];
+  for (const name of names) {
+    if (!parseOutboxName(name))
+      continue;
+    const frame = parseOutboxFrame(await readOutboxFrameText(`${paths.outboxDir}/${name}`).catch(() => ""));
+    if (frame?.sessionId === sessionId)
+      mine.push(name);
+  }
+  return mine;
+}
+async function dropSessionFrames(sessionId, env = {}) {
+  const paths = outboxPaths(env);
+  const names = await sessionFrameFiles(sessionId, env);
+  for (const name of names)
+    await unlink2(`${paths.outboxDir}/${name}`).catch(() => {});
+  return names.length;
+}
+async function sendHookFrame(config, envelope, meta, env = {}) {
+  try {
+    const paths = outboxPaths(env);
+    const clock = env.now ?? Date.now;
+    const frame = {
+      v: OUTBOX_FRAME_VERSION,
+      sessionId: envelope.sessionId,
+      op: envelope.op,
+      prio: envelope.prio === 1 ? 1 : 0,
+      pairingId: config.pairingId,
+      agent: meta.agent,
+      event: meta.event,
+      version: PLUGIN_VERSION,
+      writtenAt: clock(),
+      body: envelope
+    };
+    if (!await isFreeMode(clock(), paths.freeMode) && await outboxDirProblem(env) === undefined) {
+      let route = await outboxRoute(meta.helper, env);
+      if (!route.ok && meta.queueBehindSession && (await sessionFrameFiles(frame.sessionId, env)).length > 0)
+        route = { ok: true };
+      if (route.ok) {
+        try {
+          await writeOutboxFrame({ ...frame, writtenAt: clock() }, env);
+          ensureDrainerAfterWrite(meta.helper, paths, env);
+          return "queued";
+        } catch {
+          noteFallback("write-failed", env);
+        }
+      } else {
+        noteFallback(route.reason, env);
+      }
+    }
+    if (meta.beforeDirect)
+      await meta.beforeDirect().catch(() => {});
+    return (await deliverHookFrame(config, frame, {
+      timeoutMs: HOOK_POST_TIMEOUT_MS,
+      by: "hook",
+      stderr: meta.agent === "claude" || meta.agent === "codex"
+    }, env)).outcome;
+  } catch {
+    return "failed";
+  }
+}
+function ensureDrainerAfterWrite(helper, paths, env) {
+  if (!helper?.confirmed || typeof helper.pid !== "number")
+    return;
+  try {
+    const holder = readWatchdogPidfile(paths.watchdogPid);
+    const live = holder !== null && (holder.pid === helper.pid ? pidAlive(holder.pid) : watchdogHolderIsLive(holder.pid));
+    if (!live)
+      (env.ensureHelper ?? (() => {
+        ensureWatchdog();
+      }))();
+  } catch {}
+}
+async function outboxStatus(env = {}) {
+  const paths = outboxPaths(env);
+  const now = (env.now ?? Date.now)();
+  const mode = env.mode ?? process.env.NOMO_OUTBOX ?? "";
+  const off = mode === "0" ? "env" : await flagExists(paths.killSwitch) ? "file" : undefined;
+  let names = [];
+  try {
+    names = await readdir4(paths.outboxDir);
+  } catch {}
+  let waiting = 0;
+  let oldest;
+  for (const name of names) {
+    const parsed = parseOutboxName(name);
+    if (!parsed)
+      continue;
+    waiting++;
+    if (oldest === undefined || parsed.writtenAt < oldest)
+      oldest = parsed.writtenAt;
+  }
+  return { on: off === undefined, ...off ? { off } : {}, waiting, ...oldest !== undefined ? { oldestMs: Math.max(0, now - oldest) } : {} };
+}
+
 // src/entries/reset.ts
 function classifyResetSession(record, isAlive) {
   if (!record || typeof record.pid !== "number" || !Number.isFinite(record.pid))
@@ -2076,7 +2811,7 @@ async function stopWatchdog(deps) {
   const killPid = deps.killPid ?? ((pid) => process.kill(pid));
   let raw;
   try {
-    raw = await readFile3(pidPath, "utf8");
+    raw = await readFile4(pidPath, "utf8");
   } catch {
     return "none";
   }
@@ -2094,7 +2829,7 @@ async function stopWatchdog(deps) {
         await new Promise((r) => setTimeout(r, 50));
     }
   }
-  await unlink2(pidPath).catch(() => {});
+  await unlink3(pidPath).catch(() => {});
   return killed ? "killed" : "stale-pidfile";
 }
 async function postEnd(config, sessionId, fetchFn) {
@@ -2127,7 +2862,7 @@ async function reset(deps = {}) {
   const config = await (deps.loadConfigFn ?? loadConfig)();
   let files = [];
   try {
-    files = (await readdir4(sessionsDir)).filter((f) => f.endsWith(".json"));
+    files = (await readdir5(sessionsDir)).filter((f) => f.endsWith(".json"));
   } catch {
     files = [];
   }
@@ -2138,7 +2873,7 @@ async function reset(deps = {}) {
     const path = `${sessionsDir}/${f}`;
     let record = null;
     try {
-      record = JSON.parse(await readFile3(path, "utf8"));
+      record = JSON.parse(await readFile4(path, "utf8"));
     } catch {
       record = null;
     }
@@ -2146,9 +2881,10 @@ async function reset(deps = {}) {
       kept++;
       continue;
     }
+    await dropSessionFrames(basename2(f, ".json"), { dir: dirname3(sessionsDir), sessionsDir });
     if (config && await postEnd(config, basename2(f, ".json"), fetchFn))
       ended++;
-    await unlink2(path).catch(() => {});
+    await unlink3(path).catch(() => {});
     cleared++;
   }
   if (cleared > 0) {

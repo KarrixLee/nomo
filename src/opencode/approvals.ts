@@ -364,7 +364,8 @@ export function ocTrace(event: object): void {
     }
     appendFileSync(
       TRACE_PATH,
-      `${JSON.stringify({ ts: Date.now(), pid: process.pid, agent: "opencode", ...event })}\n`,
+      // `agent` LAST: this sink's tag is authoritative — a shared trace event can never overwrite it.
+      `${JSON.stringify({ ts: Date.now(), pid: process.pid, ...event, agent: "opencode" })}\n`,
       { mode: 0o600 },
     );
   } catch { /* tracing is best-effort — never let it break the hold */ }

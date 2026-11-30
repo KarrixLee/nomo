@@ -2,11 +2,11 @@ import { createRequire } from "node:module";
 var __require = /* @__PURE__ */ createRequire(import.meta.url);
 
 // src/entries/unpair.ts
-import { readFile as readFile2, unlink as unlink2 } from "node:fs/promises";
+import { readFile as readFile2, rm, unlink as unlink2 } from "node:fs/promises";
 import { dirname as dirname2, join as join2 } from "node:path";
 
 // src/core/shared.ts
-import { access, chmod, open, readdir, readFile, rename, stat, mkdir, unlink, writeFile } from "node:fs/promises";
+import { access, chmod, link, open, readdir, readFile, rename, stat, mkdir, unlink, writeFile } from "node:fs/promises";
 import { appendFileSync, existsSync, readFileSync, statSync, truncateSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -98,7 +98,7 @@ async function sha256Hex(s) {
 }
 
 // src/core/shared.ts
-var PLUGIN_VERSION = "2.5.3";
+var PLUGIN_VERSION = "2.5.4";
 var DBG_BLOB_TEXT_MAX_CHARS = 200;
 function debugToken(value) {
   if (value === "-")
@@ -124,7 +124,23 @@ function appendCodexBridgeMarker(dbg, down) {
   return Array.from(next).length <= DBG_BLOB_TEXT_MAX_CHARS ? next : bare;
 }
 var CC_DIR = process.env.NOMO_CC_DIR || `${process.env.HOME}/.config/cc-status`;
-var SESSION_TRACE_PATH = `${CC_DIR}/session-trace.log`;
+function stateFilePaths(dir) {
+  return {
+    config: `${dir}/config.json`,
+    sessionsDir: `${dir}/sessions`,
+    trace: `${dir}/session-trace.log`,
+    watchdogPid: `${dir}/watchdog.pid`,
+    lastSend: `${dir}/last-send`,
+    sendFail: `${dir}/last-send-fail`,
+    goneStrikes: `${dir}/gone-strikes`,
+    noHold: `${dir}/no-hold`,
+    freeMode: `${dir}/free-mode`,
+    outboxDir: `${dir}/outbox`,
+    lockDir: `${dir}/outbox-locks`
+  };
+}
+var LIVE_STATE = stateFilePaths(CC_DIR);
+var SESSION_TRACE_PATH = LIVE_STATE.trace;
 var SESSION_TRACE_MAX_BYTES = 256 * 1024;
 var sessionTraceRotated = false;
 function traceSession(event, path = SESSION_TRACE_PATH) {
@@ -138,6 +154,29 @@ function traceSession(event, path = SESSION_TRACE_PATH) {
     }
     appendFileSync(path, `${JSON.stringify({ ts: Date.now(), pid: process.pid, ...event })}
 `, { mode: 384 });
+  } catch {}
+}
+async function scrubTraceCommandLines(path = SESSION_TRACE_PATH) {
+  try {
+    const text = await readFile(path, "utf8");
+    if (!text.includes('"ppid_command"'))
+      return;
+    const next = text.split(`
+`).map((line) => {
+      if (!line.includes('"ppid_command"'))
+        return line;
+      try {
+        const event = JSON.parse(line);
+        if (typeof event?.origin === "object" && event.origin !== null)
+          event.origin = redactOrigin(event.origin);
+        return JSON.stringify(event);
+      } catch {
+        return "";
+      }
+    }).filter((line, i, all) => line.length > 0 || i === all.length - 1).join(`
+`);
+    if (next !== text)
+      await atomicWrite(path, next, 384);
   } catch {}
 }
 function tracePlanPickerDecision(sessionId, decision, path) {
@@ -155,14 +194,14 @@ function tracePlanPickerDecision(sessionId, decision, path) {
     doneBy: decision.doneBy ?? null
   }, path);
 }
-var SESSIONS_DIR = `${CC_DIR}/sessions`;
-var WATCHDOG_PID_PATH = `${CC_DIR}/watchdog.pid`;
-var LAST_SEND_PATH = `${CC_DIR}/last-send`;
-var SEND_FAIL_PATH = `${CC_DIR}/last-send-fail`;
-var GONE_STRIKES_PATH = `${CC_DIR}/gone-strikes`;
+var SESSIONS_DIR = LIVE_STATE.sessionsDir;
+var WATCHDOG_PID_PATH = LIVE_STATE.watchdogPid;
+var LAST_SEND_PATH = LIVE_STATE.lastSend;
+var SEND_FAIL_PATH = LIVE_STATE.sendFail;
+var GONE_STRIKES_PATH = LIVE_STATE.goneStrikes;
 var GONE_STRIKE_LIMIT = 2;
-var NO_HOLD_PATH = `${CC_DIR}/no-hold`;
-var FREE_MODE_PATH = `${CC_DIR}/free-mode`;
+var NO_HOLD_PATH = LIVE_STATE.noHold;
+var FREE_MODE_PATH = LIVE_STATE.freeMode;
 var FREE_MODE_TTL_MS = 15 * 60000;
 async function isFreeMode(now = Date.now(), path = FREE_MODE_PATH) {
   return isFreeModeSync(now, path);
@@ -342,6 +381,9 @@ var PAIR_HTML_FILE = "pair.html";
 var PAIR_HTML_PATH = `${CC_DIR}/${PAIR_HTML_FILE}`;
 var HERE = dirname(fileURLToPath(import.meta.url));
 var WATCHDOG_PATH = existsSync(`${HERE}/cc-watchdog.mjs`) ? `${HERE}/cc-watchdog.mjs` : `${HERE}/../entries/cc-watchdog.ts`;
+function agentKindOf(agent) {
+  return typeof agent === "string" && agent.length > 0 ? agent : "claude";
+}
 function codexHome() {
   const env = process.env.CODEX_HOME;
   return env && env.length > 0 ? env : `${process.env.HOME}/.codex`;
@@ -617,7 +659,7 @@ function parseConfig(raw) {
 }
 async function loadConfig() {
   try {
-    return parseConfig(await readFile(`${CC_DIR}/config.json`, "utf8"));
+    return parseConfig(await readFile(LIVE_STATE.config, "utf8"));
   } catch {
     return null;
   }
@@ -670,7 +712,7 @@ function parsePendingConfig(raw) {
     createdAt: typeof c.createdAt === "number" && Number.isFinite(c.createdAt) ? c.createdAt : undefined
   };
 }
-async function loadPendingConfig(configPath = `${CC_DIR}/config.json`) {
+async function loadPendingConfig(configPath = LIVE_STATE.config) {
   try {
     return parsePendingConfig(await readFile(configPath, "utf8"));
   } catch {
@@ -801,6 +843,7 @@ async function completePendingPairing(pending, configPath, opts = {}) {
     await markFreeMode(freeModePath);
   else
     await clearFreeMode(freeModePath);
+  await resetGoneStrikes(stateFilePaths(dirname(configPath)).goneStrikes);
   try {
     await chmod(configPath, CONFIG_MODE);
   } catch {}
@@ -853,14 +896,7 @@ function watchdogBuildDiffers(incumbent, current) {
 function watchdogVersionOutranks(mine, incumbent) {
   if (incumbent === undefined)
     return true;
-  const parse = (v) => {
-    const core = v.trim().split("+")[0].split("-")[0];
-    if (core.length === 0)
-      return;
-    const parts = core.split(".").map((p) => /^\d+$/.test(p) ? Number(p) : Number.NaN);
-    return parts.some((n) => !Number.isFinite(n)) ? undefined : parts;
-  };
-  const a = parse(mine), b = parse(incumbent);
+  const a = versionCore(mine), b = versionCore(incumbent);
   if (a === undefined || b === undefined)
     return false;
   for (let i = 0;i < Math.max(a.length, b.length); i++) {
@@ -869,6 +905,13 @@ function watchdogVersionOutranks(mine, incumbent) {
       return x > y;
   }
   return false;
+}
+function versionCore(v) {
+  const core = v.trim().split("+")[0].split("-")[0];
+  if (core.length === 0)
+    return;
+  const parts = core.split(".").map((p) => /^\d+$/.test(p) ? Number(p) : Number.NaN);
+  return parts.some((n) => !Number.isFinite(n)) ? undefined : parts;
 }
 function formatWatchdogPidfile(pid, version = PLUGIN_VERSION, build) {
   return `${pid} ${version}${typeof build === "string" && build.length > 0 ? ` ${build}` : ""}`;
@@ -884,6 +927,13 @@ function parseWatchdogPidfile(raw) {
     ...typeof buildField === "string" && buildField.length > 0 ? { build: buildField } : {}
   };
 }
+function readWatchdogPidfile(path = WATCHDOG_PID_PATH) {
+  try {
+    return parseWatchdogPidfile(readFileSync(path, "utf8"));
+  } catch {
+    return null;
+  }
+}
 function watchdogHolderIsLive(pid, deps = {}) {
   const isAlive = deps.isAlive ?? pidAlive;
   const commandOf = deps.commandOf ?? pidCommand;
@@ -897,9 +947,12 @@ function watchdogHolderIsLive(pid, deps = {}) {
   return isWatchdogCommand(cmd);
 }
 function ensureWatchdog(deps = {}) {
+  return ensureWatchdogStatus(deps).confirmed;
+}
+function ensureWatchdogStatus(deps = {}) {
   try {
     if (process.env.NOMO_SKIP_WATCHDOG === "1")
-      return false;
+      return { confirmed: false };
     const pidPath = deps.pidPath ?? WATCHDOG_PID_PATH;
     const version = deps.version ?? PLUGIN_VERSION;
     const build = "build" in deps ? deps.build : watchdogBuildStamp();
@@ -920,18 +973,18 @@ function ensureWatchdog(deps = {}) {
     if (holder && watchdogHolderIsLive(holder.pid, deps)) {
       if (holder.version === version) {
         if (!watchdogBuildDiffers(holder.build, build))
-          return true;
+          return { confirmed: true, version: holder.version, pid: holder.pid };
       } else if (!watchdogVersionOutranks(version, holder.version)) {
-        return true;
+        return { confirmed: true, ...holder.version !== undefined ? { version: holder.version } : {}, pid: holder.pid };
       }
       try {
         killPid(holder.pid, "SIGTERM");
       } catch {}
     }
     spawnWatchdog();
-    return false;
+    return { confirmed: false };
   } catch {
-    return false;
+    return { confirmed: false };
   }
 }
 async function readRecord(sessionId, sessionsDir = SESSIONS_DIR) {
@@ -941,18 +994,26 @@ async function readRecord(sessionId, sessionsDir = SESSIONS_DIR) {
     return null;
   }
 }
-async function stampPermissionDetailFullAt(sessionsDir, sessionId, permissionDetailFull) {
+async function stampPermissionDetailFullAt(sessionsDir, sessionId, permissionDetailFull, permissionQuestionsFull, requestId) {
   try {
     const record = await readRecord(sessionId, sessionsDir);
     if (!record)
       return;
-    if (record.permissionDetailFull === permissionDetailFull)
+    const patch = permissionFullPatch(permissionDetailFull, permissionQuestionsFull, requestId);
+    if (!permissionFullChanged(record, patch))
       return;
-    await atomicWrite(`${sessionsDir}/${sessionId}.json`, JSON.stringify({ ...record, permissionDetailFull }), 384);
+    await atomicWrite(`${sessionsDir}/${sessionId}.json`, JSON.stringify({ ...record, ...patch }), 384);
   } catch {}
 }
-async function stampPermissionDetailFull(sessionId, permissionDetailFull) {
-  return stampPermissionDetailFullAt(SESSIONS_DIR, sessionId, permissionDetailFull);
+function permissionFullPatch(permissionDetailFull, permissionQuestionsFull, requestId) {
+  const any = permissionDetailFull !== undefined || permissionQuestionsFull !== undefined;
+  return { permissionDetailFull, permissionQuestionsFull, permissionFullRequestId: any ? requestId : undefined };
+}
+function permissionFullChanged(record, patch) {
+  return record.permissionDetailFull !== patch.permissionDetailFull || record.permissionQuestionsFull !== patch.permissionQuestionsFull || record.permissionFullRequestId !== patch.permissionFullRequestId;
+}
+async function stampPermissionDetailFull(sessionId, permissionDetailFull, permissionQuestionsFull, requestId) {
+  return stampPermissionDetailFullAt(SESSIONS_DIR, sessionId, permissionDetailFull, permissionQuestionsFull, requestId);
 }
 var DECISION_HOLD_SUFFIX = ".hold";
 function decisionHoldFileName(sessionId) {
@@ -1080,22 +1141,44 @@ async function readSuffix(path, maxBytes) {
     await fh.close();
   }
 }
+var atomicWriteSeq = 0;
 async function atomicWrite(path, data, mode) {
   await mkdir(dirname(path), { recursive: true });
-  const tmp = `${path}.${process.pid}.tmp`;
-  await writeFile(tmp, data, mode !== undefined ? { mode } : undefined);
-  await rename(tmp, path);
+  const tmp = `${path}.${process.pid}.${atomicWriteSeq++}.tmp`;
+  try {
+    await writeFile(tmp, data, mode !== undefined ? { mode } : undefined);
+    await rename(tmp, path);
+  } catch (e) {
+    await unlink(tmp).catch(() => {});
+    throw e;
+  }
 }
-async function removeRevokedConfig(configPath = `${CC_DIR}/config.json`, lastSendPath = LAST_SEND_PATH, goneStrikesPath = GONE_STRIKES_PATH, freeModePath = freeModePathBeside(configPath)) {
-  await unlink(configPath).catch(() => {});
+async function removeRevokedConfig(pairingId, configPath = LIVE_STATE.config, lastSendPath = LAST_SEND_PATH, goneStrikesPath = GONE_STRIKES_PATH, freeModePath = freeModePathBeside(configPath)) {
+  const claimed = `${configPath}.${process.pid}.${atomicWriteSeq++}.tmp`;
+  try {
+    await rename(configPath, claimed);
+  } catch {
+    return false;
+  }
+  let owner;
+  try {
+    owner = JSON.parse(await readFile(claimed, "utf8"))?.pairingId;
+  } catch {}
+  if (owner !== pairingId) {
+    await link(claimed, configPath).catch(() => {});
+    await unlink(claimed).catch(() => {});
+    return false;
+  }
+  await unlink(claimed).catch(() => {});
   await unlink(lastSendPath).catch(() => {});
   await unlink(goneStrikesPath).catch(() => {});
   await clearFreeMode(freeModePath);
+  return true;
 }
-async function readGoneStrikes(goneStrikesPath = GONE_STRIKES_PATH) {
+async function readGoneStrikes(pairingId, goneStrikesPath = GONE_STRIKES_PATH) {
   try {
-    const n = parseInt(await readFile(goneStrikesPath, "utf8"), 10);
-    return Number.isFinite(n) && n > 0 ? n : 0;
+    const f = JSON.parse(await readFile(goneStrikesPath, "utf8"));
+    return f?.pairingId === pairingId && Number.isInteger(f.n) && f.n > 0 ? f.n : 0;
   } catch {
     return 0;
   }
@@ -1103,10 +1186,10 @@ async function readGoneStrikes(goneStrikesPath = GONE_STRIKES_PATH) {
 async function resetGoneStrikes(goneStrikesPath = GONE_STRIKES_PATH) {
   await unlink(goneStrikesPath).catch(() => {});
 }
-async function recordGoneStrike(goneStrikesPath = GONE_STRIKES_PATH) {
-  const next = await readGoneStrikes(goneStrikesPath) + 1;
-  await atomicWrite(goneStrikesPath, String(next));
-  return next;
+async function recordGoneStrike(pairingId, goneStrikesPath = GONE_STRIKES_PATH) {
+  const n = await readGoneStrikes(pairingId, goneStrikesPath) + 1;
+  await atomicWrite(goneStrikesPath, JSON.stringify({ pairingId, n }), 384);
+  return n;
 }
 function pidAlive(pid) {
   try {
@@ -1145,6 +1228,62 @@ function pidCommand(pid) {
   } catch {
     return;
   }
+}
+var REDACTED = "‹…›";
+var REDACTED_COMMAND_MAX_CHARS = 256;
+var KEPT_COMMAND_WORDS = new Set([
+  "-p",
+  "--print",
+  "--output-format",
+  "--fork-session",
+  "--reply-on-resume",
+  "--resume",
+  "--bg-spare",
+  "--bg-pty-host",
+  "--origin",
+  "daemon",
+  "run",
+  "transient",
+  "app-server",
+  "exec",
+  "server"
+]);
+var KEPT_BARE_EXECUTABLES = new Set([
+  "claude",
+  "codex",
+  "node",
+  "bun",
+  "herdr",
+  "cursor-agent",
+  "agent",
+  "cursor",
+  "Cursor",
+  "devin",
+  "agy",
+  "antigravity"
+]);
+function redactCommandLine(command) {
+  const [exe = "", ...args] = command.trim().split(/\s+/);
+  const out = [/^\/[^=]{0,199}$/.test(exe) || KEPT_BARE_EXECUTABLES.has(exe) ? exe : REDACTED];
+  let length = out[0].length;
+  for (const tok of args) {
+    const eq = tok.startsWith("-") ? tok.indexOf("=") : -1;
+    const word = eq > 0 ? tok.slice(0, eq) : tok;
+    const kept = KEPT_COMMAND_WORDS.has(word) ? eq > 0 ? `${word}=${REDACTED}` : word : REDACTED;
+    if (kept === REDACTED && out[out.length - 1] === REDACTED)
+      continue;
+    if (length + 1 + kept.length > REDACTED_COMMAND_MAX_CHARS - REDACTED.length - 1) {
+      if (out[out.length - 1] !== REDACTED)
+        out.push(REDACTED);
+      break;
+    }
+    out.push(kept);
+    length += 1 + kept.length;
+  }
+  return out.join(" ");
+}
+function redactOrigin(origin) {
+  return typeof origin.ppid_command === "string" ? { ...origin, ppid_command: redactCommandLine(origin.ppid_command) } : origin;
 }
 function codexCompanionBrokerEvidence(pid, ancestorsOf = pidAncestors, commandOf = pidCommand) {
   const appServer = /(?:^|[\/\s"'])codex(?:\.exe)?(?:["']?)\s+app-server(?:$|\s)/;
@@ -1199,10 +1338,16 @@ async function unpair(deps = {}) {
   const htmlPath = deps.htmlPath ?? PAIR_HTML_PATH;
   const revokeTimeoutMs = deps.revokeTimeoutMs ?? 5000;
   await forgetAllDevinGrants(deps.sessionsDir ?? join2(dirname2(configPath), "sessions"));
+  const { outboxDir, lockDir } = stateFilePaths(dirname2(configPath));
+  const dropOutbox = async () => {
+    await rm(outboxDir, { recursive: true, force: true }).catch(() => {});
+    await rm(lockDir, { recursive: true, force: true }).catch(() => {});
+  };
   let raw;
   try {
     raw = await readFile2(configPath, "utf8");
   } catch {
+    await dropOutbox();
     print("Not paired.");
     return 0;
   }
@@ -1228,6 +1373,7 @@ async function unpair(deps = {}) {
     print("Local config is not a valid pairing — removing it.");
   }
   await unlink2(configPath).catch(() => {});
+  await dropOutbox();
   await unlink2(lastSendPath).catch(() => {});
   await clearFreeMode(freeModePathBeside(configPath));
   await unlink2(htmlPath).catch(() => {});

@@ -539,6 +539,159 @@ const baseDeps = (over: Record<string, unknown>) => ({
   ...over,
 });
 
+describe("runPermissionHook — a signal never yields a decision (NOM-235)", () => {
+  const decisionPosts = (calls: Array<{ url: string; method: string }>) => calls.filter((c) => c.method === "POST" && c.url.endsWith("/v1/cc/decision"));
+  const resolves = (calls: Array<{ url: string }>) => calls.filter((c) => c.url.endsWith("/v1/cc/decision/resolve"));
+
+  test("signalled before the card POST: no card goes up, nothing to withdraw, nothing printed", async () => {
+    const emitted: string[] = [];
+    const events: Array<Record<string, unknown>> = [];
+    const { fn, calls } = scriptFetch(true, [{ status: "answered", answerBlob: "never-read" }]);
+    await runPermissionHook(baseDeps({
+      fetchFn: fn, emit: (l: string) => emitted.push(l), trace: (e: object) => events.push(e as Record<string, unknown>),
+      signalled: () => true,
+    }) as never);
+    expect(decisionPosts(calls)).toEqual([]);
+    expect(resolves(calls)).toEqual([]);
+    expect(emitted).toEqual([]);
+    expect(events.find((e) => e.event === "exit")).toEqual({ event: "exit", reason: "abandoned", seq: 0 });
+    expect(events.find((e) => e.event === "withdraw")).toEqual({ event: "withdraw", reason: "abandoned", seq: 0, resolveSent: false, skipped: "no-card" });
+  });
+
+  test("signalled between the two POST attempts: the retry is not sent, and the first one's card is withdrawn", async () => {
+    let signalled = false;
+    const emitted: string[] = [];
+    const calls: string[] = [];
+    const fetchFn = (async (url: string, init?: { method?: string }) => {
+      calls.push(`${init?.method ?? "GET"} ${url}`);
+      if (url.endsWith("/v1/cc/decision")) { signalled = true; throw new Error("network"); } // a fast failure: one retry is due
+      return new Response("{}");
+    }) as unknown as typeof fetch;
+    const events: Array<Record<string, unknown>> = [];
+    await runPermissionHook(baseDeps({
+      fetchFn, emit: (l: string) => emitted.push(l), signalled: () => signalled,
+      trace: (e: object) => events.push(e as Record<string, unknown>),
+    }) as never);
+    expect(calls.filter((c) => c === `POST ${CONFIG.url}/v1/cc/decision`)).toHaveLength(1);
+    expect(calls).toContain(`POST ${CONFIG.url}/v1/cc/decision/resolve`);
+    expect(events.find((e) => e.event === "exit")).toEqual({ event: "exit", reason: "abandoned", seq: 0 });
+    expect(events.find((e) => e.event === "withdraw")).toEqual({ event: "withdraw", reason: "abandoned", seq: 0, resolveSent: true, status: 200 });
+    expect(emitted).toEqual([]);
+  });
+
+  test("a poll answer that comes back after the signal is not printed; the card is withdrawn", async () => {
+    let signalled = false;
+    const emitted: string[] = [];
+    const answerBlob = await encryptBlob(KEY, { requestId: "req-fixed", decision: "allow" });
+    const worker = scriptFetch(true, [{ status: "answered", answerBlob }]);
+    const fetchFn = (async (url: string, init?: RequestInit) => {
+      const res = await worker.fn(url, init);
+      if (url.includes("/v1/cc/decision/req-fixed")) signalled = true; // arrived while this poll was in flight
+      return res;
+    }) as unknown as typeof fetch;
+    const events: Array<Record<string, unknown>> = [];
+    await runPermissionHook(baseDeps({
+      fetchFn, emit: (l: string) => emitted.push(l), signalled: () => signalled,
+      trace: (e: object) => events.push(e as Record<string, unknown>),
+    }) as never);
+    expect(emitted).toEqual([]);
+    expect(resolves(worker.calls)).toHaveLength(1);
+    expect(events.find((e) => e.event === "exit")).toEqual({ event: "exit", reason: "abandoned", src: "worker" });
+    expect(events.find((e) => e.event === "withdraw")).toEqual({
+      event: "withdraw", reason: "abandoned", src: "worker", resolveSent: true, status: 200,
+    });
+  });
+
+  test("a phone Stop that is read as the signal arrives prints no deny", async () => {
+    let signalled = false;
+    const emitted: string[] = [];
+    const { fn, calls } = scriptFetch(true, [{ status: "pending" }]);
+    await runPermissionHook(baseDeps({
+      fetchFn: fn, emit: (l: string) => emitted.push(l), signalled: () => signalled,
+      stopRequested: async () => { signalled = true; return true; },
+    }) as never);
+    expect(emitted).toEqual([]);
+    expect(resolves(calls)).toHaveLength(1);
+  });
+});
+
+// Hold exit trace: every exit that withdraws the phone card writes its `exit` line FIRST (unchanged, so a
+// SIGKILL inside the withdraw's 3 s window still leaves it), then a separate `withdraw` line carrying the
+// OUTCOME — a missing/false resolveSent must never be guessed at.
+describe("runPermissionHook — exit line, then a withdraw line with the outcome", () => {
+  type Relay = "ok" | "timeout" | 500 | "hang";
+  const start = (path: "abandoned" | "stopped", relay: Relay) => {
+    const worker = scriptFetch(true, [{ status: "pending" }]);
+    const fetchFn = (async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/v1/cc/decision/resolve") && relay !== "ok") {
+        await worker.fn(url, init); // record the call
+        if (relay === "hang") return new Promise(() => {}); // the process "dies" mid-withdraw
+        if (relay === "timeout") throw new DOMException("The operation timed out.", "TimeoutError");
+        return new Response("{}", { status: relay });
+      }
+      return worker.fn(url, init);
+    }) as unknown as typeof fetch;
+    const events: Array<Record<string, unknown>> = [];
+    const emitted: string[] = [];
+    const done = runPermissionHook(baseDeps({
+      fetchFn, emit: (l: string) => emitted.push(l), trace: (e: object) => events.push(e as Record<string, unknown>),
+      // abandoned: the signal lands once the hold is up; stopped: a phone Stop with no signal.
+      ...(path === "abandoned"
+        ? { signalled: () => worker.calls.some((c) => c.method === "GET") } // after the first poll
+        : { stopRequested: async () => true }),
+    }) as never);
+    const lines = () => ({
+      exitIdx: events.findIndex((e) => e.event === "exit"),
+      withdrawIdx: events.findIndex((e) => e.event === "withdraw"),
+      exit: events.find((e) => e.event === "exit"),
+      withdraw: events.find((e) => e.event === "withdraw"),
+    });
+    return { done, events, emitted, worker, lines };
+  };
+  const run = async (path: "abandoned" | "stopped", relay: Relay) => {
+    const h = start(path, relay);
+    await h.done;
+    expect(h.worker.calls.some((c) => c.url.endsWith("/v1/cc/decision/resolve"))).toBe(true);
+    const l = h.lines();
+    const seq = path === "abandoned" ? 2 : 1; // the in-hold exits, not the pre-hold one
+    expect(l.exit).toEqual({ event: "exit", reason: path, seq }); // exit fields unchanged
+    expect(l.exitIdx).toBeLessThan(l.withdrawIdx);                // exit written BEFORE the attempt
+    expect(l.withdraw).toMatchObject({ reason: path, seq });
+    return { withdraw: l.withdraw!, emitted: h.emitted };
+  };
+
+  for (const path of ["abandoned", "stopped"] as const) {
+    test(`${path}: a 2xx withdraw → withdraw line resolveSent:true with the status`, async () => {
+      const { withdraw } = await run(path, "ok");
+      expect(withdraw).toEqual({ event: "withdraw", reason: path, seq: path === "abandoned" ? 2 : 1, resolveSent: true, status: 200 });
+    });
+    test(`${path}: a relay timeout → withdraw line resolveSent:false, error:"timeout"`, async () => {
+      const { withdraw } = await run(path, "timeout");
+      expect(withdraw).toMatchObject({ resolveSent: false, error: "timeout" });
+      expect(withdraw.status).toBeUndefined();
+    });
+    test(`${path}: a relay 500 → withdraw line resolveSent:false, status:500`, async () => {
+      const { withdraw } = await run(path, 500);
+      expect(withdraw).toMatchObject({ resolveSent: false, status: 500 });
+      expect(withdraw.error).toBeUndefined();
+    });
+    test(`${path}: killed mid-withdraw → the exit line is already there, no withdraw line`, async () => {
+      const h = start(path, "hang");
+      for (let i = 0; i < 200 && !h.worker.calls.some((c) => c.url.endsWith("/v1/cc/decision/resolve")); i += 1) {
+        await new Promise((r) => setTimeout(r, 1));
+      }
+      expect(h.lines().exit).toMatchObject({ event: "exit", reason: path });
+      expect(h.lines().withdraw).toBeUndefined();
+      // (h.done never settles: the hung POST stands in for a SIGKILL inside the 3 s window.)
+    });
+  }
+
+  test("stopped still denies whatever the withdraw outcome; abandoned still prints nothing", async () => {
+    expect((await run("stopped", 500)).emitted).toHaveLength(1);
+    expect((await run("abandoned", "timeout")).emitted).toEqual([]);
+  });
+});
+
 describe("runPermissionHook — hold state machine", () => {
   // 2.5.0 free pairing: a free pairing never holds for the phone. The prompt falls through to the
   // agent's own terminal dialog at once (no decision line), and the delegate tracks it locally.
@@ -1730,15 +1883,18 @@ describe("runPermissionHook — pass-through gates", () => {
     expect(spy.called()).toBe(true);
   });
 
-  test("start trace carries permission_mode and the agent boolean", async () => {
+  // `hasAgentId`, never `agent`: that key is the agent KIND on every trace line (ocTrace tags "opencode").
+  test("start trace carries permission_mode and the hasAgentId boolean", async () => {
     const spy = spyFetch();
-    const events: Array<{ event: string; permission_mode?: unknown; agent?: unknown }> = [];
+    const events: Array<{ event: string; permission_mode?: unknown; hasAgentId?: unknown }> = [];
     await runPermissionHook(baseDeps({
       readInput: async () => inputWith({ permission_mode: "default" }),
       fetchFn: spy.fn, emit: () => {},
       trace: (e: { event: string }) => events.push(e),
     }) as never);
-    expect(events.find((e) => e.event === "start")).toMatchObject({ permission_mode: "default", agent: false });
+    const start = events.find((e) => e.event === "start");
+    expect(start).toMatchObject({ permission_mode: "default", hasAgentId: false });
+    expect(start).not.toHaveProperty("agent");
   });
 });
 
@@ -2377,9 +2533,12 @@ describe("runPermissionHook — AskUserQuestion holds", () => {
     const blob = (await decryptBlob(KEY, body.blob)) as Record<string, unknown>;
     expect("permissionDetail" in blob).toBe(false);
     expect("permissionDetailOmitted" in blob).toBe(false);
-    expect(Object.keys(blob).slice(-4)).toEqual([
+    // NOM-239: the question was cut at 240, so the marker follows the picker, sealed last of all.
+    expect(Object.keys(blob).slice(-5)).toEqual([
       "permissionSummary", "permissionRequestId", "permissionToolName", "permissionQuestions",
+      "permissionQuestionsTruncated",
     ]);
+    expect(blob.permissionQuestionsTruncated).toBe(true);
     expect(body.blob.length).toBeLessThanOrEqual(3072);
   });
 
@@ -2419,6 +2578,39 @@ describe("runPermissionHook — AskUserQuestion holds", () => {
     expect((blob.permissionQuestions as unknown[]).length).toBe(3);
     expect((blob.permissionQuestions as Array<Record<string, unknown>>).every((question) => !("d" in question))).toBe(true);
     expect(body.blob.length).toBeLessThanOrEqual(3072);
+  });
+
+  // NOM-239 field bug: the `.hold` marker re-built the card WITHOUT the cut marker, and the LAN `state`
+  // op serves the marker for a live hold, so a phone on the LAN never pulled the full questions.
+  const postedAndHeld = async (questions: unknown) => {
+    const { fn, calls } = scriptFetch(true, ["throw"]);
+    const writes: Array<{ blob: string }> = [];
+    await runPermissionHook(baseDeps({
+      fetchFn: fn, emit: () => {}, readInput: async () => questionInput(questions),
+      writeHoldFn: async (_s: string, hold: { blob: string }) => { writes.push(hold); },
+      clearHoldFn: async () => {}, settleHoldRecordFn: async () => {},
+    }) as never);
+    const body = JSON.parse(calls.find((c) => c.method === "POST" && c.url.endsWith("/v1/cc/decision"))!.body!);
+    expect(writes).toHaveLength(1);
+    const posted = (await decryptBlob(KEY, body.blob)) as Record<string, unknown>;
+    const { dbg, ...held } = (await decryptBlob(KEY, writes[0].blob)) as Record<string, unknown>;
+    expect(typeof dbg).toBe("string");
+    expect(Object.keys(held)).toEqual(Object.keys(posted)); // same keys, same order
+    expect(held).toStrictEqual(posted);                     // same values: only the `dbg` tail differs
+    return { posted, held };
+  };
+
+  test("NOM-239 cut question card: the worker blob AND the .hold blob both carry the truncated marker", async () => {
+    const { posted, held } = await postedAndHeld([{ question: "q".repeat(9000), options: [{ label: "A" }, { label: "B" }] }]);
+    expect(posted.permissionQuestionsTruncated).toBe(true);
+    expect(held.permissionQuestionsTruncated).toBe(true);
+  });
+
+  test("NOM-239 uncut question card: neither blob carries the truncated marker", async () => {
+    const { posted, held } = await postedAndHeld(CC_QUESTIONS);
+    expect(Array.isArray(posted.permissionQuestions)).toBe(true);
+    expect("permissionQuestionsTruncated" in posted).toBe(false);
+    expect("permissionQuestionsTruncated" in held).toBe(false);
   });
 
   test("answer → allow + updatedInput echoing questions VERBATIM plus an answers map (the exact wire)", async () => {
@@ -3139,6 +3331,33 @@ describe("runPermissionHook — LAN loopback answer poll", () => {
     expect(sleeps.every((ms) => ms === 3_000)).toBe(true); // the worker cadence itself is untouched
   });
 
+  test("a LAN answer that lands as a signal arrives is not printed; the card is withdrawn (NOM-235)", async () => {
+    const store = createLanAnswerStore();
+    const statePath = await listenerFor(store);
+    store.put("req-fixed", await encryptBlob(KEY, { requestId: "req-fixed", decision: "allow" }), Date.now());
+    let signalled = false;
+    const emitted: string[] = [];
+    const events: Array<Record<string, unknown>> = [];
+    const worker = scriptFetch(true, [{ status: "pending" }]);
+    await runPermissionHook(baseDeps({
+      fetchFn: worker.fn,
+      emit: (l: string) => emitted.push(l),
+      sleep: (ms: number) => new Promise<void>((r) => { setTimeout(r, Math.min(ms, 200)); }),
+      trace: (e: object) => events.push(e as Record<string, unknown>),
+      now: () => Date.now(),
+      lanStatePath: statePath,
+      // The answer is on its way back over loopback when the signal arrives.
+      lanFetchFn: (async (url: string, init: RequestInit) => { const res = await fetch(url, init); signalled = true; return res; }) as unknown as typeof fetch,
+      lanSleep: (ms: number) => new Promise<void>((r) => { setTimeout(r, Math.min(ms, 2)); }),
+      lanIntervalMs: 2,
+      signalled: () => signalled,
+    }) as never);
+    expect(emitted).toEqual([]);
+    expect(worker.calls.some((c) => c.url.endsWith("/v1/cc/decision/resolve"))).toBe(true);
+    expect(events.some((e) => e.event === "answered")).toBe(false);
+    expect(events.some((e) => e.event === "exit" && e.reason === "abandoned")).toBe(true);
+  });
+
   // NOM-47 / field report R3 (session a51208e8, 2026-08-02). The split-brain backstop makes a worker
   // `superseded` the NORMAL consequence of a LAN answer landing: the listener stores the phone's blob
   // synchronously, then the watchdog's answer sink echoes /v1/cc/decision/resolve, which retires the
@@ -3561,7 +3780,8 @@ describe("runPermissionHook — answered at the Mac", () => {
     expect(resolves[0]!.headers?.["x-cc-pairing"]).toBe("p1");
     expect(resolves[0]!.headers?.["x-cc-auth"]).toBe("s1");
     expect(resolves[0]!.headers?.["x-cc-version"]).toBeTruthy();
-    expect(traced.find((e) => e.event === "exit")?.resolveSent).toBe(true);
+    expect(traced.find((e) => e.event === "exit")).toEqual({ event: "exit", reason: "local-answer" });
+    expect(traced.find((e) => e.event === "withdraw")).toEqual({ event: "withdraw", reason: "local-answer", resolveSent: true, status: 200 });
   });
 
   for (const failure of ["throw", "timeout"] as const) {
@@ -3583,7 +3803,10 @@ describe("runPermissionHook — answered at the Mac", () => {
         settleHoldRecordFn: async (_id: string, patch: Record<string, unknown>) => { patches.push(patch); },
         readTailFn: async () => (reads++ === 0 ? TAIL_PENDING : TAIL_ANSWERED),
       }) as never);
-      expect(traced.find((e) => e.event === "exit")?.reason).toBe("local-answer");
+      expect(traced.find((e) => e.event === "exit")).toEqual({ event: "exit", reason: "local-answer" });
+      expect(traced.find((e) => e.event === "withdraw")).toEqual({
+        event: "withdraw", reason: "local-answer", resolveSent: false, error: failure === "throw" ? "network" : "timeout",
+      });
       expect(traced.some((e) => e.reason === "exception")).toBe(false);
       expect(patches).toHaveLength(1);
       expect(patches[0]!.lastEvent).toBe("working");

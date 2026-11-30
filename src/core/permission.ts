@@ -29,7 +29,8 @@ import { runHook, buildBlob, OpPlan } from "./hook";
 import {
   AgentKind, appendFittedPlanAndDebug, atomicWrite, BLOB_FIT_CHARS, CC_DIR, clearDecisionHold, codexHome, Config,
   DecisionHold, flagExists, formatDecisionHoldDebug,
-  fullTextForRecord, isFreeMode, loadConfig, applyTierFromResponse, NO_HOLD_PATH, postFullText,
+  fullTextForRecord, isFreeMode, loadConfig, applyTierFromResponse, NO_HOLD_PATH, permissionFullChanged,
+  permissionFullPatch, postFullText, RECORD_FULL_TEXT_MAX_CHARS,
   PLUGIN_VERSION, readPrefix, readRecord, readSuffix, sealedBlobChars, SessionRecord,
   settleDecisionHoldRecord, stampPermissionDetailFull,
   writeDecisionHold,
@@ -763,18 +764,37 @@ function rotateTraceOnce(path: string): void {
 }
 
 let signalHandlersInstalled = false;
+/** Set by the signal handler below; the hold loop reads it as `abandoned` (see runPermissionHook). */
+let signalled = false;
+/** Cuts the hold loop's between-rounds sleep short, so a signalled hold ends now, not a poll round later. */
+let wakeHold: () => void = () => {};
+/** A signalled process exits by this deadline even if the hold's withdraw never finishes. */
+const SIGNAL_EXIT_GRACE_MS = 10_000;
 /** The production trace sink: rotate-once, then a file appender — and, installed once per process,
  *  the signal/exit/error handlers that capture WHAT terminated the hold. Every handler records its
- *  cause then exits 0 with nothing on stdout, preserving the fail-open contract. SIGKILL cannot be
- *  caught, so a SIGKILLed hold simply leaves the trace with no `exit-event` line — the signature of an
- *  external hard kill. */
+ *  cause and ends with exit 0 and nothing on stdout, preserving the fail-open contract. SIGKILL cannot
+ *  be caught, so a SIGKILLed hold simply leaves the trace with no `exit-event` line — the signature of
+ *  an external hard kill.
+ *
+ *  THE ONE SIGNAL PATH for every hook entry (Claude, Codex, Devin, Antigravity — OpenCode injects its
+ *  own trace and never gets here). A signal does NOT exit on the spot: a hold is usually running, and
+ *  its phone card must be withdrawn first (NOM-234: an immediate exit left the card up until the
+ *  watchdog's prune). It marks the hold `abandoned` and wakes it; the hold's own abandoned exit then
+ *  POSTs /v1/cc/decision/resolve (3 s cap), settles the row and returns, and the entry exits. When no
+ *  hold is running the entry is already on its way out. The grace timer bounds all of it. Entries must
+ *  not install their own signal handlers. */
 function defaultTrace(): (event: object) => void {
   rotateTraceOnce(TRACE_PATH);
   const trace = (event: object): void => appendTrace(TRACE_PATH, event);
   if (!signalHandlersInstalled) {
     signalHandlersInstalled = true;
     for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
-      process.on(sig, () => { trace({ event: "signal", signal: sig }); process.exit(0); });
+      process.on(sig, () => {
+        trace({ event: "signal", signal: sig });
+        signalled = true;
+        wakeHold();
+        setTimeout(() => process.exit(0), SIGNAL_EXIT_GRACE_MS).unref();
+      });
     }
     // Class + code only (errorTag) — never the message: an error that escaped this far can still be a
     // parse/validation error quoting the raw hook payload, and the trace is a plaintext file.
@@ -1400,25 +1420,39 @@ function firstQuestionText(toolInput: Record<string, unknown>): string {
  *  Pure, never throws: an entry with no text or NO usable option (unanswerable — see usableQuestions)
  *  is skipped rather than poisoning the hold. Truncation is display-only — `answerLine` re-maps the
  *  phone's echo back onto the ORIGINAL labels, so a capped label never reaches CC. */
-export function buildPermissionQuestions(toolInput: Record<string, unknown>): PermissionQuestion[] {
+export function buildPermissionQuestions(toolInput: Record<string, unknown>, capped: boolean = true): PermissionQuestion[] {
+  // NOM-239: `capped: false` is the SAME list uncut — the `permission-questions` full text. One builder,
+  // so the pulled set has the blob's keys, key order, length and question order by construction.
+  const cap = (value: string, max: number): string => capped ? capPermissionWireText(value, max) : value;
   return usableQuestions(toolInput).map(({ text, raw, labels, descriptions, previews }) => {
-    const wireDescriptions = descriptions.map((description) =>
-      capPermissionWireText(description, QUESTION_DESCRIPTION_MAX)
-    );
+    const wireDescriptions = descriptions.map((description) => cap(description, QUESTION_DESCRIPTION_MAX));
     return {
-      q: capPermissionWireText(text, QUESTION_TEXT_MAX),
+      q: cap(text, QUESTION_TEXT_MAX),
       ...(typeof raw?.header === "string" && raw.header.length > 0 ? { h: raw.header } : {}),
       ...(raw?.multiSelect === true ? { m: true } : {}),
-      o: labels.map((l) => capPermissionWireText(l, PERMISSION_QUESTION_LABEL_MAX)),
+      o: labels.map((l) => cap(l, PERMISSION_QUESTION_LABEL_MAX)),
       ...(wireDescriptions.some((description) => description.length > 0) ? { d: wireDescriptions } : {}),
       // CC only renders previews for single-select questions, so a multi-select never carries `p`.
       ...(raw?.multiSelect !== true && previews.some((pv) => pv.length > 0)
-        ? { p: previews.map((pv) => pv.length > 0 ? capPermissionWireText(pv, QUESTION_PREVIEW_MAX) : null) }
+        ? { p: previews.map((pv) => pv.length > 0 ? cap(pv, QUESTION_PREVIEW_MAX) : null) }
         : {}),
       // NOM-63: only renderableCodexUserInput carries isOther (Codex app-server questions); CC never does.
       ...(raw?.isOther === true ? { x: true as const } : {}),
     };
   });
+}
+
+/** NOM-239: the `permission-questions` full text for a card whose questions were cut — the uncut set
+ *  (buildPermissionQuestions(toolInput, false)) as a JSON STRING, the `content` the phone decodes with
+ *  the blob's own question decoder. Undefined when nothing was cut, and when the JSON would pass
+ *  RECORD_FULL_TEXT_MAX_CHARS: cut JSON is unreadable, so an absurd set sends nothing and the phone keeps
+ *  the preview (which is why a questions copy is always `complete:true`). Pure. */
+export function questionsFullText(full: PermissionQuestion[], truncated: boolean | undefined): string | undefined {
+  if (!truncated || full.length === 0) return undefined;
+  const json = JSON.stringify(full);
+  // Fast path: UTF-16 length is never below the code-point count, so a short string is in without a scan.
+  if (json.length <= RECORD_FULL_TEXT_MAX_CHARS) return json;
+  return Array.from(json).length <= RECORD_FULL_TEXT_MAX_CHARS ? json : undefined;
 }
 
 /** Sanity bound on the raw detail before fitting — nothing near it could ever fit, and it keeps the
@@ -1447,14 +1481,20 @@ export function fitPermissionDetail(
   maxChars: number = BLOB_FIT_CHARS,
   questions: PermissionQuestion[] = [],
   diffTail: Record<string, unknown> = {},
-): { detail: string; omitted: number; questions?: PermissionQuestion[] } {
+  fullQuestions?: PermissionQuestion[],
+): { detail: string; omitted: number; questions?: PermissionQuestion[]; questionsTruncated?: true } {
   const all = Array.from(detail);                                  // code points, not UTF-16 units
   const hardLoss = Math.max(0, all.length - MAX_DETAIL_CHARS);
   const chars = hardLoss > 0 ? all.slice(0, MAX_DETAIL_CHARS) : all;
   const encoder = new TextEncoder();
 
+  // NOM-239: a kept set that differs in ANY way from the uncut one (a cap, a shed rung, or the whole
+  // picker dropped) carries `permissionQuestionsTruncated`, and every candidate is measured WITH the key
+  // it would carry, so the emitted frame is exactly the measured one.
+  const fullJson = fullQuestions && fullQuestions.length > 0 ? JSON.stringify(fullQuestions) : undefined;
+  const cut = (qs: PermissionQuestion[]): boolean => fullJson !== undefined && JSON.stringify(qs) !== fullJson;
   const measure = (d: string, omitted: number, qs: PermissionQuestion[]): number =>
-    sealedBlobChars(encoder.encode(JSON.stringify(permissionFrame(base, d, omitted, qs, diffTail))).length);
+    sealedBlobChars(encoder.encode(JSON.stringify(permissionFrame(base, d, omitted, qs, diffTail, cut(qs)))).length);
 
   const worstCase = all.length; // most digits `permissionDetailOmitted` can ever take
 
@@ -1476,7 +1516,10 @@ export function fitPermissionDetail(
     bareQuestions,
   ];
   const kept = candidates.find((candidate) => measure("", worstCase, candidate) <= maxChars) ?? [];
-  const tail = kept.length > 0 ? { questions: kept } : {};
+  const tail = {
+    ...(kept.length > 0 ? { questions: kept } : {}),
+    ...(cut(kept) ? { questionsTruncated: true as const } : {}),
+  };
 
   const frameChars = (d: string, omitted: number): number => measure(d, omitted, kept);
 
@@ -1514,12 +1557,13 @@ export function fitPermissionDetail(
  *  optional key follows the same "absent, never empty/zero" discipline as the rest of the blob, so an
  *  older iOS decoder is byte-unaffected. Shared by the fit's size prediction and the real seal so the
  *  two can never drift. */
-function permissionFrame(
+export function permissionFrame(
   base: Record<string, unknown>,
   detail: string,
   omitted: number,
   questions: PermissionQuestion[] = [],
   tail: Record<string, unknown> = {},
+  questionsTruncated: boolean = false,
 ): Record<string, unknown> {
   // `permissionGrant` rides on the base but is always emitted LAST (after permissionQuestions and the
   // diff tail), so the
@@ -1536,6 +1580,8 @@ function permissionFrame(
     ...tail,
     ...(typeof permissionGrant === "string" ? { permissionGrant } : {}),
     ...(typeof cardTail === "object" && cardTail !== null ? cardTail as Record<string, unknown> : {}),
+    // NOM-239, sealed LAST of all: the questions were cut, pull `permission-questions` for the whole set.
+    ...(questionsTruncated ? { permissionQuestionsTruncated: true } : {}),
   };
 }
 
@@ -1815,7 +1861,9 @@ function defaultLanStatePath(): string | undefined {
  *  production; a NO-OP under `bun test`, where a unit test sees the developer's REAL home directory and
  *  must never patch their live session records — the same guard, and the same reason, as
  *  defaultLanStatePath above. Tests that exercise the tee inject `stampDetailFullFn`. */
-function defaultStampDetailFull(): (sessionId: string, detailFull: string | undefined) => Promise<void> {
+function defaultStampDetailFull(): (
+  sessionId: string, detailFull: string | undefined, questionsFull?: string, requestId?: string,
+) => Promise<void> {
   return lanRunningUnderTest() ? async () => { /* never touch real records from a test */ } : stampPermissionDetailFull;
 }
 
@@ -1859,7 +1907,7 @@ export interface PermissionHookDeps {
   /** Persists the UNABRIDGED permission detail on the session record for the LAN `read` op (NOM-44
    *  phase 4). Defaults to the real record patcher in production and to a NO-OP under `bun test` — see
    *  defaultStampDetailFull. Called at most once per prompt, and only when the value would change. */
-  stampDetailFullFn?: (sessionId: string, detailFull: string | undefined) => Promise<void>;
+  stampDetailFullFn?: (sessionId: string, detailFull: string | undefined, questionsFull?: string, requestId?: string) => Promise<void>;
   /** Stamps / retires the on-disk hold marker the LAN frames feed serves the Allow/Deny card from (see
    *  shared.ts's DecisionHold header). Defaults to the real writers in production and to NO-OPs under
    *  `bun test` — see defaultWriteHold. Called exactly once each per granted hold. */
@@ -1945,8 +1993,12 @@ export interface PermissionHookDeps {
   stopReason?: string;
   /** Polled once per hold round (~3 s): true = nobody is waiting for this decision any more (the agent
    *  killed the hook's wrapper — it interrupted the turn or exited). The hold then withdraws the worker's
-   *  card and exits with NO decision line. Absent = never (the other agents' hooks die with their parent). */
+   *  card and exits with NO decision line. Absent = never (the other agents' hooks die with their parent).
+   *  A catchable signal takes the same exit for every agent, without this seam (see defaultTrace). */
   abandoned?: () => boolean;
+  /** Has a catchable signal arrived (SIGTERM/SIGINT/SIGHUP)? Test seam only: production reads the flag
+   *  defaultTrace's handler sets. */
+  signalled?: () => boolean;
 }
 
 async function readStdin(): Promise<string> {
@@ -1968,6 +2020,9 @@ export async function runPermissionHook(
 ): Promise<void> {
   const noHoldPath = deps.noHoldPath ?? NO_HOLD_PATH;
   const trace = deps.trace ?? defaultTrace();
+  /** THE INVARIANT (NOM-234/235): a signal never yields a decision. After one, no card is posted, no
+   *  answer is applied, nothing reaches stdout; a card already up is withdrawn. */
+  const signalledNow = deps.signalled ?? ((): boolean => signalled);
   /** The hold's LAN loopback poller, once a hold is granted. Function-scoped ONLY so the `finally` below
    *  can stop its detached ticker no matter which of the loop's many exits fired. */
   let loopback: LoopbackAnswerPoller | undefined;
@@ -2027,7 +2082,7 @@ export async function runPermissionHook(
     // Read ONCE here: both the Codex reviewer gate and the local-answer watch below key off it.
     const transcriptPath = typeof input.transcript_path === "string" ? input.transcript_path : "";
     const permissionMode = typeof input.permission_mode === "string" ? input.permission_mode : undefined;
-    trace({ event: "start", session_id: sessionId, tool_name: toolName, permission_mode: permissionMode, agent: agentId.length > 0 });
+    trace({ event: "start", session_id: sessionId, tool_name: toolName, permission_mode: permissionMode, hasAgentId: agentId.length > 0 });
 
     // PASS-THROUGH GATES — the hold must never block a non-interactive/auto flow. Both exit 0 with zero
     // output and zero network, so the normal permission flow applies (auto-approval rules still fire; a
@@ -2170,8 +2225,9 @@ export async function runPermissionHook(
       { ...permissionBase, permissionDetailOmitted: Array.from(rawDetail).length },
       diffFiles,
     );
+    const questionsFull = buildPermissionQuestions(toolInput, false);
     let fitted = fitPermissionDetail(
-      permissionBase, rawDetail, BLOB_FIT_CHARS, buildPermissionQuestions(toolInput), diffTail,
+      permissionBase, rawDetail, BLOB_FIT_CHARS, buildPermissionQuestions(toolInput), diffTail, questionsFull,
     );
     // Shell cards: the command outranks the model-written description. If the description crowded the
     // command out entirely (the floor guard dropped the detail), give the summary back to the bare tool
@@ -2191,8 +2247,10 @@ export async function runPermissionHook(
     // Awaited, not fired-and-forgotten: it is one small local write, and the phone must never be able to
     // see the card (POSTed just below) before the content it may ask for is on disk.
     const detailFull = fullTextForRecord(rawDetail, fitted.detail);
-    if (record && record.permissionDetailFull !== detailFull) {
-      await (deps.stampDetailFullFn ?? defaultStampDetailFull())(sessionId, detailFull);
+    // NOM-239: the uncut question set, teed and uploaded exactly like the detail, bound to this hold.
+    const questionsFullTextValue = questionsFullText(questionsFull, fitted.questionsTruncated);
+    if (record && permissionFullChanged(record, permissionFullPatch(detailFull, questionsFullTextValue, requestId))) {
+      await (deps.stampDetailFullFn ?? defaultStampDetailFull())(sessionId, detailFull, questionsFullTextValue, requestId);
     }
     // The SAME cut text, sealed and pushed to the blind worker so a phone that is NOT on this network can
     // pull it too (NOM-44 phase 5). The disk tee above keeps its await — it is a local write, so ordering
@@ -2208,8 +2266,19 @@ export async function runPermissionHook(
     // after a 429 or a timeout — the phone's pull would otherwise be answered with the PREVIOUS hold's
     // parked detail, which agrees about session and `what` and disagrees about nothing the phone could
     // see. It rejects a detail sealed under a different hold outright (see postFullText).
-    const fullUpload = postFullText(config, sessionId, "permission-detail", detailFull, fetchFn, trace, requestId);
-    const blob = await encryptBlob(config.e2eKey, permissionFrame(permissionBase, fitted.detail, fitted.omitted, fitted.questions, diffTail));
+    //
+    // A question card's detail is always "" (buildPermissionDetail), so at most one of the two ever
+    // uploads; each has its own worker slot and its own sealed `what`, so they could not collide anyway.
+    const fullUpload = Promise.all([
+      postFullText(config, sessionId, "permission-detail", detailFull, fetchFn, trace, requestId),
+      postFullText(config, sessionId, "permission-questions", questionsFullTextValue, fetchFn, trace, requestId),
+    ]);
+    // ONE card frame, built once: the worker's copy and the `.hold` marker's re-seal below are the SAME
+    // object (the marker only adds a `dbg` tail), so the two channels can never drift apart (NOM-239).
+    const cardFrame = permissionFrame(
+      permissionBase, fitted.detail, fitted.omitted, fitted.questions, diffTail, fitted.questionsTruncated === true,
+    );
+    const blob = await encryptBlob(config.e2eKey, cardFrame);
     // OpenCode 2.x's session-level `controls` rides the plain frames too (the fallback and its stalled
     // twin), so no frame source of the row drops it (docs/opencode-2x-remote-contract.md).
     const plainBase: Record<string, unknown> = Array.isArray(deps.cardExtra?.controls)
@@ -2248,13 +2317,31 @@ export async function runPermissionHook(
     // session's first prompt from the island auto-add race — could never succeed. `lastPostTs + 1` also
     // covers a coarse/frozen clock, where two reads inside the retry window can return the same ms.
     let lastPostTs = 0;
+    // Retire THIS hold's worker record (never "the session's active one" — a newer hold has its own
+    // requestId). Best-effort: 3 s cap, errors swallowed, so no exit can hang or throw on it.
+    // HOLD EXIT TRACE: the caller writes its `exit` line FIRST (so a SIGKILL inside the 3 s window still
+    // leaves it), then this writes a SEPARATE `withdraw` line with the OUTCOME, tagged with the same
+    // reason/seq/src: resolveSent = the relay answered 2xx; `status` = its HTTP code; `error` = no
+    // response at all. No `withdraw` line after an exit = the process died during the attempt.
+    const withdrawCard = async (tag: Record<string, unknown>): Promise<void> => {
+      const outcome = await fetchFn(`${config.url}/v1/cc/decision/resolve`, {
+        method: "POST", headers: { ...pcHeaders, "content-type": "application/json" },
+        body: JSON.stringify({ requestId }), signal: AbortSignal.timeout(3_000),
+      }).then(
+        (res) => ({ resolveSent: res?.ok === true, status: res?.status }), // `?.`: a malformed reply must not throw out of an exit
+        (e) => ({ resolveSent: false, error: (e as { name?: string })?.name === "TimeoutError" ? "timeout" : "network" }),
+      );
+      trace({ event: "withdraw", ...tag, ...outcome });
+    };
+    /** `signalled`: a signal arrived before this attempt, so no card was POSTed by it (see signalledNow). */
     const postDecision = async (
       round: number, maxAttempts: number,
-    ): Promise<{ posted: boolean; hold: boolean; reason?: string }> => {
+    ): Promise<{ posted: boolean; hold: boolean; reason?: string; signalled?: true }> => {
       let hold = false;
       let posted = false;
       let reason: string | undefined;
       for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        if (signalledNow()) return { posted, hold, reason, signalled: true };
         const ts = Math.max((deps.now ?? Date.now)(), lastPostTs + 1);
         lastPostTs = ts;
         try {
@@ -2295,6 +2382,14 @@ export async function runPermissionHook(
         }
       }
       return { posted, hold, reason };
+    };
+    /** A signal stopped this hook before its hold began: nothing is printed, and a card one of our POSTs
+     *  may have put up (any attempt so far — a timed-out POST can still have landed) is withdrawn. */
+    const exitOnSignal = async (): Promise<void> => {
+      trace({ event: "exit", reason: "abandoned", seq: 0 });
+      // No POST went out → no card exists, so nothing is withdrawn (and the withdraw line says so).
+      if (lastPostTs > 0) await withdrawCard({ reason: "abandoned", seq: 0 });
+      else trace({ event: "withdraw", reason: "abandoned", seq: 0, resolveSent: false, skipped: "no-card" });
     };
 
     // The wall clock this hold measures its own round trips with. Wall, not monotonic, because `deps.now`
@@ -2384,11 +2479,14 @@ export async function runPermissionHook(
       } catch { /* best-effort, exactly like every other settle */ }
     };
 
-    let { posted, hold, reason: holdReason } = await postDecision(1, POST_MAX_ATTEMPTS);
+    const first = await postDecision(1, POST_MAX_ATTEMPTS);
+    let { posted, hold } = first;
+    let holdReason = first.reason;
     // Settle the full-text upload started above. It has been in flight for the whole POST, so this is
     // almost always already resolved; it exists so a hook that exits immediately (hold:false) cannot kill
     // the request mid-upload. postFullText never rejects, so there is nothing to catch.
     await fullUpload;
+    if (first.signalled) { await exitOnSignal(); return; }
     if (!posted) {
       // Both POSTs failed at the TRANSPORT layer — but a client-side timeout says nothing about whether
       // the request LANDED. If the first one did, the worker is holding a real record and the phone is
@@ -2428,6 +2526,7 @@ export async function runPermissionHook(
       trace({ event: "hold-retry-wait", delayMs: HOLD_RETRY_DELAY_MS });
       await sleep(HOLD_RETRY_DELAY_MS);
       const retry = await postDecision(2, 1);
+      if (retry.signalled) { await exitOnSignal(); return; } // signalled during the wait: no second card
       if (!retry.posted) {
         // The re-ask failed at TRANSPORT → fall open. Round 1 already succeeded, which means the worker
         // stored and pushed the fallback attention frame — the phone IS showing a yellow row — and the
@@ -2463,8 +2562,7 @@ export async function runPermissionHook(
     let holdBlob = blob;
     try {
       holdBlob = await encryptBlob(config.e2eKey, appendFittedPlanAndDebug(
-        permissionFrame(permissionBase, fitted.detail, fitted.omitted, fitted.questions, diffTail), undefined,
-        formatDecisionHoldDebug({ requestId, pid: holdPid }),
+        cardFrame, undefined, formatDecisionHoldDebug({ requestId, pid: holdPid }),
       ));
     } catch { /* the card without its breadcrumb is still the card */ }
     await (deps.writeHoldFn ?? defaultWriteHold())(
@@ -2521,7 +2619,9 @@ export async function runPermissionHook(
     // tolerated (keep polling). A decrypt failure or requestId mismatch exits silently (fail open).
     const jitter = deps.jitter ?? (() => Math.floor(Math.random() * POLL_JITTER_MAX_MS));
     const interval = deps.pollIntervalMs ?? POLL_INTERVAL_MS;
-    const emit = deps.emit ?? ((line: string) => process.stdout.write(`${line}\n`));
+    const writeLine = deps.emit ?? ((line: string) => process.stdout.write(`${line}\n`));
+    // The one way a decision reaches stdout, so the invariant holds on every path that prints one.
+    const emit = (line: string): void => { if (!signalledNow()) writeLine(line); };
     // …and the FOURTH way a hold ends: the user answered it at the Mac. See localAnswerProbe.
     const answeredAtTheMac = localAnswerProbe(agent, toolName, transcriptPath, deps.readTailFn ?? readSuffix);
 
@@ -2534,6 +2634,15 @@ export async function runPermissionHook(
     const applyAnswerBlob = async (answerBlob: string, src: "worker" | "lan"): Promise<"done" | "keep-polling"> => {
       const answer = (await decryptBlob(config.e2eKey, answerBlob)) as
         { requestId?: unknown; decision?: unknown; message?: unknown; answers?: unknown; mode?: unknown; other?: unknown; notes?: unknown };
+      // A signal that arrived while this answer was on its way (a poll in flight, the LAN loopback, the
+      // decrypt above) wins: it is the abandoned exit, not a decision. Checked after the last await, so
+      // nothing can slip in between this and the emit.
+      if (signalledNow()) {
+        settleAsWorking = true;
+        trace({ event: "exit", reason: "abandoned", src });
+        await withdrawCard({ reason: "abandoned", src });
+        return "done";
+      }
       const match = answer.requestId === requestId;
       // A matched, KNOWN decision either emits one line ("emitted") or deliberately emits nothing and
       // lets the hold go ("released" — THE RELEASE RULE); both are DONE. A requestId MISMATCH is a
@@ -2572,12 +2681,6 @@ export async function runPermissionHook(
     let unknownBlob: string | undefined;
     let unknownReads = 0;
     let seq = 0;
-    // Retire THIS hold's worker record (never "the session's active one" — a newer hold has its own
-    // requestId). Best-effort: 3 s cap, errors swallowed, so no exit can hang or throw on it.
-    const withdrawCard = () => fetchFn(`${config.url}/v1/cc/decision/resolve`, {
-      method: "POST", headers: { ...pcHeaders, "content-type": "application/json" },
-      body: JSON.stringify({ requestId }), signal: AbortSignal.timeout(3_000),
-    }).then(() => {}, () => {});
     for (;;) {
       seq += 1;
       if (deps.deadlineAt !== undefined && clock() >= deps.deadlineAt) {
@@ -2593,25 +2696,27 @@ export async function runPermissionHook(
       if (await answeredAtTheMac()) {
         settleAsWorking = true;
         trace({ event: "local-answer", seq });
-        await withdrawCard();
-        trace({ event: "exit", reason: "local-answer", resolveSent: true });
+        trace({ event: "exit", reason: "local-answer" });
+        await withdrawCard({ reason: "local-answer" });
         return;
+      }
+      // ABANDONED: the agent gave up on this hook, or a signal arrived (defaultTrace). Nobody will read
+      // a decision — withdraw the card and exit silent.
+      if (signalledNow() || deps.abandoned?.()) {
+        // Settled as WORKING (the `finally`): the tool call was cancelled, not necessarily the turn.
+        settleAsWorking = true;
+        trace({ event: "exit", reason: "abandoned", seq });
+        await withdrawCard({ reason: "abandoned", seq });
+        return; // nobody reads stdout any more; the `finally` retires the hold marker
       }
       // STOPPED FROM THE PHONE: the turn is being stopped, so the tool it is waiting on must not run.
       // Deny here (never the fallback: that would open the agent's own prompt and park the turn), then
       // retire the worker's pending card best-effort so the phone drops its Allow/Deny.
-      if (deps.abandoned?.()) {
-        // Settled as WORKING (the `finally`): the tool call was cancelled, not necessarily the turn.
-        settleAsWorking = true;
-        trace({ event: "exit", reason: "abandoned", seq });
-        await withdrawCard();
-        return; // nobody reads stdout any more; the `finally` retires the hold marker
-      }
       if (deps.stopRequested && await deps.stopRequested().catch(() => false)) {
         emit(denyLine(agent, deps.stopReason));
         settleAsWorking = true;
         trace({ event: "exit", reason: "stopped", seq });
-        await withdrawCard();
+        await withdrawCard({ reason: "stopped", seq });
         return;
       }
       const { data, status: httpStatus } = await pollDecision(seq);
@@ -2683,7 +2788,7 @@ export async function runPermissionHook(
       // THE WORKER CADENCE IS THIS LINE, UNCHANGED: `sleep(interval + jitter())` is still what paces the
       // loop. The race only lets a LAN-delivered answer cut the wait SHORT — it can never extend it, and
       // the loopback ticker runs on its own stack, so a wedged listener cannot delay the next poll.
-      const lanBlob = await loopback.wait(sleep(interval + jitter()));
+      const lanBlob = await loopback.wait(Promise.race([sleep(interval + jitter()), new Promise<void>((r) => { wakeHold = r; if (signalledNow()) r(); })]));
       if (lanBlob !== undefined) {
         // Same code path as a worker-delivered answer, by construction. An unrecognized verb here does
         // NOT keep the LAN channel open (the poller retires itself after one delivery): the worker poll

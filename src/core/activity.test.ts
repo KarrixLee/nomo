@@ -3,12 +3,13 @@ process.env.TZ = "Asia/Tokyo"; // before any Date use: day bucketing is local-ti
 import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { PLUGIN_VERSION } from "./shared";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import * as zlib from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  addEvent, buildPayload, Cursor, emptyState, freeze, loadMachineId, localDate, maybeUpload, parseClaudeLine, parseCodexLine,
-  parseState, runActivityCycle, scanAll, serializeState, startActivityLoop, State,
+  addEvent, buildPayload, claudeRoots, Cursor, emptyState, freeze, loadMachineId, localDate, maybeUpload, parseClaudeLine, parseCodexLine,
+  parseState, readForkKeys, runActivityCycle, scanAll, serializeState, startActivityLoop, State,
 } from "./activity";
 
 const asst = (id: string, req: string, ts: string, out = 10, sid = "s1", thinking?: number) => JSON.stringify({
@@ -23,11 +24,11 @@ const user = (uuid: string, ts: string, content: unknown = "hi", extra = {}) => 
 });
 
 let dir: string;
-let roots: { claude: string; codex: string; opencode: string };
+let roots: { claude: string[]; codex: string; opencode: string };
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "nomo-activity-"));
-  roots = { claude: join(dir, "projects"), codex: join(dir, "codex"), opencode: join(dir, "none.db") };
-  mkdirSync(join(roots.claude, "p"), { recursive: true });
+  roots = { claude: [join(dir, "projects")], codex: join(dir, "codex"), opencode: join(dir, "none.db") };
+  mkdirSync(join(roots.claude[0], "p"), { recursive: true });
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 const NOW = Date.parse("2026-11-04T00:00:00Z");
@@ -35,7 +36,7 @@ const row = (st: State, d: string, a = "claude") => buildPayload(st, NOW).days.f
 
 describe("claude dedupe + turns", () => {
   test("duplicate message.id+requestId lines count once", async () => {
-    const f = join(roots.claude, "p", "a.jsonl");
+    const f = join(roots.claude[0], "p", "a.jsonl");
     writeFileSync(f, [asst("m1", "r1", "2026-11-03T01:00:00Z"), asst("m1", "r1", "2026-11-03T01:00:00Z"), asst("m2", "r2", "2026-11-03T01:01:00Z"), ""].join("\n"));
     const st = emptyState();
     await scanAll(st, {}, roots, NOW);
@@ -43,7 +44,7 @@ describe("claude dedupe + turns", () => {
   });
 
   test("one line per content block: the message keeps its LARGEST output, across scans and re-reads", async () => {
-    const f = join(roots.claude, "p", "a.jsonl");
+    const f = join(roots.claude[0], "p", "a.jsonl");
     const ts = "2026-11-03T01:00:00Z";
     writeFileSync(f, [asst("m1", "r1", ts, 5), asst("m1", "r1", ts, 5), ""].join("\n"));
     const cur: Cursor = {};
@@ -60,7 +61,7 @@ describe("claude dedupe + turns", () => {
   });
 
   test("NOM-177: reasoning growth on a repeated id is added, not only the non-reasoning output", async () => {
-    const f = join(roots.claude, "p", "a.jsonl");
+    const f = join(roots.claude[0], "p", "a.jsonl");
     const ts = "2026-11-03T01:00:00Z";
     writeFileSync(f, [asst("m1", "r1", ts, 10, "s1", 0), asst("m1", "r1", ts, 500, "s1", 300), ""].join("\n"));
     const cur: Cursor = {};
@@ -78,7 +79,7 @@ describe("claude dedupe + turns", () => {
   test("NOM-177: a message whose lines cross local midnight counts once, on the day of the line seen first", async () => {
     const before = "2026-11-02T14:59:50Z"; // 23:59:50 JST 11-02
     const after = "2026-11-02T15:00:10Z"; // 00:00:10 JST 11-03
-    writeFileSync(join(roots.claude, "p", "a.jsonl"), [asst("m1", "r1", before, 5), asst("m1", "r1", after, 364), ""].join("\n"));
+    writeFileSync(join(roots.claude[0], "p", "a.jsonl"), [asst("m1", "r1", before, 5), asst("m1", "r1", after, 364), ""].join("\n"));
     let st = emptyState();
     await scanAll(st, {}, roots, NOW);
     expect(row(st, "2026-11-02")!.u).toEqual([{ m: "claude-x", i: 1, o: 364, cw: 2, cr: 3 }]);
@@ -98,7 +99,7 @@ describe("claude dedupe + turns", () => {
     const old = JSON.parse(serializeState(st));
     for (const d of old.days) delete d.ko;
     const st236 = parseState(JSON.stringify(old));
-    writeFileSync(join(roots.claude, "p", "a.jsonl"), [asst("m1", "r1", ts, 5), asst("m1", "r1", ts, 364), ""].join("\n"));
+    writeFileSync(join(roots.claude[0], "p", "a.jsonl"), [asst("m1", "r1", ts, 5), asst("m1", "r1", ts, 364), ""].join("\n"));
     await scanAll(st236, {}, roots, NOW); // re-read from the top of the file
     expect(row(st236, "2026-11-03")!.u).toEqual([{ m: "claude-x", i: 1, o: 364, cw: 2, cr: 3 }]);
   });
@@ -120,7 +121,7 @@ describe("claude dedupe + turns", () => {
   });
 
   test("corrupt lines and unknown schemas are skipped", async () => {
-    const f = join(roots.claude, "p", "a.jsonl");
+    const f = join(roots.claude[0], "p", "a.jsonl");
     writeFileSync(f, ['{"type":"assistant", broken', '{"type":"assistant","timestamp":"nope"}', '{"type":"assistant","timestamp":"2026-11-03T01:00:00Z"}',
       JSON.stringify({ type: "weird", payload: 1 }), user("u1", "2026-11-03T01:00:00Z"), ""].join("\n"));
     const st = emptyState();
@@ -171,7 +172,7 @@ describe("bitmap + day bucketing", () => {
 
 describe("incremental cursor", () => {
   test("append counts only new lines; shrink re-reads without double count", async () => {
-    const f = join(roots.claude, "p", "a.jsonl");
+    const f = join(roots.claude[0], "p", "a.jsonl");
     writeFileSync(f, [user("u1", "2026-11-03T01:00:00Z"), user("u2", "2026-11-03T01:05:00Z"), ""].join("\n"));
     const st = emptyState();
     const cur: Cursor = {};
@@ -333,7 +334,7 @@ describe("upload", () => {
     const daysPath = join(dir, "days.json");
     writeFileSync(daysPath, serializeState(st));
     const calls: string[] = [];
-    const missing = { claude: join(dir, "nope"), codex: join(dir, "nope"), opencode: join(dir, "nope.db") };
+    const missing = { claude: [join(dir, "nope")], codex: join(dir, "nope"), opencode: join(dir, "nope.db") };
     await runActivityCycle({ config: cfg("new"), daysPath, cursorPath: join(dir, "cur.json"), roots: missing, now: () => NOW + 60_000, fetchFn: okFetch(calls), scan: false });
     expect(calls).toEqual(["new"]);
     expect(parseState(await Bun.file(daysPath).text()).lastPairing).toBe("new");
@@ -402,7 +403,7 @@ describe("forced upload (reset)", () => {
     const dir = await mkdtemp(join(tmpdir(), "nomo-act-force-"));
     try {
       const daysPath = join(dir, "days.json");
-      const base = { daysPath, cursorPath: join(dir, "cur.json"), roots: { claude: join(dir, "x"), codex: join(dir, "x"), opencode: join(dir, "x") } as any, now: () => NOW, scan: false };
+      const base = { daysPath, cursorPath: join(dir, "cur.json"), roots: { claude: [join(dir, "x")], codex: join(dir, "x"), opencode: join(dir, "x") } as any, now: () => NOW, scan: false };
       const config = { url: "https://w", pairingId: "p", pcSecret: "s", e2eKey: new Uint8Array(32) } as any;
       const ok = (async () => new Response("{}")) as unknown as typeof fetch;
       const down = (async () => { throw new Error("offline"); }) as unknown as typeof fetch;
@@ -447,7 +448,7 @@ describe("machine id (mid)", () => {
     const key = new Uint8Array(32);
     const blobs: string[] = [];
     const fetchFn = (async (_u: string, init: any) => { blobs.push(JSON.parse(init.body).blob); return new Response("{}"); }) as any;
-    const missing = { claude: join(dir, "nope"), codex: join(dir, "nope"), opencode: join(dir, "nope.db") };
+    const missing = { claude: [join(dir, "nope")], codex: join(dir, "nope"), opencode: join(dir, "nope.db") };
     for (const pid of ["one", "two"]) {
       await runActivityCycle({ config: { url: "https://w", pairingId: pid, pcSecret: "s", e2eKey: key } as any, daysPath, cursorPath: join(dir, "cur.json"), roots: missing, now: () => NOW, fetchFn, scan: false });
     }
@@ -482,5 +483,163 @@ describe("activity loop", () => {
       jest.advanceTimersByTime(5 * 60_000); await flush();
       expect(runs).toHaveLength(3); // the failed resend is not retried every minute
     } finally { stop(); jest.useRealTimers(); }
+  });
+});
+
+describe("NOM-219 token parity", () => {
+  test("OpenCode: session_message rows count, a message in both tables counts once, subagent prompts are not turns", async () => {
+    const { Database } = await import("bun:sqlite");
+    const db = new Database(join(dir, "oc.db"));
+    db.run("create table session (id text, parent_id text)");
+    db.run("create table message (id text, session_id text, time_created integer, data text)");
+    db.run("create table session_v2 (id text, parent_id text)");
+    db.run("create table session_message (id text, session_id text, type text, time_created integer, data text)");
+    const t = Date.parse("2026-11-03T01:00:00Z");
+    const tokens = { input: 10, output: 5, reasoning: 2, cache: { read: 100, write: 1 } };
+    db.run("insert into session values ('s1', null)");
+    db.run("insert into session_v2 values ('s1', null), ('sub', 's1')");
+    db.run("insert into message values ('m1', 's1', ?, ?)", [t, JSON.stringify({ role: "assistant", modelID: "old-x", time: { completed: t }, tokens })]);
+    const v2 = (id: string, sid: string, type: string, data: object) => db.run("insert into session_message values (?, ?, ?, ?, ?)", [id, sid, type, t, JSON.stringify(data)]);
+    v2("m1", "s1", "assistant", { model: { id: "old-x" }, time: { completed: t }, tokens }); // the same message, both tables
+    v2("m2", "s1", "assistant", { model: { id: "new-x" }, time: { completed: t }, tokens });
+    v2("m3", "sub", "assistant", { model: { id: "new-x" }, time: { completed: t }, tokens });
+    v2("m4", "s1", "assistant", { model: { id: "new-x" }, time: { created: t }, tokens }); // not completed
+    v2("u1", "s1", "user", { text: "hi" });
+    v2("u2", "sub", "user", { text: "subtask" });
+    v2("y1", "s1", "synthetic", { text: "x" });
+    db.close();
+    const st = emptyState();
+    await scanAll(st, {}, { ...roots, opencode: join(dir, "oc.db") }, NOW);
+    expect(row(st, "2026-11-03", "opencode")).toMatchObject({ s: 1, t: 1, u: [
+      { m: "old-x", i: 10, o: 5, cw: 1, cr: 100, r: 2 },
+      { m: "new-x", i: 20, o: 10, cw: 2, cr: 200, r: 4 },
+    ] });
+  });
+
+  test("OpenCode: an old db without session_message still reads message", async () => {
+    const { Database } = await import("bun:sqlite");
+    const db = new Database(join(dir, "oc.db"));
+    db.run("create table session (id text, parent_id text)");
+    db.run("create table message (id text, session_id text, time_created integer, data text)");
+    const t = Date.parse("2026-11-03T01:00:00Z");
+    db.run("insert into message values ('u', 's1', ?, ?)", [t, JSON.stringify({ role: "user" })]);
+    db.close();
+    const st = emptyState();
+    await scanAll(st, {}, { ...roots, opencode: join(dir, "oc.db") }, NOW);
+    expect(row(st, "2026-11-03", "opencode")).toMatchObject({ s: 1, t: 1 });
+  });
+
+  const PARENT = "019f4e85-379f-7c32-953e-cf224a2065f1", CHILD = "019f559d-0489-7371-999a-153d65f140aa";
+  const tc = (total: number, inp: number, ts = "2026-11-03T01:00:05Z") => JSON.stringify({ timestamp: ts, type: "event_msg", payload: { type: "token_count", info: {
+    total_token_usage: { total_tokens: total }, last_token_usage: { input_tokens: inp, cached_input_tokens: 0, output_tokens: 0 } } } });
+  const meta = (fork?: string) => JSON.stringify({ timestamp: "2026-11-03T01:00:00Z", type: "session_meta", payload: { id: "x", ...(fork ? { forked_from_id: fork } : {}), source: "cli" } });
+  const codexDay = () => { const d = join(roots.codex, "sessions", "2026", "11", "03"); mkdirSync(d, { recursive: true }); return d; };
+  const codexIn = (st: State) => row(st, "2026-11-03", "codex")!.u.reduce((n, m) => n + m.i, 0);
+
+  test("Codex fork: the copied head is skipped (zero-usage events don't end it), its own events count; a mid-file resume keeps skipping", async () => {
+    const day = codexDay();
+    writeFileSync(join(day, `rollout-2026-11-03T00-00-00-${PARENT}.jsonl`), [meta(), tc(100, 100), tc(300, 200), tc(600, 300), ""].join("\n"));
+    const child = join(day, `rollout-2026-11-03T01-00-00-${CHILD}.jsonl`);
+    writeFileSync(child, [meta(PARENT), tc(100, 100), ""].join("\n"));
+    const st = emptyState();
+    const cur: Cursor = {};
+    await scanAll(st, cur, roots, NOW);
+    expect(codexIn(st)).toBe(600); // parent only
+    expect(cur[child].cx).toMatchObject({ fork: PARENT, skip: 1 }); // still skipping, persisted
+    const resumed = JSON.parse(JSON.stringify(cur)); // through the cursor file
+    appendFileSync(child, [tc(300, 200), tc(300, 0), tc(600, 300), tc(650, 50), tc(700, 50), ""].join("\n"));
+    await scanAll(st, resumed, roots, NOW);
+    expect(codexIn(st)).toBe(700); // + the child's own 50 + 50
+    expect(resumed[child].cx.skip).toBeUndefined();
+  });
+
+  test("Codex fork whose parent rollout is gone counts in full", async () => {
+    const day = codexDay();
+    writeFileSync(join(day, `rollout-2026-11-03T01-00-00-${CHILD}.jsonl`), [meta(PARENT), tc(100, 100), tc(300, 200), ""].join("\n"));
+    const st = emptyState();
+    await scanAll(st, {}, roots, NOW);
+    expect(codexIn(st)).toBe(300);
+  });
+
+  test("Codex fork whose parent is a .zst: streamed, and a parent past the cap counts the fork in full", async () => {
+    if (typeof (zlib as any).zstdCompressSync !== "function") return; // runtime without zstd: not read at all
+    const day = codexDay();
+    const parentPath = join(day, `rollout-2026-11-03T00-00-00-${PARENT}.jsonl.zst`);
+    const body = [meta(), tc(100, 100), tc(300, 200), ""].join("\n");
+    writeFileSync(parentPath, (zlib as any).zstdCompressSync(Buffer.from(body)));
+    expect((await readForkKeys(parentPath))!.size).toBe(2);
+    expect(await readForkKeys(parentPath, body.length - 1)).toBeNull(); // decompressed output is capped
+    // A zstd bomb: a few KB on disk, far past the cap once inflated — refused without inflating it all.
+    const bomb = join(dir, "bomb.jsonl.zst");
+    writeFileSync(bomb, (zlib as any).zstdCompressSync(Buffer.alloc(64 * 1024 * 1024, 0x20)));
+    const started = performance.now();
+    expect(await readForkKeys(bomb, 1024 * 1024)).toBeNull();
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(await readForkKeys(join(dir, "missing.jsonl"))).toBeNull();
+    // Through the scan: the child's copied head is skipped against the streamed parent.
+    writeFileSync(join(day, `rollout-2026-11-03T01-00-00-${CHILD}.jsonl`), [meta(PARENT), tc(100, 100), tc(300, 200), tc(350, 50), ""].join("\n"));
+    const st = emptyState();
+    await scanAll(st, {}, roots, NOW);
+    expect(codexIn(st)).toBe(300 + 50); // the parent's 300, the child's own 50
+  });
+
+  test("days use the zone pinned in the state, not the Mac's current one", () => {
+    const st = emptyState();
+    expect(st.tz).toBe("Asia/Tokyo");
+    st.tz = "America/New_York"; // pinned on another trip; the Mac is in Tokyo now
+    addEvent(st, { ts: Date.parse("2026-11-03T01:07:00Z"), agent: "claude", sessionId: "s", kind: "turn", id: "a" }); // 20:07 EST 11-02
+    const r = row(st, "2026-11-02")!;
+    expect(r.t).toBe(1);
+    const slot = 20 * 12 + 1;
+    expect(Buffer.from(r.b, "base64")[slot >> 3]).toBe(0x80 >> (slot & 7));
+    expect(buildPayload(st, NOW).tz).toBe("America/New_York");
+    expect(parseState(serializeState(st)).tz).toBe("America/New_York");
+  });
+
+  test("a state file without tz (before 2.5.4) adopts the current zone once and keeps its rows; a bad tz is ignored", () => {
+    const st = emptyState();
+    addEvent(st, { ts: Date.parse("2026-11-02T23:00:00Z"), agent: "claude", sessionId: "s", kind: "turn", id: "a" });
+    const old = JSON.parse(serializeState(st));
+    delete old.tz;
+    const loaded = parseState(JSON.stringify(old));
+    expect(loaded.tz).toBe("Asia/Tokyo");
+    expect([...loaded.rows.keys()]).toEqual(["2026-11-03|claude"]);
+    expect(JSON.parse(serializeState(loaded)).tz).toBe("Asia/Tokyo"); // pinned from now on
+    expect(parseState(JSON.stringify({ ...old, tz: "Mars/Olympus" })).tz).toBe("Asia/Tokyo");
+  });
+
+  test("Claude roots: CLAUDE_CONFIG_DIR entries and agent-mode dirs; the same file through two roots counts once", async () => {
+    const home = join(dir, "home");
+    const agent = join(home, "Library/Application Support/Claude/local-agent-mode-sessions/a/b/.claude/projects");
+    for (const d of [join(home, ".claude/projects"), join(dir, "acct2/projects"), agent]) mkdirSync(d, { recursive: true });
+    const found = await claudeRoots({ HOME: home, CLAUDE_CONFIG_DIR: ` ${join(dir, "acct2")}/ ,${join(dir, "missing")},` });
+    expect(found).toEqual([join(home, ".claude/projects"), join(dir, "acct2/projects"), agent]);
+    symlinkSync(join(dir, "projects"), join(dir, "alias"));
+    writeFileSync(join(roots.claude[0], "p", "a.jsonl"), user("u1", "2026-11-03T01:00:00Z") + "\n");
+    writeFileSync(join(agent, "b.jsonl"), user("u2", "2026-11-03T01:00:00Z") + "\n");
+    const st = emptyState();
+    const cur: Cursor = {};
+    await scanAll(st, cur, { ...roots, claude: [...roots.claude, join(dir, "alias"), agent] }, NOW);
+    expect(row(st, "2026-11-03")!.t).toBe(2);
+    expect(Object.keys(cur)).toHaveLength(2);
+  });
+
+  test("agent-mode roots: async, real directories only, bounded — a link loop or a deep tree neither hangs nor hides the real dir", async () => {
+    const home = join(dir, "home2");
+    const base = join(home, "Library/Application Support/Claude/local-agent-mode-sessions");
+    const real = join(base, "u1/u2/local_3/.claude/projects"); // the shape Claude Desktop writes
+    mkdirSync(real, { recursive: true });
+    mkdirSync(join(base, "u1/u2/local_4"), { recursive: true });
+    symlinkSync(base, join(base, "u1/u2/local_4/loop")); // a loop back to the top
+    symlinkSync(join(base, "u1"), join(base, "u1/u2/again"));
+    const elsewhere = join(dir, "elsewhere/.claude/projects");
+    mkdirSync(elsewhere, { recursive: true });
+    symlinkSync(join(dir, "elsewhere"), join(base, "linked")); // a link out of the tree: never followed
+    mkdirSync(join(base, "u1/u2/local_5/.claude"), { recursive: true });
+    symlinkSync(elsewhere, join(base, "u1/u2/local_5/.claude/projects")); // a linked projects dir: not a root
+    mkdirSync(join(base, "d1/d2/d3/d4/.claude/projects"), { recursive: true }); // deeper than the shape
+    const pending = claudeRoots({ HOME: home });
+    expect(pending).toBeInstanceOf(Promise); // never a synchronous walk on the helper's event loop
+    expect(await pending).toEqual([real]);
   });
 });
