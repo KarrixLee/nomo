@@ -132,6 +132,17 @@ spec("BS-AG-355", "status and Cursor: its own reader sees it lead, firing and re
   expect(own).toContain("2 tracked");
   expect(own).toContain("read-only");
   expect(own).not.toContain("NOT FIRING");
+  // A healthy readout names no command at all (fixes print only on problems; see the two below).
+  expect(own).not.toContain("→");
+  expect(own).not.toMatch(/\/nomo-|\$nomo-/);
+
+  // The commands it names are the /nomo-pair family Cursor accepts: approvals paused points at the switch
+  // in Claude Code (Cursor has none), and unpaired names Cursor's own /nomo-pair.
+  sb.write("no-hold", "");
+  expect((await status("cursor")).split("\n")).toContain(`${" ".repeat(14)}→ run /nomo-cc:approvals on (in Claude Code — Cursor sessions are read-only)`);
+  rmSync(sb.path("no-hold"));
+  rmSync(sb.path("config.json"));
+  expect((await status("cursor")).split("\n")).toContain(`${" ".repeat(14)}→ run /nomo-pair, or nomo pair (or bunx nomo-ai pair) in a terminal`);
 });
 
 spec("BS-AG-356", "Cursor's chat name longer than 80 is capped on a word (≤ 81 with the ellipsis) before it becomes the title", async (sb) => {

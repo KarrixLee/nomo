@@ -381,3 +381,73 @@ spec("BS-TR-143", "op:state: a malformed payload is an opaque 400 traced state-p
   await held; // answered or socket-closed: what must not happen is the 20 s hang
   expect(Date.now() - t0).toBeLessThan(3_000);
 });
+
+spec("BS-TR-103", "the frames wire never repeats a session's ts: the entering card, a prio-0 write under the hold, and the release each serve strictly later", async (sb) => {
+  const T = Date.now() - 2_000;
+  const recBlob = await sb.phone.seal({ status: "needsAttention" });
+  const card = await sb.phone.seal({ status: "decisionPending" });
+  const parallel = await sb.phone.seal({ status: "working", tool: "parallel" });
+  const holder = sb.liveProcess();
+  put(sb, "s1", { ts: T, prio: 1, lastEvent: "needsAttention", blob: recBlob });
+  await startLan(sb);
+  const served: { ts: number; blob: string }[] = [];
+  let cursor = 0;
+  /** Everything s1 got since the last look (after a store pass has seen every write so far). */
+  const drain = async () => {
+    await settled(sb, recBlob);
+    const r = await frames(sb, cursor);
+    cursor = r.seq;
+    for (const f of r.frames.filter((x: any) => x.sessionId === "s1")) served.push({ ts: f.ts, blob: f.blob });
+  };
+
+  await drain();
+  expect(served.map((f) => f.blob)).toEqual([recBlob]);
+  // The hold began before the record's last write (the R1 collision: max(record.ts, hold.at) = T).
+  atomic(sb, "sessions/s1.hold", { blob: card, at: T - 6_000, pid: holder.pid });
+  await sb.waitFor(async () => (await frameOf(sb, "s1"))?.blob === card || null, { what: "the card frame" });
+  await drain();
+  // A parallel tool's prio-0 write lands mid-hold with the record's same frozen ts.
+  put(sb, "s1", { ts: T, prio: 0, lastEvent: "working", blob: parallel });
+  await drain();
+  // The release hands the row back to the record.
+  unlinkSync(sb.path("sessions/s1.hold"));
+  await sb.waitFor(async () => (await frameOf(sb, "s1"))?.blob === parallel || null, { what: "the record back after the release" });
+  await drain();
+
+  expect(served.map((f) => f.blob)).toContain(card);
+  expect(served.at(-1)!.blob).toBe(parallel);
+  expect(served.length).toBeGreaterThanOrEqual(3);
+  for (let i = 1; i < served.length; i++) expect(served[i]!.ts).toBeGreaterThan(served[i - 1]!.ts);
+});
+
+/** Start the LAN helper with one sweep a minute and wait until its start sweep is over (its greet beat for a
+ *  probe record has gone out): files written after this are judged by the store alone for a minute. */
+async function startAfterFirstSweep(sb: Sandbox, blob: string): Promise<void> {
+  put(sb, "probe", { blob });
+  await startLan(sb, 60_000);
+  await sb.waitFor(() => sb.relay.find("POST /v1/cc/event").some((r) => r.json?.sessionId === "probe"), { what: "the start sweep's beat" });
+  await Bun.sleep(300);
+}
+
+spec("BS-TR-104", "frames skip what the feed cannot render (no blob, another pairing, corrupt JSON, a non-record file) without inventing a frame", async (sb) => {
+  const blob = await sb.phone.seal({ status: "working" });
+  await startAfterFirstSweep(sb, blob); // the helper's nets (reseal, corrupt-file cleanup) do not see these files
+  put(sb, "no-blob", { blob: undefined });
+  put(sb, "other-pairing", { pairingId: "pairing-old", blob });
+  atomic(sb, "sessions/corrupt.json", "{{{ not json");
+  atomic(sb, "sessions/notes.txt", "ignored");
+  put(sb, "good", { blob });
+  await sb.waitFor(async () => (await frameOf(sb, "good")) ?? null, { what: "the good record's frame" });
+  await settled(sb, blob);
+  expect((await frames(sb, 0)).frames.map((f: any) => f.sessionId).filter((id: string) => !id.startsWith("nudge")).sort()).toEqual(["good", "probe"]);
+});
+
+spec("BS-TR-105", "state: a record abandoned for over 24 h is terminal with why:stale, though its pid is alive", async (sb) => {
+  const blob = await sb.phone.seal({ status: "working" });
+  await startAfterFirstSweep(sb, blob); // the sweep's own stale verdict would end and delete it first
+  put(sb, "aged", { ts: Date.now() - 24 * 3_600_000 - 1_000, blob });
+  put(sb, "fresh", { blob });
+  const aged = await sb.waitFor(async () => (await stateOf(sb, "aged")) ?? null, { what: "the aged row on state" });
+  expect(aged).toMatchObject({ sessionId: "aged", terminal: true, why: "stale", blob });
+  expect(await stateOf(sb, "fresh")).toMatchObject({ terminal: false, why: "work" });
+});

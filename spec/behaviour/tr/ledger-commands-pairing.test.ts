@@ -177,3 +177,14 @@ spec("BS-TR-91", "reset forces the activity upload under the current pairing eve
   expect((await sb.phone.open(full!.json.blob)).days.map((d: { d: string }) => d.d)).toEqual([row.d]);
   expect(sb.file("activity-days.json").json().lastUpload).toBeGreaterThan(lastUpload);
 });
+
+spec("BS-TR-93", "with no stash at all, a claimed pairing completes with the status poll and the ack only: no event is posted", { paired: false }, async (sb) => {
+  expect((await sb.run("pair")).exitCode).toBe(0);
+  expect(sb.file("pending-event.json").exists).toBe(false);
+  await sb.phone.claim();
+  const r = await wait(sb);
+  expect(r.exitCode).toBe(0);
+  expect(sb.file("config.json").json()).toHaveProperty("e2eKeyB64");
+  expect(sb.relay.requests.map((q) => q.route).filter((route) => route !== "POST /v1/cc/pair/start")).toEqual(["GET /v1/cc/pair/status", "POST /v1/cc/pair/ack"]);
+  expect(sb.relay.find("POST /v1/cc/event")).toEqual([]);
+});

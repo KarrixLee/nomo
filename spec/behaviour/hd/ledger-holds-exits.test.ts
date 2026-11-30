@@ -3,7 +3,7 @@
 // and phone-Stop exits. Written against the TypeScript engine for the Rust port to inherit.
 import { expect } from "bun:test";
 import { appendFileSync, rmSync } from "node:fs";
-import { crypto, spec, TEST_PAIRING, type Proc, type Sandbox } from "../../harness";
+import { crypto, spec, TEST_PAIRING, type Proc, type Responder, type Sandbox } from "../../harness";
 
 const FAST = { NOMO_HOLD_POLL_MS: "100" };
 const ALLOW_LINE = '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}\n';
@@ -65,9 +65,14 @@ spec("BS-HD-85", "an unrecognised verb over LAN retires the LAN leg after one de
   }
 });
 
-spec("BS-HD-86", "a local answer whose withdraw fails (no connection, or a resolve hung past its 3 s cap) still exits local-answer and settles the row working", { timeoutMs: 45_000 }, async (sb) => {
+spec("BS-HD-86", "a local answer exits local-answer, then writes its withdraw line (200 when the resolve lands; error network or timeout when it fails or hangs past its 3 s cap), and settles the row working", { timeoutMs: 45_000 }, async (sb) => {
   const questions = [{ question: "Which one?", header: "Pick", multiSelect: false, options: [{ label: "A", description: "" }, { label: "B", description: "" }] }];
-  for (const [failure, reply] of [["network", { drop: true }], ["timeout", { hang: true }]] as const) {
+  const variants: [string, Responder, Record<string, unknown>][] = [
+    ["200", () => undefined, { resolveSent: true, status: 200 }],
+    ["network", { drop: true }, { resolveSent: false, error: "network" }],
+    ["timeout", { hang: true }, { resolveSent: false, error: "timeout" }],
+  ];
+  for (const [failure, reply, outcome] of variants) {
     sb.relay.on("POST /v1/cc/decision/resolve", reply);
     attentionRecord(sb);
     const toolUse = { type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: `toolu_${failure}`, name: "AskUserQuestion", input: { questions } }] } };
@@ -88,7 +93,7 @@ spec("BS-HD-86", "a local answer whose withdraw fails (no connection, or a resol
     const withdraw = mine.findIndex((t) => t.event === "withdraw");
     expect(mine[exit]).toEqual({ ts: expect.any(Number), pid: hold.pid, event: "exit", reason: "local-answer" });
     expect(withdraw).toBeGreaterThan(exit);
-    expect(mine[withdraw]).toEqual({ ts: expect.any(Number), pid: hold.pid, event: "withdraw", reason: "local-answer", resolveSent: false, error: failure });
+    expect(mine[withdraw]).toEqual({ ts: expect.any(Number), pid: hold.pid, event: "withdraw", reason: "local-answer", ...outcome });
     expect(mine.some((t) => t.reason === "exception")).toBe(false);
     expect(sb.file("sessions/s1.json").json()).toMatchObject({ op: "update", prio: 0, lastEvent: "working" });
   }
@@ -185,5 +190,33 @@ spec("BS-HD-89", "a phone Stop mid-hold writes exit stopped first, then a withdr
     expect(t.exit).toMatchObject({ event: "exit", reason: "stopped", seq: expect.any(Number) });
     if (outcome === undefined) expect({ what, withdraw: t.withdraw }).toEqual({ what, withdraw: undefined });
     else expect({ what, withdraw: t.withdraw }).toEqual({ what, withdraw: { ts: expect.any(Number), pid: hold.pid, event: "withdraw", reason: "stopped", seq: t.exit.seq, ...outcome } });
+  }
+});
+
+spec("BS-HD-103", "a LAN answer that reaches a hold after a signal is never printed: the hold exits abandoned, withdraws its card, and traces no answer", { timeoutMs: 30_000 }, async (sb) => {
+  let hold: Proc | undefined;
+  sb.relay.on("POST /v1/cc/decision/resolve", { delayMs: 500, json: { ok: true } }); // the hook is still alive when the answer lands
+  const lan = await lanListener(sb, async (req) => {
+    // The answer-poll is in flight: the signal lands (and is traced) first, then the phone's answer comes back.
+    hold!.kill("SIGTERM");
+    await sb.waitFor(() => linesOf(sb, hold!.pid).some((t) => t.event === "signal") || null, { what: "the hook to take the signal" });
+    return { status: "answered", answerBlob: await sb.phone.answer({ requestId: req.payload.requestId, decision: "allow" }) };
+  });
+  try {
+    hold = sb.start("cc-permission", { stdin: bashInput(sb), env: FAST, timeoutMs: 20_000 });
+    const r = await hold.done;
+    const post = sb.relay.find("POST /v1/cc/decision")[0]!.json;
+
+    expect([r.exitCode, r.stdout]).toEqual([0, ""]);
+    expect(lan.polls).toHaveLength(1);
+    expect(sb.relay.find("POST /v1/cc/decision/resolve").map((q) => q.json)).toEqual([{ requestId: post.requestId }]);
+    const mine = linesOf(sb, hold.pid);
+    expect(mine.filter((t) => t.event === "answered" || t.event === "emit")).toEqual([]);
+    const t = exitAndWithdraw(sb, hold.pid);
+    expect(t.exitFirst).toBe(true);
+    expect(t.exit).toMatchObject({ event: "exit", reason: "abandoned" });
+    expect(t.withdraw).toMatchObject({ event: "withdraw", reason: "abandoned", resolveSent: true, status: 200 });
+  } finally {
+    lan.stop();
   }
 });

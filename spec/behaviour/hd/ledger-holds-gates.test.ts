@@ -153,3 +153,60 @@ spec("BS-HD-83", "a Codex card and its fallback both carry agent codex (decision
   expect([blob.status, blob.agent]).toEqual(["decisionPending", "codex"]);
   expect([fallback.status, fallback.agent]).toEqual(["needsAttention", "codex"]);
 });
+
+/** Hold `stdin`, answer its FIRST poll with `answer` (sealed for that hold), return the run + this hold's trace. */
+async function answeredOnFirstPoll(sb: Sandbox, stdin: unknown, answer: Record<string, unknown>) {
+  sb.relay.on("GET /v1/cc/decision/:id", async (g) => {
+    const requestId = g.path.split("/").pop()!;
+    return { json: { status: "answered", answerBlob: await sb.phone.answer({ requestId, decision: "answer", ...answer }) } };
+  });
+  const r = await sb.run("cc-permission", { stdin, env: FAST });
+  const post = sb.relay.find("POST /v1/cc/decision").at(-1)!.json;
+  const mine = sb.trace(undefined, "permission-trace.log").filter((t) => t.pid === r.pid);
+  return { r, post, gets: sb.relay.find(`GET /v1/cc/decision/${post.requestId}`).length, mine };
+}
+
+/** A question answer the hook cannot map: nothing printed, one GET, released and traced why, row back to attention. */
+async function expectReleased(sb: Sandbox, what: string, run: Awaited<ReturnType<typeof answeredOnFirstPoll>>) {
+  const { r, post, gets, mine } = run;
+  expect({ what, exit: r.exitCode, stdout: r.stdout, gets }).toEqual({ what, exit: 0, stdout: "", gets: 1 });
+  expect({ what, release: mine.find((t) => t.event === "release") }).toEqual({ what, release: expect.objectContaining({ reason: "answer-unmappable", tool_name: "AskUserQuestion" }) });
+  expect({ what, answered: mine.find((t) => t.event === "answered") }).toEqual({ what, answered: expect.objectContaining({ match: true, outcome: "released" }) });
+  expect({ what, exits: mine.filter((t) => t.event === "exit").map((t) => t.reason) }).toEqual({ what, exits: ["answered"] });
+  expect({ what, emit: mine.some((t) => t.event === "emit") }).toEqual({ what, emit: false });
+  const record = sb.file("sessions/s1.json").json();
+  expect({ what, blob: record.blob === post.fallbackBlob, lastEvent: record.lastEvent }).toEqual({ what, blob: true, lastEvent: "needsAttention" });
+}
+
+const attention = (sb: Sandbox) => sb.record("s1", { op: "update", prio: 1, lastEvent: "needsAttention", ts: Date.now() - 10 * 60_000 });
+
+spec("BS-HD-100", "a two-question answer with an empty, whitespace-only, missing or non-string 2nd answer is released: never a partial answers map", async (sb) => {
+  const qs = [{ question: "First?", options: [{ label: "A" }, { label: "B" }] }, { question: "Second?", options: [{ label: "C" }, { label: "D" }] }];
+  const variants: [string, unknown[]][] = [["empty", ["B", ""]], ["whitespace", ["B", "   "]], ["short", ["B"]], ["non-string", ["B", null]]];
+  for (const [what, answers] of variants) {
+    attention(sb);
+    await expectReleased(sb, what, await answeredOnFirstPoll(sb, question(sb, { tool_input: { questions: qs } }), { answers }));
+  }
+
+  // Bracket: both answers present → the full map is printed.
+  attention(sb);
+  const { r } = await answeredOnFirstPoll(sb, question(sb, { tool_input: { questions: qs } }), { answers: ["B", "C"] });
+  expect(JSON.parse(r.stdout).hookSpecificOutput.decision.updatedInput).toEqual({ questions: qs, answers: { "First?": "B", "Second?": "C" } });
+});
+
+spec("BS-HD-101", "NOM-60: a question set with any kind other than \"choice\" posts no picker, and a phone answer to it is released; an all-choice set is answered", async (sb) => {
+  const text = [{ question: "Pick?", options: [{ label: "A" }] }, { question: "Name?", kind: "text", options: [{ label: "x" }] }];
+  attention(sb);
+  const held = await answeredOnFirstPoll(sb, question(sb, { tool_input: { questions: text } }), { answers: ["A", "x"] });
+  const card = await sb.phone.open(held.post.blob);
+  expect(card.permissionToolName).toBe("AskUserQuestion");
+  expect("permissionQuestions" in card).toBe(false);
+  await expectReleased(sb, "kind text", held);
+
+  // Bracket: the same set with every kind "choice" carries the picker, and the same answer is printed.
+  const choice = text.map((q) => ({ ...q, kind: "choice" }));
+  attention(sb);
+  const answered = await answeredOnFirstPoll(sb, question(sb, { tool_input: { questions: choice } }), { answers: ["A", "x"] });
+  expect((await sb.phone.open(answered.post.blob)).permissionQuestions).toEqual([{ q: "Pick?", o: ["A"] }, { q: "Name?", o: ["x"] }]);
+  expect(JSON.parse(answered.r.stdout).hookSpecificOutput.decision.updatedInput.answers).toEqual({ "Pick?": "A", "Name?": "x" });
+});

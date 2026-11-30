@@ -250,3 +250,46 @@ spec("BS-HD-77", "the trace of one answered hold runs stdin-read, start, posted,
   expect(mine.find((t) => t.event === "answered")).toMatchObject({ match: true });
   expect(mine.at(-1)).toMatchObject({ event: "exit", reason: "answered" });
 });
+
+spec("BS-HD-97", "a row stamped reconnecting by an earlier stall is cleared by an answered, superseded, expired or definitive (403 x2) exit", { timeoutMs: 40_000 }, async (sb) => {
+  const exits: [string, Parameters<Sandbox["relay"]["on"]>[1]][] = [
+    ["answered", async (g: RelayRequest) => ({ json: { status: "answered", answerBlob: await sb.phone.answer({ requestId: requestIdOf(g), decision: "allow" }) } })],
+    ["superseded", { json: { status: "superseded" } }],
+    ["expired", { json: { status: "expired" } }],
+    ["definitive", { status: 403, json: { error: "forbidden" } }],
+  ];
+  for (const [reason, reply] of exits) {
+    const stalledAt = Date.now() - 60_000;
+    sb.record("s1", {
+      op: "update", prio: 1, lastEvent: "needsAttention", ts: Date.now() - 10 * 60_000, attentionStalledAt: stalledAt,
+      blob: await sb.phone.seal({ status: "needsAttention", title: "t", reconnecting: Math.floor(stalledAt / 1000) }),
+    });
+    sb.relay.on("GET /v1/cc/decision/:id", reply);
+    const r = await sb.run("cc-permission", { stdin: bashInput(sb), env: FAST });
+
+    expect({ reason, exit: r.exitCode }).toEqual({ reason, exit: 0 });
+    expect({ reason, traced: trace(sb, "exit").at(-1)?.reason }).toEqual({ reason, traced: reason });
+    const record = sb.file("sessions/s1.json").json();
+    expect({ reason, stalled: "attentionStalledAt" in record }).toEqual({ reason, stalled: false });
+    expect({ reason, reconnecting: "reconnecting" in (await sb.phone.open(record.blob)) }).toEqual({ reason, reconnecting: false });
+  }
+});
+
+spec("BS-HD-98", "an unknown verb read three times releases with exit reason unknown-decision, after the release line, and prints nothing", async (sb) => {
+  const blobs = new Map<string, string>();
+  sb.relay.on("GET /v1/cc/decision/:id", async (g) => {
+    const id = requestIdOf(g);
+    if (!blobs.has(id)) blobs.set(id, await sb.phone.answer({ requestId: id, decision: "some_future_verb" }));
+    return { json: { status: "answered", answerBlob: blobs.get(id)! } };
+  });
+  const r = await sb.run("cc-permission", { stdin: bashInput(sb), env: FAST });
+
+  expect([r.exitCode, r.stdout]).toEqual([0, ""]);
+  const mine = trace(sb).filter((t) => t.pid === r.pid);
+  const release = mine.findIndex((t) => t.event === "release");
+  const exit = mine.findIndex((t) => t.event === "exit");
+  expect(mine[release]).toMatchObject({ reason: "unknown-decision-terminal", reads: 3 });
+  expect(mine.filter((t) => t.event === "exit")).toEqual([expect.objectContaining({ reason: "unknown-decision" })]);
+  expect(exit).toBeGreaterThan(release);
+  expect(mine.some((t) => t.event === "emit")).toBe(false);
+});

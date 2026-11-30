@@ -309,3 +309,33 @@ spec("BS-TR-82", "OpenCode presence comes from its installed stub: absent, a cal
     cont("→ full detail: run /nomo-status inside OpenCode, or nomo status (or bunx nomo-ai status)"),
   ]);
 });
+
+spec("BS-TR-94", "unpaired, the asking agent is the subject and its pair fix is the one THAT host accepts (OpenCode's /nomo-pair too); untraced agents are never mentioned", { paired: false }, async (sb) => {
+  for (const [audience, name, pair] of [
+    ["claude", "Claude Code", "/nomo-cc:pair"],
+    ["codex", "Codex", "$nomo-pair"],
+    ["opencode", "OpenCode", "/nomo-pair"],
+  ] as const) {
+    const out = await status(sb, [audience]);
+    expect(out[0]).toBe(`Nomo ${PLUGIN_VERSION} · ${name}`);
+    expect(out).toContain(`${name} — you are here`);
+    expect(out).toContain(cont(`→ run ${pair}, or nomo pair (or bunx nomo-ai pair) in a terminal`));
+    expect(out).not.toContain("Also on this computer");
+    for (const other of ["Claude Code", "Codex", "OpenCode"].filter((n) => n !== name)) {
+      expect(out.filter((l) => l.includes(other))).toEqual([]);
+    }
+  }
+});
+
+spec("BS-TR-95", "Approvals PAUSED points at the asking host's own switch ($nomo-approvals on for Codex), and from a terminal names whose it is", async (sb) => {
+  const approvals = (out: string[]) => out.find((l) => l.startsWith("Approvals"));
+  expect(approvals(await status(sb, ["codex"]))).toBe("Approvals     on — permission prompts are held and sent to your phone");
+  sb.write("no-hold", "");
+  const codex = await status(sb, ["codex"]);
+  const at = codex.findIndex((l) => l.startsWith("Approvals     PAUSED"));
+  expect(at).toBeGreaterThan(0);
+  expect(codex[at + 1]).toBe(cont("→ run $nomo-approvals on"));
+  const terminal = await status(sb);
+  const t = terminal.findIndex((l) => l.startsWith("Approvals     PAUSED"));
+  expect(terminal[t + 1]).toBe(cont("→ run your agent's approvals command, e.g. /nomo-cc:approvals on"));
+});

@@ -161,3 +161,57 @@ spec("BS-AG-349", "the resume receipt says `w` before agy is spawned, so a resum
   await sb.run("antigravity-status", { args: ["PreInvocation"], stdin: payload(), env: { NOMO_OUTBOX: "0" } });
   expect(sb.file(receipt).text).toBe("r");
 });
+
+spec("BS-AG-366", "a desktop Antigravity row whose owner died is ended on the next sweep; with its owner alive it is kept", async (sb) => {
+  const transcript = (id: string) => sb.path(`~/.gemini/antigravity/brain/${id}/transcript.jsonl`);
+  sb.record("dead", { agent: "antigravity", pid: await sb.deadPid(), transcript: transcript("dead") });
+  sb.record("live", { agent: "antigravity", transcript: transcript("live") });
+  await sb.helper.sweepOnce({ env: quiet });
+
+  expect(sb.relay.events().filter((e) => e.op === "end").map((e) => e.sessionId)).toEqual(["dead"]);
+  expect(sb.file("sessions/dead.json").exists).toBe(false);
+  expect(sb.file("sessions/live.json").exists).toBe(true);
+});
+
+const iso = (ms: number) => new Date(ms).toISOString();
+/** Antigravity's conversation_summaries.db rows, written by the system sqlite3 (as the app does). */
+async function agyDb(sb: Sandbox, rows: { id: string; status: string; modifiedMs: number; inputMs: number }[]): Promise<void> {
+  const db = sb.path("~/.gemini/antigravity/conversation_summaries.db");
+  sb.write("~/.gemini/antigravity/.keep", "");
+  const sql = ["create table if not exists conversation_summaries (conversation_id text primary key, title text, status text, last_modified_time text, last_user_input_time text, not_fully_idle integer);",
+    ...rows.map((r) => `insert or replace into conversation_summaries values ('${r.id}', 'T', '${r.status}', '${iso(r.modifiedMs)}', '${iso(r.inputMs)}', 0);`)].join("\n");
+  expect((await sb.exec(["/usr/bin/sqlite3", db, sql])).exitCode).toBe(0);
+}
+
+spec("BS-AG-367", "the settle tick never settles an Antigravity row on a previous turn's IDLE, nor one under a live phone hold — until its holder dies", async (sb) => {
+  const now = Date.now();
+  const turnStartedAt = Math.floor((now - 31_000) / 1000);
+  const row = (id: string) => {
+    const transcript = sb.path(`~/.gemini/antigravity/brain/${id}/transcript.jsonl`);
+    sb.write(transcript, "");
+    sb.record(id, { agent: "antigravity", lastEvent: "working", ts: now - 30_000, turnStartedAt, title: "T", transcript });
+  };
+  row("prev");
+  row("held");
+  const holder = sb.liveProcess();
+  sb.write("sessions/held.hold", { blob: "card", at: Date.now(), pid: holder.pid });
+  await agyDb(sb, [
+    // IDLE, but the last prompt the DB knows is a minute before this turn began: the previous turn's.
+    { id: "prev", status: "CASCADE_RUN_STATUS_IDLE", modifiedMs: now - 20_000, inputMs: turnStartedAt * 1000 - 60_000 },
+    // This turn's IDLE: settleable, but a phone hold is open.
+    { id: "held", status: "CASCADE_RUN_STATUS_IDLE", modifiedMs: now - 20_000, inputMs: turnStartedAt * 1000 },
+  ]);
+
+  // One sweep at start, then none for a minute: the tick (10 s × 0.01) runs ~15 times meanwhile.
+  await sb.helper.start({ env: { ...quiet, NOMO_POLL_MS: "60000", NOMO_TIME_SCALE: "0.01" } });
+  await Bun.sleep(1500);
+  expect(sb.relay.events().filter((e) => e.sessionId === "prev" || e.sessionId === "held")).toEqual([]);
+  expect(sb.file("sessions/held.json").json()).toMatchObject({ lastEvent: "working" });
+
+  await holder.kill();
+  const done = await sb.waitFor(() => sb.relay.events().find((e) => e.sessionId === "held"), { what: "the held row settled once its holder died", timeoutMs: 5000 });
+  expect(done).toMatchObject({ op: "done" });
+  await Bun.sleep(500);
+  expect(sb.relay.events().filter((e) => e.sessionId === "prev")).toEqual([]);
+  expect(sb.file("sessions/prev.json").json()).toMatchObject({ lastEvent: "working" });
+});

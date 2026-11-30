@@ -94,3 +94,49 @@ spec("BS-HD-93", "a big Edit's card carries diff.truncated and permissionDetailO
   expect(sealed.content.split("\n").filter((l: string) => l.startsWith("+"))).toHaveLength(300);
   for (const r of sb.relay.requests) expect([r.path, JSON.stringify(r.headers), r.text].join("\n")).not.toContain(marker);
 });
+
+/** `count` questions x 4 options, every string past its cap (CC's own worst case, scaled). */
+const fatQuestions = (count: number) => Array.from({ length: count }, (_, i) => ({
+  question: `${i}${"Q".repeat(400)}`, header: "Header12chr", multiSelect: true,
+  options: Array.from({ length: 4 }, (_, j) => ({ label: `${j}${"L".repeat(200)}`, description: "d".repeat(300) })),
+}));
+
+spec("BS-HD-99", "questions too fat for the frame: the hold still posts its card with permissionQuestions omitted (never partial); one notch smaller rides with bare labels", async (sb) => {
+  sb.relay.holds = false;
+  for (const [sid, count] of [["s4", 4], ["s3", 3]] as const) {
+    sb.record(sid, { label: "api-status", title: "y".repeat(120), ts: Date.now() - 10 * 60_000 });
+    await quiet(sb, bashInput(sb, { session_id: sid, tool_name: "AskUserQuestion", tool_input: { questions: fatQuestions(count) } }));
+    const posts = decisionPostsFor(sb, sid);
+    expect({ sid, posts: posts.length }).toEqual({ sid, posts: 1 });
+    expect(posts[0]!.json.blob.length).toBeLessThanOrEqual(3072);
+    const blob = await sb.phone.open(posts[0]!.json.blob);
+    expect({ sid, tool: blob.permissionToolName, cut: blob.permissionQuestionsTruncated }).toEqual({ sid, tool: "AskUserQuestion", cut: true });
+    if (count === 4) {
+      expect("permissionQuestions" in blob).toBe(false);
+    } else {
+      expect(blob.permissionQuestions).toHaveLength(3);
+      expect(blob.permissionQuestions.every((q: Record<string, unknown>) => !("d" in q))).toBe(true);
+    }
+  }
+});
+
+spec("BS-HD-102", "a question set past the 262 144-character plaintext cap parks nothing and tees nothing: no POST /v1/cc/full, no permissionQuestionsFull on the record", async (sb) => {
+  sb.relay.holds = false;
+  const ask = (sid: string, questions: unknown[]) => bashInput(sb, { session_id: sid, tool_name: "AskUserQuestion", tool_input: { questions } });
+  const fullFor = (sid: string) => sb.relay.find("POST /v1/cc/full").filter((f) => f.json?.sessionId === sid);
+
+  // Bracket: a cut set under the cap is parked AND teed, so the absence below is the cap, not a dead path.
+  sb.record("s-cut", { ts: Date.now() - 10 * 60_000 });
+  await quiet(sb, ask("s-cut", [{ question: "Q".repeat(400), header: "Pick", options: [{ label: "A" }, { label: "B" }] }]));
+  expect(fullFor("s-cut")).toHaveLength(1);
+  expect(typeof sb.file("sessions/s-cut.json").json().permissionQuestionsFull).toBe("string");
+
+  sb.record("s-huge", { ts: Date.now() - 10 * 60_000 });
+  await quiet(sb, ask("s-huge", [{ question: "Pick", header: "Pick", options: [{ label: "A", description: "d".repeat(262_144) }, { label: "B" }] }]));
+  const post = decisionPostsFor(sb, "s-huge")[0]!.json;
+  expect((await sb.phone.open(post.blob)).permissionQuestionsTruncated).toBe(true);
+  expect(fullFor("s-huge")).toEqual([]);
+  const record = sb.file("sessions/s-huge.json").json();
+  expect("permissionQuestionsFull" in record).toBe(false);
+  expect("permissionFullRequestId" in record).toBe(false);
+});
