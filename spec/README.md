@@ -330,8 +330,8 @@ real-time race; every case must pass three runs in a row.
 
 Plain `bun test` also runs `spec/` (under `NOMO_ENGINE=ts`), because a bunfig `root` that excludes it would
 also break the documented `bun test spec/`. The upside: the TypeScript line can never drift from its spec
-unnoticed, and `plugin/dist` must stay built. The cost: the default run is slow with ~960 cases (about 12.5
-minutes sequentially, measured 2026-11-30 on a busy Mac; about 3.5 minutes through `bun tools/spec-run.ts`), mostly
+unnoticed, and `plugin/dist` must stay built. The cost: the default run is slow with ~1040 cases (about 13
+minutes sequentially, measured 2026-11-30 on a busy Mac; under 4 minutes through `bun tools/spec-run.ts`), mostly
 waiting on real processes and unscaled request timeouts, and a source edit without `bun build.ts` turns spec cases
 red. Revisit when the suite passes a few minutes (options: a `.spec.ts` suffix with its own script, or a CI-only
 spec job).
