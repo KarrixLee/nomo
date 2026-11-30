@@ -165,7 +165,7 @@ pub fn display_title_from_user_text(text: &str) -> Option<String> {
 /// `Date.parse(ts)` for the timestamps transcripts carry: the ECMAScript date-time string format
 /// (`YYYY-MM-DD`, `YYYY-MM-DDTHH:mm[:ss[.sss…]]` with `Z` or `±HH:mm`, and `±YYYYYY` years), as epoch ms.
 /// A date alone is UTC. A date-time WITHOUT an offset (local time) and the engine-specific legacy forms
-/// read as unknown (proposed plan 5.6 row: transcripts always stamp `Z`).
+/// read as unknown (plan 5.6 D26: transcripts always stamp `Z`).
 pub fn parse_iso_ms(ts: &str) -> Option<i64> {
     let b = ts.as_bytes();
     let mut p = 0usize;

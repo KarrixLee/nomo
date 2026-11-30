@@ -28,7 +28,7 @@ const ROLLOUT_META_HEAD_BYTES: usize = 64 * 1024;
 const INDEX_SCAN_BYTES: usize = 128 * 1024;
 /// The freshest `turn_context` must land inside one bounded tail read.
 const MODEL_TAIL_BYTES: usize = 64 * 1024;
-/// `config.toml` is a few KB; a giant one is not read on the hook path.
+/// `config.toml` is a few KB; a giant one is not read on the hook path (plan 5.6 D27).
 pub const CONFIG_TOML_READ_LIMIT: usize = 4 * 1024 * 1024;
 
 /// `$CODEX_HOME/sessions` as Node's `join` builds it.

@@ -598,7 +598,8 @@ fn run(
     if stands_down(env, entry_agent, &input, raw) {
         return;
     }
-    // No (or an unsafe) session id: nothing is written or sent (plan 5.6 D14).
+    // No (or an unsafe) session id: nothing is written or sent, not even the liveness stamp (plan 5.6
+    // D14, D28).
     let Some(reported) = input.session() else {
         return;
     };
