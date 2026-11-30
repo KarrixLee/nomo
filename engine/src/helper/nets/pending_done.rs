@@ -169,7 +169,7 @@ pub async fn correct(
     // THE COURIER GATE: the hook's done frame is still in the outbox or on its way, so the debt is being
     // paid right now. "pending", like the age grace: this net keeps owning the session for the sweep (so
     // the retire net stays off it) and re-checks next sweep. Untraced: not an attempt.
-    // D40: the live check too, as the greet's (a hook's done frame queued after the courier's last scan).
+    // D77: the live check too, as the greet's (a hook's done frame queued after the courier's last scan).
     if super::courier_owns_now(cx, id) {
         return Fix::Pending;
     }

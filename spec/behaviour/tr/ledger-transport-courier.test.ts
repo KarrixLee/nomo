@@ -206,7 +206,7 @@ spec("BS-TR-400", "the one-time greet beat stands down while the courier still o
   expect(postsFor(sb, "s1").map((r) => [r.status, dropped(r.reply)])).toEqual([[200, null], [200, null]]);
 });
 
-spec("BS-TR-403", "the undelivered-done net stands down while the hook's own done frame is in the outbox, even before the courier has seen it (D40)", { timeoutMs: 60_000 }, async (sb) => {
+spec("BS-TR-403", "the undelivered-done net stands down while the hook's own done frame is in the outbox, even before the courier has seen it (D77)", { timeoutMs: 60_000 }, async (sb) => {
   // NOMO_TEST_COURIER_GATES: `sweep` pauses the helper loop right before the sweep, `plan` pauses a courier
   // scan before it plans (each writes `<point>.waiting`, removed once the step has run).
   const gates = sb.path("~/gates");

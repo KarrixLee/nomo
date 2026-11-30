@@ -2976,12 +2976,12 @@ export function courierOwns(sessionId: string): boolean {
   return activeCourier?.owns(sessionId) ?? false;
 }
 
-/** Does the courier still OWN this session RIGHT NOW (D38, D40; 2.5.5 line, architect-approved, owner
+/** Does the courier still OWN this session RIGHT NOW (D38, D77; 2.5.5 line, architect-approved, owner
  *  reviews)? Either the live courier has a frame of it waiting or on its way, or another courier held its
  *  lock at the last scan (`courierOwns`), OR `outbox/` holds a frame file of it right now, plain or held
  *  (`sessionFrameFiles`): a hook may have queued one after the courier's pre-sweep scan. The ONE owner
  *  check for the helper's own sends that would race a hook's frame — the one-time greet beat (D38) and the
- *  undelivered-done net (D40): sent ahead of the hook's frame, either carries a NEWER ts and the relay
+ *  undelivered-done net (D77): sent ahead of the hook's frame, either carries a NEWER ts and the relay
  *  drops the hook's own frame as stale. */
 export async function courierOwnsNow(sessionId: string): Promise<boolean> {
   return courierOwns(sessionId) || (await sessionFrameFiles(sessionId)).length > 0;
@@ -3055,7 +3055,7 @@ export async function correctPendingDone(
     // THE COURIER GATE: the hook's done frame is still in the outbox or on its way, so the debt is being
     // paid right now. "pending", like the age grace below: this net keeps owning the session for the
     // sweep (so the retire net stays off it) and re-checks next sweep. Untraced: not an attempt.
-    // D40: the live outbox check too (courierOwnsNow), as the greet's: a hook's done frame queued after the
+    // D77: the live outbox check too (courierOwnsNow), as the greet's: a hook's done frame queued after the
     // courier's last scan must not be beaten by this net's own done.
     if (deps.courierOwns ? deps.courierOwns(sessionId) : await courierOwnsNow(sessionId)) return "pending";
     // THE AGE GRACE (see PENDING_DONE_GRACE_MS): the hook's own POST may still be in flight. "pending",

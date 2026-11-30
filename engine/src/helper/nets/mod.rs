@@ -22,12 +22,12 @@ use crate::session::SessionId;
 
 use super::post::{PostDetail, PostOutcome};
 
-/// Does the courier still OWN this session RIGHT NOW (D38, D40)? Either:
+/// Does the courier still OWN this session RIGHT NOW (D38, D77)? Either:
 /// - the courier's state as of its last scan, which runs right before every sweep ([`crate::outbox::courier::Courier::owns`]): a plain frame of the session waiting to start, a frame of it in flight, or another live courier holding its lock; or
 /// - `outbox/` holds a frame file of it right now, plain or held ([`crate::outbox::route::session_frame_files`]): a hook may have queued one after that scan, while this very sweep runs.
 ///
 /// The ONE owner check for the helper's own sends that would race a hook's frame: the one-time greet beat
-/// (D38) and the undelivered-done net (D40). Either one, sent ahead of the hook's frame, carries a NEWER
+/// (D38) and the undelivered-done net (D77). Either one, sent ahead of the hook's frame, carries a NEWER
 /// `ts`, so the relay drops the hook's own frame as stale.
 pub fn courier_owns_now(cx: &super::run::Cycle<'_>, id: &SessionId) -> bool {
     cx.courier.owns(id)
