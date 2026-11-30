@@ -81,9 +81,11 @@ fi
 for t in aarch64-apple-darwin x86_64-apple-darwin; do
   PATH="${CARGO%/*}:$PATH" "$ENGINE/build-release.sh" --locked --target "$t"
 done
+# Wherever cargo put them (CARGO_TARGET_DIR is honoured, as in tools/dev-bin.sh).
+TARGET="$(cd "$ENGINE" && "$CARGO" metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
 lipo -create -output "$WORK/nomo-darwin" \
-  "$ENGINE/target/aarch64-apple-darwin/release/nomo" \
-  "$ENGINE/target/x86_64-apple-darwin/release/nomo"
+  "$TARGET/aarch64-apple-darwin/release/nomo" \
+  "$TARGET/x86_64-apple-darwin/release/nomo"
 [ "$(lipo -archs "$WORK/nomo-darwin")" = "x86_64 arm64" ] || { echo "universal file is missing an architecture" >&2; exit 1; }
 "$REPO/tools/check-release-binary.sh" "$WORK/nomo-darwin"
 
