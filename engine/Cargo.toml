@@ -37,7 +37,7 @@ thiserror = { version = "2", default-features = false, features = ["std"] }
 aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "alloc"] }
 hkdf = { version = "=0.13.0", default-features = false }
 hmac = { version = "=0.13.0", default-features = false }
-sha2 = { version = "=0.11.2", default-features = false }
+sha2 = { version = "=0.11.3", default-features = false }
 # SHA-1 only for names, never for security (plan 3.4 lists it): the courier's session lock file is
 # `outbox-locks/<sha1(sessionId) hex, first 24>.lock`, a name a TypeScript courier must find during a
 # mixed-version hand-over (M6), the Codex app-server WebSocket accept key `base64(sha1(key + GUID))`
