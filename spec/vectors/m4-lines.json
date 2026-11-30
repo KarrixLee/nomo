@@ -846,6 +846,132 @@
         "outcome": "emitted",
         "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\"}}}"
       }
+    },
+    {
+      "name": "exit plan echo with index-like keys",
+      "input": {
+        "agent": "claude",
+        "toolName": "ExitPlanMode",
+        "toolInput": {
+          "0": {
+            "3": 3,
+            "b": 1,
+            "a": 2
+          },
+          "2": "two",
+          "10": "ten",
+          "4294967294": "top",
+          "plan": "p",
+          "01": "lead",
+          "-1": "neg",
+          "4294967295": "max"
+        },
+        "suggestions": null,
+        "answer": {
+          "requestId": "0f4c3e2a-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "decision": "allow"
+        },
+        "toolInputRaw": "{\"plan\":\"p\",\"10\":\"ten\",\"2\":\"two\",\"01\":\"lead\",\"-1\":\"neg\",\"0\":{\"b\":1,\"3\":3,\"a\":2},\"4294967295\":\"max\",\"4294967294\":\"top\"}"
+      },
+      "expected": {
+        "outcome": "emitted",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"0\":{\"3\":3,\"b\":1,\"a\":2},\"2\":\"two\",\"10\":\"ten\",\"4294967294\":\"top\",\"plan\":\"p\",\"01\":\"lead\",\"-1\":\"neg\",\"4294967295\":\"max\"}}}}"
+      }
+    },
+    {
+      "name": "question texts that are array indexes",
+      "input": {
+        "agent": "claude",
+        "toolName": "AskUserQuestion",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "7",
+              "options": [
+                {
+                  "label": "A"
+                }
+              ]
+            },
+            {
+              "question": "Why?",
+              "options": [
+                {
+                  "label": "B"
+                }
+              ]
+            },
+            {
+              "question": "3",
+              "options": [
+                {
+                  "label": "C",
+                  "preview": "pv"
+                }
+              ]
+            }
+          ],
+          "annotations": {
+            "5": "five",
+            "z": 1
+          }
+        },
+        "suggestions": null,
+        "answer": {
+          "requestId": "0f4c3e2a-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "decision": "answer",
+          "answers": [
+            "A",
+            "B",
+            "C"
+          ],
+          "notes": [
+            null,
+            "n",
+            null
+          ]
+        },
+        "toolInputRaw": "{\"questions\":[{\"question\":\"7\",\"options\":[{\"label\":\"A\"}]},{\"question\":\"Why?\",\"options\":[{\"label\":\"B\"}]},{\"question\":\"3\",\"options\":[{\"label\":\"C\",\"preview\":\"pv\"}]}],\"annotations\":{\"z\":1,\"5\":\"five\"}}"
+      },
+      "expected": {
+        "outcome": "emitted",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"questions\":[{\"question\":\"7\",\"options\":[{\"label\":\"A\"}]},{\"question\":\"Why?\",\"options\":[{\"label\":\"B\"}]},{\"question\":\"3\",\"options\":[{\"label\":\"C\",\"preview\":\"pv\"}]}],\"annotations\":{\"3\":{\"preview\":\"pv\"},\"5\":\"five\",\"z\":1,\"Why?\":{\"notes\":\"n\"}},\"answers\":{\"3\":\"C\",\"7\":\"A\",\"Why?\":\"B\"}}}}}"
+      }
+    },
+    {
+      "name": "allow_always suggestions with index-like keys",
+      "input": {
+        "agent": "claude",
+        "toolName": "Bash",
+        "toolInput": {
+          "command": "ls"
+        },
+        "suggestions": [
+          {
+            "2": "two",
+            "type": "addRules",
+            "rules": [
+              {
+                "1": "y",
+                "9": "x",
+                "toolName": "Bash",
+                "ruleContent": "ls:*"
+              }
+            ],
+            "behavior": "allow",
+            "destination": "localSettings"
+          }
+        ],
+        "answer": {
+          "requestId": "0f4c3e2a-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "decision": "allow_always"
+        },
+        "suggestionsRaw": "[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Bash\",\"ruleContent\":\"ls:*\",\"9\":\"x\",\"1\":\"y\"}],\"behavior\":\"allow\",\"2\":\"two\",\"destination\":\"localSettings\"}]"
+      },
+      "expected": {
+        "outcome": "emitted",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedPermissions\":[{\"2\":\"two\",\"type\":\"addRules\",\"rules\":[{\"1\":\"y\",\"9\":\"x\",\"toolName\":\"Bash\",\"ruleContent\":\"ls:*\"}],\"behavior\":\"allow\",\"destination\":\"session\"}]}}}"
+      }
     }
   ]
 }

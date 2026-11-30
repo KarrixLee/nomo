@@ -18,7 +18,7 @@ use serde::Serialize;
 use serde::ser::SerializeMap;
 use serde_json::Value;
 
-use crate::base::json::{JsonError, JsonObject, to_js_json};
+use crate::base::json::{JsonError, JsonObject, array_index, to_js_json};
 use crate::base::jsstr::{code_point_len, code_point_prefix, js_trim, utf16_len, utf16_prefix};
 use crate::base::paths::node::basename;
 use crate::crypto::blob::sealed_blob_chars;
@@ -92,23 +92,56 @@ impl Spread<'_> {
     }
 }
 
+/// One entry of a spread, in the order it is written.
+enum Entry<'a> {
+    Base(&'a Value),
+    Part(&'a Part<'a>),
+}
+
+impl Serialize for Entry<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Entry::Base(v) => v.serialize(s),
+            Entry::Part(p) => p.serialize(s),
+        }
+    }
+}
+
+impl Spread<'_> {
+    /// The keys new to the base, at their first mention.
+    fn new_keys(&self) -> impl Iterator<Item = &str> {
+        self.parts.iter().enumerate().filter_map(|(i, (key, _))| {
+            (!self.parts.iter().take(i).any(|(k, _)| k == key) && !self.base.contains_key(*key))
+                .then_some(*key)
+        })
+    }
+}
+
 impl Serialize for Spread<'_> {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        let mut map = s.serialize_map(None)?;
-        for (key, value) in self.base {
-            match self.last_part(key) {
-                Some(part) => map.serialize_entry(key, part)?,
-                None => map.serialize_entry(key, value)?,
+        let mut entries: Vec<(&str, Entry<'_>)> = self
+            .base
+            .iter()
+            .map(|(key, value)| {
+                let entry = self.last_part(key).map_or(Entry::Base(value), Entry::Part);
+                (key.as_str(), entry)
+            })
+            .collect();
+        let mut index_key_added = false;
+        for key in self.new_keys() {
+            if let Some(part) = self.last_part(key) {
+                index_key_added |= array_index(key).is_some();
+                entries.push((key, Entry::Part(part)));
             }
         }
-        for (i, (key, _)) in self.parts.iter().enumerate() {
-            let first = !self.parts.iter().take(i).any(|(k, _)| k == key);
-            if first
-                && !self.base.contains_key(*key)
-                && let Some(part) = self.last_part(key)
-            {
-                map.serialize_entry(key, part)?;
-            }
+        // A JavaScript object lists array-index keys first, ascending (the base already does): only an
+        // index key the spread ADDS can move.
+        if index_key_added {
+            entries.sort_by_key(|(key, _)| array_index(key).map_or((1, 0), |n| (0, n)));
+        }
+        let mut map = s.serialize_map(Some(entries.len()))?;
+        for (key, entry) in &entries {
+            map.serialize_entry(key, entry)?;
         }
         map.end()
     }

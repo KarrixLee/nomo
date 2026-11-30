@@ -377,8 +377,19 @@ mod vector_tests {
         );
         for r in rows("m4-lines.json") {
             let name = str_at(&r, "/name");
-            let tool_input = object(&r["input"]["toolInput"]);
-            let suggestions = Some(&r["input"]["suggestions"]).filter(|s| !s.is_null());
+            // A raw text (when given) is read exactly as the hold reads stdin, so JSON.parse's key order counts.
+            let tool_input = r["input"]["toolInputRaw"].as_str().map_or_else(
+                || object(&r["input"]["toolInput"]),
+                |raw| parse_object(raw).unwrap(),
+            );
+            let raw_suggestions: Option<Value> = r["input"]["suggestionsRaw"].as_str().map(|raw| {
+                let mut v: Value = serde_json::from_str(raw).unwrap();
+                crate::base::json::js_property_order(&mut v);
+                v
+            });
+            let suggestions = raw_suggestions
+                .as_ref()
+                .or_else(|| Some(&r["input"]["suggestions"]).filter(|s| !s.is_null()));
             let answer_text = r["input"]["answer"].to_string();
             let mut scratch = None;
             let answer: super::emit::PhoneAnswer<'_> =
@@ -405,6 +416,26 @@ mod vector_tests {
                 .as_str()
                 .map(|l| l.replace("\\ud83d", "\u{FFFD}"));
             assert_eq!(line, want.as_deref(), "{name}");
+        }
+    }
+
+    #[test]
+    fn json_order_vectors() {
+        for r in rows("m4-json-order.json") {
+            let name = str_at(&r, "/name");
+            let mut obj = parse_object(str_at(&r, "/input/text")).unwrap();
+            for entry in r["input"]["spread"].as_array().unwrap() {
+                crate::base::json::set_key(
+                    &mut obj,
+                    entry["key"].as_str().unwrap(),
+                    entry["value"].clone(),
+                );
+            }
+            assert_eq!(
+                crate::base::json::to_js_json(&obj).unwrap(),
+                str_at(&r, "/expected"),
+                "{name}"
+            );
         }
     }
 

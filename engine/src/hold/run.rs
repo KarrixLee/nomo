@@ -722,9 +722,14 @@ impl<'h, 'c> Hold<'h, 'c> {
         }
 
         // ---- the card ------------------------------------------------------------------------------
+        // Echoed in `updatedPermissions`: read the way `JSON.parse` reads it (JS property order).
         let suggestions: Option<Value> = fields
             .permission_suggestions
-            .and_then(|raw| serde_json::from_str(raw.get()).ok());
+            .and_then(|raw| serde_json::from_str(raw.get()).ok())
+            .map(|mut v| {
+                crate::base::json::js_property_order(&mut v);
+                v
+            });
         let grant: Option<Cow<'_, str>> = if is_answer_tool(tool_name, agent) {
             None
         } else if let Some(g) = &self.call.grant {
