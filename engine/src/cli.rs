@@ -121,14 +121,24 @@ pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
             }
             0
         }
+        // The user commands (M9): interactive, they never read stdin and set their own exit code.
+        Some(name @ ("pair" | "unpair" | "reset" | "status-cmd" | "opencode-update")) => {
+            let args: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
+            match name {
+                "pair" => crate::commands::pair::main(&args),
+                "unpair" => crate::commands::unpair::main(&args),
+                "reset" => crate::commands::reset::main(&args),
+                "status-cmd" => crate::commands::status::main(&args),
+                _ => crate::commands::opencode_update::main(&args),
+            }
+        }
         Some(name) if STDIN_ENTRIES.contains(&name) => {
             // Errors are swallowed: a hook exits 0 whatever happens (the hook contract).
             let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
             0
         }
-        // The other entries (codex-notify, cc-watchdog, the commands, opencode-bridge) never read
-        // stdin: the helper is detached and a command may sit on a terminal. Not implemented yet:
-        // exit 0. Unknown or missing entry: exit 0 in silence.
+        // The other entry (opencode-bridge) never reads stdin; not implemented yet: exit 0. Unknown or
+        // missing entry: exit 0 in silence.
         _ => 0,
     }
 }
@@ -247,7 +257,7 @@ fn hold_entry(agent: Agent, paths: StatePaths) -> i32 {
 /// bundle's `<root>/dist/<entry>.mjs` → `<root>`, and Node and Bun both report a main module by its REAL
 /// path (so did the installer that wrote the skill files); `current_exe` on macOS is the path as invoked,
 /// hence the canonicalize.
-fn plugin_root() -> String {
+pub fn plugin_root() -> String {
     std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .ok()

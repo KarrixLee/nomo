@@ -1,7 +1,9 @@
-//! The user commands (`entries/pair.ts`, `unpair.ts`, `reset.ts`, `status-cmd.ts`, `opencode-update.ts`).
+//! The user commands (`entries/pair.ts`, `unpair.ts`, `reset.ts`, `status-cmd.ts`, `opencode-update.ts`)
+//! and the one shared leaf they print with (`terminal-command.ts`).
 //!
-//! M2 brings the one shared leaf the commands print with (`terminal-command.ts`); the commands themselves
-//! arrive in M9.
+//! Unlike a hook (silent, exit 0 always), these are interactive: pure sequential stdout lines (no ANSI
+//! tricks, so they render inside a slash-command transcript), and the skills and agents match on the exact
+//! strings, so every sentence is frozen.
 
 pub mod opencode_update;
 pub mod pair;
@@ -16,6 +18,15 @@ pub mod wordlist;
 use crate::base::fsx;
 use crate::base::jsstr::js_trim;
 use crate::base::paths::StatePaths;
+
+/// One stdout line, flushed at once: a command's lines must interleave correctly with a child process that
+/// shares the terminal (`opencode-update` runs the installer with inherited stdio), as `console.log` did.
+/// A closed stdout is not an error (the reader is gone).
+pub fn print(line: &str) {
+    use std::io::Write as _;
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{line}").and_then(|()| out.flush());
+}
 
 /// A terminal command as the user should type it, from what the installer recorded in `short-command`
 /// (never by probing `PATH`): `nomo <cmd>` for "1", `bunx nomo-ai <cmd>` for "0", both otherwise. Never
