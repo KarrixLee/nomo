@@ -124,13 +124,24 @@ spec("BS-NEW-01", "nomo dispatches on the entry names: an unknown one exits 0 in
 
 spec("BS-NEW-04", "run.sh takes an entry name or the old dist path and passes args and stdin through", { engines: ["rust"], env: { NOMO_OUTBOX: "0" } }, async (sb) => {
   const runSh = join(PLUGIN, "scripts/run.sh");
+  const t0 = Math.floor(Date.now() / 1000);
   const byName = await sb.exec([runSh, "cc-status"], { stdin: prompt("a") });
   const byPath = await sb.exec([runSh, join(PLUGIN, "dist/cc-status.mjs")], { stdin: prompt("b") });
+  const t1 = Math.ceil(Date.now() / 1000);
   expect([byName.exitCode, byName.stdout]).toEqual([byPath.exitCode, byPath.stdout]);
   const shape = (id: string) => Object.keys(sb.file(`sessions/${id}.json`).json());
   expect(shape("a")).toEqual(shape("b"));
   const [ea, eb] = sb.relay.events();
-  expect({ ...(await sb.phone.open(ea.blob)), sid: "x" }).toEqual({ ...(await sb.phone.open(eb.blob)), sid: "x" });
+  const [a, b] = [await sb.phone.open(ea.blob), await sb.phone.open(eb.blob)];
+  // `at` and `turnStartedAt` are whole seconds, and the two runs can straddle a second (a loaded machine
+  // makes it likely): a range, never equality (spec rule 8). Everything else, key order included, is equal.
+  for (const [id, blob] of [["a", a], ["b", b]] as const) {
+    expect([id, blob.sid]).toEqual([id, id]);
+    for (const k of ["at", "turnStartedAt"]) expect([id, k, blob[k] >= t0 && blob[k] <= t1]).toEqual([id, k, true]);
+  }
+  const rest = ({ at: _at, turnStartedAt: _t, sid: _s, ...more }: Record<string, unknown>) => more;
+  expect(Object.keys(a)).toEqual(Object.keys(b));
+  expect(rest(a)).toEqual(rest(b));
   const wait = await sb.exec([runSh, join(PLUGIN, "dist/pair.mjs"), "wait", "--timeout", "1"]);
   expect([wait.exitCode, wait.stdout.trim()]).toEqual([0, "This machine is already paired ✓"]);
 });
