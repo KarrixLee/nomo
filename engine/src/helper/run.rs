@@ -120,6 +120,8 @@ pub struct HelperState {
     /// The phone-command buffer and its dedupe sets (`commandBuffer`, `executedCommandIds`,
     /// `seenCommandNonces`), each bounded (see `commands.rs`).
     pub commands: CommandState,
+    /// The LAN listener's command queue (bounded at [`LAN_COMMAND_QUEUE_MAX`]); `None` outside `run`.
+    pub lan_commands: Option<mpsc::Receiver<LanCommand>>,
 }
 
 impl HelperState {
@@ -133,6 +135,7 @@ impl HelperState {
             waiting_beat_at: None,
             codex_bridge_down: false,
             commands: CommandState::new(),
+            lan_commands: None,
         }
     }
 
@@ -235,10 +238,11 @@ async fn run(env: &HelperEnv) {
         },
     );
     let mut state = HelperState::new();
+    state.lan_commands = Some(lan_rx);
     let mut courier = Courier::start(CourierEnv::new(env), Rc::clone(&state.resend)).await;
     services.start_timers(service_env);
 
-    let mut lane = Lane::new(env, lan_rx);
+    let mut lane = Lane::new(env);
     let outcome = race(
         lane.run_loop(env, &mut state, &mut services, &mut courier),
         signals.next(),
@@ -275,7 +279,6 @@ struct Lane {
     tick_config: Option<Config>,
     next_settle: tokio::time::Instant,
     settle_every: Duration,
-    lan_rx: mpsc::Receiver<LanCommand>,
 }
 
 impl std::fmt::Debug for Lane {
@@ -295,7 +298,7 @@ enum Flow {
 }
 
 impl Lane {
-    fn new(env: &HelperEnv, lan_rx: mpsc::Receiver<LanCommand>) -> Self {
+    fn new(env: &HelperEnv) -> Self {
         let now = env.now();
         let settle_every = ms_duration(scaled(ANTIGRAVITY_SETTLE_TICK_MS, env.seams.time_scale));
         Self {
@@ -304,7 +307,6 @@ impl Lane {
             tick_config: None,
             next_settle: tokio::time::Instant::now() + settle_every,
             settle_every,
-            lan_rx,
         }
     }
 
@@ -338,19 +340,20 @@ impl Lane {
             courier.stop().await;
             return Flow::Stop(Exit::Plain);
         }
-        // 2.
-        let config = config::load_config(&env.paths);
+        // 2. Also what the settle tick uses between sweeps (`tickConfig = config`).
+        self.tick_config = config::load_config(&env.paths);
+        let pairing = self.tick_config.as_ref().map(|c| c.pairing_id.clone());
         // 3. The courier's safety-net read BEFORE the sweep: repairs a watch miss, retries a held end when
         // the back-off allows, deletes everything when unpaired, refreshes what `owns` answers.
         courier.ensure_watching();
         courier.scan().await;
         // 4-6. The M7 hook points. Bridge work never sits on the sweep's path (its own deadline inside).
-        services.bridge_sync(config.as_ref()).await;
+        services.bridge_sync(self.tick_config.as_ref()).await;
         state.codex_bridge_down = services.bridge_daemon_down();
         let lan_open = !tier::lan_blocked_by_free_mode(&env.paths);
-        services.lan_sync(config.as_ref().filter(|_| lan_open));
+        services.lan_sync(self.tick_config.as_ref().filter(|_| lan_open));
 
-        let result = match &config {
+        let result = match &self.tick_config {
             Some(config) => {
                 let mut cx = Cycle {
                     env,
@@ -373,8 +376,8 @@ impl Lane {
         };
         // 10. The presence answer is taken every cycle (`presenceGoneFor = null`), whatever the sweep did.
         let presence_gone = services.take_presence_gone();
-        let gone_for = match (&result, &config) {
-            (sweep::SweepResult::Revoked, Some(config)) => Some(config.pairing_id.clone()),
+        let gone_for = match (&result, pairing) {
+            (sweep::SweepResult::Revoked, Some(pairing)) => Some(pairing),
             _ => presence_gone,
         };
         let delivered = matches!(
@@ -398,10 +401,9 @@ impl Lane {
             _ => return self.pause_or_stop(env, state, services, courier).await,
         };
         // 11.
-        let Some(config) = config else {
+        if self.tick_config.is_none() {
             return self.unpaired(env, state, services, courier).await;
-        };
-        self.tick_config = Some(config);
+        }
         // 12. A live session or an undelivered frame resets the idle clock: never exit with outbox work.
         let now = env.now();
         let outbox_pending = courier.pending();
@@ -428,7 +430,6 @@ impl Lane {
         services: &mut Services,
         courier: &mut Courier,
     ) -> Flow {
-        self.tick_config = None;
         let Some(pending) = config::load_pending_config(&env.paths) else {
             // Nothing pending: no key to send with and nothing to heal. Exit NOW: lingering is how a
             // pre-rotation helper kept beating after an unpair/re-pair race.
@@ -476,10 +477,18 @@ impl Lane {
                 continue;
             }
             let wake = until.min(self.next_settle);
-            match tokio::time::timeout_at(wake, self.lan_rx.recv()).await {
+            let Some(rx) = state.lan_commands.as_mut() else {
+                tokio::time::sleep_until(wake).await;
+                continue;
+            };
+            match tokio::time::timeout_at(wake, rx.recv()).await {
                 Ok(Some(command)) => {
+                    state.commands.accept_lan(command);
+                    // More may be queued behind it: they ride the same drain.
+                    while let Ok(more) = rx.try_recv() {
+                        state.commands.accept_lan(more);
+                    }
                     if let Some(config) = &self.tick_config {
-                        state.commands.accept_lan(command);
                         let mut cx = Cycle {
                             env,
                             config,
@@ -491,11 +500,30 @@ impl Lane {
                     }
                 }
                 // The sender lives in `Services` for the whole run; a closed channel only means the LAN
-                // service was never started. Sleep out the pause instead of spinning on it.
+                // service holds no sender. Sleep out the pause instead of spinning on it.
                 Ok(None) => tokio::time::sleep_until(wake).await,
                 Err(_elapsed) => {}
             }
         }
+    }
+}
+
+/// `acceptLanCommand`'s immediate drain: take every LAN command queued so far into the buffer and drain
+/// it at once. The TypeScript sink drains concurrently with the sweep; here the sweep calls this between
+/// records and the pause calls it the moment a command arrives, so a LAN tap waits at most for the record
+/// in hand, never for a whole sweep.
+pub async fn serve_lan_commands(cx: &mut Cycle<'_>) {
+    let mut taken = false;
+    while let Some(rx) = cx.state.lan_commands.as_mut()
+        && let Ok(command) = rx.try_recv()
+    {
+        cx.state.commands.accept_lan(command);
+        taken = true;
+    }
+    // Only a LAN arrival drains here (it takes the whole buffer, as TypeScript's splice does); commands the
+    // worker piggybacked wait for the loop's own drain after the sweep.
+    if taken {
+        commands::drain(cx).await;
     }
 }
 

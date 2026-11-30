@@ -168,8 +168,7 @@ pub async fn sweep_unpaired(env: &HelperEnv, state: &mut HelperState) -> SweepRe
                 && !is_retired_marker(record)
                 && record.agent_literal() == Some("antigravity")
             {
-                nets::antigravity_settle::resume_stranded_replies(env, None, &dir, id, record)
-                    .await;
+                super::replies::resume_stranded_replies(env, None, &dir, id, record).await;
             }
             remaining += 1;
             continue;
@@ -184,6 +183,10 @@ pub async fn sweep_unpaired(env: &HelperEnv, state: &mut HelperState) -> SweepRe
 }
 
 /// The paired sweep, every net in the fixed order.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass in TypeScript's order, top to bottom, so the order can be checked against the source"
+)]
 pub async fn sweep_paired(cx: &mut Cycle<'_>) -> SweepResult {
     let dir = cx.env.paths.sessions_dir();
     let Some(names) = list_names(&dir) else {
@@ -230,16 +233,10 @@ pub async fn sweep_paired(cx: &mut Cycle<'_>) -> SweepResult {
                 continue;
             }
             if record.agent_literal() == Some("antigravity") {
-                nets::antigravity_settle::resume_stranded_replies(
-                    cx.env,
-                    Some(&mut *cx),
-                    &dir,
-                    id,
-                    record,
-                )
-                .await;
+                super::replies::resume_stranded_replies(cx.env, Some(&mut *cx), &dir, id, record)
+                    .await;
             }
-            match keep(
+            let kept = keep(
                 cx,
                 &entry.path,
                 id,
@@ -248,8 +245,10 @@ pub async fn sweep_paired(cx: &mut Cycle<'_>) -> SweepResult {
                 pairing_is_new,
                 lan_config.is_some(),
             )
-            .await
-            {
+            .await;
+            // A LAN command that arrived meanwhile is served between records, not after the whole sweep.
+            super::run::serve_lan_commands(cx).await;
+            match kept {
                 Kept::Revoked => return SweepResult::Revoked,
                 Kept::Removed { delivered: d } => delivered |= d,
                 Kept::Counted {
