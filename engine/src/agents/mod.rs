@@ -8,6 +8,8 @@ pub mod claude;
 pub mod codex;
 pub mod cursor;
 pub mod devin;
+pub mod owner;
+pub mod title;
 
 /// The integrations this engine speaks for (`AgentKind`). The wire literal is part of the contract: it is
 /// sealed as the blob's `agent`, stored as the record's `agent`, and names `last-hook-<agent>`.
@@ -76,6 +78,26 @@ pub fn clip_detail(text: &str) -> String {
         text.to_owned()
     } else {
         format!("{}…", code_point_prefix(text, USER_INPUT_DETAIL_MAX - 1))
+    }
+}
+
+/// `^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$`: the conservative id shape the Cursor, Devin and Antigravity
+/// producers accept from stdin before an id becomes a file name (no slash, no leading dot, bounded).
+/// Stricter than [`crate::session::SessionId::parse`], which every id then also passes.
+pub fn hook_safe_id(id: &str) -> Option<crate::session::SessionId> {
+    let bytes = id.as_bytes();
+    let first_ok = bytes
+        .first()
+        .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-');
+    let ok = first_ok
+        && bytes.len() <= 128
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    if ok {
+        crate::session::SessionId::parse(id)
+    } else {
+        None
     }
 }
 
