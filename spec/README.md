@@ -331,6 +331,10 @@ Two kinds of wait, never mixed up:
 - `expectJson(actual, expected)`: same values AND the same key order at every level. Use it for blobs,
   envelopes, records and frames, where order is part of the contract.
 - `expectRecentMs(ts, t0)`: an epoch-ms stamp taken during the case. Never compare clocks for equality.
+- **A latency bound measures only what the row promises.** macOS assesses a freshly written executable on its
+  first exec (0.4-0.9 s on a busy Mac, more in Low Power Mode; ~20 ms after that): exec a script the case just
+  wrote (a plugin copy, a stub) once off the clock before timing it (see `wrapperWith` in
+  `behaviour/ag/antigravity-hook-sh.test.ts`). The bar is "passes on a slow but correct machine".
 - Random ids (requestId, nonces) come from the request body; match them by pattern.
 
 ## Debugging a failing case
