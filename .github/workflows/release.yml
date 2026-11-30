@@ -82,7 +82,8 @@ jobs:
   # tools/sign-macos.sh does all of it. The only job that can read the signing secrets.
   macos:
     needs: gate
-    runs-on: macos-14
+    # macos-latest: GitHub retired macos-14 runners; the macOS 12 floor comes from engine/.cargo/config.toml.
+    runs-on: macos-latest
     environment: release
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
