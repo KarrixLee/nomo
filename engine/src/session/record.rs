@@ -317,6 +317,19 @@ impl Record {
     pub fn attention_stalled_at(&self) -> Option<f64> {
         self.number("attentionStalledAt").filter(|n| n.is_finite())
     }
+    /// The uncut question set's JSON (`permissionQuestionsFull`, NOM-239), teed for the LAN `read` op.
+    pub fn permission_questions_full(&self) -> Option<&str> {
+        self.text("permissionQuestionsFull")
+    }
+    /// The hold the teed permission copies belong to (`permissionFullRequestId`, NOM-239).
+    pub fn permission_full_request_id(&self) -> Option<&str> {
+        self.text("permissionFullRequestId")
+    }
+    /// Codex only: the precision-correlated TUI pid (`tuiPid`, finite number only), the one process whose
+    /// death says a daemon-fronted session ended.
+    pub fn tui_pid(&self) -> Option<f64> {
+        self.number("tuiPid").filter(|n| n.is_finite())
+    }
     /// `record.pid` as the raw JavaScript number (finite), for joins that compare numbers, not processes.
     pub fn pid_number(&self) -> Option<f64> {
         self.number("pid").filter(|n| n.is_finite())

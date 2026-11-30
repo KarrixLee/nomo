@@ -123,3 +123,17 @@ path = "fuzz_targets/herdr_panes.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "lan_request"
+path = "fuzz_targets/lan_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lan_ops"
+path = "fuzz_targets/lan_ops.rs"
+test = false
+doc = false
+bench = false
