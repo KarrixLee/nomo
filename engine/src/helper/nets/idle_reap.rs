@@ -346,7 +346,8 @@ async fn correct_once(
     } else {
         None
     };
-    let (outcome, _) = post::post_event(cx, done, post::POST_TIMEOUT).await;
+    // Through the shared done poster: a relay with no row for the session gets it introduced first (D78).
+    let (outcome, _) = post::post_done(cx, id, &record, done, post::POST_TIMEOUT).await;
     if outcome == PostOutcome::Revoked {
         return Fix::Revoked;
     }

@@ -84,6 +84,7 @@ spec("BS-AG-353", "a Cursor row on pid 1 whose stop never came gets one done aft
   cursorRow("c-started", { lastEvent: "sessionStart", op: "start", ts: Date.now() - 31 * MIN });
   cursorRow("c-young", { lastEvent: "working", op: "update", ts: Date.now() - 29 * MIN });
   cursorRow("c-done", { lastEvent: "done", op: "done", sentDone: true, ts: Date.now() - 31 * MIN });
+  for (const id of ["c-working", "c-started", "c-young", "c-done"]) sb.relay.sessions.set(id, { lastTs: 1, ended: false }); // rows the relay holds (D78)
   await sb.helper.sweepOnce({ env: quiet });
   await sb.helper.sweepOnce({ env: quiet });
 

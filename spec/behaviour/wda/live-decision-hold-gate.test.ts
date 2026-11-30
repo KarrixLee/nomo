@@ -16,6 +16,7 @@ spec("BS-WDA-25", "a live hold suppresses the interrupt corrective; a dead holde
   sb.record("leaked", row);
   sb.write("sessions/leaked.hold", { blob: "x", at: now, pid: await sb.deadPid() });
   sb.record("expired", row);
+  for (const id of ["held", "leaked", "expired"]) sb.relay.sessions.set(id, { lastTs: 1, ended: false }); // rows the relay holds (D78)
   sb.write("sessions/expired.hold", { blob: "x", at: now - 601_000, pid: sb.livePid() });
   const before = sb.file(held).text;
   await sb.helper.sweepOnce({ env: quiet });

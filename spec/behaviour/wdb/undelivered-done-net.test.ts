@@ -30,27 +30,42 @@ spec("BS-WDB-08", "a done debt is re-posted once with its at frozen at the Stop;
   expect(sb.relay.events().filter((e) => e.sessionId === "s2")).toHaveLength(1);
 });
 
-spec("BS-WDB-09", "a failing re-post is retried 5 times, then the debt is dropped and the cap traced", async (sb) => {
+// D79 (NOM-246): this case used to prove a CAP: 5 failed re-posts, then the debt dropped and the record pinned
+// settled. That cap lost the done for good on any outage longer than ~25 s of sweeps (the phone kept
+// "working" for 75 min, every agent). The rule now: 5 re-posts one per sweep, then one per window of the
+// shared resend back-off (the update-debt net's clock), never dropped; the bound is the back-off's rate and,
+// finally, the 24 h stale path (BS-WDB-40). Still proven here: the per-sweep fast attempts, the doubling
+// spacing after them, the debt kept, every send `x-cc-role: watchdog`, and delivery once the relay is back.
+spec("BS-WDB-09", "a failing re-post is retried every sweep 5 times, then on the shared doubling back-off, and is never dropped (D79)", { timeoutMs: 40_000 }, async (sb) => {
   sb.record("s1", debt(Date.now() - 10_000));
+  sb.relay.sessions.set("s1", { lastTs: Date.now() - 60_000, ended: false }); // the relay holds the row (D78)
   sb.relay.on("POST /v1/cc/event", { status: 503 });
   for (let n = 1; n <= 5; n++) {
     await sb.helper.sweepOnce({ env: quiet });
     expect(sb.relay.events()).toHaveLength(n);
-    if (n < 5) expect(sb.file("sessions/s1.json").json()).toMatchObject({ donePending: true, doneAttempts: n });
+    expect(sb.file("sessions/s1.json").json()).toMatchObject({ donePending: true, doneAttempts: n });
   }
-  await sb.helper.sweepOnce({ env: quiet });
-  await sb.helper.sweepOnce({ env: quiet });
-
-  expect(sb.relay.events()).toHaveLength(5);
-  const rec = sb.file("sessions/s1.json").json();
-  expect(rec).toMatchObject({ lastEvent: "done", op: "done", sentDone: true });
-  expect(Object.keys(rec)).not.toContain("donePending");
-  expect(Object.keys(rec)).not.toContain("doneAttempts");
+  // Past the fast attempts: one try per back-off window on a live helper (60 s cap = 12 polls, as in production).
+  const POLL = 200;
+  const SCALE = (12 * POLL) / 60_000;
+  await sb.helper.start({ env: { ...quiet, NOMO_POLL_MS: String(POLL), NOMO_TIME_SCALE: String(SCALE) } });
+  await sb.waitFor(() => sb.trace("pending-done").length >= 11 || null, { what: "six slow re-posts", timeoutMs: 25_000 });
   const lines = sb.trace("pending-done");
-  expect(lines.map((l) => l.status ?? l.outcome)).toEqual([503, 503, 503, 503, 503, "capped"]);
-  expect(lines.at(-1)).toMatchObject({ sessionId: "s1", outcome: "capped", delivered: false });
-});
+  expect(lines.slice(0, 5).map((l) => [l.attempts, l.status, l.backoffMs])).toEqual([0, 1, 2, 3, 4].map((n) => [n, 503, undefined]));
+  const slow = lines.slice(5, 11);
+  expect(slow.map((l) => l.backoffMs)).toEqual([1, 2, 4, 8, 12, 12].map((k) => k * POLL)); // 5, 10, 20, 40, 60, 60 s
+  for (let i = 1; i < slow.length; i++) expect(slow[i]!.ts - slow[i - 1]!.ts).toBeGreaterThanOrEqual(slow[i - 1]!.backoffMs - 50);
+  expect(lines.filter((l) => l.outcome === "capped")).toEqual([]);
+  expect(sb.file("sessions/s1.json").json()).toMatchObject({ donePending: true, lastEvent: "done", op: "done" });
+  expect(sb.relay.find("POST /v1/cc/event").every((r) => r.headers["x-cc-role"] === "watchdog")).toBe(true);
 
+  // The relay is back: the next allowed try lands and the debt settles.
+  sb.relay.on("POST /v1/cc/event", () => undefined);
+  await sb.waitFor(() => !sb.file("sessions/s1.json").json().donePending || null, { what: "the debt paid", timeoutMs: 10_000 });
+  await sb.helper.stop();
+  expect(sb.trace("pending-done").at(-1)).toMatchObject({ outcome: "delivered", delivered: true, status: 200 });
+  expect(Object.keys(sb.file("sessions/s1.json").json())).not.toContain("doneAttempts");
+});
 spec("BS-WDB-10", "the re-post gets a 5 s budget: a 3 s answer is delivered, a 6 s one times out at 5 s", { timeoutMs: 40_000 }, async (sb) => {
   sb.record("s1", debt(Date.now() - 10_000));
   sb.relay.on("POST /v1/cc/event", { delayMs: 3000 });
@@ -133,10 +148,9 @@ spec("BS-WDB-410", "an Antigravity turn whose start AND done both hit 503 reache
   expect(await sb.phone.open(done.json.blob)).toMatchObject({ status: "done", agent: "antigravity" });
   expect(posts(sb).filter((r) => dropped(r) === "stale")).toEqual([]);
   expect(sb.file(`sessions/${CONV}.json`).json()).toMatchObject({ op: "done", lastEvent: "done" });
-  // The trace says what happened: the restated done, then the re-introduction that landed.
-  const lines = sb.trace("pending-done").filter((l) => l.sessionId === CONV);
-  expect(lines.find((l) => l.dropped === "watchdog-restatement")).toMatchObject({ delivered: true, status: 200 });
-  expect(lines.at(-1)).toMatchObject({ outcome: "delivered", delivered: true, reintroduced: true, status: 200 });
+  // The trace says what happened: one re-introduction, and it landed.
+  expect(sb.trace("reintroduce")).toEqual([expect.objectContaining({ sessionId: CONV, outcome: "delivered", delivered: true, status: 200 })]);
+  expect(sb.trace("pending-done").filter((l) => l.sessionId === CONV).at(-1)).toMatchObject({ outcome: "delivered", status: 200 });
 });
 
 spec("BS-WDB-411", "a done dropped during the outage, on a session the relay already holds, is re-sent once as the latest state: no second start (D78)", { entries: ["antigravity-status", "cc-watchdog"], env: { NOMO_OUTBOX: "force" }, timeoutMs: 60_000 }, async (sb) => {
@@ -158,5 +172,31 @@ spec("BS-WDB-411", "a done dropped during the outage, on a session the relay alr
   expect(sb.relay.sessions.get(CONV)).toEqual({ lastTs: done.json.ts, ended: false });
   expect(await sb.phone.open(done.json.blob)).toMatchObject({ status: "done", agent: "antigravity" });
   expect(posts(sb).filter((r) => role(r) === "watchdog" && r.json.op === "start")).toEqual([]);
-  expect(sb.trace("pending-done").filter((l) => l.reintroduced || l.dropped)).toEqual([]);
+  expect(sb.trace("reintroduce")).toEqual([]);
+});
+
+spec("BS-WDB-412", "a 30 s relay outage right after an Antigravity Stop no longer loses the done: past the 5 fast tries the net keeps trying on the back-off, and the relay ends done (D79)", { entries: ["antigravity-status", "cc-watchdog"], env: { NOMO_OUTBOX: "force" }, timeoutMs: 60_000 }, async (sb) => {
+  // 30 s of production sweeps (6 × 5 s) is more than the fast tries cover; scaled here (poll 200 ms, the 60 s
+  // back-off cap = 12 polls).
+  const POLL = 200;
+  const down = outage(sb);
+  await sb.helper.start({ env: { ...quiet, NOMO_POLL_MS: String(POLL), NOMO_TIME_SCALE: String((12 * POLL) / 60_000) } });
+  await agy(sb, "PreInvocation");
+  await sb.waitFor(() => posts(sb).find((r) => r.json.op === "start" && r.status === 200), { what: "the hook's start, delivered" });
+  down.on = true;
+  await agy(sb, "Stop");
+  const failed = () => sb.trace("pending-done").filter((l) => l.sessionId === CONV && l.status === 503);
+  await sb.waitFor(() => failed().length >= 7 || null, { what: "5 fast and 2 slow failed re-posts", timeoutMs: 25_000 });
+  down.on = false;
+  await sb.waitFor(() => !sb.file(`sessions/${CONV}.json`).json().donePending || null, { what: "the done debt to settle", timeoutMs: 15_000 });
+
+  const tries = sb.trace("pending-done").filter((l) => l.sessionId === CONV);
+  expect(tries.filter((l) => l.outcome === "capped")).toEqual([]);
+  expect(tries.slice(0, 5).every((l) => l.backoffMs === undefined)).toBe(true);
+  expect(tries.slice(5, 7).map((l) => l.backoffMs)).toEqual([POLL, 2 * POLL]);
+  const ok = await accepted(sb);
+  expect(ok.map((r) => `${r.json.op}:${role(r)}`)).toEqual(["start:hook", "done:watchdog"]);
+  const done = ok.at(-1)!;
+  expect(sb.relay.sessions.get(CONV)).toEqual({ lastTs: done.json.ts, ended: false });
+  expect(await sb.phone.open(done.json.blob)).toMatchObject({ status: "done", agent: "antigravity" });
 });

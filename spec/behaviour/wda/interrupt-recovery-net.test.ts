@@ -19,6 +19,7 @@ const eventsFor = (sb: { relay: { events(): any[] } }, id: string) => sb.relay.e
 
 spec("BS-WDA-23", "an interrupt in the transcript tail is closed with one done, and the record is pinned done", async (sb) => {
   sb.record("s1", attentionRow(sb.claudeTranscript(interrupted)));
+  for (const id of ["s1"]) sb.relay.sessions.set(id, { lastTs: 1, ended: false }); // rows the relay holds (D78)
   const t0 = Date.now();
   await sb.helper.sweepOnce({ env: quiet });
 
@@ -71,6 +72,7 @@ spec("BS-WDA-26", "a working row's interrupt is acted on only after 20 s without
   const transcript = sb.claudeTranscript(interrupted);
   sb.record("s1", { lastEvent: "working", transcript, ts: Date.now() - 10_000 });
   sb.record("s2", { lastEvent: "working", transcript, ts: Date.now() - 25_000 });
+  for (const id of ["s1", "s2"]) sb.relay.sessions.set(id, { lastTs: 1, ended: false }); // rows the relay holds (D78)
   await sb.helper.sweepOnce({ env: quiet });
 
   expect(eventsFor(sb, "s1")).toEqual([]);
@@ -80,6 +82,7 @@ spec("BS-WDA-26", "a working row's interrupt is acted on only after 20 s without
 spec("BS-WDA-36", "a Devin tool rejected at Devin's own prompt (sessions.db chain head) closes the turn with one done", async (sb) => {
   const ts = Date.now() - 10_000;
   sb.record("dv1", { agent: "devin", lastEvent: "working", ts, title: "T" });
+  for (const id of ["dv1"]) sb.relay.sessions.set(id, { lastTs: 1, ended: false }); // rows the relay holds (D78)
   const db = sb.path("~/.local/share/devin/cli/sessions.db");
   sb.write(db, "");
   const rejected = JSON.stringify({

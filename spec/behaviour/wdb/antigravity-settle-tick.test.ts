@@ -41,3 +41,34 @@ spec("BS-WDB-33", "the settle tick closes an Antigravity turn its database repor
   await sb.waitFor(() => sb.file("sessions/ag1.json").json().lastEvent === "done", { what: "ag1 pinned done" });
   expect(sb.file("sessions/ag1.json").json()).toMatchObject({ lastEvent: "done", op: "done", sentDone: true });
 });
+
+spec("BS-WDB-413", "a start that failed, then a database-IDLE settle: the settle tick's done introduces the session and the relay ends done (D78)", async (sb) => {
+  // The state a failed start leaves: a working Antigravity row owing its start (`updatePending`), and a relay
+  // with no row for it. The relay is still down when the helper's first sweep re-sends that start.
+  const now = Date.now();
+  const turnStartedAt = Math.floor((now - 31_000) / 1000);
+  const transcript = sb.path("~/.gemini/antigravity/brain/ag2/transcript.jsonl");
+  sb.write(transcript, "");
+  const blob = await sb.phone.seal({ status: "working", title: "T", agent: "antigravity" });
+  sb.record("ag2", { agent: "antigravity", lastEvent: "working", op: "start", ts: now - 30_000, turnStartedAt, title: "T", transcript, blob, updatePending: true });
+  const turn = { modifiedMs: now - 20_000, inputMs: turnStartedAt * 1000 };
+  await agyDb(sb, "ag2", { status: "CASCADE_RUN_STATUS_RUNNING", notFullyIdle: 1, ...turn });
+  const down = { on: true };
+  sb.relay.on("POST /v1/cc/event", () => (down.on ? { status: 503 } : undefined));
+
+  // One sweep at start (its update re-send fails), then none for a minute: what follows is the tick's.
+  await sb.helper.start({ env: { NOMO_NO_SERVICES: "lan,bridge,activity,presence", NOMO_POLL_MS: "60000", NOMO_TIME_SCALE: "0.01" } });
+  await sb.waitFor(() => sb.trace("pending-update").find((l) => l.sessionId === "ag2" && l.status === 503), { what: "the start re-send, failed" });
+  down.on = false;
+  await agyDb(sb, "ag2", { status: "CASCADE_RUN_STATUS_IDLE", notFullyIdle: 0, ...turn });
+  await sb.waitFor(() => sb.file("sessions/ag2.json").json().lastEvent === "done" || null, { what: "ag2 settled done", timeoutMs: 5000 });
+
+  const mine = sb.relay.find("POST /v1/cc/event").filter((r) => r.json.sessionId === "ag2");
+  await Promise.all(mine.map((r) => sb.relay.answered(r)));
+  const ok = mine.filter((r) => r.status === 200 && !(r.reply as { dropped?: string } | undefined)?.dropped);
+  expect(ok.map((r) => `${r.json.op}:${r.headers["x-cc-role"]}`)).toEqual(["start:watchdog", "done:watchdog"]);
+  expect(ok[0]!.json.ts).toBeLessThan(ok[1]!.json.ts);
+  expect(sb.relay.sessions.get("ag2")).toEqual({ lastTs: ok[1]!.json.ts, ended: false });
+  expect(await sb.phone.open(ok[1]!.json.blob)).toMatchObject({ status: "done", agent: "antigravity" });
+  expect(sb.trace("reintroduce")).toEqual([expect.objectContaining({ sessionId: "ag2", outcome: "delivered" })]);
+});

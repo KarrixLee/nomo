@@ -4,7 +4,8 @@
 //! The hook writes the done record BEFORE its own 2 s POST and stamps `donePending` when that POST fails;
 //! this net pays the debt. SCOPE: done ONLY. An `op:"end"` DELETES the record, so a failed end has no local
 //! retry handle at all; the dead-pid reap, the 24 h stale path and the worker's own eviction are its
-//! backstops. Agent-agnostic: the debt is created identically by the Claude hook, the Codex hook and the
+//! backstops. A done debt is never given up (D79): after [`PENDING_DONE_FAST_ATTEMPTS`] it keeps retrying
+//! on the shared resend back-off, and the 24 h stale path is the final bound. Agent-agnostic: the debt is created identically by the Claude hook, the Codex hook and the
 //! codex-notify backstop, and the rebuilt done restamps the record's agent either way.
 
 use std::path::Path;
@@ -17,6 +18,7 @@ use crate::session::record::{FieldValue, Record};
 
 use super::Fix;
 use super::hold_prune::decision_hold_is_live;
+use super::pending_update::{note_long_send, resend_allowed};
 use super::snapshot::{
     is_done_state, persisted_done_attempts, read_record_at, record_moved_since, write_record_at,
 };
@@ -24,12 +26,16 @@ use crate::helper::envelope;
 use crate::helper::post::{self, PostDetail, PostOutcome};
 use crate::helper::run::Cycle;
 
-/// Bound on the re-POST (`PENDING_DONE_MAX_ATTEMPTS`), sharing the interrupt and idle-reap nets' counter
-/// (the three can never own the same record at once: this one requires a done state, the other two exclude
-/// it). 5 sweeps ≈ 25 s absorbs the transient blip that caused the miss; past that the pairing is
-/// unreachable for this event, so the debt is dropped and the record pinned settled rather than re-POSTing
-/// a doomed done every 5 s forever.
-pub const PENDING_DONE_MAX_ATTEMPTS: u32 = 5;
+/// The re-POSTs made every sweep (`PENDING_DONE_FAST_ATTEMPTS`), counted in `doneAttempts`, the counter the
+/// interrupt and idle-reap nets share (the three can never own the same record at once: this one requires
+/// a done state, the other two exclude it). 5 sweeps ≈ 25 s absorbs a transient blip.
+///
+/// D79: past them the debt is NOT dropped. Until NOM-246 the net gave up here and pinned the record settled,
+/// so a relay outage of 30 s right after a Stop left the phone showing "working" until the 75-minute retire,
+/// for every agent. Now each later attempt waits for the shared resend back-off (the update-debt net's
+/// clock: 5 s doubling to 60 s, pairing-wide, fed by every slow send), so a dead pairing costs at most one
+/// done per minute, and the 24 h stale path is the final bound.
+pub const PENDING_DONE_FAST_ATTEMPTS: u32 = 5;
 
 /// Age grace (`PENDING_DONE_GRACE_MS`): a debt younger than this may simply be the hook's own send still in
 /// flight; re-POSTing then only duplicates it (and burns an attempt).
@@ -42,7 +48,7 @@ pub fn should_pending_done_check(record: &Record) -> bool {
     record.done_pending() && !record.provisional()
 }
 
-/// `pendingDoneSettleWrite(snapshot, fresh, settled)`: what to WRITE after a delivered (or capped) done.
+/// `pendingDoneSettleWrite(snapshot, fresh, settled)`: what to WRITE after a delivered done.
 ///  - re-read unavailable → the `settled` snapshot rewrite (the guard can only ever REDUCE clobber);
 ///  - unchanged → `settled`;
 ///  - moved and no longer done (a prompt landed mid-POST) → nothing: stamping the snapshot back would flip
@@ -109,12 +115,9 @@ struct PendingDoneTrace<'a> {
     error: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ms: Option<i64>,
-    /// The worker dropped this done as a watchdog restatement (D78).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    dropped: Option<&'static str>,
-    /// This line is the D78 re-introduction (start, then the done again): the last POST of the two.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reintroduced: Option<bool>,
+    /// The back-off this slow attempt armed (D79): only past the fast attempts, never on a revoke.
+    #[serde(rename = "backoffMs", skip_serializing_if = "Option::is_none")]
+    backoff_ms: Option<f64>,
 }
 
 impl<'a> PendingDoneTrace<'a> {
@@ -130,8 +133,7 @@ impl<'a> PendingDoneTrace<'a> {
             status: None,
             error: None,
             ms: None,
-            dropped: None,
-            reintroduced: None,
+            backoff_ms: None,
         }
     }
 
@@ -149,78 +151,20 @@ impl<'a> PendingDoneTrace<'a> {
             status: detail.status,
             error: detail.error.map(post::PostError::as_str),
             ms: detail.ms,
-            dropped: detail.restated.then_some(post::RESTATEMENT_DROP),
             ..Self::new(id, outcome.as_str())
         }
     }
 }
 
-/// D78: the worker answered the done `dropped:"watchdog-restatement"`, so it has NO row for this session:
-/// the hook's start never reached it (both frames failed, and the done record wiped the start's own
-/// `updatePending` debt), or the row was dismissed or evicted before this turn. The worker drops a watchdog
-/// done for an unknown session by design (no resurrection from bookkeeping), so re-sending it again would
-/// lose the turn for good. But this debt is a REAL Stop the relay never heard, which the hook's own done
-/// would have reported. So the net introduces the session the way the hook would have, all `x-cc-role:
-/// watchdog`: an `op:"start"` with a fresh working blob (a watchdog start for an unknown id is discovery,
-/// which the worker accepts), then the done again with a `ts` strictly above the start's. That done is a
-/// working → done TRANSITION, the same frame a Claude done re-send is, so the phone's "Task finished"
-/// behaves the same. Returns the last POST's outcome (the start's, when it did not land); the caller settles
-/// or retries on it exactly as for a plain re-send.
-async fn reintroduce(
-    cx: &mut Cycle<'_>,
-    id: &SessionId,
-    record: &Record,
-    attempts: u32,
-    at: Option<f64>,
-) -> PostOutcome {
-    let agent = envelope::record_agent(record);
-    let start_ts = cx.env.now();
-    let bridge_down = cx.state.codex_bridge_down;
-    let Some(mut start) = envelope::working(
-        id,
-        record,
-        agent,
-        start_ts,
-        &cx.config.e2e_key,
-        None,
-        bridge_down,
-    ) else {
-        return PostOutcome::Failed; // the seal failed: retried next sweep, inside the cap
-    };
-    // Same key, same place: the working envelope with only its op changed.
-    start.insert("op".to_owned(), "start".into());
-    let (mut outcome, mut detail) = post::post_event(cx, start, post::SLOW_POST_TIMEOUT).await;
-    if outcome == PostOutcome::Delivered {
-        // Strictly above the start's ts: a session's ts only ever rises (and a done older than the row it
-        // closes would be dropped as stale).
-        let done_ts = UnixMillis(cx.env.now().0.max(start_ts.0 + 1));
-        let Some(done) = envelope::done(
-            id,
-            record,
-            agent,
-            done_ts,
-            &cx.config.e2e_key,
-            at,
-            None,
-            bridge_down,
-        ) else {
-            return PostOutcome::Failed;
-        };
-        (outcome, detail) = post::post_event(cx, done, post::SLOW_POST_TIMEOUT).await;
-    }
-    cx.env.trace(&PendingDoneTrace {
-        reintroduced: Some(true),
-        ..PendingDoneTrace::attempt(id, outcome, attempts, at, &detail)
-    });
-    outcome
-}
-
 /// `correctPendingDone`. The session is already DECIDED done (a real Stop produced it), so the only
 /// question is delivery:
 ///  - delivered → clear `donePending` (and `doneAttempts`) and pin the record settled done;
-///  - failed    → BOUNDED retry: bump `doneAttempts`, keep the marker, retry next sweep;
-///  - capped    → stop sending and clear the marker anyway, pinning the record settled: a cleared marker
-///    also un-blocks the retire net so the row still resolves offline.
+///  - failed    → bump `doneAttempts`, keep the marker, retry: every sweep for the first
+///    [`PENDING_DONE_FAST_ATTEMPTS`], then whenever the shared resend back-off allows (D79). Never dropped:
+///    the open debt keeps the retire net off the row, and the 24 h stale path is the final bound.
+///
+/// The done goes out through [`post::post_done`], so a relay with no row for the session gets it introduced
+/// first (D78).
 ///
 /// The re-POSTed blob's `at` is FROZEN at `record.ts` (the real event time, epoch seconds): the done
 /// happened when the Stop hook fired, possibly many sweeps ago, and stamping "now" would make the phone
@@ -263,6 +207,16 @@ pub async fn correct(
         });
         return Fix::Pending;
     }
+    // Bound against disk AND memory, so a record rewrite that never lands cannot reset the count.
+    let attempts = cx
+        .state
+        .effective_done_attempts(id, persisted_done_attempts(record));
+    // D79: past the fast attempts, one try per window of the shared back-off. "pending" (untraced: not an
+    // attempt): the net keeps owning the session, so the retire net stays off a done the relay never got.
+    let slow = attempts >= PENDING_DONE_FAST_ATTEMPTS;
+    if slow && !resend_allowed(&cx.state.resend, now) {
+        return Fix::Pending;
+    }
     // The settled record: the debt dropped and the terminal done state pinned (the hook already wrote
     // these, but a helper rewrite since could have moved them). Only ever written after the stale-snapshot
     // guard proves the record has not moved under us.
@@ -274,27 +228,6 @@ pub async fn correct(
         ("donePending", FieldValue::Absent),
         ("doneAttempts", FieldValue::Absent),
     ]);
-    // Bound against disk AND memory, so a record rewrite that never lands cannot unbound the retry.
-    let attempts = cx
-        .state
-        .effective_done_attempts(id, persisted_done_attempts(record));
-    if attempts >= PENDING_DONE_MAX_ATTEMPTS {
-        let Some(write) = pending_done_settle_write(record, read_record_at(path), settled) else {
-            // The record moved on (a live session owns it now): stop counting.
-            cx.state.clear_done_attempts(id);
-            return Fix::Pending;
-        };
-        // A settle that did not land keeps the in-memory count, so the cap holds on a read-only disk.
-        if write_record_at(path, &write).is_ok() {
-            cx.state.clear_done_attempts(id);
-        }
-        // The done NEVER reached the worker and never will: only the local record now says "done".
-        cx.env.trace(&PendingDoneTrace {
-            attempts: Some(attempts),
-            ..PendingDoneTrace::new(id, "capped")
-        });
-        return Fix::Pending;
-    }
     // A corrupt record with no numeric ts simply omits `at` (the phone then uses its own receipt time).
     let at = record.number_field("ts").map(|ts| (ts / 1000.0).floor());
     let Some(done) = envelope::done(
@@ -309,15 +242,17 @@ pub async fn correct(
     ) else {
         return Fix::Uncorrected; // the seal failed: TypeScript's catch-all
     };
-    let (outcome, detail) = post::post_event(cx, done, post::SLOW_POST_TIMEOUT).await;
-    cx.env.trace(&PendingDoneTrace::attempt(
-        id, outcome, attempts, at, &detail,
-    ));
-    let outcome = if outcome == PostOutcome::Delivered && detail.restated {
-        reintroduce(cx, id, record, attempts, at).await
+    let (outcome, detail) = post::post_done(cx, id, record, done, post::SLOW_POST_TIMEOUT).await;
+    // Only a slow attempt feeds the shared clock: the fast ones are this net's own every-sweep retries.
+    let backoff_ms = if slow {
+        note_long_send(cx, outcome, now)
     } else {
-        outcome
+        None
     };
+    cx.env.trace(&PendingDoneTrace {
+        backoff_ms,
+        ..PendingDoneTrace::attempt(id, outcome, attempts, at, &detail)
+    });
     match outcome {
         // Pairing gone → bubble up so the loop can tear down.
         PostOutcome::Revoked => Fix::Revoked,
@@ -332,9 +267,10 @@ pub async fn correct(
             Fix::Corrected
         }
         PostOutcome::Failed => {
-            let retry = pending_done_retry_write(record, read_record_at(path), attempts + 1);
-            // Memory first: the bound holds even if the counter write below fails.
-            cx.state.note_done_attempt(id, attempts + 1);
+            let next = attempts.saturating_add(1);
+            let retry = pending_done_retry_write(record, read_record_at(path), next);
+            // Memory first: the count holds even if the counter write below fails.
+            cx.state.note_done_attempt(id, next);
             if let Some(retry) = retry {
                 let _ = write_record_at(path, &retry);
             }
@@ -421,14 +357,6 @@ mod tests {
             to_js_json(&held).unwrap(),
             r#"{"event":"pending-done","sessionId":"s1","outcome":"held","delivered":false,"held":true}"#
         );
-        let capped = PendingDoneTrace {
-            attempts: Some(5),
-            ..PendingDoneTrace::new(&id, "capped")
-        };
-        assert_eq!(
-            to_js_json(&capped).unwrap(),
-            r#"{"event":"pending-done","sessionId":"s1","outcome":"capped","attempts":5,"delivered":false}"#
-        );
         let detail = PostDetail {
             status: Some(503),
             error: None,
@@ -441,40 +369,13 @@ mod tests {
             to_js_json(&line).unwrap(),
             r#"{"event":"pending-done","sessionId":"s1","outcome":"failed","attempts":2,"delivered":false,"at":1700000000,"status":503,"ms":12}"#
         );
-        let restated = PostDetail {
-            status: Some(200),
-            error: None,
-            ms: Some(3),
-            restated: true,
-        };
-        let dropped = PendingDoneTrace::attempt(
-            &id,
-            PostOutcome::Delivered,
-            0,
-            Some(1_700_000_000.0),
-            &restated,
-        );
-        assert_eq!(
-            to_js_json(&dropped).unwrap(),
-            r#"{"event":"pending-done","sessionId":"s1","outcome":"delivered","attempts":0,"delivered":true,"at":1700000000,"status":200,"ms":3,"dropped":"watchdog-restatement"}"#
-        );
-        let reintroduced = PendingDoneTrace {
-            reintroduced: Some(true),
-            ..PendingDoneTrace::attempt(
-                &id,
-                PostOutcome::Delivered,
-                0,
-                Some(1_700_000_000.0),
-                &PostDetail {
-                    status: Some(200),
-                    ms: Some(4),
-                    ..PostDetail::default()
-                },
-            )
+        let slow = PendingDoneTrace {
+            backoff_ms: Some(10_000.0),
+            ..PendingDoneTrace::attempt(&id, PostOutcome::Failed, 6, Some(1_700_000_000.0), &detail)
         };
         assert_eq!(
-            to_js_json(&reintroduced).unwrap(),
-            r#"{"event":"pending-done","sessionId":"s1","outcome":"delivered","attempts":0,"delivered":true,"at":1700000000,"status":200,"ms":4,"reintroduced":true}"#
+            to_js_json(&slow).unwrap(),
+            r#"{"event":"pending-done","sessionId":"s1","outcome":"failed","attempts":6,"delivered":false,"at":1700000000,"status":503,"ms":12,"backoffMs":10000}"#
         );
     }
 }

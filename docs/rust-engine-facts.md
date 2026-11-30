@@ -1309,7 +1309,7 @@ persisted in `lan.json`), bound only after the pidfile claim; Codex bridge conne
 | ANTIGRAVITY_SETTLE_GRACE_MS | 10_000 | :2617 |
 | ANTIGRAVITY_TURN_INPUT_SLACK_MS | 5_000 | :2650 |
 | ANTIGRAVITY_SETTLE_TICK_MS | 10_000 | :2667 |
-| PENDING_DONE_MAX_ATTEMPTS | 5 | :2938 |
+| PENDING_DONE_FAST_ATTEMPTS (was PENDING_DONE_MAX_ATTEMPTS; D79: no cap, the back-off after it) | 5 | `correctPendingDone` |
 | PENDING_DONE_GRACE_MS | 4000 | :2942 |
 | PENDING_DONE_POST_TIMEOUT_MS | 5000 | :2946 |
 | PENDING_UPDATE_POST_TIMEOUT_MS | 5000 | :3140 |

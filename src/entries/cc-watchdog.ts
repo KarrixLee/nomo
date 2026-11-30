@@ -1094,6 +1094,50 @@ export interface PostDetail {
  *  `driveCCEnvelopeCore`, "NO RESURRECTION FROM BOOKKEEPING"). */
 export const RESTATEMENT_DROP = "watchdog-restatement";
 
+/** EVERY net's watchdog `op:"done"` goes through here (the undelivered-done net, the idle reap and with it
+ *  the Antigravity settle tick, the interrupt net), so all of them share one rule (D78).
+ *
+ *  The worker drops a watchdog done for a session it has NO row for (`{dropped:"watchdog-restatement"}`:
+ *  no resurrection from bookkeeping). The row is missing when the session's start never reached it (the
+ *  start failed, and the done record wiped its `updatePending` debt; an Antigravity turn is often just a
+ *  start and a done) or when it was dismissed or evicted before this turn. Every done a net sends reports
+ *  something that really happened on this computer, so it is not left there: the session is introduced the
+ *  way the hook would have, all `x-cc-role: watchdog`. First an `op:"start"` with a fresh working blob (a
+ *  watchdog start for an unknown id is discovery, which the worker accepts), then the SAME done again with
+ *  a ts strictly above the start's. That done is a working → done transition, the frame a Claude done
+ *  re-send is, so the phone's "Task finished" behaves the same. Each net's owner checks (D38, D77) ran
+ *  before it built the done; nothing here sends unless the net already decided to.
+ *
+ *  Returns the LAST POST's outcome, its detail copied into `detail` (the start's when it did not land); the
+ *  caller settles or retries on it exactly as for a plain send. */
+export async function postWatchdogDone(
+  config: Config, sessionId: string, record: SessionRecord, envelope: object,
+  post: (body: object, detail: PostDetail) => Promise<PostOutcome>, detail: PostDetail = {},
+  deps: { trace?: (event: object) => void; now?: () => number } = {},
+): Promise<PostOutcome> {
+  const clock = deps.now ?? Date.now;
+  let outcome = await post(envelope, detail);
+  if (outcome !== "delivered" || !detail.restated) return outcome;
+  const startTs = clock();
+  // Same key, same place: the working envelope with only its op changed.
+  const start = { ...(await buildWorkingEnvelope(sessionId, record, startTs, config.e2eKey, recordAgent(record))), op: "start" };
+  let last: PostDetail = {};
+  outcome = await post(start, last);
+  if (outcome === "delivered") {
+    last = {};
+    // Strictly above the start's ts: a session's ts only ever rises (and a done older than the row it
+    // closes would be dropped as stale).
+    outcome = await post({ ...envelope, ts: Math.max(clock(), startTs + 1) }, last);
+  }
+  for (const k of Object.keys(detail) as (keyof PostDetail)[]) delete detail[k];
+  Object.assign(detail, last);
+  traceFocus(deps, {
+    event: "reintroduce", sessionId, outcome, delivered: outcome === "delivered",
+    status: last.status, error: last.error, ms: last.ms,
+  });
+  return outcome;
+}
+
 /** POST a v2 envelope to the Worker with the per-pairing auth headers. `delivered` ONLY on a 2xx:
  *  a 401/500 is a FAILURE, not success — otherwise a bad secret or a Worker error would count as
  *  delivered and the caller would delete/rewrite the session file, losing the session. A 404 is
@@ -2273,7 +2317,7 @@ function doneSettledRecord(record: SessionRecord): SessionRecord {
 export async function correctInterrupt(
   config: Config, path: string, sessionId: string, record: SessionRecord, now: number, deps: InterruptDeps = {},
 ): Promise<"corrected" | "pending" | "uncorrected" | "revoked"> {
-  const post = deps.post ?? ((body: object) => postEvent(config, body));
+  const post = deps.post ?? ((body: object, detail?: PostDetail) => postEvent(config, body, { detail }));
   const readTail = deps.readTail ?? ((p: string, bytes: number) => readSuffix(p, bytes));
   const writeRecord = deps.writeRecord
     // Owner-only (0600), same as the hook's trackSession — the record holds hostname, cwd basename, the
@@ -2329,7 +2373,11 @@ export async function correctInterrupt(
     }
     // The interrupt was just detected, so the corrective done's `at` is the OBSERVED now (epoch seconds).
     const doneNow = clock();
-    const outcome = await post(await buildDoneEnvelope(sessionId, record, doneNow, config.e2eKey, agent, Math.floor(doneNow / 1000)));
+    // Through the shared done poster: a relay with no row for the session gets it introduced first (D78).
+    const outcome = await postWatchdogDone(
+      config, sessionId, record, await buildDoneEnvelope(sessionId, record, doneNow, config.e2eKey, agent, Math.floor(doneNow / 1000)),
+      post, {}, deps,
+    );
     // One line per attempt, whatever happens — the same discipline correctPendingDone follows. Until now
     // this net was completely silent, so "which producer overwrote the decision card?" had to be inferred
     // from the record it left behind (the 2026-08-09 P0). `held` names the gate above either way.
@@ -2801,7 +2849,7 @@ const idleReapInFlight = new Set<string>();
 async function correctIdleOnce(
   config: Config, path: string, sessionId: string, record: SessionRecord, now: number, deps: IdleReapDeps,
 ): Promise<"corrected" | "pending" | "uncorrected" | "revoked"> {
-  const post = deps.post ?? ((body: object) => postEvent(config, body));
+  const post = deps.post ?? ((body: object, detail?: PostDetail) => postEvent(config, body, { detail }));
   const writeRecord = deps.writeRecord
     // Owner-only (0600), same as the hook's trackSession / the interrupt net's rewrite.
     ?? ((p: string, rec: SessionRecord) => atomicWrite(p, JSON.stringify(rec), 0o600));
@@ -2897,7 +2945,8 @@ async function correctIdleOnce(
     if (!(await unmoved())) return "uncorrected"; // a hook landed since the sweep read it → not ours to finish
     const doneNow = clock();
     const envelope = await buildDoneEnvelope(sessionId, record, doneNow, config.e2eKey, agent, Math.floor(record.ts / 1000)) as { blob: string };
-    const outcome = await post(envelope);
+    // Through the shared done poster: a relay with no row for the session gets it introduced first (D78).
+    const outcome = await postWatchdogDone(config, sessionId, record, envelope, post, {}, deps);
     if (outcome === "revoked") return "revoked"; // pairing gone → bubble up so the loop can tear down
     // A hook landed DURING the POST: write nothing over it. If the done was delivered the worker may
     // briefly show it, and the session's very next hook re-raises working — the hook's record is the truth.
@@ -2947,13 +2996,17 @@ async function correctIdleOnce(
 // backstops. Agent-agnostic: the debt is created identically by the Claude hook, the Codex hook, and
 // the codex-notify backstop, and buildDoneEnvelope restamps the record's agent either way.
 
-/** Bound on the undelivered-done re-POST — the SAME discipline as INTERRUPT_DONE_MAX_ATTEMPTS /
- *  CLAUDE_IDLE_REAP_MAX_ATTEMPTS, sharing their `doneAttempts` counter (the three nets can never own the
- *  same record at once: this one requires a done state, the other two exclude it). 5 sweeps ≈ 25 s
- *  absorbs the transient blip that caused the miss in the first place; past that the pairing is
- *  unreachable for this event, so the debt is dropped and the record pinned settled rather than
- *  re-POSTing a doomed done every 5 s forever. */
-const PENDING_DONE_MAX_ATTEMPTS = 5;
+/** The undelivered-done re-POSTs made every sweep, counted in `doneAttempts`, the counter
+ *  INTERRUPT_DONE_MAX_ATTEMPTS / CLAUDE_IDLE_REAP_MAX_ATTEMPTS share (the three nets can never own the same
+ *  record at once: this one requires a done state, the other two exclude it). 5 sweeps ≈ 25 s absorbs a
+ *  transient blip.
+ *
+ *  D79: past them the debt is NOT dropped. Until NOM-246 the net gave up here and pinned the record
+ *  settled, so a relay outage of 30 s right after a Stop left the phone showing "working" until the
+ *  75-minute retire, for every agent. Now each later attempt waits for the shared resend back-off (the
+ *  update-debt net's clock: 5 s doubling to 60 s, pairing-wide, fed by every slow send), so a dead pairing
+ *  costs at most one done per minute, and the 24 h stale path is the final bound. */
+export const PENDING_DONE_FAST_ATTEMPTS = 5;
 
 /** Age grace: the hook writes the record BEFORE its own 2 s done POST, so a debt younger than this may
  *  simply be that send still in flight — re-POSTing then only duplicates it (and burns an attempt). */
@@ -3096,39 +3149,29 @@ export async function correctPendingDone(
     const settled: SessionRecord = {
       ...record, lastEvent: "done", sentDone: true, op: "done", donePending: undefined, doneAttempts: undefined,
     };
-    // Bound against disk AND memory, so a record rewrite that never lands can't unbound the retry.
+    // Bound against disk AND memory, so a record rewrite that never lands can't reset the count.
     const attempts = effectiveDoneAttempts(record, sessionId);
-    if (attempts >= PENDING_DONE_MAX_ATTEMPTS) {
-      const write = pendingDoneSettleWrite(record, await freshRecord(), settled);
-      if (!write) {
-        clearDoneAttempts(sessionId); // the record moved on (a live session owns it now) → stop counting
-        return "pending";
-      }
-      try {
-        await writeRecord(path, write);
-        clearDoneAttempts(sessionId); // the debt is dropped ON DISK → the gate closes
-      } catch {
-        // Settle didn't land → keep the in-memory count so the cap holds (see correctInterrupt's note).
-      }
-      // The done NEVER reached the worker and never will: only the local record now says "done".
-      traceFocus(deps, { event: "pending-done", sessionId, outcome: "capped", attempts, delivered: false });
-      return "pending";
-    }
+    // D79: past the fast attempts, one try per window of the shared back-off. "pending" (untraced: not an
+    // attempt): the net keeps owning the session, so the retire net stays off a done the relay never got.
+    const slow = attempts >= PENDING_DONE_FAST_ATTEMPTS;
+    if (slow && !resendAllowed(now)) return "pending";
     // record.ts is the Stop's own write time; a corrupt record with no numeric ts simply omits `at`
     // (the phone then falls back to its own receipt time, as it does for every pre-`at` frame).
     const at = typeof record.ts === "number" && Number.isFinite(record.ts) ? Math.floor(record.ts / 1000) : undefined;
     const detail: PostDetail = {};
-    let outcome = await post(await buildDoneEnvelope(sessionId, record, clock(), config.e2eKey, agent, at), detail);
+    // Through the shared done poster: a relay with no row for the session gets it introduced first (D78).
+    const outcome = await postWatchdogDone(
+      config, sessionId, record, await buildDoneEnvelope(sessionId, record, clock(), config.e2eKey, agent, at), post, detail, deps,
+    );
+    // Only a slow attempt feeds the shared clock: the fast ones are this net's own every-sweep retries.
+    const backoffMs = slow && outcome !== "revoked" ? noteResend(outcome === "delivered", now) : undefined;
     // One line per attempt, whatever happens: the retry ladder is otherwise invisible, and "did this done
     // ever reach the worker" is exactly the question a vanished row raises. `status` / `error` / `ms`
     // say WHY — a 2.00 s "failed" used to be only a guess at a timeout.
     traceFocus(deps, {
       event: "pending-done", sessionId, outcome, attempts, delivered: outcome === "delivered", at,
-      status: detail.status, error: detail.error, ms: detail.ms, dropped: detail.restated ? RESTATEMENT_DROP : undefined,
+      status: detail.status, error: detail.error, ms: detail.ms, ...(backoffMs === undefined ? {} : { backoffMs }),
     });
-    if (outcome === "delivered" && detail.restated) {
-      outcome = await reintroduceSession(config, sessionId, record, agent, at, attempts, post, clock, deps);
-    }
     if (outcome === "revoked") return "revoked"; // pairing gone → bubble up so the loop can tear down
     if (outcome === "delivered") {
       // RE-READ before writing: the POST above took up to 5 s, and a user prompt landing in that window
@@ -3157,38 +3200,6 @@ export async function correctPendingDone(
   }
 }
 
-/** D78: the worker answered the done `dropped:"watchdog-restatement"`, so it has NO row for this session:
- *  the hook's start never reached it (both frames failed, and the done record wiped the start's own
- *  `updatePending` debt), or the row was dismissed or evicted before this turn. The worker drops a watchdog
- *  done for an unknown session by design (no resurrection from bookkeeping), so re-sending it again would
- *  lose the turn for good. But this debt is a REAL Stop the relay never heard, which the hook's own done
- *  would have reported. So the net introduces the session the way the hook would have, all `x-cc-role:
- *  watchdog`: an `op:"start"` with a fresh working blob (a watchdog start for an unknown id is discovery,
- *  which the worker accepts), then the done again with a ts strictly above the start's. That done is a
- *  working → done TRANSITION, the same frame a Claude done re-send is, so the phone's "Task finished"
- *  behaves the same. Returns the last POST's outcome (the start's, when it did not land); the caller
- *  settles or retries on it exactly as for a plain re-send. */
-async function reintroduceSession(
-  config: Config, sessionId: string, record: SessionRecord, agent: AgentKindWire, at: number | undefined, attempts: number,
-  post: (body: object, detail: PostDetail) => Promise<PostOutcome>, clock: () => number, deps: PendingDoneDeps,
-): Promise<PostOutcome> {
-  const startTs = clock();
-  // Same key, same place: the working envelope with only its op changed.
-  const start = { ...(await buildWorkingEnvelope(sessionId, record, startTs, config.e2eKey, agent)), op: "start" };
-  let detail: PostDetail = {};
-  let outcome = await post(start, detail);
-  if (outcome === "delivered") {
-    detail = {};
-    // Strictly above the start's ts: a session's ts only ever rises (and a done older than the row it
-    // closes would be dropped as stale).
-    outcome = await post(await buildDoneEnvelope(sessionId, record, Math.max(clock(), startTs + 1), config.e2eKey, agent, at), detail);
-  }
-  traceFocus(deps, {
-    event: "pending-done", sessionId, outcome, attempts, delivered: outcome === "delivered", at,
-    status: detail.status, error: detail.error, ms: detail.ms, reintroduced: true,
-  });
-  return outcome;
-}
 
 // --- Undelivered-update reconcile (a RUNNING session's hook POST never got an answer) -----------
 //

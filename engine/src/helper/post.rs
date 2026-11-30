@@ -7,13 +7,17 @@
 
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
+use crate::base::clock::UnixMillis;
 use crate::base::json::{JsonObject, LenientStr, from_object_text, set_key, to_js_json};
 use crate::base::tier;
 use crate::base::version::PluginVersion;
+use crate::session::SessionId;
+use crate::session::record::Record;
 use crate::wire::relay::{self, Auth, RelayError, Role};
 
+use super::envelope;
 use super::run::Cycle;
 
 /// The default budget for every watchdog POST (`POST_TIMEOUT_MS`): the same 2 s the hooks use, because the
@@ -177,6 +181,89 @@ pub async fn post_event(
             (PostOutcome::Failed, detail)
         }
     }
+}
+
+/// The `reintroduce` line: `{event, sessionId, outcome, delivered, status?, error?, ms?}`, the last POST of
+/// the start-then-done pair.
+#[derive(Debug, Serialize)]
+struct ReintroduceTrace<'a> {
+    event: &'static str,
+    #[serde(rename = "sessionId")]
+    session_id: &'a str,
+    outcome: &'static str,
+    delivered: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ms: Option<i64>,
+}
+
+/// `postWatchdogDone`: EVERY net's watchdog `op:"done"` goes through here (the undelivered-done net, the
+/// idle reap and with it the Antigravity settle tick, the interrupt net), so all of them share one rule
+/// (D78).
+///
+/// The worker drops a watchdog done for a session it has NO row for (`{dropped:"watchdog-restatement"}`:
+/// no resurrection from bookkeeping). The row is missing when the session's start never reached it (the
+/// start failed, and the done record wiped its `updatePending` debt; an Antigravity turn is often just a
+/// start and a done) or when it was dismissed or evicted before this turn. Every done a net sends reports
+/// something that really happened on this computer, so it is not left there: the session is introduced
+/// the way the hook would have, all `x-cc-role: watchdog`. First an `op:"start"` with a fresh working blob
+/// (a watchdog start for an unknown id is discovery, which the worker accepts), then the SAME done again
+/// with a `ts` strictly above the start's. That done is a working → done transition, the frame a Claude
+/// done re-send is, so the phone's "Task finished" behaves the same. Each net's owner checks (D38, D77)
+/// ran before it built the done; nothing here sends unless the net already decided to.
+///
+/// Returns the LAST POST's outcome and detail (the start's when it did not land); the caller settles or
+/// retries on it exactly as for a plain send.
+pub async fn post_done(
+    cx: &mut Cycle<'_>,
+    id: &SessionId,
+    record: &Record,
+    done: JsonObject,
+    timeout: Duration,
+) -> (PostOutcome, PostDetail) {
+    // Ownership splits on purpose: one copy goes out now, the other is the re-send if the worker has no
+    // row. A done is a rare frame (never a hook's hot path).
+    let resend = done.clone();
+    let (outcome, detail) = post_event(cx, done, timeout).await;
+    if outcome != PostOutcome::Delivered || !detail.restated {
+        return (outcome, detail);
+    }
+    let start_ts = cx.env.now();
+    let Some(mut start) = envelope::working(
+        id,
+        record,
+        envelope::record_agent(record),
+        start_ts,
+        &cx.config.e2e_key,
+        None,
+        cx.state.codex_bridge_down,
+    ) else {
+        return (PostOutcome::Failed, PostDetail::default()); // the seal failed: the net retries
+    };
+    // Same key, same place: the working envelope with only its op changed.
+    start.insert("op".to_owned(), "start".into());
+    let (mut outcome, mut detail) = post_event(cx, start, timeout).await;
+    if outcome == PostOutcome::Delivered {
+        // Strictly above the start's ts: a session's ts only ever rises (and a done older than the row it
+        // closes would be dropped as stale).
+        let ts = UnixMillis(cx.env.now().0.max(start_ts.0 + 1));
+        let mut resend = resend;
+        resend.insert("ts".to_owned(), ts.0.into());
+        (outcome, detail) = post_event(cx, resend, timeout).await;
+    }
+    cx.env.trace(&ReintroduceTrace {
+        event: "reintroduce",
+        session_id: id.as_str(),
+        outcome: outcome.as_str(),
+        delivered: outcome == PostOutcome::Delivered,
+        status: detail.status,
+        error: detail.error.map(PostError::as_str),
+        ms: detail.ms,
+    });
+    (outcome, detail)
 }
 
 /// `lanConfigFor(config) !== null` for a paired cycle: the LAN is keyed off while ANY free-mode marker

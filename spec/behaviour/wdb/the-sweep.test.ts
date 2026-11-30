@@ -75,15 +75,30 @@ spec("BS-WDB-35", "a dead session is not ended while the courier still carries i
   expect(sb.relay.sessions.has("s1")).toBe(false); // the hard delete came last: no phantom row
 });
 
-spec("BS-WDB-40", "an open done debt holds off the retire; once the debt is capped the next sweep retires the row", async (sb) => {
+// D79 (NOM-246): this case used to prove that the 5-attempt CAP dropped the debt so the retire could run.
+// The cap is gone (a dropped done left the phone "working" for 75 min after any outage of ~25 s): an open
+// done debt now holds the retire off until the done is DELIVERED, and the bound is the 24 h stale path.
+// Still proven here: no `op:"end"` while the debt is open, the retire right after delivery, and the bound.
+spec("BS-WDB-40", "an open done debt holds off the retire past the fast tries; once delivered the next sweep retires the row; a 24 h-old debt is ended and removed (D79)", async (sb) => {
   sb.record("s1", { lastEvent: "done", op: "done", sentDone: true, donePending: true, ts: Date.now() - 2 * 60 * 60_000 });
+  sb.relay.sessions.set("s1", { lastTs: Date.now() - 3 * 60 * 60_000, ended: false }); // the relay holds the row (D78)
   sb.relay.on("POST /v1/cc/event", (req) => (req.json.op === "done" ? { status: 503 } : undefined));
   for (let i = 0; i < 7; i++) await sb.helper.sweepOnce({ env: quiet });
+  expect(postsFor(sb, "s1").map((r) => r.json.op)).toEqual(Array(7).fill("done")); // never dropped, never retired
+  expect(sb.file("sessions/s1.json").json()).toMatchObject({ donePending: true });
 
-  expect(postsFor(sb, "s1").map((r) => r.json.op)).toEqual(["done", "done", "done", "done", "done", "end"]);
+  sb.relay.on("POST /v1/cc/event", () => undefined);
+  await sb.helper.sweepOnce({ env: quiet }); // the done lands
+  await sb.helper.sweepOnce({ env: quiet }); // the retire
+  expect(postsFor(sb, "s1").map((r) => r.json.op)).toEqual([...Array(8).fill("done"), "end"]);
   expect(sb.file("sessions/s1.json").exists).toBe(false);
-});
 
+  // The final bound: a debt past 24 h is not re-posted; it gets the stale path's end and is removed.
+  sb.record("s2", { lastEvent: "done", op: "done", sentDone: true, donePending: true, doneAttempts: 40, ts: Date.now() - 24 * 60 * 60_000 - 60_000 });
+  await sb.helper.sweepOnce({ env: quiet });
+  expect(postsFor(sb, "s2").map((r) => r.json.op)).toEqual(["end"]);
+  expect(sb.file("sessions/s2.json").exists).toBe(false);
+});
 spec("BS-WDB-41", "a revoked answer stops the sweep at once: later records are not visited", async (sb) => {
   sb.record("s1", { pid: await sb.deadPid() });
   sb.record("s2", { pid: await sb.deadPid() });

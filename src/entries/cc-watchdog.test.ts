@@ -521,41 +521,57 @@ describe("correctPendingDone (re-POST a done whose delivery was never confirmed)
     expect(shouldPendingDoneCheck(writes[0])).toBe(true);
   });
 
-  test("the retry is BOUNDED — past the cap it stops POSTing and drops the debt so RETIRE can fire", async () => {
+  // D79 (NOM-246): these two tests used to prove a CAP (5 failed re-posts, then the debt dropped). The cap
+  // lost the done on any outage past ~25 s of sweeps. Now: 5 re-posts one per sweep, then one per window of
+  // the shared resend back-off, never dropped (the 24 h stale path is the final bound).
+  test("past the fast attempts the retry waits on the shared back-off and never drops the debt (D79)", async () => {
+    resetResendBackoff();
     let posts = 0;
     let last: SessionRecord = owed();
-    for (let i = 0; i < 20; i++) {
-      const v = await correctPendingDone(cfg(), "/tmp/s.json", "s", last, NOW, {
-        post: async () => { posts++; return "failed" as PostOutcome; },
-        writeRecord: async (_p, r) => { last = r; },
-      });
-      expect(v).toBe("pending");
-      if (last.donePending !== true) break; // capped → debt dropped, ending the every-5-s re-POST spin
+    const seams = {
+      post: async () => { posts++; return "failed" as PostOutcome; },
+      writeRecord: async (_p: string, r: SessionRecord) => { last = r; },
+    };
+    try {
+      // Five fast attempts, then a sixth (the clock is open), which arms the back-off.
+      for (let i = 0; i < 6; i++) expect(await correctPendingDone(cfg(), "/tmp/s.json", "s", last, NOW, seams)).toBe("pending");
+      expect(posts).toBe(6);
+      expect(last).toMatchObject({ donePending: true, doneAttempts: 6 });
+      // Inside the back-off window: no POST, still owned, still owed.
+      for (let i = 0; i < 10; i++) expect(await correctPendingDone(cfg(), "/tmp/s.json", "s", last, NOW + 1_000, seams)).toBe("pending");
+      expect(posts).toBe(6);
+      expect(resendAllowed(NOW + 1_000)).toBe(false);
+      // The window is over: one more try.
+      expect(await correctPendingDone(cfg(), "/tmp/s.json", "s", last, NOW + resendBackoffMs(1), seams)).toBe("pending");
+      expect(posts).toBe(7);
+      expect(shouldPendingDoneCheck(last)).toBe(true); // never dropped
+    } finally {
+      resetResendBackoff();
     }
-    expect(posts).toBeLessThanOrEqual(6); // bounded, NOT one failed POST per sweep forever
-    expect(last).toMatchObject({ lastEvent: "done", op: "done", sentDone: true });
-    expect(shouldPendingDoneCheck(last)).toBe(false);
-    // The capped record is the terminal state the retire net keys on, so the row still resolves offline.
-    expect(isRetireEligible({ ...last, ts: NOW - 7_200_000 }, NOW)).toBe(true);
   });
 
   // "Did this done ever reach the worker?" must be answerable from the log alone — a settled record on
   // disk says nothing about delivery, and the retire net later deletes the row entirely.
-  test("every attempt leaves a delivery breadcrumb, including the silent cap", async () => {
+  test("every attempt leaves a delivery breadcrumb; a slow one names the back-off it armed", async () => {
+    resetResendBackoff();
     const traces: Record<string, unknown>[] = [];
     const trace = (e: object) => { traces.push(e as Record<string, unknown>); };
     let last: SessionRecord = owed();
-    for (let i = 0; i < 20; i++) {
-      await correctPendingDone(cfg(), "/tmp/s.json", "s", last, NOW, {
-        post: async () => "failed" as PostOutcome, writeRecord: async (_p, r) => { last = r; }, trace,
+    try {
+      for (let i = 0; i < 6; i++) {
+        await correctPendingDone(cfg(), "/tmp/s.json", "s", last, NOW, {
+          post: async () => "failed" as PostOutcome, writeRecord: async (_p, r) => { last = r; }, trace,
+        });
+      }
+      expect(traces[0]).toMatchObject({
+        event: "pending-done", sessionId: "s", outcome: "failed", delivered: false, attempts: 0,
       });
-      if (last.donePending !== true) break;
+      expect(traces[0]).not.toHaveProperty("backoffMs");
+      expect(traces.at(-1)).toMatchObject({ event: "pending-done", outcome: "failed", attempts: 5, backoffMs: resendBackoffMs(1) });
+      expect(traces.filter((t) => t.outcome === "capped")).toEqual([]);
+    } finally {
+      resetResendBackoff();
     }
-    expect(traces[0]).toMatchObject({
-      event: "pending-done", sessionId: "s", outcome: "failed", delivered: false, attempts: 0,
-    });
-    // The cap is the ONLY path that stops POSTing without ever delivering — it must not be silent.
-    expect(traces.at(-1)).toMatchObject({ event: "pending-done", outcome: "capped", delivered: false });
 
     traces.length = 0;
     await correctPendingDone(cfg(), "/tmp/s.json", "s2", owed(), NOW, {

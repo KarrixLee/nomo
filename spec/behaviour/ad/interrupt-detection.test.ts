@@ -23,6 +23,7 @@ spec("BS-AD-08", "a Claude turn whose last user row is the interrupt marker is c
   ], "quoted");
   sb.record("s1", { transcript: interrupted, title: "T", ts: silent() });
   sb.record("s2", { transcript: quoted, title: "T", ts: silent() });
+  for (const id of ["s1", "s2"]) sb.relay.sessions.set(id, { lastTs: 1, ended: false }); // rows the relay holds (D78)
   await sb.helper.sweepOnce({ env: quiet });
 
   const events = sb.relay.events();
@@ -47,6 +48,7 @@ spec("BS-AD-09", "a Codex turn whose last lifecycle event is turn_aborted is clo
   ]);
   sb.record("c1", { agent: "codex", transcript: aborted, title: "T", ts: silent() });
   sb.record("c2", { agent: "codex", transcript: resumed, title: "T", ts: silent() });
+  for (const id of ["c1", "c2"]) sb.relay.sessions.set(id, { lastTs: 1, ended: false }); // rows the relay holds (D78)
   await sb.helper.sweepOnce({ env: quiet });
 
   const events = sb.relay.events();

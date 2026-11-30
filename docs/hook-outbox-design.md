@@ -100,7 +100,7 @@ Also blocking, rarer:
 - `correctPendingDone` (`cc-watchdog.ts:2969`) re-sends a `done` that has `donePending`.
   - Waits 4 s after the session file was written, in case the hook's own upload is still running (`PENDING_DONE_GRACE_MS`, `:2921`).
   - Gives each try 5 s (`PENDING_DONE_POST_TIMEOUT_MS`, `:2925`).
-  - Gives up after 5 tries (`PENDING_DONE_MAX_ATTEMPTS`, `:2917`).
+  - Tries every sweep 5 times, then on the shared back-off below, never giving up (`PENDING_DONE_FAST_ATTEMPTS`; D79, rust-engine-plan 5.6). Until NOM-246 it gave up after 5 tries.
 - `correctPendingUpdate` (`cc-watchdog.ts:3145`) re-sends the session file's current state when it has `updatePending`.
   - Uses `ts = now` on purpose (comment at `:3076-3085`).
   - Shares one back-off clock for slow sends: 5 s, doubling to 60 s (`resendBackoffMs`, `:3101-3130`).
@@ -349,7 +349,7 @@ Failures and the existing nets (the ticket: "don't add a second retry system"):
 
 - The courier tries each file **once**. Then it deletes the file.
 - A failed `start` or `update` (prio 0 or 1) becomes `updatePending`, exactly as a failed hook does today. `correctPendingUpdate` then re-sends on the next sweep.
-- A failed `done` keeps its `donePending`. `correctPendingDone` re-sends it. When the start failed too, the server has no row for the session and drops that watchdog `done` as a restatement; the net then sends a watchdog `start` first and the `done` again (D78, rust-engine-plan 5.6).
+- A failed `done` keeps its `donePending`. `correctPendingDone` re-sends it. When the start failed too, the server has no row for the session and drops that watchdog `done` as a restatement; the shared done poster then sends a watchdog `start` first and the `done` again (D78, rust-engine-plan 5.6), for every net's done.
 - A failed `end` has no net today: the session file is already gone. See open question 5.
 - A file the courier deletes unsent (merged, too old, wrong pairing) is also handed to `markUpdatePendingAt`. That function only marks the session if the session file still holds that exact blob, so it never marks a newer state.
 

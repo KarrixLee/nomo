@@ -10,6 +10,7 @@ const ops = (sb: Sandbox) => sb.relay.events().map((e) => `${e.sessionId}:${e.op
 spec("BS-WDB-01", "a working session silent for 31 minutes is closed with one done", async (sb) => {
   const ts = Date.now() - 31 * MIN;
   sb.record("s1", { lastEvent: "working", op: "update", ts, title: "T" });
+  for (const id of ["s1"]) sb.relay.sessions.set(id, { lastTs: 1, ended: false }); // rows the relay holds (D78)
   await sb.helper.sweepOnce({ env: quiet });
 
   const posts = sb.relay.events();
@@ -30,6 +31,7 @@ spec("BS-WDB-02", "a session still awaiting its first prompt is closed on the 20
   const POLL = 200;
   const ts = Date.now() - 17_000;
   sb.record("s1", { lastEvent: "sessionStart", op: "start", awaitingPrompt: true, ts });
+  for (const id of ["s1", "s2"]) sb.relay.sessions.set(id, { lastTs: 1, ended: false }); // rows the relay holds (D78)
   await sb.helper.start({ env: { ...quiet, NOMO_POLL_MS: String(POLL) } });
   const done = await sb.waitFor(() => sb.relay.find("POST /v1/cc/event").find((r) => r.json.sessionId === "s1"), { what: "the done for s1", timeoutMs: 10_000 });
 
@@ -55,6 +57,7 @@ spec("BS-WDB-03", "a transcript written within the window vetoes the reap; a sta
   const transcript = sb.claudeTranscript([{ type: "assistant" }], "s1");
   sb.record("s1", { ts, transcript });
   sb.record("s2", { ts, transcript: sb.path("~/.claude/projects/proj/missing.jsonl") });
+  for (const id of ["s1", "s2"]) sb.relay.sessions.set(id, { lastTs: 1, ended: false }); // rows the relay holds (D78)
   await sb.helper.sweepOnce({ env: quiet });
   await sb.helper.sweepOnce({ env: quiet });
   expect(ops(sb)).toEqual(["s2:done"]); // s1's transcript is fresh; s2's is missing → reaped
@@ -122,6 +125,7 @@ spec("BS-WDB-06", "a failing done is retried on 5 sweeps, then pinned done local
 spec("BS-WDB-07", "an open approval card defers the reap and the done-debt net; a dead holder's card releases it", async (sb) => {
   const holder = sb.liveProcess();
   sb.record("s1", { ts: Date.now() - 31 * MIN });
+  for (const id of ["s1", "d1"]) sb.relay.sessions.set(id, { lastTs: 1, ended: false }); // rows the relay holds (D78)
   sb.write("sessions/s1.hold", { blob: "card", at: Date.now(), pid: holder.pid });
   await sb.helper.sweepOnce({ env: quiet });
   await sb.helper.sweepOnce({ env: quiet });
@@ -147,6 +151,7 @@ spec("BS-WDB-34", "an agy CLI row whose process died is kept and pinned done wit
   const transcript = sb.path("~/.gemini/antigravity-cli/brain/ag1/transcript.jsonl");
   sb.write(transcript, "");
   sb.record("ag1", { agent: "antigravity", pid: await sb.deadPid(), lastEvent: "working", title: "T", transcript });
+  for (const id of ["ag1"]) sb.relay.sessions.set(id, { lastTs: 1, ended: false }); // rows the relay holds (D78)
   await sb.helper.sweepOnce({ env: quiet });
 
   const posts = sb.relay.events();
@@ -161,6 +166,7 @@ spec("BS-WDB-43", "a row whose agent is empty or not a string is Claude: idle-re
   sb.record("none", { lastEvent: "working", op: "update", ts, title: "T" });
   sb.record("empty", { lastEvent: "working", op: "update", ts, title: "T", agent: "" });
   sb.record("null", { lastEvent: "working", op: "update", ts, title: "T", agent: null });
+  for (const id of ["none", "empty", "null"]) sb.relay.sessions.set(id, { lastTs: 1, ended: false }); // rows the relay holds (D78)
   await sb.helper.sweepOnce({ env: quiet });
 
   expect(ops(sb).sort()).toEqual(["empty:done", "none:done", "null:done"]);

@@ -136,6 +136,7 @@ spec("BS-AD-32", "Devin's sessions.db gives the model; its 77-char `...` placeho
 spec("BS-AD-33", "a tool rejected at Devin's own prompt (main-chain head, interactive) ends the turn: one done; feedback or hook blocks do not", async (sb) => {
   const now = Date.now();
   for (const id of ["brave-otter", "calm-fox", "dry-elk"]) sb.record(id, { agent: "devin", lastEvent: "working", op: "update", ts: now - 10_000, title: "T" });
+  for (const id of ["brave-otter", "calm-fox", "dry-elk"]) sb.relay.sessions.set(id, { lastTs: 1, ended: false }); // rows the relay holds (D78)
   const rejected = (content: string, interactive: boolean) => JSON.stringify({
     role: "tool", content, metadata: { extensions: { "chisel/tool_failure": { reason: { Rejected: { interactive } } } } },
   });

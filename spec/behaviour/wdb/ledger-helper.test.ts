@@ -68,6 +68,7 @@ spec("BS-WDB-46", "a Codex row is idle-reaped only with a live owned TUI and an 
   sb.record("cx1", row(idle.pid, rollout("cx1", [ev("task_started"), ev("task_complete")])));
   sb.record("cx2", row(busy.pid, rollout("cx2", [ev("task_complete"), ev("task_started")]))); // a turn is open
   sb.record("cx3", row(fresh.pid, rollout("cx3", [ev("task_started"), ev("task_complete")]), { lastEvent: "sessionStart", op: "start", awaitingPrompt: true, ts: Date.now() - 25_000 }));
+  for (const id of ["cx1", "cx2", "cx3"]) sb.relay.sessions.set(id, { lastTs: 1, ended: false }); // rows the relay holds (D78)
   await sb.helper.sweepOnce({ env: quiet });
   await sb.helper.sweepOnce({ env: quiet });
 
@@ -176,26 +177,35 @@ spec("BS-WDB-50", "a strike a hook left and one watchdog gone answer make two: o
   expect(["config.json", "gone-strikes"].filter((f) => sb.file(f).exists)).toEqual([]);
 });
 
-spec("BS-WDB-53", "with a read-only sessions dir the idle reap and the done-debt net still stop at 5 done POSTs", { timeoutMs: 40_000 }, async (sb) => {
+// D79 (NOM-246): the done-debt half of this case used to stop at 5 POSTs (the cap). The debt is now never
+// dropped: past 5 it retries on the shared resend back-off, whose state is in memory, so the bound holds on a
+// read-only disk too. Still proven: the reap stops at 5, the done debt's slow tries keep the doubling spacing
+// with nothing written, and both records stay byte-identical.
+spec("BS-WDB-53", "with a read-only sessions dir the idle reap still stops at 5 done POSTs, and the done debt retries past 5 only on the in-memory back-off (D79)", { timeoutMs: 40_000 }, async (sb) => {
+  const POLL = 50;
   const reap = sb.record("r1", { ts: Date.now() - 31 * MIN });
   const owed = sb.record("d1", debt(Date.now() - 10_000));
   const before = [reap, owed].map((p) => sb.file(p).text);
   sb.relay.on("POST /v1/cc/event", { status: 503 });
   chmodSync(sb.path("sessions"), 0o500);
   try {
-    await sb.helper.start({ env: { ...quiet, NOMO_POLL_MS: "50" } });
-    await sb.waitFor(() => sb.trace("pending-done").filter((t) => t.outcome === "capped").length >= 3, { what: "three capped sweeps for d1", timeoutMs: 20_000 });
+    // The 60 s back-off cap becomes 12 polls (600 ms).
+    await sb.helper.start({ env: { ...quiet, NOMO_POLL_MS: String(POLL), NOMO_TIME_SCALE: String((12 * POLL) / 60_000) } });
+    await sb.waitFor(() => sb.trace("pending-done").filter((t) => t.backoffMs !== undefined).length >= 6 || null, { what: "six slow tries for d1", timeoutMs: 20_000 });
     await sb.waitFor(() => postsFor(sb, "r1").length >= 5, { what: "five reap attempts" });
-    await Bun.sleep(600); // ~12 more sweeps
     await sb.helper.stop();
   } finally {
     chmodSync(sb.path("sessions"), 0o700);
   }
   expect(postsFor(sb, "r1").map((r) => r.json.op)).toEqual(["done", "done", "done", "done", "done"]);
-  expect(postsFor(sb, "d1").map((r) => r.json.op)).toEqual(["done", "done", "done", "done", "done"]);
+  const tries = sb.trace("pending-done").filter((t) => t.sessionId === "d1");
+  expect(tries.slice(0, 5).map((t) => t.attempts)).toEqual([0, 1, 2, 3, 4]); // the count held in memory
+  const slow = tries.slice(5, 11);
+  expect(slow.map((t) => t.backoffMs)).toEqual([1, 2, 4, 8, 12, 12].map((k) => k * POLL));
+  for (let i = 1; i < slow.length; i++) expect(slow[i]!.ts - slow[i - 1]!.ts).toBeGreaterThanOrEqual(slow[i - 1]!.backoffMs - 20);
+  expect(postsFor(sb, "d1").every((r) => r.json.op === "done" && r.headers["x-cc-role"] === "watchdog")).toBe(true);
   expect([reap, owed].map((p) => sb.file(p).text)).toEqual(before);
 });
-
 spec("BS-WDB-54", "an update debt under a live approval hold is not re-sent and keeps its marker until the hold ends", async (sb) => {
   // A helper that already greeted this pairing (for "g"), so nothing but the debt net could post for u1.
   sb.record("g", { ts: Date.now(), blob: await sealed(sb) });
@@ -266,6 +276,7 @@ spec("BS-WDB-57", "an Antigravity row silent 31 minutes is idle-reaped on the cl
   const fresh = transcript("ag2");
   sb.write(fresh, ""); // written just now: the turn is alive
   sb.record("ag2", { agent: "antigravity", lastEvent: "working", op: "update", ts, title: "T", transcript: fresh });
+  for (const id of ["ag1", "ag2"]) sb.relay.sessions.set(id, { lastTs: 1, ended: false }); // rows the relay holds (D78)
   await sb.helper.sweepOnce({ env: quiet });
 
   const [done, ...more] = postsFor(sb, "ag1");

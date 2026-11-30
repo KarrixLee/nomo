@@ -205,7 +205,8 @@ pub async fn correct(
     ) else {
         return Fix::Uncorrected;
     };
-    let (outcome, _) = post::post_event(cx, done, post::POST_TIMEOUT).await;
+    // Through the shared done poster: a relay with no row for the session gets it introduced first (D78).
+    let (outcome, _) = post::post_done(cx, id, record, done, post::POST_TIMEOUT).await;
     // One line per attempt, whatever happens. `held` names the gate above either way.
     cx.env.trace(&InterruptTrace::new(
         id,
