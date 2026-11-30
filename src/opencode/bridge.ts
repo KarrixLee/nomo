@@ -271,7 +271,7 @@ let shared: BridgeProcess | undefined;
 export async function connect(hello: { controls?: string[] }): Promise<{ bridge: Bridge; hello: HelloReply } | null> {
   try {
     const bridge = shared ?? new BridgeProcess({
-      pid: process.pid, ppid: process.ppid, version: typeof __NOMO_VERSION__ === "string" ? __NOMO_VERSION__ : "0.0.0",
+      pid: process.pid, ppid: process.ppid, version: PLUGIN_VERSION,
       ...(hello.controls ? { controls: hello.controls } : {}),
     });
     if (!shared) { shared = bridge; void bridge.start(); }
@@ -284,4 +284,7 @@ export async function connect(hello: { controls?: string[] }): Promise<{ bridge:
   }
 }
 
+// This bundle's version, injected by build.ts as a compile-time define (`__NOMO_VERSION__`, the same stamp as
+// every dist bundle); told to the bridge in hello.
 declare const __NOMO_VERSION__: string | undefined;
+const PLUGIN_VERSION: string = typeof __NOMO_VERSION__ === "string" ? __NOMO_VERSION__ : "0.0.0-dev";

@@ -16,12 +16,13 @@
 //                                    reconnect back-off (bridge 5 s base, 300 s cap), LAN answer TTL 120 s,
 //                                    LAN finished-session frame grace 60 s, LAN host-hint refresh 300 s,
 //                                    resend/heartbeat back-off cap 60 s, waiting-beat clock 5 s, Codex
-//                                    daemon-start cooldown 300 s; in the OpenCode plugin: watchdog trust
-//                                    window 60 s, idle-guard interval 15 s, window-watcher poll 10 s
+//                                    daemon-start cooldown 300 s; in the OpenCode bridge: watchdog trust
+//                                    window 60 s, idle-guard interval 15 s; in the plugin: window-watcher
+//                                    poll 10 s
 //   NOMO_TEST_PLATFORM=<platform>    terminal focus's platform gate reads <platform> instead of
 //                                    process.platform (default: process.platform)
 //   NOMO_RUNTIME_CANDIDATES=<a:b:…>  the fixed runtime candidates tried after PATH, colon-separated, in
-//                                    plugin/scripts/run.sh and the OpenCode plugin's resolveRuntime (default
+//                                    plugin/scripts/run.sh (default
 //                                    ~/.bun/bin/bun, /opt/homebrew/bin/bun, /usr/local/bin/bun,
 //                                    /opt/homebrew/bin/node, /usr/local/bin/node, /usr/bin/node). A path
 //                                    that does not exist means "none"
@@ -30,8 +31,12 @@
 //   NOMO_APPROVE_HOLD_DEADLINE_MS=<ms> the Antigravity / Devin approve hold's deadline (default 85_800_000);
 //   NOMO_APPROVE_ENTRY_CAP_MS=<ms>   …and the approve entry's own hard cap (default 86_100_000). Both can
 //                                    only be lowered
-//   NOMO_TEST_WATCHDOG_CHECK_LOG=<f> the OpenCode plugin appends one line to <f> per full watchdog check
+//   NOMO_TEST_WATCHDOG_CHECK_LOG=<f> the OpenCode bridge appends one line to <f> per full watchdog check
 //                                    (ensureWatchdog: pidfile + identity); default: no log
+//   NOMO_TEST_OPENCODE_BRIDGE=<bin>  the OpenCode plugin starts `<bin> opencode-bridge` instead of
+//                                    `scripts/run.sh dist/opencode-bridge.mjs` (the suite's Rust binary until
+//                                    run.sh knows entry names, or a unit test's fake bridge); read by
+//                                    src/opencode/bridge.ts, which imports nothing from here
 //   NOMO_TEST_HOSTNAME=<name>        os.hostname() for the machine-name fallback (default os.hostname())
 //   NOMO_TEST_WRITE_GATE=<file>      a hook that confirmed a helper and is about to write its outbox frame
 //                                    creates <file>, then waits while it exists (at most 10 s) — so a case

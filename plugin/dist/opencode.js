@@ -471,7 +471,7 @@ async function connect(hello) {
     const bridge = shared ?? new BridgeProcess({
       pid: process.pid,
       ppid: process.ppid,
-      version: "2.5.4",
+      version: PLUGIN_VERSION,
       ...hello.controls ? { controls: hello.controls } : {}
     });
     if (!shared) {
@@ -489,6 +489,7 @@ async function connect(hello) {
     return null;
   }
 }
+var PLUGIN_VERSION = "2.5.4";
 
 // src/opencode/remote.ts
 var ocMessageId = (mid) => `msg_nomo_${mid}`;

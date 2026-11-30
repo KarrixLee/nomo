@@ -612,8 +612,14 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
 
 - No marketplace, no hooks: OpenCode auto-discovers `{plugin,plugins}/*.{ts,js}`, so
   `opencode-install.sh` writes `~/.config/opencode/plugins/nomo.js` — a one-line stub **re-exporting**
-  `<checkout>/plugin/dist/opencode.js` (so the bundle executes beside its sibling `cc-watchdog.mjs`) —
-  and the six `commands/nomo-*.md` with the plugin path baked in. `--project` targets `./.opencode/`.
+  `<checkout>/plugin/dist/opencode.js` (so the bundle finds its own checkout's `scripts/run.sh`) — and
+  the six `commands/nomo-*.md` with the plugin path baked in. `--project` targets `./.opencode/`.
+- The plugin runs inside OpenCode's process and carries **no engine**: no pairing key, no sealing, no
+  relay requests, no writes under `~/.config/cc-status`. It starts one `opencode-bridge` child per OpenCode
+  server through `scripts/run.sh` and talks JSON lines to it over that child's stdin/stdout — a pipe, no
+  socket or port. The child does all of that work (the same engine as the hooks) and exits when its stdin
+  closes, i.e. with OpenCode; if it dies, the plugin starts it again on the next event, and a phone
+  approval that was waiting falls back to OpenCode's own prompt.
 - Deliberately **no npm-resolved plugin**: OpenCode's `Npm.add` short-circuits on an existing cache
   directory, so a package spec resolves `@latest` once and never updates. The **checkout is the
   version**, which is why the installer needs a durable `~/.nomo` clone rather than a `bunx` cache.
@@ -760,13 +766,14 @@ unless set, and no real install sets them:
 | `NOMO_NO_SERVICES=lan,bridge,activity,presence` | start the helper without the named services |
 | `NOMO_TEST_NOW_MS=<ms>` | the process clock starts at `<ms>` and then advances normally |
 | `NOMO_HOLD_POLL_MS=<ms>` | an approval hold's decision poll (default 3000); its jitter, re-ask delay and POST retry pause scale with it |
-| `NOMO_TIME_SCALE=<0..1>` | multiplies background waits (default 1): presence, activity ticks, the LAN answer echo, TTL, frame grace and hint refresh, the Antigravity settle tick, Codex reconnect back-off and daemon cooldown, the resend back-off cap, the waiting-beat clock, and the OpenCode plugin's trust window, idle guard and window watcher. The full list is in `src/core/test-seams.ts` |
+| `NOMO_TIME_SCALE=<0..1>` | multiplies background waits (default 1): presence, activity ticks, the LAN answer echo, TTL, frame grace and hint refresh, the Antigravity settle tick, Codex reconnect back-off and daemon cooldown, the resend back-off cap, the waiting-beat clock, the OpenCode bridge's helper trust window and idle guard, and the OpenCode plugin's window watcher. The full list is in `src/core/test-seams.ts` |
 | `NOMO_CODEX_REQUIREMENTS_PATH=<path>` | the Codex `requirements.toml` the approval gate reads (default `/etc/codex/requirements.toml`) |
 | `NOMO_TEST_PLATFORM=<platform>` | terminal focus treats the machine as `<platform>` |
-| `NOMO_RUNTIME_CANDIDATES=<a:b:…>` | the fixed runtime paths `run.sh` and the OpenCode plugin try after `PATH` |
+| `NOMO_RUNTIME_CANDIDATES=<a:b:…>` | the fixed runtime paths `run.sh` tries after `PATH` |
 | `NOMO_TEST_NUMBERED_PROMPT=1` | the installer uses its numbered fallback prompt instead of the arrow picker |
 | `NOMO_APPROVE_HOLD_DEADLINE_MS`, `NOMO_APPROVE_ENTRY_CAP_MS` | lower the Antigravity / Devin approval hold's deadline and entry cap |
-| `NOMO_TEST_WATCHDOG_CHECK_LOG=<file>` | the OpenCode plugin logs each full helper check to `<file>` |
+| `NOMO_TEST_WATCHDOG_CHECK_LOG=<file>` | the OpenCode bridge logs each full helper check to `<file>` |
+| `NOMO_TEST_OPENCODE_BRIDGE=<bin>` | the OpenCode plugin starts `<bin> opencode-bridge` instead of `scripts/run.sh dist/opencode-bridge.mjs` |
 | `NOMO_TEST_HOSTNAME=<name>` | the hostname used when `config.json` has no machine name |
 | `NOMO_TEST_WRITE_GATE=<file>` | a hook pauses between confirming the helper and writing its outbox frame while `<file>` exists |
 | `NOMO_TEST_UID=<uid>` | the outbox's state-dir owner check compares the state dir, `outbox/` and `outbox-locks/` against `<uid>` instead of the process's own uid |
@@ -781,8 +788,8 @@ bun build.ts
 ```
 
 Bundles every hook/command entrypoint in `src/entries/` into `plugin/dist/*.mjs`, inlining local
-imports so each is one node-runnable file. A second pass bundles `src/opencode/plugin.ts` into
-`plugin/dist/opencode.js` — **`.js`, not `.mjs`**, because OpenCode's discovery glob is
+imports so each is one node-runnable file (`opencode-bridge.mjs`, the OpenCode plugin's engine half,
+among them). A second pass bundles `src/opencode/plugin.ts` into `plugin/dist/opencode.js` — **`.js`, not `.mjs`**, because OpenCode's discovery glob is
 `{plugin,plugins}/*.{ts,js}`; it has no `hooks.json` entry and no `hook-shim.sh` row.
 
 The OpenCode commands are templates: `plugin/opencode-commands/*.md` (filename = command name) carry a

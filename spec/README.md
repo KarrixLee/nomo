@@ -182,7 +182,7 @@ socket path must stay under 104 bytes, and Codex's control socket lives under `$
 | Call | Does |
 | -- | -- |
 | `await sb.codexAppServer({ connections?, loaded? })` | a fake Codex app-server (`harness/fake-codex.ts`): its daemon on `$CODEX_HOME`'s control socket and a fake `codex` whose `app-server proxy` speaks websocket JSON-RPC. Returns `{log(), received(), send(msg), waitFor(what, pred), stop()}`; `send({$endStdout: true})` is "the daemon went away" |
-| `await sb.opencode(scenario, { env, argv })` | the built OpenCode plugin played by a fake OpenCode server (`harness/opencode-driver.mjs`, whose header documents scenarios): `{r, calls, directory}` |
+| `await sb.opencode(scenario, { env, argv })` | the built OpenCode plugin played by a fake OpenCode server (`harness/opencode-driver.mjs`, whose header documents scenarios), against the engine's real `opencode-bridge` (the entry scan adds it to every case that calls `.opencode(`): `{r, calls, directory}` |
 
 ### Processes and isolation
 
@@ -219,10 +219,11 @@ one place they are defined, also listed in the main README):
 | `NOMO_TIME_SCALE=0.01` | presence, activity ticks, LAN answer echo / TTL / frame grace / hint refresh, Antigravity settle tick, Codex reconnect back-off and daemon cooldown, resend back-off cap, waiting-beat clock, the OpenCode plugin's trust window / idle guard / window watcher |
 | `NOMO_CODEX_REQUIREMENTS_PATH` | the prompt-user gate's `requirements.toml` |
 | `NOMO_TEST_PLATFORM=linux` | terminal focus on a non-macOS machine (BS-AD-24) |
-| `NOMO_RUNTIME_CANDIDATES=/nope` | run.sh's / the OpenCode plugin's fixed runtime paths (a missing path = none), to reach the cache and the login-shell probe (BS-AG-04…08, -322) |
+| `NOMO_RUNTIME_CANDIDATES=/nope` | run.sh's fixed runtime paths (a missing path = none), to reach the cache and the login-shell probe (BS-AG-04…08) |
 | `NOMO_TEST_NUMBERED_PROMPT=1` | the installer's numbered fallback prompt (BS-AG-72) |
 | `NOMO_APPROVE_HOLD_DEADLINE_MS`, `NOMO_APPROVE_ENTRY_CAP_MS` | an Antigravity / Devin approval hold that ends unanswered (BS-AG-204, -268) |
-| `NOMO_TEST_WATCHDOG_CHECK_LOG=<file>` | count the OpenCode plugin's full helper checks (BS-AG-323) |
+| `NOMO_TEST_WATCHDOG_CHECK_LOG=<file>` | count the OpenCode bridge's full helper checks (BS-AG-323, -368) |
+| `NOMO_TEST_OPENCODE_BRIDGE=<bin>` | the OpenCode plugin starts `<bin> opencode-bridge`; `sb.opencode` sets it to the Rust binary under rust until run.sh knows entry names (M11). A case may point it at nothing (BS-AG-322) |
 | `NOMO_TEST_HOSTNAME=<name>` | the machine-name fallback (BS-AG-329) |
 | `NOMO_TEST_WRITE_GATE=<file>` | a hook waits between helper-confirm and its frame write while `<file>` exists (BS-TR-10) |
 | `NOMO_TEST_UID=<uid>` | the outbox's state-dir owner check compares against `<uid>`, standing for a state dir another user owns (BS-TR-66, BS-TR-67) |

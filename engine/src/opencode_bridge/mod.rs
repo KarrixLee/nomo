@@ -75,7 +75,9 @@ pub fn main() -> i32 {
         return 0;
     };
     runtime.block_on(Bridge::new(paths, seams).run());
-    // Running holds die with the process: fail-open, OpenCode's own prompt stays.
+    // Never wait for anything left: running holds die with the process (fail-open, OpenCode's own
+    // prompt stays), and so does a full-text upload the drain deadline cut short.
+    runtime.shutdown_background();
     0
 }
 
