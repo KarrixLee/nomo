@@ -420,7 +420,15 @@ export class Sandbox {
     const path = this.path(rel);
     let st: ReturnType<typeof statSync> | undefined;
     try { st = statSync(path); } catch { st = undefined; }
-    const text = st?.isFile() ? readFileSync(path, "utf8") : "";
+    // The engine may remove the file between the stat and the read (a retire deleting a record a case is
+    // polling): that is "gone", not a harness crash, so the view reads as absent (BS-TR-96 under load).
+    let text = "";
+    if (st?.isFile()) {
+      try { text = readFileSync(path, "utf8"); } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+        st = undefined;
+      }
+    }
     return {
       path, exists: !!st, text, size: st?.size ?? 0,
       mode: st ? (st.mode & 0o777).toString(8).padStart(4, "0") : null,
