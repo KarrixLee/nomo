@@ -18,7 +18,8 @@
 # a stale daemon's baked-in command line still lands somewhere real.
 #
 # COST DISCIPLINE. This file runs ONLY when the host's own root is already broken; the happy path in
-# the manifest execs run.sh directly and never touches it. Even so it stays fork-free: every step is a
+# the manifest execs the engine directly and never touches it. Even so it stays fork-free (but for the
+# `uname -m` an old Linux kernel needs, see THE ENGINE FILE NAME): every step is a
 # shell builtin or a test, the directory scan is a glob (no find/ls/sort/sed subprocesses), and it does
 # no work at all before rejecting an unknown entry name.
 #
@@ -32,7 +33,8 @@
 # version-pinned path there breaks permanently rather than until a restart. That third caller is why
 # the shim also carries the notify FAN-OUT (see nomo_notify below).
 #
-# Installed and kept current by run.sh (see the NOMO_SHIM_REV block there). Editing this file requires
+# Installed and kept current by run.sh (see the NOMO_SHIM_REV block there) and by the engine on every
+# start (engine/src/hook/shim_upkeep.rs, same rev). Editing this file requires
 # bumping NOMO_SHIM_REV in run.sh, or already-installed copies will never be refreshed.
 
 # ENTRY WHITELIST. The name arrives from our own manifest, but it is still an attacker-shaped input if
@@ -54,6 +56,17 @@ shift
 # Everything below is addressed relative to HOME. Without it there is nothing to resolve.
 [ -n "$HOME" ] || exit 0
 
+# THE ENGINE FILE NAME for this machine (rev 5, plan 4.1): the same platform pick the hook lines use.
+# macOS takes the universal nomo-darwin; Linux reads the machine name from /proc/sys/kernel/arch (6.1+,
+# a built-in read). Only an older kernel forks `uname -m`, and only here, on the stale-root path.
+if [ -d /System/Library/CoreServices ]; then
+  NOMO_BIN=nomo-darwin
+else
+  NOMO_BIN=
+  read -r NOMO_BIN 2>/dev/null </proc/sys/kernel/arch || NOMO_BIN=$(uname -m 2>/dev/null)
+  NOMO_BIN=nomo-linux-$NOMO_BIN
+fi
+
 # THE NOTIFY FAN-OUT, transplanted from the old scripts/notify-chain.sh (which lived inside the
 # version-pinned root and so had the exact bug this file exists to fix). Codex runs the `notify`
 # program with ONE JSON payload appended as the FINAL argument, fire-and-forget. argv contract:
@@ -62,6 +75,7 @@ shift
 # After the "--" the payload already sits in the exact position the original program expects, so it is
 # exec'd verbatim. This is reached ONLY for the codex-notify entry, so no hook pays for it.
 nomo_notify() {
+  # $1 $2: what runs the backstop — run.sh and the bundle path, or the engine binary and `codex-notify`.
   _run=$1; _mjs=$2; shift 2
   # The payload is whatever ended up last; the loop is a builtin, so this stays fork-free.
   _payload=""
@@ -77,11 +91,18 @@ nomo_notify() {
   exit 0
 }
 
-# Hand off to a candidate root, or return non-zero so the caller keeps looking. Both tests matter: a
-# root can survive with its scripts/ intact but WITHOUT the entry we were asked for (an older version
-# predating that entry), and exec'ing run.sh on a missing bundle would surface the runtime's own error.
+# Hand off to a candidate root, or return non-zero so the caller keeps looking. TWO LAYOUTS (rev 5): a
+# root with an engine binary for this machine runs it directly (2.5.5 on); any other root needs the old
+# run.sh + dist/<entry>.mjs pair (2.5.4 and older, so a downgrade keeps working). Both tests of the old
+# layout matter: a root can survive with its scripts/ intact but WITHOUT the entry we were asked for (an
+# older version predating that entry), and exec'ing run.sh on a missing bundle would surface the
+# runtime's own error.
 nomo_launch() {
   _root=$1; shift
+  if [ -x "$_root/bin/$NOMO_BIN" ]; then
+    [ "$NOMO_ENTRY" = codex-notify ] && nomo_notify "$_root/bin/$NOMO_BIN" codex-notify "$@"
+    exec "$_root/bin/$NOMO_BIN" "$NOMO_ENTRY" "$@"
+  fi
   [ -x "$_root/scripts/run.sh" ] || return 1
   [ -f "$_root/dist/$NOMO_ENTRY.mjs" ] || return 1
   # nomo_notify never returns (it execs the chained program or exits 0).
@@ -144,9 +165,12 @@ do
   # Codex marks a superseded version directory instead of always removing it immediately; launching one
   # would resurrect the very version the user just replaced. (Same marker claude-mem's bootstrap skips.)
   [ -e "$nomo_r/.orphaned_at" ] && continue
-  [ -x "$nomo_r/scripts/run.sh" ] || continue
-  [ -d "$nomo_r/dist" ] || continue
-  [ -f "$nomo_r/dist/$NOMO_ENTRY.mjs" ] || continue
+  # Either layout nomo_launch can start: the engine binary, or run.sh with this entry's bundle.
+  if [ ! -x "$nomo_r/bin/$NOMO_BIN" ]; then
+    [ -x "$nomo_r/scripts/run.sh" ] || continue
+    [ -d "$nomo_r/dist" ] || continue
+    [ -f "$nomo_r/dist/$NOMO_ENTRY.mjs" ] || continue
+  fi
   nomo_v=${nomo_r##*/}
   if [ -z "$nomo_best" ] || nomo_newer "$nomo_v" "$nomo_bestv"; then
     nomo_best=$nomo_r
