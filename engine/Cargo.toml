@@ -66,7 +66,31 @@ bytes = { version = "1", default-features = false, features = ["std"] }
 # hold must catch SIGTERM/SIGINT/SIGHUP to withdraw its phone card before it exits (NOM-234), and a
 # signal wakes every wait at once (D18). `signal` adds `signal-hook-registry` (tokio's own, the one
 # vetted way to install a handler without `unsafe` in our code); `sync` (Notify) adds no crate.
-tokio = { version = "1", default-features = false, features = ["rt", "time", "signal", "sync"] }
+tokio = { version = "1", default-features = false, features = ["rt", "time", "signal", "sync", "net", "process", "io-util", "macros"] }
+# M7 (helper services, plan 3.3/3.4): `net` for the LAN listener's TCP socket and the Codex daemon-socket
+# probe (a bounded unix connect), `process` + `io-util` for the `codex app-server proxy` child whose
+# stdio carries the WebSocket, `macros` for `select!` in the services' single-task loops (each service
+# owns its state in one task and talks to the run loop over channels, RUST-STYLE 1). No new crate.
+# The LAN listener (plan 3.4): one route, `POST /v1/lan`, plain HTTP/1.1. hyper does the request parsing
+# (a hand-written HTTP parser facing the network is exactly what RUST-STYLE 6 rules out); `server` + `http1`
+# only. hyper-util gives the tokio IO/timer adapters (header-read timeout), http-body-util the size-capped
+# body read (`Limited`, 65 536 bytes). All three are already in the tree under reqwest; no new crate.
+hyper = { version = "1", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio", "server", "http1"] }
+http-body-util = { version = "0.1", default-features = false }
+# The WebSocket accept key of the Codex app-server handshake (`base64(sha1(key + GUID))`, RFC 6455), and
+# nothing else. RustCrypto, same digest line as sha2, pinned exactly like the other crypto crates. The
+# framing itself is ours (codex_bridge/transport.rs, ~200 lines, fuzzed): today's transport is a
+# hand-written client with exact caps and exact error texts the supervisor matches, which tungstenite
+# would not reproduce byte for byte (plan 3.4 named tungstenite; changed in M7, see the M7 report).
+sha1 = { version = "=0.11.0", default-features = false }
+# The LAN host hint lists this computer's interface addresses (`os.networkInterfaces()` today):
+# `getifaddrs(3)` needs `unsafe`, which the engine allows nowhere but base/procs/macos_argv.rs. A small,
+# widely used wrapper (libc only on unix).
+if-addrs = { version = "0.13", default-features = false }
+# The LAN frame store's feed (`fs.watch` on `sessions/` today, plan 3.4): FSEvents on macOS, inotify on
+# Linux. The 5 s sweep's reconcile stays the safety net, as today.
+notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
 # WHATWG URL parsing for one card field (M4): a WebFetch summary is `new URL(url).host`, which lowercases,
 # punycodes and drops a default port. Already in the tree under reqwest; named directly, it adds no crate.
 url = { version = "2", default-features = false, features = ["std"] }
