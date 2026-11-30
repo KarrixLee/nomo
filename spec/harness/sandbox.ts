@@ -6,7 +6,7 @@
 // to every process is built from scratch, not inherited.
 
 import { spawnSync } from "node:child_process";
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, watch, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { b64url, fromHex } from "./crypto";
 import { ENGINE, entryArgv, PLUGIN, PLUGIN_VERSION, REPO } from "./engine";
@@ -130,6 +130,12 @@ export class Sandbox {
   readonly phone: FakePhone;
   readonly pairing: { url: string; pairingId: string; pcSecret: string; e2eKeyB64: string; machineName?: string };
   readonly runs: RunResult[] = [];
+  /** When each finished process was recorded (helper.start's grace for a claim seen only by the watch). */
+  private readonly exitedAt = new Map<number, number>();
+  private exitedFor(pid: number): number {
+    const at = this.exitedAt.get(pid);
+    return at === undefined ? 0 : Date.now() - at;
+  }
   /** Everything this sandbox started; close() kills what is still alive. */
   private procs = new Set<{ pid: number; exited: Promise<unknown>; kill(sig?: NodeJS.Signals | number): void }>();
   private baseEnv: Env;
@@ -275,6 +281,7 @@ export class Sandbox {
         ms: Math.round(performance.now() - t0), timedOut, ...(stdinText !== undefined ? { stdin: stdinText } : {}),
       };
       this.runs.push(r);
+      this.exitedAt.set(r.pid, Date.now());
       return r;
     })();
     const tracked = { pid, exited: done, kill };
@@ -345,16 +352,33 @@ export class Sandbox {
 
   // ── the helper (cc-watchdog) ───────────────────────────────────────────────────────────────
   readonly helper = {
-    /** Start the helper in the background. Resolves once it holds the pidfile. */
+    /** Start the helper in the background. Resolves once it holds the pidfile — or once it has exited after
+     *  claiming it: a helper with nothing to do (a teardown at its first sweep) can write watchdog.pid and
+     *  remove it again in ~20 ms, faster than any poll. Its claim is still seen: the pidfile is written
+     *  atomically through `watchdog.pid.<pid>.<n>.tmp` (both engines), and a watch on the state dir, armed
+     *  before the spawn, records that name even when the file is long gone. A helper that exits without
+     *  ever claiming fails here as before. */
     start: async (opts: RunOptions = {}): Promise<Proc> => {
-      const proc = this.start("cc-watchdog", { timeoutMs: 120_000, ...opts });
-      this.helperProc = proc;
-      await this.waitFor(() => this.file("watchdog.pid").text.startsWith(`${proc.pid} `) || null, {
-        what: `the helper (pid ${proc.pid}) to write watchdog.pid`,
-        timeoutMs: 10_000,
-        unless: () => this.runs.some((r) => r.pid === proc.pid),
-      });
-      return proc;
+      const claimed = new Set<number>();
+      const note = (name: string | null): void => {
+        const m = name ? /^watchdog\.pid\.(\d+)\.\d+\.tmp$/.exec(name) : null;
+        if (m) claimed.add(Number(m[1]));
+      };
+      const watcher = watch(this.ccDir, (_event, name) => note(typeof name === "string" ? name : null));
+      try {
+        const proc = this.start("cc-watchdog", { timeoutMs: 120_000, ...opts });
+        this.helperProc = proc;
+        const exited = (): boolean => this.runs.some((r) => r.pid === proc.pid);
+        await this.waitFor(() => this.file("watchdog.pid").text.startsWith(`${proc.pid} `) || (exited() && claimed.has(proc.pid)) || null, {
+          what: `the helper (pid ${proc.pid}) to write watchdog.pid`,
+          timeoutMs: 10_000,
+          // Exited: give the watch a moment to deliver the claim's event before calling it a failure.
+          unless: () => exited() && !claimed.has(proc.pid) && this.exitedFor(proc.pid) > 500,
+        });
+        return proc;
+      } finally {
+        watcher.close();
+      }
     },
     /** SIGTERM the helper started by `start` and wait for it to exit. */
     stop: async (): Promise<RunResult | undefined> => {
