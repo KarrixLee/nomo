@@ -132,7 +132,9 @@ const ENTRIES: { entry: string; agent: string; stdin: object; env?: Record<strin
   { entry: "antigravity-approve", agent: "antigravity", stdout: '{"decision":"allow"}\n', stdin: { conversationId: SID, workspacePaths: ["/w/api"], toolCall: { name: "run_command", args: { CommandLine: "rm -rf build" } } } },
 ];
 
-spec("BS-HD-59", "one signal path for every hook entry: SIGTERM mid-hold withdraws the card within the grace bound and no phone decision reaches stdout", { timeoutMs: 60_000 }, async (sb) => {
+// The entries live in ENTRIES above, outside the case body the harness scans, so they are declared: under
+// rust the case runs once every one of the four entries is implemented (M5 brings the last two).
+spec("BS-HD-59", "one signal path for every hook entry: SIGTERM mid-hold withdraws the card within the grace bound and no phone decision reaches stdout", { timeoutMs: 60_000, entries: ENTRIES.map((e) => e.entry) }, async (sb) => {
   for (const { entry, agent, stdin, env, stdout } of ENTRIES) {
     sb.record(SID, { op: "update", prio: 0, lastEvent: "working", agent });
     const posts = sb.relay.find("POST /v1/cc/decision").length;
