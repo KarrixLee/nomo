@@ -43,6 +43,13 @@ pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
     match entry {
         Some("cc-permission") => permission_entry(Agent::Claude, args),
         Some("codex-permission") => permission_entry(Agent::Codex, args),
+        // The helper (M6 fills in its body). Its FIRST action is to leave the hook's session, as Node's
+        // `detached: true` did for the TypeScript helper: the hook spawned it as a plain child (a group
+        // leader could not call `setsid`), and a terminal or agent closing must never take it down.
+        Some("cc-watchdog") => {
+            let _ = rustix::process::setsid();
+            0
+        }
         Some("--entries") => {
             write_lines(IMPLEMENTED.iter().copied());
             0

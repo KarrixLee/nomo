@@ -165,9 +165,7 @@ pub fn ensure_helper(pidfile_path: &Path, skip: bool) -> HelperStatus {
     if skip {
         return HelperStatus::default();
     }
-    let Some(my_euid) = procs::process(Pid::current()).map(|p| p.euid) else {
-        return HelperStatus::default();
-    };
+    let my_euid = rustix::process::geteuid().as_raw();
     let pidfile = read_pidfile(pidfile_path);
     let holder = pidfile
         .as_ref()
@@ -192,27 +190,36 @@ pub fn ensure_helper(pidfile_path: &Path, skip: bool) -> HelperStatus {
 /// Is `pid` still the live helper holding the pidfile (`watchdogHolderIsLive`)? For a caller that already
 /// confirmed a helper and only asks whether that one is still there.
 pub fn holder_is_live(pidfile: &Pidfile) -> bool {
-    procs::process(Pid::current())
-        .is_some_and(|me| matches!(holder(pidfile, me.euid), Holder::Live { .. }))
+    matches!(
+        holder(pidfile, rustix::process::geteuid().as_raw()),
+        Holder::Live { .. }
+    )
 }
 
-/// Start `<this binary> cc-watchdog`, detached: its own process group, stdio closed, never waited on (the
-/// hook exits at once and the helper is re-parented). The entry name keeps `cc-watchdog` in the helper's
-/// command line, which is how released TypeScript hooks recognise it (plan 3.1, risk 3).
-/// ponytail: a process group, not a new session (`setsid` needs `unsafe` or a new crate); the helper
-/// has no terminal to lose with stdio closed. M6 may make the helper call `setsid` itself.
+/// Start `<this binary> cc-watchdog`, detached like Node's `detached: true`: stdio closed, never waited on
+/// (the hook exits at once and the helper is re-parented), and in a NEW SESSION, which the helper's entry
+/// makes itself with `setsid()` as its very first action (`cli.rs`). The entry name keeps `cc-watchdog`
+/// in the helper's command line, which is how released TypeScript hooks recognise it (plan 3.1, risk 3).
 fn spawn_helper() {
-    use std::os::unix::process::CommandExt as _;
-    let Ok(exe) = std::env::current_exe() else {
-        return;
-    };
-    let _ = std::process::Command::new(exe)
-        .arg("cc-watchdog")
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = spawn_detached(&exe, &["cc-watchdog"]);
+    }
+}
+
+/// Spawn `program args…` with stdio closed and in THIS process's group: `setsid()` refuses a process-group
+/// leader (EPERM), so the child must not be made one here; it calls `setsid()` itself and becomes the
+/// leader of its own session and group. The caller drops the handle (a hook exits right away).
+///
+/// # Errors
+///
+/// The spawn's I/O error.
+pub fn spawn_detached(program: &Path, args: &[&str]) -> std::io::Result<std::process::Child> {
+    std::process::Command::new(program)
+        .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .process_group(0)
-        .spawn();
+        .spawn()
 }
 
 #[cfg(test)]

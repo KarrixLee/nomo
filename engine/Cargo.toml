@@ -81,6 +81,12 @@ libc = { version = "0.2", default-features = false }
 # outside base/procs/macos_argv.rs; this 100-line crate (djc, MIT) wraps exactly that call, and its only
 # dependencies, `libc` and `cfg-if`, are already in the tree. A fork of `hostname` would cost ~1 ms a hook.
 hostname = { version = "=0.4.2", default-features = false }
+# The process calls the hook and helper make, without `unsafe` (RUST-STYLE section 4: the engine's only
+# `unsafe` is base/procs/macos_argv.rs): `kill(2)` to SIGTERM an outranked helper (instead of forking
+# `/bin/kill`), `setsid(2)` so the helper runs in its own session like Node's `detached: true`, and
+# `getuid`/`geteuid` for the state-dir and helper-identity checks. bytecodealliance's vetted syscall
+# layer; only `process`, no `std` default. Its libc backend on macOS reuses `libc`/`errno`/`bitflags`.
+rustix = { version = "=1.1.6", default-features = false, features = ["process"] }
 # The one SQLite (plan 3.4, D2): the agent databases the hooks read titles from (Cursor's state.vscdb,
 # Antigravity's conversation_summaries.db, Devin's sessions.db) and the activity scanner's readers.
 # `bundled` compiles SQLite in, so no system library (Linux) and no `PATH` lookup of a `sqlite3` binary.

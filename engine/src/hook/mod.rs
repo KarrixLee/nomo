@@ -115,9 +115,11 @@ impl HookEnv {
     /// The uid the outbox's state-dir owner check compares against: `NOMO_TEST_UID`, else this process's
     /// real uid (`process.getuid()`).
     pub fn outbox_uid(&self) -> Option<u32> {
-        self.seams
-            .test_uid
-            .or_else(|| procs::process(Pid::current()).map(|p| p.uid))
+        Some(
+            self.seams
+                .test_uid
+                .unwrap_or_else(|| rustix::process::getuid().as_raw()),
+        )
     }
 }
 

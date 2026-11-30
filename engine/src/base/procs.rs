@@ -122,22 +122,17 @@ pub fn tty_name(dev: TtyDev) -> Option<String> {
     platform::tty_name(dev)
 }
 
-/// Send SIGTERM to `pid`; true when it was delivered. Used only on the rare eviction of an outranked
-/// helper. ponytail: `/bin/kill` (one fork) instead of `kill(2)`, which needs `unsafe` or a new crate;
-/// add a vetted wrapper if a hot path ever signals.
+/// Send SIGTERM to `pid` (`kill(2)`); true when it was delivered. Used on the eviction of an outranked
+/// helper. Never pid 0 or 1 (a process group, init).
 pub fn terminate(pid: Pid) -> bool {
-    if pid.0 <= 1 {
+    let Some(target) = i32::try_from(pid.0)
+        .ok()
+        .filter(|p| *p > 1)
+        .and_then(rustix::process::Pid::from_raw)
+    else {
         return false;
-    }
-    ["/bin/kill", "/usr/bin/kill"].iter().any(|kill| {
-        std::process::Command::new(kill)
-            .args(["-TERM", &pid.0.to_string()])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    })
+    };
+    rustix::process::kill_process(target, rustix::process::Signal::TERM).is_ok()
 }
 
 /// The redaction mark a redacted command-line token becomes (`REDACTED`).
