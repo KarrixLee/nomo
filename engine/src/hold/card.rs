@@ -1,1 +1,614 @@
-//! Decision card.
+//! The `decisionPending` card: its one-line summary, its detail, the fit into the worker's sealed ceiling,
+//! and the frame in its frozen key order (`permission.ts` `buildPermissionSummary`,
+//! `buildPermissionDetail`, `fitPermissionDetail`, `permissionFrame`).
+//!
+//! The card is the session's ordinary attention frame (`buildBlob`) with `status` overridden IN PLACE to
+//! `decisionPending` and the permission keys appended in a FROZEN order:
+//! `permissionSummary, permissionRequestId, permissionToolName, permissionDetail?, permissionDetailOmitted?,
+//! permissionQuestions?, diffSummary?, diff?, permissionGrant?, <cardTail…>, permissionQuestionsTruncated?`.
+//! Every optional key is absent, never empty or zero, so an older phone decoder is byte-unaffected.
+//!
+//! ONE frame (nomo #67): the worker's copy and the `.hold` marker's copy are the same [`CardFrame`], the
+//! marker only adding a `dbg` tail, so the two channels can never drift. Sizes are measured on the exact
+//! text that would be sealed, written straight from borrowed parts (no copy of the base per candidate).
+
+use std::borrow::Cow;
+
+use serde::Serialize;
+use serde::ser::SerializeMap;
+use serde_json::Value;
+
+use crate::base::json::{JsonError, JsonObject, to_js_json};
+use crate::base::jsstr::{code_point_len, code_point_prefix, js_trim, utf16_len, utf16_prefix};
+use crate::base::paths::node::basename;
+use crate::crypto::blob::sealed_blob_chars;
+use crate::wire::blob::{BLOB_FIT_CHARS, DBG_BLOB_TEXT_MAX_CHARS};
+
+use super::diff::{DiffFile, DiffPreview, DiffSummary, DiffTail, parse_v4a_patch, render_v4a};
+use super::questions::{
+    OPENCODE_QUESTION_TOOL, PermissionQuestion, cap_wire_text, question_candidate, usable_questions,
+};
+
+/// Sanity bound on the raw detail before fitting: nothing near it could ever fit, and it bounds the
+/// binary search's work on a pathological input. Text dropped here is still COUNTED into `omitted`.
+const MAX_DETAIL_CHARS: usize = 20_000;
+
+/// One value of an object spread: what `{...base, key: value}` appends or overrides.
+#[derive(Debug, Clone, Copy)]
+pub enum Part<'a> {
+    Str(&'a str),
+    Count(usize),
+    Int(i64),
+    True,
+    Questions(&'a [PermissionQuestion<'a>]),
+    Summary(&'a DiffSummary),
+    Preview(&'a DiffPreview<'a>),
+    Object(&'a JsonObject),
+    Value(&'a Value),
+}
+
+impl Serialize for Part<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Part::Str(v) => s.serialize_str(v),
+            Part::Count(n) => s.serialize_u64(u64::try_from(*n).unwrap_or(u64::MAX)),
+            Part::Int(n) => s.serialize_i64(*n),
+            Part::True => s.serialize_bool(true),
+            Part::Questions(q) => q.serialize(s),
+            Part::Summary(v) => v.serialize(s),
+            Part::Preview(v) => v.serialize(s),
+            Part::Object(o) => o.serialize(s),
+            Part::Value(v) => v.serialize(s),
+        }
+    }
+}
+
+/// `{...base, k1: v1, k2: v2, …}` exactly as JavaScript spreads it: a key the base already has keeps its
+/// slot and takes the LAST value given for it; a new key is appended at its first mention, again with its
+/// last value. Serialised straight from borrowed parts.
+#[derive(Debug)]
+pub struct Spread<'a> {
+    pub base: &'a JsonObject,
+    pub parts: Vec<(&'a str, Part<'a>)>,
+}
+
+impl Spread<'_> {
+    fn last_part(&self, key: &str) -> Option<&Part<'_>> {
+        self.parts
+            .iter()
+            .rev()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v)
+    }
+
+    /// The exact JSON text.
+    ///
+    /// # Errors
+    ///
+    /// Only if a value cannot be serialised (strings and integers always can).
+    pub fn to_json(&self) -> Result<String, JsonError> {
+        to_js_json(self)
+    }
+}
+
+impl Serialize for Spread<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut map = s.serialize_map(None)?;
+        for (key, value) in self.base {
+            match self.last_part(key) {
+                Some(part) => map.serialize_entry(key, part)?,
+                None => map.serialize_entry(key, value)?,
+            }
+        }
+        for (i, (key, _)) in self.parts.iter().enumerate() {
+            let first = !self.parts.iter().take(i).any(|(k, _)| k == key);
+            if first
+                && !self.base.contains_key(*key)
+                && let Some(part) = self.last_part(key)
+            {
+                map.serialize_entry(key, part)?;
+            }
+        }
+        map.end()
+    }
+}
+
+/// `permissionBase`: the frame `buildBlob` made for this event, plus the hold's own head keys. The grant
+/// and the caller's extra card keys ride with it but are re-emitted LAST by [`CardFrame`].
+#[derive(Debug, Clone)]
+pub struct CardBase<'a> {
+    /// The session's plain attention frame (`buildBlob`), key order as sealed.
+    pub base: &'a JsonObject,
+    pub summary: Cow<'a, str>,
+    pub request_id: &'a str,
+    pub tool_name: &'a str,
+    /// What Always allow really grants (`""` = a one-time allow); `None` = no grant key.
+    pub grant: Option<&'a str>,
+    /// The caller's extra card keys (OpenCode 2.x), sealed after `permissionGrant`; never empty.
+    pub card_tail: Option<&'a JsonObject>,
+}
+
+impl<'a> CardBase<'a> {
+    fn head(&'a self) -> Vec<(&'a str, Part<'a>)> {
+        vec![
+            ("status", Part::Str("decisionPending")),
+            ("permissionSummary", Part::Str(&self.summary)),
+            ("permissionRequestId", Part::Str(self.request_id)),
+            ("permissionToolName", Part::Str(self.tool_name)),
+        ]
+    }
+
+    /// The frame the DIFF fit measures (`{...permissionBase, permissionDetailOmitted, diffSummary, diff}`):
+    /// `permissionBase` spread whole, so the grant sits in its base slot and `cardTail` rides as a nested
+    /// object, exactly the bytes TypeScript measured.
+    ///
+    /// # Errors
+    ///
+    /// Only if a value cannot be serialised.
+    pub fn diff_fit_chars(
+        &'a self,
+        omitted: usize,
+        summary: &'a DiffSummary,
+        preview: Option<&'a DiffPreview<'a>>,
+    ) -> Result<usize, JsonError> {
+        let mut parts = self.head();
+        if let Some(grant) = self.grant {
+            parts.push(("permissionGrant", Part::Str(grant)));
+        }
+        if let Some(tail) = self.card_tail {
+            parts.push(("cardTail", Part::Object(tail)));
+        }
+        parts.push(("permissionDetailOmitted", Part::Count(omitted)));
+        parts.push(("diffSummary", Part::Summary(summary)));
+        if let Some(preview) = preview {
+            parts.push(("diff", Part::Preview(preview)));
+        }
+        Ok(sealed_blob_chars(
+            Spread {
+                base: self.base,
+                parts,
+            }
+            .to_json()?
+            .len(),
+        ))
+    }
+}
+
+/// `permissionFrame`: one card, as borrowed parts in the frozen order.
+#[derive(Debug, Clone, Copy)]
+pub struct CardFrame<'a> {
+    pub card: &'a CardBase<'a>,
+    pub detail: &'a str,
+    pub omitted: usize,
+    pub questions: &'a [PermissionQuestion<'a>],
+    pub tail: &'a DiffTail<'a>,
+    /// NOM-239: the questions were cut; sealed LAST of all.
+    pub questions_truncated: bool,
+}
+
+impl CardFrame<'_> {
+    /// The card's JSON text; `dbg` (the `.hold` marker's breadcrumb) is spread after everything else.
+    ///
+    /// # Errors
+    ///
+    /// Only if a value cannot be serialised.
+    pub fn to_json(&self, dbg: Option<&str>) -> Result<String, JsonError> {
+        let card = self.card;
+        let mut parts = card.head();
+        if !self.detail.is_empty() {
+            parts.push(("permissionDetail", Part::Str(self.detail)));
+        }
+        if self.omitted > 0 {
+            parts.push(("permissionDetailOmitted", Part::Count(self.omitted)));
+        }
+        if !self.questions.is_empty() {
+            parts.push(("permissionQuestions", Part::Questions(self.questions)));
+        }
+        if let Some(summary) = &self.tail.summary {
+            parts.push(("diffSummary", Part::Summary(summary)));
+        }
+        if let Some(preview) = &self.tail.preview {
+            parts.push(("diff", Part::Preview(preview)));
+        }
+        if let Some(grant) = card.grant {
+            parts.push(("permissionGrant", Part::Str(grant)));
+        }
+        if let Some(tail) = card.card_tail {
+            parts.extend(tail.iter().map(|(k, v)| (k.as_str(), Part::Value(v))));
+        }
+        if self.questions_truncated {
+            parts.push(("permissionQuestionsTruncated", Part::True));
+        }
+        if let Some(dbg) = dbg {
+            parts.push(("dbg", Part::Str(dbg)));
+        }
+        Spread {
+            base: card.base,
+            parts,
+        }
+        .to_json()
+    }
+
+    fn sealed_chars(&self) -> Result<usize, JsonError> {
+        Ok(sealed_blob_chars(self.to_json(None)?.len()))
+    }
+
+    /// The `.hold` marker's copy (`appendFittedPlanAndDebug(cardFrame, undefined, dbg)`): the card with the
+    /// `dbg` breadcrumb, or the bare card when the breadcrumb would not fit (it is always the first
+    /// sacrifice).
+    ///
+    /// # Errors
+    ///
+    /// Only if a value cannot be serialised.
+    pub fn with_debug(&self, dbg: &str) -> Result<String, JsonError> {
+        if dbg.is_empty() {
+            return self.to_json(None);
+        }
+        let with = self.to_json(Some(code_point_prefix(dbg, DBG_BLOB_TEXT_MAX_CHARS)))?;
+        if sealed_blob_chars(with.len()) <= BLOB_FIT_CHARS {
+            Ok(with)
+        } else {
+            self.to_json(None)
+        }
+    }
+}
+
+/// What the detail fit kept (`fitPermissionDetail`'s result).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetailFit<'q> {
+    pub detail: String,
+    /// Code points dropped (0 = the whole detail rode).
+    pub omitted: usize,
+    /// The question candidate that fit (empty = none, or not a question).
+    pub questions: Vec<PermissionQuestion<'q>>,
+    pub questions_truncated: bool,
+}
+
+/// `fitPermissionDetail`: the longest detail prefix (plus `…`) whose SEALED card fits `max`, and how much
+/// was dropped. Questions get first claim on the budget (they are the actionable part): previews go, then
+/// descriptions rung by rung, then the picker. Every candidate is measured with the worst-case omitted
+/// count and with the `permissionQuestionsTruncated` key it would carry, so the card actually sealed can
+/// only be smaller than the one measured. Binary search over code points: a character is never split.
+///
+/// # Errors
+///
+/// Only if a value cannot be serialised.
+pub fn fit_permission_detail<'q>(
+    card: &CardBase<'_>,
+    detail: &str,
+    max: usize,
+    questions: &[PermissionQuestion<'q>],
+    diff_tail: &DiffTail<'_>,
+    full_questions: Option<&[PermissionQuestion<'_>]>,
+) -> Result<DetailFit<'q>, JsonError> {
+    let all = code_point_len(detail);
+    let hard_loss = all.saturating_sub(MAX_DETAIL_CHARS);
+    let chars = code_point_prefix(detail, MAX_DETAIL_CHARS);
+    let full_json = match full_questions {
+        Some(full) if !full.is_empty() => Some(to_js_json(full)?),
+        _ => None,
+    };
+    let cut = |qs: &[PermissionQuestion<'_>]| -> Result<bool, JsonError> {
+        Ok(match &full_json {
+            Some(full) => to_js_json(qs)? != *full,
+            None => false,
+        })
+    };
+    let measure =
+        |d: &str, omitted: usize, qs: &[PermissionQuestion<'_>]| -> Result<usize, JsonError> {
+            CardFrame {
+                card,
+                detail: d,
+                omitted,
+                questions: qs,
+                tail: diff_tail,
+                questions_truncated: cut(qs)?,
+            }
+            .sealed_chars()
+        };
+    let worst = all; // the most digits `permissionDetailOmitted` can ever take
+    let mut kept = Vec::new();
+    for rung in 0.. {
+        let Some(candidate) = question_candidate(questions, rung) else {
+            break;
+        };
+        if measure("", worst, &candidate)? <= max {
+            kept = candidate;
+            break;
+        }
+    }
+    let questions_truncated = cut(&kept)?;
+    let frame_chars = |d: &str, omitted: usize| measure(d, omitted, &kept);
+    let fitted = |detail: String, omitted: usize| (detail, omitted);
+    let (detail_out, omitted) = if chars.is_empty() {
+        fitted(String::new(), 0)
+    } else if hard_loss == 0 && frame_chars(detail, 0)? <= max {
+        fitted(detail.to_owned(), 0)
+    } else {
+        let len = code_point_len(chars);
+        let (mut lo, mut hi) = (0, len - 1);
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            if frame_chars(&format!("{}…", code_point_prefix(chars, mid)), worst)? <= max {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        let shortest = format!("{}…", code_point_prefix(chars, lo));
+        // FLOOR GUARD: even "…" drags in the whole `permissionDetail` key plus the omitted count. Shed the
+        // detail whole (the count still tells the truth), then the count too; never emit a frame the
+        // worker 400s, which would fail the hold open with no card at all.
+        if lo == 0 && frame_chars(&shortest, worst)? > max {
+            if frame_chars("", all)? <= max {
+                fitted(String::new(), all)
+            } else {
+                fitted(String::new(), 0)
+            }
+        } else {
+            fitted(shortest, all - lo)
+        }
+    };
+    Ok(DetailFit {
+        detail: detail_out,
+        omitted,
+        questions: kept,
+        questions_truncated,
+    })
+}
+
+fn non_empty_str<'a>(tool_input: &'a JsonObject, key: &str) -> Option<&'a str> {
+    tool_input
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+}
+
+/// `truncate` in `buildPermissionSummary`: at most `n` UTF-16 units, `…` included when cut.
+fn truncate_utf16(s: &str, n: usize) -> Cow<'_, str> {
+    if utf16_len(s) <= n {
+        Cow::Borrowed(s)
+    } else {
+        Cow::Owned(format!("{}…", utf16_prefix(s, n - 1)))
+    }
+}
+
+fn is_shell_tool(tool: &str) -> bool {
+    matches!(tool, "Bash" | "shell" | "local_shell")
+}
+
+/// `/^mcp__(.+?)__(.+)$/`: the server is the shortest non-empty run before a `__` that still leaves a
+/// non-empty tool. JavaScript's `.` never matches a line terminator, so such a name never matches.
+fn split_mcp_name(tool_name: &str) -> Option<(&str, &str)> {
+    let rest = tool_name.strip_prefix("mcp__")?;
+    if rest.chars().any(crate::base::jsstr::is_js_line_terminator) {
+        return None;
+    }
+    let bytes = rest.as_bytes();
+    (1..bytes.len()).find_map(|p| {
+        (bytes.get(p..p + 2) == Some(b"__") && p + 2 < bytes.len())
+            .then(|| Some((rest.get(..p)?, rest.get(p + 2..)?)))
+            .flatten()
+    })
+}
+
+/// `s.replace(/[_-]+/g, " ").trim()`.
+fn mcp_words(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_run = false;
+    for c in s.chars() {
+        if c == '_' || c == '-' {
+            if !in_run {
+                out.push(' ');
+            }
+            in_run = true;
+        } else {
+            out.push(c);
+            in_run = false;
+        }
+    }
+    js_trim(&out).to_owned()
+}
+
+/// `new URL(url).host`: hostname plus a non-default port; `""` for a URL with no host (`file:`).
+fn url_host(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    // `Host`'s Display is WHATWG's serialisation (an IPv6 host bracketed and compressed as a browser does).
+    let host = parsed.host().map_or_else(String::new, |h| h.to_string());
+    Some(match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host,
+    })
+}
+
+/// `buildPermissionSummary`: the one-liner beside Allow/Deny. Never fails (a bad URL falls back to the
+/// query, then the tool name).
+pub fn build_permission_summary(tool_name: &str, tool_input: &JsonObject) -> String {
+    let s = |key| non_empty_str(tool_input, key);
+    match tool_name {
+        // Claude's own description leads (it is what the terminal headlines); Codex sends none, so the
+        // first command line it is. Capped in code points so an emoji is never split.
+        "Bash" | "shell" | "local_shell" => {
+            if let Some(desc) = s("description") {
+                return cap_wire_text(desc, 80).into_owned();
+            }
+            s("command").map_or_else(
+                || tool_name.to_owned(),
+                |cmd| truncate_utf16(cmd.split('\n').next().unwrap_or(""), 80).into_owned(),
+            )
+        }
+        // Codex apply_patch: a description if one is ever sent, else the files the patch touches.
+        "apply_patch" => {
+            if let Some(desc) = s("description") {
+                return truncate_utf16(desc, 80).into_owned();
+            }
+            let files = parse_v4a_patch(s("command").unwrap_or(""));
+            match files.as_slice() {
+                [] => tool_name.to_owned(),
+                [one] => {
+                    let verb = match one.kind {
+                        super::diff::FileKind::Added => "Add",
+                        super::diff::FileKind::Deleted => "Delete",
+                        _ => "Edit",
+                    };
+                    truncate_utf16(&format!("{verb} {}", basename(&one.path)), 80).into_owned()
+                }
+                many => format!("Edit {} files", many.len()),
+            }
+        }
+        "Edit" | "MultiEdit" | "Write" | "Read" | "NotebookEdit" => {
+            s("file_path").map_or_else(|| tool_name.to_owned(), |fp| basename(fp).to_owned())
+        }
+        "WebFetch" | "WebSearch" => {
+            if let Some(host) = s("url").and_then(url_host) {
+                return host;
+            }
+            s("query").map_or_else(
+                || tool_name.to_owned(),
+                |q| truncate_utf16(q, 80).into_owned(),
+            )
+        }
+        "ExitPlanMode" => "Approve Claude's plan".to_owned(),
+        "AskUserQuestion" | OPENCODE_QUESTION_TOOL => {
+            usable_questions(tool_input).first().map_or_else(
+                || tool_name.to_owned(),
+                |q| truncate_utf16(q.text, 80).into_owned(),
+            )
+        }
+        // A standalone Codex TUI question: the prompt itself, honest beside Deny / Open on Mac.
+        "request_user_input" => tool_input
+            .get("questions")
+            .and_then(Value::as_array)
+            .and_then(|qs| {
+                qs.iter().find_map(|q| {
+                    q.as_object()?
+                        .get("question")?
+                        .as_str()
+                        .filter(|t| !t.is_empty())
+                })
+            })
+            .map_or_else(
+                || tool_name.to_owned(),
+                |q| truncate_utf16(q, 80).into_owned(),
+            ),
+        // NOM-167: `mcp__<server>__<tool>` → "<server words> · <tool words>", `claude_ai_` stripped.
+        _ => match split_mcp_name(tool_name) {
+            Some((server, tool)) => {
+                let server = mcp_words(server.strip_prefix("claude_ai_").unwrap_or(server));
+                let tool = mcp_words(tool);
+                if server.is_empty() || tool.is_empty() {
+                    tool_name.to_owned()
+                } else {
+                    truncate_utf16(&format!("{server} · {tool}"), 80).into_owned()
+                }
+            }
+            None => tool_name.to_owned(),
+        },
+    }
+}
+
+/// `buildPermissionDetail`: the fuller context under the summary, UNCAPPED (the fit owns the ceiling).
+/// `""` means the key is omitted (a question card renders from `permissionQuestions`, never from here).
+pub fn build_permission_detail<'a>(
+    tool_name: &str,
+    tool_input: &'a JsonObject,
+    diff: Option<&[DiffFile]>,
+) -> Cow<'a, str> {
+    let s = |key| non_empty_str(tool_input, key).map_or(Cow::Borrowed(""), Cow::Borrowed);
+    match tool_name {
+        t if is_shell_tool(t) => s("command"),
+        // NOM-166: edits carry the patch as V4A text (Codex's verbatim, Claude Code's rendered).
+        "apply_patch" => non_empty_str(tool_input, "command")
+            .or_else(|| non_empty_str(tool_input, "description"))
+            .map_or(Cow::Borrowed(""), Cow::Borrowed),
+        "Edit" | "MultiEdit" | "Write" => match diff {
+            Some(files) => Cow::Owned(render_v4a(files)),
+            None => s("file_path"),
+        },
+        "Read" | "NotebookEdit" => s("file_path"),
+        "WebFetch" => s("url"),
+        "WebSearch" => s("query"),
+        "ExitPlanMode" => s("plan"),
+        _ => Cow::Borrowed(""),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::base::json::parse_object;
+
+    #[test]
+    fn spread_keeps_slots_and_takes_last_values() {
+        let base = parse_object(r#"{"status":"needsAttention","a":1,"dbg":"x"}"#).unwrap();
+        let spread = Spread {
+            base: &base,
+            parts: vec![
+                ("status", Part::Str("decisionPending")),
+                ("n", Part::Count(1)),
+                ("dbg", Part::Str("y")),
+                ("n", Part::Count(2)),
+                ("z", Part::True),
+            ],
+        };
+        assert_eq!(
+            spread.to_json().unwrap(),
+            r#"{"status":"decisionPending","a":1,"dbg":"y","n":2,"z":true}"#
+        );
+    }
+
+    #[test]
+    fn summaries() {
+        let ti = |j: &str| parse_object(j).unwrap();
+        assert_eq!(
+            build_permission_summary("Bash", &ti(r#"{"command":"ls\npwd"}"#)),
+            "ls"
+        );
+        assert_eq!(
+            build_permission_summary("Bash", &ti(r#"{"command":"ls","description":"List"}"#)),
+            "List"
+        );
+        assert_eq!(build_permission_summary("Bash", &ti("{}")), "Bash");
+        assert_eq!(
+            build_permission_summary("WebFetch", &ti(r#"{"url":"https://Example.COM:8443/x"}"#)),
+            "example.com:8443"
+        );
+        assert_eq!(
+            build_permission_summary("WebFetch", &ti(r#"{"url":"https://a.dev:443/x"}"#)),
+            "a.dev"
+        );
+        assert_eq!(
+            build_permission_summary("WebFetch", &ti(r#"{"url":"file:///etc/hosts"}"#)),
+            ""
+        );
+        assert_eq!(
+            build_permission_summary("WebSearch", &ti(r#"{"url":"not a url","query":"q"}"#)),
+            "q"
+        );
+        assert_eq!(
+            build_permission_summary("Edit", &ti(r#"{"file_path":"/a/b.rs"}"#)),
+            "b.rs"
+        );
+        assert_eq!(
+            build_permission_summary("mcp__claude_ai_Google_Drive__search_files", &ti("{}")),
+            "Google Drive · search files"
+        );
+        assert_eq!(build_permission_summary("mcp__a__", &ti("{}")), "mcp__a__");
+        assert_eq!(
+            build_permission_summary("mcp__srv__x__y", &ti("{}")),
+            "srv · x y"
+        );
+        assert_eq!(
+            build_permission_summary(
+                "apply_patch",
+                &ti(r#"{"command":"*** Add File: d/x.txt\n+a"}"#)
+            ),
+            "Add x.txt"
+        );
+        let long = "c".repeat(100);
+        assert_eq!(
+            build_permission_summary("Bash", &ti(&format!(r#"{{"command":"{long}"}}"#))),
+            format!("{}…", "c".repeat(79))
+        );
+    }
+}

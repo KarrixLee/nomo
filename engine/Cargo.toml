@@ -62,8 +62,14 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-
 # Already in the tree under reqwest; no new crate.
 bytes = { version = "1", default-features = false, features = ["std"] }
 # The runtime reqwest needs, current-thread only (plan 3.3). A hook builds one only when it must upload
-# directly; the normal hook path never starts it.
-tokio = { version = "1", default-features = false, features = ["rt", "time"] }
+# directly; the normal hook path never starts it. `signal` + `sync` (M4, plan 3.3 and 3.6): an approval
+# hold must catch SIGTERM/SIGINT/SIGHUP to withdraw its phone card before it exits (NOM-234), and a
+# signal wakes every wait at once (D18). `signal` adds `signal-hook-registry` (tokio's own, the one
+# vetted way to install a handler without `unsafe` in our code); `sync` (Notify) adds no crate.
+tokio = { version = "1", default-features = false, features = ["rt", "time", "signal", "sync"] }
+# WHATWG URL parsing for one card field (M4): a WebFetch summary is `new URL(url).host`, which lowercases,
+# punycodes and drops a default port. Already in the tree under reqwest; named directly, it adds no crate.
+url = { version = "2", default-features = false, features = ["std"] }
 
 # Constants for opening state files safely (`O_NOFOLLOW`, `O_NONBLOCK`; base/fsx.rs) on every target, and on
 # macOS the one FFI call `sysctl(KERN_PROCARGS2)` in base/procs/macos_argv.rs: the engine's only `unsafe`

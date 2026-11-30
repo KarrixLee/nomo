@@ -79,6 +79,47 @@ pub fn clip_detail(text: &str) -> String {
     }
 }
 
+/// What an agent's question-answer channel carries beside the picked labels (`AgentAdapter.answerExtras`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnswerExtras {
+    /// Typed "Other" text and per-question notes.
+    All,
+    /// Typed "Other" only (Codex, NOM-63: the app-server answer has no notes field).
+    OtherOnly,
+    /// Neither.
+    None,
+}
+
+/// The approval-hold capabilities (M4), as exhaustive matches: a seventh agent must fail to compile here
+/// rather than inherit whichever answer it happened to fall into (`HOLD_BLOCKS_DIALOG`'s rule).
+impl Agent {
+    /// `HOLD_BLOCKS_DIALOG`: does a hold on this agent freeze a user-facing dialog while it runs? It
+    /// decides one thing: whether the initial decision POST retries after a TIMEOUT (never where a
+    /// dialog is frozen behind it; always where nothing waits on it).
+    pub const fn hold_blocks_dialog(self) -> bool {
+        match self {
+            Agent::Claude | Agent::Codex | Agent::Antigravity | Agent::Devin => true,
+            // OpenCode's own prompt is already on screen; Cursor never holds.
+            Agent::OpenCode | Agent::Cursor => false,
+        }
+    }
+
+    /// `AgentAdapter.allowMode`: can an Allow carry `updatedPermissions` (`setMode`)? Codex rejects the
+    /// whole decision when that field is present.
+    pub const fn allows_mode_switch(self) -> bool {
+        matches!(self, Agent::Claude)
+    }
+
+    /// `AgentAdapter.answerExtras`.
+    pub const fn answer_extras(self) -> AnswerExtras {
+        match self {
+            Agent::Claude | Agent::Devin => AnswerExtras::All,
+            Agent::Codex => AnswerExtras::OtherOnly,
+            Agent::OpenCode | Agent::Cursor | Agent::Antigravity => AnswerExtras::None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
