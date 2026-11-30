@@ -160,7 +160,7 @@ spec("BS-WDA-21", "a LAN answer is echoed to /decision/resolve once, after the e
 
   const t0 = Date.now();
   expect((await sb.phone.lan("answer", { requestId: "req-1", answerBlob })).reply?.payload).toEqual({ ok: true });
-  const resolve = await sb.relay.waitFor("POST /v1/cc/decision/resolve");
+  const resolve = await sb.relay.waitFor("POST /v1/cc/decision/resolve", { answered: true });
   await Bun.sleep(300);
   await sb.helper.stop();
 

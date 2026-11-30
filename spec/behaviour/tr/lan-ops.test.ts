@@ -67,7 +67,7 @@ spec("BS-TR-37", "answer: first writer wins, loopback-only answer-poll, one dela
   expect((await sb.phone.lan("answer-poll", { requestId: "r1" })).reply?.payload).toEqual({ status: "answered", answerBlob: first });
 
   // The worker echo: blob-free, PC-authenticated, after the (scaled) 5 s head start, once per stored answer.
-  const echo = await sb.relay.waitFor("POST /v1/cc/decision/resolve");
+  const echo = await sb.relay.waitFor("POST /v1/cc/decision/resolve", { answered: true });
   expect(echo.json).toEqual({ requestId: "r1" });
   expect(echo.at - t0).toBeGreaterThanOrEqual(5000 * SCALE);
   await Bun.sleep(5000 * SCALE * 10);

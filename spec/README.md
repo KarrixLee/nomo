@@ -305,6 +305,13 @@ Two kinds of wait, never mixed up:
   `app.waitFor(…)`. Never `Bun.sleep` and then look: a busy machine makes that a flake, an idle one makes it
   slow. Check what makes the thing complete (a JSON file parses, a log line is whole), not just that it
   exists. The bound is generous (default 10 s): it only decides how long a broken case takes to fail.
+- **A relay request's answer** (`status`, `reply`, `dropped`): a request is recorded when it ARRIVES, and
+  those fields are filled in only when the relay answers (after scripted delays, hangs and the worker's own
+  checks). A wait that returns a request (`sb.relay.waitFor(route)`, `sb.waitFor(() => sb.relay.find(…)[n])`)
+  returns at arrival. Before reading its answer, use `sb.relay.waitFor(route, { answered: true })` or
+  `await sb.relay.answered(req)`; `req.answeredAt` is set once it is final. Reading the answer right after a
+  sender that waited for it has exited (a hook, `sweepOnce`) is fine; after a wait on a running helper, a
+  courier or the OpenCode driver, it is not.
 - **Something must NOT happen** ("no second POST", "the card stays"): a fixed `Bun.sleep` window after a
   barrier, with a comment saying what would land in it. Never shorten one to save time; a shorter window
   proves less. The only way to make it quicker is a scale seam both engines honour (`NOMO_HOLD_POLL_MS`,

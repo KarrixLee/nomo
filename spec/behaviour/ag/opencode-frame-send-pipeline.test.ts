@@ -56,7 +56,7 @@ spec("BS-AG-288", "an update the relay refused is sent again on the next identic
   });
   const settle = (marker: string) => [{ waitFile: marker }, { sleep: 200 }];
   await sb.opencode({ mode: "v1", steps: [...opened(S), ev("session.updated", { info: { id: S, title: "Renamed" } }), busy(S), ...settle(refused), busy(S), ...settle(delivered), busy(S), { sleep: 100 }] });
-  const sent = sb.relay.find("POST /v1/cc/event").filter((q) => q.json.sessionId === S);
+  const sent = await Promise.all(sb.relay.find("POST /v1/cc/event").filter((q) => q.json.sessionId === S).map((q) => sb.relay.answered(q)));
   expect(sent.map((q) => [q.json.op, q.status])).toEqual([["start", 200], ["update", 500], ["update", 200], ["end", 200]]);
 });
 
@@ -73,7 +73,7 @@ spec("BS-AG-289", "a done the relay refused is owed: the next idle sends it agai
   sb.write(go, "");
   await run;
 
-  const sent = sb.relay.find("POST /v1/cc/event").filter((q) => q.json.sessionId === S);
+  const sent = await Promise.all(sb.relay.find("POST /v1/cc/event").filter((q) => q.json.sessionId === S).map((q) => sb.relay.answered(q)));
   expect(sent.map((q) => [q.json.op, q.status])).toEqual([["start", 200], ["done", 500], ["done", 200], ["end", 200]]);
   expect(rec.donePending).toBeUndefined();
 });

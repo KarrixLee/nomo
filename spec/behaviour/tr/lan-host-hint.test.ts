@@ -32,13 +32,13 @@ spec("BS-TR-44", "the hint rides the first watchdog POST after bind, not the nex
   const scale = 0.02; // NOMO_TIME_SCALE: the 5-minute refresh of an unchanged hint becomes 6 s
   await sb.helper.start({ env: { ...env, NOMO_TIME_SCALE: String(scale) } });
 
-  const again = await sb.waitFor(() => withHint(sb)[1], { what: "the hint re-attached after the 503" });
+  const again = await sb.relay.answered(await sb.waitFor(() => withHint(sb)[1], { what: "the hint re-attached after the 503" }));
   const lanState = sb.file("lan.json").json();
   const bound = sb.trace("lan").find((l) => l.result === "bound")!;
   // The first POST after the listener bound carries the hint (and that POST failed).
   const firstAfterBind = sb.relay.find("POST /v1/cc/event").find((r) => r.at >= bound.ts)!;
   expect(firstAfterBind.json.lanHint).toBeString();
-  expect(withHint(sb)[0]!.status).toBe(503);
+  expect((await sb.relay.answered(withHint(sb)[0]!)).status).toBe(503);
   expect(again.status).toBe(200);
 
   const hint = await openHint(sb, again);
@@ -72,7 +72,7 @@ spec("BS-TR-45", "a listener instance the worker has not heard of gets one greet
     await sb.helper.stop();
     const before = withHint(sb).length;
     await sb.helper.start({ env });
-    const post = await sb.waitFor(() => withHint(sb)[before], { what: `the greet carrying round ${round}'s hint` });
+    const post = await sb.relay.answered(await sb.waitFor(() => withHint(sb)[before], { what: `the greet carrying round ${round}'s hint` }));
     expect(post.status).toBe(200);
     expect(post.json).toMatchObject({ v: 2, sessionId: "q", op: "update", prio: 0, blob }); // the session's own beat
     const hint = await openHint(sb, post);

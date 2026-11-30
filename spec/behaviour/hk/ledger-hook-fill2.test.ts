@@ -41,7 +41,7 @@ spec("BS-HK-87", "a full-text upload carries x-cc-pairing / x-cc-auth / x-cc-ver
     env: { NOMO_HOLD_POLL_MS: "100" },
   });
   expect([r.exitCode, r.stdout]).toEqual([0, ""]);
-  const detail = sb.relay.find("POST /v1/cc/full").find((q) => q.json.sessionId === "s1")!;
+  const detail = await sb.relay.answered(sb.relay.find("POST /v1/cc/full").find((q) => q.json.sessionId === "s1")!);
   expect(detail.status).toBe(200);
   expect(authHeaders(detail.headers)).toEqual(AUTH);
   const content = (await sb.phone.open(detail.json.blob)).content as string;
