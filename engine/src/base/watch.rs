@@ -296,9 +296,13 @@ mod imp {
     #[derive(Debug)]
     pub struct Watch {
         _watcher: notify::RecommendedWatcher,
+        /// Set by the watcher's thread when the watch ended: an inotify error, or the folder itself deleted
+        /// or moved away (`IN_DELETE_SELF`/`IN_MOVE_SELF`, after which inotify drops the watch with
+        /// `IN_IGNORED` and goes quiet).
         dead: Arc<AtomicBool>,
-        /// The folder and its `(dev, ino)` at start: inotify goes quiet on a deleted folder, and a re-made
-        /// one is a different folder.
+        /// The folder and its `(dev, ino)` at start: a backstop for a self event lost to a queue overflow.
+        /// Not enough alone: Linux file systems hand a re-made folder the freed inode number at once, so a
+        /// deleted-and-re-made folder can show the same `(dev, ino)` (seen on ext4 in CI).
         dir: std::path::PathBuf,
         id: (u64, u64),
     }
@@ -319,12 +323,22 @@ mod imp {
             }
             let dead = Arc::new(AtomicBool::new(false));
             let flag = Arc::clone(&dead);
+            // The path notify reports for the folder's own events (it makes a relative path absolute this
+            // way); an entry inside it is reported as `root/<name>`.
+            let root = if dir.is_absolute() {
+                dir.to_path_buf()
+            } else {
+                std::env::current_dir()?.join(dir)
+            };
             let mut watcher =
                 notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
                     match event {
                         // Opening or reading a file (our own scans) is no change: ignoring it keeps a scan
                         // from ringing for the next one (inotify reports opens).
                         Ok(e) if e.kind.is_access() => return,
+                        // The folder itself was deleted (`Remove`) or moved away (`Modify(Name)`): the watch
+                        // is over, as kqueue's NOTE_DELETE/NOTE_RENAME end it on macOS.
+                        Ok(e) if ends_the_watch(&e, &root) => flag.store(true, Ordering::Relaxed),
                         Ok(_) => {}
                         Err(_) => flag.store(true, Ordering::Relaxed),
                     }
@@ -347,6 +361,16 @@ mod imp {
                 && std::fs::symlink_metadata(&self.dir)
                     .is_ok_and(|m| m.is_dir() && (m.dev(), m.ino()) == self.id)
         }
+    }
+
+    /// An event about the watched folder ITSELF going away: removed, or renamed (inotify's `IN_MOVE_SELF`
+    /// arrives as a rename "from" on the folder's own path).
+    fn ends_the_watch(event: &notify::Event, root: &Path) -> bool {
+        use notify::event::{EventKind, ModifyKind};
+        matches!(
+            event.kind,
+            EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
+        ) && event.paths.iter().any(|p| p == root)
     }
 }
 
@@ -399,7 +423,8 @@ mod tests {
         let watch = FolderWatch::new(&folder, Files::FolderOnly, ring).unwrap();
         std::fs::remove_dir(&folder).unwrap();
         assert!(eventually(|| !watch.is_alive()));
-        assert!(rings.load(Ordering::SeqCst) > 0);
+        // The last ring arrives from the watch's thread, possibly after `is_alive` already reads false.
+        assert!(eventually(|| rings.load(Ordering::SeqCst) > 0));
         std::fs::create_dir(&folder).unwrap();
         let (rings, ring) = counter();
         let again = FolderWatch::new(&folder, Files::FolderOnly, ring).unwrap();

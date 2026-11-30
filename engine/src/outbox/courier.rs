@@ -1250,7 +1250,7 @@ mod tests {
         let outbox = actor.outbox();
         fs::create_dir_all(&outbox).unwrap();
         actor.ensure_watching();
-        let first = actor.watch.as_ref().map(|w| w.dir).unwrap();
+        assert!(actor.watch.is_some());
         fs::remove_dir(&outbox).unwrap();
         fs::create_dir(&outbox).unwrap();
         let until = std::time::Instant::now() + Duration::from_secs(5);
@@ -1262,7 +1262,8 @@ mod tests {
         actor.ensure_watching();
         let w = actor.watch.as_ref().unwrap();
         assert!(w.watch.is_alive());
-        assert_ne!(w.dir, first, "the new folder, not the old inode");
+        // No "the `(dev, ino)` changed" check: Linux file systems hand the re-made folder the freed inode
+        // number (seen on ext4 in CI). The ring below proves the NEW folder is watched.
         assert_eq!(Some(w.dir), dir_id(&outbox));
         // And it rings for a frame written into the new folder.
         while wakes.try_recv().is_ok() {}
