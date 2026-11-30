@@ -163,6 +163,7 @@ spec("BS-TR-34", "the helper's LAN listener answers a sealed ping, and a bad op,
   expect(crypto.toHex(await crypto.lanKey(sb.phone.key, sb.phone.pairingId))).toBe("7a682e7a0a1164f46d87f4a5c9e0b57fee0b0a7357e123e7274971a631b5e0ea");
   await sb.helper.start({ env: { NOMO_NO_SERVICES: "bridge,activity,presence" } });
   await sb.waitFor(() => sb.file("lan.json").exists, { what: "lan.json" });
+  await sb.lanReady(); // lan.json is written at bind; the key arrives on the first sweep
 
   const ping = await sb.phone.lan("ping");
   expect(ping.status).toBe(200);
@@ -175,6 +176,8 @@ spec("BS-TR-34", "the helper's LAN listener answers a sealed ping, and a bad op,
 spec("BS-TR-35", "a config.json rewritten with a new pairing re-keys the listener; state after rotation is complete", { entries: ["cc-watchdog"] }, async (sb) => {
   sb.record("s1", { blob: await sb.phone.seal({ status: "working" }) });
   await startLan(sb);
+  // The listener answers once it has the key; the store reads the records in its own pass after that.
+  await sb.waitFor(async () => (await sb.phone.lan("state", { sinceSeq: 0, waitMs: 0 })).reply?.payload.sessions.length > 0, { what: "the state store's first pass over the records" });
   expect((await sb.phone.lan("state", { sinceSeq: 0, waitMs: 0 })).reply?.payload.sessions).toHaveLength(1);
 
   await rePair(sb); // old K_lan → 400, new → 200
