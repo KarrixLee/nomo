@@ -36,6 +36,8 @@ const IMPLEMENTED: &[&str] = &[
     "codex-notify",
     "cc-permission",
     "codex-permission",
+    "cursor-status",
+    "devin-status",
 ];
 
 pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
@@ -59,6 +61,31 @@ pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
         }
         Some("codex-status") => {
             run_status_hook(Agent::Codex);
+            0
+        }
+        Some("cursor-status") => {
+            if let Some(raw) = crate::hook::read_stdin_event(std::io::stdin().lock()) {
+                crate::agents::cursor::run_hook(
+                    &crate::hook::HookEnv::from_process(),
+                    &process_env,
+                    &raw,
+                );
+            }
+            0
+        }
+        Some("devin-status") => {
+            let args: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
+            if let Some(raw) = crate::hook::read_stdin_event(std::io::stdin().lock())
+                // The native plugin's copy goes quiet while `nomo-ai --devin`'s is installed.
+                && !crate::agents::devin::hook::plugin_stands_down(&args, &process_env)
+            {
+                crate::agents::devin::hook::run_hook(
+                    &crate::hook::HookEnv::from_process(),
+                    &process_env,
+                    &raw,
+                    &mut std::io::stdout().lock(),
+                );
+            }
             0
         }
         Some("codex-notify") => {

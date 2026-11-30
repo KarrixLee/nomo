@@ -11,6 +11,7 @@ pub mod codex;
 pub mod cursor;
 pub mod devin;
 pub mod owner;
+pub mod producer;
 pub mod title;
 
 use crate::base::procs::Pid;
