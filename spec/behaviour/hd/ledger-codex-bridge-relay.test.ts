@@ -255,3 +255,53 @@ spec("BS-HD-152", "a phone Deny whose turn/interrupt the app-server refuses: one
   expect(app.received().filter((m) => m.id === 7)).toEqual([]); // never a forged answer
   for (const t of sb.trace("bridge")) expect(JSON.stringify(t)).not.toMatch(/How fast|Speed|Fast|Slow|quick|careful/);
 });
+
+spec("BS-HD-94", "a Codex card from a row with sessionStartedAt carries startedAt as the envelope's last key; a row without one has no startedAt", { timeoutMs: 45_000 }, async (sb) => {
+  const startedAt = Date.now() - 60_000;
+  const { app } = await bridgeUp(sb, { threads: { "thread-s": { sessionStartedAt: startedAt }, [T]: {} } });
+  app.send(userInput(7, [question()], "thread-s"));
+  app.send(userInput(8, [question()], T));
+  await sb.relay.waitFor("POST /v1/cc/decision", { count: 2 });
+  const envelope = (sessionId: string) => sb.relay.find("POST /v1/cc/decision").find((p) => p.json.sessionId === sessionId)!.json;
+
+  const withStart = envelope("thread-s");
+  expect(Object.keys(withStart)).toEqual(["v", "sessionId", "requestId", "op", "prio", "ts", "attentionKind", "blob", "fallbackBlob", "startedAt"]);
+  expect(withStart.startedAt).toBe(startedAt);
+  expect("startedAt" in envelope(T)).toBe(false);
+});
+
+spec("BS-HD-95", "an isOther question rides on the Codex card as x:true (absent otherwise), and typed Other text reaches the app-server TUI-shaped", { timeoutMs: 45_000 }, async (sb) => {
+  const { app } = await bridgeUp(sb);
+  app.send(userInput(7, [question({ question: "Other allowed?", isOther: true })]));
+  app.send(userInput(8, [question({ question: "Plain?" })]));
+  await sb.relay.waitFor("POST /v1/cc/decision", { count: 2 });
+  const other = (await cardAsking(sb, "Other allowed?"))!;
+  const plain = (await cardAsking(sb, "Plain?"))!;
+
+  expect((await sb.phone.open(other.json.blob)).permissionQuestions).toEqual([{ q: "Other allowed?", h: "Speed", o: ["Fast", "Slow"], d: ["quick", "careful"], x: true }]);
+  expect("x" in (await sb.phone.open(plain.json.blob)).permissionQuestions[0]).toBe(false);
+  await answerFrom(sb, other.json.requestId, { decision: "answer", answers: [""], other: ["do it my way"] });
+  expect(await app.waitFor("the Other answer", (m) => m.id === 7 && "result" in m))
+    .toEqual({ id: 7, result: { answers: { q1: { answers: ["None of the above", "user_note: do it my way"] } } } });
+});
+
+spec("BS-HD-96", "a live duplicate app-server request id makes no second card: one card, a content-free bridge trace line, one answer back", { timeoutMs: 45_000 }, async (sb) => {
+  const { app } = await bridgeUp(sb);
+  app.send(userInput(7));
+  app.send(userInput(7, [question({ question: "Again?" })]));
+  // Barrier: a later message on the same connection is handled after the duplicate.
+  app.send(userInput(9, [question({ question: "Barrier?" })]));
+  await sb.relay.waitFor("POST /v1/cc/decision", { count: 2 });
+  await sb.waitFor(() => sb.trace("bridge").find((t) => t.msg === "Duplicate app-server request id"), { what: "the duplicate trace line" });
+  await Bun.sleep(300);
+
+  const posts = sb.relay.find("POST /v1/cc/decision");
+  expect(posts).toHaveLength(2);
+  expect(await cardAsking(sb, "Again?")).toBeUndefined();
+  const first = (await cardAsking(sb, "How fast?"))!;
+  await answerFrom(sb, first.json.requestId, { decision: "answer", answers: ["Slow"] });
+  expect(await app.waitFor("the answer", (m) => m.id === 7 && "result" in m)).toEqual({ id: 7, result: { answers: { q1: { answers: ["Slow"] } } } });
+  await Bun.sleep(300);
+  expect(app.received().filter((m) => m.id === 7)).toHaveLength(1);
+  for (const t of sb.trace("bridge")) expect(JSON.stringify(t)).not.toMatch(/How fast|Again|Speed|Fast|Slow|quick|careful/);
+});

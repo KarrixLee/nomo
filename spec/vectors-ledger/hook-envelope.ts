@@ -44,6 +44,13 @@ const family: LedgerFamily = {
     const ask = { session_id: "s", cwd: "/Users/x/api-status", hook_event_name: "PreToolUse", tool_name: "AskUserQuestion" };
     const askPlan = planOp("PreToolUse", { session_id: "s", cwd: "/x", tool_name: "AskUserQuestion" }, false)!;
     rows.push({ name: "buildBlob AskUserQuestion attention blob has no detail", input: { input: ask, machine: "Mac", title: "t", plan: askPlan }, expected: { blobPlaintextText: JSON.stringify(buildBlob(ask, "Mac", "t", askPlan)) } });
+    // attentionKind:userInput is Codex request_user_input's alone: not a permission Notification, not the
+    // same tool under Claude, not a Codex PermissionRequest.
+    rows.push(await envelopeRow("buildEnvelope permission notification has no attentionKind", { hook: { session_id: "abc", hook_event_name: "Notification", notification_type: "permission_prompt", cwd: "/x" }, machine: "m", now: 5, title: "t", sentDone: false }));
+    const userInput = { session_id: "abc", hook_event_name: "PreToolUse", tool_name: "request_user_input", cwd: "/x", tool_input: { questions: [{ header: "Scope", question: "Keep the API?" }] } };
+    rows.push(await envelopeRow("buildEnvelope codex request_user_input carries attentionKind userInput", { hook: userInput, machine: "m", now: 5, title: "t", sentDone: false, agent: "codex" }));
+    rows.push(await envelopeRow("buildEnvelope request_user_input under claude has no attentionKind", { hook: userInput, machine: "m", now: 5, title: "t", sentDone: false, agent: "claude" }));
+    rows.push(await envelopeRow("buildEnvelope codex permission request has no attentionKind", { hook: { session_id: "abc", hook_event_name: "PermissionRequest", tool_name: "apply_patch", cwd: "/x" }, machine: "m", now: 5, title: "t", sentDone: false, agent: "codex" }));
     // startedAt rides on an op:end envelope too.
     rows.push(await envelopeRow("buildEnvelope session end carries startedAt", { hook: { session_id: "abc", hook_event_name: "SessionEnd", cwd: "/x" }, machine: "m", now: 5, title: "t", sentDone: false, agent: "claude", startedAt: 42 }));
     // Mid-pairing stash.
@@ -54,6 +61,14 @@ const family: LedgerFamily = {
     rows.push({ name: "buildPendingStash prompt stamps turnStartedAt", input: { input: prompt, machine: "Mac", title: "t", now: 1_751_900_123_456, pid: 77 }, expected: buildPendingStash(prompt, "Mac", "t", 1_751_900_123_456, 77) });
     const tool = { session_id: "s3", hook_event_name: "PreToolUse", tool_name: "Edit", cwd: "/x" };
     rows.push({ name: "buildPendingStash tool use omits turnStartedAt", input: { input: tool, machine: "Mac", title: "t", now: 1_751_900_123_456, pid: 77 }, expected: buildPendingStash(tool, "Mac", "t", 1_751_900_123_456, 77) });
+    // Nothing to post mid-pairing: an unknown hook, the dropped idle nudge, no session id.
+    for (const [name, input] of [
+      ["unknown hook", { session_id: "s", hook_event_name: "SubagentStop" }],
+      ["idle nudge", { session_id: "s", hook_event_name: "Notification", message: "waiting for your input" }],
+      ["no session id", { hook_event_name: "Stop" }],
+    ] as const) {
+      rows.push({ name: `buildPendingStash ${name} stashes nothing`, input: { input, machine: "m", title: "t", now: 1, pid: 7 }, expected: buildPendingStash({ ...input }, "m", "t", 1, 7) });
+    }
     // Extras are sealed before the plan is fitted: a 40-step plan shrinks, the 16 replies stay intact.
     const replies = Object.fromEntries(Array.from({ length: 16 }, (_, i) => [`${"m".repeat(60)}${String(i).padStart(4, "0")}`, "d"]));
     const plan = Array.from({ length: 40 }, (_, i) => `- [ ] step ${i} ${"x".repeat(60)}`).join("\n");

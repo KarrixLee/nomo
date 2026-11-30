@@ -68,3 +68,36 @@ spec("BS-AG-340", "a plain allow, an allow_mode and a deny from the phone store 
   await sb.run("devin-approve", { stdin: exec("touch two.txt") });
   expect(sb.relay.find("POST /v1/cc/decision")).toHaveLength(4);
 });
+
+spec("BS-AG-363", "a phone interrupt that stops a Devin turn leaves the trace line {event:interrupt, agent:devin, result:stopped}", S0, async (sb) => {
+  sb.record(ID, { agent: "devin", turnId: "p1" });
+  sb.write(`sessions/${ID}.interrupt`, { at: Date.now() });
+  const r = await sb.run("devin-status", { stdin: ev("PostToolUse", { tool_name: "exec" }) });
+  expect(r.stdout).toBe('{"continue":false,"stopReason":"Interrupted from Nomo"}\n');
+  expect(sb.trace("interrupt")).toContainEqual(expect.objectContaining({ event: "interrupt", sessionId: ID, agent: "devin", result: "stopped" }));
+});
+
+spec("BS-AG-364", "the native plugin's copy runs when Devin's config file is missing (an unreadable config is never a live installer)", S0, async (sb) => {
+  const r = await sb.run("devin-status", {
+    args: ["--via=devin-plugin"], env: { ...S0.env, NOMO_DEVIN_CONFIG: `${sb.root}/no-such/config.json` },
+    stdin: ev("UserPromptSubmit", { prompt: "fix the login bug" }),
+  });
+  expect([r.exitCode, r.stdout]).toEqual([0, ""]);
+  expect(sb.file("last-hook-devin").exists).toBe(true);
+  expect(rec(sb)).toMatchObject({ agent: "devin", op: "start" });
+  expect(sb.relay.events().map((e) => e.op)).toEqual(["start"]);
+});
+
+spec("BS-AG-365", "approvals paused: Devin's ask_user_question reaching the approve hook is handed to the producer (a needsAttention heads-up) and nothing is printed", S0, async (sb) => {
+  sb.write("no-hold", "");
+  sb.record(ID, { agent: "devin", turnId: "p1" });
+  const ask = { hook_event_name: "PreToolUse", session_id: ID, prompt_id: "p1", tool_name: "ask_user_question",
+    tool_input: { questions: [{ question: "Which color?", options: [{ label: "Red" }, { label: "Blue" }] }] } };
+  const r = await sb.run("devin-approve", { stdin: ask });
+  expect([r.exitCode, r.stdout]).toEqual([0, ""]);
+  expect(sb.relay.find("POST /v1/cc/decision")).toEqual([]);
+  const events = sb.relay.events();
+  expect(events).toHaveLength(1);
+  expect(events[0]).toMatchObject({ sessionId: ID, op: "update", prio: 1 });
+  expect(await sb.phone.open(events[0].blob)).toMatchObject({ status: "needsAttention", agent: "devin" });
+});

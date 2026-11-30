@@ -175,6 +175,50 @@
       }
     },
     {
+      "name": "claudeHeadlessInvocation fork-reply replay pair",
+      "input": {
+        "selfArgs": "claude --fork-session --resume old.jsonl --reply-on-resume",
+        "ancestorArgs": []
+      },
+      "expected": {
+        "headless": true
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation an interactive fork without --reply-on-resume",
+      "input": {
+        "selfArgs": "claude --fork-session --resume old.jsonl",
+        "ancestorArgs": []
+      },
+      "expected": {
+        "headless": false
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation terminal: bare --print",
+      "input": {
+        "selfArgs": "claude --print",
+        "ancestorArgs": []
+      },
+      "expected": {
+        "headless": true
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation empty entrypoint: desktop anchors stand alone",
+      "input": {
+        "selfArgs": "/Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude --output-format stream-json --verbose --input-format stream-json --effort high --model claude-opus-4-8 --permission-prompt-tool stdio --allowedTools mcp__computer-use,mcp__web --setting-sources=user,project,local --permission-mode auto --include-partial-messages --plugin-dir /Users/karrix/.claude/plugins/cache/thedotmack/claude-mem/13.12.4 --plugin-dir /Users/karrix/.claude/plugins/cache/karrixlee/nomo/2.0.1 --thinking-display summarized --replay-user-messages --settings {}",
+        "ancestorArgs": [
+          "/Applications/Claude.app/Contents/Helpers/disclaimer /Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude",
+          "/Applications/Claude.app/Contents/MacOS/Claude"
+        ],
+        "entrypoint": ""
+      },
+      "expected": {
+        "headless": false
+      }
+    },
+    {
       "name": "claudeHeadlessInvocation observer under claude-mem worker",
       "input": {
         "selfArgs": "/Users/karrix/.local/bin/claude --output-format stream-json --verbose --input-format stream-json --model claude-sonnet-4-6 --permission-prompt-tool stdio --permission-mode dontAsk --no-session-persistence",
@@ -538,6 +582,20 @@
           "/Applications/Claude.app/Contents/Helpers/disclaimer /Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude",
           "/Applications/Claude.app/Contents/MacOS/Claude"
         ]
+      },
+      "expected": {
+        "desktop": true
+      }
+    },
+    {
+      "name": "claudeDesktopInvocation empty entrypoint: anchors stand alone",
+      "input": {
+        "selfArgs": "/Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude --output-format stream-json --verbose --input-format stream-json --effort high --model claude-opus-4-8 --permission-prompt-tool stdio --allowedTools mcp__computer-use,mcp__web --setting-sources=user,project,local --permission-mode auto --include-partial-messages --plugin-dir /Users/karrix/.claude/plugins/cache/thedotmack/claude-mem/13.12.4 --plugin-dir /Users/karrix/.claude/plugins/cache/karrixlee/nomo/2.0.1 --thinking-display summarized --replay-user-messages --settings {}",
+        "ancestorArgs": [
+          "/Applications/Claude.app/Contents/Helpers/disclaimer /Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude",
+          "/Applications/Claude.app/Contents/MacOS/Claude"
+        ],
+        "entrypoint": ""
       },
       "expected": {
         "desktop": true

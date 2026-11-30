@@ -2425,7 +2425,7 @@ export const codexAdapter = {
     return codexLastTurnEvent(tail) === CODEX_ABORT_EVENT;
   },
   // Backstop for a dropped Codex PermissionRequest hook (openai/codex#16430): re-raise needsAttention
-  // when the rollout tail shows a pending approval. Claude omits this (reliable hook channels).
+  // when the rollout tail shows a pending approval. (Claude has its own: claudeTailPendingApproval.)
   tailShowsPendingApproval(tail: string): boolean {
     return codexTailPendingApproval(tail);
   },

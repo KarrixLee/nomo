@@ -1,7 +1,7 @@
 {
   "family": "ledger-watchdog-envelopes",
   "source": "src/entries/cc-watchdog.ts (buildDoneEnvelope, buildNeedsAttentionEnvelope, buildWorkingEnvelope, buildTitleRepairEnvelope, buildHeartbeatEnvelope, buildProvisionalBlob; OpenCode append-last keys via core/shared.ts carriedSessionKeys)",
-  "note": "keyHex is the e2e key (32 × 0x09). A builder that seals returns expected {envelope, blob}: envelope.blob is \"<sealed>\" (random IV) and blob is the decrypted plaintext; buildProvisionalBlob's expected is {blob}. Heartbeat frames are not sealed here (they re-send record.blob verbatim). Every argument is named in input; a null argument is undefined. \"<PLUGIN_VERSION>\" in dbg stands for the running plugin version. Records and discoveries carry no cwd/gitDir, so no live branch is read. OpenCode record blobs are sealed with IV 12 × 0x07 so the input is fixed.",
+  "note": "keyHex is the e2e key (32 × 0x09). A builder that seals returns expected {envelope, blob}: envelope.blob is \"<sealed>\" (random IV) and blob is the decrypted plaintext; buildProvisionalBlob's expected is {blob}. Heartbeat frames are not sealed here (they re-send record.blob verbatim). Every argument is named in input; a null argument is undefined. \"<PLUGIN_VERSION>\" in dbg stands for the running plugin version. Records and discoveries carry no cwd/gitDir, so no live branch is read. OpenCode record blobs are sealed with IV 12 × 0x07 so the input is fixed. Rows named \"…while the Codex bridge is down\" are built with the helper's cxbridge:down state set (the control socket missing); every other row with it clear.",
   "rows": [
     {
       "name": "buildDoneEnvelope unknown agent literal",
@@ -1176,6 +1176,410 @@
           "machine": "m",
           "label": "l",
           "sid": "s"
+        }
+      }
+    },
+    {
+      "name": "buildTitleRepairEnvelope codex working record keeps op/prio/status, title fixed, model kept",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "sess-9",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "agent": "codex",
+          "lastEvent": "working",
+          "op": "update",
+          "prio": 0,
+          "model": "gpt-5-codex"
+        },
+        "title": "Refactor the parser",
+        "now": 4242,
+        "agent": "codex",
+        "at": null,
+        "held": false
+      },
+      "expected": {
+        "envelope": {
+          "v": 2,
+          "sessionId": "sess-9",
+          "op": "update",
+          "prio": 0,
+          "ts": 4242,
+          "blob": "<sealed>"
+        },
+        "blob": {
+          "status": "working",
+          "title": "Refactor the parser",
+          "machine": "mac",
+          "label": "proj",
+          "agent": "codex",
+          "model": "gpt-5-codex",
+          "sid": "sess-9",
+          "dbg": "<PLUGIN_VERSION> ev:title cls:working mk:0 dq:na(na) ttl:- by:wd"
+        }
+      }
+    },
+    {
+      "name": "buildNeedsAttentionEnvelope codex recovered question carries detail and attentionKind",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "s",
+        "record": {
+          "pid": 4242,
+          "machine": "Mac",
+          "label": "proj",
+          "ts": 1000000
+        },
+        "now": 5,
+        "agent": "codex",
+        "at": 5,
+        "detail": "Scope: Which API should the plan preserve?",
+        "attentionKind": "userInput"
+      },
+      "expected": {
+        "envelope": {
+          "v": 2,
+          "sessionId": "s",
+          "op": "update",
+          "prio": 1,
+          "ts": 5,
+          "attentionKind": "userInput",
+          "blob": "<sealed>"
+        },
+        "blob": {
+          "status": "needsAttention",
+          "title": "",
+          "machine": "Mac",
+          "label": "proj",
+          "detail": "Scope: Which API should the plan preserve?",
+          "agent": "codex",
+          "at": 5,
+          "sid": "s",
+          "dbg": "<PLUGIN_VERSION> ev:attention cls:pending mk:0 dq:na(na) ttl:- by:wd"
+        }
+      }
+    },
+    {
+      "name": "buildNeedsAttentionEnvelope codex plain approval carries neither",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "s",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000
+        },
+        "now": 5,
+        "agent": "codex",
+        "at": 5,
+        "detail": null,
+        "attentionKind": null
+      },
+      "expected": {
+        "envelope": {
+          "v": 2,
+          "sessionId": "s",
+          "op": "update",
+          "prio": 1,
+          "ts": 5,
+          "blob": "<sealed>"
+        },
+        "blob": {
+          "status": "needsAttention",
+          "title": "",
+          "machine": "mac",
+          "label": "proj",
+          "agent": "codex",
+          "at": 5,
+          "sid": "s",
+          "dbg": "<PLUGIN_VERSION> ev:attention cls:pending mk:0 dq:na(na) ttl:- by:wd"
+        }
+      }
+    },
+    {
+      "name": "buildNeedsAttentionEnvelope claude question never carries attentionKind",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "s",
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000
+        },
+        "now": 5,
+        "agent": "claude",
+        "at": 5,
+        "detail": "Question?",
+        "attentionKind": "userInput"
+      },
+      "expected": {
+        "envelope": {
+          "v": 2,
+          "sessionId": "s",
+          "op": "update",
+          "prio": 1,
+          "ts": 5,
+          "blob": "<sealed>"
+        },
+        "blob": {
+          "status": "needsAttention",
+          "title": "",
+          "machine": "mac",
+          "label": "proj",
+          "detail": "Question?",
+          "at": 5,
+          "sid": "s"
+        }
+      }
+    },
+    {
+      "name": "buildDoneEnvelope record pluginVersion 2.4.0 restated",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "ses_1",
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "l",
+          "ts": 1,
+          "title": "t",
+          "agent": "opencode",
+          "pluginVersion": "2.4.0"
+        },
+        "now": 1,
+        "agent": "opencode",
+        "at": null
+      },
+      "expected": {
+        "envelope": {
+          "v": 2,
+          "sessionId": "ses_1",
+          "op": "done",
+          "prio": 0,
+          "ts": 1,
+          "blob": "<sealed>"
+        },
+        "blob": {
+          "status": "done",
+          "title": "t",
+          "machine": "m",
+          "label": "l",
+          "agent": "opencode",
+          "sid": "ses_1",
+          "pluginVersion": "2.4.0"
+        }
+      }
+    },
+    {
+      "name": "buildNeedsAttentionEnvelope record pluginVersion 2.4.0 restated",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "ses_1",
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "l",
+          "ts": 1,
+          "title": "t",
+          "agent": "opencode",
+          "pluginVersion": "2.4.0"
+        },
+        "now": 1,
+        "agent": "opencode",
+        "at": null
+      },
+      "expected": {
+        "envelope": {
+          "v": 2,
+          "sessionId": "ses_1",
+          "op": "update",
+          "prio": 1,
+          "ts": 1,
+          "blob": "<sealed>"
+        },
+        "blob": {
+          "status": "needsAttention",
+          "title": "t",
+          "machine": "m",
+          "label": "l",
+          "agent": "opencode",
+          "sid": "ses_1",
+          "pluginVersion": "2.4.0"
+        }
+      }
+    },
+    {
+      "name": "buildDoneEnvelope codex while the Codex bridge is down",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "s1",
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "l",
+          "ts": 1,
+          "blob": ""
+        },
+        "now": 1000,
+        "agent": "codex",
+        "at": null
+      },
+      "expected": {
+        "envelope": {
+          "v": 2,
+          "sessionId": "s1",
+          "op": "done",
+          "prio": 0,
+          "ts": 1000,
+          "blob": "<sealed>"
+        },
+        "blob": {
+          "status": "done",
+          "title": "",
+          "machine": "m",
+          "label": "l",
+          "agent": "codex",
+          "sid": "s1",
+          "dbg": "<PLUGIN_VERSION> ev:done cls:done mk:0 dq:na(na) ttl:- by:wd cxbridge:down"
+        }
+      }
+    },
+    {
+      "name": "buildWorkingEnvelope codex while the Codex bridge is down",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "s1",
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "l",
+          "ts": 1,
+          "blob": ""
+        },
+        "now": 1000,
+        "agent": "codex"
+      },
+      "expected": {
+        "envelope": {
+          "v": 2,
+          "sessionId": "s1",
+          "op": "update",
+          "prio": 0,
+          "ts": 1000,
+          "blob": "<sealed>"
+        },
+        "blob": {
+          "status": "working",
+          "title": "",
+          "machine": "m",
+          "label": "l",
+          "agent": "codex",
+          "at": 1,
+          "sid": "s1",
+          "dbg": "<PLUGIN_VERSION> ev:working cls:resolved mk:0 dq:na(na) ttl:- by:wd cxbridge:down"
+        }
+      }
+    },
+    {
+      "name": "buildNeedsAttentionEnvelope codex while the Codex bridge is down",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "s1",
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "l",
+          "ts": 1,
+          "blob": ""
+        },
+        "now": 1000,
+        "agent": "codex",
+        "at": null
+      },
+      "expected": {
+        "envelope": {
+          "v": 2,
+          "sessionId": "s1",
+          "op": "update",
+          "prio": 1,
+          "ts": 1000,
+          "blob": "<sealed>"
+        },
+        "blob": {
+          "status": "needsAttention",
+          "title": "",
+          "machine": "m",
+          "label": "l",
+          "agent": "codex",
+          "sid": "s1",
+          "dbg": "<PLUGIN_VERSION> ev:attention cls:pending mk:0 dq:na(na) ttl:- by:wd cxbridge:down"
+        }
+      }
+    },
+    {
+      "name": "buildProvisionalBlob codex discovery while the Codex bridge is down",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "discovered": {
+          "sessionId": "s1",
+          "pid": 2,
+          "label": "l",
+          "title": "t"
+        },
+        "machine": "Mac",
+        "blobAgentFields": {
+          "agent": "codex"
+        },
+        "at": null
+      },
+      "expected": {
+        "blob": {
+          "status": "working",
+          "title": "t",
+          "machine": "Mac",
+          "label": "l",
+          "agent": "codex",
+          "sid": "s1",
+          "dbg": "<PLUGIN_VERSION> ev:discover cls:work mk:0 dq:na(na) ttl:- by:wd cxbridge:down"
+        }
+      }
+    },
+    {
+      "name": "buildDoneEnvelope claude while the Codex bridge is down",
+      "input": {
+        "keyHex": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sessionId": "s1",
+        "record": {
+          "pid": 1,
+          "machine": "m",
+          "label": "l",
+          "ts": 1,
+          "blob": ""
+        },
+        "now": 1000,
+        "agent": null,
+        "at": null
+      },
+      "expected": {
+        "envelope": {
+          "v": 2,
+          "sessionId": "s1",
+          "op": "done",
+          "prio": 0,
+          "ts": 1000,
+          "blob": "<sealed>"
+        },
+        "blob": {
+          "status": "done",
+          "title": "",
+          "machine": "m",
+          "label": "l",
+          "sid": "s1"
         }
       }
     }

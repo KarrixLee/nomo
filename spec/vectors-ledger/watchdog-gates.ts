@@ -4,12 +4,14 @@
 // reader's answer; null = unreadable).
 import type { LedgerFamily, LedgerRow } from "../gen-vectors-ledger";
 import type { SessionRecord, PendingConfig } from "../../src/core/shared";
+import type { DiscoveredSession } from "../../src/core/adapter";
 import { codexAdapter, claudeAdapter } from "../../src/core/adapter";
 import {
-  CLAUDE_AWAITING_PROMPT_REAP_MS, classifySession, heartbeatKind, isClaudeIdleReapEligible, isRetireEligible,
-  pendingPairingExpired, planPickerPendingExpired, PLAN_PICKER_PENDING_MAX_MS, postOutcomeForStatus,
-  provisionalsCoveredByReal, RETIRE_AFTER_MS, shouldHeartbeat, shouldInterruptCheck, shouldPendingApprovalCheck,
-  shouldPendingDoneCheck, shouldRepairTitle,
+  buildProvisionalRecord, CLAUDE_AWAITING_PROMPT_REAP_MS, classifySession, devinTurnRejected, heartbeatKind,
+  isClaudeIdleReapEligible, isRetireEligible, isWaitingSession, pendingPairingExpired, planPickerPendingExpired,
+  PLAN_PICKER_PENDING_MAX_MS, postOutcomeForStatus, provisionalsCoveredByReal, RETIRE_AFTER_MS, shouldHeartbeat,
+  shouldIdleProvisionalCheck, shouldInterruptCheck, shouldPendingApprovalCheck, shouldPendingDoneCheck,
+  shouldPlanPickerVerificationCheck, shouldRepairTitle, WAITING_HEARTBEAT_AFTER_MS,
 } from "../../src/entries/cc-watchdog";
 
 type R = Partial<SessionRecord> & Record<string, unknown>;
@@ -19,8 +21,8 @@ const SHORT_MS = CLAUDE_AWAITING_PROMPT_REAP_MS;
 const HB_MS = 300_000;
 
 const family: LedgerFamily = {
-  source: "src/entries/cc-watchdog.ts (classifySession, isClaudeIdleReapEligible, shouldHeartbeat, heartbeatKind, shouldPendingDoneCheck, shouldInterruptCheck, shouldPendingApprovalCheck, shouldRepairTitle, provisionalsCoveredByReal, isRetireEligible, pendingPairingExpired, postOutcomeForStatus, planPickerPendingExpired)",
-  note: "alivePids = the pids the injected liveness probe answers true for. transcriptMtimeMs = the injected transcript-mtime reader's answer (null = unreadable); rows without it use records with no transcript, so the default reader is never reached. adapter = the AgentAdapter passed (codex has the pending-approval classifier, claude has none). shouldHeartbeat/heartbeatKind call isClaudeIdleReapEligible with its default reader, which is never reached in these rows (no transcript, or an earlier gate decides). A non-finite pid cannot come out of JSON.parse, so only absent/null/string pids are vectored.",
+  source: "src/entries/cc-watchdog.ts (classifySession, isClaudeIdleReapEligible, shouldHeartbeat, heartbeatKind, shouldPendingDoneCheck, shouldInterruptCheck, shouldPendingApprovalCheck, shouldRepairTitle, provisionalsCoveredByReal, isRetireEligible, pendingPairingExpired, postOutcomeForStatus, planPickerPendingExpired, isWaitingSession, devinTurnRejected, shouldIdleProvisionalCheck, shouldPlanPickerVerificationCheck; buildProvisionalRecord builds the provisional rows)",
+  note: "alivePids = the pids the injected liveness probe answers true for. transcriptMtimeMs = the injected transcript-mtime reader's answer (null = unreadable); rows without it use records with no transcript, so the default reader is never reached. adapter = the AgentAdapter passed (codex has the pending-approval classifier, claude has none). shouldHeartbeat/heartbeatKind call isClaudeIdleReapEligible with its default reader, which is never reached in these rows (no transcript, or an earlier gate decides). A non-finite pid cannot come out of JSON.parse, so only absent/null/string pids are vectored. devinTurnRejected: rejectedAtSec = the sessions.db chain-head rejection time the injected reader answers (null = none), dbMtimeMs = the injected sessions.db mtime. A provisional row's input is the buildProvisionalRecord arguments; its record is in expected.record.",
   rows: () => {
     const rows: LedgerRow[] = [];
     const push = (name: string, input: unknown, expected: unknown) => rows.push({ name, input, expected });
@@ -176,6 +178,80 @@ const family: LedgerFamily = {
       ["no since, ts at TTL → expired", verifying({ ts: NOW - PLAN_PICKER_PENDING_MAX_MS })],
       ["no marker → never", verifying({ planPickerVerificationPending: undefined, planPickerPendingSince: 0 })],
     ] as const) push(`planPickerPendingExpired ${name}`, { record: r, now: NOW }, planPickerPendingExpired(r, NOW));
+
+    // ── wave 2 (ledger fill): exact boundaries and the branches the B cases cannot pin ──
+    reap("claude working quiet exactly 30 min → eligible", rec({ lastEvent: "working", ts: now - REAP_MS }), now);
+    reap("claude working 1 ms under 30 min → not", rec({ lastEvent: "working", ts: now - REAP_MS + 1 }), now);
+    for (const [name, age] of [["working 19 s → skip", 19_000], ["working exactly 20 s → skip", 20_000], ["working 20 001 ms → check", 20_001]] as const) {
+      const r = irec({ lastEvent: "working", ts: iNow - age });
+      push(`shouldInterruptCheck ${name}`, { record: r, now: iNow }, shouldInterruptCheck(r, iNow));
+    }
+    hb("op update quiet exactly 5 min → beat", rec({ op: "update", ts: hbNow - HB_MS }), hbNow, null, false);
+    hb("no op field (pre-v2) quiet exactly 5 min → beat", rec({ ts: hbNow - HB_MS }), hbNow, null, false);
+    hb("op done quiet exactly 5 min → no beat", rec({ op: "done", ts: hbNow - HB_MS }), hbNow, null, false);
+
+    // A discovered (provisional) row is never attention-state, and an idle one is a posted done no net re-arms.
+    const pdisc = { pid: 5150, sessionId: "codex-pid-5150", title: "api-status", label: "api-status" } as DiscoveredSession;
+    for (const idle of [false, true]) {
+      const r = buildProvisionalRecord({ ...pdisc, idle }, "Mac", "B", { agent: "codex" }, 1_000, "p", idle);
+      push(`provisional ${idle ? "idle" : "working"} discovery row gates`, { discovered: { ...pdisc, idle }, machine: "Mac", blob: "B", blobAgentFields: { agent: "codex" }, now: 1_000, pairingId: "p", idle }, {
+        record: r,
+        isWaitingSession: isWaitingSession(r),
+        shouldPendingApprovalCheck: shouldPendingApprovalCheck(r, codexAdapter),
+        shouldPlanPickerVerificationCheck: shouldPlanPickerVerificationCheck(r, 1_000),
+        shouldIdleProvisionalCheck: shouldIdleProvisionalCheck(r, codexAdapter),
+        shouldHeartbeat10MLater: shouldHeartbeat(r, r.ts + 10_000_000, undefined, false),
+      });
+    }
+
+    // devinTurnRejected (whole seconds; DEVIN_REJECT_SETTLE_S = 3)
+    const DNOW = 50_000_000;
+    const dv = rec({ agent: "devin", lastEvent: "needsAttention", ts: DNOW - 10_000 });
+    const dvr = (name: string, record: SessionRecord, rejectedAtSec: number | null, dbMtimeMs: number) =>
+      push(`devinTurnRejected ${name}`, { sessionId: "dv", record, now: DNOW, rejectedAtSec, dbMtimeMs },
+        devinTurnRejected("dv", record, DNOW, () => rejectedAtSec ?? undefined, () => dbMtimeMs));
+    dvr("rejection after the last event, 5 s old → yes", dv, Math.floor((DNOW - 5_000) / 1000), DNOW - 5_000);
+    dvr("rejection exactly 3 s old → yes", dv, Math.floor(DNOW / 1000) - 3, DNOW - 3_000);
+    dvr("rejection 1 s old (under the settle) → no", dv, Math.floor((DNOW - 1_000) / 1000), DNOW - 1_000);
+    dvr("rejection older than the last event → no", dv, Math.floor((DNOW - 120_000) / 1000), DNOW - 5_000);
+    dvr("no rejection → no", dv, null, DNOW - 5_000);
+    dvr("sessions.db not written since the last event → no", dv, Math.floor((DNOW - 5_000) / 1000), DNOW - 20_000);
+    dvr("working row → yes", rec({ agent: "devin", lastEvent: "working", ts: DNOW - 10_000 }), Math.floor((DNOW - 5_000) / 1000), DNOW - 5_000);
+    dvr("done row → no", rec({ agent: "devin", lastEvent: "done", ts: DNOW - 10_000 }), Math.floor((DNOW - 5_000) / 1000), DNOW - 5_000);
+
+    cov("claude provisional and claude real at one pid → none; codex covered", [
+      entry("codex-pid-77", { pid: 77, provisional: true, agent: "codex" }),
+      entry("real", { pid: 77, agent: "codex" }),
+      entry("claude-prov", { pid: 88, provisional: true }),
+      entry("claude-real", { pid: 88 }),
+    ]);
+
+    // isWaitingSession
+    for (const [name, r] of [
+      ["needsAttention → waiting", rec({ lastEvent: "needsAttention" })],
+      ["pendingPlanPicker only → waiting", rec({ pendingPlanPicker: true })],
+      ["prio 1 only → waiting", rec({ prio: 1 })],
+      ["working prio 0 → not", rec({ lastEvent: "working", prio: 0 })],
+      ["sessionStart → not", rec({ lastEvent: "sessionStart" })],
+      ["bare record → not", rec()],
+      ["op done prio 1 → not", rec({ op: "done", prio: 1 })],
+      ["lastEvent done with pendingPlanPicker → not", rec({ lastEvent: "done", pendingPlanPicker: true })],
+    ] as const) push(`isWaitingSession ${name}`, { record: r }, isWaitingSession(r));
+
+    // heartbeatKind: every ownership guard stands the greet down; the waiting clock edge
+    const hkFull = (name: string, record: SessionRecord, n: number, lastWaitingBeat: number | null, correctedThisSweep: boolean, pairingIsNew: boolean) =>
+      push(`heartbeatKind ${name}`, { record, now: n, lastHeartbeat: null, lastWaitingBeat, correctedThisSweep, pairingIsNew },
+        heartbeatKind(record, n, undefined, lastWaitingBeat ?? undefined, correctedThisSweep, pairingIsNew));
+    const greetRec = (over: R = {}) => rec({ ts: 1_000_000, lastEvent: "working", op: "update", prio: 0, blob: "B", ...over });
+    hkFull("fresh working row, new pairing → greet", greetRec(), 1_001_000, null, false, true);
+    hkFull("greet guard: op done → none", greetRec({ op: "done" }), 1_001_000, null, false, true);
+    hkFull("greet guard: doneAttempts → none", greetRec({ doneAttempts: 1 }), 1_001_000, null, false, true);
+    hkFull("greet guard: a net owns it this sweep → none", greetRec(), 1_001_000, null, true, true);
+    hkFull("greet guard: missing ts → none", greetRec({ ts: undefined }), 1_001_000, null, false, true);
+    const parked = rec({ ts: 1_000_000 - 10_000, lastEvent: "needsAttention", op: "update", prio: 1, blob: "B" });
+    push("heartbeatKind waiting clock constant", {}, { WAITING_HEARTBEAT_AFTER_MS });
+    hkFull("waiting 4 999 ms after the pairing's last fast beat → none", parked, 1_000_000 + 4_999, 1_000_000, false, false);
+    hkFull("waiting exactly 5 000 ms after the pairing's last fast beat → waiting", parked, 1_000_000 + 5_000, 1_000_000, false, false);
 
     return JSON.parse(JSON.stringify(rows)) as LedgerRow[];
   },

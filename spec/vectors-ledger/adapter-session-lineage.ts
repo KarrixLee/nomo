@@ -1,6 +1,10 @@
 // Session/process lineage rows the ledger had no vector for: the provisional pid matcher's ancestor
-// fallback and miss, the Codex child-session ghost negatives, and the tty-preserving TUI candidates.
-import { codexChildSessionGhost, codexTuiCandidates, filterCodexTuis, findProvisionalForPid, parseCodexProcs } from "../../src/core/adapter";
+// fallback and miss, the Codex child-session ghost negatives, the tty-preserving TUI candidates, the Claude
+// fork-replay / clear predecessor classifiers, and the Codex desktop-app pick (helpers and copies).
+import {
+  claudeClearPredecessor, claudeForkResumePredecessor, codexChildSessionGhost, codexDesktopAppPid, codexTuiCandidates, filterCodexTuis,
+  findProvisionalForPid, parseCodexProcs,
+} from "../../src/core/adapter";
 import type { TrackedSessionLite } from "../../src/core/adapter";
 import type { LedgerFamily, LedgerRow } from "../gen-vectors-ledger";
 
@@ -14,8 +18,8 @@ const PS_FIXTURE = [
 ].join("\n");
 
 const family: LedgerFamily = {
-  source: "src/core/adapter.ts findProvisionalForPid, codexChildSessionGhost, codexTuiCandidates (filterCodexTuis = its pid-only projection)",
-  note: "findProvisionalForPid: input.ancestors maps a pid to its ancestor chain (missing = none). codexTuiCandidates: input.rows are parseCodexProcs rows; expected.pids is filterCodexTuis.",
+  source: "src/core/adapter.ts findProvisionalForPid, codexChildSessionGhost, codexTuiCandidates (filterCodexTuis = its pid-only projection), claudeForkResumePredecessor, claudeClearPredecessor, codexDesktopAppPid",
+  note: "findProvisionalForPid: input.ancestors maps a pid to its ancestor chain (missing = none). codexTuiCandidates: input.rows are parseCodexProcs rows; expected.pids is filterCodexTuis. codexDesktopAppPid: input.ps is ps text (parseCodexProcs) or input.rows the parsed rows. Null = undefined.",
   rows: () => {
     const rows: LedgerRow[] = [];
     const provs = [{ sessionId: "codex-pid-16029", pid: 16029 }, { sessionId: "codex-pid-500", pid: 500 }];
@@ -48,6 +52,45 @@ const family: LedgerFamily = {
       const set = new Set<number>(known);
       rows.push({ name: `codexTuiCandidates ${name}`, input: { rows: procRows, knownPids: known }, expected: { candidates: codexTuiCandidates([...procRows], set), pids: filterCodexTuis([...procRows], set).map((r) => r.pid) } });
     }
+    const oldId = "11111111-2222-4333-8444-555555555555";
+    const newId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    for (const [name, command] of [
+      ["fork replay with a transcript path", `claude --fork-session --resume /Users/x/.claude/projects/p/${oldId}.jsonl --reply-on-resume`],
+      ["fork replay with --resume= and a quoted path holding a space", `claude --fork-session --resume="/Users/x/a b/${oldId}.jsonl" --reply-on-resume`],
+      ["a plain resume is not a fork replay", `claude --resume ${oldId}`],
+      ["a fork without --reply-on-resume is not a replay", `claude --fork-session --resume ${oldId}.jsonl`],
+    ] as const) rows.push({ name: `claudeForkResumePredecessor ${name}`, input: { command }, expected: { predecessor: claudeForkResumePredecessor(command) ?? null } });
+    const foreign: TrackedSessionLite[] = [
+      { sessionId: "oc", pid: 42, ts: 30, agent: "opencode" },
+      { sessionId: "future", pid: 42, ts: 40, agent: "somethingnew" as never },
+    ];
+    for (const [name, tracked] of [
+      ["newest same-pid claude row only", [
+        { sessionId: oldId, pid: 42, ts: 10 }, { sessionId: "newer-old", pid: 42, ts: 20 },
+        { sessionId: "codex", pid: 42, ts: 30, agent: "codex" }, { sessionId: "other-pid", pid: 99, ts: 40 },
+      ]],
+      ["an opencode row and an unknown literal on the pid are never retired", foreign],
+      ["a keyless row behind newer foreign rows still matches", [...foreign, { sessionId: oldId, pid: 42, ts: 10 }]],
+      ["an explicit agent claude matches", [{ sessionId: oldId, pid: 42, ts: 10, agent: "claude" }]],
+    ] as [string, TrackedSessionLite[]][]) {
+      rows.push({ name: `claudeClearPredecessor ${name}`, input: { sessionId: newId, hookPid: 42, tracked }, expected: { predecessor: claudeClearPredecessor(newId, 42, tracked) ?? null } });
+    }
+    const PS_DESKTOP = [
+      "83329 ??       /Applications/ChatGPT.app/Contents/MacOS/ChatGPT",
+      "83396 ??       /Applications/ChatGPT.app/Contents/Resources/codex -c features.code_mode_host=true app-server",
+      "83409 ??       /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/151.0/Helpers/Codex (Renderer).app/Contents/MacOS/Codex (Renderer) --type=renderer",
+      "16029 ttys017  codex",
+    ].join("\n");
+    for (const [name, ps] of [
+      ["the app's own executable, not the app-server or renderer helper", PS_DESKTOP],
+      ["helpers alone are no app", PS_DESKTOP.split("\n").slice(1).join("\n")],
+      ["a lone terminal TUI is no app", "16029 ttys017  codex"],
+    ] as const) rows.push({ name: `codexDesktopAppPid ${name}`, input: { ps }, expected: { pid: codexDesktopAppPid(parseCodexProcs(ps)) ?? null } });
+    const copies = [
+      { pid: 1, args: "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT" },
+      { pid: 2, args: "/Users/x/Applications/ChatGPT.app/Contents/MacOS/ChatGPT" },
+    ];
+    rows.push({ name: "codexDesktopAppPid two app processes (one a ~/Applications copy) is no guess", input: { rows: copies }, expected: { pid: codexDesktopAppPid(copies) ?? null } });
     return rows;
   },
 };

@@ -70,6 +70,113 @@
       }
     },
     {
+      "name": "buildEnvelope permission notification has no attentionKind",
+      "input": {
+        "hook": {
+          "session_id": "abc",
+          "hook_event_name": "Notification",
+          "notification_type": "permission_prompt",
+          "cwd": "/x"
+        },
+        "machine": "m",
+        "now": 5,
+        "title": "t",
+        "sentDone": false,
+        "keyHex": "0707070707070707070707070707070707070707070707070707070707070707",
+        "pluginVersion": "0.0.0-dev"
+      },
+      "expected": {
+        "envelopeText": "{\"v\":2,\"sessionId\":\"abc\",\"op\":\"update\",\"prio\":1,\"ts\":5,\"blob\":\"@blob\"}",
+        "blobPlaintextText": "{\"status\":\"needsAttention\",\"title\":\"t\",\"machine\":\"m\",\"label\":\"x\",\"at\":0,\"folderKey\":\"b3d1db318671\",\"sid\":\"abc\",\"pluginVersion\":\"0.0.0-dev\"}",
+        "blobChars": 224
+      }
+    },
+    {
+      "name": "buildEnvelope codex request_user_input carries attentionKind userInput",
+      "input": {
+        "hook": {
+          "session_id": "abc",
+          "hook_event_name": "PreToolUse",
+          "tool_name": "request_user_input",
+          "cwd": "/x",
+          "tool_input": {
+            "questions": [
+              {
+                "header": "Scope",
+                "question": "Keep the API?"
+              }
+            ]
+          }
+        },
+        "machine": "m",
+        "now": 5,
+        "title": "t",
+        "sentDone": false,
+        "agent": "codex",
+        "keyHex": "0707070707070707070707070707070707070707070707070707070707070707",
+        "pluginVersion": "0.0.0-dev"
+      },
+      "expected": {
+        "envelopeText": "{\"v\":2,\"sessionId\":\"abc\",\"op\":\"update\",\"prio\":1,\"ts\":5,\"attentionKind\":\"userInput\",\"blob\":\"@blob\"}",
+        "blobPlaintextText": "{\"status\":\"needsAttention\",\"title\":\"t\",\"machine\":\"m\",\"label\":\"x\",\"detail\":\"Scope: Keep the API?\",\"agent\":\"codex\",\"at\":0,\"folderKey\":\"b3d1db318671\",\"sid\":\"abc\",\"pluginVersion\":\"0.0.0-dev\",\"dbg\":\"0.0.0-dev ev:pretooluse cls:attn mk:0 dq:na(na) ttl:- by:h\"}",
+        "blobChars": 376
+      }
+    },
+    {
+      "name": "buildEnvelope request_user_input under claude has no attentionKind",
+      "input": {
+        "hook": {
+          "session_id": "abc",
+          "hook_event_name": "PreToolUse",
+          "tool_name": "request_user_input",
+          "cwd": "/x",
+          "tool_input": {
+            "questions": [
+              {
+                "header": "Scope",
+                "question": "Keep the API?"
+              }
+            ]
+          }
+        },
+        "machine": "m",
+        "now": 5,
+        "title": "t",
+        "sentDone": false,
+        "agent": "claude",
+        "keyHex": "0707070707070707070707070707070707070707070707070707070707070707",
+        "pluginVersion": "0.0.0-dev"
+      },
+      "expected": {
+        "envelopeText": "{\"v\":2,\"sessionId\":\"abc\",\"op\":\"update\",\"prio\":1,\"ts\":5,\"blob\":\"@blob\"}",
+        "blobPlaintextText": "{\"status\":\"needsAttention\",\"title\":\"t\",\"machine\":\"m\",\"label\":\"x\",\"detail\":\"Scope: Keep the API?\",\"at\":0,\"folderKey\":\"b3d1db318671\",\"sid\":\"abc\",\"pluginVersion\":\"0.0.0-dev\"}",
+        "blobChars": 268
+      }
+    },
+    {
+      "name": "buildEnvelope codex permission request has no attentionKind",
+      "input": {
+        "hook": {
+          "session_id": "abc",
+          "hook_event_name": "PermissionRequest",
+          "tool_name": "apply_patch",
+          "cwd": "/x"
+        },
+        "machine": "m",
+        "now": 5,
+        "title": "t",
+        "sentDone": false,
+        "agent": "codex",
+        "keyHex": "0707070707070707070707070707070707070707070707070707070707070707",
+        "pluginVersion": "0.0.0-dev"
+      },
+      "expected": {
+        "envelopeText": "{\"v\":2,\"sessionId\":\"abc\",\"op\":\"update\",\"prio\":1,\"ts\":5,\"blob\":\"@blob\"}",
+        "blobPlaintextText": "{\"status\":\"needsAttention\",\"title\":\"t\",\"machine\":\"m\",\"label\":\"x\",\"agent\":\"codex\",\"at\":0,\"folderKey\":\"b3d1db318671\",\"sid\":\"abc\",\"pluginVersion\":\"0.0.0-dev\",\"dbg\":\"0.0.0-dev ev:permissionrequest cls:attn mk:0 dq:na(na) ttl:- by:h\"}",
+        "blobChars": 344
+      }
+    },
+    {
       "name": "buildEnvelope session end carries startedAt",
       "input": {
         "hook": {
@@ -221,6 +328,48 @@
         "stashedAt": 1751900123456,
         "pid": 77
       }
+    },
+    {
+      "name": "buildPendingStash unknown hook stashes nothing",
+      "input": {
+        "input": {
+          "session_id": "s",
+          "hook_event_name": "SubagentStop"
+        },
+        "machine": "m",
+        "title": "t",
+        "now": 1,
+        "pid": 7
+      },
+      "expected": null
+    },
+    {
+      "name": "buildPendingStash idle nudge stashes nothing",
+      "input": {
+        "input": {
+          "session_id": "s",
+          "hook_event_name": "Notification",
+          "message": "waiting for your input"
+        },
+        "machine": "m",
+        "title": "t",
+        "now": 1,
+        "pid": 7
+      },
+      "expected": null
+    },
+    {
+      "name": "buildPendingStash no session id stashes nothing",
+      "input": {
+        "input": {
+          "hook_event_name": "Stop"
+        },
+        "machine": "m",
+        "title": "t",
+        "now": 1,
+        "pid": 7
+      },
+      "expected": null
     },
     {
       "name": "buildEnvelope extras then fitted plan",

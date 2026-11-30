@@ -2353,14 +2353,14 @@ export async function correctInterrupt(
 // codexTailPendingApproval for the classifier and its rollout-persistence caveat.
 
 /** Gate: should this sweep open the transcript to look for a pending approval on a still-ALIVE session?
- *  Only when the session's adapter offers the classifier (codex; claude yields false), the transcript
+ *  Only when the session's adapter offers the classifier (codex and claude; the other agents have none), the transcript
  *  is readable, and the session is NOT already in a state where a pending approval is meaningless or
  *  already-surfaced: skip when lastEvent is already `needsAttention` (dedup — fire ONCE per pending
  *  episode; the flip below closes the gate) and when the session is `done` (a finished session isn't
  *  awaiting approval). A fresh `sessionStart` or `working` session CAN block on its first/next tool, so
  *  those stay checkable. Pure so the whole matrix is unit-testable. */
 export function shouldPendingApprovalCheck(record: SessionRecord, adapter: AgentAdapter): boolean {
-  if (!adapter.tailShowsPendingApproval) return false; // agent has no classifier (claude) → never
+  if (!adapter.tailShowsPendingApproval) return false; // agent has no classifier (cursor, antigravity, devin, opencode) → never
   if (typeof record.transcript !== "string" || record.transcript.length === 0) return false;
   if (record.lastEvent === "needsAttention") return false; // already surfaced → dedup
   if (record.lastEvent === "done" || record.op === "done") return false; // finished → not awaiting approval

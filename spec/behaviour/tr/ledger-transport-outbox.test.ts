@@ -136,7 +136,8 @@ spec("BS-TR-134", "a whole hook session through the outbox and a live courier re
   expect(ops.at(-1)).toBe("end");
   const ts = posts.map((r) => r.json.ts as number);
   expect(ts).toEqual([...ts].sort((a, b) => a - b));
-  expect(posts.map((r) => [r.status, (r.reply as { dropped?: unknown } | undefined)?.dropped ?? null])).toEqual(posts.map(() => [200, null]));
+  const dropped = (reply: unknown) => (typeof reply === "object" && reply !== null && "dropped" in reply ? reply.dropped : null);
+  expect(posts.map((r) => [r.status, dropped(r.reply)])).toEqual(posts.map(() => [200, null]));
 });
 
 spec("BS-TR-135", "a courier upload to a relay that hangs is abandoned at 5 s: post-failed by:courier error:timeout, the update owed; the hook exits at once", { env: { NOMO_OUTBOX: "force" }, timeoutMs: 45_000 }, async (sb) => {

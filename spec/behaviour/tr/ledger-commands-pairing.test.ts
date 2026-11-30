@@ -58,7 +58,7 @@ spec("BS-TR-85", "a pairing another completer finished under the wait is success
     const r = await wait(sb);
     expect({ reply, exit: r.exitCode, out: lines(r.stdout) }).toEqual({ reply, exit: 0, out: [WAITING, line] });
     expect(sb.relay.find("GET /v1/cc/pair/status")).toHaveLength(before + 1);
-    expect(sb.file("config.json").json<unknown>()).toEqual(completed);
+    expect(sb.file("config.json").json<Record<string, unknown>>()).toEqual(completed);
   }
   expect(sb.relay.find("POST /v1/cc/pair/ack")).toEqual([]);
 });
@@ -104,7 +104,7 @@ spec("BS-TR-92", "with no claim the wait polls every 3 s until its bound closes,
     expect(polls[i]!.at - polls[i - 1]!.at).toBeGreaterThanOrEqual(2_900);
     expect(polls[i]!.at - polls[i - 1]!.at).toBeLessThan(4_500);
   }
-  expect(sb.file("config.json").json<unknown>()).toEqual(noCreatedAt);
+  expect(sb.file("config.json").json<Record<string, unknown>>()).toEqual(noCreatedAt);
 });
 
 spec("BS-TR-88", "unpair revokes a pending (never claimed) pairing with its own credentials, then removes it", { paired: false }, async (sb) => {
@@ -176,4 +176,15 @@ spec("BS-TR-91", "reset forces the activity upload under the current pairing eve
   expect(full!.json).toMatchObject({ v: 2, sessionId: "activity", what: "activity" });
   expect((await sb.phone.open(full!.json.blob)).days.map((d: { d: string }) => d.d)).toEqual([row.d]);
   expect(sb.file("activity-days.json").json().lastUpload).toBeGreaterThan(lastUpload);
+});
+
+spec("BS-TR-93", "with no stash at all, a claimed pairing completes with the status poll and the ack only: no event is posted", { paired: false }, async (sb) => {
+  expect((await sb.run("pair")).exitCode).toBe(0);
+  expect(sb.file("pending-event.json").exists).toBe(false);
+  await sb.phone.claim();
+  const r = await wait(sb);
+  expect(r.exitCode).toBe(0);
+  expect(sb.file("config.json").json()).toHaveProperty("e2eKeyB64");
+  expect(sb.relay.requests.map((q) => q.route).filter((route) => route !== "POST /v1/cc/pair/start")).toEqual(["GET /v1/cc/pair/status", "POST /v1/cc/pair/ack"]);
+  expect(sb.relay.find("POST /v1/cc/event")).toEqual([]);
 });

@@ -58,6 +58,10 @@ const family: LedgerFamily = {
       }
       rows.push({ name: "edit seeded minimal edit scripts", input: { toolName: "Edit", file_path: "/p", cases }, expected: { results } });
 
+      edit("Edit shared lines become context", { toolName: "Edit", toolInput: { file_path: "/p/a.ts", old_string: "one\ntwo\nthree", new_string: "one\nTWO\nthree" } });
+      edit("Edit one changed line", { toolName: "Edit", toolInput: { file_path: "/p/a.ts", old_string: "two", new_string: "TWO" } });
+      check(edit("Edit file_path only (OpenCode mapped) has no diff", { toolName: "Edit", toolInput: { file_path: "/p/a.ts" } }).files === undefined, "OpenCode Edit no diff");
+
       const sixty = Array.from({ length: 60 }, (_, i) => `row ${i}`);
       const scattered = edit("Edit scattered changes in a 60-line old_string", { toolName: "Edit", toolInput: {
         file_path: "/p/a.ts", old_string: sixty.join("\n"), new_string: sixty.map((l, i) => (i === 5 || i === 30 || i === 55 ? `${l}!` : l)).join("\n"),

@@ -1,0 +1,11 @@
+{
+  "family": "ledger-misc-redact-command-line",
+  "source": "src/core/shared.ts (redactCommandLine)",
+  "rows": [
+    {
+      "name": "redactCommandLine bare known agent kept, unknown flag redacted (codex --yolo)",
+      "input": "codex --yolo",
+      "expected": "codex ‹…›"
+    }
+  ]
+}

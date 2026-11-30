@@ -29,6 +29,8 @@ const family: LedgerFamily = {
       { question: "Only junk options?", options: [{ label: "" }, { nope: 1 }, "x"] }, { question: "Real?", options: [{ label: "A" }] },
     ] });
     q("non-choice kind drops all", { questions: [{ question: "Pick?", options: [{ label: "A" }] }, { question: "Name?", kind: "text", options: [{ label: "x" }] }] });
+    q("multiSelect true sets m", { questions: [{ question: "Pick some", multiSelect: true, options: [{ label: "A" }, { label: "B" }] }] });
+    q("multiSelect false omits m", { questions: [{ question: "Pick one", multiSelect: false, options: [{ label: "A" }, { label: "B" }] }] });
     q("kind choice kept", { questions: [{ question: "Pick?", options: [{ label: "A" }], kind: "choice" }] });
     const PQ = { question: "Layout?", options: [{ label: "Grid", preview: { $cat: ["```\n", rep("x", 900), "\n```"] } }, { label: "List" }, { label: "Cards", preview: "## cards" }] };
     q("previews aligned and capped", { questions: [PQ] });

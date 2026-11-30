@@ -106,6 +106,8 @@ function rows(): LedgerRow[] {
   decision("plain: bare deny → default reason", hso({ behavior: "deny" }), false);
   decision("plain: ask → no opinion", hso({ behavior: "ask" }), false);
   decision("plain: garbage → no opinion", "garbage", false);
+  decision("plain: allow with updatedPermissions (allow_always, old phone) → approve", hso({ behavior: "allow", updatedPermissions: [{ type: "addRules" }] }), false);
+  decision("plain: undefined (no line) → no opinion", undefined, false);
 
   // devinGrantFor + devinGrantText — derivation and label.
   const grant = (group: string, tool: string, ti: Record<string, unknown>) => out.push({
@@ -133,6 +135,12 @@ function rows(): LedgerRow[] {
   const exact = { tool: "shell", exact: "ls | wc -l" };
   for (const c of ["ls | wc -l", "ls | wc -c"]) match("exact", exact, "shell", sh(c));
   match("whole tool", { tool: "Write" }, "Write", { file_path: "/anything" });
+  // A shell grant matches only when tool_input's keys are within {command, workdir}.
+  for (const extra of [{ env: { HOME: "/tmp/evil" } }, { environment: { PATH: "/tmp" } }, { shell: "/tmp/sh" }]) {
+    match("extra input keys", { tool: "shell", prefix: "touch" }, "shell", { command: "touch b.txt", ...extra });
+    match("extra input keys", { tool: "shell", exact: "touch b.txt" }, "shell", { command: "touch b.txt", ...extra });
+  }
+  match("extra input keys", { tool: "shell", exact: "touch b.txt" }, "shell", { command: "touch b.txt", workdir: "/w" });
   match("malformed", { tool: "shell" }, "shell", sh("ls"));
   const bashGrant = devinGrantFor("shell", sh("bash scripts/test.sh"));
   for (const c of ["bash scripts/test.sh", 'bash -c "rm -rf ~"', "bash scripts/test.sh --x", "env rm -rf ~"]) match("wrapper exact", bashGrant, "shell", sh(c));
