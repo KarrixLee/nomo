@@ -42,9 +42,15 @@ spec("BS-AG-368", "the 2.x idle guard pays for the full helper check on a live O
     NOMO_CC_DIR: dir, NOMO_SKIP_WATCHDOG: undefined, NOMO_TIME_SCALE: String(scale),
     NOMO_TEST_WATCHDOG_CHECK_LOG: join(dir, "checks.log"), NOMO_NO_SERVICES: "lan,bridge,activity,presence",
   });
-  // No events: the only thing that can run a check is the idle guard's tick.
-  await Promise.all([...Object.values(falls), same].map((dir) =>
-    sb.opencode({ mode: "v2", steps: [{ sleep: 22_000 * scale }] }, { env: env(dir) })));
+  // No events: the only thing that can run a check is the idle guard's tick. A paid check's spawn is
+  // detached and its tick can come late on a loaded machine, so each fall-back run stays up until the helper
+  // it started has claimed that state dir (it writes this version into the pidfile); the same-version run
+  // keeps its fixed window (nothing may happen there).
+  await Promise.all([
+    ...Object.values(falls).map((dir) =>
+      sb.opencode({ mode: "v2", steps: [{ waitText: [join(dir, "watchdog.pid"), ` ${PLUGIN_VERSION}`] }] }, { env: env(dir) })),
+    sb.opencode({ mode: "v2", steps: [{ sleep: 22_000 * scale }] }, { env: env(same) }),
+  ]);
 
   for (const [name, dir] of Object.entries(falls)) {
     expect([name, read(join(dir, "checks.log"))]).toEqual([name, expect.stringMatching(/^(check\n)+$/)]);

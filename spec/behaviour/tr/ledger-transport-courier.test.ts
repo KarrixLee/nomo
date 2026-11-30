@@ -202,5 +202,6 @@ spec("BS-TR-400", "the one-time greet beat stands down while the courier still o
   expect(greet.at).toBeGreaterThanOrEqual(frameJudgedAt); // no greet while the frame was undelivered
   expect(postsFor(sb, "s1").filter((r) => r.headers["x-cc-role"] === "watchdog")).toHaveLength(1);
   const dropped = (reply: unknown) => (typeof reply === "object" && reply !== null && "dropped" in reply ? reply.dropped : null);
+  await Promise.all(postsFor(sb, "s1").map((r) => sb.relay.answered(r)));
   expect(postsFor(sb, "s1").map((r) => [r.status, dropped(r.reply)])).toEqual([[200, null], [200, null]]);
 });

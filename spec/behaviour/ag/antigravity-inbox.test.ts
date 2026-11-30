@@ -37,8 +37,9 @@ async function sweepWith(sb: Sandbox, commands: Record<string, unknown>[], env: 
 }
 /** A long-running helper with the LAN listener and no sweep for the rest of the case. */
 async function residentHelper(sb: Sandbox, env: Record<string, string> = {}): Promise<void> {
-  await sb.helper.start({ env: { NOMO_NO_SERVICES: "bridge,activity,presence", NOMO_POLL_MS: "600000", ...env } });
-  await sb.waitFor(() => sb.file("lan.json").exists, { what: "lan.json" });
+  // Past the first sweep: a case then writes rows only the next sweep (ten minutes away) would act on.
+  await sb.helper.startPastFirstSweep({ env: { NOMO_NO_SERVICES: "bridge,activity,presence", NOMO_POLL_MS: "600000", ...env } });
+  await sb.lanReady();
 }
 /** A send-message over LAN; resolves once its receipt is on disk. */
 async function lanSend(sb: Sandbox, mid: string, text: string): Promise<void> {

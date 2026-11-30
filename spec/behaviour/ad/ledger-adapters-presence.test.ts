@@ -45,8 +45,8 @@ spec("BS-AD-81", "a change the relay refused (429) is retried at the 27 s minimu
   await sb.helper.start({ env: { ...presenceOnly, NOMO_TIME_SCALE: String(k) } });
   const first = await sb.relay.waitFor(ROUTE, { count: 1 });
   sb.record("a", { lastEvent: "working", op: "update" }); // the state changes right after the first POST
-  const refused = await sb.relay.waitFor(ROUTE, { count: 2 });
-  const retry = await sb.relay.waitFor(ROUTE, { count: 3, timeoutMs: 15_000 });
+  const refused = await sb.relay.waitFor(ROUTE, { count: 2, answered: true });
+  const retry = await sb.relay.waitFor(ROUTE, { count: 3, timeoutMs: 15_000, answered: true });
   await sb.helper.stop();
 
   expect(first.json.coding).toEqual([]);

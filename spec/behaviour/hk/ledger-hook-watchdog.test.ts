@@ -46,10 +46,11 @@ spec("BS-HK-84", "a dead or garbage pidfile spawns a helper; an outranked holder
 
   // An older-version holder that logs SIGTERM and keeps running (a stand-in helper, as liveProcess makes one).
   const log = sb.path("~/term.log");
+  const ready = sb.path("~/term.ready"); // created once the handler is installed
   const holder = sb.startExec(["/usr/bin/env", "-i", "/usr/bin/perl", "-e",
-    '$0 = shift; my $f = shift; $SIG{TERM} = sub { open(my $h, ">>", $f); print $h "TERM\\n"; close $h }; sleep 1 while 1;',
-    `nomo-spec:${sb.parentPid} bun ${WATCHDOG}`, log], { timeoutMs: 120_000 });
-  await Bun.sleep(200); // let perl install its handler
+    '$0 = shift; my $f = shift; my $r = shift; $SIG{TERM} = sub { open(my $h, ">>", $f); print $h "TERM\\n"; close $h }; open(my $o, ">", $r); close $o; sleep 1 while 1;',
+    `nomo-spec:${sb.parentPid} bun ${WATCHDOG}`, log, ready], { timeoutMs: 120_000 });
+  await sb.waitFor(() => sb.file(ready).exists, { what: "the stand-in holder to install its SIGTERM handler" });
   const terms = () => (sb.file(log).exists ? sb.file(log).text.split("\n").filter(Boolean).length : 0);
   for (let run = 1; run <= 2; run++) {
     // Each run starts from the outranked holder (the previous run's replacement is stopped first).
@@ -89,6 +90,7 @@ spec("BS-HK-85", "the helper probes $CODEX_HOME/app-server-control/app-server-co
   const sock = sockOf(sb);
   const downs = () => sb.trace("codex-bridge-down");
   const attempts = () => sb.trace("codex-daemon-start").filter((l) => l.outcome === "attempt");
+  const daemonStarts = () => sb.fakeCalls("codex").filter((a) => a.join(" ") === "app-server daemon start");
   const variants: [string, () => Promise<void> | void, string][] = [
     ["nothing at the path", () => {}, "absent"],
     ["a plain file", () => { mkdirSync(join(sock, ".."), { recursive: true }); writeFileSync(sock, ""); }, "absent"],
@@ -96,7 +98,9 @@ spec("BS-HK-85", "the helper probes $CODEX_HOME/app-server-control/app-server-co
   ];
   for (const [i, [what, setup, socket]] of variants.entries()) {
     await setup();
-    await helperUntil(sb, `the down line and a start attempt for ${what}`, () => downs().length > i && attempts().length > i);
+    // The attempt line is traced BEFORE the detached `codex app-server daemon start` runs: keep the helper
+    // up until that call has landed, or stopping it can cancel the spawn.
+    await helperUntil(sb, `the down line and a start attempt for ${what}`, () => downs().length > i && attempts().length > i && daemonStarts().length > i);
     expect({ what, line: downs()[i] }).toEqual({ what, line: expect.objectContaining({ cause: "socket-unavailable", socket }) });
   }
   expect(sb.fakeCalls("codex").filter((a) => a.join(" ") === "app-server daemon start")).toHaveLength(3);

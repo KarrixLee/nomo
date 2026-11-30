@@ -35,7 +35,7 @@ export function entriesUsed(fn: Function, declared?: string[]): string[] {
   if (declared) return declared;
   const src = fn.toString();
   const used = new Set<string>(ENTRIES.filter((e) => new RegExp(`["'\`/]${e}(?:["'\`]|\\.mjs)`).test(src)));
-  if (/\bhelper\.(start|sweepOnce)\b/.test(src)) used.add("cc-watchdog");
+  if (/\bhelper\.(start|startPastFirstSweep|sweepOnce)\b/.test(src)) used.add("cc-watchdog");
   // The OpenCode plugin talks to the engine through `opencode-bridge` (plan 3.9), started by the plugin.
   if (/\.opencode\(/.test(src)) used.add("opencode-bridge");
   return [...used];
