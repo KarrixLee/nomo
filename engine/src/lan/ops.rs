@@ -45,7 +45,7 @@ use super::wire::{
 /// `NOMO_TIME_SCALE`).
 pub const LAN_ANSWER_ECHO_DELAY_MS: f64 = 5_000.0;
 /// Budget for the echo POST (the watchdog's `POST_TIMEOUT_MS`).
-const ECHO_POST_TIMEOUT: Duration = Duration::from_millis(15_000);
+const ECHO_POST_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Why a request got the opaque 400. The reason goes to the trace only, never the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
