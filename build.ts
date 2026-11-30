@@ -101,6 +101,9 @@ const ENTRYPOINTS = [
   "devin-status.ts",
   // …and its PermissionRequest twin, the phone-approval hold.
   "devin-approve.ts",
+  // The OpenCode plugin's engine half (plan 3.9): dist/opencode.js starts it through run.sh and talks JSON
+  // lines to it. The TypeScript twin of `nomo opencode-bridge`, deleted with the engine in M13.
+  "opencode-bridge.ts",
 ].map((f) => join(HERE, "src", "entries", f));
 
 /** The OpenCode plugin — a SECOND build pass, not another ENTRYPOINTS row, because it needs a
