@@ -420,6 +420,11 @@ impl PresenceLoop {
             tokio::time::interval(Duration::from_secs_f64(self.times.check_ms / 1000.0));
         // A check that outlasts the interval skips the ticks it missed (overlapping ticks are skipped).
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // The check at start runs before stop is ever looked at (TypeScript calls `tick()` inside
+        // `startPresenceLoop`, so its stopper always awaits it): a `--sweep-once` helper that stops at
+        // once still sends its one presence. `interval`'s first tick is immediate; this is it.
+        interval.tick().await;
+        self.tick().await;
         loop {
             tokio::select! {
                 biased;

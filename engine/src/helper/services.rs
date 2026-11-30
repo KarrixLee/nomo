@@ -23,6 +23,7 @@ use crate::base::procs::Pid;
 use crate::base::seams::{Seams, Service};
 use crate::session::SessionId;
 use crate::session::record::Record;
+use crate::wire::relay::RelayClient;
 
 /// The most phone commands a LAN burst can queue before the loop drains them (`COMMAND_BUFFER_MAX`,
 /// the worker leg's bound too: `acceptLanCommand` drops a command that would exceed it).
@@ -99,6 +100,8 @@ pub struct Services {
     presence: PresenceService,
     activity: ActivityService,
     focus: FocusService,
+    /// The services' shared HTTP client (`None` only if TLS set-up failed).
+    relay: Option<RelayClient>,
 }
 
 /// What every service may read at start-up.
@@ -118,12 +121,16 @@ impl Services {
     /// the courier, so the order matches `cc-watchdog.ts:4648-4710` exactly.
     pub fn start(env: ServiceEnv<'_>, sinks: ServiceSinks) -> Self {
         let off = |s: Service| env.seams.disabled.contains(&s);
+        // One HTTP client for every service (reqwest's pool inside; `Clone` shares it). If it cannot be
+        // built, the services that post stay off, as TypeScript's would with no `fetch`.
+        let relay = RelayClient::new().ok();
         Services {
             bridge: BridgeService::start(env, off(Service::Bridge)),
             lan: LanService::start(env, off(Service::Lan), sinks),
-            presence: PresenceService,
+            presence: PresenceService::default(),
             activity: ActivityService,
-            focus: FocusService,
+            focus: FocusService::start(env),
+            relay,
         }
     }
 
@@ -132,7 +139,7 @@ impl Services {
     pub fn start_timers(&mut self, env: ServiceEnv<'_>) {
         let off = |s: Service| env.seams.disabled.contains(&s);
         self.activity = ActivityService::start(env, off(Service::Activity));
-        self.presence = PresenceService::start(env, off(Service::Presence));
+        self.presence = PresenceService::start(env, off(Service::Presence), self.relay.as_ref());
     }
 
     // ---- per-cycle calls, in loop order -------------------------------------------------------------
@@ -287,24 +294,30 @@ impl BridgeService {
     fn shutdown(&mut self) {}
 }
 
-/// OWNED BY M7: the presence loop (`startPresenceLoop`). No-op: no ping, never gone.
+/// OWNED BY M7: the presence loop (`startPresenceLoop`, `presence.rs`). `None` = off (disabled, or no
+/// HTTP client): no ping, never gone.
 #[derive(Debug, Default)]
-struct PresenceService;
+struct PresenceService(Option<crate::presence::Presence>);
 
-#[allow(
-    clippy::unused_self,
-    clippy::unused_async,
-    clippy::unused_async_trait_impl,
-    reason = "the documented no-op body; M7/M8 replace it (and drop this allow)"
-)]
 impl PresenceService {
-    fn start(_env: ServiceEnv<'_>, _disabled: bool) -> Self {
-        PresenceService
+    fn start(env: ServiceEnv<'_>, disabled: bool, relay: Option<&RelayClient>) -> Self {
+        match relay {
+            Some(relay) if !disabled => PresenceService(Some(crate::presence::Presence::start(
+                env.paths,
+                env.seams,
+                relay.clone(),
+            ))),
+            _ => PresenceService(None),
+        }
     }
     fn take_gone(&mut self) -> Option<PairingId> {
-        None
+        self.0.as_mut().and_then(crate::presence::Presence::take_gone)
     }
-    async fn stop(&mut self, _clear_presence: &dyn Fn() -> bool) {}
+    async fn stop(&mut self, clear_presence: &dyn Fn() -> bool) {
+        if let Some(presence) = self.0.as_mut() {
+            presence.stop(clear_presence).await;
+        }
+    }
 }
 
 /// OWNED BY M8: the activity loop (`startActivityLoop`: scan now, then hourly, off the sweep path). No-op.
@@ -324,20 +337,39 @@ impl ActivityService {
     fn stop(&mut self) {}
 }
 
-/// OWNED BY M7: "Open on Mac" (`focusTerminalForPid`). No-op: unsupported.
-#[derive(Debug, Default)]
-struct FocusService;
+/// OWNED BY M7: "Open on Mac" (`focusTerminalForPid`, `focus.rs`). Blocking work (`osascript`, `herdr`,
+/// up to 4 s each) runs on the blocking pool, never on the loop's thread. Writes no trace line of its own
+/// (ledger row 917: production never wired `FocusDeps.trace`); the drain's `focus-terminal` line is the
+/// only output.
+#[derive(Debug)]
+struct FocusService {
+    host: crate::focus::SystemHost,
+}
 
-#[allow(
-    clippy::unused_self,
-    clippy::unused_async,
-    clippy::unused_async_trait_impl,
-    reason = "the documented no-op body; M7/M8 replace it (and drop this allow)"
-)]
 impl FocusService {
-    async fn focus(&mut self, _pid: Pid, _request: &FocusRequest<'_>) -> FocusResult {
-        FocusResult::Failed {
-            reason: "unsupported",
+    fn start(env: ServiceEnv<'_>) -> Self {
+        FocusService {
+            host: crate::focus::SystemHost::new(env.seams),
+        }
+    }
+
+    async fn focus(&mut self, pid: Pid, request: &FocusRequest<'_>) -> FocusResult {
+        use crate::focus::{FocusContext, FocusOutcome, focus_terminal};
+        let context = FocusContext::from_record(request.agent, request.session_id, request.record);
+        // The blocking task owns its copies (it may outlive this future only if the runtime shuts down).
+        let host = self.host.clone();
+        let outcome = tokio::task::spawn_blocking(move || focus_terminal(pid, Some(&context), &host))
+            .await
+            // A focus task cannot panic (`panic = "abort"`); a cancelled one is TypeScript's outer catch.
+            .unwrap_or(FocusOutcome::Failed(crate::focus::FocusFailure::OsascriptFailed));
+        match outcome {
+            FocusOutcome::Focused { via, reason } => FocusResult::Focused {
+                via: via.as_str(),
+                reason: reason.map(crate::focus::HerdrReason::as_str),
+            },
+            FocusOutcome::Failed(failure) => FocusResult::Failed {
+                reason: failure.as_str(),
+            },
         }
     }
 }
