@@ -67,3 +67,24 @@ path = "fuzz_targets/agent_files.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "outbox_frame"
+path = "fuzz_targets/outbox_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "notify_payload"
+path = "fuzz_targets/notify_payload.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "agent_transcripts"
+path = "fuzz_targets/agent_transcripts.rs"
+test = false
+doc = false
+bench = false
