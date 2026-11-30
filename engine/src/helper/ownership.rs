@@ -222,6 +222,58 @@ pub fn spawn_detached(program: &Path, args: &[&str]) -> std::io::Result<std::pro
         .spawn()
 }
 
+// ---- the helper's own side of the pidfile (`claimSingleInstance`, `isRightfulWatchdogOwner`,
+// `successorHoldsPidfile`, `releaseSingleInstance`) ------------------------------------------------
+
+/// `claimSingleInstance`: write our pidfile unless another LIVE helper on the same build, or on a NEWER
+/// version, already holds it. A recycled pid reads as stale (the identity check), and a live incumbent on
+/// a different build of the same version or an older version is taken over: the hook that spawned us
+/// SIGTERMs it in the same breath, and backing off would leave the old code running. Written with the
+/// umask's mode, atomically, as today. `false` = exit at once.
+pub fn claim_single_instance(pidfile_path: &Path) -> bool {
+    let me = Pid::current();
+    if let Some(holder) = read_pidfile(pidfile_path)
+        && holder.pid != me
+        && holder_is_live(&holder)
+        && (holder.version.as_deref() == Some(PLUGIN_VERSION)
+            && !build_differs(holder.build.as_deref(), Some(BUILD_STAMP))
+            // A live NEWER helper is never overthrown (2.5.3): highest version wins, as in ensure_helper.
+            || holder
+                .version
+                .as_deref()
+                .is_some_and(|v| version_outranks(v, Some(PLUGIN_VERSION))))
+    {
+        return false;
+    }
+    fsx::atomic_write(
+        pidfile_path,
+        format_pidfile(me, PLUGIN_VERSION, Some(BUILD_STAMP)).as_bytes(),
+        None,
+    )
+    .is_ok()
+}
+
+/// `isRightfulWatchdogOwner`: does the pidfile still name THIS process and version? Missing or unreadable
+/// means nobody may keep sweeping. Checked before every iteration: a newer build, `reset`, `unpair` or a
+/// racing spawn can replace the claim while we sleep.
+pub fn is_rightful_owner(pidfile_path: &Path) -> bool {
+    read_pidfile(pidfile_path)
+        .is_some_and(|h| h.pid == Pid::current() && h.version.as_deref() == Some(PLUGIN_VERSION))
+}
+
+/// `successorHoldsPidfile`: does ANOTHER live helper hold the pidfile now?
+pub fn successor_holds_pidfile(pidfile_path: &Path) -> bool {
+    read_pidfile(pidfile_path).is_some_and(|h| h.pid != Pid::current() && holder_is_live(&h))
+}
+
+/// `releaseSingleInstance`: remove the pidfile only while it still names us, so a successor's claim is
+/// never stomped.
+pub fn release_single_instance(pidfile_path: &Path) {
+    if read_pidfile(pidfile_path).is_some_and(|h| h.pid == Pid::current()) {
+        fsx::remove_if_present(pidfile_path);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
