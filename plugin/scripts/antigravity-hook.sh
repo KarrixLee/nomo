@@ -19,14 +19,21 @@
 # the 10 s timeout. Only a sync run may consume a flag or a message; a detached run never does. Those
 # runs also delete expired flags and day-old messages.
 d=$(dirname "$0")
+# The engine binary for this machine (plan 4.1, NOM-245): the same built-in platform pick the hook lines
+# use. A machine without one (unsupported system, Linux before 6.1) runs run.sh, which finds it by uname.
+if [ -d /System/Library/CoreServices ]; then e=nomo-darwin; else read -r e </proc/sys/kernel/arch; e=nomo-linux-$e; fi 2>/dev/null
+e="$d/../bin/$e"
+# The status entry, through the binary or run.sh. Called inside a subshell, so the variables the caller
+# exports there reach it either way.
+status() { if [ -x "$e" ]; then "$e" antigravity-status "$1"; else "$d/run.sh" "$d/../dist/antigravity-status.mjs" "$1"; fi; }
 dir=${NOMO_CC_DIR:-$HOME/.config/cc-status}/sessions
-# $PPID is the process that ran this hook (agy, or the desktop app's helper) — handed on before run.sh
+# $PPID is the process that ran this hook (agy, or the desktop app's helper) — handed on before a subshell
 # adds layers, so the bundle can record it as the session's owner. The payload is saved to a private
 # temp file first (the sync check reads it; the bundle, sync or detached, reads it from there).
 tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/nomo-agy-ev.XXXXXX" 2>/dev/null) || { printf '{}\n'; exit 0; }
 cat >"$tmp" 2>/dev/null
 detach() {
-  (NOMO_HOOK_PPID=$PPID "$d/run.sh" "$d/../dist/antigravity-status.mjs" "$1" <"$tmp"; rm -f "$tmp") \
+  (NOMO_HOOK_PPID=$PPID; export NOMO_HOOK_PPID; status "$1" <"$tmp"; rm -f "$tmp") \
     </dev/null >/dev/null 2>&1 &
   exit 0
 }
@@ -35,7 +42,7 @@ detach() {
 foreground() {
   fifo="$tmp.out"
   if ! (umask 077; mkfifo "$fifo") 2>/dev/null; then printf '{}\n'; detach "$1"; fi
-  (NOMO_AGY_SYNC=1 NOMO_HOOK_PPID=$PPID "$d/run.sh" "$d/../dist/antigravity-status.mjs" "$1"; rm -f "$tmp") \
+  (NOMO_AGY_SYNC=1 NOMO_HOOK_PPID=$PPID; export NOMO_AGY_SYNC NOMO_HOOK_PPID; status "$1"; rm -f "$tmp") \
     <"$tmp" >"$fifo" 2>/dev/null &
   out=
   IFS= read -r out <"$fifo"

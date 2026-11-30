@@ -83,7 +83,12 @@ async function run(
 }
 
 const readJson = async (path: string) => JSON.parse(await readFile(path, "utf8"));
-const ours = (root: string) => `'${root}/scripts/run.sh' '${root}/dist/cursor-status.mjs'`;
+/** The command 2.5.4 and older wrote: still ours, so a re-install replaces it (plan 4.1). */
+const oursOld = (root: string) => `'${root}/scripts/run.sh' '${root}/dist/cursor-status.mjs'`;
+/** The command 2.5.5 on writes (NOM-245): the engine binary first, then the old command byte for byte. */
+const ours = (root: string) =>
+  `if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; ` +
+  `[ -x '${root}/bin/'"$NOMOB" ] && exec '${root}/bin/'"$NOMOB" cursor-status; ${oursOld(root)}`;
 const skillsIn = async (b: Box) => (await readdir(join(b.cursor, "skills")).catch(() => [])).sort();
 
 describe("install into a hooks.json another tool already uses", () => {
@@ -197,6 +202,10 @@ describe("install into a hooks.json another tool already uses", () => {
       preCompact: [{ command: ours("/elsewhere/plugin"), timeout: 10 }],
       // The genuine article from another checkout: THIS one is replaced.
       sessionEnd: [{ command: ours("/old/plugin"), timeout: 10 }, { command: "./theirs.sh" }],
+      // 2.5.4's genuine article (the old shape): replaced too, never doubled.
+      sessionStart: [{ command: oursOld("/old/plugin"), timeout: 10 }],
+      // The new shape with mixed roots: not a command we could have written.
+      afterFileEdit: [{ command: ours("/a/plugin").replace("'/a/plugin/scripts", "'/b/plugin/scripts"), timeout: 10 }],
     };
     await writeFile(b.hooks, JSON.stringify({ version: 1, hooks: lookalikes }));
     expect((await run(b)).code).toBe(0);
@@ -205,13 +214,15 @@ describe("install into a hooks.json another tool already uses", () => {
     expect(doc.hooks.postToolUse).toEqual([...lookalikes.postToolUse, { command: ours(b.root), timeout: 10 }]);
     expect(doc.hooks.preCompact).toEqual(lookalikes.preCompact);
     expect(doc.hooks.sessionEnd).toEqual([{ command: "./theirs.sh" }, { command: ours(b.root), timeout: 10 }]);
-    expect(Object.keys(doc.hooks).slice(0, 4)).toEqual(Object.keys(lookalikes)); // nothing re-ordered
+    expect(doc.hooks.sessionStart).toEqual([{ command: ours(b.root), timeout: 10 }]);
+    expect(doc.hooks.afterFileEdit).toEqual([...lookalikes.afterFileEdit, { command: ours(b.root), timeout: 10 }]);
+    expect(Object.keys(doc.hooks).slice(0, 6)).toEqual(Object.keys(lookalikes)); // nothing re-ordered
 
     expect((await run(b, ["--uninstall"])).code).toBe(0);
     doc = await readJson(b.hooks);
     expect(doc.hooks).toEqual({
       stop: lookalikes.stop, postToolUse: lookalikes.postToolUse, preCompact: lookalikes.preCompact,
-      sessionEnd: [{ command: "./theirs.sh" }],
+      sessionEnd: [{ command: "./theirs.sh" }], afterFileEdit: lookalikes.afterFileEdit, // the emptied sessionStart is dropped
     });
   });
 

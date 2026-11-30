@@ -283,6 +283,22 @@ describe("devin plugin stand-down", () => {
     expect(devinInstallerActive("{ not json")).toBe(false);
   });
 
+  test("devinInstallerActive: 2.5.5's engine-first commands count too, for their own root only (NOM-245)", () => {
+    const pick = "if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; ";
+    const bin = (r: string) => `'${r}/bin/'"$NOMOB"`;
+    const status = (r: string) => `${pick}[ -x ${bin(r)} ] && exec ${bin(r)} devin-status; '${r}/scripts/run.sh' '${r}/dist/devin-status.mjs'`;
+    const approve = (r: string) => `${pick}[ -x ${bin(r)} ] && { ${bin(r)} devin-approve; exit 0; }; '${r}/scripts/run.sh' '${r}/dist/devin-approve.mjs'; exit 0`;
+    const seen: string[] = [];
+    const exists = (p: string) => (seen.push(p), true);
+    for (const command of [status("/r/p"), approve("/r/p")]) {
+      expect(devinInstallerActive(JSON.stringify({ hooks: { Stop: [{ hooks: [{ command }] }] } }), exists)).toBe(true);
+    }
+    expect(seen).toEqual(["/r/p/scripts/run.sh", "/r/p/scripts/run.sh"]);
+    for (const command of [status("/r/p").replace("'/r/p/scripts", "'/x/scripts"), `${status("/r/p")}; exit 0`, approve("/r/p").replace("devin-approve.mjs", "devin-status.mjs")]) {
+      expect(devinInstallerActive(JSON.stringify({ hooks: { Stop: [{ hooks: [{ command }] }] } }), () => true)).toBe(false);
+    }
+  });
+
   test("devinPluginInstalled reads lock.json's resolved names", () => {
     expect(devinPluginInstalled(JSON.stringify({ resolved: [{ name: "devin-playbooks" }, { name: "nomo" }] }))).toBe(true);
     expect(devinPluginInstalled(JSON.stringify({ resolved: [{ name: "devin-playbooks" }] }))).toBe(false);
