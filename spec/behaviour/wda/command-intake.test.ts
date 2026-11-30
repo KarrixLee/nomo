@@ -137,7 +137,7 @@ spec("BS-WDA-18", "at most 8 commands are taken from one response", async (sb) =
 spec("BS-WDA-20", "a LAN command acts at once, and its worker twin then reads as a replay", async (sb) => {
   sb.record("s1", { lastEvent: "working", op: "update" });
   await sb.helper.start({ env: { ...withLan, NOMO_POLL_MS: "1000" } });
-  await sb.waitFor(() => sb.file("lan.json").exists, { what: "lan.json (listener bound)" });
+  await sb.lanReady();
   const blob = await interrupt(sb, "s1");
 
   const t0 = Date.now();
@@ -155,12 +155,12 @@ spec("BS-WDA-21", "a LAN answer is echoed to /decision/resolve once, after the e
   const SCALE = 0.1; // NOMO_TIME_SCALE: the 5 s echo delay becomes 500 ms
   const config = sb.file("config.json").text;
   await sb.helper.start({ env: { ...withLan, NOMO_TIME_SCALE: String(SCALE), NOMO_POLL_MS: "100" } });
-  await sb.waitFor(() => sb.file("lan.json").exists, { what: "lan.json (listener bound)" });
+  await sb.lanReady();
   const answerBlob = await sb.phone.answer({ requestId: "req-1", decision: "allow" });
 
   const t0 = Date.now();
   expect((await sb.phone.lan("answer", { requestId: "req-1", answerBlob })).reply?.payload).toEqual({ ok: true });
-  const resolve = await sb.relay.waitFor("POST /v1/cc/decision/resolve");
+  const resolve = await sb.relay.waitFor("POST /v1/cc/decision/resolve", { answered: true });
   await Bun.sleep(300);
   await sb.helper.stop();
 

@@ -3,6 +3,13 @@
 # engine/, not with --manifest-path from the repo root, or this file is not read).
 
 [env]
+# The macOS floor the plan ships (section 4.3: deployment target macOS 12), for rustc's link and for the
+# bundled SQLite's C build alike. Left to the toolchain default the binary said macOS 11 (arm64) / 10.12
+# (x86_64), so it carried the old opcode-based dyld fixups; from 12 the linker writes CHAINED fixups, which
+# dyld applies in place at launch. Measured on the hook path: -0.13 ms per start (dyld work for ~14,800
+# fixups) and -21 KB arm64, with no change in behaviour. A CI job that sets the variable itself still wins
+# (no `force`).
+MACOSX_DEPLOYMENT_TARGET = "12.0"
 # Compile-time options for the bundled SQLite (libsqlite3-sys's build script reads LIBSQLITE3_FLAGS; plan 7,
 # about 320 KB). Every flag removes something no query of ours uses; the read-only, immutable=1 and
 # copy-fallback opens are untouched, and so is JSON (json_extract / json_object / json_type / json_valid are

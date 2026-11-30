@@ -109,17 +109,24 @@ fn frame_file_name(written_at: UnixMillis, pid: u32, n: u64) -> String {
 /// Any I/O error: the caller then uploads directly.
 pub fn write_outbox_frame(paths: &StatePaths, frame: &NewFrame<'_>) -> io::Result<String> {
     let dir = paths.outbox_dir();
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(OUTBOX_DIR_MODE)
-        .create(&dir)?;
     let name = frame_file_name(
         frame.written_at,
         std::process::id(),
         FRAME_COUNTER.fetch_add(1, Ordering::Relaxed),
     );
     let text = frame.to_json().map_err(io::Error::other)?;
-    fsx::atomic_write(&dir.join(&name), text.as_bytes(), Some(MODE_OWNER_ONLY))?;
+    // `outbox/` is made (0700, with any missing parent) only when the write finds it missing.
+    fsx::atomic_write_creating_parent(
+        &dir.join(&name),
+        text.as_bytes(),
+        Some(MODE_OWNER_ONLY),
+        |parent| {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(OUTBOX_DIR_MODE)
+                .create(parent)
+        },
+    )?;
     Ok(name)
 }
 
@@ -398,6 +405,40 @@ mod tests {
             ("s1", Op::Update, Some("QUJD"))
         );
         assert_eq!(f.body.get(), BODY);
+    }
+
+    /// `outbox/` is created on demand, owner-only, and an existing folder is written into as is.
+    #[test]
+    fn the_writer_creates_an_owner_only_outbox_when_it_is_missing() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = crate::base::fsx::testdir::TestDir::new("frame-dir");
+        let paths = StatePaths::at(dir.path().join("cc"));
+        let body: &RawValue = serde_json::from_str(BODY).unwrap();
+        let frame = NewFrame {
+            v: OUTBOX_FRAME_VERSION,
+            session_id: "s1",
+            op: Op::Update,
+            prio: Prio::Normal,
+            pairing_id: "0123456789abcdef0123456789abcdef",
+            agent: "claude",
+            event: "PreToolUse",
+            version: "2.5.4",
+            written_at: UnixMillis(1_700_000_000_123),
+            body,
+        };
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let first = write_outbox_frame(&paths, &frame).unwrap();
+        assert_eq!(mode(&paths.outbox_dir()), OUTBOX_DIR_MODE);
+        let second = write_outbox_frame(&paths, &frame).unwrap();
+        assert_ne!(first, second);
+        for name in [first, second] {
+            let file = paths.outbox_dir().join(name);
+            assert_eq!(mode(&file), MODE_OWNER_ONLY);
+            assert!(matches!(
+                check_outbox_frame(&std::fs::read_to_string(file).unwrap()),
+                FrameCheck::Send(_)
+            ));
+        }
     }
 
     #[test]

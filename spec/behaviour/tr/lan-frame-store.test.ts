@@ -40,6 +40,8 @@ spec("BS-TR-38", "frames: the record's envelope verbatim, held polls woken by th
   sb.record("noblob", { ts });
   const scale = 0.1; // NOMO_TIME_SCALE: the 60 s retire grace becomes 6 s
   await startLan(sb, 60_000, { NOMO_TIME_SCALE: String(scale) }); // one sweep at start; after that only the fs.watch feed moves the store
+  // The listener answers once it has the key; the store reads the records in its own pass after that.
+  await sb.waitFor(async () => { const ids = (await frames(sb, 0)).frames.map((f: any) => f.sessionId); return ids.includes("s1") && ids.includes("q1"); }, { what: "the frame store's first pass over the records" });
 
   const all = await frames(sb, 0);
   expect([all.ok, typeof all.seq, all.lid]).toEqual([true, "number", sb.file("lan.json").json().lid]);
@@ -76,7 +78,8 @@ spec("BS-TR-38", "frames: the record's envelope verbatim, held polls woken by th
   expect((await frames(sb, 999_999)).frames.map((f: any) => f.sessionId).sort()).toEqual(["q1", "s1"]);
 
   // Past the 60 s retire grace (scaled) the end drops out at the next store pass (a record write wakes one).
-  await Bun.sleep(Math.max(0, gone + 60_000 * scale + 300 - Date.now()));
+  // Measured from the end's own stamp (≥ gone, asserted above): under load the store can notice the delete late.
+  await Bun.sleep(Math.max(0, end.frame!.ts + 60_000 * scale + 300 - Date.now()));
   sb.record("nudge", { ts: Date.now(), blob });
   expect((await nextFrame(sb, end.seq, "nudge", 10_000)).frame).not.toBeNull();
   expect((await frames(sb, 999_999)).frames.map((f: any) => f.sessionId).sort()).toEqual(["nudge", "q1"]);
@@ -159,6 +162,8 @@ spec("BS-TR-40", "a live hold's card outranks a prio-1 record; a dead holder or 
   await startLan(sb, 100);
 
   const frameOf = async (id: string) => (await frames(sb, 0)).frames.find((f: any) => f.sessionId === id);
+  // The listener answers once it has the key; the store reads the records in its own pass after that.
+  await sb.waitFor(async () => (await frameOf("h")) && (await frameOf("old")), { what: "the frame store's first pass over the records" });
   expectJson(await frameOf("h"), { seq: expect.any(Number), sessionId: "h", op: "update", prio: 1, ts: ts + 500, blob: card });
   expect(await frameOf("old")).toMatchObject({ blob: recBlob, prio: 1 });
 

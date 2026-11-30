@@ -27,7 +27,13 @@ export function helpersOf(roots: Iterable<string>): HelperProcess[] {
   const dirs = [...roots].flatMap((r) => sandboxRoots.get(r) ?? [r]);
   if (!dirs.length) return [];
   const under = (p: string | undefined, bases: string[]) => !!p && bases.some((b) => p === b || p.startsWith(`${b}/`));
-  const out = spawnSync("/bin/ps", ["-axo", "pid=,args="], { encoding: "utf8" }).stdout ?? "";
+  // pgrep first narrows the table to command lines that mention cc-watchdog (both engines' helpers do): a
+  // full `ps -ax` takes ~50 ms on a busy Mac and runs twice per case. The filter below still decides, on
+  // ps's view of each candidate. pgrep exits 1 for "none"; anything else falls back to the full table.
+  const pg = spawnSync("/usr/bin/pgrep", ["-f", "cc-watchdog"], { encoding: "utf8" });
+  if (pg.status === 1) return [];
+  const pids = pg.status === 0 ? pg.stdout.split("\n").map((l) => l.trim()).filter((l) => /^\d+$/.test(l)) : [];
+  const out = spawnSync("/bin/ps", pids.length ? ["-o", "pid=,args=", "-p", pids.join(",")] : ["-axo", "pid=,args="], { encoding: "utf8" }).stdout ?? "";
   return out.split("\n").map((l) => /^\s*(\d+)\s+(.*)$/.exec(l)).filter((m): m is RegExpExecArray => !!m)
     .map((m) => ({ pid: Number(m[1]), args: m[2]!.trim() }))
     .filter((p) => {

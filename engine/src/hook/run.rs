@@ -1056,8 +1056,15 @@ fn run(
 
     let creates_record = existing.is_none() && plan.op != Op::End;
     let retires_record = existing.is_some() && plan.op == Op::End;
-    let redacted_command = lazy.hook_command().map(redact_command_line);
-    let new_origin = || session_origin(&input, env.hook_pid, redacted_command.as_deref());
+    // Only a NEW origin carries the invoker's command line (a record keeps its first origin): read and
+    // redact it only then, not on every tool event of a tracked session (a `KERN_PROCARGS2` query).
+    let redacted_command = OnceCell::new();
+    let new_origin = || {
+        let command = redacted_command
+            .get_or_init(|| lazy.hook_command().map(redact_command_line))
+            .as_deref();
+        session_origin(&input, env.hook_pid, command)
+    };
     let origin = match existing.as_ref().and_then(Record::origin) {
         Some(o) => Origin::Existing(o),
         None => Origin::New(new_origin()),

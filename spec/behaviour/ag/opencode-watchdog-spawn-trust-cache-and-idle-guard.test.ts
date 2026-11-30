@@ -90,7 +90,9 @@ spec("BS-AG-324", "the 2.x idle guard respawns a helper whose holder is dead or 
   const scale = 0.1; // guard 15 s → 1.5 s
   const env = (dir: string) => ({ NOMO_CC_DIR: dir, NOMO_SKIP_WATCHDOG: undefined, NOMO_RUNTIME: runtime, NOMO_TIME_SCALE: String(scale) });
   await Promise.all([
-    sb.opencode({ mode: "v2", steps: [{ sleep: 22_000 * scale }] }, { env: env(variants.older) }), // one guard tick
+    // One guard tick: the plugin stays up until that tick's (detached) spawn has landed, not a fixed 2.2 s
+    // that a slow start-up can outlast before the first tick.
+    sb.opencode({ mode: "v2", steps: [{ waitText: [spawns, `${variants.older} `] }] }, { env: env(variants.older) }),
     sb.opencode({ mode: "v2", steps: [{ sleep: 31_000 * scale }] }, { env: env(variants.same) }), // two
     sb.opencode({ mode: "v2", steps: [{ sleep: 31_000 * scale }] }, { env: env(variants.newer) }),
   ]);

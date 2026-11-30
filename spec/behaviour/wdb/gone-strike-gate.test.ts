@@ -53,6 +53,11 @@ spec("BS-WDB-36", "a free pairing sends no session events: nets settle locally, 
   await sb.helper.start({ env: { NOMO_NO_SERVICES: "bridge,activity,presence", NOMO_POLL_MS: "100" } });
   await sb.waitFor(() => sb.file("sessions/s1.json").json().lastEvent === "done", { what: "the reap to pin s1 done locally" });
   await sb.waitFor(() => sb.file("lan.json").exists, { what: "lan.json" });
+  // Barrier: a row written now is reaped only by a LATER sweep, so the sweep that reaped s1 (and the LAN
+  // re-key of its cycle) has finished. A 400 before any re-key would also come from a listener that has
+  // no key yet; this makes sure the 400 below is the free pairing's.
+  sb.record("probe", { ts: Date.now() - 31 * MIN });
+  await sb.waitFor(() => sb.file("sessions/probe.json").json().lastEvent === "done", { what: "a later sweep (the probe row reaped)" });
 
   const lan = await sb.phone.lan("ping");
   expect(lan).toMatchObject({ status: 400, reply: null }); // keyed off: no LAN answer path

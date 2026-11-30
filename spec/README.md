@@ -14,7 +14,22 @@ NOMO_SPEC_KEEP=1 bun test spec/ -t BS-HD-21   # keep the sandbox dir to poke at
 tools/dev-bin.sh                  # build the Rust engine into plugin/bin/ (until M11 ships run.sh's new tail)
 NOMO_ENGINE=rust bun test spec/   # the Rust binary (skipped until it answers `nomo --entries`)
 bun tools/checklist-coverage.ts   # which checklist rows still need a case (--run: and pass, --list: every row)
+bun tools/spec-run.ts             # the same files on 4 concurrent `bun test`s, balanced by spec-durations.json (-j N)
+bun tools/spec-run.ts --stress 3  # 3 full copies at once: the race detector
 ```
+
+**Which run decides what:**
+
+- **The gate is the sequential run, `NOMO_ENGINE=ts bun test spec/`.** It must pass three times in a row
+  before a change lands. Nothing else replaces it.
+- `bun tools/spec-run.ts` is the fast check while you iterate (same files, split by measured duration).
+  `--record` after a passing run rewrites `spec/spec-durations.json`; a new file without a timing weighs
+  the median.
+- `bun tools/spec-run.ts --stress 3` runs three full copies at once. A case that passes alone but fails
+  here assumes timing or shares something (a fixed port or `/tmp` name, a file under the real `$HOME`);
+  fix the case, never the stress run. Run it after touching the harness or adding many cases. One known
+  exception: a case that expects a port to be reused across a helper restart (BS-TR-43, `lan.json`'s port)
+  can lose that port to another copy in between; that collision is the stress run's, not the engine's.
 
 ## Rules for case builders
 
@@ -170,12 +185,14 @@ socket path must stay under 104 bytes, and Codex's control socket lives under `$
 | `sb.parentPid` | the hook's parent without `parentArgv`: the sandbox's `spec-sandbox` process, alive until close (the pid a Claude record stores) |
 | `sb.helper.sweepOnce(opts)` | `cc-watchdog --sweep-once`: one iteration, outbox drained, exit |
 | `sb.helper.start(opts)` / `sb.helper.stop()` | a long-running helper (resolves once it holds `watchdog.pid`) / SIGTERM it. `proc.kill("SIGSTOP")` pauses it: it still holds the pidfile but sends nothing, so whatever reaches the relay meanwhile came from a hook (BS-NEW-15) |
+| `sb.helper.startPastFirstSweep(opts)` | `start`, then wait until its FIRST SWEEP is over (a dead-pid probe row plus a queued phone command; the command is drained only after the sweep). Use it before writing a row the first sweep must not see. `watchdog.pid`, `lan.json` and a LAN ping all come BEFORE the first sweep |
 | `await sb.tty(argv, { cwd, parents })` | a live process with a real controlling terminal (script(1)'s pty), `ps` command line `argv`, cwd `cwd`, under `parents` (outermost first; `script` sits between them and the process): `{pid, tty, kill()}` |
 | `sb.livePid()`, `sb.liveProcess(argv?, { parents, cwd })`, `await sb.deadPid()` | pids for records: alive for the whole case / alive until you `kill()`, and with `argv` its `ps` command line is exactly that (a stand-in `codex` TUI, `cc-watchdog`, `ChatGPT.app`), under `parents` / exited and reaped |
 | `await sb.pty(argv, steps, { env, cols, rows, waitS })` | `argv` on a real terminal driven by expect(1): each `[want, keys]` step waits for `want` then sends `keys` (`@sleep ms`, `@kill SIG`, `@cols n`, `@stty`). `{exitCode, out, run}`. Needs `/usr/bin/expect` (a Linux runner must install it); keep `want` short and ASCII (macOS expect 5.45 can SIGBUS on long multibyte patterns) |
 | `sb.legacy("2.5.3").run(entry, opts)` / `.start` | an entry of the vendored 2.5.3 release, always `run.sh <root>/dist/<entry>.mjs` |
 | `sb.helperProcesses()` | this sandbox's helper processes: started from this checkout's plugin or a sandbox copy AND running in the sandbox (never the developer's, never another case's) |
-| `sb.waitFor(fn, { what, timeoutMs })` | polls until `fn` returns something truthy; the timeout names `what` |
+| `sb.waitFor(fn, { what, timeoutMs })` | polls until `fn` returns something truthy; the timeout names `what` (see "Waiting" below) |
+| `await sb.lanReady()` | the helper's LAN listener answers a ping. Not the same as `lan.json` existing: the listener binds (and writes it) before its first sweep gives it the pairing key, and answers 400 until then. Call it before a first LAN request the case expects to succeed |
 
 ### Stand-ins
 
@@ -281,6 +298,30 @@ Its own WebCrypto (`harness/crypto.ts`), strict like the real phone (standard pa
 | `await sb.phone.lan(op, payload, { ts, nonce, key })` | one request to the helper's LAN listener: `{status, nonce, reply}` |
 | `await sb.phone.claim({ deviceName, suspended, qrSecret, swapEphemeralKey })` | claims the LATEST pending pairing (`/pair/start`); the phone then holds the new key (`sb.phone.key`). `qrSecret` (another secret) or `swapEphemeralKey` make a tampered claim the engine must refuse |
 
+### Waiting
+
+Two kinds of wait, never mixed up:
+
+- **Something must happen** (a file appears and is whole, a request arrives, a process starts): wait for
+  exactly that with `sb.waitFor(() => …, { what })`, `sb.relay.waitFor(route, { count })` or
+  `app.waitFor(…)`. Never `Bun.sleep` and then look: a busy machine makes that a flake, an idle one makes it
+  slow. Check what makes the thing complete (a JSON file parses, a log line is whole), not just that it
+  exists. The bound is generous (default 10 s): it only decides how long a broken case takes to fail.
+- **A relay request's answer** (`status`, `reply`, `dropped`): a request is recorded when it ARRIVES, and
+  those fields are filled in only when the relay answers (after scripted delays, hangs and the worker's own
+  checks). A wait that returns a request (`sb.relay.waitFor(route)`, `sb.waitFor(() => sb.relay.find(…)[n])`)
+  returns at arrival. Before reading its answer, use `sb.relay.waitFor(route, { answered: true })` or
+  `await sb.relay.answered(req)`; `req.answeredAt` is set once it is final. Reading the answer right after a
+  sender that waited for it has exited (a hook, `sweepOnce`) is fine; after a wait on a running helper, a
+  courier or the OpenCode driver, it is not.
+- **The helper's first sweep** is over only when `sb.helper.startPastFirstSweep(opts)` returns. A row written
+  after `sb.helper.start` / `lan.json` / `sb.lanReady()` can still be seen by the first sweep (the Rust
+  engine's first sweep lands ~20 ms after the bind).
+- **Something must NOT happen** ("no second POST", "the card stays"): a fixed `Bun.sleep` window after a
+  barrier, with a comment saying what would land in it. Never shorten one to save time; a shorter window
+  proves less. The only way to make it quicker is a scale seam both engines honour (`NOMO_HOLD_POLL_MS`,
+  `NOMO_TIME_SCALE`, `NOMO_POLL_MS`), with the window written relative to the scale.
+
 ### Assertions
 
 - bun's `expect`, with `expect.any(Number)`, `expect.stringMatching(/…/)` inside `toEqual`.
@@ -290,6 +331,10 @@ Its own WebCrypto (`harness/crypto.ts`), strict like the real phone (standard pa
 - `expectJson(actual, expected)`: same values AND the same key order at every level. Use it for blobs,
   envelopes, records and frames, where order is part of the contract.
 - `expectRecentMs(ts, t0)`: an epoch-ms stamp taken during the case. Never compare clocks for equality.
+- **A latency bound measures only what the row promises.** macOS assesses a freshly written executable on its
+  first exec (0.4-0.9 s on a busy Mac, more in Low Power Mode; ~20 ms after that): exec a script the case just
+  wrote (a plugin copy, a stub) once off the clock before timing it (see `wrapperWith` in
+  `behaviour/ag/antigravity-hook-sh.test.ts`). The bar is "passes on a slow but correct machine".
 - Random ids (requestId, nonces) come from the request body; match them by pattern.
 
 ## Debugging a failing case
@@ -322,9 +367,11 @@ real-time race; every case must pass three runs in a row.
 
 Plain `bun test` also runs `spec/` (under `NOMO_ENGINE=ts`), because a bunfig `root` that excludes it would
 also break the documented `bun test spec/`. The upside: the TypeScript line can never drift from its spec
-unnoticed, and `plugin/dist` must stay built. The cost: the default run is slow with ~660 cases (about 7 minutes
-of mostly waiting on real processes), and a source edit without `bun build.ts` turns spec cases red. Revisit when the suite
-passes a few minutes (options: a `.spec.ts` suffix with its own script, or a CI-only spec job).
+unnoticed, and `plugin/dist` must stay built. The cost: the default run is slow with ~1040 cases (about 13
+minutes sequentially, measured 2026-11-30 on a busy Mac; under 4 minutes through `bun tools/spec-run.ts`), mostly
+waiting on real processes and unscaled request timeouts, and a source edit without `bun build.ts` turns spec cases
+red. Revisit when the suite passes a few minutes (options: a `.spec.ts` suffix with its own script, or a CI-only
+spec job).
 
 ## Golden vectors
 

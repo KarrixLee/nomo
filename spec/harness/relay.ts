@@ -27,6 +27,9 @@ export interface RelayRequest {
   abortedAt?: number;
   /** The relay dropped the connection without answering (a `{ drop: true }` reply). */
   dropped?: true;
+  /** Epoch ms when the relay answered (or dropped) it; unset while it is still being answered or hangs.
+   *  `status`, `reply` and `dropped` are final only once this is set (see `answered`). */
+  answeredAt?: number;
   status?: number;
   reply?: unknown;
   violation?: string;
@@ -107,19 +110,32 @@ export class FakeRelay {
   }
   /** Bodies of every POST /v1/cc/event, in arrival order. */
   events(): any[] { return this.find("POST /v1/cc/event").map((r) => r.json); }
-  /** Resolve with the `count`-th request matching `route` (1-based), waiting up to `timeoutMs`. */
-  async waitFor(route: string, opts: { count?: number; timeoutMs?: number } = {}): Promise<RelayRequest> {
+  /** Resolve with the `count`-th request matching `route` (1-based), waiting up to `timeoutMs`. It resolves
+   *  when the request ARRIVES; pass `answered: true` before reading its `status` / `reply` (see `answered`). */
+  async waitFor(route: string, opts: { count?: number; timeoutMs?: number; answered?: boolean } = {}): Promise<RelayRequest> {
     const count = opts.count ?? 1;
     const deadline = Date.now() + (opts.timeoutMs ?? 10_000);
     for (;;) {
       const hits = this.find(route);
-      if (hits.length >= count) return hits[count - 1]!;
+      if (hits.length >= count) return opts.answered ? this.answered(hits[count - 1]!, { timeoutMs: Math.max(0, deadline - Date.now()) + 5_000 }) : hits[count - 1]!;
       if (Date.now() > deadline) {
         const seen = this.requests.map((r) => `${r.route} → ${r.status ?? "…"}`).join("\n    ") || "(none)";
         throw new Error(`relay: timed out waiting for ${count}× ${route} (saw ${hits.length}).\n  requests so far:\n    ${seen}`);
       }
       await Bun.sleep(10);
     }
+  }
+
+  /** `req` once the relay has answered (or dropped) it: a request is recorded when it ARRIVES, and its
+   *  `status` / `reply` are filled in only when the answer goes out (after scripted delays, hangs, the
+   *  worker's own checks). Wait with this before reading them. Fails after `timeoutMs` (default 10 s). */
+  async answered(req: RelayRequest, opts: { timeoutMs?: number } = {}): Promise<RelayRequest> {
+    const deadline = Date.now() + (opts.timeoutMs ?? 10_000);
+    while (req.answeredAt === undefined) {
+      if (Date.now() > deadline) throw new Error(`relay: #${req.n} ${req.route} was not answered within ${opts.timeoutMs ?? 10_000} ms`);
+      await Bun.sleep(5);
+    }
+    return req;
   }
 
   /** Close the port: later requests are refused (ECONNREFUSED). Hung requests are released with 503. */
@@ -163,12 +179,14 @@ export class FakeRelay {
     }
     if (reply.drop) {
       r.dropped = true;
+      r.answeredAt = Date.now();
       // A body that fails before its first byte: bun resets the connection and sends nothing. (bun logs the
       // error; it cannot be silenced, so it says what it is.)
       return new Response(new ReadableStream({ type: "direct", pull() { throw new Error(`fake relay: ${r.route} #${r.n} dropped on purpose ({ drop: true })`); } } as any));
     }
     r.status = reply.status ?? 200;
     r.reply = reply.json ?? reply.text;
+    r.answeredAt = Date.now();
     return reply.text !== undefined
       ? new Response(reply.text, { status: r.status })
       : Response.json(reply.json ?? {}, { status: r.status });
