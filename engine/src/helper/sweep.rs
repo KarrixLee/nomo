@@ -208,6 +208,9 @@ pub async fn sweep_paired(cx: &mut Cycle<'_>) -> SweepResult {
     // A LAN hint the worker has never received for this listener: re-asked per session (one POST).
     let mut listed = HashSet::new();
     for name in &names {
+        // D30: a LAN command that arrived meanwhile is served between records, not after the whole sweep
+        // (TypeScript's LAN sink drains concurrently with it).
+        super::run::serve_lan_commands(cx).await;
         let Some(entry) = read_entry(&dir, name) else {
             continue;
         };
@@ -246,8 +249,6 @@ pub async fn sweep_paired(cx: &mut Cycle<'_>) -> SweepResult {
                 lan_config.is_some(),
             )
             .await;
-            // A LAN command that arrived meanwhile is served between records, not after the whole sweep.
-            super::run::serve_lan_commands(cx).await;
             match kept {
                 Kept::Revoked => return SweepResult::Revoked,
                 Kept::Removed { delivered: d } => delivered |= d,
@@ -295,6 +296,9 @@ pub async fn sweep_paired(cx: &mut Cycle<'_>) -> SweepResult {
                 PostOutcome::Failed => {}
             }
         }
+        // D30: and once more right before the file goes, so a command that arrived during this record's own
+        // end POST still finds the session (TypeScript's concurrent drain sees it until the unlink).
+        super::run::serve_lan_commands(cx).await;
         remove_session(cx.state, &entry);
     }
     // Claim the greet only once an envelope landed; with no sessions the flag stays unclaimed and the

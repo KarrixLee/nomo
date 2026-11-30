@@ -10,6 +10,7 @@ import { Sandbox, type SandboxOptions } from "./sandbox";
 export { ENGINE, entryArgv, PLUGIN, PLUGIN_VERSION, REPO, rustBinary } from "./engine";
 export type { Engine } from "./engine";
 export { jsonl, Sandbox, TEST_PAIRING } from "./sandbox";
+export { rebuildPluginCopy } from "./rebuild";
 export type { Env, FileView, LiveProcess, Proc, PtyResult, PtyStep, RunOptions, RunResult, SandboxOptions } from "./sandbox";
 export type { RelayRequest, Reply, Responder } from "./relay";
 export type { LanReply } from "./phone";
