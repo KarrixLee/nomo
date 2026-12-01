@@ -12,7 +12,7 @@ const argsOf = (pid: number) => spawnSync("/bin/ps", ["-o", "args=", "-p", Strin
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const pidfile = (sb: Sandbox) => { const [pid, version, build] = sb.file("watchdog.pid").text.split(" "); return { pid: Number(pid), version, build }; };
 spec("BS-NEW-06", "dist/<entry>.mjs run directly by node or bun behaves exactly like run.sh", async (sb) => {
-  // A plugin copy is the tree this engine ships: under rust its dist/ holds the forwarding files (plan 4.1).
+  // A plugin copy is the tree that ships: its dist/ holds the forwarding files (plan 4.1).
   const root = sb.pluginCopy();
   const viaRunSh = await sb.run("status-cmd", { args: ["claude"], pluginRoot: root });
   expect(viaRunSh.exitCode).toBe(0);
@@ -104,12 +104,12 @@ spec("BS-NEW-15", "the status hook's outbox path opens no socket: it queues the 
   expect(post.text).toBe(JSON.stringify(frame.body));
 });
 
-// ── Rust-only rows (planned differences): skipped under ts ───────────────────────────────────────
+// ── Rust-only rows (planned differences) ───────────────────────────────────────────────────────────
 
 const prompt = (id: string) => ({ session_id: id, hook_event_name: "UserPromptSubmit", prompt: "hi", cwd: "/tmp/p", transcript_path: "" });
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-spec("BS-NEW-01", "nomo dispatches on the entry names: an unknown one exits 0 in silence; --version and --check answer", { engines: ["rust"], entries: ["cc-status"] }, async (sb) => {
+spec("BS-NEW-01", "nomo dispatches on the entry names: an unknown one exits 0 in silence; --version and --check answer", { entries: ["cc-status"] }, async (sb) => {
   const nomo = rustBinary();
   const bogus = await sb.exec([nomo, "bogus"], { stdin: prompt("s1") });
   expect([bogus.exitCode, bogus.stdout, bogus.stderr]).toEqual([0, "", ""]);
@@ -122,7 +122,7 @@ spec("BS-NEW-01", "nomo dispatches on the entry names: an unknown one exits 0 in
   expect(sb.ls("sessions")).toEqual([]);
 });
 
-spec("BS-NEW-04", "run.sh takes an entry name or the old dist path and passes args and stdin through", { engines: ["rust"], env: { NOMO_OUTBOX: "0" } }, async (sb) => {
+spec("BS-NEW-04", "run.sh takes an entry name or the old dist path and passes args and stdin through", { env: { NOMO_OUTBOX: "0" } }, async (sb) => {
   const runSh = join(PLUGIN, "scripts/run.sh");
   const t0 = Math.floor(Date.now() / 1000);
   const byName = await sb.exec([runSh, "cc-status"], { stdin: prompt("a") });
@@ -146,7 +146,7 @@ spec("BS-NEW-04", "run.sh takes an entry name or the old dist path and passes ar
   expect([wait.exitCode, wait.stdout.trim()]).toEqual([0, "This machine is already paired ✓"]);
 });
 
-spec("BS-NEW-05", "no engine binary: hooks exit 0 in silence, commands say so and exit 1", { engines: ["rust"], env: { NOMO_OUTBOX: "0" } }, async (sb) => {
+spec("BS-NEW-05", "no engine binary: hooks exit 0 in silence, commands say so and exit 1", { env: { NOMO_OUTBOX: "0" } }, async (sb) => {
   const root = sb.pluginCopy();
   rmSync(join(root, "bin"), { recursive: true, force: true });
   mkdirSync(join(root, "bin"));
@@ -158,7 +158,7 @@ spec("BS-NEW-05", "no engine binary: hooks exit 0 in silence, commands say so an
   expect(cmd.stdout).toMatch(/^Nomo has no engine for this system \(\S+ \S+\)\.\n$/);
 });
 
-spec("BS-NEW-14", "a panic writes one trace line and exits 0 with empty stdout", { engines: ["rust"], entries: ["cc-status", "status-cmd"] }, async (sb) => {
+spec("BS-NEW-14", "a panic writes one trace line and exits 0 with empty stdout", { entries: ["cc-status", "status-cmd"] }, async (sb) => {
   for (const entry of ["cc-status", "status-cmd"]) {
     const before = sb.trace("panic").length;
     const r = await sb.run(entry, { stdin: prompt("s1"), env: { NOMO_TEST_PANIC: entry } });
@@ -167,7 +167,7 @@ spec("BS-NEW-14", "a panic writes one trace line and exits 0 with empty stdout",
   }
 });
 
-spec("BS-NEW-23", "status-cmd names the engine binary and its version; a binary that cannot run is reported with its fix", { engines: ["rust"] }, async (sb) => {
+spec("BS-NEW-23", "status-cmd names the engine binary and its version; a binary that cannot run is reported with its fix", async (sb) => {
   const root = sb.pluginCopy();
   const bin = join(root, "bin", basename(rustBinary()));
   const ok = await sb.exec([join(root, "scripts/run.sh"), "status-cmd", "claude"]);

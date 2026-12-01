@@ -23,11 +23,6 @@ on:
         type: choice
         default: all
         options: [all, macos-15, macos-15-intel, ubuntu-24.04]
-      engine:
-        description: Which engine the cases drive
-        type: choice
-        default: rust
-        options: [rust, ts]
 permissions:
   contents: read
 
@@ -59,14 +54,12 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y -q expect
       - run: bun install --frozen-lockfile
-      - if: inputs.engine == 'rust'
-        run: tools/dev-bin.sh
+      - run: tools/dev-bin.sh
       - name: the picked cases, sequential runs
         env:
           FILES: ${{ inputs.files }}
           NAME: ${{ inputs.name }}
           REPEAT: ${{ inputs.repeat }}
-          NOMO_ENGINE: ${{ inputs.engine }}
         run: |
           mkdir -p spec-pick
           read -ra files <<<"$FILES"

@@ -1,32 +1,30 @@
-// Shared pieces of the pressure rounds (tools/pressure/README.md). A round is one driver process per engine:
-// `NOMO_ENGINE=<ts|rust> bun tools/pressure/<round>.ts <outdir>`. It builds a spec sandbox (temp HOME and
-// state dir, the fake relay, the test pairing; LAN off), starts that sandbox's helper, writes
-// `<engine>.pid`, runs its script, writes `<engine>.done` and then waits for SIGTERM, which closes the
+// Shared pieces of the pressure rounds (tools/pressure/README.md). A round is one driver process:
+// `bun tools/pressure/<round>.ts <outdir>`. It builds a spec sandbox (temp HOME and state dir, the fake
+// relay, the test pairing; LAN off), starts that sandbox's helper, writes `rust.pid`, runs its script,
+// writes `rust.done` and then waits for SIGTERM, which closes the
 // sandbox (every process it started is killed, the temp dir removed). Nothing touches the real
 // ~/.config/cc-status, an agent's config or the real relay.
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Sandbox } from "../../spec/harness/sandbox";
-import { ENGINE, entryArgv as runShArgv, rustBinary } from "../../spec/harness/engine";
+import { rustBinary } from "../../spec/harness/engine";
 
-export { ENGINE };
 export const OUT = process.argv[2] ?? "";
-export const P = (name: string) => join(OUT, `${ENGINE}.${name}`);
+/** A round's output file. The `rust.` prefix is kept from the side-by-side rounds, so kept outputs still read. */
+export const P = (name: string) => join(OUT, `rust.${name}`);
 export const log = (msg: string) => appendFileSync(P("log"), `${Math.floor(Date.now() / 1000)} ${msg}\n`);
 /** Shrinks every duration of a round (smoke runs); 1 = the full round. */
 export const SCALE = Number(process.env.PRESSURE_SCALE ?? 1);
 
-/** The hook command line a real hook uses: since option B (NOM-245) the lines start the engine binary
- *  directly; the TypeScript line goes through run.sh. */
-export const hookArgv = (entry: string, args: string[] = []) => (ENGINE === "rust" ? [rustBinary(), entry, ...args] : runShArgv(entry, args));
+/** The hook command line a real hook uses: since option B (NOM-245) the lines start the engine binary directly. */
+export const hookArgv = (entry: string, args: string[] = []) => [rustBinary(), entry, ...args];
 
 /** A paired sandbox with a long-lived helper (no idle exit during the round), LAN off. */
 export async function startRound(extraEnv: Record<string, string> = {}) {
-  if (!OUT) throw new Error("usage: NOMO_ENGINE=<ts|rust> bun tools/pressure/<round>.ts <outdir> (run.ts does this)");
+  if (!OUT) throw new Error("usage: bun tools/pressure/<round>.ts <outdir> (run.ts does this)");
   const sb = await Sandbox.create({ helper: true, env: { NOMO_NO_SERVICES: "lan", NOMO_IDLE_GRACE_MS: "10800000", ...extraEnv } });
   // The engine under test, recorded so a result names its build.
-  const bin = ENGINE === "rust" ? rustBinary() : join(import.meta.dir, "../../plugin/dist/cc-watchdog.mjs");
-  writeFileSync(P("build"), `${ENGINE} ${Bun.hash(readFileSync(bin)).toString(16)}\n`);
+  writeFileSync(P("build"), `rust ${Bun.hash(readFileSync(rustBinary())).toString(16)}\n`);
   let stopping = false;
   const shutdown = async () => {
     if (stopping) return;

@@ -271,7 +271,7 @@ function bridgeArgv() {
     return [forced, "opencode-bridge"];
   const dist = dirname(fileURLToPath(import.meta.url));
   const root = join(dist, "..");
-  const name = process.env.NOMO_ENGINE === "ts" ? undefined : engineName();
+  const name = engineName();
   if (name) {
     const bin = join(root, "bin", name);
     try {

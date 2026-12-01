@@ -5,7 +5,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 export interface Report { title: string; table: string[]; failures: string[]; notes: string[] }
-const ENGINES = ["ts", "rust"] as const;
+// Rust alone since the M13 switch-over (the side-by-side TypeScript rounds ran on feat/2.5.5-rust-engine).
+const ENGINES = ["rust"] as const;
 type Engine = (typeof ENGINES)[number];
 const json = (dir: string, e: Engine, name: string) => JSON.parse(readFileSync(join(dir, `${e}.${name}`), "utf8"));
 const row = (cells: (string | number | null | undefined)[], widths: number[]) => cells.map((c, i) => String(c ?? "-").padEnd(widths[i] ?? 10)).join(" ").trimEnd();
@@ -15,10 +16,10 @@ const q = (xs: number[]) => { const s = [...xs].sort((a, b) => a - b); return s.
 interface Sample { t: number; label: string; fpKB?: number; peakKB?: number; rssKB: number; cpu: number; threads: number; fds: number }
 const kb = (s: string | undefined) => { const m = /^([\d.]+)\s*(KB|MB|GB|B)$/.exec(s ?? ""); return m ? Number(m[1]) * { B: 1 / 1024, KB: 1, MB: 1024, GB: 1048576 }[m[2] as "KB"] : undefined; };
 export function readSamples(dir: string): Record<Engine, Sample[]> {
-  const out: Record<Engine, Sample[]> = { ts: [], rust: [] };
+  const out: Record<Engine, Sample[]> = { rust: [] };
   for (const line of readFileSync(join(dir, "samples.log"), "utf8").split("\n").filter(Boolean)) {
-    const s = JSON.parse(line) as Sample & { engine: Engine; fp?: string; peak?: string };
-    out[s.engine].push({ ...s, fpKB: kb(s.fp), peakKB: kb(s.peak) });
+    const s = JSON.parse(line) as Sample & { engine: string; fp?: string; peak?: string };
+    if (s.engine === "rust") out.rust.push({ ...s, fpKB: kb(s.fp), peakKB: kb(s.peak) }); // an older kept run also has ts rows
   }
   return out;
 }
@@ -45,18 +46,13 @@ export function analyzeSamples(dir: string, title: string, plan: [string, number
     });
     idleOf[e] = idle;
     table.push(row([e, MB(a.fpKB), MB(z.fpKB), MB(z.peakKB), MB(z.rssKB), z.threads, z.fds, (z.cpu - a.cpu).toFixed(2), z.t - a.t, idle.map((p) => `${p.toFixed(3)}%`).join(" ")], W));
-    if (e === "rust") {
-      // plan §1 targets (a 4 h number in the plan; this round is ~30 min, so it is the early reading)
-      if ((z.fpKB ?? 0) > 12 * 1024) failures.push(`rust footprint ${MB(z.fpKB)} > 12 MB`);
-      if (z.rssKB > 25 * 1024) failures.push(`rust RSS ${MB(z.rssKB)} > 25 MB`);
-    }
+    // plan §1 targets (a 4 h number in the plan; this round is ~30 min, so it is the early reading)
+    if ((z.fpKB ?? 0) > 12 * 1024) failures.push(`rust footprint ${MB(z.fpKB)} > 12 MB`);
+    if (z.rssKB > 25 * 1024) failures.push(`rust RSS ${MB(z.rssKB)} > 25 MB`);
   }
-  // Idle CPU (plan §7: CPU time no higher than today's): per quiet window, Rust at or under TypeScript's in the
-  // same window on the same machine, and never above 0.5% (a spinning loop shows as several %).
-  const [ti, ri] = [idleOf.ts ?? [], idleOf.rust ?? []];
-  ri.forEach((p, i) => {
+  // Idle CPU (plan §7): never above 0.5% in a quiet window (a spinning loop shows as several %).
+  (idleOf.rust ?? []).forEach((p, i) => {
     if (p > 0.5) failures.push(`rust idle CPU ${p.toFixed(3)}% in quiet window ${i + 1} (> 0.5%: a loop that never sleeps?)`);
-    else if (ti[i] !== undefined && p > ti[i]!) failures.push(`rust idle CPU ${p.toFixed(3)}% > TypeScript's ${ti[i]!.toFixed(3)}% in quiet window ${i + 1}`);
   });
   for (const e of ENGINES) {
     const log = existsSync(join(dir, `${e}.log`)) ? readFileSync(join(dir, `${e}.log`), "utf8") : "";
@@ -186,16 +182,16 @@ function queueChecks(dir: string, e: Engine) {
 }
 
 export function analyzePressure(dir: string): Report {
-  const A = { ts: queueChecks(dir, "ts"), rust: queueChecks(dir, "rust") };
+  const A = { rust: queueChecks(dir, "rust") };
   const table: string[] = [], failures: string[] = [], notes: string[] = [];
   const agents = [...new Set(ENGINES.flatMap((e) => Object.keys(A[e].res.latency)))].sort();
-  const W = [16, 22, 22];
+  const W = [16, 22];
   table.push("Hook latency through the real hook line, ms (p50 / p95 / p99 / max, n)");
-  table.push(row(["agent", "ts", "rust"], [16, 34, 34]));
-  for (const a of agents) table.push(row([a, ...ENGINES.map((e) => { const l = A[e].res.latency[a]; return l ? `${l.p50} / ${l.p95} / ${l.p99} / ${l.max}  (${l.n})` : "-"; })], [16, 34, 34]));
+  table.push(row(["agent", "rust"], [16, 34]));
+  for (const a of agents) table.push(row([a, ...ENGINES.map((e) => { const l = A[e].res.latency[a]; return l ? `${l.p50} / ${l.p95} / ${l.p99} / ${l.max}  (${l.n})` : "-"; })], [16, 34]));
   table.push("");
-  const line = (label: string, f: (x: (typeof A)["ts"]) => unknown) => table.push(row([label, ...ENGINES.map((e) => JSON.stringify(f(A[e])))], W));
-  table.push(row(["", "ts", "rust"], W));
+  const line = (label: string, f: (x: (typeof A)["rust"]) => unknown) => table.push(row([label, ...ENGINES.map((e) => JSON.stringify(f(A[e])))], W));
+  table.push(row(["", "rust"], W));
   line("hooks, rate/s", (x) => `${x.res.hooks} @ ${x.res.rate}`);
   line("sessions s/e", (x) => `${x.res.sessionsStarted}/${x.res.sessionsEnded}`);
   line("CPU burst", (x) => `${x.res.cpu.burstSec}s ${x.res.cpu.burstPct}%`);
@@ -215,18 +211,13 @@ export function analyzePressure(dir: string): Report {
     for (const [k, v] of Object.entries(x.V)) failures.push(`${e}: ${k}: ${v.length} — ${JSON.stringify(v.slice(0, 3))}`);
     if (x.res.outbox.drainSecAfterRecovery === null) failures.push(`${e}: the outbox never drained after the relay recovered`);
   }
-  // Rust and TypeScript end in the same final state for the same script
-  const common = Object.keys(A.ts.finals).filter((s) => s in A.rust.finals);
-  const diffs = common.filter((s) => JSON.stringify(A.ts.finals[s]) !== JSON.stringify(A.rust.finals[s]));
-  table.push(`cross-engine: ${common.length} sessions ended in both; ${diffs.length} final-state differences`);
-  if (diffs.length) failures.push(`cross-engine final state differs for ${diffs.length} sessions, e.g. ${diffs.slice(0, 2).map((s) => `${s}: ts ${JSON.stringify(A.ts.finals[s])} rust ${JSON.stringify(A.rust.finals[s])}`).join("; ")}`);
   return { title: "Round 3, pressure", table, failures, notes };
 }
 
 // ── storm ────────────────────────────────────────────────────────────────────────────────────────
 const WITHDRAWS: Record<string, number> = { local: 1, sigterm: 1 }; // the Mac answer and the kill withdraw once; a phone answer or a worker expiry has nothing left to withdraw
 export function analyzeStorm(dir: string): Report {
-  const H = { ts: json(dir, "ts", "holds.json"), rust: json(dir, "rust", "holds.json") };
+  const H = { rust: json(dir, "rust", "holds.json") };
   const table: string[] = [], failures: string[] = [];
   const W = [5, 12, 8, 7, 6, 8, 7, 6, 6, 9, 22, 7, 8];
   for (const e of ENGINES) {
@@ -251,13 +242,6 @@ export function analyzeStorm(dir: string): Report {
     if (h.bgErr) failures.push(`${e}: ${h.bgErr} background hook error(s)`);
     if (h.violations.length) failures.push(`${e}: relay violations ${JSON.stringify(h.violations.slice(0, 3))}`);
     table.push("");
-  }
-  for (const id of Object.keys(H.ts.results)) {
-    const a = H.ts.results[id], b = H.rust.results[id];
-    if (!b) { failures.push(`cross-engine ${id}: no rust result`); continue; }
-    if (a.res?.out !== b.res?.out) failures.push(`cross-engine ${id}: stdout differs: ts ${JSON.stringify(a.res?.out)} rust ${JSON.stringify(b.res?.out)}`);
-    if (a.final !== b.final) failures.push(`cross-engine ${id}: final status ts ${a.final} rust ${b.final} (frames: ts ${JSON.stringify(a.statusSeq)} rust ${JSON.stringify(b.statusSeq)})`);
-    if (a.decisionFinal !== b.decisionFinal) failures.push(`cross-engine ${id}: decision ts ${a.decisionFinal} rust ${b.decisionFinal}`);
   }
   return { title: "Round 4, approval storm", table, failures, notes: [] };
 }

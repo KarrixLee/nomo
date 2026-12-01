@@ -28,7 +28,7 @@ const STDIN_ENTRIES: &[&str] = &[
 ];
 
 /// Entries this build really implements, one per line on `nomo --entries` (the M2 contract with the
-/// behaviour suite, plan section 6.2: a case runs under `NOMO_ENGINE=rust` only when every entry it uses is
+/// behaviour suite, plan section 6.2: a case runs only when every entry it uses is
 /// listed here). Add a name only when that entry passes its cases.
 const IMPLEMENTED: &[&str] = &[
     "cc-status",

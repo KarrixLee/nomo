@@ -21,12 +21,11 @@
 d=$(dirname "$0")
 # The engine binary for this machine (plan 4.1, NOM-245): the same built-in platform pick the hook lines
 # use. A machine without one (unsupported system, Linux before 6.1) runs run.sh, which finds it by uname.
-# NOMO_ENGINE=ts (until M13, as in run.sh's TRANSITION block) runs the TypeScript bundle through run.sh.
 if [ -d /System/Library/CoreServices ]; then e=nomo-darwin; else read -r e </proc/sys/kernel/arch; e=nomo-linux-$e; fi 2>/dev/null
 e="$d/../bin/$e"
 # The status entry, through the binary or run.sh. Called inside a subshell, so the variables the caller
 # exports there reach it either way.
-status() { if [ "$NOMO_ENGINE" != ts ] && [ -x "$e" ]; then "$e" antigravity-status "$1"; else "$d/run.sh" "$d/../dist/antigravity-status.mjs" "$1"; fi; }
+status() { if [ -x "$e" ]; then "$e" antigravity-status "$1"; else "$d/run.sh" antigravity-status "$1"; fi; }
 dir=${NOMO_CC_DIR:-$HOME/.config/cc-status}/sessions
 # $PPID is the process that ran this hook (agy, or the desktop app's helper) — handed on before a subshell
 # adds layers, so the bundle can record it as the session's owner. The payload is saved to a private

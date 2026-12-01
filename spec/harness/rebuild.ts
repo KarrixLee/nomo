@@ -1,13 +1,10 @@
 // "Same version, another build" for a plugin copy (BS-NEW-08): the copy at `root` becomes a build of the
 // same plugin version whose helper build stamp differs from the original's, and nothing else.
 //
-//   ts    the helper bundle's bytes are the stamp (shared.ts `watchdogBuildStamp`): one comment line is
-//         appended to `<root>/dist/cc-watchdog.mjs`.
-//   rust  the stamp is baked in at compile time (plan D5: FNV-1a over every file under engine/src, the
-//         manifest, the lock, build.rs and the pinned toolchain). The engine sources are copied, one inert
-//         file is added under `src/` (the compiler never reads it; the stamp does), and that copy is built.
-//         The result is the same code under the same version with a different stamp; it replaces
-//         `<root>/bin/nomo-<platform>`.
+// The stamp is baked in at compile time (plan D5: FNV-1a over every file under engine/src, the manifest, the
+// lock, build.rs and the pinned toolchain). The engine sources are copied, one inert file is added under
+// `src/` (the compiler never reads it; the stamp does), and that copy is built. The result is the same code
+// under the same version with a different stamp; it replaces `<root>/bin/nomo-<platform>`.
 //
 // The Rust build is cached under engine/target/spec-rebuild/ (git-ignored), keyed by a hash of the engine
 // sources and the plugin version, so it is built once per engine change and only when a case asks for it.
@@ -16,20 +13,16 @@
 // and a release build with fat LTO would cost minutes.
 
 import { spawnSync } from "node:child_process";
-import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, relative } from "node:path";
-import { ENGINE, PLUGIN_VERSION, REPO, rustBinary } from "./engine";
+import { PLUGIN_VERSION, REPO, rustBinary } from "./engine";
 
 const ENGINE_DIR = join(REPO, "engine");
 const CACHE = join(ENGINE_DIR, "target", "spec-rebuild");
 
 /** Make the plugin copy at `root` another build of the same version (see the header). */
 export function rebuildPluginCopy(root: string): void {
-  if (ENGINE === "ts") {
-    appendFileSync(join(root, "dist/cc-watchdog.mjs"), "\n// another build of the same version\n");
-    return;
-  }
   copyFileSync(anotherRustBuild(), rustBinary(root));
 }
 

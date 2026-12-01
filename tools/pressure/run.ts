@@ -1,10 +1,10 @@
-// The pressure test (NOM-246, plan §7): four rounds, each running the TypeScript and the Rust engine side by
-// side so both share the same machine noise, then the tables and checks. Sandbox only (tools/pressure/README.md).
+// The pressure test (NOM-246, plan §7): four rounds against the Rust engine, then the tables and checks against
+// the plan's targets. Sandbox only (tools/pressure/README.md).
 //
 //   bun tools/pressure/run.ts                        all four rounds, full length (about 75 minutes)
 //   bun tools/pressure/run.ts --rounds pressure,storm --scale 0.2 --out <dir>
 //
-// Build both engines first (`bun build.ts`, `tools/dev-bin.sh`) and leave plugin/ alone while it runs.
+// Build the engine first (`tools/dev-bin.sh`) and leave plugin/ alone while it runs.
 import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -35,31 +35,30 @@ function sampleHelper(pid: number) {
   };
 }
 
-/** Both engines' drivers for one round at once; samples their helpers every `everyS` while they run. */
+/** One round's driver; samples its helper every `everyS` while it runs. */
 async function round(name: string, everyS?: number): Promise<string> {
   const dir = join(OUT, name);
   mkdirSync(dir, { recursive: true });
-  const kids = (["ts", "rust"] as const).map((e) => spawn("bun", [join(import.meta.dir, `${name}.ts`), dir], {
-    env: { ...process.env, NOMO_ENGINE: e, PRESSURE_SCALE: String(SCALE) }, stdio: ["ignore", "inherit", "inherit"],
-  }));
-  const done = () => existsSync(join(dir, "ts.done")) && existsSync(join(dir, "rust.done"));
-  const exited = () => kids.some((k) => k.exitCode !== null);
+  const kid = spawn("bun", [join(import.meta.dir, `${name}.ts`), dir], {
+    env: { ...process.env, PRESSURE_SCALE: String(SCALE) }, stdio: ["ignore", "inherit", "inherit"],
+  });
+  const done = () => existsSync(join(dir, "rust.done"));
+  const exited = () => kid.exitCode !== null;
   console.log(`\n${name}: started ${new Date().toISOString()}`);
-  while (!(existsSync(join(dir, "ts.pid")) && existsSync(join(dir, "rust.pid"))) && !exited()) await Bun.sleep(500);
-  const pids = { ts: Number(readFileSync(join(dir, "ts.pid"), "utf8")), rust: Number(readFileSync(join(dir, "rust.pid"), "utf8")) };
+  while (!existsSync(join(dir, "rust.pid")) && !exited()) await Bun.sleep(500);
+  if (!existsSync(join(dir, "rust.pid"))) throw new Error(`${name}: the driver exited before starting its helper; see ${dir}/rust.log`);
+  const pid = Number(readFileSync(join(dir, "rust.pid"), "utf8"));
   const t0 = Date.now();
-  const sample = (label: string) => {
-    for (const e of ["ts", "rust"] as const) appendFileSync(join(dir, "samples.log"), `${JSON.stringify({ engine: e, t: Math.round((Date.now() - t0) / 1000), label, ...sampleHelper(pids[e]) })}\n`);
-  };
+  const sample = (label: string) => appendFileSync(join(dir, "samples.log"), `${JSON.stringify({ engine: "rust", t: Math.round((Date.now() - t0) / 1000), label, ...sampleHelper(pid) })}\n`);
   for (let i = 0; !done() && !exited(); i++) {
     if (everyS) sample(`m${i}`);
     const next = Date.now() + (everyS ?? 2) * 1000;
     while (Date.now() < next && !done() && !exited()) await Bun.sleep(500);
   }
   if (everyS) sample("final");
-  for (const k of kids) k.kill("SIGTERM");
-  await Promise.all(kids.map((k) => (k.exitCode !== null ? undefined : new Promise((r) => k.once("exit", r)))));
-  if (!done()) throw new Error(`${name}: a driver exited before finishing; see ${dir}/{ts,rust}.log`);
+  kid.kill("SIGTERM");
+  if (kid.exitCode === null) await new Promise((r) => kid.once("exit", r));
+  if (!done()) throw new Error(`${name}: the driver exited before finishing; see ${dir}/rust.log`);
   return dir;
 }
 

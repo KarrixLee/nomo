@@ -25,7 +25,7 @@ printf '{"id":1,"proto":1,"paired":false,"version":"0"}\\n'
 }
 
 const run = (sb: Sandbox, root: string) => sb.opencode({ mode: "v1", dist: join(root, "dist", "opencode.js"), steps: [{ sleep: 200 }] },
-  { env: { NOMO_TEST_OPENCODE_BRIDGE: undefined, NOMO_ENGINE: undefined } });
+  { env: { NOMO_TEST_OPENCODE_BRIDGE: undefined } });
 
 spec("BS-AG-710", "the plugin starts its root's engine binary directly — `bin/nomo-<platform> opencode-bridge`, its parent the OpenCode process, no run.sh", { entries: ["opencode-bridge"] }, async (sb) => {
   const root = realpathSync(sb.pluginCopy()); // the bundle sees its real path (/tmp is /private/tmp on macOS)

@@ -1,5 +1,7 @@
 # Rust engine: plan for owner review (NOM-221)
 
+> **Since the M13 switch-over (plugin 2.5.5) the TypeScript engine is gone from the tree.** Every `src/core/…`, `src/entries/…` and `src/qr/…` path below names that engine; read it at `2131024` (the last commit of `feat/2.5.5-rust-engine` before the switch-over) or at the `v2.5.4` tag.
+
 Status: plan, plus the M0 spike (toolchain, `engine/` skeleton, a do-nothing `nomo`, the hook floor). Nothing here is decided until the owner approves section 10.
 Parent: NOM-218. Branch: `feat/2.5.4-rust-engine` (based on `feat/2.5.4-hook-outbox`).
 Companions: `docs/rust-parity-checklist.md` (1,232 jobs the engine does today; the release gate) and `docs/rust-engine-facts.md` (file formats, wire contract, constants and traps, collected for builders).
@@ -442,9 +444,9 @@ Then it runs the platform pick (with a `uname -m` fork only where the kernel fil
   - commands (`pair`, `unpair`, `reset`, `status-cmd`, `opencode-update`, and the `on|off|status` switch of a permission entry) print `Nomo has no engine for this system (<os> <arch>).` and exit 1.
 - When the binary is present but cannot run, commands print a `!` problem line and a `→` fix line instead.
 
-**Until M13 (the switch-over), `run.sh` carries one transition block.** `NOMO_ENGINE=ts` (set by the behaviour suite under ts) or no binary on an unset `NOMO_ENGINE` runs the TypeScript bundle exactly as before. `NOMO_ENGINE=rust` never does. M13 deletes the block, and the no-binary answer above becomes the only one. Feature branches carry no binary, so their hooks keep running TypeScript until then.
+**Until M13 (the switch-over), `run.sh` carried one transition block.** `NOMO_ENGINE=ts` (set by the behaviour suite under ts) or no binary on an unset `NOMO_ENGINE` ran the TypeScript bundle exactly as before. `NOMO_ENGINE=rust` never did. M13 deleted the block (2 Dec, `release/2.5.5`), and the no-binary answer above is now the only one.
 
-**`dist/<entry>.mjs` become forwarding files** (16 files, all generated from one template by `bun build.ts --forwarding <dir>`; M13 makes that the default).
+**`dist/<entry>.mjs` become forwarding files** (17 files: the 16 TypeScript entries plus `opencode-bridge`, all generated from one template; since M13 `bun build.ts` writes them, and the `--forwarding <dir>` option the suite used before is gone).
 
 - Run through `run.sh`, they are never executed, only named.
 - Run directly by a JavaScript runtime (old `nomo-ai` does `node dist/opencode-update.mjs`), the file `spawnSync`s `../scripts/run.sh <its own name> <args>` with inherited stdio and exits with its status.
@@ -524,7 +526,7 @@ Linux files are not signed; `SHA256SUMS` is committed beside them and `status-cm
 ### 4.6 What `build.ts` becomes
 
 - Still reads the seven manifests and refuses to build on disagreement.
-- Pass 1: write the 16 forwarding files from one template (`bun build.ts --forwarding <dir>` since M11; the default pass from M13). Each marks its call `NOMO_FORWARDED=1`, so `run.sh` can never hand it back to a JavaScript runtime (section 4.1).
+- Pass 1: write the 17 forwarding files from one template (`bun build.ts --forwarding <dir>` in M11; the only pass besides opencode.js since M13). Each marks its call `NOMO_FORWARDED=1`, so `run.sh` can never hand it back to a JavaScript runtime (section 4.1).
 - Pass 2: bundle `src/opencode/plugin.ts` to `dist/opencode.js`.
 - **Built in M11, differently from first planned:**
   - `engine/VERSION` is written by `engine/build-release.sh` (and `tools/dev-bin.sh`) around each build and removed afterwards, not by `build.ts`. A lasting file would make `cargo test` report the plugin version, and its vectors pin `0.0.0-dev`.
@@ -981,6 +983,19 @@ Order: M0 → M1 → M2 → (M3, M4, M5 in parallel) → (M6, M7, M8 in parallel
 - **One commit** on the release branch that: deletes `src/core/`, `src/entries/`, `src/qr/`, their tests, the TypeScript-only seams and the capture hook; shrinks `build.ts`; replaces `plugin/dist/*.mjs` with forwarding files; switches `run.sh`; updates `package.json` scripts, `tsconfig`, README. The Rust engine itself is already in the tree from earlier commits and is not part of this diff.
 - Then: release workflow adds the binaries; upgrade test on the owner's Mac; open the PR with the numbers, the checklist state and the list of deliberate differences. **Stop. The owner reviews and merges.**
 - **Done when:** the PR is open, CI green, and nothing else has been touched.
+- **Status (2 Dec, branch `release/2.5.5` from `feat/2.5.5-rust-engine` at `2131024`):**
+  - Two commits: the 2.5.5 version bump, then the switch-over. The switch-over deletes `src/core/`, `src/entries/` and `src/qr/` (115 files), the vector generators, the TypeScript drift checks, the replay capture and differential, and the dev tools that drove TypeScript. The class K tests (installers, wrappers, manifests) move to `test/`.
+  - `build.ts` writes the 17 forwarding files (the 16 entries plus `opencode-bridge`) and `opencode.js`. `run.sh` has no TRANSITION block. The spec harness is Rust only.
+  - The golden vectors are frozen fixtures now: `bun spec/gen-vectors.ts --check` checks their shape and that a Rust test loads each one. `spec/m2-cross-engine.ts` is plain WebCrypto. The QR fixtures moved to `spec/fixtures/`.
+  - Retired: the ts-only cases BS-AG-01…08. AG-01/03/04/05/06 are n/a for Rust with the reason, and AG-02 keeps BS-NEW-27. The source half of BS-AG-39 is now the Rust test `unstamped_build_reports_the_dev_sentinel`.
+  - Checks:
+    - checklist 1284 of 1284 rows covered;
+    - cargo fmt, clippy, test, deny and audit clean;
+    - `bun test test/ src/`: 369 pass;
+    - `bun build.ts` reproduces `plugin/dist`;
+    - tsc clean;
+    - the behaviour suite (`bun tools/spec-run.ts`): green after BS-AG-38/39 were adapted.
+  - Then: the release workflow adds the binaries; the upgrade check on the owner's Mac; the owner reviews and merges.
 
 ---
 

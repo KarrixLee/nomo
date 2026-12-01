@@ -120,7 +120,8 @@ function prepare(): Trees {
   const version = spawnSync(bin, ["--version"], { encoding: "utf8" }).stdout.trim();
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`${bin} --version said "${version}"`);
 
-  // The new tree: this checkout's plugin, the binary in bin/, forwarding dist files, manifests at `version`.
+  // The new tree: this checkout's plugin (its dist/ holds the forwarding files), the binary in bin/, manifests
+  // at `version`.
   const neu = join(work, "new");
   mkdirSync(neu);
   cpSync(join(REPO, "plugin"), join(neu, "plugin"), { recursive: true });
@@ -129,8 +130,6 @@ function prepare(): Trees {
   mkdirSync(join(neu, "plugin", "bin"));
   cpSync(bin, join(neu, "plugin", "bin", BIN_NAME));
   chmodSync(join(neu, "plugin", "bin", BIN_NAME), 0o755);
-  for (const f of readdirSync(join(neu, "plugin", "dist"))) if (f.endsWith(".mjs")) rmSync(join(neu, "plugin", "dist", f));
-  sh0(`'${process.execPath}' build.ts --forwarding '${join(neu, "plugin", "dist")}'`);
   for (const m of [".claude-plugin/plugin.json", ".codex-plugin/plugin.json", "antigravity-plugin/plugin.json"]) {
     const p = join(neu, "plugin", m);
     writeFileSync(p, readFileSync(p, "utf8").replace(/"version": "[0-9.]+"/, `"version": "${version}"`));
@@ -140,11 +139,10 @@ function prepare(): Trees {
 }
 
 // ── the sandbox machine ──────────────────────────────────────────────────────────────────────────
-/** A user's machine: no NOMO_ENGINE (run.sh's transition block acts as on a real install), hooks may spawn
- *  the helper, no pre-installed shim (2.5.4's run.sh installs its own), and the shim upkeep of a developer's
+/** A user's machine: hooks may spawn the helper, no pre-installed shim (2.5.4's run.sh installs its own), and the shim upkeep of a developer's
  *  engine build switched on (a release build does it unasked). */
 async function machine(opts: { paired?: boolean; env?: Record<string, string | undefined> } = {}): Promise<Sandbox> {
-  return Sandbox.create({ paired: opts.paired ?? true, helper: true, installShim: false, env: { NOMO_ENGINE: undefined, NOMO_DEV_UPKEEP: "1", ...opts.env } });
+  return Sandbox.create({ paired: opts.paired ?? true, helper: true, installShim: false, env: { NOMO_DEV_UPKEEP: "1", ...opts.env } });
 }
 
 class Machine {

@@ -1,5 +1,7 @@
 # Hook outbox: hooks stop waiting on the network (NOM-220)
 
+> **Since the M13 switch-over (plugin 2.5.5) the TypeScript engine is gone from the tree.** Every `src/core/…`, `src/entries/…` and `src/qr/…` path below names that engine; read it at `2131024` (the last commit of `feat/2.5.5-rust-engine` before the switch-over) or at the `v2.5.4` tag.
+
 Status: design for owner review. No code yet.
 Parent: NOM-218 (plugin 2.5.4). Branch: `feat/2.5.4-hook-outbox`.
 

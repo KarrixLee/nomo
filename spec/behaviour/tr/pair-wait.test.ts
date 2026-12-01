@@ -167,8 +167,8 @@ async function flakyProxy(port: number, drops: number): Promise<{ url: string; s
 }
 
 spec("BS-TR-600", "a pairing started by one engine is completed by the other engine's pair wait, both ways", { entries: ["pair"], paired: false, timeoutMs: 60_000 }, async (sb) => {
-  // The vendored 2.5.3 release is the TypeScript side; "current" is whichever engine NOMO_ENGINE selects,
-  // so under rust this is TypeScript → Rust and Rust → TypeScript (plan 5.5: a pairing survives the switch).
+  // The vendored 2.5.3 release is the TypeScript side and "current" is the Rust engine: TypeScript → Rust
+  // and Rust → TypeScript (plan 5.5: a pairing survives the switch).
   const old = sb.legacy("2.5.3");
   const completed = async (deviceName: string, acks: number) => {
     const config = sb.file("config.json");

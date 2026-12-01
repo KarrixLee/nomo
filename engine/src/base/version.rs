@@ -180,4 +180,14 @@ mod tests {
         assert!(!PLUGIN_VERSION.contains("rust"));
         assert!(!BUILD_STAMP.is_empty() && BUILD_STAMP.chars().all(|c| c.is_ascii_alphanumeric()));
     }
+
+    /// AG-37: a build with no `engine/VERSION` reports the dev sentinel (the TypeScript engine's unbundled
+    /// run did the same, and the real worker refuses it, so such a build is dev-only). `cargo test` never
+    /// writes the file; only `engine/build-release.sh` and `tools/dev-bin.sh` do, around their own build.
+    #[test]
+    fn unstamped_build_reports_the_dev_sentinel() {
+        if option_env!("NOMO_VERSION").is_none() {
+            assert_eq!(PLUGIN_VERSION, "0.0.0-dev");
+        }
+    }
 }

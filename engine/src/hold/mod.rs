@@ -331,8 +331,8 @@ mod tests {
     }
 }
 
-/// The M4 golden vectors (`spec/vectors/m4-*.json`, generated from the TypeScript engine by
-/// `spec/gen-vectors-m4.ts`; the card and decision-line families drive the REAL `runPermissionHook`).
+/// The M4 golden vectors (`spec/vectors/m4-*.json`, generated from the TypeScript engine's REAL
+/// `runPermissionHook` before M13; frozen fixtures since).
 #[cfg(test)]
 mod vector_tests {
     use serde_json::Value;

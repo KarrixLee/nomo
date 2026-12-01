@@ -3,28 +3,28 @@
 The spec the Rust engine must pass (plan §6, Linear NOM-226). Every case treats the engine as a black box:
 it prepares a throwaway machine, runs an entry the way a real hook runs it (`plugin/scripts/run.sh`), and
 looks at what came out: stdout, exit code, files under the state dir, requests to a fake relay, LAN replies.
-A case never imports engine code, so the same files run against TypeScript today and Rust later.
+A case never imports engine code. The cases were written against the TypeScript engine in M1 and ran against
+both engines until the M13 switch-over deleted TypeScript; they now run against the Rust engine only.
 
 ```
-bun build.ts                      # the suite runs the BUILT plugin/dist — rebuild after editing src/
-NOMO_ENGINE=ts bun test spec/     # everything (NOMO_ENGINE defaults to ts)
+tools/dev-bin.sh                  # build the engine (a developer's build) into plugin/bin/ — rebuild after editing engine/
+bun test spec/                    # everything
 bun test spec/behaviour/hk        # one part
 bun test spec/ -t BS-HD-21        # one case
 NOMO_SPEC_KEEP=1 bun test spec/ -t BS-HD-21   # keep the sandbox dir to poke at
-tools/dev-bin.sh                  # build the Rust engine (a developer's build) into plugin/bin/
-NOMO_ENGINE=rust bun test spec/   # the Rust binary (skipped until it answers `nomo --entries`)
 bun tools/checklist-coverage.ts   # which checklist rows still need a case (--run: and pass, --list: every row)
 bun tools/spec-run.ts             # the same files on 4 concurrent `bun test`s, balanced by spec-durations.json (-j N)
 bun tools/spec-run.ts --stress 3  # 3 full copies at once: the race detector
 bun tools/checklist-coverage.ts --rust --junit r1.xml --junit r2.xml --junit r3.xml --tick
-                                  # M12: tick the checklist's Rust column from the gate's 3 rust runs + cargo test
-bun tools/pressure/run.ts         # the pressure test, both engines side by side (tools/pressure/README.md)
+                                  # tick the checklist's Rust column from the gate's 3 runs + cargo test
+bun tools/pressure/run.ts         # the pressure test (tools/pressure/README.md)
 ```
 
 **Which run decides what:**
 
-- **The gate is the sequential run, `NOMO_ENGINE=ts bun test spec/`.** It must pass three times in a row
-  before a change lands. Nothing else replaces it.
+- **The gate is the sequential run, `bun test spec/`.** It must pass three times in a row before a change
+  lands; CI runs it three times on macOS arm64, macOS x86_64 and Linux x86_64 (`ci.yml` `spec-gate`).
+  Nothing else replaces it.
 - `bun tools/spec-run.ts` is the fast check while you iterate (same files, split by measured duration).
   `--record` after a passing run rewrites `spec/spec-durations.json`; a new file without a timing weighs
   the median.
@@ -40,7 +40,7 @@ bun tools/pressure/run.ts         # the pressure test, both engines side by side
    one file per checklist component (the `#### <PART>: <component>` headings), named after it in kebab-case;
    move the exemplars into the right file as you go.
 2. **Import only `spec/harness`** (and `bun:test`, `node:*`). Never import anything under `src/` or `plugin/`.
-3. **Never edit `spec/harness/`, the seams (`src/core/test-seams.ts` and their call sites), `plugin/dist`, or
+3. **Never edit `spec/harness/`, the seams (`engine/src/base/seams.rs` and their call sites), `plugin/dist`, or
    the checklist.** Need a new helper, seam or fixture? Ask the coordinator; one person changes shared code.
 4. **Real processes over fakes.** Liveness: `sb.livePid()` / `sb.deadPid()`. A TUI: `sb.tty(argv, { cwd, parents })`.
    A stand-in helper or agent: `sb.liveProcess(argv, { parents })`. Who launched the hook: `parentArgv`. No
@@ -54,7 +54,7 @@ bun tools/pressure/run.ts         # the pressure test, both engines side by side
 6. **A row is covered** when every case id its `Behaviour case(s)` cell cites exists and passes. Check with
    `bun tools/checklist-coverage.ts --run --part <PART> --list`. Builders do not edit `test-ledger.csv`: the
    coordinator classifies the ledger centrally (tell them which existing tests your cases replace).
-7. **Never weaken a case to make it pass.** If the TypeScript engine disagrees with a checklist row, write
+7. **Never weaken a case to make it pass.** If the engine disagrees with a checklist row, write
    the case as the row says, do not land it red, and hand it to the coordinator with the evidence (the
    failure report, the trace line, the facts section). The coordinator corrects the row or the engine;
    nobody papers over it. (BS-WDA-04 and BS-AG-157 went this way in M1.)
@@ -70,9 +70,11 @@ bun tools/pressure/run.ts         # the pressure test, both engines side by side
 | `harness/` | the only thing cases import (`../../harness`), plus its own isolation check (`isolation.test.ts`) and the run-wide helper-leak check (`preload.ts`) |
 | `behaviour/<part>/*.test.ts` | cases, one folder per checklist part: `hk hd ad tr wda wdb ag` (launch and mixed-version cases from the plan's NEW table go in `new/`) |
 | `fixtures/2.5.3/` | the released 2.5.3 plugin (`sb.legacy("2.5.3")`), for mixed-version cases. See its `SOURCE` |
-| `fixtures/cc-e2e-test-vectors.json` | the cross-platform E2E vectors (a copy of `src/core/`'s, a frozen contract the phone shares) |
-| `vectors/<family>.json`, `gen-vectors.ts` | golden vectors for pure functions, generated from TypeScript |
-| `test-ledger.csv` | one row per existing TypeScript test and what it becomes |
+| `fixtures/cc-e2e-test-vectors.json` | the cross-platform E2E vectors (a frozen contract the phone shares; the TypeScript engine kept the original until M13) |
+| `fixtures/qr-fixtures.json` | QR matrices pinned from the `qrcode` npm package (1.5.4), checked by the engine's QR encoder test |
+| `vectors/<family>.json`, `gen-vectors.ts` | golden vectors for pure functions, generated from TypeScript before M13 and frozen since; `gen-vectors.ts --check` checks them |
+| `m2-cross-engine.ts` | the WebCrypto half of `engine/tests/cross_engine.rs` |
+| `test-ledger.csv` | M1's record: one row per TypeScript test and what it became |
 
 ## Writing a case
 
@@ -92,7 +94,7 @@ spec("BS-HK-01", "the Claude status entry writes a 0600 record and posts one eve
 
 - **The id comes first** and must be the checklist's (`BS-<PART>-<n>`). The coverage tool reads it.
 - **One case per id.** Variants listed in the checklist row go in the same case, in a loop when they share a shape.
-- **Assert what the checklist row says, nothing about how.** If the TypeScript engine disagrees with the row,
+- **Assert what the checklist row says, nothing about how.** If the engine disagrees with the row,
   do not bend the case to pass: pin what the facts doc says, leave a comment, and tell the architect.
 - `sb` is a fresh paired sandbox, closed after the case (every process it started is killed).
 
@@ -129,39 +131,25 @@ The exemplars show each kind of assertion; copy the closest one:
 
 ### `spec(id, title, [options], async (sb) => …)`
 
-Options: everything `sandbox` takes, plus `timeoutMs` (default 30 s), `allowViolations`, `entries`,
-`engines`, and `platforms` (`["darwin"]` for a case pinning macOS-only behaviour, terminal focus: skipped elsewhere
-with `[darwin only]` in its title).
+Options: everything `sandbox` takes, plus `timeoutMs` (default 30 s), `allowViolations`, `entries`, and
+`platforms` (`["darwin"]` for a case pinning macOS-only behaviour, terminal focus: skipped elsewhere with
+`[darwin only]` in its title).
 
-**Under `NOMO_ENGINE=rust`** a case runs only when every entry it uses is listed by `nomo --entries` (the M2
-contract); otherwise it is skipped with `[rust lacks: <entries>]` in its title. The entries are read from
-the case's source (entry names in quotes or `dist/<entry>.mjs` paths; `sb.helper.*` means `cc-watchdog`).
-Only the case's OWN function is read: a case that starts an entry through a file-level helper (a `wait()`,
-`focus()` or `sweepWith()` defined beside the cases) must declare every entry it uses with
-`entries: [...]`, and so must a case whose entry name is built at run time. Under `NOMO_ENGINE=ts` the harness
-records every entry a case actually starts and FAILS the case when one of them is neither declared nor
-found by the scan, naming the `entries: [...]` to write, so a missing declaration is caught on
-TypeScript before it turns into a rust-only "does not implement".
+A case runs only when every entry it uses is listed by `nomo --entries` (the M2 contract); otherwise it is
+skipped with `[engine lacks: <entries>]` in its title, and with no binary every case is skipped with one
+notice. The entries are read from the case's source (entry names in quotes or `dist/<entry>.mjs` paths;
+`sb.helper.*` means `cc-watchdog`). Only the case's OWN function is read: a case that starts an entry
+through a file-level helper (a `wait()`, `focus()` or `sweepWith()` defined beside the cases) must declare
+every entry it uses with `entries: [...]`, and so must a case whose entry name is built at run time.
 
-**Building for `NOMO_ENGINE=rust`:** `tools/dev-bin.sh` builds the binary and copies it to `plugin/bin/nomo-<platform>`.
-Cases start entries as `plugin/scripts/run.sh <entry>` (plan 4.1), like a real hook (`--debug` builds faster).
+**Building:** `tools/dev-bin.sh` builds the binary and copies it to `plugin/bin/nomo-<platform>`. Cases start
+entries as `plugin/scripts/run.sh <entry>` (plan 4.1), like a real hook (`--debug` builds faster).
 - It writes `engine/VERSION` from `plugin.json` for the build, so the binary reports the plugin's version, and removes
   it afterwards.
 - It marks the build as a developer's (`NOMO_DEV_BUILD=1`). Such a build skips the hook-shim upkeep unless
   `NOMO_DEV_UPKEEP=1`, which the upkeep cases set (BS-NEW-100…107).
-- The harness passes `NOMO_ENGINE` into every sandbox, so `run.sh`'s transition block runs TypeScript under ts even with a
-  binary in `plugin/bin`, and never under rust.
 - Rebuild after every engine change: the suite never builds.
-
-**`NOMO_SPEC_FORCE_ENTRIES=cc-watchdog`** (comma-separated entry names) makes the harness treat those
-entries as implemented although `nomo --entries` does not list them. It exists for a builder's LOCAL runs
-while an entry is half-ported (M6, M7 and M8 all plug into `cc-watchdog`, which joins `--entries` only
-once every case that uses it passes): `NOMO_SPEC_FORCE_ENTRIES=cc-watchdog NOMO_ENGINE=rust bun test
-spec/behaviour/wdb/heartbeats.test.ts`. **Never use it for a gate run** (merge, milestone, release): the
-gate is `--entries` itself. Unknown names are ignored.
-
-**`engines: ["rust"]`** marks a case for a planned difference only the Rust engine has (BS-NEW-01, -04, -05,
--14, -23): under ts it is skipped with `[rust only]` in its title, under rust the `nomo --entries` gate applies.
+- `NOMO_ENGINE` may be left unset or set to `rust`; any other value stops the run (the TypeScript engine is gone).
 
 Sandbox options:
 
@@ -188,7 +176,7 @@ socket path must stay under 104 bytes, and Codex's control socket lives under `$
 | `sb.run(entry, { stdin, args, env, cwd, parentArgv, timeoutMs, pluginRoot, stdout })` | `RunResult` `{exitCode, signal, stdout, stderr, ms, pid, timedOut}` after exit. `stdin`: object → JSON, string → as is, omitted → `/dev/null`. `stdout: "closed"`: a pipe whose reader is gone (writes get EPIPE) |
 | `sb.start(entry, opts)` | `Proc` `{pid, ppid, parentPids, done, kill(sig), stdin?}` without waiting (`keepStdinOpen: true` for a writable stdin). `pid` is always the entry's own; `ppid` its parent (the innermost `parentArgv`, else `sb.parentPid`); `parentPids` the `parentArgv` chain's pids, outermost first (also on `RunResult`) |
 | `sb.exec(argv, opts)` / `sb.startExec(argv, opts)` | any command line in the sandbox env (run.sh, hook-shim.sh, `node dist/x.mjs`), waited for / not |
-| `entryArgv(entry, args)` (import) | the argv `sb.run` uses for the selected engine (`run.sh <dist>` under ts, the binary under rust), for a case that must build its own command line |
+| `entryArgv(entry, args)` (import) | the argv `sb.run` uses (`run.sh <entry> <args>`), for a case that must build its own command line |
 | `parentArgv: "claude -p --output-format stream-json"` | the entry runs as the child of a process whose `ps -o args=` is exactly that (an array = a chain, outermost first) |
 | `sb.parentPid` | the hook's parent without `parentArgv`: the sandbox's `spec-sandbox` process, alive until close (the pid a Claude record stores) |
 | `sb.helper.sweepOnce(opts)` | `cc-watchdog --sweep-once`: one iteration, outbox drained, exit |
@@ -233,8 +221,8 @@ grandchild holding them never delays `done`).
 
 ### Test switches
 
-Plan §6.3; each one's default and exactly what it touches are in the header of `src/core/test-seams.ts` (the
-one place they are defined, also listed in the main README):
+Plan §6.3; each one's default and exactly what it touches are in `engine/src/base/seams.rs` (the one place
+they are defined, also listed in the main README):
 
 | Switch | Use it for |
 | -- | -- |
@@ -244,7 +232,6 @@ one place they are defined, also listed in the main README):
 | `NOMO_TIME_SCALE=0.01` | presence, activity ticks, LAN answer echo / TTL / frame grace / hint refresh, Antigravity settle tick, Codex reconnect back-off and daemon cooldown, resend back-off cap, waiting-beat clock, the OpenCode plugin's trust window / idle guard / window watcher |
 | `NOMO_CODEX_REQUIREMENTS_PATH` | the prompt-user gate's `requirements.toml` |
 | `NOMO_TEST_PLATFORM=linux` | terminal focus on a non-macOS machine (BS-AD-24) |
-| `NOMO_RUNTIME_CANDIDATES=/nope` | run.sh's fixed runtime paths (a missing path = none), to reach the cache and the login-shell probe (BS-AG-04…08) |
 | `NOMO_TEST_NUMBERED_PROMPT=1` | the installer's numbered fallback prompt (BS-AG-72) |
 | `NOMO_APPROVE_HOLD_DEADLINE_MS`, `NOMO_APPROVE_ENTRY_CAP_MS` | an Antigravity / Devin approval hold that ends unanswered (BS-AG-204, -268) |
 | `NOMO_TEST_WATCHDOG_CHECK_LOG=<file>` | count the OpenCode bridge's full helper checks (BS-AG-323, -368) |
@@ -256,7 +243,6 @@ one place they are defined, also listed in the main README):
 | `NOMO_CURSOR_INSTALL_TEST_GATE=<dir>` | the Cursor installer (`plugin/scripts/cursor-install.mjs`) waits in EVERY attempt's gap (temp file written, before the re-read): attempt n writes `<dir>/attempt-<n>` and blocks until `<dir>/go-<n>` exists (at most 10 s). BS-AG-153 rewrites hooks.json in all five gaps, so the "kept changing" refusal is reached on purpose |
 | `NOMO_TEST_UID=<uid>` | the outbox's state-dir owner check compares against `<uid>`, standing for a state dir another user owns (BS-TR-66, BS-TR-67) |
 | `NOMO_TEST_NOW_MS` | a process clock that starts elsewhere (prefer back-dated fixture files) |
-| `NOMO_ENGINE` | set by the harness (ts or rust): which engine `run.sh` and the Antigravity wrappers start until M13. Never set it in a case (BS-NEW-108 unsets it to act as a user's machine) |
 | `NOMO_DEV_UPKEEP=1` | a developer's engine build keeps the hook shim current, as a release build does (BS-NEW-100…107) |
 | `NOMO_TEST_PROC_TAG` | set by the harness: process-table scans see only this sandbox's tagged stand-ins. Never set it in a case |
 
@@ -276,8 +262,8 @@ scale you set. For one quiet sweep:
 | `sb.claudeTranscript(lines, name?)` | `~/.claude/projects/proj/<name>.jsonl`, returns the path |
 | `sb.codexRollout(id, lines, date?)` | `$CODEX_HOME/sessions/Y/M/D/rollout-…-<id>.jsonl` |
 | `sb.fakeBin(name, shBody)` / `sb.fakeCalls(name)` | a fake tool first on PATH that logs its argv / those argv (an arg may span lines, e.g. an AppleScript). It replaces a file or symlink of that name, never writes through one (`bin/bun` links to the real runtime) |
-| `sb.pluginCopy(version?)` | a copy of `plugin/` at `<root>/plugins/cache/nomo/<version>`; pass it as `pluginRoot`. Shaped like the selected engine's tree: under ts without `bin/`, under rust with `bin/` and the forwarding `dist/<entry>.mjs` files (`bun build.ts --forwarding`) |
-| `rebuildPluginCopy(root)` (import) | makes that copy ANOTHER BUILD of the same version: its helper build stamp differs and nothing else. Under ts one comment line is appended to `dist/cc-watchdog.mjs` (the bundle's bytes are the stamp); under rust the copy's `bin/nomo-<platform>` is replaced by a second binary built from the same engine sources plus one inert file under `src/` (the stamp is baked in at compile time, plan D5). That binary is a debug build cached in `engine/target/spec-rebuild/`, keyed by a hash of the engine sources and the plugin version: built once per engine change (about 20 s with the dependencies already compiled there), only when a case calls it (BS-NEW-08) |
+| `sb.pluginCopy(version?)` | a copy of `plugin/` at `<root>/plugins/cache/nomo/<version>`; pass it as `pluginRoot`. The tree that ships: `scripts/`, `bin/` (the developer's build) and the committed forwarding `dist/<entry>.mjs` files |
+| `rebuildPluginCopy(root)` (import) | makes that copy ANOTHER BUILD of the same version: its helper build stamp differs and nothing else. The copy's `bin/nomo-<platform>` is replaced by a second binary built from the same engine sources plus one inert file under `src/` (the stamp is baked in at compile time, plan D5). That binary is a debug build cached in `engine/target/spec-rebuild/`, keyed by a hash of the engine sources and the plugin version: built once per engine change (about 20 s with the dependencies already compiled there), only when a case calls it (BS-NEW-08) |
 | `jsonl(lines)` | JSONL text |
 
 ### The fake relay: `sb.relay`
@@ -379,27 +365,30 @@ real-time race; every case must pass three runs in a row.
 
 ## `bun test` versus `bun test spec/`
 
-Plain `bun test` also runs `spec/` (under `NOMO_ENGINE=ts`), because a bunfig `root` that excludes it would
-also break the documented `bun test spec/`. The upside: the TypeScript line can never drift from its spec
-unnoticed, and `plugin/dist` must stay built. The cost: the default run is slow with ~1040 cases (about 13
-minutes sequentially, measured 2026-11-30 on a busy Mac; under 4 minutes through `bun tools/spec-run.ts`), mostly
-waiting on real processes and unscaled request timeouts, and a source edit without `bun build.ts` turns spec cases
-red. Revisit when the suite passes a few minutes (options: a `.spec.ts` suffix with its own script, or a CI-only
-spec job).
+Plain `bun test` also runs `spec/`, because a bunfig `root` that excludes it would also break the documented
+`bun test spec/`. The cost: the default run is slow with ~1000 cases (about 13 minutes sequentially on a busy
+Mac; under 4 minutes through `bun tools/spec-run.ts`), mostly waiting on real processes and unscaled request
+timeouts, and an engine edit without `tools/dev-bin.sh` runs the old binary. `bun test test/ src/` runs the
+JavaScript tests alone.
 
 ## Golden vectors
 
-`bun spec/gen-vectors.ts` writes `vectors/<family>.json` from the TypeScript functions; `--check` fails on
-drift, and `vectors/vectors.test.ts` runs that check in the suite. File shape:
-`{family, source, note?, rows: [{name, input, expected}]}`. Byte-exact outputs (sealed JSON, envelope text)
-are stored as strings. Families so far: `blob-seal`, `plan-op`, `envelope`, `record-roundtrip`, `full-text-open` (the frozen NOM-239 seal→open vectors the app shares, copied from `src/core/full-text-vectors.json` and only checked against TypeScript's `openFullText`, since their IVs are random), `redact-command-line` (NOM-242: the only on-disk form of a process command line), and `truncate-utf16`, whose expected values are hand-written (planned difference D1: what Rust must do, not what TypeScript does) and only checked by the generator. Add one by adding an entry to
-`FAMILIES` in `gen-vectors.ts` with deterministic inputs (fixed keys, IVs, clocks; cwds that do not exist).
+`vectors/<family>.json`, one file per family: `{family, source, note?, rows: [{name, input, expected}]}`.
+Byte-exact outputs (sealed JSON, envelope text) are stored as strings. Each was generated from the TypeScript
+engine's own functions (or hand-written, where a planned difference says Rust must not copy TypeScript:
+`truncate-utf16`, plan D1), and `cargo test` loads every one except `full-text-open` (the NOM-239 seal→open
+vectors the phone's opener shares; the engine only seals).
+
+**Frozen since the M13 switch-over.** The generators called the TypeScript engine, so they were deleted with it
+(they are in the history). The files are committed fixtures: change one only on purpose, in review.
+`bun spec/gen-vectors.ts --check` fails when a file is malformed or no Rust test loads it any more.
 
 ## Test ledger
 
-`test-ledger.csv`, one row per existing TypeScript test (seeded from a junit run:
-`bun test src --reporter=junit --reporter-outfile=/tmp/j.xml && bun tools/checklist-coverage.ts --seed-ledger /tmp/j.xml`;
-re-seeding keeps classified rows). Columns: `file,describe,test,class,target,note`. The coordinator
+`test-ledger.csv`, M1's record of the TypeScript engine's 2,744 tests and what each became (seeded from a
+junit run of `src/` before M13). That engine is gone, so the ledger is history: do not re-seed it (re-seeding
+would drop every row whose test went with the engine). The class K tests, which test code that stays, live
+on in `test/` (installers, wrappers, manifests) and `src/opencode/`. Columns: `file,describe,test,class,target,note`. The coordinator
 classifies it centrally; case builders never edit it.
 
 | class | meaning | target |

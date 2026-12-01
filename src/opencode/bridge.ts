@@ -101,15 +101,15 @@ function engineName(): string | undefined {
  *    nothing) runs `<binary> opencode-bridge`.
  *  - Otherwise this plugin root's engine, started DIRECTLY — this is in-process JavaScript, so no shell
  *    sits in between (NOM-245): `<root>/bin/nomo-<platform> opencode-bridge`.
- *  - When that binary is missing or not executable (an older layout), or `NOMO_ENGINE=ts` (the TypeScript
- *    engine, until M13 — the same switch run.sh reads), the launcher every hook used:
- *    `<root>/scripts/run.sh <root>/dist/opencode-bridge.mjs`, which runs whichever engine that tree has. */
+ *  - When that binary is missing or not executable, the launcher every hook used:
+ *    `<root>/scripts/run.sh <root>/dist/opencode-bridge.mjs`, which finds the engine by `uname` or says
+ *    there is none for this system. */
 function bridgeArgv(): string[] {
   const forced = process.env.NOMO_TEST_OPENCODE_BRIDGE;
   if (forced) return [forced, "opencode-bridge"];
   const dist = dirname(fileURLToPath(import.meta.url));
   const root = join(dist, "..");
-  const name = process.env.NOMO_ENGINE === "ts" ? undefined : engineName();
+  const name = engineName();
   if (name) {
     const bin = join(root, "bin", name);
     try {

@@ -1,11 +1,10 @@
 // AG: the 2.5.5 launch lines (plan 4.1, NOM-245): hook lines start the engine binary directly, with
-// today's run.sh and shim clauses behind it. Run against a real plugin copy, so under rust the copy carries
-// bin/ and the forwarding dist files, and under ts it is a feature branch's tree (no bin/: every line takes
-// its run.sh clause). Where a case removes run.sh under rust, the line can only have reached the binary.
+// today's run.sh and shim clauses behind it. Run against a real plugin copy (bin/ and the forwarding dist
+// files). Where a case removes run.sh, the line can only have reached the binary.
 import { expect } from "bun:test";
 import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { ENGINE, PLUGIN, PLUGIN_VERSION, REPO, type Sandbox, spec } from "../../harness";
+import { PLUGIN, PLUGIN_VERSION, REPO, type Sandbox, spec } from "../../harness";
 import { shell, SHIM_REV } from "./launch-kit";
 
 type Manifest = { hooks: Record<string, { hooks: { command: string }[] }[]> };
@@ -26,10 +25,10 @@ function copyAt(sb: Sandbox, dest: string, version = PLUGIN_VERSION): string {
   renameSync(sb.pluginCopy(version, `tmp-${Math.random().toString(36).slice(2)}`), to);
   return to;
 }
-/** Under rust, prove a line reached the binary: without run.sh only its engine clause can deliver. */
-const onlyTheBinary = (root: string) => { if (ENGINE === "rust") rmSync(join(root, "scripts", "run.sh")); };
+/** Prove a line reached the binary: without run.sh only its engine clause can deliver. */
+const onlyTheBinary = (root: string) => rmSync(join(root, "scripts", "run.sh"));
 
-spec("BS-AG-800", "the new Claude and Codex lines deliver from a live root, and under rust need no run.sh at all", { env: quiet, entries: ["cc-status", "codex-status"] }, async (sb) => {
+spec("BS-AG-800", "the new Claude and Codex lines deliver from a live root, and need no run.sh at all", { env: quiet, entries: ["cc-status", "codex-status"] }, async (sb) => {
   const claude = sb.pluginCopy(PLUGIN_VERSION, "claude");
   const codex = sb.pluginCopy(PLUGIN_VERSION, "codex");
   onlyTheBinary(claude);
@@ -105,7 +104,7 @@ spec("BS-AG-804", "Antigravity's status wrapper starts the engine (run.sh only w
   expect(post.json).toMatchObject({ sessionId: "c0ffee00-0000-4000-8000-000000000001" });
 });
 
-spec("BS-AG-805", "run.sh takes an entry name or the old dist path, under both engines, with args and stdin passed through", { env: quiet, entries: ["cc-status", "cc-permission"] }, async (sb) => {
+spec("BS-AG-805", "run.sh takes an entry name or the old dist path, with args and stdin passed through", { env: quiet, entries: ["cc-status", "cc-permission"] }, async (sb) => {
   const root = sb.pluginCopy();
   const runSh = join(root, "scripts", "run.sh");
   const byName = await sb.exec([runSh, "cc-status"], { stdin: claudePrompt("a") });

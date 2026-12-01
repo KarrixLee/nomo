@@ -7,8 +7,6 @@ import { join } from "node:path";
 import { spec, type RelayRequest, type Sandbox } from "../../harness";
 import { helpersOf } from "../../harness/helpers";
 
-const rust = { engines: ["rust" as const] };
-
 const bashInput = (sb: Sandbox) => ({
   session_id: "s1", hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command: "rm -rf build" },
   permission_mode: "default", transcript_path: sb.path("~/t.jsonl"),
@@ -16,7 +14,7 @@ const bashInput = (sb: Sandbox) => ({
 const ALLOW_LINE = '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}\n';
 const requestIdOf = (r: RelayRequest) => r.path.split("/").pop()!;
 
-spec("BS-NEW-120", "D84: a blob this computer sealed, replayed by the relay as the answer, is never decided, even with a decision in it", { ...rust, entries: ["cc-permission"] }, async (sb) => {
+spec("BS-NEW-120", "D84: a blob this computer sealed, replayed by the relay as the answer, is never decided, even with a decision in it", { entries: ["cc-permission"] }, async (sb) => {
   // The full-text upload carries the live hold's requestId; here it is also given a `decision`.
   sb.relay.on("GET /v1/cc/decision/:id", async (g) => ({
     json: { status: "answered", answerBlob: await sb.phone.seal({ sessionId: "s1", what: "permission-detail", requestId: requestIdOf(g), content: "x", complete: true, decision: "allow" }) },
@@ -35,7 +33,7 @@ spec("BS-NEW-120", "D84: a blob this computer sealed, replayed by the relay as t
   expect([ok.exitCode, ok.stdout]).toEqual([0, ALLOW_LINE]);
 });
 
-spec("BS-NEW-121", "D86: the helper moves from the project folder into its state folder at start, and a `codex` planted there is never run through an empty or relative PATH entry", { ...rust, entries: ["cc-watchdog"], timeoutMs: 60_000 }, async (sb) => {
+spec("BS-NEW-121", "D86: the helper moves from the project folder into its state folder at start, and a `codex` planted there is never run through an empty or relative PATH entry", { entries: ["cc-watchdog"], timeoutMs: 60_000 }, async (sb) => {
   const project = sb.path("~/cloned-repo");
   const marker = sb.path("~/planted-ran");
   mkdirSync(join(project, "bin"), { recursive: true });
@@ -56,7 +54,7 @@ spec("BS-NEW-121", "D86: the helper moves from the project folder into its state
   expect(sb.file(marker).exists).toBe(false);
 });
 
-spec("BS-NEW-122", "D81: a junk flood at the helper's LAN listener is capped, every rejected connection is closed, and the trace stays a few lines", { ...rust, entries: ["cc-watchdog"], timeoutMs: 60_000 }, async (sb) => {
+spec("BS-NEW-122", "D81: a junk flood at the helper's LAN listener is capped, every rejected connection is closed, and the trace stays a few lines", { entries: ["cc-watchdog"], timeoutMs: 60_000 }, async (sb) => {
   await sb.helper.start({ env: { NOMO_NO_SERVICES: "bridge,activity,presence", NOMO_POLL_MS: "100" } });
   await sb.waitFor(async () => sb.file("lan.json").exists && (await sb.phone.lan("ping")).status === 200, { what: "the LAN listener" });
   const port = sb.file("lan.json").json().port;
@@ -91,7 +89,7 @@ spec("BS-NEW-122", "D81: a junk flood at the helper's LAN listener is capped, ev
   expect((await sb.phone.lan("ping")).status).toBe(200);
 });
 
-spec("BS-NEW-123", "D85: a phone command replayed after the helper restarts is refused: its nonce was saved before it ran", { ...rust, entries: ["cc-watchdog"], timeoutMs: 60_000 }, async (sb) => {
+spec("BS-NEW-123", "D85: a phone command replayed after the helper restarts is refused: its nonce was saved before it ran", { entries: ["cc-watchdog"], timeoutMs: 60_000 }, async (sb) => {
   const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence", NOMO_POLL_MS: "100" };
   // Unknown session on purpose: the nonce gate comes first, so the command consumes its nonce and acts on nothing.
   const blob = await sb.phone.command({ kind: "focus-terminal", sessionId: "no-such-session", nonce: "restart-replay-1" });

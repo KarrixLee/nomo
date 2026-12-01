@@ -168,8 +168,8 @@ function onPath(name) {
   return false;
 }
 
-/** CVE-2026-111497 (brotli decompression) runtime floor — a DELIBERATE TWIN of runtimeFloorWarning in
- *  src/entries/status-cmd.ts (this file ships alone, so it cannot import it). Any bun below 1.4.4, and
+/** CVE-2026-111497 (brotli decompression) runtime floor — a DELIBERATE TWIN of runtime_floor_warning in
+ *  engine/src/commands/status.rs (this file ships alone, so it cannot share it). Any bun below 1.4.4, and
  *  node 22.x below 22.23.4; other node lines have no verified fix version and are not flagged. */
 /** @param {string} name @param {string} version @returns {{ what: string, fix: string } | undefined} */
 function runtimeFloorWarning(name, version) {
@@ -219,7 +219,8 @@ const git = (...args) =>
  *  a GitLab-style subgroup path, or `KarrixLee/nomo-evil` must all fail. The three spellings git writes
  *  are accepted (`https://github.com/…`, `ssh://git@github.com/…`, `git@github.com:…`), each with an
  *  optional `.git` and trailing slash, case-insensitively (GitHub names are).
- *  src/core/shared.ts carries the same pattern for opencode-update (a test pins the two together). */
+ *  engine/src/base/paths.rs `remote_is_ours` carries the same rule for opencode-update (test/manifests.test.ts
+ *  pins the two together). */
 const REMOTE_IS_OURS = new RegExp(`^(https://github\\.com/|ssh://git@github\\.com/|git@github\\.com:)${REPO}(\\.git)?/?$`, "i");
 /** @param {string} remote */
 const isOurCheckout = (remote) => REMOTE_IS_OURS.test(remote.trim());
@@ -1013,7 +1014,7 @@ function chooseArrows(selected) {
 
 /** @param {Set<string>} selected @returns {Promise<"install"|"quit"|"interrupt">} */
 async function choose(selected) {
-  // NOMO_TEST_NUMBERED_PROMPT=1 (test seam, src/core/test-seams.ts): the numbered prompt, as if raw mode threw.
+  // NOMO_TEST_NUMBERED_PROMPT=1 (test seam, README "Tests"): the numbered prompt, as if raw mode threw.
   if (interactive() && process.env.NOMO_TEST_NUMBERED_PROMPT !== "1" && typeof process.stdin.setRawMode === "function") {
     const result = await chooseArrows(selected);
     if (result !== "fallback") return result;
@@ -1439,7 +1440,7 @@ function installShortCommand(noGlobal) {
 // server start and no-ops for that whole server if it was unpaired then. So the question comes before
 // the restart steps, and when pairing is left for later the pair step leads the list.
 
-/** Is this computer already paired? A DELIBERATE TWIN of parseConfig in src/core/shared.ts (this file
+/** Is this computer already paired? A DELIBERATE TWIN of parse_config in engine/src/base/config.rs (this file
  *  ships alone): a completed config.json carries url, pairingId, pcSecret and e2eKeyB64. A pending one
  *  (QR shown, never scanned) has no e2eKeyB64 and reads as not paired — re-pairing replaces it. */
 function isPaired() {
@@ -1648,7 +1649,7 @@ async function main() {
   const nomoHere = done.length > 0 || AGENTS.some((a) => STATUS.get(a.id)?.installed);
   const short = nomoHere ? installShortCommand(!!args.noGlobal) : false;
   // Recorded for the plugin's own output (status, reset), which names `nomo …` or `bunx nomo-ai …` from
-  // this file instead of probing PATH. See terminalCommand in src/core/terminal-command.ts.
+  // this file instead of probing PATH. The engine reads it in engine/src/commands/mod.rs.
   if (nomoHere && !DRY) {
     try {
       mkdirSync(ccDir(), { recursive: true });

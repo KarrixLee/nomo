@@ -5,7 +5,7 @@
 //! same data encoding, Reed–Solomon, block interleaving, mask-penalty selection and format/version BCH.
 //! Its matrices are byte-identical to qrcode@1.5.4 once the mask is pinned (the two libraries' N3
 //! penalty scans legitimately differ, so for some payloads they auto-pick different masks); the
-//! fixtures in `src/qr/qr-fixtures.json` pin that against OUR auto-selected mask. The terminal
+//! fixtures in `spec/fixtures/qr-fixtures.json` pin that against OUR auto-selected mask. The terminal
 //! half-block renderer is not ported (D6: dead code; no QR art ever reaches stdout).
 
 /// Error-correction level (`ECLevel`).
@@ -648,9 +648,12 @@ mod tests {
         }
     }
 
+    /// `spec/fixtures/qr-fixtures.json`: generated once with the `qrcode` npm package (1.5.4) as one byte-mode
+    /// segment with the mask pinned to the one our auto-selection picks, and pinned (it lived in `src/qr/` with
+    /// the TypeScript encoder until M13; its provenance note is in that `qr.test.ts`).
     #[test]
     fn matrices_equal_the_pinned_qrcode_fixtures() {
-        let fx = json_at("src/qr/qr-fixtures.json");
+        let fx = json_at("spec/fixtures/qr-fixtures.json");
         for name in ["short", "pairUrl", "pairUrlQ"] {
             let f = &fx[name];
             let (size, dark) =

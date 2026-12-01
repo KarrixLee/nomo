@@ -1,5 +1,7 @@
 # M1 blockers — collected for one harness fix round (after all 9 builders report)
 
+> **Since the M13 switch-over (plugin 2.5.5) the TypeScript engine is gone from the tree.** Every `src/core/…`, `src/entries/…` and `src/qr/…` path below names that engine; read it at `2131024` (the last commit of `feat/2.5.5-rust-engine` before the switch-over) or at the `v2.5.4` tag.
+
 ## From NEW (spec/m1-new, b00ca90 caee863 da759b5; 13/23 covered)
 - Harness option `engines: ["rust"]` (skip under ts with reason). Unblocks BS-NEW-01/04/05/14/23 (drafts: scratchpad/rust-only-drafts.test.ts).
 - BS-NEW-15: needs (a) a way to tell hook POST vs courier POST at the fake relay, (b) child-process observation helper; and TS spawns ~37 ps children (planned diff D2) → rust-only.

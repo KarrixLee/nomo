@@ -1,8 +1,11 @@
 // bench-agents — how long each agent waits for one Nomo status hook, per launch shape (NOM-245, plan 4.1):
 //
-//   ts      today's line → run.sh → the TypeScript bundle on bun   (2.5.4)
-//   old     today's line → run.sh → the engine binary              (the Rust engine behind option A)
+//   old     2.5.4's line → run.sh → the engine binary              (the Rust engine behind option A)
 //   direct  the new line → the engine binary                       (option B, this release)
+//
+// then the plan §7 "binary alone" reading: the `/usr/bin/true` floor and `<bin> cc-status` with no shell or
+// run.sh. (The 2.5.4 TypeScript column was measured on feat/2.5.5-rust-engine before the M13 switch-over;
+// the numbers are in the plan, section 8 M12.)
 //
 // for Claude (PreToolUse), Codex (PreToolUse), Cursor (postToolUse, the installer's line), Devin (the native
 // plugin's PostToolUse line) and Antigravity (the wrapper hooks.json runs; it answers `{}` and detaches the
@@ -33,27 +36,25 @@ const root = mkdtempSync(join(tmpdir(), "nomo-bench-agents-"));
 const git = (path: string) => execFileSync("git", ["-C", REPO, "show", `${OLD}:${path}`], { encoding: "utf8" });
 
 const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (req) => (await req.text(), Response.json({ ok: true })) });
-const fnv = (b: Uint8Array) => { let h = 0x811c9dc5; for (const x of b) { h ^= x; h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(36); };
 const helper = join(root, "fake-cc-watchdog.mjs");
 writeFileSync(helper, "setInterval(() => {}, 1 << 30);\n");
 const fake = Bun.spawn(["bun", helper], { stdio: ["ignore", "ignore", "ignore"] });
 
 /** A plugin tree at <root>/<name>/repo/plugin (the Devin plugin root is <…>/repo), with its own HOME. */
-function tree(name: string, engine: "ts" | "rust") {
+function tree(name: string) {
   const repo = join(root, name, "repo"), plugin = join(repo, "plugin"), home = join(root, name, "home");
   cpSync(join(REPO, "plugin"), plugin, { recursive: true });
+  // The copied dist/ already holds the forwarding files; bin/ gets the binary under test, not the dev build.
   rmSync(join(plugin, "bin"), { recursive: true, force: true });
-  if (engine === "rust") {
-    mkdirSync(join(plugin, "bin"));
-    copyFileSync(BIN!, join(plugin, "bin", process.platform === "darwin" ? "nomo-darwin" : `nomo-linux-${process.arch === "arm64" ? "aarch64" : "x86_64"}`));
-    chmodSync(join(plugin, "bin", readdirSync(join(plugin, "bin"))[0]!), 0o755);
-    rmSync(join(plugin, "dist"), { recursive: true });
-    execFileSync(process.execPath, [join(REPO, "build.ts"), "--forwarding", join(plugin, "dist")]);
-  }
+  mkdirSync(join(plugin, "bin"));
+  const bin = join(plugin, "bin", process.platform === "darwin" ? "nomo-darwin" : `nomo-linux-${process.arch === "arm64" ? "aarch64" : "x86_64"}`);
+  copyFileSync(BIN!, bin);
+  chmodSync(bin, 0o755);
   const cc = join(home, ".config", "cc-status");
   mkdirSync(join(cc, "sessions"), { recursive: true, mode: 0o700 });
   writeFileSync(join(cc, "config.json"), JSON.stringify({ url: `http://127.0.0.1:${server.port}`, pairingId: randomBytes(16).toString("hex"), pcSecret: "s".repeat(32), e2eKeyB64: randomBytes(32).toString("base64url"), machineName: "bench" }), { mode: 0o600 });
-  writeFileSync(join(cc, "watchdog.pid"), engine === "rust" ? `${fake.pid} ${version}` : `${fake.pid} ${version} ${fnv(readFileSync(join(plugin, "dist/cc-watchdog.mjs")))}`);
+  // The engine's build stamp is baked in at compile time: a pidfile naming the version only is confirmed.
+  writeFileSync(join(cc, "watchdog.pid"), `${fake.pid} ${version}`);
   copyFileSync(join(plugin, "scripts/hook-shim.sh"), join(cc, "hook-shim.sh"));
   chmodSync(join(cc, "hook-shim.sh"), 0o700);
   const rev = /^NOMO_SHIM_REV=(\d+)$/m.exec(readFileSync(join(plugin, "scripts/run.sh"), "utf8"))![1];
@@ -62,7 +63,7 @@ function tree(name: string, engine: "ts" | "rust") {
   const rollout = join(home, ".codex", "sessions", "rollout-t1.jsonl");
   mkdirSync(join(home, ".codex", "sessions"), { recursive: true });
   writeFileSync(rollout, `${JSON.stringify({ type: "session_meta", payload: { id: "t1" } })}\n`);
-  return { repo, plugin, home, cc, rollout };
+  return { repo, plugin, bin, home, cc, rollout };
 }
 type Tree = ReturnType<typeof tree>;
 
@@ -84,15 +85,12 @@ const lines = {
   },
 };
 
-const ts = tree("ts", "ts");
-const rust = tree("rust", "rust");
-// The old Antigravity wrapper next to the new one, in each tree.
-for (const t of [ts, rust]) {
-  writeFileSync(join(t.plugin, "scripts/antigravity-hook-old.sh"), git("plugin/scripts/antigravity-hook.sh"));
-  chmodSync(join(t.plugin, "scripts/antigravity-hook-old.sh"), 0o755);
-}
+const rust = tree("rust");
+// The old Antigravity wrapper next to the new one.
+writeFileSync(join(rust.plugin, "scripts/antigravity-hook-old.sh"), git("plugin/scripts/antigravity-hook.sh"));
+chmodSync(join(rust.plugin, "scripts/antigravity-hook-old.sh"), 0o755);
 
-type Shape = "ts" | "old" | "direct";
+type Shape = "old" | "direct";
 // The tool alternates between samples so every one changes the session and queues a frame (a hook that
 // sees no change sends nothing, which would time the lighter path).
 let flip = false;
@@ -106,8 +104,8 @@ const events = {
 };
 type Agent = keyof typeof events;
 function command(agent: Agent, shape: Shape): { cmd: string; t: ReturnType<typeof tree> } {
-  const t = shape === "ts" ? ts : rust;
-  const which = shape === "direct" ? "direct" : "old";
+  const t = rust;
+  const which = shape;
   if (agent === "antigravity") return { cmd: `'${t.plugin}/scripts/${which === "old" ? "antigravity-hook-old.sh" : "antigravity-hook.sh"}' PostToolUse`, t };
   if (agent === "cursor") return { cmd: lines[which].cursor(t.plugin), t };
   return { cmd: lines[which][agent], t };
@@ -137,7 +135,7 @@ async function once(agent: Agent, shape: Shape): Promise<number> {
 
 const q = (xs: number[], p: number) => [...xs].sort((a, b) => a - b)[Math.min(xs.length - 1, Math.floor(p * xs.length))]!;
 const agents = Object.keys(events) as Agent[];
-const shapes: Shape[] = ["ts", "old", "direct"];
+const shapes: Shape[] = ["old", "direct"];
 const samples = new Map<string, number[]>();
 // Each session starts first, as in real use (a tool event for a session never seen starting queues nothing
 // for Codex, Cursor and Devin); then a round of warm-up samples.
@@ -165,14 +163,38 @@ for (let i = 0; i < RUNS; i++) {
   }
 }
 console.log(`bench-agents: ${RUNS} runs per row, ${process.platform} ${process.arch}, bun ${Bun.version}, binary ${BIN}`);
-console.log("| Agent | 2.5.4 TypeScript p50 / p90 | Rust behind run.sh (old line) p50 / p90 | Rust direct (new line) p50 / p90 |");
-console.log("| -- | -- | -- | -- |");
+console.log("| Agent | Rust behind run.sh (old line) p50 / p90 | Rust direct (new line) p50 / p90 |");
+console.log("| -- | -- | -- |");
 for (const a of agents) {
   const cell = (s: Shape) => { const xs = samples.get(`${a}/${s}`)!; return `${q(xs, 0.5).toFixed(1)} / ${q(xs, 0.9).toFixed(1)} ms`; };
-  console.log(`| ${a} | ${cell("ts")} | ${cell("old")} | ${cell("direct")} |`);
+  console.log(`| ${a} | ${cell("old")} | ${cell("direct")} |`);
 }
+
+// Plan §7 "binary alone": the floor of starting any process, then the binary with no shell or run.sh, on the
+// Claude PreToolUse event in the same sandbox (each sample queues one frame; outbox emptied between samples).
+const alone: Record<string, number[]> = { floor: [], binary: [] };
+const claudeEnv = { HOME: rust.home, NOMO_CC_DIR: rust.cc, PATH: process.env.PATH!, CLAUDE_PLUGIN_ROOT: rust.plugin, TMPDIR: tmpdir() };
+async function bare(cmd: string[]): Promise<number> {
+  const t0 = performance.now();
+  await Bun.spawn(cmd, { env: claudeEnv, stdin: new Blob([JSON.stringify(events.claude(rust))]), stdout: "ignore", stderr: "ignore" }).exited;
+  const ms = performance.now() - t0;
+  if (cmd[0] === rust.bin) {
+    const frames = existsSync(join(rust.cc, "outbox")) ? readdirSync(join(rust.cc, "outbox")).filter((f) => f.endsWith(".json")).length : 0;
+    if (frames !== 1) noFrame.push(`binary alone: ${frames} frames`);
+  }
+  rmSync(join(rust.cc, "outbox"), { recursive: true, force: true });
+  return ms;
+}
+await bare(["/usr/bin/true"]);
+await bare([rust.bin, "cc-status"]);
+for (let i = 0; i < RUNS; i++) {
+  alone.floor!.push(await bare(["/usr/bin/true"]));
+  alone.binary!.push(await bare([rust.bin, "cc-status"]));
+}
+console.log(`floor /usr/bin/true: ${q(alone.floor!, 0.5).toFixed(1)} / ${q(alone.floor!, 0.9).toFixed(1)} ms (p50 / p90)`);
+console.log(`binary alone, cc-status PreToolUse: ${q(alone.binary!, 0.5).toFixed(1)} / ${q(alone.binary!, 0.9).toFixed(1)} ms (p50 / p90)`);
 if (noFrame.length) console.log(`WARNING: ${noFrame.length} samples did not do the full work: ${[...new Set(noFrame)].join(", ")}`);
-else console.log("every Claude/Codex sample queued exactly one outbox frame; every Cursor/Devin sample ran to its liveness stamp");
+else console.log("every Claude/Codex and binary-alone sample queued exactly one outbox frame; every Cursor/Devin sample ran to its liveness stamp");
 fake.kill();
 server.stop(true);
 if (!process.env.NOMO_BENCH_KEEP) rmSync(root, { recursive: true, force: true }); else console.log(`kept ${root}`);

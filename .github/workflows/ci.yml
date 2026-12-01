@@ -77,8 +77,8 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup show active-toolchain # installs the toolchain rust-toolchain.toml pins
-      # tests/cross_engine.rs runs the TypeScript half (spec/m2-cross-engine.ts) under Bun: the same pinned
-      # action and version as the linux-launch job.
+      # tests/cross_engine.rs runs its JavaScript (WebCrypto) half, spec/m2-cross-engine.ts, under Bun: the
+      # same pinned action and version as the linux-launch job.
       - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
         with:
           bun-version: 1.4.4
@@ -105,7 +105,7 @@ jobs:
 
   # Plan 4.1 on Linux: the hook lines pick nomo-linux-<arch> from /proc/sys/kernel/arch with no fork, and
   # every launch path reaches the engine. Native runners for both architectures; the engine is a
-  # developer's build (tools/dev-bin.sh), as for any NOMO_ENGINE=rust run.
+  # developer's build (tools/dev-bin.sh), as for any behaviour-suite run.
   linux-launch:
     strategy:
       fail-fast: false
@@ -133,14 +133,33 @@ jobs:
       - run: tools/dev-bin.sh
       - run: test -x "plugin/bin/nomo-linux-${{ matrix.arch }}"
       - run: bun install --frozen-lockfile
-      - name: launch cases, both engines
-        run: |
-          for e in rust ts; do
-            NOMO_ENGINE=$e bun test spec/behaviour/ag/launch-direct-lines.test.ts spec/behaviour/new/launch-direct.test.ts spec/behaviour/ag/launch-hook-shim.test.ts spec/behaviour/ag/launch-host-manifests.test.ts
-          done
+      - name: launch cases
+        run: bun test spec/behaviour/ag/launch-direct-lines.test.ts spec/behaviour/new/launch-direct.test.ts spec/behaviour/ag/launch-hook-shim.test.ts spec/behaviour/ag/launch-host-manifests.test.ts
 
-  # The M12 parity gate on all three platforms (plan 8, spec/README "Which run decides what"): the whole
-  # behaviour suite under NOMO_ENGINE=rust, sequentially, on macOS arm64, macOS x86_64 and Linux x86_64.
+  # What is still JavaScript (plan 8 M13): plugin/dist is reproducible from source, the frozen golden vectors
+  # are well formed and still loaded by Rust tests, the TypeScript left typechecks, and the kept tests pass
+  # (installers, wrappers, manifests, the OpenCode plugin). The Devin installer tests run the engine, so a
+  # developer's debug build comes first.
+  js:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        with:
+          bun-version: 1.4.4
+      - run: rustup show active-toolchain
+      - run: bun install --frozen-lockfile
+      - name: plugin/dist is what bun build.ts writes
+        run: bun build.ts && git diff --exit-code plugin/dist
+      - run: bun spec/gen-vectors.ts --check
+      - run: bunx tsc -p tsconfig.json --noEmit
+      - run: tools/dev-bin.sh --debug
+      - run: bun test test/ src/
+
+  # The parity gate on all three platforms (plan 8, spec/README "Which run decides what"): the whole
+  # behaviour suite against the Rust engine (the only one since the M13 switch-over), sequentially, on macOS arm64, macOS x86_64 and Linux x86_64.
   # The gate decision (a pull request, or a commit whose message says [spec-gate]) runs it three times in a
   # row, all three always, so a flake shows its rate; a plain feat/* push runs it once to catch regressions.
   # The job fails if any run is red. About 45 minutes per platform, so only for pull requests, feat/* pushes
@@ -166,7 +185,7 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -y -q expect
       - run: bun install --frozen-lockfile
       - run: tools/dev-bin.sh
-      - name: NOMO_ENGINE=rust bun test spec/, sequential runs (3 for the gate decision, else 1)
+      - name: bun test spec/, sequential runs (3 for the gate decision, else 1)
         env:
           RUNS: ${{ (github.event_name == 'pull_request' || contains(github.event.head_commit.message, '[spec-gate]')) && 3 || 1 }}
         run: |
@@ -174,7 +193,7 @@ jobs:
           failed=0
           for i in $(seq 1 "$RUNS"); do
             echo "::group::run $i"
-            if NOMO_ENGINE=rust bun test spec/ --reporter=junit --reporter-outfile="spec-gate/rust-$i.xml" 2>&1 | tee "spec-gate/rust-$i.log"; then :; else failed=1; fi
+            if bun test spec/ --reporter=junit --reporter-outfile="spec-gate/rust-$i.xml" 2>&1 | tee "spec-gate/rust-$i.log"; then :; else failed=1; fi
             echo "::endgroup::"
             tail -n 6 "spec-gate/rust-$i.log"
           done

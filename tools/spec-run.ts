@@ -9,8 +9,8 @@
 //   bun tools/spec-run.ts spec/behaviour/hd   only the files under these paths
 //   bun tools/spec-run.ts -- --bail       anything after `--` goes to every `bun test`
 //
-// THE GATE stays the sequential run, `NOMO_ENGINE=ts bun test spec/` (see spec/README.md): this tool is
-// for speed while iterating and for --stress, never a replacement. NOMO_ENGINE passes through as set.
+// THE GATE stays the sequential run, `bun test spec/` (the Rust engine; CI runs it three times in a row, see
+// spec/README.md): this tool is for speed while iterating and for --stress, never a replacement.
 // Each group writes a junit report; a failing group's log is kept and its path printed. Exit 1 when any
 // group fails.
 
@@ -37,7 +37,6 @@ const num = (flag: string, fallback: number) => {
 const stress = own.includes("--stress") ? num("--stress", 3) : 0;
 const jobs = num("-j", 4);
 const record = own.includes("--record");
-if (record && (process.env.NOMO_ENGINE ?? "ts") !== "ts") throw new Error("spec-run: --record keeps the ts timings (rust skips cases until their entries land); record under NOMO_ENGINE=ts");
 // Positional arguments narrow the run to files under those paths (e.g. spec/behaviour/hk).
 const only = own.filter((a, i) => !a.startsWith("-") && !["-j", "--stress"].includes(own[i - 1] ?? "")).map((a) => relative(REPO, resolve(a)));
 
@@ -105,7 +104,7 @@ for (const o of outcomes) {
   if (summary.length) console.log(`      bun: ${summary.join(" · ")}`);
   for (const name of o.failed) console.log(`      (fail) ${name.replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")}`);
 }
-console.log(`spec-run: ${bad ? "FAILED" : "passed"} in ${wall.toFixed(1)} s wall (NOMO_ENGINE=${process.env.NOMO_ENGINE ?? "ts"})`);
+console.log(`spec-run: ${bad ? "FAILED" : "passed"} in ${wall.toFixed(1)} s wall`);
 
 if (record && !stress && !bad) {
   // Per-file time = the sum of its cases' times in the group's junit report.

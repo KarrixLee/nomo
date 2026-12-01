@@ -6,7 +6,7 @@
 // The same worker i and session k give the same session id and event sequence in both engines.
 import { appendFileSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { antigravity, claude, codex, codexNotify, cursor, devin, ENGINE, finish, log, P, pct, rolloutLines, SCALE, spawnHook, type Step, startRound } from "./common";
+import { antigravity, claude, codex, codexNotify, cursor, devin, finish, log, P, pct, rolloutLines, SCALE, spawnHook, type Step, startRound } from "./common";
 
 const BURST = 300_000 * SCALE, TAIL = 300_000 * SCALE, WORKERS = Number(process.env.PRESSURE_WORKERS ?? 40);
 const SLOW_AT = 120_000 * SCALE, SLOW_FOR = 60_000 * SCALE, ERR_FOR = 30_000 * SCALE;
@@ -135,7 +135,7 @@ const merge = (k: string) => stats.reduce((a: Record<string, number>, s) => { fo
 const rec = (recoveredAt - start) / 1000;
 const drainedAt = depthSeries.find(([t, d]) => t >= rec && d === 0)?.[0];
 const result = {
-  engine: ENGINE, hooks: fired, rate: +(fired / burstWall).toFixed(1), sessionsStarted, sessionsEnded, hookErrors: errs.length, errSamples: errs.slice(0, 5),
+  engine: "rust", hooks: fired, rate: +(fired / burstWall).toFixed(1), sessionsStarted, sessionsEnded, hookErrors: errs.length, errSamples: errs.slice(0, 5),
   latency: Object.fromEntries(Object.entries(lat).map(([k, v]) => [k, stat(v)])),
   latencyByRelayPhase: Object.fromEntries(Object.entries(latPhase).map(([k, v]) => [k, stat(v)])),
   cpu: { burstSec: +(cpu1 - cpu0).toFixed(2), burstPct: +(((cpu1 - cpu0) / burstWall) * 100).toFixed(2), tailSec: +(cpuTail1 - cpuTail0).toFixed(3), tailPct: +(((cpuTail1 - cpuTail0) / ((tailIdle1 - tailIdle0) / 1000)) * 100).toFixed(3) },

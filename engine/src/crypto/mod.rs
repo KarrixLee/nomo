@@ -143,7 +143,7 @@ pub(crate) mod vectors {
             .unwrap_or_else(|| panic!("vector field {pointer} is not hex"))
     }
 
-    /// The hold families' text specs (`spec/vectors-ledger/hold-card.ts` `expand`), anywhere in an input:
+    /// The hold families' text specs (the generator's `expand`, removed with it in M13), anywhere in an input:
     /// `{"$rep":s,"n":k}` = s repeated k times; `{"$lines":p,"from":a,"to":b,"suffix"?:x}` = p+i+x+"\n"
     /// for i in a..b; `{"$cat":[…]}` = the parts joined.
     pub fn expand(v: &serde_json::Value) -> serde_json::Value {
