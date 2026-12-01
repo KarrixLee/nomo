@@ -6,7 +6,7 @@
 //     --new-version 2.5.5   the version a fresh build reports (default 2.5.5; ignored with --bin)
 //     --out <dir>           where report.json and report.md go (default: a new $TMPDIR/nomo-upgrade-* dir)
 //     --keep                keep every sandbox (/tmp/nomo-spec-*) to poke at afterwards
-//     --only main,shim,idle,activity,codex-trust   run some of the parts
+//     --only main,shim,idle,raw,activity,codex-trust   run some of the parts
 //
 // The sandbox is the behaviour suite's (spec/harness/sandbox.ts): a temp HOME with fake ~/.claude, ~/.codex,
 // ~/.cursor, ~/.config/devin and ~/.gemini, the fake relay and the fake phone on the loopback, every process
@@ -224,6 +224,9 @@ class Machine {
 
   // ── evidence ───────────────────────────────────────────────────────────────────────────────────
   pidfile() { const [pid, version, build] = this.sb.file("watchdog.pid").text.split(" "); return { pid: Number(pid), version, build, args: pid ? argsOf(Number(pid)) : "" }; }
+  /** A session's events sent by hooks or their courier since request `after` (the helper's own beats carry
+   *  `x-cc-role: watchdog` and are left out): one per hook that ran. */
+  hookEvents(sid: string, after: number) { return this.events(sid).filter((q) => q.n > after && q.headers["x-cc-role"] === undefined); }
   events(sid?: string) { return this.sb.relay.find("POST /v1/cc/event").filter((q) => !sid || q.json?.sessionId === sid); }
   async frame(q: { n: number; status?: number; headers: Record<string, string>; json: any }) {
     const blob = q.json?.blob ? await this.sb.phone.open(q.json.blob).catch((e) => ({ unopenable: String(e) })) : null;
@@ -290,6 +293,21 @@ async function fourApprovals(m: Machine, item: string, phase: string, claude: { 
     const r = await run();
     check(item, `${phase}: ${agent} approval answered from the phone`, r.exit === 0 && r.stdout === want, { stdout: r.stdout, card: r.cardVersion, ms: r.ms, ...(r.error ? { error: r.error, stderr: r.stderr } : {}) }, before);
   }
+}
+
+/** Devin runs every matching hook: start every installed PermissionRequest line at once, answer every
+ *  card that appears, and count the cards. */
+async function devinCards(m: Machine, sid: string) {
+  const sb = m.sb;
+  const cardsBefore = sb.relay.find("POST /v1/cc/decision").length;
+  const lines = m.devinLines("PermissionRequest");
+  const procs = lines.map((l) => sb.startExec(["/bin/sh", "-c", l], { env: DEVIN_ENV, stdin: devinPerm(sid), timeoutMs: 90_000 }));
+  await sb.waitFor(() => sb.relay.find("POST /v1/cc/decision").length - cardsBefore >= lines.length || null, { what: "every Devin hold's card", timeoutMs: 20_000 }).catch(() => undefined);
+  await Bun.sleep(1000); // a card from a second hook would land in this window
+  const cards = sb.relay.find("POST /v1/cc/decision").slice(cardsBefore);
+  for (const c of cards) sb.relay.answer(c.json.requestId, await sb.phone.answer({ requestId: c.json.requestId, decision: "allow" }));
+  const outs = await Promise.all(procs.map((p) => p.done));
+  return { cards: cards.length, hookLines: lines.length, outputs: outs.map((o) => o.stdout) };
 }
 
 // ── scenario: the main machine (items 1, 2, 3, 6, 7, 8) ─────────────────────────────────────────
@@ -433,34 +451,25 @@ async function mainFlow(t: Trees) {
     check("7", "the engine upgraded the installed shim to rev 6", stamp1.startsWith("6 ") && fileSha(sb.path("hook-shim.sh")) === fileSha(join(t.neu, "plugin/scripts/hook-shim.sh")), { stamp: stamp1, shim: fileSha(sb.path("hook-shim.sh")) });
     check("1", "config.json byte-identical after the update", sha(sb.file("config.json").text) === H0, { before: H0.slice(0, 16), after: sha(sb.file("config.json").text).slice(0, 16) });
 
-    // ── Item 8: DOWNGRADE to 2.5.4 over the new build ──
+    // ── Item 8: DOWNGRADE to 2.5.4 over the new build, by the rollback recipe (owner decision, plan 5.5):
+    //   1. `bunx nomo-ai@2.5.5 uninstall --cursor --devin` while ~/.nomo is still 2.5.5 (nomo-ai runs
+    //      ~/.nomo's installers, and only 2.5.5's recognise both line shapes);
+    //   2. install 2.5.4 (its installers then add one line each).
+    // Re-running 2.5.4's installers without step 1 doubles the lines: the raw path (rawDowngradeFlow). ──
     const rustHelper = m.pidfile();
+    const un = spawnSync("node", [join(REPO, "bin", "nomo-ai.mjs"), "uninstall", "--cursor", "--devin"], { env: m.envFor(), encoding: "utf8", timeout: 60_000 });
+    const left = { cursor: Object.values(sb.file("~/.cursor/hooks.json").json().hooks ?? {}).flat().length, devin: m.devinLines("PermissionRequest").length + m.devinLines("UserPromptSubmit").length };
+    check("8", "rollback step 1: 2.5.5's `nomo-ai uninstall --cursor --devin` leaves no Nomo line in either config", un.status === 0 && left.cursor === 0 && left.devin === 0,
+      { exit: un.status, nomoLinesLeft: left, out: `${un.stdout}${un.stderr}`.split("\n").filter((l) => /removed|nothing|FAILED|no Nomo/i.test(l)).slice(0, 6) });
     m.install(OLD);
     m.remove(V);
-    // The lines the new installers wrote, now over the 2.5.4 tree (no bin/): each must still deliver, once.
-    const nl = { cursor: m.cursorLines("beforeSubmitPrompt"), devin: m.devinLines("UserPromptSubmit") };
-    const preAt = sb.relay.requests.length;
-    for (const l of nl.cursor) await m.shell(l, { stdin: cursorPrompt("cur-pre") });
-    for (const l of nl.devin) await m.shell(l, { env: DEVIN_ENV, stdin: devinPrompt("dv-pre") });
-    const pre: Record<string, unknown> = {};
-    for (const s of ["cur-pre", "dv-pre"]) pre[s] = await m.waitEvent(s, (f) => f.status === 200 && f.v === OLD, `${s} by 2.5.4`).then((f) => `${f.blob?.agent}/${f.blob?.status}@${f.v}`, () => "NOT DELIVERED");
-    await Bun.sleep(1500); // a second delivery of the same hook would land in this window
-    const preCounts = Object.fromEntries(["cur-pre", "dv-pre"].map((s) => [s, m.events(s).filter((q) => q.n > preAt).length]));
-    check("8", "downgrade before any installer re-run: the new Cursor/Devin lines run 2.5.4, once per hook", Object.values(pre).every((v) => v !== "NOT DELIVERED") && Object.values(preCounts).every((n) => n === 1), pre, preCounts);
     const inst3 = m.installers();
     const dcounts = { cursor: m.cursorLines("beforeSubmitPrompt"), devin: m.devinLines("PermissionRequest"), agy: m.agyLines("PreToolUse").length };
-    check("8", "2.5.4's installers re-run over the new lines (one Nomo line per event)", inst3.cursor === 0 && inst3.devin === 0 && inst3.agy === 0 && dcounts.cursor.length === 1 && dcounts.devin.length === 1,
+    const oldShape = (c: string) => c.startsWith("'") && c.includes("/scripts/run.sh' ");
+    check("8", "rollback step 2: 2.5.4's installers add exactly one (2.5.4-shape) line each", inst3.cursor === 0 && inst3.devin === 0 && inst3.agy === 0 && dcounts.cursor.length === 1 && dcounts.devin.length === 1 && [...dcounts.cursor, ...dcounts.devin].every(oldShape),
       { cursor: dcounts.cursor.map((c) => c.slice(0, 90)), devin: dcounts.devin.map((c) => c.slice(0, 90)), agy: dcounts.agy });
-
-    // Devin runs every matching hook: what a doubled entry does to one approval.
-    const cardsBefore = sb.relay.find("POST /v1/cc/decision").length;
-    const dlines = m.devinLines("PermissionRequest");
-    const dprocs = dlines.map((l) => sb.startExec(["/bin/sh", "-c", l], { env: DEVIN_ENV, stdin: devinPerm("dv-dup"), timeoutMs: 90_000 }));
-    await sb.waitFor(() => sb.relay.find("POST /v1/cc/decision").length - cardsBefore >= dlines.length || null, { what: "every Devin hold's card", timeoutMs: 20_000 }).catch(() => undefined);
-    const dcards = sb.relay.find("POST /v1/cc/decision").slice(cardsBefore);
-    for (const c of dcards) sb.relay.answer(c.json.requestId, await sb.phone.answer({ requestId: c.json.requestId, decision: "allow" }));
-    const douts = await Promise.all(dprocs.map((p) => p.done));
-    check("8", "after the downgrade one Devin approval shows one card", dcards.length === 1, { cards: dcards.length, hookLines: dlines.length, outputs: douts.map((o) => o.stdout) });
+    const one = await devinCards(m, "dv-one");
+    check("8", "after the rollback one Devin approval shows one card", one.cards === 1, one);
 
     const downAt = sb.relay.requests.length;
     await m.claude(OLD, m.claudeRoot(OLD), "UserPromptSubmit", ccPrompt("s-down"));
@@ -473,8 +482,9 @@ async function mainFlow(t: Trees) {
     for (const s of ["s-down", "cur-down", "dv-down", conv(3), "t-down"]) {
       down[s] = await m.waitEvent(s, (f) => f.status === 200 && f.v === OLD, `${s} delivered by 2.5.4`).then((f) => `${f.blob?.agent}/${f.blob?.status}@${f.v}`, () => "NOT DELIVERED");
     }
-    const perHook = Object.fromEntries(["cur-down", "dv-down"].map((s) => [s, m.events(s).filter((q) => q.n > downAt).length]));
-    check("8", "after the downgrade every agent delivers through 2.5.4 (Codex through the rev-6 shim)", Object.values(down).every((v) => v !== "NOT DELIVERED") && staleNew.exitCode === 0, down, { eventsPerSingleHook: perHook });
+    await Bun.sleep(1500); // a second delivery of the same hook would land in this window
+    const perHook1 = Object.fromEntries(["cur-down", "dv-down"].map((s) => [s, m.hookEvents(s, downAt).length]));
+    check("8", "after the rollback every agent delivers through 2.5.4, once per hook (Codex through the rev-6 shim)", Object.values(down).every((v) => v !== "NOT DELIVERED") && staleNew.exitCode === 0 && Object.values(perHook1).every((n) => n === 1), down, { eventsPerSingleHook: perHook1 });
     const stamp2 = sb.file("hook-shim.stamp").text.trim();
     check("8", "2.5.4 leaves the rev-6 shim in place (the rev only moves forward)", stamp2.startsWith("6 ") && fileSha(sb.path("hook-shim.sh")) === fileSha(join(t.neu, "plugin/scripts/hook-shim.sh")), { stamp: stamp2 });
     const stillRust = m.pidfile();
@@ -571,6 +581,46 @@ async function shimFlow(t: Trees) {
     check("7", "the shim scenario ran to the end", false, String((e as Error).stack ?? e));
   } finally {
     await sb.close().catch((e) => note(`shim sandbox close: ${e}`));
+  }
+}
+
+// ── item 8, the raw path: 2.5.4's installers re-run WITHOUT the rollback recipe. A known limitation,
+// expected per the owner's decision (keep the fast lines, document the recipe): 2.5.4's ownership check
+// only knows its own line shape, so it adds a second line beside 2.5.5's. Asserted so the doc stays honest. ──
+async function rawDowngradeFlow(t: Trees) {
+  const sb = await machine();
+  const m = new Machine(sb, t);
+  const RAW = "8-raw (known limitation, expected per owner decision)";
+  try {
+    for (const d of ["~/.cursor", "~/.config/devin", "~/.gemini/config"]) mkdirSync(sb.path(d), { recursive: true });
+    m.install(t.version, ["clone"]);
+    const a = m.installers();
+    m.install(OLD, ["clone"]);
+    // Between the two: the 2.5.5 lines over the 2.5.4 tree (no bin/) still deliver, once per hook.
+    const preAt = sb.relay.requests.length;
+    for (const l of m.cursorLines("beforeSubmitPrompt")) await m.shell(l, { stdin: cursorPrompt("cur-pre") });
+    for (const l of m.devinLines("UserPromptSubmit")) await m.shell(l, { env: DEVIN_ENV, stdin: devinPrompt("dv-pre") });
+    const pre: Record<string, unknown> = {};
+    for (const s of ["cur-pre", "dv-pre"]) pre[s] = await m.waitEvent(s, (f) => f.status === 200 && f.v === OLD, `${s} by 2.5.4`).then((f) => `${f.blob?.agent}/${f.blob?.status}@${f.v}`, () => "NOT DELIVERED");
+    await Bun.sleep(1500); // a second delivery of the same hook would land in this window
+    const preCounts = Object.fromEntries(["cur-pre", "dv-pre"].map((s) => [s, m.hookEvents(s, preAt).length]));
+    check("8", "downgrade before any installer re-run: the 2.5.5 Cursor/Devin lines run 2.5.4, once per hook", a.cursor === 0 && a.devin === 0 && Object.values(pre).every((v) => v !== "NOT DELIVERED") && Object.values(preCounts).every((n) => n === 1), pre, preCounts);
+
+    const b = m.installers();
+    const lines = { cursor: m.cursorLines("beforeSubmitPrompt"), devin: m.devinLines("PermissionRequest") };
+    check(RAW, "2.5.4's installers re-run without the recipe: two Nomo lines per Cursor/Devin event", b.cursor === 0 && b.devin === 0 && lines.cursor.length === 2 && lines.devin.length === 2,
+      { cursor: lines.cursor.map((c) => c.slice(0, 70)), devin: lines.devin.map((c) => c.slice(0, 70)) });
+    const at = sb.relay.requests.length;
+    for (const l of m.cursorLines("beforeSubmitPrompt")) await m.shell(l, { stdin: cursorPrompt("cur-raw") });
+    await m.waitEvent("cur-raw", (f) => f.status === 200, "cur-raw").catch(() => undefined);
+    await Bun.sleep(1500); // the second line's delivery
+    const twice = m.hookEvents("cur-raw", at).length;
+    const dv = await devinCards(m, "dv-raw");
+    check(RAW, "…so each Cursor hook delivers twice and one Devin approval shows two cards", twice === 2 && dv.cards === 2, { cursorEventsPerHook: twice, devin: dv });
+  } catch (e) {
+    check(RAW, "the raw-downgrade scenario ran to the end", false, String((e as Error).stack ?? e));
+  } finally {
+    await sb.close().catch((e) => note(`raw-downgrade sandbox close: ${e}`));
   }
 }
 
@@ -723,6 +773,7 @@ if (runs("codex-trust")) codexTrust(trees);
 if (runs("main")) await mainFlow(trees);
 if (runs("shim")) await shimFlow(trees);
 if (runs("idle")) await idleFlow(trees);
+if (runs("raw")) await rawDowngradeFlow(trees);
 if (runs("activity")) await activityFlow(trees);
 
 if (!process.env.NOMO_SPEC_KEEP) rmSync(dirname(trees.old), { recursive: true, force: true });
