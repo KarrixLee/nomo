@@ -139,17 +139,18 @@ jobs:
             NOMO_ENGINE=$e bun test spec/behaviour/ag/launch-direct-lines.test.ts spec/behaviour/new/launch-direct.test.ts spec/behaviour/ag/launch-hook-shim.test.ts spec/behaviour/ag/launch-host-manifests.test.ts
           done
 
-  # The M12 parity gate's other two platforms (plan 8, spec/README "Which run decides what"): the whole
-  # behaviour suite under NOMO_ENGINE=rust, sequentially, three runs in a row, on macOS x86_64 and Linux
-  # x86_64 (the owner's Mac covers macOS arm64). All three runs always run so a flake shows its rate; the
-  # job fails if any one is red. About 45 minutes per platform, so only for pull requests, feat/* pushes
+  # The M12 parity gate on all three platforms (plan 8, spec/README "Which run decides what"): the whole
+  # behaviour suite under NOMO_ENGINE=rust, sequentially, on macOS arm64, macOS x86_64 and Linux x86_64.
+  # The gate decision (a pull request, or a commit whose message says [spec-gate]) runs it three times in a
+  # row, all three always, so a flake shows its rate; a plain feat/* push runs it once to catch regressions.
+  # The job fails if any run is red. About 45 minutes per platform, so only for pull requests, feat/* pushes
   # and a commit whose message says [spec-gate].
   spec-gate:
     if: ${{ github.event_name == 'pull_request' || startsWith(github.ref_name, 'feat/') || contains(github.event.head_commit.message, '[spec-gate]') }}
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, ubuntu-24.04]
+        os: [macos-15, macos-15-intel, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 240
     steps:
@@ -165,11 +166,13 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -y -q expect
       - run: bun install --frozen-lockfile
       - run: tools/dev-bin.sh
-      - name: NOMO_ENGINE=rust bun test spec/, three sequential runs
+      - name: NOMO_ENGINE=rust bun test spec/, sequential runs (3 for the gate decision, else 1)
+        env:
+          RUNS: ${{ (github.event_name == 'pull_request' || contains(github.event.head_commit.message, '[spec-gate]')) && 3 || 1 }}
         run: |
           mkdir -p spec-gate
           failed=0
-          for i in 1 2 3; do
+          for i in $(seq 1 "$RUNS"); do
             echo "::group::run $i"
             if NOMO_ENGINE=rust bun test spec/ --reporter=junit --reporter-outfile="spec-gate/rust-$i.xml" 2>&1 | tee "spec-gate/rust-$i.log"; then :; else failed=1; fi
             echo "::endgroup::"
