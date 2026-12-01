@@ -873,7 +873,8 @@ in short:
 4. Tag after that commit.
 
 The workflow cannot run from a pull request. Its signing secrets live in the `release` environment, which
-only `release/*` can use.
+only `release/*` can use and only after the owner approves the run. The jobs that build (and so run every
+dependency's build script) never see them: signing is a separate job that runs no cargo.
 
 
 ## Contributors
