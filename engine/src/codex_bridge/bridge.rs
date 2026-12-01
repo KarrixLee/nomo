@@ -518,7 +518,7 @@ mod tests {
     use crate::base::paths::StatePaths;
     use crate::base::seams::Seams;
     use crate::codex_bridge::client::tests::{Fake, accept, factory};
-    use crate::codex_bridge::remote_input::tests::{FakeRelay, Script, Seen, key};
+    use crate::codex_bridge::remote_input::tests::{FakeRelay, Script, Seen, key, phone_answer};
     use crate::lan::answers::AnswerStore;
     use crate::wire::relay::RelayClient;
     use serde_json::{Value, json};
@@ -747,5 +747,50 @@ mod tests {
             e.bridge.interrupt_turn("t", "u").await,
             TurnInterruptResult::Unavailable
         );
+    }
+
+    /// HD-92: a relay that fails is terminally handled. Rust's relay task cannot reject (every failure
+    /// maps to a result, and a panic aborts the process), so the TypeScript case "a rejected relay
+    /// completion" is the relay's failure path: it is reported, the handle is still evicted (a later
+    /// resolution finds nothing to retire, and the same prompt again starts a FRESH relay), and the bridge
+    /// keeps working (BR › a rejected relay completion is reported and never escapes…).
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_failed_relay_is_reported_evicted_and_the_bridge_survives() {
+        // Every poll answers a sealed `null`: the relay's failure path.
+        let relay = FakeRelay::start(Arc::new(|s: &Seen| {
+            if s.path == "/v1/cc/decision" {
+                (200, r#"{"hold":true}"#.to_owned())
+            } else if s.method == "GET" {
+                (
+                    200,
+                    json!({"status": "answered", "answerBlob": phone_answer(&Value::Null)})
+                        .to_string(),
+                )
+            } else {
+                (200, "{}".to_owned())
+            }
+        }))
+        .await;
+        let failed = "Codex remote input failed: the phone answer is not an object";
+        let (mut e, _attempts) = env(&relay).await;
+        e.fake.receive(prompt(7, "Blow up?")).await;
+        wait_for(|| relay.find("POST", "/v1/cc/decision/resolve").len() == 1).await;
+        assert_eq!(e.errors.recv().await.unwrap(), failed);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        // Desktop resolves the prompt: an evicted handle has no card left to retire.
+        e.fake.receive(json!({"method": "serverRequest/resolved", "params": {"requestId": 7, "threadId": "thread-1"}})).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            relay.find("POST", "/v1/cc/decision/resolve").len(),
+            1,
+            "evicted: nothing retired twice"
+        );
+        // The same prompt again starts a fresh relay; the bridge is alive.
+        e.fake.receive(prompt(7, "Blow up?")).await;
+        wait_for(|| relay.find("POST", "/v1/cc/decision/resolve").len() == 2).await;
+        assert_eq!(e.errors.recv().await.unwrap(), failed);
+        assert_eq!(relay.find("POST", "/v1/cc/decision").len(), 2);
+        e.bridge.stop().await;
+        assert!(e.errors.try_recv().is_err());
     }
 }

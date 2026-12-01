@@ -215,4 +215,114 @@ mod tests {
         assert_eq!(Agent::Claude.wire_key(), None);
         assert_eq!(Agent::Devin.wire_key(), Some("devin"));
     }
+
+    /// AD-09: the TypeScript adapters' OPTIONAL seams exist only where `adapter.ts` declares them. Rust has
+    /// no adapter objects: each seam is a per-agent predicate (or an `agent == …` guard in the hook), so
+    /// this pins every predicate's answer across [`Agent::ALL`] to the TypeScript table, and the hook's
+    /// Claude-only / Codex-only seams to their guards.
+    #[test]
+    fn optional_seams_match_the_typescript_adapters() {
+        /// One seam: its TypeScript name, the Rust predicate, and the agents TypeScript gives it to.
+        type Seam<'f> = (&'static str, &'f dyn Fn(Agent) -> bool, &'static [Agent]);
+        use crate::session::record::Record;
+        // A current Codex `request_user_input`: the pending-attention seams answer for it.
+        const ASK: &str = r#"{"type":"response_item","payload":{"type":"function_call","name":"request_user_input","arguments":"{\"questions\":[{\"header\":\"Scope\",\"question\":\"Which files?\"}]}"}}"#;
+        let title_repair = |a: Agent| {
+            let now = crate::base::clock::UnixMillis(1_800_000_000_000);
+            // The two shapes a repair is due for: an empty title (Codex), a fresh done row (the chat apps).
+            [
+                format!(
+                    r#"{{"agent":"{}","title":"","lastEvent":"working","ts":{}}}"#,
+                    a.as_str(),
+                    now.0
+                ),
+                format!(
+                    r#"{{"agent":"{}","title":"","lastEvent":"done","ts":{}}}"#,
+                    a.as_str(),
+                    now.0
+                ),
+            ]
+            .iter()
+            .any(|text| title_repair::due(&Record::parse(text).unwrap(), now))
+        };
+        let seams: [Seam<'_>; 7] = [
+            (
+                "discoverLive",
+                &|a| codex::live::is_discovery_agent(a.as_str()),
+                &[Agent::Codex],
+            ),
+            (
+                "pidTurnActive",
+                &|a| crate::helper::nets::provisional::has_turn_probe(a.as_str()),
+                &[Agent::Codex],
+            ),
+            (
+                "locateTuiPid",
+                &|a| locate::has_locator(a.as_str()),
+                &[Agent::Claude, Agent::Codex, Agent::OpenCode],
+            ),
+            (
+                "tailShowsPendingApproval",
+                &|a| tails::ApprovalTail::of(a.as_str()).is_some(),
+                &[Agent::Claude, Agent::Codex],
+            ),
+            (
+                "tailPendingAttentionKind/Detail",
+                &|a| {
+                    tails::ApprovalTail::of(a.as_str())
+                        .and_then(|t| t.user_input(ASK))
+                        .is_some()
+                },
+                &[Agent::Codex],
+            ),
+            (
+                "completedTurnWaitState/Evidence",
+                &|a| codex::plan_picker::has_completed_turn_wait(a.as_str()),
+                &[Agent::Codex],
+            ),
+            (
+                "titleRepair",
+                &title_repair,
+                &[
+                    Agent::Codex,
+                    Agent::Cursor,
+                    Agent::Antigravity,
+                    Agent::Devin,
+                ],
+            ),
+        ];
+        for (seam, has, expected) in seams {
+            let with: Vec<Agent> = Agent::ALL.into_iter().filter(|a| has(*a)).collect();
+            assert_eq!(with, expected, "{seam}");
+        }
+
+        // The hook's adapter seams are guarded inline: every call sits in a statement (back to the
+        // previous `;`, `{` or `}`) that also requires its agent (Claude: isHeadless/isDesktop/
+        // forkResumePredecessor/clearPredecessor; Codex: isChildSessionGhost, sessionCreationSuppression,
+        // which also carries isInternalSessionGhost). `/clear` lineage names its guard in a binding.
+        let hook = include_str!("../hook/run.rs");
+        let statement = |at: usize| &hook[hook[..at].rfind([';', '{', '}']).unwrap_or(0)..at];
+        let lineage = hook.find("let clear_lineage =").unwrap();
+        assert!(
+            statement(lineage + hook[lineage..].find(';').unwrap())
+                .contains("agent == Agent::Claude")
+        );
+        for (call, guard) in [
+            ("claude::clear_predecessor(", "if clear_lineage"),
+            ("claude::fork_resume_predecessor(", "agent == Agent::Claude"),
+            ("claude::headless_invocation(", "agent == Agent::Claude"),
+            ("claude::desktop_invocation(", "agent == Agent::Claude"),
+            ("ghost::child_session_ghost(", "agent == Agent::Codex"),
+            ("ghost::creation_suppression(", "agent == Agent::Codex"),
+        ] {
+            let calls: Vec<usize> = hook.match_indices(call).map(|(i, _)| i).collect();
+            assert!(!calls.is_empty(), "{call}");
+            for at in calls {
+                assert!(
+                    statement(at).contains(guard),
+                    "{call} must be guarded by `{guard}`"
+                );
+            }
+        }
+    }
 }
