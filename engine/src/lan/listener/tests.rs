@@ -537,18 +537,26 @@ async fn an_answer_is_stored_answered_ok_and_echoed_exactly_once() {
             .await
             .is_err()
     );
+    // An echo the relay answered is no failure (D40).
+    assert!(!rig.trace().contains("echo-failed"), "{}", rig.trace());
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_failed_echo_is_not_traced_and_never_fails_the_response() {
-    // Nothing listens on the discard port: the echo gets no response. TypeScript's `resolveOnRelay`
-    // swallows that, so its `echo-failed` catch never runs: no line (proposed D40 would add one).
+async fn a_failed_echo_is_traced_once_and_never_fails_the_response() {
+    // Nothing listens on the discard port: the echo gets no response. D40: one `echo-failed` line naming
+    // the request (TypeScript's `resolveOnRelay` swallowed the error, so its line could never fire).
     let cfg = config();
     let rig = start(Some(&cfg)).await;
     let payload = r#"{"requestId":"req-9","answerBlob":"B"}"#;
     assert_eq!(call(&rig, &cfg, "answer", payload).await.0, 200);
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    assert!(!rig.trace().contains("echo-failed"), "{}", rig.trace());
+    let line = r#""event":"lan","result":"echo-failed","requestId":"req-9""#;
+    for _ in 0..60 {
+        if rig.trace().contains(line) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(rig.trace().matches(line).count(), 1, "{}", rig.trace());
 }
 
 #[tokio::test(flavor = "current_thread")]

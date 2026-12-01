@@ -172,6 +172,8 @@ spec("BS-WDA-21", "a LAN answer is echoed to /decision/resolve once, after the e
   expect(resolve.status).toBe(404); // the relay has no such decision
   expect(sb.file("config.json").text).toBe(config);
   expect(sb.file("gone-strikes").exists).toBe(false);
+  // A 404 is a response ("already gone"), not a failed echo (plan D40's line is only for no response).
+  expect(sb.trace("lan").filter((l) => l.result === "echo-failed")).toEqual([]);
 });
 
 spec("BS-WDA-22", "a reply to a non-reply agent is refused honestly (receipt x); a held session's card carries it, nothing is posted", async (sb) => {

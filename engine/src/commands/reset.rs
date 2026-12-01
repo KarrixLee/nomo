@@ -58,31 +58,15 @@ enum Stopped {
     None,
 }
 
-/// `pidAlive(pid)` on a JavaScript number, exactly: `process.kill(pid, 0)` succeeds or fails with EPERM.
-/// Node refuses a non-int32 pid (a throw: not alive). `kill(0, 0)` addresses our own process group and
-/// `kill(-1, 0)` every process we may signal, so both always succeed; `kill(-n, 0)` tests group `n`.
-/// (Copied as is; a record with a non-positive pid therefore survives every reset: see D60.)
+/// `pidAlive(pid)` on a JavaScript number: `process.kill(pid, 0)` succeeds or fails with EPERM. Node
+/// refuses a non-int32 pid (a throw: not alive). A pid of 0 or below is NO PROCESS (plan D60): TypeScript
+/// handed it to `kill`, where `kill(0, 0)` addresses our own process group, `kill(-1, 0)` every process we
+/// may signal and `kill(-n, 0)` group `n`, so such a record survived every reset.
 fn js_pid_alive(pid: f64) -> bool {
-    if pid.fract() != 0.0 || pid < f64::from(i32::MIN) || pid > f64::from(i32::MAX) {
+    if pid.fract() != 0.0 || pid <= 0.0 || pid > f64::from(i32::MAX) {
         return false;
     }
-    if pid > 0.0 {
-        return Pid::from_f64(pid).is_some_and(procs::alive);
-    }
-    if pid >= -1.0 {
-        return true;
-    }
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "checked above: a whole number in i32's range"
-    )]
-    let group = -(pid as i32);
-    rustix::process::Pid::from_raw(group).is_some_and(|g| {
-        match rustix::process::test_kill_process_group(g) {
-            Ok(()) => true,
-            Err(e) => e == rustix::io::Errno::PERM,
-        }
-    })
+    Pid::from_f64(pid).is_some_and(procs::alive)
 }
 
 /// `classifyResetSession`: clear a corrupt or pid-less record (nothing could ever reap it), a PROVISIONAL
@@ -291,8 +275,9 @@ mod tests {
         assert!(!should_clear(Some(&format!(r#"{{"pid":{me}}}"#))));
         assert!(should_clear(Some(r#"{"pid":1.5}"#)));
         assert!(should_clear(Some(r#"{"pid":99999999999}"#)));
-        // kill(0, 0) / kill(-1, 0) succeed: TypeScript keeps such a record (D60).
-        assert!(!should_clear(Some(r#"{"pid":0}"#)));
-        assert!(!should_clear(Some(r#"{"pid":-1}"#)));
+        // D60: a pid of 0 or below is no process (TypeScript's kill(0, 0) / kill(-1, 0) kept the record).
+        for pid in ["0", "-0", "-1", "-2", "-99999"] {
+            assert!(should_clear(Some(&format!(r#"{{"pid":{pid}}}"#))), "{pid}");
+        }
     }
 }

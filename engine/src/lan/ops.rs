@@ -384,11 +384,30 @@ fn spawn_echo(ctx: &OpsContext, request_id: &str) {
     // `RelayClient` is a handle on one shared connection pool; this clone is a reference-count bump.
     let relay = ctx.relay.clone();
     let delay = ctx.echo_delay;
+    // Moved into the detached task with the request id: a path and a clock (`LanTrace` is cheap to clone).
+    let trace = ctx.trace.clone();
+    let request_id = request_id.to_owned();
     tokio::spawn(async move {
         tokio::time::sleep(delay).await;
-        // `resolveOnRelay` swallows every failure (fail open: the worker's own ~30 s poll-liveness sweep
-        // expires the record), so TypeScript's `echo-failed` catch is never reached and no line is written
-        // in production. Copied: the outcome is ignored, and nothing is traced (proposed D40 would trace it).
-        let _ = relay.send(&request).await;
+        // Fail open as ever (the worker's own ~30 s poll-liveness sweep expires the record), but an echo
+        // that got NO RESPONSE is traced (plan D40): TypeScript's `resolveOnRelay` swallowed every error, so
+        // its `echo-failed` line could never fire. Any HTTP answer, 404/410 included ("already gone", the
+        // normal case when the phone's own leg won), is a response and writes nothing.
+        if relay.send(&request).await.is_err() {
+            trace.write(&EchoFailed {
+                event: "lan",
+                result: "echo-failed",
+                request_id: &request_id,
+            });
+        }
     });
+}
+
+/// `{event:"lan",result:"echo-failed",requestId}` (plan D40): the answer echo got no response.
+#[derive(Serialize)]
+struct EchoFailed<'a> {
+    event: &'static str,
+    result: &'static str,
+    #[serde(rename = "requestId")]
+    request_id: &'a str,
 }

@@ -49,19 +49,19 @@ spec("BS-NEW-124", "D93: a state folder that is a link, belongs to another user,
   const real = join(sb.root, "real-cc");
   renameSync(cc, real);
   symlinkSync(real, cc);
-  expect(await untouched("root-link", real)).toBe(`Nomo can't use ${cc}: it is a symbolic link, and Nomo never follows one there. Nothing was changed.\n`);
+  expect(await untouched("root-link", real)).toBe(`${cc} is a link. For your security, Nomo only uses a real folder here. Replace the link with the folder itself, then run status again. Nothing was changed.\n`);
   rmSync(cc);
   renameSync(real, cc);
 
   // (b) The folder belongs to another user (an agent run under sudo that keeps HOME).
-  expect(await untouched("owner", cc, { NOMO_TEST_UID: String(process.getuid!() + 1) })).toContain("it belongs to another user");
+  expect(await untouched("owner", cc, { NOMO_TEST_UID: String(process.getuid!() + 1) })).toContain(`${cc} belongs to another user. For your security, Nomo only uses a folder you own`);
 
   // (c) sessions/ is a link: no record is written into the folder it points at.
   const elsewhere = join(sb.root, "elsewhere");
   mkdirSync(elsewhere);
   rmSync(sb.path("sessions"), { recursive: true, force: true });
   symlinkSync(elsewhere, sb.path("sessions"));
-  expect(await untouched("sessions-link", cc)).toContain(`Nomo can't use ${join(cc, "sessions")}: it is a symbolic link`);
+  expect(await untouched("sessions-link", cc)).toContain(`${join(cc, "sessions")} is a link. For your security, Nomo only uses a real folder here.`);
   expect(readdirSync(elsewhere)).toEqual([]);
 
   // Control: a real sessions/ again, and the same hook is delivered and recorded.
@@ -152,4 +152,65 @@ spec("BS-NEW-127", "D18: a signal in the hold's 4 s re-ask wait ends the hold at
   const [first, ...again] = sb.relay.find("POST /v1/cc/decision");
   expect(again).toEqual([]);
   expect(sb.relay.find("POST /v1/cc/decision/resolve").map((q) => q.json)).toEqual([{ requestId: first!.json.requestId }]);
+});
+
+spec("BS-NEW-129", "D16: a config.json that is a link (a dotfile manager's) or not a regular file is still never read, and status and pair now say why in plain words; hooks stay silent", { ...rust, entries: ["cc-status", "status-cmd", "pair"] }, async (sb) => {
+  const real = join(sb.root, "dotfiles-config.json");
+  const config = sb.file("config.json").text;
+  renameSync(sb.path("config.json"), real);
+  symlinkSync(real, sb.path("config.json"));
+
+  const hook = await sb.run("cc-status", { stdin: prompt("s1"), env: { NOMO_OUTBOX: "0" } });
+  expect({ exit: hook.exitCode, stdout: hook.stdout, stderr: hook.stderr }).toEqual({ exit: 0, stdout: "", stderr: "" });
+  expect(sb.relay.find("POST /v1/cc/event")).toEqual([]); // the link is not followed: unpaired
+
+  const status = await sb.run("status-cmd", { args: ["claude"] });
+  expect(status.exitCode).toBe(0);
+  expect(status.stdout).toContain("NOT PAIRED");
+  expect(status.stdout).toContain("config.json is a link. For your security, Nomo only reads a real file here. Replace the link with the file itself (cp -L), then run status again.");
+
+  const pair = await sb.run("pair");
+  expect(pair.exitCode).toBe(1);
+  expect(pair.stdout).toBe("config.json is a link. For your security, Nomo only reads a real file here. Replace the link with the file itself (cp -L), then run pair again. Nothing was changed.\n");
+  expect(lstatSync(sb.path("config.json")).isSymbolicLink()).toBe(true);
+  expect(readFileSync(real, "utf8")).toBe(config);
+  expect(sb.relay.requests).toEqual([]);
+
+  // Not a regular file at all (a folder in its place): the same rule, the same plain words.
+  rmSync(sb.path("config.json"));
+  mkdirSync(sb.path("config.json"));
+  expect((await sb.run("status-cmd", { args: ["claude"] })).stdout).toContain("config.json is not a regular file. For your security, Nomo only reads a real file here. Remove it, then run status again.");
+
+  // Control: the real file in place again reads as paired, with no such sentence.
+  rmSync(sb.path("config.json"), { recursive: true });
+  renameSync(real, sb.path("config.json"));
+  const ok = await sb.run("status-cmd", { args: ["claude"] });
+  expect(ok.stdout).not.toContain("For your security");
+  expect(ok.stdout).not.toContain("NOT PAIRED");
+});
+
+spec("BS-NEW-130", "D40: a LAN answer whose /decision/resolve echo gets no response traces one {event:\"lan\",result:\"echo-failed\",requestId}; the phone's answer is still ok", { ...rust, entries: ["cc-watchdog"] }, async (sb) => {
+  sb.relay.on("POST /v1/cc/decision/resolve", () => ({ drop: true }));
+  await sb.helper.start({ env: { NOMO_NO_SERVICES: "bridge,activity,presence", NOMO_TIME_SCALE: "0.1", NOMO_POLL_MS: "100" } });
+  await sb.lanReady();
+  const answerBlob = await sb.phone.answer({ requestId: "req-40", decision: "allow" });
+  expect((await sb.phone.lan("answer", { requestId: "req-40", answerBlob })).reply?.payload).toEqual({ ok: true });
+  await sb.relay.waitFor("POST /v1/cc/decision/resolve", { answered: true });
+  const failed = () => sb.trace("lan").filter((l) => l.result === "echo-failed");
+  await sb.waitFor(() => failed().length > 0 || null, { what: "the echo-failed line" });
+  await sb.helper.stop();
+  expect(failed()).toEqual([expect.objectContaining({ event: "lan", result: "echo-failed", requestId: "req-40" })]);
+  expect(sb.relay.find("POST /v1/cc/decision/resolve")).toHaveLength(1); // never retried
+  expect(sb.file("gone-strikes").exists).toBe(false);
+});
+
+spec("BS-NEW-131", "D60: reset clears a session record whose pid is 0 or negative (no process), and keeps a live one", { ...rust, entries: ["reset"] }, async (sb) => {
+  sb.record("zero", { pid: 0 });
+  sb.record("minus-one", { pid: -1 });
+  sb.record("minus-many", { pid: -4242 });
+  sb.record("live", {});
+  const r = await sb.run("reset");
+  expect(r.exitCode).toBe(0);
+  expect(["zero", "minus-one", "minus-many", "live"].map((id) => [id, sb.file(`sessions/${id}.json`).exists]))
+    .toEqual([["zero", false], ["minus-one", false], ["minus-many", false], ["live", true]]);
 });

@@ -347,6 +347,29 @@ impl DirProblem {
     }
 }
 
+/// Why a state FILE is not read (plan D16): what [`read_limited`] refuses, said out loud by `status-cmd`
+/// and `pair` (hooks stay silent).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileProblem {
+    /// A symbolic link (a dotfile manager's `config.json`, or a planted one).
+    Link,
+    /// A FIFO, a socket, a device or a folder where a file belongs.
+    NotRegular,
+}
+
+/// Why the state file at `path` would not be read, `None` when it is a regular file or absent. One
+/// `lstat`, for the commands that explain; the reads themselves refuse on their own (`O_NOFOLLOW`).
+pub fn state_file_problem(path: &Path) -> Option<FileProblem> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() {
+        Some(FileProblem::Link)
+    } else if meta.is_file() {
+        None
+    } else {
+        Some(FileProblem::NotRegular)
+    }
+}
+
 /// A folder that passed [`secure_own_dir`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirCheck {
@@ -598,6 +621,24 @@ mod tests {
         assert_eq!(
             secure_own_dir(&dir.path().join("absent"), me),
             Ok(DirCheck::Absent)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn state_file_problem_names_what_the_reads_refuse() -> io::Result<()> {
+        let dir = TestDir::new("fsx-fileproblem");
+        let real = dir.path().join("real.json");
+        fs::write(&real, b"{}")?;
+        assert_eq!(state_file_problem(&real), None);
+        assert_eq!(state_file_problem(&dir.path().join("absent")), None);
+        let link = dir.path().join("config.json");
+        std::os::unix::fs::symlink(&real, &link)?;
+        assert_eq!(state_file_problem(&link), Some(FileProblem::Link));
+        assert!(read_limited(&link, 100).is_err(), "and the read refuses it");
+        assert_eq!(
+            state_file_problem(dir.path()),
+            Some(FileProblem::NotRegular)
         );
         Ok(())
     }

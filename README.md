@@ -305,7 +305,10 @@ so nobody else can reach, let alone swap, a file in it. If the check fails (say 
 `sudo` that keeps `HOME`, or a link put in the folder's place), Nomo does nothing there: hooks exit
 silently and the agent behaves as if Nomo were not paired (its own approval prompts included), the
 watchdog does not start, and `status`, `pair`, `unpair` and `reset` say which folder and why. Inside the
-folder no file is ever opened through a link, for reading or writing.
+folder no file is ever opened through a link, for reading or writing. That includes `config.json`: one a
+dotfile manager links in is not read, so the computer reads as unpaired. `status` and `pair` say so in
+plain words and how to fix it (replace the link with the file itself, `cp -L`); `pair` then changes
+nothing rather than replace your link.
 
 Claude Code and Codex install through their own marketplaces; Nomo writes nothing into `~/.claude` or
 `~/.codex` except the Codex `notify` line above. `NOMO_CC_DIR` (testing only) moves the state folder;

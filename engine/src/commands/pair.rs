@@ -73,6 +73,15 @@ pub fn main(args: &[String]) -> i32 {
             .map_or_else(crate::cli::plugin_root, String::to_owned);
         return wire_notify(&env, &root);
     }
+    // D16: a linked (or special) config.json is never read or replaced behind the user's back (the new
+    // pairing's rename would silently swap a dotfile manager's link for a file). Say why, change nothing.
+    if let Some(problem) = fsx::state_file_problem(&env.paths.config()) {
+        print(&format!(
+            "{} Nothing was changed.",
+            super::refused_file_line("config.json", problem, "run pair again")
+        ));
+        return 1;
+    }
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

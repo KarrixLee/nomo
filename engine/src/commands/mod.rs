@@ -15,9 +15,43 @@ pub mod status;
 pub mod unpair;
 pub mod wordlist;
 
-use crate::base::fsx;
+use std::path::Path;
+
+use crate::base::fsx::{self, DirProblem, FileProblem};
 use crate::base::jsstr::js_trim;
 use crate::base::paths::StatePaths;
+
+/// The plain sentence for a state folder the guard refused (plan D93), ending with what to do and `again`
+/// (`run status again`, `run pair again`). The rule itself never bends; the user is told why.
+pub fn refused_folder_line(folder: &Path, problem: DirProblem, again: &str) -> String {
+    let folder = folder.display();
+    match problem {
+        DirProblem::Link => format!(
+            "{folder} is a link. For your security, Nomo only uses a real folder here. Replace the link with the folder itself, then {again}."
+        ),
+        DirProblem::NotDir => format!(
+            "{folder} is not a folder. For your security, Nomo only uses a real folder here. Move it out of the way, then {again}."
+        ),
+        DirProblem::Owner => format!(
+            "{folder} belongs to another user. For your security, Nomo only uses a folder you own (is Nomo running under sudo, or as another user?). Run it as yourself, then {again}."
+        ),
+        DirProblem::Unreadable => {
+            format!("{folder} cannot be opened. Check that it is yours and readable, then {again}.")
+        }
+    }
+}
+
+/// The plain sentence for a state file Nomo will not read (plan D16), in the same words.
+pub fn refused_file_line(name: &str, problem: FileProblem, again: &str) -> String {
+    match problem {
+        FileProblem::Link => format!(
+            "{name} is a link. For your security, Nomo only reads a real file here. Replace the link with the file itself (cp -L), then {again}."
+        ),
+        FileProblem::NotRegular => format!(
+            "{name} is not a regular file. For your security, Nomo only reads a real file here. Remove it, then {again}."
+        ),
+    }
+}
 
 /// One stdout line, flushed at once: a command's lines must interleave correctly with a child process that
 /// shares the terminal (`opencode-update` runs the installer with inherited stdio), as `console.log` did.
@@ -44,6 +78,36 @@ pub fn terminal_command(paths: &StatePaths, cmd: &str) -> String {
 mod tests {
     use super::*;
     use crate::base::fsx::testdir::TestDir;
+
+    #[test]
+    fn a_refused_entry_is_explained_in_plain_words() {
+        assert_eq!(
+            refused_file_line("config.json", FileProblem::Link, "run status again"),
+            "config.json is a link. For your security, Nomo only reads a real file here. Replace the link with the file itself (cp -L), then run status again."
+        );
+        assert_eq!(
+            refused_folder_line(
+                Path::new("/h/.config/cc-status"),
+                DirProblem::Link,
+                "run pair again"
+            ),
+            "/h/.config/cc-status is a link. For your security, Nomo only uses a real folder here. Replace the link with the folder itself, then run pair again."
+        );
+        for problem in [
+            DirProblem::NotDir,
+            DirProblem::Owner,
+            DirProblem::Unreadable,
+        ] {
+            assert!(
+                refused_folder_line(Path::new("/x"), problem, "try again")
+                    .ends_with("then try again.")
+            );
+        }
+        assert!(
+            refused_file_line("config.json", FileProblem::NotRegular, "run pair again")
+                .starts_with("config.json is not a regular file.")
+        );
+    }
 
     #[test]
     fn the_recorded_short_command_decides() {

@@ -8,7 +8,6 @@ use std::ffi::OsString;
 use serde::Serialize;
 
 use crate::agents::Agent;
-use crate::base::fsx::DirProblem;
 use crate::base::paths::{StatePaths, StateProblem, process_env};
 use crate::base::seams::Seams;
 use crate::base::trace::TraceFile;
@@ -213,20 +212,14 @@ fn refuse(
         } else {
             paths.root().join(problem.folder)
         };
-        let why = match problem.problem {
-            DirProblem::Link => "it is a symbolic link, and Nomo never follows one there",
-            DirProblem::NotDir => "it is not a folder",
-            DirProblem::Owner => {
-                "it belongs to another user (is Nomo running under sudo, or as another user?)"
-            }
-            DirProblem::Unreadable => "it cannot be opened",
+        let again = match entry {
+            "status-cmd" => "run status again",
+            "pair" => "run pair again",
+            _ => "try again",
         };
+        let line = crate::commands::refused_folder_line(&folder, problem.problem, again);
         write_lines(std::iter::once(
-            format!(
-                "Nomo can't use {}: {why}. Nothing was changed.",
-                folder.display()
-            )
-            .as_str(),
+            format!("{line} Nothing was changed.").as_str(),
         ));
         return 1;
     }

@@ -1002,7 +1002,16 @@ fn status_lines<E: EnvLookup>(
             "Phone",
             "NOT PAIRED — nothing from this computer reaches the app",
         ));
-        out.push(cont(&format!("→ run {pair_hint}")));
+        // D16: a linked (or special) config.json is never read, whatever it holds. Say why, in plain
+        // words, instead of a "run pair" that would not help.
+        match fsx::state_file_problem(&paths.config()) {
+            Some(problem) => out.push(cont(&super::refused_file_line(
+                "config.json",
+                problem,
+                "run status again",
+            ))),
+            None => out.push(cont(&format!("→ run {pair_hint}"))),
+        }
     }
 
     if let Some(floor) = hook_runtime().and_then(|(name, v)| runtime_floor_warning(name, &v)) {
