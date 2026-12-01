@@ -531,7 +531,7 @@ mod tests {
             r#"{"requestId":"r","decision":"deny","message":"no","ts":1}"#,
             r#"{"requestId":"r","decision":"allow_mode","ts":1,"mode":"auto"}"#,
             r#"{"requestId":"r","decision":"answer","ts":1,"answers":["a"],"other":[null],"notes":["n"]}"#,
-            r#"{}"#,
+            "{}",
         ];
         for text in phone {
             let mut scratch = None;
