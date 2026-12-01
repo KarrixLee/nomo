@@ -347,6 +347,7 @@ const FAMILIES: Record<string, Family> = {
       }
       const before = JSON.stringify({ pid: 9, machine: "M", label: "p", ts: 1, transcript: "", lastEvent: "done", sentDone: true, donePending: true, op: "done", prio: 0, blob: "B1", pluginVersion: "2.5.3", provisional: false, zz: { n: [1, 2.5] } });
       const attention = JSON.stringify({ pid: 9, machine: "M", label: "p", ts: 100, op: "update", prio: 1, lastEvent: "needsAttention", blob: "B2", permissionDetailFull: "old" });
+      const promptOnly = JSON.stringify({ pid: 9, machine: "M", label: "p", ts: 100, op: "start", prio: 0, lastEvent: "working", blob: "B2", turnId: "p1" });
       const patches: [string, string, (dir: string) => Promise<void>][] = [
         ["markDoneDelivered clears donePending in place", before, (d) => markDoneDeliveredAt(d, "r", "B1")],
         ["markDoneDelivered for another blob changes nothing", before, (d) => markDoneDeliveredAt(d, "r", "other")],
@@ -360,6 +361,10 @@ const FAMILIES: Record<string, Family> = {
         ["settle leaves a done alone", before, (d) => settleDecisionHoldRecordAt(d, "r", { prio: 0 } as never)],
         ["settle with heldSince keeps an untouched prio-0 update ours", attention.replace('"prio":1', '"prio":0'), (d) => settleDecisionHoldRecordAt(d, "r", { lastEvent: "working" } as never, 100)],
         ["settle with heldSince skips a newer prio-0 update", attention.replace('"prio":1', '"prio":0'), (d) => settleDecisionHoldRecordAt(d, "r", { lastEvent: "working" } as never, 99)],
+        // NOM-246 H8: a start-only row (its prompt is its only frame) is claimed only untouched, only by a working settle.
+        ["settle with heldSince claims an untouched start", promptOnly, (d) => settleDecisionHoldRecordAt(d, "r", START_PATCH as never, 100)],
+        ["settle with heldSince leaves a newer start alone", promptOnly, (d) => settleDecisionHoldRecordAt(d, "r", START_PATCH as never, 99)],
+        ["settle without heldSince leaves a start alone", promptOnly, (d) => settleDecisionHoldRecordAt(d, "r", START_PATCH as never)],
       ];
       for (const [name, text, patch] of patches) {
         const s = scratch();
@@ -551,6 +556,8 @@ const FAMILIES: Record<string, Family> = {
   },
 };
 
+const START_PATCH = { ts: 200, op: "update", prio: 0, lastEvent: "working", blob: "B3" };
+
 /** The patch arguments a Rust test replays, by row name (kept beside the rows so the vector is self-contained). */
 function patchArgs(name: string): unknown {
   if (name.startsWith("markDoneDelivered")) return { blob: name.includes("another") ? "other" : name.includes("without") ? null : "B1" };
@@ -558,6 +565,7 @@ function patchArgs(name: string): unknown {
   if (name.startsWith("stampPermissionDetailFull")) return { value: name.includes("undefined") ? null : name.includes("replaces") ? "new full" : "x" };
   if (name === "settle patches a prio-1 update") return { patch: { prio: 0, lastEvent: "working", blob: "B3", attentionStalledAt: 5 }, heldSince: null };
   if (name === "settle leaves a done alone") return { patch: { prio: 0 }, heldSince: null };
+  if (name.includes(" start")) return { patch: START_PATCH, heldSince: name.includes("untouched") ? 100 : name.includes("newer") ? 99 : null };
   if (name.includes("heldSince keeps")) return { patch: { lastEvent: "working" }, heldSince: 100 };
   if (name.includes("heldSince skips")) return { patch: { lastEvent: "working" }, heldSince: 99 };
   return null;

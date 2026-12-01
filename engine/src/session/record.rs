@@ -716,8 +716,10 @@ pub fn stamp_permission_full_at(
 }
 
 /// `settleDecisionHoldRecordAt`: move a record out of the hold this process owned, but only while it is
-/// still the plain `update` row the hold overlaid (prio 1, or — for a working settle given `held_since` —
-/// untouched since the hold began). A later hook's state is newer and is never walked back.
+/// still the plain `update` row the hold overlaid (prio 1), or — for a working settle given `held_since` —
+/// an `update` or `start` row untouched since the hold began. A later hook's state is newer and is never
+/// walked back. A `start` is claimed only untouched (NOM-246 H8): a row whose only frame is its prompt
+/// (Devin and Antigravity write nothing else before a hold) was stranded on the card's needsAttention.
 ///
 /// # Errors
 ///
@@ -729,11 +731,12 @@ pub fn settle_decision_hold_record_at(
     held_since: Option<UnixMillis>,
 ) -> io::Result<bool> {
     patch_at(sessions_dir, session_id, |r| {
-        if r.op() != Some(Op::Update) {
+        let op = r.op();
+        if !matches!(op, Some(Op::Update | Op::Start)) {
             return false;
         }
         let untouched = held_since.is_some_and(|since| r.ts().is_some_and(|ts| ts <= since));
-        if r.prio() != Some(Prio::High) && !untouched {
+        if !untouched && (op != Some(Op::Update) || r.prio() != Some(Prio::High)) {
             return false;
         }
         r.patch(patch);

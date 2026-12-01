@@ -1064,9 +1064,9 @@ describe("runPermissionHook — hold state machine", () => {
     expect(probe.order).toEqual(["settle", "clear"]);
   });
 
-  test("only an Antigravity WORKING settle claims a pre-hold prio:0 record; a Claude settle passes no heldSince", async () => {
+  test("an Antigravity, Devin or Codex WORKING settle claims a pre-hold record; a Claude or OpenCode settle passes no heldSince (NOM-96, NOM-246 H8)", async () => {
     const seen: Array<[string, number | undefined]> = [];
-    for (const agent of ["claude", "antigravity"] as const) {
+    for (const agent of ["claude", "antigravity", "devin", "codex", "opencode"] as const) {
       const answerBlob = await encryptBlob(KEY, { requestId: "req-fixed", decision: "allow", ts: 5 });
       const { fn } = scriptFetch(true, [{ status: "answered", answerBlob }]);
       const probe = settleProbe();
@@ -1075,10 +1075,9 @@ describe("runPermissionHook — hold state machine", () => {
         settleHoldRecordFn: async (_id: string, _patch: unknown, heldSince?: number) => { seen.push([agent, heldSince]); },
       }) as never, agent);
     }
-    expect(seen).toHaveLength(2);
-    expect(seen[0]).toEqual(["claude", undefined]);
-    expect(seen[1]![0]).toBe("antigravity");
-    expect(typeof seen[1]![1]).toBe("number");
+    expect(seen.map(([agent, heldSince]) => [agent, typeof heldSince])).toEqual([
+      ["claude", "undefined"], ["antigravity", "number"], ["devin", "number"], ["codex", "number"], ["opencode", "undefined"],
+    ]);
   });
 
   test("a SUPERSEDED hold re-stamps needsAttention with the fallback blob instead of freezing the record", async () => {

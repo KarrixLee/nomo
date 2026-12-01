@@ -889,7 +889,18 @@ describe("settleDecisionHoldRecordAt", () => {
       await writeFile(join(d, "s1.json"), JSON.stringify(working));
       await settleDecisionHoldRecordAt(d, "s1", patch, 1_500);
       expect(JSON.parse(await readFile(join(d, "s1.json"), "utf8"))).toMatchObject({ ts: 3_000, blob: "sealed-working" });
-      // …but never one a hook wrote AFTER the hold began, nor a done.
+      // …and a START-ONLY row (its prompt the only frame; NOM-246 H8) the same way…
+      const promptOnly = { ...working, op: "start" };
+      await writeFile(join(d, "s1.json"), JSON.stringify(promptOnly));
+      await settleDecisionHoldRecordAt(d, "s1", { ...patch, op: "update" }, 1_500);
+      expect(JSON.parse(await readFile(join(d, "s1.json"), "utf8"))).toMatchObject({ op: "update", ts: 3_000, blob: "sealed-working" });
+      // …but never a start without a working settle's heldSince, or one written AFTER the hold began.
+      for (const heldSince of [undefined, 999]) {
+        await writeFile(join(d, "s1.json"), JSON.stringify(promptOnly));
+        await settleDecisionHoldRecordAt(d, "s1", { ...patch, op: "update" }, heldSince);
+        expect(JSON.parse(await readFile(join(d, "s1.json"), "utf8"))).toEqual(promptOnly);
+      }
+      // …nor one a hook wrote AFTER the hold began, nor a done.
       for (const over of [{ ts: 2_000 }, { op: "done", lastEvent: "done" }]) {
         const moved = { ...working, ...over };
         await writeFile(join(d, "s1.json"), JSON.stringify(moved));
