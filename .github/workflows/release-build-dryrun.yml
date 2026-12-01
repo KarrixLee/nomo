@@ -1,0 +1,11 @@
+# TEMPORARY (NOM-231 proof, branch rust/release-hardening only): runs the release build jobs, which hold no
+# secrets, on a push to this branch. Deleted before the branch is merged.
+name: release-build-dryrun
+on:
+  push:
+    branches: [rust/release-hardening]
+permissions:
+  contents: read
+jobs:
+  build:
+    uses: ./.github/workflows/release-build.yml
