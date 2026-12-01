@@ -535,4 +535,61 @@ mod tests {
         assert_eq!(panic_location("main.rs", 1), "main.rs:1");
         assert!(!panic_location("/home/ci/work/nomo/engine/src/cli.rs", 3).contains("home"));
     }
+
+    /// HD-05: host wiring in the plugin manifests the permission entries ship with. Claude's
+    /// `PermissionRequest` group has NO matcher (match-all, NOM-170: a "Bash" matcher drops a Monitor
+    /// Allow) and a 86400 s timeout; Codex's has a 3600 s timeout; `cc-permission` / `codex-permission`
+    /// are wired under `PermissionRequest` and nowhere else (cc-status.test.ts › manifest tests).
+    #[test]
+    fn permission_request_manifest_wiring() {
+        for (manifest, entry, timeout) in [
+            ("hooks.json", "cc-permission", 86_400),
+            ("codex-hooks.json", "codex-permission", 3600),
+        ] {
+            let path = format!("{}/../plugin/hooks/{manifest}", env!("CARGO_MANIFEST_DIR"));
+            let doc: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let hooks = doc["hooks"].as_object().unwrap();
+            let groups = hooks["PermissionRequest"].as_array().unwrap();
+            assert_eq!(groups.len(), 1, "{manifest}");
+            let group = &groups[0];
+            assert!(group.get("matcher").is_none(), "{manifest}: match-all");
+            let commands = group["hooks"].as_array().unwrap();
+            assert_eq!(commands.len(), 1, "{manifest}");
+            assert_eq!(commands[0]["timeout"], timeout, "{manifest}");
+            // The shim fallback names the entry as its own argv word.
+            assert!(
+                commands[0]["command"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("\"$NOMOS\" {entry};")),
+                "{manifest}"
+            );
+            let deciders: Vec<&str> = hooks
+                .iter()
+                .filter(|(_, groups)| groups.to_string().contains(entry))
+                .map(|(event, _)| event.as_str())
+                .collect();
+            assert_eq!(deciders, ["PermissionRequest"], "{manifest}");
+        }
+    }
+
+    /// HD-45 / HD-62 (structural): the ONE place Claude and Codex holds are built (`hold_entry`, behind
+    /// `cc-permission` / `codex-permission`) passes no deadline, no `abandoned` probe (so no parent-death
+    /// exit) and no phone-Stop probe: such a hold ends only by an answer, a terminal record, a give-up
+    /// rule, a local answer or the process's death. The poll loop's behaviour with these unset is
+    /// `hold::run::tests::a_claude_or_codex_hold_polls_until_terminal`.
+    #[test]
+    fn claude_codex_holds_are_uncapped() {
+        let source = include_str!("cli.rs");
+        assert!(source.contains(
+            "Some(\"cc-permission\") => permission_entry(Agent::Claude, args),\n        Some(\"codex-permission\") => permission_entry(Agent::Codex, args),"
+        ));
+        let start = source.find("\nfn hold_entry(").unwrap();
+        let body = &source[start..start + source[start..].find("\n}\n").unwrap()];
+        assert_eq!(body.matches("run_hold(").count(), 1);
+        for field in ["deadline_at: None,", "abandoned: None,", "stop: None,"] {
+            assert!(body.contains(field), "hold_entry must pass `{field}`");
+        }
+    }
 }

@@ -446,4 +446,90 @@ mod tests {
             "the vectors' program"
         );
     }
+
+    /// HK-140: `unwrapNotify` (notify-wire.test.ts › unwrapNotify, all 9) plus the case the TS doc names
+    /// and no test pinned: a nomo-referencing `--previous-notify` that unwraps to NOTHING drops the pair.
+    #[test]
+    fn unwrap_notify_cases() {
+        const CHAIN: &str = "/p/1.7.8/scripts/notify-chain.sh";
+        const MJS: &str = "/p/1.7.8/dist/codex-notify.mjs";
+        const SKY: &str = "/Apps/Sky.app/SkyComputerUseClient";
+        let host = v(&[SKY, "turn-ended"]);
+        let with_prev = |embedded: &str| v(&[SKY, "turn-ended", "--previous-notify", embedded]);
+        let json = |items: &[&str]| to_js_json(&v(items)).unwrap();
+
+        assert_eq!(unwrap_notify(&host), Some(host.clone()), "non-nomo passes");
+        assert_eq!(
+            unwrap_notify(&v(&[CHAIN, MJS])),
+            None,
+            "nomo-only wraps nothing"
+        );
+        assert_eq!(
+            unwrap_notify(&v(&[CHAIN, MJS, "--", SKY, "turn-ended"])),
+            Some(host.clone())
+        );
+        assert_eq!(
+            unwrap_notify(&v(&[CHAIN, MJS, "--", CHAIN, MJS, "--", SKY, "turn-ended"])),
+            Some(host.clone()),
+            "double wrap collapses"
+        );
+        assert_eq!(
+            unwrap_notify(&with_prev(&json(&[CHAIN, MJS, "--", SKY, "turn-ended"]))),
+            Some(host.clone()),
+            "reduces to the host command: dropped"
+        );
+        assert_eq!(
+            unwrap_notify(&with_prev(&json(&[CHAIN, MJS, "--", "/bin/other", "arg"]))),
+            Some(with_prev(&json(&["/bin/other", "arg"]))),
+            "a different command is re-embedded, unwrapped"
+        );
+        let foreign = json(&["/usr/bin/say", "done"]);
+        assert_eq!(
+            unwrap_notify(&with_prev(&foreign)),
+            Some(with_prev(&foreign)),
+            "a non-nomo embed is left alone"
+        );
+        assert_eq!(
+            unwrap_notify(&with_prev("[notify-chain.sh oops")),
+            Some(host.clone()),
+            "unparseable: dropped"
+        );
+        // Reduces to nothing: a nomo-only chain, or one whose `--` wraps nothing.
+        for nothing in [json(&[CHAIN, MJS]), json(&[CHAIN, MJS, "--"])] {
+            assert_eq!(
+                unwrap_notify(&with_prev(&nothing)),
+                Some(host.clone()),
+                "{nothing}"
+            );
+        }
+        let innermost = json(&[
+            "/u/.codex/.tmp/marketplaces/nomo/plugin/scripts/notify-chain.sh",
+            "/u/.codex/.tmp/marketplaces/nomo/plugin/dist/codex-notify.mjs",
+            "--",
+            SKY,
+            "turn-ended",
+        ]);
+        let middle = json(&[
+            CHAIN,
+            MJS,
+            "--",
+            SKY,
+            "turn-ended",
+            "--previous-notify",
+            &innermost,
+        ]);
+        assert_eq!(
+            unwrap_notify(&v(&[
+                CHAIN,
+                MJS,
+                "--",
+                SKY,
+                "turn-ended",
+                "--previous-notify",
+                &middle
+            ])),
+            Some(host),
+            "the observed triple nest"
+        );
+    }
 }
