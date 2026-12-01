@@ -83,10 +83,10 @@ spec("BS-NEW-132", "status names a doubled Cursor or Devin install (either line 
   sb.write(DEVIN, JSON.stringify(devinRaw(root)));
   const cursor = await status("cursor");
   expect(cursor).toContain(`${CURSOR_TWICE} — every Cursor event is sent twice.`);
-  expect(cursor).toContain("→ run `bunx nomo-ai --cursor` again (it keeps one), then restart Cursor");
+  expect(cursor).toContain("→ run `bunx nomo-ai --ref main --cursor` (it keeps one), then restart Cursor — docs.nomo.gg/sessions/troubleshooting#hooks-installed-twice");
   const devin = await status("devin");
   expect(devin).toContain(`${DEVIN_TWICE} — every event is sent twice and each approval shows two cards on your phone.`);
-  expect(devin).toContain("→ run `bunx nomo-ai --devin` again (it keeps one), then restart devin");
+  expect(devin).toContain("→ run `bunx nomo-ai --ref main --devin` (it keeps one), then restart devin — docs.nomo.gg/sessions/troubleshooting#hooks-installed-twice");
   // …and never hidden from another agent's reader (problems print in the collapsed view too).
   const other = await status("claude");
   expect(other).toContain(CURSOR_TWICE);
@@ -107,14 +107,18 @@ spec("BS-NEW-132", "status names a doubled Cursor or Devin install (either line 
   for (const who of ["cursor", "devin"]) expect(await status(who)).not.toContain("installed twice");
 });
 
-spec("BS-NEW-133", "re-running today's Cursor and Devin installers over the raw downgrade (or today's line twice) keeps exactly one Nomo line per event, then status is clean", async (sb) => {
+spec("BS-NEW-133", "re-running today's Cursor and Devin installers over the raw downgrade, two direct lines or two run.sh lines keeps exactly one Nomo line per event, then status is clean", async (sb) => {
   const { root, install } = checkout(sb);
   const l = lines(root);
-  // The raw downgrade, plus one event holding today's own line twice (a hand edit).
+  // Every shape that leaves two lines: the raw downgrade (2.5.4's run.sh line beside 2.5.5's direct line)
+  // on most events, two direct lines on one, two run.sh lines on another.
   const cursorDoc = cursorRaw(root);
   cursorDoc.hooks.sessionEnd = [{ command: l.cursorNew, timeout: 10 }, { command: l.cursorNew, timeout: 10 }];
+  cursorDoc.hooks.stop = [{ command: l.cursorOld, timeout: 10 }, { command: l.cursorOld, timeout: 10 }];
   const devinDoc = devinRaw(root);
   devinDoc.hooks.SessionEnd = [devinDoc.hooks.SessionEnd[0]!, devinDoc.hooks.SessionEnd[0]!];
+  devinDoc.hooks.Stop = [devinDoc.hooks.Stop[1]!, devinDoc.hooks.Stop[1]!];
+  devinDoc.hooks.PermissionRequest = [devinDoc.hooks.PermissionRequest[1]!, devinDoc.hooks.PermissionRequest[1]!];
   sb.write(CURSOR, JSON.stringify(cursorDoc, null, 2));
   sb.write(DEVIN, JSON.stringify(devinDoc, null, 2), { mode: 0o600 });
   expect((await sb.run("status-cmd", { args: ["cursor"] })).stdout).toContain("installed twice in Cursor");

@@ -129,7 +129,7 @@ describe("devin-install.mjs", () => {
     }
   });
 
-  test("a doubled install (2.5.4's entry re-added beside today's, or today's twice) keeps exactly one per event (NOM-247)", async () => {
+  test("a doubled install (2.5.4's entry beside today's, today's twice, 2.5.4's twice) keeps exactly one per event (NOM-247)", async () => {
     const m = await mod();
     const today = m.devinHooks("/r") as Record<string, { hooks: unknown[] }[]>;
     const old = (bundle: string) => ({ hooks: [{ type: "command", command: `'/r/scripts/run.sh' '/r/dist/${bundle}'`, timeout: 10 }] });
@@ -137,10 +137,12 @@ describe("devin-install.mjs", () => {
     const doubled = { hooks: {
       Stop: [today.Stop![0], mine, old("devin-status.mjs")],
       PermissionRequest: [today.PermissionRequest![0], today.PermissionRequest![0]],
+      PostToolUse: [old("devin-status.mjs"), mine, old("devin-status.mjs")],
     } };
     const merged = m.mergeHooks(doubled, "/r").hooks as Record<string, unknown[]>;
     expect(merged.Stop).toEqual([today.Stop![0], mine]);
     expect(merged.PermissionRequest).toEqual(today.PermissionRequest);
+    expect(merged.PostToolUse).toEqual([today.PostToolUse![0], mine]); // the first 2.5.4 entry becomes today's
   });
 
   test("devinPluginHooks: the question entry is the approval command with the long timeout, shell kept as its parent", async () => {

@@ -1229,7 +1229,9 @@ fn status_lines<E: EnvLookup>(
 }
 
 /// NOM-247: more than one Nomo line on one of the agent's events (2.5.4's installer re-run after 2.5.5's,
-/// or a hand edit), so every hook there runs twice. The installer keeps exactly one, so it is the fix.
+/// or a hand edit), so every hook there runs twice. 2.5.5's installer keeps exactly one, so it is the fix;
+/// `--ref main` because after a roll-back `~/.nomo` may still be the 2.5.4 checkout, whose installer adds
+/// the second line instead of removing it.
 fn duplicate_hooks_problem(installer: Installer, config_text: &str) -> Option<Problem> {
     if !installer_lines::duplicated(installer, config_text) {
         return None;
@@ -1237,11 +1239,11 @@ fn duplicate_hooks_problem(installer: Installer, config_text: &str) -> Option<Pr
     let (what, fix) = match installer {
         Installer::Cursor => (
             "Nomo's hooks are installed twice in Cursor — every Cursor event is sent twice.",
-            "run `bunx nomo-ai --cursor` again (it keeps one), then restart Cursor",
+            "run `bunx nomo-ai --ref main --cursor` (it keeps one), then restart Cursor — docs.nomo.gg/sessions/troubleshooting#hooks-installed-twice",
         ),
         Installer::Devin => (
             "Nomo's hooks are installed twice in Devin — every event is sent twice and each approval shows two cards on your phone.",
-            "run `bunx nomo-ai --devin` again (it keeps one), then restart devin",
+            "run `bunx nomo-ai --ref main --devin` (it keeps one), then restart devin — docs.nomo.gg/sessions/troubleshooting#hooks-installed-twice",
         ),
     };
     Some(Problem {
