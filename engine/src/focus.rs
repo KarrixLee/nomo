@@ -156,7 +156,8 @@ impl FocusContext {
     }
 }
 
-/// The two programs focus runs, by name from `PATH` (the behaviour suite puts fakes there).
+/// The two programs focus runs, by name from an absolute `PATH` entry (the behaviour suite puts fakes there,
+/// which is why `osascript` is not pinned to `/usr/bin`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Program {
     Osascript,
@@ -269,13 +270,21 @@ impl FocusHost for SystemHost {
             .collect()
     }
     fn run(&self, program: Program, args: &[&str]) -> Result<String, RunError> {
-        run_child(program.name(), args, program.timeout())
+        // Resolved on an absolute PATH entry (plan D86); a missing program is a spawn failure, as before.
+        let path =
+            crate::base::program::find_program(program.name(), &crate::base::paths::process_env)
+                .map_err(|_| RunError::Spawn)?;
+        run_child(&path, args, program.timeout())
     }
 }
 
-/// Spawn `program` (a name looked up on `PATH`), no shell, stdin and stderr closed; read at most
+/// Spawn `program` (an absolute path), no shell, stdin and stderr closed; read at most
 /// [`CHILD_OUTPUT_LIMIT`] bytes of stdout; give up after `timeout` with SIGTERM (`execFile`'s `timeout`).
-fn run_child(program: &str, args: &[&str], timeout: Duration) -> Result<String, RunError> {
+fn run_child(
+    program: &std::path::Path,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<String, RunError> {
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
@@ -1286,7 +1295,11 @@ mod tests {
     fn the_production_runner() {
         // A real child, never osascript/herdr: `/bin/sh` stands in for the runner's own rules.
         let sh = |script: &str, ms: u64| {
-            run_child("/bin/sh", &["-c", script], Duration::from_millis(ms))
+            run_child(
+                std::path::Path::new("/bin/sh"),
+                &["-c", script],
+                Duration::from_millis(ms),
+            )
         };
         assert_eq!(sh("echo ok", 4000).unwrap(), "ok\n");
         assert!(matches!(sh("echo ok; exit 3", 4000), Err(RunError::Failed)));
@@ -1299,7 +1312,7 @@ mod tests {
         ));
         assert!(matches!(
             run_child(
-                "/nonexistent/nomo-focus-test",
+                std::path::Path::new("/nonexistent/nomo-focus-test"),
                 &[],
                 Duration::from_millis(100)
             ),

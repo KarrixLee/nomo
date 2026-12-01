@@ -47,6 +47,21 @@ impl StatePaths {
         }
     }
 
+    /// The same root made absolute against the current directory (a relative `NOMO_CC_DIR`), for a process
+    /// about to leave that directory. An absolute root, or an unreadable cwd, is kept as is.
+    #[must_use]
+    pub fn anchored(self) -> Self {
+        if self.root.is_absolute() {
+            return self;
+        }
+        match std::env::current_dir() {
+            Ok(cwd) => Self {
+                root: cwd.join(self.root),
+            },
+            Err(_) => self,
+        }
+    }
+
     /// A state root given directly (tests, and code that already holds a root).
     pub fn at(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }
@@ -341,6 +356,19 @@ mod tests {
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect();
         move |name: &str| map.get(name).cloned()
+    }
+
+    #[test]
+    fn anchored_makes_only_a_relative_root_absolute() {
+        let cwd = std::env::current_dir().unwrap();
+        assert_eq!(
+            StatePaths::at("rel/cc").anchored().root(),
+            cwd.join("rel/cc")
+        );
+        assert_eq!(
+            StatePaths::at("/abs/cc").anchored().root(),
+            Path::new("/abs/cc")
+        );
     }
 
     #[test]

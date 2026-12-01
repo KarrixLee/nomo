@@ -853,7 +853,10 @@ pub async fn open_codex_proxy() -> Result<Link, TransportError> {
         };
     let (child_stdin, our_stdin) = socket_pair()?;
     let (child_stdout, our_stdout) = socket_pair()?;
-    let mut child = tokio::process::Command::new("codex")
+    // Resolved on an absolute PATH entry (plan D86); a missing binary reads as `spawn codex ENOENT`.
+    let codex = crate::base::program::find_program("codex", &crate::base::paths::process_env)
+        .map_err(|e| TransportError::Spawn(format!("spawn codex {}", errno_code(&e))))?;
+    let mut child = tokio::process::Command::new(codex)
         .args(["app-server", "proxy"])
         .stdin(Stdio::from(std::os::fd::OwnedFd::from(child_stdin)))
         .stdout(Stdio::from(std::os::fd::OwnedFd::from(child_stdout)))

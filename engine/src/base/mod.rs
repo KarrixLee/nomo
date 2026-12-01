@@ -1,4 +1,5 @@
-//! Shared plumbing: paths, files, config, JSON and JS-string rules, tracing, versions, tier markers, processes.
+//! Shared plumbing: paths, files, config, JSON and JS-string rules, tracing, versions, tier markers, processes,
+//! and the programs the engine runs.
 
 pub mod bounded;
 pub mod clock;
@@ -9,6 +10,7 @@ pub mod jsstr;
 pub mod parsed_files;
 pub mod paths;
 pub mod procs;
+pub mod program;
 pub mod seams;
 pub mod tier;
 pub mod trace;
