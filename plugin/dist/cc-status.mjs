@@ -216,7 +216,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 installTestClock();
-var PLUGIN_VERSION = "2.5.4";
+var PLUGIN_VERSION = "2.5.5";
 var DBG_BLOB_TEXT_MAX_CHARS = 200;
 function debugToken(value) {
   if (value === "-")

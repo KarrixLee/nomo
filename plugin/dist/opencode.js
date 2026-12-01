@@ -533,7 +533,7 @@ async function connect(hello) {
     return null;
   }
 }
-var PLUGIN_VERSION = "2.5.4";
+var PLUGIN_VERSION = "2.5.5";
 
 // src/opencode/remote.ts
 var ocMessageId = (mid) => `msg_nomo_${mid}`;

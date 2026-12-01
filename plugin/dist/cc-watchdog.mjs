@@ -215,7 +215,7 @@ function testUid(env = process.env) {
 
 // src/core/shared.ts
 installTestClock();
-var PLUGIN_VERSION = "2.5.4";
+var PLUGIN_VERSION = "2.5.5";
 var DBG_BLOB_TEXT_MAX_CHARS = 200;
 function debugToken(value) {
   if (value === "-")
