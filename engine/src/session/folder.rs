@@ -321,4 +321,34 @@ mod tests {
         );
         assert_eq!(session_branch(None, None), None);
     }
+
+    /// `spec/vectors/ledger-shared-folder.json`: `sessionBranch({cwd, gitDir})` over a layout built under a
+    /// fresh temp root (input paths relative to it).
+    #[test]
+    fn ledger_shared_folder_vectors() {
+        for r in rows("ledger-shared-folder.json") {
+            let name = str_at(&r, "/name");
+            let input = &r["input"];
+            let dir = TestDir::new("ledger-folder");
+            for e in input["layout"].as_array().unwrap() {
+                let p = dir.path().join(e["path"].as_str().unwrap());
+                if e["kind"] == "dir" {
+                    std::fs::create_dir_all(&p).unwrap();
+                } else {
+                    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                    std::fs::write(&p, e["content"].as_str().unwrap()).unwrap();
+                }
+            }
+            let at = |key: &str| {
+                input[key]
+                    .as_str()
+                    .map(|rel| dir.path().join(rel).to_string_lossy().into_owned())
+            };
+            assert_eq!(
+                session_branch(at("cwd").as_deref(), at("gitDir").as_deref()).as_deref(),
+                r["expected"]["branch"].as_str(),
+                "{name}"
+            );
+        }
+    }
 }

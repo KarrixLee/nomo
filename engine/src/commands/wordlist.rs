@@ -277,4 +277,23 @@ mod tests {
             "2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda"
         );
     }
+
+    /// `spec/vectors/ledger-misc-pair-code.json`: the list's count, ends, the word at index 564 and the
+    /// sha256 of one word per line.
+    #[test]
+    fn ledger_misc_pair_code_vectors() {
+        use crate::crypto::vectors::{rows, str_at};
+        for r in rows("ledger-misc-pair-code.json") {
+            let mut file = BIP39_WORDLIST.join("\n");
+            file.push('\n');
+            let got = serde_json::json!({
+                "count": BIP39_WORDLIST.len(),
+                "first": BIP39_WORDLIST[0],
+                "last": BIP39_WORDLIST[2047],
+                "index564": BIP39_WORDLIST[564],
+                "sha256": crate::crypto::hex(&crate::crypto::kdf::sha256(file.as_bytes())),
+            });
+            assert_eq!(got, r["expected"], "{}", str_at(&r, "/name"));
+        }
+    }
 }

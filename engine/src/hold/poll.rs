@@ -301,4 +301,29 @@ mod tests {
             (Duration::from_millis(3000), 500)
         );
     }
+
+    /// `spec/vectors/ledger-poll-budget.json`: ops on one fresh `createPollBudget`, and what each `next`
+    /// returned. A non-finite observation (`"NaN"`, `"Infinity"`) cannot be built in Rust (`observe` takes
+    /// the measured milliseconds as an integer, so the type rules it out); those ops are skipped, and the
+    /// rows still check that the `next` values after them are TypeScript's.
+    #[test]
+    fn ledger_poll_budget_vectors() {
+        use crate::crypto::vectors::{rows, str_at};
+        for r in rows("ledger-poll-budget.json") {
+            let name = str_at(&r, "/name");
+            let mut b = PollBudget::default();
+            let mut got = Vec::new();
+            for op in r["input"]["ops"].as_array().unwrap() {
+                if let Some(seq) = op.get("next") {
+                    let seq = u32::try_from(seq.as_u64().unwrap()).unwrap();
+                    got.push(u64::try_from(b.next(seq).as_millis()).unwrap());
+                } else if let Some(ms) = op["observe"].as_i64() {
+                    b.observe(ms);
+                } else {
+                    assert!(op["observe"].is_string(), "{name}: {op}");
+                }
+            }
+            assert_eq!(serde_json::json!(got), r["expected"], "{name}");
+        }
+    }
 }

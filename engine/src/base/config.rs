@@ -642,4 +642,20 @@ mod tests {
         assert!(load_pending_config(&paths).is_none());
         assert!(format!("{c:?}").contains("<redacted>") && !format!("{c:?}").contains("\"s\""));
     }
+
+    /// `spec/vectors/ledger-shared-config.json`: `parsePendingConfig` on raws that are never pending.
+    #[test]
+    fn ledger_shared_config_vectors() {
+        for r in rows("ledger-shared-config.json") {
+            assert!(
+                r["expected"]["pending"].is_null(),
+                "every row here is not pending"
+            );
+            assert!(
+                parse_pending_config(str_at(&r, "/input/raw")).is_none(),
+                "{}",
+                str_at(&r, "/name")
+            );
+        }
+    }
 }
