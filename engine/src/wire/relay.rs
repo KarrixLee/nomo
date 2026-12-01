@@ -401,20 +401,32 @@ impl RelayClient {
 }
 
 /// One request from synchronous code (a hook that must upload directly): a current-thread runtime is
-/// built for it and dropped after (plan 3.3: the normal hook path starts no runtime at all).
+/// built for it and shut down after without waiting for a name lookup still in flight, so the request's
+/// timeout bounds the whole call (plan 3.3: the normal hook path starts no runtime at all).
 ///
 /// # Errors
 ///
 /// As [`RelayClient::send`], or [`RelayError::Setup`] when no runtime can be built.
 pub fn send_blocking(request: &Request) -> Result<Response, RelayError> {
+    send_blocking_with(RelayClient::new, request)
+}
+
+/// [`send_blocking`] with the client built by `client` (tests hand it one with a stand-in resolver).
+fn send_blocking_with(
+    client: impl FnOnce() -> Result<RelayClient, RelayError>,
+    request: &Request,
+) -> Result<Response, RelayError> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|_| RelayError::Setup)?;
-    runtime.block_on(async {
-        let client = RelayClient::new()?;
-        client.send(request).await
-    })
+    let result = runtime.block_on(async { client()?.send(request).await });
+    // Never wait for the blocking pool on the way out. The system resolver runs `getaddrinfo` there, and
+    // against a black-holed name server it outlives the request's timeout by tens of seconds; dropping the
+    // runtime would wait for it while the agent's tool call waits for the hook (NOM-252). The thread is
+    // left to finish on its own; the process does not wait for it.
+    runtime.shutdown_background();
+    result
 }
 
 #[cfg(test)]
@@ -617,6 +629,58 @@ mod tests {
         for s in [400, 401, 403, 302] {
             assert_eq!(classify(&r(s)), Outcome::Rejected, "{s}");
         }
+    }
+
+    /// A name server that never answers, as the system resolver meets it: reqwest's own resolver runs
+    /// `getaddrinfo` on tokio's blocking pool, so this one parks a blocking-pool thread the same way, for
+    /// longer than any hook budget.
+    struct BlackHoledDns;
+
+    const BLACK_HOLE: Duration = Duration::from_secs(10);
+
+    impl reqwest::dns::Resolve for BlackHoledDns {
+        fn resolve(&self, _: reqwest::dns::Name) -> reqwest::dns::Resolving {
+            Box::pin(async {
+                let _ = tokio::task::spawn_blocking(|| std::thread::sleep(BLACK_HOLE)).await;
+                Err("black-holed".into())
+            })
+        }
+    }
+
+    /// NOM-252: a hook's direct upload ends at its budget even while the name lookup is still stuck, as the
+    /// TypeScript hook did (it ended with `process.exit` and never waited for the lookup).
+    #[test]
+    fn a_black_holed_name_lookup_never_holds_a_hook_past_its_budget() {
+        let (pid, secret) = auth_parts();
+        let mut request = event_request(
+            "http://relay.invalid",
+            Auth {
+                pairing_id: &pid,
+                pc_secret: &secret,
+            },
+            &v("2.5.4"),
+            Approvals::On,
+            Role::Hook,
+            "{}".into(),
+        );
+        request.timeout = Duration::from_millis(200);
+        let started = std::time::Instant::now();
+        let result = send_blocking_with(
+            || {
+                let client = reqwest::Client::builder()
+                    .dns_resolver(std::sync::Arc::new(BlackHoledDns))
+                    .build()
+                    .map_err(|_| RelayError::Setup)?;
+                Ok(RelayClient { client })
+            },
+            &request,
+        );
+        let took = started.elapsed();
+        assert!(matches!(result, Err(RelayError::Timeout)), "{result:?}");
+        assert!(
+            took < Duration::from_secs(2),
+            "the hook waited {took:?} for a lookup it had already given up on"
+        );
     }
 
     #[test]
