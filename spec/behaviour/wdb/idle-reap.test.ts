@@ -32,6 +32,9 @@ spec("BS-WDB-02", "a session still awaiting its first prompt is closed on the 20
   const ts = Date.now() - 17_000;
   sb.record("s1", { lastEvent: "sessionStart", op: "start", awaitingPrompt: true, ts });
   for (const id of ["s1", "s2"]) sb.relay.sessions.set(id, { lastTs: 1, ended: false }); // rows the relay holds (D78)
+  // The done is answered 100 ms late, so the stop below always lands while its POST is in flight: the
+  // helper must still write the record (the signal lets the work in flight finish, D92).
+  sb.relay.on("POST /v1/cc/event", (req) => (req.json?.sessionId === "s1" ? { delayMs: 100, json: { ok: true, pushed: true, ended: false } } : undefined));
   await sb.helper.start({ env: { ...quiet, NOMO_POLL_MS: String(POLL) } });
   const done = await sb.waitFor(() => sb.relay.find("POST /v1/cc/event").find((r) => r.json.sessionId === "s1"), { what: "the done for s1", timeoutMs: 10_000 });
 
