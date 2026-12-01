@@ -107,9 +107,11 @@ spec("BS-AG-193", "a phone Stop denies before any network, and ends a held card 
   expect(sb.relay.find("POST /v1/cc/decision/resolve")).toHaveLength(1);
 });
 
-spec("BS-AG-197", "a phone-allowed command leaves one 90 s pass for its identical sandbox retry, and nothing else", async (sb) => {
+spec("BS-AG-197", "a phone-allowed command leaves one 90 s pass for its identical retry, never for the same command with the sandbox switched off, and nothing else", async (sb) => {
   established(sb);
-  const RETRY = payload({ CommandLine: "rm -rf build", BypassSandbox: true, toolSummary: "Retry" });
+  const RETRY = payload({ CommandLine: "rm -rf build", toolSummary: "Retry" });
+  // Security review F4 (NOM-231): the unsandboxed retry is an escalation the user never saw on the card.
+  const UNSANDBOXED = payload({ CommandLine: "rm -rf build", BypassSandbox: true, toolSummary: "Retry" });
   const tickets = () => sb.ls("sessions").filter((n) => n.startsWith("agy-retry-"));
 
   const t0 = Date.now();
@@ -122,12 +124,23 @@ spec("BS-AG-197", "a phone-allowed command leaves one 90 s pass for its identica
   expect(file.text).toMatch(/^\d+$/);
   expect(Number(file.text)).toBeGreaterThanOrEqual(t0);
 
+  // The sandbox switched off is a new card, and leaves the sandboxed ticket in place.
+  expect((await unheld(sb, UNSANDBOXED)).card).toBe(true);
+  expect(tickets()).toEqual([ticket]);
+
   const n = sb.relay.requests.length;
   const pass = await sb.run("antigravity-approve", { stdin: RETRY, env: fast });
   expect([pass.exitCode, pass.stdout]).toEqual([0, AUTO]);
   expect(sb.relay.requests.length).toBe(n);
   expect(tickets()).toEqual([]); // used once, and a pass mints no new ticket
   expect((await unheld(sb, RETRY)).card).toBe(true);
+
+  // An unsandboxed call the phone allowed covers its own identical retry.
+  expect(await answered(sb, UNSANDBOXED, { decision: "allow" })).toBe(AUTO);
+  const m = sb.relay.requests.length;
+  const unsandboxedPass = await sb.run("antigravity-approve", { stdin: payload({ CommandLine: "rm -rf build", BypassSandbox: true, toolSummary: "Again" }), env: fast });
+  expect([unsandboxedPass.exitCode, unsandboxedPass.stdout]).toEqual([0, AUTO]);
+  expect(sb.relay.requests.length).toBe(m);
 
   // A deny leaves no pass.
   expect(await answered(sb, RUN, { decision: "deny" })).toBe('{"decision":"deny","reason":"Denied from phone"}\n');
@@ -139,6 +152,7 @@ spec("BS-AG-197", "a phone-allowed command leaves one 90 s pass for its identica
   const variants: [string, object][] = [
     ["Cwd", payload({ CommandLine: "rm -rf build", Cwd: "/" })],
     ["Env", payload({ CommandLine: "rm -rf build", Env: { A: "1" } })],
+    ["BypassSandbox", UNSANDBOXED],
     ["workspace", payload({ CommandLine: "rm -rf build" }, { workspacePaths: ["/w/other"] })],
     ["conversation", payload({ CommandLine: "rm -rf build" }, { conversationId: "c0ffee00-0000-4000-8000-000000000002" })],
   ];

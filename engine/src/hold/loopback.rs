@@ -76,6 +76,11 @@ struct OpenedReply<'a> {
     req_nonce: LenientStr<'a>,
     #[serde(borrow, default)]
     payload: Option<&'a RawValue>,
+    /// Request-only keys: a request reflected back as a reply is never one (plan D84).
+    #[serde(borrow, default)]
+    nonce: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    op: Option<&'a RawValue>,
 }
 
 #[derive(Deserialize)]
@@ -125,7 +130,7 @@ pub fn read_answer_poll_reply(
     let Some(opened) = from_object_text::<OpenedReply<'_>>(&plain, &mut scratch) else {
         return ReplyVerdict::Bad;
     };
-    if opened.req_nonce.get() != Some(nonce) {
+    if opened.nonce.is_some() || opened.op.is_some() || opened.req_nonce.get() != Some(nonce) {
         return ReplyVerdict::Bad;
     }
     let mut scratch = None;
@@ -314,7 +319,7 @@ impl LoopbackPoller {
                 Arc::clone(&self.attempts),
                 self.state_path.clone(),
                 self.discover_interval,
-                Tracer::new(TraceFile::appender(self.trace_path.clone()), clock)
+                Tracer::new(TraceFile::new(self.trace_path.clone()), clock)
                     .tagged(self.trace_agent),
             )));
         }
@@ -407,6 +412,25 @@ mod tests {
         }
         let long = format!(r#"{{"port":80,"lid":"{}"}}"#, "l".repeat(129));
         assert_eq!(parse_lan_state(&long), None);
+    }
+
+    #[test]
+    fn a_request_reflected_back_is_never_a_reply() {
+        let k = key();
+        let seal =
+            |json: &str| format!(r#"{{"p":"{}"}}"#, blob::seal(&k, json.as_bytes()).unwrap());
+        // Even shaped to echo our nonce and carry an answer, a request-only key marks it as a request.
+        for json in [
+            r#"{"v":1,"op":"answer","nonce":"x","reqNonce":"n1","ts":1,"payload":{"status":"answered","answerBlob":"B"}}"#,
+            r#"{"v":1,"nonce":"x","reqNonce":"n1","ts":1,"payload":{"status":"answered","answerBlob":"B"}}"#,
+            r#"{"v":1,"op":"answer","reqNonce":"n1","ts":1,"payload":{"status":"answered","answerBlob":"B"}}"#,
+        ] {
+            assert_eq!(
+                read_answer_poll_reply(&k, 200, seal(json).as_bytes(), "n1"),
+                ReplyVerdict::Bad,
+                "{json}"
+            );
+        }
     }
 
     #[test]

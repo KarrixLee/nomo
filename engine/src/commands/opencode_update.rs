@@ -56,13 +56,16 @@ pub struct GitRun {
 pub type Git<'a> = dyn Fn(&str, &[&str]) -> GitRun + 'a;
 
 fn real_git(dir: &str, args: &[&str]) -> GitRun {
-    match Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-    {
+    // Resolved on an absolute PATH entry (plan D86): the command runs in the user's project folder.
+    let git = crate::base::program::find_program("git", &crate::base::paths::process_env);
+    match git.and_then(|git| {
+        Command::new(git)
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+    }) {
         Ok(out) => GitRun {
             status: out.status.code().unwrap_or(1),
             stdout: js_trim(&String::from_utf8_lossy(&out.stdout)).to_owned(),

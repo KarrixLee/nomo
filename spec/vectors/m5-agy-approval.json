@@ -1483,7 +1483,7 @@
           }
         }
       },
-      "expected": "{\"args\":{\"CommandLine\":\"ls\",\"Cwd\":\"/w\",\"Env\":{\"a\":[1,{\"c\":\"x\",\"d\":null}],\"b\":1}},\"workspace\":\"/w\"}"
+      "expected": "{\"args\":{\"BypassSandbox\":true,\"CommandLine\":\"ls\",\"Cwd\":\"/w\",\"Env\":{\"a\":[1,{\"c\":\"x\",\"d\":null}],\"b\":1}},\"workspace\":\"/w\"}"
     },
     {
       "name": "retry no workspace",

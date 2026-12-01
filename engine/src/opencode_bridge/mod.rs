@@ -112,7 +112,7 @@ enum Done {
 struct Bridge {
     paths: StatePaths,
     seams: Seams,
-    /// `permission-trace.log`, rotated once per process like `ocTrace`.
+    /// `permission-trace.log` (emptied past 256 KiB, as `ocTrace` does once per process).
     trace: TraceFile,
     session: Option<Session>,
     owned: IndexSet<SessionId>,

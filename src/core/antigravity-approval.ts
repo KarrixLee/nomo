@@ -243,19 +243,23 @@ export function antigravityDecision(line: string | undefined): string {
   return ANTIGRAVITY_FALLBACK;
 }
 
-/** EXACT-RETRY PASS-THROUGH (desktop app). The app sandboxes run_command; a command the phone just
- *  ALLOWED can fail there (`operation not permitted`), and the agent retries the identical CommandLine
- *  with `BypassSandbox: true` — a second card for what the user already approved. So a phone Allow on a
- *  shell card leaves a one-use ticket for (conversation, exact command string): the next identical
- *  run_command in that conversation within this window is auto_approved without a card. Never after a
- *  Deny, never for another command or conversation, consumed on first use. The key is EVERY tool
- *  argument plus the workspace (antigravityRetryKey) except the ones that cannot change what runs or
- *  where — so a retry in another Cwd, with other env, or any new/unknown arg gets a fresh card.
+/** EXACT-RETRY PASS-THROUGH (desktop app). A phone Allow on a shell card leaves a one-use ticket for
+ *  (conversation, exact call): the next IDENTICAL run_command in that conversation within this window is
+ *  auto_approved without a card. Never after a Deny, never for another command or conversation, consumed
+ *  on first use. The key is EVERY tool argument plus the workspace (antigravityRetryKey) except the ones
+ *  that cannot change what runs or where — so a retry in another Cwd, with other env, or any new/unknown
+ *  arg gets a fresh card.
+ *
+ *  THE SANDBOX SWITCH IS PART OF THE KEY (security review F4, NOM-231). The app sandboxes run_command, and
+ *  a command the phone allowed can fail there and come back with `BypassSandbox: true`. That retry used to
+ *  ride the ticket, so for 90 s a prompt-injected model could re-send an approved command UNSANDBOXED with
+ *  no card: an escalation the user never saw. An approval now covers only the escalation it was given; the
+ *  unsandboxed retry gets its own card.
  *  Files are 0600 under SESSIONS_DIR; expired ones are swept on each write. */
 export const ANTIGRAVITY_RETRY_PASS_MS = 90_000;
-/** The only args a retry may change and still ride the pass: the sandbox switch the pass exists for,
- *  the model's prose summary, and the async-wait timing. Everything else is part of the key. */
-const RETRY_IGNORED_ARGS = new Set(["BypassSandbox", "toolSummary", "WaitMsBeforeAsync"]);
+/** The only args a retry may change and still ride the pass: the model's prose summary and the async-wait
+ *  timing. Everything else, the sandbox switch included, is part of the key. */
+const RETRY_IGNORED_ARGS = new Set(["toolSummary", "WaitMsBeforeAsync"]);
 /** Key-sorted JSON, so the same args in another order are the same key. */
 const canonical = (v: unknown): string => Array.isArray(v) ? `[${v.map(canonical).join(",")}]`
   : v !== null && typeof v === "object"

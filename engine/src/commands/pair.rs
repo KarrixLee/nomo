@@ -14,7 +14,7 @@
 //! 10-minute poll would hide the page-opened line. NO QR art and no `nomo://pair` URL ever reach stdout
 //! (stdout lands in greppable agent transcripts); the code does only on an explicit `--show-code`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -403,10 +403,15 @@ pub fn build_pair_url(
 /// `openInBrowser`: `open` (macOS) / `xdg-open` (Linux), detached and never waited on. `false` on any
 /// other platform or a spawn failure: the caller prints the saved path instead.
 fn open_in_browser(path: &Path) -> bool {
+    // Never a PATH lookup from the user's project folder (plan D86): macOS's `open` is fixed, `xdg-open`
+    // is resolved on an absolute PATH entry.
     let program = if cfg!(target_os = "macos") {
-        "open"
+        PathBuf::from("/usr/bin/open")
     } else if cfg!(target_os = "linux") {
-        "xdg-open"
+        match crate::base::program::find_program("xdg-open", &crate::base::paths::process_env) {
+            Ok(program) => program,
+            Err(_) => return false,
+        }
     } else {
         return false;
     };

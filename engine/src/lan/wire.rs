@@ -128,6 +128,10 @@ struct EnvelopeFields<'a> {
     nonce: LenientStr<'a>,
     #[serde(borrow, default)]
     payload: Option<&'a RawValue>,
+    /// Only a RESPONSE carries it. Requests and responses are sealed under the same `K_lan` with no AAD
+    /// (frozen wire), so a response reflected back at the listener must never read as a request (plan D84).
+    #[serde(rename = "reqNonce", borrow, default)]
+    req_nonce: Option<&'a RawValue>,
 }
 
 /// Why an opened plaintext is not an envelope; each maps to the trace reason TypeScript used.
@@ -147,7 +151,8 @@ fn is_object(raw: &RawValue) -> bool {
 }
 
 /// `parseLanEnvelope` on the opened plaintext: an object with `v === 1`, `op` a string of 1..=32 units,
-/// `ts` a finite number, `nonce` a string of 1..=64 units and `payload` a non-array object.
+/// `ts` a finite number, `nonce` a string of 1..=64 units and `payload` a non-array object, and no
+/// response-only `reqNonce` (plan D84).
 ///
 /// # Errors
 ///
@@ -167,7 +172,7 @@ pub fn parse_envelope<'a>(
         );
     };
     let shape = EnvelopeError::Shape;
-    if fields.v.0 != Some(f64::from(LAN_ENVELOPE_VERSION)) {
+    if fields.req_nonce.is_some() || fields.v.0 != Some(f64::from(LAN_ENVELOPE_VERSION)) {
         return Err(shape);
     }
     let op = fields
@@ -469,6 +474,16 @@ mod tests {
 
     #[test]
     fn envelope_shapes() {
+        // A response reflected back is never a request, even one that also carries request keys (D84).
+        let mut s = None;
+        assert_eq!(
+            parse_envelope(
+                r#"{"v":1,"op":"ping","ts":5,"nonce":"n","reqNonce":"n","payload":{}}"#,
+                &mut s
+            )
+            .map(|e| e.op),
+            Err(EnvelopeError::Shape)
+        );
         let ok = r#"{"v":1,"op":"ping","ts":5,"nonce":"n","payload":{}}"#;
         let mut s = None;
         let e = parse_envelope(ok, &mut s).unwrap();

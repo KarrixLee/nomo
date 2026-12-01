@@ -21,8 +21,8 @@ static WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 /// half a record. The temp is `<path>.<pid>.<seq>.tmp` (every reader skips `.tmp`, and the courier's
 /// temp cleanup keys on that shape). `mode` applies to the new inode and survives the rename; `None`
 /// leaves the umask default, which some files deliberately keep (plan 5.1: `free-mode`, `gone-strikes`,
-/// `last-send`, `last-hook-*`, `watchdog.pid`). The parent directory is created as `mkdir -p` does, with
-/// the umask default.
+/// `last-send`, `last-hook-*`, `watchdog.pid`). A missing parent directory is created as `mkdir -p` does,
+/// owner-only ([`create_private_dir_all`], plan D88).
 ///
 /// The temp is opened `O_CREAT|O_EXCL`: it can never follow a symlink planted at that name, and a stale
 /// temp left by a dead process with the same pid is removed and the write retried once.
@@ -31,7 +31,23 @@ static WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 ///
 /// Any I/O error creating the parent, writing the temp or renaming it; the temp is removed first.
 pub fn atomic_write(path: &Path, data: &[u8], mode: Option<u32>) -> io::Result<()> {
-    atomic_write_creating_parent(path, data, mode, |parent| fs::create_dir_all(parent))
+    atomic_write_creating_parent(path, data, mode, create_private_dir_all)
+}
+
+/// `mkdir -p` with every folder it CREATES owner-only (0700; plan D88, RUST-STYLE 6: "0600 files in a 0700
+/// folder"). TypeScript's `mkdir(dirname(path), {recursive: true})` used the umask (0755 by default), so a
+/// state folder a hook created before `run.sh` first ran (its `chmod 700`) was world-listable. A folder that
+/// already exists keeps its mode.
+///
+/// # Errors
+///
+/// The `mkdir` error.
+pub fn create_private_dir_all(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
 }
 
 /// [`atomic_write`], with the caller's way of creating a missing parent (a folder that must be created
@@ -378,6 +394,18 @@ mod tests {
             .map(|e| e.file_name())
             .collect();
         assert_eq!(names.len(), 1, "{names:?}");
+        // D88: every folder the write created is owner-only; one that already existed keeps its mode.
+        for created in ["a", "a/b"] {
+            let mode = fs::metadata(dir.path().join(created))?.permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "{created}");
+        }
+        fs::create_dir(dir.path().join("open"))?;
+        fs::set_permissions(dir.path().join("open"), fs::Permissions::from_mode(0o755))?;
+        atomic_write(&dir.path().join("open/x"), b"", None)?;
+        assert_eq!(
+            fs::metadata(dir.path().join("open"))?.permissions().mode() & 0o777,
+            0o755
+        );
         Ok(())
     }
 

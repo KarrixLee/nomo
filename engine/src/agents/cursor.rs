@@ -394,7 +394,7 @@ pub fn plan<'a>(
 /// created by the PROMPT hook, which does not carry it, so the verdict has to outlive the sessionStart
 /// process: one empty 0600 file per id, then a prune of markers older than a day.
 pub fn mark_ignored(dir: &Path, ids: &[SessionId], now: UnixMillis) {
-    if std::fs::create_dir_all(dir).is_err() {
+    if crate::base::fsx::create_private_dir_all(dir).is_err() {
         return;
     }
     for id in ids {

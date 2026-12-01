@@ -50,13 +50,41 @@ pub struct PhoneAnswer<'a> {
     pub notes: Option<Value>,
 }
 
-/// Why an opened answer is not an answer at all (TypeScript threw: the hold fails open).
+/// Why an opened answer is not an answer at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnswerError {
-    /// Not JSON (`JSON.parse` threw).
+    /// Not JSON (`JSON.parse` threw: the hold fails open).
     NotJson,
-    /// JSON `null` (`null.requestId` threw).
+    /// JSON `null` (`null.requestId` threw: the hold fails open).
     Null,
+    /// An object with a key no phone answer carries: something else sealed under the pairing key, such as
+    /// a blob this computer sealed itself, replayed as an answer (plan D84).
+    Foreign,
+}
+
+/// EVERY key a phone answer may carry: the iOS `CCDecisionAnswer` (`CCEnvelopeCrypto.swift`), all schema
+/// versions. A CLOSED set (plan D84, security review F6): the pairing key seals in both directions with no
+/// AAD (frozen wire, plan 5.3), so a compromised relay could hand a hold a blob THIS computer sealed (a
+/// session blob, a full-text upload carrying the live `requestId`). Every Mac-sealed message carries at
+/// least one key outside this set (`status`, `title`, `sessionId`, `what`, `content`, …), so it is refused
+/// even if it ever gained a `decision`. A new phone field is added here in the same release that teaches
+/// the hold to read it; the phone already sends newer fields only to a plugin that advertises them.
+pub const PHONE_ANSWER_KEYS: [&str; 8] = [
+    "requestId",
+    "decision",
+    "message",
+    "ts",
+    "answers",
+    "mode",
+    "other",
+    "notes",
+];
+
+/// Does this opened object carry only phone-answer keys?
+pub fn has_only_phone_answer_keys(object: &JsonObject) -> bool {
+    object
+        .keys()
+        .all(|k| PHONE_ANSWER_KEYS.contains(&k.as_str()))
 }
 
 /// Read the phone's opened answer plaintext: `Ok(None)` for JSON that is not an object (its `requestId`
@@ -64,7 +92,8 @@ pub enum AnswerError {
 ///
 /// # Errors
 ///
-/// [`AnswerError`] where TypeScript threw.
+/// [`AnswerError::NotJson`] and [`AnswerError::Null`] where TypeScript threw; [`AnswerError::Foreign`] for
+/// an object that is not a phone answer.
 pub fn parse_phone_answer<'a>(
     text: &'a str,
     scratch: &'a mut Option<String>,
@@ -74,6 +103,7 @@ pub fn parse_phone_answer<'a>(
         crate::base::json::from_json_text(text, &mut probe).ok_or(AnswerError::NotJson)?;
     match value {
         Value::Null => Err(AnswerError::Null),
+        Value::Object(object) if !has_only_phone_answer_keys(&object) => Err(AnswerError::Foreign),
         Value::Object(_) => Ok(crate::base::json::from_object_text(text, scratch)),
         _ => Ok(None),
     }
@@ -490,6 +520,52 @@ mod tests {
             Outcome::Emitted(l) => l,
             other => panic!("{other:?}"),
         }
+    }
+
+    /// D84: only the phone's own answer shape is ever decided. Every key iOS seals is accepted; a blob this
+    /// computer seals (here given a `decision` it does not carry today) is refused whatever else it holds.
+    #[test]
+    fn only_a_phone_shaped_answer_is_an_answer() {
+        let phone = [
+            r#"{"requestId":"r","decision":"allow","ts":1}"#,
+            r#"{"requestId":"r","decision":"deny","message":"no","ts":1}"#,
+            r#"{"requestId":"r","decision":"allow_mode","ts":1,"mode":"auto"}"#,
+            r#"{"requestId":"r","decision":"answer","ts":1,"answers":["a"],"other":[null],"notes":["n"]}"#,
+            "{}",
+        ];
+        for text in phone {
+            let mut scratch = None;
+            assert!(
+                matches!(parse_phone_answer(text, &mut scratch), Ok(Some(_))),
+                "{text}"
+            );
+        }
+        let mac_sealed = [
+            // A full-text upload (hold/run.rs FullTextSealed) carries the live hold's requestId.
+            r#"{"sessionId":"s","what":"permission-detail","requestId":"r","content":"x","complete":true,"decision":"allow"}"#,
+            // A session or attention blob.
+            r#"{"status":"waiting","title":"t","machine":"m","label":"l","requestId":"r","decision":"allow","ts":1}"#,
+            // One stray key is enough.
+            r#"{"requestId":"r","decision":"allow","ts":1,"what":"plan"}"#,
+            r#"{"requestId":"r","decision":"allow","status":"answered"}"#,
+        ];
+        for text in mac_sealed {
+            let mut scratch = None;
+            assert!(
+                matches!(
+                    parse_phone_answer(text, &mut scratch),
+                    Err(AnswerError::Foreign)
+                ),
+                "{text}"
+            );
+        }
+        let mut scratch = None;
+        assert!(matches!(
+            parse_phone_answer("null", &mut scratch),
+            Err(AnswerError::Null)
+        ));
+        let mut scratch = None;
+        assert!(matches!(parse_phone_answer("[1]", &mut scratch), Ok(None)));
     }
 
     #[test]

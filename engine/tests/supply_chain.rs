@@ -156,6 +156,51 @@ fn unsafe_lives_in_exactly_one_audited_place() {
     assert!(engine_file("Cargo.toml").contains("unsafe_code = \"deny\""));
 }
 
+/// Plan D86 (security review F3): engine code never hands `Command::new` a bare program name, which
+/// `execvp` would look up through an empty or relative `PATH` entry, i.e. in the agent's project folder.
+/// A name goes through `base::program::find_program`; a literal must be an absolute path. Test code (each
+/// file's tail from its first `#[cfg(test)]`, and `tests.rs` files) is not scanned.
+#[test]
+fn no_program_is_spawned_by_bare_name() {
+    fn walk(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs")
+                && path.file_name().is_some_and(|n| n != "tests.rs")
+            {
+                out.push(path);
+            }
+        }
+    }
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    walk(&root.join("src"), &mut files);
+    let mut hits = Vec::new();
+    for file in &files {
+        let text = std::fs::read_to_string(file).unwrap();
+        let engine_code = text.split("#[cfg(test)]").next().unwrap_or("");
+        for (n, line) in engine_code.lines().enumerate() {
+            if line.trim_start().starts_with("//") {
+                continue;
+            }
+            for (at, _) in line.match_indices("Command::new(\"") {
+                let rest = &line[at + "Command::new(\"".len()..];
+                if !rest.starts_with('/') {
+                    hits.push(format!(
+                        "{}:{}: {}",
+                        file.strip_prefix(&root).unwrap().display(),
+                        n + 1,
+                        line.trim()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(hits.is_empty(), "bare program names:\n{}", hits.join("\n"));
+}
+
 /// The crypto crates are pinned exactly: one changes only in a reviewed commit that moves the pin.
 #[test]
 fn crypto_crates_are_pinned_exactly() {

@@ -2,6 +2,7 @@
 
 pub mod answers;
 pub mod frames;
+pub mod guard;
 pub mod hint;
 pub mod listener;
 pub mod ops;

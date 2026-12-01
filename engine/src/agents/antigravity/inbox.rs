@@ -30,6 +30,7 @@ use crate::base::fsx;
 use crate::base::json::{JsonObject, LenientNumber, LenientStr, from_object_text, set_key};
 use crate::base::jsstr::{js_exact_integer, js_to_number, js_trim};
 use crate::base::procs::Pid;
+use crate::base::program::find_program;
 use crate::session::ConversationId;
 use crate::session::marker::{
     AGY_INBOX_SUFFIX, AGY_NUDGE_SUFFIX, AGY_RECEIPT_SUFFIX, AGY_RESUME_SUFFIX, MessageId,
@@ -422,20 +423,14 @@ pub fn reply_route(record: &Record, resume_alive: bool, alive: &dyn Fn(Pid) -> b
 }
 
 /// The `agy` to resume with (`agyBinary`): `NOMO_AGY_BIN` (tests), else the first `agy` on an ABSOLUTE
-/// `PATH` entry (a relative or empty one would resolve against whatever directory the helper runs in),
-/// else `~/.local/bin/agy` (where its installer puts it).
+/// `PATH` entry ([`find_program`]: a relative or empty one would resolve against whatever directory the
+/// helper runs in), else `~/.local/bin/agy` (where its installer puts it).
 pub fn agy_binary(env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
     if let Some(bin) = env("NOMO_AGY_BIN").filter(|b| !b.is_empty()) {
         return PathBuf::from(bin);
     }
-    let path = env("PATH").unwrap_or_default();
-    for dir in path.split(':') {
-        let candidate = Path::new(dir).join("agy");
-        if Path::new(dir).is_absolute() && candidate.exists() {
-            return candidate;
-        }
-    }
-    Path::new(&env("HOME").unwrap_or_default()).join(".local/bin/agy")
+    find_program("agy", &env)
+        .unwrap_or_else(|_| Path::new(&env("HOME").unwrap_or_default()).join(".local/bin/agy"))
 }
 
 /// Resume a conversation headless, detached from the helper (`spawnAgyResume`). `--print=` (not
@@ -893,6 +888,11 @@ mod tests {
         let abs = dir.path().join("abs");
         std::fs::create_dir_all(&abs).unwrap();
         std::fs::write(abs.join("agy"), "").unwrap();
+        std::fs::set_permissions(
+            abs.join("agy"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
         let path = format!("rel:{}:/nope", abs.display());
         let env = |seam: Option<&'static str>, path: String| {
             move |k: &str| match k {

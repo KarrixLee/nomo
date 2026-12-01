@@ -108,6 +108,10 @@ pub enum Trace<'a> {
         mode: Option<&'a str>,
     },
     AnswerUnknownDecision {},
+    /// An opened blob that is not a phone answer (plan D84).
+    AnswerForeign {
+        src: &'a str,
+    },
     Answered {
         #[serde(rename = "match")]
         matched: bool,

@@ -177,12 +177,16 @@ impl RealBackend {
     /// proof: only a socket that accepts within the bounded wait is.
     async fn run_daemon_start(&self) -> bool {
         use std::os::unix::process::ExitStatusExt as _;
-        let spawned = tokio::process::Command::new("codex")
-            .args(CODEX_DAEMON_START_ARGS)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
+        // Resolved on an absolute PATH entry (plan D86); a missing binary is the same spawn failure.
+        let spawned = crate::base::program::find_program("codex", &crate::base::paths::process_env)
+            .and_then(|codex| {
+                tokio::process::Command::new(codex)
+                    .args(CODEX_DAEMON_START_ARGS)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+            });
         let Ok(mut child) = spawned else {
             self.trace(&DaemonStart::outcome("spawn-failed"));
             return false;
@@ -274,7 +278,7 @@ impl Backend for RealBackend {
 
     fn trace<E: Serialize>(&self, event: &E) {
         if !self.disabled {
-            TraceFile::appender(self.trace_path.clone()).write(self.clock.now(), event);
+            TraceFile::new(self.trace_path.clone()).write(self.clock.now(), event);
         }
     }
 }

@@ -1,11 +1,10 @@
 //! `session-trace.log` and `permission-trace.log`: one JSON object per line, `{"ts","pid",…event}`,
-//! appended 0600, truncated once per process when above 256 KiB (`shared.ts` `traceSession`,
-//! `permission.ts` `appendTrace`/`rotateTraceOnce`).
+//! appended 0600, emptied before a write that finds it above 256 KiB (`shared.ts` `traceSession`,
+//! `permission.ts` `appendTrace`/`rotateTraceOnce`, which empty it once per process; plan D83).
 //!
 //! Local only and best-effort: a trace write never fails the caller and never reaches stdout. Nothing
 //! secret goes in: callers pass typed events, and the panic hook writes a location, never a message.
 
-use std::cell::Cell;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -17,34 +16,24 @@ use super::clock::UnixMillis;
 use super::fsx::MODE_OWNER_ONLY;
 use super::json::{JsonObject, set_key, to_js_json};
 
-/// The size above which a trace file is emptied, once per process (`SESSION_TRACE_MAX_BYTES`, and the
-/// permission trace's `TRACE_MAX_BYTES`).
+/// The size above which a trace file is emptied (`SESSION_TRACE_MAX_BYTES`, and the permission trace's
+/// `TRACE_MAX_BYTES`).
 pub const TRACE_MAX_BYTES: u64 = 256 * 1024;
 
-/// One trace file, owned by the entry that writes it. The rotate-once latch is per process and per file,
-/// as in TypeScript; holding it here (not in a static) keeps "once" scoped to the owner.
-#[derive(Debug)]
+/// One trace file.
+///
+/// THE SIZE IS CHECKED ON EVERY WRITE (plan D83, review F1). TypeScript empties a file above 256 KiB once
+/// per process, which bounds it only because hooks are short-lived: the helper runs for days, so its
+/// writers (the sweep, the courier, the LAN listener, the Codex supervisor) could grow the file without
+/// end. The check costs nothing: the append already `fstat`s the open file.
+#[derive(Debug, Clone)]
 pub struct TraceFile {
     path: PathBuf,
-    rotated: Cell<bool>,
 }
 
 impl TraceFile {
     pub fn new(path: PathBuf) -> Self {
-        Self {
-            path,
-            rotated: Cell::new(false),
-        }
-    }
-
-    /// A second writer to a file this process already rotated (a task of the same process, e.g. the
-    /// approval hold's LAN poller): it only appends. TypeScript's rotate latch is process-wide, so a second
-    /// writer never rotates again.
-    pub fn appender(path: PathBuf) -> Self {
-        Self {
-            path,
-            rotated: Cell::new(true),
-        }
+        Self { path }
     }
 
     /// Append `{ts, pid, ...event}` as one line. `event` must serialise to a JSON object; its keys follow
@@ -72,20 +61,6 @@ impl TraceFile {
         event: &E,
         agent: Option<&str>,
     ) -> Option<()> {
-        // Neither the size check, the truncate nor the append follows a link planted at the log's path
-        // (NOM-235): the engine must never empty or write into a file somewhere else. `O_NONBLOCK` keeps a
-        // planted FIFO from hanging the append; it is refused as not a regular file.
-        if !self.rotated.replace(true)
-            && let Ok(meta) = std::fs::symlink_metadata(&self.path)
-            && meta.is_file()
-            && meta.len() > TRACE_MAX_BYTES
-        {
-            let _ = OpenOptions::new()
-                .write(true)
-                .truncate(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                .open(&self.path);
-        }
         let mut line = JsonObject::new();
         line.insert("ts".to_owned(), now.0.into());
         line.insert("pid".to_owned(), std::process::id().into());
@@ -99,6 +74,10 @@ impl TraceFile {
         }
         let mut text = to_js_json(&line).ok()?;
         text.push('\n');
+        // Neither the size check, the truncate nor the append follows a link planted at the log's path
+        // (NOM-235): the engine must never empty or write into a file somewhere else. `O_NONBLOCK` keeps a
+        // planted FIFO from hanging the append; it is refused as not a regular file. The size is the OPEN
+        // file's, so the truncate empties exactly the file this line is appended to.
         let mut file = OpenOptions::new()
             .append(true)
             .create(true)
@@ -106,8 +85,12 @@ impl TraceFile {
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(&self.path)
             .ok()?;
-        if !file.metadata().ok()?.is_file() {
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() {
             return None;
+        }
+        if meta.len() > TRACE_MAX_BYTES {
+            file.set_len(0).ok()?;
         }
         file.write_all(text.as_bytes()).ok()
     }
@@ -220,6 +203,24 @@ mod tests {
         let clean = std::fs::read_to_string(&path).unwrap();
         scrub_command_lines(&path);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), clean, "idempotent");
+    }
+
+    #[test]
+    fn a_long_lived_writer_never_grows_the_file_past_the_cap() {
+        let dir = TestDir::new("trace-bound");
+        let path = dir.path().join("session-trace.log");
+        let trace = TraceFile::new(path.clone());
+        let pad = "x".repeat(500);
+        let mut peak = 0;
+        for i in 0..2_000 {
+            trace.write(
+                UnixMillis(i),
+                &serde_json::json!({ "event": "lan", "pad": pad }),
+            );
+            peak = peak.max(std::fs::metadata(&path).unwrap().len());
+        }
+        // Over 1 MB was written through one writer; the file never held more than the cap plus one line.
+        assert!(peak <= TRACE_MAX_BYTES + 600, "{peak}");
     }
 
     #[test]

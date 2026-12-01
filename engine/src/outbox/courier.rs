@@ -106,7 +106,7 @@ pub struct CourierEnv {
     pub paths: StatePaths,
     pub seams: Seams,
     pub relay: RelayClient,
-    /// A second writer of `session-trace.log` (the helper's own already rotated it).
+    /// A second writer of `session-trace.log`.
     pub trace: TraceFile,
 }
 
@@ -117,7 +117,7 @@ impl CourierEnv {
             seams: env.seams.clone(),
             // reqwest's client is a shared handle: the courier's uploads ride the same warm pool.
             relay: env.relay.clone(),
-            trace: TraceFile::appender(env.paths.session_trace()),
+            trace: TraceFile::new(env.paths.session_trace()),
         }
     }
 }

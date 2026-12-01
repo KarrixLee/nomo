@@ -78,15 +78,26 @@ Owner, 30 Nov: "performance is important, but security also a trust from user me
 property is never given up for a faster number.
 
 - **Crypto stays byte-compatible and boring.** Use the same algorithms as today (see the facts doc)
-  from audited RustCrypto crates. No hand-rolled crypto. Compare secrets and MACs in constant time
-  (`subtle`). Keys and secrets live in `zeroize`-on-drop types, and never appear in logs, traces,
-  panics or `Debug` output (write a redacting `Debug` by hand).
+  from audited RustCrypto crates. No hand-rolled crypto. Authenticity is decided only by the AES-GCM
+  tag check inside `aes-gcm`, which compares in constant time; engine code never compares a MAC
+  itself. Where engine code compares a secret (today only the LAN listener's echo credentials, a
+  local copy against a local copy), it uses `subtle`, never `==`. Keys and secrets live in
+  `zeroize`-on-drop types, are never formatted into a scratch `String`, and never appear in logs,
+  traces, panics or `Debug` output (write a redacting `Debug` by hand).
 - **Every input is hostile until parsed:** hook stdin, env, files in the state folder, relay
   responses, and above all LAN requests from the network. Parse into typed structs with size limits
   first. Every rejected LAN request returns the same `400 {}`, so nothing leaks. No path built from
-  input without normalising and checking it.
-- **Files on disk:** 0600 files in a 0700 folder, atomic writes, exactly as today. Never follow a
-  symlink an attacker could plant where today's code doesn't. Never write a secret anywhere new.
+  input without normalising and checking it. A sealed blob is checked for the shape of the type it
+  must be (plan D84): the pairing key seals both directions with no AAD.
+- **Nothing a stranger sends is unbounded:** connections, trace lines, replay windows and every cache
+  have a cap that holds before the key is checked (`lan/guard.rs`, plan D81-D83).
+- **Files on disk:** 0600 files in a 0700 folder (a folder the engine creates is made 0700 by
+  `fsx::create_private_dir_all`, plan D88), atomic writes. Never follow a symlink an attacker could plant
+  where today's code doesn't. Never write a secret anywhere new.
+- **Programs:** every program the engine runs is resolved by `base/program.rs` (absolute `PATH` entries
+  only) or is a fixed absolute path, never a bare name handed to `Command::new` (plan D86). A
+  long-lived process never keeps the agent's project folder as its working folder (the helper moves
+  into its state folder).
 - **The network:** TLS by rustls, with certificate verification always on. No new endpoints, and
   nothing new leaves the computer. The wire contract is frozen.
 - **Supply chain:**
@@ -110,7 +121,8 @@ property is never given up for a faster number.
 - [ ] Module and function names are honest, and comments explain why
 - [ ] Security (section 6):
   - no secret in logs, traces or `Debug`
-  - constant-time compares on secrets
+  - constant-time compares on secrets (`subtle`); no secret in a scratch `String`
+  - no bare program name in `Command::new`; caps on anything a stranger can grow
   - inputs parsed with limits
   - file modes as today
   - no new network endpoints

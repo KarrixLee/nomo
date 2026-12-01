@@ -228,8 +228,9 @@ describe("runAntigravityApproval — through the shared relay", () => {
   const run = (deps: Record<string, unknown>, input: object = RUN, stopRequested = async () => false) =>
     runAntigravityApproval(JSON.stringify(input), { rules: () => NO_RULES, hold: hold(deps) as never, stopRequested, retryDir });
 
-  describe("exact-retry pass-through (desktop sandbox retry)", () => {
-    const RETRY = payload("run_command", { CommandLine: "rm -rf build", BypassSandbox: true, toolSummary: "Retry" });
+  describe("exact-retry pass-through", () => {
+    const RETRY = payload("run_command", { CommandLine: "rm -rf build", toolSummary: "Retry" });
+    const UNSANDBOXED = payload("run_command", { CommandLine: "rm -rf build", BypassSandbox: true, toolSummary: "Retry" });
     const allow = async () => worker(true, [await answered({ decision: "allow" })]);
     const AUTO = '{"decision":"auto_approve"}';
 
@@ -246,6 +247,17 @@ describe("runAntigravityApproval — through the shared relay", () => {
       expect(again.calls).toContain("POST /v1/cc/decision"); // a fresh card
     });
 
+    test("an approval never covers a retry with the sandbox switched off; an unsandboxed approval covers its own retry", async () => {
+      expect(await run({ fetchFn: (await allow()).fn })).toBe(AUTO);
+      const w = worker(true, [await answered({ decision: "deny" })]);
+      expect(await run({ fetchFn: w.fn }, UNSANDBOXED)).toContain('"deny"');
+      expect(w.calls).toContain("POST /v1/cc/decision"); // its own card
+      expect(await run({ fetchFn: (await allow()).fn }, UNSANDBOXED)).toBe(AUTO);
+      const none = worker(true, []);
+      expect(await run({ fetchFn: none.fn }, { ...UNSANDBOXED, toolCall: { name: "run_command", args: { CommandLine: "rm -rf build", BypassSandbox: true, toolSummary: "Again" } } })).toBe(AUTO);
+      expect(none.calls).toEqual([]);
+    });
+
     test("a deny leaves no pass", async () => {
       expect(await run({ fetchFn: worker(true, [await answered({ decision: "deny" })]).fn })).toContain('"deny"');
       const w = worker(true, [await answered({ decision: "deny" })]);
@@ -255,10 +267,11 @@ describe("runAntigravityApproval — through the shared relay", () => {
 
     test("a different command, a different conversation, or an expired entry → a card", async () => {
       const cases: Array<[object, number]> = [
-        [payload("run_command", { CommandLine: "rm -rf build2", BypassSandbox: true }), 0],
-        // the same command with ANY other arg changed (where it runs, its env, an unknown arg) is a new call
-        [payload("run_command", { CommandLine: "rm -rf build", BypassSandbox: true, Cwd: "/" }), 0],
-        [payload("run_command", { CommandLine: "rm -rf build", BypassSandbox: true, Env: { HOME: "/" } }), 0],
+        [payload("run_command", { CommandLine: "rm -rf build2" }), 0],
+        // the same command with ANY other arg changed (where it runs, its env, the sandbox, an unknown arg) is a new call
+        [payload("run_command", { CommandLine: "rm -rf build", Cwd: "/" }), 0],
+        [payload("run_command", { CommandLine: "rm -rf build", Env: { HOME: "/" } }), 0],
+        [UNSANDBOXED, 0],
         [{ ...RETRY, workspacePaths: ["/Users/x/other"] }, 0],
         [{ ...RETRY, conversationId: "c0ffee00-0000-4000-8000-000000000002" }, 0],
         [RETRY, ANTIGRAVITY_RETRY_PASS_MS + 1],

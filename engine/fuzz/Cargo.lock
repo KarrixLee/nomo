@@ -1053,6 +1053,7 @@ dependencies = [
  "sha1",
  "sha2",
  "signal-hook",
+ "subtle",
  "thiserror",
  "tokio",
  "url",
