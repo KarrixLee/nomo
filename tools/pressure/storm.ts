@@ -143,8 +143,9 @@ for (const h of HOLDS) {
   const last = evs.at(-1);
   const lst = last ? await open(last.route === "POST /v1/cc/decision" ? (last.json as any).fallbackBlob : (last.json as any).blob) : null;
   r.final = lst?.status;
-  // every accepted frame for the session, in order: CARD = the decision POST's fallback blob; (w) = the helper
-  r.statusSeq = await Promise.all(evs.map(async (q) => `${q.route.endsWith("decision") ? "CARD:" : ""}${(q.json as any).op}/${(q.json as any).prio}/${(await open(q.route === "POST /v1/cc/decision" ? (q.json as any).fallbackBlob : (q.json as any).blob))?.status}${q.headers["x-cc-role"] ? "(w)" : ""}`));
+  // every accepted frame for the session, in order: CARD = the decision POST's fallback blob; (w) = the helper;
+  // (aborted) = the sender gave up waiting, though the relay (like the worker) still stored it
+  r.statusSeq = await Promise.all(evs.map(async (q) => `${q.route.endsWith("decision") ? "CARD:" : ""}${(q.json as any).op}/${(q.json as any).prio}/${(await open(q.route === "POST /v1/cc/decision" ? (q.json as any).fallbackBlob : (q.json as any).blob))?.status}${q.headers["x-cc-role"] ? "(w)" : ""}${q.abortedAt ? "(aborted)" : ""}`));
   r.expectFinal = h.expectFinal;
   r.finalOk = lst?.status === h.expectFinal;
   r.markerLeft = existsSync(join(sessDir, `${h.sid}.hold`));

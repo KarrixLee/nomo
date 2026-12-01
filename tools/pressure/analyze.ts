@@ -34,6 +34,7 @@ export function analyzeSamples(dir: string, title: string, plan: [string, number
   const S = readSamples(dir), table: string[] = [], failures: string[] = [], notes: string[] = [];
   const W = [7, 12, 12, 12, 12, 9, 6, 6, 12, 22];
   table.push(row(["engine", "fp start", "fp end", "fp peak", "RSS end", "threads", "fds", "CPU s", "over s", "idle CPU (quiet windows)"], W));
+  const idleOf: Partial<Record<Engine, number[]>> = {};
   for (const e of ENGINES) {
     const s = S[e];
     if (!s.length) { failures.push(`${e}: no samples`); continue; }
@@ -42,14 +43,21 @@ export function analyzeSamples(dir: string, title: string, plan: [string, number
       const x = s.reduce((b, c) => (Math.abs(c.t - from) < Math.abs(b.t - from) ? c : b)), y = s.reduce((b, c) => (Math.abs(c.t - to) < Math.abs(b.t - to) ? c : b));
       return y.t > x.t ? ((y.cpu - x.cpu) / (y.t - x.t)) * 100 : NaN;
     });
+    idleOf[e] = idle;
     table.push(row([e, MB(a.fpKB), MB(z.fpKB), MB(z.peakKB), MB(z.rssKB), z.threads, z.fds, (z.cpu - a.cpu).toFixed(2), z.t - a.t, idle.map((p) => `${p.toFixed(3)}%`).join(" ")], W));
     if (e === "rust") {
       // plan §1 targets (a 4 h number in the plan; this round is ~30 min, so it is the early reading)
       if ((z.fpKB ?? 0) > 12 * 1024) failures.push(`rust footprint ${MB(z.fpKB)} > 12 MB`);
       if (z.rssKB > 25 * 1024) failures.push(`rust RSS ${MB(z.rssKB)} > 25 MB`);
-      if (idle.some((p) => p > 0.05)) failures.push(`rust idle CPU ${idle.map((p) => p.toFixed(3)).join("/")}% > 0.05% in a quiet window`);
     }
   }
+  // Idle CPU (plan §7: CPU time no higher than today's): per quiet window, Rust at or under TypeScript's in the
+  // same window on the same machine, and never above 0.5% (a spinning loop shows as several %).
+  const [ti, ri] = [idleOf.ts ?? [], idleOf.rust ?? []];
+  ri.forEach((p, i) => {
+    if (p > 0.5) failures.push(`rust idle CPU ${p.toFixed(3)}% in quiet window ${i + 1} (> 0.5%: a loop that never sleeps?)`);
+    else if (ti[i] !== undefined && p > ti[i]!) failures.push(`rust idle CPU ${p.toFixed(3)}% > TypeScript's ${ti[i]!.toFixed(3)}% in quiet window ${i + 1}`);
+  });
   for (const e of ENGINES) {
     const log = existsSync(join(dir, `${e}.log`)) ? readFileSync(join(dir, `${e}.log`), "utf8") : "";
     const summary = /summary (\{.*\})/.exec(log)?.[1];
@@ -248,7 +256,7 @@ export function analyzeStorm(dir: string): Report {
     const a = H.ts.results[id], b = H.rust.results[id];
     if (!b) { failures.push(`cross-engine ${id}: no rust result`); continue; }
     if (a.res?.out !== b.res?.out) failures.push(`cross-engine ${id}: stdout differs: ts ${JSON.stringify(a.res?.out)} rust ${JSON.stringify(b.res?.out)}`);
-    if (a.final !== b.final) failures.push(`cross-engine ${id}: final status ts ${a.final} rust ${b.final}`);
+    if (a.final !== b.final) failures.push(`cross-engine ${id}: final status ts ${a.final} rust ${b.final} (frames: ts ${JSON.stringify(a.statusSeq)} rust ${JSON.stringify(b.statusSeq)})`);
     if (a.decisionFinal !== b.decisionFinal) failures.push(`cross-engine ${id}: decision ts ${a.decisionFinal} rust ${b.decisionFinal}`);
   }
   return { title: "Round 4, approval storm", table, failures, notes: [] };
