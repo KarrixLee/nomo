@@ -270,13 +270,16 @@ computer names from the app's own App Group container. It never leaves the devic
 | `~/.config/cc-status/no-outbox` | kill switch: while it exists, hooks upload directly instead of using the outbox (`touch` to turn on, delete to turn off) | you |
 | `~/.config/cc-status/free-mode` | time the relay last said this pairing is not Pro (counts for 15 minutes for sending; keeps the LAN listener off until the relay says Pro) | hooks, watchdog |
 | `~/.config/cc-status/short-command` | `1` or `0`: whether the short `nomo` command is installed, so status and reset name `nomo …` or `bunx nomo-ai …` | `bunx nomo-ai` |
-| `~/.config/cc-status/*-trace.log` (`0600`) | local diagnostics; never uploaded; never a full process command line (the watchdog redacts any an older version wrote) | hooks, watchdog |
+| `~/.config/cc-status/*-trace.log` (`0600`) | local diagnostics; never uploaded; never a full process command line (the watchdog redacts any an older version wrote); emptied whenever it passes 256 KB | hooks, watchdog |
 | `~/.codex/config.toml` | Codex `notify` backstop (your existing `notify` is chained, mode kept, one-time `config.toml.bak-nomo`); refuses an unparseable `notify` line | Codex pair; `nomo pair` (and the installer's pair question) when Codex has Nomo |
 | `~/.config/opencode/plugins/nomo.js`, `commands/nomo-*.md` | OpenCode stub + commands | `opencode-install.sh` |
 | `~/.cursor/hooks.json` (merged), `~/.cursor/skills/nomo-*/` | Cursor hooks + skills (`$CURSOR_CONFIG_DIR` if set) | `cursor-install.mjs` |
 | `~/.gemini/config/hooks.json` (`"nomo"` block), `~/.gemini/config/plugins/nomo/` | Antigravity hooks + plugin | `antigravity-install.mjs` |
 | `~/.config/devin/config.json` (`"hooks"` key, merged), `~/.config/devin/skills/nomo-*/` | Devin hooks + skills | `devin-install.mjs` |
 | `~/.nomo/` | git checkout of this repo (OpenCode, Cursor, Antigravity, Devin installer) | `bunx nomo-ai` |
+
+Every folder Nomo creates for these files (`~/.config/cc-status` and the folders inside it) is created
+owner-only (`0700`).
 
 Claude Code and Codex install through their own marketplaces; Nomo writes nothing into `~/.claude` or
 `~/.codex` except the Codex `notify` line above. `NOMO_CC_DIR` (testing only) moves the state folder;
@@ -296,6 +299,10 @@ real installs never set it, and anything that can set your agent's environment c
   misses gives up the same way. While the relay is reachable the hold has no ceiling of its own — it
   waits until you answer, the request expires or is superseded server-side, or the hook is killed (Esc
   at the terminal, or the agent's hook timeout).
+- **Only the phone's answer is an answer.** An opened answer must have exactly the shape the phone
+  seals (request id, decision and its optional fields); anything else sealed under the pairing key, such
+  as a blob this computer sealed and a relay replayed, is never applied, and the agent asks on the
+  computer.
 - **A signal never yields a decision.** Once the hook gets SIGTERM, SIGINT or SIGHUP it posts no card,
   applies no answer (not even one already on its way back from the relay or over the LAN) and prints
   nothing; a card already on the phone is withdrawn.
@@ -451,11 +458,12 @@ real installs never set it, and anything that can set your agent's environment c
   it. File paths are normalized (`..`, `.`, repeated `/`) first. Allow rules are read **strictly**: only
   a single plain command (no separators, subshells, quotes or line breaks) whose words start with the
   rule's passes straight through, and never a write into Nomo's checkout or state folder.
-- **One sandbox-retry exception:** after a phone Allow on a shell command, the next call in the same
-  conversation and workspace within 90 s whose arguments are identical except `BypassSandbox`, the
-  one-line summary and the async wait time (the desktop app's retry outside its sandbox) is answered
-  `auto_approve` once, without a new card. Any other difference gets a fresh card; never after a Deny;
-  the one-use ticket is a `0600` file in the sessions folder.
+- **One exact-retry exception:** after a phone Allow on a shell command, the next call in the same
+  conversation and workspace within 90 s whose arguments are identical except the one-line summary and
+  the async wait time is answered `auto_approve` once, without a new card. Any other difference gets a
+  fresh card, and so does the same command re-sent with `BypassSandbox` switched on: an Allow you gave a
+  sandboxed command never runs it outside the sandbox. Never after a Deny; the one-use ticket is a `0600`
+  file in the sessions folder.
 - **Own commands:** so that `/nomo-status` doesn't put a card on your phone, the approval hook answers
   `auto_approve` — on a paired computer, after the deny rules and a pending Stop — for exactly four
   command lines rebuilt in code from the template the installer writes the skills from (never read from
@@ -541,8 +549,11 @@ real installs never set it, and anything that can set your agent's environment c
   system, hooks stay silent and the commands say so. Windows is not supported.
 - **No JavaScript runtime for hooks.** Claude Code, Codex, Cursor, Devin and Antigravity hooks need no bun
   or node. OpenCode's plugin runs inside OpenCode and talks to the engine over a pipe.
-- **Your project's files are never loaded.** Hooks run with your project as working folder. The engine
-  reads no config from it, and the working folder is left alone.
+- **Your project's files are never loaded or run.** Hooks run with your project as working folder. The
+  engine reads no config from it, and the working folder is left alone. Every program the engine runs
+  (`codex`, `osascript`, `herdr`, `git`, `agy`, `xdg-open`) is looked up only in the absolute folders of
+  your `PATH`, never through an empty or relative entry, so a program planted in a repository is never
+  started; the watchdog also moves to `/` the moment it starts.
 - **Only installed copies run.** The version-stable hook shim runs the copy that last ran, or the newest
   installed copy in the Claude Code / Codex plugin cache — never code from a marketplace you added but
   did not install. The engine keeps the shim and its stamp current on each start, writing only when
@@ -559,8 +570,20 @@ real installs never set it, and anything that can set your agent's environment c
     can never reach.
 - **LAN listener.** Plain HTTP on the local network; the `K_lan` seal is the security boundary. Every
   rejection is an empty `400` so a prober cannot tell wrong key from stale timestamp from "no pairing
-  here"; requests carry a timestamp and nonce, body size is capped, and commands are still validated
-  (allow-list, freshness, replay dedupe) exactly as on the relay path.
+  here" (an unpaired listener still does the decryption work, so even its timing matches); requests carry
+  a timestamp and nonce, body size is capped, and commands are still validated (allow-list, freshness,
+  replay dedupe) exactly as on the relay path.
+  - **Local peers only.** A connection is accepted only from this computer, a private or link-local
+    address (home Wi-Fi, a phone hotspot, a cable), the shared `100.64.0.0/10` range (some carrier
+    hotspots and overlay VPNs), or a network this computer is attached to; anything that can only be
+    coming from the internet is closed unread. A phone the listener refuses still works over the relay.
+  - **Bounded.** At most 64 connections from the network (8 per address) and 64 from this computer, each
+    closed after any rejected request, and refused before a byte is read once full.
+  - **Replay window.** Each request nonce is remembered until the request could no longer pass the
+    freshness check; when the window is full a new request is refused, never an old nonce forgotten.
+    The window starts empty when the watchdog restarts.
+  - **Quiet trace.** At most 20 rejection lines a minute go to the local trace, then one summary line,
+    and every trace file is emptied once it passes 256 KB, so nothing on the network can fill your disk.
 
 ## How it works
 
