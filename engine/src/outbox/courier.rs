@@ -1429,4 +1429,91 @@ mod tests {
             .collect();
         assert!(left.is_empty(), "{left:?}");
     }
+
+    /// TR-38: scans are serialised and a wake during a scan buys exactly ONE more. TypeScript did it with a
+    /// `rescan` flag the running scan loops on; here every scan runs synchronously on the courier's one
+    /// task, and wakes arrive through a capacity-1 doorbell (`try_send`, a full slot is the same ring).
+    /// Driven through the real `run` loop, a doorbell scan paused at the `plan` gate (before its listing):
+    /// rings meanwhile coalesce into one pending wake, which is NOT taken while the scan runs (no second,
+    /// overlapping scan); once the scan ends that one wake is taken, then the courier rests until the next
+    /// ring, which scans again.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_wake_during_a_scan_buys_exactly_one_more_scan() {
+        async fn until(what: &str, mut check: impl FnMut() -> bool) {
+            for _ in 0..400 {
+                if check() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            panic!("{what} never happened");
+        }
+        // The production doorbell: capacity 1, rung with `try_send`.
+        let source = include_str!("courier.rs");
+        let body = |signature: &str| {
+            let at = source.find(signature).unwrap();
+            &source[at..at + source[at..].find("\n    }\n").unwrap()]
+        };
+        assert!(body("pub async fn start(").contains("let (wake_tx, wake_rx) = mpsc::channel(1);"));
+        assert!(
+            body("fn ensure_watching(&mut self) {\n        if self.stopped")
+                .contains("let _ = wake.try_send(());")
+        );
+
+        let dir = TestDir::new("courier-rescan");
+        let gates = dir.path().join("gates");
+        fs::create_dir_all(&gates).unwrap();
+        let paths = StatePaths::at(dir.path());
+        fs::create_dir_all(paths.outbox_dir()).unwrap();
+        let mut seams = Seams::from_env(&|_: &str| None);
+        seams.courier_gates = Some(gates.clone());
+        let env = CourierEnv {
+            trace: TraceFile::new(paths.session_trace()),
+            paths,
+            seams,
+            relay: RelayClient::new().unwrap(),
+        };
+        let (wake_tx, wake_rx) = mpsc::channel(1);
+        let (upload_tx, upload_rx) = mpsc::unbounded_channel();
+        let (view_tx, _view) = watch::channel(View::default());
+        let (_commands, command_rx) = mpsc::unbounded_channel();
+        let ring = wake_tx.clone();
+        let actor = Actor::new(
+            env,
+            Rc::new(Cell::new(ResendBackoff::default())),
+            wake_tx,
+            upload_tx,
+            view_tx,
+        );
+        let gate = gates.join("plan");
+        let paused = gates.join("plan.waiting");
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                fs::write(&gate, "").unwrap();
+                ring.try_send(()).unwrap();
+                tokio::task::spawn_local(actor.run(command_rx, wake_rx, upload_rx));
+                until("the first scan pausing", || paused.exists()).await;
+                // A burst of rings while the scan runs: one pending wake, the rest are the same ring.
+                let rings: Vec<bool> = (0..3).map(|_| ring.try_send(()).is_ok()).collect();
+                assert_eq!(rings, [true, false, false]);
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                assert_eq!(ring.capacity(), 0, "no overlapping scan takes the wake");
+                assert!(paused.exists());
+                // The scan ends; the one pending wake is taken (its scan runs, ungated now).
+                fs::remove_file(&gate).unwrap();
+                until("the pending wake being taken", || {
+                    ring.capacity() == 1 && !paused.exists()
+                })
+                .await;
+                // Then nothing scans until the next ring.
+                fs::write(&gate, "").unwrap();
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                assert!(!paused.exists(), "no scan without a wake");
+                ring.try_send(()).unwrap();
+                until("the next ring's scan", || paused.exists()).await;
+                fs::remove_file(&gate).unwrap();
+                until("the last scan ending", || !paused.exists()).await;
+            })
+            .await;
+    }
 }

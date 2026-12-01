@@ -822,3 +822,59 @@ async fn an_idle_connection_is_closed_but_a_long_poll_outlives_the_keepalive() {
     assert!(opened.is_some());
     assert!(started.elapsed() >= Duration::from_millis(550));
 }
+
+/// TR-76: the LAN service never writes to the console. Its only output is `session-trace.log` lines
+/// `{ts,pid,event:"lan",…}`. Structurally: no file of the `lan` module names a print macro, `dbg!` or the
+/// process's stdout/stderr, and none opts out of the crate's `print_stdout`/`print_stderr` lints.
+/// Behaviourally: a rejected request leaves only such trace lines. (TypeScript's argv `test` sniff that
+/// silenced the trace under a test runner is not ported: planned difference D3.)
+#[tokio::test(flavor = "current_thread")]
+async fn the_lan_service_writes_only_trace_lines_never_the_console() {
+    fn sources(dir: &std::path::Path, out: &mut Vec<(PathBuf, String)>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                sources(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with(file!()) {
+                let text = std::fs::read_to_string(&path).unwrap();
+                out.push((path, text));
+            }
+        }
+    }
+    let mut files = Vec::new();
+    sources(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lan"),
+        &mut files,
+    );
+    assert!(files.iter().any(|(p, _)| p.ends_with("lan/listener.rs")));
+    for (path, text) in &files {
+        for banned in [
+            "println!",
+            "eprintln!",
+            "print!(",
+            "eprint!(",
+            "dbg!(",
+            "io::stdout",
+            "io::stderr",
+            "clippy::print_",
+        ] {
+            assert!(
+                !text.contains(banned),
+                "{} names `{banned}`",
+                path.display()
+            );
+        }
+    }
+
+    let cfg = config();
+    let rig = start(None).await;
+    expect_opaque(&rig, "POST", LAN_PATH, &sealed(&cfg, "ping", "u1", "{}")).await;
+    let trace = rig.trace();
+    assert_ne!(trace.lines().count(), 0);
+    for line in trace.lines() {
+        let v: serde_json::Value = serde_json::from_str(line).unwrap();
+        let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys[..3], ["ts", "pid", "event"], "{line}");
+        assert_eq!(v["event"], "lan", "{line}");
+    }
+}
