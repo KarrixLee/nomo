@@ -102,7 +102,7 @@ make_keychain() {
 }
 
 sign() {
-  local arm="$1" x86="$2" out="$3" f="$WORK/nomo-darwin" id
+  local arm="$1" x86="$2" out="$3" f="$WORK/nomo-darwin" id info
   local identity="${NOMO_SIGN_IDENTITY:-}" key="${NOTARY_KEY_PATH:-}" key_id="${NOTARY_KEY_ID:-}" issuer="${NOTARY_ISSUER_ID:-}"
   if [ "$SIGN" = 1 ] && placeholder "$identity"; then echo "Set NOMO_SIGN_IDENTITY (see the header)." >&2; exit 2; fi
   if [ "$NOTARIZE" = 1 ]; then
@@ -124,8 +124,10 @@ sign() {
     codesign --force --sign "$identity" --identifier "$BUNDLE_ID" --options runtime --timestamp "$f"
     drop_keychain
     codesign --verify --strict --verbose=2 "$f"
-    codesign -dv --verbose=4 "$f" 2>&1 | grep -E '^(Identifier|TeamIdentifier|Authority|Timestamp|CodeDirectory)'
-    codesign -dv "$f" 2>&1 | grep -q 'flags=0x10000(runtime)' || { echo "hardened runtime flag missing" >&2; exit 1; }
+    # Captured first: `codesign | grep -q` fails under pipefail when grep exits early (SIGPIPE).
+    info="$(codesign -dv --verbose=4 "$f" 2>&1)"
+    printf '%s\n' "$info" | grep -E '^(Identifier|TeamIdentifier|Authority|Timestamp|CodeDirectory)'
+    case "$info" in *'flags=0x10000(runtime)'*) ;; *) echo "hardened runtime flag missing" >&2; exit 1 ;; esac
   fi
 
   # 3-4. Notarise. The zip is only the upload container and is discarded.
