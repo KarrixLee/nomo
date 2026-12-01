@@ -49,7 +49,7 @@ use crate::wire::envelope::{Op, Prio};
 pub struct HookEnv {
     pub paths: StatePaths,
     pub seams: Seams,
-    /// `session-trace.log`, with its rotate-once latch for this process.
+    /// `session-trace.log`.
     pub trace: TraceFile,
     /// The agent process that ran this hook (`process.ppid`: `run.sh` execs the binary in place).
     pub hook_pid: Pid,

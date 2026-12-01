@@ -75,7 +75,7 @@ pub struct HelperEnv {
     pub seams: Seams,
     /// The one HTTP client (warm connection for the nets' POSTs).
     pub relay: RelayClient,
-    /// `session-trace.log`, rotated at most once per process.
+    /// `session-trace.log`.
     pub trace: TraceFile,
     /// `--sweep-once`.
     pub sweep_once: bool,

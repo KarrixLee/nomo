@@ -58,6 +58,7 @@ fn options(dir: &TestDir) -> ListenerOptions {
         keepalive: LAN_KEEPALIVE,
         request_timeout: LAN_REQUEST_TIMEOUT,
         frames,
+        limits: Limits::PRODUCTION,
     }
 }
 
@@ -821,4 +822,131 @@ async fn an_idle_connection_is_closed_but_a_long_poll_outlives_the_keepalive() {
     assert_eq!(status, 200);
     assert!(opened.is_some());
     assert!(started.elapsed() >= Duration::from_millis(550));
+}
+
+// --- the stranger on the network (security review F1, F5; plan D81, D82) ----------------------------------
+
+/// The reviewer's flood (F1): 400 unauthenticated keep-alive connections from one peer, each re-sending
+/// junk. Before the fix all 400 stayed open and every rejection wrote a trace line (~650 KB/s).
+#[tokio::test(flavor = "current_thread")]
+async fn a_junk_flood_is_capped_closed_and_never_grows_the_trace() {
+    let cfg = config();
+    let dir = TestDir::new("lan-flood");
+    let mut opts = options(&dir);
+    opts.limits = Limits {
+        loopback: 16,
+        network: 16,
+        per_peer: 4,
+    };
+    let rig = start_in(dir, opts, Some(&cfg)).await;
+    let body = r#"{"p":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"#;
+    let junk = format!(
+        "POST /v1/lan HTTP/1.1\r\nhost: x\r\ncontent-length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let mut conns = Vec::new();
+    for _ in 0..400 {
+        if let Ok(s) = TcpStream::connect(("127.0.0.1", rig.port)).await {
+            conns.push(s);
+        }
+    }
+    // Over the cap: closed unread. Under it: answered once, then closed.
+    let mut answered = 0;
+    for s in &mut conns {
+        let _ = s.write_all(junk.as_bytes()).await;
+    }
+    for s in &mut conns {
+        let mut out = Vec::new();
+        let read = tokio::time::timeout(Duration::from_secs(2), s.read_to_end(&mut out)).await;
+        assert!(read.is_ok(), "every connection is closed, none held open");
+        if String::from_utf8_lossy(&out).starts_with("HTTP/1.1 400") {
+            answered += 1;
+        }
+    }
+    assert!(
+        answered <= 16,
+        "at most the loopback budget was served: {answered}"
+    );
+    assert!(answered > 0);
+    // Twenty more rounds of reconnect-and-junk: the trace stays a few lines plus one summary.
+    let before = rig.trace().len();
+    for _ in 0..20 {
+        for _ in 0..20 {
+            if let Ok(mut s) = TcpStream::connect(("127.0.0.1", rig.port)).await {
+                let _ = s.write_all(junk.as_bytes()).await;
+                let mut out = Vec::new();
+                let _ = tokio::time::timeout(Duration::from_secs(2), s.read_to_end(&mut out)).await;
+            }
+        }
+    }
+    let trace = rig.trace();
+    let lines = trace
+        .lines()
+        .filter(|l| l.contains(r#""event":"lan""#))
+        .count();
+    assert!(
+        lines <= usize::try_from(crate::lan::guard::TRACE_BUDGET).unwrap() + 2,
+        "{lines} lines"
+    );
+    assert!(
+        trace.len() - before < 4096,
+        "trace grew {} bytes",
+        trace.len() - before
+    );
+}
+
+/// Every rejection closes its connection: a keep-alive connection cannot carry a second request after one.
+#[tokio::test(flavor = "current_thread")]
+async fn a_rejected_keepalive_connection_is_closed_after_its_400() {
+    let cfg = config();
+    let rig = start(Some(&cfg)).await;
+    let mut s = TcpStream::connect(("127.0.0.1", rig.port)).await.unwrap();
+    let junk = "POST /v1/lan HTTP/1.1\r\nhost: x\r\ncontent-length: 2\r\n\r\n{}";
+    s.write_all(junk.as_bytes()).await.unwrap();
+    let (status, head, body) = tokio::time::timeout(Duration::from_secs(2), read_response(&mut s))
+        .await
+        .expect("closed by the server, not held");
+    assert_eq!((status, body.as_str()), (400, "{}"));
+    assert!(head.contains("connection: close"), "{head}");
+    // A good request on a fresh connection is still served (and keeps its keep-alive).
+    let (status, _, _) = call(&rig, &cfg, "ping", "{}").await;
+    assert_eq!(status, 200);
+}
+
+/// F5: a replay inside the freshness window is refused even after more hold polls than the old 512-entry
+/// FIFO held (the loopback `answer-poll` churned it in ~150 s per hold).
+#[tokio::test(flavor = "current_thread")]
+async fn a_replay_is_refused_after_heavy_answer_poll_churn() {
+    let cfg = config();
+    let rig = start(Some(&cfg)).await;
+    let first = sealed(&cfg, "ping", "replay-me", "{}");
+    assert_eq!(raw(rig.port, "POST", LAN_PATH, &first).await.0, 200);
+    for i in 0..700 {
+        let poll = sealed(
+            &cfg,
+            "answer-poll",
+            &format!("poll-{i}"),
+            r#"{"requestId":"r1"}"#,
+        );
+        assert_eq!(raw(rig.port, "POST", LAN_PATH, &poll).await.0, 200);
+    }
+    assert_eq!(raw(rig.port, "POST", LAN_PATH, &first).await.0, 400);
+    assert!(rig.trace().contains(r#""why":"replay""#));
+}
+
+/// I4: an unpaired listener still opens the body (under a throwaway key) before refusing, so `unpaired`
+/// costs what `decrypt` costs. Observable here only as the same opaque 400 and its trace reason.
+#[tokio::test(flavor = "current_thread")]
+async fn unpaired_and_wrong_key_rejections_are_the_same_400() {
+    let cfg = config();
+    let unpaired = start(None).await;
+    let paired = start(Some(&config_with(OTHER, 9, "http://127.0.0.1:9"))).await;
+    let body = sealed(&cfg, "ping", "n", "{}");
+    for rig in [&unpaired, &paired] {
+        let (status, head, text) = raw(rig.port, "POST", LAN_PATH, &body).await;
+        assert_eq!((status, text.as_str()), (400, "{}"));
+        assert!(head.contains("connection: close"));
+    }
+    assert!(unpaired.trace().contains(r#""why":"unpaired""#));
+    assert!(paired.trace().contains(r#""why":"decrypt""#));
 }

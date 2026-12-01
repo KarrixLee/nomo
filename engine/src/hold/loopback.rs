@@ -314,7 +314,7 @@ impl LoopbackPoller {
                 Arc::clone(&self.attempts),
                 self.state_path.clone(),
                 self.discover_interval,
-                Tracer::new(TraceFile::appender(self.trace_path.clone()), clock)
+                Tracer::new(TraceFile::new(self.trace_path.clone()), clock)
                     .tagged(self.trace_agent),
             )));
         }

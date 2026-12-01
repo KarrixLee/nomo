@@ -274,7 +274,7 @@ impl Backend for RealBackend {
 
     fn trace<E: Serialize>(&self, event: &E) {
         if !self.disabled {
-            TraceFile::appender(self.trace_path.clone()).write(self.clock.now(), event);
+            TraceFile::new(self.trace_path.clone()).write(self.clock.now(), event);
         }
     }
 }

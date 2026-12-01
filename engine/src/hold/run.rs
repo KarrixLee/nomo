@@ -195,8 +195,7 @@ enum Step {
 
 /// `{event:"exit-event", code}`: the last line of every hook-mode run (TypeScript's `process.on("exit")`).
 pub fn trace_exit_event(paths: &StatePaths, clock: Clock, code: i32) {
-    Tracer::new(TraceFile::appender(paths.permission_trace()), clock)
-        .trace(&Trace::ExitEvent { code });
+    Tracer::new(TraceFile::new(paths.permission_trace()), clock).trace(&Trace::ExitEvent { code });
 }
 
 // ---- signals -------------------------------------------------------------------------------------
@@ -247,7 +246,7 @@ impl Signals {
         let trace_path = paths.permission_trace();
         let exit_paths = paths.clone();
         tokio::spawn(async move {
-            let tracer = Tracer::new(TraceFile::appender(trace_path), clock).tagged(trace_agent);
+            let tracer = Tracer::new(TraceFile::new(trace_path), clock).tagged(trace_agent);
             let mut streams = streams;
             let mut grace_armed = false;
             loop {

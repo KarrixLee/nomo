@@ -37,7 +37,7 @@
 //! Commands arrive on the `mpsc::Receiver<LanCommand>` the loop created (capacity 32).
 
 use std::convert::Infallible;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -53,7 +53,6 @@ use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
-use crate::base::bounded::BoundedSet;
 use crate::base::clock::Clock;
 use crate::base::config::{Config, PcSecret};
 use crate::base::fsx::{self, MODE_OWNER_ONLY};
@@ -67,16 +66,16 @@ use crate::lan::answers::{AnswerStore, PutOutcome};
 use crate::wire::relay::RelayClient;
 
 use super::frames::{FrameStore, FrameStoreOptions, pairing_fingerprint};
+use super::guard::{
+    Admission, Limits, Loudness, Noise, PeerClass, RejectLog, ReplayError, SeenNonces,
+    SharedAdmission, Slot, Suppressed, TRACE_WINDOW_MS, attached_subnets, classify_peer,
+};
 use super::ops::{self, EchoAuth, LAN_ANSWER_ECHO_DELAY_MS, LanCommand, OpsContext, Reject};
 use super::wire::{
     EnvelopeError, LAN_BODY_MAX_BYTES, LAN_ENVELOPE_VERSION, LAN_PATH, LAN_STATE_READ_LIMIT,
     LanStateFile, envelope_is_fresh, is_loopback_address, parse_envelope, parse_lan_state,
 };
 
-/// Bound on the OUTER-nonce replay set. Deliberately SEPARATE from the loop's inner command-nonce set:
-/// that one guards the e2eKey-sealed command nonce shared with the worker channel, and a flood of junk LAN
-/// envelopes must not evict a real command's inner nonce and reopen the cross-channel replay window.
-const LAN_SEEN_NONCES_MAX: usize = 512;
 /// One timer bounds both the idle keep-alive gap and the wait for a request's head (see D41).
 pub const LAN_KEEPALIVE: Duration = Duration::from_millis(5_000);
 /// Whole-request receive ceiling (slowloris): the body read is bounded by it.
@@ -92,21 +91,24 @@ pub struct LanAddress {
 /// The bound address, `None` while unbound or after stop. The sealed host hint reads it synchronously.
 pub type AddressWatch = watch::Receiver<Option<LanAddress>>;
 
-/// The `session-trace.log` writer for the LAN service (`{ts,pid,event:"lan",…}`). An appender: the
-/// helper's own `TraceFile` does the once-per-process rotation. Cheap to clone (a path and a clock).
+/// The `session-trace.log` writer for the LAN service (`{ts,pid,event:"lan",…}`). Cheap to clone (a path
+/// and a clock).
 #[derive(Debug, Clone)]
 pub struct LanTrace {
-    path: PathBuf,
+    file: TraceFile,
     clock: Clock,
 }
 
 impl LanTrace {
     pub fn new(path: PathBuf, clock: Clock) -> Self {
-        LanTrace { path, clock }
+        LanTrace {
+            file: TraceFile::new(path),
+            clock,
+        }
     }
 
     pub fn write<E: Serialize + ?Sized>(&self, event: &E) {
-        TraceFile::appender(self.path.clone()).write(self.clock.now(), event);
+        self.file.write(self.clock.now(), event);
     }
 }
 
@@ -115,6 +117,15 @@ struct TraceReject {
     event: &'static str,
     result: &'static str,
     why: &'static str,
+}
+
+/// The one line for a window's silenced rejections and drops (see [`super::guard::RejectLog`]).
+#[derive(Serialize)]
+struct TraceSummary {
+    event: &'static str,
+    result: &'static str,
+    rejected: u64,
+    dropped: u64,
 }
 
 #[derive(Serialize)]
@@ -155,6 +166,8 @@ pub struct ListenerOptions {
     pub keepalive: Duration,
     pub request_timeout: Duration,
     pub frames: FrameStoreOptions,
+    /// Connection ceilings ([`Limits::PRODUCTION`]).
+    pub limits: Limits,
 }
 
 impl ListenerOptions {
@@ -171,6 +184,7 @@ impl ListenerOptions {
             echo_delay: Duration::from_secs_f64(echo_ms / 1000.0),
             keepalive: LAN_KEEPALIVE,
             request_timeout: LAN_REQUEST_TIMEOUT,
+            limits: Limits::PRODUCTION,
             frames: FrameStoreOptions {
                 gate: seams.lan_gates.clone(),
                 ..FrameStoreOptions::new(
@@ -209,10 +223,10 @@ struct Epoch {
     /// The pairing this key belongs to, as the frame store numbers it: every store read a request makes
     /// is scoped to it (TR-74, TR-101).
     scope: ops::RequestScope,
-    /// The one mutable piece shared by the request tasks. Contended by nothing: the helper runtime is one
-    /// thread, and the lock is held for a contains+insert, never across an `.await`; it exists only because
-    /// request tasks are spawned (`Send`).
-    seen: Mutex<BoundedSet>,
+    /// The outer nonces seen under this key. Contended by nothing: the helper runtime is one thread, and
+    /// the lock is held for a lookup+insert, never across an `.await`; it exists only because request tasks
+    /// are spawned (`Send`).
+    seen: Mutex<SeenNonces>,
 }
 
 /// Everything a request task reads.
@@ -220,6 +234,45 @@ struct Ctx {
     epoch: watch::Receiver<Option<Arc<Epoch>>>,
     ops: OpsContext,
     request_timeout: Duration,
+    /// The trace budget for rejections and dropped connections. Contended by nothing (one thread, held for
+    /// a counter update); a `Mutex` only because request tasks are spawned.
+    log: Mutex<RejectLog>,
+    /// A random key no request is sealed under: while unpaired, a body is opened under it anyway, so the
+    /// `unpaired` rejection costs the same AES-GCM work as a `decrypt` one and its timing tells a prober
+    /// nothing a `decrypt` would not (review I4). `None` only if the OS random source failed, when no
+    /// pairing could work either.
+    decoy: Option<SymmetricKey>,
+}
+
+impl Ctx {
+    /// Account for one rejection or drop: the previous window's summary first when one is due, then this
+    /// event's own `line` while the window's budget lasts.
+    fn trace_noise<E: Serialize>(&self, noise: Noise, line: &E) {
+        let now = self.ops.clock.now().0;
+        let Loudness {
+            line: loud,
+            summary,
+        } = self
+            .log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .note(noise, now);
+        if let Some(summary) = summary {
+            self.trace_summary(summary);
+        }
+        if loud {
+            self.ops.trace.write(line);
+        }
+    }
+
+    fn trace_summary(&self, s: Suppressed) {
+        self.ops.trace.write(&TraceSummary {
+            event: "lan",
+            result: "reject-summary",
+            rejected: s.rejected,
+            dropped: s.dropped,
+        });
+    }
 }
 
 /// The handle the run loop holds.
@@ -230,7 +283,6 @@ pub struct LanListener {
     epoch: watch::Sender<Option<Arc<Epoch>>>,
     epoch_memo: Option<[u8; 32]>,
     auth: watch::Sender<Option<Arc<EchoAuth>>>,
-    auth_memo: Option<[u8; 32]>,
     address: watch::Sender<Option<LanAddress>>,
     settled: watch::Receiver<bool>,
     task: Option<JoinHandle<()>>,
@@ -267,6 +319,10 @@ impl LanListener {
                 trace: options.trace.clone(),
             },
             request_timeout: options.request_timeout,
+            log: Mutex::new(RejectLog::default()),
+            decoy: random_bytes::<{ SymmetricKey::LEN }>()
+                .ok()
+                .and_then(|b| SymmetricKey::from_slice(&b).ok()),
         });
         let bound = bind(&options);
         settled_tx.send_replace(true);
@@ -280,7 +336,6 @@ impl LanListener {
             epoch: epoch_tx,
             epoch_memo: None,
             auth: auth_tx,
-            auth_memo: None,
             address: address_tx,
             settled: settled_rx,
             task,
@@ -310,24 +365,24 @@ impl LanListener {
                         generation,
                         pairing_id: c.pairing_id.clone(),
                     },
-                    seen: Mutex::new(BoundedSet::new(LAN_SEEN_NONCES_MAX)),
+                    seen: Mutex::new(SeenNonces::new()),
                 }))
             });
             self.epoch.send_replace(epoch);
         }
-        let auth_memo = config.map(|c| {
-            kdf::sha256(
-                format!(
-                    "{}|{}|{}",
-                    c.url,
-                    c.pairing_id.as_str(),
-                    c.pc_secret.expose()
-                )
-                .as_bytes(),
-            )
-        });
-        if auth_memo != self.auth_memo {
-            self.auth_memo = auth_memo;
+        // Compared field by field against the credentials already published, so the PC secret is never
+        // copied into a scratch `String` (review I2: the old memo hashed `url|pairing|secret` built with
+        // `format!`, leaving the secret in a freed heap buffer every sweep).
+        let unchanged = match (self.auth.borrow().as_deref(), config) {
+            (None, None) => true,
+            (Some(a), Some(c)) => {
+                a.url == c.url
+                    && a.pairing_id == c.pairing_id
+                    && a.pc_secret.expose() == c.pc_secret.expose()
+            }
+            _ => false,
+        };
+        if !unchanged {
             self.auth.send_replace(config.map(|c| {
                 Arc::new(EchoAuth {
                     url: c.url.clone(),
@@ -486,22 +541,69 @@ fn bind_std(addr: (Ipv4Addr, u16)) -> Option<TcpListener> {
     TcpListener::from_std(socket).ok()
 }
 
+#[derive(Serialize)]
+struct TraceDrop {
+    event: &'static str,
+    result: &'static str,
+    why: &'static str,
+}
+
+/// Admit a fresh connection, or say why it is dropped unread: a peer that is not on a local network
+/// (`peer`, plan D81), or a full connection budget (`full`).
+fn admit(admission: &SharedAdmission, peer: IpAddr) -> Result<(PeerClass, Slot), &'static str> {
+    let class = classify_peer(peer, attached_subnets).ok_or("peer")?;
+    let slot = Slot::take(admission, peer, class).ok_or("full")?;
+    Ok((class, slot))
+}
+
 async fn accept_loop(options: ListenerOptions, ctx: Arc<Ctx>, socket: TcpListener) {
     // Every connection is a task in this set: aborting this task drops the set, which aborts them all.
     let mut connections: JoinSet<()> = JoinSet::new();
+    let admission: SharedAdmission = Arc::new(Mutex::new(Admission::new(options.limits)));
+    // Reports the last window of a flood even when nothing follows it.
+    let mut minute = tokio::time::interval(Duration::from_millis(TRACE_WINDOW_MS.unsigned_abs()));
+    minute.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         while connections.try_join_next().is_some() {}
-        let Ok((stream, peer)) = socket.accept().await else {
+        let accepted = tokio::select! {
+            accepted = socket.accept() => accepted,
+            _ = minute.tick() => {
+                let due = ctx.log.lock().unwrap_or_else(PoisonError::into_inner).flush(ctx.ops.clock.now().0);
+                if let Some(summary) = due {
+                    ctx.trace_summary(summary);
+                }
+                continue;
+            }
+        };
+        let Ok((stream, peer)) = accepted else {
             // Out of descriptors or a transient accept error: back off instead of spinning.
             tokio::time::sleep(Duration::from_millis(100)).await;
             continue;
         };
+        // Refused BEFORE a byte is read or a task is spawned: dropping the stream closes it.
+        let (class, slot) = match admit(&admission, peer.ip()) {
+            Ok(admitted) => admitted,
+            Err(why) => {
+                drop(stream);
+                ctx.trace_noise(
+                    Noise::Dropped,
+                    &TraceDrop {
+                        event: "lan",
+                        result: "drop",
+                        why,
+                    },
+                );
+                continue;
+            }
+        };
         let ctx = Arc::clone(&ctx);
         let keepalive = options.keepalive;
         connections.spawn(async move {
+            // Held for the connection's whole life; dropped (place given back) however the task ends.
+            let _slot = slot;
             let service = hyper::service::service_fn(move |req| {
                 let ctx = Arc::clone(&ctx);
-                async move { Ok::<_, Infallible>(handle(&ctx, peer, req).await) }
+                async move { Ok::<_, Infallible>(handle(&ctx, peer, class, req).await) }
             });
             let mut http = hyper::server::conn::http1::Builder::new();
             http.timer(TokioTimer::new())
@@ -528,9 +630,16 @@ fn respond(status: StatusCode, body: String) -> Response<Full<Bytes>> {
     response
 }
 
-/// One request. Every rejection is the same `400 {}`; the reason goes to the trace only.
-async fn handle(ctx: &Ctx, peer: SocketAddr, req: Request<Incoming>) -> Response<Full<Bytes>> {
-    match serve(ctx, peer, req).await {
+/// One request. Every rejection is the same `400 {}` and CLOSES the connection (a keep-alive connection
+/// cannot be used to send junk forever, review F1); the reason goes to the trace only, within the trace
+/// budget.
+async fn handle(
+    ctx: &Ctx,
+    peer: SocketAddr,
+    class: PeerClass,
+    req: Request<Incoming>,
+) -> Response<Full<Bytes>> {
+    match serve(ctx, peer, class, req).await {
         Ok((sealed, op)) => {
             ctx.ops.trace.write(&TraceOk {
                 event: "lan",
@@ -541,13 +650,21 @@ async fn handle(ctx: &Ctx, peer: SocketAddr, req: Request<Incoming>) -> Response
         }
         Err(why) => {
             if let Some(why) = why {
-                ctx.ops.trace.write(&TraceReject {
-                    event: "lan",
-                    result: "reject",
-                    why: why.as_str(),
-                });
+                ctx.trace_noise(
+                    Noise::Rejected,
+                    &TraceReject {
+                        event: "lan",
+                        result: "reject",
+                        why: why.as_str(),
+                    },
+                );
             }
-            respond(StatusCode::BAD_REQUEST, String::from("{}"))
+            let mut response = respond(StatusCode::BAD_REQUEST, String::from("{}"));
+            response.headers_mut().insert(
+                hyper::header::CONNECTION,
+                hyper::header::HeaderValue::from_static("close"),
+            );
+            response
         }
     }
 }
@@ -608,6 +725,7 @@ pub fn open_inner(key: &SymmetricKey, p: &str) -> Result<String, Reject> {
 async fn serve(
     ctx: &Ctx,
     peer: SocketAddr,
+    class: PeerClass,
     req: Request<Incoming>,
 ) -> Result<(String, String), Option<Reject>> {
     if !req.method().as_str().eq_ignore_ascii_case("POST") {
@@ -639,7 +757,12 @@ async fn serve(
     let raw = String::from_utf8_lossy(&bytes);
 
     let p = read_outer(&raw).map_err(Some)?;
-    let epoch = ctx.epoch.borrow().clone().ok_or(Some(Reject::Unpaired))?;
+    let Some(epoch) = ctx.epoch.borrow().clone() else {
+        if let Some(decoy) = &ctx.decoy {
+            let _ = open_inner(decoy, &p);
+        }
+        return Err(Some(Reject::Unpaired));
+    };
     let plain = open_inner(&epoch.key, &p).map_err(Some)?;
     let mut scratch = None;
     let envelope = parse_envelope(&plain, &mut scratch).map_err(|e| {
@@ -652,14 +775,18 @@ async fn serve(
     if !envelope_is_fresh(envelope.ts, now) {
         return Err(Some(Reject::Stale));
     }
-    {
-        let mut seen = epoch.seen.lock().unwrap_or_else(PoisonError::into_inner);
-        if seen.contains(&envelope.nonce) {
-            return Err(Some(Reject::Replay));
-        }
-        // Remembered BEFORE dispatch: a later payload rejection still consumes the nonce.
-        seen.remember(&envelope.nonce);
-    }
+    // Remembered BEFORE dispatch: a later payload rejection still consumes the nonce.
+    epoch
+        .seen
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remember(class, &envelope.nonce, envelope.ts, now.0)
+        .map_err(|e| {
+            Some(match e {
+                ReplayError::Seen => Reject::Replay,
+                ReplayError::Full => Reject::ReplayFull,
+            })
+        })?;
 
     // Authenticated from here on: everything below answers SEALED.
     let peer_is_loopback = is_loopback_address(&peer.ip().to_string());

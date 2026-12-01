@@ -60,6 +60,8 @@ pub enum Reject {
     Envelope,
     Stale,
     Replay,
+    /// The outer-nonce window is full of live nonces: refused rather than forget one (plan D82).
+    ReplayFull,
     CommandPayload,
     AnswerRequestId,
     AnswerBlob,
@@ -82,6 +84,7 @@ impl Reject {
             Reject::Envelope => "envelope",
             Reject::Stale => "stale",
             Reject::Replay => "replay",
+            Reject::ReplayFull => "replay-full",
             Reject::CommandPayload => "command-payload",
             Reject::AnswerRequestId => "answer-request-id",
             Reject::AnswerBlob => "answer-blob",
