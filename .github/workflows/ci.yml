@@ -35,6 +35,32 @@ jobs:
           else base=$(git merge-base origin/main HEAD); fi
           tools/check-no-binaries.sh "$base" HEAD
 
+  # Review F2 (NOM-231): no release job that builds may reach the signing secrets. release-build.yml (every
+  # release cargo run) names no secret and no environment, and no job of release.yml both builds and names
+  # a secret or an environment. Comment lines are skipped.
+  release-guard:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: no secrets where release code is built
+        run: |
+          if grep -nE 'secrets|environment' .github/workflows/release-build.yml | grep -vE '^[0-9]+:[[:space:]]*#'; then
+            echo "release-build.yml runs cargo: it must never name a secret or an environment" >&2; exit 1
+          fi
+          awk '
+            function flush() { if (s && b) { print FILENAME ": job " job " builds and can reach secrets" > "/dev/stderr"; bad = 1 } }
+            /^[[:space:]]*#/ { next }
+            /^jobs:/ { injobs = 1; next }
+            injobs && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { flush(); job = $1; s = 0; b = 0; next }
+            injobs && job != "" {
+              if ($0 ~ /secrets|environment/) s = 1
+              if ($0 ~ /cargo|rustup|zig|pip|bun|npm|build-release|dev-bin|sign-macos\.sh build|release-build\.yml/) b = 1
+            }
+            END { flush(); if (!bad) print FILENAME ": no job both builds and names a secret"; exit bad }
+          ' .github/workflows/release.yml
+
   # fmt, clippy (-D warnings) and the unit and integration tests, on both systems the engine ships for.
   # Always from engine/, so engine/.cargo/config.toml applies (SQLite flags, the macOS 12 floor).
   engine:

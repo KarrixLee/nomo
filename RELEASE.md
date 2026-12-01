@@ -295,10 +295,26 @@ Nobody builds a release binary on a laptop.
 
 ### One-time setup (owner)
 
-1. Repository **Settings → Environments → New environment** `release`.
-   - **Deployment branches and tags:** "Selected branches", rule `release/*`.
-   - Add the six secrets below **to this environment**, not as repository secrets.
-2. The secrets. All six come from your Apple Developer account. Never paste their values anywhere else.
+Three groups of GitHub settings, then the secrets. Do them once, in this order, on the `KarrixLee/nomo`
+repository. Nobody else can apply them: they need the owner's account.
+
+1. **Create the `release` environment.** Settings → Environments → **New environment** → name it
+   `release` → **Configure environment**. On that page:
+   - **Required reviewers:** tick it, type `KarrixLee` in the box, pick yourself. Leave **Prevent
+     self-review** unticked: you are the only reviewer, and with it ticked nobody could approve your own
+     run.
+   - **Allow administrators to bypass configured protection rules:** untick it, so no run skips the
+     approval, yours included.
+   - **Deployment branches and tags:** choose **Selected branches and tags** → **Add deployment branch or
+     tag rule** → Ref type **Branch**, name pattern `release/*` → **Add rule**.
+   - Click **Save protection rules**.
+2. **Turn off pull-request powers for Actions.** Settings → Actions → General → **Workflow permissions**:
+   - Choose **Read repository contents and packages permissions**.
+   - Untick **Allow GitHub Actions to create and approve pull requests**.
+   - Click **Save**.
+3. **Add the secrets to the environment.** Settings → Environments → `release` → **Environment
+   secrets** → **Add environment secret**, once for each row below. Never add them as repository secrets.
+   All six come from your Apple Developer account. Never paste their values anywhere else.
 
    | Secret | What it is | Where it comes from |
    | -- | -- | -- |
@@ -312,34 +328,82 @@ Nobody builds a release binary on a laptop.
    The Team ID is the part in brackets in `NOMO_SIGN_IDENTITY`. No other secret is needed: the commit job
    pushes with the workflow's own token.
 
+To check it later: Settings → Environments → `release` should show "1 reviewer" and "release/*", and
+Settings → Actions → General should show the PR box unticked.
+
 ### Each release
 
 1. Finish the release branch as usual (manifests agree, `bun build.ts`, tests green). Push it as
    `release/<version>`.
-2. Actions → **release** → Run workflow, on `release/<version>`. It refuses any other branch. The jobs:
-   - **gate:** `cargo deny`, `cargo audit`, fmt, clippy and the tests.
-   - **linux** (x86_64 and aarch64, each on its own runner): a static musl build through
-     `engine/build-release.sh` with cargo-zigbuild, the builder-path check, `--version` equals
-     `plugin.json`, and `--dev-build` must say "release".
-   - **macos:** `tools/sign-macos.sh` builds both architectures, joins them with `lipo`, runs the path
-     check, signs with hardened runtime and notarises. Then the same `--version` and `--dev-build`
-     checks.
-   - **commit:** writes `plugin/bin/SHA256SUMS`, then `git add -f` the three files and the sums, commits
-     `release: engine binaries for <version>` to the branch and pushes. A push made with the workflow's
-     token starts no other workflow.
-3. Pull the branch. Check the files: `cd plugin/bin && shasum -a 256 -c SHA256SUMS`, and
+2. Actions → **release** → Run workflow, on `release/<version>`. It refuses any other branch.
+3. When the build jobs are green, the run stops at **sign** with "Waiting for review". Open the run,
+   click **Review deployments**, tick `release`, **Approve and deploy**. Approve only a run you started,
+   on the branch you just pushed.
+4. Pull the branch. Check the files: `cd plugin/bin && shasum -a 256 -c SHA256SUMS`, and
    `codesign --verify --strict --verbose=2 nomo-darwin`.
-4. Then tag, and merge release → main → dev as usual. **Tag after the binary commit**, so the tag holds
+5. Then tag, and merge release → main → dev as usual. **Tag after the binary commit**, so the tag holds
    the files.
+
+The jobs (review F2: building and signing never share a job, NOM-231):
+
+```
+gate ──> build (release-build.yml: linux x86_64, linux aarch64, macos) ──> sign [release] ──> commit
+```
+
+- **gate:** `cargo deny`, `cargo audit`, fmt, clippy and the tests.
+- **build** (`.github/workflows/release-build.yml`, called without secrets):
+  - **linux** (x86_64 and aarch64, each on its own runner): a static musl build through
+    `engine/build-release.sh` with cargo-zigbuild, the builder-path check, `--version` equals
+    `plugin.json`, and `--dev-build` must say "release".
+  - **macos:** `tools/sign-macos.sh build` builds both architectures, unsigned, with the same checks on
+    each (the x86_64 file runs under Rosetta).
+  - Each uploads its files with a `.sha256` beside them.
+- **sign:** checks the macOS files' SHA-256, then `tools/sign-macos.sh sign` joins them with `lipo`, runs
+  the path check, signs with hardened runtime and notarises. Then `codesign --verify`, `--version` and
+  `--dev-build` on the signed file.
+- **commit:** checks every file's SHA-256, writes `plugin/bin/SHA256SUMS`, then `git add -f` the three
+  files and the sums, commits `release: engine binaries for <version>` to the branch and pushes. A push
+  made with the workflow's token starts no other workflow.
+
+What each job can reach:
+
+| Job | Runs | Secrets | Token | Environment |
+| -- | -- | -- | -- | -- |
+| gate | cargo (deny, audit, fmt, clippy, test) | none | read, not left on disk | none |
+| build: linux ×2, macos | cargo, cargo-zigbuild, zig, every dependency build script | none (no `secrets:` passed) | read, not left on disk | none |
+| sign | `shasum`, `lipo`, `codesign`, `security`, `notarytool`, the two `tools/` scripts; no cargo, no package manager | the six above, in one step's `env:` only | read, not left on disk | `release` (owner approval, `release/*` only) |
+| commit | `sha256sum`, the path check, `git` | none | `contents: write` (the only one) | none |
+
+How sign handles the secrets:
+
+- The `.p12` and `.p8` are decoded into `$RUNNER_TEMP` with mode 0600 and removed when the step ends.
+- The keychain is created right before `codesign` and deleted right after it. An `if: always()` step
+  deletes the keychain and both files again, even when signing failed or the run was cancelled.
+- No password is ever an argument: `tools/sign-macos.sh` feeds the `.p12` password and the throwaway
+  keychain password to `security` on stdin (`security -i`). The private key is imported non-exportable
+  (`-x`).
+- The one place a tool takes credentials as arguments: `notarytool --key-id --issuer`. Those name the key
+  and are not secret; the key itself is the 0600 file.
+- `ci.yml`'s `release-guard` job fails any push where a job that builds can reach a secret or an
+  environment.
+
+Downloaded tools are pinned (review I3): actions by commit; cargo-deny, cargo-audit and cargo-zigbuild by
+exact version with `--locked` (crates.io checks every crate's checksum); zig as the `ziglang` PyPI wheel,
+installed with `pip install --require-hashes` against the SHA-256 of each Linux runner's wheel. To bump
+zig, change the version and both hashes in `release-build.yml` together, from the wheel list on
+`pypi.org/project/ziglang/<version>/#files` (the `manylinux` x86_64 and aarch64 files).
 
 ### A dry run without the secrets
 
 On a scratch branch that is never pushed:
 
 - `tools/sign-macos.sh --unsigned` runs every macOS step up to the signature.
+- The two CI halves on their own: `tools/sign-macos.sh build <dir>`, then
+  `tools/sign-macos.sh sign <dir>/nomo-darwin-arm64 <dir>/nomo-darwin-x86_64 <out> --unsigned`.
 - `NOMO_CARGO_BUILD=zigbuild engine/build-release.sh --locked --target <arch>-unknown-linux-musl` builds a
-  Linux file. It needs `cargo install cargo-zigbuild`, a `zig` on `PATH` (for example `pip install
-  ziglang` in a venv), and `rustup target add <arch>-unknown-linux-musl`.
+  Linux file. It needs `cargo install --locked cargo-zigbuild@0.24.1`, zig 0.17.1 on `PATH` (the
+  `ziglang` wheel in a venv, as `release-build.yml` installs it), and
+  `rustup target add <arch>-unknown-linux-musl`.
 - `tools/check-release-binary.sh plugin/bin/nomo-*` checks for builder paths.
 
 Never commit a binary from a dry run.
