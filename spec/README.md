@@ -175,7 +175,7 @@ Sandbox options:
 The environment is built from scratch, never inherited: temp `HOME`, `NOMO_CC_DIR` = `$HOME/.config/cc-status`,
 `CODEX_HOME` = `$HOME/.codex` (not created: an existing one means "Codex is installed"; `mkdirSync` it when a
 case needs it), `XDG_*`, `TZ=UTC`, `NOMO_WORKER_URL` and the config url both = the fake relay, `NOMO_NO_OPEN=1`,
-`CLAUDE_CODE_ENTRYPOINT=cli`, `NOMO_TEST_PROC_TAG` = `nomo-spec:<spawner pid>`, `PATH` = sandbox bin
+`CLAUDE_CODE_ENTRYPOINT=cli`, `NOMO_TEST_PROC_TAG` = `nomo-spec:<spawner pid>`, `NOMO_TEST_PLATFORM=darwin` (terminal focus pins macOS behaviour on every machine; BS-AD-24 sets `linux`), `PATH` = sandbox bin
 (bun, node, fake `codex`, fake `osascript`, a `git` that refuses clone/fetch/pull/push/ls-remote/submodule and
 runs the real one otherwise) + system dirs. The sandbox root is `/tmp/nomo-spec-*` (not `$TMPDIR`): a unix
 socket path must stay under 104 bytes, and Codex's control socket lives under `$CODEX_HOME`.

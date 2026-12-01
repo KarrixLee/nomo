@@ -198,6 +198,10 @@ export class Sandbox {
       NOMO_NO_OPEN: "1",
       CLAUDE_CODE_ENTRYPOINT: "cli",
       NOMO_TEST_PROC_TAG: this.procTag,
+      // Terminal focus ("Open on Mac") works on macOS only; elsewhere it answers unsupported (BS-AD-24, which
+      // sets linux). The focus cases pin the macOS behaviour, so they run it on every machine the suite runs
+      // on (a Linux CI runner included). The seam gates nothing but focus.
+      NOMO_TEST_PLATFORM: "darwin",
       // Which engine run.sh starts until the M13 switch-over (plan 4.1, its TRANSITION block): ts runs the
       // bundle in dist/ even when a developer's plugin/bin holds a binary; rust never falls back to it.
       NOMO_ENGINE: ENGINE,

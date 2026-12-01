@@ -22,7 +22,9 @@ async function blobs(sb: Sandbox, sessionId: string): Promise<Record<string, any
 }
 
 spec("BS-AD-30", "Cursor's own chat name comes from state.vscdb read-only: on the stop, by title repair, never by a spliced id", { env: { NOMO_OUTBOX: "0", CURSOR_VERSION: "1" } }, async (sb) => {
-  const vscdb = sb.path("~/Library/Application Support/Cursor/User/globalStorage/state.vscdb");
+  const vscdb = process.platform === "darwin" // the platform's Cursor state DB under the sandbox HOME
+    ? sb.path("~/Library/Application Support/Cursor/User/globalStorage/state.vscdb")
+    : sb.path("~/.config/Cursor/User/globalStorage/state.vscdb"); // XDG_CONFIG_HOME = $HOME/.config in the sandbox
   sb.write("~/.sqliterc", ".headers on\n.mode box\n"); // must never reach the title (-init <null device>)
   const cursor = (event: string, id: string, extra: object = {}) =>
     sb.run("cursor-status", { stdin: { hook_event_name: event, conversation_id: id, generation_id: `g-${id}`, workspace_roots: ["/tmp/p"], ...extra } });
