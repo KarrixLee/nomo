@@ -32,6 +32,7 @@ use super::super::owner::{Ancestor, argv0};
 use crate::activity::sqlite::{DevinSessionMeta, devin_session_meta, devin_sessions_db};
 use crate::agents::Agent;
 use crate::agents::cursor::UNKNOWN_OWNER_PID;
+use crate::agents::installer_lines::{Installer, command_root};
 use crate::base::clock::{UnixMillis, UnixSeconds};
 use crate::base::config::load_config;
 use crate::base::json::{LenientStr, Present};
@@ -240,66 +241,6 @@ pub fn owner_pid(chain: &[Ancestor]) -> Option<Pid> {
 
 // ── one install wins: the `nomo-ai --devin` hooks, or the native Devin plugin ─────────────────────
 
-/// The platform pick every hook line starts with (plan 4.1): `PICK` in plugin/scripts/devin-install.mjs.
-const DIRECT_PICK: &str = "if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; ";
-
-/// One of Nomo's two commands as `nomo-ai --devin` writes them, in either shape (`OWNED` and
-/// `OWNED_DIRECT` in plugin/scripts/devin-install.mjs; TypeScript `DEVIN_INSTALLER_COMMAND[_DIRECT]`): the
-/// checkout root (with its trailing slash) when it matches.
-pub fn installer_command_root(value: &str) -> Option<&str> {
-    old_installer_command_root(value).or_else(|| direct_installer_command_root(value))
-}
-
-/// 2.5.5's shape: `<pick>[ -x '<root>bin/'"$NOMOB" ] && `, the stamp test `[ "$HOME/.config/cc-status/engine-ok"'<root>bin/'"$NOMOB" -nt
-/// '<root>bin/'"$NOMOB" ] && ` (NOM-250; optional, as 2.5.5 builds before it wrote none), then
-/// `exec '<root>bin/'"$NOMOB" devin-status; ` or `{ '<root>bin/'"$NOMOB" devin-approve; exit 0; }; `, then the
-/// old command for the SAME root and entry (status without, approve with its `; exit 0`).
-fn direct_installer_command_root(value: &str) -> Option<&str> {
-    let test = value.strip_prefix(DIRECT_PICK)?.strip_prefix("[ -x ")?;
-    // The root holds no quote (the installer refuses such a path), so it ends at the first `bin/'`.
-    let quoted = test.strip_prefix('\'')?;
-    let root = quoted.get(..quoted.find("bin/'")?)?;
-    if root.is_empty() || !root.ends_with('/') {
-        return None;
-    }
-    let bin = format!("'{root}bin/'\"$NOMOB\"");
-    let rest = test.strip_prefix(bin.as_str())?.strip_prefix(" ] && ")?;
-    let stamp =
-        format!("[ \"$HOME/.config/cc-status/engine-ok\"'{root}bin/'\"$NOMOB\" -nt {bin} ] && ");
-    let rest = rest.strip_prefix(stamp.as_str()).unwrap_or(rest);
-    let (kind, rest) = if let Some(r) = rest.strip_prefix(&format!("exec {bin} devin-status; ")) {
-        ("status", r)
-    } else {
-        let r = rest.strip_prefix(&format!("{{ {bin} devin-approve; exit 0; }}; "))?;
-        ("approve", r)
-    };
-    let old = old_installer_command_root(rest)?;
-    let wanted_tail = if kind == "status" {
-        "dist/devin-status.mjs'"
-    } else {
-        "dist/devin-approve.mjs'; exit 0"
-    };
-    (old == root && rest.ends_with(wanted_tail)).then_some(root)
-}
-
-/// `^'([^']+\/)scripts\/run\.sh' '\1dist\/devin-(status|approve)\.mjs'(; exit 0)?$`: 2.5.4's shape (a twin
-/// of OWNED in plugin/scripts/devin-install.mjs). By hand: `regex` has no back-references.
-fn old_installer_command_root(value: &str) -> Option<&str> {
-    let rest = value.strip_prefix('\'')?;
-    let close = rest.find('\'')?;
-    let first = rest.get(..close)?;
-    let root = first.strip_suffix("scripts/run.sh")?;
-    if root.is_empty() || !root.ends_with('/') {
-        return None;
-    }
-    let tail = rest.get(close..)?.strip_prefix("' '")?.strip_prefix(root)?;
-    let tail = tail.strip_prefix("dist/devin-")?;
-    let tail = tail
-        .strip_prefix("status")
-        .or_else(|| tail.strip_prefix("approve"))?;
-    matches!(tail, ".mjs'" | ".mjs'; exit 0").then_some(root)
-}
-
 /// Every match of `/"((?:[^"\\]|\\.)*)"/g` in `text`: the inside of each double-quoted literal, found the
 /// way the regex scans (a quote that starts no complete literal is skipped and the scan moves one on). `.`
 /// does not match a line terminator, so a backslash before one ends the attempt.
@@ -346,7 +287,8 @@ pub fn installer_active(config_text: &str, exists: &impl Fn(&str) -> bool) -> bo
         let Some(value) = crate::base::json::from_json_text::<String>(&quoted, &mut scratch) else {
             return false;
         };
-        installer_command_root(&value).is_some_and(|root| exists(&format!("{root}scripts/run.sh")))
+        command_root(Installer::Devin, &value)
+            .is_some_and(|root| exists(&format!("{root}scripts/run.sh")))
     })
 }
 
@@ -600,47 +542,6 @@ mod tests {
                 other => panic!("unhandled row kind {other}"),
             };
             assert_eq!(got, r["expected"], "{name}");
-        }
-    }
-
-    #[test]
-    fn installer_commands_are_recognised_in_both_shapes() {
-        let pick = DIRECT_PICK;
-        let bin = "'/r/p/bin/'\"$NOMOB\"";
-        let status = format!(
-            "{pick}[ -x {bin} ] && exec {bin} devin-status; '/r/p/scripts/run.sh' '/r/p/dist/devin-status.mjs'"
-        );
-        let approve = format!(
-            "{pick}[ -x {bin} ] && {{ {bin} devin-approve; exit 0; }}; '/r/p/scripts/run.sh' '/r/p/dist/devin-approve.mjs'; exit 0"
-        );
-        assert_eq!(installer_command_root(&status), Some("/r/p/"));
-        assert_eq!(installer_command_root(&approve), Some("/r/p/"));
-        // With the stamp test the installer writes since NOM-250, for the same root only.
-        let stamp = format!(
-            "[ -x {bin} ] && [ \"$HOME/.config/cc-status/engine-ok\"'/r/p/bin/'\"$NOMOB\" -nt {bin} ] && "
-        );
-        let stamped = [
-            status.replacen(&format!("[ -x {bin} ] && "), &stamp, 1),
-            approve.replacen(&format!("[ -x {bin} ] && "), &stamp, 1),
-        ];
-        for line in &stamped {
-            assert_eq!(installer_command_root(line), Some("/r/p/"), "{line}");
-            let other = line.replacen("engine-ok\"'/r/p/", "engine-ok\"'/x/", 1);
-            assert_eq!(installer_command_root(&other), None, "{other}");
-        }
-        assert_eq!(
-            installer_command_root("'/r/p/scripts/run.sh' '/r/p/dist/devin-status.mjs'"),
-            Some("/r/p/")
-        );
-        // Mixed roots, a swapped entry, or a status line with the approval's tail are not ours.
-        for bad in [
-            status.replace("'/r/p/scripts", "'/other/scripts"),
-            status.replace("exec '/r/p/bin", "exec '/x/bin"),
-            approve.replace("devin-approve.mjs", "devin-status.mjs"),
-            format!("{status}; exit 0"),
-            status.replacen("if [ -d", "if  [ -d", 1),
-        ] {
-            assert_eq!(installer_command_root(&bad), None, "{bad}");
         }
     }
 

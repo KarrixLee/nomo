@@ -219,9 +219,17 @@ function mergeInstall(doc) {
   if (doc.version === undefined) doc.version = 1;
   if (doc.hooks === undefined) doc.hooks = {};
   for (const [event, entries] of Object.entries(doc.hooks)) {
-    // An entry of ours from another checkout path goes. The key itself stays where it is — ours are
-    // only ever on events the loop below refills.
-    const kept = entries.filter((e) => !isOurs(event, e) || e.command === COMMAND);
+    // An entry of ours from another checkout path or in the other shape goes, and so does every copy of
+    // today's after the first: two lines fire every event twice (NOM-247: 2.5.4's installer re-run after
+    // 2.5.5's, or a hand edit). The key itself stays where it is — ours are only ever on events the loop
+    // below refills.
+    let first = true;
+    const kept = entries.filter((e) => {
+      if (!isOurs(event, e)) return true;
+      if (e.command !== COMMAND || !first) return false;
+      first = false;
+      return true;
+    });
     if (kept.length !== entries.length) doc.hooks[event] = kept;
   }
   for (const event of EVENTS) {

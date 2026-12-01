@@ -15,6 +15,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::agents::Agent;
+use crate::agents::installer_lines::{self, Installer};
 use crate::base::clock::UnixMillis;
 use crate::base::config;
 use crate::base::fsx;
@@ -1109,8 +1110,8 @@ fn status_lines<E: EnvLookup>(
 
     // Cursor: installed = our command in Cursor's user-level hooks.json.
     let cursor_home = cursor_home(env);
-    let cursor_installed = read_agent_file(Path::new(&format!("{cursor_home}/hooks.json")))
-        .contains(CURSOR_HOOK_MARKER);
+    let cursor_hooks_text = read_agent_file(Path::new(&format!("{cursor_home}/hooks.json")));
+    let cursor_installed = cursor_hooks_text.contains(CURSOR_HOOK_MARKER);
     let mut cursor = report(
         Agent::Cursor,
         hooks(
@@ -1124,6 +1125,10 @@ fn status_lines<E: EnvLookup>(
     cursor.detail.push((
         "Mode",
         "read-only — sessions show on your phone; approvals stay in Cursor".to_owned(),
+    ));
+    cursor.problems.extend(duplicate_hooks_problem(
+        Installer::Cursor,
+        &cursor_hooks_text,
     ));
 
     // Antigravity, Cursor's twin: installed = our wrapper named in ~/.gemini/config/hooks.json.
@@ -1172,6 +1177,10 @@ fn status_lines<E: EnvLookup>(
         "Mode",
         "sessions show on your phone; answer its prompts and questions, or interrupt it".to_owned(),
     ));
+    devin.problems.extend(duplicate_hooks_problem(
+        Installer::Devin,
+        &devin_config_text,
+    ));
 
     if plain {
         // --plain gathers exactly what the readout gathers, prints none of it, and says it in plain words.
@@ -1217,6 +1226,30 @@ fn status_lines<E: EnvLookup>(
         }
     }
     out
+}
+
+/// NOM-247: more than one Nomo line on one of the agent's events (2.5.4's installer re-run after 2.5.5's,
+/// or a hand edit), so every hook there runs twice. 2.5.5's installer keeps exactly one, so it is the fix;
+/// `--ref main` because after a roll-back `~/.nomo` may still be the 2.5.4 checkout, whose installer adds
+/// the second line instead of removing it.
+fn duplicate_hooks_problem(installer: Installer, config_text: &str) -> Option<Problem> {
+    if !installer_lines::duplicated(installer, config_text) {
+        return None;
+    }
+    let (what, fix) = match installer {
+        Installer::Cursor => (
+            "Nomo's hooks are installed twice in Cursor — every Cursor event is sent twice.",
+            "run `bunx nomo-ai --ref main --cursor` (it keeps one), then restart Cursor — docs.nomo.gg/sessions/troubleshooting#hooks-installed-twice",
+        ),
+        Installer::Devin => (
+            "Nomo's hooks are installed twice in Devin — every event is sent twice and each approval shows two cards on your phone.",
+            "run `bunx nomo-ai --ref main --devin` (it keeps one), then restart devin — docs.nomo.gg/sessions/troubleshooting#hooks-installed-twice",
+        ),
+    };
+    Some(Problem {
+        what: what.to_owned(),
+        fix: Some(fix.to_owned()),
+    })
 }
 
 /// The paired-only machine rows: Delivery, Outbox, LAN, Approvals.
