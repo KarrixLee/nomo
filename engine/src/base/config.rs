@@ -642,4 +642,27 @@ mod tests {
         assert!(load_pending_config(&paths).is_none());
         assert!(format!("{c:?}").contains("<redacted>") && !format!("{c:?}").contains("\"s\""));
     }
+
+    /// `ledger-hook-config`: a v2 config missing any required field is refused (TS `parseConfig` → null).
+    /// The rows' pairing id `pair-1` is one the Rust engine refuses on its own (D15), which would hide a
+    /// broken missing-field check, so each row also runs with a 32-hex id: TypeScript accepts any
+    /// non-empty id, so its answer (null, for the missing field) is the same for both.
+    #[test]
+    fn ledger_hook_config_vectors() {
+        for r in rows("ledger-hook-config.json") {
+            let raw = str_at(&r, "/input/raw");
+            let hex_id = raw.replace("\"pair-1\"", &format!("\"{}\"", "0".repeat(32)));
+            for text in [raw, hex_id.as_str()] {
+                let got = parse_config(text)
+                    .as_ref()
+                    .map_or(serde_json::Value::Null, shown);
+                assert_eq!(
+                    got,
+                    r["expected"]["config"],
+                    "{}: {text}",
+                    str_at(&r, "/name")
+                );
+            }
+        }
+    }
 }

@@ -680,4 +680,148 @@ mod tests {
             None
         );
     }
+
+    /// `ledger-hook-titles`: TS `codexSessionTitle`, `firstUserPrompt` and `aiTitle`, dispatched on the row
+    /// name's first word the way the generator names them.
+    #[test]
+    fn ledger_hook_titles_vectors() {
+        use crate::crypto::vectors::{rows, str_at};
+        for r in rows("ledger-hook-titles.json") {
+            let name = str_at(&r, "/name");
+            let transcript = str_at(&r, "/input/transcript");
+            let got = match name.split(' ').next() {
+                Some("codexSessionTitle") => {
+                    crate::agents::codex::rollout::session_title(transcript)
+                }
+                Some("firstUserPrompt") => first_user_prompt(transcript),
+                Some("aiTitle") => ai_title(transcript),
+                _ => panic!("unknown function in row {name}"),
+            };
+            assert_eq!(
+                got.map_or(serde_json::Value::Null, serde_json::Value::from),
+                r["expected"]["title"],
+                "{name}"
+            );
+        }
+    }
+
+    /// `ledger-adapter-titles`: TS `codexSessionTitle`, `codexThreadName`, `firstUserPrompt`, `aiTitle`,
+    /// `sessionTitle` and `claudeAdapter.title` (prefix and transcript path empty), dispatched on the row
+    /// name's first word.
+    #[test]
+    fn ledger_adapter_titles_vectors() {
+        use crate::agents::codex::rollout;
+        use crate::crypto::vectors::{rows, str_at};
+        for r in rows("ledger-adapter-titles.json") {
+            let name = str_at(&r, "/name");
+            let a = &r["input"];
+            let transcript = || str_at(a, "/transcript");
+            let got = match name.split(' ').next() {
+                Some("codexSessionTitle") => rollout::session_title(transcript()),
+                Some("codexThreadName") => {
+                    rollout::thread_name(str_at(a, "/index"), str_at(a, "/sessionId"))
+                }
+                Some("firstUserPrompt") => first_user_prompt(transcript()),
+                Some("aiTitle") => ai_title(transcript()),
+                Some("sessionTitle") => session_title(transcript()),
+                Some("claudeAdapter.title") => {
+                    let text = a["input"].to_string();
+                    let mut scratch = None;
+                    let input = HookInput::parse(&text, &mut scratch).unwrap();
+                    title("", &input, "")
+                }
+                _ => panic!("unknown function in row {name}"),
+            };
+            assert_eq!(
+                got.map_or(serde_json::Value::Null, serde_json::Value::from),
+                r["expected"]["title"],
+                "{name}"
+            );
+        }
+    }
+
+    /// `ledger-adapter-model`: TS `firstAssistantModel`, `lastAssistantModel`, `codexModelFromRollout`,
+    /// `codexConfigModel` and `codexSessionModel` (no transcript path, a `CODEX_HOME` that does not exist),
+    /// dispatched on the row name's first word.
+    #[test]
+    fn ledger_adapter_model_vectors() {
+        use crate::agents::codex::rollout;
+        use crate::crypto::vectors::{rows, str_at};
+        for r in rows("ledger-adapter-model.json") {
+            let name = str_at(&r, "/name");
+            let a = &r["input"];
+            let got = match name.split(' ').next() {
+                Some("firstAssistantModel") => first_assistant_model(str_at(a, "/text")),
+                Some("lastAssistantModel") => last_assistant_model(str_at(a, "/text")),
+                Some("codexModelFromRollout") => rollout::model_from_rollout(str_at(a, "/text")),
+                Some("codexConfigModel") => rollout::config_model(str_at(a, "/toml")),
+                Some("codexSessionModel") => rollout::session_model(
+                    a["input"]["model"].as_str(),
+                    str_at(a, "/prefix"),
+                    "",
+                    "/nonexistent-codex-home",
+                ),
+                _ => panic!("unknown function in row {name}"),
+            };
+            assert_eq!(
+                got.map_or(serde_json::Value::Null, serde_json::Value::from),
+                r["expected"]["model"],
+                "{name}"
+            );
+        }
+    }
+
+    /// `ledger-adapter-claude-transcript`: TS `claudeTailPendingApproval`, `hasInterruptMarker` and
+    /// `claudeAdapter.detectInterrupt`, dispatched on the row name's first word.
+    #[test]
+    fn ledger_adapter_claude_transcript_vectors() {
+        use crate::agents::tails;
+        use crate::crypto::vectors::{rows, str_at};
+        for r in rows("ledger-adapter-claude-transcript.json") {
+            let name = str_at(&r, "/name");
+            let a = &r["input"];
+            let got = match name.split(' ').next() {
+                Some("claudeTailPendingApproval") => {
+                    serde_json::json!({ "pending": tail_pending_approval(str_at(a, "/tail")) })
+                }
+                Some("hasInterruptMarker") => {
+                    serde_json::json!({ "marker": tails::has_interrupt_marker(str_at(a, "/line")) })
+                }
+                Some("claudeAdapter.detectInterrupt") => {
+                    serde_json::json!({ "interrupted": tails::detect_interrupt("claude", str_at(a, "/tail")) })
+                }
+                _ => panic!("unknown function in row {name}"),
+            };
+            assert_eq!(got, r["expected"], "{name}");
+        }
+    }
+
+    /// `ledger-adapter-claude-invocation`: TS `claudeHeadlessInvocation` and `claudeDesktopInvocation`
+    /// (null argv = unreadable, absent entrypoint = unset).
+    #[test]
+    fn ledger_adapter_claude_invocation_vectors() {
+        use crate::crypto::vectors::{rows, str_at};
+        for r in rows("ledger-adapter-claude-invocation.json") {
+            let name = str_at(&r, "/name");
+            let a = &r["input"];
+            let self_args = a["selfArgs"].as_str();
+            let ancestors: Vec<Option<&str>> = a["ancestorArgs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(serde_json::Value::as_str)
+                .collect();
+            let entrypoint = a["entrypoint"].as_str();
+            let got = match name.split(' ').next() {
+                Some("claudeHeadlessInvocation") => serde_json::json!({
+                    "headless": headless_invocation(self_args, &ancestors, entrypoint)
+                }),
+                Some("claudeDesktopInvocation") => serde_json::json!({
+                    "desktop": desktop_invocation(self_args, &ancestors, entrypoint)
+                }),
+                _ => panic!("unknown function in row {name}"),
+            };
+            assert_eq!(got, r["expected"], "{name}");
+        }
+    }
 }
