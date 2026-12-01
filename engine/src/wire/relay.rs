@@ -14,6 +14,7 @@
 //! deliberate difference for plan 5.6 in the NOM-227 report).
 //! A hook builds this client only when it must upload directly; the normal path never does.
 
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -341,9 +342,41 @@ pub enum RelayError {
 }
 
 /// The one HTTP client: HTTP/1.1 with keep-alive (no HTTP/2: owner decision, NOM-227).
+///
+/// A request to this machine never goes through a proxy. reqwest takes `http_proxy`, `https_proxy` and
+/// `ALL_PROXY` from the environment and has no loopback bypass of its own, so with a remote or socks-only
+/// proxy in the agent's shell every hold's LAN `answer-poll` went to the proxy and failed (NOM-254). The
+/// relay itself still honours the proxy: behind a corporate proxy it may be the only way out.
 #[derive(Debug, Clone)]
 pub struct RelayClient {
+    /// Remote hosts (the relay), through the environment's proxy if it names one.
     client: reqwest::Client,
+    /// Loopback hosts, never proxied. Built on first use (only a hold's LAN poll and a local relay ever
+    /// ask) and shared by every clone, so a hold builds it once.
+    direct: Arc<OnceLock<reqwest::Client>>,
+}
+
+fn builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .use_rustls_tls()
+        .https_only(false) // a local relay (tests, NOMO_WORKER_URL) is plain http, as today
+        .redirect(reqwest::redirect::Policy::none())
+}
+
+/// Is `url`'s host this machine: `localhost`, 127.0.0.0/8 or `::1` (an IPv4-mapped one included)?
+fn is_loopback_url(url: &str) -> bool {
+    match reqwest::Url::parse(url)
+        .ok()
+        .as_ref()
+        .and_then(reqwest::Url::host)
+    {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip
+            .to_ipv4_mapped()
+            .map_or(ip.is_loopback(), |v4| v4.is_loopback()),
+        Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+        None => false,
+    }
 }
 
 impl RelayClient {
@@ -352,13 +385,26 @@ impl RelayClient {
     ///
     /// [`RelayError::Setup`] when the TLS client cannot be built.
     pub fn new() -> Result<Self, RelayError> {
-        let client = reqwest::Client::builder()
-            .use_rustls_tls()
-            .https_only(false) // a local relay (tests, NOMO_WORKER_URL) is plain http, as today
-            .redirect(reqwest::redirect::Policy::none())
+        let client = builder().build().map_err(|_| RelayError::Setup)?;
+        Ok(Self {
+            client,
+            direct: Arc::default(),
+        })
+    }
+
+    /// The client for `url`: the never-proxied one for this machine, the relay one otherwise.
+    fn client_for(&self, url: &str) -> Result<&reqwest::Client, RelayError> {
+        if !is_loopback_url(url) {
+            return Ok(&self.client);
+        }
+        if let Some(direct) = self.direct.get() {
+            return Ok(direct);
+        }
+        let built = builder()
+            .no_proxy()
             .build()
             .map_err(|_| RelayError::Setup)?;
-        Ok(Self { client })
+        Ok(self.direct.get_or_init(|| built))
     }
 
     /// Send one request; the timeout covers the whole exchange including the body.
@@ -367,9 +413,10 @@ impl RelayClient {
     ///
     /// [`RelayError::Timeout`], [`RelayError::Transport`] (connection, TLS, protocol) or [`RelayError::BodyTooLarge`].
     pub async fn send(&self, request: &Request) -> Result<Response, RelayError> {
+        let client = self.client_for(&request.url)?;
         let mut builder = match request.method {
-            Method::Get => self.client.get(&request.url),
-            Method::Post => self.client.post(&request.url),
+            Method::Get => client.get(&request.url),
+            Method::Post => client.post(&request.url),
         };
         for (name, value) in &request.headers {
             let Some(value) = value.to_reqwest() else {
@@ -631,6 +678,97 @@ mod tests {
         }
     }
 
+    /// The child half of [`loopback_requests_never_go_through_a_proxy`]: requests to a relay on this
+    /// machine, made with the proxy variables the parent set.
+    fn proxied_child() {
+        let (pid, secret) = auth_parts();
+        for host in ["127.0.0.1", "localhost"] {
+            let (url, server) = fake_relay(204, "", Duration::ZERO);
+            let url = url.replace("127.0.0.1", host);
+            let request = event_request(
+                &url,
+                Auth {
+                    pairing_id: &pid,
+                    pc_secret: &secret,
+                },
+                &v("2.5.4"),
+                Approvals::On,
+                Role::Hook,
+                "{}".into(),
+            );
+            assert_eq!(
+                send_blocking(&request).map(|r| r.status).ok(),
+                Some(204),
+                "{url}"
+            );
+            server.join().unwrap();
+        }
+        // The relay itself still goes through the proxy (the parent counts the connection).
+        let mut remote = event_request(
+            "http://relay.invalid",
+            Auth {
+                pairing_id: &pid,
+                pc_secret: &secret,
+            },
+            &v("2.5.4"),
+            Approvals::On,
+            Role::Hook,
+            "{}".into(),
+        );
+        remote.timeout = Duration::from_millis(300);
+        assert!(send_blocking(&remote).is_err());
+    }
+
+    /// NOM-254: with `http_proxy` or a socks-only `ALL_PROXY` in the agent's shell, a request to this
+    /// machine (the hold's LAN `answer-poll`) still goes straight to it, never to the proxy. reqwest reads
+    /// the variables when a client is built and has no loopback bypass of its own; the environment belongs
+    /// to the process, so each case runs in a child copy of this test binary.
+    #[test]
+    fn loopback_requests_never_go_through_a_proxy() {
+        const CHILD: &str = "NOMO_TEST_PROXIED_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            return proxied_child();
+        }
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        proxy.set_nonblocking(true).unwrap();
+        let at = proxy.local_addr().unwrap();
+        // The third field: does the remote request reach this proxy? reqwest is built without socks
+        // support, so a socks proxy is never dialled (unchanged here: only loopback is kept off proxies).
+        for (name, value, remote_dials) in [
+            ("http_proxy", format!("http://{at}"), true),
+            ("HTTP_PROXY", format!("http://{at}"), true),
+            ("ALL_PROXY", format!("socks5://{at}"), false),
+        ] {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "wire::relay::tests::loopback_requests_never_go_through_a_proxy",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(CHILD, "1")
+                .env(name, &value)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{name}={value}: {}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            // The remote request's connection, and none of the loopback ones.
+            assert_eq!(
+                proxy.accept().is_ok(),
+                remote_dials,
+                "{name}={value}: the relay's request and the proxy"
+            );
+            assert!(
+                proxy.accept().is_err(),
+                "{name}={value}: a loopback request went to the proxy"
+            );
+        }
+    }
+
     /// A name server that never answers, as the system resolver meets it: reqwest's own resolver runs
     /// `getaddrinfo` on tokio's blocking pool, so this one parks a blocking-pool thread the same way, for
     /// longer than any hook budget.
@@ -668,10 +806,13 @@ mod tests {
         let result = send_blocking_with(
             || {
                 let client = reqwest::Client::builder()
-                    .dns_resolver(std::sync::Arc::new(BlackHoledDns))
+                    .dns_resolver(Arc::new(BlackHoledDns))
                     .build()
                     .map_err(|_| RelayError::Setup)?;
-                Ok(RelayClient { client })
+                Ok(RelayClient {
+                    client,
+                    direct: Arc::default(),
+                })
             },
             &request,
         );
