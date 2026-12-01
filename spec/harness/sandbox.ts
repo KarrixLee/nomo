@@ -705,7 +705,7 @@ foreach {want keys} $steps {
   if {[string match "@sleep *" $keys]} { after [lindex $keys 1]
   } elseif {[string match "@kill *" $keys]} { exec kill -[lindex $keys 1] [exp_pid]
   } elseif {[string match "@cols *" $keys]} { exec stty columns [lindex $keys 1] < $tty
-  } elseif {$keys eq "@stty"} { puts "<<stty:[exec stty -a < $tty]>>"
+  } elseif {$keys eq "@stty"} { puts "<<stty:[exec sh -c {sleep 0.3; stty -a} < $tty]>>"
   } elseif {$keys ne ""} { send -- $keys }
 }
 catch {exec kill $holder}
