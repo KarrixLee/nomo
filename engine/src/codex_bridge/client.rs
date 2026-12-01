@@ -1342,7 +1342,14 @@ impl Actor {
                 }
             }
             Internal::InitializedSent { epoch, result } => match result {
-                Ok(()) if epoch == self.epoch && self.should_run => {
+                // The live link must still be this connect's (as `on_initialized` asks): a Closed handled
+                // between the write and this continuation already dropped it without bumping the epoch,
+                // and a Ready with no link would make every later `connect()` return early (NOM-260).
+                Ok(())
+                    if epoch == self.epoch
+                        && self.link.as_ref().map(|l| l.epoch) == Some(epoch)
+                        && self.should_run =>
+                {
                     self.reconnect_attempts = 0; // a completed handshake resets the back-off
                     self.set_state(State::Ready);
                     self.finish_connect(epoch, true);
@@ -2053,6 +2060,44 @@ pub(crate) mod tests {
             second.sent()
         );
         assert_eq!(result, AnswerResult::Sent);
+    }
+
+    /// NOM-260: the link closes after the `initialized` write was taken but before its continuation ran.
+    /// The connect fails and the scheduled reconnect opens a new transport; it never reports Ready with no
+    /// link (every later `connect()` would return early and Codex prompts would stop for good).
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_close_before_the_initialized_write_settles_is_not_ready() {
+        let mut opts = options();
+        opts.reconnect_delay = Duration::from_millis(50);
+        let mut h = harness(opts);
+        let c = h.client.clone();
+        let started = tokio::spawn(async move { c.start().await });
+        let mut fake = accept(h.attempts.recv().await.unwrap());
+        let init = fake.sent().await;
+        fake.receive(json!({"id": init["id"], "result": {}})).await;
+        let Some(Outbound::Text { json, done }) = fake.out_rx.recv().await else {
+            panic!("expected the initialized notification");
+        };
+        assert_eq!(json, r#"{"method":"initialized"}"#);
+        fake.disconnect(None).await;
+        loop {
+            if let ClientEvent::State(State::Disconnected) = h.events.recv().await.unwrap() {
+                break;
+            }
+        }
+        done.send(Ok(())).unwrap();
+        assert!(!started.await.unwrap(), "the connect lost its link");
+        assert_ne!(h.client.state(), State::Ready);
+
+        let next = tokio::time::timeout(Duration::from_secs(5), h.attempts.recv()).await;
+        let mut second = accept(next.expect("the reconnect opens a new transport").unwrap());
+        let init = second.sent().await;
+        second
+            .receive(json!({"id": init["id"], "result": {}}))
+            .await;
+        assert_eq!(second.sent().await, json!({"method": "initialized"}));
+        tokio::task::yield_now().await;
+        assert_eq!(h.client.state(), State::Ready);
     }
 
     #[tokio::test(flavor = "current_thread")]

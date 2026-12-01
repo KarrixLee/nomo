@@ -141,16 +141,55 @@ impl Zone {
     /// The computer's zone (`Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"`): `TZ`, else
     /// `/etc/localtime`.
     pub fn system() -> Zone {
-        TimeZone::try_system()
-            .ok()
-            .and_then(|tz| {
-                let name = tz.iana_name()?.to_owned();
-                Some(Zone { name, tz })
+        let files = ZoneFiles::from_env(&crate::base::paths::process_env);
+        Zone::system_with(&files, std::env::var_os("TZ").is_some(), Timestamp::now())
+    }
+
+    /// [`Zone::system`] over explicit sources.
+    ///
+    /// `TZ` set: jiff's reading of it (a name, a path or a POSIX rule). A POSIX rule such as `JST-9` has no
+    /// name, and neither did TypeScript's (`Intl` answers `undefined`), so both bucket in UTC.
+    ///
+    /// `TZ` unset: `/etc/localtime`, named through a symlink into a `zoneinfo/` tree (jiff's own rule).
+    /// NOM-262: a REGULAR file (a container's copied `/etc/localtime`) has no name that way, and the zone
+    /// fell back to UTC and was pinned for good, where TypeScript's ICU named it by finding the zoneinfo file
+    /// with the same bytes. Now, in that branch only: the byte-identical zoneinfo file, else
+    /// `/etc/timezone` when its zone keeps the same offsets, else UTC as before.
+    fn system_with(files: &ZoneFiles, tz_set: bool, now: Timestamp) -> Zone {
+        if tz_set {
+            return TimeZone::try_system()
+                .ok()
+                .and_then(Zone::from_named)
+                .unwrap_or_else(Zone::utc);
+        }
+        if let Some(zone) = linked_zone(&files.localtime) {
+            return zone;
+        }
+        let bytes = read_small(&files.localtime);
+        let unnamed = bytes
+            .as_deref()
+            .and_then(|b| TimeZone::tzif("localtime", b).ok());
+        bytes
+            .as_deref()
+            .and_then(zoneinfo_twin)
+            .or_else(|| {
+                let unnamed = unnamed.as_ref()?;
+                named_by_file(&files.timezone).filter(|z| same_offsets(&z.tz, unnamed, now))
             })
-            .unwrap_or_else(|| Zone {
-                name: "UTC".to_owned(),
-                tz: TimeZone::UTC,
-            })
+            .unwrap_or_else(Zone::utc)
+    }
+
+    /// A zone that carries its IANA name.
+    fn from_named(tz: TimeZone) -> Option<Zone> {
+        let name = tz.iana_name()?.to_owned();
+        Some(Zone { name, tz })
+    }
+
+    fn utc() -> Zone {
+        Zone {
+            name: "UTC".to_owned(),
+            tz: TimeZone::UTC,
+        }
     }
 
     pub fn name(&self) -> &str {
@@ -180,6 +219,146 @@ impl Zone {
     pub fn local_date(&self, ts: f64) -> Option<Day> {
         self.local(ts).map(|(d, _)| d)
     }
+}
+
+/// Where the computer's zone is read from: `/etc/localtime` and `/etc/timezone`, each replaced by a test
+/// seam when set (`NOMO_TEST_LOCALTIME`, `NOMO_TEST_TIMEZONE_FILE`; plan 6.3, inert unless set).
+#[derive(Debug)]
+pub struct ZoneFiles {
+    localtime: std::path::PathBuf,
+    timezone: std::path::PathBuf,
+}
+
+impl ZoneFiles {
+    pub fn from_env(env: &impl crate::base::paths::EnvLookup) -> Self {
+        let path = |seam: &str, default: &str| {
+            std::path::PathBuf::from(
+                env(seam)
+                    .filter(|v| !v.is_empty())
+                    .as_deref()
+                    .unwrap_or(default),
+            )
+        };
+        ZoneFiles {
+            localtime: path("NOMO_TEST_LOCALTIME", "/etc/localtime"),
+            timezone: path("NOMO_TEST_TIMEZONE_FILE", "/etc/timezone"),
+        }
+    }
+}
+
+/// jiff's `/etc/localtime` rule: a symlink whose target contains `zoneinfo/` names the zone after it, when
+/// the database knows that name.
+fn linked_zone(path: &std::path::Path) -> Option<Zone> {
+    let target = std::fs::read_link(path).ok()?;
+    let target = target.to_str()?;
+    let at = target.rfind("zoneinfo/")?;
+    let name = target.get(at + "zoneinfo/".len()..)?;
+    jiff::tz::db().get(name).ok().and_then(Zone::from_named)
+}
+
+/// A zone file's bytes (a `TZif` file is a few KB; anything over 1 MiB is not one).
+fn read_small(path: &std::path::Path) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    const MAX: u64 = 1024 * 1024;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (u64::try_from(bytes.len()).ok()? <= MAX).then_some(bytes)
+}
+
+/// The zoneinfo directory jiff's database reads: `TZDIR`, else the first of its default directories.
+fn zoneinfo_root() -> Option<std::path::PathBuf> {
+    let tzdir = std::env::var_os("TZDIR").map(std::path::PathBuf::from);
+    tzdir
+        .into_iter()
+        .chain(
+            [
+                "/usr/share/zoneinfo",
+                "/usr/share/lib/zoneinfo",
+                "/etc/zoneinfo",
+            ]
+            .map(std::path::PathBuf::from),
+        )
+        .find(|dir| dir.is_dir())
+}
+
+/// ICU's `searchForTZFile`: the database zone whose file has exactly these bytes. Aliases share a file
+/// (`Asia/Tokyo`, `Japan`), so the pick is fixed: a copy of UTC's file is `UTC`, the name it was always
+/// pinned as; otherwise a name the tree's `zone1970.tab` (else `zone.tab`) lists, the canonical ones
+/// (`Asia/Tokyo`, `Europe/Kyiv`, never `US/Eastern` or `Europe/Kiev`), then the shortest, then the first
+/// in order.
+/// `localtime`, `posixrules` and `Factory` are never names (jiff already skips `posix/` and `right/`).
+fn zoneinfo_twin(bytes: &[u8]) -> Option<Zone> {
+    const UTC_FILES: [&str; 8] = [
+        "UTC",
+        "Etc/UTC",
+        "Etc/UCT",
+        "Etc/Universal",
+        "Etc/Zulu",
+        "UCT",
+        "Universal",
+        "Zulu",
+    ];
+    let root = zoneinfo_root()?;
+    let len = u64::try_from(bytes.len()).ok()?;
+    let db = jiff::tz::db();
+    let names: Vec<String> = db
+        .available()
+        .map(|name| name.as_str().to_owned())
+        .filter(|name| !matches!(name.as_str(), "localtime" | "posixrules" | "Factory"))
+        .filter(|name| {
+            let path = root.join(name);
+            std::fs::metadata(&path).is_ok_and(|m| m.len() == len)
+                && read_small(&path).is_some_and(|b| b == bytes)
+        })
+        .collect();
+    if names.iter().any(|n| UTC_FILES.contains(&n.as_str())) {
+        return Some(Zone::utc());
+    }
+    let canonical = canonical_names(&root);
+    names
+        .iter()
+        .filter_map(|name| Zone::named(name))
+        .min_by(|a, b| {
+            let rank = |z: &Zone| (!canonical.contains(&z.name), z.name.len());
+            rank(a).cmp(&rank(b)).then_with(|| a.name.cmp(&b.name))
+        })
+}
+
+/// The canonical zone names a zoneinfo tree lists (the third column of `zone1970.tab`, else `zone.tab`).
+fn canonical_names(root: &std::path::Path) -> std::collections::HashSet<String> {
+    ["zone1970.tab", "zone.tab"]
+        .iter()
+        .find_map(|tab| read_small(&root.join(tab)))
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .map_or_else(std::collections::HashSet::new, |text| {
+            text.lines()
+                .filter(|line| !line.starts_with('#'))
+                .filter_map(|line| line.split('\t').nth(2))
+                .map(str::to_owned)
+                .collect()
+        })
+}
+
+/// `/etc/timezone` (Debian's one-line zone name), when the database knows it.
+fn named_by_file(path: &std::path::Path) -> Option<Zone> {
+    let text = String::from_utf8(read_small(path)?).ok()?;
+    let name = text.lines().next()?.trim();
+    jiff::tz::db().get(name).ok().and_then(Zone::from_named)
+}
+
+/// Do two zones keep the same UTC offset now and half a year either side (both seasons)? A named zone
+/// from `/etc/timezone` is trusted only then: the file is often left stale in a container whose
+/// `/etc/localtime` was replaced.
+fn same_offsets(a: &TimeZone, b: &TimeZone, now: Timestamp) -> bool {
+    const HALF_YEAR_S: i64 = 182 * 86_400;
+    [-HALF_YEAR_S, 0, HALF_YEAR_S].iter().all(|&d| {
+        Timestamp::from_second(now.as_second().saturating_add(d))
+            .is_ok_and(|t| a.to_offset(t) == b.to_offset(t))
+    })
 }
 
 /// A local calendar day, printed `YYYY-MM-DD`.
@@ -1019,6 +1198,87 @@ impl<'de: 'a, 'a, V: Deserialize<'de>> Deserialize<'de> for Entries<'a, V> {
 
 #[cfg(test)]
 mod tests {
+
+    /// NOM-262: the computer's zone with `TZ` unset, over stand-in files (the seams' paths).
+    mod system_zone {
+        use super::super::{Zone, ZoneFiles};
+        use crate::base::fsx::testdir::TestDir;
+        use jiff::Timestamp;
+
+        const ZONEINFO: &str = "/usr/share/zoneinfo";
+
+        fn zone(dir: &TestDir, localtime: &str, timezone: Option<&str>) -> String {
+            let path = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+            if let Some(text) = timezone {
+                std::fs::write(dir.path().join("timezone"), text).unwrap();
+            }
+            let files = ZoneFiles::from_env(&|name: &str| match name {
+                "NOMO_TEST_LOCALTIME" => Some(path(localtime)),
+                "NOMO_TEST_TIMEZONE_FILE" => Some(path("timezone")),
+                _ => None,
+            });
+            Zone::system_with(
+                &files,
+                false,
+                Timestamp::from_second(1_780_000_000).unwrap(),
+            )
+            .name()
+            .to_owned()
+        }
+
+        /// A `TZif` v1 file with no transitions and one type, +09:00 "JST": the rules of Asia/Tokyo today in
+        /// bytes no zoneinfo file has.
+        fn fixed_plus_nine() -> Vec<u8> {
+            let mut b = b"TZif".to_vec();
+            b.extend([0u8; 16]);
+            for count in [0u32, 0, 0, 0, 1, 4] {
+                b.extend(count.to_be_bytes());
+            }
+            b.extend(32_400i32.to_be_bytes());
+            b.extend([0, 0]);
+            b.extend(b"JST\0");
+            b
+        }
+
+        #[test]
+        fn a_symlink_into_zoneinfo_is_named_after_its_target() {
+            let dir = TestDir::new("zone-link");
+            std::os::unix::fs::symlink(format!("{ZONEINFO}/Europe/Paris"), dir.path().join("lt"))
+                .unwrap();
+            assert_eq!(zone(&dir, "lt", None), "Europe/Paris");
+        }
+
+        #[test]
+        fn a_regular_file_is_named_after_the_zoneinfo_file_with_its_bytes() {
+            let dir = TestDir::new("zone-copy");
+            for (name, want) in [
+                ("Asia/Tokyo", "Asia/Tokyo"),
+                ("Etc/UTC", "UTC"),
+                ("America/New_York", "America/New_York"),
+            ] {
+                std::fs::copy(format!("{ZONEINFO}/{name}"), dir.path().join("lt")).unwrap();
+                assert_eq!(zone(&dir, "lt", Some("Etc/UTC\n")), want, "{name}");
+            }
+        }
+
+        #[test]
+        fn etc_timezone_names_it_only_when_its_offsets_agree() {
+            let dir = TestDir::new("zone-file");
+            std::fs::write(dir.path().join("lt"), fixed_plus_nine()).unwrap();
+            assert_eq!(zone(&dir, "lt", Some("Asia/Tokyo\n")), "Asia/Tokyo");
+            assert_eq!(
+                zone(&dir, "lt", Some("Europe/Paris\n")),
+                "UTC",
+                "a stale /etc/timezone"
+            );
+            assert_eq!(zone(&dir, "lt", Some("Not/AZone")), "UTC");
+            assert_eq!(
+                zone(&dir, "missing", Some("Asia/Tokyo")),
+                "UTC",
+                "no localtime to check it against"
+            );
+        }
+    }
     use super::super::Tokens;
     use super::*;
 

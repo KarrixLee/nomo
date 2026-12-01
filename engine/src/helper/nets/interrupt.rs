@@ -23,7 +23,7 @@ use crate::session::record::{FieldValue, Record};
 
 use super::Fix;
 use super::hold_prune::decision_hold_is_live;
-use super::idle_reap::{now_seconds, persisted_done_attempts, write_at};
+use super::idle_reap::{now_seconds, write_at};
 use crate::helper::envelope;
 use crate::helper::post::{self, PostOutcome};
 use crate::helper::run::Cycle;
@@ -177,9 +177,7 @@ pub async fn correct(
     // The interrupt is CONFIRMED from here — the session is decided done regardless of this POST's fate.
     // Bounded against disk AND this process's memory, so a record rewrite that keeps failing (full disk /
     // read-only home) can't reset the counter to zero every sweep and re-POST a doomed done forever.
-    let attempts = cx
-        .state
-        .effective_done_attempts(id, persisted_done_attempts(record));
+    let attempts = cx.state.effective_done_attempts(id, record);
     if attempts >= INTERRUPT_DONE_MAX_ATTEMPTS {
         // Pinned done ON DISK → the gate closes; the bound has done its job. A pin that didn't land keeps
         // the gate OPEN and the in-memory count: clearing it would restart the whole retry cycle every cap,
@@ -226,7 +224,7 @@ pub async fn correct(
             // Memory first: the bound holds even if the counter write below fails (next sweep re-detects
             // the interrupt and retries from the same attempt).
             let next = attempts.saturating_add(1);
-            cx.state.note_done_attempt(id, next);
+            cx.state.note_done_attempt(id, record, next);
             let mut counted = record.clone();
             counted.patch(&[("doneAttempts", FieldValue::Int(i64::from(next)))]);
             let _ = write_at(path, &counted);

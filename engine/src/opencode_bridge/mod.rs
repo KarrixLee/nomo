@@ -18,7 +18,7 @@ mod proto;
 mod remote;
 mod send;
 
-pub use proto::{LINE_MAX, Parsed, Request, parse};
+pub use proto::{LINE_MAX, Parsed, Request, overlong_id, parse};
 
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -26,7 +26,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use indexmap::{IndexMap, IndexSet};
+use indexmap::IndexMap;
 use serde::Serialize;
 use tokio::sync::mpsc;
 
@@ -38,8 +38,8 @@ use crate::base::seams::Seams;
 use crate::base::trace::TraceFile;
 use crate::base::version::{PLUGIN_VERSION, PluginVersion};
 use crate::hold::run::{HoldCall, HoldEnv, Stdin, run_hold};
+use crate::session::ConversationId;
 use crate::session::folder::FolderIdentity;
-use crate::session::{ConversationId, SessionId};
 use crate::wire::relay::{self, Auth, RelayClient};
 
 use proto::{
@@ -47,9 +47,6 @@ use proto::{
     RequestId, RequestNo,
 };
 
-/// Sessions this bridge sent frames for: the ones whose phone replies and interrupts it watches. The
-/// oldest is forgotten past this (a server with thousands of sessions keeps watching its newest).
-const OWNED_MAX: usize = 4096;
 /// Folder identities resolved, one per plugin instance's directory.
 const FOLDERS_MAX: usize = 64;
 /// Holds running at once; past this a hold answers fail-open at once (each is a thread).
@@ -115,7 +112,6 @@ struct Bridge {
     /// `permission-trace.log` (emptied past 256 KiB, as `ocTrace` does once per process).
     trace: TraceFile,
     session: Option<Session>,
-    owned: IndexSet<SessionId>,
     folders: IndexMap<String, FolderIdentity>,
     /// requestId → its cancel flag. Shared with the hold's thread, which polls it each round.
     holds: HashMap<RequestId, Arc<AtomicBool>>,
@@ -135,7 +131,6 @@ impl std::fmt::Debug for Bridge {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Bridge")
             .field("paired", &self.session.is_some())
-            .field("owned", &self.owned.len())
             .field("holds", &self.holds.len())
             .finish_non_exhaustive()
     }
@@ -149,7 +144,6 @@ impl Bridge {
             paths,
             seams,
             session: None,
-            owned: IndexSet::new(),
             folders: IndexMap::new(),
             holds: HashMap::new(),
             trusted_until: UnixMillis(0),
@@ -178,7 +172,7 @@ impl Bridge {
             let drain_deadline = closing_since.map(|t| t + DRAIN_MAX);
             tokio::select! {
                 line = lines.recv(), if closing_since.is_none() => match line {
-                    Some(line) => {
+                    Some(Input::Line(line)) => {
                         let v2_before = self.v2();
                         self.dispatch(&line);
                         if !v2_before && self.v2() {
@@ -188,6 +182,12 @@ impl Bridge {
                             )));
                         }
                     }
+                    // Its caller must not wait forever for a request this bridge never read (NOM-259).
+                    Some(Input::TooLong(Some(id))) => write_line(&BadRequest {
+                        id,
+                        error: "bad-request",
+                    }),
+                    Some(Input::TooLong(None)) => {}
                     None => closing_since = Some(tokio::time::Instant::now()),
                 },
                 Some(done) = self.done_rx.recv() => self.finish(done),
@@ -247,6 +247,7 @@ impl Bridge {
                 });
                 write_line(&OkAnswer { id, ok });
             }
+            Request::Take(id, session) => self.take(id, &session),
             Request::Trace(event) => self.trace_line(&event),
         }
     }
@@ -548,22 +549,21 @@ impl Bridge {
         }
     }
 
-    // ---- owned sessions and folders ------------------------------------------------------------------
+    // ---- the phone's replies and interrupts ---------------------------------------------------------
 
-    fn own(&mut self, session: &SessionId) {
-        self.owned.shift_remove(session);
-        self.owned.insert(session.clone());
-        if self.owned.len() > OWNED_MAX {
-            self.owned.shift_remove_index(0);
+    fn remote_tick(&self) {
+        if let Some(session) = self.session.as_ref() {
+            remote::announce(&self.paths.sessions_dir(), session.hello.pid);
         }
     }
 
-    fn remote_tick(&mut self) {
-        let Some(session) = self.session.as_ref() else {
-            return;
-        };
-        let controls = session.hello.controls.unwrap_or_default();
-        remote::tick(self, controls);
+    fn take(&self, id: RequestNo, session: &crate::session::SessionId) {
+        let controls = self
+            .session
+            .as_ref()
+            .and_then(|s| s.hello.controls)
+            .unwrap_or_default();
+        remote::take(self, id, session, controls);
     }
 }
 
@@ -658,9 +658,17 @@ impl HoldJob {
 
 // ---- stdin and stdout ---------------------------------------------------------------------------------
 
+/// One stdin line, as the reader thread hands it to the loop.
+#[derive(Debug)]
+enum Input {
+    Line(String),
+    /// Longer than [`LINE_MAX`]: drained, never parsed; the id its first bytes carried, if any.
+    TooLong(Option<RequestNo>),
+}
+
 /// Read stdin lines on a thread of their own (a blocking read must not hold the loop); `None` from the
-/// channel is EOF. A line longer than [`LINE_MAX`] is drained and dropped, never buffered whole.
-fn spawn_stdin_reader() -> mpsc::Receiver<String> {
+/// channel is EOF. A line longer than [`LINE_MAX`] is drained, never buffered whole.
+fn spawn_stdin_reader() -> mpsc::Receiver<Input> {
     let (tx, rx) = mpsc::channel(QUEUE_DEPTH);
     let _ = std::thread::Builder::new()
         .name("opencode-stdin".into())
@@ -668,15 +676,13 @@ fn spawn_stdin_reader() -> mpsc::Receiver<String> {
             let mut stdin = std::io::stdin().lock();
             let mut line = Vec::new();
             loop {
-                match read_capped_line(&mut stdin, &mut line, LINE_MAX) {
+                let input = match read_capped_line(&mut stdin, &mut line, LINE_MAX) {
                     Ok(LineRead::Eof) | Err(_) => return,
-                    Ok(LineRead::TooLong) => {}
-                    Ok(LineRead::Line) => {
-                        let text = String::from_utf8_lossy(&line).into_owned();
-                        if tx.blocking_send(text).is_err() {
-                            return;
-                        }
-                    }
+                    Ok(LineRead::TooLong) => Input::TooLong(proto::overlong_id(&line)),
+                    Ok(LineRead::Line) => Input::Line(String::from_utf8_lossy(&line).into_owned()),
+                };
+                if tx.blocking_send(input).is_err() {
+                    return;
                 }
             }
         });
@@ -692,8 +698,8 @@ pub enum LineRead {
 }
 
 /// Read one `\n`-terminated line into `out` (without the newline), keeping at most `cap` bytes: a longer
-/// line is consumed to its newline and reported [`LineRead::TooLong`]. A last line without a newline
-/// still counts.
+/// line is consumed to its newline and reported [`LineRead::TooLong`], with its first `cap` bytes in
+/// `out` (where its `id` is). A last line without a newline still counts.
 ///
 /// # Errors
 ///
@@ -725,9 +731,10 @@ pub fn read_capped_line(
             None => (buf, buf.len(), false),
         };
         if !too_long {
-            if out.len() + chunk.len() > cap {
+            let room = cap - out.len();
+            if chunk.len() > room {
                 too_long = true;
-                out.clear();
+                out.extend_from_slice(chunk.get(..room).unwrap_or_default());
             } else {
                 out.extend_from_slice(chunk);
             }
@@ -846,34 +853,29 @@ mod tests {
     }
 
     #[test]
-    fn lines_are_split_and_a_long_one_is_drained_not_kept() {
+    fn lines_are_split_and_a_long_one_is_drained_keeping_only_its_head() {
         assert_eq!(
-            lines(b"ab\n\nlonger-than-cap\nok\ntail", 8),
+            lines(b"ab\n\nlonger-than-cap\nok\ntail\n0123456789", 8),
             vec![
                 (LineRead::Line, "ab".into()),
                 (LineRead::Line, String::new()),
-                (LineRead::TooLong, String::new()),
+                (LineRead::TooLong, "longer-t".into()),
                 (LineRead::Line, "ok".into()),
                 (LineRead::Line, "tail".into()),
+                (LineRead::TooLong, "01234567".into()),
             ]
+        );
+        assert_eq!(
+            lines(b"exactly8\n", 8),
+            vec![(LineRead::Line, "exactly8".into())]
         );
         assert_eq!(lines(b"", 8), Vec::new());
     }
 
     #[test]
-    fn owned_sessions_and_folders_stay_bounded() {
+    fn folders_stay_bounded() {
         let dir = tempfile_dir();
         let mut bridge = Bridge::new(StatePaths::at(&dir), Seams::from_env(&|_: &str| None));
-        for i in 0..(OWNED_MAX + 10) {
-            bridge.own(&SessionId::parse(&format!("ses_{i}")).unwrap());
-        }
-        assert_eq!(bridge.owned.len(), OWNED_MAX);
-        assert!(!bridge.owned.contains(&SessionId::parse("ses_0").unwrap()));
-        assert!(
-            bridge
-                .owned
-                .contains(&SessionId::parse(&format!("ses_{}", OWNED_MAX + 9)).unwrap())
-        );
         for i in 0..(FOLDERS_MAX + 5) {
             let d = format!("/nonexistent/{i}");
             assert_eq!(

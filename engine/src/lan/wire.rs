@@ -36,6 +36,14 @@ pub const LAN_ENVELOPE_VERSION: u8 = 1;
 pub const LAN_TTL_MS: i64 = 120_000;
 /// How far a sealed `ts` may sit in the future. Mirrors `COMMAND_FUTURE_SKEW_MS`.
 pub const LAN_FUTURE_SKEW_MS: i64 = 30_000;
+/// How old an `answer-poll`'s `ts` may be. Only a hold on this machine sends one (the op exists only on
+/// loopback), sealed as it goes out and checked against the same clock, so it needs none of the phone's
+/// slack. The replay window keeps a nonce until its envelope is stale, so this short life is what lets every
+/// hold the listener admits poll at once without filling the loopback window (plan D82, NOM-253).
+pub const LAN_ANSWER_POLL_TTL_MS: i64 = 10_000;
+/// How far an `answer-poll`'s `ts` may sit in the future: margin for a clock step between the hold's
+/// reading and the listener's (the same clock, so nothing else).
+pub const LAN_ANSWER_POLL_FUTURE_SKEW_MS: i64 = 2_000;
 /// Upper bound on the nonce string the listener will remember, so its seen-set cannot be grown by long
 /// values. The phone sends base64url of 16 CSPRNG bytes = 22 characters.
 pub const LAN_NONCE_MAX_CHARS: usize = 64;
@@ -196,17 +204,28 @@ pub fn parse_envelope<'a>(
     })
 }
 
-/// Freshness on the AUTHENTICATED clock, with the worker channel's exact bounds (`lanEnvelopeIsFresh`).
+/// An op's freshness bounds, `(max age, max future skew)` in ms: the worker channel's for everything the
+/// phone sends, the hold's own short ones for `answer-poll`.
+pub fn freshness(op: LanOp) -> (i64, i64) {
+    match op {
+        LanOp::AnswerPoll => (LAN_ANSWER_POLL_TTL_MS, LAN_ANSWER_POLL_FUTURE_SKEW_MS),
+        _ => (LAN_TTL_MS, LAN_FUTURE_SKEW_MS),
+    }
+}
+
+/// Freshness on the AUTHENTICATED clock: the worker channel's exact bounds (`lanEnvelopeIsFresh`) for a
+/// phone op, [`LAN_ANSWER_POLL_TTL_MS`] for a hold's `answer-poll`.
 #[expect(
     clippy::cast_precision_loss,
     reason = "epoch milliseconds are far below 2^53, so the conversion is exact"
 )]
-pub fn envelope_is_fresh(ts: f64, now: UnixMillis) -> bool {
+pub fn envelope_is_fresh(op: LanOp, ts: f64, now: UnixMillis) -> bool {
+    let (ttl, skew) = freshness(op);
     let now = now.0 as f64;
-    if ts > now + LAN_FUTURE_SKEW_MS as f64 {
+    if ts > now + skew as f64 {
         return false;
     }
-    now - ts <= LAN_TTL_MS as f64
+    now - ts <= ttl as f64
 }
 
 /// A `frames` / `state` request (byte-identical shapes): "everything newer than `since_seq`, and if there
@@ -550,11 +569,25 @@ mod tests {
     #[test]
     fn freshness_bounds() {
         let now = UnixMillis(1_000_000_000);
-        assert!(envelope_is_fresh(1_000_000_000.0, now));
-        assert!(envelope_is_fresh(1_000_000_000.0 - 120_000.0, now));
-        assert!(!envelope_is_fresh(1_000_000_000.0 - 120_001.0, now));
-        assert!(envelope_is_fresh(1_000_000_000.0 + 30_000.0, now));
-        assert!(!envelope_is_fresh(1_000_000_000.0 + 30_001.0, now));
+        for op in [
+            LanOp::Ping,
+            LanOp::Command,
+            LanOp::Answer,
+            LanOp::Frames,
+            LanOp::Unknown,
+        ] {
+            assert!(envelope_is_fresh(op, 1_000_000_000.0, now));
+            assert!(envelope_is_fresh(op, 1_000_000_000.0 - 120_000.0, now));
+            assert!(!envelope_is_fresh(op, 1_000_000_000.0 - 120_001.0, now));
+            assert!(envelope_is_fresh(op, 1_000_000_000.0 + 30_000.0, now));
+            assert!(!envelope_is_fresh(op, 1_000_000_000.0 + 30_001.0, now));
+        }
+        // A hold's answer-poll: sealed on this machine, by this clock, the moment it is sent.
+        let poll = LanOp::AnswerPoll;
+        assert!(envelope_is_fresh(poll, 1_000_000_000.0 - 10_000.0, now));
+        assert!(!envelope_is_fresh(poll, 1_000_000_000.0 - 10_001.0, now));
+        assert!(envelope_is_fresh(poll, 1_000_000_000.0 + 2_000.0, now));
+        assert!(!envelope_is_fresh(poll, 1_000_000_000.0 + 2_001.0, now));
     }
 
     #[test]

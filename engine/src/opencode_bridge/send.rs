@@ -46,7 +46,6 @@ impl Bridge {
             sealed: false,
         };
         let Send { dir, frame, extra } = request;
-        self.own(&frame.session);
         let Bridge {
             session,
             folders,

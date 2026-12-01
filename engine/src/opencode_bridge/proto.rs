@@ -16,12 +16,12 @@
 //! | `cancel {requestId}` | none: the hold withdraws its card and answers `line: null` |
 //! | `resolve {id, requestId}` | `{id, ok}` |
 //! | `receipt {id, sessionId, mid, state}` | `{id, ok}` |
+//! | `take {id, sessionId}` | `{id, interrupt, replies: [{mid, text}]}` (taken off disk now) |
 //! | `trace {event}` | none |
 //!
 //! | Event (bridge → plugin) | Meaning |
 //! | -- | -- |
-//! | `reply {sessionId, mid, text}` | a phone message for a session this server sent frames for (taken off disk) |
-//! | `interrupt {sessionId}` | the phone asked that session to stop (a fresh flag, already consumed) |
+//! | `pending {sessionId}` | the phone left a reply or an interrupt for one of this server's sessions; nothing is taken yet |
 //! | `helper {ok}` | the 2.x idle guard's verdict changed: is a helper of this version or newer running? |
 //!
 //! - `hello.proto` is the protocol the plugin speaks. The bridge serves any version in [`PROTOCOLS`] and
@@ -40,6 +40,14 @@
 //!   decision id, so it can `resolve` it later). `cardExtra` is `{permissionProjectGrant?, controls?}`.
 //!   `line` is the decision line, or `null` (released, expired, refused, cancelled, fail-open).
 //! - `receipt.state` is `d` (delivered) or `x` (refused).
+//! - THE CLAIM RULE (NOM-257, NOM-258): nothing the phone left leaves the disk until a plugin instance has
+//!   claimed its session. Each watch tick the bridge announces `pending` for every session whose record
+//!   is this server's (agent `opencode`, `pid` = `hello.pid`: on disk, so a restarted bridge knows them
+//!   too) and that has a reply or an interrupt waiting. Only the instance that owns the session answers,
+//!   with `take`; the bridge consumes then (the interrupt flag removed, the replies rename-claimed) and
+//!   hands them over in the answer. `interrupt` is true only for a fresh flag on a host that can interrupt
+//!   (a stale or unsupported one is traced and dropped). An announcement nobody claims costs nothing: it
+//!   is repeated on the next tick while the files are there. A second `take` finds nothing.
 //! - `trace.event` is a flat object of at most [`TRACE_KEYS_MAX`] scalars; it is written to
 //!   `permission-trace.log` as `{ts, pid, ...event, agent:"opencode"}`.
 //! - A request with an `id` that cannot be parsed is answered `{id, error:"bad-request"}`; one without a
@@ -199,6 +207,7 @@ pub enum Request {
         mid: MessageId,
         state: Receipt,
     },
+    Take(RequestNo, SessionId),
     Trace(JsonObject),
 }
 
@@ -259,6 +268,11 @@ enum Wire {
         session_id: String,
         mid: String,
         state: String,
+    },
+    Take {
+        id: RequestNo,
+        #[serde(rename = "sessionId")]
+        session_id: String,
     },
     Trace {
         event: JsonObject,
@@ -341,7 +355,8 @@ impl Wire {
             | Wire::Send { id, .. }
             | Wire::Hold { id, .. }
             | Wire::Resolve { id, .. }
-            | Wire::Receipt { id, .. } => Some(*id),
+            | Wire::Receipt { id, .. }
+            | Wire::Take { id, .. } => Some(*id),
             Wire::Cancel { .. } | Wire::Trace { .. } => None,
         }
     }
@@ -431,8 +446,52 @@ fn typed(wire: Wire) -> Result<Request, Refused> {
                 _ => return Err(Refused),
             },
         },
+        Wire::Take { id, session_id } => {
+            Request::Take(id, SessionId::parse(&session_id).ok_or(Refused)?)
+        }
         Wire::Trace { event } => Request::Trace(validate_trace(event)?),
     })
+}
+
+/// The `id` of a line too long to parse whole (NOM-259), read from its first bytes: the top-level keys are
+/// walked in order up to `id`, so a request whose `id` comes before the cut (the plugin writes `type`,
+/// then `id`) is still answered `bad-request` instead of leaving its caller waiting forever.
+pub fn overlong_id(prefix: &[u8]) -> Option<RequestNo> {
+    use serde::de::{self, IgnoredAny, MapAccess, Visitor};
+
+    struct FindId<'c>(&'c std::cell::Cell<Option<RequestNo>>);
+
+    impl<'de> Visitor<'de> for FindId<'_> {
+        type Value = ();
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a request object")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+            while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                if key == "id" {
+                    let id = map.next_value()?;
+                    // Taken only once what follows it parses too: a number at the very end of the
+                    // prefix may itself be cut short, and the wrong id would answer another request.
+                    map.next_key::<IgnoredAny>()?;
+                    self.0.set(Some(id));
+                    // Stop here: the rest of the line was cut off, and parsing on would only fail.
+                    return Err(de::Error::custom("found"));
+                }
+                map.next_value::<IgnoredAny>()?;
+            }
+            Ok(())
+        }
+    }
+
+    let found = std::cell::Cell::new(None);
+    // Its error is expected (the stop above, or the cut): only what was found counts.
+    let _ = serde::Deserializer::deserialize_map(
+        &mut serde_json::Deserializer::from_slice(prefix),
+        FindId(&found),
+    );
+    found.get()
 }
 
 /// An optional text within [`TEXT_MAX`].
@@ -578,16 +637,25 @@ pub struct BadRequest {
     pub error: &'static str,
 }
 
+/// One reply in a [`TakeAnswer`].
+#[derive(Debug, Serialize)]
+pub struct TakenMessage<'a> {
+    pub mid: &'a str,
+    pub text: &'a str,
+}
+
+/// What a `take` consumed: a fresh interrupt for a host that can act on it, then the replies, oldest first.
+#[derive(Debug, Serialize)]
+pub struct TakeAnswer<'a> {
+    pub id: RequestNo,
+    pub interrupt: bool,
+    pub replies: Vec<TakenMessage<'a>>,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Event<'a> {
-    Reply {
-        #[serde(rename = "sessionId")]
-        session_id: &'a str,
-        mid: &'a str,
-        text: &'a str,
-    },
-    Interrupt {
+    Pending {
         #[serde(rename = "sessionId")]
         session_id: &'a str,
     },
@@ -715,12 +783,46 @@ mod tests {
                 ..
             }
         ));
+        assert!(matches!(
+            req(r#"{"type":"take","id":9,"sessionId":"ses_1"}"#),
+            Request::Take(RequestNo(9), _)
+        ));
+        assert_eq!(
+            parse(r#"{"type":"take","id":9,"sessionId":"../x"}"#),
+            Parsed::Bad(Some(RequestNo(9)))
+        );
         let Request::Trace(e) =
             req(r#"{"type":"trace","event":{"event":"oc-replied","status":200,"via":"client"}}"#)
         else {
             panic!()
         };
         assert_eq!(e.len(), 3);
+    }
+
+    #[test]
+    fn an_overlong_line_keeps_the_id_it_carried_before_the_cut() {
+        let cut = |line: &str, at: usize| overlong_id(line.as_bytes().get(..at).unwrap());
+        let hold = format!(
+            r#"{{"type":"hold","id":7,"requestId":"{RID}","input":"{}"}}"#,
+            "漢".repeat(64)
+        );
+        assert_eq!(cut(&hold, 33), Some(RequestNo(7))); // `{"type":"hold","id":7,"requestId"`
+        assert_eq!(cut(&hold, 60), Some(RequestNo(7)));
+        assert_eq!(cut(&hold, hold.len() - 1), Some(RequestNo(7)));
+        // Cut through a multi-byte character after the id: still found.
+        assert_eq!(cut(&hold, hold.len() - 3), Some(RequestNo(7)));
+        // Cut before the id, inside it, or before the next key proves it whole; no id; not an object: none.
+        assert_eq!(cut(&hold, 20), None);
+        assert_eq!(cut(&hold, 21), None);
+        assert_eq!(cut(&hold, 22), None);
+        assert_eq!(cut(&hold, 32), None);
+        assert_eq!(cut(r#"{"type":"hold","id":123,"x":1}"#, 22), None); // `"id":12` must not answer 12
+        assert_eq!(cut(r#"{"type":"hold","id":123}"#, 24), Some(RequestNo(123)));
+        assert_eq!(cut(r#"{"type":"trace","event":{"m":"xxxxx"}}"#, 30), None);
+        assert_eq!(cut(r#"{"type":"hold","id":"7","input":"x"}"#, 30), None);
+        assert_eq!(overlong_id(b"xxxxxxxx"), None);
+        assert_eq!(overlong_id(b"[1,2,3"), None);
+        assert_eq!(overlong_id(b""), None);
     }
 
     #[test]
@@ -736,15 +838,23 @@ mod tests {
             line,
             r#"{"id":3,"line":null,"granted":true,"delegated":false}"#
         );
-        let ev = serde_json::to_string(&Event::Reply {
+        let ev = serde_json::to_string(&Event::Pending {
             session_id: "ses_1",
-            mid: "abcd1234",
-            text: "hi",
+        })
+        .unwrap();
+        assert_eq!(ev, r#"{"type":"pending","sessionId":"ses_1"}"#);
+        let take = serde_json::to_string(&TakeAnswer {
+            id: RequestNo(4),
+            interrupt: true,
+            replies: vec![TakenMessage {
+                mid: "abcd1234",
+                text: "hi",
+            }],
         })
         .unwrap();
         assert_eq!(
-            ev,
-            r#"{"type":"reply","sessionId":"ses_1","mid":"abcd1234","text":"hi"}"#
+            take,
+            r#"{"id":4,"interrupt":true,"replies":[{"mid":"abcd1234","text":"hi"}]}"#
         );
         assert_eq!(
             serde_json::to_string(&Event::Helper { ok: true }).unwrap(),

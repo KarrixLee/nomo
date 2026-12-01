@@ -226,8 +226,16 @@ impl Services {
     /// right before presence's last POST (`idleExit && !successorHoldsPidfile()`): only an idle exit with
     /// no successor clears the server's "coding" copy. Bounded by presence's own 5 s timeout.
     pub async fn stop_timers(&mut self, clear_presence: &dyn Fn() -> bool) {
-        self.activity.stop();
+        self.activity.stop().await;
         self.presence.stop(clear_presence).await;
+    }
+
+    /// Stop the activity loop and wait for the cycle in flight (bounded by [`ACTIVITY_STOP_WAIT`]). Every
+    /// exit calls this BEFORE it hands the pidfile back (NOM-261): the pidfile is what keeps one writer on
+    /// `activity-days.json`, and a cycle still running after the release (a scan, its save) wrote the file
+    /// alongside the successor's own cycle. Idempotent.
+    pub async fn stop_activity(&mut self) {
+        self.activity.stop().await;
     }
 }
 
@@ -403,15 +411,31 @@ impl PresenceService {
 /// OWNED BY M8: the activity loop (`startActivityLoop`): a full cycle at once and every hour, and every
 /// minute a look at `config.json` for a re-pair under this helper (`pair` does not restart a same-build
 /// helper), which re-sends the rows on disk without a scan. Overlapping runs are skipped. A cycle is
-/// blocking work (files, SQLite) and runs on `spawn_blocking`, off the sweep's path; its one upload goes
-/// through this helper's runtime on a client of its own.
+/// blocking work (files, SQLite) and runs on `spawn_blocking`, off the sweep's path.
+///
+/// Its one upload runs on a runtime of its own ([`crate::wire::relay::send_blocking`], as `reset`'s), never
+/// on this helper's (NOM-261). A stopping helper does not wait for a cycle, but dropping its runtime does:
+/// the blocking pool is joined after the runtime's I/O and timers are shut down. An upload made through the
+/// helper's runtime was cut off there (its answer lost, so the summary went up again at the next start),
+/// and one begun after it (a scan that outlived the stop) polled a timer of a shut-down runtime, a panic.
+/// On its own runtime the upload in flight finishes (bounded by its 15 s timeout) and its stamp is saved.
 #[derive(Debug, Default)]
 struct ActivityService {
     task: Option<tokio::task::JoinHandle<()>>,
     /// Shared with the blocking thread a cycle runs on (the only cross-thread state): set on stop, so an
     /// exiting helper never waits for a whole scan.
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Wakes the loop out of its wait between cycles on stop (a stored permit if it is mid-cycle).
+    wake: std::rc::Rc<tokio::sync::Notify>,
 }
+
+/// How long a stopping helper waits for the activity cycle in flight: its scan ends at the next file (the
+/// stop flag) and saves; an upload already sent gets its whole timeout. Past it the loop is aborted and the
+/// blocking thread left to finish on its own.
+// ponytail: a cycle stuck past this (a 15 s upload plus a slow save) can still write after the release;
+// a lock on the state files would close that, should it ever be seen.
+const ACTIVITY_STOP_WAIT: std::time::Duration =
+    crate::activity::upload::UPLOAD_TIMEOUT.saturating_add(std::time::Duration::from_secs(5));
 
 impl ActivityService {
     fn start(env: ServiceEnv<'_>, disabled: bool) -> Self {
@@ -420,14 +444,22 @@ impl ActivityService {
             // The loop task owns its own copies: it outlives this call (paths and seams are small).
             let (paths, seams) = (env.paths.clone(), env.seams.clone());
             let stop = std::sync::Arc::clone(&service.stop);
-            service.task = Some(tokio::task::spawn_local(activity_loop(paths, seams, stop)));
+            let wake = std::rc::Rc::clone(&service.wake);
+            service.task = Some(tokio::task::spawn_local(activity_loop(
+                paths, seams, stop, wake,
+            )));
         }
         service
     }
 
-    fn stop(&mut self) {
+    async fn stop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        if let Some(task) = self.task.take() {
+        self.wake.notify_one();
+        if let Some(mut task) = self.task.take()
+            && tokio::time::timeout(ACTIVITY_STOP_WAIT, &mut task)
+                .await
+                .is_err()
+        {
             task.abort();
         }
     }
@@ -439,6 +471,7 @@ async fn activity_loop(
     paths: StatePaths,
     seams: Seams,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    wake: std::rc::Rc<tokio::sync::Notify>,
 ) {
     use crate::activity::upload::{KICK_EVERY_MS, LoopState, TICK_EVERY_MS};
     use crate::base::seams::scaled;
@@ -452,12 +485,15 @@ async fn activity_loop(
         std::time::Duration::from_millis(ms)
     };
     let (kick_every, repair_every) = (every(KICK_EVERY_MS), every(TICK_EVERY_MS));
-    let client = crate::wire::relay::RelayClient::new().ok();
     let mut decide = LoopState::default();
     let start = tokio::time::Instant::now();
     let (mut kick_at, mut repair_at) = (start, start + repair_every);
-    loop {
-        tokio::time::sleep_until(kick_at.min(repair_at)).await;
+    let stopping = || stop.load(std::sync::atomic::Ordering::Relaxed);
+    while !stopping() {
+        tokio::select! {
+            () = tokio::time::sleep_until(kick_at.min(repair_at)) => {}
+            () = wake.notified() => continue,
+        }
         let now = tokio::time::Instant::now();
         let run = if now >= kick_at {
             kick_at += kick_every;
@@ -472,7 +508,7 @@ async fn activity_loop(
                 .map(|scan| (config, scan))
         };
         let Some((config, scan)) = run else { continue };
-        let pairing = spawn_cycle(&paths, &seams, config, scan, client.as_ref(), &stop)
+        let pairing = spawn_cycle(&paths, &seams, config, scan, &stop)
             .await
             .ok()
             .flatten();
@@ -495,16 +531,15 @@ fn spawn_cycle(
     seams: &Seams,
     config: Option<Config>,
     scan: bool,
-    client: Option<&crate::wire::relay::RelayClient>,
     stop: &std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> tokio::task::JoinHandle<Option<String>> {
     use crate::activity::upload::{Cycle, run_cycle};
-    // Moved to the blocking thread: its own handles on the paths, the clock, the client and the flag.
+    // Moved to the blocking thread: its own handles on the paths, the clock, the flag and the test gate.
     let (paths, clock) = (paths.clone(), seams.clock);
-    let client = client.cloned();
+    let gates = seams.activity_gates.clone();
     let stop = std::sync::Arc::clone(stop);
-    let runtime = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
+        let _paused = cycle_gate(gates.as_deref());
         #[expect(
             clippy::cast_precision_loss,
             reason = "epoch milliseconds are far inside f64's exact range"
@@ -521,13 +556,37 @@ fn spawn_cycle(
             force: false,
             stop: &stop,
         };
-        let mut send = |request: &crate::wire::relay::Request| match &client {
-            Some(client) => runtime.block_on(client.send(request)),
-            None => Err(crate::wire::relay::RelayError::Setup),
-        };
-        run_cycle(&cycle, &mut send);
+        run_cycle(&cycle, &mut crate::wire::relay::send_blocking);
         config.map(|c| c.pairing_id.as_str().to_owned())
     })
+}
+
+/// `NOMO_TEST_ACTIVITY_GATES` `cycle` (test seam), blocking (a cycle runs on the blocking pool): while
+/// `<dir>/cycle` exists, wait (at most 10 s) with `<dir>/cycle.waiting` on disk; the marker goes when the
+/// returned guard drops, at the end of the cycle.
+fn cycle_gate(dir: Option<&std::path::Path>) -> Option<GateMarker> {
+    let dir = dir?;
+    let gate = dir.join("cycle");
+    if !gate.exists() {
+        return None;
+    }
+    let marker = dir.join("cycle.waiting");
+    std::fs::write(&marker, "").ok()?;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while gate.exists() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    Some(GateMarker(marker))
+}
+
+/// The cycle gate's `.waiting` marker, removed when the cycle is over (test seam).
+#[derive(Debug)]
+struct GateMarker(std::path::PathBuf);
+
+impl Drop for GateMarker {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// OWNED BY M7: "Open on Mac" (`focusTerminalForPid`, `focus.rs`). Blocking work (`osascript`, `herdr`,

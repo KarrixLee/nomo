@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::lan::wire::{LAN_FUTURE_SKEW_MS, LAN_TTL_MS};
+use crate::lan::wire::{LanOp, freshness};
 
 // ── who may connect ─────────────────────────────────────────────────────────────────────────────────
 
@@ -308,10 +308,11 @@ pub enum ReplayError {
     Full,
 }
 
-/// Outer nonces, each kept until its envelope can no longer pass the freshness check (`ts + TTL`, plus the
-/// future skew as margin), so no replay that is still fresh can ever be forgotten. Bounded: at most `max`
-/// live nonces (each at most 64 UTF-16 units); when every place holds a live nonce, a NEW nonce is refused
-/// instead of evicting one (plan D82). Only an authenticated, fresh envelope reaches it.
+/// Outer nonces, each kept until its envelope can no longer pass the freshness check (`ts` plus its op's
+/// TTL, plus the op's future skew as margin; [`SeenNonces::remember`] works that out), so no replay that is
+/// still fresh can ever be forgotten. Bounded: at most `max` live nonces (each at most 64 UTF-16 units); when
+/// every place holds a live nonce, a NEW nonce is refused instead of evicting one (plan D82). Only an
+/// authenticated, fresh envelope reaches it.
 #[derive(Debug)]
 pub struct NonceWindow {
     expiry: HashMap<String, i64>,
@@ -330,13 +331,13 @@ impl NonceWindow {
         self.expiry.contains_key(nonce)
     }
 
-    /// Remember `nonce`, sealed at `ts`, at `now`.
+    /// Remember `nonce` until `until` (epoch ms), at `now`.
     ///
     /// # Errors
     ///
     /// [`ReplayError::Seen`] for a nonce already held, [`ReplayError::Full`] when no place is free even
     /// after dropping every expired nonce.
-    pub fn remember(&mut self, nonce: &str, ts: f64, now: i64) -> Result<(), ReplayError> {
+    pub fn remember(&mut self, nonce: &str, until: i64, now: i64) -> Result<(), ReplayError> {
         if self.contains(nonce) {
             return Err(ReplayError::Seen);
         }
@@ -346,13 +347,6 @@ impl NonceWindow {
                 return Err(ReplayError::Full);
             }
         }
-        // A fresh envelope's `ts` is within (now - TTL, now + skew], so this is exact; the saturating cast
-        // only matters to a caller that skipped the freshness check.
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "a fresh ts is an epoch-ms value far inside i64; `as` saturates otherwise"
-        )]
-        let until = (ts.ceil() as i64).saturating_add(LAN_TTL_MS + LAN_FUTURE_SKEW_MS);
         self.expiry.insert(nonce.to_owned(), until);
         Ok(())
     }
@@ -369,6 +363,11 @@ impl NonceWindow {
 /// The two outer-nonce windows of one key epoch: the phone's, and the loopback holds' (an `answer-poll`
 /// every ~300 ms per hold, which must never crowd out a phone nonce). A nonce is checked against BOTH, so
 /// one can never be replayed through the other class.
+///
+/// An `answer-poll` stays fresh for only 12 s ([`crate::lan::wire::LAN_ANSWER_POLL_TTL_MS`] plus its skew),
+/// so its nonce is kept that long: the most holds the listener admits (one loopback connection each,
+/// [`Limits::PRODUCTION`]) keep at most 64 × 40 = 2,560 live nonces, inside [`LOOPBACK_NONCES_MAX`]. With the
+/// phone's 150 s, nine holds filled it in ~137 s and every poll after was refused (NOM-253).
 #[derive(Debug)]
 pub struct SeenNonces {
     network: NonceWindow,
@@ -378,7 +377,8 @@ pub struct SeenNonces {
 /// Live phone nonces per epoch. A phone sends a few requests a second at most (the long-polls are held up
 /// to 25 s), far under 4096 in a 150 s window.
 pub const NETWORK_NONCES_MAX: usize = 4096;
-/// Live loopback nonces per epoch: about 500 per running hold in a 150 s window, so 8 holds at once.
+/// Live loopback nonces per epoch: about 40 per running hold (one `answer-poll` every 300 ms, each kept
+/// 12 s), so the 64 holds the loopback budget admits fill at most 2,560.
 pub const LOOPBACK_NONCES_MAX: usize = 4096;
 
 impl SeenNonces {
@@ -389,7 +389,17 @@ impl SeenNonces {
         }
     }
 
-    /// Check `nonce` against both windows, then remember it in `class`'s.
+    /// Two windows of `max` each (tests: a window small enough to fill).
+    #[cfg(test)]
+    fn with_max(max: usize) -> Self {
+        SeenNonces {
+            network: NonceWindow::new(max),
+            loopback: NonceWindow::new(max),
+        }
+    }
+
+    /// Check `nonce` against both windows, then remember it in `class`'s until no copy of its `op`
+    /// envelope, sealed at `ts`, can pass the freshness check any more (its TTL, plus its skew as margin).
     ///
     /// # Errors
     ///
@@ -397,6 +407,7 @@ impl SeenNonces {
     pub fn remember(
         &mut self,
         class: PeerClass,
+        op: LanOp,
         nonce: &str,
         ts: f64,
         now: i64,
@@ -404,9 +415,17 @@ impl SeenNonces {
         if self.network.contains(nonce) || self.loopback.contains(nonce) {
             return Err(ReplayError::Seen);
         }
+        let (ttl, skew) = freshness(op);
+        // A fresh envelope's `ts` is within (now - TTL, now + skew], so this is exact; the saturating cast
+        // only matters to a caller that skipped the freshness check.
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a fresh ts is an epoch-ms value far inside i64; `as` saturates otherwise"
+        )]
+        let until = (ts.ceil() as i64).saturating_add(ttl + skew);
         match class {
-            PeerClass::Network => self.network.remember(nonce, ts, now),
-            PeerClass::Loopback => self.loopback.remember(nonce, ts, now),
+            PeerClass::Network => self.network.remember(nonce, until, now),
+            PeerClass::Loopback => self.loopback.remember(nonce, until, now),
         }
     }
 }
@@ -420,6 +439,9 @@ impl Default for SeenNonces {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lan::wire::{
+        LAN_ANSWER_POLL_FUTURE_SKEW_MS, LAN_ANSWER_POLL_TTL_MS, LAN_FUTURE_SKEW_MS, LAN_TTL_MS,
+    };
     use std::net::Ipv6Addr;
 
     fn v4(s: &str) -> IpAddr {
@@ -590,24 +612,70 @@ mod tests {
 
     #[test]
     fn a_nonce_is_kept_until_its_envelope_is_stale_and_a_full_window_refuses() {
-        let mut w = NonceWindow::new(3);
-        let now = 1_000_000;
-        #[expect(clippy::cast_precision_loss, reason = "test epoch values")]
-        let ts = now as f64;
-        w.remember("a", ts, now).unwrap();
-        assert_eq!(w.remember("a", ts, now), Err(ReplayError::Seen));
-        w.remember("b", ts, now).unwrap();
-        w.remember("c", ts, now).unwrap();
-        // Full of live nonces: a new one is refused, and none of the live ones is forgotten.
-        assert_eq!(w.remember("d", ts, now + 1), Err(ReplayError::Full));
-        assert!(w.contains("a") && w.contains("b") && w.contains("c"));
-        // Still kept at the last instant its envelope could pass the freshness check...
-        let last_fresh = now + LAN_TTL_MS;
-        assert_eq!(w.remember("d", ts, last_fresh), Err(ReplayError::Full));
-        // ...and dropped once no copy of it can be fresh any more.
-        let gone = now + LAN_TTL_MS + LAN_FUTURE_SKEW_MS + 1;
-        w.remember("d", ts, gone).unwrap();
-        assert_eq!(w.len(), 1);
+        // A phone op keeps its nonce the worker channel's 120 s + 30 s; a hold's answer-poll 10 s + 2 s.
+        for (class, op, ttl, skew) in [
+            (
+                PeerClass::Network,
+                LanOp::Ping,
+                LAN_TTL_MS,
+                LAN_FUTURE_SKEW_MS,
+            ),
+            (
+                PeerClass::Loopback,
+                LanOp::AnswerPoll,
+                LAN_ANSWER_POLL_TTL_MS,
+                LAN_ANSWER_POLL_FUTURE_SKEW_MS,
+            ),
+        ] {
+            let mut w = SeenNonces::with_max(3);
+            let now = 1_000_000;
+            #[expect(clippy::cast_precision_loss, reason = "test epoch values")]
+            let ts = now as f64;
+            w.remember(class, op, "a", ts, now).unwrap();
+            assert_eq!(w.remember(class, op, "a", ts, now), Err(ReplayError::Seen));
+            w.remember(class, op, "b", ts, now).unwrap();
+            w.remember(class, op, "c", ts, now).unwrap();
+            // Full of live nonces: a new one is refused, and none of the live ones is forgotten.
+            assert_eq!(
+                w.remember(class, op, "d", ts, now + 1),
+                Err(ReplayError::Full)
+            );
+            let held = |w: &SeenNonces, n| w.network.contains(n) || w.loopback.contains(n);
+            assert!(held(&w, "a") && held(&w, "b") && held(&w, "c"), "{op:?}");
+            // Still kept at the last instant its envelope could pass the freshness check...
+            let last_fresh = now + ttl;
+            assert_eq!(
+                w.remember(class, op, "d", ts, last_fresh),
+                Err(ReplayError::Full)
+            );
+            // ...and dropped once no copy of it can be fresh any more.
+            let gone = now + ttl + skew + 1;
+            w.remember(class, op, "d", ts, gone).unwrap();
+            assert_eq!(w.network.len() + w.loopback.len(), 1, "{op:?}");
+        }
+    }
+
+    /// NOM-253: as many approval holds as the listener admits (one loopback connection each; OpenCode alone
+    /// allows 64 holds) polling every 300 ms for twice the phone's 150 s nonce lifetime: no poll is ever
+    /// refused. A refusal is an opaque 400 to the hold, five in a row retire its LAN leg, and a phone answer
+    /// sent over the LAN is then lost whenever the worker leg also misses it.
+    #[test]
+    fn the_most_holds_the_listener_admits_never_fill_the_loopback_window() {
+        let mut seen = SeenNonces::new();
+        let start: i64 = 5_000_000;
+        for tick in 0..1000_i64 {
+            let now = start + tick * 300;
+            #[expect(clippy::cast_precision_loss, reason = "test epoch values")]
+            let ts = now as f64;
+            for hold in 0..Limits::PRODUCTION.loopback {
+                let nonce = format!("{hold}-{tick}");
+                if let Err(e) =
+                    seen.remember(PeerClass::Loopback, LanOp::AnswerPoll, &nonce, ts, now)
+                {
+                    panic!("hold {hold} refused {e:?} {} ms in", now - start);
+                }
+            }
+        }
     }
 
     #[test]
@@ -616,22 +684,29 @@ mod tests {
         let now = 5_000_000;
         #[expect(clippy::cast_precision_loss, reason = "test epoch values")]
         let ts = now as f64;
-        seen.remember(PeerClass::Network, "phone", ts, now).unwrap();
+        seen.remember(PeerClass::Network, LanOp::Ping, "phone", ts, now)
+            .unwrap();
         // Ten holds polling for the whole window: far more than the old 512-entry FIFO held.
         for i in 0..(LOOPBACK_NONCES_MAX + 100) {
-            let _ = seen.remember(PeerClass::Loopback, &format!("poll-{i}"), ts, now);
+            let _ = seen.remember(
+                PeerClass::Loopback,
+                LanOp::AnswerPoll,
+                &format!("poll-{i}"),
+                ts,
+                now,
+            );
         }
         assert_eq!(
-            seen.remember(PeerClass::Network, "phone", ts, now + 100_000),
+            seen.remember(PeerClass::Network, LanOp::Ping, "phone", ts, now + 100_000),
             Err(ReplayError::Seen)
         );
         assert_eq!(
-            seen.remember(PeerClass::Loopback, "phone", ts, now),
+            seen.remember(PeerClass::Loopback, LanOp::Ping, "phone", ts, now),
             Err(ReplayError::Seen),
             "a phone nonce cannot be replayed from loopback"
         );
         assert_eq!(
-            seen.remember(PeerClass::Network, "poll-0", ts, now),
+            seen.remember(PeerClass::Network, LanOp::Ping, "poll-0", ts, now),
             Err(ReplayError::Seen),
             "nor a loopback nonce from the network"
         );

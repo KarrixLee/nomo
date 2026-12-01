@@ -254,6 +254,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 var PROTO = 1;
 var LINE_MAX = 1024 * 1024;
+var REVIVE_FIRST_MS = 1000;
+var REVIVE_MAX_MS = 60000;
 var REQUEST_TIMEOUT_MS = 15000;
 function engineName() {
   if (existsSync("/System/Library/CoreServices"))
@@ -294,6 +296,7 @@ class BridgeProcess {
   users = 0;
   buffer = "";
   dropping = false;
+  reviveMs = REVIVE_FIRST_MS;
   hello = Promise.resolve(null);
   constructor(helloRequest) {
     this.helloRequest = helloRequest;
@@ -332,6 +335,8 @@ class BridgeProcess {
         } catch {}
         return null;
       }
+      if (r.paired === true)
+        this.reviveMs = REVIVE_FIRST_MS;
       return {
         paired: r.paired === true,
         ...typeof r.machine === "string" ? { machine: r.machine } : {},
@@ -341,7 +346,7 @@ class BridgeProcess {
     return this.hello;
   }
   died(child) {
-    if (this.child !== child)
+    if (this.child !== child || !this.alive)
       return;
     this.alive = false;
     for (const [, p] of this.pending) {
@@ -350,6 +355,11 @@ class BridgeProcess {
       p.resolve(null);
     }
     this.pending.clear();
+    if (this.users === 0 || this.refused)
+      return;
+    const timer = setTimeout(() => this.revive(), this.reviveMs);
+    timer.unref?.();
+    this.reviveMs = Math.min(this.reviveMs * 2, REVIVE_MAX_MS);
   }
   read(chunk) {
     let rest = chunk;
@@ -411,7 +421,7 @@ class BridgeProcess {
     if (!this.alive || !this.child?.stdin)
       return false;
     const line = JSON.stringify(message);
-    if (line.length > LINE_MAX)
+    if (Buffer.byteLength(line, "utf8") > LINE_MAX)
       return false;
     try {
       this.child.stdin.write(`${line}
@@ -466,6 +476,17 @@ class BridgeProcess {
     await this.hello;
     return (await this.ask("receipt", { sessionId, mid, state }))?.ok === true;
   }
+  async take(sessionId) {
+    await this.hello;
+    const r = await this.ask("take", { sessionId });
+    if (!r || !Array.isArray(r.replies))
+      return null;
+    const replies = r.replies.flatMap((m) => {
+      const x = m;
+      return typeof x?.mid === "string" && x.mid.length > 0 && typeof x.text === "string" ? [{ mid: x.mid, text: x.text }] : [];
+    });
+    return { interrupt: r.interrupt === true, replies };
+  }
   trace(event) {
     this.write({ type: "trace", event });
   }
@@ -497,11 +518,8 @@ class BridgeProcess {
 }
 function toEvent(m) {
   const s = (v) => typeof v === "string" && v.length > 0;
-  if (m.type === "reply" && s(m.sessionId) && s(m.mid) && typeof m.text === "string") {
-    return { type: "reply", sessionId: m.sessionId, mid: m.mid, text: m.text };
-  }
-  if (m.type === "interrupt" && s(m.sessionId))
-    return { type: "interrupt", sessionId: m.sessionId };
+  if (m.type === "pending" && s(m.sessionId))
+    return { type: "pending", sessionId: m.sessionId };
   if (m.type === "helper" && typeof m.ok === "boolean")
     return { type: "helper", ok: m.ok };
   return;
@@ -538,44 +556,49 @@ var PLUGIN_VERSION = "2.5.5";
 // src/opencode/remote.ts
 var ocMessageId = (mid) => `msg_nomo_${mid}`;
 function ocRemoteEvent(event, d, run) {
-  if (event.type === "helper" || !d.owns(event.sessionId))
+  if (event.type !== "pending" || !d.owns(event.sessionId))
     return false;
   const sessionID = event.sessionId;
-  if (event.type === "interrupt") {
-    run(async () => {
-      if (!d.interrupt) {
-        d.bridge.trace({ event: "oc-interrupt", sessionId: sessionID, result: "unsupported" });
-        return;
-      }
-      try {
-        const out = await d.interrupt({ sessionID });
-        d.bridge.trace({ event: "oc-interrupt", sessionId: sessionID, result: out?.interrupted === true ? "interrupted" : "not-running" });
-      } catch (e) {
-        d.bridge.trace({ event: "oc-interrupt", sessionId: sessionID, result: "failed", error: e?.name ?? "Error" });
-      }
-    });
-    return true;
-  }
-  const { mid, text } = event;
   run(async () => {
-    let receipt = "x";
-    if (d.prompt) {
-      try {
-        await d.prompt({ sessionID, text, delivery: "steer", id: ocMessageId(mid) });
-        receipt = "d";
-      } catch (e) {
-        const name = String(e?._tag ?? e?.name ?? "");
-        if (/Conflict/.test(name))
-          receipt = "d";
-        d.bridge.trace({ event: "reply", sessionId: sessionID, agent: "opencode", result: receipt === "d" ? "duplicate" : "failed", error: name || "Error" });
-      }
-    }
-    await d.bridge.receipt(sessionID, mid, receipt);
-    if (receipt === "d")
-      d.bridge.trace({ event: "reply", sessionId: sessionID, agent: "opencode", result: "delivered", mid });
-    d.published(sessionID);
+    const taken = await d.bridge.take(sessionID);
+    if (!taken)
+      return;
+    if (taken.interrupt)
+      await interruptSession(sessionID, d);
+    for (const { mid, text } of taken.replies)
+      await deliverReply(sessionID, mid, text, d);
   });
   return true;
+}
+async function interruptSession(sessionID, d) {
+  if (!d.interrupt) {
+    d.bridge.trace({ event: "oc-interrupt", sessionId: sessionID, result: "unsupported" });
+    return;
+  }
+  try {
+    const out = await d.interrupt({ sessionID });
+    d.bridge.trace({ event: "oc-interrupt", sessionId: sessionID, result: out?.interrupted === true ? "interrupted" : "not-running" });
+  } catch (e) {
+    d.bridge.trace({ event: "oc-interrupt", sessionId: sessionID, result: "failed", error: e?.name ?? "Error" });
+  }
+}
+async function deliverReply(sessionID, mid, text, d) {
+  let receipt = "x";
+  if (d.prompt) {
+    try {
+      await d.prompt({ sessionID, text, delivery: "steer", id: ocMessageId(mid) });
+      receipt = "d";
+    } catch (e) {
+      const name = String(e?._tag ?? e?.name ?? "");
+      if (/Conflict/.test(name))
+        receipt = "d";
+      d.bridge.trace({ event: "reply", sessionId: sessionID, agent: "opencode", result: receipt === "d" ? "duplicate" : "failed", error: name || "Error" });
+    }
+  }
+  await d.bridge.receipt(sessionID, mid, receipt);
+  if (receipt === "d")
+    d.bridge.trace({ event: "reply", sessionId: sessionID, agent: "opencode", result: "delivered", mid });
+  d.published(sessionID);
 }
 
 // src/opencode/state.ts
