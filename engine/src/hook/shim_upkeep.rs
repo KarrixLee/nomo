@@ -165,13 +165,11 @@ fn is_executable(path: &Path) -> bool {
 /// Shim first, stamp second: a crash between them leaves a stale stamp, which only re-runs this next
 /// time; the reverse order would advertise a shim that is not there yet. Every step is best-effort.
 fn install(dir: &Path, shim: &Path, stamp: &Path, source: &Path, root: &str) {
-    use std::os::unix::fs::PermissionsExt as _;
     // 0700 on the folder too, as run.sh does even when it exists: it holds config.json, the pairing key
-    // the whole end-to-end encryption rests on.
-    if std::fs::create_dir_all(dir).is_ok() {
-        // Best-effort like run.sh's `chmod 700 … 2>/dev/null`: a folder we cannot chmod still gets the shim.
-        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
-    }
+    // the whole end-to-end encryption rests on. An existing folder was already made a real 0700 folder of
+    // ours by the state-folder guard (plan D93, D94) before this ran; never `chmod` it by name here, which
+    // would follow a link planted at that name.
+    let _ = fsx::create_private_dir_all(dir);
     let Ok(bytes) = std::fs::read(source) else {
         return;
     };

@@ -323,12 +323,96 @@ pub fn read_limited_identified(
     Ok((text, (before == after).then_some(before)))
 }
 
-/// Is `path` a real directory (not a link) owned by `euid`? The guard the helper's outbox and courier
-/// apply before touching a state dir (NOM-235 L1): a root helper run with someone else's HOME, or a
-/// planted link, must not make it move or delete files there.
-pub fn is_own_real_dir(path: &Path, euid: u32) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && m.uid() == euid)
+/// Why a folder of the state tree must not be used (plan D93).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirProblem {
+    /// A symbolic link where a real folder belongs.
+    Link,
+    /// Something other than a folder (a file, a FIFO, a socket).
+    NotDir,
+    /// A folder another user owns (an agent run under `sudo` that keeps HOME, or a folder swapped in).
+    Owner,
+    /// It cannot be opened, or its mode could not be tightened.
+    Unreadable,
+}
+
+impl DirProblem {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            DirProblem::Link => "link",
+            DirProblem::NotDir => "not-dir",
+            DirProblem::Owner => "owner",
+            DirProblem::Unreadable => "unreadable",
+        }
+    }
+}
+
+/// A folder that passed [`secure_own_dir`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirCheck {
+    /// Not there: whoever needs it creates it owner-only ([`create_private_dir_all`]).
+    Absent,
+    /// A real folder of ours, already owner-only.
+    Private,
+    /// A real folder of ours that other users could enter; now 0700 (plan D94). `from` is the old mode.
+    Tightened { from: u32 },
+}
+
+/// The guard every state folder passes before an entry touches it (plan D93, D94): a REAL folder (never a
+/// link), owned by `uid`, and owner-only. A group- or world-accessible folder of ours is tightened to 0700
+/// on the spot, so a user with umask 002 keeps working while the `staff` group loses the right to enter it
+/// and swap its entries.
+///
+/// One open (`O_DIRECTORY | O_NOFOLLOW`), then `fstat` and `fchmod` on that descriptor: the folder checked
+/// is the folder tightened, even if its name is swapped in between, and a link at the name is never
+/// followed, not even by the `chmod`.
+///
+/// # Errors
+///
+/// The [`DirProblem`] that makes the folder unusable.
+pub fn secure_own_dir(path: &Path, uid: u32) -> Result<DirCheck, DirProblem> {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    let Ok(dir) = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    else {
+        // The errno for a link differs by system (ELOOP, or ENOTDIR with O_DIRECTORY): lstat says which.
+        return match fs::symlink_metadata(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(DirCheck::Absent),
+            Ok(m) if m.file_type().is_symlink() => Err(DirProblem::Link),
+            Ok(m) if !m.is_dir() => Err(DirProblem::NotDir),
+            _ => Err(DirProblem::Unreadable),
+        };
+    };
+    let meta = dir.metadata().map_err(|_| DirProblem::Unreadable)?;
+    if !meta.is_dir() {
+        return Err(DirProblem::NotDir);
+    }
+    if meta.uid() != uid {
+        return Err(DirProblem::Owner);
+    }
+    let mode = meta.mode() & 0o7777;
+    #[expect(
+        clippy::verbose_bit_mask,
+        reason = "`mode & 0o077` reads as \"no group or other bits\"; `trailing_zeros() >= 6` hides that"
+    )]
+    if mode & 0o077 == 0 {
+        return Ok(DirCheck::Private);
+    }
+    dir.set_permissions(fs::Permissions::from_mode(0o700))
+        .map_err(|_| DirProblem::Unreadable)?;
+    Ok(DirCheck::Tightened { from: mode })
+}
+
+/// The (device, inode) of the real folder at `path` now, `None` when it is missing, a link or not a folder:
+/// a folder re-made or swapped under the same name has another one.
+pub fn dir_id(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    fs::symlink_metadata(path)
+        .ok()
+        .filter(fs::Metadata::is_dir)
+        .map(|m| (m.dev(), m.ino()))
 }
 
 /// `fs.access(path)` succeeds: the zero-byte flag files (`no-hold`, `no-outbox`). Any error, including a
@@ -468,19 +552,53 @@ mod tests {
     }
 
     #[test]
-    fn own_real_dir_guard() -> io::Result<()> {
+    fn secure_own_dir_refuses_links_files_and_strangers_and_tightens_ours() -> io::Result<()> {
         use std::os::unix::fs::MetadataExt;
         let dir = TestDir::new("fsx-own");
         let me = fs::metadata(dir.path())?.uid();
-        assert!(is_own_real_dir(dir.path(), me));
-        assert!(!is_own_real_dir(dir.path(), me + 1), "another user's dir");
-        let link = dir.path().join("state");
-        std::os::unix::fs::symlink(dir.path(), &link)?;
-        assert!(
-            !is_own_real_dir(&link, me),
-            "a link to a dir is not a real dir"
+        let mode = |p: &Path| fs::metadata(p).map(|m| m.mode() & 0o7777);
+        let state = dir.path().join("state");
+        fs::create_dir(&state)?;
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o775))?;
+        // D94: umask 002's group-writable folder is tightened, not refused, and only then reads as private.
+        assert_eq!(
+            secure_own_dir(&state, me),
+            Ok(DirCheck::Tightened { from: 0o775 })
         );
-        assert!(!is_own_real_dir(&dir.path().join("absent"), me));
+        assert_eq!(mode(&state)?, 0o700);
+        assert_eq!(secure_own_dir(&state, me), Ok(DirCheck::Private));
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o705))?;
+        assert_eq!(
+            secure_own_dir(&state, me),
+            Ok(DirCheck::Tightened { from: 0o705 })
+        );
+        // D93: another user's folder is refused and left exactly as it is.
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o777))?;
+        assert_eq!(secure_own_dir(&state, me + 1), Err(DirProblem::Owner));
+        assert_eq!(mode(&state)?, 0o777);
+        // A link to a real folder of ours is refused, and its target's mode is never touched.
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&state, &link)?;
+        assert_eq!(secure_own_dir(&link, me), Err(DirProblem::Link));
+        assert_eq!(mode(&state)?, 0o777);
+        let dangling = dir.path().join("dangling");
+        std::os::unix::fs::symlink(dir.path().join("nowhere"), &dangling)?;
+        assert_eq!(secure_own_dir(&dangling, me), Err(DirProblem::Link));
+        let file = dir.path().join("file");
+        fs::write(&file, b"")?;
+        assert_eq!(secure_own_dir(&file, me), Err(DirProblem::NotDir));
+        let fifo = dir.path().join("fifo");
+        assert!(
+            std::process::Command::new("/usr/bin/mkfifo")
+                .arg(&fifo)
+                .status()?
+                .success()
+        );
+        assert_eq!(secure_own_dir(&fifo, me), Err(DirProblem::NotDir));
+        assert_eq!(
+            secure_own_dir(&dir.path().join("absent"), me),
+            Ok(DirCheck::Absent)
+        );
         Ok(())
     }
 

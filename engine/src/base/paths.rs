@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::agents::Agent;
+use crate::base::fsx;
 
 /// How this module reads the environment: `Some` only for a set, valid-UTF-8 variable. Production passes
 /// [`process_env`]; tests pass a closure over a fixed map.
@@ -29,6 +30,15 @@ fn home_text(env: &impl EnvLookup) -> String {
 /// `env && env.length > 0 ? env : fallback`.
 fn non_empty(env: &impl EnvLookup, name: &str) -> Option<String> {
     env(name).filter(|v| !v.is_empty())
+}
+
+/// Why the state folder must not be used ([`StatePaths::guard`]): `"<folder>:<problem>"`, named like the
+/// outbox guard's (`state:owner`, `sessions:link`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("{folder}:{}", problem.as_str())]
+pub struct StateProblem {
+    pub folder: &'static str,
+    pub problem: fsx::DirProblem,
 }
 
 /// The state root and every file under it: the ONE place their names live (`stateFilePaths`).
@@ -69,6 +79,32 @@ impl StatePaths {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// THE STATE-FOLDER GUARD (plan D93, D94), which `cli::run` applies once before any entry reads or
+    /// writes here: the root, then `sessions/` and `cursor-ignored/`, must each be a real folder (never a
+    /// link) owned by `uid`, and a folder of ours that other users can enter is tightened to 0700 first
+    /// ([`fsx::secure_own_dir`]). Root first: once it is 0700 nobody but its owner (and root) can reach, let
+    /// alone swap, anything below it. Absent folders pass (they are created 0700, plan D88). `outbox/` and
+    /// `outbox-locks/` keep their own guard, [`crate::outbox::route::outbox_dir_problem`], whose answer
+    /// to a problem is a direct upload rather than no service.
+    ///
+    /// With this guard passed, every open below the root refuses a link at its last component (the state
+    /// reads, the trace appends, `O_EXCL` temps, renames over a link), so no read or write the engine makes
+    /// here can be steered through a link.
+    ///
+    /// # Errors
+    ///
+    /// The first folder that fails, and why.
+    pub fn guard(&self, uid: u32) -> Result<(), StateProblem> {
+        let check = |folder: &'static str, path: &Path| {
+            fsx::secure_own_dir(path, uid)
+                .map(drop)
+                .map_err(|problem| StateProblem { folder, problem })
+        };
+        check("state", &self.root)?;
+        check("sessions", &self.sessions_dir())?;
+        check("cursor-ignored", &self.cursor_ignored_dir())
     }
 
     fn file(&self, name: &str) -> PathBuf {
@@ -360,6 +396,46 @@ mod tests {
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect();
         move |name: &str| map.get(name).cloned()
+    }
+
+    #[test]
+    fn the_guard_checks_the_root_then_its_folders_and_tightens_them() -> std::io::Result<()> {
+        use crate::base::fsx::{DirProblem, testdir::TestDir};
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        let dir = TestDir::new("guard");
+        let me = std::fs::metadata(dir.path())?.uid();
+        let paths = StatePaths::at(dir.path().join("cc"));
+        assert_eq!(paths.guard(me), Ok(()), "a state folder not made yet");
+        let open = || std::fs::Permissions::from_mode(0o777);
+        std::fs::create_dir_all(paths.sessions_dir())?;
+        std::fs::set_permissions(paths.root(), open())?;
+        std::fs::set_permissions(paths.sessions_dir(), open())?;
+        assert_eq!(paths.guard(me), Ok(()));
+        for folder in [paths.root().to_owned(), paths.sessions_dir()] {
+            assert_eq!(
+                std::fs::metadata(&folder)?.mode() & 0o777,
+                0o700,
+                "{folder:?}"
+            );
+        }
+        let problem = |folder, problem| Err(StateProblem { folder, problem });
+        assert_eq!(paths.guard(me + 1), problem("state", DirProblem::Owner));
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere)?;
+        std::os::unix::fs::symlink(&elsewhere, paths.cursor_ignored_dir())?;
+        assert_eq!(paths.guard(me), problem("cursor-ignored", DirProblem::Link));
+        std::fs::remove_file(paths.cursor_ignored_dir())?;
+        std::fs::remove_dir(paths.sessions_dir())?;
+        std::os::unix::fs::symlink(&elsewhere, paths.sessions_dir())?;
+        assert_eq!(paths.guard(me), problem("sessions", DirProblem::Link));
+        let linked_root = StatePaths::at(dir.path().join("linked"));
+        std::os::unix::fs::symlink(paths.root(), linked_root.root())?;
+        assert_eq!(linked_root.guard(me), problem("state", DirProblem::Link));
+        assert_eq!(
+            problem("sessions", DirProblem::NotDir).map_err(|e: StateProblem| e.to_string()),
+            Err::<(), _>("sessions:not-dir".to_owned())
+        );
+        Ok(())
     }
 
     #[test]

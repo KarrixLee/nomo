@@ -8,7 +8,8 @@ use std::ffi::OsString;
 use serde::Serialize;
 
 use crate::agents::Agent;
-use crate::base::paths::{StatePaths, process_env};
+use crate::base::fsx::DirProblem;
+use crate::base::paths::{StatePaths, StateProblem, process_env};
 use crate::base::seams::Seams;
 use crate::base::trace::TraceFile;
 use crate::base::version::PLUGIN_VERSION;
@@ -73,9 +74,17 @@ const ENTRIES: &[&str] = &[
 ];
 
 pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
-    install_panic_hook(entry.unwrap_or(""));
-    if entry.is_some_and(|e| ENTRIES.contains(&e)) {
+    // THE STATE-FOLDER GUARD (plan D93, D94), before anything reads or writes there (the shim upkeep and
+    // the panic hook's trace line included): one check for every entry instead of one per caller.
+    if let Some(name) = entry.filter(|e| ENTRIES.contains(e)) {
+        let paths = StatePaths::from_env(&process_env);
+        if let Err(problem) = paths.guard(Seams::from_env(&process_env).state_uid()) {
+            return refuse(name, &paths, problem, args);
+        }
+        install_panic_hook(name);
         crate::hook::shim_upkeep::keep_shim_current(&process_env);
+    } else {
+        install_panic_hook(entry.unwrap_or(""));
     }
     panic_if_asked(entry);
     match entry {
@@ -179,6 +188,56 @@ pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
         // missing entry: exit 0 in silence.
         _ => 0,
     }
+}
+
+/// An entry whose state folder failed the guard (plan D93) reads, writes and sends nothing there, and the
+/// agent is left undisturbed: a hook drains its stdin and exits 0 with nothing on stdout (an approval
+/// hook gives no opinion, so the agent asks on the computer; Antigravity's wrapper contract still gets its
+/// one fallback line), the helper and the OpenCode bridge exit at once, and a command says why (exit 1).
+fn refuse(
+    entry: &str,
+    paths: &StatePaths,
+    problem: StateProblem,
+    mut args: impl Iterator<Item = OsString>,
+) -> i32 {
+    let command = match entry {
+        "pair" | "unpair" | "reset" | "status-cmd" | "opencode-update" => true,
+        "cc-permission" | "codex-permission" => args
+            .next()
+            .is_some_and(|a| crate::hold::approvals::Switch::parse(a.to_str()).is_some()),
+        _ => false,
+    };
+    if command {
+        let folder = if problem.folder == "state" {
+            paths.root().to_owned()
+        } else {
+            paths.root().join(problem.folder)
+        };
+        let why = match problem.problem {
+            DirProblem::Link => "it is a symbolic link, and Nomo never follows one there",
+            DirProblem::NotDir => "it is not a folder",
+            DirProblem::Owner => {
+                "it belongs to another user (is Nomo running under sudo, or as another user?)"
+            }
+            DirProblem::Unreadable => "it cannot be opened",
+        };
+        write_lines(std::iter::once(
+            format!(
+                "Nomo can't use {}: {why}. Nothing was changed.",
+                folder.display()
+            )
+            .as_str(),
+        ));
+        return 1;
+    }
+    if STDIN_ENTRIES.contains(&entry) {
+        // Errors are swallowed: a hook exits 0 whatever happens (the hook contract).
+        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+    }
+    if entry == "antigravity-approve" {
+        print_and_exit(crate::agents::antigravity::approval::FALLBACK_LINE);
+    }
+    0
 }
 
 /// The `--check` usage line of an implemented hook entry.

@@ -48,6 +48,7 @@ use tokio::sync::mpsc;
 use crate::agents::antigravity::settle::RunStateCache;
 use crate::base::clock::UnixMillis;
 use crate::base::config::{self, Config, PairingId};
+use crate::base::fsx;
 use crate::base::paths::{StatePaths, process_env};
 use crate::base::seams::{Seams, scaled};
 use crate::base::tier;
@@ -94,9 +95,23 @@ pub struct HelperEnv {
     pub trace: TraceFile,
     /// `--sweep-once`.
     pub sweep_once: bool,
+    /// The state folder this helper started in ([`fsx::dir_id`]): see [`HelperEnv::state_folder_kept`].
+    pub state_folder: Option<(u64, u64)>,
 }
 
 impl HelperEnv {
+    /// The state folder is still the one this helper started in, and still passes the guard every entry
+    /// passes at start (plan D93). The helper lives for days: a folder swapped under its name afterwards
+    /// (another folder renamed into place, which takes write access to `~/.config`, as a group-writable
+    /// `~/.config` gives the `staff` group) must not hand it a stranger's `config.json` or take its writes.
+    /// Checked at the top of every iteration, with the pidfile, so such a swap ends the helper within one
+    /// sweep. The guard also re-tightens a folder loosened meanwhile (D94).
+    pub fn state_folder_kept(&self) -> bool {
+        self.state_folder.is_some()
+            && fsx::dir_id(self.paths.root()) == self.state_folder
+            && self.paths.guard(self.seams.state_uid()).is_ok()
+    }
+
     /// "Now", through the `NOMO_TEST_NOW_MS` seam.
     pub fn now(&self) -> UnixMillis {
         self.seams.clock.now()
@@ -213,6 +228,9 @@ pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
     // or `/` when that is missing. A relative state root is anchored before the move, so it still names the
     // folder the hook meant. A failure to move changes nothing else.
     let paths = StatePaths::from_env(&process_env).anchored();
+    // The pidfile claim would create it anyway; made first so the move below and the folder identity the
+    // helper keeps (`state_folder`, D93) name the folder it will really use.
+    let _ = fsx::create_private_dir_all(paths.root());
     if std::env::set_current_dir(paths.root()).is_err() {
         let _ = std::env::set_current_dir("/");
     }
@@ -223,6 +241,7 @@ pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
     };
     let trace = TraceFile::new(paths.session_trace());
     let env = HelperEnv {
+        state_folder: fsx::dir_id(paths.root()),
         paths,
         seams,
         relay,
@@ -414,9 +433,10 @@ impl Lane {
         services: &mut Services,
         courier: &mut Courier,
     ) -> Flow {
-        // 1. A claim can be stolen or removed after start-up (upgrade takeover, reset, racing spawn). An
-        // ownerless helper must not touch sessions or keep its proxy child, LAN socket or courier.
-        if !ownership::is_rightful_owner(&env.paths.watchdog_pid()) {
+        // 1. A claim can be stolen or removed after start-up (upgrade takeover, reset, racing spawn), and the
+        // folder holding it swapped (D93). An ownerless helper must not touch sessions or keep its proxy
+        // child, LAN socket or courier.
+        if !ownership::is_rightful_owner(&env.paths.watchdog_pid()) || !env.state_folder_kept() {
             services.shutdown();
             courier.stop().await;
             return Flow::Stop(Exit::Plain);
@@ -816,6 +836,27 @@ mod tests {
     }
 
     #[test]
+    fn a_state_folder_swapped_under_the_helper_is_not_kept() {
+        let rig = super::test_rig::Rig::new("helper-swap");
+        let root = rig.env.paths.root().to_owned();
+        assert!(rig.env.state_folder_kept());
+        // Another real folder of ours renamed into place (even a full copy) is not the one we started in.
+        let moved = root.with_extension("moved");
+        std::fs::rename(&root, &moved).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        assert!(!rig.env.state_folder_kept());
+        // The original back: kept again. A link to it at the name is not.
+        std::fs::remove_dir(&root).unwrap();
+        std::fs::rename(&moved, &root).unwrap();
+        assert!(rig.env.state_folder_kept());
+        std::fs::rename(&root, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &root).unwrap();
+        assert!(!rig.env.state_folder_kept());
+        std::fs::remove_file(&root).unwrap();
+        std::fs::rename(&moved, &root).unwrap();
+    }
+
+    #[test]
     fn race_and_join() {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -874,6 +915,7 @@ pub(crate) mod test_rig {
                 }),
                 relay: RelayClient::new().unwrap(),
                 sweep_once: true,
+                state_folder: crate::base::fsx::dir_id(dir.path()),
             };
             let config = Config {
                 url: url.to_owned(),

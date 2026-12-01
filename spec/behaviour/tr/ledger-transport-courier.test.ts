@@ -2,7 +2,7 @@
 import { expect } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
-import { PLUGIN_VERSION, spec, TEST_PAIRING, type Sandbox } from "../../harness";
+import { ENGINE, PLUGIN_VERSION, spec, TEST_PAIRING, type Sandbox } from "../../harness";
 
 const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
 const toolUse = (sid = "s1") => ({ session_id: sid, hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "ls" }, cwd: "/tmp/p", transcript_path: "" });
@@ -126,10 +126,13 @@ spec("BS-TR-100", "a hook whose state dir is reached through a link writes no fr
   symlinkSync(sb.ccDir, link);
   const r = await sb.run("cc-status", { stdin: toolUse("l1"), env: { ...withHelper, NOMO_CC_DIR: link } });
   expect(r.exitCode).toBe(0);
-  expect(hookPosts(sb).filter((q) => q.json?.sessionId === "l1")).toHaveLength(1);
+  // TypeScript uploads directly and writes its record through the link. The Rust engine uses no state dir
+  // reached through a link at all (plan D93, BS-NEW-124): nothing is sent and nothing written.
+  const throughLink = ENGINE === "ts";
+  expect(hookPosts(sb).filter((q) => q.json?.sessionId === "l1")).toHaveLength(throughLink ? 1 : 0);
   expect(existsSync(sb.path("outbox")) ? sb.ls("outbox") : []).toEqual([]);
   expect(sb.file("outbox-fallbacks").exists).toBe(false);
-  expect(sb.file("sessions/l1.json").exists).toBe(true); // the hook ran, through the link
+  expect(sb.file("sessions/l1.json").exists).toBe(throughLink);
 
   // Control: the same hook on the real path queues its frame.
   await sb.run("cc-status", { stdin: toolUse("l2"), env: withHelper });
@@ -149,7 +152,10 @@ spec("BS-TR-101", "the courier stands down when the state dir or outbox/ is reac
   await sb.helper.sweepOnce({ env: { ...quiet, NOMO_CC_DIR: link } });
   expect(hookPosts(sb)).toEqual([]);
   expect(files()).toEqual(before);
-  expect(sb.trace("outbox-untrusted")).toEqual([expect.objectContaining({ event: "outbox-untrusted", problem: "state:link" })]);
+  // TypeScript's helper runs and its courier says so; a Rust helper never starts in a state dir reached
+  // through a link (plan D93, BS-NEW-124), so it writes no line at all.
+  const linkLine = ENGINE === "ts" ? ["state:link"] : [];
+  expect(sb.trace("outbox-untrusted").map((l) => l.problem)).toEqual(linkLine);
 
   // outbox/ itself a link to a real folder elsewhere: its frames are never touched.
   const real = join(sb.root, "real-outbox");
@@ -158,7 +164,7 @@ spec("BS-TR-101", "the courier stands down when the state dir or outbox/ is reac
   await sb.helper.sweepOnce({ env: quiet });
   expect(hookPosts(sb)).toEqual([]);
   expect(readdirSync(real).sort()).toEqual([a, b].sort());
-  expect(sb.trace("outbox-untrusted").map((l) => l.problem)).toEqual(["state:link", "outbox:link"]);
+  expect(sb.trace("outbox-untrusted").map((l) => l.problem)).toEqual([...linkLine, "outbox:link"]);
 
   // Control: a real folder again on the real path, and the owner's helper drains it.
   rmSync(sb.path("outbox"));

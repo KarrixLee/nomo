@@ -54,7 +54,9 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
   this computer tracks. A reply is handed to the agent as a user message; nothing from the phone is
   ever run as a shell command. [OpenCode 2.x remote control](#opencode-plugin)
 - **Local files are owner-only.** Pairing keys and session records live in `~/.config/cc-status/`,
-  written `0600`. Every file Nomo writes into an agent's config is listed below, and the installers
+  written `0600` in a `0700` folder. Nomo uses that folder only when it is a real folder (never a link)
+  owned by the user it runs as, tightens it to `0700` if other users could enter it, and never follows a
+  link inside it. Every file Nomo writes into an agent's config is listed below, and the installers
   merge rather than overwrite. [Files on your computer](#files-on-your-computer)
 - **Unpair revokes the pairing on the server** and deletes the local keys (even when the server is
   unreachable); uninstall removes only Nomo's own entries. Steps: [docs.nomo.gg/sessions/commands](https://docs.nomo.gg/sessions/commands).
@@ -223,7 +225,10 @@ card's text for another's. A free pairing uploads none of it.
 history read-only — Claude Code transcripts (`~/.claude/projects`, and Claude Desktop's agent-mode
 `.claude/projects` folders, found without following links and at most three folders deep), Codex rollouts and its
 `state_5.sqlite` / `thread_history_1.sqlite`, OpenCode's `opencode.db` — and builds one row per day per
-agent: session count, prompt count, which 5-minute slots had activity, and token totals per model. It
+agent: session count, prompt count, which 5-minute slots had activity, and token totals per model. The
+folders under those roots are listed without following a link (a link inside is skipped, never walked
+into), a compressed `.jsonl.zst` rollout is decoded as it is read and at most 256 MB of it (a larger one
+counts nothing), and the scan runs off the watchdog's main loop, so it never holds up approvals. It
 **never** puts prompt or reply text, project names or paths into the summary. Rows are kept in
 `~/.config/cc-status/activity-days.json` (at most 400 days) and, at most every 6 hours and only when
 changed, sealed and uploaded to `/v1/cc/full` (`what: "activity"`); right after pairing a new phone the
@@ -291,6 +296,16 @@ computer names from the app's own App Group container. It never leaves the devic
 
 Every folder Nomo creates for these files (`~/.config/cc-status` and the folders inside it) is created
 owner-only (`0700`).
+
+**State folder guard.** Before any hook, the watchdog or a command reads or writes there, the engine checks
+`~/.config/cc-status`, `sessions/` and `cursor-ignored/`: each must be a real folder, not a symbolic link,
+owned by the user Nomo runs as. A folder of yours that other users can enter (a `umask` of `002` makes it
+group-writable, and on macOS every local user shares the `staff` group) is tightened to `0700` on the spot,
+so nobody else can reach, let alone swap, a file in it. If the check fails (say an agent started with
+`sudo` that keeps `HOME`, or a link put in the folder's place), Nomo does nothing there: hooks exit
+silently and the agent behaves as if Nomo were not paired (its own approval prompts included), the
+watchdog does not start, and `status`, `pair`, `unpair` and `reset` say which folder and why. Inside the
+folder no file is ever opened through a link, for reading or writing.
 
 Claude Code and Codex install through their own marketplaces; Nomo writes nothing into `~/.claude` or
 `~/.codex` except the Codex `notify` line above. `NOMO_CC_DIR` (testing only) moves the state folder;
@@ -622,10 +637,10 @@ the job (`nomo cc-status`, `nomo pair`, …); OpenCode loads one resident `.js` 
   toward the pairing its request was sent for, so a late answer for a removed pairing can never
   remove the next one. Approval holds still wait for the
   phone.
-- **Outbox file safety.** The outbox is used only when `~/.config/cc-status`, `outbox/` and
-  `outbox-locks/` are real folders (not links) owned by the user the hook or watchdog runs as. If not —
-  say an agent started with `sudo` that keeps `HOME` — hooks upload directly and that watchdog never
-  touches the outbox. Outbox files are opened without following links and read only when they are
+- **Outbox file safety.** The outbox is used only when `outbox/` and `outbox-locks/` are real folders
+  (not links) owned by the user the hook or watchdog runs as; if not, hooks upload directly and the
+  watchdog never touches the outbox. (A state folder that fails the same check is not used at all: see
+  [State folder guard](#files-on-your-computer).) Outbox files are opened without following links and read only when they are
   regular files: an event file is at most 64 KB, may carry only the envelope's own fields and a plain
   version string, and is otherwise deleted unsent; only the known reasons in `outbox-fallbacks` are
   counted, from its first 16 KB. The watchdog deletes only the outbox and lock files it writes itself.
@@ -833,7 +848,7 @@ unless set, and no real install sets them:
 | `NOMO_TEST_HOSTNAME=<name>` | the hostname used when `config.json` has no machine name |
 | `NOMO_TEST_WRITE_GATE=<file>` | a hook pauses between confirming the helper and writing its outbox frame while `<file>` exists |
 | `NOMO_TEST_HOLD_GATE=<file>` | an approval hold pauses right before its first card POST while `<file>` exists (at most 10 s), so a case can land a signal between the stdin read and the card |
-| `NOMO_TEST_UID=<uid>` | the outbox's state-dir owner check compares the state dir, `outbox/` and `outbox-locks/` against `<uid>` instead of the process's own uid |
+| `NOMO_TEST_UID=<uid>` | the state-folder owner checks compare against `<uid>` instead of the process's own uid: the engine's whole-folder guard (the state dir, `sessions/`, `cursor-ignored/`) and the outbox's (`outbox/`, `outbox-locks/`) |
 | `NOMO_ENGINE=ts\|rust` | `run.sh`, until the switch-over: `ts` runs the TypeScript bundle in `dist/`, `rust` never does |
 | `NOMO_DEV_UPKEEP=1` | a developer's engine build keeps the hook shim current (it skips that otherwise) |
 | `NOMO_TEST_PROC_TAG=<tag>` | process-table scans (Codex discovery and locate, herdr clients) see only processes whose command line starts with `<tag>`, tag removed |

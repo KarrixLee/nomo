@@ -19,7 +19,7 @@ use super::paths::StatePaths;
 use crate::crypto::{SymmetricKey, b64};
 
 /// Far above any real config (a few hundred bytes); a bigger file is not ours and is not loaded.
-const CONFIG_READ_LIMIT: usize = 64 * 1024;
+pub const CONFIG_READ_LIMIT: usize = 64 * 1024;
 
 /// The pairing id: exactly 32 lowercase hex characters (16 random bytes, as `pair` mints it), sent in the
 /// clear as `x-cc-pairing` and in the `/pair/status?p=` query. Validated once, so it can never inject a

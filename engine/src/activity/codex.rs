@@ -7,12 +7,13 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
 
 use serde::Deserialize;
 
 use super::js::{JsObj, JsPrim, num};
-use super::scan::{Cursor, LineBuffers, Scan, for_each_line, list_files, scan_file, zstd_reader};
+use super::scan::{
+    Capped, Cursor, LineBuffers, Scan, for_each_line, list_files, scan_file, zstd_reader,
+};
 use super::sqlite::{ScanDb, SqlValue};
 use super::state::{h12, push_json_str};
 use super::{Agent, Event, Kind, Tokens};
@@ -321,21 +322,6 @@ pub fn read_fork_keys(
         #[serde(borrow, default)]
         info: JsObj<Info<'a>>,
     }
-    struct Capped<R> {
-        inner: R,
-        left: u64,
-    }
-    impl<R: Read> Read for Capped<R> {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            let n = self.inner.read(buf)?;
-            let n64 = u64::try_from(n).unwrap_or(u64::MAX);
-            if n64 > self.left {
-                return Err(std::io::Error::other("fork parent over the cap"));
-            }
-            self.left -= n64;
-            Ok(n)
-        }
-    }
     let file = std::fs::File::open(path).ok()?;
     let mut keys = HashSet::new();
     let mut take = |line: &str| {
@@ -354,24 +340,13 @@ pub fn read_fork_keys(
     let ForkBuffers { lines, zstd } = bufs;
     let read = if path.ends_with(".zst") {
         for_each_line(
-            Capped {
-                inner: zstd_reader(file, zstd),
-                left: max_bytes,
-            },
+            Capped::new(zstd_reader(file, zstd), max_bytes),
             true,
             lines,
             &mut take,
         )
     } else {
-        for_each_line(
-            Capped {
-                inner: file,
-                left: max_bytes,
-            },
-            true,
-            lines,
-            &mut take,
-        )
+        for_each_line(Capped::new(file, max_bytes), true, lines, &mut take)
     };
     read.ok().map(|_| keys)
 }

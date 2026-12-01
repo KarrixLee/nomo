@@ -464,10 +464,12 @@ pub fn revoke_request(creds: &RevokeCreds, timeout: Duration) -> Request {
     }
 }
 
-/// `readFile(path, "utf8")` of `config.json`, whole (a command, not the hook path). Wiped on drop.
+/// `readFile(path, "utf8")` of `config.json` (a command, not the hook path), read as every state file is:
+/// never through a link, never a FIFO, at most [`config::CONFIG_READ_LIMIT`] (plan D16, D93). Wiped on drop.
 pub fn read_config_text(path: &Path) -> Option<Zeroizing<String>> {
-    let bytes = Zeroizing::new(std::fs::read(path).ok()?);
-    Some(Zeroizing::new(String::from_utf8_lossy(&bytes).into_owned()))
+    fsx::read_limited(path, config::CONFIG_READ_LIMIT)
+        .ok()
+        .map(Zeroizing::new)
 }
 
 /// `revokeExisting`: best-effort revoke of the pairing about to be overwritten, so the worker keeps no

@@ -36,7 +36,7 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
+use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::task::Poll;
@@ -388,13 +388,6 @@ impl std::fmt::Debug for FolderWatch {
     }
 }
 
-fn dir_id(path: &Path) -> Option<(u64, u64)> {
-    fs::symlink_metadata(path)
-        .ok()
-        .filter(fs::Metadata::is_dir)
-        .map(|m| (m.dev(), m.ino()))
-}
-
 fn ms_since(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
@@ -464,10 +457,7 @@ impl Actor {
         upload_tx: mpsc::UnboundedSender<Uploaded>,
         view_tx: watch::Sender<View>,
     ) -> Self {
-        let uid = env
-            .seams
-            .test_uid
-            .unwrap_or_else(|| rustix::process::getuid().as_raw());
+        let uid = env.seams.state_uid();
         let locks = SessionLocks::new(env.paths.outbox_locks_dir());
         let stats_since = env.seams.clock.now().0;
         Self {
@@ -653,7 +643,7 @@ impl Actor {
             return;
         }
         let outbox = self.outbox();
-        let current = dir_id(&outbox);
+        let current = fsx::dir_id(&outbox);
         if let Some(w) = &self.watch
             && w.watch.is_alive()
             && Some(w.dir) == current
@@ -1321,7 +1311,7 @@ mod tests {
         assert!(w.watch.is_alive());
         // No "the `(dev, ino)` changed" check: Linux file systems hand the re-made folder the freed inode
         // number (seen on ext4 in CI). The ring below proves the NEW folder is watched.
-        assert_eq!(Some(w.dir), dir_id(&outbox));
+        assert_eq!(Some(w.dir), fsx::dir_id(&outbox));
         // And it rings for a frame written into the new folder.
         while wakes.try_recv().is_ok() {}
         fs::write(

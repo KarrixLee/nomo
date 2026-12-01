@@ -7,7 +7,7 @@ import { expect } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { PLUGIN_VERSION, spec, TEST_PAIRING, type Sandbox } from "../../harness";
+import { ENGINE, PLUGIN_VERSION, spec, TEST_PAIRING, type Sandbox } from "../../harness";
 
 const FRAME_NAME = /^\d{13}-\d+-\d+\.json$/;
 
@@ -269,7 +269,9 @@ spec("BS-TR-66", "a state dir the user does not own, or an outbox or lock folder
     ["outbox/ is a link to a real folder", () => symlinkSync(elsewhere, sb.path("outbox")), {}],
     ["outbox/ is a regular file", () => sb.write("outbox", "not a folder"), {}],
     ["outbox-locks/ is a link", () => symlinkSync(elsewhere, sb.path("outbox-locks")), {}],
-    ["the state dir belongs to another user", () => {}, { NOMO_TEST_UID: String(uid + 1) }],
+    // Under rust a state dir another user owns is not used by any entry at all (plan D93): no upload either,
+    // which BS-NEW-124 holds the Rust engine to. TypeScript only skips the outbox.
+    ...(ENGINE === "ts" ? [["the state dir belongs to another user", () => {}, { NOMO_TEST_UID: String(uid + 1) }] as [string, () => void, Record<string, string>]] : []),
   ];
   for (const [i, [what, arrange, env]] of variants.entries()) {
     clear();

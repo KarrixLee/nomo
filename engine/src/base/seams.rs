@@ -75,7 +75,7 @@ pub struct Seams {
     /// `<dir>/pass` exists, writing `<dir>/pass.waiting` while paused (at most 10 s), so a case can hold a
     /// pass in flight across a re-pair.
     pub lan_gates: Option<std::path::PathBuf>,
-    /// `NOMO_TEST_UID`: the uid the outbox's state-dir owner check compares against.
+    /// `NOMO_TEST_UID`: the uid the state folder's owner checks compare against ([`Self::state_uid`]).
     pub test_uid: Option<u32>,
     /// `NOMO_SKIP_WATCHDOG=1`: a hook never spawns the helper (existing seam).
     pub skip_helper: bool,
@@ -100,6 +100,14 @@ pub enum OutboxMode {
 }
 
 impl Seams {
+    /// The uid the state folder must belong to: the whole-folder guard (plan D93, `cli::run`) and the
+    /// outbox's own check compare against it. `NOMO_TEST_UID` stands for a folder another user owns (no
+    /// test can `chown` without root); otherwise this process's real uid (`process.getuid()`).
+    pub fn state_uid(&self) -> u32 {
+        self.test_uid
+            .unwrap_or_else(|| rustix::process::getuid().as_raw())
+    }
+
     pub const DEFAULT_POLL_MS: f64 = 5000.0;
     pub const DEFAULT_IDLE_GRACE_MS: f64 = 1_800_000.0;
     pub const DEFAULT_HOLD_POLL_MS: f64 = 3000.0;

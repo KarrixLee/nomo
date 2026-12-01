@@ -28,8 +28,12 @@ pub const SAVE_EVERY_BYTES: u64 = 256 * 1024 * 1024;
 /// D53: one line longer than this cannot be a real event and is skipped unread (TypeScript held it in
 /// memory whole, without limit). Claude Code's largest lines (a big tool result) are a few MB.
 pub const MAX_LINE_BYTES: usize = 64 * 1024 * 1024;
+/// D95: a `.jsonl.zst` rollout is decoded to at most this many bytes. Past it the file feeds nothing, as a
+/// corrupt one does. Real rollouts are a few MB; this bounds a hostile or corrupt one (a few KB of zstd can
+/// decode to gigabytes), as the fork-parent read already was (`codex::FORK_PARENT_MAX_BYTES`, the same cap).
+pub const MAX_ZST_DECODED_BYTES: u64 = 256 * 1024 * 1024;
 /// D53: a recursive listing that reaches this many directories or entries is treated like any other
-/// listing failure (no files), instead of walking on (a link loop already ends this way, by `ELOOP`).
+/// listing failure (no files), instead of walking on (it never follows a link, D95, so no loop reaches it).
 const MAX_LIST_DIRS: usize = 200_000;
 const MAX_LIST_ENTRIES: usize = 2_000_000;
 
@@ -330,15 +334,26 @@ fn js_num(n: u64) -> f64 {
 ///
 /// The I/O error that stopped the read. The cursor is then left as it was, except that a reused entry's
 /// Codex parse state keeps what the lines already fed taught it (TypeScript mutated it in place too).
-#[expect(
-    clippy::case_sensitive_file_extension_comparisons,
-    reason = "TypeScript's `.endsWith(\".zst\")` was case-sensitive"
-)]
 pub fn scan_file(
     path: &str,
     cursor: &mut Cursor,
     bufs: &mut Buffers,
     on_line: &mut dyn FnMut(&str, &mut CursorEntry),
+) -> io::Result<u64> {
+    scan_file_capped(path, cursor, bufs, on_line, MAX_ZST_DECODED_BYTES)
+}
+
+/// [`scan_file`] with the `.zst` decode cap given (a test's small one).
+#[expect(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "TypeScript's `.endsWith(\".zst\")` was case-sensitive"
+)]
+fn scan_file_capped(
+    path: &str,
+    cursor: &mut Cursor,
+    bufs: &mut Buffers,
+    on_line: &mut dyn FnMut(&str, &mut CursorEntry),
+    zst_cap: u64,
 ) -> io::Result<u64> {
     let meta = std::fs::metadata(path)?;
     let (ino, size) = (js_num(meta.ino()), js_num(meta.len()));
@@ -360,20 +375,31 @@ pub fn scan_file(
             return Ok(0);
         }
         // Decoded once to check it (a corrupt or truncated file feeds nothing, as a whole-file decompress
-        // that throws fed nothing), then again to feed it: never the whole text in memory.
+        // that throws fed nothing), then again to feed it: never the whole text in memory, and never more
+        // than `zst_cap` decoded bytes (D95: past it the check fails and nothing is fed).
         let mut file = open_regular_follow(path)?;
         let Buffers { chunk, line, zstd } = bufs;
         let mut lines = LineBuffers {
             chunk: std::mem::take(chunk),
             line: std::mem::take(line),
         };
-        let checked = for_each_line(zstd_reader(&mut file, zstd), true, &mut lines, &mut |_| {})
-            .and_then(|_| file.seek(SeekFrom::Start(0)));
+        let checked = for_each_line(
+            Capped::new(zstd_reader(&mut file, zstd), zst_cap),
+            true,
+            &mut lines,
+            &mut |_| {},
+        )
+        .and_then(|_| file.seek(SeekFrom::Start(0)));
         let fed = checked.and_then(|_| {
             let entry = entry_for(cursor, path, fresh.as_mut());
             entry.offset = 0.0;
             let mut fed = |text: &str| on_line(text, &mut *entry);
-            for_each_line(zstd_reader(&mut file, zstd), true, &mut lines, &mut fed)
+            for_each_line(
+                Capped::new(zstd_reader(&mut file, zstd), zst_cap),
+                true,
+                &mut lines,
+                &mut fed,
+            )
         });
         (*chunk, *line) = (lines.chunk, lines.line);
         fed?;
@@ -527,6 +553,35 @@ pub fn for_each_line(
 /// The zstd frame decoder (`ruzstd`), reused across frames and files.
 pub type ZstdDecoder = ruzstd::decoding::FrameDecoder;
 
+/// A reader that fails once more than `left` bytes have come through it: a decode that must stay bounded
+/// (D95, the fork-parent read) stops at the cap instead of running on.
+#[derive(Debug)]
+pub struct Capped<R> {
+    inner: R,
+    left: u64,
+}
+
+impl<R> Capped<R> {
+    pub const fn new(inner: R, max_bytes: u64) -> Self {
+        Self {
+            inner,
+            left: max_bytes,
+        }
+    }
+}
+
+impl<R: Read> Read for Capped<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        let n64 = u64::try_from(n).unwrap_or(u64::MAX);
+        if n64 > self.left {
+            return Err(io::Error::other("decoded past the cap"));
+        }
+        self.left -= n64;
+        Ok(n)
+    }
+}
+
 /// `dec` is reused frame to frame and file to file: its window buffer is allocated once.
 pub fn zstd_reader<R: Read>(src: R, dec: &mut ruzstd::decoding::FrameDecoder) -> ZstdReader<'_, R> {
     ZstdReader {
@@ -596,16 +651,22 @@ impl<R: Read> Read for ZstdReader<'_, R> {
 
 // ── listing ─────────────────────────────────────────────────────────────────────────────────────
 
-/// `listFiles(dir, match)`: `readdir(dir, {recursive: true})` as Bun does it (the helper's runtime),
-/// filtered on the relative name and joined back to `dir`. Breadth first, each directory in the order the
-/// OS lists it; a link to a directory is followed (a dangling one is a plain entry). Any other failure
-/// anywhere in the tree (an unreadable folder, `ELOOP` from a link loop) is a failure of the whole
-/// listing: no files, exactly as TypeScript's `catch { return [] }` read it.
+/// `listFiles(dir, match)`: every name under `dir`, filtered on the relative name and joined back to `dir`.
+/// Breadth first, each directory in the order the OS lists it.
+///
+/// A BOUNDED WALK THAT NEVER FOLLOWS A LINK (plan D95, NOM-236). `dir` itself may be reached through links
+/// (a root the user aliased), but a link found INSIDE it is a plain entry: it is listed by name, never
+/// walked into. TypeScript's `readdir(dir, {recursive: true})` followed such links, so a planted link
+/// could walk the scan out of the agent's folder or round a loop (under Bun a loop's `ELOOP` emptied the
+/// whole root). Any failure anywhere in the tree (an unreadable folder) is a failure of the whole listing:
+/// no files, exactly as TypeScript's `catch { return [] }` read it, and so is passing [`MAX_LIST_DIRS`]
+/// folders or [`MAX_LIST_ENTRIES`] entries. It runs on the helper's blocking pool, inside the activity
+/// cycle (`helper/services.rs` `spawn_cycle`), never on its event loop.
 pub fn list_files(dir: &str, matches: impl Fn(&str) -> bool) -> Vec<String> {
     let mut out = Vec::new();
-    let mut queue: VecDeque<(String, bool)> = VecDeque::from([(String::new(), false)]);
+    let mut queue: VecDeque<String> = VecDeque::from([String::new()]);
     let (mut dirs, mut entries) = (0usize, 0usize);
-    while let Some((rel, via_link)) = queue.pop_front() {
+    while let Some(rel) = queue.pop_front() {
         dirs += 1;
         if dirs > MAX_LIST_DIRS {
             return Vec::new();
@@ -615,16 +676,8 @@ pub fn list_files(dir: &str, matches: impl Fn(&str) -> bool) -> Vec<String> {
         } else {
             format!("{dir}/{rel}")
         };
-        let listing = match std::fs::read_dir(&abs) {
-            Ok(listing) => listing,
-            Err(e)
-                if via_link
-                    && (e.kind() == io::ErrorKind::NotFound
-                        || e.raw_os_error() == Some(libc::ENOTDIR)) =>
-            {
-                continue; // a link to a file, or a dangling link: an entry, not a folder
-            }
-            Err(_) => return Vec::new(),
+        let Ok(listing) = std::fs::read_dir(&abs) else {
+            return Vec::new();
         };
         for item in listing {
             let Ok(item) = item else { return Vec::new() };
@@ -643,10 +696,9 @@ pub fn list_files(dir: &str, matches: impl Fn(&str) -> bool) -> Vec<String> {
             if matches(&rel_name) {
                 out.push(format!("{dir}/{rel_name}"));
             }
-            match item.file_type() {
-                Ok(t) if t.is_dir() => queue.push_back((rel_name, false)),
-                Ok(t) if t.is_symlink() => queue.push_back((rel_name, true)),
-                _ => {}
+            // `file_type` is the entry's own (lstat): a link to a folder is not a folder here.
+            if item.file_type().is_ok_and(|t| t.is_dir()) {
+                queue.push_back(rel_name);
             }
         }
     }
@@ -692,7 +744,7 @@ mod tests {
     }
 
     #[test]
-    fn listing_is_breadth_first_follows_dir_links_and_fails_whole() {
+    fn listing_is_breadth_first_never_walks_a_link_and_fails_whole() {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = TestDir::new("list");
         let root = dir.path().join("r");
@@ -705,6 +757,7 @@ mod tests {
         }
         std::fs::write(dir.path().join("other/5.jsonl"), "").unwrap();
         std::os::unix::fs::symlink(dir.path().join("other"), root.join("link")).unwrap();
+        std::os::unix::fs::symlink(&root, root.join("a/loop")).unwrap();
         std::os::unix::fs::symlink("/nonexistent", root.join("dangling.jsonl")).unwrap();
         let r = root.to_string_lossy().into_owned();
         let mut got: Vec<String> = list_files(&r, |n| n.rsplit('.').next() == Some("jsonl"))
@@ -723,8 +776,19 @@ mod tests {
                 "a/b/3.jsonl",
                 "c/4.jsonl",
                 "dangling.jsonl",
-                "link/5.jsonl"
             ]
+        );
+        // D95: the links are entries, never walked: the folder outside the root and the loop stay unread.
+        assert_eq!(
+            list_files(&r, |n| n.ends_with("link") || n.ends_with("loop")).len(),
+            2
+        );
+        // The root itself may be reached through a link (an aliased folder).
+        let alias = dir.path().join("alias").to_string_lossy().into_owned();
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        assert_eq!(
+            list_files(&alias, |n| n.rsplit('.').next() == Some("jsonl")).len(),
+            5
         );
         std::fs::set_permissions(root.join("c"), std::fs::Permissions::from_mode(0o000)).unwrap();
         let failed = list_files(&r, |_| true);
@@ -762,5 +826,53 @@ mod tests {
         .unwrap();
         assert_eq!(seen.last().map(String::as_str), Some("z"));
         assert_eq!(cursor[&path].offset, 2.0);
+    }
+
+    #[test]
+    fn a_zst_rollout_is_decoded_only_up_to_the_cap() {
+        // D95. A zstd frame holding `text` as one raw block: single segment, a 2-byte content size (stored as
+        // size - 256), no checksum.
+        let text = format!("{}\nlast\n", "x".repeat(300));
+        let len = text.len();
+        let mut zst = vec![0x28, 0xb5, 0x2f, 0xfd, 0x60];
+        zst.extend_from_slice(&u16::try_from(len - 256).unwrap().to_le_bytes());
+        let block = 1 | (u32::try_from(len).unwrap() << 3);
+        zst.extend_from_slice(&block.to_le_bytes()[..3]);
+        zst.extend_from_slice(text.as_bytes());
+        let dir = TestDir::new("scanzst");
+        let path = dir
+            .path()
+            .join("r.jsonl.zst")
+            .to_string_lossy()
+            .into_owned();
+        std::fs::write(&path, &zst).unwrap();
+        let cap = u64::try_from(len).unwrap();
+        let mut bufs = Buffers::default();
+        let mut cursor = Cursor::new();
+        let mut seen = Vec::new();
+        // One byte over the cap: an error, nothing fed, the cursor untouched (the next cycle tries again).
+        let over = scan_file_capped(
+            &path,
+            &mut cursor,
+            &mut bufs,
+            &mut |l, _| seen.push(l.to_owned()),
+            cap - 1,
+        );
+        assert!(over.is_err());
+        assert_eq!((seen.len(), cursor.len()), (0, 0));
+        let fed = scan_file_capped(
+            &path,
+            &mut cursor,
+            &mut bufs,
+            &mut |l, _| seen.push(l.to_owned()),
+            cap,
+        );
+        assert_eq!(fed.unwrap(), u64::try_from(zst.len()).unwrap());
+        assert_eq!(seen.last().map(String::as_str), Some("last"));
+        assert_eq!(seen.len(), 2);
+        assert_eq!(
+            MAX_ZST_DECODED_BYTES,
+            crate::activity::codex::FORK_PARENT_MAX_BYTES
+        );
     }
 }
