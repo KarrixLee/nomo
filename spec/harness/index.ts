@@ -28,6 +28,10 @@ export interface CaseOptions extends SandboxOptions {
   /** The engines the case applies to (default both). A case for a planned difference that only the Rust
    *  engine has (`["rust"]`) is skipped under ts with "[rust only]" in its title. */
   engines?: Engine[];
+  /** The operating systems the case applies to (default all). Terminal focus ("Open on Mac") exists on macOS
+   *  only; off it the engine answers unsupported (BS-AD-24), so a case pinning what focus does on a Mac is
+   *  `["darwin"]` and is skipped elsewhere with "[darwin only]" in its title. */
+  platforms?: NodeJS.Platform[];
 }
 
 /** Entry names the case's source mentions (see CaseOptions.entries). Over-matching only skips more. */
@@ -60,11 +64,13 @@ export function spec(id: string, title: string, a: CaseOptions | CaseFn, b?: Cas
     console.warn(`[spec] NOMO_ENGINE=${ENGINE}: every case is skipped — ${skip}`);
   }
   const otherEngine = opts.engines && !opts.engines.includes(ENGINE);
+  const otherOs = opts.platforms && !opts.platforms.includes(process.platform);
   const used = entriesUsed(fn, opts.entries);
-  const missing = skip || otherEngine ? [] : missingEntries(used);
+  const missing = skip || otherEngine || otherOs ? [] : missingEntries(used);
   const label = otherEngine ? `${id} — ${title} [${opts.engines!.join(", ")} only]`
+    : otherOs ? `${id} — ${title} [${opts.platforms!.join(", ")} only]`
     : missing.length ? `${id} — ${title} [rust lacks: ${missing.join(", ")}]` : `${id} — ${title}`;
-  (skip || otherEngine || missing.length ? test.skip : test)(label, async () => {
+  (skip || otherEngine || otherOs || missing.length ? test.skip : test)(label, async () => {
     const sb = await Sandbox.create(opts);
     const limit = opts.timeoutMs ?? 30_000;
     let failure: unknown;

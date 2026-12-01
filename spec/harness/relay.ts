@@ -172,7 +172,12 @@ export class FakeRelay {
       reply = typeof next === "function" ? await next(r) : next;
     }
     reply ??= refusal?.reply ?? this.worker(r);
-    if (reply.delayMs) await Bun.sleep(reply.delayMs);
+    if (reply.delayMs) {
+      // At least delayMs of real time: a timer may fire a millisecond early (seen on a CI VM: a 3000 ms
+      // delay the engine timed at 2999 ms, BS-WDB-10), and a case's lower bound relies on the full delay.
+      const until = performance.now() + reply.delayMs;
+      for (let left = reply.delayMs; left > 0; left = until - performance.now()) await Bun.sleep(Math.max(1, left));
+    }
     if (reply.hang) {
       await new Promise<void>((resolve) => this.hung.add(resolve));
       reply = { status: 503, json: { error: "relay stopped" } };

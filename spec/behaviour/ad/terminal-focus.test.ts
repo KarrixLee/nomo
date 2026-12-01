@@ -30,7 +30,7 @@ function osascript(sb: Sandbox, body: string): () => string[] {
 const TERMINAL = "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal";
 const activate = (bundleId: string) => `tell application id "${bundleId}" to activate`;
 
-spec("BS-AD-23", "Terminal.app gets the exact tty AppleScript; \"none\" degrades to activate; an osascript failure is reported", { entries: ["cc-watchdog"] }, async (sb) => {
+spec("BS-AD-23", "Terminal.app gets the exact tty AppleScript; \"none\" degrades to activate; an osascript failure is reported", { platforms: ["darwin"], entries: ["cc-watchdog"] }, async (sb) => {
   const tui = await sb.tty("claude", { parents: [TERMINAL] });
   sb.record("s1", { pid: tui.pid });
   const dev = `/dev/${tui.tty}`;
@@ -75,7 +75,7 @@ spec("BS-AD-24", "off macOS (NOMO_TEST_PLATFORM=linux) the BS-AD-23 setup is uns
   expect(scripts()).toEqual([]);
 });
 
-spec("BS-AD-25", "tty-less pids: refused under an emulator, raised by bundle id under a desktop app; app matching is anchored", { entries: ["cc-watchdog"] }, async (sb) => {
+spec("BS-AD-25", "tty-less pids: refused under an emulator, raised by bundle id under a desktop app; app matching is anchored", { platforms: ["darwin"], entries: ["cc-watchdog"] }, async (sb) => {
   const scripts = osascript(sb, "echo ok");
 
   // A tty-less pid under Ghostty owns no window: nothing is run.
@@ -101,7 +101,7 @@ spec("BS-AD-25", "tty-less pids: refused under an emulator, raised by bundle id 
   expect(scripts().slice(2)).toEqual([activate("com.mitchellh.ghostty")]);
 });
 
-spec("BS-AD-26", "under herdr the pane with the session's id is focused; an unsafe tab id or a duplicated id focuses nothing", { entries: ["cc-watchdog"] }, async (sb) => {
+spec("BS-AD-26", "under herdr the pane with the session's id is focused; an unsafe tab id or a duplicated id focuses nothing", { platforms: ["darwin"], entries: ["cc-watchdog"] }, async (sb) => {
   const panes = sb.path("~/panes.json");
   sb.fakeBin("herdr", `[ "$1" = pane ] && cat ${JSON.stringify(panes)}; exit 0`);
   // No controlling tty: under herdr the pane, not the tty, is the correlation key.

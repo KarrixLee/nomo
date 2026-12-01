@@ -110,7 +110,7 @@ spec("BS-WDA-64", "a picker raise whose POST fails is already durable as prio-1 
   ]);
 });
 
-spec("BS-WDA-65", "Open on Mac never releases a request_user_input hold whose holder is dead or whose marker is past 10 min", async (sb) => {
+spec("BS-WDA-65", "Open on Mac never releases a request_user_input hold whose holder is dead or whose marker is past 10 min", { platforms: ["darwin"] }, async (sb) => {
   const card = { status: "decisionPending", title: "T", agent: "codex", permissionToolName: "request_user_input" };
   const holds = { dead: { pid: await sb.deadPid(), at: Date.now() }, stale: { pid: sb.livePid(), at: Date.now() - 600_001 } };
   for (const [id, h] of Object.entries(holds)) {
@@ -134,7 +134,7 @@ spec("BS-WDA-65", "Open on Mac never releases a request_user_input hold whose ho
   await sb.helper.stop();
 });
 
-spec("BS-WDA-66", "a focus command naming a discovered row's codex-pid-<n> sentinel focuses that TUI", async (sb) => {
+spec("BS-WDA-66", "a focus command naming a discovered row's codex-pid-<n> sentinel focuses that TUI", { platforms: ["darwin"] }, async (sb) => {
   const tui = await sb.tty("/Applications/kitty.app/Contents/MacOS/codex", { cwd: sb.path("~/w/proj") });
   await sb.helper.sweepOnce({ env: quiet });
   const id = `codex-pid-${tui.pid}`;
