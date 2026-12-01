@@ -855,4 +855,54 @@ mod tests {
             assert_eq!(got, r["expected"], "{name}");
         }
     }
+
+    #[test]
+    fn ledger_agent_antigravity_vectors() {
+        for r in rows("ledger-agent-antigravity.json") {
+            let name = str_at(&r, "/name");
+            let i = &r["input"];
+            let (func, _) = name.split_once('/').unwrap();
+            let got = match func {
+                "planAntigravity" => {
+                    let record = (!i["record"].is_null())
+                        .then(|| Record::parse(&i["record"].to_string()).unwrap());
+                    let kind = match str_at(i, "/kind") {
+                        "turn" => AgyEventKind::Turn,
+                        "beat" => AgyEventKind::Beat,
+                        "stop" => AgyEventKind::Stop,
+                        _ => AgyEventKind::Start,
+                    };
+                    match plan(
+                        kind,
+                        record.as_ref(),
+                        UnixMillis(i["now"].as_i64().unwrap()),
+                    ) {
+                        None => Value::Null,
+                        Some(p) => plan_value(p.op, p.prio, p.status, p.turn_started_at, &[]),
+                    }
+                }
+                "antigravityEventKind" => {
+                    let text = i["input"].to_string();
+                    let mut scratch = None;
+                    let input = AgyInput::parse(&text, &mut scratch).unwrap();
+                    json!(event_kind(i["argName"].as_str(), &input).map(AgyEventKind::as_str))
+                }
+                "antigravityCwd" => {
+                    let text = i.to_string();
+                    let mut scratch = None;
+                    json!(AgyInput::parse(&text, &mut scratch).unwrap().cwd())
+                }
+                "antigravityOwnerPid" => json!(owner_pid(&chain_of(i)).map(|p| p.0)),
+                "antigravityDataDirFor" => {
+                    let env = crate::agents::cursor::tests::env_of(&json!({"HOME": i["home"]}));
+                    json!(crate::activity::sqlite::antigravity_data_dir_for(
+                        i["transcriptPath"].as_str(),
+                        &env
+                    ))
+                }
+                other => panic!("unhandled function {other}"),
+            };
+            assert_eq!(got, r["expected"], "{name}");
+        }
+    }
 }
