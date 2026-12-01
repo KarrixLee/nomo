@@ -9,6 +9,7 @@ files=$(git diff --name-only --diff-filter=AMRC "$1" "$2" -- 'plugin/bin/nomo-*'
 if [ -n "$files" ]; then
   echo "check-no-binaries: engine binaries belong only on release/* (built by CI). Remove them from this branch:" >&2
   printf '  %s\n' $files >&2
+  echo "  git rm -q --cached -r plugin/bin && git commit  (main -> dev: tools/merge-main-into-dev.sh does it, NOM-251)" >&2
   exit 1
 fi
 echo "check-no-binaries: no plugin/bin files between ${1%"${1#???????}"} and ${2%"${2#???????}"}"

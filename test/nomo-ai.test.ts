@@ -877,14 +877,14 @@ describe("one step: detected agents open ticked, then `Pair your phone now?`", (
 describe("after an install, an engine that cannot run here is named (plan 4.1)", () => {
   const ENGINE = process.platform === "darwin" ? "nomo-darwin" : `nomo-linux-${process.arch === "arm64" ? "aarch64" : "x86_64"}`;
   /** The Claude leg succeeds and leaves a cache copy; `binSh` then shapes that copy's bin/ ("" = none). */
-  async function install(binSh: string): Promise<string> {
+  async function install(binSh: string, nodeArgs: (h: string) => Promise<string[]> = async () => []): Promise<string> {
     const h = await mkdtemp(join(tmpdir(), "nomo-ai-engine-"));
     homes.push(h);
     const root = join(h, ".claude", "plugins", "cache", "nomo", "nomo-cc", "2.5.5");
     await mkdir(join(h, "bin"), { recursive: true });
     await writeFile(join(h, "bin", "claude"), `#!/bin/sh\ncase "$*" in *"plugin install"*) ${fakeCopySh(root)} && cd '${root}' && ${binSh || ":"} ;; esac\nexit 0\n`, { mode: 0o755 });
     const proc = spawnTestProcess({
-      cmd: [Bun.which("node")!, NOMO_AI, "--claude", "--no-global"], cwd: h, stdin: "ignore", stdout: "pipe", stderr: "pipe",
+      cmd: [Bun.which("node")!, ...(await nodeArgs(h)), NOMO_AI, "--claude", "--no-global"], cwd: h, stdin: "ignore", stdout: "pipe", stderr: "pipe",
       env: isolatedTestEnv(h, { NO_COLOR: "1", PATH: `${join(h, "bin")}:/usr/bin:/bin`, NOMO_CC_DIR: join(h, "cc") }),
     });
     const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
@@ -894,6 +894,30 @@ describe("after an install, an engine that cannot run here is named (plan 4.1)",
 
   test("a 2.5.5 copy with no binary for this system: one warning, and the install still succeeds", async () => {
     const out = await install("mkdir -p bin && : > bin/nomo-other");
+    expect(out).toMatch(/^Warning: Nomo has no engine for this system \(\S+ \S+\), so its hooks stay silent on this computer\.$/m);
+  });
+
+  // NOM-263: os.machine() exists only from Node 18.9 (and 16.18), and package.json promises node >=18. A
+  // missing NAMED export fails at link time, before any line runs, so a named import of it kills every
+  // command on 18.0–18.8. Simulated faithfully: a resolve hook serves node:os without `machine`, exactly
+  // the module those versions have, and the import is linked against it.
+  test("on Node 18.0–18.8 (no os.machine): the installer still links, installs and names the system", async () => {
+    const oldNodeOs = async (h: string) => {
+      const hooks = `import os from "node:os";
+const names = Object.keys(os).filter((k) => k !== "machine");
+const shim = 'import os from "node:os"; export default os; ' + names.map((n) => "export const " + n + " = os." + n + ";").join(" ");
+export async function resolve(specifier, context, next) {
+  if ((specifier === "node:os" || specifier === "os") && !context.parentURL?.startsWith("data:")) {
+    return { url: "data:text/javascript," + encodeURIComponent(shim), shortCircuit: true };
+  }
+  return next(specifier, context);
+}`;
+      const file = join(h, "node-18.4-os.mjs");
+      await writeFile(file, `import { register } from "node:module";\nregister(${JSON.stringify(`data:text/javascript,${encodeURIComponent(hooks)}`)});\n`);
+      return ["--no-deprecation", "--import", file];
+    };
+    const out = await install("mkdir -p bin && : > bin/nomo-other", oldNodeOs);
+    expect(out).not.toContain("does not provide an export named");
     expect(out).toMatch(/^Warning: Nomo has no engine for this system \(\S+ \S+\), so its hooks stay silent on this computer\.$/m);
   });
 

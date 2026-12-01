@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, closeSync, existsSync, watch, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { b64url, fromHex } from "./crypto";
-import { entryArgv, PLUGIN, PLUGIN_VERSION, REPO } from "./engine";
+import { entryArgv, PLUGIN, PLUGIN_VERSION, REPO, rustBinary } from "./engine";
 import { FakePhone } from "./phone";
 import { helpersOf, killHelpersOf, registerSandbox } from "./helpers";
 import { FakeRelay } from "./relay";
@@ -212,6 +212,10 @@ export class Sandbox {
       sb.write("hook-shim.sh", readFileSync(join(PLUGIN, "scripts", "hook-shim.sh")), { mode: 0o700 });
       sb.write("hook-shim.stamp", `${rev} ${PLUGIN}\n`);
     }
+    // The repo engine has run on this machine before, as on any machine after its first hook: run.sh has
+    // seen it answer --version (NOM-250). A case's own launches then write only what the case is about;
+    // the stamp itself is BS-NEW-250's subject, on a plugin copy of its own.
+    sb.proveEngine(PLUGIN);
     return sb;
   }
 
@@ -570,6 +574,18 @@ export class Sandbox {
     const r = spawnSync("/bin/cp", ["-R", PLUGIN, dest]);
     if (r.status !== 0) throw new Error(`pluginCopy: cp failed: ${r.stderr}`);
     return dest;
+  }
+
+  /** The state run.sh leaves once a root's binary has answered --version (NOM-250): the stamp
+   *  `~/.config/cc-status/engine-ok<root>/bin/<name>`, dated ahead so it is newer than the binary at any
+   *  timestamp resolution. Hook lines and the shim then exec the binary directly; without it they go
+   *  through run.sh, which asks first. */
+  proveEngine(root: string, bin = rustBinary(root)): void {
+    const stamp = join(this.home, ".config", "cc-status", `engine-ok${root}`, "bin", bin.slice(dirname(bin).length + 1));
+    mkdirSync(dirname(stamp), { recursive: true, mode: 0o700 });
+    writeFileSync(stamp, "ok\n", { mode: 0o600 });
+    const t = Date.now() / 1000 + 5;
+    utimesSync(stamp, t, t);
   }
 
   // ── waiting ──────────────────────────────────────────────────────────────────────────────────

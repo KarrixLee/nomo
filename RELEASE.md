@@ -293,6 +293,15 @@ From 2.5.5, hooks run the compiled engine in `plugin/bin/` (plan `docs/rust-engi
 there. The binaries reach users only through the release workflow, `.github/workflows/release.yml`.
 Nobody builds a release binary on a laptop.
 
+**`main` must never ship without them.** Every Claude Code and Codex user auto-updates from `main`. A hook
+that finds no runnable binary exits 0 in silence, so a `main` without the binaries is Nomo dead for every
+agent, with no error anywhere. CI's `shipped-binaries` job guards it (NOM-249): on every push to `main` and
+every pull request into `main` it runs `tools/check-shipped-binaries.sh` on Linux x86_64, Linux aarch64 and
+macOS. It fails unless the three binaries are committed with mode 755, `SHA256SUMS` lists exactly them and
+matches, and each runner's own binary prints `plugin.json`'s version and is not a developer's build. Make
+it a required check on `main` (Settings → Branches → the `main` rule → **Require status checks** → add the
+three `shipped-binaries` jobs).
+
 ### One-time setup (owner)
 
 Three groups of GitHub settings, then the secrets. Do them once, in this order, on the `KarrixLee/nomo`
@@ -340,9 +349,31 @@ Settings → Actions → General should show the PR box unticked.
    click **Review deployments**, tick `release`, **Approve and deploy**. Approve only a run you started,
    on the branch you just pushed.
 4. Pull the branch. Check the files: `cd plugin/bin && shasum -a 256 -c SHA256SUMS`, and
-   `codesign --verify --strict --verbose=2 nomo-darwin`.
-5. Then tag, and merge release → main → dev as usual. **Tag after the binary commit**, so the tag holds
-   the files.
+   `codesign --verify --strict --verbose=2 nomo-darwin`. `tools/check-shipped-binaries.sh` runs the same
+   check as CI.
+5. Then tag. **Tag after the binary commit**, so the tag holds the files.
+6. Merge release → main. The pull request's `shipped-binaries` checks are red until step 2's commit is on
+   the branch: never merge it red.
+7. Merge main → dev with the script, never a plain `git merge main` (NOM-251):
+
+   ```
+   git checkout dev && git pull
+   tools/merge-main-into-dev.sh        # merges origin/main; `tools/merge-main-into-dev.sh main` for a local main
+   git push
+   ```
+
+   Why: `main` tracks the binaries (the release workflow `git add -f`s them), and `.gitignore` never
+   untracks a file that arrives by merge. A plain merge would track them on `dev`. Then `plugin-bin-guard`
+   fails on `dev`, `tools/dev-bin.sh` overwrites tracked files on `dev` and every branch cut from it, and a
+   developer's build can be committed by accident. The script makes the merge commit without them
+   (`git rm --cached`, so the files stay on disk, ignored) and runs the guard. From the second release on,
+   the merge also brings a modify/delete conflict on those files (`dev` deleted them, `main` changed them);
+   the script settles it the same way. Any other conflict stops it with the merge in progress: resolve it,
+   then `git rm -q --cached -r --ignore-unmatch plugin/bin && git commit --no-edit`.
+
+   A `release/<next>` branch cut from `dev` therefore has no binaries until its own release workflow run.
+   If it reached `main` without that run, the merge would delete them from `main`: that is exactly what
+   `shipped-binaries` turns red.
 
 The jobs (review F2: building and signing never share a job, NOM-231):
 

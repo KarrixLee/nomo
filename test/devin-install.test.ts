@@ -103,7 +103,7 @@ describe("devin-install.mjs", () => {
     // (NOM-245: the engine binary first, never exec'd; then 2.5.4's command byte for byte)
     expect(pr.PermissionRequest![0]!.hooks[0]!.command).toBe(
       `if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; ` +
-      `[ -x '${b.root}/bin/'"$NOMOB" ] && { '${b.root}/bin/'"$NOMOB" devin-approve; exit 0; }; '${b.root}/scripts/run.sh' '${b.root}/dist/devin-approve.mjs'; exit 0`);
+      `[ -x '${b.root}/bin/'"$NOMOB" ] && [ "$HOME/.config/cc-status/engine-ok"'${b.root}/bin/'"$NOMOB" -nt '${b.root}/bin/'"$NOMOB" ] && { '${b.root}/bin/'"$NOMOB" devin-approve; exit 0; }; '${b.root}/scripts/run.sh' '${b.root}/dist/devin-approve.mjs'; exit 0`);
     expect(pr.PermissionRequest![0]!.hooks[0]!.timeout).toBe(86400);
     // Devin's question (PreToolUse ^ask_user_question$) is held by the same approval command
     expect(pr.PreToolUse![0]).toEqual({ matcher: "^ask_user_question$", hooks: pr.PermissionRequest![0]!.hooks });
@@ -127,6 +127,24 @@ describe("devin-install.mjs", () => {
     for (const list of Object.values(m.devinHooks("/r")) as { hooks: { command: string }[] }[][]) {
       for (const h of list[0]!.hooks) expect({ c: h.command, owned: m.owned(h.command) }).toEqual({ c: h.command, owned: true });
     }
+  });
+
+  test("re-running over a 2.5.5 build's lines from before NOM-250 (no stamp test) replaces them in place", async () => {
+    const m = await mod();
+    const stamp = `[ "$HOME/.config/cc-status/engine-ok"'/r/bin/'"$NOMOB" -nt '/r/bin/'"$NOMOB" ] && `;
+    const unstamped = (c: string) => c.replace(stamp, "");
+    const now = m.devinHooks("/r") as Record<string, { hooks: { command: string }[] }[]>;
+    const old = { hooks: {
+      Stop: [{ hooks: [{ type: "command", command: unstamped(now.Stop![0]!.hooks[0]!.command), timeout: 10 }] }],
+      PermissionRequest: [{ hooks: [{ type: "command", command: unstamped(now.PermissionRequest![0]!.hooks[0]!.command), timeout: 86400 }] }],
+    } };
+    expect(old.hooks.Stop[0]!.hooks[0]!.command).not.toContain("engine-ok");
+    expect(m.owned(old.hooks.Stop[0]!.hooks[0]!.command) && m.owned(old.hooks.PermissionRequest[0]!.hooks[0]!.command)).toBe(true);
+    const merged = m.mergeHooks(old, "/r").hooks as Record<string, unknown>;
+    expect(merged.Stop).toEqual(now.Stop);
+    expect(merged.PermissionRequest).toEqual(now.PermissionRequest);
+    // The stamp test must name the binary's own root.
+    expect(m.owned(now.Stop![0]!.hooks[0]!.command.replace(`engine-ok"'/r/`, `engine-ok"'/x/`))).toBe(false);
   });
 
   test("a doubled install (2.5.4's entry beside today's, today's twice, 2.5.4's twice) keeps exactly one per event (NOM-247)", async () => {

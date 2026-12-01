@@ -12,17 +12,24 @@ const CURSOR_EVENTS = ["sessionStart", "beforeSubmitPrompt", "postToolUse", "pos
 const CURSOR = "~/.cursor/hooks.json";
 const DEVIN = "~/.config/devin/config.json";
 
-/** Both installers' lines for checkout `root` (no trailing slash), as 2.5.4 and as 2.5.5 write them. */
+/** Both installers' lines for checkout `root` (no trailing slash), as 2.5.4 and as 2.5.5 write them. 2.5.5's
+ *  direct clause carries the stamp test since NOM-250; `…Unstamped` is the same line from a 2.5.5 build
+ *  before it, which is still Nomo's. */
 const lines = (root: string) => {
   const run = `'${root}/scripts/run.sh'`;
   const bin = `'${root}/bin/'"$NOMOB"`;
+  const stamped = `[ -x ${bin} ] && [ "$HOME/.config/cc-status/engine-ok"'${root}/bin/'"$NOMOB" -nt ${bin} ] && `;
+  const unstamped = `[ -x ${bin} ] && `;
   return {
     cursorOld: `${run} '${root}/dist/cursor-status.mjs'`,
-    cursorNew: `${PICK}[ -x ${bin} ] && exec ${bin} cursor-status; ${run} '${root}/dist/cursor-status.mjs'`,
+    cursorNew: `${PICK}${stamped}exec ${bin} cursor-status; ${run} '${root}/dist/cursor-status.mjs'`,
+    cursorUnstamped: `${PICK}${unstamped}exec ${bin} cursor-status; ${run} '${root}/dist/cursor-status.mjs'`,
     devinStatusOld: `${run} '${root}/dist/devin-status.mjs'`,
     devinApproveOld: `${run} '${root}/dist/devin-approve.mjs'; exit 0`,
-    devinStatusNew: `${PICK}[ -x ${bin} ] && exec ${bin} devin-status; ${run} '${root}/dist/devin-status.mjs'`,
-    devinApproveNew: `${PICK}[ -x ${bin} ] && { ${bin} devin-approve; exit 0; }; ${run} '${root}/dist/devin-approve.mjs'; exit 0`,
+    devinStatusNew: `${PICK}${stamped}exec ${bin} devin-status; ${run} '${root}/dist/devin-status.mjs'`,
+    devinStatusUnstamped: `${PICK}${unstamped}exec ${bin} devin-status; ${run} '${root}/dist/devin-status.mjs'`,
+    devinApproveNew: `${PICK}${stamped}{ ${bin} devin-approve; exit 0; }; ${run} '${root}/dist/devin-approve.mjs'; exit 0`,
+    devinApproveUnstamped: `${PICK}${unstamped}{ ${bin} devin-approve; exit 0; }; ${run} '${root}/dist/devin-approve.mjs'; exit 0`,
   };
 };
 
@@ -98,6 +105,12 @@ spec("BS-NEW-132", "status names a doubled Cursor or Devin install (either line 
   expect(await status("cursor")).toContain(CURSOR_TWICE);
   expect(await status("devin")).toContain(DEVIN_TWICE);
 
+  // Today's stamped line beside a 2.5.5 build's from before NOM-250 (no stamp test): both are Nomo's.
+  sb.write(CURSOR, JSON.stringify({ hooks: { stop: [{ command: l.cursorNew }, { command: l.cursorUnstamped }] } }));
+  sb.write(DEVIN, JSON.stringify({ hooks: { PermissionRequest: [{ hooks: [{ command: l.devinApproveUnstamped }] }, { hooks: [{ command: l.devinApproveNew }] }] } }));
+  expect(await status("cursor")).toContain(CURSOR_TWICE);
+  expect(await status("devin")).toContain(DEVIN_TWICE);
+
   // Not ours, so not a duplicate (a re-install would leave them): mixed roots, a key somebody added, a
   // Devin group that also runs their own command.
   sb.write(CURSOR, JSON.stringify({ hooks: { stop: [
@@ -111,14 +124,18 @@ spec("BS-NEW-133", "re-running today's Cursor and Devin installers over the raw 
   const { root, install } = checkout(sb);
   const l = lines(root);
   // Every shape that leaves two lines: the raw downgrade (2.5.4's run.sh line beside 2.5.5's direct line)
-  // on most events, two direct lines on one, two run.sh lines on another.
+  // on most events, two direct lines on one, two run.sh lines on another, and a pre-NOM-250 direct line
+  // (no stamp test) beside today's stamped one.
   const cursorDoc = cursorRaw(root);
   cursorDoc.hooks.sessionEnd = [{ command: l.cursorNew, timeout: 10 }, { command: l.cursorNew, timeout: 10 }];
   cursorDoc.hooks.stop = [{ command: l.cursorOld, timeout: 10 }, { command: l.cursorOld, timeout: 10 }];
+  cursorDoc.hooks.afterFileEdit = [{ command: l.cursorUnstamped, timeout: 10 }, { command: l.cursorNew, timeout: 10 }];
   const devinDoc = devinRaw(root);
   devinDoc.hooks.SessionEnd = [devinDoc.hooks.SessionEnd[0]!, devinDoc.hooks.SessionEnd[0]!];
   devinDoc.hooks.Stop = [devinDoc.hooks.Stop[1]!, devinDoc.hooks.Stop[1]!];
   devinDoc.hooks.PermissionRequest = [devinDoc.hooks.PermissionRequest[1]!, devinDoc.hooks.PermissionRequest[1]!];
+  const cmd = (command: string, timeout: number) => ({ hooks: [{ type: "command", command, timeout }] });
+  devinDoc.hooks.PostToolUse = [cmd(l.devinStatusUnstamped, 10), cmd(l.devinStatusNew, 10)];
   sb.write(CURSOR, JSON.stringify(cursorDoc, null, 2));
   sb.write(DEVIN, JSON.stringify(devinDoc, null, 2), { mode: 0o600 });
   expect((await sb.run("status-cmd", { args: ["cursor"] })).stdout).toContain("installed twice in Cursor");

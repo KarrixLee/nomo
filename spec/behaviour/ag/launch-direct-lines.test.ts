@@ -25,14 +25,20 @@ function copyAt(sb: Sandbox, dest: string, version = PLUGIN_VERSION): string {
   renameSync(sb.pluginCopy(version, `tmp-${Math.random().toString(36).slice(2)}`), to);
   return to;
 }
-/** Prove a line reached the binary: without run.sh only its engine clause can deliver. */
-const onlyTheBinary = (root: string) => rmSync(join(root, "scripts", "run.sh"));
+/** Prove a line reached the binary: without run.sh only its engine clause can deliver. The binary is one
+ *  run.sh has already seen answer --version (NOM-250), the state every root is in after its first hook. */
+const onlyTheBinary = (sb: Sandbox, root: string) => {
+  // The stamp is keyed on the root as the line spells it: as given, and as the installers write it (real).
+  sb.proveEngine(root);
+  sb.proveEngine(realpathSync(root));
+  rmSync(join(root, "scripts", "run.sh"));
+};
 
 spec("BS-AG-800", "the new Claude and Codex lines deliver from a live root, and need no run.sh at all", { env: quiet, entries: ["cc-status", "codex-status"] }, async (sb) => {
   const claude = sb.pluginCopy(PLUGIN_VERSION, "claude");
   const codex = sb.pluginCopy(PLUGIN_VERSION, "codex");
-  onlyTheBinary(claude);
-  onlyTheBinary(codex);
+  onlyTheBinary(sb, claude);
+  onlyTheBinary(sb, codex);
 
   const a = await shell(sb, line(CLAUDE, "UserPromptSubmit"), { env: { CLAUDE_PLUGIN_ROOT: claude }, stdin: claudePrompt("s1") });
   const b = await shell(sb, line(CODEX, "UserPromptSubmit"), { env: { PLUGIN_ROOT: codex }, stdin: codexPrompt(sb, "t1") });
@@ -61,7 +67,7 @@ spec("BS-AG-802", "the native Devin plugin's new lines: the binary first, the ol
 
   // Both spellings of the root variable, through the clause this engine reaches.
   const first = await shell(sb, status, { env: { DEVIN_PLUGIN_ROOT: repo }, stdin });
-  onlyTheBinary(root);
+  onlyTheBinary(sb, root);
   const second = await shell(sb, status, { env: { PLUGIN_ROOT: repo }, stdin: { ...stdin, session_id: "second-one", prompt_id: "p2" } });
   expect([first.exitCode, first.stdout, second.exitCode, second.stdout]).toEqual([0, "", 0, ""]);
   expect(sb.relay.events().map((e) => e.sessionId)).toEqual(["brawny-shirt", "second-one"]);
@@ -88,7 +94,7 @@ spec("BS-AG-803", "the Cursor line the installer writes now reaches cursor-statu
   expect(written[0]!.command).toStartWith("if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin;");
   const real = realpathSync(root); // the installer names its own real path (/tmp is a link on macOS)
   expect(written[0]!.command).toEndWith(`'${real}/scripts/run.sh' '${real}/dist/cursor-status.mjs'`);
-  onlyTheBinary(root);
+  onlyTheBinary(sb, root);
   const now = await shell(sb, written[0]!.command, { stdin: prompt("c-new") });
   expect([now.exitCode, now.stdout]).toEqual([0, ""]);
   expect(sb.relay.events().map((e) => e.sessionId)).toEqual(["c-old", "c-new"]);
@@ -97,7 +103,7 @@ spec("BS-AG-803", "the Cursor line the installer writes now reaches cursor-statu
 
 spec("BS-AG-804", "Antigravity's status wrapper starts the engine (run.sh only without one) and still answers {} at once", { env: quiet, entries: ["antigravity-status"] }, async (sb) => {
   const root = sb.pluginCopy();
-  onlyTheBinary(root);
+  onlyTheBinary(sb, root);
   const r = await sb.exec([join(root, "scripts", "antigravity-hook.sh"), "PreInvocation"], { stdin: { conversationId: "c0ffee00-0000-4000-8000-000000000001", workspacePaths: ["/w/proj"] } });
   expect([r.exitCode, r.stdout]).toEqual([0, "{}\n"]);
   const post = await sb.relay.waitFor("POST /v1/cc/event", { count: 1, timeoutMs: 10_000 });

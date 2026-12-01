@@ -85,10 +85,13 @@ async function run(
 const readJson = async (path: string) => JSON.parse(await readFile(path, "utf8"));
 /** The command 2.5.4 and older wrote: still ours, so a re-install replaces it (plan 4.1). */
 const oursOld = (root: string) => `'${root}/scripts/run.sh' '${root}/dist/cursor-status.mjs'`;
-/** The command 2.5.5 on writes (NOM-245): the engine binary first, then the old command byte for byte. */
+/** The command 2.5.5 on writes (NOM-245): the engine binary first, once run.sh has seen it answer --version
+ *  (NOM-250), then the old command byte for byte. */
 const ours = (root: string) =>
   `if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; ` +
-  `[ -x '${root}/bin/'"$NOMOB" ] && exec '${root}/bin/'"$NOMOB" cursor-status; ${oursOld(root)}`;
+  `[ -x '${root}/bin/'"$NOMOB" ] && [ "$HOME/.config/cc-status/engine-ok"'${root}/bin/'"$NOMOB" -nt '${root}/bin/'"$NOMOB" ] && exec '${root}/bin/'"$NOMOB" cursor-status; ${oursOld(root)}`;
+/** The same line as 2.5.5 builds wrote it before NOM-250 (no stamp test): still ours. */
+const oursUnstamped = (root: string) => ours(root).replace(` [ "$HOME/.config/cc-status/engine-ok"'${root}/bin/'"$NOMOB" -nt '${root}/bin/'"$NOMOB" ] &&`, "");
 const skillsIn = async (b: Box) => (await readdir(join(b.cursor, "skills")).catch(() => [])).sort();
 
 describe("install into a hooks.json another tool already uses", () => {
@@ -206,6 +209,10 @@ describe("install into a hooks.json another tool already uses", () => {
       sessionStart: [{ command: oursOld("/old/plugin"), timeout: 10 }],
       // The new shape with mixed roots: not a command we could have written.
       afterFileEdit: [{ command: ours("/a/plugin").replace("'/a/plugin/scripts", "'/b/plugin/scripts"), timeout: 10 }],
+      // A 2.5.5 build's line from before NOM-250 (no stamp test): genuine, so replaced too.
+      beforeSubmitPrompt: [{ command: oursUnstamped("/old/plugin"), timeout: 10 }],
+      // The stamp test naming another root than the binary: not a command we could have written.
+      postToolUseFailure: [{ command: ours("/a/plugin").replace(`engine-ok"'/a/plugin/`, `engine-ok"'/b/plugin/`), timeout: 10 }],
     };
     await writeFile(b.hooks, JSON.stringify({ version: 1, hooks: lookalikes }));
     expect((await run(b)).code).toBe(0);
@@ -216,13 +223,16 @@ describe("install into a hooks.json another tool already uses", () => {
     expect(doc.hooks.sessionEnd).toEqual([{ command: "./theirs.sh" }, { command: ours(b.root), timeout: 10 }]);
     expect(doc.hooks.sessionStart).toEqual([{ command: ours(b.root), timeout: 10 }]);
     expect(doc.hooks.afterFileEdit).toEqual([...lookalikes.afterFileEdit, { command: ours(b.root), timeout: 10 }]);
-    expect(Object.keys(doc.hooks).slice(0, 6)).toEqual(Object.keys(lookalikes)); // nothing re-ordered
+    expect(doc.hooks.beforeSubmitPrompt).toEqual([{ command: ours(b.root), timeout: 10 }]);
+    expect(doc.hooks.postToolUseFailure).toEqual([...lookalikes.postToolUseFailure, { command: ours(b.root), timeout: 10 }]);
+    expect(Object.keys(doc.hooks).slice(0, 8)).toEqual(Object.keys(lookalikes)); // nothing re-ordered
 
     expect((await run(b, ["--uninstall"])).code).toBe(0);
     doc = await readJson(b.hooks);
     expect(doc.hooks).toEqual({
       stop: lookalikes.stop, postToolUse: lookalikes.postToolUse, preCompact: lookalikes.preCompact,
       sessionEnd: [{ command: "./theirs.sh" }], afterFileEdit: lookalikes.afterFileEdit, // the emptied sessionStart is dropped
+      postToolUseFailure: lookalikes.postToolUseFailure, // and so is the emptied beforeSubmitPrompt
     });
   });
 

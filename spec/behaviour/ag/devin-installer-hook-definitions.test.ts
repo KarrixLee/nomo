@@ -22,8 +22,9 @@ const PICK = "if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; el
  *  2.5.4's command byte for byte. */
 function devinHooks(root: string) {
   const bin = `'${root}/bin/'"$NOMOB"`;
-  const S = { type: "command", command: `${PICK}[ -x ${bin} ] && exec ${bin} devin-status; '${root}/scripts/run.sh' '${root}/dist/devin-status.mjs'`, timeout: 10 };
-  const A = { type: "command", command: `${PICK}[ -x ${bin} ] && { ${bin} devin-approve; exit 0; }; '${root}/scripts/run.sh' '${root}/dist/devin-approve.mjs'; exit 0`, timeout: 86400 };
+  const ok = `[ -x ${bin} ] && [ "$HOME/.config/cc-status/engine-ok"'${root}/bin/'"$NOMOB" -nt ${bin} ] && `; // NOM-250
+  const S = { type: "command", command: `${PICK}${ok}exec ${bin} devin-status; '${root}/scripts/run.sh' '${root}/dist/devin-status.mjs'`, timeout: 10 };
+  const A = { type: "command", command: `${PICK}${ok}{ ${bin} devin-approve; exit 0; }; '${root}/scripts/run.sh' '${root}/dist/devin-approve.mjs'; exit 0`, timeout: 86400 };
   return {
     UserPromptSubmit: [{ hooks: [S] }], PreToolUse: [{ matcher: "^ask_user_question$", hooks: [A] }], PostToolUse: [{ hooks: [S] }],
     Stop: [{ hooks: [S] }], SessionEnd: [{ hooks: [S] }], PermissionRequest: [{ hooks: [A] }],
@@ -77,7 +78,7 @@ spec("BS-AG-281", "the native plugin: root hooks.json runs the bundles through -
   // The engine binary first (NOM-245), then 2.5.4's clause byte for byte (`-f` + /bin/sh: no exec bit needed).
   const r = 'R="${DEVIN_PLUGIN_ROOT:-${PLUGIN_ROOT:-}}"; ';
   const at = '[ -n "$R" ] && [ -f "$R/plugin/scripts/run.sh" ] && ';
-  const bin = '[ -n "$R" ] && [ -x "$R/plugin/bin/$NOMOB" ] && ';
+  const bin = '[ -n "$R" ] && [ -x "$R/plugin/bin/$NOMOB" ] && [ "$HOME/.config/cc-status/engine-ok$R/plugin/bin/$NOMOB" -nt "$R/plugin/bin/$NOMOB" ] && '; // NOM-250
   const S = { type: "command", command: `${r}${PICK}${bin}exec "$R/plugin/bin/$NOMOB" devin-status --via=devin-plugin; ${at}exec /bin/sh "$R/plugin/scripts/run.sh" "$R/plugin/dist/devin-status.mjs" --via=devin-plugin; exit 0`, timeout: 10 };
   const A = { type: "command", command: `${r}${PICK}${bin}{ "$R/plugin/bin/$NOMOB" devin-approve --via=devin-plugin; exit 0; }; ${at}/bin/sh "$R/plugin/scripts/run.sh" "$R/plugin/dist/devin-approve.mjs" --via=devin-plugin; exit 0`, timeout: 86400 };
   expect(JSON.parse(readFileSync(join(REPO, "hooks.json"), "utf8"))).toEqual({

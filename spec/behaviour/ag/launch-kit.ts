@@ -35,7 +35,9 @@ export function standinRoot(sb: Sandbox, dir: string, entries: string[] = ["cc-s
   // the same {bundle, args, stdin} line. `binary: false` makes an old-layout (2.5.4-or-older) root: only such
   // a root can lack an entry, since a binary serves every entry.
   if (opts.binary !== false) {
-    sb.write(join(root, "bin", basename(rustBinary(root))), `#!/bin/sh\ne=$1; shift\nexec bun "\${0%/bin/*}/dist/$e.mjs" "$@"\n`, { mode: 0o755 });
+    // It answers what run.sh asks first (NOM-250): --version before anything execs it, --dev-build before
+    // its upkeep installs the shim (a release build).
+    sb.write(join(root, "bin", basename(rustBinary(root))), `#!/bin/sh\n[ "$1" = --version ] && { echo 2.5.5; exit 0; }\n[ "$1" = --dev-build ] && exit 1\ne=$1; shift\nexec bun "\${0%/bin/*}/dist/$e.mjs" "$@"\n`, { mode: 0o755 });
   }
   return root;
 }

@@ -38,7 +38,9 @@ pub fn command_root(installer: Installer, value: &str) -> Option<&str> {
         .or_else(|| direct_command_root(installer, value))
 }
 
-/// 2.5.5's shape: `<pick>[ -x '<root>bin/'"$NOMOB" ] && ` then `exec '<root>bin/'"$NOMOB" <agent>-status; `
+/// 2.5.5's shape: `<pick>[ -x '<root>bin/'"$NOMOB" ] && `, the stamp test
+/// `[ "$HOME/.config/cc-status/engine-ok"'<root>bin/'"$NOMOB" -nt '<root>bin/'"$NOMOB" ] && ` (NOM-250; optional:
+/// 2.5.5 builds before it wrote none, and both are ours), then `exec '<root>bin/'"$NOMOB" <agent>-status; `
 /// or (Devin only) `{ '<root>bin/'"$NOMOB" devin-approve; exit 0; }; `, then the old command for the SAME
 /// root and entry (status without, approve with its `; exit 0`).
 fn direct_command_root(installer: Installer, value: &str) -> Option<&str> {
@@ -51,6 +53,9 @@ fn direct_command_root(installer: Installer, value: &str) -> Option<&str> {
     }
     let bin = format!("'{root}bin/'\"$NOMOB\"");
     let rest = test.strip_prefix(bin.as_str())?.strip_prefix(" ] && ")?;
+    let stamp =
+        format!("[ \"$HOME/.config/cc-status/engine-ok\"'{root}bin/'\"$NOMOB\" -nt {bin} ] && ");
+    let rest = rest.strip_prefix(stamp.as_str()).unwrap_or(rest);
     let prefix = installer.entry_prefix();
     let (rest, wanted_tail) =
         if let Some(r) = rest.strip_prefix(format!("exec {bin} {prefix}status; ").as_str()) {
@@ -189,10 +194,26 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn cursor_new(root: &str) -> String {
+    /// `[ -x <bin> ] && ` plus the stamp test today's installers write (NOM-250).
+    fn guard(root: &str) -> String {
         let bin = format!("'{root}bin/'\"$NOMOB\"");
         format!(
-            "{DIRECT_PICK}[ -x {bin} ] && exec {bin} cursor-status; '{root}scripts/run.sh' '{root}dist/cursor-status.mjs'"
+            "[ -x {bin} ] && [ \"$HOME/.config/cc-status/engine-ok\"'{root}bin/'\"$NOMOB\" -nt {bin} ] && "
+        )
+    }
+    /// The same line as 2.5.5 builds wrote it before NOM-250: no stamp test.
+    fn unstamped(line: &str, root: &str) -> String {
+        line.replacen(
+            &guard(root),
+            &format!("[ -x '{root}bin/'\"$NOMOB\" ] && "),
+            1,
+        )
+    }
+    fn cursor_new(root: &str) -> String {
+        let bin = format!("'{root}bin/'\"$NOMOB\"");
+        let guard = guard(root);
+        format!(
+            "{DIRECT_PICK}{guard}exec {bin} cursor-status; '{root}scripts/run.sh' '{root}dist/cursor-status.mjs'"
         )
     }
     fn cursor_old(root: &str) -> String {
@@ -200,14 +221,16 @@ mod tests {
     }
     fn devin_status(root: &str) -> String {
         let bin = format!("'{root}bin/'\"$NOMOB\"");
+        let guard = guard(root);
         format!(
-            "{DIRECT_PICK}[ -x {bin} ] && exec {bin} devin-status; '{root}scripts/run.sh' '{root}dist/devin-status.mjs'"
+            "{DIRECT_PICK}{guard}exec {bin} devin-status; '{root}scripts/run.sh' '{root}dist/devin-status.mjs'"
         )
     }
     fn devin_approve(root: &str) -> String {
         let bin = format!("'{root}bin/'\"$NOMOB\"");
+        let guard = guard(root);
         format!(
-            "{DIRECT_PICK}[ -x {bin} ] && {{ {bin} devin-approve; exit 0; }}; '{root}scripts/run.sh' '{root}dist/devin-approve.mjs'; exit 0"
+            "{DIRECT_PICK}{guard}{{ {bin} devin-approve; exit 0; }}; '{root}scripts/run.sh' '{root}dist/devin-approve.mjs'; exit 0"
         )
     }
 
@@ -216,6 +239,12 @@ mod tests {
         let (status, approve) = (devin_status("/r/p/"), devin_approve("/r/p/"));
         assert_eq!(command_root(Installer::Devin, &status), Some("/r/p/"));
         assert_eq!(command_root(Installer::Devin, &approve), Some("/r/p/"));
+        // Without the stamp test (2.5.5 before NOM-250) they are still ours.
+        for line in [&status, &approve] {
+            let old = unstamped(line, "/r/p/");
+            assert!(!old.contains("engine-ok"), "{old}");
+            assert_eq!(command_root(Installer::Devin, &old), Some("/r/p/"), "{old}");
+        }
         assert_eq!(
             command_root(
                 Installer::Devin,
@@ -230,6 +259,8 @@ mod tests {
             approve.replace("devin-approve.mjs", "devin-status.mjs"),
             format!("{status}; exit 0"),
             status.replacen("if [ -d", "if  [ -d", 1),
+            // A stamp test naming another root than the binary's.
+            status.replacen("engine-ok\"'/r/p/", "engine-ok\"'/x/", 1),
             cursor_new("/r/p/"),
         ] {
             assert_eq!(command_root(Installer::Devin, &bad), None, "{bad}");
@@ -241,11 +272,16 @@ mod tests {
         let new = cursor_new("/r/p/");
         assert_eq!(command_root(Installer::Cursor, &new), Some("/r/p/"));
         assert_eq!(
+            command_root(Installer::Cursor, &unstamped(&new, "/r/p/")),
+            Some("/r/p/")
+        );
+        assert_eq!(
             command_root(Installer::Cursor, &cursor_old("/r/p/")),
             Some("/r/p/")
         );
         for bad in [
             new.replace("'/r/p/scripts", "'/other/scripts"),
+            new.replacen("engine-ok\"'/r/p/", "engine-ok\"'/x/", 1),
             format!("{new}; exit 0"),
             format!("{}; exit 0", cursor_old("/r/p/")),
             devin_status("/r/p/"),
@@ -266,6 +302,9 @@ mod tests {
         let same_twice =
             json!({"hooks": {"stop": [{"command": cursor_new(r)}, {"command": cursor_new(r)}]}});
         assert!(duplicated(Installer::Cursor, &same_twice.to_string()));
+        // Today's stamped line beside a pre-NOM-250 one: both are ours.
+        let stamped_and_not = json!({"hooks": {"stop": [{"command": cursor_new(r)}, {"command": unstamped(&cursor_new(r), r)}]}});
+        assert!(duplicated(Installer::Cursor, &stamped_and_not.to_string()));
         // One per event, across events, is a healthy install.
         let healthy = json!({"version": 1, "hooks": {
             "stop": [{"command": cursor_new(r), "timeout": 10}, {"command": "herdr hook"}],
@@ -296,6 +335,11 @@ mod tests {
             "Stop": [{"hooks": [{"type": "command", "command": devin_status(r)}]}],
         }});
         assert!(duplicated(Installer::Devin, &raw.to_string()));
+        let stamped_and_not = json!({"hooks": {"Stop": [
+            {"hooks": [{"command": devin_status(r)}]},
+            {"hooks": [{"command": unstamped(&devin_status(r), r)}]},
+        ]}});
+        assert!(duplicated(Installer::Devin, &stamped_and_not.to_string()));
         let healthy = json!({"hooks": {
             "PermissionRequest": [{"hooks": [{"command": devin_approve(r)}]}, {"hooks": [{"command": "./mine.sh"}]}],
             "PreToolUse": [{"matcher": "^ask_user_question$", "hooks": [{"command": devin_approve(r)}]}],

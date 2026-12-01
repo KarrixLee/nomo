@@ -65,15 +65,18 @@ const TIMEOUT = 10;
  *  the universal nomo-darwin; Linux reads `uname -m`'s answer from /proc/sys/kernel/arch (6.1+); on an
  *  older kernel the name stays `nomo-linux-`, which never exists, and the line takes its run.sh clause. */
 const PICK = "if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; ";
-/** The engine binary directly (NOM-245), else the 2.5.4 command byte for byte (no binary for this system). */
-const COMMAND = `${PICK}[ -x '${ROOT}/bin/'"$NOMOB" ] && exec '${ROOT}/bin/'"$NOMOB" cursor-status; '${RUN}' '${BUNDLE}'`;
+/** The engine binary directly (NOM-245) once run.sh has seen it answer --version (its stamp in the state folder
+ *  is newer, NOM-250: a corrupt or foreign binary must never meet `exec`), else the 2.5.4 command byte for byte, whose
+ *  run.sh asks first. */
+const COMMAND = `${PICK}[ -x '${ROOT}/bin/'"$NOMOB" ] && [ "$HOME/.config/cc-status/engine-ok"'${ROOT}/bin/'"$NOMOB" -nt '${ROOT}/bin/'"$NOMOB" ] && exec '${ROOT}/bin/'"$NOMOB" cursor-status; '${RUN}' '${BUNDLE}'`;
 /** The commands we write, for ANY checkout path, in both shapes: 2.5.4's two single-quoted paths under ONE
  *  root (the backreference), and 2.5.5's engine clause in front of them. Matching any root is what lets a
  *  re-install from a moved checkout replace its old entries instead of firing every event twice; matching
- *  both shapes is what lets it replace a 2.5.4 line instead of adding a second one. */
+ *  both shapes is what lets it replace a 2.5.4 line instead of adding a second one. The stamp test is optional:
+ *  2.5.5 builds before NOM-250 wrote the line without it. */
 const OWNED_RE = [
   /^'([^']+\/)scripts\/run\.sh' '\1dist\/cursor-status\.mjs'$/,
-  /^if \[ -d \/System\/Library\/CoreServices \]; then NOMOB=nomo-darwin; else read -r NOMOB <\/proc\/sys\/kernel\/arch; NOMOB=nomo-linux-\$NOMOB; fi 2>\/dev\/null; \[ -x '([^']+\/)bin\/'"\$NOMOB" \] && exec '\1bin\/'"\$NOMOB" cursor-status; '\1scripts\/run\.sh' '\1dist\/cursor-status\.mjs'$/,
+  /^if \[ -d \/System\/Library\/CoreServices \]; then NOMOB=nomo-darwin; else read -r NOMOB <\/proc\/sys\/kernel\/arch; NOMOB=nomo-linux-\$NOMOB; fi 2>\/dev\/null; \[ -x '([^']+\/)bin\/'"\$NOMOB" \] && (?:\[ "\$HOME\/\.config\/cc-status\/engine-ok"'\1bin\/'"\$NOMOB" -nt '\1bin\/'"\$NOMOB" \] && )?exec '\1bin\/'"\$NOMOB" cursor-status; '\1scripts\/run\.sh' '\1dist\/cursor-status\.mjs'$/,
 ];
 const owned = (command) => OWNED_RE.some((re) => re.test(command));
 const isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);

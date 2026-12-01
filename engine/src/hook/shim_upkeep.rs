@@ -15,10 +15,10 @@ use crate::base::fsx;
 use crate::base::paths::{EnvLookup, StatePaths};
 
 /// `NOMO_SHIM_REV` in `run.sh`: the revision of `scripts/hook-shim.sh` this plugin installs. A behaviour
-/// case pins the two equal (BS-NEW-100); bump both whenever `hook-shim.sh` changes. 6, not 5: an unreleased
-/// dev build installed a rev-5 shim on real machines, and a 5 would tie with it and never replace it
-/// (see `run.sh`).
-pub const SHIM_REV: u32 = 6;
+/// case pins the two equal (BS-NEW-100); bump both whenever `hook-shim.sh` changes. 7 since NOM-250 (the shim
+/// asks run.sh before it execs an unproven binary). 6 skipped 5: an unreleased dev build installed a rev-5
+/// shim on real machines, and a 5 would tie with it and never replace it (see `run.sh`).
+pub const SHIM_REV: u32 = 7;
 
 /// A stamp is one short line; anything longer is not ours and reads as junk.
 const STAMP_LIMIT: usize = 4096;
@@ -258,7 +258,20 @@ mod tests {
         assert!(wants_install(true, "", "/r", "/r", alive));
         assert!(wants_install(true, "x", "/r", "/r", alive));
         assert!(wants_install(true, "4", "/r", "/r", alive));
-        assert!(!wants_install(true, "6", "/r", "/r", alive));
+        assert!(wants_install(
+            true,
+            &(SHIM_REV - 1).to_string(),
+            "/r",
+            "/r",
+            alive
+        ));
+        assert!(!wants_install(
+            true,
+            &(SHIM_REV + 1).to_string(),
+            "/r",
+            "/r",
+            alive
+        ));
         assert!(!wants_install(
             true,
             "99999999999999999999999",

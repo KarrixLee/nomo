@@ -393,8 +393,10 @@ if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOM
 **The new hook line** (Claude, 14 events; Codex, 10 events, with `${PLUGIN_ROOT}`) is today's line with one clause in front:
 
 ```sh
-NOMOR="${CLAUDE_PLUGIN_ROOT}"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; <platform pick>; [ -n "$NOMOR" ] && [ -x "$NOMOR/bin/$NOMOB" ] && exec "$NOMOR/bin/$NOMOB" cc-status; [ -n "$NOMOR" ] && [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/cc-status.mjs"; [ -x "$NOMOS" ] && exec "$NOMOS" cc-status; exit 0
+NOMOR="${CLAUDE_PLUGIN_ROOT}"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; <platform pick>; [ -n "$NOMOR" ] && [ -x "$NOMOR/bin/$NOMOB" ] && [ "$HOME/.config/cc-status/engine-ok$NOMOR/bin/$NOMOB" -nt "$NOMOR/bin/$NOMOB" ] && exec "$NOMOR/bin/$NOMOB" cc-status; [ -n "$NOMOR" ] && [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/cc-status.mjs"; [ -x "$NOMOS" ] && exec "$NOMOS" cc-status; exit 0
 ```
+
+**Ask before exec (NOM-250).** `exec` cannot fail softly. A binary that is there and executable but cannot start (an interrupted write, another machine's build, a proxy's error page saved in its place) exits 126 with an error on stderr on every event, and a text file is run as a shell script (ENOEXEC) and exits 2, which blocks a PreToolUse hook. So the direct clause runs only while the stamp `~/.config/cc-status/engine-ok<root>/bin/<name>` is newer than the binary: one `-nt` test, no fork. Otherwise the line takes its `run.sh` clause, and `run.sh` asks `--version` first: a version writes the stamp and execs, anything else is the no-engine answer (a hook exits 0 in silence). A replaced binary is newer than its stamp and is asked again. The stamp lives in the state folder, never in the plugin folder (Codex's content hash, as for the rejected `bin/nomo` link above). The shim, the Devin plugin lines and the Cursor/Devin installer lines carry the same test (shim rev 7). Since the first launch of a new binary passes through `run.sh`, its shim upkeep asks `--dev-build` before an install, the engine's rule for a developer's build.
 
 The `run.sh` clause keeps the old path spelling on purpose. Every substring marker that looks for `cc-status.mjs`, `codex-status.mjs`, `cursor-status.mjs` or `devin-status.mjs` (in `status-cmd`, `nomo-ai` and the installers) keeps matching both the old and the new lines without a change.
 
@@ -439,11 +441,11 @@ The `run.sh` clause keeps the old path spelling on purpose. Every substring mark
 
 Then it runs the platform pick (with a `uname -m` fork only where the kernel file is missing) and does:
 
-- `exec "$root/bin/nomo-<platform>" "$entry" "$@"` when that file is executable.
+- `exec "$root/bin/nomo-<platform>" "$entry" "$@"` when that file is executable and has answered `--version` (asked when its `engine-ok` stamp is missing or older than the file, NOM-250).
 - When the binary is missing:
   - hooks exit 0 in silence;
   - commands (`pair`, `unpair`, `reset`, `status-cmd`, `opencode-update`, and the `on|off|status` switch of a permission entry) print `Nomo has no engine for this system (<os> <arch>).` and exit 1.
-- When the binary is present but cannot run, commands print a `!` problem line and a `→` fix line instead.
+- When the binary is present but cannot run, commands print a `!` problem line and a `→` fix line instead (`→ Reinstall the plugin.` when it is executable but did not answer).
 
 **Until M13 (the switch-over), `run.sh` carried one transition block.** `NOMO_ENGINE=ts` (set by the behaviour suite under ts) or no binary on an unset `NOMO_ENGINE` ran the TypeScript bundle exactly as before. `NOMO_ENGINE=rust` never did. M13 deleted the block (2 Dec, `release/2.5.5`), and the no-binary answer above is now the only one.
 

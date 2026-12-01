@@ -4,7 +4,7 @@
       "hooks": [
         {
           "type": "command",
-          "command": "R=\"${DEVIN_PLUGIN_ROOT:-${PLUGIN_ROOT:-}}\"; if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; [ -n \"$R\" ] && [ -x \"$R/plugin/bin/$NOMOB\" ] && exec \"$R/plugin/bin/$NOMOB\" devin-status --via=devin-plugin; [ -n \"$R\" ] && [ -f \"$R/plugin/scripts/run.sh\" ] && exec /bin/sh \"$R/plugin/scripts/run.sh\" \"$R/plugin/dist/devin-status.mjs\" --via=devin-plugin; exit 0",
+          "command": "R=\"${DEVIN_PLUGIN_ROOT:-${PLUGIN_ROOT:-}}\"; if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; [ -n \"$R\" ] && [ -x \"$R/plugin/bin/$NOMOB\" ] && [ \"$HOME/.config/cc-status/engine-ok$R/plugin/bin/$NOMOB\" -nt \"$R/plugin/bin/$NOMOB\" ] && exec \"$R/plugin/bin/$NOMOB\" devin-status --via=devin-plugin; [ -n \"$R\" ] && [ -f \"$R/plugin/scripts/run.sh\" ] && exec /bin/sh \"$R/plugin/scripts/run.sh\" \"$R/plugin/dist/devin-status.mjs\" --via=devin-plugin; exit 0",
           "timeout": 10
         }
       ]
@@ -16,7 +16,7 @@
       "hooks": [
         {
           "type": "command",
-          "command": "R=\"${DEVIN_PLUGIN_ROOT:-${PLUGIN_ROOT:-}}\"; if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; [ -n \"$R\" ] && [ -x \"$R/plugin/bin/$NOMOB\" ] && { \"$R/plugin/bin/$NOMOB\" devin-approve --via=devin-plugin; exit 0; }; [ -n \"$R\" ] && [ -f \"$R/plugin/scripts/run.sh\" ] && /bin/sh \"$R/plugin/scripts/run.sh\" \"$R/plugin/dist/devin-approve.mjs\" --via=devin-plugin; exit 0",
+          "command": "R=\"${DEVIN_PLUGIN_ROOT:-${PLUGIN_ROOT:-}}\"; if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; [ -n \"$R\" ] && [ -x \"$R/plugin/bin/$NOMOB\" ] && [ \"$HOME/.config/cc-status/engine-ok$R/plugin/bin/$NOMOB\" -nt \"$R/plugin/bin/$NOMOB\" ] && { \"$R/plugin/bin/$NOMOB\" devin-approve --via=devin-plugin; exit 0; }; [ -n \"$R\" ] && [ -f \"$R/plugin/scripts/run.sh\" ] && /bin/sh \"$R/plugin/scripts/run.sh\" \"$R/plugin/dist/devin-approve.mjs\" --via=devin-plugin; exit 0",
           "timeout": 86400
         }
       ]
@@ -27,7 +27,7 @@
       "hooks": [
         {
           "type": "command",
-          "command": "R=\"${DEVIN_PLUGIN_ROOT:-${PLUGIN_ROOT:-}}\"; if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; [ -n \"$R\" ] && [ -x \"$R/plugin/bin/$NOMOB\" ] && exec \"$R/plugin/bin/$NOMOB\" devin-status --via=devin-plugin; [ -n \"$R\" ] && [ -f \"$R/plugin/scripts/run.sh\" ] && exec /bin/sh \"$R/plugin/scripts/run.sh\" \"$R/plugin/dist/devin-status.mjs\" --via=devin-plugin; exit 0",
+          "command": "R=\"${DEVIN_PLUGIN_ROOT:-${PLUGIN_ROOT:-}}\"; if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; [ -n \"$R\" ] && [ -x \"$R/plugin/bin/$NOMOB\" ] && [ \"$HOME/.config/cc-status/engine-ok$R/plugin/bin/$NOMOB\" -nt \"$R/plugin/bin/$NOMOB\" ] && exec \"$R/plugin/bin/$NOMOB\" devin-status --via=devin-plugin; [ -n \"$R\" ] && [ -f \"$R/plugin/scripts/run.sh\" ] && exec /bin/sh \"$R/plugin/scripts/run.sh\" \"$R/plugin/dist/devin-status.mjs\" --via=devin-plugin; exit 0",
           "timeout": 10
         }
       ]
@@ -38,7 +38,7 @@
       "hooks": [
         {
           "type": "command",
-          "command": "R=\"${DEVIN_PLUGIN_ROOT:-${PLUGIN_ROOT:-}}\"; if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; [ -n \"$R\" ] && [ -x \"$R/plugin/bin/$NOMOB\" ] && exec \"$R/plugin/bin/$NOMOB\" devin-status --via=devin-plugin; [ -n \"$R\" ] && [ -f \"$R/plugin/scripts/run.sh\" ] && exec /bin/sh \"$R/plugin/scripts/run.sh\" \"$R/plugin/dist/devin-status.mjs\" --via=devin-plugin; exit 0",
+          "command": "R=\"${DEVIN_PLUGIN_ROOT:-${PLUGIN_ROOT:-}}\"; if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; [ -n \"$R\" ] && [ -x \"$R/plugin/bin/$NOMOB\" ] && [ \"$HOME/.config/cc-status/engine-ok$R/plugin/bin/$NOMOB\" -nt \"$R/plugin/bin/$NOMOB\" ] && exec \"$R/plugin/bin/$NOMOB\" devin-status --via=devin-plugin; [ -n \"$R\" ] && [ -f \"$R/plugin/scripts/run.sh\" ] && exec /bin/sh \"$R/plugin/scripts/run.sh\" \"$R/plugin/dist/devin-status.mjs\" --via=devin-plugin; exit 0",
           "timeout": 10
         }
       ]
@@ -49,7 +49,7 @@
       "hooks": [
         {
           "type": "command",
-          "command": "R=\"${DEVIN_PLUGIN_ROOT:-${PLUGIN_ROOT:-}}\"; if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; [ -n \"$R\" ] && [ -x \"$R/plugin/bin/$NOMOB\" ] && exec \"$R/plugin/bin/$NOMOB\" devin-status --via=devin-plugin; [ -n \"$R\" ] && [ -f \"$R/plugin/scripts/run.sh\" ] && exec /bin/sh \"$R/plugin/scripts/run.sh\" \"$R/plugin/dist/devin-status.mjs\" --via=devin-plugin; exit 0",
+          "command": "R=\"${DEVIN_PLUGIN_ROOT:-${PLUGIN_ROOT:-}}\"; if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; [ -n \"$R\" ] && [ -x \"$R/plugin/bin/$NOMOB\" ] && [ \"$HOME/.config/cc-status/engine-ok$R/plugin/bin/$NOMOB\" -nt \"$R/plugin/bin/$NOMOB\" ] && exec \"$R/plugin/bin/$NOMOB\" devin-status --via=devin-plugin; [ -n \"$R\" ] && [ -f \"$R/plugin/scripts/run.sh\" ] && exec /bin/sh \"$R/plugin/scripts/run.sh\" \"$R/plugin/dist/devin-status.mjs\" --via=devin-plugin; exit 0",
           "timeout": 10
         }
       ]
@@ -60,7 +60,7 @@
       "hooks": [
         {
           "type": "command",
-          "command": "R=\"${DEVIN_PLUGIN_ROOT:-${PLUGIN_ROOT:-}}\"; if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; [ -n \"$R\" ] && [ -x \"$R/plugin/bin/$NOMOB\" ] && { \"$R/plugin/bin/$NOMOB\" devin-approve --via=devin-plugin; exit 0; }; [ -n \"$R\" ] && [ -f \"$R/plugin/scripts/run.sh\" ] && /bin/sh \"$R/plugin/scripts/run.sh\" \"$R/plugin/dist/devin-approve.mjs\" --via=devin-plugin; exit 0",
+          "command": "R=\"${DEVIN_PLUGIN_ROOT:-${PLUGIN_ROOT:-}}\"; if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; [ -n \"$R\" ] && [ -x \"$R/plugin/bin/$NOMOB\" ] && [ \"$HOME/.config/cc-status/engine-ok$R/plugin/bin/$NOMOB\" -nt \"$R/plugin/bin/$NOMOB\" ] && { \"$R/plugin/bin/$NOMOB\" devin-approve --via=devin-plugin; exit 0; }; [ -n \"$R\" ] && [ -f \"$R/plugin/scripts/run.sh\" ] && /bin/sh \"$R/plugin/scripts/run.sh\" \"$R/plugin/dist/devin-approve.mjs\" --via=devin-plugin; exit 0",
           "timeout": 86400
         }
       ]

@@ -99,7 +99,10 @@ nomo_notify() {
 # runtime's own error.
 nomo_launch() {
   _root=$1; shift
-  if [ -x "$_root/bin/$NOMO_BIN" ]; then
+  # Directly only once run.sh has seen this binary answer --version (its stamp, engine-ok<root>/bin/<name> in
+  # the state folder, is newer than the binary): a corrupt or foreign file must never meet `exec`, which dash turns into exit 2 (NOM-250).
+  # Otherwise run.sh below, which asks first.
+  if [ -x "$_root/bin/$NOMO_BIN" ] && [ "$HOME/.config/cc-status/engine-ok$_root/bin/$NOMO_BIN" -nt "$_root/bin/$NOMO_BIN" ]; then
     [ "$NOMO_ENTRY" = codex-notify ] && nomo_notify "$_root/bin/$NOMO_BIN" codex-notify "$@"
     exec "$_root/bin/$NOMO_BIN" "$NOMO_ENTRY" "$@"
   fi

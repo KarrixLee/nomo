@@ -118,7 +118,9 @@ spec("BS-AG-18", "under NOMO_CC_DIR run.sh writes the shim there, so a manifest'
   expect(ran(sb)).toHaveLength(before);
 });
 
-spec("BS-AG-09", "the first hook from a fresh plugin root installs the version-stable shim", { installShim: false, env: { NOMO_OUTBOX: "0" } }, async (sb) => {
+// The suite's engine is a developer's build, which takes no shim unless asked (run.sh's gate since NOM-250,
+// the engine's since NOM-245): this case is about a release install, so it asks.
+spec("BS-AG-09", "the first hook from a fresh plugin root installs the version-stable shim", { installShim: false, env: { NOMO_OUTBOX: "0", NOMO_DEV_UPKEEP: "1" } }, async (sb) => {
   const root = sb.pluginCopy();
   const r = await sb.exec([join(root, "scripts/run.sh"), join(root, "dist/cc-status.mjs")], { stdin: { session_id: "s1", hook_event_name: "UserPromptSubmit", prompt: "hi", cwd: "/tmp/p", transcript_path: "" } });
 
