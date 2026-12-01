@@ -200,3 +200,40 @@ spec("BS-WDB-412", "a 30 s relay outage right after an Antigravity Stop no longe
   expect(sb.relay.sessions.get(CONV)).toEqual({ lastTs: done.json.ts, ended: false });
   expect(await sb.phone.open(done.json.blob)).toMatchObject({ status: "done", agent: "antigravity" });
 });
+
+// NOM-255: the done-debt net, the interrupt net and the idle reap share ONE in-memory count of failed done
+// tries (the bound that holds when the record write fails). The debt net no longer caps (D79), so its count
+// can pass 5 during an outage; when the user's next prompt rewrites the record (no debt), that count must
+// not follow the session into its new turn, or the next interrupt is "capped" at once: pinned done on the Mac
+// and never sent, the phone left on "working".
+const interrupted = [
+  { type: "user", message: { role: "user", content: "fix the build" } },
+  { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "On it" }] } },
+  { type: "user", message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] } },
+];
+
+spec("BS-WDB-420", "a done debt's failed tries do not follow the session into its next turn: a later Esc still sends its done (NOM-255)", { timeoutMs: 40_000 }, async (sb) => {
+  const down = { on: true };
+  sb.relay.on("POST /v1/cc/event", () => (down.on ? { status: 503, json: { error: "overloaded" } } : undefined));
+  sb.record("s1", debt(Date.now() - 10_000));
+  sb.relay.sessions.set("s1", { lastTs: Date.now() - 60_000, ended: false }); // the relay holds the row (D78)
+  await sb.helper.start({ env: { ...quiet, NOMO_POLL_MS: "200" } });
+  await sb.waitFor(() => sb.trace("pending-done").filter((l) => l.sessionId === "s1" && l.outcome === "failed").length >= 5 || null, { what: "the five fast tries, all failed" });
+
+  // The next prompt: the hook writes the record whole (no debt, no counter). The turn is then interrupted
+  // with Esc, which fires no hook, so the record is a `working` one silent for over 20 s.
+  sb.record("s1", { lastEvent: "working", op: "update", prio: 0, ts: Date.now() - 25_000, title: "T", transcript: sb.claudeTranscript(interrupted) });
+  const first = await sb.waitFor(() => sb.trace("interrupt").find((l) => l.sessionId === "s1"), { what: "the interrupt net's first decision" });
+  expect(first).toMatchObject({ outcome: "failed", attempts: 0, delivered: false }); // a try of its own, not "capped"
+
+  down.on = false;
+  const delivered = await sb.waitFor(() => sb.trace("interrupt").find((l) => l.sessionId === "s1" && l.outcome === "delivered"), { what: "the interrupt's done delivered" });
+  await sb.helper.stop();
+  expect(delivered.attempts).toBeLessThan(5);
+  expect(sb.trace("interrupt").filter((l) => l.sessionId === "s1" && l.outcome === "capped")).toEqual([]);
+  const done = sb.relay.find("POST /v1/cc/event").filter((r) => r.json.sessionId === "s1" && r.status === 200).at(-1)!;
+  expect(done.json).toMatchObject({ op: "done", prio: 0 });
+  expect(await sb.phone.open(done.json.blob)).toMatchObject({ status: "done", title: "T" });
+  expect(sb.file("sessions/s1.json").json()).toMatchObject({ lastEvent: "done", op: "done", sentDone: true });
+});
+
