@@ -112,3 +112,22 @@ jobs:
           for e in rust ts; do
             NOMO_ENGINE=$e bun test spec/behaviour/ag/launch-direct-lines.test.ts spec/behaviour/new/launch-direct.test.ts spec/behaviour/ag/launch-hook-shim.test.ts spec/behaviour/ag/launch-host-manifests.test.ts
           done
+
+  # The upgrade test (plan 6.7, NOM-231) on Linux x64: the released 2.5.4 (git tag) → this branch's engine
+  # (a developer's build reporting 2.5.5) → 2.5.4 again, in a sandbox with the fake relay and phone. The
+  # tag needs the full history (fetch-depth 0 brings the tags). Prints the report either way.
+  upgrade-test-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        with:
+          bun-version: 1.4.4
+      - run: rustup show active-toolchain
+      - run: bun install --frozen-lockfile
+      - run: bun tools/upgrade-test/upgrade-test.ts --out "$RUNNER_TEMP/upgrade-report"
+      - if: always()
+        run: cat "$RUNNER_TEMP/upgrade-report/report.md" || true
