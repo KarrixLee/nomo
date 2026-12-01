@@ -68,7 +68,7 @@ function caseIds(cell: string): string[] {
 function readChecklist(): Row[] {
   const rows: Row[] = [];
   let header: string[] | undefined;
-  for (const [at, line] of readFileSync(CHECKLIST, "utf8").split("\n").entries()) {
+  for (const [lineNo, line] of readFileSync(CHECKLIST, "utf8").split("\n").entries()) {
     if (!line.startsWith("|")) { header = undefined; continue; }
     if (/^\|\s*ID\s*\|/.test(line)) { header = cells(line, 99); continue; }
     const c = cells(line, header?.length ?? 99);
@@ -80,7 +80,7 @@ function readChecklist(): Row[] {
       id: c[0]!, part: c[0]!.replace(/-\d+$/, ""), cell,
       none: testsAt >= 0 && /^NONE\b/.test(c[testsAt] ?? ""), // the checklist's own count: the cell starts with NONE
       cases: caseIds(cell), vectors: [...cell.matchAll(/vector `([^`]+)`/g)].map((m) => m[1]!), unitOnly: cell.startsWith("UNIT-ONLY"),
-      at,
+      at: lineNo,
     });
   }
   return rows;
