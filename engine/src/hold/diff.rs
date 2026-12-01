@@ -782,4 +782,89 @@ mod tests {
         assert_eq!(count(&h, LineKind::Del), 3000);
         assert_eq!(count(&h, LineKind::Add), 3000);
     }
+
+    /// `files` as TypeScript's `JSON.stringify(files)` writes them (nothing capped: the vectors' lines are short).
+    fn files_json(files: &[DiffFile]) -> String {
+        let preview = preview_diff(files, usize::MAX);
+        assert_eq!(preview.truncated, None, "a vector line was capped");
+        to_js_json(&preview.files).unwrap()
+    }
+
+    /// `spec/vectors/ledger-hold-diff.json`: `parseV4APatch`, and `buildPermissionDiff` + the rendered V4A
+    /// detail for `Edit` / `MultiEdit` / `Write` (a `Write`'s old file staged under a temp `<root>`).
+    #[test]
+    fn ledger_hold_diff_vectors() {
+        use crate::crypto::vectors::{expand, rows, str_at};
+        use sha2::Digest as _;
+        let sha = |s: &str| crate::crypto::hex(&sha2::Sha256::digest(s.as_bytes()));
+        let detail = |tool: &str, ti: &JsonObject, files: Option<&[DiffFile]>| {
+            super::super::card::build_permission_detail(tool, ti, files).into_owned()
+        };
+        let dir = crate::base::fsx::testdir::TestDir::new("ledger-hold-diff");
+        let root = dir.path().to_str().unwrap();
+        for r in rows("ledger-hold-diff.json") {
+            let name = str_at(&r, "/name");
+            let e = &r["expected"];
+            if let Some(patch) = r["input"]["patch"].as_str() {
+                assert_eq!(
+                    files_json(&parse_v4a_patch(patch)),
+                    to_js_json(&e["files"]).unwrap(),
+                    "{name}"
+                );
+                continue;
+            }
+            if let Some(cases) = r["input"]["cases"].as_array() {
+                let results = e["results"].as_array().unwrap();
+                assert_eq!(cases.len(), results.len(), "{name}");
+                for (c, want) in cases.iter().zip(results) {
+                    let mut ti = JsonObject::new();
+                    ti.insert("file_path".into(), r["input"]["file_path"].clone());
+                    ti.insert("old_string".into(), c[0].clone());
+                    ti.insert("new_string".into(), c[1].clone());
+                    let files = build_permission_diff("Edit", &ti).unwrap();
+                    let got = serde_json::json!([
+                        files[0].added,
+                        files[0].removed,
+                        files[0].hunks.len(),
+                        detail("Edit", &ti, Some(&files))
+                    ]);
+                    assert_eq!(&got, want, "{name}: {c}");
+                }
+                continue;
+            }
+            let i = expand(&r["input"]);
+            let tool = str_at(&i, "/toolName");
+            let mut ti = parse_object(&i["toolInput"].to_string()).unwrap();
+            let fp = str_at(&i, "/toolInput/file_path").replace("<root>", root);
+            if let Some(old) = i["old"].as_str() {
+                std::fs::write(&fp, old).unwrap();
+            }
+            ti.insert("file_path".into(), Value::String(fp));
+            let files = build_permission_diff(tool, &ti);
+            let v4a = detail(tool, &ti, files.as_deref()).replace(root, "<root>");
+            let json = files
+                .as_deref()
+                .map(|f| files_json(f).replace(root, "<root>"));
+            if e.get("filesSha256").is_some() {
+                let f = &files.as_deref().unwrap()[0];
+                let got = serde_json::json!({
+                    "kind": f.kind,
+                    "added": f.added,
+                    "removed": f.removed,
+                    "hunks": f.hunks.len(),
+                    "filesSha256": sha(&json.unwrap()),
+                    "v4aSha256": sha(&v4a),
+                    "v4aLines": v4a.split('\n').count(),
+                });
+                assert_eq!(&got, e, "{name}");
+                continue;
+            }
+            assert_eq!(
+                json.as_deref().unwrap_or("null"),
+                to_js_json(&e["files"]).unwrap(),
+                "{name}: files"
+            );
+            assert_eq!(v4a, str_at(&r, "/expected/v4a"), "{name}: v4a");
+        }
+    }
 }

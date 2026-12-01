@@ -427,4 +427,18 @@ mod tests {
         assert_eq!(node::normalize("./"), "./");
         assert_eq!(node::normalize("a/"), "a/");
     }
+
+    /// `spec/vectors/ledger-misc-opencode-update.json`: `REMOTE_IS_OURS.test(url)` per origin URL.
+    #[test]
+    fn ledger_misc_opencode_update_vectors() {
+        use crate::crypto::vectors::{rows, str_at};
+        for r in rows("ledger-misc-opencode-update.json") {
+            assert_eq!(
+                Some(remote_is_ours(str_at(&r, "/input"))),
+                r["expected"].as_bool(),
+                "{}",
+                str_at(&r, "/name")
+            );
+        }
+    }
 }

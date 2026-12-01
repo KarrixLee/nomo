@@ -13,11 +13,15 @@
 // HAND-WRITTEN families (a planned difference, plan §5.6, where Rust must NOT copy TypeScript): `rows()`
 // returns literal expected values written here and only validates them, never calling the TS function.
 // Regeneration rewrites the same bytes, so `--check` passes. Their `note` says so; never swap in TS output.
+// One exception, truncate-utf16: its hand-written `expected` predates D1's final wording, so each row whose
+// TypeScript cut splits a surrogate pair also carries `d1`, the decided form, COMPUTED here from the input
+// (TypeScript's cut with the half character replaced by U+FFFD). Rust checks `d1` where present.
 
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decryptBlob, encryptBlobWithIVForVectors } from "../src/core/crypto";
+import { truncateOnWord } from "../src/core/adapter";
 import { buildEnvelope, planOp } from "../src/core/hook";
 import { markDoneDeliveredAt, markUpdatePendingAt } from "../src/core/outbox";
 import { openFullText, redactCommandLine, stampPermissionDetailFullAt } from "../src/core/shared";
@@ -190,7 +194,7 @@ const FAMILIES: Record<string, Family> = {
 
   "truncate-utf16": {
     source: "HAND-WRITTEN for planned difference D1 (plan §5.6); NOT generated from TypeScript",
-    note: "HAND-WRITTEN: these expected values are what the Rust engine must do, not what TypeScript does. TypeScript cuts titles, models and branches at UTF-16 code units and can leave HALF a surrogate pair (src/core/adapter.ts:279 truncateOnWord, :2584 and :2721 titles, :2905 model, src/core/shared.ts:1017 branch). Rule: cut at `max` UTF-16 units; when the cut would split a surrogate pair, drop that whole character. mode \"slice\" = the hard cut (titles and model 80, branch 60); mode \"word\" = truncateOnWord (at or under max verbatim; else back off to the last space inside the cut, strip trailing [\\s,;:.!?-], append …). The generator only checks these rows (no lone surrogate, within max); it never computes them.",
+    note: "HAND-WRITTEN: these expected values are what the Rust engine must do, not what TypeScript does. TypeScript cuts titles, models and branches at UTF-16 code units and can leave HALF a surrogate pair (src/core/adapter.ts:279 truncateOnWord, :2584 and :2721 titles, :2905 model, src/core/shared.ts:1017 branch). Rule: cut at `max` UTF-16 units; when the cut would split a surrogate pair, drop that whole character. mode \"slice\" = the hard cut (titles and model 80, branch 60); mode \"word\" = truncateOnWord (at or under max verbatim; else back off to the last space inside the cut, strip trailing [\\s,;:.!?-], append …). The generator only checks these rows (no lone surrogate, within max); it never computes them. `d1` (only on a row where TypeScript's cut splits a surrogate pair): the owner's final D1 decision (NOM-227, plan §5.6), which supersedes `expected` for Rust: the half character becomes U+FFFD (one UTF-16 unit, so lengths stay TypeScript's). The generator computes it from the input: TypeScript's own cut (`text.slice(0, max)`, or truncateOnWord) with every lone surrogate replaced by U+FFFD; on every other row TypeScript's cut must equal `expected`.",
     rows: async () => {
       const a = (n: number) => "a".repeat(n);
       const rows: Row[] = [
@@ -204,12 +208,21 @@ const FAMILIES: Record<string, Family> = {
         { name: "word: a space inside the cut still wins", input: { mode: "word", max: 80, text: `${a(70)} ${"b".repeat(8)}🚀c` }, expected: `${a(70)}…` },
       ];
       const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-      for (const { name, input, expected } of rows) {
-        const { mode, max } = input as { mode: string; max: number };
-        const e = expected as string;
-        if (lone.test(e) || e.length > max + (mode === "word" ? 1 : 0)) throw new Error(`truncate-utf16 ${name}: bad hand-written value`);
-      }
-      return rows;
+      const loneAll = new RegExp(lone.source, "g");
+      return rows.map((row) => {
+        const { mode, max, text } = row.input as { mode: string; max: number; text: string };
+        const limit = max + (mode === "word" ? 1 : 0);
+        const e = row.expected as string;
+        if (lone.test(e) || e.length > limit) throw new Error(`truncate-utf16 ${row.name}: bad hand-written value`);
+        const cut = mode === "slice" ? text.slice(0, max) : truncateOnWord(text, max);
+        if (!lone.test(cut)) {
+          if (cut !== e) throw new Error(`truncate-utf16 ${row.name}: TypeScript's whole-character cut differs from expected`);
+          return row;
+        }
+        const d1 = cut.replace(loneAll, "\uFFFD");
+        if (lone.test(d1) || d1.length !== cut.length || d1.length > limit) throw new Error(`truncate-utf16 ${row.name}: bad d1 value`);
+        return { ...row, d1 };
+      });
     },
   },
 };

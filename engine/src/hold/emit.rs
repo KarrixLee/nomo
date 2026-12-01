@@ -592,4 +592,66 @@ mod tests {
             Outcome::Emitted(_)
         ));
     }
+
+    /// `spec/vectors/ledger-decision-line.json`: `emitDecision` per (agent, tool, toolInput, answer), the
+    /// shown questions of a set with an option-less middle question, and `answerExtrasAccepted`.
+    #[test]
+    fn ledger_decision_line_vectors() {
+        use crate::agents::AnswerExtras;
+        use crate::crypto::vectors::{rows, str_at};
+        use crate::hold::questions::{Caps, answer_extras_accepted, build_permission_questions};
+        fn strs(v: &Value) -> Vec<&str> {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s.as_str().unwrap())
+                .collect()
+        }
+        for r in rows("ledger-decision-line.json") {
+            let name = str_at(&r, "/name");
+            let i = &r["input"];
+            if i.get("cap").is_some() {
+                let cap = match &i["cap"] {
+                    Value::Bool(true) => AnswerExtras::All,
+                    Value::String(s) if s == "other" => AnswerExtras::OtherOnly,
+                    _ => AnswerExtras::None,
+                };
+                assert_eq!(
+                    Value::Bool(answer_extras_accepted(
+                        cap,
+                        &strs(&i["other"]),
+                        &strs(&i["notes"])
+                    )),
+                    r["expected"],
+                    "{name}"
+                );
+                continue;
+            }
+            let ti = parse_object(&i["toolInput"].to_string()).unwrap();
+            if i.get("answer").is_none() {
+                assert_eq!(
+                    crate::base::json::to_js_json(&build_permission_questions(&ti, Caps::Wire))
+                        .unwrap(),
+                    r["expected"].to_string(),
+                    "{name}"
+                );
+                continue;
+            }
+            let agent = Agent::parse(str_at(&r, "/input/agent")).unwrap();
+            let outcome = run(
+                agent,
+                str_at(&r, "/input/toolName"),
+                &i["toolInput"].to_string(),
+                None,
+                &i["answer"].to_string(),
+            );
+            let (kind, lines) = match outcome {
+                Outcome::Emitted(l) => ("emitted", vec![l]),
+                Outcome::Released => ("released", vec![]),
+                Outcome::KeepPolling => ("keep-polling", vec![]),
+            };
+            assert_eq!(kind, str_at(&r, "/expected/outcome"), "{name}");
+            assert_eq!(lines, strs(&r["expected"]["lines"]), "{name}");
+        }
+    }
 }

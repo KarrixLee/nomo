@@ -477,4 +477,88 @@ mod tests {
         assert!(!is_rollout_name("rollout-a\nb.jsonl"));
         assert!(!is_rollout_name("x-rollout.jsonl"));
     }
+
+    /// `approval_policy` as the gate reads it (string, object, or anything else).
+    fn policy_of(v: &Value) -> ApprovalPolicy {
+        match v {
+            Value::String(s) => match s.as_str() {
+                "never" => ApprovalPolicy::Never,
+                "on-request" => ApprovalPolicy::OnRequest,
+                "granular" => ApprovalPolicy::Granular,
+                "untrusted" => ApprovalPolicy::Untrusted,
+                _ => ApprovalPolicy::Other,
+            },
+            Value::Object(_) => ApprovalPolicy::Structured,
+            _ => ApprovalPolicy::Other,
+        }
+    }
+
+    /// `spec/vectors/ledger-codex-policy.json`: `codexTurnPolicyFromRollout`, `codexRolloutSessionId`,
+    /// `codexPassThroughReason` and `codexPromptUserRuleMatches` (each TOML staged in a temp file).
+    ///
+    /// TypeScript's policy also carries `sandboxType` / `permissionProfileType`, which nothing in the
+    /// TypeScript engine reads (only their declaration and assignment exist in `permission.ts`); the Rust
+    /// `TurnPolicy` keeps only what the gate decides on, so those two fields are not asserted.
+    #[test]
+    fn ledger_codex_policy_vectors() {
+        use crate::crypto::vectors::{rows, str_at};
+        let dir = crate::base::fsx::testdir::TestDir::new("ledger-codex-policy");
+        for (n, r) in rows("ledger-codex-policy.json").iter().enumerate() {
+            let name = str_at(r, "/name");
+            let (i, e) = (&r["input"], &r["expected"]);
+            if name.starts_with("codexTurnPolicyFromRollout ") {
+                let got = turn_policy_from_rollout(
+                    str_at(r, "/input/rollout"),
+                    str_at(r, "/input/turnId"),
+                );
+                match got {
+                    None => assert!(e.is_null(), "{name}"),
+                    Some(got) => {
+                        assert_eq!(
+                            got.approval_policy,
+                            policy_of(&e["approvalPolicy"]),
+                            "{name}"
+                        );
+                        assert_eq!(
+                            got.approvals_reviewer.as_deref(),
+                            e["approvalsReviewer"].as_str(),
+                            "{name}"
+                        );
+                    }
+                }
+            } else if name.starts_with("codexRolloutSessionId ") {
+                assert_eq!(
+                    rollout_session_id(str_at(r, "/input/rollout")).as_deref(),
+                    e.as_str(),
+                    "{name}"
+                );
+            } else if name.starts_with("codexPassThroughReason ") {
+                let policy = i["policy"].as_object().map(|p| TurnPolicy {
+                    approval_policy: policy_of(p.get("approvalPolicy").unwrap_or(&Value::Null)),
+                    approvals_reviewer: p
+                        .get("approvalsReviewer")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                });
+                assert_eq!(
+                    pass_through(policy.as_ref()).map(PassThrough::reason),
+                    e.as_str(),
+                    "{name}"
+                );
+            } else {
+                let path = dir.path().join(format!("{n}.toml"));
+                if let Some(toml) = i["requirementsToml"].as_str() {
+                    std::fs::write(&path, toml).unwrap();
+                }
+                assert_eq!(
+                    Value::Bool(prompt_user_rule_matches(
+                        str_at(r, "/input/command"),
+                        path.to_str().unwrap()
+                    )),
+                    *e,
+                    "{name}"
+                );
+            }
+        }
+    }
 }

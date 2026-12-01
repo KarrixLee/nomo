@@ -427,4 +427,32 @@ mod tests {
             Path::new("/x/free-mode")
         );
     }
+
+    /// `spec/vectors/ledger-shared-tier.json`: `applyTierFromResponse` (here `tier_signal` + `apply_tier`,
+    /// what every Rust caller does with a response) on a marker present or absent, then
+    /// `lanBlockedByFreeMode`, and `isNotProResponse(status, body)`.
+    #[test]
+    fn ledger_shared_tier_vectors() {
+        use crate::crypto::vectors::{rows, str_at};
+        for r in rows("ledger-shared-tier.json") {
+            let name = str_at(&r, "/name");
+            let dir = TestDir::new("ledger-tier");
+            let paths = StatePaths::at(dir.path());
+            if r["input"]["markerBefore"].as_bool().unwrap() {
+                std::fs::write(paths.free_mode(), "1795960992221").unwrap();
+            }
+            let status = u16::try_from(r["input"]["status"].as_u64().unwrap()).unwrap();
+            let body = str_at(&r, "/input/body");
+            apply_tier(
+                &paths,
+                tier_signal(status, || Some(body.to_owned())),
+                UnixMillis(1_795_960_992_221),
+            );
+            let got = serde_json::json!({
+                "markerAfter": lan_blocked_by_free_mode(&paths),
+                "notPro": is_not_pro_response(status, body),
+            });
+            assert_eq!(got, r["expected"], "{name}");
+        }
+    }
 }

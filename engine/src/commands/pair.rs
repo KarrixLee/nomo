@@ -752,4 +752,23 @@ mod tests {
         assert_eq!(parse_timeout_ms(&a(&["wait", "--timeout"])), None);
         assert_eq!(parse_timeout_ms(&a(&["wait"])), None);
     }
+
+    /// `spec/vectors/ledger-pair-url.json`: `buildPairURL` (`u=` omitted exactly for the production worker).
+    #[test]
+    fn ledger_pair_url_vectors() {
+        use crate::crypto::vectors::{bytes_at, rows, str_at};
+        for r in rows("ledger-pair-url.json") {
+            assert_eq!(
+                build_pair_url(
+                    str_at(&r, "/input/workerUrl"),
+                    str_at(&r, "/input/pairingId"),
+                    &bytes_at(&r, "/input/qrSecretHex"),
+                    &bytes_at(&r, "/input/pcEphPubHex"),
+                ),
+                str_at(&r, "/expected"),
+                "{}",
+                str_at(&r, "/name")
+            );
+        }
+    }
 }

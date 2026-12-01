@@ -201,3 +201,63 @@ fn layout_columns() {
     assert_eq!(sub_row("Hooks", "x"), "  Hooks       x");
     assert_eq!(cont("! y"), format!("{}! y", " ".repeat(14)));
 }
+
+/// `spec/vectors/ledger-status-cmd.json`: `parseCodexPluginState`, `parseLanTrace` (numbers compared as
+/// JavaScript prints them), `hooksAppearStale`, `runtimeFloorWarning`, `humanAge` and `plainAge`.
+#[test]
+fn ledger_status_cmd_vectors() {
+    use crate::crypto::vectors::{rows, str_at};
+    use serde_json::{Value, json};
+    let num = |x: f64| -> Value { serde_json::from_str(&js_number_text(x)).unwrap() };
+    let with_text = |ts: f64, key: &str, text: Option<&String>| {
+        let mut v = json!({ "ts": num(ts) });
+        if let Some(t) = text {
+            v[key] = json!(t);
+        }
+        v
+    };
+    for r in rows("ledger-status-cmd.json") {
+        let name = str_at(&r, "/name");
+        let i = &r["input"];
+        let f = |k: &str| i[k].as_f64().unwrap();
+        let got = match name.split(' ').next().unwrap() {
+            "parseCodexPluginState" => {
+                let s = parse_codex_plugin_state(str_at(&r, "/input/toml"));
+                json!({ "installed": s.installed, "enabled": s.enabled, "trusted": s.trusted, "ccTrusted": s.cc_trusted })
+            }
+            "parseLanTrace" => {
+                let t = parse_lan_trace(str_at(&r, "/input/raw"));
+                let mut v = json!({});
+                if let Some((ts, port, lid)) = &t.bound {
+                    v["bound"] = json!({ "ts": num(*ts), "port": serde_json::from_str::<Value>(port).unwrap(), "lid": lid });
+                }
+                if let Some((ts, hosts)) = t.hint {
+                    v["hint"] = json!({ "ts": num(ts), "hosts": num(hosts) });
+                }
+                if let Some((ts, why)) = &t.reject {
+                    v["reject"] = with_text(*ts, "why", why.as_ref());
+                }
+                if let Some((ts, op)) = &t.served {
+                    v["served"] = with_text(*ts, "op", op.as_ref());
+                }
+                if let Some((ts, why)) = &t.bind_failed {
+                    v["bindFailed"] = with_text(*ts, "why", why.as_ref());
+                }
+                v
+            }
+            "hooksAppearStale" => json!(hooks_appear_stale(
+                f("now"),
+                f("sessionMtime"),
+                f("hookStamp")
+            )),
+            "runtimeFloorWarning" => {
+                runtime_floor_warning(str_at(&r, "/input/name"), str_at(&r, "/input/version"))
+                    .map_or(Value::Null, |p| json!({ "what": p.what, "fix": p.fix }))
+            }
+            "humanAge" => json!(human_age(f("ms"))),
+            "plainAge" => json!(plain_age(f("ms"))),
+            other => panic!("unhandled status row {other}"),
+        };
+        assert_eq!(got, r["expected"], "{name}");
+    }
+}

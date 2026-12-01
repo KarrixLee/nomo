@@ -1,7 +1,7 @@
 {
   "family": "truncate-utf16",
   "source": "HAND-WRITTEN for planned difference D1 (plan §5.6); NOT generated from TypeScript",
-  "note": "HAND-WRITTEN: these expected values are what the Rust engine must do, not what TypeScript does. TypeScript cuts titles, models and branches at UTF-16 code units and can leave HALF a surrogate pair (src/core/adapter.ts:279 truncateOnWord, :2584 and :2721 titles, :2905 model, src/core/shared.ts:1017 branch). Rule: cut at `max` UTF-16 units; when the cut would split a surrogate pair, drop that whole character. mode \"slice\" = the hard cut (titles and model 80, branch 60); mode \"word\" = truncateOnWord (at or under max verbatim; else back off to the last space inside the cut, strip trailing [\\s,;:.!?-], append …). The generator only checks these rows (no lone surrogate, within max); it never computes them.",
+  "note": "HAND-WRITTEN: these expected values are what the Rust engine must do, not what TypeScript does. TypeScript cuts titles, models and branches at UTF-16 code units and can leave HALF a surrogate pair (src/core/adapter.ts:279 truncateOnWord, :2584 and :2721 titles, :2905 model, src/core/shared.ts:1017 branch). Rule: cut at `max` UTF-16 units; when the cut would split a surrogate pair, drop that whole character. mode \"slice\" = the hard cut (titles and model 80, branch 60); mode \"word\" = truncateOnWord (at or under max verbatim; else back off to the last space inside the cut, strip trailing [\\s,;:.!?-], append …). The generator only checks these rows (no lone surrogate, within max); it never computes them. `d1` (only on a row where TypeScript's cut splits a surrogate pair): the owner's final D1 decision (NOM-227, plan §5.6), which supersedes `expected` for Rust: the half character becomes U+FFFD (one UTF-16 unit, so lengths stay TypeScript's). The generator computes it from the input: TypeScript's own cut (`text.slice(0, max)`, or truncateOnWord) with every lone surrogate replaced by U+FFFD; on every other row TypeScript's cut must equal `expected`.",
   "rows": [
     {
       "name": "slice: under the cap is verbatim",
@@ -28,7 +28,8 @@
         "max": 80,
         "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa🚀b"
       },
-      "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "d1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa�"
     },
     {
       "name": "slice: branch cap 60, emoji straddling",
@@ -37,7 +38,8 @@
         "max": 60,
         "text": "feat/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx🌿-more"
       },
-      "expected": "feat/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      "expected": "feat/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "d1": "feat/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx�"
     },
     {
       "name": "slice: BMP characters (CJK) are single units, cut normally",
@@ -55,7 +57,8 @@
         "max": 1,
         "text": "🚀"
       },
-      "expected": ""
+      "expected": "",
+      "d1": "�"
     },
     {
       "name": "word: one long word straddling the cap drops the half emoji, then …",
@@ -64,7 +67,8 @@
         "max": 80,
         "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa🚀bbb"
       },
-      "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…"
+      "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…",
+      "d1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa�…"
     },
     {
       "name": "word: a space inside the cut still wins",
