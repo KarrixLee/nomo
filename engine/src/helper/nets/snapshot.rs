@@ -143,4 +143,64 @@ mod tests {
             );
         }
     }
+
+    /// WDA-08: `readRecordAt` is the nets' default re-read seam: the record straight from disk, `None` when
+    /// the file is absent, unreadable, oversized, corrupt JSON or not an object.
+    #[test]
+    fn read_record_at_is_none_unless_the_file_is_a_readable_object() {
+        use crate::base::fsx::testdir::TestDir;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TestDir::new("read-record-at");
+        let at = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, body).unwrap();
+            path
+        };
+
+        let valid = at("valid.json", r#"{"sessionId":"s1","ts":7}"#);
+        let got = read_record_at(&valid).unwrap();
+        assert_eq!(got.text_field("sessionId"), Some("s1"));
+        assert_eq!(got.number_field("ts"), Some(7.0));
+
+        assert!(
+            read_record_at(&dir.path().join("absent.json")).is_none(),
+            "absent"
+        );
+        assert!(
+            read_record_at(&at("corrupt.json", r#"{"ts":"#)).is_none(),
+            "corrupt JSON"
+        );
+        for (name, body) in [
+            ("array.json", "[1]"),
+            ("string.json", r#""x""#),
+            ("null.json", "null"),
+        ] {
+            assert!(
+                read_record_at(&at(name, body)).is_none(),
+                "not an object: {name}"
+            );
+        }
+        // Valid JSON, but one byte past the record read cap.
+        let oversized = format!("{{}}{}", " ".repeat(RECORD_READ_LIMIT - 1));
+        assert_eq!(oversized.len(), RECORD_READ_LIMIT + 1);
+        assert!(
+            read_record_at(&at("oversized.json", &oversized)).is_none(),
+            "oversized"
+        );
+        let at_cap = format!("{{}}{}", " ".repeat(RECORD_READ_LIMIT - 2));
+        assert!(
+            read_record_at(&at("at-cap.json", &at_cap)).is_some(),
+            "exactly the cap still reads"
+        );
+        assert!(
+            read_record_at(dir.path()).is_none(),
+            "a directory is unreadable"
+        );
+        let locked = at("locked.json", r#"{"ts":1}"#);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Root reads a 0000 file anyway; the case only means something for an ordinary user.
+        if std::fs::read(&locked).is_err() {
+            assert!(read_record_at(&locked).is_none(), "unreadable");
+        }
+    }
 }

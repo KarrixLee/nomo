@@ -442,4 +442,31 @@ mod tests {
             "/p/plugin/bin/nomo-darwin opencode-bridge"
         ));
     }
+
+    /// WDB-84: `successorHoldsPidfile` is true only for ANOTHER live helper: a pidfile naming this very
+    /// process is never a successor, a live process whose argv carries `cc-watchdog` is, and a dead pid or
+    /// a missing pidfile is not.
+    #[test]
+    fn only_another_live_helper_is_a_successor() {
+        use crate::base::fsx::testdir::TestDir;
+        let dir = TestDir::new("successor");
+        let pidfile = dir.path().join("watchdog.pid");
+        let holds = |pid: u32| {
+            std::fs::write(&pidfile, format_pidfile(Pid(pid), "2.5.4", None)).unwrap();
+            successor_holds_pidfile(&pidfile)
+        };
+        assert!(!successor_holds_pidfile(&pidfile), "no pidfile");
+        assert!(!holds(std::process::id()), "the pidfile names us");
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 5; true", "nomo", "cc-watchdog"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let live = holds(pid);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(live, "another live cc-watchdog");
+        assert!(!holds(pid), "the same pid once it is dead");
+    }
 }

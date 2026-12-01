@@ -261,3 +261,71 @@ fn ledger_status_cmd_vectors() {
         assert_eq!(got, r["expected"], "{name}");
     }
 }
+
+/// AG-149 (the Cursor adapter's status seams): `hooksNotFiringHint` is Cursor's own text; the
+/// hooks-not-firing check looks for `.jsonl` transcripts under `<cursorHome>/projects` and for the
+/// `last-hook-cursor` stamp.
+#[test]
+fn cursor_hooks_not_firing_seams() {
+    use crate::base::fsx::testdir::TestDir;
+    let hint = "run `bunx nomo-ai --cursor` again, then restart Cursor (Settings → Hooks shows what it loaded)";
+    assert_eq!(not_firing_hint(Agent::Cursor), hint);
+
+    let dir = TestDir::new("status-cursor");
+    let root = dir.path().to_string_lossy().into_owned();
+    let cursor = format!("{root}/cursor");
+    let paths = StatePaths::at(dir.path().join("state"));
+    std::fs::create_dir_all(paths.sessions_dir()).unwrap();
+    std::fs::write(
+        paths.config(),
+        r#"{"url":"http://127.0.0.1:9","pairingId":"0123456789abcdef0123456789abcdef","pcSecret":"s","e2eKeyB64":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"#,
+    )
+    .unwrap();
+    let env = |k: &str| match k {
+        "HOME" => Some(format!("{root}/home")),
+        "CURSOR_CONFIG_DIR" => Some(cursor.clone()),
+        _ => None,
+    };
+    let no_socket = || false;
+    let lines = || {
+        let inputs = Inputs {
+            paths: &paths,
+            env: &env,
+            now: ms_f64(Seams::from_env(&|_: &str| None).clock.now()),
+            outbox_env_off: false,
+            codex_socket: &no_socket,
+        };
+        status_lines(&inputs, Some(Agent::Cursor), false)
+    };
+    let not_firing = |out: &[String]| out.iter().any(|l| l.contains("NOT FIRING"));
+    let hinted = |out: &[String]| out.iter().any(|l| l.ends_with(&format!("→ {hint}")));
+
+    let project = format!("{cursor}/projects/p");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(format!("{project}/chat.json"), "{}").unwrap();
+    std::fs::create_dir_all(format!("{cursor}/sessions")).unwrap();
+    std::fs::write(format!("{cursor}/sessions/chat.jsonl"), "{}").unwrap();
+    let out = lines();
+    assert!(
+        !not_firing(&out),
+        "only a .jsonl under <cursorHome>/projects counts: {out:#?}"
+    );
+
+    std::fs::write(format!("{project}/chat.jsonl"), "{}").unwrap();
+    let out = lines();
+    assert!(not_firing(&out), "{out:#?}");
+    assert!(hinted(&out), "{out:#?}");
+
+    std::fs::write(
+        paths.last_hook(Agent::Cursor),
+        ms_f64(Seams::from_env(&|_: &str| None).clock.now()).to_string(),
+    )
+    .unwrap();
+    assert!(paths.last_hook(Agent::Cursor).ends_with("last-hook-cursor"));
+    let out = lines();
+    assert!(
+        !not_firing(&out),
+        "the last-hook-cursor stamp is the liveness proof: {out:#?}"
+    );
+    assert!(out.iter().any(|l| l.contains("firing · last")), "{out:#?}");
+}
