@@ -221,3 +221,10 @@ path = "fuzz_targets/opencode_bridge.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "command_nonces"
+path = "fuzz_targets/command_nonces.rs"
+test = false
+doc = false
+bench = false

@@ -39,6 +39,7 @@ use crate::session::record::Record;
 use crate::session::{ConversationId, SessionId};
 use crate::wire::relay;
 
+use super::command_nonces::{CommandNonces, NonceRefusal};
 use super::envelope::record_agent;
 use super::nets::hold_prune::decision_hold_is_live;
 use super::replies::{self, open_object, seal_object};
@@ -54,13 +55,6 @@ pub const COMMAND_BUFFER_MAX: usize = 32;
 /// Command ids remembered against a re-delivery (`EXECUTED_COMMAND_IDS_MAX`), so a duplicate DELIVERY
 /// can't re-focus a window under the user's hands.
 pub const EXECUTED_COMMAND_IDS_MAX: usize = 64;
-/// Sealed nonces remembered against replay (`SEEN_NONCES_MAX`). The nonce is the real replay bound (ids
-/// are worker-chosen and therefore forgeable), and it only works if a nonce cannot be EVICTED while its
-/// blob is still fresh enough to re-execute: otherwise a flood of junk commands would push the real one out
-/// and reopen the replay window. So this is sized against the maximum intake inside one TTL: at most 8 per
-/// POST and at most a POST every 5 s plus the sweep's own correctives, well under 250 per 120 s; 512
-/// leaves a 2x margin.
-pub const SEEN_NONCES_MAX: usize = 512;
 /// Prefix of a LAN-delivered command's id (`LAN_COMMAND_ID_PREFIX`), so the trace line says which channel
 /// delivered it. The id is only ever used for the delivered-twice check; the REPLAY bound is the sealed
 /// inner nonce, identical on both legs, which is what makes racing the two channels a no-op instead of a
@@ -88,20 +82,27 @@ pub struct SealedCommand {
 }
 
 /// The buffer and the two dedupe sets. Every collection is bounded: the buffer at
-/// [`COMMAND_BUFFER_MAX`], the sets FIFO at [`EXECUTED_COMMAND_IDS_MAX`] / [`SEEN_NONCES_MAX`].
+/// [`COMMAND_BUFFER_MAX`], the ids FIFO at [`EXECUTED_COMMAND_IDS_MAX`], the sealed nonces at
+/// `COMMAND_NONCES_MAX` live entries.
+///
+/// The NONCE is the real replay bound (ids are worker-chosen and therefore forgeable), and it only works if
+/// a nonce cannot be forgotten while its blob is still fresh enough to re-execute: not by a flood (a full
+/// set refuses instead of evicting) and not by a helper restart (the set is kept on disk, plan D85).
 #[derive(Debug)]
 pub struct CommandState {
     pub buffer: Vec<SealedCommand>,
     pub executed_ids: BoundedSet,
-    pub seen_nonces: BoundedSet,
+    pub seen_nonces: CommandNonces,
 }
 
 impl CommandState {
+    /// A state whose nonce set is never saved (the drain's tests). The helper replaces it with
+    /// [`CommandNonces::load`] at start.
     pub fn new() -> Self {
         Self {
             buffer: Vec::new(),
             executed_ids: BoundedSet::new(EXECUTED_COMMAND_IDS_MAX),
-            seen_nonces: BoundedSet::new(SEEN_NONCES_MAX),
+            seen_nonces: CommandNonces::in_memory(),
         }
     }
 
@@ -489,9 +490,21 @@ async fn execute(
     if !command_is_fresh(payload.ts, now) {
         return Line::of(Outcome::Stale).with("age", Some(js_number(js_f64(now.0) - payload.ts)));
     }
-    // 6. Replay of an older sealed command under a fresh id (check and remember in one step).
-    if !commands.seen_nonces.remember(&payload.nonce) {
-        return Line::of(Outcome::Replay);
+    // 6. Replay of an older sealed command under a fresh id (check and remember in one step). Saved to
+    // disk BEFORE anything acts (D85): a crash or restart from here on can never forget this nonce. A set
+    // that cannot be saved refuses the command (`why:"unsaved"`): running it would reopen the restart gap.
+    match commands
+        .seen_nonces
+        .remember(&payload.nonce, payload.ts, now)
+    {
+        Ok(()) => {}
+        Err(NonceRefusal::Seen) => return Line::of(Outcome::Replay),
+        Err(NonceRefusal::Full) => {
+            return Line::of(Outcome::Replay).with("why", Some("full".into()));
+        }
+        Err(NonceRefusal::Unsaved) => {
+            return Line::of(Outcome::Replay).with("why", Some("unsaved".into()));
+        }
     }
     // 7. A command may only ever name a session THIS machine tracks. The phone seals
     // CCSessionBrief.sessionId verbatim, and BOTH halves of the id-form question check out (verified

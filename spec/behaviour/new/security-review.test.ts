@@ -90,3 +90,25 @@ spec("BS-NEW-122", "D81: a junk flood at the helper's LAN listener is capped, ev
   // The phone still gets through once the flood is over.
   expect((await sb.phone.lan("ping")).status).toBe(200);
 });
+
+spec("BS-NEW-123", "D85: a phone command replayed after the helper restarts is refused: its nonce was saved before it ran", { ...rust, entries: ["cc-watchdog"], timeoutMs: 60_000 }, async (sb) => {
+  const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence", NOMO_POLL_MS: "100" };
+  // Unknown session on purpose: the nonce gate comes first, so the command consumes its nonce and acts on nothing.
+  const blob = await sb.phone.command({ kind: "focus-terminal", sessionId: "no-such-session", nonce: "restart-replay-1" });
+  const delivered = async (id: string) => {
+    sb.record(`probe-${id}`, { pid: await sb.deadPid() }); // the sweep's end POST carries the queued command back
+    sb.relay.queueCommand(blob, id);
+    await sb.helper.start({ env: quiet });
+    try {
+      return await sb.waitFor(() => sb.trace("focus-terminal").find((t) => t.id === id) ?? null, { what: `command ${id} to be drained` });
+    } finally {
+      await sb.helper.stop();
+    }
+  };
+  expect(await delivered("first")).toMatchObject({ result: "unknown-session" });
+  const saved = sb.file("command-nonces.json");
+  expect(saved.mode).toBe("0600");
+  expect(saved.text).not.toContain("restart-replay-1"); // stored hashed
+  // A fresh helper, the same sealed command under a fresh id (as a relay may re-deliver it): refused.
+  expect(await delivered("again")).toMatchObject({ result: "replay" });
+});

@@ -240,6 +240,14 @@ pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
     0
 }
 
+/// `{event:"command-nonces",result:"empty",why}`: the replay set started empty (D85).
+#[derive(serde::Serialize)]
+struct NonceLoadTrace {
+    event: &'static str,
+    result: &'static str,
+    why: &'static str,
+}
+
 /// How the loop ended, for the teardown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Exit {
@@ -272,6 +280,18 @@ async fn run(env: &HelperEnv) {
         },
     );
     let mut state = HelperState::new();
+    // The phone-command replay set survives a restart (plan D85). A missing or unreadable file starts
+    // empty with one trace line; it never stops the helper.
+    let (nonces, note) =
+        super::command_nonces::CommandNonces::load(env.paths.command_nonces(), env.now());
+    if let Some(note) = note {
+        env.trace(&NonceLoadTrace {
+            event: "command-nonces",
+            result: "empty",
+            why: note.as_str(),
+        });
+    }
+    state.commands.seen_nonces = nonces;
     state.lan_commands = Some(lan_rx);
     let mut courier = Courier::start(CourierEnv::new(env), Rc::clone(&state.resend)).await;
     services.start_timers(service_env);

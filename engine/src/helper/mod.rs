@@ -2,6 +2,7 @@
 //! released hooks recognise the helper by `cc-watchdog` in its command line.
 
 pub mod codex_tui;
+pub mod command_nonces;
 pub mod commands;
 pub mod discover;
 pub mod envelope;

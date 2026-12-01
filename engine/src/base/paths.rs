@@ -130,6 +130,10 @@ impl StatePaths {
     pub fn outbox_stuck(&self) -> PathBuf {
         self.file("outbox-stuck")
     }
+    /// The phone-command replay set (plan D85).
+    pub fn command_nonces(&self) -> PathBuf {
+        self.file("command-nonces.json")
+    }
     pub fn lan_json(&self) -> PathBuf {
         self.file("lan.json")
     }
