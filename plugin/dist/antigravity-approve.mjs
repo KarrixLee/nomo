@@ -7715,7 +7715,7 @@ function antigravityDecision(line) {
   return ANTIGRAVITY_FALLBACK;
 }
 var ANTIGRAVITY_RETRY_PASS_MS = 90000;
-var RETRY_IGNORED_ARGS = new Set(["BypassSandbox", "toolSummary", "WaitMsBeforeAsync"]);
+var RETRY_IGNORED_ARGS = new Set(["toolSummary", "WaitMsBeforeAsync"]);
 var canonical = (v) => Array.isArray(v) ? `[${v.map(canonical).join(",")}]` : v !== null && typeof v === "object" ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(",")}}` : JSON.stringify(v) ?? "null";
 function antigravityRetryKey(input) {
   const call = input.toolCall;

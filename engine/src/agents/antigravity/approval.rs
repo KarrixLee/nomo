@@ -614,15 +614,19 @@ pub fn is_nomo_skill_command(command: &str, root: &str) -> bool {
 
 // ── the exact-retry pass (desktop app) ──────────────────────────────────────────────────────────
 
-/// The desktop app sandboxes `run_command`; a command the phone just ALLOWED can fail there and the agent
-/// retries the identical command with `BypassSandbox: true`, a second card for what the user already
-/// approved. So a phone Allow on a shell card leaves a one-use ticket for (conversation, exact call): the
-/// next identical `run_command` within this window is auto-approved without a card. Never after a Deny, never
-/// for another command or conversation, consumed on first use.
+/// A phone Allow on a shell card leaves a one-use ticket for (conversation, exact call): the next IDENTICAL
+/// `run_command` within this window is auto-approved without a card. Never after a Deny, never for another
+/// command or conversation, consumed on first use.
+///
+/// THE SANDBOX SWITCH IS PART OF THE KEY (security review F4, NOM-231). The desktop app sandboxes
+/// `run_command`, and a command the phone allowed can fail there and come back with `BypassSandbox: true`.
+/// That retry used to ride the ticket, so for 90 s a prompt-injected model could re-send an approved command
+/// UNSANDBOXED with no card: an escalation the user never saw. An approval now covers only the escalation it
+/// was given; the unsandboxed retry gets its own card. TypeScript is fixed on the same line.
 pub const RETRY_PASS_MS: i64 = 90_000;
-/// The only args a retry may change and still ride the pass: the sandbox switch the pass exists for, the
-/// model's prose summary, and the async-wait timing. Everything else is part of the key.
-const RETRY_IGNORED_ARGS: [&str; 3] = ["BypassSandbox", "toolSummary", "WaitMsBeforeAsync"];
+/// The only args a retry may change and still ride the pass: the model's prose summary and the async-wait
+/// timing. Everything else, the sandbox switch included, is part of the key.
+const RETRY_IGNORED_ARGS: [&str; 2] = ["toolSummary", "WaitMsBeforeAsync"];
 const RETRY_PREFIX: &str = "agy-retry-";
 
 /// Key-sorted JSON (`canonical`): the same args in another order are the same key. Keys sort by UTF-16
@@ -939,6 +943,30 @@ mod tests {
         assert!(
             !retry_file(&d, &id, "old").exists(),
             "swept on the next write"
+        );
+    }
+
+    /// F4: the sandbox switch is part of the key, so a sandboxed approval's ticket never matches the
+    /// unsandboxed retry; the prose summary and the async wait still do not count.
+    #[test]
+    fn the_sandbox_switch_is_part_of_the_retry_key() {
+        let key = |args: &str| {
+            let raw = format!(
+                r#"{{"conversationId":"c1","workspacePaths":["/w"],"toolCall":{{"name":"run_command","args":{args}}}}}"#
+            );
+            let mut scratch = None;
+            let input = AgyInput::parse(&raw, &mut scratch).unwrap();
+            retry_key(&input, &ToolCall::of(&input))
+        };
+        let approved =
+            key(r#"{"CommandLine":"rm -rf build","toolSummary":"Clean","WaitMsBeforeAsync":5000}"#);
+        assert_eq!(
+            approved,
+            key(r#"{"CommandLine":"rm -rf build","toolSummary":"Retry"}"#)
+        );
+        assert_ne!(
+            approved,
+            key(r#"{"CommandLine":"rm -rf build","BypassSandbox":true,"toolSummary":"Retry"}"#)
         );
     }
 
