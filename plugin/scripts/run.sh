@@ -78,7 +78,9 @@ nomo_atomic_copy() {
 # rev 6 (v2.5.5, NOM-245): launches a root's bin/nomo-<platform> directly when it has one, else the old
 # run.sh + dist/<entry>.mjs layout (a 2.5.4 root after a downgrade). The engine installs it too
 # (hook/shim_upkeep.rs carries the same number; a behaviour case pins the two equal).
-NOMO_SHIM_REV=6
+# rev 7 (v2.5.5, NOM-250): the shim execs a binary directly only once run.sh has seen it answer
+# --version (its stamp in engine-ok/ newer than the binary, see ASK BEFORE EXEC); else through run.sh.
+NOMO_SHIM_REV=7
 
 # Numeric semver compare: true when $1 sorts strictly AFTER $2. A DELIBERATE TWIN of the function in
 # hook-shim.sh — run.sh has to stay a standalone file that works when nothing else on disk does, so it
@@ -110,6 +112,25 @@ case "$nomo_root" in
   /*) ;;               # absolute root — usable
   *) nomo_root= ;;     # relative invocation
 esac
+
+# The engine file for this machine (THE ENGINE block below explains the rule). Picked here because the
+# upkeep asks it one question first.
+if [ -d /System/Library/CoreServices ]; then
+  nomo_plat=nomo-darwin
+else
+  nomo_arch=
+  read -r nomo_arch 2>/dev/null </proc/sys/kernel/arch || nomo_arch=$(uname -m 2>/dev/null)
+  nomo_plat=nomo-linux-$nomo_arch
+fi
+
+# A developer's engine build never takes the user's shim or stamp: the engine's own upkeep has the same
+# gate (hook/shim_upkeep.rs DEV_BUILD, NOMO_DEV_UPKEEP=1 lifts it). It matters here since NOM-250: a hook
+# line whose binary run.sh has not asked yet comes through this file once. Asked only when an install is
+# due, so a hook with nothing to change pays nothing. A binary that cannot answer counts as a release.
+nomo_dev_engine() {
+  [ "${NOMO_DEV_UPKEEP:-}" != 1 ] && [ -x "$nomo_root/bin/$nomo_plat" ] &&
+    "$nomo_root/bin/$nomo_plat" --dev-build </dev/null >/dev/null 2>&1
+}
 
 if [ -n "$HOME" ] && [ -n "$nomo_root" ]; then
   nomo_shim="${NOMO_CC_DIR:-$HOME/.config/cc-status}/hook-shim.sh"
@@ -143,7 +164,7 @@ if [ -n "$HOME" ] && [ -n "$nomo_root" ]; then
     fi
   fi
 
-  if [ "$nomo_want_install" = 1 ] && [ -f "$nomo_root/scripts/hook-shim.sh" ]; then
+  if [ "$nomo_want_install" = 1 ] && [ -f "$nomo_root/scripts/hook-shim.sh" ] && ! nomo_dev_engine; then
     # 0700 on the directory too: it holds config.json, i.e. the pairing key this plugin's whole
     # end-to-end encryption story rests on, and it has no business being world-readable.
     mkdir -p "${nomo_shim%/*}" 2>/dev/null && chmod 700 "${nomo_shim%/*}" 2>/dev/null
@@ -169,14 +190,7 @@ case "$nomo_arg" in
   *) nomo_entry=$nomo_arg ;;
 esac
 [ "$#" -gt 0 ] && shift
-if [ -d /System/Library/CoreServices ]; then
-  nomo_bin=nomo-darwin
-else
-  nomo_arch=
-  read -r nomo_arch 2>/dev/null </proc/sys/kernel/arch || nomo_arch=$(uname -m 2>/dev/null)
-  nomo_bin=nomo-linux-$nomo_arch
-fi
-nomo_bin="${nomo_root:-${0%/*}/..}/bin/$nomo_bin"
+nomo_bin="${nomo_root:-${0%/*}/..}/bin/$nomo_plat"
 
 # No engine to run: a hook stays silent; a command says why (and how to fix it) and exits 1.
 nomo_no_engine() {
@@ -185,7 +199,11 @@ nomo_no_engine() {
     cc-permission|codex-permission) case "$1" in on|off|status) ;; *) exit 0 ;; esac ;;
     *) exit 0 ;;
   esac
-  if [ -e "$nomo_bin" ]; then
+  if [ -x "$nomo_bin" ]; then
+    # Executable, yet it did not start (the probe below): corrupt, or another machine's build.
+    printf '! The Nomo engine cannot run: %s\n' "$nomo_bin"
+    printf '→ Reinstall the plugin.\n'
+  elif [ -e "$nomo_bin" ]; then
     printf '! The Nomo engine cannot run: %s\n' "$nomo_bin"
     printf '→ Reinstall the plugin, or make it executable: chmod +x '"'"'%s'"'"'\n' "$nomo_bin"
   else
@@ -194,5 +212,31 @@ nomo_no_engine() {
   exit 1
 }
 
+# ASK BEFORE EXEC (NOM-250). A file that is there and executable can still fail to start: an interrupted
+# write keeps mode 755, another machine's build can sit under this machine's name, a proxy's error page can
+# be saved in its place. `exec` cannot fail softly: binary bytes exit 126 with an error on stderr (bash and
+# dash alike), and a text file is run as a shell script (ENOEXEC) and exits 2 on its syntax, which BLOCKS a
+# PreToolUse hook. So the binary must first answer --version with a version.
+#
+# The answer is kept in the state folder as engine-ok<root>/bin/<name>, the root's absolute path spelled
+# out as folders (built-ins only, nothing to escape). The hook lines and the shim exec the binary directly
+# only while that file is NEWER than the binary (`-nt`: one stat, no fork), else they come here. A replaced
+# binary is newer than its stamp and is asked again. Never in the plugin folder: Codex trusts a plugin's
+# hooks by a hash of its content (section 4.1 of the plan rejected a bin/ link for the same reason). The
+# lines spell the folder $HOME/.config/cc-status, so this writes exactly there; under a relative $0 there
+# is no root to key on, and every launch asks.
+# ponytail: a binary corrupted in place with its old mtime kept (cp -p, rsync -a) stays trusted; a content
+# hash in the stamp would catch it at the cost of hashing 5 MB on every launch.
+nomo_ok=
+[ -n "$HOME" ] && [ -n "$nomo_root" ] && nomo_ok="$HOME/.config/cc-status/engine-ok$nomo_root/bin/$nomo_plat"
+if [ -x "$nomo_bin" ] && ! { [ -n "$nomo_ok" ] && [ "$nomo_ok" -nt "$nomo_bin" ]; }; then
+  # </dev/null: the probe must never eat the hook's stdin. Its own output goes nowhere but the test.
+  case $("$nomo_bin" --version </dev/null 2>/dev/null) in
+    # umask 077: a state folder this creates (first hook ever) is 0700, like the engine makes it.
+    [0-9]*.[0-9]*.[0-9]*) [ -n "$nomo_ok" ] && (umask 077 && mkdir -p "${nomo_ok%/*}") 2>/dev/null &&
+      nomo_atomic_write "$nomo_ok" 600 "ok" ;;
+    *) nomo_no_engine "$@" ;;
+  esac
+fi
 [ -x "$nomo_bin" ] && exec "$nomo_bin" "$nomo_entry" "$@"
 nomo_no_engine "$@"

@@ -1,9 +1,10 @@
 // NEW: an engine binary that is there and executable but cannot start (NOM-250). A corrupt download keeps
-// its mode 755, and another machine's build can land under this machine's name. `exec` cannot fail softly:
-// bash exits 126, and dash (Debian and Ubuntu's /bin/sh) takes the ENOEXEC as "a shell script", runs the
-// binary's bytes through /bin/sh and exits 2, which BLOCKS a PreToolUse hook. Every launch path has to come
-// out as a hook's usual silence: exit 0, no output, the agent untouched. Real files: the engine's own bytes
-// with the header overwritten, and with its architecture fields rewritten to one no machine here runs.
+// its mode 755, another machine's build can land under this machine's name, and a proxy's error page can be
+// saved in its place. `exec` cannot fail softly: binary bytes exit 126 (bash and dash alike, with an error on
+// stderr every event), and a text file is run as a shell script (ENOEXEC) and exits 2 on its syntax, which
+// BLOCKS a PreToolUse hook. Every launch path has to come out as a hook's usual silence: exit 0, no output,
+// the agent untouched. Real files: the engine's own bytes with the header overwritten, the same with its
+// architecture fields rewritten to one no machine here runs, and an HTML page.
 import { expect } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, renameSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -82,7 +83,10 @@ spec("BS-NEW-250", "a corrupt or wrong-architecture engine binary: every hook li
 
   const bin = rustBinary(root);
   const good = readFileSync(bin);
-  const broken: [string, Buffer][] = [["corrupt", corrupt(good)], ["wrong arch", wrongArch(good)]];
+  // The page a proxy or captive portal serves in place of the download: text, so bash and dash both run it
+  // as a shell script (ENOEXEC) and exit 2 on its syntax. Binary bytes get 126 from both instead.
+  const page = Buffer.from("<html><head><title>404 Not Found</title></head><body>Not Found</body></html>\n");
+  const broken: [string, Buffer][] = [["corrupt", corrupt(good)], ["wrong arch", wrongArch(good)], ["a text page", page]];
   for (const [kind, bytes] of broken) {
     plant(bin, bytes);
     for (const p of paths) {

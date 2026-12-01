@@ -64,8 +64,9 @@ export const OWNED = /^'([^']+\/)scripts\/run\.sh' '\1dist\/devin-(status|approv
 export const PICK = "if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; ";
 
 /** Our two commands as 2.5.5 on writes them (devinHooks below): the engine binary first, then the old
- *  command byte for byte. core/devin.ts DEVIN_INSTALLER_COMMAND_DIRECT is its TS twin (pinned equal). */
-export const OWNED_DIRECT = /^if \[ -d \/System\/Library\/CoreServices \]; then NOMOB=nomo-darwin; else read -r NOMOB <\/proc\/sys\/kernel\/arch; NOMOB=nomo-linux-\$NOMOB; fi 2>\/dev\/null; \[ -x '([^']+\/)bin\/'"\$NOMOB" \] && (?:exec '\1bin\/'"\$NOMOB" devin-status; '\1scripts\/run\.sh' '\1dist\/devin-status\.mjs'|\{ '\1bin\/'"\$NOMOB" devin-approve; exit 0; \}; '\1scripts\/run\.sh' '\1dist\/devin-approve\.mjs'; exit 0)$/;
+ *  command byte for byte. The stamp test is optional: 2.5.5 builds before NOM-250 wrote the line without
+ *  it. engine/src/agents/devin/hook.rs direct_command_root is its Rust twin. */
+export const OWNED_DIRECT = /^if \[ -d \/System\/Library\/CoreServices \]; then NOMOB=nomo-darwin; else read -r NOMOB <\/proc\/sys\/kernel\/arch; NOMOB=nomo-linux-\$NOMOB; fi 2>\/dev\/null; \[ -x '([^']+\/)bin\/'"\$NOMOB" \] && (?:\[ "\$HOME\/\.config\/cc-status\/engine-ok"'\1bin\/'"\$NOMOB" -nt '\1bin\/'"\$NOMOB" \] && )?(?:exec '\1bin\/'"\$NOMOB" devin-status; '\1scripts\/run\.sh' '\1dist\/devin-status\.mjs'|\{ '\1bin\/'"\$NOMOB" devin-approve; exit 0; \}; '\1scripts\/run\.sh' '\1dist\/devin-approve\.mjs'; exit 0)$/;
 
 /** Is this command one of ours, in either shape? */
 export const owned = (command) => OWNED.test(command) || OWNED_DIRECT.test(command);
@@ -76,10 +77,13 @@ const isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v)
 export function devinHooks(root) {
   const run = `'${root}/scripts/run.sh'`;
   const bin = `'${root}/bin/'"$NOMOB"`;
-  // The engine binary directly (NOM-245), else the 2.5.4 command byte for byte (no binary for this
-  // system). The approval keeps its shell as the hold's parent (no exec; Devin SIGKILLs that shell).
-  const S = () => ({ type: "command", command: `${PICK}[ -x ${bin} ] && exec ${bin} devin-status; ${run} '${root}/dist/devin-status.mjs'`, timeout: STATUS_TIMEOUT });
-  const A = () => ({ type: "command", command: `${PICK}[ -x ${bin} ] && { ${bin} devin-approve; exit 0; }; ${run} '${root}/dist/devin-approve.mjs'; exit 0`, timeout: APPROVAL_TIMEOUT });
+  // The engine binary directly (NOM-245) once run.sh has seen it answer --version (its stamp in the state
+  // folder is newer than it, NOM-250: a corrupt or foreign binary must never start from here), else the 2.5.4 command
+  // byte for byte, whose run.sh asks first. The approval keeps its shell as the hold's parent (no exec;
+  // Devin SIGKILLs that shell).
+  const ok = `[ -x ${bin} ] && [ "$HOME/.config/cc-status/engine-ok"'${root}/bin/'"$NOMOB" -nt ${bin} ] && `;
+  const S = () => ({ type: "command", command: `${PICK}${ok}exec ${bin} devin-status; ${run} '${root}/dist/devin-status.mjs'`, timeout: STATUS_TIMEOUT });
+  const A = () => ({ type: "command", command: `${PICK}${ok}{ ${bin} devin-approve; exit 0; }; ${run} '${root}/dist/devin-approve.mjs'; exit 0`, timeout: APPROVAL_TIMEOUT });
   return {
     UserPromptSubmit: [{ hooks: [S()] }],
     // Devin's question: held for the phone's answer (it fires PreToolUse, never PermissionRequest).
@@ -99,10 +103,12 @@ export function devinHooks(root) {
 export function devinPluginHooks() {
   const root = `R="\${DEVIN_PLUGIN_ROOT:-\${PLUGIN_ROOT:-}}"; `;
   const at = `[ -n "$R" ] && [ -f "$R/plugin/scripts/run.sh" ] && `;
-  // The engine binary first (NOM-245); then the 2.5.4 clause byte for byte, which needs no exec bit.
+  // The engine binary first (NOM-245), once run.sh has seen it answer --version (NOM-250, as above); then
+  // the 2.5.4 clause byte for byte, which needs no exec bit.
+  const ok = `[ -n "$R" ] && [ -x "$R/plugin/bin/$NOMOB" ] && [ "$HOME/.config/cc-status/engine-ok$R/plugin/bin/$NOMOB" -nt "$R/plugin/bin/$NOMOB" ] && `;
   const direct = (entry, exec) => exec
-    ? `[ -n "$R" ] && [ -x "$R/plugin/bin/$NOMOB" ] && exec "$R/plugin/bin/$NOMOB" ${entry} --via=devin-plugin; `
-    : `[ -n "$R" ] && [ -x "$R/plugin/bin/$NOMOB" ] && { "$R/plugin/bin/$NOMOB" ${entry} --via=devin-plugin; exit 0; }; `;
+    ? `${ok}exec "$R/plugin/bin/$NOMOB" ${entry} --via=devin-plugin; `
+    : `${ok}{ "$R/plugin/bin/$NOMOB" ${entry} --via=devin-plugin; exit 0; }; `;
   const cmd = (bundle, exec) =>
     `${root}${PICK}${direct(bundle.replace(/\.mjs$/, ""), exec)}${at}${exec ? "exec " : ""}/bin/sh "$R/plugin/scripts/run.sh" "$R/plugin/dist/${bundle}" --via=devin-plugin; exit 0`;
   const out = devinHooks("");

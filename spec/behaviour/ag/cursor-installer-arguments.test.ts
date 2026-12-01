@@ -40,7 +40,7 @@ spec("BS-AG-139", "a fresh install writes hooks.json (8 events, our command, 2-s
   const r = await install(sb, root);
 
   expect([r.exitCode, r.stderr]).toEqual([0, ""]);
-  const command = `if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; [ -x '${root}/bin/'"$NOMOB" ] && exec '${root}/bin/'"$NOMOB" cursor-status; '${root}/scripts/run.sh' '${root}/dist/cursor-status.mjs'`;
+  const command = `if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; [ -x '${root}/bin/'"$NOMOB" ] && [ "$HOME/.config/cc-status/engine-ok"'${root}/bin/'"$NOMOB" -nt '${root}/bin/'"$NOMOB" ] && exec '${root}/bin/'"$NOMOB" cursor-status; '${root}/scripts/run.sh' '${root}/dist/cursor-status.mjs'`;
   const doc = { version: 1, hooks: Object.fromEntries(EVENTS.map((e) => [e, [{ command, timeout: 10 }]])) };
   expect(sb.file(join(dir, "hooks.json")).text).toBe(`${JSON.stringify(doc, null, 2)}\n`);
 

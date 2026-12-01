@@ -21,9 +21,10 @@ const runInstaller = (sb: Sandbox, root: string, args: string[] = [], env: Recor
   sb.exec([node(sb), join(root, "scripts", "cursor-install.mjs"), ...args], { env: { CURSOR_CONFIG_DIR: sb.path("~/.cursor"), ...env } });
 /** 2.5.4's entry: still ours, so a re-install replaces it (NOM-245). */
 const oursOld = (root: string) => ({ command: `'${root}/scripts/run.sh' '${root}/dist/cursor-status.mjs'`, timeout: 10 });
-/** Today's entry: the engine binary first (a fork-free platform pick), then 2.5.4's command byte for byte. */
+/** Today's entry: the engine binary first (a fork-free platform pick) once run.sh has seen it answer
+ *  --version (NOM-250), then 2.5.4's command byte for byte. */
 const ours = (root: string) => ({
-  command: `if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; [ -x '${root}/bin/'"$NOMOB" ] && exec '${root}/bin/'"$NOMOB" cursor-status; '${root}/scripts/run.sh' '${root}/dist/cursor-status.mjs'`,
+  command: `if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; [ -x '${root}/bin/'"$NOMOB" ] && [ "$HOME/.config/cc-status/engine-ok"'${root}/bin/'"$NOMOB" -nt '${root}/bin/'"$NOMOB" ] && exec '${root}/bin/'"$NOMOB" cursor-status; '${root}/scripts/run.sh' '${root}/dist/cursor-status.mjs'`,
   timeout: 10,
 });
 const pretty = (doc: unknown) => `${JSON.stringify(doc, null, 2)}\n`;

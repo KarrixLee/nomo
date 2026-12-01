@@ -32,6 +32,8 @@ import { Sandbox } from "../../spec/harness/sandbox";
 const argv = process.argv.slice(2);
 const flag = (name: string) => { const i = argv.indexOf(name); return i === -1 ? undefined : argv[i + 1]; };
 const REPO = join(import.meta.dir, "..", "..");
+/** The shim revision this checkout installs (run.sh's NOMO_SHIM_REV; 7 since NOM-250). */
+const SHIM_REV = /^NOMO_SHIM_REV=(\d+)$/m.exec(readFileSync(join(REPO, "plugin", "scripts", "run.sh"), "utf8"))![1]!;
 const OLD_TAG = "v2.5.4";
 const OLD = "2.5.4";
 const OUT = flag("--out") ?? mkdtempSync(join(tmpdir(), "nomo-upgrade-"));
@@ -446,7 +448,7 @@ async function mainFlow(t: Trees) {
     check("7", "after the update every agent delivers through the new engine (old Cursor line, new lines, stale Codex daemon line, notify)",
       Object.values(delivered).every((v) => v !== "NOT DELIVERED") && notifyDone !== "NOT DELIVERED" && [curOld, curNew, staleCx, notify].every((r) => r.exitCode === 0), { ...delivered, notify: notifyDone });
     const stamp1 = sb.file("hook-shim.stamp").text.trim();
-    check("7", "the engine upgraded the installed shim to rev 6", stamp1.startsWith("6 ") && fileSha(sb.path("hook-shim.sh")) === fileSha(join(t.neu, "plugin/scripts/hook-shim.sh")), { stamp: stamp1, shim: fileSha(sb.path("hook-shim.sh")) });
+    check("7", `the engine upgraded the installed shim to rev ${SHIM_REV}`, stamp1.startsWith(`${SHIM_REV} `) && fileSha(sb.path("hook-shim.sh")) === fileSha(join(t.neu, "plugin/scripts/hook-shim.sh")), { stamp: stamp1, shim: fileSha(sb.path("hook-shim.sh")) });
     check("1", "config.json byte-identical after the update", sha(sb.file("config.json").text) === H0, { before: H0.slice(0, 16), after: sha(sb.file("config.json").text).slice(0, 16) });
 
     // ── Item 8: DOWNGRADE to 2.5.4 over the new build, by the rollback recipe (owner decision, plan 5.5):
@@ -484,7 +486,7 @@ async function mainFlow(t: Trees) {
     const perHook1 = Object.fromEntries(["cur-down", "dv-down"].map((s) => [s, m.hookEvents(s, downAt).length]));
     check("8", "after the rollback every agent delivers through 2.5.4, once per hook (Codex through the rev-6 shim)", Object.values(down).every((v) => v !== "NOT DELIVERED") && staleNew.exitCode === 0 && Object.values(perHook1).every((n) => n === 1), down, { eventsPerSingleHook: perHook1 });
     const stamp2 = sb.file("hook-shim.stamp").text.trim();
-    check("8", "2.5.4 leaves the rev-6 shim in place (the rev only moves forward)", stamp2.startsWith("6 ") && fileSha(sb.path("hook-shim.sh")) === fileSha(join(t.neu, "plugin/scripts/hook-shim.sh")), { stamp: stamp2 });
+    check("8", `2.5.4 leaves the rev-${SHIM_REV} shim in place (the rev only moves forward)`, stamp2.startsWith(`${SHIM_REV} `) && fileSha(sb.path("hook-shim.sh")) === fileSha(join(t.neu, "plugin/scripts/hook-shim.sh")), { stamp: stamp2 });
     const stillRust = m.pidfile();
     check("8", "2.5.4 hooks leave the newer helper running", stillRust.pid === rustHelper.pid && alive(rustHelper.pid), { before: `${rustHelper.pid} ${rustHelper.version}`, now: `${stillRust.pid} ${stillRust.version}` });
     const downAppr = await m.approve(m.line(OLD, "claude", "PermissionRequest"), { CLAUDE_PLUGIN_ROOT: m.claudeRoot(OLD) }, ccPerm(m, "cl-down"), { decision: "allow" });
@@ -566,7 +568,7 @@ async function shimFlow(t: Trees) {
     const r = await m.codex(OLD, m.codexRoot(OLD), "UserPromptSubmit", cxPrompt(m, "t2"));
     const f = await m.waitEvent("t2", (x) => x.status === 200, "t2 delivered through the rev-4 shim").catch(() => null);
     check("7", "a stale Codex daemon line reaches the new engine through the installed rev-4 shim", r.exitCode === 0 && f?.v === V && f?.blob?.agent === "codex", f ?? "NOT DELIVERED");
-    check("7", "that first engine start refreshed the shim to rev 6", sb.file("hook-shim.stamp").text.trim() === `6 ${m.codexRoot(V)}` && fileSha(sb.path("hook-shim.sh")) === fileSha(join(t.neu, "plugin/scripts/hook-shim.sh")), sb.file("hook-shim.stamp").text.trim());
+    check("7", `that first engine start refreshed the shim to rev ${SHIM_REV}`, sb.file("hook-shim.stamp").text.trim() === `${SHIM_REV} ${m.codexRoot(V)}` && fileSha(sb.path("hook-shim.sh")) === fileSha(join(t.neu, "plugin/scripts/hook-shim.sh")), sb.file("hook-shim.stamp").text.trim());
     const n = await sb.exec([sb.path("hook-shim.sh"), "codex-notify", JSON.stringify({ type: "agent-turn-complete", "thread-id": "t2", "turn-id": "u1", cwd: "/tmp/proj", "input-messages": ["Fix the bug"] })]);
     const nd = await m.waitEvent("t2", (x) => x.op === "done" && x.status === 200, "notify's done").catch(() => null);
     check("7", "Codex notify (config.toml names the shim) delivers the done through the rev-6 shim", n.exitCode === 0 && nd?.v === V, nd ?? "NOT DELIVERED");
@@ -574,7 +576,7 @@ async function shimFlow(t: Trees) {
     sb.write("hook-shim.sh", readFileSync(join(t.old, "plugin/scripts/hook-shim.sh")), { mode: 0o700 });
     sb.write("hook-shim.stamp", `5 ${m.codexRoot(V)}\n`);
     await m.codex(V, m.codexRoot(V), "UserPromptSubmit", cxPrompt(m, "t3"));
-    check("7", "a stray rev-5 shim is upgraded to rev 6", sb.file("hook-shim.stamp").text.trim() === `6 ${m.codexRoot(V)}` && fileSha(sb.path("hook-shim.sh")) === fileSha(join(t.neu, "plugin/scripts/hook-shim.sh")), sb.file("hook-shim.stamp").text.trim());
+    check("7", `a stray rev-5 shim is upgraded to rev ${SHIM_REV}`, sb.file("hook-shim.stamp").text.trim() === `${SHIM_REV} ${m.codexRoot(V)}` && fileSha(sb.path("hook-shim.sh")) === fileSha(join(t.neu, "plugin/scripts/hook-shim.sh")), sb.file("hook-shim.stamp").text.trim());
   } catch (e) {
     check("7", "the shim scenario ran to the end", false, String((e as Error).stack ?? e));
   } finally {

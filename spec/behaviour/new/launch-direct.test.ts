@@ -26,7 +26,10 @@ const mtime = (sb: Sandbox, p: string) => statSync(sb.file(p).path).mtimeMs;
 
 spec("BS-NEW-100", "a hook started straight from its line installs the version-stable shim and stamp itself (run.sh's rev, its modes); a second start writes nothing", { installShim: false, env: upkeep, entries: ["cc-status"] }, async (sb) => {
   const root = sb.pluginCopy();
-  rmSync(join(root, "scripts", "run.sh")); // only the engine can have done it
+  // Only the engine can have done it. Its binary is one run.sh has already asked (NOM-250), as after any
+  // root's first hook; without that the line would need run.sh to ask first.
+  sb.proveEngine(root);
+  rmSync(join(root, "scripts", "run.sh"));
   const first = await sb.exec(["/bin/sh", "-c", claudeLine], { env: { CLAUDE_PLUGIN_ROOT: root }, stdin: prompt("s1") });
   expect([first.exitCode, first.stdout]).toEqual([0, ""]);
   const shim = sb.file("hook-shim.sh");

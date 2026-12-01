@@ -281,6 +281,7 @@ These jobs do not exist in TypeScript. They come from the design in the plan and
 | NEW-23 | Codex activity: a thread already counted as `cx:th:<id>` is not counted again from its `.jsonl.zst` rollout (deliberate difference D4). | 5.6 | BS-AD-41, BS-AD-400 | ☑ |
 | NEW-24 | Mixed versions, approval hold: a TypeScript helper's LAN listener (2.5.3) hands the phone's answer to the current (Rust) hold over the sealed loopback `answer-poll`; the hold prints the decision line with the worker still pending. | 5.5, M4 | BS-NEW-25 | ☑ |
 | NEW-25 | Mixed versions, approval hold, the other direction: the current (Rust) helper's LAN listener hands the phone's answer to a released 2.5.3 hold over the sealed loopback `answer-poll`; the 2.5.3 hold prints the decision line with the worker still pending. | 5.5, M7 | BS-TR-500 | ☑ |
+| NEW-250 | A corrupt, wrong-architecture or text-file engine binary (executable) never blocks or disturbs a hook (NOM-250): every hook line (Claude, Codex, the Devin plugin, the Cursor and Devin installer lines), the shim, `run.sh` and a forwarding file exit 0 with no output; a command (`status-cmd`) prints `! The Nomo engine cannot run: <file>` and `→ Reinstall the plugin.` and exits 1. Lines exec the binary only while its `engine-ok` stamp in the state folder is newer than it; `run.sh` writes the stamp after a `--version` answer. A good binary delivers again; a newer broken one is asked again. | 4.1 | BS-NEW-250 | ☐ |
 
 ### NEW behaviour cases
 

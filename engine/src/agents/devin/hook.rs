@@ -250,9 +250,10 @@ pub fn installer_command_root(value: &str) -> Option<&str> {
     old_installer_command_root(value).or_else(|| direct_installer_command_root(value))
 }
 
-/// 2.5.5's shape: `<pick>[ -x '<root>bin/'"$NOMOB" ] && ` then `exec '<root>bin/'"$NOMOB" devin-status; ` or
-/// `{ '<root>bin/'"$NOMOB" devin-approve; exit 0; }; `, then the old command for the SAME root and entry
-/// (status without, approve with its `; exit 0`).
+/// 2.5.5's shape: `<pick>[ -x '<root>bin/'"$NOMOB" ] && `, the stamp test `[ "$HOME/.config/cc-status/engine-ok"'<root>bin/'"$NOMOB" -nt
+/// '<root>bin/'"$NOMOB" ] && ` (NOM-250; optional, as 2.5.5 builds before it wrote none), then
+/// `exec '<root>bin/'"$NOMOB" devin-status; ` or `{ '<root>bin/'"$NOMOB" devin-approve; exit 0; }; `, then the
+/// old command for the SAME root and entry (status without, approve with its `; exit 0`).
 fn direct_installer_command_root(value: &str) -> Option<&str> {
     let test = value.strip_prefix(DIRECT_PICK)?.strip_prefix("[ -x ")?;
     // The root holds no quote (the installer refuses such a path), so it ends at the first `bin/'`.
@@ -263,6 +264,9 @@ fn direct_installer_command_root(value: &str) -> Option<&str> {
     }
     let bin = format!("'{root}bin/'\"$NOMOB\"");
     let rest = test.strip_prefix(bin.as_str())?.strip_prefix(" ] && ")?;
+    let stamp =
+        format!("[ \"$HOME/.config/cc-status/engine-ok\"'{root}bin/'\"$NOMOB\" -nt {bin} ] && ");
+    let rest = rest.strip_prefix(stamp.as_str()).unwrap_or(rest);
     let (kind, rest) = if let Some(r) = rest.strip_prefix(&format!("exec {bin} devin-status; ")) {
         ("status", r)
     } else {
@@ -611,6 +615,19 @@ mod tests {
         );
         assert_eq!(installer_command_root(&status), Some("/r/p/"));
         assert_eq!(installer_command_root(&approve), Some("/r/p/"));
+        // With the stamp test the installer writes since NOM-250, for the same root only.
+        let stamp = format!(
+            "[ -x {bin} ] && [ \"$HOME/.config/cc-status/engine-ok\"'/r/p/bin/'\"$NOMOB\" -nt {bin} ] && "
+        );
+        let stamped = [
+            status.replacen(&format!("[ -x {bin} ] && "), &stamp, 1),
+            approve.replacen(&format!("[ -x {bin} ] && "), &stamp, 1),
+        ];
+        for line in &stamped {
+            assert_eq!(installer_command_root(line), Some("/r/p/"), "{line}");
+            let other = line.replacen("engine-ok\"'/r/p/", "engine-ok\"'/x/", 1);
+            assert_eq!(installer_command_root(&other), None, "{other}");
+        }
         assert_eq!(
             installer_command_root("'/r/p/scripts/run.sh' '/r/p/dist/devin-status.mjs'"),
             Some("/r/p/")

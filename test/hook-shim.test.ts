@@ -15,7 +15,7 @@
 // stand-in binary that runs its entry's stub bundle; a 2.5.4-layout root (`old: true`) has no bin/ and the
 // released TypeScript line's run.sh (spec/fixtures/2.5.3), which runs the bundle on bun or node.
 
-import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
@@ -41,12 +41,16 @@ const ENTRIES = [
 const PICK = "if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; ";
 const ENGINE = process.platform === "darwin" ? "nomo-darwin" : `nomo-linux-${process.arch === "arm64" ? "aarch64" : "x86_64"}`;
 
+/** What run.sh asks a binary (NOM-250): --version before anything execs it, --dev-build before its upkeep
+ *  installs the shim. Every stand-in engine answers as a release build. */
+const ANSWERS_VERSION = `[ "$1" = --version ] && { echo 2.5.5; exit 0; }\n[ "$1" = --dev-build ] && exit 1\n`;
+
 /** Give an installed copy an engine binary for this machine (2.5.5's layout): a stand-in that logs
  *  "bin <entry> @ <root> <argv json>" the way the stub bundles do. */
 async function addEngine(root: string): Promise<void> {
   await mkdir(join(root, "bin"), { recursive: true });
   await writeFile(join(root, "bin", ENGINE),
-    `#!/bin/sh\ne=$1; shift\nprintf 'bin %s @ %s\\n' "$e" '${root}'\nprintf 'bin %s @ %s %s\\n' "$e" '${root}' "$*" >>"$HOME/ran.log"\n`);
+    `#!/bin/sh\n${ANSWERS_VERSION}e=$1; shift\nprintf 'bin %s @ %s\\n' "$e" '${root}'\nprintf 'bin %s @ %s %s\\n' "$e" '${root}' "$*" >>"$HOME/ran.log"\n`);
   await chmod(join(root, "bin", ENGINE), 0o755);
 }
 
@@ -69,7 +73,7 @@ async function newHome(): Promise<string> {
  *  the binary records the same stub-bundle line. */
 async function engineRunningStubs(dir: string, root = "${0%/bin/*}"): Promise<void> {
   await mkdir(dir, { recursive: true });
-  await writeFile(join(dir, ENGINE), `#!/bin/sh\ne=$1; shift\nexec bun "${root}/dist/$e.mjs" "$@"\n`);
+  await writeFile(join(dir, ENGINE), `#!/bin/sh\n${ANSWERS_VERSION}e=$1; shift\nexec bun "${root}/dist/$e.mjs" "$@"\n`);
   await chmod(join(dir, ENGINE), 0o755);
 }
 
@@ -203,7 +207,8 @@ describe("hook manifests carry the shim fallback", () => {
     test(`${label}: every command tries the engine binary first, for the same entry, then run.sh, then the shim (NOM-245)`, async () => {
       for (const { event, command } of await hookCommands(path)) {
         const bundle = /dist\/([a-z-]+)\.mjs/.exec(command)?.[1];
-        const direct = `[ -n "$NOMOR" ] && [ -x "$NOMOR/bin/$NOMOB" ] && exec "$NOMOR/bin/$NOMOB" ${bundle};`;
+        // Directly only once run.sh has seen the binary answer --version (NOM-250).
+        const direct = `[ -n "$NOMOR" ] && [ -x "$NOMOR/bin/$NOMOB" ] && [ "$HOME/.config/cc-status/engine-ok$NOMOR/bin/$NOMOB" -nt "$NOMOR/bin/$NOMOB" ] && exec "$NOMOR/bin/$NOMOB" ${bundle};`;
         expect(`${event}: ${command}`).toContain(PICK);
         expect(`${event}: ${command}`).toContain(direct);
         const at = (s: string) => command.indexOf(s);
@@ -657,10 +662,15 @@ describe("slash commands, Codex skills and OpenCode commands carry the shim fall
 });
 
 describe("both layouts: the engine binary (2.5.5) and run.sh + dist (2.5.4), rev-6 shim (NOM-245)", () => {
-  test("a live root with an engine binary: the manifest command execs it, stdin and all; run.sh never runs", async () => {
+  test("a live root with an engine binary: the manifest command execs it, stdin and all; once run.sh has asked it, run.sh never runs", async () => {
     const home = await newHome();
     const root = await installRoot(cachedRoot(home, ".codex", "nomo", "nomo", "2.5.5"));
     await addEngine(root);
+    // The first launch goes through run.sh, which asks --version and leaves its stamp in the state folder (NOM-250).
+    const [{ command: first }] = await hookCommands(CODEX_HOOKS);
+    expect((await runHookCommand(home, first!, { PLUGIN_ROOT: root })).code).toBe(0);
+    await utimes(join(home, ".config", "cc-status", `engine-ok${root}`, "bin", ENGINE), new Date(Date.now() + 5000), new Date(Date.now() + 5000));
+    await rm(join(root, "scripts", "run.sh"));
     for (const { command } of await hookCommands(CODEX_HOOKS)) {
       const r = await runHookCommand(home, command, { PLUGIN_ROOT: root });
       expect([r.code, r.stdout.startsWith(`bin `), r.stdout.includes(`@ ${root}`), r.stderr]).toEqual([0, true, true, ""]);
