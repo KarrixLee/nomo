@@ -35,7 +35,9 @@ import { spawnSync } from "node:child_process";
 import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { emitKeypressEvents } from "node:readline";
 import { createInterface } from "node:readline/promises";
-import { homedir, machine, type as osType } from "node:os";
+// No named `machine`: os.machine() arrived in Node 18.9, and a missing named export fails at link time on
+// 18.0–18.8, before any line runs (NOM-263). package.json says node >=18, so it is looked up at call time.
+import os, { homedir, type as osType } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -1295,7 +1297,7 @@ function engineProblem(root) {
   const name = process.platform === "darwin" ? "nomo-darwin" : process.platform === "linux" ? `nomo-linux-${arch}` : "";
   const file = join(root, "bin", name);
   if (!name || !existsSync(file)) {
-    return `Nomo has no engine for this system (${osType()} ${machine()}), so its hooks stay silent on this computer.`;
+    return `Nomo has no engine for this system (${osType()} ${os.machine?.() ?? process.arch}), so its hooks stay silent on this computer.`;
   }
   try {
     accessSync(file, constants.X_OK);
