@@ -155,6 +155,7 @@ jobs:
         run: bun build.ts && git diff --exit-code plugin/dist
       - run: bun spec/gen-vectors.ts --check
       - run: bunx tsc -p tsconfig.json --noEmit
+      - run: bunx tsc -p tsconfig.bin.json --noEmit # the installer (bin/nomo-ai.mjs), type-checked through JSDoc
       - run: tools/dev-bin.sh --debug
       - run: bun test test/ src/
 
