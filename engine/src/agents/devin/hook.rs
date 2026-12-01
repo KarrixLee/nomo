@@ -653,4 +653,55 @@ mod tests {
             |k: &str| (k == "NOMO_DEVIN_CONFIG").then(|| "/no/such/config.json".to_owned());
         assert!(!plugin_stands_down(&[PLUGIN_FLAG], &missing));
     }
+
+    #[test]
+    fn ledger_agent_devin_vectors() {
+        for r in rows("ledger-agent-devin.json") {
+            let name = str_at(&r, "/name");
+            let i = &r["input"];
+            let (func, _) = name.split_once('/').unwrap();
+            let got = match func {
+                "devinEventKind" => {
+                    let text = i.to_string();
+                    let mut scratch = None;
+                    let input = DevinInput::parse(&text, &mut scratch).unwrap();
+                    json!(event_kind(&input).map(DevinEventKind::as_str))
+                }
+                "devinOwnerPid" => json!(owner_pid(&chain_of(i)).map(|p| p.0)),
+                "devinPluginInstalled" => json!(plugin_installed(i.as_str().unwrap())),
+                "planDevin" => {
+                    let text = i["input"].to_string();
+                    let mut scratch = None;
+                    let input = DevinInput::parse(&text, &mut scratch).unwrap();
+                    assert!(i["record"].is_null(), "{name}: only record-less rows");
+                    let kind = match str_at(i, "/kind") {
+                        "prompt" => DevinEventKind::Prompt,
+                        "tool" => DevinEventKind::Tool,
+                        "permission" => DevinEventKind::Permission,
+                        "stop" => DevinEventKind::Stop,
+                        other => panic!("unhandled kind {other}"),
+                    };
+                    let now = UnixMillis(i["now"].as_i64().unwrap());
+                    match plan(kind, &input, None, now) {
+                        None => Value::Null,
+                        Some(p) => plan_value(
+                            p.op,
+                            p.prio,
+                            p.status,
+                            p.turn_started_at,
+                            &[("promptId", p.prompt_id)],
+                        ),
+                    }
+                }
+                "devinInstallerActive" => {
+                    let live = i["liveCheckouts"].as_array().unwrap();
+                    json!(installer_active(str_at(i, "/text"), &|p| live
+                        .iter()
+                        .any(|e| e.as_str() == Some(p))))
+                }
+                other => panic!("unhandled function {other}"),
+            };
+            assert_eq!(got, r["expected"], "{name}");
+        }
+    }
 }
