@@ -1047,4 +1047,48 @@ mod tests {
         );
         assert_eq!(receipt("mid-eeeeeeee"), Some(Receipt::Refused));
     }
+
+    /// Non-string inputs reach no validator: the parsers read them as absent (`as_str`), as the TS
+    /// validators refuse them.
+    #[test]
+    fn ledger_agent_antigravity_inbox_vectors() {
+        use crate::crypto::vectors::{rows, str_at};
+        use crate::session::marker::reply_text;
+        for r in rows("ledger-agent-antigravity-inbox.json") {
+            let name = str_at(&r, "/name");
+            let i = &r["input"];
+            let (func, _) = name.split_once('/').unwrap();
+            let got = match func {
+                "replyText" => json!(i.as_str().and_then(reply_text)),
+                "replyMessageId" => json!(
+                    i.as_str()
+                        .and_then(MessageId::parse)
+                        .as_ref()
+                        .map(MessageId::as_str)
+                ),
+                "antigravitySurface" => json!(Surface::of(i.as_str()).map(Surface::as_str)),
+                "replyRoute" => {
+                    let alive: Vec<u64> = i["alivePids"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|v| v.as_u64().unwrap())
+                        .collect();
+                    let live = |p: Pid| alive.contains(&u64::from(p.0));
+                    let route = reply_route(
+                        &record(&i["record"]),
+                        i["resumeAlive"].as_bool().unwrap(),
+                        &live,
+                    );
+                    json!(match route {
+                        Route::Queue => "queue",
+                        Route::Resume => "resume",
+                        Route::Reject => "reject",
+                    })
+                }
+                other => panic!("unhandled function {other}"),
+            };
+            assert_eq!(got, r["expected"], "{name}");
+        }
+    }
 }

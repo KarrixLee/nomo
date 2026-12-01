@@ -427,4 +427,66 @@ mod tests {
         assert_eq!(node::normalize("./"), "./");
         assert_eq!(node::normalize("a/"), "a/");
     }
+
+    /// `spec/vectors/ledger-misc-opencode-update.json`: `REMOTE_IS_OURS.test(url)` per origin URL.
+    #[test]
+    fn ledger_misc_opencode_update_vectors() {
+        use crate::crypto::vectors::{rows, str_at};
+        for r in rows("ledger-misc-opencode-update.json") {
+            assert_eq!(
+                Some(remote_is_ours(str_at(&r, "/input"))),
+                r["expected"].as_bool(),
+                "{}",
+                str_at(&r, "/name")
+            );
+        }
+    }
+
+    /// HK-130: `opencodeStubPaths` — `${XDG_CONFIG_HOME:-~/.config}/opencode/plugins/nomo.js` FIRST,
+    /// then the legacy `plugin/nomo.js`; `opencodeStubTarget` is `/^export \{ default \} from "(.+)";$/m`.
+    #[test]
+    fn opencode_stub_paths_and_target() {
+        assert_eq!(
+            opencode_stub_paths(&env_of(&[("HOME", "/h")])),
+            [
+                "/h/.config/opencode/plugins/nomo.js",
+                "/h/.config/opencode/plugin/nomo.js"
+            ]
+        );
+        assert_eq!(
+            opencode_stub_paths(&env_of(&[("HOME", "/h"), ("XDG_CONFIG_HOME", "/x")])),
+            ["/x/opencode/plugins/nomo.js", "/x/opencode/plugin/nomo.js"]
+        );
+        // `${XDG_CONFIG_HOME:-…}`: empty counts as unset.
+        assert_eq!(
+            opencode_stub_paths(&env_of(&[("HOME", "/h"), ("XDG_CONFIG_HOME", "")]))[0],
+            "/h/.config/opencode/plugins/nomo.js"
+        );
+
+        let line = "export { default } from \"/p/dist/opencode.js\";";
+        assert_eq!(opencode_stub_target(line), Some("/p/dist/opencode.js"));
+        // Multiline: the matching line may sit anywhere; the first match wins.
+        assert_eq!(
+            opencode_stub_target(&format!(
+                "// a\n{line}\nexport {{ default }} from \"/q.js\";\n"
+            )),
+            Some("/p/dist/opencode.js")
+        );
+        // `.+` is greedy over `"`.
+        assert_eq!(
+            opencode_stub_target("export { default } from \"a\"b\";"),
+            Some("a\"b")
+        );
+        // Anchored at both ends of the line.
+        for miss in [
+            " export { default } from \"/p.js\";",
+            "export { default } from \"/p.js\"; ",
+            "export { default } from \"/p.js\"",
+            "export {default} from \"/p.js\";",
+            "export { default } from \"\";",
+            "",
+        ] {
+            assert_eq!(opencode_stub_target(miss), None, "{miss:?}");
+        }
+    }
 }

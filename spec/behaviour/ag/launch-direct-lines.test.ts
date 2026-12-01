@@ -5,7 +5,7 @@
 import { expect } from "bun:test";
 import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { ENGINE, PLUGIN, PLUGIN_VERSION, type Sandbox, spec } from "../../harness";
+import { ENGINE, PLUGIN, PLUGIN_VERSION, REPO, type Sandbox, spec } from "../../harness";
 import { shell, SHIM_REV } from "./launch-kit";
 
 type Manifest = { hooks: Record<string, { hooks: { command: string }[] }[]> };
@@ -120,4 +120,43 @@ spec("BS-AG-805", "run.sh takes an entry name or the old dist path, under both e
   expect(byNameArg.stdout).not.toBe("");
   expect([byPathArg.exitCode, byPathArg.stdout]).toEqual([byNameArg.exitCode, byNameArg.stdout]);
   expect(sb.relay.events()).toHaveLength(2);
+});
+
+spec("BS-AG-806", "the rollback recipe's step 1: `nomo-ai uninstall --cursor --devin` removes both line shapes (2.5.4's run.sh line and today's direct line) and nothing of the user's", async (sb) => {
+  const root = copyAt(sb, "~/.nomo/plugin");
+  const real = realpathSync(root);
+  // The state a downgrade without the recipe leaves: today's line, then 2.5.4's line added beside it,
+  // around the user's own hooks.
+  mkdirSync(sb.path("~/.cursor"), { recursive: true });
+  mkdirSync(sb.path("~/.config/devin"), { recursive: true });
+  const cursorSeed = { version: 1, hooks: { beforeSubmitPrompt: [{ command: "./mine.sh" }], stop: [{ command: "herdr hook cursor stop" }] }, other: { keep: true } };
+  const devinSeed = { theme_mode: "dark", hooks: { PreToolUse: [{ matcher: "^exec$", hooks: [{ type: "command", command: "./guard.sh" }] }], Stop: [{ hooks: [{ type: "command", command: "./x.sh" }] }] } };
+  sb.write("~/.cursor/hooks.json", `${JSON.stringify(cursorSeed, null, 2)}\n`);
+  sb.write("~/.config/devin/config.json", `${JSON.stringify(devinSeed, null, 2)}\n`);
+  expect((await sb.exec(["node", join(root, "scripts", "cursor-install.mjs")])).exitCode).toBe(0);
+  expect((await sb.exec(["node", join(root, "scripts", "devin-install.mjs")])).exitCode).toBe(0);
+  const cursor = JSON.parse(readFileSync(sb.path("~/.cursor/hooks.json"), "utf8"));
+  for (const ev of Object.keys(cursor.hooks)) {
+    if (cursor.hooks[ev].some((h: { command: string }) => h.command.includes("cursor-status"))) cursor.hooks[ev].push({ command: `'${real}/scripts/run.sh' '${real}/dist/cursor-status.mjs'`, timeout: 10 });
+  }
+  sb.write("~/.cursor/hooks.json", `${JSON.stringify(cursor, null, 2)}\n`);
+  const devin = JSON.parse(readFileSync(sb.path("~/.config/devin/config.json"), "utf8"));
+  for (const entries of Object.values(devin.hooks) as { matcher?: string; hooks: { command: string }[] }[][]) {
+    const ours = entries.find((e) => e.hooks.every((h) => /devin-(status|approve)/.test(h.command)));
+    if (!ours) continue;
+    const bundle = ours.hooks[0]!.command.includes("devin-approve") ? "devin-approve" : "devin-status";
+    entries.push({ ...(ours.matcher ? { matcher: ours.matcher } : {}), hooks: [{ type: "command", command: `'${real}/scripts/run.sh' '${real}/dist/${bundle}.mjs'${bundle === "devin-approve" ? "; exit 0" : ""}`, timeout: bundle === "devin-approve" ? 86400 : 10 } as never] });
+  }
+  sb.write("~/.config/devin/config.json", `${JSON.stringify(devin, null, 2)}\n`);
+  // Both shapes are there before the uninstall: a direct line and a 2.5.4 run.sh line in each file.
+  const commands = (v: unknown): string[] => (typeof v !== "object" || v === null ? [] : Object.entries(v).flatMap(([k, x]) => (k === "command" && typeof x === "string" ? [x] : commands(x))));
+  for (const f of ["~/.cursor/hooks.json", "~/.config/devin/config.json"]) {
+    const cs = commands(JSON.parse(readFileSync(sb.path(f), "utf8")));
+    expect([f, cs.some((c) => c.startsWith("if [ -d ")), cs.some((c) => c.startsWith(`'${real}/scripts/run.sh' `))]).toEqual([f, true, true]);
+  }
+
+  const r = await sb.exec(["node", join(REPO, "bin", "nomo-ai.mjs"), "uninstall", "--cursor", "--devin"]);
+  expect(r.exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(sb.path("~/.cursor/hooks.json"), "utf8"))).toEqual(cursorSeed);
+  expect(JSON.parse(readFileSync(sb.path("~/.config/devin/config.json"), "utf8"))).toEqual(devinSeed);
 });

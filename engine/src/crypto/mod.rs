@@ -142,6 +142,46 @@ pub(crate) mod vectors {
         super::from_hex(str_at(v, pointer))
             .unwrap_or_else(|| panic!("vector field {pointer} is not hex"))
     }
+
+    /// The hold families' text specs (`spec/vectors-ledger/hold-card.ts` `expand`), anywhere in an input:
+    /// `{"$rep":s,"n":k}` = s repeated k times; `{"$lines":p,"from":a,"to":b,"suffix"?:x}` = p+i+x+"\n"
+    /// for i in a..b; `{"$cat":[…]}` = the parts joined.
+    pub fn expand(v: &serde_json::Value) -> serde_json::Value {
+        use serde_json::Value;
+        match v {
+            Value::Array(items) => Value::Array(items.iter().map(expand).collect()),
+            Value::Object(o) => {
+                if let Some(s) = o.get("$rep") {
+                    let n = usize::try_from(o["n"].as_u64().unwrap()).unwrap();
+                    return Value::String(s.as_str().unwrap().repeat(n));
+                }
+                if let Some(p) = o.get("$lines") {
+                    let p = p.as_str().unwrap();
+                    let suffix = o.get("suffix").and_then(Value::as_str).unwrap_or("");
+                    let text = (o["from"].as_u64().unwrap()..o["to"].as_u64().unwrap()).fold(
+                        String::new(),
+                        |mut s, i| {
+                            use std::fmt::Write as _;
+                            let _ = writeln!(s, "{p}{i}{suffix}");
+                            s
+                        },
+                    );
+                    return Value::String(text);
+                }
+                if let Some(parts) = o.get("$cat") {
+                    let text: String = parts
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|p| expand(p).as_str().unwrap().to_owned())
+                        .collect();
+                    return Value::String(text);
+                }
+                Value::Object(o.iter().map(|(k, x)| (k.clone(), expand(x))).collect())
+            }
+            _ => v.clone(),
+        }
+    }
 }
 
 #[cfg(test)]

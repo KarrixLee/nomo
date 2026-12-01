@@ -168,6 +168,12 @@ kqueue = { version = "=1.2.1", default-features = false }
 # log is already in the tree. Never built for macOS, so it cannot bring CoreFoundation back there.
 notify = { version = "=8.2.2", default-features = false }
 
+[dev-dependencies]
+# Tests only: paused time (`start_paused`) pins the Codex bridge's 2 s and 15 s deadlines exactly without
+# waiting them out. A feature of the tokio already in the tree; no new crate, and the shipped build never
+# sees it (dev-dependency features stay out of `cargo build`).
+tokio = { version = "1", default-features = false, features = ["test-util"] }
+
 [lints.rust]
 # No unsafe in our code, with ONE audited exception: the `sysctl(KERN_PROCARGS2)` call in
 # base/procs/macos_argv.rs (owner decision, NOM-227; RUST-STYLE section 4). `deny`, not `forbid`, only so

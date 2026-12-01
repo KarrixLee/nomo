@@ -745,4 +745,366 @@ mod tests {
             format!("{}…", "c".repeat(79))
         );
     }
+
+    /// `spec/vectors/ledger-hold-card.json`: `buildPermissionSummary` + `buildPermissionDetail` per tool,
+    /// and the grant rows (`claudeGrantText`, `grantEntry`, `joinGrant`).
+    #[test]
+    fn ledger_hold_card_vectors() {
+        use crate::crypto::vectors::{expand, rows, str_at};
+        use crate::hold::grant::{claude_grant_text, grant_entry, join_grant};
+        for r in rows("ledger-hold-card.json") {
+            let name = str_at(&r, "/name");
+            let i = expand(&r["input"]);
+            let tool = i["toolName"].as_str();
+            if let Some(f) = i["fn"].as_str() {
+                let got = match f {
+                    "claudeGrantText" => claude_grant_text(
+                        tool.unwrap(),
+                        Some(&i["suggestions"]).filter(|s| !s.is_null()),
+                        str_at(&i, "/home"),
+                    ),
+                    "grantEntry" => grant_entry(str_at(&i, "/kind"), i["literal"].as_str()),
+                    _ => join_grant(
+                        &i["entries"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|e| e.as_str().unwrap().to_owned())
+                            .collect::<Vec<_>>(),
+                    ),
+                };
+                assert_eq!(got, str_at(&r, "/expected/grant"), "{name}");
+                continue;
+            }
+            let tool = tool.unwrap();
+            let ti = parse_object(&i["toolInput"].to_string()).unwrap();
+            let diff = super::super::diff::build_permission_diff(tool, &ti);
+            assert_eq!(
+                build_permission_summary(tool, &ti),
+                str_at(&r, "/expected/summary"),
+                "{name}: summary"
+            );
+            assert_eq!(
+                build_permission_detail(tool, &ti, diff.as_deref()),
+                str_at(&r, "/expected/detail"),
+                "{name}: detail"
+            );
+        }
+    }
+
+    /// The ledger-hold-fit card frame: `assemble` with the hold's fixed request id and, for Claude on a
+    /// non-question tool, `claudeGrantText(tool, no suggestions, "/Users/me")`.
+    fn hold_fit_frame(base: &JsonObject, tool: &str, ti: &JsonObject, agent: &str) -> String {
+        let grant = (tool != "AskUserQuestion" && agent == "claude")
+            .then(|| crate::hold::grant::claude_grant_text(tool, None, "/Users/me"));
+        assemble(&CardInput {
+            base,
+            tool_name: tool,
+            tool_input: ti,
+            request_id: "req-fixed",
+            grant: grant.as_deref(),
+            card_extra: None,
+            detail: None,
+            marker_dbg: "",
+        })
+        .unwrap()
+        .card
+    }
+
+    fn sealed_len(text: &str) -> u64 {
+        u64::try_from(sealed_blob_chars(text.len())).unwrap()
+    }
+
+    /// A ledger-hold-fit `fit` row (`fitPermissionDetail` + the sealed `permissionFrame`). `false` = no
+    /// Rust counterpart: Rust's card always seals the hold's head keys (`CardBase::head`), and TypeScript's
+    /// generic `base` is only ever `permissionBase` in production, so a base without them cannot be built.
+    fn hold_fit_detail_row(r: &Value, i: &Value) -> bool {
+        use crate::crypto::vectors::str_at;
+        let name = str_at(r, "/name");
+        let base = i["base"].as_object().unwrap();
+        let head = [
+            "status",
+            "permissionSummary",
+            "permissionRequestId",
+            "permissionToolName",
+        ];
+        if !head.iter().all(|k| base.contains_key(*k)) {
+            return false;
+        }
+        assert_eq!(base["status"], "decisionPending", "{name}");
+        assert!(
+            i.get("diffTail").is_none(),
+            "{name}: no row passes a diff tail"
+        );
+        let card = CardBase {
+            base,
+            summary: Cow::Borrowed(str_at(i, "/base/permissionSummary")),
+            request_id: str_at(i, "/base/permissionRequestId"),
+            tool_name: str_at(i, "/base/permissionToolName"),
+            grant: None,
+            card_tail: None,
+        };
+        let questions = |key: &str| -> Option<Vec<PermissionQuestion<'_>>> {
+            i.get(key).map(|q| {
+                q.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(PermissionQuestion::from_vector)
+                    .collect()
+            })
+        };
+        let tail = DiffTail::default();
+        let max = usize::try_from(i["maxChars"].as_u64().unwrap()).unwrap();
+        let out = fit_permission_detail(
+            &card,
+            str_at(i, "/detail"),
+            max,
+            &questions("questions").unwrap_or_default(),
+            &tail,
+            questions("fullQuestions").as_deref(),
+        )
+        .unwrap();
+        let mut parts = vec![
+            ("detail", Part::Str(&out.detail)),
+            ("omitted", Part::Count(out.omitted)),
+        ];
+        if !out.questions.is_empty() {
+            parts.push(("questions", Part::Questions(&out.questions)));
+        }
+        if out.questions_truncated {
+            parts.push(("questionsTruncated", Part::True));
+        }
+        let empty = JsonObject::new();
+        let fitted = Spread {
+            base: &empty,
+            parts,
+        }
+        .to_json()
+        .unwrap();
+        assert_eq!(fitted, str_at(r, "/expected/fittedText"), "{name}");
+        let frame = CardFrame {
+            card: &card,
+            detail: &out.detail,
+            omitted: out.omitted,
+            questions: &out.questions,
+            tail: &tail,
+            questions_truncated: out.questions_truncated,
+        };
+        let chars = u64::try_from(frame.sealed_chars().unwrap()).unwrap();
+        assert_eq!(Some(chars), r["expected"]["sealedChars"].as_u64(), "{name}");
+        true
+    }
+
+    /// `{diffSummary?, diff?}` as spread parts.
+    fn diff_tail_parts<'a>(
+        summary: Option<&'a DiffSummary>,
+        preview: Option<&'a DiffPreview<'a>>,
+    ) -> Vec<(&'static str, Part<'a>)> {
+        let mut parts = Vec::new();
+        if let Some(s) = summary {
+            parts.push(("diffSummary", Part::Summary(s)));
+        }
+        if let Some(p) = preview {
+            parts.push(("diff", Part::Preview(p)));
+        }
+        parts
+    }
+
+    /// A ledger-hold-fit `fitDiff` row: `fitPermissionDiff(frame, parseV4APatch(patch), maxChars)`.
+    fn hold_fit_diff_row(r: &Value, i: &Value) {
+        use crate::crypto::vectors::str_at;
+        let name = str_at(r, "/name");
+        let frame = i["frame"].as_object().unwrap();
+        let files = i["patch"].as_str().map(parse_v4a_patch);
+        let max = i["maxChars"].as_u64().unwrap();
+        let tail = super::super::diff::fit_permission_diff(files.as_deref(), |s, p| {
+            let parts = diff_tail_parts(Some(s), p);
+            sealed_len(&Spread { base: frame, parts }.to_json().unwrap()) <= max
+        });
+        let parts = || diff_tail_parts(tail.summary.as_ref(), tail.preview.as_ref());
+        let empty = JsonObject::new();
+        let text = Spread {
+            base: &empty,
+            parts: parts(),
+        }
+        .to_json()
+        .unwrap();
+        assert_eq!(text, str_at(r, "/expected/tailText"), "{name}");
+        let whole = Spread {
+            base: frame,
+            parts: parts(),
+        }
+        .to_json()
+        .unwrap();
+        assert_eq!(
+            Some(sealed_len(&whole)),
+            r["expected"]["sealedChars"].as_u64(),
+            "{name}"
+        );
+    }
+
+    /// The sweep row: `[titleLength, sealedChars, detailCodePoints, omitted]` per base title length.
+    fn hold_fit_sweep_row(r: &Value, i: &Value) {
+        use crate::crypto::vectors::str_at;
+        let mut base = i["base"].as_object().unwrap().clone();
+        let ti = parse_object(&i["toolInput"].to_string()).unwrap();
+        let (tool, agent) = (str_at(i, "/toolName"), str_at(i, "/agent"));
+        let mut got = Vec::new();
+        for n in i["from"].as_u64().unwrap()..=i["to"].as_u64().unwrap() {
+            let title = str_at(i, "/titleChar").repeat(usize::try_from(n).unwrap());
+            base.insert("title".into(), Value::String(title));
+            let card = hold_fit_frame(&base, tool, &ti, agent);
+            let parsed: Value = serde_json::from_str(&card).unwrap();
+            let detail = parsed["permissionDetail"]
+                .as_str()
+                .map_or(0, code_point_len);
+            let omitted = parsed["permissionDetailOmitted"].as_u64().unwrap_or(0);
+            got.push(serde_json::json!([n, sealed_len(&card), detail, omitted]));
+        }
+        assert_eq!(
+            Value::Array(got),
+            r["expected"]["results"],
+            "{}",
+            str_at(r, "/name")
+        );
+    }
+
+    /// `spec/vectors/ledger-hold-fit.json`: `fitPermissionDetail` (+ the sealed `permissionFrame`),
+    /// `fitPermissionDiff`, and whole card frames replayed through [`assemble`] (runPermissionHook's seal
+    /// site), including the base-size sweep across the detail floor.
+    #[test]
+    fn ledger_hold_fit_vectors() {
+        use crate::crypto::vectors::{expand, rows, str_at};
+        let mut skipped = Vec::new();
+        for r in rows("ledger-hold-fit.json") {
+            let name = str_at(&r, "/name");
+            let i = expand(&r["input"]);
+            if name.starts_with("fit ") {
+                if !hold_fit_detail_row(&r, &i) {
+                    skipped.push(name.to_owned());
+                }
+            } else if name.starts_with("fitDiff ") {
+                hold_fit_diff_row(&r, &i);
+            } else if i.get("from").is_some() {
+                hold_fit_sweep_row(&r, &i);
+            } else {
+                assert!(
+                    i["suggestions"].is_null(),
+                    "{name}: no row passes suggestions"
+                );
+                let base = i["base"].as_object().unwrap();
+                let ti = parse_object(&i["toolInput"].to_string()).unwrap();
+                let card = hold_fit_frame(base, str_at(&i, "/toolName"), &ti, str_at(&i, "/agent"));
+                assert_eq!(card, str_at(&r, "/expected/frameText"), "{name}");
+                assert_eq!(
+                    Some(sealed_len(&card)),
+                    r["expected"]["sealedChars"].as_u64(),
+                    "{name}"
+                );
+            }
+        }
+        assert_eq!(
+            skipped,
+            [
+                "fit previews kept at full budget",
+                "fit previews shed one under",
+                "fit x survives to label-only",
+                "fit descriptions shed alone is a cut",
+            ],
+            "only the rows whose base has no hold head are skipped"
+        );
+    }
+
+    /// HD-21: detail per tool, uncapped (P › buildPermissionDetail, all; › — codex tools), the
+    /// `NotebookEdit` case, and the `deps.detail` override (`deps.detail ?? buildPermissionDetail(…)`).
+    #[test]
+    fn permission_detail_per_tool() {
+        let ti = |j: &str| parse_object(j).unwrap();
+        let detail = |tool: &str, j: &str| build_permission_detail(tool, &ti(j), None).into_owned();
+        let multi = r#"{"command":"cd proj\nbun test\necho done"}"#;
+        for shell in ["Bash", "shell", "local_shell"] {
+            assert_eq!(
+                detail(shell, multi),
+                "cd proj\nbun test\necho done",
+                "{shell}"
+            );
+            let long = detail(shell, &format!(r#"{{"command":"{}"}}"#, "x".repeat(1000)));
+            assert_eq!(long, "x".repeat(1000), "{shell}: not capped");
+            assert_eq!(detail(shell, "{}"), "", "{shell}");
+        }
+        for t in ["Edit", "MultiEdit", "Write", "Read", "NotebookEdit"] {
+            assert_eq!(
+                detail(t, r#"{"file_path":"/Users/x/proj/src/main.ts"}"#),
+                "/Users/x/proj/src/main.ts",
+                "{t}"
+            );
+        }
+        assert_eq!(
+            detail("NotebookEdit", r#"{"notebook_path":"/n.ipynb"}"#),
+            ""
+        );
+        // With a diff, the edit tools carry it as V4A text (NOM-166).
+        let edit = ti(r#"{"file_path":"/a.ts","old_string":"one","new_string":"two"}"#);
+        let files = super::super::diff::build_permission_diff("Edit", &edit).unwrap();
+        assert_eq!(
+            build_permission_detail("Edit", &edit, Some(&files)),
+            render_v4a(&files)
+        );
+        assert_eq!(
+            detail("WebFetch", r#"{"url":"https://example.com/a/b?q=1"}"#),
+            "https://example.com/a/b?q=1"
+        );
+        assert_eq!(
+            detail("WebSearch", r#"{"query":"how to nomo"}"#),
+            "how to nomo"
+        );
+        let plan = "p".repeat(900);
+        assert_eq!(
+            detail("ExitPlanMode", &format!(r#"{{"plan":"{plan}"}}"#)),
+            plan
+        );
+        assert_eq!(
+            detail("apply_patch", r#"{"description":"patch main.ts"}"#),
+            "patch main.ts"
+        );
+        assert_eq!(
+            detail(
+                "apply_patch",
+                r#"{"command":"*** Begin Patch","description":"d"}"#
+            ),
+            "*** Begin Patch",
+            "command ?? description"
+        );
+        assert_eq!(detail("apply_patch", "{}"), "");
+        assert_eq!(detail("SomethingElse", r#"{"command":"x"}"#), "");
+        assert_eq!(detail("Edit", "{}"), "");
+        for q in ["AskUserQuestion", "question"] {
+            assert_eq!(detail(q, r#"{"questions":[],"command":"x"}"#), "", "{q}");
+        }
+
+        // `deps.detail` overrides the built detail, even when empty (`??` keeps "").
+        let base = ti(r#"{"status":"needsAttention"}"#);
+        let rm_input = ti(r#"{"command":"rm -rf build"}"#);
+        let card = |over: Option<&str>| {
+            assemble(&CardInput {
+                base: &base,
+                tool_name: "Bash",
+                tool_input: &rm_input,
+                request_id: "r",
+                grant: None,
+                card_extra: None,
+                detail: over,
+                marker_dbg: "",
+            })
+            .unwrap()
+            .card
+        };
+        assert!(card(None).contains(r#""permissionDetail":"rm -rf build""#));
+        let custom = card(Some("custom detail"));
+        assert!(
+            custom.contains(r#""permissionDetail":"custom detail""#),
+            "{custom}"
+        );
+        assert!(!card(Some("")).contains("permissionDetail"));
+    }
 }

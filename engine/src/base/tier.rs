@@ -427,4 +427,75 @@ mod tests {
             Path::new("/x/free-mode")
         );
     }
+
+    /// `spec/vectors/ledger-shared-tier.json`: `applyTierFromResponse` (here `tier_signal` + `apply_tier`,
+    /// what every Rust caller does with a response) on a marker present or absent, then
+    /// `lanBlockedByFreeMode`, and `isNotProResponse(status, body)`.
+    #[test]
+    fn ledger_shared_tier_vectors() {
+        use crate::crypto::vectors::{rows, str_at};
+        for r in rows("ledger-shared-tier.json") {
+            let name = str_at(&r, "/name");
+            let dir = TestDir::new("ledger-tier");
+            let paths = StatePaths::at(dir.path());
+            if r["input"]["markerBefore"].as_bool().unwrap() {
+                std::fs::write(paths.free_mode(), "1795960992221").unwrap();
+            }
+            let status = u16::try_from(r["input"]["status"].as_u64().unwrap()).unwrap();
+            let body = str_at(&r, "/input/body");
+            apply_tier(
+                &paths,
+                tier_signal(status, || Some(body.to_owned())),
+                UnixMillis(1_795_960_992_221),
+            );
+            let got = serde_json::json!({
+                "markerAfter": lan_blocked_by_free_mode(&paths),
+                "notPro": is_not_pro_response(status, body),
+            });
+            assert_eq!(got, r["expected"], "{name}");
+        }
+    }
+
+    /// HK-87: the LAN gate blocks on ANY marker (fresh, expired, malformed) and on a stat error other
+    /// than ENOENT; only a missing marker re-opens it (shared.test.ts › any marker blocks LAN…).
+    #[test]
+    fn lan_gate_blocks_on_any_marker_and_non_enoent_stat_error() {
+        let dir = TestDir::new("tier-lan");
+        let paths = StatePaths::at(dir.path());
+        let now = UnixMillis(10_000_000);
+        assert!(
+            !lan_blocked_by_free_mode(&paths),
+            "never told free: LAN open"
+        );
+        mark_free_mode(&paths, now);
+        assert!(is_free_mode(&paths, now));
+        assert!(lan_blocked_by_free_mode(&paths), "fresh marker blocks");
+        mark_free_mode(
+            &paths,
+            UnixMillis(now.0 - i64::from(FREE_MODE_TTL_MS) - 60_000),
+        );
+        assert!(!is_free_mode(&paths, now), "events fail open");
+        assert!(
+            lan_blocked_by_free_mode(&paths),
+            "expired marker still blocks"
+        );
+        std::fs::write(paths.free_mode(), "garbage").unwrap();
+        assert!(!is_free_mode(&paths, now));
+        assert!(lan_blocked_by_free_mode(&paths), "malformed marker blocks");
+        clear_free_mode(&paths);
+        assert!(!lan_blocked_by_free_mode(&paths), "cleared marker re-opens");
+
+        // A state root that is a FILE: stat of `<file>/free-mode` fails with ENOTDIR, not ENOENT.
+        let file_root = dir.path().join("not-a-dir");
+        std::fs::write(&file_root, "x").unwrap();
+        let broken = StatePaths::at(&file_root);
+        assert_ne!(
+            std::fs::metadata(broken.free_mode()).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert!(
+            lan_blocked_by_free_mode(&broken),
+            "a stat error other than ENOENT blocks"
+        );
+    }
 }

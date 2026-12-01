@@ -13,7 +13,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 fn main() {
-    println!("cargo:rerun-if-changed=VERSION");
+    // `rerun-if-changed` on a path that does not exist makes cargo rerun this script on EVERY build (and so
+    // rebuild the crate: every `cargo fuzz run`, every test build). VERSION exists only while the build
+    // scripts run, so it is watched only when present; its appearance is signalled by `NOMO_VERSION`,
+    // which tools/dev-bin.sh and engine/build-release.sh export beside the file they write.
+    if Path::new("VERSION").exists() {
+        println!("cargo:rerun-if-changed=VERSION");
+    }
+    println!("cargo:rerun-if-env-changed=NOMO_VERSION");
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-changed=Cargo.toml");
     println!("cargo:rerun-if-changed=Cargo.lock");
@@ -35,6 +42,13 @@ fn main() {
         }
         Err(_) => "0.0.0-dev".to_owned(),
     };
+    // The trigger must name the file it announces, or a stale binary could carry the wrong version.
+    if let Ok(announced) = std::env::var("NOMO_VERSION") {
+        assert!(
+            announced == version,
+            "NOMO_VERSION={announced:?} but engine/VERSION reads {version:?}: export NOMO_VERSION only beside the file"
+        );
+    }
     println!("cargo:rustc-env=NOMO_PLUGIN_VERSION={version}");
 
     // `NOMO_DEV_BUILD=1` marks a developer's build (tools/dev-bin.sh sets it; build-release.sh and the

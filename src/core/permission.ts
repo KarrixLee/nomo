@@ -2601,6 +2601,10 @@ export async function runPermissionHook(
           // …and neither may a stall marker: the phone answered, so contact plainly exists.
           attentionStalledAt: undefined,
           blob: await encryptBlob(config.e2eKey, { ...base, status: "working", at: Math.floor(settledAt / 1000) }),
+          // …and the relay is OWED this row (NOM-246 H8): the card left the phone on needsAttention, and an
+          // exit no hook follows (a signal, a Mac answer) sends nothing else, so the helper's update-debt
+          // net re-sends it. A hook that moves the session on first rewrites the record and drops the debt.
+          updatePending: true,
         }
         // THREE honest settles now. `attentionStalled` is the third: the hold ended because the worker
         // went unreachable, so the same yellow gets the `reconnecting` breadcrumb and the phone reads it
@@ -2609,13 +2613,15 @@ export async function runPermissionHook(
         : attentionStalled
           ? await stalledPatch(settledAt)
           : { ts: settledAt, blob: fallbackBlob, attentionStalledAt: undefined };
-      // A WORKING settle also claims a prio:0 record no hook has written since the hold began: an agent
-      // whose hold never flipped the record to needsAttention (Antigravity) otherwise keeps a pre-hold
-      // stamp the phone's held card outranks — the purple hand outlived an app Stop (NOM-96). Antigravity
-      // and Devin ONLY (neither hold flips the record): Claude/Codex holds do, and their settle stays
-      // exactly as it was.
+      // A WORKING settle also claims a prio:0 (or start-only) record no hook has written since the hold
+      // began: a hold never flips the record itself, so for an agent with no hook that does, it otherwise
+      // keeps a pre-hold stamp the phone's held card outranks — the purple hand outlived an app Stop
+      // (NOM-96), a SIGTERMed Devin hold on a start-only row stayed yellow (NOM-246 H8). Antigravity,
+      // Devin and Codex hooks have no such flip; Claude's `Notification` hook flips the row, and OpenCode
+      // repaints its own, so their settle stays exactly as it was.
+      const claims = agent === "antigravity" || agent === "devin" || agent === "codex";
       await (deps.settleHoldRecordFn ?? defaultSettleHoldRecord())(
-        sessionId, patch, settleAsWorking && (agent === "antigravity" || agent === "devin") ? holdAt : undefined);
+        sessionId, patch, settleAsWorking && claims ? holdAt : undefined);
     };
 
     // HOLD: poll until the phone answers, the request leaves "pending", sustained failure trips the

@@ -24,6 +24,9 @@ if [ ! -f "$here/VERSION" ]; then
   printf '%s\n' "$version" >"$here/VERSION"
   trap 'rm -f "$here/VERSION"' EXIT
 fi
+# build.rs watches VERSION only while it exists; NOMO_VERSION tells cargo it appeared (or changed).
+NOMO_VERSION=$(sed -n '1p' "$here/VERSION" | tr -d '[:space:]')
+export NOMO_VERSION
 cargo_home=${CARGO_HOME:-$HOME/.cargo}
 rustup_home=${RUSTUP_HOME:-$HOME/.rustup}
 export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$cargo_home=cargo --remap-path-prefix=$rustup_home=rustup --remap-path-prefix=$repo=nomo"

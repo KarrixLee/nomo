@@ -336,4 +336,21 @@ mod tests {
             );
         }
     }
+
+    /// AD-03: `allAdapters = [claudeAdapter, codexAdapter]`, and of those only Codex implements
+    /// `discoverLive`: the helper's discovery sweep and provisional reconcile run for Codex records alone;
+    /// OpenCode, Cursor, Antigravity and Devin are deliberately absent, and so is an unknown literal or a
+    /// Claude record (no `agent` key reads as Claude, never as discovery-capable).
+    #[test]
+    fn only_codex_is_discovery_capable() {
+        use crate::agents::Agent;
+        let capable: Vec<Agent> = Agent::ALL
+            .into_iter()
+            .filter(|a| is_discovery_agent(a.as_str()))
+            .collect();
+        assert_eq!(capable, [Agent::Codex]);
+        for literal in ["", "Codex", "codex ", "gemini"] {
+            assert!(!is_discovery_agent(literal), "{literal:?}");
+        }
+    }
 }

@@ -79,7 +79,7 @@ export interface CodexRemoteInputDeps {
   clearHoldFn?: (
     sessionId: string, pid: number, beforeUnlink?: () => Promise<void>,
   ) => Promise<boolean>;
-  settleHoldRecordFn?: (sessionId: string, patch: Partial<SessionRecord>) => Promise<void>;
+  settleHoldRecordFn?: (sessionId: string, patch: Partial<SessionRecord>, heldSince?: number) => Promise<void>;
   /** NOM-239: the record tee for the uncut question set (the LAN `read` op's copy). Inert under test. */
   stampFullFn?: (sessionId: string, detailFull: undefined, questionsFull?: string, requestId?: string) => Promise<void>;
   holdPid?: number;
@@ -464,11 +464,14 @@ async function runRemoteInput(
           blob: await encryptBlob(deps.config.e2eKey, {
             ...promptBase, status: "working", at: Math.floor(settledAt / 1000),
           }),
+          // Owed to the relay (NOM-246 H8): the card left the phone on needsAttention; see permission.ts.
+          updatePending: true,
         }
         : attentionStalled
           ? await stalledPatch(settledAt)
           : { ts: settledAt, blob: fallbackBlob, attentionStalledAt: undefined };
-      await (deps.settleHoldRecordFn ?? defaultSettleHoldRecord())(request.identity.threadId, patch);
+      // A WORKING settle claims a record untouched since the hold began, as permission.ts's does.
+      await (deps.settleHoldRecordFn ?? defaultSettleHoldRecord())(request.identity.threadId, patch, unblocked ? now : undefined);
     };
     onHoldCreated(true);
     if (signal.aborted) return "resolved-elsewhere";

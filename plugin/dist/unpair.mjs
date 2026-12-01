@@ -1169,10 +1169,10 @@ async function settleDecisionHoldRecordAt(sessionsDir, sessionId, patch, heldSin
     const record = await readRecord(sessionId, sessionsDir);
     if (!record)
       return;
-    if (record.op !== "update")
+    if (record.op !== "update" && record.op !== "start")
       return;
     const untouched = heldSince !== undefined && typeof record.ts === "number" && record.ts <= heldSince;
-    if (record.prio !== 1 && !untouched)
+    if (!untouched && (record.op !== "update" || record.prio !== 1))
       return;
     await atomicWrite(`${sessionsDir}/${sessionId}.json`, JSON.stringify({ ...record, ...patch }), 384);
   } catch {}

@@ -189,7 +189,8 @@ function seedLedger(junit: string): void {
 //   Rust test `name` that test passed in `cargo test`;
 //   UNIT-ONLY        a Rust test module that names the row id, with `cargo test` green, or the cases the
 //                    cell cites ("observed through BS-HK-12") passed;
-//   n/a for rust: …  the row has no Rust code (a repository property, code that stays shell or JS): n/a.
+//   n/a for rust: …  the row has no Rust code (a repository property, code that stays shell or JS): n/a;
+//   PENDING (what: …) verified only outside these runs (e.g. the first real release): stays ☐, named.
 // A row whose rust-applicable citations are all n/a is written "n/a (rust: …)" with the reason; anything
 // else stays ☐ and is listed with why.
 type CaseRun = "pass" | "fail" | "ts-only" | "lacks" | "skipped";
@@ -261,6 +262,8 @@ function rustGate(): never {
     let ok = 0;
     const rustTests = [...r.cell.matchAll(/Rust test `([^`]+)`/g)].map((m) => m[1]!);
     if (r.cell.startsWith("DEFERRED")) return { tick: "☐", why: [`deferred: ${r.cell.slice(0, 80)}`] };
+    // "PENDING (<what it waits for>: …)": verified only outside this repository's runs (a real release).
+    if (r.cell.startsWith("PENDING")) return { tick: "☐", why: [`pending: ${/^PENDING \(([^:)]+)/.exec(r.cell)?.[1] ?? r.cell.slice(0, 80)}`] };
     for (const c of r.cases) {
       const res = cases.get(c);
       if (!res) { why.push(`${c}: no result in the rust reports`); continue; }
@@ -280,7 +283,7 @@ function rustGate(): never {
     }
     // "n/a for rust: <why>" in the cell: the row has no Rust code (a repository property, kept shell or JS)
     const naWhy = /n\/a for rust: ([^;|]+)/.exec(r.cell)?.[1]?.trim();
-    if (naWhy && !r.cases.length && !r.vectors.length && !rustTests.length) return { tick: "n/a", why: [naWhy] };
+    if (naWhy && !r.cases.length && !rustTests.length && r.vectors.every((v) => !vectorLoaded(v))) return { tick: "n/a", why: [naWhy] };
     if (r.unitOnly && !r.cases.length && !r.vectors.length && !rustTests.length) {
       if (unitTestNames(r.id) && cargo.green) ok++;
       else why.push(unitTestNames(r.id) ? "cargo test is not green" : `UNIT-ONLY: no Rust test names ${r.id} and the cell cites no case`);
@@ -318,7 +321,13 @@ function rustGate(): never {
   for (const r of all) { const v = verdict(r); if (v.tick === "n/a") console.log(`  n/a ${r.id.padEnd(7)} ${v.why[0]}`); }
   for (const [r, v] of open) console.log(`  ☐   ${r.id.padEnd(7)} ${v.why.join("; ")}`);
   if (cargo.failed.size) console.log(`\ncargo test failures: ${[...cargo.failed].join(", ")}`);
-  process.exit(t.n ? 1 : 0);
+  // Gate item 3: every golden vector file passes in cargo test, so each must be loaded by a Rust test, unless
+  // the one row citing it is n/a for rust (a family Rust has no function for, its reason in that row).
+  const naVector = new Set(all.filter((r) => verdict(r).tick === "n/a").flatMap((r) => r.vectors));
+  const unloaded = readdirSync(join(SPEC, "vectors")).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5))
+    .filter((v) => !vectorLoaded(v) && !naVector.has(v));
+  console.log(unloaded.length ? `\n! ${unloaded.length} vector file(s) no Rust test loads: ${unloaded.join(", ")}` : "\nEvery spec/vectors file is loaded by a Rust test (or its row is n/a for rust).");
+  process.exit(t.n || unloaded.length ? 1 : 0);
 }
 
 // ── report ───────────────────────────────────────────────────────────────────────────────────────

@@ -1322,8 +1322,9 @@ export interface SessionRecord {
   donePending?: boolean;
   /** True while the relay's copy of this (non-terminal) session is BEHIND this record: the hook wrote
    *  the record, then its own POST threw (timeout / network — never an HTTP response). Unlike
-   *  `donePending` it is stamped only ON that failure (hook.ts markUpdatePending), so a healthy hook
-   *  writes nothing extra; trackSession rebuilds the record whole, so the next hook event drops it and
+   *  `donePending` it is stamped only ON that failure (hook.ts markUpdatePending) — or by a hold's WORKING
+   *  settle, which no POST of its own follows (settleDecisionHoldRecordAt) — so a healthy hook writes
+   *  nothing extra; trackSession rebuilds the record whole, so the next hook event drops it and
    *  its own POST decides afresh. The watchdog's correctPendingUpdate re-sends the record's current
    *  blob and clears it on a 2xx. Absent → nothing owed. */
   updatePending?: boolean;
@@ -2407,21 +2408,24 @@ export async function clearDecisionHoldAt(
  *  reason: the permission hook is a separate short-lived process, so it patches the keys it owns rather
  *  than rewriting a snapshot the session's own hooks (or the watchdog) may have moved on from.
  *
- *  NO-OP UNLESS THE RECORD IS STILL OURS. Only a plain `update`/prio:1 record is the one we overlaid; if
- *  a later hook already advanced it (a parallel tool's PostToolUse, a done, an end) that state is newer
- *  than anything this exiting hook knows and must never be walked back. Best-effort throughout. */
+ *  NO-OP UNLESS THE RECORD IS STILL OURS. Only a plain `update`/prio:1 record is the one we overlaid, or
+ *  — for a WORKING settle given `heldSince` — an `update` or `start` no hook has written since the hold
+ *  began; if a later hook already advanced it (a parallel tool's PostToolUse, a done, an end) that state
+ *  is newer than anything this exiting hook knows and must never be walked back. Best-effort throughout. */
 export async function settleDecisionHoldRecordAt(
   sessionsDir: string, sessionId: string, patch: Partial<SessionRecord>,
-  /** When the hold began — passed only by a WORKING settle. A plain `update` record older than this is
-   *  the pre-hold state no hook has touched since, so it is still ours even at prio:0. */
+  /** When the hold began — passed only by a WORKING settle. An `update` or `start` record older than
+   *  this is the pre-hold state no hook has touched since, so it is still ours even at prio:0. */
   heldSince?: number,
 ): Promise<void> {
   try {
     const record = await readRecord(sessionId, sessionsDir);
     if (!record) return;                                        // reaped / never tracked → nothing to settle
-    if (record.op !== "update") return;                          // a done/end is newer than anything we know
+    if (record.op !== "update" && record.op !== "start") return; // a done/end is newer than anything we know
     const untouched = heldSince !== undefined && typeof record.ts === "number" && record.ts <= heldSince;
-    if (record.prio !== 1 && !untouched) return;                 // a later hook already moved it on
+    // A `start` is ours only UNTOUCHED (NOM-246 H8): a row whose only frame is its prompt — Devin and
+    // Antigravity write nothing else before a hold — was stranded on the card's needsAttention for good.
+    if (!untouched && (record.op !== "update" || record.prio !== 1)) return; // a later hook already moved it on
     await atomicWrite(`${sessionsDir}/${sessionId}.json`, JSON.stringify({ ...record, ...patch }), 0o600);
   } catch {
     // Bookkeeping is best-effort, exactly like trackSession's own write.

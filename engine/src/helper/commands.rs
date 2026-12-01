@@ -782,17 +782,10 @@ fn resolve_on_relay(cx: &Cycle<'_>, request_id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::base::config::{Config, PairingId, PcSecret};
-    use crate::base::fsx::testdir::TestDir;
-    use crate::base::paths::StatePaths;
-    use crate::base::seams::Seams;
-    use crate::base::trace::TraceFile;
     use crate::crypto::SymmetricKey;
     use crate::crypto::vectors::{rows, str_at};
-    use crate::helper::run::{HelperEnv, HelperState};
-    use crate::helper::services::{ServiceEnv, ServiceSinks, Services};
-    use crate::outbox::courier::{Courier, CourierEnv};
-    use crate::wire::relay::RelayClient;
+    use crate::helper::run::HelperState;
+    use crate::helper::run::test_rig::Rig;
 
     #[test]
     fn golden_vectors() {
@@ -882,54 +875,9 @@ mod tests {
         assert_eq!(state.buffer[0].id, "lan:n");
     }
 
-    /// A paired helper in a temp dir (no network is reached: the cases below never post).
-    struct Rig {
-        dir: TestDir,
-        env: HelperEnv,
-        config: Config,
-        key: SymmetricKey,
-    }
-
+    /// The shared paired-helper rig (no network is reached: the cases below never post), plus the
+    /// command sealing and the one-drain run these tests need.
     impl Rig {
-        fn new(tag: &str) -> Self {
-            let dir = TestDir::new(tag);
-            let paths = StatePaths::at(dir.path());
-            std::fs::create_dir_all(paths.sessions_dir()).unwrap();
-            let key_bytes = [7u8; 32];
-            let env = HelperEnv {
-                trace: TraceFile::new(paths.session_trace()),
-                paths,
-                // The real M7 services are off: no LAN socket on 0.0.0.0 and no bridge in a unit test, and
-                // nothing but the drain's own lines in the trace this test reads.
-                seams: Seams::from_env(&|k: &str| {
-                    (k == "NOMO_NO_SERVICES").then(|| "lan,bridge,activity,presence".to_owned())
-                }),
-                relay: RelayClient::new().unwrap(),
-                sweep_once: true,
-            };
-            let config = Config {
-                url: "http://127.0.0.1:9".to_owned(),
-                pairing_id: PairingId::parse("0123456789abcdef0123456789abcdef").unwrap(),
-                pc_secret: PcSecret::new("secret"),
-                e2e_key: SymmetricKey::from_slice(&key_bytes).unwrap(),
-                machine_name: None,
-            };
-            Rig {
-                dir,
-                env,
-                config,
-                key: SymmetricKey::from_slice(&key_bytes).unwrap(),
-            }
-        }
-
-        fn sessions(&self) -> std::path::PathBuf {
-            self.env.paths.sessions_dir()
-        }
-
-        fn record(&self, id: &str, json: &Value) {
-            std::fs::write(self.sessions().join(format!("{id}.json")), json.to_string()).unwrap();
-        }
-
         fn seal(&self, plain: &Value) -> String {
             blob::seal(&self.key, plain.to_string().as_bytes()).unwrap()
         }
@@ -946,50 +894,23 @@ mod tests {
 
         /// Buffer `commands` and run one drain, as the loop does after a sweep.
         fn drain(&self, commands: Vec<(&str, String)>) -> Vec<Value> {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            let local = tokio::task::LocalSet::new();
-            local.block_on(&rt, async {
-                let (tx, _rx) = tokio::sync::mpsc::channel(1);
-                let service_env = ServiceEnv {
-                    paths: &self.env.paths,
-                    seams: &self.env.seams,
-                };
-                let mut services = Services::start(service_env, ServiceSinks { lan_commands: tx });
-                let mut state = HelperState::new();
-                let courier = Courier::start(
-                    CourierEnv::new(&self.env),
-                    std::rc::Rc::clone(&state.resend),
-                )
-                .await;
-                state.commands.buffer(
-                    commands
-                        .into_iter()
-                        .map(|(id, blob)| SealedCommand {
-                            id: id.to_owned(),
-                            blob,
-                        })
-                        .collect(),
-                );
-                let mut cx = Cycle {
-                    env: &self.env,
-                    config: &self.config,
-                    state: &mut state,
-                    services: &mut services,
-                    courier: &courier,
-                };
-                drain(&mut cx).await;
-            });
-            let trace = std::fs::read_to_string(self.env.paths.session_trace()).unwrap();
-            let lines: Vec<Value> = trace
-                .lines()
-                .map(|l| serde_json::from_str(l).unwrap())
-                .collect();
-            std::fs::remove_file(self.env.paths.session_trace()).unwrap();
-            lines
+            let mut state = HelperState::new();
+            buffer(&mut state, commands);
+            self.cycle(&mut state, async |cx| drain(cx).await);
+            self.take_trace()
         }
+    }
+
+    fn buffer(state: &mut HelperState, commands: Vec<(&str, String)>) {
+        state.commands.buffer(
+            commands
+                .into_iter()
+                .map(|(id, blob)| SealedCommand {
+                    id: id.to_owned(),
+                    blob,
+                })
+                .collect(),
+        );
     }
 
     fn summary(lines: &[Value]) -> Vec<(String, String, Option<String>)> {
@@ -1164,5 +1085,177 @@ mod tests {
         };
         assert_eq!(receipt("mid-aaaaaaaa"), "c");
         assert_eq!(receipt("mid-bbbbbbbb"), "q");
+    }
+
+    /// WDA-59: an empty buffer costs nothing: the drain returns 0 at once, writes no trace line and touches
+    /// no gate state (nothing is decrypted, no id or nonce is remembered). A non-empty buffer is TAKEN whole
+    /// (TypeScript's synchronous splice): the drain leaves it empty, so no command is ever drained twice.
+    #[test]
+    fn an_empty_buffer_costs_nothing_and_a_drain_takes_the_whole_buffer() {
+        let rig = Rig::new("drain-empty");
+        let mut state = HelperState::new();
+        let focused = rig.cycle(&mut state, async |cx| drain(cx).await);
+        assert_eq!(focused, 0);
+        assert!(
+            rig.take_trace().is_empty(),
+            "no trace line for an empty buffer"
+        );
+        assert!(state.commands.executed_ids.is_empty(), "no id remembered");
+        assert!(state.commands.seen_nonces.is_empty(), "nothing decrypted");
+
+        let none = serde_json::json!({});
+        buffer(
+            &mut state,
+            vec![
+                ("c1", rig.command("interrupt-session", "gone1", "n1", &none)),
+                ("c2", rig.command("interrupt-session", "gone2", "n2", &none)),
+            ],
+        );
+        let focused = rig.cycle(&mut state, async |cx| drain(cx).await);
+        assert_eq!(focused, 0);
+        assert!(
+            state.commands.buffer.is_empty(),
+            "the drain took the buffer"
+        );
+        assert_eq!(rig.take_trace().len(), 2);
+        assert_eq!(state.commands.seen_nonces.len(), 2);
+    }
+
+    /// WDA-66: error containment. One command whose action fails (the interrupt flag cannot be written:
+    /// the sessions dir is read-only) is traced `no-candidate` why `error`, and every later command in the
+    /// batch still runs through its gates and its action.
+    #[test]
+    fn a_failing_command_is_contained_and_the_rest_of_the_batch_runs() {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = Rig::new("drain-contain");
+        let now = rig.env.now().0;
+        let pid = std::process::id();
+        rig.record(
+            "s1",
+            &serde_json::json!({"pid": pid, "ts": now, "lastEvent": "working", "op": "update"}),
+        );
+        rig.record(
+            "done",
+            &serde_json::json!({"pid": pid, "op": "done", "lastEvent": "done"}),
+        );
+        rig.record(
+            "cur",
+            &serde_json::json!({"agent": "cursor", "pid": pid, "ts": now, "lastEvent": "working"}),
+        );
+        let none = serde_json::json!({});
+        let commands = vec![
+            ("c1", rig.command("interrupt-session", "s1", "n1", &none)),
+            ("c2", rig.command("interrupt-session", "done", "n2", &none)),
+            ("c3", rig.command("interrupt-session", "nope", "n3", &none)),
+            ("c4", rig.command("focus-terminal", "cur", "n4", &none)),
+        ];
+        let sessions = rig.sessions();
+        std::fs::set_permissions(&sessions, std::fs::Permissions::from_mode(0o500)).unwrap();
+        // Root writes into a 0500 dir anyway; the failure only exists for an ordinary user.
+        let writable = std::fs::write(sessions.join("probe"), b"").is_ok();
+        let lines = if writable {
+            Vec::new()
+        } else {
+            rig.drain(commands)
+        };
+        std::fs::set_permissions(&sessions, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if writable {
+            return;
+        }
+        let s = |id: &str, r: &str, w: Option<&str>| {
+            (id.to_owned(), r.to_owned(), w.map(str::to_owned))
+        };
+        assert_eq!(
+            summary(&lines),
+            [
+                s("c1", "no-candidate", Some("error")),
+                s("c2", "not-running", None),
+                s("c3", "unknown-session", None),
+                s("c4", "unsupported", None),
+            ]
+        );
+        let keys: Vec<&str> = lines[0]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "ts",
+                "pid",
+                "event",
+                "id",
+                "sessionId",
+                "kind",
+                "result",
+                "why"
+            ],
+            "the error line is the base plus result and why, as TypeScript's catch writes it"
+        );
+        assert!(!sessions.join("s1.interrupt").exists());
+    }
+
+    /// WDA-68: drains never overlap. Every drain takes the loop's one `&mut Cycle` and is awaited in place
+    /// (the sweep's per-record LAN drain, the loop's drain after the sweep, the pause's LAN drain), so the
+    /// borrow checker forbids a second drain while one runs. What that guarantees, in order: drains
+    /// requested back to back run strictly one after another, each batch's lines all written before the
+    /// next batch starts; a LAN drain takes EVERY command queued so far (and anything the worker buffered)
+    /// in one batch; a drain with nothing new writes nothing.
+    #[test]
+    fn drains_requested_back_to_back_run_strictly_one_after_another() {
+        use crate::helper::run::serve_lan_commands;
+        use crate::lan::ops::LanCommand;
+        let rig = Rig::new("drain-serial");
+        let now = rig.env.now().0;
+        let working = serde_json::json!({"pid": std::process::id(), "ts": now, "lastEvent": "working", "op": "update"});
+        for id in ["s1", "s2", "s3", "s4", "s5"] {
+            rig.record(id, &working);
+        }
+        let none = serde_json::json!({});
+        let lan = |nonce: &str, session: &str| LanCommand {
+            nonce: nonce.to_owned(),
+            blob: rig.command("interrupt-session", session, nonce, &none),
+        };
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        let mut state = HelperState::new();
+        state.lan_commands = Some(rx);
+        buffer(
+            &mut state,
+            vec![("w1", rig.command("interrupt-session", "s1", "w1", &none))],
+        );
+        for (nonce, session) in [("n2", "s2"), ("n3", "s3"), ("n4", "s4")] {
+            tx.try_send(lan(nonce, session)).unwrap();
+        }
+        let ids = |lines: &[Value]| -> Vec<String> {
+            lines
+                .iter()
+                .map(|l| l["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let (first, idle, back_to_back) = rig.cycle(&mut state, async |cx| {
+            serve_lan_commands(cx).await;
+            let first = rig.take_trace();
+            serve_lan_commands(cx).await;
+            drain(cx).await;
+            let idle = rig.take_trace();
+            buffer(
+                cx.state,
+                vec![("w5", rig.command("interrupt-session", "s5", "w5", &none))],
+            );
+            drain(cx).await;
+            tx.try_send(lan("n6", "s1")).unwrap();
+            serve_lan_commands(cx).await;
+            (first, idle, rig.take_trace())
+        });
+        assert_eq!(ids(&first), ["w1", "lan:n2", "lan:n3", "lan:n4"]);
+        assert!(idle.is_empty(), "nothing new: no line");
+        assert_eq!(
+            ids(&back_to_back),
+            ["w5", "lan:n6"],
+            "the second drain starts after the first has written its last line"
+        );
+        assert_eq!(state.commands.buffer.len(), 0);
     }
 }
