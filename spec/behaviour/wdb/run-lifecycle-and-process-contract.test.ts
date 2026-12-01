@@ -1,7 +1,8 @@
 // WDB: run() lifecycle and process contract — the helper lingers while paired, takes its idle exit only
 // when nothing is left (sessions or outbox frames), and whatever the path, exits 0 without a word.
 import { expect } from "bun:test";
-import { rmSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { PLUGIN_VERSION, spec, TEST_PAIRING } from "../../harness";
 
 const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
@@ -79,4 +80,40 @@ spec("BS-WDB-422", "a helper stopped mid activity upload (SIGTERM or idle exit) 
     expect(sb.relay.find("POST /v1/cc/full")).toHaveLength(before + 1);
     expect(sb.file("activity-days.json").json().lastUpload).toBeGreaterThanOrEqual(t0); // the answer was kept
   }
+});
+
+// NOM-261: the pidfile is the only thing that keeps ONE writer on `activity-days.json` (no file lock). A helper
+// stopped while an activity cycle runs must let that cycle end (the stop flag ends its scan at the next file)
+// and save BEFORE it hands the pidfile back. On SIGTERM it used to release at once and leave the cycle running,
+// so after a successor had claimed the pidfile, the old process still wrote the state files.
+spec("BS-WDB-423", "a helper stopped mid activity cycle hands the pidfile back only after that cycle's last write: a successor never shares activity-days.json (NOM-261)", { timeoutMs: 40_000 }, async (sb) => {
+  const gates = sb.path("gates");
+  mkdirSync(gates);
+  writeFileSync(join(gates, "cycle"), "");
+  const old = await sb.helper.start({ env: { NOMO_NO_SERVICES: "lan,bridge,presence", NOMO_TEST_ACTIVITY_GATES: gates } });
+  await sb.waitFor(() => existsSync(join(gates, "cycle.waiting")), { what: "the first activity cycle, held at its start" });
+  expect(sb.file("activity-days.json").exists).toBe(false);
+
+  // From the signal on: when does the old helper stop naming itself in watchdog.pid?
+  let releasedAt = 0;
+  const watch = (async () => {
+    while (!releasedAt) {
+      if (sb.file("watchdog.pid").text.startsWith(`${old.pid} `)) await Bun.sleep(5);
+      else releasedAt = Date.now();
+    }
+  })();
+  old.kill("SIGTERM");
+  await Bun.sleep(1000); // four times the signal's 250 ms exit window
+  // The hook's successor: it takes the pidfile if the old helper has let go (activity off, so any later
+  // write to the state files is the old process's).
+  sb.start("cc-watchdog", { env: quiet, timeoutMs: 30_000 });
+  await Bun.sleep(300);
+  rmSync(join(gates, "cycle")); // the held cycle goes on
+  const r = await old.done;
+  await watch;
+
+  expect(r).toMatchObject({ exitCode: 0, stdout: "", stderr: "" });
+  expect(sb.trace("panic")).toEqual([]);
+  expect(sb.file("activity-days.json").exists).toBe(true);
+  expect(statSync(sb.path("activity-days.json")).mtimeMs).toBeLessThanOrEqual(releasedAt);
 });

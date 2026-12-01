@@ -359,6 +359,7 @@ async fn run(env: &HelperEnv) {
                 exit == Exit::Idle && !ownership::successor_holds_pidfile(&env.paths.watchdog_pid())
             };
             services.shutdown();
+            services.stop_activity().await; // before the release (NOM-261)
             ownership::release_single_instance(&env.paths.watchdog_pid());
             let ((), ()) = futures_join(services.stop_timers(&clear), courier.stop()).await;
         }
@@ -366,8 +367,11 @@ async fn run(env: &HelperEnv) {
             // The signal handler (:4853-4861): stop the children, release, then exit 250 ms after the signal
             // at the earliest, with the courier's last stats line (capped inside `stop`). Both come after the
             // work in flight (D92), and the LAN listener stops before the release: a successor waits for the
-            // release (D91) and then rebinds the persisted LAN port, which must be free by then.
+            // release (D91) and then rebinds the persisted LAN port, which must be free by then. The activity
+            // cycle in flight is stopped and waited for before the release too: the pidfile is what keeps
+            // one writer on `activity-days.json` (NOM-261).
             services.shutdown();
+            services.stop_activity().await;
             ownership::release_single_instance(&env.paths.watchdog_pid());
             let ((), ()) = futures_join(courier.stop(), tokio::time::sleep_until(exit_at)).await;
         }
@@ -540,7 +544,9 @@ impl Lane {
             // Hand the pidfile back FIRST, then read the outbox one last time: a hook that confirmed us
             // re-checks the pidfile after writing its frame, so every frame is either on disk before this
             // read or written by a hook that finds the pidfile gone and spawns a successor (which drains
-            // at start-up; couriers take a per-session lock, so running alongside is safe).
+            // at start-up; couriers take a per-session lock, so running alongside is safe). The activity
+            // cycle in flight goes first: its state files have no lock, only this pidfile (NOM-261).
+            services.stop_activity().await;
             ownership::release_single_instance(&env.paths.watchdog_pid());
             courier.drain_for_exit().await;
             return Flow::Stop(Exit::Idle);
