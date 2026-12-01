@@ -340,7 +340,7 @@ export class Sandbox {
     const waitS = opts.waitS ?? 15;
     const run = await this.exec(["/usr/bin/expect", "-f", script, String(waitS), String(opts.rows ?? 50), String(opts.cols ?? 160), String(steps.length), ...steps.flat(), "--", ...argv],
       { env: opts.env, timeoutMs: (waitS + 10) * 1000 });
-    return { exitCode: run.exitCode, out: run.stdout, run };
+    return { exitCode: run.exitCode, out: run.stdout.replace(PTY_EXIT, ""), run };
   }
 
   /** A pid that has exited and been reaped. */
@@ -679,6 +679,15 @@ export function jsonl(lines: unknown[]): string {
 }
 
 // expect(1) holds the pty: argv = timeout rows cols nsteps want1 keys1 … -- cmd…
+//
+// The program does not lead the pty's session: a small sh does (PTY_WRAP), runs the program as its child,
+// and after the program exits prints the PTY_EXIT marker and stays (exec sleep) until the script is done.
+// On macOS a session leader that exits revokes its controlling terminal, and every descriptor still open on
+// it goes dead: "@stty" right after the program's last output opened the tty, the program exited, and
+// stty's stdin was no longer a terminal (BS-AG-69 on macos-15 arm64, 2 of 3 full-suite runs). With the
+// session kept, the terminal reads exactly as the program left it, before or after its exit. The program
+// is still in the terminal's foreground process group (the wrapper's own, no job control), so a resize
+// still signals it, and its exit code still comes back as the script's.
 const PTY_EXP = `
 set timeout [lindex $argv 0]
 set stty_init "rows [lindex $argv 1] columns [lindex $argv 2]"
@@ -686,33 +695,34 @@ set n [lindex $argv 3]
 set steps [lrange $argv 4 [expr {3 + 2*$n}]]
 set cmd [lrange $argv [expr {5 + 2*$n}] end]
 log_user 1
-spawn -noecho {*}$cmd
+spawn -noecho /bin/sh -c {trap : INT; "$@"; printf '<<pty-exit:%s>>' "$?"; exec sleep 86400} pty-wrap {*}$cmd
 set tty $spawn_out(slave,name)
-# Hold the slave open from a helper shell (a Tcl channel on a tty would reconfigure it): a step that reads
-# the terminal (@stty, @cols) right as the program exits would otherwise find the pty already torn down.
-# It is killed before waiting for eof, which needs every slave closed — so while it lives, a program that
-# exits before a wanted text shows up as that step's timeout, not its eof.
-set holder [exec sh -c {exec 3<>"$0"; exec sleep 86400} $tty &]
-proc finish {code} { catch {exec kill $::holder}; exit $code }
+set exited {<<pty-exit:([0-9]+)>>}
+# Closing the master hangs the session up: the wrapper (or its sleep) and anything still running go with it.
+proc finish {code} { catch {close}; catch {wait}; exit $code }
 foreach {want keys} $steps {
   if {$want ne ""} {
     expect {
       -exact $want {}
+      -re $exited { puts "\\n<<pty: the program exited before: $want>>"; finish 97 }
       timeout { puts "\\n<<pty: timed out waiting for: $want>>"; finish 98 }
-      eof { puts "\\n<<pty: the program exited before: $want>>"; catch wait r; finish 97 }
+      eof { puts "\\n<<pty: the program exited before: $want>>"; finish 97 }
     }
   }
   if {[string match "@sleep *" $keys]} { after [lindex $keys 1]
-  } elseif {[string match "@kill *" $keys]} { exec kill -[lindex $keys 1] [exp_pid]
+  } elseif {[string match "@kill *" $keys]} { exec pkill -[lindex $keys 1] -P [exp_pid]
   } elseif {[string match "@cols *" $keys]} { exec stty columns [lindex $keys 1] < $tty
   } elseif {$keys eq "@stty"} { puts "<<stty:[exec sh -c {sleep 0.3; stty -a} < $tty]>>"
   } elseif {$keys ne ""} { send -- $keys }
 }
-catch {exec kill $holder}
-expect { eof {} timeout { puts "\\n<<pty: still running at the end>>"; exit 96 } }
-set r [wait]
-exit [lindex $r 3]
+expect {
+  -re $exited { finish $expect_out(1,string) }
+  timeout { puts "\\n<<pty: still running at the end>>"; finish 96 }
+  eof { puts "\\n<<pty: the wrapper died>>"; finish 95 }
+}
 `;
+/** What PTY_EXP's wrapper prints when the program exits (stripped from `out`). */
+const PTY_EXIT = /<<pty-exit:\d+>>/;
 
 /** fakeBin body: the real git, except subcommands that talk to a remote (the sandbox never leaves the Mac). */
 const GIT_GUARD = `sub=; skip=
