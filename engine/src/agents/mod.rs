@@ -10,6 +10,7 @@ pub mod claude;
 pub mod codex;
 pub mod cursor;
 pub mod devin;
+pub mod installer_lines;
 pub mod locate;
 pub mod owner;
 pub mod phone_interrupt;

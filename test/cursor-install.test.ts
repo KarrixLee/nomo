@@ -262,6 +262,30 @@ describe("install into a hooks.json another tool already uses", () => {
     for (const event of EVENTS) expect(doc.hooks[event]).toEqual([{ command: ours(moved.root), timeout: 10 }]);
     expect(await readFile(join(b.cursor, "skills", "nomo-pair", "SKILL.md"), "utf8")).toContain(moved.root);
   });
+
+  test("a doubled install (2.5.4's line beside today's, today's twice, 2.5.4's twice) keeps exactly one per event (NOM-247)", async () => {
+    const b = await box();
+    const hooks: Record<string, unknown[]> = {};
+    // Every shape that leaves two lines: the raw downgrade (today's line, then 2.5.4's appended), today's
+    // line twice (a hand copy, its first one tuned), 2.5.4's line twice.
+    const shapes = [
+      [{ command: ours(b.root), timeout: 10 }, { command: "./theirs.sh" }, { command: oursOld(b.root), timeout: 10 }],
+      [{ command: ours(b.root), timeout: 30 }, { command: ours(b.root), timeout: 10 }],
+      [{ command: oursOld(b.root), timeout: 10 }, { command: "./theirs.sh" }, { command: oursOld(b.root), timeout: 10 }],
+    ];
+    EVENTS.forEach((event, i) => { hooks[event] = shapes[i % 3]!; });
+    await writeFile(b.hooks, JSON.stringify({ version: 1, hooks }));
+    expect((await run(b)).code).toBe(0);
+    const doc = await readJson(b.hooks);
+    // The first of today's stays where it was (a tuned timeout kept); every other Nomo line goes, and an
+    // event left with only 2.5.4's gets today's appended.
+    const want = [
+      [{ command: ours(b.root), timeout: 10 }, { command: "./theirs.sh" }],
+      [{ command: ours(b.root), timeout: 30 }],
+      [{ command: "./theirs.sh" }, { command: ours(b.root), timeout: 10 }],
+    ];
+    EVENTS.forEach((event, i) => expect({ event, list: doc.hooks[event] }).toEqual({ event, list: want[i % 3] }));
+  });
 });
 
 describe("refusals change nothing", () => {

@@ -129,6 +129,22 @@ describe("devin-install.mjs", () => {
     }
   });
 
+  test("a doubled install (2.5.4's entry beside today's, today's twice, 2.5.4's twice) keeps exactly one per event (NOM-247)", async () => {
+    const m = await mod();
+    const today = m.devinHooks("/r") as Record<string, { hooks: unknown[] }[]>;
+    const old = (bundle: string) => ({ hooks: [{ type: "command", command: `'/r/scripts/run.sh' '/r/dist/${bundle}'`, timeout: 10 }] });
+    const mine = { hooks: [{ type: "command", command: "./mine.sh" }] };
+    const doubled = { hooks: {
+      Stop: [today.Stop![0], mine, old("devin-status.mjs")],
+      PermissionRequest: [today.PermissionRequest![0], today.PermissionRequest![0]],
+      PostToolUse: [old("devin-status.mjs"), mine, old("devin-status.mjs")],
+    } };
+    const merged = m.mergeHooks(doubled, "/r").hooks as Record<string, unknown[]>;
+    expect(merged.Stop).toEqual([today.Stop![0], mine]);
+    expect(merged.PermissionRequest).toEqual(today.PermissionRequest);
+    expect(merged.PostToolUse).toEqual([today.PostToolUse![0], mine]); // the first 2.5.4 entry becomes today's
+  });
+
   test("devinPluginHooks: the question entry is the approval command with the long timeout, shell kept as its parent", async () => {
     const pre = ((await mod()).devinPluginHooks() as Record<string, Array<{ matcher?: string; hooks: Array<{ command: string; timeout: number }> }>>).PreToolUse![0]!;
     expect(pre.matcher).toBe("^ask_user_question$");
@@ -363,7 +379,7 @@ describe("native Devin plugin", () => {
     }
   });
 
-  // The engine's twins (engine/src/agents/devin/hook.rs `installer_command_root`, `plugin_installed`) are not
+  // The engine's twins (engine/src/agents/installer_lines.rs `command_root`, devin/hook.rs `plugin_installed`) are not
   // regexes, so the pin is behavioural: the engine stands down behind exactly the commands this installer
   // writes, and reads Devin's lock.json as the installer does (via the frozen vectors that pin the engine).
   test("the engine's twins match the installer", async () => {
