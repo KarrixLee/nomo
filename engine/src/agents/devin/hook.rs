@@ -653,4 +653,151 @@ mod tests {
             |k: &str| (k == "NOMO_DEVIN_CONFIG").then(|| "/no/such/config.json".to_owned());
         assert!(!plugin_stands_down(&[PLUGIN_FLAG], &missing));
     }
+
+    #[test]
+    fn ledger_agent_devin_vectors() {
+        for r in rows("ledger-agent-devin.json") {
+            let name = str_at(&r, "/name");
+            let i = &r["input"];
+            let (func, _) = name.split_once('/').unwrap();
+            let got = match func {
+                "devinEventKind" => {
+                    let text = i.to_string();
+                    let mut scratch = None;
+                    let input = DevinInput::parse(&text, &mut scratch).unwrap();
+                    json!(event_kind(&input).map(DevinEventKind::as_str))
+                }
+                "devinOwnerPid" => json!(owner_pid(&chain_of(i)).map(|p| p.0)),
+                "devinPluginInstalled" => json!(plugin_installed(i.as_str().unwrap())),
+                "planDevin" => {
+                    let text = i["input"].to_string();
+                    let mut scratch = None;
+                    let input = DevinInput::parse(&text, &mut scratch).unwrap();
+                    assert!(i["record"].is_null(), "{name}: only record-less rows");
+                    let kind = match str_at(i, "/kind") {
+                        "prompt" => DevinEventKind::Prompt,
+                        "tool" => DevinEventKind::Tool,
+                        "permission" => DevinEventKind::Permission,
+                        "stop" => DevinEventKind::Stop,
+                        other => panic!("unhandled kind {other}"),
+                    };
+                    let now = UnixMillis(i["now"].as_i64().unwrap());
+                    match plan(kind, &input, None, now) {
+                        None => Value::Null,
+                        Some(p) => plan_value(
+                            p.op,
+                            p.prio,
+                            p.status,
+                            p.turn_started_at,
+                            &[("promptId", p.prompt_id)],
+                        ),
+                    }
+                }
+                "devinInstallerActive" => {
+                    let live = i["liveCheckouts"].as_array().unwrap();
+                    json!(installer_active(str_at(i, "/text"), &|p| live
+                        .iter()
+                        .any(|e| e.as_str() == Some(p))))
+                }
+                other => panic!("unhandled function {other}"),
+            };
+            assert_eq!(got, r["expected"], "{name}");
+        }
+    }
+
+    /// `ledger-adapter-host-agents`: TS `cursorHostInvocation`, `devinHostInvocation` (payload
+    /// `"<undefined>"` = none; only an object payload has keys) and `devinSessionMeta` over a
+    /// `sessions.db` built from the row's rows (`"<missing>"` = a db that does not exist).
+    #[test]
+    fn ledger_adapter_host_agents_vectors() {
+        use crate::activity::sqlite::devin_session_meta;
+        use crate::agents::cursor::{self, CursorInput};
+        use crate::base::fsx::testdir::TestDir;
+        for r in rows("ledger-adapter-host-agents.json") {
+            let name = str_at(&r, "/name");
+            let i = &r["input"];
+            let text = if i["payload"] == "<undefined>" {
+                String::new()
+            } else {
+                i["payload"].to_string()
+            };
+            let got = match name.split(' ').next() {
+                Some("cursorHostInvocation") => {
+                    let mut scratch = None;
+                    let has_key =
+                        CursorInput::parse(&text, &mut scratch).is_some_and(|p| p.cursor_version.0);
+                    json!({ "host": cursor::host_invocation(has_key, &env_of(&i["env"])) })
+                }
+                Some("devinHostInvocation") => {
+                    let mut scratch = None;
+                    let host = DevinInput::parse(&text, &mut scratch)
+                        .is_some_and(|p| host_invocation(p.transcript_path.0, &env_of(&i["env"])));
+                    json!({ "host": host })
+                }
+                Some("devinSessionMeta") => {
+                    let dir = TestDir::new("ledger-devin-db");
+                    let db = dir.path().join("sessions.db");
+                    let c = rusqlite::Connection::open(&db).unwrap();
+                    c.execute_batch("create table sessions(id text primary key, working_directory text, model text, title text)")
+                        .unwrap();
+                    for row in i["rows"].as_array().unwrap() {
+                        let cells: Vec<Option<&str>> =
+                            row.as_array().unwrap().iter().map(Value::as_str).collect();
+                        c.execute(
+                            "insert into sessions values (?1, ?2, ?3, ?4)",
+                            rusqlite::params_from_iter(cells),
+                        )
+                        .unwrap();
+                    }
+                    drop(c);
+                    let path = if i["db"] == "<missing>" {
+                        dir.path().join("nope.db")
+                    } else {
+                        db
+                    };
+                    let m = devin_session_meta(str_at(i, "/sessionId"), &path);
+                    let mut meta = serde_json::Map::new();
+                    for (k, v) in [("title", m.title), ("model", m.model), ("cwd", m.cwd)] {
+                        if let Some(v) = v {
+                            meta.insert(k.to_owned(), v.into());
+                        }
+                    }
+                    json!({ "meta": meta })
+                }
+                _ => panic!("unknown function in row {name}"),
+            };
+            assert_eq!(got.to_string(), r["expected"].to_string(), "{name}");
+        }
+    }
+
+    /// AG-293: the turn anchor is read from the record only when `turnStartedAt` is a finite number;
+    /// anything else (a string, null, a bool, an object, a non-finite `1e400`, D11) carries no anchor.
+    #[test]
+    fn a_non_number_turn_anchor_is_omitted() {
+        let raw = r#"{"hook_event_name":"Stop","session_id":"d1"}"#;
+        let mut scratch = None;
+        let input = DevinInput::parse(raw, &mut scratch).unwrap();
+        let now = UnixMillis(1_800_000_000_000);
+        let anchor = |value: &str| {
+            let record = Record::parse(&format!(
+                r#"{{"agent":"devin","lastEvent":"working","op":"update","ts":1799999999000,"turnStartedAt":{value}}}"#
+            ))
+            .unwrap();
+            let stop = plan(DevinEventKind::Stop, &input, Some(&record), now).unwrap();
+            let end = plan(DevinEventKind::End, &input, Some(&record), now).unwrap();
+            assert_eq!(stop.turn_started_at, end.turn_started_at, "{value}");
+            stop.turn_started_at
+        };
+        assert_eq!(anchor("1799999000"), Some(UnixSeconds(1_799_999_000)));
+        for bad in [
+            r#""1799999000""#,
+            "null",
+            "true",
+            r#"{"s":1}"#,
+            "[1]",
+            "1e400",
+        ] {
+            assert_eq!(anchor(bad), None, "{bad}");
+        }
+    }
 }

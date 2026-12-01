@@ -27,7 +27,7 @@ async function deliverLive(sb: Sandbox, commands: [id: string, blob: string][], 
 }
 const send = (sb: Sandbox, sessionId: string, mid: string, kind = "send-message") => sb.phone.command({ kind, sessionId, mid, text: "hi" });
 
-spec("BS-WDA-54", "a focus whose osascript fails does not release the live Codex request_user_input hold", async (sb) => {
+spec("BS-WDA-54", "a focus whose osascript fails does not release the live Codex request_user_input hold", { platforms: ["darwin"] }, async (sb) => {
   sb.fakeBin("osascript", "exit 1");
   const tui = await sb.tty("/Applications/kitty.app/Contents/MacOS/codex");
   sb.record("s1", { agent: "codex", title: "T", pid: tui.pid, lastEvent: "needsAttention", op: "update", prio: 1 });

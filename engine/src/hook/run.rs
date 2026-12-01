@@ -1218,4 +1218,19 @@ mod tests {
             None
         );
     }
+
+    /// `ledger-hook-transcript-head`: TS `transcriptStartMs(prefix)`, epoch ms or null.
+    #[test]
+    fn ledger_hook_transcript_head_vectors() {
+        for r in crate::crypto::vectors::rows("ledger-hook-transcript-head.json") {
+            let got = transcript_start_ms(crate::crypto::vectors::str_at(&r, "/input/prefix"))
+                .map_or(serde_json::Value::Null, |t| t.0.into());
+            assert_eq!(
+                got,
+                r["expected"]["startedAt"],
+                "{}",
+                crate::crypto::vectors::str_at(&r, "/name")
+            );
+        }
+    }
 }

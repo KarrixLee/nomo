@@ -299,4 +299,30 @@ mod tests {
         assert_eq!(code_point_prefix("ab", 5), "ab");
         assert_eq!(code_point_prefix("ab", 0), "");
     }
+
+    /// NEW-22: `spec/vectors/truncate-utf16.json` (planned difference D1, plan 5.6, NOM-227). Mode "slice"
+    /// is the hard cut ([`utf16_prefix`]), mode "word" is `truncateOnWord`. A row whose cut splits a
+    /// surrogate pair carries `d1` (the decided form: the half character becomes U+FFFD, computed by the
+    /// generator); Rust asserts `d1` where present, else the hand-written `expected`.
+    #[test]
+    fn truncate_utf16_vectors() {
+        use crate::crypto::vectors::{rows, str_at};
+        let mut d1_rows = 0;
+        for r in rows("truncate-utf16.json") {
+            let name = str_at(&r, "/name");
+            let text = str_at(&r, "/input/text");
+            let max = usize::try_from(r["input"]["max"].as_u64().unwrap()).unwrap();
+            let got = match str_at(&r, "/input/mode") {
+                "slice" => utf16_prefix(text, max),
+                "word" => crate::agents::title::truncate_on_word(text, max),
+                other => panic!("{name}: unknown mode {other}"),
+            };
+            let want = r
+                .get("d1")
+                .map_or_else(|| str_at(&r, "/expected"), |_| str_at(&r, "/d1"));
+            d1_rows += usize::from(r.get("d1").is_some());
+            assert_eq!(got, want, "{name}");
+        }
+        assert_eq!(d1_rows, 4, "the four straddling rows carry d1");
+    }
 }

@@ -25,6 +25,10 @@
 //!
 //! `--sweep-once` (plan 6.3) runs ONE iteration, drains the courier, and exits through the same teardown.
 //!
+//! SIGTERM/SIGINT: work in flight (a sweep, a net, a settle tick) runs on to the pause, at most 250 ms after
+//! the signal, then the services stop and the pidfile is released (D92); a loop idle in its pause is
+//! dropped at once.
+//!
 //! Every exit is code 0 with no output. State that is module-global in TypeScript lives in
 //! [`HelperState`], owned by this loop; there are no statics.
 //!
@@ -65,8 +69,19 @@ pub const PAIRING_TTL_MS: i64 = 600_000;
 /// The Antigravity settle tick (`ANTIGRAVITY_SETTLE_TICK_MS`, scaled by `NOMO_TIME_SCALE`).
 const ANTIGRAVITY_SETTLE_TICK_MS: f64 = 10_000.0;
 
-/// How long the signal path waits before exiting, at least (`setTimeout(…, 250)` in the handler).
+/// How long the signal path waits before exiting, at least (`setTimeout(…, 250)` in the handler). It also
+/// bounds how long work in flight at the signal may run on (D92).
 const SIGNAL_EXIT_DELAY: Duration = Duration::from_millis(250);
+
+/// Where the loop is, for the signal path (D92). `Waiting` = inside the pause's wait, nothing in flight:
+/// the signal may drop the loop at once. `Working` = anything else (a sweep, a net, a settle tick). The
+/// signal path sets `Stopping`, and the loop returns at its next pause instead of waiting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Working,
+    Waiting,
+    Stopping,
+}
 
 /// What is fixed for the life of the process.
 #[derive(Debug)]
@@ -239,7 +254,7 @@ enum Exit {
 async fn run(env: &HelperEnv) {
     // Installed before anything else, like the entry's `process.on("SIGTERM")`.
     let mut signals = Signals::install();
-    if !ownership::claim_single_instance(&env.paths.watchdog_pid()) {
+    if !ownership::claim_single_instance(&env.paths.watchdog_pid()).await {
         return; // another live helper owns the beat
     }
     // NOM-242: redact raw argv a pre-2.5.4 plugin left in the trace (once per start; no-op when clean).
@@ -261,14 +276,30 @@ async fn run(env: &HelperEnv) {
     let mut courier = Courier::start(CourierEnv::new(env), Rc::clone(&state.resend)).await;
     services.start_timers(service_env);
 
-    let mut lane = Lane::new(env);
-    let outcome = race(
-        lane.run_loop(env, &mut state, &mut services, &mut courier),
-        signals.next(),
-    )
-    .await;
+    // Shared with the loop: a `Copy` value in an `Rc<Cell<_>>` on one thread (no lock, cannot panic).
+    let phase = Rc::new(Cell::new(Phase::Working));
+    let mut lane = Lane::new(env, Rc::clone(&phase));
+    let outcome = {
+        let mut run_loop =
+            std::pin::pin!(lane.run_loop(env, &mut state, &mut services, &mut courier));
+        match race(run_loop.as_mut(), signals.next()).await {
+            Raced::First(exit) => Ended::Loop(exit),
+            Raced::Second(()) => {
+                let exit_at = tokio::time::Instant::now() + SIGNAL_EXIT_DELAY;
+                // D92: TypeScript's handler leaves the iteration in flight running until its 250 ms exit
+                // timer, so a POST the relay already answered still gets its record written. Dropping the
+                // loop here lost that write (BS-WDB-02: the done delivered, the record still `start`).
+                // Let the work in flight reach the pause (or the bound), then release and stop as below.
+                if phase.get() == Phase::Working {
+                    phase.set(Phase::Stopping);
+                    let _ = tokio::time::timeout_at(exit_at, run_loop).await;
+                }
+                Ended::Signal(exit_at)
+            }
+        }
+    };
     match outcome {
-        Raced::First(exit) => {
+        Ended::Loop(exit) => {
             // finally (:4824-4840).
             let clear = || {
                 exit == Exit::Idle && !ownership::successor_holds_pidfile(&env.paths.watchdog_pid())
@@ -277,15 +308,23 @@ async fn run(env: &HelperEnv) {
             ownership::release_single_instance(&env.paths.watchdog_pid());
             let ((), ()) = futures_join(services.stop_timers(&clear), courier.stop()).await;
         }
-        Raced::Second(()) => {
-            // The signal handler (:4853-4861): release, stop the children, then at least 250 ms and the
-            // courier's last stats line (capped inside `stop`).
-            ownership::release_single_instance(&env.paths.watchdog_pid());
+        Ended::Signal(exit_at) => {
+            // The signal handler (:4853-4861): stop the children, release, then exit 250 ms after the signal
+            // at the earliest, with the courier's last stats line (capped inside `stop`). Both come after the
+            // work in flight (D92), and the LAN listener stops before the release: a successor waits for the
+            // release (D91) and then rebinds the persisted LAN port, which must be free by then.
             services.shutdown();
-            let ((), ()) =
-                futures_join(courier.stop(), tokio::time::sleep(SIGNAL_EXIT_DELAY)).await;
+            ownership::release_single_instance(&env.paths.watchdog_pid());
+            let ((), ()) = futures_join(courier.stop(), tokio::time::sleep_until(exit_at)).await;
         }
     }
+}
+
+/// How [`run`]'s loop ended: on its own, or by a signal (the deadline its exit waits for).
+#[derive(Debug, Clone, Copy)]
+enum Ended {
+    Loop(Exit),
+    Signal(tokio::time::Instant),
 }
 
 /// The loop's own state that is not the sweep's: clocks, the settle tick, and the LAN command receiver.
@@ -298,6 +337,8 @@ struct Lane {
     tick_config: Option<Config>,
     next_settle: tokio::time::Instant,
     settle_every: Duration,
+    /// Where the loop is, shared with the signal path (D92).
+    phase: Rc<Cell<Phase>>,
 }
 
 impl std::fmt::Debug for Lane {
@@ -317,7 +358,7 @@ enum Flow {
 }
 
 impl Lane {
-    fn new(env: &HelperEnv) -> Self {
+    fn new(env: &HelperEnv, phase: Rc<Cell<Phase>>) -> Self {
         let now = env.now();
         let settle_every = ms_duration(scaled(ANTIGRAVITY_SETTLE_TICK_MS, env.seams.time_scale));
         Self {
@@ -326,6 +367,7 @@ impl Lane {
             tick_config: None,
             next_settle: tokio::time::Instant::now() + settle_every,
             settle_every,
+            phase,
         }
     }
 
@@ -496,6 +538,10 @@ impl Lane {
         }
         let until = tokio::time::Instant::now() + env.poll_interval();
         loop {
+            // D92: a signal arrived while work was in flight; that work is done now.
+            if self.phase.get() == Phase::Stopping {
+                return Flow::Stop(Exit::Plain);
+            }
             let now = tokio::time::Instant::now();
             if now >= until {
                 return Flow::Continue;
@@ -516,10 +562,15 @@ impl Lane {
             }
             let wake = until.min(self.next_settle);
             let Some(rx) = state.lan_commands.as_mut() else {
+                self.phase.set(Phase::Waiting);
                 tokio::time::sleep_until(wake).await;
+                self.phase.set(Phase::Working);
                 continue;
             };
-            match tokio::time::timeout_at(wake, rx.recv()).await {
+            self.phase.set(Phase::Waiting);
+            let received = tokio::time::timeout_at(wake, rx.recv()).await;
+            self.phase.set(Phase::Working);
+            match received {
                 Ok(Some(command)) => {
                     state.commands.accept_lan(command);
                     // More may be queued behind it: they ride the same drain.
@@ -756,5 +807,145 @@ mod tests {
             let (a, b) = futures_join(async { 1 }, async { 2 }).await;
             assert_eq!((a, b), (1, 2));
         });
+    }
+}
+
+/// A paired helper in a temp dir, for the tests of anything that takes a [`Cycle`] (the command drain,
+/// the nets). The M7 services are off: no LAN socket on 0.0.0.0 and no bridge in a unit test, and nothing
+/// but the code under test writes the trace a test reads. The config points at a closed port unless the
+/// test points it at its own fake relay.
+#[cfg(test)]
+pub(crate) mod test_rig {
+    use super::{Cycle, HelperEnv, HelperState};
+    use crate::base::config::{Config, PairingId, PcSecret};
+    use crate::base::fsx::testdir::TestDir;
+    use crate::base::paths::StatePaths;
+    use crate::base::seams::Seams;
+    use crate::base::trace::TraceFile;
+    use crate::crypto::SymmetricKey;
+    use crate::helper::services::{ServiceEnv, ServiceSinks, Services};
+    use crate::outbox::courier::{Courier, CourierEnv};
+    use crate::wire::relay::RelayClient;
+    use serde_json::Value;
+
+    pub(crate) const KEY_BYTES: [u8; 32] = [7; 32];
+
+    pub(crate) struct Rig {
+        pub(crate) dir: TestDir,
+        pub(crate) env: HelperEnv,
+        pub(crate) config: Config,
+        pub(crate) key: SymmetricKey,
+    }
+
+    impl Rig {
+        pub(crate) fn new(tag: &str) -> Self {
+            Self::with_url(tag, "http://127.0.0.1:9")
+        }
+
+        pub(crate) fn with_url(tag: &str, url: &str) -> Self {
+            let dir = TestDir::new(tag);
+            let paths = StatePaths::at(dir.path());
+            std::fs::create_dir_all(paths.sessions_dir()).unwrap();
+            let env = HelperEnv {
+                trace: TraceFile::new(paths.session_trace()),
+                paths,
+                seams: Seams::from_env(&|k: &str| {
+                    (k == "NOMO_NO_SERVICES").then(|| "lan,bridge,activity,presence".to_owned())
+                }),
+                relay: RelayClient::new().unwrap(),
+                sweep_once: true,
+            };
+            let config = Config {
+                url: url.to_owned(),
+                pairing_id: PairingId::parse("0123456789abcdef0123456789abcdef").unwrap(),
+                pc_secret: PcSecret::new("secret"),
+                e2e_key: SymmetricKey::from_slice(&KEY_BYTES).unwrap(),
+                machine_name: None,
+            };
+            Rig {
+                dir,
+                env,
+                config,
+                key: SymmetricKey::from_slice(&KEY_BYTES).unwrap(),
+            }
+        }
+
+        pub(crate) fn sessions(&self) -> std::path::PathBuf {
+            self.env.paths.sessions_dir()
+        }
+
+        pub(crate) fn record(&self, id: &str, json: &Value) {
+            std::fs::write(self.sessions().join(format!("{id}.json")), json.to_string()).unwrap();
+        }
+
+        pub(crate) fn read_record(&self, id: &str) -> Value {
+            let text = std::fs::read_to_string(self.sessions().join(format!("{id}.json"))).unwrap();
+            serde_json::from_str(&text).unwrap()
+        }
+
+        /// Run `f` on a [`Cycle`] over `state`, inside the helper's runtime shape (current thread +
+        /// `LocalSet`), with the services and the courier started as the loop starts them.
+        pub(crate) fn cycle<R>(
+            &self,
+            state: &mut HelperState,
+            f: impl AsyncFnOnce(&mut Cycle<'_>) -> R,
+        ) -> R {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let local = tokio::task::LocalSet::new();
+            local.block_on(&rt, async {
+                let (tx, _rx) = tokio::sync::mpsc::channel(1);
+                let service_env = ServiceEnv {
+                    paths: &self.env.paths,
+                    seams: &self.env.seams,
+                };
+                let mut services = Services::start(service_env, ServiceSinks { lan_commands: tx });
+                let courier = Courier::start(
+                    CourierEnv::new(&self.env),
+                    std::rc::Rc::clone(&state.resend),
+                )
+                .await;
+                let mut cx = Cycle {
+                    env: &self.env,
+                    config: &self.config,
+                    state,
+                    services: &mut services,
+                    courier: &courier,
+                };
+                f(&mut cx).await
+            })
+        }
+
+        /// Every trace line written so far (none when the trace was never written), then a fresh trace.
+        pub(crate) fn take_trace(&self) -> Vec<Value> {
+            let path = self.env.paths.session_trace();
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                return Vec::new();
+            };
+            std::fs::remove_file(&path).unwrap();
+            text.lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect()
+        }
+    }
+
+    /// A fake relay on 127.0.0.1 (never the real one) that counts connections and closes each at once:
+    /// every POST to it fails as a network error, so a net's retry path runs and its POSTs can be counted.
+    pub(crate) fn counting_relay() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let count = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&count);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                counted.fetch_add(1, Ordering::SeqCst);
+                drop(stream);
+            }
+        });
+        (url, count)
     }
 }

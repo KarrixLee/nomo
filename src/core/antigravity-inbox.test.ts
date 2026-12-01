@@ -346,11 +346,22 @@ describe("hook side: PreInvocation injects, Stop continues, a phone Stop wins", 
 });
 
 describe("antigravity-hook.sh: synchronous only while a reply waits, and only well-formed replies pass", () => {
+  /** A plugin copy whose run.sh runs `script`. macOS assesses a freshly written executable on its first exec
+   *  (0.4-0.9 s on a busy Mac, ~20 ms after), which is the OS's one-off cost, not the wrapper's work, and used
+   *  to land inside the `< 1 s` checks below (as in spec BS-AG-174, 410ab63). So each new file is exec'd once
+   *  off the clock: the stub with `__warm` as its event (its first line exits at once), then the wrapper with
+   *  `__warm` (no sync path for it: it prints {} and detaches the stub, which exits). */
   async function stubRoot(script: string) {
     const root = join(await tmp(), "plugin");
     await mkdir(join(root, "scripts"), { recursive: true });
-    await cp(join(PLUGIN, "scripts", "antigravity-hook.sh"), join(root, "scripts", "antigravity-hook.sh"));
-    await writeFile(join(root, "scripts", "run.sh"), `#!/bin/sh\ncat >/dev/null\n${script}\n`, { mode: 0o755 });
+    const hook = join(root, "scripts", "antigravity-hook.sh"), runSh = join(root, "scripts", "run.sh");
+    await cp(join(PLUGIN, "scripts", "antigravity-hook.sh"), hook);
+    await writeFile(runSh, `#!/bin/sh\n[ "$2" = __warm ] && exit 0\ncat >/dev/null\n${script}\n`, { mode: 0o755 });
+    const env = isolatedTestEnv(await tmp());
+    for (const cmd of [[runSh, "-", "__warm"], [hook, "__warm"]]) {
+      const proc = spawnTestProcess({ cmd, env, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+      await proc.exited;
+    }
     return root;
   }
   async function run(root: string, home: string, event: string) {

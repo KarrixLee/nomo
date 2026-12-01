@@ -228,3 +228,168 @@ pub fn emit(
     );
     Emitted::Sent
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::base::config::{PairingId, PcSecret};
+    use crate::base::fsx::testdir::TestDir;
+    use crate::crypto::SymmetricKey;
+    use crate::wire::blob::Status;
+    use crate::wire::envelope::Prio;
+    use serde_json::Value;
+
+    /// A paired hook in a temp dir: the outbox forced on (the frame lands on disk, never on a network) and
+    /// the helper never spawned.
+    struct Rig {
+        dir: TestDir,
+        env: HookEnv,
+        config: Config,
+    }
+
+    impl Rig {
+        fn new(tag: &str) -> Self {
+            let dir = TestDir::new(tag);
+            let root = dir.path().to_string_lossy().into_owned();
+            let lookup = |k: &str| match k {
+                "NOMO_CC_DIR" => Some(root.clone()),
+                "NOMO_OUTBOX" => Some("force".to_owned()),
+                "NOMO_SKIP_WATCHDOG" => Some("1".to_owned()),
+                _ => None,
+            };
+            let env = HookEnv::from_env(&lookup, Pid(std::process::id()));
+            std::fs::create_dir_all(env.paths.sessions_dir()).unwrap();
+            let config = Config {
+                url: "http://127.0.0.1:9".to_owned(),
+                pairing_id: PairingId::parse("0123456789abcdef0123456789abcdef").unwrap(),
+                pc_secret: PcSecret::new("secret"),
+                e2e_key: SymmetricKey::from_array([1; 32]),
+                machine_name: None,
+            };
+            Rig { dir, env, config }
+        }
+
+        /// One Devin frame for `d1` over `record`, emitted.
+        fn emit(&self, op: Op, record: Option<&Record>, event: &str) -> Emitted {
+            let session = SessionId::parse("d1").unwrap();
+            let frame = Frame {
+                agent: Agent::Devin,
+                session: &session,
+                plan: OpPlan {
+                    op,
+                    prio: Prio::Normal,
+                    status: if op == Op::End {
+                        Status::Done
+                    } else {
+                        Status::Working
+                    },
+                },
+                record,
+                cwd: Some("/tmp/proj"),
+                hook_event_name: Some(event),
+                machine: "mac",
+                title: Some("t"),
+                model: None,
+                started_at: UnixMillis(1_000),
+                turn_started_at: None,
+                turn_id: Some("p1"),
+                transcript: "",
+                pid: Pid(std::process::id()),
+                origin_event: event,
+                send_event: Some(event),
+                extra: None,
+            };
+            emit(&self.env, &self.config, &frame, || {})
+        }
+
+        fn record(&self) -> Record {
+            Record::read(
+                &self.env.paths.sessions_dir(),
+                &SessionId::parse("d1").unwrap(),
+            )
+            .unwrap()
+        }
+
+        /// The session trace's `create`/`retire` lines.
+        fn row_lines(&self) -> Vec<Value> {
+            std::fs::read_to_string(self.env.paths.session_trace())
+                .unwrap_or_default()
+                .lines()
+                .map(|l| serde_json::from_str::<Value>(l).unwrap())
+                .filter(|l| matches!(l["event"].as_str(), Some("create" | "retire")))
+                .collect()
+        }
+
+        /// The envelope of every outbox frame for `op`.
+        fn outbox_bodies(&self, op: &str) -> Vec<Value> {
+            let mut bodies = Vec::new();
+            for entry in std::fs::read_dir(self.env.paths.outbox_dir()).unwrap() {
+                let path = entry.unwrap().path();
+                let Ok(text) = std::fs::read_to_string(&path) else {
+                    continue;
+                };
+                let Ok(frame) = serde_json::from_str::<Value>(&text) else {
+                    continue;
+                };
+                if frame["op"] == op {
+                    bodies.push(frame["body"].clone());
+                }
+            }
+            bodies
+        }
+    }
+
+    /// AG-199: the envelope ts is `nextEnvelopeTs(record, now)` (never at or below the last ts this session
+    /// sealed), and that ONE value is both the sealed envelope's `ts` and the record's `lastEnvTs`.
+    #[test]
+    fn the_envelope_ts_and_the_records_last_env_ts_are_one_value() {
+        let rig = Rig::new("producer-env-ts");
+        assert_eq!(rig.emit(Op::Start, None, "UserPromptSubmit"), Emitted::Sent);
+        // A last sealed ts ahead of the clock: the next frame must go strictly above it, not at `now`.
+        let mut ahead = rig.record();
+        let last = rig.env.seams.clock.now().0 + 600_000;
+        ahead.set_value("lastEnvTs", last.into());
+        assert_eq!(
+            rig.emit(Op::Update, Some(&ahead), "PostToolUse"),
+            Emitted::Sent
+        );
+        let bodies = rig.outbox_bodies("update");
+        assert_eq!(bodies.len(), 1, "{}", rig.dir.path().display());
+        assert_eq!(bodies[0]["ts"], last + 1, "the envelope ts");
+        assert_eq!(
+            rig.record().last_env_ts(),
+            Some(UnixMillis(last + 1)),
+            "the record's lastEnvTs"
+        );
+    }
+
+    /// AG-309: the session trace gets a `create` (with the origin) for a new row and a `retire` with
+    /// reason `hook op:end` for an end; a frame over an existing row that is not an end writes neither.
+    #[test]
+    fn create_and_retire_are_traced() {
+        let rig = Rig::new("producer-trace");
+        rig.emit(Op::Start, None, "UserPromptSubmit");
+        let created = rig.row_lines();
+        assert_eq!(created.len(), 1);
+        assert_eq!(created[0]["event"], "create");
+        assert_eq!(created[0]["sessionId"], "d1");
+        assert_eq!(created[0]["agent"], "devin");
+        assert_eq!(created[0]["hook_event_name"], "UserPromptSubmit");
+        assert_eq!(
+            created[0]["origin"],
+            serde_json::json!({"hook_event_name": "UserPromptSubmit", "cwd": "/tmp/proj", "ppid": std::process::id()})
+        );
+        rig.emit(Op::Update, Some(&rig.record()), "PostToolUse");
+        assert_eq!(rig.row_lines().len(), 1, "an update traces no row change");
+        rig.emit(Op::End, Some(&rig.record()), "SessionEnd");
+        let lines = rig.row_lines();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(
+            lines[1],
+            serde_json::json!({
+                "ts": lines[1]["ts"], "pid": lines[1]["pid"],
+                "event": "retire", "sessionId": "d1", "agent": "devin", "reason": "hook op:end",
+            })
+        );
+    }
+}

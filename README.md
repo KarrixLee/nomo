@@ -114,6 +114,16 @@ any folder; pass `--no-global` to skip it, and remove it with `bun remove -g nom
 `bunx nomo-ai status`, … (`npx nomo-ai …` when you ran the installer with npx; its hints name that form) Never type `bunx nomo` or `npx nomo`: the npm package named `nomo` is
 someone else's.
 
+### Uninstall / rollback
+
+**Rolling back from 2.5.5 to 2.5.4 when Cursor or Devin is set up:** run
+`bunx nomo-ai@2.5.5 uninstall --cursor --devin` first, while `~/.nomo` is still on 2.5.5, then install
+2.5.4. 2.5.5 writes faster Cursor and Devin hook lines (they start the engine directly), and 2.5.4's
+installer does not recognise them as Nomo's: run over them, it adds a second line, so every Cursor and
+Devin hook fires twice and a Devin approval shows two cards. 2.5.5's uninstall recognises both line
+shapes and removes only Nomo's entries; your own hooks stay as they were. Claude Code, Codex and
+Antigravity need no extra step, and pairing, sessions and activity history are kept either way.
+
 The full guides live at [docs.nomo.gg](https://docs.nomo.gg):
 
 | | |
@@ -896,7 +906,8 @@ in short:
 4. Tag after that commit.
 
 The workflow cannot run from a pull request. Its signing secrets live in the `release` environment, which
-only `release/*` can use.
+only `release/*` can use and only after the owner approves the run. The jobs that build (and so run every
+dependency's build script) never see them: signing is a separate job that runs no cargo.
 
 
 ## Contributors

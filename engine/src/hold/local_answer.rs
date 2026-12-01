@@ -91,4 +91,50 @@ mod tests {
             "an unreadable transcript never releases"
         );
     }
+
+    /// `spec/vectors/ledger-decision-local-answer.json`: `localAnswerProbe` call by call. The vector's
+    /// transcript path stands for a temp file holding each read's tail (a `{throws}` read = no file); the
+    /// expected reads are checked as "one `LOCAL_ANSWER_TAIL_BYTES` read of that path per call, or none".
+    #[test]
+    fn ledger_decision_local_answer_vectors() {
+        use crate::crypto::vectors::{rows, str_at};
+        let dir = TestDir::new("ledger-local-answer");
+        let t = dir.path().join("t.jsonl");
+        for r in rows("ledger-decision-local-answer.json") {
+            let name = str_at(&r, "/name");
+            let path = str_at(&r, "/input/transcriptPath");
+            let local = if path.is_empty() {
+                String::new()
+            } else {
+                t.to_string_lossy().into_owned()
+            };
+            let mut probe = LocalAnswerProbe::new(
+                Agent::parse(str_at(&r, "/input/agent")).unwrap(),
+                str_at(&r, "/input/toolName"),
+                &local,
+            );
+            let mut results = Vec::new();
+            let mut read_calls = Vec::new();
+            for read in r["input"]["reads"].as_array().unwrap() {
+                match read.as_str() {
+                    Some(tail) => std::fs::write(&t, tail).unwrap(),
+                    None => {
+                        let _ = std::fs::remove_file(&t);
+                    }
+                }
+                if probe.transcript.is_some() {
+                    assert_eq!(probe.transcript.as_deref(), Some(t.as_path()), "{name}");
+                    read_calls.push(
+                        serde_json::json!({"path": path, "maxBytes": LOCAL_ANSWER_TAIL_BYTES}),
+                    );
+                }
+                results.push(probe.answered_at_the_mac());
+            }
+            assert_eq!(
+                serde_json::json!({"results": results, "readCalls": read_calls}),
+                r["expected"],
+                "{name}"
+            );
+        }
+    }
 }

@@ -372,6 +372,8 @@ enum Failure {
 /// What the `finally` needs once a hold exists.
 struct Held {
     session: SessionId,
+    /// When the hold began (the marker's `at`), the working settle's "untouched since" line.
+    at: i64,
     prompt_base: JsonObject,
     fallback: JsonObject,
     fallback_blob: String,
@@ -573,8 +575,11 @@ impl Relay {
                     // The phone answered (or the Mac did): contact plainly exists, so no stall rides forward.
                     ("attentionStalledAt", FieldValue::Absent),
                     ("blob", FieldValue::Text(&sealed)),
+                    // Owed to the relay (NOM-246 H8): the card left the phone on needsAttention.
+                    ("updatePending", FieldValue::Bool(true)),
                 ],
-                None,
+                // A working settle claims a record untouched since the hold began (the hook hold's rule).
+                Some(crate::base::clock::UnixMillis(held.at)),
             );
         } else if stalled {
             let sealed = self.stalled_fields(&held.fallback, &held.fallback_blob, settled_at);
@@ -841,6 +846,7 @@ impl Relay {
         .map_err(|_| Failure::Marker)?;
         out.held = Some(Held {
             session,
+            at: now,
             prompt_base,
             fallback,
             fallback_blob,
@@ -1737,5 +1743,78 @@ pub(crate) mod tests {
                 .unwrap()
                 .contains(&long)
         );
+    }
+
+    /// HD-84: the completion never rejects. A step that fails AFTER the hold was created (the marker write,
+    /// a sealed `null` answer) is reported, retires the worker card with exactly one `/resolve`, and
+    /// completes `TransportError` (CRI › a throwing dependency degrades instead of rejecting…). The report
+    /// is sent before the completion resolves, so it is read without waiting.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_failure_after_the_hold_is_reported_resolved_and_degrades() {
+        // A sealed `null` answer: `null.requestId` threw in TypeScript (the catch path).
+        let relay = FakeRelay::start(Arc::new(|s: &Seen| {
+            if s.method == "POST" && s.path == "/v1/cc/decision" {
+                (200, r#"{"hold":true}"#.to_owned())
+            } else if s.method == "GET" {
+                (
+                    200,
+                    json!({"status": "answered", "answerBlob": phone_answer(&Value::Null)})
+                        .to_string(),
+                )
+            } else {
+                (200, "{}".to_owned())
+            }
+        }))
+        .await;
+        let mut e = env(&relay, codex_record(), json!([question("Null?")])).await;
+        let handle = start_codex_remote_input(
+            Arc::clone(&e.request),
+            Arc::clone(&e.deps),
+            e.app.clone(),
+            Box::new(|| {}),
+        );
+        assert_eq!(
+            handle.completion.await.unwrap(),
+            RemoteInputResult::TransportError
+        );
+        assert_eq!(
+            e.errors.try_recv().unwrap(),
+            "Codex remote input failed: the phone answer is not an object"
+        );
+        let resolves = relay.find("POST", "/v1/cc/decision/resolve");
+        assert_eq!(resolves.len(), 1);
+        assert_eq!(
+            resolves[0].body,
+            format!(r#"{{"requestId":"{}"}}"#, handle.request_id)
+        );
+
+        // The hold marker cannot be written (a directory squats its path): the card is up, so it is
+        // retired, and the relay never polls.
+        let relay = FakeRelay::start(Arc::new(|s: &Seen| {
+            if s.path == "/v1/cc/decision" {
+                (200, r#"{"hold":true}"#.to_owned())
+            } else {
+                (200, r#"{"status":"pending"}"#.to_owned())
+            }
+        }))
+        .await;
+        let mut e = env(&relay, codex_record(), json!([question("Marker?")])).await;
+        std::fs::create_dir(e.paths.sessions_dir().join("thread-1.hold")).unwrap();
+        let handle = start_codex_remote_input(
+            Arc::clone(&e.request),
+            Arc::clone(&e.deps),
+            e.app.clone(),
+            Box::new(|| {}),
+        );
+        assert_eq!(
+            handle.completion.await.unwrap(),
+            RemoteInputResult::TransportError
+        );
+        assert_eq!(
+            e.errors.try_recv().unwrap(),
+            "Codex remote input failed: could not write the hold marker"
+        );
+        assert_eq!(relay.find("POST", "/v1/cc/decision/resolve").len(), 1);
+        assert!(relay.find("GET", "/v1/cc/decision/").is_empty());
     }
 }

@@ -86,7 +86,7 @@ spec("BS-AG-65", "installer (engine-independent): Codex from a local marketplace
   const bare = await plan();
   expect(bare).toContain("already installed — Codex reads this one live from a local marketplace, so pulling that\n");
   expect(bare).toContain("checkout is the whole update and there is no Codex command to run\n");
-  expect(bare).not.toContain("upgrade");
+  expect(bare).not.toContain("marketplace upgrade"); // the Codex command; the runtime-floor warning may say "upgrade Node.js" on an old node
 
   codexInstalled(sb, `[marketplaces."acme-mp"]`, "local");
   expect(await plan()).toBe(bare);
@@ -95,7 +95,7 @@ spec("BS-AG-65", "installer (engine-independent): Codex from a local marketplace
   const unknown = await plan();
   expect(unknown).toContain("         already installed\n");
   expect(unknown).not.toContain("local marketplace");
-  expect(unknown).not.toContain("upgrade");
+  expect(unknown).not.toContain("marketplace upgrade");
 });
 
 spec("BS-AG-66", "installer (engine-independent): an installed OpenCode is checked read-only for updates in the plan, then updated with --global from $HOME", INSTALLER, async (sb) => {

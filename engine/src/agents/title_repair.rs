@@ -109,4 +109,32 @@ mod tests {
             assert!(!due(&row("working", 1_000_000), now), "{agent}");
         }
     }
+
+    /// AG-149: the Cursor adapter's title resolve is `cursorChatTitle`: the name the Cursor desktop app
+    /// gave the chat, read from its global state database.
+    #[test]
+    fn a_cursor_row_resolves_its_title_from_cursors_chat_name() {
+        let dir = crate::base::fsx::testdir::TestDir::new("title-repair-cursor");
+        let home = dir.path().to_string_lossy().into_owned();
+        let env = |k: &str| (k == "HOME").then(|| home.clone());
+        let db = cursor_state_db(&env);
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute_batch(
+                r#"create table cursorDiskKV (key text unique on conflict replace, value blob);
+                   insert into cursorDiskKV values ('composerData:c1', '{"name":"Fix the flaky retry"}');"#,
+            )
+            .unwrap();
+        let id = SessionId::parse("c1").unwrap();
+        assert_eq!(
+            resolve(&id, &rec(r#"{"agent":"cursor"}"#), &env).as_deref(),
+            Some("Fix the flaky retry")
+        );
+        assert_eq!(
+            resolve(&id, &rec(r#"{"agent":"devin"}"#), &env),
+            None,
+            "only the Cursor row reads Cursor's store"
+        );
+    }
 }

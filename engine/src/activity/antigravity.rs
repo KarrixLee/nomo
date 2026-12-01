@@ -511,4 +511,104 @@ mod tests {
         assert_eq!(ag_model(None, 0.0), None);
         assert_eq!(ag_model(Some("()"), 0.0).as_deref(), Some(""));
     }
+
+    /// Protobuf encoding for the decoder tests: a varint, and a message of `(field, value)` pairs.
+    fn enc_varint(mut v: u64, out: &mut Vec<u8>) {
+        while v >= 0x80 {
+            out.push(u8::try_from(v & 0x7f).unwrap() | 0x80);
+            v >>= 7;
+        }
+        out.push(u8::try_from(v).unwrap());
+    }
+
+    enum Pb<'a> {
+        Int(u64),
+        Bytes(&'a [u8]),
+    }
+
+    fn msg(fields: &[(u64, Pb<'_>)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (n, v) in fields {
+            match v {
+                Pb::Int(x) => {
+                    enc_varint(n << 3, &mut out);
+                    enc_varint(*x, &mut out);
+                }
+                Pb::Bytes(b) => {
+                    enc_varint((n << 3) | 2, &mut out);
+                    enc_varint(u64::try_from(b.len()).unwrap(), &mut out);
+                    out.extend_from_slice(b);
+                }
+            }
+        }
+        out
+    }
+
+    /// AD-106: the decoder's field rules (ag.act.test › decoder bounds…): a scalar is the LAST varint
+    /// occurrence (absent 0), bytes the FIRST length-delimited one, text trimmed UTF-8 (blank → none),
+    /// wire types 1/5 skipped, varints exact to 2^53; `Timestamp` ms = s*1000 + floor(min(nanos,
+    /// 999 999 999)/1e6), only for s > 0.
+    #[test]
+    fn decoder_field_rules() {
+        assert_eq!(
+            decode(&msg(&[(3, Pb::Int(1 << 40))])).unwrap(),
+            vec![(3.0, Value::Varint(1_099_511_627_776.0))]
+        );
+        assert_eq!(
+            decode(&msg(&[(1, Pb::Int((1 << 53) - 1))])).unwrap(),
+            vec![(1.0, Value::Varint(9_007_199_254_740_991.0))]
+        );
+        // Fixed64 (wire 1) and fixed32 (wire 5) are skipped, not kept.
+        let mut skipped = vec![0x09, 1, 2, 3, 4, 5, 6, 7, 8, 0x15, 1, 2, 3, 4];
+        skipped.extend(msg(&[(4, Pb::Int(9))]));
+        assert_eq!(decode(&skipped).unwrap(), vec![(4.0, Value::Varint(9.0))]);
+
+        let f = msg(&[
+            (1, Pb::Int(3)),
+            (2, Pb::Bytes(b"first")),
+            (1, Pb::Bytes(b"not a scalar")),
+            (1, Pb::Int(5)),
+            (2, Pb::Bytes(b"second")),
+            (2, Pb::Int(7)),
+            (5, Pb::Bytes(b"  \n gemini \t")),
+            (6, Pb::Bytes(b" \n ")),
+            (7, Pb::Bytes(b"\xef\xbb\xbfbom")),
+        ]);
+        let f = decode(&f).unwrap();
+        assert_eq!(int(&f, 1.0), 5.0, "last varint wins");
+        assert_eq!(int(&f, 2.0), 7.0, "bytes occurrences are not scalars");
+        assert_eq!(int(&f, 9.0), 0.0, "absent is 0");
+        assert_eq!(bytes(&f, 2.0), Some(&b"first"[..]), "first bytes win");
+        assert_eq!(bytes(&f, 1.0), Some(&b"not a scalar"[..]));
+        assert_eq!(bytes(&f, 9.0), None);
+        assert_eq!(text(&f, 5.0).as_deref(), Some("gemini"));
+        assert_eq!(text(&f, 6.0), None, "blank is none");
+        assert_eq!(text(&f, 7.0).as_deref(), Some("bom"));
+        assert_eq!(text(&f, 9.0), None);
+
+        let ts = |fields: &[(u64, Pb<'_>)]| ts_ms(Some(&msg(fields))).unwrap();
+        assert_eq!(
+            ts(&[(1, Pb::Int(5)), (2, Pb::Int(1_999_999))]),
+            Some(5001.0)
+        );
+        assert_eq!(
+            ts(&[(1, Pb::Int(5)), (2, Pb::Int(5_000_000_000))]),
+            Some(5999.0),
+            "nanos clamp at 999 999 999"
+        );
+        assert_eq!(ts(&[(1, Pb::Int(5))]), Some(5000.0));
+        assert_eq!(
+            ts(&[(1, Pb::Int(4)), (1, Pb::Int(6))]),
+            Some(6000.0),
+            "last seconds"
+        );
+        assert_eq!(
+            ts(&[(1, Pb::Int(0)), (2, Pb::Int(500_000_000))]),
+            None,
+            "s > 0 only"
+        );
+        assert_eq!(ts(&[(2, Pb::Int(500_000_000))]), None);
+        assert_eq!(ts_ms(None).unwrap(), None);
+        assert_eq!(ts_ms(Some(&[0x08])), Err(DecodeError::TruncatedVarint));
+    }
 }

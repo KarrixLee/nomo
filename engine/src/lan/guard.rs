@@ -76,12 +76,15 @@ fn on_attached_subnet(ip: Ipv4Addr, attached: &[(Ipv4Addr, Ipv4Addr)]) -> bool {
 /// This computer's IPv4 interfaces as `(address, netmask)`. Called only for a peer outside every fixed
 /// local range, so the common case never lists interfaces.
 pub fn attached_subnets() -> Vec<(Ipv4Addr, Ipv4Addr)> {
-    if_addrs::get_if_addrs()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|i| match i.addr {
-            if_addrs::IfAddr::V4(v4) => Some((v4.ip, v4.netmask)),
-            if_addrs::IfAddr::V6(_) => None,
+    // `getifaddrs(3)` through nix, as the host hint lists interfaces (lan/hint.rs, D90).
+    let Ok(entries) = nix::ifaddrs::getifaddrs() else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|e| {
+            let ip = e.address?.as_sockaddr_in()?.ip();
+            let mask = e.netmask?.as_sockaddr_in()?.ip();
+            Some((ip, mask))
         })
         .collect()
 }
@@ -490,6 +493,13 @@ mod tests {
             Vec::new()
         });
         assert!(!asked);
+    }
+
+    #[test]
+    fn the_real_interface_list_has_netmasks() {
+        // Every machine has an IPv4 loopback interface with a /8 mask.
+        let lo = (Ipv4Addr::LOCALHOST, Ipv4Addr::new(255, 0, 0, 0));
+        assert!(attached_subnets().contains(&lo), "{:?}", attached_subnets());
     }
 
     #[test]

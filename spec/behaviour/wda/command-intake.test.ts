@@ -220,7 +220,7 @@ spec("BS-WDA-45", "a Codex interrupt goes to the app-server as turn/interrupt; n
   expect(interrupts()).toHaveLength(1);
 });
 
-spec("BS-WDA-44", "Open on Mac focuses the TUI's terminal, and releases only a live Codex request_user_input hold", async (sb) => {
+spec("BS-WDA-44", "Open on Mac focuses the TUI's terminal, and releases only a live Codex request_user_input hold", { platforms: ["darwin"] }, async (sb) => {
   // A real TUI per session; its command line names the terminal app (kitty) so focus is deterministic.
   const claude = await sb.tty("/Applications/kitty.app/Contents/MacOS/claude");
   const picker = await sb.tty("/Applications/kitty.app/Contents/MacOS/codex");

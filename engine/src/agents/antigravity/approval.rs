@@ -1008,4 +1008,39 @@ mod tests {
             }
         );
     }
+
+    #[test]
+    fn ledger_agent_antigravity_approval_vectors() {
+        for r in rows("ledger-agent-antigravity-approval.json") {
+            let name = str_at(&r, "/name");
+            let i = &r["input"];
+            assert!(name.starts_with("antigravityApprovalRequest/"), "{name}");
+            let text = i["input"].to_string();
+            let mut scratch = None;
+            let input = AgyInput::parse(&text, &mut scratch).unwrap();
+            let call = ToolCall::of(&input);
+            let list = |k: &str| -> Vec<String> {
+                i["rules"][k]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_str().unwrap().to_owned())
+                    .collect()
+            };
+            let rules = Rules {
+                allow: list("allow"),
+                ask: list("ask"),
+                deny: list("deny"),
+            };
+            let protected: Vec<&str> = i["protectedDirs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap())
+                .collect();
+            let got =
+                serde_json::to_value(approval_request(&input, &call, &rules, &protected)).unwrap();
+            assert_eq!(got, r["expected"], "{name}");
+        }
+    }
 }

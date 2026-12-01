@@ -391,4 +391,25 @@ mod tests {
         );
         assert_eq!(title("{}"), None);
     }
+
+    /// `ledger-notify-codex`: TS `notifyFallbackTitle(input-messages)`; a null input is an absent key.
+    #[test]
+    fn ledger_notify_codex_vectors() {
+        use crate::crypto::vectors::{rows, str_at};
+        for r in rows("ledger-notify-codex.json") {
+            let raw = if r["input"].is_null() {
+                "{}".to_owned()
+            } else {
+                serde_json::json!({ "input-messages": r["input"] }).to_string()
+            };
+            let mut scratch = None;
+            let got = NotifyPayload::parse(&raw, &mut scratch).and_then(|p| p.fallback_title());
+            assert_eq!(
+                got.map_or(serde_json::Value::Null, serde_json::Value::from),
+                r["expected"],
+                "{}",
+                str_at(&r, "/name")
+            );
+        }
+    }
 }

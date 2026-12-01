@@ -35,6 +35,32 @@ jobs:
           else base=$(git merge-base origin/main HEAD); fi
           tools/check-no-binaries.sh "$base" HEAD
 
+  # Review F2 (NOM-231): no release job that builds may reach the signing secrets. release-build.yml (every
+  # release cargo run) names no secret and no environment, and no job of release.yml both builds and names
+  # a secret or an environment. Comment lines are skipped.
+  release-guard:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: no secrets where release code is built
+        run: |
+          if grep -nE 'secrets|environment' .github/workflows/release-build.yml | grep -vE '^[0-9]+:[[:space:]]*#'; then
+            echo "release-build.yml runs cargo: it must never name a secret or an environment" >&2; exit 1
+          fi
+          awk '
+            function flush() { if (s && b) { print FILENAME ": job " job " builds and can reach secrets" > "/dev/stderr"; bad = 1 } }
+            /^[[:space:]]*#/ { next }
+            /^jobs:/ { injobs = 1; next }
+            injobs && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { flush(); job = $1; s = 0; b = 0; next }
+            injobs && job != "" {
+              if ($0 ~ /secrets|environment/) s = 1
+              if ($0 ~ /cargo|rustup|zig|pip|bun|npm|build-release|dev-bin|sign-macos\.sh build|release-build\.yml/) b = 1
+            }
+            END { flush(); if (!bad) print FILENAME ": no job both builds and names a secret"; exit bad }
+          ' .github/workflows/release.yml
+
   # fmt, clippy (-D warnings) and the unit and integration tests, on both systems the engine ships for.
   # Always from engine/, so engine/.cargo/config.toml applies (SQLite flags, the macOS 12 floor).
   engine:
@@ -112,3 +138,70 @@ jobs:
           for e in rust ts; do
             NOMO_ENGINE=$e bun test spec/behaviour/ag/launch-direct-lines.test.ts spec/behaviour/new/launch-direct.test.ts spec/behaviour/ag/launch-hook-shim.test.ts spec/behaviour/ag/launch-host-manifests.test.ts
           done
+
+  # The M12 parity gate on all three platforms (plan 8, spec/README "Which run decides what"): the whole
+  # behaviour suite under NOMO_ENGINE=rust, sequentially, on macOS arm64, macOS x86_64 and Linux x86_64.
+  # The gate decision (a pull request, or a commit whose message says [spec-gate]) runs it three times in a
+  # row, all three always, so a flake shows its rate; a plain feat/* push runs it once to catch regressions.
+  # The job fails if any run is red. About 45 minutes per platform, so only for pull requests, feat/* pushes
+  # and a commit whose message says [spec-gate].
+  spec-gate:
+    if: ${{ github.event_name == 'pull_request' || startsWith(github.ref_name, 'feat/') || contains(github.event.head_commit.message, '[spec-gate]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        with:
+          bun-version: 1.4.4
+      - run: rustup show active-toolchain
+      # The installer cases drive a pty through expect(1) (spec/README, sb.pty); macOS ships it.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q expect
+      - run: bun install --frozen-lockfile
+      - run: tools/dev-bin.sh
+      - name: NOMO_ENGINE=rust bun test spec/, sequential runs (3 for the gate decision, else 1)
+        env:
+          RUNS: ${{ (github.event_name == 'pull_request' || contains(github.event.head_commit.message, '[spec-gate]')) && 3 || 1 }}
+        run: |
+          mkdir -p spec-gate
+          failed=0
+          for i in $(seq 1 "$RUNS"); do
+            echo "::group::run $i"
+            if NOMO_ENGINE=rust bun test spec/ --reporter=junit --reporter-outfile="spec-gate/rust-$i.xml" 2>&1 | tee "spec-gate/rust-$i.log"; then :; else failed=1; fi
+            echo "::endgroup::"
+            tail -n 6 "spec-gate/rust-$i.log"
+          done
+          exit $failed
+        shell: bash # -eo pipefail: tee never hides bun's exit status
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: spec-gate-${{ matrix.os }}
+          path: spec-gate/
+          retention-days: 14
+
+  # The upgrade test (plan 6.7, NOM-231) on Linux x64: the released 2.5.4 (git tag) → this branch's engine
+  # (a developer's build reporting 2.5.5) → 2.5.4 again, in a sandbox with the fake relay and phone. The
+  # tag needs the full history (fetch-depth 0 brings the tags). Prints the report either way.
+  upgrade-test-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        with:
+          bun-version: 1.4.4
+      - run: rustup show active-toolchain
+      - run: bun install --frozen-lockfile
+      - run: bun tools/upgrade-test/upgrade-test.ts --out "$RUNNER_TEMP/upgrade-report"
+      - if: always()
+        run: cat "$RUNNER_TEMP/upgrade-report/report.md" || true

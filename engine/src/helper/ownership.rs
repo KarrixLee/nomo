@@ -10,6 +10,7 @@
 //! them for a hook (signal an outranked incumbent once, spawn `nomo cc-watchdog`).
 
 use std::path::Path;
+use std::time::Duration;
 
 use crate::base::fsx;
 use crate::base::jsstr::{is_js_whitespace, js_parse_int, js_trim};
@@ -244,25 +245,44 @@ pub fn spawn_detached(program: &Path, args: &[&str]) -> std::io::Result<std::pro
 // ---- the helper's own side of the pidfile (`claimSingleInstance`, `isRightfulWatchdogOwner`,
 // `successorHoldsPidfile`, `releaseSingleInstance`) ------------------------------------------------
 
+/// How long a new helper waits for an outranked incumbent to hand the pidfile back (D91), and how often it
+/// looks. The hook SIGTERMs the incumbent in the same breath as it spawns us, and every released helper's
+/// signal handler releases first thing, so the wait is normally a few milliseconds; an incumbent that never
+/// lets go is taken over at the bound, as before (it notices the lost claim at its next cycle).
+const TAKEOVER_WAIT: Duration = Duration::from_secs(1);
+const TAKEOVER_POLL: Duration = Duration::from_millis(5);
+
 /// `claimSingleInstance`: write our pidfile unless another LIVE helper on the same build, or on a NEWER
 /// version, already holds it. A recycled pid reads as stale (the identity check), and a live incumbent on
 /// a different build of the same version or an older version is taken over: the hook that spawned us
 /// SIGTERMs it in the same breath, and backing off would leave the old code running. Written with the
 /// umask's mode, atomically, as today. `false` = exit at once.
-pub fn claim_single_instance(pidfile_path: &Path) -> bool {
+///
+/// D91: the takeover waits until the outranked incumbent has released the pidfile (or died), bounded by
+/// [`TAKEOVER_WAIT`]. Every release (`releaseSingleInstance` in every shipped version, frozen in 2.5.3)
+/// reads the pidfile and unlinks it if it names itself: two steps, not one. This binary starts in about a
+/// millisecond, so its claim landed between the incumbent's read and its unlink, the claim was unlinked,
+/// and the new helper left as ownerless at its first iteration: no helper at all (BS-NEW-03, 1 in 6 on
+/// Linux CI). TypeScript never hit it only because Node takes tens of milliseconds to start.
+pub async fn claim_single_instance(pidfile_path: &Path) -> bool {
     let me = Pid::current();
-    if let Some(holder) = read_pidfile(pidfile_path)
-        && holder.pid != me
-        && holder_is_live(&holder)
-        && (holder.version.as_deref() == Some(PLUGIN_VERSION)
+    let deadline = tokio::time::Instant::now() + TAKEOVER_WAIT;
+    while let Some(holder) = read_pidfile(pidfile_path).filter(|h| h.pid != me && holder_is_live(h))
+    {
+        let keeps_slot = holder.version.as_deref() == Some(PLUGIN_VERSION)
             && !build_differs(holder.build.as_deref(), Some(BUILD_STAMP))
             // A live NEWER helper is never overthrown (2.5.3): highest version wins, as in ensure_helper.
             || holder
                 .version
                 .as_deref()
-                .is_some_and(|v| version_outranks(v, Some(PLUGIN_VERSION))))
-    {
-        return false;
+                .is_some_and(|v| version_outranks(v, Some(PLUGIN_VERSION)));
+        if keeps_slot {
+            return false;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(TAKEOVER_POLL).await;
     }
     fsx::atomic_write(
         pidfile_path,
@@ -432,6 +452,59 @@ mod tests {
         );
     }
 
+    /// A live helper-named process (argv[0] ends in `cc-watchdog`) holding `watchdog.pid` with no version
+    /// (older than any build), for the takeover tests.
+    fn outranked_incumbent(dir: &Path) -> (std::process::Child, std::path::PathBuf) {
+        let link = dir.join("cc-watchdog");
+        std::os::unix::fs::symlink("/bin/sleep", &link).unwrap();
+        let child = std::process::Command::new(&link).arg("30").spawn().unwrap();
+        let pidfile = dir.join("watchdog.pid");
+        std::fs::write(&pidfile, child.id().to_string()).unwrap();
+        (child, pidfile)
+    }
+
+    /// D91: the incumbent's release reads the pidfile, then unlinks it, here 200 ms apart. A claim written
+    /// in between is unlinked with it; the takeover must wait for the release.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_takeover_waits_for_the_outranked_incumbent_to_release() {
+        let dir = crate::base::fsx::testdir::TestDir::new("claim-takeover");
+        let (mut old, pidfile) = outranked_incumbent(dir.path());
+        assert!(read_pidfile(&pidfile).is_some_and(|h| h.pid.0 == old.id()));
+        let release = {
+            let pidfile = pidfile.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                std::fs::remove_file(&pidfile).unwrap();
+            })
+        };
+        let t0 = std::time::Instant::now();
+        assert!(claim_single_instance(&pidfile).await);
+        release.join().unwrap();
+        assert!(
+            t0.elapsed() >= Duration::from_millis(200),
+            "claimed before the release"
+        );
+        assert!(
+            is_rightful_owner(&pidfile),
+            "the claim survived the release"
+        );
+        old.kill().unwrap();
+        old.wait().unwrap();
+    }
+
+    /// An incumbent that never lets go is taken over at the bound, as before D91.
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_incumbent_that_never_releases_is_taken_over_at_the_bound() {
+        let dir = crate::base::fsx::testdir::TestDir::new("claim-bound");
+        let (mut old, pidfile) = outranked_incumbent(dir.path());
+        let t0 = std::time::Instant::now();
+        assert!(claim_single_instance(&pidfile).await);
+        assert!(t0.elapsed() >= TAKEOVER_WAIT);
+        assert!(is_rightful_owner(&pidfile));
+        old.kill().unwrap();
+        old.wait().unwrap();
+    }
+
     #[test]
     fn helper_identity_is_a_substring_test() {
         assert!(is_helper_command(
@@ -441,5 +514,32 @@ mod tests {
         assert!(!is_helper_command(
             "/p/plugin/bin/nomo-darwin opencode-bridge"
         ));
+    }
+
+    /// WDB-84: `successorHoldsPidfile` is true only for ANOTHER live helper: a pidfile naming this very
+    /// process is never a successor, a live process whose argv carries `cc-watchdog` is, and a dead pid or
+    /// a missing pidfile is not.
+    #[test]
+    fn only_another_live_helper_is_a_successor() {
+        use crate::base::fsx::testdir::TestDir;
+        let dir = TestDir::new("successor");
+        let pidfile = dir.path().join("watchdog.pid");
+        let holds = |pid: u32| {
+            std::fs::write(&pidfile, format_pidfile(Pid(pid), "2.5.4", None)).unwrap();
+            successor_holds_pidfile(&pidfile)
+        };
+        assert!(!successor_holds_pidfile(&pidfile), "no pidfile");
+        assert!(!holds(std::process::id()), "the pidfile names us");
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 5; true", "nomo", "cc-watchdog"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let live = holds(pid);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(live, "another live cc-watchdog");
+        assert!(!holds(pid), "the same pid once it is dead");
     }
 }

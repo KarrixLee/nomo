@@ -552,4 +552,155 @@ mod tests {
             .is_none()
         );
     }
+
+    /// The [`OpPlan`] a vector writes as `{op, prio, status}`.
+    fn op_plan_from(v: &serde_json::Value) -> OpPlan {
+        let start = OpPlan {
+            op: Op::Start,
+            ..WORKING
+        };
+        let end = OpPlan {
+            op: Op::End,
+            ..DONE
+        };
+        [WORKING, ATTENTION, DONE, start, end]
+            .into_iter()
+            .find(|p| serde_json::json!({ "op": p.op.as_str(), "prio": p.prio.as_u8(), "status": p.status.as_str() }) == *v)
+            .unwrap_or_else(|| panic!("no plan {v}"))
+    }
+
+    /// `ledger-hook-envelope`: TS `buildBlob`, `buildEnvelope` and `buildPendingStash`, dispatched on the
+    /// row name's first word. `buildBlob` rows call TS with no `at`; every Rust caller composes with one
+    /// (TS's `buildEnvelope` and `buildPendingStash` always pass it too), so the frame is composed at
+    /// `now` 0 and its single `"at":0` key is cut before comparing.
+    #[test]
+    fn ledger_hook_envelope_vectors() {
+        use crate::crypto::vectors::bytes_at;
+        use crate::crypto::{SymmetricKey, blob};
+        use crate::hook::stash::{StashContext, build_pending_stash};
+        for r in rows("ledger-hook-envelope.json") {
+            let name = str_at(&r, "/name");
+            let a = &r["input"];
+            let fn_name = name.split(' ').next().unwrap();
+            let hook_text = a[if fn_name == "buildEnvelope" {
+                "hook"
+            } else {
+                "input"
+            }]
+            .to_string();
+            let mut scratch = None;
+            let input = HookInput::parse(&hook_text, &mut scratch).unwrap();
+            let agent = Agent::parse(a["agent"].as_str().unwrap_or("claude")).unwrap();
+            let extra = a["extraFields"].as_object();
+            let event = HookEvent {
+                input: &input,
+                agent,
+                machine: a["machine"].as_str().unwrap(),
+                title: a["title"].as_str(),
+                now: UnixMillis(a["now"].as_i64().unwrap_or(0)),
+                sent_done: a["sentDone"].as_bool().unwrap_or(false),
+                started_at: a["startedAt"].as_i64().map(UnixMillis),
+                turn_started_at: a["turnStartedAt"].as_i64().map(UnixSeconds),
+                pin: None,
+                model: a["model"].as_str(),
+                plan_override: a["planOverride"]
+                    .is_object()
+                    .then(|| op_plan_from(&a["planOverride"])),
+                attention_override: None,
+                proposed_plan: a["proposedPlan"].as_str(),
+                dbg_override: None,
+                detail_override: None,
+                extra,
+            };
+            match fn_name {
+                "buildBlob" => {
+                    let event = HookEvent {
+                        now: UnixMillis(0),
+                        plan_override: Some(op_plan_from(&a["plan"])),
+                        ..event
+                    };
+                    let text = compose_frame(&event).unwrap().unwrap().blob.text;
+                    assert_eq!(text.matches(",\"at\":0").count(), 1, "{name}: {text}");
+                    assert_eq!(
+                        text.replacen(",\"at\":0", "", 1),
+                        str_at(&r, "/expected/blobPlaintextText"),
+                        "{name}"
+                    );
+                }
+                "buildEnvelope" => {
+                    assert_eq!(
+                        a["pluginVersion"],
+                        crate::base::version::PLUGIN_VERSION,
+                        "vectors pin the unbundled version"
+                    );
+                    let frame = compose_frame(&event).unwrap().unwrap();
+                    assert_eq!(
+                        frame.blob.text,
+                        str_at(&r, "/expected/blobPlaintextText"),
+                        "{name}: blob"
+                    );
+                    let key = SymmetricKey::from_slice(&bytes_at(&r, "/input/keyHex")).unwrap();
+                    let sealed = blob::seal(&key, frame.blob.text.as_bytes()).unwrap();
+                    assert_eq!(
+                        sealed.len() as u64,
+                        r["expected"]["blobChars"].as_u64().unwrap(),
+                        "{name}: blobChars"
+                    );
+                    let envelope = frame.envelope(event.now, event.started_at, "@blob");
+                    assert_eq!(
+                        envelope.to_json().unwrap(),
+                        str_at(&r, "/expected/envelopeText"),
+                        "{name}: envelope"
+                    );
+                }
+                "buildPendingStash" => {
+                    let ctx = StashContext {
+                        agent,
+                        machine: event.machine,
+                        title: event.title,
+                        model: event.model,
+                        now: event.now,
+                        pid: crate::base::procs::Pid(
+                            u32::try_from(a["pid"].as_u64().unwrap()).unwrap(),
+                        ),
+                    };
+                    let got = build_pending_stash(&input, &ctx);
+                    let want = (!r["expected"].is_null()).then(|| r["expected"].to_string());
+                    assert_eq!(got, want, "{name}");
+                }
+                _ => panic!("unknown function in row {name}"),
+            }
+        }
+    }
+
+    /// `ledger-hook-plan-op`: TS `planOp`, `detailForHook`, `isPermissionNotification` and
+    /// `yieldsToLiveHold`, dispatched on the row name's first word. TS passes `hookName` beside the input;
+    /// the Rust functions read it from the payload, so it is written in as `hook_event_name`.
+    #[test]
+    fn ledger_hook_plan_op_vectors() {
+        for r in rows("ledger-hook-plan-op.json") {
+            let name = str_at(&r, "/name");
+            let a = &r["input"];
+            let mut hook = a["input"].clone();
+            if let Some(h) = a["hookName"].as_str() {
+                hook["hook_event_name"] = h.into();
+            }
+            let hook_text = hook.to_string();
+            let mut scratch = None;
+            let input = HookInput::parse(&hook_text, &mut scratch);
+            let got = match name.split(' ').next() {
+                Some("planOp") => plan_op(&input.unwrap(), a["sentDone"].as_bool().unwrap())
+                    .map_or(serde_json::Value::Null, |p| {
+                        serde_json::json!({ "op": p.op.as_str(), "prio": p.prio.as_u8(), "status": p.status.as_str() })
+                    }),
+                Some("detailForHook") => serde_json::json!({
+                    "detail": detail_for_hook(str_at(a, "/hookName"), a["toolName"].as_str(), None)
+                }),
+                Some("isPermissionNotification") => is_permission_notification(&input.unwrap()).into(),
+                Some("yieldsToLiveHold") => super::super::guards::yields_to_live_hold(&input.unwrap()).into(),
+                _ => panic!("unknown function in row {name}"),
+            };
+            assert_eq!(got, r["expected"], "{name}");
+        }
+    }
 }

@@ -719,4 +719,81 @@ pub(crate) mod tests {
             "older than a day: pruned"
         );
     }
+
+    #[test]
+    fn ledger_agent_cursor_vectors() {
+        for r in rows("ledger-agent-cursor.json") {
+            let name = str_at(&r, "/name");
+            let i = &r["input"];
+            let (func, _) = name.split_once('/').unwrap();
+            let got = match func {
+                "cursorEventKind" => {
+                    let text = i.to_string();
+                    let mut scratch = None;
+                    let input = CursorInput::parse(&text, &mut scratch).unwrap();
+                    json!(event_kind(&input).map(CursorEventKind::as_str))
+                }
+                "cursorSessionIds" => {
+                    let text = i.to_string();
+                    let mut scratch = None;
+                    let input = CursorInput::parse(&text, &mut scratch).unwrap();
+                    json!(
+                        session_ids(&input)
+                            .iter()
+                            .map(SessionId::as_str)
+                            .collect::<Vec<_>>()
+                    )
+                }
+                "cursorModel" => {
+                    let text = i.to_string();
+                    let mut scratch = None;
+                    let input = CursorInput::parse(&text, &mut scratch).unwrap();
+                    json!(model(&input).as_deref())
+                }
+                "cursorOwnerPid" => {
+                    let map = i["realpaths"].as_object().unwrap();
+                    let resolve = |p: &str| map.get(p).and_then(Value::as_str).map(str::to_owned);
+                    json!(owner_pid(&chain_of(&i["chain"]), &resolve).map(|p| p.0))
+                }
+                "planCursor" => {
+                    let text = i["input"].to_string();
+                    let mut scratch = None;
+                    let input = CursorInput::parse(&text, &mut scratch).unwrap();
+                    let record = (!i["record"].is_null())
+                        .then(|| Record::parse(&i["record"].to_string()).unwrap());
+                    let kind = match str_at(i, "/kind") {
+                        "prompt" => CursorEventKind::Prompt,
+                        "tool" => CursorEventKind::Tool,
+                        "stop" => CursorEventKind::Stop,
+                        "end" => CursorEventKind::End,
+                        "start" => CursorEventKind::Start,
+                        other => panic!("unhandled kind {other}"),
+                    };
+                    let now = UnixMillis(i["now"].as_i64().unwrap());
+                    match plan(kind, &input, record.as_ref(), now) {
+                        None => Value::Null,
+                        Some(p) => plan_value(
+                            p.op,
+                            p.prio,
+                            p.status,
+                            p.turn_started_at,
+                            &[
+                                ("generation", p.generation),
+                                ("stoppedGeneration", p.stopped_generation),
+                            ],
+                        ),
+                    }
+                }
+                "shouldRepairTitle" => {
+                    let record = Record::parse(&i["record"].to_string()).unwrap();
+                    let now = UnixMillis(i["now"].as_i64().unwrap());
+                    json!(crate::helper::nets::title_repair::should_repair_title(
+                        &record, now
+                    ))
+                }
+                other => panic!("unhandled function {other}"),
+            };
+            assert_eq!(got, r["expected"], "{name}");
+        }
+    }
 }

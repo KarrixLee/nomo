@@ -18,6 +18,10 @@
 //! loop calls [`LanHint::take`] / [`LanHint::settle`] / [`LanHint::due`] synchronously from its POST code,
 //! with no await and no lock.
 
+use std::net::IpAddr;
+
+use nix::ifaddrs::getifaddrs;
+use nix::net::if_::InterfaceFlags;
 use serde::Serialize;
 
 use crate::base::clock::UnixMillis;
@@ -87,26 +91,45 @@ pub fn host_addresses<'a>(entries: impl IntoIterator<Item = HostEntry<'a>>) -> V
     v4
 }
 
-/// This machine's advertisable addresses (`getifaddrs(3)` via `if-addrs`). An enumeration failure reads
-/// as "nothing reachable to advertise", as `lanHostAddresses`' catch did.
-pub fn system_host_addresses() -> Vec<String> {
-    let Ok(interfaces) = if_addrs::get_if_addrs() else {
-        return Vec::new();
-    };
-    let texts: Vec<(String, bool, bool)> = interfaces
-        .iter()
-        .map(|i| {
+/// What `os.networkInterfaces()` lists, then [`host_addresses`] over it. libuv's filter
+/// (`uv__ifaddr_exclude` in src/unix/linux.c and bsd-ifaddrs.c; Bun's node:os does the same): an entry is
+/// listed only when its interface is UP and RUNNING, and `internal` is the interface's `IFF_LOOPBACK` flag,
+/// not its address (a `lo0` alias like 10.200.10.1 is internal). Entries without an IP address (Linux
+/// `AF_PACKET`, macOS `AF_LINK`) never reach here. D90: an address on a down interface (a CI runner's
+/// docker0) was advertised while TypeScript left it out.
+fn advertisable(entries: impl IntoIterator<Item = (InterfaceFlags, IpAddr)>) -> Vec<String> {
+    let listed: Vec<(String, bool, bool)> = entries
+        .into_iter()
+        .filter(|(flags, _)| flags.contains(InterfaceFlags::IFF_UP | InterfaceFlags::IFF_RUNNING))
+        .map(|(flags, ip)| {
             (
-                i.ip().to_string(),
-                matches!(i.addr, if_addrs::IfAddr::V6(_)),
-                i.is_loopback(),
+                ip.to_string(),
+                ip.is_ipv6(),
+                flags.contains(InterfaceFlags::IFF_LOOPBACK),
             )
         })
         .collect();
-    host_addresses(texts.iter().map(|(a, v6, internal)| HostEntry {
+    host_addresses(listed.iter().map(|(a, v6, internal)| HostEntry {
         address: Some(a),
         v6: *v6,
         internal: *internal,
+    }))
+}
+
+/// This machine's advertisable addresses (`getifaddrs(3)` via nix). An enumeration failure reads as
+/// "nothing reachable to advertise", as `lanHostAddresses`' catch did.
+pub fn system_host_addresses() -> Vec<String> {
+    let Ok(entries) = getifaddrs() else {
+        return Vec::new();
+    };
+    advertisable(entries.filter_map(|e| {
+        let address = e.address?;
+        let ip = match (address.as_sockaddr_in(), address.as_sockaddr_in6()) {
+            (Some(v4), _) => IpAddr::V4(v4.ip()),
+            (None, Some(v6)) => IpAddr::V6(v6.ip()),
+            (None, None) => return None,
+        };
+        Some((e.flags, ip))
     }))
 }
 
@@ -438,6 +461,25 @@ mod tests {
                 serde_json::from_value(row.get("expected").unwrap().clone()).unwrap();
             assert_eq!(host_addresses(entries), want, "{name}");
         }
+    }
+
+    /// D90: libuv's filter. Only UP and RUNNING interfaces are listed; `internal` is `IFF_LOOPBACK`.
+    #[test]
+    fn only_up_and_running_interfaces_are_advertised() {
+        use InterfaceFlags as F;
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let up = F::IFF_UP | F::IFF_BROADCAST | F::IFF_MULTICAST;
+        let entries = [
+            (F::IFF_BROADCAST | F::IFF_MULTICAST, ip("172.17.0.1")), // down (docker0, no container)
+            (up, ip("10.1.0.9")),                                    // up, not running (no carrier)
+            (F::IFF_RUNNING | F::IFF_POINTOPOINT, ip("10.8.0.2")), // running, admin-down (macOS utun)
+            (up | F::IFF_RUNNING, ip("fd00::7")),                  // up+running
+            (up | F::IFF_RUNNING, ip("192.168.1.42")),             // up+running
+            (up | F::IFF_RUNNING | F::IFF_LOOPBACK, ip("10.200.10.1")), // a lo0 alias: internal
+            (up | F::IFF_RUNNING | F::IFF_LOOPBACK, ip("127.0.0.1")),
+            (up | F::IFF_RUNNING, ip("fe80::1")),
+        ];
+        assert_eq!(advertisable(entries), ["192.168.1.42", "fd00::7"]);
     }
 
     #[test]

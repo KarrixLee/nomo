@@ -1054,10 +1054,11 @@ impl<'h, 'c> Hold<'h, 'c> {
             self.call.hold_id.as_deref(),
             || {
                 let settled_at = self.now();
-                // A WORKING settle also claims a record no hook touched since the hold began, for the agents
-                // whose hold never flipped it to needsAttention (Antigravity, Devin; NOM-96).
+                // A WORKING settle also claims a record (prio 0 or start-only) no hook touched since the hold
+                // began, for the agents with no hook that flips it to needsAttention (Antigravity, Devin,
+                // Codex; NOM-96, NOM-246 H8). Claude's `Notification` hook flips it; OpenCode repaints its own.
                 let held_since = (settle == Settle::Working
-                    && matches!(agent, Agent::Antigravity | Agent::Devin))
+                    && matches!(agent, Agent::Antigravity | Agent::Devin | Agent::Codex))
                 .then_some(fin.hold_at);
                 match settle {
                     Settle::Working => {
@@ -1084,6 +1085,9 @@ impl<'h, 'c> Hold<'h, 'c> {
                                 ("attentionKind", FieldValue::Absent),
                                 ("attentionStalledAt", FieldValue::Absent),
                                 ("blob", FieldValue::Text(&sealed)),
+                                // Owed to the relay (NOM-246 H8): the card left the phone on needsAttention
+                                // and an exit no hook follows sends nothing else; the update-debt net does.
+                                ("updatePending", FieldValue::Bool(true)),
                             ],
                             held_since,
                         );
@@ -1762,5 +1766,257 @@ mod tests {
         let text = "{\"a\":\n 1,}";
         let e = serde_json::from_str::<Value>(text).unwrap_err();
         assert!(syntax_error_position(text, &e) <= text.len());
+    }
+
+    /// One recorded relay request: method and path.
+    type Seen = (String, String);
+
+    /// A tiny relay: every card POST is granted (`{"hold":true}`), each decision GET takes the next
+    /// scripted reply (the last one repeats), everything else answers `{}`. Each request is reported.
+    fn fake_relay(polls: Vec<&'static str>) -> (u16, std::sync::mpsc::Receiver<Seen>) {
+        use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut polls = polls.into_iter().peekable();
+            let mut last = "{}";
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let mut parts = line.split_whitespace();
+                let method = parts.next().unwrap_or("").to_owned();
+                let path = parts.next().unwrap_or("").to_owned();
+                let mut length = 0;
+                loop {
+                    let mut header = String::new();
+                    reader.read_line(&mut header).unwrap();
+                    if header.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(v) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = v.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let reply = match (method.as_str(), path.as_str()) {
+                    ("POST", "/v1/cc/decision") => r#"{"hold":true}"#,
+                    ("GET", p) if p.starts_with("/v1/cc/decision/") => {
+                        if let Some(next) = polls.next() {
+                            last = next;
+                        }
+                        last
+                    }
+                    _ => "{}",
+                };
+                let _ = tx.send((method, path));
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+            }
+        });
+        (port, rx)
+    }
+
+    /// What one hold left behind: the emitted line, the relay requests, the trace's events.
+    struct Held {
+        line: Option<String>,
+        seen: Vec<Seen>,
+        trace: Vec<Value>,
+        record: Value,
+    }
+
+    impl Held {
+        fn exits(&self) -> Vec<&Value> {
+            self.trace.iter().filter(|t| t["event"] == "exit").collect()
+        }
+        fn polls(&self) -> usize {
+            self.seen
+                .iter()
+                .filter(|(m, p)| m == "GET" && p.starts_with("/v1/cc/decision/"))
+                .count()
+        }
+        fn resolves(&self) -> usize {
+            self.seen
+                .iter()
+                .filter(|(m, p)| m == "POST" && p == "/v1/cc/decision/resolve")
+                .count()
+        }
+    }
+
+    /// Run one REAL hold (gates, card POST, marker, poll loop, retire) against [`fake_relay`], on a
+    /// needsAttention record, with the poll cadence scaled down to ~10 ms. `stop_reason`: a phone Stop
+    /// is already requested.
+    fn hold(
+        agent: Agent,
+        deadline_at: Option<UnixMillis>,
+        stop_reason: Option<&str>,
+        polls: Vec<&'static str>,
+    ) -> Held {
+        let dir = crate::base::fsx::testdir::TestDir::new("hold-run");
+        let (port, seen) = fake_relay(polls);
+        let paths = StatePaths::at(dir.path());
+        std::fs::create_dir_all(paths.sessions_dir()).unwrap();
+        std::fs::write(
+            paths.config(),
+            format!(
+                r#"{{"url":"http://127.0.0.1:{port}","pairingId":"00112233445566778899aabbccddeeff","pcSecret":"secret","e2eKeyB64":"JWpAzMPLtMczjV_iv7964vAh1GpxqZwNmpNfSOmm_iI","machineName":"Test Mac"}}"#
+            ),
+        )
+        .unwrap();
+        let record = paths.sessions_dir().join("s1.json");
+        let ts = Clock::real().now().0 - 60_000;
+        std::fs::write(
+            &record,
+            format!(r#"{{"op":"update","prio":1,"lastEvent":"needsAttention","ts":{ts}}}"#),
+        )
+        .unwrap();
+        let home = dir.path().to_string_lossy().into_owned();
+        let lookup = move |name: &str| match name {
+            "HOME" => Some(home.clone()),
+            "NOMO_HOLD_POLL_MS" => Some("10".to_owned()),
+            _ => None,
+        };
+        let env = HoldEnv {
+            paths: paths.clone(),
+            seams: Seams::from_env(&lookup),
+            env: &lookup,
+        };
+        let mut line = None;
+        let mut emit = |l: String| line = Some(l);
+        let mut delegate = || panic!("the hold must not step aside");
+        // Codex holds an MCP tool without reading a rollout for its reviewer policy.
+        let tool = if agent == Agent::Codex {
+            "mcp__srv__run"
+        } else {
+            "Bash"
+        };
+        let mut requested = || true;
+        let stop = stop_reason.map(|reason| Stop {
+            requested: &mut requested,
+            reason,
+        });
+        run_hold(
+            &mut HoldCall {
+                agent,
+                stdin: Stdin::Given(format!(
+                    r#"{{"session_id":"s1","hook_event_name":"PermissionRequest","tool_name":"{tool}","tool_input":{{"command":"rm -rf build"}},"permission_mode":"default"}}"#
+                )),
+                delegate: &mut delegate,
+                emit: &mut emit,
+                deadline_at,
+                abandoned: None,
+                stop,
+                grant: None,
+                detail: None,
+                card_extra: None,
+                hold_id: None,
+                request_id: None,
+                on_granted: None,
+            },
+            &env,
+        );
+        let trace = std::fs::read_to_string(paths.permission_trace())
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        Held {
+            line,
+            seen: seen.try_iter().collect(),
+            trace,
+            record: serde_json::from_str(&std::fs::read_to_string(&record).unwrap()).unwrap(),
+        }
+    }
+
+    /// HD-45: past `deadlineAt` the granted hold exits `deadline` SILENTLY (no line, no poll, no
+    /// withdraw: the caller's own fallback takes over). That deadline is only ever an Antigravity/Devin
+    /// one; Claude/Codex pass none (structural half: `cli::tests::claude_codex_holds_are_uncapped`).
+    #[test]
+    fn a_past_deadline_exits_deadline_with_no_line() {
+        let held = hold(
+            Agent::Antigravity,
+            Some(UnixMillis(1)),
+            None,
+            vec![r#"{"status":"pending"}"#],
+        );
+        assert_eq!(held.line, None);
+        let exits = held.exits();
+        assert_eq!(exits.len(), 1, "{:?}", held.trace);
+        assert_eq!(exits[0]["reason"], "deadline");
+        assert_eq!(held.polls(), 0, "the deadline is checked before the poll");
+        assert_eq!(held.resolves(), 0, "silent: no withdraw");
+    }
+
+    /// HD-59: a phone Stop (`stopRequested`) denies with the stop reason, settles the record WORKING,
+    /// exits `stopped` and withdraws the card (one `/resolve`), before any poll.
+    #[test]
+    fn a_phone_stop_denies_settles_working_and_withdraws() {
+        let held = hold(
+            Agent::Antigravity,
+            None,
+            Some("Stopped from phone"),
+            vec![r#"{"status":"pending"}"#],
+        );
+        let line = held.line.as_deref().unwrap();
+        assert_eq!(
+            Some(line),
+            stop_deny_line(Agent::Antigravity, Some("Stopped from phone")).as_deref()
+        );
+        assert!(
+            line.contains("deny") && line.contains("Stopped from phone"),
+            "{line}"
+        );
+        let exits = held.exits();
+        assert_eq!(exits.len(), 1, "{:?}", held.trace);
+        assert_eq!(
+            (&exits[0]["reason"], &exits[0]["seq"]),
+            (&"stopped".into(), &1.into())
+        );
+        let withdraw: Vec<_> = held
+            .trace
+            .iter()
+            .filter(|t| t["event"] == "withdraw")
+            .collect();
+        assert_eq!(withdraw.len(), 1);
+        assert_eq!(withdraw[0]["reason"], "stopped");
+        assert_eq!(held.resolves(), 1);
+        assert_eq!(held.polls(), 0);
+        assert_eq!(
+            (&held.record["lastEvent"], &held.record["prio"]),
+            (&"working".into(), &0.into()),
+            "settled WORKING: {}",
+            held.record
+        );
+    }
+
+    /// HD-62: a Claude/Codex hold has NO parent-death exit: with no `abandoned` probe and no deadline it
+    /// keeps polling a pending record round after round, ending only on the worker's terminal status.
+    #[test]
+    fn a_claude_or_codex_hold_polls_until_terminal() {
+        for agent in [Agent::Claude, Agent::Codex] {
+            let held = hold(
+                agent,
+                None,
+                None,
+                vec![
+                    r#"{"status":"pending"}"#,
+                    r#"{"status":"pending"}"#,
+                    r#"{"status":"pending"}"#,
+                    r#"{"status":"pending"}"#,
+                    r#"{"status":"expired"}"#,
+                ],
+            );
+            assert_eq!(held.line, None, "{agent:?}");
+            let exits = held.exits();
+            assert_eq!(exits.len(), 1, "{agent:?}: {:?}", held.trace);
+            assert_eq!(exits[0]["reason"], "expired", "{agent:?}");
+            assert_eq!(held.polls(), 5, "{agent:?}: kept polling while pending");
+        }
     }
 }

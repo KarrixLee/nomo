@@ -722,4 +722,50 @@ mod tests {
         assert_eq!(rollout_uuid("/a/rollout-1-XYZ.jsonl"), None);
         assert_eq!(token_key(None), "undefined|undefined|undefined|undefined");
     }
+
+    /// AD-127 (NOM-235 L4): a fork's parent is read STREAMED and at most `FORK_PARENT_MAX_BYTES`
+    /// (256 MB) of decompressed text; one byte past the cap the parent is unreadable (`None`), on the
+    /// plain and the `.zst` path alike, and a fork whose parent keys are unreadable counts in full (the
+    /// missing-parent fallback): its copied head is not skipped.
+    #[test]
+    fn a_fork_parent_past_the_cap_is_unreadable_and_the_fork_counts_in_full() {
+        assert_eq!(FORK_PARENT_MAX_BYTES, 256 * 1024 * 1024);
+        let dir = crate::base::fsx::testdir::TestDir::new("fork-cap");
+        let copied = line(
+            "event_msg",
+            r#"{"type":"token_count","info":{"total_token_usage":{"total_tokens":100},"last_token_usage":{"input_tokens":80,"cached_input_tokens":0,"output_tokens":20}}}"#,
+        );
+        let text = format!("{}\n{copied}\n", line("session_meta", "{}"));
+        let len = u64::try_from(text.len()).unwrap();
+        // A zstd frame holding `text` as one raw block: single segment, a 2-byte content size (stored as
+        // size - 256), no checksum.
+        let mut zst = vec![0x28, 0xb5, 0x2f, 0xfd, 0x60];
+        zst.extend_from_slice(&u16::try_from(len - 256).unwrap().to_le_bytes());
+        let block = 1 | (u32::try_from(len).unwrap() << 3);
+        zst.extend_from_slice(&block.to_le_bytes()[..3]);
+        zst.extend_from_slice(text.as_bytes());
+        let plain = dir.path().join("parent.jsonl");
+        let packed = dir.path().join("parent.jsonl.zst");
+        std::fs::write(&plain, &text).unwrap();
+        std::fs::write(&packed, &zst).unwrap();
+        let mut bufs = ForkBuffers::default();
+        for path in [&plain, &packed] {
+            let path = path.to_str().unwrap();
+            let keys = read_fork_keys(path, len, &mut bufs).unwrap();
+            assert_eq!(keys, HashSet::from(["100|80|0|20".to_owned()]), "{path}");
+            assert_eq!(read_fork_keys(path, len - 1, &mut bufs), None, "{path}");
+        }
+
+        // The parent counted as unreadable: the fork's copy of the parent's event counts.
+        let mut st = CodexFileState::new(ID);
+        let unreadable = |_: &str| None;
+        parse_codex_line(
+            &line("session_meta", r#"{"forked_from_id":"p"}"#),
+            &mut st,
+            &unreadable,
+        );
+        assert!(st.skip);
+        assert!(parse_codex_line(&copied, &mut st, &unreadable).is_some());
+        assert!(!st.skip);
+    }
 }

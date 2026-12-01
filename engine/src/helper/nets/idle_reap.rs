@@ -395,6 +395,8 @@ fn pinned_done(record: &Record, blob: Option<&str>) -> Record {
 mod tests {
     use super::*;
     use crate::crypto::vectors::{rows, str_at};
+    use crate::helper::run::HelperState;
+    use crate::helper::run::test_rig::{Rig, counting_relay};
 
     fn rec(json: &str) -> Record {
         Record::parse(json).unwrap()
@@ -471,5 +473,107 @@ mod tests {
         assert_eq!(persisted_done_attempts(&rec(r#"{"doneAttempts":3}"#)), 3);
         assert_eq!(persisted_done_attempts(&rec(r#"{"doneAttempts":-2}"#)), 0);
         assert_eq!(persisted_done_attempts(&rec(r#"{"doneAttempts":"3"}"#)), 0);
+    }
+
+    /// An idle Claude row past its 30-min clock, as the sweep would snapshot it, with `extra` keys merged.
+    fn idle_row(rig: &Rig, id: &str, extra: &Value) -> (std::path::PathBuf, SessionId, Record) {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "epoch milliseconds are far inside f64's exact integer range"
+        )]
+        let ts = (rig.env.now().0 as f64 - CLAUDE_IDLE_REAP_MS - 60_000.0).floor();
+        let mut json = serde_json::json!({
+            "pid": std::process::id(), "ts": ts, "lastEvent": "working", "op": "update",
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            json[k] = v.clone();
+        }
+        rig.record(id, &json);
+        (
+            rig.sessions().join(format!("{id}.json")),
+            SessionId::parse(id).unwrap(),
+            rec(&json.to_string()),
+        )
+    }
+
+    /// WDA-95: `CLAUDE_IDLE_REAP_MAX_ATTEMPTS = 5` bounds the reap's retries. Below the cap a failing POST
+    /// goes out and the persisted count is bumped; AT the cap no POST goes out and the record is pinned done
+    /// LOCALLY (lastEvent/op done, sentDone, the count cleared) so RETIRE can fire offline.
+    #[test]
+    fn the_idle_reap_retry_is_bounded_at_five_attempts() {
+        use std::sync::atomic::Ordering;
+        assert_eq!(CLAUDE_IDLE_REAP_MAX_ATTEMPTS, 5);
+        let (url, posts) = counting_relay();
+        let rig = Rig::with_url("idle-reap-cap", &url);
+        let mut state = HelperState::new();
+
+        let (path, id, below) = idle_row(&rig, "below", &serde_json::json!({"doneAttempts": 4}));
+        let now = rig.env.now();
+        let fix = rig.cycle(&mut state, async |cx| {
+            correct_idle(cx, &path, &id, &below, now).await
+        });
+        assert_eq!(fix, Fix::Pending);
+        assert_eq!(posts.load(Ordering::SeqCst), 1, "below the cap: one POST");
+        let after = rig.read_record("below");
+        assert_eq!(after["doneAttempts"], 5);
+        assert_eq!(after["lastEvent"], "working", "a failed POST pins nothing");
+
+        let before = posts.load(Ordering::SeqCst);
+        let (path, id, capped) = idle_row(
+            &rig,
+            "capped",
+            &serde_json::json!({"doneAttempts": 5, "awaitingPrompt": true}),
+        );
+        let now = rig.env.now();
+        let fix = rig.cycle(&mut state, async |cx| {
+            correct_idle(cx, &path, &id, &capped, now).await
+        });
+        assert_eq!(fix, Fix::Pending);
+        assert_eq!(posts.load(Ordering::SeqCst), before, "at the cap: no POST");
+        let pinned = rig.read_record("capped");
+        assert_eq!(pinned["lastEvent"], "done");
+        assert_eq!(pinned["op"], "done");
+        assert_eq!(pinned["sentDone"], true);
+        assert!(pinned.get("doneAttempts").is_none());
+        assert!(pinned.get("awaitingPrompt").is_none());
+    }
+
+    /// WDB-05: one reap per session at a time. A session already in flight (the sweep and the Antigravity
+    /// settle tick reaching it together) is `Uncorrected` with no POST and no write; a normal call takes
+    /// the session out of the in-flight set when it returns.
+    #[test]
+    fn a_session_already_being_reaped_is_left_alone() {
+        use std::sync::atomic::Ordering;
+        let (url, posts) = counting_relay();
+        let rig = Rig::with_url("idle-reap-in-flight", &url);
+        let mut state = HelperState::new();
+        let (path, id, row) = idle_row(&rig, "s1", &serde_json::json!({}));
+        let now = rig.env.now();
+
+        state.idle_reap_in_flight.insert(id.clone());
+        let fix = rig.cycle(&mut state, async |cx| {
+            correct_idle(cx, &path, &id, &row, now).await
+        });
+        assert_eq!(fix, Fix::Uncorrected);
+        assert_eq!(posts.load(Ordering::SeqCst), 0, "no second done POST");
+        assert!(
+            rig.read_record("s1").get("doneAttempts").is_none(),
+            "no write"
+        );
+        assert!(
+            state.idle_reap_in_flight.contains(&id),
+            "the other reap still owns it"
+        );
+
+        state.idle_reap_in_flight.clear();
+        let fix = rig.cycle(&mut state, async |cx| {
+            correct_idle(cx, &path, &id, &row, now).await
+        });
+        assert_eq!(fix, Fix::Pending, "the reap ran: a failed POST is a retry");
+        assert_eq!(posts.load(Ordering::SeqCst), 1);
+        assert!(
+            !state.idle_reap_in_flight.contains(&id),
+            "removed after a normal call"
+        );
     }
 }

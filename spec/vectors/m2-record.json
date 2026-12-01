@@ -334,6 +334,66 @@
       }
     },
     {
+      "name": "patch settle with heldSince claims an untouched start",
+      "input": {
+        "before": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":100,\"op\":\"start\",\"prio\":0,\"lastEvent\":\"working\",\"blob\":\"B2\",\"turnId\":\"p1\"}",
+        "op": "settle",
+        "args": {
+          "patch": {
+            "ts": 200,
+            "op": "update",
+            "prio": 0,
+            "lastEvent": "working",
+            "blob": "B3"
+          },
+          "heldSince": 100
+        }
+      },
+      "expected": {
+        "text": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":200,\"op\":\"update\",\"prio\":0,\"lastEvent\":\"working\",\"blob\":\"B3\",\"turnId\":\"p1\"}"
+      }
+    },
+    {
+      "name": "patch settle with heldSince leaves a newer start alone",
+      "input": {
+        "before": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":100,\"op\":\"start\",\"prio\":0,\"lastEvent\":\"working\",\"blob\":\"B2\",\"turnId\":\"p1\"}",
+        "op": "settle",
+        "args": {
+          "patch": {
+            "ts": 200,
+            "op": "update",
+            "prio": 0,
+            "lastEvent": "working",
+            "blob": "B3"
+          },
+          "heldSince": 99
+        }
+      },
+      "expected": {
+        "text": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":100,\"op\":\"start\",\"prio\":0,\"lastEvent\":\"working\",\"blob\":\"B2\",\"turnId\":\"p1\"}"
+      }
+    },
+    {
+      "name": "patch settle without heldSince leaves a start alone",
+      "input": {
+        "before": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":100,\"op\":\"start\",\"prio\":0,\"lastEvent\":\"working\",\"blob\":\"B2\",\"turnId\":\"p1\"}",
+        "op": "settle",
+        "args": {
+          "patch": {
+            "ts": 200,
+            "op": "update",
+            "prio": 0,
+            "lastEvent": "working",
+            "blob": "B3"
+          },
+          "heldSince": null
+        }
+      },
+      "expected": {
+        "text": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":100,\"op\":\"start\",\"prio\":0,\"lastEvent\":\"working\",\"blob\":\"B2\",\"turnId\":\"p1\"}"
+      }
+    },
+    {
       "name": "roundtrip {\"pid\":1,\"a\":[1,2,{\"b\":n",
       "input": {
         "text": "{\"pid\":1,\"a\":[1,2,{\"b\":null}],\"t\":\"修正 🚀 a/b\",\"n\":1.5,\"z\":-0,\"big\":12345678901234567890,\"f\":1.0,\"e\":1e21,\"s\":1e-7}"

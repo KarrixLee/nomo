@@ -1033,4 +1033,81 @@ mod tests {
         assert!(path.exists());
         assert!(!socket_accepts(&path).await);
     }
+
+    /// WDB-72: `detach` (TypeScript's `withDeadline`) bounds bridge work at 15 s: work that never ends
+    /// settles exactly at the deadline, work that finishes sooner settles the moment it does.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn detached_bridge_work_settles_at_the_fifteen_second_deadline() {
+        let start = Instant::now();
+        detach(std::future::pending()).await.unwrap();
+        assert_eq!(
+            start.elapsed(),
+            Duration::from_secs(15),
+            "never-ending work"
+        );
+        let start = Instant::now();
+        detach(async {}).await.unwrap();
+        assert_eq!(start.elapsed(), Duration::ZERO, "fast work: at once");
+        let start = Instant::now();
+        detach(tokio::time::sleep(Duration::from_secs(3)))
+            .await
+            .unwrap();
+        assert_eq!(
+            start.elapsed(),
+            Duration::from_secs(3),
+            "slow work: when it ends"
+        );
+    }
+
+    /// A supervisor over a bridge that is up and armed (its start command already taken).
+    async fn armed() -> (Supervisor<FakeBackend>, Arc<Fake>, TestDir) {
+        let (mut sup, fake, dir) = supervisor(timings(60_000, 600_000));
+        fake.up.store(true, Ordering::SeqCst);
+        sup.sync(Some(&config(A))).await;
+        settle().await;
+        assert_eq!(fake.commands(0), ["start"]);
+        (sup, fake, dir)
+    }
+
+    /// Take the command bridge 0 received, KEEPING its reply sender alive: a bridge that never answers
+    /// (dropping the sender would answer at once with the bridge's own fallback).
+    async fn take_unanswered(fake: &Fake) -> Option<Command> {
+        settle().await;
+        fake.bridges.lock().unwrap()[0].try_recv().ok()
+    }
+
+    /// WDB-79: a pending-picker status query the bridge never answers fails open to `Unavailable` at the
+    /// 2 s `PLAN_PICKER_STATUS_QUERY_DEADLINE`, never later.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_status_query_the_bridge_never_answers_is_unavailable_at_two_seconds() {
+        let (mut sup, fake, _dir) = armed().await;
+        let thread = SessionId::parse("thread-1").unwrap();
+        let start = Instant::now();
+        let (state, held) = tokio::join!(sup.thread_wait_state(&thread), take_unanswered(&fake));
+        assert!(
+            matches!(held, Some(Command::WaitState(..))),
+            "the query reached the bridge"
+        );
+        assert_eq!(state, ThreadWaitState::Unavailable);
+        assert_eq!(start.elapsed(), Duration::from_secs(2));
+    }
+
+    /// WDB-80: the phone's interrupt over a bridge that never answers is `Failed` at the 15 s
+    /// `BRIDGE_OP_DEADLINE`, so a wedged proxy cannot pin the command drain.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn an_interrupt_the_bridge_never_answers_fails_at_fifteen_seconds() {
+        let (mut sup, fake, _dir) = armed().await;
+        let thread = SessionId::parse("thread-1").unwrap();
+        let start = Instant::now();
+        let (result, held) = tokio::join!(
+            sup.interrupt_turn(&thread, "turn-1"),
+            take_unanswered(&fake)
+        );
+        assert!(
+            matches!(held, Some(Command::InterruptTurn(..))),
+            "the interrupt reached the bridge"
+        );
+        assert_eq!(result, TurnInterruptResult::Failed);
+        assert_eq!(start.elapsed(), Duration::from_secs(15));
+    }
 }

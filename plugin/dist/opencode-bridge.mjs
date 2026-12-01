@@ -1174,10 +1174,10 @@ async function settleDecisionHoldRecordAt(sessionsDir, sessionId, patch, heldSin
     const record = await readRecord(sessionId, sessionsDir);
     if (!record)
       return;
-    if (record.op !== "update")
+    if (record.op !== "update" && record.op !== "start")
       return;
     const untouched = heldSince !== undefined && typeof record.ts === "number" && record.ts <= heldSince;
-    if (record.prio !== 1 && !untouched)
+    if (!untouched && (record.op !== "update" || record.prio !== 1))
       return;
     await atomicWrite(`${sessionsDir}/${sessionId}.json`, JSON.stringify({ ...record, ...patch }), 384);
   } catch {}
@@ -6879,9 +6879,11 @@ async function runPermissionHook(deps = {}, agent = "claude") {
         sentDone: false,
         attentionKind: undefined,
         attentionStalledAt: undefined,
-        blob: await encryptBlob(config.e2eKey, { ...base, status: "working", at: Math.floor(settledAt / 1000) })
+        blob: await encryptBlob(config.e2eKey, { ...base, status: "working", at: Math.floor(settledAt / 1000) }),
+        updatePending: true
       } : attentionStalled ? await stalledPatch(settledAt) : { ts: settledAt, blob: fallbackBlob, attentionStalledAt: undefined };
-      await (deps.settleHoldRecordFn ?? defaultSettleHoldRecord())(sessionId, patch, settleAsWorking && (agent === "antigravity" || agent === "devin") ? holdAt : undefined);
+      const claims = agent === "antigravity" || agent === "devin" || agent === "codex";
+      await (deps.settleHoldRecordFn ?? defaultSettleHoldRecord())(sessionId, patch, settleAsWorking && claims ? holdAt : undefined);
     };
     const jitter = deps.jitter ?? (() => Math.floor(Math.random() * POLL_JITTER_MAX_MS));
     const interval = deps.pollIntervalMs ?? POLL_INTERVAL_MS;
