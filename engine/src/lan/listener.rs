@@ -49,6 +49,7 @@ use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
+use subtle::ConstantTimeEq as _;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
@@ -372,13 +373,19 @@ impl LanListener {
         }
         // Compared field by field against the credentials already published, so the PC secret is never
         // copied into a scratch `String` (review I2: the old memo hashed `url|pairing|secret` built with
-        // `format!`, leaving the secret in a freed heap buffer every sweep).
+        // `format!`, leaving the secret in a freed heap buffer every sweep). Both sides are local copies,
+        // but a secret is compared in constant time all the same (RUST-STYLE 6).
         let unchanged = match (self.auth.borrow().as_deref(), config) {
             (None, None) => true,
             (Some(a), Some(c)) => {
                 a.url == c.url
                     && a.pairing_id == c.pairing_id
-                    && a.pc_secret.expose() == c.pc_secret.expose()
+                    && bool::from(
+                        a.pc_secret
+                            .expose()
+                            .as_bytes()
+                            .ct_eq(c.pc_secret.expose().as_bytes()),
+                    )
             }
             _ => false,
         };

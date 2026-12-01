@@ -60,6 +60,10 @@ base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 indexmap = { version = "2", default-features = false, features = ["std"] }
 # Keys and secrets are wiped from memory when dropped (RUST-STYLE section 6).
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
+# Constant-time equality where engine code compares a secret (RUST-STYLE section 6; review I1): the LAN
+# listener's echo credentials. Already in the tree under aes-gcm and p256 (their tag and scalar compares);
+# named directly, it adds no new crate.
+subtle = { version = "2.6", default-features = false }
 # The one HTTP client (plan 3.4): rustls with the ring provider and bundled Mozilla roots (what Bun's
 # fetch trusts today; certificate verification always on), HTTP/1.1 keep-alive for the courier's warm
 # connection. No `http2` (about 265 KB of binary for a few small POSTs per minute over one warm

@@ -950,3 +950,35 @@ async fn unpaired_and_wrong_key_rejections_are_the_same_400() {
     assert!(unpaired.trace().contains(r#""why":"unpaired""#));
     assert!(paired.trace().contains(r#""why":"decrypt""#));
 }
+
+/// I2: the echo credentials are republished exactly when a field changes (the PC secret included), compared
+/// in place instead of through a formatted `url|pairing|secret` scratch string.
+#[tokio::test(flavor = "current_thread")]
+async fn echo_credentials_follow_every_field_and_nothing_else() {
+    let cfg = config();
+    let mut rig = start(Some(&cfg)).await;
+    let first = rig.listener.auth.borrow().clone().unwrap();
+    rig.listener.sync(Some(&config()));
+    assert!(
+        Arc::ptr_eq(&first, rig.listener.auth.borrow().as_ref().unwrap()),
+        "unchanged"
+    );
+    let rotated = parse_config(&format!(
+        r#"{{"url":"http://127.0.0.1:9","pairingId":"{PAIRING}","pcSecret":"secret2","e2eKeyB64":"{}"}}"#,
+        b64::encode_url(&[7; 32])
+    ))
+    .unwrap();
+    rig.listener.sync(Some(&rotated));
+    assert_eq!(
+        rig.listener
+            .auth
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .pc_secret
+            .expose(),
+        "secret2"
+    );
+    rig.listener.sync(None);
+    assert!(rig.listener.auth.borrow().is_none());
+}
