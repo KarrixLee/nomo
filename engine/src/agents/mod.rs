@@ -215,4 +215,16 @@ mod tests {
         assert_eq!(Agent::Claude.wire_key(), None);
         assert_eq!(Agent::Devin.wire_key(), Some("devin"));
     }
+
+    /// AG-149: the Cursor adapter has no approval seam, no allow-mode and no phone interrupt: a Cursor
+    /// hold never freezes a dialog, an Allow never carries a mode switch, nothing detects an interrupt.
+    #[test]
+    fn cursor_has_no_hold_mode_or_interrupt_seam() {
+        assert!(!Agent::Cursor.hold_blocks_dialog());
+        assert!(!Agent::Cursor.allows_mode_switch());
+        assert_eq!(Agent::Cursor.interrupt_mode(), InterruptMode::None);
+        assert_eq!(Agent::Cursor.answer_extras(), AnswerExtras::None);
+        assert_eq!(Agent::Cursor.wire_key(), Some("cursor"));
+        assert_eq!(Agent::parse("cursor"), Some(Agent::Cursor));
+    }
 }

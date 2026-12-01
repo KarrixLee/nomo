@@ -750,3 +750,143 @@ mod tests {
         });
     }
 }
+
+/// A paired helper in a temp dir, for the tests of anything that takes a [`Cycle`] (the command drain,
+/// the nets). The M7 services are off: no LAN socket on 0.0.0.0 and no bridge in a unit test, and nothing
+/// but the code under test writes the trace a test reads. The config points at a closed port unless the
+/// test points it at its own fake relay.
+#[cfg(test)]
+pub(crate) mod test_rig {
+    use super::{Cycle, HelperEnv, HelperState};
+    use crate::base::config::{Config, PairingId, PcSecret};
+    use crate::base::fsx::testdir::TestDir;
+    use crate::base::paths::StatePaths;
+    use crate::base::seams::Seams;
+    use crate::base::trace::TraceFile;
+    use crate::crypto::SymmetricKey;
+    use crate::helper::services::{ServiceEnv, ServiceSinks, Services};
+    use crate::outbox::courier::{Courier, CourierEnv};
+    use crate::wire::relay::RelayClient;
+    use serde_json::Value;
+
+    pub(crate) const KEY_BYTES: [u8; 32] = [7; 32];
+
+    pub(crate) struct Rig {
+        pub(crate) dir: TestDir,
+        pub(crate) env: HelperEnv,
+        pub(crate) config: Config,
+        pub(crate) key: SymmetricKey,
+    }
+
+    impl Rig {
+        pub(crate) fn new(tag: &str) -> Self {
+            Self::with_url(tag, "http://127.0.0.1:9")
+        }
+
+        pub(crate) fn with_url(tag: &str, url: &str) -> Self {
+            let dir = TestDir::new(tag);
+            let paths = StatePaths::at(dir.path());
+            std::fs::create_dir_all(paths.sessions_dir()).unwrap();
+            let env = HelperEnv {
+                trace: TraceFile::new(paths.session_trace()),
+                paths,
+                seams: Seams::from_env(&|k: &str| {
+                    (k == "NOMO_NO_SERVICES").then(|| "lan,bridge,activity,presence".to_owned())
+                }),
+                relay: RelayClient::new().unwrap(),
+                sweep_once: true,
+            };
+            let config = Config {
+                url: url.to_owned(),
+                pairing_id: PairingId::parse("0123456789abcdef0123456789abcdef").unwrap(),
+                pc_secret: PcSecret::new("secret"),
+                e2e_key: SymmetricKey::from_slice(&KEY_BYTES).unwrap(),
+                machine_name: None,
+            };
+            Rig {
+                dir,
+                env,
+                config,
+                key: SymmetricKey::from_slice(&KEY_BYTES).unwrap(),
+            }
+        }
+
+        pub(crate) fn sessions(&self) -> std::path::PathBuf {
+            self.env.paths.sessions_dir()
+        }
+
+        pub(crate) fn record(&self, id: &str, json: &Value) {
+            std::fs::write(self.sessions().join(format!("{id}.json")), json.to_string()).unwrap();
+        }
+
+        pub(crate) fn read_record(&self, id: &str) -> Value {
+            let text = std::fs::read_to_string(self.sessions().join(format!("{id}.json"))).unwrap();
+            serde_json::from_str(&text).unwrap()
+        }
+
+        /// Run `f` on a [`Cycle`] over `state`, inside the helper's runtime shape (current thread +
+        /// `LocalSet`), with the services and the courier started as the loop starts them.
+        pub(crate) fn cycle<R>(
+            &self,
+            state: &mut HelperState,
+            f: impl AsyncFnOnce(&mut Cycle<'_>) -> R,
+        ) -> R {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let local = tokio::task::LocalSet::new();
+            local.block_on(&rt, async {
+                let (tx, _rx) = tokio::sync::mpsc::channel(1);
+                let service_env = ServiceEnv {
+                    paths: &self.env.paths,
+                    seams: &self.env.seams,
+                };
+                let mut services = Services::start(service_env, ServiceSinks { lan_commands: tx });
+                let courier = Courier::start(
+                    CourierEnv::new(&self.env),
+                    std::rc::Rc::clone(&state.resend),
+                )
+                .await;
+                let mut cx = Cycle {
+                    env: &self.env,
+                    config: &self.config,
+                    state,
+                    services: &mut services,
+                    courier: &courier,
+                };
+                f(&mut cx).await
+            })
+        }
+
+        /// Every trace line written so far (none when the trace was never written), then a fresh trace.
+        pub(crate) fn take_trace(&self) -> Vec<Value> {
+            let path = self.env.paths.session_trace();
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                return Vec::new();
+            };
+            std::fs::remove_file(&path).unwrap();
+            text.lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect()
+        }
+    }
+
+    /// A fake relay on 127.0.0.1 (never the real one) that counts connections and closes each at once:
+    /// every POST to it fails as a network error, so a net's retry path runs and its POSTs can be counted.
+    pub(crate) fn counting_relay() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let count = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&count);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                counted.fetch_add(1, Ordering::SeqCst);
+                drop(stream);
+            }
+        });
+        (url, count)
+    }
+}

@@ -653,4 +653,35 @@ mod tests {
             |k: &str| (k == "NOMO_DEVIN_CONFIG").then(|| "/no/such/config.json".to_owned());
         assert!(!plugin_stands_down(&[PLUGIN_FLAG], &missing));
     }
+
+    /// AG-293: the turn anchor is read from the record only when `turnStartedAt` is a finite number;
+    /// anything else (a string, null, a bool, an object, a non-finite `1e400`, D11) carries no anchor.
+    #[test]
+    fn a_non_number_turn_anchor_is_omitted() {
+        let raw = r#"{"hook_event_name":"Stop","session_id":"d1"}"#;
+        let mut scratch = None;
+        let input = DevinInput::parse(raw, &mut scratch).unwrap();
+        let now = UnixMillis(1_800_000_000_000);
+        let anchor = |value: &str| {
+            let record = Record::parse(&format!(
+                r#"{{"agent":"devin","lastEvent":"working","op":"update","ts":1799999999000,"turnStartedAt":{value}}}"#
+            ))
+            .unwrap();
+            let stop = plan(DevinEventKind::Stop, &input, Some(&record), now).unwrap();
+            let end = plan(DevinEventKind::End, &input, Some(&record), now).unwrap();
+            assert_eq!(stop.turn_started_at, end.turn_started_at, "{value}");
+            stop.turn_started_at
+        };
+        assert_eq!(anchor("1799999000"), Some(UnixSeconds(1_799_999_000)));
+        for bad in [
+            r#""1799999000""#,
+            "null",
+            "true",
+            r#"{"s":1}"#,
+            "[1]",
+            "1e400",
+        ] {
+            assert_eq!(anchor(bad), None, "{bad}");
+        }
+    }
 }

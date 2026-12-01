@@ -876,4 +876,71 @@ mod tests {
         assert_eq!(marker_age(&rec(r#"{"ts":10000100}"#), now), "0m");
         assert_eq!(marker_age(&rec("{}"), now), "-");
     }
+
+    /// WDA-36: the plan-picker constants. `PLAN_PICKER_VERIFY_MAX_MS = 30_000` behaviourally: a marked
+    /// completion whose rollout never shows the full picker is KEPT under 30 s and settled to done at
+    /// 30 s; `PLAN_PICKER_RECENT_DONE_MS = 1_800_000`: the old-build done backstop reaches a done exactly
+    /// 30 min old and not one millisecond older. (`PLAN_PICKER_PENDING_MAX_MS` and its retire horizon are
+    /// pinned by `plan_picker_gate_vectors` and the retire net's tests.)
+    #[test]
+    fn the_verification_cap_and_the_recent_done_window() {
+        use crate::helper::run::HelperState;
+        use crate::helper::run::test_rig::Rig;
+        assert_eq!(PLAN_PICKER_VERIFY_MAX_MS, 30_000.0);
+        assert_eq!(PLAN_PICKER_RECENT_DONE_MS, 1_800_000.0);
+        assert_eq!(PLAN_PICKER_PENDING_MAX_MS, 3_600_000.0);
+
+        let now = UnixMillis(10_000_000);
+        let done = |ts: i64| {
+            Record::parse(&format!(
+                r#"{{"agent":"codex","transcript":"/t","op":"done","lastEvent":"done","sentDone":true,"ts":{ts}}}"#
+            ))
+            .unwrap()
+        };
+        assert!(should_verification_check(
+            &done(10_000_000 - 1_800_000),
+            now
+        ));
+        assert!(!should_verification_check(
+            &done(10_000_000 - 1_800_001),
+            now
+        ));
+
+        // A live owner (this process) and a rollout that cannot be read: the evidence is `unknown`, the
+        // arm the 30 s cap decides.
+        let rig = Rig::new("plan-picker-verify-cap");
+        let mut state = HelperState::new();
+        let rollout = rig.dir.path().join("rollout-missing.jsonl");
+        let run = |state: &mut HelperState, id: &str, age: i64| {
+            let ts = rig.env.now().0 - age;
+            let json = serde_json::json!({
+                "agent": "codex", "pid": std::process::id(), "transcript": rollout.to_str().unwrap(),
+                "ts": ts, "lastEvent": "done", "op": "done", "turnId": "t1",
+                "planPickerVerificationPending": true,
+            });
+            rig.record(id, &json);
+            let path = rig.sessions().join(format!("{id}.json"));
+            let session = SessionId::parse(id).unwrap();
+            let record = Record::parse(&json.to_string()).unwrap();
+            let fix = rig.cycle(state, async |cx| {
+                correct_verification(cx, &path, &session, &record).await
+            });
+            (fix, rig.read_record(id))
+        };
+        let (fix, kept) = run(&mut state, "young", 29_000);
+        assert_eq!(fix, Fix::Pending, "under the cap: kept");
+        assert_eq!(kept["planPickerVerificationPending"], true);
+        assert!(kept.get("planPickerSettled").is_none());
+
+        let (fix, settled) = run(&mut state, "capped", 30_000);
+        assert_eq!(
+            fix,
+            Fix::Pending,
+            "settled on disk; the POST to a closed port failed"
+        );
+        assert!(settled.get("planPickerVerificationPending").is_none());
+        assert_eq!(settled["planPickerSettled"], true);
+        assert_eq!(settled["op"], "done");
+        assert_eq!(settled["donePending"], true);
+    }
 }
