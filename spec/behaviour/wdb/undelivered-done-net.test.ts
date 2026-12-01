@@ -237,3 +237,24 @@ spec("BS-WDB-420", "a done debt's failed tries do not follow the session into it
   expect(sb.file("sessions/s1.json").json()).toMatchObject({ lastEvent: "done", op: "done", sentDone: true });
 });
 
+// NOM-256: a done whose row the relay no longer holds is re-introduced (start, then the done again, D78). For a
+// turn already past the retire horizon (1 h 15 min) that row would live one sweep: the phone would flash it as
+// "working" and the next sweep's retire would delete it. Such a done is simply settled; the row stays gone.
+spec("BS-WDB-421", "a done debt past the retire horizon is not re-introduced to a relay that dropped its row: no working flash, the record settles and retires (NOM-256)", async (sb) => {
+  sb.record("old", debt(Date.now() - 2 * 60 * 60_000)); // the relay evicted this row long ago
+  await sb.helper.sweepOnce({ env: quiet });
+  const posts = (id: string) => sb.relay.find("POST /v1/cc/event").filter((r) => r.json.sessionId === id);
+  expect(posts("old").map((r) => r.json.op)).toEqual(["done"]);
+  expect(sb.relay.sessions.has("old")).toBe(false);
+  expect(Object.keys(sb.file("sessions/old.json").json())).not.toContain("donePending");
+  expect(sb.trace("reintroduce")).toEqual([expect.objectContaining({ sessionId: "old", outcome: "expired", delivered: false })]);
+  await sb.helper.sweepOnce({ env: quiet }); // the retire
+  expect(posts("old").map((r) => r.json.op)).toEqual(["done", "end"]);
+  expect(sb.file("sessions/old.json").exists).toBe(false);
+
+  // Inside the horizon the row is still introduced (D78): start, then the done again.
+  sb.record("recent", debt(Date.now() - 30 * 60_000));
+  await sb.helper.sweepOnce({ env: quiet });
+  expect(posts("recent").map((r) => `${r.json.op}:${r.status}`)).toEqual(["done:200", "start:200", "done:200"]);
+  expect(sb.relay.sessions.get("recent")).toMatchObject({ ended: false });
+});

@@ -18,6 +18,7 @@ use crate::session::record::Record;
 use crate::wire::relay::{self, Auth, RelayError, Role};
 
 use super::envelope;
+use super::nets::retire::RETIRE_AFTER_MS;
 use super::run::Cycle;
 
 /// The default budget for every watchdog POST (`POST_TIMEOUT_MS`): the same 2 s the hooks use, because the
@@ -231,6 +232,22 @@ pub async fn post_done(
     if outcome != PostOutcome::Delivered || !detail.restated {
         return (outcome, detail);
     }
+    // NOM-256: a turn past the retire horizon is not re-introduced. Its done would settle a record the next
+    // sweep retires (the record's `ts`, the retention clock, is that old), so the new row would live one
+    // sweep: the phone would show it "working" (a start is stamped now) and then lose it to the retire's
+    // delete. The relay already dropped the row; the done stays settled here as delivered, and the row gone.
+    if past_retire_horizon(record, cx.env.now()) {
+        cx.env.trace(&ReintroduceTrace {
+            event: "reintroduce",
+            session_id: id.as_str(),
+            outcome: "expired",
+            delivered: false,
+            status: None,
+            error: None,
+            ms: None,
+        });
+        return (outcome, detail);
+    }
     let start_ts = cx.env.now();
     let Some(mut start) = envelope::working(
         id,
@@ -266,6 +283,19 @@ pub async fn post_done(
     (outcome, detail)
 }
 
+/// Is the record's last real event (`ts`, the retention clock the retire keys on) at least
+/// [`RETIRE_AFTER_MS`] old? No numeric `ts` → no (such a record is never retired either).
+fn past_retire_horizon(record: &Record, now: UnixMillis) -> bool {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "epoch milliseconds are far inside f64's exact integer range"
+    )]
+    let (now, horizon) = (now.0 as f64, RETIRE_AFTER_MS as f64);
+    record
+        .number_field("ts")
+        .is_some_and(|ts| now - ts >= horizon)
+}
+
 /// `lanConfigFor(config) !== null` for a paired cycle: the LAN is keyed off while ANY free-mode marker
 /// exists (even an expired one that lets event POSTs out), unlike sending's 15-minute freshness.
 pub fn lan_keyed(cx: &Cycle<'_>) -> bool {
@@ -285,6 +315,19 @@ mod tests {
         for s in [301, 400, 401, 403, 409, 429, 500, 503] {
             assert_eq!(PostOutcome::for_status(s), PostOutcome::Failed, "{s}");
         }
+    }
+
+    #[test]
+    fn the_retire_horizon_is_the_record_ts_age() {
+        let now = UnixMillis(10_000_000_000);
+        let at = |age: i64| Record::parse(&format!(r#"{{"ts":{}}}"#, now.0 - age)).unwrap();
+        assert!(past_retire_horizon(&at(RETIRE_AFTER_MS), now));
+        assert!(past_retire_horizon(&at(2 * RETIRE_AFTER_MS), now));
+        assert!(!past_retire_horizon(&at(RETIRE_AFTER_MS - 1), now));
+        assert!(!past_retire_horizon(
+            &Record::parse(r#"{"ts":"old"}"#).unwrap(),
+            now
+        ));
     }
 
     #[test]
