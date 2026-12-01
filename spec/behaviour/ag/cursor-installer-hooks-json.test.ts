@@ -229,27 +229,20 @@ spec("BS-AG-152", "another tool's write between our read and our rename is merge
 spec("BS-AG-153", "a hooks.json that keeps changing under the installer is refused after 5 attempts, no temp file left", async (sb) => {
   const root = pluginRoot(sb);
   const { hooks } = cursorDir(sb, { version: 1, hooks: {} });
-  // Another tool rewriting the file (atomically, always with new content) in a tight loop.
-  const stopFile = join(sb.root, "stop-writer");
-  const writer = join(sb.root, "writer.mjs");
-  writeFileSync(writer, `import { existsSync, renameSync, writeFileSync } from "node:fs";
-const [hooks, stop] = process.argv.slice(2);
-for (let i = 0; !existsSync(stop) && i < 5e6; i++) { writeFileSync(hooks + ".writer", JSON.stringify({ version: 1, hooks: {}, n: i })); renameSync(hooks + ".writer", hooks); }
-`);
-  const loop = sb.exec([node(sb), writer, hooks, stopFile], { timeoutMs: 60_000 });
-  try {
-    await sb.waitFor(() => sb.file(hooks).text.includes('"n"'), { what: "the writer to start" });
-    // ponytail: timing-dependent by nature (the race is the point). Each run that the writer happens to
-    // miss is a legitimate success, so try a few times and require the refusal to show up.
-    let refused = "";
-    for (let i = 0; i < 10 && !refused; i++) {
-      const r = await runInstaller(sb, root);
-      expect(tmpFiles(sb).filter((n) => !n.endsWith(".writer"))).toEqual([]);
-      if (r.exitCode === 1) refused = r.stderr;
-    }
-    expect(refused).toContain("kept changing while it was being updated");
-  } finally {
-    writeFileSync(stopFile, "");
-    await loop;
+  // NOMO_CURSOR_INSTALL_TEST_GATE: each attempt, with its temp file written and before its re-read, waits for
+  // our go. "Another tool" rewrites hooks.json (new content every time) inside every one of the five gaps.
+  const gate = join(sb.root, "gate");
+  mkdirSync(gate);
+  const running = runInstaller(sb, root, [], { NOMO_CURSOR_INSTALL_TEST_GATE: gate });
+  for (let n = 0; n < 5; n++) {
+    await sb.waitFor(() => existsSync(join(gate, `attempt-${n}`)), { what: `the installer's attempt ${n + 1} in its gap`, timeoutMs: 10_000 });
+    writeFileSync(hooks, pretty({ version: 1, hooks: {}, n }));
+    writeFileSync(join(gate, `go-${n}`), "");
   }
+  const r = await running;
+  expect(r.exitCode).toBe(1);
+  expect(r.stderr).toContain("kept changing while it was being updated");
+  expect(existsSync(join(gate, "attempt-5"))).toBe(false); // five attempts, not six
+  expect(tmpFiles(sb)).toEqual([]);
 });
+

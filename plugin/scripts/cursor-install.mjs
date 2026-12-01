@@ -158,6 +158,16 @@ function readHooks() {
   return { doc, before, target, mode: info.mode & 0o7777, links: info.nlink };
 }
 
+/** `NOMO_CURSOR_INSTALL_TEST_GATE=<dir>` (test seam; unset = no-op): attempt n writes `<dir>/attempt-<n>`,
+ *  then blocks until `<dir>/go-<n>` exists, at most 10 s. */
+function testGate(attempt) {
+  const dir = process.env.NOMO_CURSOR_INSTALL_TEST_GATE;
+  if (!dir) return;
+  writeFileSync(join(dir, `attempt-${attempt}`), "");
+  const tick = new Int32Array(new SharedArrayBuffer(4));
+  for (const until = Date.now() + 10_000; !existsSync(join(dir, `go-${attempt}`)) && Date.now() < until;) Atomics.wait(tick, 0, 0, 5);
+}
+
 const currentText = (target) => {
   try { return readFileSync(target, "utf8"); } catch { return null; }
 };
@@ -188,6 +198,9 @@ function updateHooks(merge) {
       // TEST SEAM (cursor-install.test.ts): hold here so a test can play "another tool" deterministically.
       const pause = attempt === 0 ? Number(process.env.NOMO_CURSOR_INSTALL_TEST_PAUSE_MS) : 0;
       if (pause > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, pause);
+      // TEST SEAM (BS-AG-153): every attempt announces itself and waits for the test's go, so "another
+      // tool" can land in EACH attempt's gap and the five-attempt refusal is reached on purpose, not by luck.
+      testGate(attempt);
       if (currentText(target) === before) {
         renameSync(tmp, target);
         return true;

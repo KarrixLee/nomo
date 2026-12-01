@@ -1652,7 +1652,7 @@ Paths relative to /Users/karrix/nomo-rust-engine (branch feat/2.5.4-rust-engine)
 - `ensureWatchdogStatus()` may spawn the detached watchdog; `NOMO_SKIP_WATCHDOG=1` disables that (src/core/shared.ts:2085-2091; src/core/cursor.ts:417).
 - `process.ppid` goes into `origin.ppid` on row creation (src/core/cursor.ts:396).
 - Env read by the hook: `CURSOR_VERSION` (presence only, src/core/adapter.ts:1014), `NOMO_CC_DIR`, `HOME`, `XDG_CONFIG_HOME`, `APPDATA` (state DB path), `NOMO_SKIP_WATCHDOG`, `CURSOR_CONFIG_DIR` (cursorHome, status side, src/core/shared.ts:630-633).
-- Env read by the installer: `CURSOR_CONFIG_DIR` (`||`, so empty means default) and `NOMO_CURSOR_INSTALL_TEST_PAUSE_MS` (plugin/scripts/cursor-install.mjs:95, 179). Home comes from `os.homedir()`.
+- Env read by the installer: `CURSOR_CONFIG_DIR` (`||`, so empty means default) `NOMO_CURSOR_INSTALL_TEST_PAUSE_MS` (plugin/scripts/cursor-install.mjs:95, 179), and the test seam `NOMO_CURSOR_INSTALL_TEST_GATE` (every attempt waits for the test's go; BS-AG-153). Home comes from `os.homedir()`.
 - Installer exit codes: 0 on success or `--help`; 1 on every refusal, unknown argument or unexpected error. Messages are `cursor-install: …` on stderr, results on stdout (plugin/scripts/cursor-install.mjs:79-93, 267-293).
 
 #### Antigravity
