@@ -96,7 +96,8 @@ property is never given up for a faster number.
   where today's code doesn't. Never write a secret anywhere new.
 - **Programs:** every program the engine runs is resolved by `base/program.rs` (absolute `PATH` entries
   only) or is a fixed absolute path, never a bare name handed to `Command::new` (plan D86). A
-  long-lived process never keeps the agent's project folder as its working folder.
+  long-lived process never keeps the agent's project folder as its working folder (the helper moves
+  into its state folder).
 - **The network:** TLS by rustls, with certificate verification always on. No new endpoints, and
   nothing new leaves the computer. The wire contract is frozen.
 - **Supply chain:**

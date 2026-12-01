@@ -553,7 +553,7 @@ real installs never set it, and anything that can set your agent's environment c
   engine reads no config from it, and the working folder is left alone. Every program the engine runs
   (`codex`, `osascript`, `herdr`, `git`, `agy`, `xdg-open`) is looked up only in the absolute folders of
   your `PATH`, never through an empty or relative entry, so a program planted in a repository is never
-  started; the watchdog also moves to `/` the moment it starts.
+  started; the watchdog also moves into its own state folder the moment it starts.
 - **Only installed copies run.** The version-stable hook shim runs the copy that last ran, or the newest
   installed copy in the Claude Code / Codex plugin cache — never code from a marketplace you added but
   did not install. The engine keeps the shim and its stamp current on each start, writing only when

@@ -194,10 +194,13 @@ pub struct Cycle<'a> {
 pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
     // FIRST, leave the folder the spawning hook ran in: the agent's project, possibly a repository a
     // stranger wrote. The helper lives for days and runs programs; nothing it does may resolve against
-    // that folder (security review F3, plan D86). A relative state root is anchored before the move, so it
-    // still names the folder the hook meant. `/` always exists; a failure to move changes nothing else.
+    // that folder (security review F3, plan D86). It moves into its own state folder (the user's, 0700),
+    // or `/` when that is missing. A relative state root is anchored before the move, so it still names the
+    // folder the hook meant. A failure to move changes nothing else.
     let paths = StatePaths::from_env(&process_env).anchored();
-    let _ = std::env::set_current_dir("/");
+    if std::env::set_current_dir(paths.root()).is_err() {
+        let _ = std::env::set_current_dir("/");
+    }
     let sweep_once = args.into_iter().any(|a| a == "--sweep-once");
     let seams = Seams::from_env(&process_env);
     let Ok(relay) = RelayClient::new() else {

@@ -1,7 +1,7 @@
 // NEW: the Rust engine's answers to the M12 security review (NOM-231): differences TypeScript does not
 // have (plan D81, D84, D86). Each case drives a real entry the way a stranger would.
 import { expect } from "bun:test";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { connect, type Socket } from "node:net";
 import { join } from "node:path";
 import { spec, type RelayRequest, type Sandbox } from "../../harness";
@@ -34,7 +34,7 @@ spec("BS-NEW-120", "D84: a blob this computer sealed, replayed by the relay as t
   expect([ok.exitCode, ok.stdout]).toEqual([0, ALLOW_LINE]);
 });
 
-spec("BS-NEW-121", "D86: the helper leaves the project folder at start, and a `codex` planted there is never run through an empty or relative PATH entry", { ...rust, entries: ["cc-watchdog"], timeoutMs: 60_000 }, async (sb) => {
+spec("BS-NEW-121", "D86: the helper moves from the project folder into its state folder at start, and a `codex` planted there is never run through an empty or relative PATH entry", { ...rust, entries: ["cc-watchdog"], timeoutMs: 60_000 }, async (sb) => {
   const project = sb.path("~/cloned-repo");
   const marker = sb.path("~/planted-ran");
   mkdirSync(join(project, "bin"), { recursive: true });
@@ -48,7 +48,7 @@ spec("BS-NEW-121", "D86: the helper leaves the project folder at start, and a `c
     const starts = () => sb.fakeCalls("codex").filter((a) => a.join(" ") === "app-server daemon start");
     await sb.waitFor(() => starts().length > 0 || null, { what: "the helper to start the Codex daemon through the real PATH entry" });
     const cwd = await sb.exec(["/usr/sbin/lsof", "-a", "-p", String(proc.pid), "-d", "cwd", "-Fn"]);
-    expect(cwd.stdout.split("\n").find((l) => l.startsWith("n"))).toBe("n/");
+    expect(cwd.stdout.split("\n").find((l) => l.startsWith("n"))).toBe(`n${realpathSync(sb.ccDir)}`);
   } finally {
     await sb.helper.stop();
   }
