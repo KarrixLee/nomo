@@ -67,9 +67,23 @@ mod tests {
         let dir = TestDir::new("program");
         let good = dir.path().join("good");
         let found = plant(&good, "codex", 0o755);
-        let rel = format!(":.:bin:./x:{}", good.display());
+        // A RELATIVE entry that really reaches the planted program from this process's working folder
+        // (`../../…/good`), as `bin` reaches `./bin/codex` in a cloned repository.
+        let cwd = std::env::current_dir().unwrap();
+        let up = "../".repeat(cwd.components().count().saturating_sub(1));
+        let reaching = format!("{up}{}", good.strip_prefix("/").unwrap().display());
+        assert!(Path::new(&reaching).join("codex").is_file(), "{reaching}");
+        let rel = format!(":.:{reaching}:{}", good.display());
         assert_eq!(find_program("codex", &env_with_path(rel)).unwrap(), found);
-        for only_relative in ["", ":", ".", "bin", ".:bin:", "./good"] {
+        let only = [
+            String::new(),
+            ":".into(),
+            ".".into(),
+            "bin".into(),
+            ".:bin:".into(),
+            reaching,
+        ];
+        for only_relative in &only {
             let err = find_program("codex", &env_with_path(only_relative.to_owned())).unwrap_err();
             assert_eq!(err.raw_os_error(), Some(libc::ENOENT), "{only_relative:?}");
         }

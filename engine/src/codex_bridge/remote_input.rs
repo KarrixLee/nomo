@@ -1510,10 +1510,11 @@ pub(crate) mod tests {
             e.app.clone(),
             Box::new(|| {}),
         );
-        assert_eq!(
-            handle.completion.await.unwrap(),
-            RemoteInputResult::Unsupported
-        );
+        // Bounded: applied as an answer, the run would wait on app-server forever instead of failing.
+        let done = tokio::time::timeout(Duration::from_secs(10), handle.completion)
+            .await
+            .expect("refused at once, never handed to app-server");
+        assert_eq!(done.unwrap(), RemoteInputResult::Unsupported);
         let mut reports = Vec::new();
         while let Ok(m) = e.errors.try_recv() {
             reports.push(m);
