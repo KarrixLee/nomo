@@ -73,7 +73,8 @@ jobs:
           filter=(); [ -n "$NAME" ] && filter=(-t "$NAME")
           failed=0
           for i in $(seq 1 "$REPEAT"); do
-            if bun test "${files[@]}" "${filter[@]}" >"spec-pick/run-$i.log" 2>&1; then echo "run $i: pass"; else echo "run $i: FAIL"; failed=$((failed + 1)); fi
+            # A pass needs at least one case that ran and passed: a case that skips itself here is no proof.
+            if bun test "${files[@]}" "${filter[@]}" >"spec-pick/run-$i.log" 2>&1 && grep -qE '^ *[1-9][0-9]* pass' "spec-pick/run-$i.log"; then echo "run $i: pass"; else echo "run $i: FAIL"; failed=$((failed + 1)); fi
             tail -n 4 "spec-pick/run-$i.log"
           done
           echo "== $failed of $REPEAT runs failed on ${{ matrix.os }}"
