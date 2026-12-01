@@ -10,5 +10,9 @@ fuzz_target!(|data: &[u8]| {
     let _ = parse_poll_reply(&text);
     let _ = parse_post_reply(&text);
     let mut scratch = None;
-    let _ = nomo::hold::emit::parse_phone_answer(&text, &mut scratch);
+    let answer = nomo::hold::emit::parse_phone_answer(&text, &mut scratch);
+    // D84: an object is decided only when every key is a phone-answer key.
+    if let (Ok(Some(_)), Some(object)) = (answer, nomo::base::json::parse_object(&text)) {
+        assert!(nomo::hold::emit::has_only_phone_answer_keys(&object));
+    }
 });

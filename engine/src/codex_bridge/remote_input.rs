@@ -36,6 +36,7 @@ use crate::hold::card::{
     CardBase, CardFrame, Part, Spread, build_permission_summary, fit_permission_detail,
 };
 use crate::hold::diff::DiffTail;
+use crate::hold::emit::has_only_phone_answer_keys;
 use crate::hold::poll::{
     HoldWaits, MAX_CONSECUTIVE_MISSES, MAX_DEFINITIVE_POLL_FAILURES, POST_MAX_ATTEMPTS, PollBudget,
     PollReply, is_definitive, parse_poll_reply,
@@ -1000,6 +1001,14 @@ impl Relay {
         if parsed.is_null() {
             return Err(Failure::AnswerShape);
         }
+        // Something else sealed under the pairing key (a blob this computer sealed) is never an answer
+        // (plan D84).
+        if parsed
+            .as_object()
+            .is_some_and(|o| !has_only_phone_answer_keys(o))
+        {
+            return reject("not a phone answer", RemoteInputResult::Unsupported);
+        }
         let field = |key: &str| parsed.as_object().and_then(|o| o.get(key));
         if field("requestId").and_then(Value::as_str) != Some(self.request_id.as_str()) {
             return reject("request-id mismatch", RemoteInputResult::Unsupported);
@@ -1483,6 +1492,36 @@ pub(crate) mod tests {
             .await;
         assert_eq!(handle.completion.await.unwrap(), RemoteInputResult::Denied);
         assert_eq!(relay.find("GET", "/v1/cc/decision/").len(), 0);
+    }
+
+    /// D84: a blob this computer sealed (a full-text upload carries the live requestId), even given a
+    /// `decision`, is never applied as the phone's answer.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_mac_sealed_blob_replayed_as_an_answer_is_refused() {
+        let relay = FakeRelay::start(answering(json!({
+            "sessionId": "s", "what": "permission-questions", "content": "x", "complete": true,
+            "decision": "answer", "answers": ["Fast"]
+        })))
+        .await;
+        let mut e = env(&relay, codex_record(), json!([question("How fast?")])).await;
+        let handle = start_codex_remote_input(
+            Arc::clone(&e.request),
+            Arc::clone(&e.deps),
+            e.app.clone(),
+            Box::new(|| {}),
+        );
+        assert_eq!(
+            handle.completion.await.unwrap(),
+            RemoteInputResult::Unsupported
+        );
+        let mut reports = Vec::new();
+        while let Ok(m) = e.errors.try_recv() {
+            reports.push(m);
+        }
+        assert!(
+            reports.iter().any(|m| m.contains("not a phone answer")),
+            "{reports:?}"
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]

@@ -1471,10 +1471,17 @@ impl<'h, 'c> Hold<'h, 'c> {
         let plain = blob::open(&g.config.e2e_key, answer_blob).map_err(|_| HoldError::Decrypt)?;
         let text = String::from_utf8_lossy(&plain);
         let mut scratch = None;
-        let answer = parse_phone_answer(&text, &mut scratch).map_err(|e| match e {
-            AnswerError::NotJson => HoldError::AnswerSyntax,
-            AnswerError::Null => HoldError::AnswerNull,
-        })?;
+        let answer = match parse_phone_answer(&text, &mut scratch) {
+            Ok(answer) => answer,
+            // Not a phone answer at all (plan D84): never decided; released like a mismatch, so the agent
+            // asks on this computer instead.
+            Err(AnswerError::Foreign) => {
+                self.trace(&Trace::AnswerForeign { src });
+                None
+            }
+            Err(AnswerError::NotJson) => return Err(HoldError::AnswerSyntax),
+            Err(AnswerError::Null) => return Err(HoldError::AnswerNull),
+        };
         // A signal that arrived while this answer was on its way wins: the abandoned exit, never a line.
         if self.signals.caught().await {
             fin.settle = Settle::Working;
