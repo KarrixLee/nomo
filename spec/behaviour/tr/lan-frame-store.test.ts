@@ -1,6 +1,6 @@
 // TR: LAN frame store — v1 `frames`, v2 `state` (checklist TR-93…TR-101).
 import { expect } from "bun:test";
-import { unlinkSync } from "node:fs";
+import { mkdirSync, rmSync, unlinkSync } from "node:fs";
 import { expectJson, spec, type Sandbox } from "../../harness";
 
 const lan = (poll: number) => ({ NOMO_NO_SERVICES: "bridge,activity,presence", NOMO_POLL_MS: String(poll) });
@@ -117,7 +117,14 @@ spec("BS-TR-39", "state: per-session display state with why; cursor 0 is complet
   sb.write(`~/.claude/sessions/${pid}.json`, { pid, sessionId: "s1", startedAt, status: "busy", statusUpdatedAt: Date.now() });
   sb.record("plain", { pid: sb.liveProcess().pid, ts, blob });
   sb.record("dead", { pid: await sb.deadPid(), ts, blob });
-  await startLan(sb, 100);
+  // The row promises that a record the store holds is served ended once its pid is gone. The sweep reaps
+  // (unlinks) that record, and a record the store never listed is not announced (TR-38's end is for a
+  // record it has seen), so the store's first pass must come before the first sweep. Both engines key the
+  // listener before the `sweep` gate (NOMO_TEST_COURIER_GATES), so holding the gate orders them.
+  const gates = sb.path("~/gates");
+  mkdirSync(gates);
+  sb.write(`${gates}/sweep`, "");
+  await startLan(sb, 100, { NOMO_TEST_COURIER_GATES: gates });
 
   const first = await sb.waitFor(async () => {
     const s = await state(sb, 0);
@@ -131,6 +138,7 @@ spec("BS-TR-39", "state: per-session display state with why; cursor 0 is complet
   for (const s of first.sessions) expect(s.why.length).toBeLessThanOrEqual(16);
   // An incremental cursor is not complete.
   expect(await state(sb, first.seq)).toMatchObject({ complete: false, sessions: [] });
+  rmSync(`${gates}/sweep`);
 
   // More than 20 sessions: the 20 most recently active are served.
   const base = Date.now() + 1000;

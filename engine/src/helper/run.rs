@@ -25,6 +25,10 @@
 //!
 //! `--sweep-once` (plan 6.3) runs ONE iteration, drains the courier, and exits through the same teardown.
 //!
+//! SIGTERM/SIGINT: work in flight (a sweep, a net, a settle tick) runs on to the pause, at most 250 ms after
+//! the signal, then the services stop and the pidfile is released (D92); a loop idle in its pause is
+//! dropped at once.
+//!
 //! Every exit is code 0 with no output. State that is module-global in TypeScript lives in
 //! [`HelperState`], owned by this loop; there are no statics.
 //!
@@ -65,8 +69,19 @@ pub const PAIRING_TTL_MS: i64 = 600_000;
 /// The Antigravity settle tick (`ANTIGRAVITY_SETTLE_TICK_MS`, scaled by `NOMO_TIME_SCALE`).
 const ANTIGRAVITY_SETTLE_TICK_MS: f64 = 10_000.0;
 
-/// How long the signal path waits before exiting, at least (`setTimeout(…, 250)` in the handler).
+/// How long the signal path waits before exiting, at least (`setTimeout(…, 250)` in the handler). It also
+/// bounds how long work in flight at the signal may run on (D92).
 const SIGNAL_EXIT_DELAY: Duration = Duration::from_millis(250);
+
+/// Where the loop is, for the signal path (D92). `Waiting` = inside the pause's wait, nothing in flight:
+/// the signal may drop the loop at once. `Working` = anything else (a sweep, a net, a settle tick). The
+/// signal path sets `Stopping`, and the loop returns at its next pause instead of waiting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Working,
+    Waiting,
+    Stopping,
+}
 
 /// What is fixed for the life of the process.
 #[derive(Debug)]
@@ -231,7 +246,7 @@ enum Exit {
 async fn run(env: &HelperEnv) {
     // Installed before anything else, like the entry's `process.on("SIGTERM")`.
     let mut signals = Signals::install();
-    if !ownership::claim_single_instance(&env.paths.watchdog_pid()) {
+    if !ownership::claim_single_instance(&env.paths.watchdog_pid()).await {
         return; // another live helper owns the beat
     }
     // NOM-242: redact raw argv a pre-2.5.4 plugin left in the trace (once per start; no-op when clean).
@@ -253,14 +268,30 @@ async fn run(env: &HelperEnv) {
     let mut courier = Courier::start(CourierEnv::new(env), Rc::clone(&state.resend)).await;
     services.start_timers(service_env);
 
-    let mut lane = Lane::new(env);
-    let outcome = race(
-        lane.run_loop(env, &mut state, &mut services, &mut courier),
-        signals.next(),
-    )
-    .await;
+    // Shared with the loop: a `Copy` value in an `Rc<Cell<_>>` on one thread (no lock, cannot panic).
+    let phase = Rc::new(Cell::new(Phase::Working));
+    let mut lane = Lane::new(env, Rc::clone(&phase));
+    let outcome = {
+        let mut run_loop =
+            std::pin::pin!(lane.run_loop(env, &mut state, &mut services, &mut courier));
+        match race(run_loop.as_mut(), signals.next()).await {
+            Raced::First(exit) => Ended::Loop(exit),
+            Raced::Second(()) => {
+                let exit_at = tokio::time::Instant::now() + SIGNAL_EXIT_DELAY;
+                // D92: TypeScript's handler leaves the iteration in flight running until its 250 ms exit
+                // timer, so a POST the relay already answered still gets its record written. Dropping the
+                // loop here lost that write (BS-WDB-02: the done delivered, the record still `start`).
+                // Let the work in flight reach the pause (or the bound), then release and stop as below.
+                if phase.get() == Phase::Working {
+                    phase.set(Phase::Stopping);
+                    let _ = tokio::time::timeout_at(exit_at, run_loop).await;
+                }
+                Ended::Signal(exit_at)
+            }
+        }
+    };
     match outcome {
-        Raced::First(exit) => {
+        Ended::Loop(exit) => {
             // finally (:4824-4840).
             let clear = || {
                 exit == Exit::Idle && !ownership::successor_holds_pidfile(&env.paths.watchdog_pid())
@@ -269,15 +300,23 @@ async fn run(env: &HelperEnv) {
             ownership::release_single_instance(&env.paths.watchdog_pid());
             let ((), ()) = futures_join(services.stop_timers(&clear), courier.stop()).await;
         }
-        Raced::Second(()) => {
-            // The signal handler (:4853-4861): release, stop the children, then at least 250 ms and the
-            // courier's last stats line (capped inside `stop`).
-            ownership::release_single_instance(&env.paths.watchdog_pid());
+        Ended::Signal(exit_at) => {
+            // The signal handler (:4853-4861): stop the children, release, then exit 250 ms after the signal
+            // at the earliest, with the courier's last stats line (capped inside `stop`). Both come after the
+            // work in flight (D92), and the LAN listener stops before the release: a successor waits for the
+            // release (D91) and then rebinds the persisted LAN port, which must be free by then.
             services.shutdown();
-            let ((), ()) =
-                futures_join(courier.stop(), tokio::time::sleep(SIGNAL_EXIT_DELAY)).await;
+            ownership::release_single_instance(&env.paths.watchdog_pid());
+            let ((), ()) = futures_join(courier.stop(), tokio::time::sleep_until(exit_at)).await;
         }
     }
+}
+
+/// How [`run`]'s loop ended: on its own, or by a signal (the deadline its exit waits for).
+#[derive(Debug, Clone, Copy)]
+enum Ended {
+    Loop(Exit),
+    Signal(tokio::time::Instant),
 }
 
 /// The loop's own state that is not the sweep's: clocks, the settle tick, and the LAN command receiver.
@@ -290,6 +329,8 @@ struct Lane {
     tick_config: Option<Config>,
     next_settle: tokio::time::Instant,
     settle_every: Duration,
+    /// Where the loop is, shared with the signal path (D92).
+    phase: Rc<Cell<Phase>>,
 }
 
 impl std::fmt::Debug for Lane {
@@ -309,7 +350,7 @@ enum Flow {
 }
 
 impl Lane {
-    fn new(env: &HelperEnv) -> Self {
+    fn new(env: &HelperEnv, phase: Rc<Cell<Phase>>) -> Self {
         let now = env.now();
         let settle_every = ms_duration(scaled(ANTIGRAVITY_SETTLE_TICK_MS, env.seams.time_scale));
         Self {
@@ -318,6 +359,7 @@ impl Lane {
             tick_config: None,
             next_settle: tokio::time::Instant::now() + settle_every,
             settle_every,
+            phase,
         }
     }
 
@@ -488,6 +530,10 @@ impl Lane {
         }
         let until = tokio::time::Instant::now() + env.poll_interval();
         loop {
+            // D92: a signal arrived while work was in flight; that work is done now.
+            if self.phase.get() == Phase::Stopping {
+                return Flow::Stop(Exit::Plain);
+            }
             let now = tokio::time::Instant::now();
             if now >= until {
                 return Flow::Continue;
@@ -508,10 +554,15 @@ impl Lane {
             }
             let wake = until.min(self.next_settle);
             let Some(rx) = state.lan_commands.as_mut() else {
+                self.phase.set(Phase::Waiting);
                 tokio::time::sleep_until(wake).await;
+                self.phase.set(Phase::Working);
                 continue;
             };
-            match tokio::time::timeout_at(wake, rx.recv()).await {
+            self.phase.set(Phase::Waiting);
+            let received = tokio::time::timeout_at(wake, rx.recv()).await;
+            self.phase.set(Phase::Working);
+            match received {
                 Ok(Some(command)) => {
                     state.commands.accept_lan(command);
                     // More may be queued behind it: they ride the same drain.
