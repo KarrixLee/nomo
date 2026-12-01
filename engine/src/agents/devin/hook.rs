@@ -704,4 +704,69 @@ mod tests {
             assert_eq!(got, r["expected"], "{name}");
         }
     }
+
+    /// `ledger-adapter-host-agents`: TS `cursorHostInvocation`, `devinHostInvocation` (payload
+    /// `"<undefined>"` = none; only an object payload has keys) and `devinSessionMeta` over a
+    /// `sessions.db` built from the row's rows (`"<missing>"` = a db that does not exist).
+    #[test]
+    fn ledger_adapter_host_agents_vectors() {
+        use crate::activity::sqlite::devin_session_meta;
+        use crate::agents::cursor::{self, CursorInput};
+        use crate::base::fsx::testdir::TestDir;
+        for r in rows("ledger-adapter-host-agents.json") {
+            let name = str_at(&r, "/name");
+            let i = &r["input"];
+            let text = if i["payload"] == "<undefined>" {
+                String::new()
+            } else {
+                i["payload"].to_string()
+            };
+            let got = match name.split(' ').next() {
+                Some("cursorHostInvocation") => {
+                    let mut scratch = None;
+                    let has_key =
+                        CursorInput::parse(&text, &mut scratch).is_some_and(|p| p.cursor_version.0);
+                    json!({ "host": cursor::host_invocation(has_key, &env_of(&i["env"])) })
+                }
+                Some("devinHostInvocation") => {
+                    let mut scratch = None;
+                    let host = DevinInput::parse(&text, &mut scratch)
+                        .is_some_and(|p| host_invocation(p.transcript_path.0, &env_of(&i["env"])));
+                    json!({ "host": host })
+                }
+                Some("devinSessionMeta") => {
+                    let dir = TestDir::new("ledger-devin-db");
+                    let db = dir.path().join("sessions.db");
+                    let c = rusqlite::Connection::open(&db).unwrap();
+                    c.execute_batch("create table sessions(id text primary key, working_directory text, model text, title text)")
+                        .unwrap();
+                    for row in i["rows"].as_array().unwrap() {
+                        let cells: Vec<Option<&str>> =
+                            row.as_array().unwrap().iter().map(Value::as_str).collect();
+                        c.execute(
+                            "insert into sessions values (?1, ?2, ?3, ?4)",
+                            rusqlite::params_from_iter(cells),
+                        )
+                        .unwrap();
+                    }
+                    drop(c);
+                    let path = if i["db"] == "<missing>" {
+                        dir.path().join("nope.db")
+                    } else {
+                        db
+                    };
+                    let m = devin_session_meta(str_at(i, "/sessionId"), &path);
+                    let mut meta = serde_json::Map::new();
+                    for (k, v) in [("title", m.title), ("model", m.model), ("cwd", m.cwd)] {
+                        if let Some(v) = v {
+                            meta.insert(k.to_owned(), v.into());
+                        }
+                    }
+                    json!({ "meta": meta })
+                }
+                _ => panic!("unknown function in row {name}"),
+            };
+            assert_eq!(got.to_string(), r["expected"].to_string(), "{name}");
+        }
+    }
 }

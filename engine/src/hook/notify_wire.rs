@@ -400,4 +400,50 @@ mod tests {
             NotifyRepairOutcome::Unchanged
         );
     }
+
+    fn strings(v: &serde_json::Value) -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s.as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// `ledger-notify-wire`: TS `unwrapNotify`, `wireNotifyArray`, `parseNotifyFromToml` and
+    /// `tomlMayNeedNotifyRepair`, dispatched on the row name's prefix before `/`.
+    #[test]
+    fn ledger_notify_wire_vectors() {
+        use crate::crypto::vectors::{rows, str_at};
+        for r in rows("ledger-notify-wire.json") {
+            let name = str_at(&r, "/name");
+            let a = &r["input"];
+            let got = match name.split('/').next() {
+                Some("unwrapNotify") => serde_json::json!(unwrap_notify(&strings(a))),
+                Some("wireNotifyArray") => {
+                    let existing = (!a["existing"].is_null()).then(|| strings(&a["existing"]));
+                    serde_json::json!(wire_notify_array(
+                        existing.as_deref(),
+                        str_at(a, "/program")
+                    ))
+                }
+                Some("parseNotifyFromToml") => match parse_notify_from_toml(a.as_str().unwrap()) {
+                    NotifyLine::Absent => serde_json::json!({ "present": false, "value": null }),
+                    NotifyLine::Array(v) => serde_json::json!({ "present": true, "value": v }),
+                    NotifyLine::Unparseable => {
+                        serde_json::json!({ "present": true, "value": null })
+                    }
+                },
+                Some("tomlMayNeedNotifyRepair") => {
+                    toml_may_need_notify_repair(str_at(a, "/toml"), str_at(a, "/program")).into()
+                }
+                _ => panic!("unknown function in row {name}"),
+            };
+            assert_eq!(got, r["expected"], "{name}");
+        }
+        assert_eq!(
+            nomo_notify_program("/Users/karrix"),
+            "/Users/karrix/.config/cc-status/hook-shim.sh",
+            "the vectors' program"
+        );
+    }
 }
