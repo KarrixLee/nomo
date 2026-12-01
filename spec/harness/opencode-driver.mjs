@@ -16,6 +16,9 @@
 //        · {touch: path} (create the file: tells the case the steps before it were delivered)
 //        · {listeners: label} · {sigint: true}
 //        · {killBridge: true} (SIGKILL this process's `opencode-bridge` child: the plugin's engine dies mid-session)
+//   v2 with `instances: [dir, …]`: ONE server hosting several directories (the 2.x background service), one
+//        `setup(ctx)` per directory, each with its own stream. `{ev, i}` goes to instance i (default 0);
+//        `{dispose: i}` runs that instance's cleanup now (the others keep the shared bridge).
 // After the last step it disposes (1.x `hooks.dispose()`, 2.x the returned cleanup), logs `exit`, exits 0.
 
 import { spawnSync } from "node:child_process";
@@ -37,29 +40,30 @@ if (s.mode === "import") {
   log({ call: "init", exportKeys: Object.keys(mod), id: plugin.id, server: typeof plugin.server, setup: typeof plugin.setup, defaultKeys: Object.keys(plugin) });
 }
 
-// 2.x: a queue the steps push into, read by the plugin's own `for await`.
-const queue = [];
-let wake = () => {};
+// 2.x: one queue per instance the steps push into, read by the plugin's own `for await`.
+const streams = [];
 let subscribes = 0;
-function stream(signal) {
+function stream(signal, q) {
   subscribes += 1;
   if (s.ctx?.subscribe === "throwFirst" && subscribes === 1) {
     return { [Symbol.asyncIterator]: () => ({ next: async () => { throw new Error("stream down"); } }) };
   }
-  signal.addEventListener("abort", () => { log({ call: "aborted", at: Date.now() }); wake(); }, { once: true });
+  signal.addEventListener("abort", () => { log({ call: "aborted", at: Date.now() }); q.wake(); }, { once: true });
   return (async function* () {
     while (!signal.aborted) {
-      while (queue.length > 0) yield queue.shift();
-      await new Promise((resolve) => { wake = resolve; });
+      while (q.queue.length > 0) yield q.queue.shift();
+      await new Promise((resolve) => { q.wake = resolve; });
     }
   })();
 }
 
-function v2ctx() {
+function v2ctx(directory) {
   const c = s.ctx ?? {};
+  const q = { queue: [], wake: () => {} };
+  streams.push(q);
   const ctx = {
-    location: { directory: s.directory },
-    event: { subscribe: ({ types, signal }) => { log({ call: "subscribe", types, n: subscribes + 1, at: Date.now() }); return stream(signal); } },
+    location: { directory },
+    event: { subscribe: ({ types, signal }) => { log({ call: "subscribe", types, n: subscribes + 1, at: Date.now() }); return stream(signal, q); } },
     session: {},
     permission: {},
   };
@@ -85,7 +89,7 @@ function v2ctx() {
 }
 
 let hooks = {};
-let cleanup;
+const cleanups = [];
 if (s.mode === "v1") {
   const input = { directory: s.directory };
   if (s.client) input.client = { _client: { post: async (o) => { log({ call: "post", url: o.url, body: o.body }); return { response: { status: s.client.status ?? 200 } }; } } };
@@ -93,14 +97,17 @@ if (s.mode === "v1") {
   hooks = await plugin.server(input);
   log({ call: "init", hookKeys: Object.keys(hooks ?? {}) });
 } else if (s.mode === "v2") {
-  const arg = s.setupArg === "empty" ? {} : s.setupArg === "undefined" ? undefined : v2ctx();
-  cleanup = await plugin.setup(arg);
-  log({ call: "init", setupReturns: typeof cleanup });
+  for (const directory of s.instances ?? [s.directory]) {
+    const arg = s.setupArg === "empty" ? {} : s.setupArg === "undefined" ? undefined : v2ctx(directory);
+    const cleanup = await plugin.setup(arg);
+    cleanups.push(cleanup);
+    log({ call: "init", setupReturns: typeof cleanup });
+  }
 }
 
 for (const step of s.steps ?? []) {
   if ("ev" in step) {
-    if (s.mode === "v2") { queue.push(step.ev); wake(); } else void hooks.event?.({ event: step.ev }); // OpenCode never awaits it
+    if (s.mode === "v2") { const q = streams[step.i ?? 0]; if (q) { q.queue.push(step.ev); q.wake(); } } else void hooks.event?.({ event: step.ev }); // OpenCode never awaits it
     await sleep(20);
   } else if ("sleep" in step) {
     await sleep(step.sleep);
@@ -125,12 +132,17 @@ for (const step of s.steps ?? []) {
     for (const pid of pids) try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
     log({ call: "killBridge", pids });
     await sleep(100);
+  } else if ("dispose" in step) {
+    const cleanup = cleanups[step.dispose];
+    cleanups[step.dispose] = undefined;
+    await cleanup?.();
+    log({ call: "disposed", i: step.dispose });
   } else if ("sigint" in step) {
     process.kill(process.pid, "SIGINT");
     await sleep(100);
   }
 }
 await hooks.dispose?.();
-await cleanup?.();
+for (const cleanup of cleanups) await cleanup?.();
 log({ call: "exit" });
 process.exit(0);
