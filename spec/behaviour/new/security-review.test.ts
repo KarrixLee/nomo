@@ -5,6 +5,7 @@ import { chmodSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { connect, type Socket } from "node:net";
 import { join } from "node:path";
 import { spec, type RelayRequest, type Sandbox } from "../../harness";
+import { helpersOf } from "../../harness/helpers";
 
 const rust = { engines: ["rust" as const] };
 
@@ -47,8 +48,8 @@ spec("BS-NEW-121", "D86: the helper moves from the project folder into its state
   try {
     const starts = () => sb.fakeCalls("codex").filter((a) => a.join(" ") === "app-server daemon start");
     await sb.waitFor(() => starts().length > 0 || null, { what: "the helper to start the Codex daemon through the real PATH entry" });
-    const cwd = await sb.exec(["/usr/sbin/lsof", "-a", "-p", String(proc.pid), "-d", "cwd", "-Fn"]);
-    expect(cwd.stdout.split("\n").find((l) => l.startsWith("n"))).toBe(`n${realpathSync(sb.ccDir)}`);
+    // The kernel's view of its working folder (lsof on macOS, /proc on Linux: the harness's own reader).
+    expect(helpersOf([sb.root]).find((h) => h.pid === proc.pid)?.cwd).toBe(realpathSync(sb.ccDir));
   } finally {
     await sb.helper.stop();
   }
