@@ -16,6 +16,9 @@ NOMO_ENGINE=rust bun test spec/   # the Rust binary (skipped until it answers `n
 bun tools/checklist-coverage.ts   # which checklist rows still need a case (--run: and pass, --list: every row)
 bun tools/spec-run.ts             # the same files on 4 concurrent `bun test`s, balanced by spec-durations.json (-j N)
 bun tools/spec-run.ts --stress 3  # 3 full copies at once: the race detector
+bun tools/checklist-coverage.ts --rust --junit r1.xml --junit r2.xml --junit r3.xml --tick
+                                  # M12: tick the checklist's Rust column from the gate's 3 rust runs + cargo test
+bun tools/pressure/run.ts         # the pressure test, both engines side by side (tools/pressure/README.md)
 ```
 
 **Which run decides what:**
