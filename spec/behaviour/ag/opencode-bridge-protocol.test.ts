@@ -3,6 +3,7 @@
 // pin the bridge's own answers: hello, send, hold/cancel, the phone's replies and interrupts, receipts, and
 // what it does with lines it cannot serve. The bridge's stdout is read once it exits (stdin closed).
 import { expect } from "bun:test";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { PLUGIN_VERSION, type Proc, type Sandbox, spec, TEST_PAIRING } from "../../harness";
 
@@ -131,7 +132,7 @@ spec("BS-AG-705", "hold puts the card up under the plugin's request id; cancel w
   for (const t of sb.trace(undefined, "permission-trace.log")) expect(t.agent).toBe("opencode");
 });
 
-spec("BS-AG-706", "on 2.x the bridge hands over a phone reply and a fresh interrupt once each for a session it sent frames for, writes the receipt it is told, and leaves other sessions' files alone", ENTRY, async (sb) => {
+spec("BS-AG-706", "on 2.x the bridge announces a phone reply and a fresh interrupt for this server's session WITHOUT consuming them, hands both over once on `take`, writes the receipt it is told, and leaves other sessions' files alone", ENTRY, async (sb) => {
   const S = "ses_706";
   const b = bridge(sb);
   b.say(hello(["reply", "interrupt", "denyNote"]));
@@ -141,24 +142,35 @@ spec("BS-AG-706", "on 2.x the bridge hands over a phone reply and a fresh interr
   sb.write(`sessions/${S}.oc-interrupt`, { at: Date.now() });
   sb.write("sessions/ses_other.abcd1234.agy-inbox", { mid: "abcd1234", text: "not ours", ts: 1 });
   sb.write("sessions/ses_other.oc-interrupt", { at: Date.now() });
-  await sb.waitFor(() => !sb.file(`sessions/${S}.oc-interrupt`).exists && !sb.file(`sessions/${S}.abcd1234.agy-inbox`).exists || null, { what: "the bridge to take both" });
-  b.say({ type: "receipt", id: 3, sessionId: S, mid: "abcd1234", state: "d" });
-  b.say({ type: "send", id: 4, frame: frame(S, "update", "working"), extra: { controls: ["reply", "interrupt", "denyNote"] } });
+  // Another server's session (its record names another pid): never announced from here.
+  sb.write("sessions/ses_706far.json", { pid: 4343, agent: "opencode", op: "start" });
+  sb.write("sessions/ses_706far.oc-interrupt", { at: Date.now() });
+  await Bun.sleep(2300); // two watch ticks with nobody claiming: everything stays where the helper put it
+  const untouched = [`${S}.abcd1234.agy-inbox`, `${S}.oc-interrupt`, "ses_706far.oc-interrupt", "ses_other.abcd1234.agy-inbox", "ses_other.oc-interrupt"];
+  expect(sb.ls("sessions").filter((n) => /inbox|interrupt|take/.test(n)).sort()).toEqual(untouched.sort());
+  b.say({ type: "take", id: 3, sessionId: S });
+  await sb.waitFor(() => !sb.file(`sessions/${S}.oc-interrupt`).exists && !sb.file(`sessions/${S}.abcd1234.agy-inbox`).exists || null, { what: "the take to consume both" });
+  b.say({ type: "take", id: 4, sessionId: S });
+  b.say({ type: "receipt", id: 5, sessionId: S, mid: "abcd1234", state: "d" });
+  b.say({ type: "send", id: 6, frame: frame(S, "update", "working"), extra: { controls: ["reply", "interrupt", "denyNote"] } });
   await sb.relay.waitFor("POST /v1/cc/event", { count: 2 });
-  await Bun.sleep(1200); // one more watch tick: nothing is handed over twice
+  await Bun.sleep(1200); // one more watch tick: nothing left to announce for S
   const lines = await b.lines();
 
   const events = lines.filter((l) => l.type !== undefined);
-  expect(events).toEqual([
-    { type: "interrupt", sessionId: S },
-    { type: "reply", sessionId: S, mid: "abcd1234", text: "also run lint" },
-  ]);
-  expect(lines).toContainEqual({ id: 3, ok: true });
+  const before = lines.findIndex((l) => l.id === 3);
+  expect(events.length).toBeGreaterThanOrEqual(2);
+  expect(new Set(events.map((e) => JSON.stringify(e)))).toEqual(new Set([JSON.stringify({ type: "pending", sessionId: S })]));
+  expect(lines.slice(before + 1).filter((l) => l.type !== undefined)).toEqual([]); // none after the take
+  expect(lines).toContainEqual({ id: 3, interrupt: true, replies: [{ mid: "abcd1234", text: "also run lint" }] });
+  expect(lines).toContainEqual({ id: 4, interrupt: false, replies: [] });
+  expect(lines).toContainEqual({ id: 5, ok: true });
   expect(sb.file(`sessions/${S}.abcd1234.agy-reply`).text).toBe("d");
   const update = sb.relay.find("POST /v1/cc/event")[1]!;
   expect((await sb.phone.open(update.json.blob))).toMatchObject({ controls: ["reply", "interrupt", "denyNote"], replies: { abcd1234: "d" } });
   expect(sb.file("sessions/ses_other.abcd1234.agy-inbox").exists).toBe(true);
   expect(sb.file("sessions/ses_other.oc-interrupt").exists).toBe(true);
+  expect(sb.file("sessions/ses_706far.oc-interrupt").exists).toBe(true);
 });
 
 const ev = (type: string, properties: Record<string, unknown>) => ({ ev: { type, properties } });
@@ -276,4 +288,141 @@ spec("BS-AG-709", "a signal ends the bridge promptly whatever ran before: a runn
   expect([c.r.exitCode, c.r.timedOut]).toEqual([0, false]);
   expect(c.ms).toBeLessThan(4_500);
   expect(c.lines.map((l) => l.id)).toEqual([1]);
+});
+
+const v2ev = (type: string, data: Record<string, unknown>, directory?: string) =>
+  ({ ev: { type, data, ...(directory ? { location: { directory } } : {}) } });
+const opened = (sid: string, dir: string, i = 0) => [
+  { ...v2ev("session.created", { sessionID: sid, title: "T" }, dir), i },
+  { ...v2ev("session.execution.started", { sessionID: sid }), i },
+];
+const idled = (sid: string, dir: string, i = 0) => [...opened(sid, dir, i), { ...v2ev("session.execution.succeeded", { sessionID: sid }), i }];
+const inbox = (sid: string) => `sessions/${sid}.abcd1234.agy-inbox`;
+const MESSAGE = { mid: "abcd1234", text: "also run lint", ts: 1 };
+
+spec("BS-AG-720", "after its bridge dies, a phone reply and interrupt for an IDLE session are still delivered: the plugin restarts the bridge on its own, and a new bridge knows the server's sessions from their records", { timeoutMs: 60_000 }, async (sb) => {
+  const D = join(sb.root, "work", "api");
+  // `quiet`: nothing happens in OpenCode after the death. `other`: only another session's events do.
+  for (const variant of ["quiet", "other"]) {
+    const S = `ses_720${variant}`;
+    const gate = join(sb.root, "tmp", `${variant}.killed`);
+    const run = sb.opencode({
+      mode: "v2",
+      steps: [
+        ...idled(S, D), { sleep: 300 }, { killBridge: true },
+        ...(variant === "other" ? [...opened(`ses_720b${variant}`, D), { sleep: 300 }] : []),
+        { touch: gate }, { waitCall: "interrupt" }, { waitCall: "prompt" }, { sleep: 300 },
+      ],
+    });
+    await sb.waitFor(() => sb.file(gate).exists, { what: "the bridge to be killed" });
+    sb.write(inbox(S), MESSAGE);
+    sb.write(`sessions/${S}.oc-interrupt`, { at: Date.now() });
+    const { r, calls } = await run;
+    expect([variant, r.exitCode]).toEqual([variant, 0]);
+    expect([variant, calls.find((c) => c.call === "killBridge")?.pids.length]).toEqual([variant, 1]);
+    expect([variant, calls.filter((c) => c.call === "interrupt").map((c) => c.input)]).toEqual([variant, [{ sessionID: S }]]);
+    expect([variant, calls.filter((c) => c.call === "prompt").map((c) => c.input)])
+      .toEqual([variant, [{ sessionID: S, text: "also run lint", delivery: "steer", id: "msg_nomo_abcd1234" }]]);
+    expect([variant, sb.file(`sessions/${S}.abcd1234.agy-reply`).text]).toEqual([variant, "d"]);
+    expect([variant, sb.ls("sessions").filter((n) => n.startsWith(`${S}.`) && /inbox|interrupt|take/.test(n))]).toEqual([variant, []]);
+  }
+});
+
+spec("BS-AG-721", "on a server hosting two folders, a phone reply and interrupt for a session no live instance owns stay on disk, untouched (its instance is gone; or its record is still the server's but nobody claims it), while the other folder's are delivered", { timeoutMs: 60_000 }, async (sb) => {
+  const DA = join(sb.root, "work", "a");
+  const DB = join(sb.root, "work", "b");
+  mkdirSync(DA, { recursive: true });
+  mkdirSync(DB, { recursive: true });
+  const A = "ses_721a";
+  const B = "ses_721b";
+  // A session whose record is still this server's (its instance went away before its end frame), which no
+  // live instance knows: announced every tick, claimed by nobody.
+  const GONE = "ses_721gone";
+  const gate = join(sb.root, "tmp", "a-disposed");
+  const run = sb.opencode({
+    mode: "v2", instances: [DA, DB],
+    steps: [
+      ...opened(A, DA, 0), ...opened(B, DB, 1), { sleep: 300 }, { dispose: 0 }, { touch: gate },
+      { waitCall: "interrupt" }, { waitCall: "prompt" },
+      { sleep: 2500 }, // the full negative window: two more watch ticks for A's files
+    ],
+  });
+  await sb.waitFor(() => sb.file(gate).exists, { what: "instance A to be disposed" });
+  const server = sb.file(`sessions/${B}.json`).json<{ pid: number }>().pid;
+  sb.write(`sessions/${GONE}.json`, { pid: server, agent: "opencode", op: "update", lastEvent: "working" });
+  const flag = JSON.stringify({ at: Date.now() });
+  for (const sid of [A, B, GONE]) {
+    sb.write(inbox(sid), MESSAGE);
+    sb.write(`sessions/${sid}.oc-interrupt`, flag);
+  }
+  const { r, calls } = await run;
+  expect(r.exitCode).toBe(0);
+  expect(calls.filter((c) => c.call === "interrupt").map((c) => c.input)).toEqual([{ sessionID: B }]);
+  expect(calls.filter((c) => c.call === "prompt").map((c) => c.input.sessionID)).toEqual([B]);
+  expect(sb.file(`sessions/${B}.abcd1234.agy-reply`).text).toBe("d");
+  // A's and GONE's commands were never taken: nothing consumed, nothing claimed, no receipt.
+  for (const sid of [A, GONE]) {
+    expect([sid, sb.file(`sessions/${sid}.oc-interrupt`).text]).toEqual([sid, flag]);
+    expect([sid, sb.file(inbox(sid)).json<typeof MESSAGE>()]).toEqual([sid, MESSAGE]);
+    expect(sb.ls("sessions").filter((n) => n.startsWith(`${sid}.`) && n !== `${sid}.json`).sort()).toEqual([`${sid}.abcd1234.agy-inbox`, `${sid}.oc-interrupt`]);
+  }
+});
+
+spec("BS-AG-722", "the plugin measures a request line in BYTES: a permission whose command is under the line cap in UTF-16 units but over it in UTF-8 is never written to the bridge, and fails open at once (the row asks for the Mac)", { timeoutMs: 60_000 }, async (sb) => {
+  const S = "ses_722";
+  const log = join(sb.root, "tmp", "standin.log");
+  // A stand-in bridge: paired, every send delivered, a hold never answered (as a bridge that dropped the line).
+  const script = sb.write(join(sb.root, "tmp", "standin.mjs"), `
+    import { appendFileSync } from "node:fs";
+    let buf = "";
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (d) => {
+      buf += d;
+      for (let nl = buf.indexOf("\\n"); nl >= 0; nl = buf.indexOf("\\n")) {
+        const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
+        const m = JSON.parse(line);
+        appendFileSync(${JSON.stringify(log)}, JSON.stringify({ type: m.type, bytes: Buffer.byteLength(line), status: m.frame?.status, command: m.input ? JSON.parse(m.input).tool_input.command.length : undefined }) + "\\n");
+        if (m.type === "hello") process.stdout.write(JSON.stringify({ id: m.id, proto: 1, paired: true, version: "9.9.9" }) + "\\n");
+        if (m.type === "send") process.stdout.write(JSON.stringify({ id: m.id, delivered: true, sealed: true }) + "\\n");
+      }
+    });
+    process.stdin.on("end", () => process.exit(0));
+  `);
+  const standin = sb.write(join(sb.root, "tmp", "standin"), `#!/bin/sh\nexec "${join(sb.binDir, "bun")}" "${script}"\n`, { mode: 0o755 });
+  const ev = (type: string, properties: Record<string, unknown>) => ({ ev: { type, properties } });
+  const ask = (id: string, command: string) => ev("permission.asked", { id, sessionID: S, permission: "bash", patterns: ["x"], metadata: { command }, always: [] });
+  const ASCII = "a".repeat(600_000); // fits in bytes: written (the control)
+  const CJK = "漢".repeat(350_000); // 350,000 UTF-16 units, 1,050,000 bytes
+  const { r } = await sb.opencode({
+    mode: "v1", client: {},
+    steps: [
+      ev("session.created", { info: { id: S, title: "W" } }), ev("session.status", { sessionID: S, status: { type: "busy" } }), { sleep: 300 },
+      ask("per_cjk", CJK), { sleep: 1500 }, ask("per_ascii", ASCII), { sleep: 500 },
+    ],
+  }, { env: { NOMO_TEST_OPENCODE_BRIDGE: standin } });
+  expect(r.exitCode).toBe(0);
+  const seen = sb.file(log).text.split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  expect(seen.filter((m) => m.type === "hold").map((m) => m.command)).toEqual([600_000]);
+  for (const m of seen) expect(m.bytes).toBeLessThanOrEqual(1024 * 1024);
+  // The CJK hold failed open at once: the row went needsAttention ("answer at your Mac"), before the next ask.
+  const order = seen.map((m) => (m.type === "send" ? m.status : m.type)).filter((t) => t !== "trace");
+  expect(order.indexOf("needsAttention")).toBeGreaterThan(0);
+  expect(order.indexOf("needsAttention")).toBeLessThan(order.indexOf("hold"));
+});
+
+spec("BS-AG-723", "an over-long request line that carries an id is answered bad-request (it never hangs its caller); one without an id is dropped; the bridge keeps serving", ENTRY, async (sb) => {
+  const S = "ses_723";
+  const huge = "漢".repeat(350_000);
+  const b = bridge(sb);
+  b.say(hello());
+  b.say({ type: "hold", id: 2, requestId: UUID_A, input: JSON.stringify({ session_id: S, hook_event_name: "PermissionRequest", tool_name: "shell", tool_input: { command: huge } }) });
+  b.say({ type: "trace", event: { note: huge } });
+  b.proc.stdin!.write(`${"x".repeat(1024 * 1024 + 10)}\n`);
+  b.say({ type: "receipt", id: 3, sessionId: S, mid: "abcd1234", state: "d" });
+  expect(await b.lines()).toEqual([
+    { id: 1, proto: 1, paired: true, machine: "Test Mac", version: PLUGIN_VERSION },
+    { id: 2, error: "bad-request" },
+    { id: 3, ok: true },
+  ]);
+  expect(sb.relay.requests).toEqual([]);
 });

@@ -14,7 +14,7 @@
 #
 # So the manifests now say, in effect: "use the live PLUGIN_ROOT if it is still there, otherwise ask
 # this shim". The shim lives OUTSIDE any version directory (in the plugin's own state dir, next to
-# config.json and the runtime cache — see CC_DIR in src/core/shared.ts), so its path never changes and
+# config.json — see engine/src/base/paths.rs), so its path never changes and
 # a stale daemon's baked-in command line still lands somewhere real.
 #
 # COST DISCIPLINE. This file runs ONLY when the host's own root is already broken; the happy path in

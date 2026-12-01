@@ -1,13 +1,13 @@
 // checklist-coverage — which checklist rows are verified, and which still need a case (plan §6.2, M1).
 //
 //   bun tools/checklist-coverage.ts                 rows whose cited cases / vectors do not exist yet
-//   bun tools/checklist-coverage.ts --run           also run `bun test spec/` (NOMO_ENGINE as set, default
-//                                                   ts) and count a case only when it passes
+//   bun tools/checklist-coverage.ts --run           also run `bun test spec/` (the Rust engine in plugin/bin)
+//                                                   and count a case only when it passes
 //   bun tools/checklist-coverage.ts --part HK       one part only (HK HD AD TR WDA WDB AG NEW)
 //   bun tools/checklist-coverage.ts --list          print every uncovered row, not just the count per part
 //   bun tools/checklist-coverage.ts --rust --junit r1.xml --junit r2.xml --junit r3.xml [--cargo-log <f>] [--tick]
 //                                                   the M12 rust tick: which rows the Rust engine verifies, from
-//                                                   the gate's sequential `NOMO_ENGINE=rust bun test spec/
+//                                                   the gate's sequential `bun test spec/
 //                                                   --reporter=junit --reporter-outfile=rN.xml` runs and one
 //                                                   `cargo test --locked` (run here unless --cargo-log names
 //                                                   its saved output); --tick writes ☑ / ☐ / "n/a (rust: why)"
@@ -17,7 +17,10 @@
 //                                                   to spec/test-ledger.csv (existing rows keep their class;
 //                                                   rows whose test is gone are removed and printed). A
 //                                                   filter that matches nothing lists without running:
-//                                                   bun test src/ -t '^NO_MATCH$' --reporter=junit --reporter-outfile=x.xml
+//                                                   bun test test/ src/ -t '^NO_MATCH$' --reporter=junit --reporter-outfile=x.xml
+//                                                   The ledger is M1's record of the TypeScript engine's tests;
+//                                                   that engine is gone (M13), so re-seeding would drop its
+//                                                   src/core and src/entries rows. Keep it as it is.
 //
 // A row is covered when every BS-* case it cites exists in spec/behaviour (and passes, with --run), every
 // `vector \`name\`` it cites exists as spec/vectors/<name>.json, or it is UNIT-ONLY. Rows verified outside
@@ -108,7 +111,7 @@ function definedCases(): Map<string, string> {
 function runSuite(): Map<string, boolean> {
   const out = join(mkdtempSync(join(tmpdir(), "nomo-coverage-")), "spec-junit.xml");
   const r = spawnSync("bun", ["test", "spec/", "--reporter=junit", `--reporter-outfile=${out}`], {
-    cwd: REPO, stdio: ["ignore", "ignore", "inherit"], env: { ...process.env, NOMO_ENGINE: process.env.NOMO_ENGINE ?? "ts" },
+    cwd: REPO, stdio: ["ignore", "ignore", "inherit"],
   });
   if (!existsSync(out)) throw new Error(`bun test produced no junit report (exit ${r.status})`);
   const results = new Map<string, boolean>();
@@ -181,7 +184,7 @@ function seedLedger(junit: string): void {
 
 // ── the rust tick (M12) ─────────────────────────────────────────────────────────────────────────
 // A row's Rust cell is ticked (☑) only when every check it cites passes for the Rust engine:
-//   BS-* cases       passed under NOMO_ENGINE=rust in EVERY junit report given (the gate is three
+//   BS-* cases       passed in EVERY junit report given (the gate is three
 //                    sequential runs); a case skipped as "[ts only]" is n/a for rust, any other skip
 //                    ("[rust lacks: …]") or a missing result blocks the tick;
 //   vector `name`    spec/vectors/<name>.json is loaded by a Rust test (engine/src, engine/tests) and
@@ -229,7 +232,7 @@ function cargoResults(log: string): { passed: Set<string>; failed: Set<string>; 
 function rustGate(): never {
   const junits = args.flatMap((a, i) => (a === "--junit" ? [args[i + 1]!] : []));
   if (!junits.length) {
-    console.error("--rust needs one or more --junit <report.xml> from `NOMO_ENGINE=rust bun test spec/ --reporter=junit --reporter-outfile=<f>`");
+    console.error("--rust needs one or more --junit <report.xml> from `bun test spec/ --reporter=junit --reporter-outfile=<f>`");
     process.exit(2);
   }
   const cases = junitResults(junits);
@@ -361,7 +364,7 @@ for (const r of rows) {
 }
 
 const pad = (s: string | number, n: number) => String(s).padStart(n);
-console.log(`Checklist coverage${results ? ` (cases must PASS under NOMO_ENGINE=${process.env.NOMO_ENGINE ?? "ts"})` : " (cases must EXIST; --run checks they pass)"}\n`);
+console.log(`Checklist coverage${results ? " (cases must PASS)" : " (cases must EXIST; --run checks they pass)"}\n`);
 console.log("part    rows   case  vector  unit-only  external  MISSING   (NONE rows: total / still missing)");
 let missingTotal = 0;
 for (const p of PARTS) {

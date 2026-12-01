@@ -1,16 +1,13 @@
-// AG: Helper spawn (cc-watchdog) and pidfile handoff. Ported to Rust in M3; these pin both engines.
+// AG: Helper spawn (cc-watchdog) and pidfile handoff (ported to Rust in M3).
 //
-// The spawn is observed for real, the same way for both engines: the helper a hook starts claims
+// The spawn is observed for real: the helper a hook starts claims
 // watchdog.pid, shows up among the sandbox's helper processes with its command line, and leads its own
 // session and process group (detached). Incumbents are stand-in processes whose argv names cc-watchdog.
 import { expect } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
-import { ENGINE, PLUGIN, PLUGIN_VERSION, rustBinary, type Sandbox, spec } from "../../harness";
+import { PLUGIN_VERSION, rustBinary, type Sandbox, spec } from "../../harness";
 
-const WATCHDOG = join(PLUGIN, "dist", "cc-watchdog.mjs");
-const FENCE = ["--config=/dev/null", "--env-file=/dev/null"];
 /** The spawned helpers run with their services off: they only need to claim the pidfile. */
 const QUIET = { NOMO_NO_SERVICES: "lan,bridge,activity,presence", NOMO_OUTBOX: "0" };
 const prompt = { session_id: "s1", hook_event_name: "UserPromptSubmit", prompt: "hi", cwd: "/tmp/p", transcript_path: "" };
@@ -49,35 +46,14 @@ async function hook(sb: Sandbox, env: Record<string, string | undefined> = {}) {
   expect(r.exitCode).toBe(0);
 }
 
-spec("BS-AG-35", "with no helper a hook spawns cc-watchdog detached in its own session and process group (a bun runtime fenced, a node one bare); NOMO_SKIP_WATCHDOG=1 never spawns", { helper: true, env: QUIET, entries: ["cc-status", "cc-watchdog"] }, async (sb) => {
+spec("BS-AG-35", "with no helper a hook spawns cc-watchdog detached in its own session and process group; NOMO_SKIP_WATCHDOG=1 never spawns", { helper: true, env: QUIET, entries: ["cc-status", "cc-watchdog"] }, async (sb) => {
   await hook(sb);
   const first = await spawned(sb);
   expect(first.version).toBe(PLUGIN_VERSION);
   expect(detached(first.pid)).toBe(true);
-  const tokens = first.args.split(/\s+/);
-  if (ENGINE === "rust") {
-    expect(tokens).toEqual([rustBinary(), "cc-watchdog"]); // plan 3.1: the entry name keeps `cc-watchdog`
-  } else {
-    // Run.sh found a bun here (its fixed candidates): the helper never reads the user's bunfig or .env.
-    expect(tokens[0]!.split("/").pop()!.startsWith("bun")).toBe(true);
-    expect(tokens.slice(1)).toEqual([...FENCE, WATCHDOG]);
-  }
+  expect(first.args.split(/\s+/)).toEqual([rustBinary(), "cc-watchdog"]); // plan 3.1: the entry name keeps `cc-watchdog`
   expect(await othersAfterSettle(sb, [first.pid])).toEqual([]);
   await stop(sb, first.pid);
-
-  // TypeScript, on a node runtime: the helper runs on node with the bare script path (node reads no bunfig).
-  const node = Bun.which("node", { PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin" });
-  if (ENGINE === "ts" && node) {
-    const dir = join(sb.root, "node-only");
-    mkdirSync(dir, { recursive: true });
-    symlinkSync(node, join(dir, "node"));
-    await hook(sb, { PATH: `${dir}:/usr/bin:/bin`, NOMO_RUNTIME_CANDIDATES: "/nonexistent/bun", SHELL: "/nonexistent/sh" });
-    const onNode = await spawned(sb, [first.pid]);
-    const t = onNode.args.split(/\s+/);
-    expect([t[0]!.split("/").pop(), t.slice(1)]).toEqual(["node", [WATCHDOG]]);
-    expect(detached(onNode.pid)).toBe(true);
-    await stop(sb, onNode.pid);
-  }
 
   sb.write("watchdog.pid", "");
   await hook(sb, { NOMO_SKIP_WATCHDOG: "1" });

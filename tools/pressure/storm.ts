@@ -5,7 +5,7 @@
 // The fake phone answers in a shuffled order. Every hold's result is dumped for analyze.ts.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { antigravity, claude, codex, cursor, devin, ENGINE, finish, log, P, rolloutLines, spawnHook, type Step, startRound } from "./common";
+import { antigravity, claude, codex, cursor, devin, finish, log, P, rolloutLines, spawnHook, type Step, startRound } from "./common";
 
 const { sb, helper, env, stopping } = await startRound({ DEVIN_PROJECT_DIR: "/w/api" });
 const sessDir = join(sb.ccDir, "sessions");
@@ -152,6 +152,6 @@ for (const h of HOLDS) {
 }
 const orphans = [...sb.relay.decisions.entries()].filter(([, d]) => d.status === "pending").map(([id, d]) => ({ id, sid: d.sessionId }));
 const fp = process.platform === "darwin" ? Bun.spawnSync(["footprint", "-p", String(helper.pid), "--noCategories"]).stdout.toString() : "";
-writeFileSync(P("holds.json"), JSON.stringify({ engine: ENGINE, results, orphans, bgFired, bgErr, violations: sb.relay.violations, helperFootprint: /phys_footprint:\s+(\S+ \S+)/.exec(fp)?.[1] ?? null }, null, 1));
+writeFileSync(P("holds.json"), JSON.stringify({ engine: "rust", results, orphans, bgFired, bgErr, violations: sb.relay.violations, helperFootprint: /phys_footprint:\s+(\S+ \S+)/.exec(fp)?.[1] ?? null }, null, 1));
 for (const f of ["session-trace.log", "permission-trace.log"]) { try { writeFileSync(P(f), readFileSync(join(sb.ccDir, f), "utf8")); } catch {} }
 await finish();

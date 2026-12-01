@@ -41,7 +41,7 @@ pub struct StateProblem {
     pub problem: fsx::DirProblem,
 }
 
-/// A state folder the guard found WRITABLE by other users and tightened (plan D96): `folder` as in
+/// A state folder the guard found WRITABLE by other users and tightened (plan D98): `folder` as in
 /// [`StateProblem`], `from` its old mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpenedFolder {
@@ -107,7 +107,7 @@ impl StatePaths {
     pub fn guard(&self, uid: u32) -> Result<Vec<OpenedFolder>, StateProblem> {
         let mut opened = Vec::new();
         let mut check = |folder: &'static str, path: &Path| match fsx::secure_own_dir(path, uid) {
-            // Writable by others before the tighten (D96): what is inside may not be ours.
+            // Writable by others before the tighten (D98): what is inside may not be ours.
             Ok(fsx::DirCheck::Tightened { from }) if from & 0o022 != 0 => {
                 opened.push(OpenedFolder { folder, from });
                 Ok(())
@@ -129,7 +129,7 @@ impl StatePaths {
         Ok(opened)
     }
 
-    /// The folders the guard just found writable by other users and tightened (plan D96): one
+    /// The folders the guard just found writable by other users and tightened (plan D98): one
     /// `{event:"state-guard",result:"tightened",folder,from}` trace line each, and the `folder-was-open`
     /// record `status-cmd` turns into a plain warning (a new pairing deletes it). Nothing when `opened` is
     /// empty. Best-effort, like every write here. The caller reinstalls the hook shim.
@@ -229,7 +229,7 @@ impl StatePaths {
         self.file("outbox-stuck")
     }
     /// The phone-command replay set (plan D85).
-    /// The record that the state folder was open to other users until the guard tightened it (plan D96):
+    /// The record that the state folder was open to other users until the guard tightened it (plan D98):
     /// one `<folder> <old mode>` line each. `status-cmd` reads it; a new pairing deletes it.
     pub fn folder_was_open(&self) -> PathBuf {
         self.file("folder-was-open")

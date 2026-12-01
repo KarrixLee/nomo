@@ -24,7 +24,7 @@ const codexPrompt = (sb: Sandbox, id: string) => ({
 const ENGINE_FILE = process.platform === "darwin" ? "nomo-darwin" : `nomo-linux-${process.arch === "arm64" ? "aarch64" : "x86_64"}`;
 const mtime = (sb: Sandbox, p: string) => statSync(sb.file(p).path).mtimeMs;
 
-spec("BS-NEW-100", "a hook started straight from its line installs the version-stable shim and stamp itself (run.sh's rev, its modes); a second start writes nothing", { engines: ["rust"], installShim: false, env: upkeep, entries: ["cc-status"] }, async (sb) => {
+spec("BS-NEW-100", "a hook started straight from its line installs the version-stable shim and stamp itself (run.sh's rev, its modes); a second start writes nothing", { installShim: false, env: upkeep, entries: ["cc-status"] }, async (sb) => {
   const root = sb.pluginCopy();
   rmSync(join(root, "scripts", "run.sh")); // only the engine can have done it
   const first = await sb.exec(["/bin/sh", "-c", claudeLine], { env: { CLAUDE_PLUGIN_ROOT: root }, stdin: prompt("s1") });
@@ -44,7 +44,7 @@ spec("BS-NEW-100", "a hook started straight from its line installs the version-s
   expect([mtime(sb, "hook-shim.sh"), mtime(sb, "hook-shim.stamp")]).toEqual([shimAt, stampAt]);
 });
 
-spec("BS-NEW-101", "the engine moves the shim only forward and takes the stamp only from a gone or older root, like run.sh", { engines: ["rust"], installShim: false, env: upkeep, entries: ["cc-status"] }, async (sb) => {
+spec("BS-NEW-101", "the engine moves the shim only forward and takes the stamp only from a gone or older root, like run.sh", { installShim: false, env: upkeep, entries: ["cc-status"] }, async (sb) => {
   const root = sb.pluginCopy("2.5.5", "a");
   const older = sb.pluginCopy("2.5.4", "b");
   const newer = sb.pluginCopy("2.5.6", "c");
@@ -68,7 +68,7 @@ spec("BS-NEW-101", "the engine moves the shim only forward and takes the stamp o
 });
 
 spec("BS-NEW-102", "downgrade to the TypeScript line: its run.sh leaves the rev-6 shim alone, and with the new copy deleted the shim starts the old one", { installShim: false, env: upkeep, entries: ["codex-status"] }, async (sb) => {
-  // 2.5.5 in Codex's cache: its first hook installs the rev-6 shim (run.sh under ts, the engine under rust).
+  // 2.5.5 in Codex's cache: its first hook installs the rev-6 shim (the engine does).
   const cache = sb.path("~/.codex/plugins/cache/nomo/nomo");
   mkdirSync(cache, { recursive: true });
   const current = join(cache, PLUGIN_VERSION);
@@ -106,7 +106,7 @@ spec("BS-NEW-103", "a hook run as `node dist/<entry>.mjs` or `bun dist/<entry>.m
   expect(keys("b1")).toEqual(keys("l1"));
 });
 
-spec("BS-NEW-104", "the forwarding files are generated, one per entry, and carry no engine code", { engines: ["rust"] }, async (sb) => {
+spec("BS-NEW-104", "the forwarding files are generated, one per entry, and carry no engine code", async (sb) => {
   const root = sb.pluginCopy();
   const names = spawnSync("/bin/ls", [join(root, "dist")], { encoding: "utf8" }).stdout.split("\n").filter((f) => f.endsWith(".mjs"));
   expect(names.length).toBe(17); // 16 entries + opencode-bridge (M10)
@@ -116,7 +116,7 @@ spec("BS-NEW-104", "the forwarding files are generated, one per entry, and carry
   }
 });
 
-spec("BS-NEW-105", "a developer's build run straight from its line never writes the shim or stamp (no NOMO_DEV_UPKEEP)", { engines: ["rust"], installShim: false, env: quiet, entries: ["cc-status"] }, async (sb) => {
+spec("BS-NEW-105", "a developer's build run straight from its line never writes the shim or stamp (no NOMO_DEV_UPKEEP)", { installShim: false, env: quiet, entries: ["cc-status"] }, async (sb) => {
   const root = sb.pluginCopy();
   expect((await sb.exec([join(root, "bin", ENGINE_FILE), "--dev-build"])).exitCode).toBe(0); // the suite's binary is a dev build
   const r = await sb.exec(["/bin/sh", "-c", claudeLine], { env: { CLAUDE_PLUGIN_ROOT: root }, stdin: prompt("s1") });
@@ -125,7 +125,7 @@ spec("BS-NEW-105", "a developer's build run straight from its line never writes 
   expect([sb.file("hook-shim.sh").exists, sb.file("hook-shim.stamp").exists]).toEqual([false, false]);
 });
 
-spec("BS-NEW-106", "a release build (no dev flag) keeps the shim current with no opt-in", { engines: ["rust"], installShim: false, env: quiet, entries: ["cc-status"], timeoutMs: 600_000 }, async (sb) => {
+spec("BS-NEW-106", "a release build (no dev flag) keeps the shim current with no opt-in", { installShim: false, env: quiet, entries: ["cc-status"], timeoutMs: 600_000 }, async (sb) => {
   const root = sb.pluginCopy();
   rebuildPluginCopy(root); // a second binary, built without NOMO_DEV_BUILD (spec/harness/rebuild.ts)
   const bin = join(root, "bin", ENGINE_FILE);
@@ -147,10 +147,9 @@ spec("BS-NEW-107", "a stray rev-5 shim (an unreleased dev build's) is replaced b
   expect(sb.file("hook-shim.sh").text).toBe(readFileSync(join(root, "scripts", "hook-shim.sh"), "utf8"));
 });
 
-spec("BS-NEW-108", "an engine tree with no binary for this system: a forwarding file answers once (a command says so, a hook is silent) and never loops", { engines: ["rust"], env: { ...quiet, NOMO_ENGINE: undefined }, entries: ["status-cmd", "cc-status"] }, async (sb) => {
+spec("BS-NEW-108", "an engine tree with no binary for this system: a forwarding file answers once (a command says so, a hook is silent) and never loops", { env: quiet, entries: ["status-cmd", "cc-status"] }, async (sb) => {
   const root = sb.pluginCopy();
   rmSync(join(root, "bin"), { recursive: true, force: true });
-  // NOMO_ENGINE unset, as on a user's machine: run.sh's transition block must not run the forwarding file.
   const cmd = await sb.exec(["node", join(root, "dist", "status-cmd.mjs"), "claude"], { timeoutMs: 10_000 });
   expect([cmd.timedOut, cmd.exitCode]).toEqual([false, 1]);
   expect(cmd.stdout).toMatch(/^Nomo has no engine for this system \(\S+ \S+\)\.\n$/);

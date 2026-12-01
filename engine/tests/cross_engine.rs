@@ -1,6 +1,7 @@
-//! Plan M2 cross-engine check: blobs sealed by Rust open in TypeScript and the reverse, a pending
-//! pairing's PKCS#8 key crosses both ways to the same K1, and Rust's completed config parses in TypeScript.
-//! The TypeScript half is `spec/m2-cross-engine.ts`, run with `bun` (the plan's development runtime).
+//! Plan M2 cross-engine check: blobs sealed by Rust open in JavaScript's WebCrypto and the reverse, a pending
+//! pairing's PKCS#8 key crosses both ways to the same K1, and Rust's completed config parses there too.
+//! The JavaScript half is `spec/m2-cross-engine.ts`, run with `bun` (it called the TypeScript engine until
+//! the M13 switch-over; since then plain WebCrypto, the primitives 2.5.4 and the phone use).
 //! Set `NOMO_SKIP_CROSS_ENGINE=1` only on a machine without bun; it is not skipped by default.
 
 use std::io::Write;

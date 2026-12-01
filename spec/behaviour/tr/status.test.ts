@@ -10,7 +10,7 @@ const pad = (label: string, value: string) => `${label.padEnd(14)}${value}`;
 const cont = (text: string) => `${" ".repeat(14)}${text}`;
 
 // Every case runs `status-cmd` through status() below, outside the case bodies the harness scans: the
-// entries are declared, so under rust the cases run once status-cmd is implemented (M9).
+// entries are declared.
 async function status(sb: Sandbox, args: string[] = [], env: Record<string, string | undefined> = {}): Promise<string[]> {
   const r = await sb.run("status-cmd", { args, env });
   expect(r.exitCode).toBe(0);

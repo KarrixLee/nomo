@@ -35,7 +35,7 @@ pub const DEV_BUILD: bool = matches!(env!("NOMO_DEV_BUILD").as_bytes(), b"1");
 /// turns it back on, for the behaviour suite's sandboxes.
 ///
 /// `force` reinstalls whatever the stamp says: the state folder was just tightened after being open to
-/// other users (plan D96), so a shim and stamp found there may be another user's plant.
+/// other users (plan D98), so a shim and stamp found there may be another user's plant.
 pub fn keep_shim_current(env: &impl EnvLookup, force: bool) {
     if DEV_BUILD && env("NOMO_DEV_UPKEEP").as_deref() != Some("1") {
         return;
@@ -160,7 +160,7 @@ fn basename(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// The installed shim counts only when it is a REGULAR file of ours with an execute bit (D96): never through
+/// The installed shim counts only when it is a REGULAR file of ours with an execute bit (D98): never through
 /// a link (`lstat`), never another user's (one put there while the folder was open to them). Anything else
 /// reads as no shim, and the install replaces it.
 fn is_own_executable(path: &Path) -> bool {
@@ -301,7 +301,7 @@ mod tests {
         );
         assert!(is_executable(&state.join("hook-shim.sh")));
         assert!(is_own_executable(&state.join("hook-shim.sh")));
-        // D96: a link to an executable is not our shim, though `[ -x ]` (is_executable) says yes.
+        // D98: a link to an executable is not our shim, though `[ -x ]` (is_executable) says yes.
         let link = state.join("linked-shim.sh");
         std::os::unix::fs::symlink(state.join("hook-shim.sh"), &link).unwrap();
         assert!(is_executable(&link));

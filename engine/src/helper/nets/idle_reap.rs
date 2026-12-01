@@ -175,8 +175,7 @@ pub(super) fn now_seconds(now: UnixMillis) -> f64 {
 }
 
 pub(super) use super::snapshot::{
-    persisted_done_attempts, read_record_at as read_at, record_moved_since,
-    write_record_at as write_at,
+    read_record_at as read_at, record_moved_since, write_record_at as write_at,
 };
 
 /// THE STALE-SNAPSHOT GUARD: has the record on disk stayed what the sweep read? A record that is GONE
@@ -303,9 +302,7 @@ async fn correct_once(
     }
     // Bounded against disk AND memory — a persistently-failing record write must not reset the reap's
     // retry budget to zero on every sweep.
-    let attempts = cx
-        .state
-        .effective_done_attempts(id, persisted_done_attempts(&record));
+    let attempts = cx.state.effective_done_attempts(id, &record);
     // Retry exhausted: stop the every-sweep re-POST and pin done LOCALLY so the record reaches the terminal
     // state RETIRE keys on. "pending": reap handled, not delivered.
     if attempts >= CLAUDE_IDLE_REAP_MAX_ATTEMPTS {
@@ -366,7 +363,7 @@ async fn correct_once(
     // Transient failure: the incremented counter bounds the retry and — because doneAttempts > 0 — holds
     // the heartbeat off. Memory first: the bound holds even if the write below fails.
     let next = attempts.saturating_add(1);
-    cx.state.note_done_attempt(id, next);
+    cx.state.note_done_attempt(id, &record, next);
     let mut counted = record.into_owned();
     counted.patch(&[("doneAttempts", FieldValue::Int(i64::from(next)))]);
     let _ = write_at(path, &counted);
@@ -395,6 +392,7 @@ fn pinned_done(record: &Record, blob: Option<&str>) -> Record {
 mod tests {
     use super::*;
     use crate::crypto::vectors::{rows, str_at};
+    use crate::helper::nets::snapshot::persisted_done_attempts;
     use crate::helper::run::HelperState;
     use crate::helper::run::test_rig::{Rig, counting_relay};
 

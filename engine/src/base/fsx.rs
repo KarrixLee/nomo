@@ -130,7 +130,7 @@ pub enum Links {
 /// from blocking the open (a hook must never hang), and the `fstat` check refuses it, a directory or a
 /// device before a byte is read; `O_NOFOLLOW` refuses a link when asked.
 ///
-/// A STATE file ([`Links::Refuse`]) must also be OURS (plan D96): owned by this process's effective uid,
+/// A STATE file ([`Links::Refuse`]) must also be OURS (plan D98): owned by this process's effective uid,
 /// one compare on the `fstat` already made. A folder that was open to other users (umask 002, D94) may
 /// hold a regular file another user put there (a `config.json` with their url and key, so events would be
 /// sealed to their phone); tightening the folder afterwards does not make that file ours, so it is not
@@ -166,7 +166,7 @@ fn open_regular_owned(path: &Path, links: Links, owner: Option<u32>) -> io::Resu
     Ok(file)
 }
 
-/// Is this open file one the engine may append to in the state folder (D16, D96): a regular file owned by
+/// Is this open file one the engine may append to in the state folder (D16, D98): a regular file owned by
 /// this process's effective uid. The trace and fallback-log appends check it on the descriptor they opened.
 pub fn is_own_regular(meta: &fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt as _;
@@ -385,7 +385,7 @@ pub enum FileProblem {
     Link,
     /// A FIFO, a socket, a device or a folder where a file belongs.
     NotRegular,
-    /// A regular file another user owns (put there while the folder was open to them, D96).
+    /// A regular file another user owns (put there while the folder was open to them, D98).
     Owner,
 }
 
@@ -686,7 +686,7 @@ mod tests {
     #[test]
     fn a_state_file_another_user_owns_is_not_read() -> io::Result<()> {
         use std::os::unix::fs::MetadataExt as _;
-        // D96 (security read F1): no test can chown without root, so the owner the read expects is moved.
+        // D98 (security read F1): no test can chown without root, so the owner the read expects is moved.
         let dir = TestDir::new("fsx-owner");
         let path = dir.path().join("config.json");
         fs::write(&path, b"{}")?;

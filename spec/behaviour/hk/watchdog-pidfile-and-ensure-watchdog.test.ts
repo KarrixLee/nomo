@@ -9,10 +9,9 @@
 import { expect } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { ENGINE, PLUGIN, PLUGIN_VERSION, rustBinary, type Sandbox, spec } from "../../harness";
+import { PLUGIN, PLUGIN_VERSION, rustBinary, type Sandbox, spec } from "../../harness";
 
 const WATCHDOG = join(PLUGIN, "dist", "cc-watchdog.mjs");
-const FENCE = ["--config=/dev/null", "--env-file=/dev/null"];
 /** The spawned helpers run with their services off: they only need to claim the pidfile. */
 const QUIET = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
 const ups = (session_id: string) => ({ session_id, hook_event_name: "UserPromptSubmit", prompt: "hi", cwd: "/tmp/p", transcript_path: "" });
@@ -38,14 +37,9 @@ function detached(pid: number): boolean {
   const [pgid, stat] = spawnSync("/bin/ps", ["-o", "pgid=,stat=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim().split(/\s+/);
   return Number(pgid) === pid && (stat ?? "").includes("s");
 }
-/** The helper's command line as each engine builds it: TypeScript runs `<runtime> <plugin>/dist/cc-watchdog.mjs`,
- *  with the fence flags first when the runtime is a bun (so it never reads the user's bunfig/.env); Rust runs
- *  `<plugin>/bin/nomo-<platform> cc-watchdog` (plan 3.1). */
+/** The helper's command line: `<plugin>/bin/nomo-<platform> cc-watchdog` (plan 3.1). */
 function expectHelperArgs(args: string): void {
-  const tokens = args.split(/\s+/);
-  if (ENGINE === "rust") return void expect(tokens).toEqual([rustBinary(), "cc-watchdog"]);
-  const runtime = tokens[0]!.split("/").pop()!;
-  expect(tokens).toEqual(runtime.startsWith("bun") ? [tokens[0]!, ...FENCE, WATCHDOG] : [tokens[0]!, WATCHDOG]);
+  expect(args.split(/\s+/)).toEqual([rustBinary(), "cc-watchdog"]);
 }
 /** SIGTERM a helper and wait until it is gone (it hands watchdog.pid back on the way out). */
 async function stop(sb: Sandbox, pid: number): Promise<void> {

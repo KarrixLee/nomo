@@ -1,6 +1,6 @@
 // NEW: rows the plan adds — mixed versions and downgrade (plan §5.5). 2.5.3 is the vendored release in
 // spec/fixtures/2.5.3 (sb.legacy): the TypeScript side of every pair. "The current" hook, helper or
-// `pair` is whichever engine NOMO_ENGINE selects, so under rust these are the cross-engine cases.
+// `pair` is the Rust engine, so these are the cross-engine cases.
 import { expect } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { crypto, expectJson, PLUGIN_VERSION, type Sandbox, spec, TEST_PAIRING } from "../../harness";
@@ -166,7 +166,7 @@ spec("BS-NEW-24", "downgrade: 2.5.3 works next to the newer helper, and after it
   expectJson(JSON.parse(config), sb.pairing);
 });
 
-// The current hold (Rust under NOMO_ENGINE=rust) reading the phone's answer from a TypeScript helper's LAN
+// The current hold (Rust) reading the phone's answer from a TypeScript helper's LAN
 // listener over the loopback: the sealed `answer-poll` wire is the only contract between the two processes.
 // `entries` is declared because the 2.5.3 helper is not the current engine's `cc-watchdog`.
 spec("BS-NEW-25", "a 2.5.3 helper's LAN listener hands the phone's answer to the current hold over the loopback", { entries: ["cc-permission"], timeoutMs: 60_000 }, async (sb) => {

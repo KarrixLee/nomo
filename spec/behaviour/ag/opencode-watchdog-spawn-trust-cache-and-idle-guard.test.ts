@@ -9,7 +9,7 @@ import { expect } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ENGINE, PLUGIN, PLUGIN_VERSION, rustBinary, type Sandbox, spec } from "../../harness";
+import { PLUGIN_VERSION, rustBinary, type Sandbox, spec } from "../../harness";
 
 const ev = (type: string, properties: Record<string, unknown>) => ({ ev: { type, properties } });
 const busy = (sessionID: string) => ev("session.status", { sessionID, status: { type: "busy" } });
@@ -28,13 +28,9 @@ function claimedBy(sb: Sandbox, ccDir: string, not: number[] = []) {
     return helper ? { pid, version, args: helper.args } : null;
   }, { what: `a helper to claim ${ccDir}/watchdog.pid` });
 }
-/** The helper's command line as each engine's bridge starts it: TypeScript runs `<runtime> <plugin>/dist/cc-watchdog.mjs`
- *  (fenced when the runtime is a bun), Rust runs `<plugin>/bin/nomo-<platform> cc-watchdog` (plan 3.1). */
+/** The helper's command line as the bridge starts it: `<plugin>/bin/nomo-<platform> cc-watchdog` (plan 3.1). */
 function expectHelperArgs(args: string): void {
-  const tokens = args.split(/\s+/);
-  if (ENGINE === "rust") return void expect(tokens).toEqual([rustBinary(), "cc-watchdog"]);
-  const fence = tokens[0]!.split("/").pop()!.startsWith("bun") ? ["--config=/dev/null", "--env-file=/dev/null"] : [];
-  expect(tokens).toEqual([tokens[0]!, ...fence, join(PLUGIN, "dist", "cc-watchdog.mjs")]);
+  expect(args.split(/\s+/)).toEqual([rustBinary(), "cc-watchdog"]);
 }
 
 spec("BS-AG-322", "the first frame starts the helper through the bridge (detached, this version); with no bridge nothing is sent, nothing is spawned and an older helper is not signalled", async (sb) => {

@@ -2,7 +2,7 @@
 import { expect } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
-import { ENGINE, PLUGIN_VERSION, spec, TEST_PAIRING, type Sandbox } from "../../harness";
+import { PLUGIN_VERSION, spec, TEST_PAIRING, type Sandbox } from "../../harness";
 
 const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
 const toolUse = (sid = "s1") => ({ session_id: sid, hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "ls" }, cwd: "/tmp/p", transcript_path: "" });
@@ -120,19 +120,17 @@ spec("BS-TR-99", "each new stuck episode traces once more: a newer oldest-stuck 
   expect(sb.file("outbox-fallbacks").text).toBe("stuck\nstuck\nstuck\n");
 });
 
-spec("BS-TR-100", "a hook whose state dir is reached through a link writes no frame and no fallback line, and uploads directly", async (sb) => {
+spec("BS-TR-100", "a hook whose state dir is reached through a link writes nothing and sends nothing (D93); on the real path it queues its frame", async (sb) => {
   standInHelper(sb);
   const link = join(sb.root, "state-link");
   symlinkSync(sb.ccDir, link);
   const r = await sb.run("cc-status", { stdin: toolUse("l1"), env: { ...withHelper, NOMO_CC_DIR: link } });
   expect(r.exitCode).toBe(0);
-  // TypeScript uploads directly and writes its record through the link. The Rust engine uses no state dir
-  // reached through a link at all (plan D93, BS-NEW-124): nothing is sent and nothing written.
-  const throughLink = ENGINE === "ts";
-  expect(hookPosts(sb).filter((q) => q.json?.sessionId === "l1")).toHaveLength(throughLink ? 1 : 0);
+  // No state dir reached through a link is used at all (plan D93, BS-NEW-124): nothing sent, nothing written.
+  expect(hookPosts(sb).filter((q) => q.json?.sessionId === "l1")).toEqual([]);
   expect(existsSync(sb.path("outbox")) ? sb.ls("outbox") : []).toEqual([]);
   expect(sb.file("outbox-fallbacks").exists).toBe(false);
-  expect(sb.file("sessions/l1.json").exists).toBe(throughLink);
+  expect(sb.file("sessions/l1.json").exists).toBe(false);
 
   // Control: the same hook on the real path queues its frame.
   await sb.run("cc-status", { stdin: toolUse("l2"), env: withHelper });
@@ -140,7 +138,7 @@ spec("BS-TR-100", "a hook whose state dir is reached through a link writes no fr
   expect(sb.ls("outbox")).toHaveLength(1);
 });
 
-spec("BS-TR-101", "the courier stands down when the state dir or outbox/ is reached through a link: nothing read, sent or deleted, outbox-untrusted names it", async (sb) => {
+spec("BS-TR-101", "no helper runs in a state dir reached through a link (D93), and the courier stands down when outbox/ is one: nothing read, sent or deleted, outbox-untrusted names it", async (sb) => {
   const a = await writeFrame(sb, { sessionId: "a", n: 0 });
   const b = await writeFrame(sb, { sessionId: "b", n: 1 });
   const files = () => Object.fromEntries(sb.ls("outbox").map((n) => [n, sb.file(`outbox/${n}`).text]));
@@ -152,10 +150,8 @@ spec("BS-TR-101", "the courier stands down when the state dir or outbox/ is reac
   await sb.helper.sweepOnce({ env: { ...quiet, NOMO_CC_DIR: link } });
   expect(hookPosts(sb)).toEqual([]);
   expect(files()).toEqual(before);
-  // TypeScript's helper runs and its courier says so; a Rust helper never starts in a state dir reached
-  // through a link (plan D93, BS-NEW-124), so it writes no line at all.
-  const linkLine = ENGINE === "ts" ? ["state:link"] : [];
-  expect(sb.trace("outbox-untrusted").map((l) => l.problem)).toEqual(linkLine);
+  // The helper never starts in a state dir reached through a link (plan D93, BS-NEW-124): no line at all.
+  expect(sb.trace("outbox-untrusted")).toEqual([]);
 
   // outbox/ itself a link to a real folder elsewhere: its frames are never touched.
   const real = join(sb.root, "real-outbox");
@@ -164,7 +160,7 @@ spec("BS-TR-101", "the courier stands down when the state dir or outbox/ is reac
   await sb.helper.sweepOnce({ env: quiet });
   expect(hookPosts(sb)).toEqual([]);
   expect(readdirSync(real).sort()).toEqual([a, b].sort());
-  expect(sb.trace("outbox-untrusted").map((l) => l.problem)).toEqual([...linkLine, "outbox:link"]);
+  expect(sb.trace("outbox-untrusted").map((l) => l.problem)).toEqual(["outbox:link"]);
 
   // Control: a real folder again on the real path, and the owner's helper drains it.
   rmSync(sb.path("outbox"));

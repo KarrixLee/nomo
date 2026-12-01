@@ -779,7 +779,7 @@ async fn serve(
         })
     })?;
     let now = ctx.ops.clock.now();
-    if !envelope_is_fresh(envelope.ts, now) {
+    if !envelope_is_fresh(envelope.op, envelope.ts, now) {
         return Err(Some(Reject::Stale));
     }
     // Remembered BEFORE dispatch: a later payload rejection still consumes the nonce.
@@ -787,7 +787,7 @@ async fn serve(
         .seen
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .remember(class, &envelope.nonce, envelope.ts, now.0)
+        .remember(class, envelope.op, &envelope.nonce, envelope.ts, now.0)
         .map_err(|e| {
             Some(match e {
                 ReplayError::Seen => Reject::Replay,

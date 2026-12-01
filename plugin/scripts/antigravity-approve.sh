@@ -7,14 +7,13 @@
 # timeout all BLOCK the tool. So the bundle's output is captured, checked against the three shapes Nomo
 # ever sends, and replaced by `{"decision":"allow"}` (= no opinion: Antigravity's own prompt) when it is
 # anything else — a crash, a missing runtime, nothing at all. A kill guard ends the bundle well inside
-# the registered timeout (see ANTIGRAVITY_APPROVAL_TIMEOUT_S in core/antigravity-approval.ts).
+# the registered timeout (see APPROVAL_TIMEOUT_S in engine/src/agents/antigravity/approval.rs).
 # (`sleep 1` per guard second: a fork a second only while a hold is actually waiting on the phone.)
 FALLBACK='{"decision":"allow"}'
 GUARD_S=${NOMO_AGY_GUARD_S:-86280}
 d=$(dirname "$0")
 # The engine binary for this machine (plan 4.1, NOM-245): the same built-in platform pick the hook lines
 # use. A machine without one (unsupported system, Linux before 6.1) runs run.sh, which finds it by uname.
-# NOMO_ENGINE=ts (until M13, as in run.sh's TRANSITION block) runs the TypeScript bundle through run.sh.
 if [ -d /System/Library/CoreServices ]; then e=nomo-darwin; else read -r e </proc/sys/kernel/arch; e=nomo-linux-$e; fi 2>/dev/null
 e="$d/../bin/$e"
 tmp=$(mktemp "${TMPDIR:-/tmp}/nomo-agy.XXXXXX" 2>/dev/null) || { printf '%s\n' "$FALLBACK"; exit 0; }
@@ -27,7 +26,7 @@ trap 'kill "$pid" "$guard" 2>/dev/null; rm -f "$tmp"; printf "%s\n" "$FALLBACK";
 exec 3<&0
 # One simple command in the background, so $! is the hold itself (run.sh execs in place): the trap and
 # the guard signal the process that holds the card.
-if [ "$NOMO_ENGINE" != ts ] && [ -x "$e" ]; then set -- "$e" antigravity-approve; else set -- "$d/run.sh" "$d/../dist/antigravity-approve.mjs"; fi
+if [ -x "$e" ]; then set -- "$e" antigravity-approve; else set -- "$d/run.sh" antigravity-approve; fi
 "$@" <&3 >"$tmp" 2>/dev/null &
 pid=$!
 # The kill guard: ends the bundle after GUARD_S, and ends ITSELF the moment the bundle is done or this

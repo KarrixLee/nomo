@@ -1,5 +1,7 @@
 # Rust engine: facts for builders (NOM-221)
 
+> **Since the M13 switch-over (plugin 2.5.5) the TypeScript engine is gone from the tree.** Every `src/core/…`, `src/entries/…` and `src/qr/…` path below names that engine; read it at `2131024` (the last commit of `feat/2.5.5-rust-engine` before the switch-over) or at the `v2.5.4` tag.
+
 Collected by reading the code on branch `feat/2.5.4-rust-engine` at `dd1fbd4`, the server in `/Users/karrix/api-status/server/src` and the app in `/Users/karrix/api-status/Shared` (29 Nov). It is reference material for `docs/rust-engine-plan.md` and `docs/rust-parity-checklist.md`: every file format, request, child process, key derivation, constant and module boundary, and for each area a list of "traps for a rewrite".
 
 Each part was written from one slice of the code, so a few facts appear in more than one part. Where two parts disagree, the code wins; tell the architect.

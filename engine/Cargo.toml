@@ -1,6 +1,6 @@
 [package]
 name = "nomo"
-version = "2.5.4"
+version = "2.5.5"
 edition = "2024"
 publish = false
 description = "The Nomo plugin engine: every hook, the helper and the commands, in one binary."
@@ -218,7 +218,7 @@ print_stderr = "warn"
 [profile.release]
 # "s" (optimise for size): the hot path is short and I/O-bound, so -O3's extra inlining and
 # unrolling buy no measurable time, while a smaller file pages in faster on a cold start and
-# costs less in every clone (plan sections 1 and 7: <= 5 MB arm64, <= 6 MB x86_64).
+# costs less in every clone (plan sections 1 and 7: <= 6 MB arm64, <= 6.5 MB x86_64).
 opt-level = "s"
 # Whole-program LTO across our crate and every dependency: drops unused code from crates we only
 # use a corner of (reqwest, rustls, tokio), which is most of the size, and lets small helpers

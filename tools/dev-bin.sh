@@ -1,13 +1,13 @@
 #!/bin/sh
-# Build the engine and put it where plugin/scripts/run.sh (and the behaviour suite's NOMO_ENGINE=rust)
-# looks for it: plugin/bin/nomo-<platform> (plan 4.4). Development only: plugin/bin/ is git-ignored and
+# Build the engine and put it where plugin/scripts/run.sh and the behaviour suite look for it:
+# plugin/bin/nomo-<platform> (plan 4.4). Development only: plugin/bin/ is git-ignored and
 # release binaries are built by CI.
 #
-#   tools/dev-bin.sh            release profile (what users get; what bench-hook measures)
+#   tools/dev-bin.sh            release profile (what users get)
 #   tools/dev-bin.sh --debug    debug profile (faster to build)
 #
 # engine/VERSION is written from plugin/.claude-plugin/plugin.json for the build, so the binary reports the
-# same PLUGIN_VERSION the TypeScript build does (x-cc-version, pluginVersion, the pidfile), and removed
+# plugin's PLUGIN_VERSION (x-cc-version, pluginVersion, the pidfile), and removed
 # after it: `cargo test` builds without it and its vectors pin the unbundled `0.0.0-dev`.
 set -eu
 repo=$(cd "$(dirname "$0")/.." && pwd)

@@ -1,5 +1,6 @@
-// AG: Build, packaging and versions. build.ts shrinks in M11 (versions baked into the binary); these pin the
-// TypeScript line's build, the version every request reports, and the Codex dev install helper.
+// AG: Build, packaging and versions. Since M13 build.ts writes only the forwarding files and the OpenCode
+// plugin (the engine's version is baked into the binary from plugin.json); these pin that build, the version
+// every request reports, and the Codex dev install helper.
 import { expect } from "bun:test";
 import { cpSync, lstatSync, readdirSync, readFileSync, readlinkSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -10,9 +11,11 @@ const DIST_FILES = [
   "codex-notify.mjs", "codex-permission.mjs", "codex-status.mjs", "cursor-status.mjs", "devin-approve.mjs",
   "devin-status.mjs", "opencode-bridge.mjs", "opencode-update.mjs", "opencode.js", "pair.mjs", "reset.mjs", "status-cmd.mjs", "unpair.mjs",
 ];
+/** The engine entries: each has a forwarding file in dist/ (plan 4.1). */
+const FORWARDING = DIST_FILES.filter((f) => f.endsWith(".mjs"));
 const prompt = { session_id: "s1", hook_event_name: "UserPromptSubmit", prompt: "hi", cwd: "/tmp/p", transcript_path: "" };
 
-spec("BS-AG-38", "build.ts refuses on any manifest version drift before touching dist, and otherwise stamps all 18 artifacts", { timeoutMs: 90_000 }, async (sb) => {
+spec("BS-AG-38", "build.ts refuses on any manifest version drift before touching dist, and otherwise writes all 18 artifacts: 17 forwarding files and opencode.js stamped with the version", { timeoutMs: 90_000 }, async (sb) => {
   const repo = join(sb.root, "repo");
   for (const p of ["build.ts", "package.json", "src", "plugin", ".claude-plugin", ".agents", ".devin-plugin"]) cpSync(join(REPO, p), join(repo, p), { recursive: true });
   const devin = join(repo, ".devin-plugin", "plugin.json");
@@ -30,22 +33,23 @@ spec("BS-AG-38", "build.ts refuses on any manifest version drift before touching
   const built = await sb.exec([join(sb.binDir, "bun"), "build.ts"], { cwd: repo, timeoutMs: 60_000 });
   expect(built.exitCode).toBe(0);
   expect(readdirSync(dist).sort()).toEqual(DIST_FILES);
-  for (const f of DIST_FILES) expect([f, readFileSync(join(dist, f), "utf8").includes(JSON.stringify(PLUGIN_VERSION))]).toEqual([f, true]);
+  expect(readFileSync(join(dist, "opencode.js"), "utf8").includes(JSON.stringify(PLUGIN_VERSION))).toBe(true);
+  for (const f of FORWARDING) {
+    const text = readFileSync(join(dist, f), "utf8");
+    expect([f, text.includes("../scripts/run.sh"), text.includes(`[${JSON.stringify(f.replace(/\.mjs$/, ""))}, ...process.argv.slice(2)]`)]).toEqual([f, true, true]);
+    expect(text).toBe(readFileSync(join(REPO, "plugin", "dist", f), "utf8")); // the committed file is what the build writes
+  }
 });
 
-spec("BS-AG-39", "the built bundle reports the manifest version as x-cc-version; an unbundled source run reports 0.0.0-dev", { allowViolations: true, env: { NOMO_OUTBOX: "0" } }, async (sb) => {
+spec("BS-AG-39", "the engine reports the manifest version as x-cc-version (the unstamped dev sentinel is a Rust test)", { env: { NOMO_OUTBOX: "0" } }, async (sb) => {
   const built = await sb.run("cc-status", { stdin: prompt });
   expect(built.exitCode).toBe(0);
-  const [bundled] = sb.relay.find("POST /v1/cc/event");
-  expect(bundled!.headers["x-cc-version"]).toBe(PLUGIN_VERSION);
-  expect(bundled!.violation).toBeUndefined();
-
-  const source = await sb.exec([join(sb.binDir, "bun"), join(REPO, "src", "entries", "cc-status.ts")], { stdin: { ...prompt, session_id: "s2" } });
-  expect(source.exitCode).toBe(0);
-  const unbundled = sb.relay.find("POST /v1/cc/event").at(-1)!;
-  expect(unbundled.headers["x-cc-version"]).toBe("0.0.0-dev");
-  // The real worker refuses a version that is not plain numbers: an unbundled run is dev-only.
-  expect(sb.relay.violations.every((v) => v.includes("x-cc-version"))).toBe(true);
+  const [event] = sb.relay.find("POST /v1/cc/event");
+  expect(event!.headers["x-cc-version"]).toBe(PLUGIN_VERSION);
+  expect(event!.violation).toBeUndefined();
+  // The other half of AG-37, an unstamped build reporting 0.0.0-dev (the TypeScript engine's unbundled run),
+  // is engine/src/base/version.rs `unstamped_build_reports_the_dev_sentinel`: only a build without
+  // engine/VERSION has it, and the suite runs a stamped one.
 });
 
 spec("BS-AG-40", "codex-install.sh re-creates every vanished version dir as a link to the new snapshot (open sessions keep working)", async (sb) => {

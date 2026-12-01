@@ -6,12 +6,10 @@
 #   1. keeps the version-stable hook shim installed (the HOOK-SHIM UPKEEP block below; the engine runs the
 #      same check on every start, hook/shim_upkeep.rs, for the hooks that no longer pass through here);
 #   2. takes an entry name (`cc-status`) or the old path form (`…/dist/cc-status.mjs`) and execs
-#      bin/nomo-<platform> with it (THE ENGINE block);
-#   3. until M13 only: runs the TypeScript bundle instead (THE TRANSITION block), so a tree without a
-#      binary (every feature branch) keeps working.
+#      bin/nomo-<platform> with it (THE ENGINE block).
 #
-# EXIT 0 ON NOTHING FOUND is deliberate and must not become an error for a HOOK: an unpaired, engine-less
-# or runtime-less machine has to leave the user's agent completely undisturbed. A hook that exits non-zero
+# EXIT 0 ON NOTHING FOUND is deliberate and must not become an error for a HOOK: an unpaired or engine-less
+# machine has to leave the user's agent completely undisturbed. A hook that exits non-zero
 # is surfaced to the user as a failure, which is exactly the noise this file exists to prevent. A COMMAND
 # (pair, status, …) is the opposite: silence reads as "did nothing", so it says why and exits 1.
 
@@ -21,9 +19,8 @@
 # happens while the file is still under its private name. Entirely best-effort: a read-only or missing
 # directory must never break the hook, so both helpers always return 0.
 #
-# Two variants because the callers differ in what they can afford. nomo_atomic_write takes a string and
-# is fork-free (`printf` is a builtin) — it runs on the runtime-cache path. nomo_atomic_copy shells out
-# to cp and is only ever reached on the rare shim-install path.
+# Two variants: nomo_atomic_write takes a string and is fork-free (`printf` is a builtin) — the stamp;
+# nomo_atomic_copy shells out to cp — the shim itself. Both run only on the rare shim-install path.
 #
 # NEVER INTO A LINKED FOLDER (NOM-236 F2): a state folder that is a symbolic link is not ours to write into
 # or chmod (the engine refuses it too, plan D93), so both helpers do nothing when the target's folder is one.
@@ -64,8 +61,8 @@ nomo_atomic_copy() {
 # and run.sh installs the shim that the NEXT bump will need. Nothing asks the user to do anything.
 #
 # NOT ON EVERY HOOK. The check is a stamp read (one open, one builtin read) plus two stats and three
-# string compares — no forks, nothing written. The runtime probe already taught this file that a
-# per-invocation write is an SSD tax and a concurrent-hook race; the install runs only when something
+# string compares — no forks, nothing written. The old runtime probe (gone with the TypeScript engine)
+# taught this file that a per-invocation write is an SSD tax and a concurrent-hook race; the install runs only when something
 # genuinely changed.
 #
 # BUMP NOMO_SHIM_REV whenever scripts/hook-shim.sh changes, or installed copies will never refresh.
@@ -172,8 +169,7 @@ fi
 # reads the machine name from /proc/sys/kernel/arch (Linux 6.1+, no fork), else forks `uname -m` once.
 # The names after nomo-linux- are exactly what uname -m prints, so there is no mapping table.
 nomo_arg=$1
-# Set only by a forwarding file (see below); read once and dropped, so it never reaches the engine's children.
-nomo_forwarded=$NOMO_FORWARDED
+# Set by a dist/<entry>.mjs forwarding file; dropped here, so it never reaches the engine or its children.
 unset NOMO_FORWARDED
 case "$nomo_arg" in
   */*) nomo_entry=${nomo_arg##*/}; nomo_entry=${nomo_entry%.mjs} ;;
@@ -205,156 +201,5 @@ nomo_no_engine() {
   exit 1
 }
 
-if [ "$NOMO_ENGINE" != ts ]; then
-  [ -x "$nomo_bin" ] && exec "$nomo_bin" "$nomo_entry" "$@"
-  # No engine to run. NOMO_ENGINE=rust (the behaviour suite) or a binary that is there but cannot run
-  # means "this is an engine tree": answer now. Otherwise fall through to THE TRANSITION (until M13,
-  # which deletes the condition and the block below it, leaving only this answer).
-  if [ "$NOMO_ENGINE" = rust ] || [ -e "$nomo_bin" ]; then nomo_no_engine "$@"; fi
-fi
-# A call a dist/<entry>.mjs FORWARDING file made (it sets NOMO_FORWARDED=1) must never reach the JavaScript
-# runtime: that runtime would run the forwarding file again, which calls this script again, without end.
-# It means an engine tree with no binary for this system.
-[ -n "$nomo_forwarded" ] && nomo_no_engine "$@"
-
-# ── THE TRANSITION (until M13, plan 4.1): the TypeScript engine in dist/ ──────────────────────────
-#
-# NOMO_ENGINE=ts (the behaviour suite under ts) or a tree with no binary at all. The bundle is the path
-# the caller named, or dist/<entry>.mjs next to this script for the name form. Everything below this
-# line is deleted by the M13 switch-over.
-case "$nomo_arg" in
-  */*) set -- "$nomo_arg" "$@" ;;
-  *) set -- "${nomo_root:-${0%/*}/..}/dist/$nomo_entry.mjs" "$@" ;;
-esac
-
-# NEVER LET BUN READ THE USER'S REPO (NOM-133). bun auto-loads <cwd>/bunfig.toml at startup — whose
-# `preload` runs arbitrary code — and <cwd>/.env* (NOMO_WORKER_URL, OMG_API_KEY, NOMO_SKIP_WATCHDOG…), and
-# a hook's cwd is whatever project the agent is in. `--config=/dev/null --env-file=/dev/null` turns both
-# off (verified on bun 1.1.0, 1.1.30, 1.2.0, 1.2.10, 1.3.0, 1.4.4; `--no-env-file` is NOT enough on 1.3).
-# The cwd itself is KEPT: version-manager shims (asdf, mise, proto, nodenv) pick the runtime from it, and
-# an earlier `cd /` made them exit non-zero for users with no global version. node loads neither file, so
-# it is exec'd untouched. Matched on the basename, so a shim or a versioned path named bun* gets the flags
-# too. Fork-free: a case and an exec. shared.ts runtimeArgs is the TypeScript twin.
-nomo_exec() {
-  case "${1##*/}" in
-    bun*) _rt=$1; shift; exec "$_rt" --config=/dev/null --env-file=/dev/null "$@" ;;
-    *) exec "$@" ;;
-  esac
-}
-
-if command -v bun >/dev/null 2>&1; then nomo_exec bun "$@"; fi
-if command -v node >/dev/null 2>&1; then nomo_exec node "$@"; fi
-
-# NOMO_RUNTIME_CANDIDATES (test seam, src/core/test-seams.ts): a colon-separated list that replaces the
-# fixed candidates below, so the behaviour suite can reach the cache and the probe on a machine that has
-# them. Unset or empty (every real install), the fixed list runs exactly as before.
-if [ -n "$NOMO_RUNTIME_CANDIDATES" ]; then
-  _ifs=$IFS; IFS=:; set -f
-  for rt in $NOMO_RUNTIME_CANDIDATES; do
-    if [ -x "$rt" ]; then IFS=$_ifs; set +f; nomo_exec "$rt" "$@"; fi
-  done
-  IFS=$_ifs; set +f
-else
-  for rt in \
-    "$HOME/.bun/bin/bun" \
-    "/opt/homebrew/bin/bun" \
-    "/usr/local/bin/bun" \
-    "/opt/homebrew/bin/node" \
-    "/usr/local/bin/node" \
-    "/usr/bin/node"
-  do
-    if [ -x "$rt" ]; then nomo_exec "$rt" "$@"; fi
-  done
-fi
-
-# CACHED RESULT of the login-shell probe below. Checked before the probe, never before PATH or the
-# fixed candidates — so installing bun later still takes effect immediately, and the cache can only
-# ever short-circuit the SLOW path. A cached path that no longer exists (node upgraded, version
-# switched) simply fails the -x test and falls through to a fresh probe that rewrites it.
-#
-# The location deliberately MIRRORS CC_DIR in src/core/shared.ts ("$HOME/.config/cc-status", with no
-# XDG_CONFIG_HOME branch) so every piece of this plugin's state lives in exactly one tree.
-cache="${NOMO_CC_DIR:-$HOME/.config/cc-status}/runtime"
-NEGATIVE_CACHE_TTL=3600
-
-# Owner-only and atomic, via the shared helper defined at the top of this file (see the comment there
-# for why a plain redirect was not good enough).
-write_cache() { nomo_atomic_write "$cache" 600 "$1"; }
-
-if [ -r "$cache" ] && [ ! -L "${cache%/*}" ]; then
-  rt=$(cat "$cache" 2>/dev/null)
-  case "$rt" in
-    # NEGATIVE CACHE. A machine with genuinely no runtime anywhere used to re-run the full login-shell
-    # probe (~100ms+) on EVERY hook — several times per assistant turn, forever, to re-learn the same
-    # nothing. The sentinel remembers that for an hour: still self-healing (a bun installed later is
-    # picked up by the PATH/candidate checks above immediately, and the probe re-runs once the hour is
-    # up), but no longer a per-hook tax. A malformed or future-dated stamp re-probes.
-    NONE:*)
-      probed=${rt#NONE:}
-      case "$probed" in
-        ""|*[!0-9]*) ;;
-        *)
-          now=$(date +%s 2>/dev/null)
-          case "$now" in
-            ""|*[!0-9]*) ;;
-            *)
-              if [ "$now" -ge "$probed" ] && [ $((now - probed)) -lt "$NEGATIVE_CACHE_TTL" ]; then
-                exit 0
-              fi
-              ;;
-          esac
-          ;;
-      esac
-      ;;
-    *)
-      if [ -n "$rt" ] && [ -x "$rt" ]; then nomo_exec "$rt" "$@"; fi
-      ;;
-  esac
-fi
-
-# LAST RESORT: a login shell. Version managers (nvm, fnm, volta, asdf) install node under a
-# per-version directory no fixed list can enumerate, and they publish it by editing the user's shell
-# rc — so the only portable way to find that node is to ask the shell that has it. It costs a shell
-# spawn (~100ms), and a hook fires on every tool use, so the result is CACHED above: a version-manager
-# user pays this once per machine, not once per hook. `-i` matters — nvm/fnm are commonly set up in
-# .zshrc, which a non-interactive login shell does not read.
-#
-# THE ANSWER IS FRAMED, not positional. `-i` makes the rc files behave as they do for a human, which
-# means MOTDs, neofetch, fnm/nvm version notices and "a new release is available" banners — all on
-# stdout, all BEFORE our answer. Taking `head -n 1` handed those banners back as a runtime path, which
-# broke exactly the version-manager users this block exists for. The shell prints NOMORT:<path> and we
-# pick that line out; `tail -n 1` keeps the last one if an rc somehow echoes the marker too.
-#
-# BOUNDED, AND BOUNDED AT THE PROCESS GROUP. An rc that blocks (a `read`, a prompt theme waiting on a
-# slow git/network call, a stale mount) previously hung the shell — and therefore the hook, and
-# therefore the user's agent — with no ceiling at all. macOS ships no timeout(1), so perl carries the
-# deadline. It is NOT the one-line `alarm 5; exec` trick: alarm does survive exec, but killing only the
-# shell leaves its CHILDREN holding the write end of our pipe, so the command substitution keeps
-# waiting for EOF and the hook hangs anyway (measured: a `sleep 60` rc still cost the full 60s). So the
-# child is put in its OWN process group and the whole group is killed on the alarm, which is the part
-# that actually ends the hang. `</dev/null` is the other half: it gives a reading rc immediate EOF
-# instead of a hang, and — just as important — stops any rc from consuming the HOOK EVENT JSON on our
-# stdin, which we hand to the runtime we exec. Without perl (not on the box at all) the probe still
-# runs, just unbounded — a missing timeout must not mean a missing runtime.
-if [ -n "$SHELL" ] && [ -x "$SHELL" ]; then
-  nomo_probe='p=$(command -v bun || command -v node) && printf "NOMORT:%s\n" "$p"'
-  if command -v perl >/dev/null 2>&1; then
-    rt=$(perl -e 'my $p = fork(); exit(1) unless defined $p; unless ($p) { setpgrp(0, 0); exec @ARGV; exit(127); } $SIG{ALRM} = sub { kill("KILL", -$p); exit(0) }; alarm(5); waitpid($p, 0); exit(0);' \
-      -- "$SHELL" -ilc "$nomo_probe" </dev/null 2>/dev/null \
-      | sed -n 's/^NOMORT://p' | tail -n 1)
-  else
-    rt=$("$SHELL" -ilc "$nomo_probe" </dev/null 2>/dev/null | sed -n 's/^NOMORT://p' | tail -n 1)
-  fi
-  if [ -n "$rt" ] && [ -x "$rt" ]; then
-    write_cache "$rt"
-    nomo_exec "$rt" "$@"
-  fi
-fi
-
-# Nothing, anywhere. Remember that (see the negative-cache note above) and leave the agent alone.
-now=$(date +%s 2>/dev/null)
-case "$now" in
-  ""|*[!0-9]*) ;;
-  *) write_cache "NONE:$now" ;;
-esac
-exit 0
+[ -x "$nomo_bin" ] && exec "$nomo_bin" "$nomo_entry" "$@"
+nomo_no_engine "$@"

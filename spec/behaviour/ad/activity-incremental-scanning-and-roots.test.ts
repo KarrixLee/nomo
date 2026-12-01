@@ -142,7 +142,7 @@ spec("BS-AD-401", "a Codex .jsonl.zst rollout is read whole, re-read when it cha
   expect(await codexDay(sb)).toMatchObject({ s: 1, t: 2, u: [{ m: "gpt-5", i: 100, o: 0, cw: 0, cr: 0 }] });
 });
 
-spec("BS-AD-400", "D4: a thread already counted from SQLite as cx:th keeps that row; its now-readable .jsonl.zst rollout adds no tokens again, while another thread's .zst counts", { engines: ["rust"], entries: ["reset"] }, async (sb) => {
+spec("BS-AD-400", "D4: a thread already counted from SQLite as cx:th keeps that row; its now-readable .jsonl.zst rollout adds no tokens again, while another thread's .zst counts", { entries: ["reset"] }, async (sb) => {
   const created = Math.floor(Date.now() / 1000) - 3600;
   const backfilled = "019abcde-0000-7000-8000-000000000400";
   const fresh = "019abcde-0000-7000-8000-000000000402";

@@ -28,7 +28,7 @@ const STDIN_ENTRIES: &[&str] = &[
 ];
 
 /// Entries this build really implements, one per line on `nomo --entries` (the M2 contract with the
-/// behaviour suite, plan section 6.2: a case runs under `NOMO_ENGINE=rust` only when every entry it uses is
+/// behaviour suite, plan section 6.2: a case runs only when every entry it uses is
 /// listed here). Add a name only when that entry passes its cases.
 const IMPLEMENTED: &[&str] = &[
     "cc-status",
@@ -186,7 +186,7 @@ pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
     }
 }
 
-/// Run the state-folder guard for `name` (plan D93, D94, D96), then what every entry start does once the
+/// Run the state-folder guard for `name` (plan D93, D94, D98), then what every entry start does once the
 /// folder is ours: the panic hook, the record of a folder that was open to others, the shim upkeep (forced
 /// after such a tighten).
 ///

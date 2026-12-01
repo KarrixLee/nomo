@@ -55,10 +55,12 @@ use crate::base::tier;
 use crate::base::trace::TraceFile;
 use crate::outbox::courier::{Courier, CourierEnv};
 use crate::session::SessionId;
+use crate::session::record::Record;
 use crate::wire::relay::RelayClient;
 
 use super::commands::{self, CommandState};
 use super::nets::pending_update::ResendBackoff;
+use super::nets::snapshot::persisted_done_attempts;
 use super::record_cache::RecordCache;
 use super::services::{LAN_COMMAND_QUEUE_MAX, LanCommand, ServiceEnv, ServiceSinks, Services};
 use super::{discover, nets, ownership, pairing_heal, sweep};
@@ -113,7 +115,7 @@ impl HelperEnv {
         let Ok(opened) = self.paths.guard(self.seams.state_uid()) else {
             return false;
         };
-        // Loosened and re-tightened while this helper ran (D96): said once, as a hook would.
+        // Loosened and re-tightened while this helper ran (D98): said once, as a hook would.
         if !opened.is_empty() {
             self.paths.record_opened(self.now(), &opened);
             crate::hook::shim_upkeep::keep_shim_current(&process_env, true);
@@ -144,9 +146,9 @@ pub struct HelperState {
     /// `heartbeatAt`: last delivered heartbeat per session. BOUND: entries exist only for session files
     /// seen by the latest sweep ([`HelperState::prune_to`]); a removed session drops its entry.
     pub heartbeat_at: HashMap<SessionId, UnixMillis>,
-    /// `doneAttemptsMem`: the corrective-done retry count's in-memory mirror (bound = max(disk, memory)).
-    /// BOUND: as `heartbeat_at`.
-    pub done_attempts: HashMap<SessionId, u32>,
+    /// `doneAttemptsMem`: the corrective-done retry count's in-memory mirror (bound = max(disk, memory)),
+    /// each count tied to the record episode it was made on ([`DoneAttempts`]). BOUND: as `heartbeat_at`.
+    pub done_attempts: HashMap<SessionId, DoneAttempts>,
     /// `idleReapInFlight`: sessions the idle reap is sending a done for (the settle tick must not double it).
     /// BOUND: an entry lives only for the duration of one reap.
     pub idle_reap_in_flight: HashSet<SessionId>,
@@ -196,19 +198,51 @@ impl HelperState {
         self.done_attempts.retain(|id, _| listed.contains(id));
     }
 
-    /// `effectiveDoneAttempts`: the higher of the persisted counter and this process's mirror.
-    pub fn effective_done_attempts(&self, session_id: &SessionId, persisted: u32) -> u32 {
-        persisted.max(self.done_attempts.get(session_id).copied().unwrap_or(0))
+    /// `effectiveDoneAttempts`: the higher of the record's persisted counter and this process's mirror,
+    /// the mirror counting only while the record is still the episode it was noted on (NOM-255).
+    pub fn effective_done_attempts(&self, session_id: &SessionId, record: &Record) -> u32 {
+        let episode = DoneAttempts::episode_of(record);
+        let memory = self
+            .done_attempts
+            .get(session_id)
+            .filter(|m| m.episode == episode)
+            .map_or(0, |m| m.count);
+        persisted_done_attempts(record).max(memory)
     }
 
-    /// `noteDoneAttempt`.
-    pub fn note_done_attempt(&mut self, session_id: &SessionId, attempts: u32) {
-        self.done_attempts.insert(session_id.clone(), attempts);
+    /// `noteDoneAttempt`: `attempts` failed tries on `record`'s episode.
+    pub fn note_done_attempt(&mut self, session_id: &SessionId, record: &Record, attempts: u32) {
+        let noted = DoneAttempts {
+            count: attempts,
+            episode: DoneAttempts::episode_of(record),
+        };
+        self.done_attempts.insert(session_id.clone(), noted);
     }
 
     /// `clearDoneAttempts`.
     pub fn clear_done_attempts(&mut self, session_id: &SessionId) {
         self.done_attempts.remove(session_id);
+    }
+}
+
+/// One session's in-memory count of failed corrective-done tries and the record episode it counts.
+///
+/// THE EPISODE IS THE RECORD'S `ts` (NOM-255). Three nets share this count (the done-debt net, the interrupt
+/// net and the idle reap) and each bumps it on a failed try without touching `ts`. A hook rewrites the
+/// record whole for every real event, with a new `ts` and no `doneAttempts`, so a count noted on an older
+/// `ts` belongs to a finished episode and must not bound the new one. It used to: the done-debt net no
+/// longer caps (D79), so a relay outage after a Stop left 5+ tries here, and the same session's next Esc
+/// went straight to the interrupt net's cap (pinned done on the Mac, never sent, the phone on "working").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DoneAttempts {
+    count: u32,
+    /// The bits of the record's numeric `ts` (`None`: no numeric `ts`), compared exactly.
+    episode: Option<u64>,
+}
+
+impl DoneAttempts {
+    fn episode_of(record: &Record) -> Option<u64> {
+        record.number_field("ts").map(f64::to_bits)
     }
 }
 
@@ -353,6 +387,7 @@ async fn run(env: &HelperEnv) {
                 exit == Exit::Idle && !ownership::successor_holds_pidfile(&env.paths.watchdog_pid())
             };
             services.shutdown();
+            services.stop_activity().await; // before the release (NOM-261)
             ownership::release_single_instance(&env.paths.watchdog_pid());
             let ((), ()) = futures_join(services.stop_timers(&clear), courier.stop()).await;
         }
@@ -360,8 +395,11 @@ async fn run(env: &HelperEnv) {
             // The signal handler (:4853-4861): stop the children, release, then exit 250 ms after the signal
             // at the earliest, with the courier's last stats line (capped inside `stop`). Both come after the
             // work in flight (D92), and the LAN listener stops before the release: a successor waits for the
-            // release (D91) and then rebinds the persisted LAN port, which must be free by then.
+            // release (D91) and then rebinds the persisted LAN port, which must be free by then. The activity
+            // cycle in flight is stopped and waited for before the release too: the pidfile is what keeps
+            // one writer on `activity-days.json` (NOM-261).
             services.shutdown();
+            services.stop_activity().await;
             ownership::release_single_instance(&env.paths.watchdog_pid());
             let ((), ()) = futures_join(courier.stop(), tokio::time::sleep_until(exit_at)).await;
         }
@@ -535,7 +573,9 @@ impl Lane {
             // Hand the pidfile back FIRST, then read the outbox one last time: a hook that confirmed us
             // re-checks the pidfile after writing its frame, so every frame is either on disk before this
             // read or written by a hook that finds the pidfile gone and spawns a successor (which drains
-            // at start-up; couriers take a per-session lock, so running alongside is safe).
+            // at start-up; couriers take a per-session lock, so running alongside is safe). The activity
+            // cycle in flight goes first: its state files have no lock, only this pidfile (NOM-261).
+            services.stop_activity().await;
             ownership::release_single_instance(&env.paths.watchdog_pid());
             courier.drain_for_exit().await;
             return Flow::Stop(Exit::Idle);
@@ -815,6 +855,10 @@ mod tests {
         SessionId::parse(s).unwrap()
     }
 
+    fn rec(json: &str) -> Record {
+        Record::parse(json).unwrap()
+    }
+
     #[test]
     fn per_session_maps_are_bounded_by_the_listing() {
         let mut state = HelperState::new();
@@ -822,7 +866,7 @@ mod tests {
             state
                 .heartbeat_at
                 .insert(id(&format!("s{i}")), UnixMillis(i));
-            state.note_done_attempt(&id(&format!("s{i}")), 1);
+            state.note_done_attempt(&id(&format!("s{i}")), &rec(r#"{"ts":1}"#), 1);
         }
         let listed: HashSet<SessionId> = [id("s1"), id("s2"), id("gone")].into_iter().collect();
         state.prune_to(&listed);
@@ -836,12 +880,34 @@ mod tests {
     fn retry_bound_is_the_max_of_disk_and_memory() {
         let mut state = HelperState::new();
         let s = id("s");
-        assert_eq!(state.effective_done_attempts(&s, 2), 2);
-        state.note_done_attempt(&s, 4);
-        assert_eq!(state.effective_done_attempts(&s, 2), 4);
-        assert_eq!(state.effective_done_attempts(&s, 5), 5);
+        let on_disk = |n: u32| rec(&format!(r#"{{"ts":7,"doneAttempts":{n}}}"#));
+        assert_eq!(state.effective_done_attempts(&s, &on_disk(2)), 2);
+        state.note_done_attempt(&s, &on_disk(2), 4);
+        assert_eq!(state.effective_done_attempts(&s, &on_disk(2)), 4);
+        assert_eq!(state.effective_done_attempts(&s, &on_disk(5)), 5);
         state.clear_done_attempts(&s);
-        assert_eq!(state.effective_done_attempts(&s, 0), 0);
+        assert_eq!(state.effective_done_attempts(&s, &rec(r#"{"ts":7}"#)), 0);
+    }
+
+    /// NOM-255: a count belongs to the record episode it was made on. A hook's rewrite (a new `ts`) starts
+    /// from the disk's counter alone; a record with no numeric `ts` keeps its own count.
+    #[test]
+    fn the_memory_count_does_not_outlive_its_episode() {
+        let mut state = HelperState::new();
+        let s = id("s");
+        let stop = rec(r#"{"ts":1000,"op":"done","donePending":true,"doneAttempts":7}"#);
+        state.note_done_attempt(&s, &stop, 8);
+        assert_eq!(state.effective_done_attempts(&s, &stop), 8);
+        assert_eq!(
+            state.effective_done_attempts(&s, &rec(r#"{"ts":1000.0}"#)),
+            8
+        );
+        let next_turn = rec(r#"{"ts":2000,"lastEvent":"working"}"#);
+        assert_eq!(state.effective_done_attempts(&s, &next_turn), 0);
+        let untimed = rec(r#"{"ts":"x"}"#);
+        state.note_done_attempt(&s, &untimed, 3);
+        assert_eq!(state.effective_done_attempts(&s, &rec("{}")), 3);
+        assert_eq!(state.effective_done_attempts(&s, &next_turn), 0);
     }
 
     #[test]

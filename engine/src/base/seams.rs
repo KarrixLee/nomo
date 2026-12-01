@@ -75,6 +75,10 @@ pub struct Seams {
     /// `<dir>/pass` exists, writing `<dir>/pass.waiting` while paused (at most 10 s), so a case can hold a
     /// pass in flight across a re-pair.
     pub lan_gates: Option<std::path::PathBuf>,
+    /// `NOMO_TEST_ACTIVITY_GATES=<dir>`: an activity cycle pauses at its start, on its blocking thread, while
+    /// `<dir>/cycle` exists, writing `<dir>/cycle.waiting` while paused (at most 10 s), so a case can hold a
+    /// cycle in flight across a stop (NOM-261).
+    pub activity_gates: Option<std::path::PathBuf>,
     /// `NOMO_TEST_UID`: the uid the state folder's owner checks compare against ([`Self::state_uid`]).
     pub test_uid: Option<u32>,
     /// `NOMO_SKIP_WATCHDOG=1`: a hook never spawns the helper (existing seam).
@@ -156,6 +160,9 @@ impl Seams {
                 .filter(|v| !v.is_empty())
                 .map(std::path::PathBuf::from),
             lan_gates: env("NOMO_TEST_LAN_GATES")
+                .filter(|v| !v.is_empty())
+                .map(std::path::PathBuf::from),
+            activity_gates: env("NOMO_TEST_ACTIVITY_GATES")
                 .filter(|v| !v.is_empty())
                 .map(std::path::PathBuf::from),
             test_uid: trimmed(env, "NOMO_TEST_UID")

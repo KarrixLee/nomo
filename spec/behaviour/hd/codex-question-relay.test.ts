@@ -35,7 +35,7 @@ const answerFrom = async (sb: Sandbox, requestId: string, answer: Record<string,
   sb.relay.answer(requestId, await sb.phone.answer({ requestId, ...answer } as { requestId: string; decision: string }));
 
 // The helper is started by `relay()` above, outside the case bodies the harness scans for entries, so the
-// cases declare them: under rust they run once the helper (M6/M7) is implemented.
+// cases declare them.
 const RELAY_ENTRIES = ["cc-watchdog", "cc-permission"];
 
 spec("BS-HD-48", "a Codex question becomes a phone card, and the phone's answer goes back to the app-server", { entries: RELAY_ENTRIES, timeoutMs: 45_000 }, async (sb) => {

@@ -942,6 +942,33 @@ async fn a_replay_is_refused_after_heavy_answer_poll_churn() {
     assert!(rig.trace().contains(r#""why":"replay""#));
 }
 
+/// NOM-253 (plan D82): a hold's `answer-poll` is fresh for 10 s, which is what keeps every hold's nonces
+/// inside the loopback replay window; a phone op of the same age is still fresh for its 120 s.
+#[tokio::test(flavor = "current_thread")]
+async fn an_answer_poll_is_fresh_for_ten_seconds_and_a_phone_op_for_two_minutes() {
+    let cfg = config();
+    let rig = start(Some(&cfg)).await;
+    let aged = |op: &str, age: i64, payload: &str| {
+        let inner = envelope(op, &nonce_for_tests(), now_ms() - age, payload);
+        seal_request_for_tests(&lan_key(&cfg), &inner).unwrap()
+    };
+    let poll = r#"{"requestId":"r1"}"#;
+    for (op, age, payload, want) in [
+        ("answer-poll", 9_000, poll, 200),
+        ("answer-poll", 11_000, poll, 400),
+        ("ping", 11_000, "{}", 200),
+        ("ping", 100_000, "{}", 200),
+    ] {
+        let body = aged(op, age, payload);
+        assert_eq!(
+            raw(rig.port, "POST", LAN_PATH, &body).await.0,
+            want,
+            "{op} {age} ms old"
+        );
+    }
+    assert!(rig.trace().contains(r#""result":"reject","why":"stale"}"#));
+}
+
 /// I4: an unpaired listener still opens the body (under a throwaway key) before refusing, so `unpaired`
 /// costs what `decrypt` costs. Observable here only as the same opaque 400 and its trace reason.
 #[tokio::test(flavor = "current_thread")]

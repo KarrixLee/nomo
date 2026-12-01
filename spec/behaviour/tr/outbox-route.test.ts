@@ -7,7 +7,7 @@ import { expect } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { ENGINE, PLUGIN_VERSION, spec, TEST_PAIRING, type Sandbox } from "../../harness";
+import { PLUGIN_VERSION, spec, TEST_PAIRING, type Sandbox } from "../../harness";
 
 const FRAME_NAME = /^\d{13}-\d+-\d+\.json$/;
 
@@ -259,7 +259,7 @@ spec("BS-TR-09", "every helper exit writes its last outbox-stats line, counting 
   expect(sb.file("outbox-fallbacks").text).toBe(full);
 });
 
-spec("BS-TR-66", "a state dir the user does not own, or an outbox or lock folder that is a link or a file, gets no frame and no fallback line: the hook uploads directly", async (sb) => {
+spec("BS-TR-66", "an outbox or lock folder that is a link or a file gets no frame and no fallback line: the hook uploads directly", async (sb) => {
   standInHelper(sb);
   const uid = process.getuid!();
   const elsewhere = join(sb.root, "elsewhere");
@@ -269,9 +269,7 @@ spec("BS-TR-66", "a state dir the user does not own, or an outbox or lock folder
     ["outbox/ is a link to a real folder", () => symlinkSync(elsewhere, sb.path("outbox")), {}],
     ["outbox/ is a regular file", () => sb.write("outbox", "not a folder"), {}],
     ["outbox-locks/ is a link", () => symlinkSync(elsewhere, sb.path("outbox-locks")), {}],
-    // Under rust a state dir another user owns is not used by any entry at all (plan D93): no upload either,
-    // which BS-NEW-124 holds the Rust engine to. TypeScript only skips the outbox.
-    ...(ENGINE === "ts" ? [["the state dir belongs to another user", () => {}, { NOMO_TEST_UID: String(uid + 1) }] as [string, () => void, Record<string, string>]] : []),
+    // A state dir another user owns is used by no entry at all (plan D93, BS-NEW-124), so it is not a variant here.
   ];
   for (const [i, [what, arrange, env]] of variants.entries()) {
     clear();

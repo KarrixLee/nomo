@@ -1,6 +1,7 @@
 // AD: Activity — state files and day rows (activity-days.json, machine-id, the uploaded summary).
 import { expect } from "bun:test";
 import { createHash } from "node:crypto";
+import { copyFileSync, rmSync, symlinkSync } from "node:fs";
 import { PLUGIN_VERSION, type Sandbox, spec, TEST_PAIRING } from "../../harness";
 
 const DAY = 86_400_000;
@@ -115,4 +116,35 @@ spec("BS-AD-45", "a summary over 900 000 characters drops the oldest days first 
   expect(sent).toEqual(all.slice(all.length - sent.length));
   expect(JSON.stringify(sent).length).toBeLessThanOrEqual(900_000);
   expect(JSON.stringify(all.slice(all.length - sent.length - 1)).length).toBeGreaterThan(900_000);
+});
+
+// NOM-262: with `TZ` unset the zone is /etc/localtime's (`NOMO_TEST_LOCALTIME` stands in for it). jiff names it
+// only through a symlink into zoneinfo, so a REGULAR file (a container's copied localtime) used to pin UTC for
+// good; TypeScript's ICU named it by the zoneinfo file with the same bytes. A POSIX `TZ` rule has no name in
+// either engine (`Intl` answers undefined): UTC, as before.
+spec("BS-AD-420", "with TZ unset, a regular-file localtime is named after the zoneinfo file with its bytes; a symlink as before; a UTC copy stays UTC; a POSIX TZ rule stays UTC (NOM-262)", async (sb) => {
+  const d0 = new Date(Date.now() - 3 * DAY).toISOString().slice(0, 10);
+  // 15:01Z is 00:01 the next day in Tokyo.
+  sb.write("~/.claude/projects/p/s.jsonl", JSON.stringify(prompt("u1", `${d0}T15:01:00.000Z`)) + "\n");
+  const localtime = sb.path("localtime");
+  const pinned = async (env: Record<string, string | undefined>) => {
+    rmSync(sb.path("activity-days.json"), { force: true });
+    rmSync(sb.path("activity-cursor.json"), { force: true });
+    await sb.run("reset", { env });
+    return { tz: sb.file("activity-days.json").json().tz, days: (await uploaded(sb)).days.map((r: any) => r.d) };
+  };
+  const unset = { TZ: undefined, NOMO_TEST_LOCALTIME: localtime };
+
+  copyFileSync("/usr/share/zoneinfo/Asia/Tokyo", localtime);
+  expect(await pinned(unset)).toEqual({ tz: "Asia/Tokyo", days: [dayOf(Date.parse(`${d0}T15:01:00.000Z`), "Asia/Tokyo")] });
+
+  rmSync(localtime);
+  symlinkSync("/usr/share/zoneinfo/Europe/Paris", localtime);
+  expect((await pinned(unset)).tz).toBe("Europe/Paris");
+
+  rmSync(localtime);
+  copyFileSync("/usr/share/zoneinfo/Etc/UTC", localtime);
+  expect(await pinned(unset)).toEqual({ tz: "UTC", days: [d0] });
+
+  expect(await pinned({ TZ: "JST-9", NOMO_TEST_LOCALTIME: localtime })).toEqual({ tz: "UTC", days: [d0] });
 });

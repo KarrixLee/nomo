@@ -216,7 +216,7 @@ git log --oneline origin/main -1          # contains this release
 
 # 2. Manifests agree and dist/ is reproducible from source
 bun build.ts                              # refuses on manifest disagreement
-git diff --exit-code plugin/dist          # empty: committed bundle == freshly built
+git diff --exit-code plugin/dist          # empty: committed dist/ == freshly built
 bun test
 
 # 3. Tarball: exactly 4 files, nothing else

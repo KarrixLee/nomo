@@ -19,9 +19,7 @@ use crate::session::record::{FieldValue, Record};
 use super::Fix;
 use super::hold_prune::decision_hold_is_live;
 use super::pending_update::{note_long_send, resend_allowed};
-use super::snapshot::{
-    is_done_state, persisted_done_attempts, read_record_at, record_moved_since, write_record_at,
-};
+use super::snapshot::{is_done_state, read_record_at, record_moved_since, write_record_at};
 use crate::helper::envelope;
 use crate::helper::post::{self, PostDetail, PostOutcome};
 use crate::helper::run::Cycle;
@@ -208,9 +206,7 @@ pub async fn correct(
         return Fix::Pending;
     }
     // Bound against disk AND memory, so a record rewrite that never lands cannot reset the count.
-    let attempts = cx
-        .state
-        .effective_done_attempts(id, persisted_done_attempts(record));
+    let attempts = cx.state.effective_done_attempts(id, record);
     // D79: past the fast attempts, one try per window of the shared back-off. "pending" (untraced: not an
     // attempt): the net keeps owning the session, so the retire net stays off a done the relay never got.
     let slow = attempts >= PENDING_DONE_FAST_ATTEMPTS;
@@ -270,7 +266,7 @@ pub async fn correct(
             let next = attempts.saturating_add(1);
             let retry = pending_done_retry_write(record, read_record_at(path), next);
             // Memory first: the count holds even if the counter write below fails.
-            cx.state.note_done_attempt(id, next);
+            cx.state.note_done_attempt(id, record, next);
             if let Some(retry) = retry {
                 let _ = write_record_at(path, &retry);
             }

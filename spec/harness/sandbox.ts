@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, closeSync, existsSync, watch, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { b64url, fromHex } from "./crypto";
-import { ENGINE, entryArgv, PLUGIN, PLUGIN_VERSION, REPO } from "./engine";
+import { entryArgv, PLUGIN, PLUGIN_VERSION, REPO } from "./engine";
 import { FakePhone } from "./phone";
 import { helpersOf, killHelpersOf, registerSandbox } from "./helpers";
 import { FakeRelay } from "./relay";
@@ -198,9 +198,6 @@ export class Sandbox {
       NOMO_NO_OPEN: "1",
       CLAUDE_CODE_ENTRYPOINT: "cli",
       NOMO_TEST_PROC_TAG: this.procTag,
-      // Which engine run.sh starts until the M13 switch-over (plan 4.1, its TRANSITION block): ts runs the
-      // bundle in dist/ even when a developer's plugin/bin holds a binary; rust never falls back to it.
-      NOMO_ENGINE: ENGINE,
       ...(opts.helper ? {} : { NOMO_SKIP_WATCHDOG: "1" }),
       ...opts.env,
     };
@@ -531,10 +528,7 @@ export class Sandbox {
     const directory = join(this.root, "work", "api");
     mkdirSync(directory, { recursive: true });
     const file = this.write(join(this.root, "tmp", `oc-${n}.json`), { dist: join(PLUGIN, "dist", "opencode.js"), log, directory, ...scenario });
-    // The plugin starts its bridge itself: `<plugin>/bin/nomo-<platform> opencode-bridge` (NOM-245), or
-    // `scripts/run.sh dist/opencode-bridge.mjs` under NOMO_ENGINE=ts (the TypeScript twin, until M13). Recorded
-    // as a started entry so the declaration guard and the rust gate see it.
-    entryArgv("opencode-bridge");
+    // The plugin starts its bridge itself: `<plugin>/bin/nomo-<platform> opencode-bridge` (NOM-245).
     const r = await this.exec([process.execPath, join(import.meta.dir, "opencode-driver.mjs"), file, ...(opts.argv ?? [])],
       { env: { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", ...opts.env }, timeoutMs: 60_000 });
     const calls = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
@@ -553,7 +547,7 @@ export class Sandbox {
   }
 
   /** A released TypeScript plugin vendored under spec/fixtures/<version>/ (e.g. "2.5.3"), for mixed-version
-   *  cases. Its entries always run as `run.sh <root>/dist/<entry>.mjs`, whatever NOMO_ENGINE says. */
+   *  cases. Its entries run as `run.sh <root>/dist/<entry>.mjs`, the TypeScript engine that release shipped. */
   legacy(version: string): { root: string; version: string; run(entry: string, opts?: RunOptions): Promise<RunResult>; start(entry: string, opts?: RunOptions): Proc } {
     const root = join(REPO, "spec", "fixtures", version);
     if (!existsSync(join(root, "dist"))) throw new Error(`no vendored plugin at spec/fixtures/${version} (see spec/fixtures/2.5.3/SOURCE for how to add one)`);
@@ -568,22 +562,13 @@ export class Sandbox {
     return helpersOf([this.root]).map(({ pid, args }) => ({ pid, args }));
   }
 
-  /** A copy of the plugin at <root>/plugins/<host>/nomo/<version>/ for launch cases, shaped like the tree
-   *  the selected engine ships (plan 4.1): under ts, scripts + the TypeScript dist and NO bin/ (a feature
-   *  branch's tree, so a developer's built binary never answers a ts case); under rust, scripts + bin/ +
-   *  the forwarding dist/<entry>.mjs files `bun build.ts --forwarding` writes (what M13 commits). */
+  /** A copy of the plugin at <root>/plugins/<host>/nomo/<version>/ for launch cases: the tree that ships
+   *  (plan 4.1), scripts + bin/ (the developer's build) + the committed forwarding dist/<entry>.mjs files. */
   pluginCopy(version = PLUGIN_VERSION, host = "cache"): string {
     const dest = join(this.root, "plugins", host, "nomo", version);
     mkdirSync(dirname(dest), { recursive: true });
     const r = spawnSync("/bin/cp", ["-R", PLUGIN, dest]);
     if (r.status !== 0) throw new Error(`pluginCopy: cp failed: ${r.stderr}`);
-    if (ENGINE === "ts") {
-      rmSync(join(dest, "bin"), { recursive: true, force: true });
-    } else {
-      for (const f of readdirSync(join(dest, "dist"))) if (f.endsWith(".mjs")) rmSync(join(dest, "dist", f));
-      const fw = spawnSync(process.execPath, [join(REPO, "build.ts"), "--forwarding", join(dest, "dist")], { encoding: "utf8" });
-      if (fw.status !== 0) throw new Error(`pluginCopy: forwarding files: ${fw.stderr}`);
-    }
     return dest;
   }
 
@@ -614,7 +599,7 @@ export class Sandbox {
   // ── debugging ────────────────────────────────────────────────────────────────────────────────
   /** Everything a failing case needs to be read without re-running it. */
   async report(): Promise<string> {
-    const out: string[] = [`── sandbox (${ENGINE})  ${this.root}${process.env.NOMO_SPEC_KEEP ? "  [kept]" : "  (NOMO_SPEC_KEEP=1 keeps it)"}`];
+    const out: string[] = [`── sandbox  ${this.root}${process.env.NOMO_SPEC_KEEP ? "  [kept]" : "  (NOMO_SPEC_KEEP=1 keeps it)"}`];
     out.push(`   env:  HOME=${this.home} NOMO_CC_DIR=${this.ccDir} CODEX_HOME=${this.codexHome} NOMO_WORKER_URL=${this.relay.url}${this.opts.helper ? "" : " NOMO_SKIP_WATCHDOG=1"}`);
     out.push(`── processes (${this.runs.length})`);
     for (const r of this.runs) {

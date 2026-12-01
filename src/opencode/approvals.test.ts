@@ -243,6 +243,7 @@ function fakeBridge(reply: HoldReply | null): { bridge: Bridge; holds: HoldReque
     cancel: () => {},
     resolve: async () => true,
     receipt: async () => true,
+    take: async () => null,
     trace: (e) => { traced.push(e); },
     subscribe: () => () => {},
     revive: () => {},

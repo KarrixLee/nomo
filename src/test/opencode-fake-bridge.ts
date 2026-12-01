@@ -4,10 +4,12 @@
 //
 //   NOMO_FAKE_BRIDGE      JSON { paired?: false, hold?: boolean (granted, default false; granted with no
 //                                answer = pending until the bridge exits), answer?: verb,
-//                                answerMessage?: string, gateFirstSend?: true, holdDelayMs?: number }
+//                                answerMessage?: string, gateFirstSend?: true, holdDelayMs?: number,
+//                                waiting?: {[sessionId]: {interrupt, replies}} — what `take` hands over, once }
 //   NOMO_FAKE_BRIDGE_LOG  file it appends one line per request to:
 //                           send <op> <status> · keys <op> <extra json> · hold <tool> grant=<json> ·
-//                           holdextra <cardExtra json> · resolve · receipt <sid> <mid> <state> · trace <event>
+//                           holdextra <cardExtra json> · resolve · receipt <sid> <mid> <state> · take <sid> ·
+//                           trace <event>
 //   <log>.events          JSON lines it emits as bridge events, in order, as they appear (polled)
 //   <log>.release         its creation releases a parked first `send` (gateFirstSend)
 //
@@ -17,6 +19,7 @@ import { appendFileSync, existsSync, readFileSync } from "node:fs";
 
 const script = JSON.parse(process.env.NOMO_FAKE_BRIDGE ?? "{}") as {
   paired?: boolean; hold?: boolean; answer?: string; answerMessage?: string; gateFirstSend?: boolean; holdDelayMs?: number;
+  waiting?: Record<string, { interrupt: boolean; replies: { mid: string; text: string }[] }>;
 };
 const log = process.env.NOMO_FAKE_BRIDGE_LOG ?? "/dev/null";
 const note = (line: string): void => { try { appendFileSync(log, `${line}\n`); } catch { /* best-effort */ } };
@@ -64,6 +67,14 @@ async function handle(m: Record<string, unknown>): Promise<void> {
     }
     case "resolve": note("resolve"); out({ id, ok: true }); return;
     case "receipt": note(`receipt ${String(m.sessionId)} ${String(m.mid)} ${String(m.state)}`); out({ id, ok: true }); return;
+    case "take": {
+      const sid = String(m.sessionId);
+      note(`take ${sid}`);
+      const taken = script.waiting?.[sid] ?? { interrupt: false, replies: [] };
+      if (script.waiting) delete script.waiting[sid];
+      out({ id, ...taken });
+      return;
+    }
     case "trace": note(`trace ${JSON.stringify(m.event)}`); return;
     default: if (typeof id === "number") out({ id, error: "bad-request" });
   }

@@ -1,13 +1,11 @@
-// NEW: the Rust engine's whole-state-folder guard and the helper's bounded scan work (NOM-236, plan D93-D95,
-// D18). TypeScript guards only the outbox, follows links in the activity listing, decodes a .zst rollout
-// whole and sleeps through a signal in the hold's re-ask wait; 2.5.5 deletes it, so these are rust only.
+// NEW: the engine's whole-state-folder guard and the helper's bounded scan work (NOM-236, plan D93-D98,
+// D16, D18, D40, D60). The TypeScript engine guarded only the outbox, followed links in the activity
+// listing, decoded a .zst rollout whole and slept through a signal in the hold's re-ask wait.
 import { expect } from "bun:test";
 import { chmodSync, cpSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as zlib from "node:zlib";
 import { PLUGIN, type Proc, type Sandbox, spec } from "../../harness";
-
-const rust = { engines: ["rust" as const] };
 
 const prompt = (sid: string) => ({ session_id: sid, hook_event_name: "UserPromptSubmit", prompt: "hi", cwd: "/tmp/p", transcript_path: "" });
 const bashInput = (sb: Sandbox) => ({
@@ -25,7 +23,7 @@ const tree = (dir: string, rel = ""): string[] => readdirSync(join(dir, rel)).so
   return [`${path}=${readFileSync(join(dir, path), "utf8")}`];
 });
 
-spec("BS-NEW-124", "D93: a state folder that is a link, belongs to another user, or holds a linked sessions/ folder is used by no entry: hooks and holds exit 0 silently and send nothing, the helper does nothing, nothing is written through the link, and a command says why", { ...rust, entries: ["cc-status", "cc-permission", "cc-watchdog", "status-cmd"] }, async (sb) => {
+spec("BS-NEW-124", "D93: a state folder that is a link, belongs to another user, or holds a linked sessions/ folder is used by no entry: hooks and holds exit 0 silently and send nothing, the helper does nothing, nothing is written through the link, and a command says why", { entries: ["cc-status", "cc-permission", "cc-watchdog", "status-cmd"] }, async (sb) => {
   const cc = sb.path("");
   const events = (sid: string) => sb.relay.find("POST /v1/cc/event").filter((q) => q.json?.sessionId === sid);
   const untouched = async (what: string, folder: string, env: Record<string, string> = {}, cwd?: string) => {
@@ -80,7 +78,7 @@ spec("BS-NEW-124", "D93: a state folder that is a link, belongs to another user,
   expect(sb.file("last-hook-claude").exists).toBe(true);
 });
 
-spec("BS-NEW-128", "D93: a running helper whose state folder is swapped under it (a copy renamed into place, its own pidfile included) stops within one sweep instead of adopting the new folder", { ...rust, entries: ["cc-watchdog"] }, async (sb) => {
+spec("BS-NEW-128", "D93: a running helper whose state folder is swapped under it (a copy renamed into place, its own pidfile included) stops within one sweep instead of adopting the new folder", { entries: ["cc-watchdog"] }, async (sb) => {
   const helper = await sb.helper.start({ env: { NOMO_NO_SERVICES: "lan,bridge,activity,presence", NOMO_POLL_MS: "100" } });
   const cc = sb.path("");
   const copy = join(sb.root, "copy-cc");
@@ -92,7 +90,7 @@ spec("BS-NEW-128", "D93: a running helper whose state folder is swapped under it
   expect(exited).toBe(true);
 });
 
-spec("BS-NEW-125", "D94: a group- or world-accessible state folder (umask 002) is tightened to 0700 with its sessions/ and cursor-ignored/ before anything is read, and the hook carries on", { ...rust, entries: ["cc-status"] }, async (sb) => {
+spec("BS-NEW-125", "D94: a group- or world-accessible state folder (umask 002) is tightened to 0700 with its sessions/ and cursor-ignored/ before anything is read, and the hook carries on", { entries: ["cc-status"] }, async (sb) => {
   mkdirSync(sb.path("cursor-ignored"), { recursive: true });
   chmodSync(sb.path(""), 0o775);
   chmodSync(sb.path("sessions"), 0o777);
@@ -111,7 +109,7 @@ const reply = (id: string, output: number) => JSON.stringify({
   message: { id, model: "claude-test-1", usage: { input_tokens: 2, output_tokens: output, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } },
 }) + "\n";
 
-spec("BS-NEW-126", "D95: the activity scan never walks into a link inside an agent's folder (nor round a loop), and a .jsonl.zst rollout that decodes past 256 MiB counts nothing; the real transcript beside them counts as before", { ...rust, entries: ["reset"], timeoutMs: 60_000 }, async (sb) => {
+spec("BS-NEW-126", "D95: the activity scan never walks into a link inside an agent's folder (nor round a loop), and a .jsonl.zst rollout that decodes past 256 MiB counts nothing; the real transcript beside them counts as before", { entries: ["reset"], timeoutMs: 60_000 }, async (sb) => {
   sb.write("~/.claude/projects/p/real.jsonl", reply("m1", 10));
   sb.write("~/outside/p2/behind.jsonl", reply("m2", 100));
   symlinkSync(sb.path("~/outside"), sb.path("~/.claude/projects/linked"));
@@ -142,7 +140,7 @@ spec("BS-NEW-126", "D95: the activity scan never walks into a link inside an age
   expect(sb.file("activity-cursor.json").json<Record<string, { offset: number }>>()[bomb]?.offset).toBe(statSync(bomb).size);
 });
 
-spec("BS-NEW-127", "D18: a signal in the hold's 4 s re-ask wait ends the hold at once (not when the wait runs out), with no second card and the first one withdrawn", { ...rust, entries: ["cc-permission"] }, async (sb) => {
+spec("BS-NEW-127", "D18: a signal in the hold's 4 s re-ask wait ends the hold at once (not when the wait runs out), with no second card and the first one withdrawn", { entries: ["cc-permission"] }, async (sb) => {
   // Production cadence (no NOMO_HOLD_POLL_MS): the re-ask wait is the full 4 s.
   sb.record("h1", { op: "update", prio: 0, lastEvent: "working", ts: Date.now() });
   let hold: Proc | undefined;
@@ -164,7 +162,7 @@ spec("BS-NEW-127", "D18: a signal in the hold's 4 s re-ask wait ends the hold at
   expect(sb.relay.find("POST /v1/cc/decision/resolve").map((q) => q.json)).toEqual([{ requestId: first!.json.requestId }]);
 });
 
-spec("BS-NEW-129", "D16: a config.json that is a link (a dotfile manager's) or not a regular file is still never read, and status and pair now say why in plain words; hooks stay silent", { ...rust, entries: ["cc-status", "status-cmd", "pair"] }, async (sb) => {
+spec("BS-NEW-129", "D16: a config.json that is a link (a dotfile manager's) or not a regular file is still never read, and status and pair now say why in plain words; hooks stay silent", { entries: ["cc-status", "status-cmd", "pair"] }, async (sb) => {
   const real = join(sb.root, "dotfiles-config.json");
   const config = sb.file("config.json").text;
   renameSync(sb.path("config.json"), real);
@@ -199,7 +197,7 @@ spec("BS-NEW-129", "D16: a config.json that is a link (a dotfile manager's) or n
   expect(ok.stdout).not.toContain("NOT PAIRED");
 });
 
-spec("BS-NEW-130", "D40: a LAN answer whose /decision/resolve echo gets no response traces one {event:\"lan\",result:\"echo-failed\",requestId}; the phone's answer is still ok", { ...rust, entries: ["cc-watchdog"] }, async (sb) => {
+spec("BS-NEW-130", "D40: a LAN answer whose /decision/resolve echo gets no response traces one {event:\"lan\",result:\"echo-failed\",requestId}; the phone's answer is still ok", { entries: ["cc-watchdog"] }, async (sb) => {
   sb.relay.on("POST /v1/cc/decision/resolve", () => ({ drop: true }));
   await sb.helper.start({ env: { NOMO_NO_SERVICES: "bridge,activity,presence", NOMO_TIME_SCALE: "0.1", NOMO_POLL_MS: "100" } });
   await sb.lanReady();
@@ -214,7 +212,7 @@ spec("BS-NEW-130", "D40: a LAN answer whose /decision/resolve echo gets no respo
   expect(sb.file("gone-strikes").exists).toBe(false);
 });
 
-spec("BS-NEW-131", "D60: reset clears a session record whose pid is 0 or negative (no process), and keeps a live one", { ...rust, entries: ["reset"] }, async (sb) => {
+spec("BS-NEW-131", "D60: reset clears a session record whose pid is 0 or negative (no process), and keeps a live one", { entries: ["reset"] }, async (sb) => {
   sb.record("zero", { pid: 0 });
   sb.record("minus-one", { pid: -1 });
   sb.record("minus-many", { pid: -4242 });
@@ -225,7 +223,7 @@ spec("BS-NEW-131", "D60: reset clears a session record whose pid is 0 or negativ
     .toEqual([["zero", false], ["minus-one", false], ["minus-many", false], ["live", true]]);
 });
 
-spec("BS-NEW-132", "D96: a state folder that was WRITABLE by other users is tightened, traced once, and distrusted: the hook shim is reinstalled over a plant, status says to pair again, and a new pairing clears the warning; a linked shim is never taken for ours", { ...rust, entries: ["cc-status", "status-cmd", "pair"], env: { NOMO_DEV_UPKEEP: "1" } }, async (sb) => {
+spec("BS-NEW-134", "D98: a state folder that was WRITABLE by other users is tightened, traced once, and distrusted: the hook shim is reinstalled over a plant, status says to pair again, and a new pairing clears the warning; a linked shim is never taken for ours", { entries: ["cc-status", "status-cmd", "pair"], env: { NOMO_DEV_UPKEEP: "1" } }, async (sb) => {
   const shimSource = readFileSync(join(PLUGIN, "scripts", "hook-shim.sh"), "utf8");
   const stamp = sb.file("hook-shim.stamp").text;
   // Another staff user, while the folder was 0775, replaced the shim (the stamp still matches).
@@ -258,7 +256,7 @@ spec("BS-NEW-132", "D96: a state folder that was WRITABLE by other users is tigh
   expect(readFileSync(elsewhere, "utf8")).toBe("#!/bin/sh\necho elsewhere\n");
 });
 
-spec("BS-NEW-133", "run.sh never chmods or writes into a state folder that is a link: no shim, no stamp, the target's mode kept", { installShim: false, entries: ["cc-status"] }, async (sb) => {
+spec("BS-NEW-135", "run.sh never chmods or writes into a state folder that is a link: no shim, no stamp, the target's mode kept", { installShim: false, entries: ["cc-status"] }, async (sb) => {
   const cc = sb.path("");
   const real = join(sb.root, "real-cc");
   renameSync(cc, real);

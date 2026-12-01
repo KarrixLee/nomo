@@ -5,7 +5,7 @@
 import { expect } from "bun:test";
 import { chmodSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
-import { ENGINE, PLUGIN_VERSION, spec, TEST_PAIRING, type Sandbox } from "../../harness";
+import { PLUGIN_VERSION, spec, TEST_PAIRING, type Sandbox } from "../../harness";
 
 const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
 const MIN = 60_000;
@@ -226,7 +226,7 @@ spec("BS-TR-24", "a helper with outbox work never takes its idle exit; after it,
   expect(ids.map((sid) => [sid, sent(sid).length])).toEqual(ids.map((sid) => [sid, 1]));
 });
 
-spec("BS-TR-67", "in a state dir the user does not own, or whose lock folder is a link, the courier reads, sends, deletes and creates nothing, and says so once", async (sb) => {
+spec("BS-TR-67", "in a state dir the user does not own nothing runs (D93); with a linked lock folder the courier reads, sends, deletes and creates nothing, and says so once", async (sb) => {
   const a = await writeFrame(sb, { sessionId: "a", n: 0 });
   const b = await writeFrame(sb, { sessionId: "b", n: 1 });
   const files = () => Object.fromEntries(sb.ls("outbox").map((n) => [n, sb.file(`outbox/${n}`).text]));
@@ -237,10 +237,8 @@ spec("BS-TR-67", "in a state dir the user does not own, or whose lock folder is 
   expect(courierPosts(sb)).toEqual([]);
   expect(files()).toEqual(before);
   expect(sb.file("outbox-locks").exists).toBe(false);
-  // TypeScript's helper runs and its courier says so; a Rust helper never starts in a state dir another
-  // user owns (plan D93, BS-NEW-124), so it writes no line there at all.
-  const ownerLine = ENGINE === "ts" ? ["state:owner"] : [];
-  expect(sb.trace("outbox-untrusted").map((l) => l.problem)).toEqual(ownerLine);
+  // The helper never starts in a state dir another user owns (plan D93, BS-NEW-124): no line there at all.
+  expect(sb.trace("outbox-untrusted")).toEqual([]);
 
   const elsewhere = join(sb.root, "elsewhere");
   mkdirSync(elsewhere);
@@ -249,7 +247,7 @@ spec("BS-TR-67", "in a state dir the user does not own, or whose lock folder is 
   expect(courierPosts(sb)).toEqual([]);
   expect(files()).toEqual(before);
   expect(readdirSync(elsewhere)).toEqual([]);
-  expect(sb.trace("outbox-untrusted").map((l) => l.problem)).toEqual([...ownerLine, "locks:link"]);
+  expect(sb.trace("outbox-untrusted").map((l) => l.problem)).toEqual(["locks:link"]);
 
   // The owner's own helper, with a real folder again, drains them.
   rmSync(sb.path("outbox-locks"));
