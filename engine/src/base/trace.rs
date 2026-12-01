@@ -85,8 +85,10 @@ impl TraceFile {
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(&self.path)
             .ok()?;
+        // A regular file of ours only (D96): one another user put here while the folder was open to them
+        // is never appended to.
         let meta = file.metadata().ok()?;
-        if !meta.is_file() {
+        if !super::fsx::is_own_regular(&meta) {
             return None;
         }
         if meta.len() > TRACE_MAX_BYTES {

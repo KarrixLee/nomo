@@ -319,7 +319,11 @@ fn write_pending(
         .map(Zeroizing::new)
         .map_err(|_| "could not encode the pending config")?;
     fsx::atomic_write(&env.paths.config(), text.as_bytes(), Some(MODE_OWNER_ONLY))
-        .map_err(|_| "could not write config.json")
+        .map_err(|_| "could not write config.json")?;
+    // A fresh key of ours replaces whatever the folder held while it was open to others (D96): the
+    // warning `status-cmd` gave for that is answered.
+    fsx::remove_if_present(&env.paths.folder_was_open());
+    Ok(())
 }
 
 /// Write the 0600 pairing page, open it, and print the three (or two) lines.

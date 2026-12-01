@@ -32,6 +32,18 @@ pub const MAX_LINE_BYTES: usize = 64 * 1024 * 1024;
 /// corrupt one does. Real rollouts are a few MB; this bounds a hostile or corrupt one (a few KB of zstd can
 /// decode to gigabytes), as the fork-parent read already was (`codex::FORK_PARENT_MAX_BYTES`, the same cap).
 pub const MAX_ZST_DECODED_BYTES: u64 = 256 * 1024 * 1024;
+/// D95: the largest zstd window a frame may ask the decoder to reserve. ruzstd's default is 128 MiB, which
+/// one hostile frame header could claim. Measured over the 273 real Codex rollouts on the owner's Mac
+/// (2026-12-02): the largest window is 2 MiB (zstd's default level, window log 21). 8 MiB is 4x that and
+/// still covers zstd levels up to 19 (window log 23). A frame asking for more feeds nothing.
+pub const MAX_ZST_WINDOW_BYTES: u64 = 8 * 1024 * 1024;
+
+/// The zstd frame decoder every scan and fork-parent read uses, with the window cap set.
+pub fn zstd_decoder() -> ruzstd::decoding::FrameDecoder {
+    let mut decoder = ruzstd::decoding::FrameDecoder::new();
+    decoder.set_max_window_size(MAX_ZST_WINDOW_BYTES);
+    decoder
+}
 /// D53: a recursive listing that reaches this many directories or entries is treated like any other
 /// listing failure (no files), instead of walking on (it never follows a link, D95, so no loop reaches it).
 const MAX_LIST_DIRS: usize = 200_000;
@@ -297,7 +309,7 @@ impl Default for Buffers {
         Buffers {
             chunk: Vec::new(),
             line: Vec::new(),
-            zstd: ruzstd::decoding::FrameDecoder::new(),
+            zstd: zstd_decoder(),
         }
     }
 }
@@ -402,7 +414,18 @@ fn scan_file_capped(
             )
         });
         (*chunk, *line) = (lines.chunk, lines.line);
-        fed?;
+        if let Err(e) = fed {
+            if e.kind() != io::ErrorKind::FileTooLarge {
+                return Err(e);
+            }
+            // D95: past the decode cap. Nothing was fed, and the file is recorded as read at its size, so
+            // the next cycles skip it (the unchanged-size check above) instead of decoding up to the cap
+            // again every hour. A rewritten archive (new size or inode) is tried afresh.
+            let entry = entry_for(cursor, path, fresh.as_mut());
+            entry.offset = size;
+            commit(cursor, path, fresh);
+            return Err(e);
+        }
         let entry = entry_for(cursor, path, fresh.as_mut());
         entry.offset = size;
         commit(cursor, path, fresh);
@@ -575,7 +598,10 @@ impl<R: Read> Read for Capped<R> {
         let n = self.inner.read(buf)?;
         let n64 = u64::try_from(n).unwrap_or(u64::MAX);
         if n64 > self.left {
-            return Err(io::Error::other("decoded past the cap"));
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "decoded past the cap",
+            ));
         }
         self.left -= n64;
         Ok(n)
@@ -654,9 +680,12 @@ impl<R: Read> Read for ZstdReader<'_, R> {
 /// `listFiles(dir, match)`: every name under `dir`, filtered on the relative name and joined back to `dir`.
 /// Breadth first, each directory in the order the OS lists it.
 ///
-/// A BOUNDED WALK THAT NEVER FOLLOWS A LINK (plan D95, NOM-236). `dir` itself may be reached through links
-/// (a root the user aliased), but a link found INSIDE it is a plain entry: it is listed by name, never
-/// walked into. TypeScript's `readdir(dir, {recursive: true})` followed such links, so a planted link
+/// A BOUNDED WALK THAT NEVER WALKS INTO A LINKED FOLDER (plan D95, NOM-236). `dir` itself may be reached
+/// through links (a root the user aliased, a linked Claude `projects` folder: the deliberate follow case),
+/// but a link found INSIDE it is a plain entry: listed by name, never walked into. A link to a FILE with a
+/// matching name is still listed, and `scan_file` reads it through the link (regular files only, never a
+/// FIFO or device), as TypeScript did: skipping it would drop a user's linked transcript from the counts,
+/// and it buys no walk. TypeScript's `readdir(dir, {recursive: true})` followed such links, so a planted link
 /// could walk the scan out of the agent's folder or round a loop (under Bun a loop's `ELOOP` emptied the
 /// whole root). Any failure anywhere in the tree (an unreadable folder) is a failure of the whole listing:
 /// no files, exactly as TypeScript's `catch { return [] }` read it, and so is passing [`MAX_LIST_DIRS`]
@@ -828,17 +857,53 @@ mod tests {
         assert_eq!(cursor[&path].offset, 2.0);
     }
 
-    #[test]
-    fn a_zst_rollout_is_decoded_only_up_to_the_cap() {
-        // D95. A zstd frame holding `text` as one raw block: single segment, a 2-byte content size (stored as
-        // size - 256), no checksum.
-        let text = format!("{}\nlast\n", "x".repeat(300));
+    /// A zstd frame holding `text` (256..65791 bytes) as one raw block: single segment, a 2-byte content
+    /// size (stored as size - 256), no checksum.
+    fn raw_zst(text: &str) -> (String, Vec<u8>) {
         let len = text.len();
         let mut zst = vec![0x28, 0xb5, 0x2f, 0xfd, 0x60];
         zst.extend_from_slice(&u16::try_from(len - 256).unwrap().to_le_bytes());
         let block = 1 | (u32::try_from(len).unwrap() << 3);
         zst.extend_from_slice(&block.to_le_bytes()[..3]);
         zst.extend_from_slice(text.as_bytes());
+        (text.to_owned(), zst)
+    }
+
+    #[test]
+    fn a_frame_asking_for_a_window_past_the_cap_feeds_nothing() {
+        // D95 (F5b): a frame whose header asks for a window (16 MiB, no single segment) over the 8 MiB cap is
+        // refused before anything is reserved; the same frame at 8 MiB decodes.
+        let frame = |window_descriptor: u8| {
+            let mut zst = vec![0x28, 0xb5, 0x2f, 0xfd, 0x00, window_descriptor];
+            let block = 1 | (3u32 << 3); // last block, raw, 3 bytes
+            zst.extend_from_slice(&block.to_le_bytes()[..3]);
+            zst.extend_from_slice(b"ok\n");
+            zst
+        };
+        let dir = TestDir::new("scanwindow");
+        let mut bufs = Buffers::default();
+        for (descriptor, want) in [(14u8 << 3, None), (13u8 << 3, Some("ok"))] {
+            let path = dir
+                .path()
+                .join(format!("w{descriptor}.jsonl.zst"))
+                .to_string_lossy()
+                .into_owned();
+            std::fs::write(&path, frame(descriptor)).unwrap();
+            let mut seen = Vec::new();
+            let read = scan_file(&path, &mut Cursor::new(), &mut bufs, &mut |l, _| {
+                seen.push(l.to_owned());
+            });
+            assert_eq!(read.is_ok(), want.is_some(), "{descriptor}");
+            assert_eq!(seen.first().map(String::as_str), want, "{descriptor}");
+        }
+    }
+
+    #[test]
+    fn a_zst_rollout_is_decoded_only_up_to_the_cap() {
+        // D95. A zstd frame holding `text` as one raw block: single segment, a 2-byte content size (stored as
+        // size - 256), no checksum.
+        let (text, zst) = raw_zst(&format!("{}\nlast\n", "x".repeat(300)));
+        let len = text.len();
         let dir = TestDir::new("scanzst");
         let path = dir
             .path()
@@ -850,7 +915,8 @@ mod tests {
         let mut bufs = Buffers::default();
         let mut cursor = Cursor::new();
         let mut seen = Vec::new();
-        // One byte over the cap: an error, nothing fed, the cursor untouched (the next cycle tries again).
+        // One byte over the cap: an error and nothing fed, but the file is remembered at its size, so the
+        // next cycle skips it without decoding (F5); a rewrite of it (another size) is tried afresh.
         let over = scan_file_capped(
             &path,
             &mut cursor,
@@ -859,13 +925,29 @@ mod tests {
             cap - 1,
         );
         assert!(over.is_err());
-        assert_eq!((seen.len(), cursor.len()), (0, 0));
-        let fed = scan_file_capped(
+        assert!(seen.is_empty(), "{seen:?}");
+        assert_eq!(
+            cursor[&path].offset,
+            js_num(u64::try_from(zst.len()).unwrap())
+        );
+        let skipped = scan_file_capped(
             &path,
             &mut cursor,
             &mut bufs,
             &mut |l, _| seen.push(l.to_owned()),
             cap,
+        );
+        assert_eq!(skipped.unwrap(), 0, "unchanged: not decoded again");
+        assert!(seen.is_empty(), "{seen:?}");
+        // Rewritten (another size): read afresh, under a cap it fits.
+        let (text, zst) = raw_zst(&format!("{}\nlast\n", "y".repeat(400)));
+        std::fs::write(&path, &zst).unwrap();
+        let fed = scan_file_capped(
+            &path,
+            &mut cursor,
+            &mut bufs,
+            &mut |l, _| seen.push(l.to_owned()),
+            u64::try_from(text.len()).unwrap(),
         );
         assert_eq!(fed.unwrap(), u64::try_from(zst.len()).unwrap());
         assert_eq!(seen.last().map(String::as_str), Some("last"));

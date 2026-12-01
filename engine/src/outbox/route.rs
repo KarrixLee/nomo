@@ -238,7 +238,7 @@ pub fn note_fallback(paths: &StatePaths, reason: FallbackReason) {
     };
     if file
         .metadata()
-        .is_ok_and(|m| m.is_file() && m.len() < FALLBACK_LOG_MAX_BYTES)
+        .is_ok_and(|m| fsx::is_own_regular(&m) && m.len() < FALLBACK_LOG_MAX_BYTES)
     {
         let _ = file.write_all(format!("{}\n", reason.as_str()).as_bytes());
     }

@@ -76,12 +76,9 @@ pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
     // THE STATE-FOLDER GUARD (plan D93, D94), before anything reads or writes there (the shim upkeep and
     // the panic hook's trace line included): one check for every entry instead of one per caller.
     if let Some(name) = entry.filter(|e| ENTRIES.contains(e)) {
-        let paths = StatePaths::from_env(&process_env);
-        if let Err(problem) = paths.guard(Seams::from_env(&process_env).state_uid()) {
+        if let Err((paths, problem)) = enter_state_folder(name) {
             return refuse(name, &paths, problem, args);
         }
-        install_panic_hook(name);
-        crate::hook::shim_upkeep::keep_shim_current(&process_env);
     } else {
         install_panic_hook(entry.unwrap_or(""));
     }
@@ -187,6 +184,26 @@ pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
         // missing entry: exit 0 in silence.
         _ => 0,
     }
+}
+
+/// Run the state-folder guard for `name` (plan D93, D94, D96), then what every entry start does once the
+/// folder is ours: the panic hook, the record of a folder that was open to others, the shim upkeep (forced
+/// after such a tighten).
+///
+/// # Errors
+///
+/// The state paths and the guard's problem, for [`refuse`].
+fn enter_state_folder(name: &str) -> Result<(), (StatePaths, StateProblem)> {
+    let paths = StatePaths::from_env(&process_env);
+    let seams = Seams::from_env(&process_env);
+    let opened = match paths.guard(seams.state_uid()) {
+        Ok(opened) => opened,
+        Err(problem) => return Err((paths, problem)),
+    };
+    install_panic_hook(name);
+    paths.record_opened(seams.clock.now(), &opened);
+    crate::hook::shim_upkeep::keep_shim_current(&process_env, !opened.is_empty());
+    Ok(())
 }
 
 /// An entry whose state folder failed the guard (plan D93) reads, writes and sends nothing there, and the

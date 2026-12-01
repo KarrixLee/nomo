@@ -33,7 +33,10 @@ pub const DEV_BUILD: bool = matches!(env!("NOMO_DEV_BUILD").as_bytes(), b"1");
 /// `notify` and every shim fallback would start running a dev build. No path rule can tell a dev checkout
 /// from `~/.nomo` (a full clone, `engine/` included), so the build marks itself instead. `NOMO_DEV_UPKEEP=1`
 /// turns it back on, for the behaviour suite's sandboxes.
-pub fn keep_shim_current(env: &impl EnvLookup) {
+///
+/// `force` reinstalls whatever the stamp says: the state folder was just tightened after being open to
+/// other users (plan D96), so a shim and stamp found there may be another user's plant.
+pub fn keep_shim_current(env: &impl EnvLookup, force: bool) {
     if DEV_BUILD && env("NOMO_DEV_UPKEEP").as_deref() != Some("1") {
         return;
     }
@@ -53,9 +56,10 @@ pub fn keep_shim_current(env: &impl EnvLookup) {
     // install below then replaces the link itself, never writing through it.
     let stamp = fsx::read_state_prefix(&stamp_path, STAMP_LIMIT).unwrap_or_default();
     let (rev, recorded) = parse_stamp(&stamp);
-    let wanted = wants_install(is_executable(&shim), rev, recorded, root, |r| {
-        is_executable(&Path::new(r).join("scripts/run.sh"))
-    });
+    let wanted = force
+        || wants_install(is_own_executable(&shim), rev, recorded, root, |r| {
+            is_executable(&Path::new(r).join("scripts/run.sh"))
+        });
     let source = Path::new(root).join("scripts/hook-shim.sh");
     if !wanted || !source.is_file() {
         return;
@@ -156,7 +160,20 @@ fn basename(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// `[ -x path ]` for a file: it exists (through links, as the shell's test) with an execute bit.
+/// The installed shim counts only when it is a REGULAR file of ours with an execute bit (D96): never through
+/// a link (`lstat`), never another user's (one put there while the folder was open to them). Anything else
+/// reads as no shim, and the install replaces it.
+fn is_own_executable(path: &Path) -> bool {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    std::fs::symlink_metadata(path).is_ok_and(|m| {
+        m.is_file()
+            && m.uid() == rustix::process::geteuid().as_raw()
+            && m.permissions().mode() & 0o111 != 0
+    })
+}
+
+/// `[ -x path ]` for a file: it exists (through links, as the shell's test) with an execute bit. For a
+/// plugin root's `run.sh` (a plugin cache may be linked), never for the state folder's shim.
 fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
@@ -283,5 +300,11 @@ mod tests {
             format!("{SHIM_REV} {root_text}\n")
         );
         assert!(is_executable(&state.join("hook-shim.sh")));
+        assert!(is_own_executable(&state.join("hook-shim.sh")));
+        // D96: a link to an executable is not our shim, though `[ -x ]` (is_executable) says yes.
+        let link = state.join("linked-shim.sh");
+        std::os::unix::fs::symlink(state.join("hook-shim.sh"), &link).unwrap();
+        assert!(is_executable(&link));
+        assert!(!is_own_executable(&link));
     }
 }

@@ -353,10 +353,18 @@ pub fn read_fork_keys(
 
 /// The buffers fork-parent reads reuse: their own, because a parent is read while the fork's own file is
 /// mid-read with the scan's.
-#[derive(Default)]
 pub struct ForkBuffers {
     lines: LineBuffers,
     zstd: ruzstd::decoding::FrameDecoder,
+}
+
+impl Default for ForkBuffers {
+    fn default() -> Self {
+        ForkBuffers {
+            lines: LineBuffers::default(),
+            zstd: super::scan::zstd_decoder(),
+        }
+    }
 }
 
 impl std::fmt::Debug for ForkBuffers {

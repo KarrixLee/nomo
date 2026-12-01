@@ -24,7 +24,11 @@
 # Two variants because the callers differ in what they can afford. nomo_atomic_write takes a string and
 # is fork-free (`printf` is a builtin) — it runs on the runtime-cache path. nomo_atomic_copy shells out
 # to cp and is only ever reached on the rare shim-install path.
+#
+# NEVER INTO A LINKED FOLDER (NOM-236 F2): a state folder that is a symbolic link is not ours to write into
+# or chmod (the engine refuses it too, plan D93), so both helpers do nothing when the target's folder is one.
 nomo_atomic_write() {
+  [ -L "${1%/*}" ] && return 0
   _tmp="$1.$$"
   (
     mkdir -p "${1%/*}" 2>/dev/null &&
@@ -36,6 +40,7 @@ nomo_atomic_write() {
 }
 
 nomo_atomic_copy() {
+  [ -L "${1%/*}" ] && return 0
   _tmp="$1.$$"
   (
     mkdir -p "${1%/*}" 2>/dev/null &&
@@ -114,7 +119,9 @@ case "$nomo_root" in
   *) nomo_root= ;;     # relative invocation
 esac
 
-if [ -n "$HOME" ] && [ -n "$nomo_root" ]; then
+# A state folder that is a symbolic link is skipped whole (NOM-236 F2): the chmod below would change the
+# link's TARGET and the install would write the shim into it.
+if [ -n "$HOME" ] && [ -n "$nomo_root" ] && [ ! -L "${NOMO_CC_DIR:-$HOME/.config/cc-status}" ]; then
   nomo_shim="${NOMO_CC_DIR:-$HOME/.config/cc-status}/hook-shim.sh"
   nomo_stamp="${NOMO_CC_DIR:-$HOME/.config/cc-status}/hook-shim.stamp"
   nomo_rev=
@@ -274,7 +281,7 @@ NEGATIVE_CACHE_TTL=3600
 # for why a plain redirect was not good enough).
 write_cache() { nomo_atomic_write "$cache" 600 "$1"; }
 
-if [ -r "$cache" ]; then
+if [ -r "$cache" ] && [ ! -L "${cache%/*}" ]; then
   rt=$(cat "$cache" 2>/dev/null)
   case "$rt" in
     # NEGATIVE CACHE. A machine with genuinely no runtime anywhere used to re-run the full login-shell

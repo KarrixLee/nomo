@@ -35,6 +35,9 @@ pub fn refused_folder_line(folder: &Path, problem: DirProblem, again: &str) -> S
         DirProblem::Owner => format!(
             "{folder} belongs to another user. For your security, Nomo only uses a folder you own (is Nomo running under sudo, or as another user?). Run it as yourself, then {again}."
         ),
+        DirProblem::Relative => format!(
+            "{folder} is not an absolute path. For your security, Nomo only uses a state folder named from the root (NOMO_CC_DIR must start with /). Fix it, then {again}."
+        ),
         DirProblem::Unreadable => {
             format!("{folder} cannot be opened. Check that it is yours and readable, then {again}.")
         }
@@ -46,6 +49,9 @@ pub fn refused_file_line(name: &str, problem: FileProblem, again: &str) -> Strin
     match problem {
         FileProblem::Link => format!(
             "{name} is a link. For your security, Nomo only reads a real file here. Replace the link with the file itself (cp -L), then {again}."
+        ),
+        FileProblem::Owner => format!(
+            "{name} belongs to another user: it was put there while the folder was open to other users. For your security, Nomo only reads a file you own. Remove it, then pair this computer again."
         ),
         FileProblem::NotRegular => format!(
             "{name} is not a regular file. For your security, Nomo only reads a real file here. Remove it, then {again}."

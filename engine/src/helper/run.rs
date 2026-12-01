@@ -107,9 +107,18 @@ impl HelperEnv {
     /// Checked at the top of every iteration, with the pidfile, so such a swap ends the helper within one
     /// sweep. The guard also re-tightens a folder loosened meanwhile (D94).
     pub fn state_folder_kept(&self) -> bool {
-        self.state_folder.is_some()
-            && fsx::dir_id(self.paths.root()) == self.state_folder
-            && self.paths.guard(self.seams.state_uid()).is_ok()
+        if self.state_folder.is_none() || fsx::dir_id(self.paths.root()) != self.state_folder {
+            return false;
+        }
+        let Ok(opened) = self.paths.guard(self.seams.state_uid()) else {
+            return false;
+        };
+        // Loosened and re-tightened while this helper ran (D96): said once, as a hook would.
+        if !opened.is_empty() {
+            self.paths.record_opened(self.now(), &opened);
+            crate::hook::shim_upkeep::keep_shim_current(&process_env, true);
+        }
+        true
     }
 
     /// "Now", through the `NOMO_TEST_NOW_MS` seam.

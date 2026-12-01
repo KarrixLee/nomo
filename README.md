@@ -285,6 +285,7 @@ computer names from the app's own App Group container. It never leaves the devic
 | `~/.config/cc-status/no-outbox` | kill switch: while it exists, hooks upload directly instead of using the outbox (`touch` to turn on, delete to turn off) | you |
 | `~/.config/cc-status/free-mode` | time the relay last said this pairing is not Pro (counts for 15 minutes for sending; keeps the LAN listener off until the relay says Pro) | hooks, watchdog |
 | `~/.config/cc-status/short-command` | `1` or `0`: whether the short `nomo` command is installed, so status and reset name `nomo …` or `bunx nomo-ai …` | `bunx nomo-ai` |
+| `~/.config/cc-status/folder-was-open` (`0600`) | which state folders were writable by other users until Nomo made them private, and their old mode, so `status` can recommend pairing again; deleted by the next pair | hooks, watchdog |
 | `~/.config/cc-status/command-nonces.json` (`0600`) | the phone commands already run (a hash of each command's one-time nonce and when it expires, at most 512, gone after 150 seconds), so a replayed command is refused even after the watchdog restarts; a missing or damaged file starts empty | watchdog |
 | `~/.config/cc-status/*-trace.log` (`0600`) | local diagnostics; never uploaded; never a full process command line (the watchdog redacts any an older version wrote); emptied whenever it passes 256 KB | hooks, watchdog |
 | `~/.codex/config.toml` | Codex `notify` backstop (your existing `notify` is chained, mode kept, one-time `config.toml.bak-nomo`); refuses an unparseable `notify` line | Codex pair; `nomo pair` (and the installer's pair question) when Codex has Nomo |
@@ -308,7 +309,11 @@ watchdog does not start, and `status`, `pair`, `unpair` and `reset` say which fo
 folder no file is ever opened through a link, for reading or writing. That includes `config.json`: one a
 dotfile manager links in is not read, so the computer reads as unpaired. `status` and `pair` say so in
 plain words and how to fix it (replace the link with the file itself, `cp -L`); `pair` then changes
-nothing rather than replace your link.
+nothing rather than replace your link. A file in the folder that belongs to another user is never read or
+written either. If the folder was writable by other users before Nomo tightened it, Nomo also reinstalls
+its hook launcher (`hook-shim.sh`), and `status` says so and recommends pairing again, since a file put
+there while it was open could still be someone else's; pairing again clears the warning. `run.sh` likewise
+never writes into, or changes the mode of, a state folder that is a link.
 
 Claude Code and Codex install through their own marketplaces; Nomo writes nothing into `~/.claude` or
 `~/.codex` except the Codex `notify` line above. `NOMO_CC_DIR` (testing only) moves the state folder;

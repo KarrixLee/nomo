@@ -129,7 +129,19 @@ pub enum Links {
 /// Open a file for reading only if it is a REGULAR file. `O_NONBLOCK` keeps a FIFO planted at the path
 /// from blocking the open (a hook must never hang), and the `fstat` check refuses it, a directory or a
 /// device before a byte is read; `O_NOFOLLOW` refuses a link when asked.
+///
+/// A STATE file ([`Links::Refuse`]) must also be OURS (plan D96): owned by this process's effective uid,
+/// one compare on the `fstat` already made. A folder that was open to other users (umask 002, D94) may
+/// hold a regular file another user put there (a `config.json` with their url and key, so events would be
+/// sealed to their phone); tightening the folder afterwards does not make that file ours, so it is not
+/// read. An agent's or repository's file ([`Links::Follow`]) is read whoever owns it.
 fn open_regular(path: &Path, links: Links) -> io::Result<File> {
+    let owner = (links == Links::Refuse).then(|| rustix::process::geteuid().as_raw());
+    open_regular_owned(path, links, owner)
+}
+
+fn open_regular_owned(path: &Path, links: Links, owner: Option<u32>) -> io::Result<File> {
+    use std::os::unix::fs::MetadataExt as _;
     let mut flags = libc::O_NONBLOCK;
     if links == Links::Refuse {
         flags |= libc::O_NOFOLLOW;
@@ -138,13 +150,27 @@ fn open_regular(path: &Path, links: Links) -> io::Result<File> {
         .read(true)
         .custom_flags(flags)
         .open(path)?;
-    if !file.metadata()?.is_file() {
+    let meta = file.metadata()?;
+    if !meta.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "not a regular file",
         ));
     }
+    if owner.is_some_and(|uid| meta.uid() != uid) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "another user's file",
+        ));
+    }
     Ok(file)
+}
+
+/// Is this open file one the engine may append to in the state folder (D16, D96): a regular file owned by
+/// this process's effective uid. The trace and fallback-log appends check it on the descriptor they opened.
+pub fn is_own_regular(meta: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    meta.is_file() && meta.uid() == rustix::process::geteuid().as_raw()
 }
 
 /// Up to `max_bytes` from the START of a file, UTF-8 decoded with replacement characters (a transcript's
@@ -334,6 +360,9 @@ pub enum DirProblem {
     Owner,
     /// It cannot be opened, or its mode could not be tightened.
     Unreadable,
+    /// A relative state root (`NOMO_CC_DIR=rel`): it would name a folder inside whatever project the agent
+    /// runs in (security read F6).
+    Relative,
 }
 
 impl DirProblem {
@@ -343,6 +372,7 @@ impl DirProblem {
             DirProblem::NotDir => "not-dir",
             DirProblem::Owner => "owner",
             DirProblem::Unreadable => "unreadable",
+            DirProblem::Relative => "relative",
         }
     }
 }
@@ -355,18 +385,23 @@ pub enum FileProblem {
     Link,
     /// A FIFO, a socket, a device or a folder where a file belongs.
     NotRegular,
+    /// A regular file another user owns (put there while the folder was open to them, D96).
+    Owner,
 }
 
 /// Why the state file at `path` would not be read, `None` when it is a regular file or absent. One
 /// `lstat`, for the commands that explain; the reads themselves refuse on their own (`O_NOFOLLOW`).
 pub fn state_file_problem(path: &Path) -> Option<FileProblem> {
+    use std::os::unix::fs::MetadataExt as _;
     let meta = fs::symlink_metadata(path).ok()?;
     if meta.file_type().is_symlink() {
         Some(FileProblem::Link)
-    } else if meta.is_file() {
-        None
-    } else {
+    } else if !meta.is_file() {
         Some(FileProblem::NotRegular)
+    } else if meta.uid() != rustix::process::geteuid().as_raw() {
+        Some(FileProblem::Owner)
+    } else {
+        None
     }
 }
 
@@ -386,29 +421,25 @@ pub enum DirCheck {
 /// on the spot, so a user with umask 002 keeps working while the `staff` group loses the right to enter it
 /// and swap its entries.
 ///
-/// One open (`O_DIRECTORY | O_NOFOLLOW`), then `fstat` and `fchmod` on that descriptor: the folder checked
-/// is the folder tightened, even if its name is swapped in between, and a link at the name is never
-/// followed, not even by the `chmod`.
+/// The common case costs one `lstat` (measured on APFS: about 1 µs a folder, against about 11-12 µs for an
+/// open, `fstat` and close; a hook runs this for three folders on every start). Only a folder that needs
+/// tightening is opened (`O_DIRECTORY | O_NOFOLLOW`): `fstat` on that descriptor must show the very folder
+/// `lstat` saw (device and inode), and `fchmod` tightens that descriptor, so a link at the name is never
+/// followed, not even by the `chmod`, and a folder swapped in between is refused, not tightened.
 ///
 /// # Errors
 ///
 /// The [`DirProblem`] that makes the folder unusable.
 pub fn secure_own_dir(path: &Path, uid: u32) -> Result<DirCheck, DirProblem> {
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-    let Ok(dir) = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-    else {
-        // The errno for a link differs by system (ELOOP, or ENOTDIR with O_DIRECTORY): lstat says which.
-        return match fs::symlink_metadata(path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(DirCheck::Absent),
-            Ok(m) if m.file_type().is_symlink() => Err(DirProblem::Link),
-            Ok(m) if !m.is_dir() => Err(DirProblem::NotDir),
-            _ => Err(DirProblem::Unreadable),
-        };
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(DirCheck::Absent),
+        Err(_) => return Err(DirProblem::Unreadable),
     };
-    let meta = dir.metadata().map_err(|_| DirProblem::Unreadable)?;
+    if meta.file_type().is_symlink() {
+        return Err(DirProblem::Link);
+    }
     if !meta.is_dir() {
         return Err(DirProblem::NotDir);
     }
@@ -422,6 +453,15 @@ pub fn secure_own_dir(path: &Path, uid: u32) -> Result<DirCheck, DirProblem> {
     )]
     if mode & 0o077 == 0 {
         return Ok(DirCheck::Private);
+    }
+    let dir = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|_| DirProblem::Unreadable)?;
+    let opened = dir.metadata().map_err(|_| DirProblem::Unreadable)?;
+    if (opened.dev(), opened.ino()) != (meta.dev(), meta.ino()) || opened.uid() != uid {
+        return Err(DirProblem::Unreadable); // swapped between the lstat and the open
     }
     dir.set_permissions(fs::Permissions::from_mode(0o700))
         .map_err(|_| DirProblem::Unreadable)?;
@@ -640,6 +680,26 @@ mod tests {
             state_file_problem(dir.path()),
             Some(FileProblem::NotRegular)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_state_file_another_user_owns_is_not_read() -> io::Result<()> {
+        use std::os::unix::fs::MetadataExt as _;
+        // D96 (security read F1): no test can chown without root, so the owner the read expects is moved.
+        let dir = TestDir::new("fsx-owner");
+        let path = dir.path().join("config.json");
+        fs::write(&path, b"{}")?;
+        let me = fs::metadata(&path)?.uid();
+        assert!(open_regular_owned(&path, Links::Refuse, Some(me)).is_ok());
+        let refused = open_regular_owned(&path, Links::Refuse, Some(me + 1)).map(drop);
+        assert_eq!(
+            refused.map_err(|e| e.kind()),
+            Err(io::ErrorKind::PermissionDenied)
+        );
+        // The real entry points ask for this process's euid: our own file passes.
+        assert!(read_limited(&path, 100).is_ok());
+        assert!(is_own_regular(&fs::metadata(&path)?));
         Ok(())
     }
 

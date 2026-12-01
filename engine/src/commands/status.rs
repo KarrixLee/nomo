@@ -1014,6 +1014,24 @@ fn status_lines<E: EnvLookup>(
         }
     }
 
+    // D96: the folder was open to other users until a start tightened it. Said plainly, in the D16 words.
+    if let Ok(open) = fsx::read_limited(&paths.folder_was_open(), 1024)
+        && !open.trim().is_empty()
+    {
+        let modes: Vec<&str> = open.lines().filter(|l| !l.is_empty()).collect();
+        out.push(row(
+            "Folder",
+            &format!(
+                "was open to other users ({}); Nomo has made it private (0700).",
+                modes.join(", ")
+            ),
+        ));
+        out.push(cont(
+            "For your security, pair this computer again: a file another user put there while it was open could still be theirs.",
+        ));
+        out.push(cont(&format!("→ run {pair_hint}")));
+    }
+
     if let Some(floor) = hook_runtime().and_then(|(name, v)| runtime_floor_warning(name, &v)) {
         out.push(row("Runtime", &floor.what));
         if let Some(fix) = &floor.fix {

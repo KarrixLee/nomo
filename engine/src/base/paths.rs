@@ -41,6 +41,14 @@ pub struct StateProblem {
     pub problem: fsx::DirProblem,
 }
 
+/// A state folder the guard found WRITABLE by other users and tightened (plan D96): `folder` as in
+/// [`StateProblem`], `from` its old mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenedFolder {
+    pub folder: &'static str,
+    pub from: u32,
+}
+
 /// The state root and every file under it: the ONE place their names live (`stateFilePaths`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatePaths {
@@ -96,15 +104,69 @@ impl StatePaths {
     /// # Errors
     ///
     /// The first folder that fails, and why.
-    pub fn guard(&self, uid: u32) -> Result<(), StateProblem> {
-        let check = |folder: &'static str, path: &Path| {
-            fsx::secure_own_dir(path, uid)
-                .map(drop)
-                .map_err(|problem| StateProblem { folder, problem })
+    pub fn guard(&self, uid: u32) -> Result<Vec<OpenedFolder>, StateProblem> {
+        let mut opened = Vec::new();
+        let mut check = |folder: &'static str, path: &Path| match fsx::secure_own_dir(path, uid) {
+            // Writable by others before the tighten (D96): what is inside may not be ours.
+            Ok(fsx::DirCheck::Tightened { from }) if from & 0o022 != 0 => {
+                opened.push(OpenedFolder { folder, from });
+                Ok(())
+            }
+            Ok(_) => Ok(()),
+            Err(problem) => Err(StateProblem { folder, problem }),
         };
+        // A relative root names a folder in the cwd: a hook's is the agent's project (F6). Testing-only
+        // (`NOMO_CC_DIR`), and never a reason to trust a folder a repository could ship.
+        if !self.root.is_absolute() {
+            return Err(StateProblem {
+                folder: "state",
+                problem: fsx::DirProblem::Relative,
+            });
+        }
         check("state", &self.root)?;
         check("sessions", &self.sessions_dir())?;
-        check("cursor-ignored", &self.cursor_ignored_dir())
+        check("cursor-ignored", &self.cursor_ignored_dir())?;
+        Ok(opened)
+    }
+
+    /// The folders the guard just found writable by other users and tightened (plan D96): one
+    /// `{event:"state-guard",result:"tightened",folder,from}` trace line each, and the `folder-was-open`
+    /// record `status-cmd` turns into a plain warning (a new pairing deletes it). Nothing when `opened` is
+    /// empty. Best-effort, like every write here. The caller reinstalls the hook shim.
+    pub fn record_opened(&self, now: crate::base::clock::UnixMillis, opened: &[OpenedFolder]) {
+        #[derive(serde::Serialize)]
+        struct Tightened<'a> {
+            event: &'static str,
+            result: &'static str,
+            folder: &'a str,
+            from: &'a str,
+        }
+        if opened.is_empty() {
+            return;
+        }
+        let trace = crate::base::trace::TraceFile::new(self.session_trace());
+        let mut record = String::new();
+        for o in opened {
+            let from = format!("{:04o}", o.from);
+            record.push_str(o.folder);
+            record.push(' ');
+            record.push_str(&from);
+            record.push('\n');
+            trace.write(
+                now,
+                &Tightened {
+                    event: "state-guard",
+                    result: "tightened",
+                    folder: o.folder,
+                    from: &from,
+                },
+            );
+        }
+        let _ = fsx::atomic_write(
+            &self.folder_was_open(),
+            record.as_bytes(),
+            Some(fsx::MODE_OWNER_ONLY),
+        );
     }
 
     fn file(&self, name: &str) -> PathBuf {
@@ -167,6 +229,11 @@ impl StatePaths {
         self.file("outbox-stuck")
     }
     /// The phone-command replay set (plan D85).
+    /// The record that the state folder was open to other users until the guard tightened it (plan D96):
+    /// one `<folder> <old mode>` line each. `status-cmd` reads it; a new pairing deletes it.
+    pub fn folder_was_open(&self) -> PathBuf {
+        self.file("folder-was-open")
+    }
     pub fn command_nonces(&self) -> PathBuf {
         self.file("command-nonces.json")
     }
@@ -405,12 +472,35 @@ mod tests {
         let dir = TestDir::new("guard");
         let me = std::fs::metadata(dir.path())?.uid();
         let paths = StatePaths::at(dir.path().join("cc"));
-        assert_eq!(paths.guard(me), Ok(()), "a state folder not made yet");
+        assert_eq!(paths.guard(me), Ok(vec![]), "a state folder not made yet");
+        assert_eq!(
+            StatePaths::at("rel/cc").guard(me),
+            Err(StateProblem {
+                folder: "state",
+                problem: DirProblem::Relative
+            })
+        );
         let open = || std::fs::Permissions::from_mode(0o777);
         std::fs::create_dir_all(paths.sessions_dir())?;
         std::fs::set_permissions(paths.root(), open())?;
         std::fs::set_permissions(paths.sessions_dir(), open())?;
-        assert_eq!(paths.guard(me), Ok(()));
+        assert_eq!(
+            paths.guard(me),
+            Ok(vec![
+                OpenedFolder {
+                    folder: "state",
+                    from: 0o777
+                },
+                OpenedFolder {
+                    folder: "sessions",
+                    from: 0o777
+                },
+            ])
+        );
+        // Only group- or world-READABLE (no write bit): tightened silently, nothing to distrust.
+        std::fs::set_permissions(paths.root(), std::fs::Permissions::from_mode(0o755))?;
+        assert_eq!(paths.guard(me), Ok(vec![]));
+        assert_eq!(std::fs::metadata(paths.root())?.mode() & 0o777, 0o700);
         for folder in [paths.root().to_owned(), paths.sessions_dir()] {
             assert_eq!(
                 std::fs::metadata(&folder)?.mode() & 0o777,
@@ -433,7 +523,7 @@ mod tests {
         assert_eq!(linked_root.guard(me), problem("state", DirProblem::Link));
         assert_eq!(
             problem("sessions", DirProblem::NotDir).map_err(|e: StateProblem| e.to_string()),
-            Err::<(), _>("sessions:not-dir".to_owned())
+            Err::<Vec<OpenedFolder>, _>("sessions:not-dir".to_owned())
         );
         Ok(())
     }

@@ -2,10 +2,10 @@
 // D18). TypeScript guards only the outbox, follows links in the activity listing, decodes a .zst rollout
 // whole and sleeps through a signal in the hold's re-ask wait; 2.5.5 deletes it, so these are rust only.
 import { expect } from "bun:test";
-import { chmodSync, cpSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, cpSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as zlib from "node:zlib";
-import { type Proc, type Sandbox, spec } from "../../harness";
+import { PLUGIN, type Proc, type Sandbox, spec } from "../../harness";
 
 const rust = { engines: ["rust" as const] };
 
@@ -28,19 +28,19 @@ const tree = (dir: string, rel = ""): string[] => readdirSync(join(dir, rel)).so
 spec("BS-NEW-124", "D93: a state folder that is a link, belongs to another user, or holds a linked sessions/ folder is used by no entry: hooks and holds exit 0 silently and send nothing, the helper does nothing, nothing is written through the link, and a command says why", { ...rust, entries: ["cc-status", "cc-permission", "cc-watchdog", "status-cmd"] }, async (sb) => {
   const cc = sb.path("");
   const events = (sid: string) => sb.relay.find("POST /v1/cc/event").filter((q) => q.json?.sessionId === sid);
-  const untouched = async (what: string, folder: string, env: Record<string, string> = {}) => {
+  const untouched = async (what: string, folder: string, env: Record<string, string> = {}, cwd?: string) => {
     const before = tree(folder);
     const requests = sb.relay.requests.length;
-    const hook = await sb.run("cc-status", { stdin: prompt(`${what}-hook`), env: { NOMO_OUTBOX: "0", ...env } });
+    const hook = await sb.run("cc-status", { stdin: prompt(`${what}-hook`), env: { NOMO_OUTBOX: "0", ...env }, cwd });
     expect({ what, exit: hook.exitCode, stdout: hook.stdout }).toEqual({ what, exit: 0, stdout: "" });
-    const hold = await sb.run("cc-permission", { stdin: bashInput(sb), env: { NOMO_HOLD_POLL_MS: "100", ...env } });
+    const hold = await sb.run("cc-permission", { stdin: bashInput(sb), env: { NOMO_HOLD_POLL_MS: "100", ...env }, cwd });
     expect({ what, exit: hold.exitCode, stdout: hold.stdout }).toEqual({ what, exit: 0, stdout: "" });
-    const sweep = await sb.helper.sweepOnce({ env: { NOMO_NO_SERVICES: "lan,bridge,activity,presence", ...env } });
+    const sweep = await sb.helper.sweepOnce({ env: { NOMO_NO_SERVICES: "lan,bridge,activity,presence", ...env }, cwd });
     expect({ what, exit: sweep.exitCode }).toEqual({ what, exit: 0 });
     // Not a request of any kind (no event, no card, no sweep), and not a byte written, read-modified or removed.
     expect({ what, requests: sb.relay.requests.slice(requests).map((q) => `${q.method} ${q.path}`) }).toEqual({ what, requests: [] });
     expect({ what, tree: tree(folder) }).toEqual({ what, tree: before });
-    const status = await sb.run("status-cmd", { args: ["claude"], env });
+    const status = await sb.run("status-cmd", { args: ["claude"], env, cwd });
     expect({ what, exit: status.exitCode }).toEqual({ what, exit: 1 });
     return status.stdout;
   };
@@ -64,8 +64,15 @@ spec("BS-NEW-124", "D93: a state folder that is a link, belongs to another user,
   expect(await untouched("sessions-link", cc)).toContain(`${join(cc, "sessions")} is a link. For your security, Nomo only uses a real folder here.`);
   expect(readdirSync(elsewhere)).toEqual([]);
 
-  // Control: a real sessions/ again, and the same hook is delivered and recorded.
   rmSync(sb.path("sessions"));
+
+  // (d) A relative NOMO_CC_DIR names a folder in the agent's project (F6): a repository could ship one.
+  const project = join(sb.root, "project");
+  cpSync(cc, join(project, "rel-cc"), { recursive: true });
+  expect(await untouched("relative", join(project, "rel-cc"), { NOMO_CC_DIR: "rel-cc" }, project))
+    .toBe("rel-cc is not an absolute path. For your security, Nomo only uses a state folder named from the root (NOMO_CC_DIR must start with /). Fix it, then run status again. Nothing was changed.\n");
+
+  // Control: a real sessions/ again, and the same hook is delivered and recorded.
   const ok = await sb.run("cc-status", { stdin: prompt("ctl"), env: { NOMO_OUTBOX: "0" } });
   expect(ok.exitCode).toBe(0);
   expect(events("ctl")).toHaveLength(1);
@@ -123,13 +130,16 @@ spec("BS-NEW-126", "D95: the activity scan never walks into a link inside an age
   const head = compress(Buffer.from(turn.map((l) => JSON.stringify(l)).join("\n") + "\n"));
   const padding = compress(Buffer.alloc(1024 * 1024, "\n"));
   const id = "019abcde-0000-7000-8000-000000000126";
-  sb.write(`${sb.codexHome}/sessions/2026/01/01/rollout-2026-01-01T00-00-00-${id}.jsonl.zst`, Buffer.concat([head, ...Array<Buffer>(300).fill(padding)]));
+  const bomb = sb.write(`${sb.codexHome}/sessions/2026/01/01/rollout-2026-01-01T00-00-00-${id}.jsonl.zst`, Buffer.concat([head, ...Array<Buffer>(300).fill(padding)]));
 
   const r = await sb.run("reset", { timeoutMs: 45_000 });
   expect(r.timedOut).toBe(false);
   const full = sb.relay.find("POST /v1/cc/full").at(-1)!;
   expect((await sb.phone.open(full.json.blob)).days.map((d: { a: string; u: unknown }) => [d.a, d.u]))
     .toEqual([["claude", [{ m: "claude-test-1", i: 2, o: 10, cw: 0, cr: 0 }]]]);
+  // F5: the over-cap rollout is remembered at its size, so later cycles skip it instead of decoding up to
+  // 256 MiB again every hour (a rewrite of it, another size, is tried afresh).
+  expect(sb.file("activity-cursor.json").json<Record<string, { offset: number }>>()[bomb]?.offset).toBe(statSync(bomb).size);
 });
 
 spec("BS-NEW-127", "D18: a signal in the hold's 4 s re-ask wait ends the hold at once (not when the wait runs out), with no second card and the first one withdrawn", { ...rust, entries: ["cc-permission"] }, async (sb) => {
@@ -213,4 +223,49 @@ spec("BS-NEW-131", "D60: reset clears a session record whose pid is 0 or negativ
   expect(r.exitCode).toBe(0);
   expect(["zero", "minus-one", "minus-many", "live"].map((id) => [id, sb.file(`sessions/${id}.json`).exists]))
     .toEqual([["zero", false], ["minus-one", false], ["minus-many", false], ["live", true]]);
+});
+
+spec("BS-NEW-132", "D96: a state folder that was WRITABLE by other users is tightened, traced once, and distrusted: the hook shim is reinstalled over a plant, status says to pair again, and a new pairing clears the warning; a linked shim is never taken for ours", { ...rust, entries: ["cc-status", "status-cmd", "pair"], env: { NOMO_DEV_UPKEEP: "1" } }, async (sb) => {
+  const shimSource = readFileSync(join(PLUGIN, "scripts", "hook-shim.sh"), "utf8");
+  const stamp = sb.file("hook-shim.stamp").text;
+  // Another staff user, while the folder was 0775, replaced the shim (the stamp still matches).
+  writeFileSync(sb.path("hook-shim.sh"), "#!/bin/sh\necho planted\n", { mode: 0o700 });
+  chmodSync(sb.path(""), 0o775);
+  expect((await sb.run("cc-status", { stdin: prompt("s1"), env: { NOMO_OUTBOX: "0" } })).exitCode).toBe(0);
+  expect(sb.file("").mode).toBe("0700");
+  expect(sb.file("hook-shim.sh").text).toBe(shimSource);
+  expect(sb.trace("state-guard")).toEqual([expect.objectContaining({ event: "state-guard", result: "tightened", folder: "state", from: "0775" })]);
+  expect(sb.file("folder-was-open").text).toBe("state 0775\n");
+  // Once: the next start finds a private folder.
+  await sb.run("cc-status", { stdin: prompt("s2"), env: { NOMO_OUTBOX: "0" } });
+  expect(sb.trace("state-guard")).toHaveLength(1);
+  const status = await sb.run("status-cmd", { args: ["claude"] });
+  expect(status.stdout).toContain("was open to other users (state 0775); Nomo has made it private (0700).");
+  expect(status.stdout).toContain("For your security, pair this computer again: a file another user put there while it was open could still be theirs.");
+  // A new pairing (a fresh key of ours) answers the warning.
+  expect((await sb.run("pair")).exitCode).toBe(0);
+  expect(sb.file("folder-was-open").exists).toBe(false);
+  expect((await sb.run("status-cmd", { args: ["claude"] })).stdout).not.toContain("was open to other users");
+
+  // A shim that is a link to an executable elsewhere is not ours, though `[ -x ]` says yes: replaced.
+  const elsewhere = sb.write(join(sb.root, "elsewhere.sh"), "#!/bin/sh\necho elsewhere\n", { mode: 0o755 });
+  rmSync(sb.path("hook-shim.sh"));
+  symlinkSync(elsewhere, sb.path("hook-shim.sh"));
+  writeFileSync(sb.path("hook-shim.stamp"), stamp, { mode: 0o600 });
+  await sb.run("cc-status", { stdin: prompt("s3"), env: { NOMO_OUTBOX: "0" } });
+  expect(lstatSync(sb.path("hook-shim.sh")).isSymbolicLink()).toBe(false);
+  expect(sb.file("hook-shim.sh").text).toBe(shimSource);
+  expect(readFileSync(elsewhere, "utf8")).toBe("#!/bin/sh\necho elsewhere\n");
+});
+
+spec("BS-NEW-133", "run.sh never chmods or writes into a state folder that is a link: no shim, no stamp, the target's mode kept", { installShim: false, entries: ["cc-status"] }, async (sb) => {
+  const cc = sb.path("");
+  const real = join(sb.root, "real-cc");
+  renameSync(cc, real);
+  symlinkSync(real, cc);
+  chmodSync(real, 0o755);
+  const r = await sb.run("cc-status", { stdin: prompt("s1"), env: { NOMO_OUTBOX: "0" } });
+  expect(r.exitCode).toBe(0);
+  expect((statSync(real).mode & 0o777).toString(8)).toBe("755");
+  expect(readdirSync(real).filter((n) => n.startsWith("hook-shim"))).toEqual([]);
 });
