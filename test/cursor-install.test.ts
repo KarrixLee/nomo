@@ -262,6 +262,26 @@ describe("install into a hooks.json another tool already uses", () => {
     for (const event of EVENTS) expect(doc.hooks[event]).toEqual([{ command: ours(moved.root), timeout: 10 }]);
     expect(await readFile(join(b.cursor, "skills", "nomo-pair", "SKILL.md"), "utf8")).toContain(moved.root);
   });
+
+  test("a doubled install (2.5.4's line re-added beside today's, or today's twice) keeps exactly one per event (NOM-247)", async () => {
+    const b = await box();
+    const hooks: Record<string, unknown[]> = {};
+    EVENTS.forEach((event, i) => {
+      // The raw downgrade on even events (today's line, then 2.5.4's appended); a hand-copied line on odd.
+      hooks[event] = i % 2 === 0
+        ? [{ command: ours(b.root), timeout: 10 }, { command: "./theirs.sh" }, { command: oursOld(b.root), timeout: 10 }]
+        : [{ command: ours(b.root), timeout: 30 }, { command: ours(b.root), timeout: 10 }];
+    });
+    await writeFile(b.hooks, JSON.stringify({ version: 1, hooks }));
+    expect((await run(b)).code).toBe(0);
+    const doc = await readJson(b.hooks);
+    EVENTS.forEach((event, i) => {
+      // The first of today's stays where it was (a tuned timeout kept); every other Nomo line goes.
+      expect(doc.hooks[event]).toEqual(i % 2 === 0
+        ? [{ command: ours(b.root), timeout: 10 }, { command: "./theirs.sh" }]
+        : [{ command: ours(b.root), timeout: 30 }]);
+    });
+  });
 });
 
 describe("refusals change nothing", () => {
