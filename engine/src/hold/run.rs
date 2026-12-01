@@ -1055,10 +1055,11 @@ impl<'h, 'c> Hold<'h, 'c> {
             self.call.hold_id.as_deref(),
             || {
                 let settled_at = self.now();
-                // A WORKING settle also claims a record no hook touched since the hold began, for the agents
-                // whose hold never flipped it to needsAttention (Antigravity, Devin; NOM-96).
+                // A WORKING settle also claims a record (prio 0 or start-only) no hook touched since the hold
+                // began, for the agents with no hook that flips it to needsAttention (Antigravity, Devin,
+                // Codex; NOM-96, NOM-246 H8). Claude's `Notification` hook flips it; OpenCode repaints its own.
                 let held_since = (settle == Settle::Working
-                    && matches!(agent, Agent::Antigravity | Agent::Devin))
+                    && matches!(agent, Agent::Antigravity | Agent::Devin | Agent::Codex))
                 .then_some(fin.hold_at);
                 match settle {
                     Settle::Working => {
@@ -1085,6 +1086,9 @@ impl<'h, 'c> Hold<'h, 'c> {
                                 ("attentionKind", FieldValue::Absent),
                                 ("attentionStalledAt", FieldValue::Absent),
                                 ("blob", FieldValue::Text(&sealed)),
+                                // Owed to the relay (NOM-246 H8): the card left the phone on needsAttention
+                                // and an exit no hook follows sends nothing else; the update-debt net does.
+                                ("updatePending", FieldValue::Bool(true)),
                             ],
                             held_since,
                         );

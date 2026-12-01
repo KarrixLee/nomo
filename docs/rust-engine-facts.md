@@ -1606,7 +1606,7 @@ Paths relative to /Users/karrix/nomo-rust-engine (branch feat/2.5.4-rust-engine)
 
 - Status frames: no HTTP in this slice directly; `sendHookFrame` (src/core/outbox.ts:556) either writes the outbox or does one direct `POST <url>/v1/cc/event` (src/core/outbox.ts:352), 2 s, with deliverHookFrame bookkeeping. Devin passes meta `{agent:"devin", event:<hook_event_name>, helper?}` (src/core/devin.ts:300).
 - Approval hold: all HTTP inside shared `runPermissionHook` (agent "devin"): `POST /v1/cc/decision` (src/core/permission.ts:2261), `GET /v1/cc/decision/<requestId>` (src/core/permission.ts:2333), `POST /v1/cc/decision/resolve` to withdraw (src/core/permission.ts:2577). Devin passes `grant` (card `permissionGrant`) and `deadlineAt`.
-- Devin-specific relay facts relied on: `HOLD_BLOCKS_DIALOG.devin = true` (src/core/permission.ts:134); a WORKING settle claims the record for antigravity/devin only (src/core/permission.ts:2516).
+- Devin-specific relay facts relied on: `HOLD_BLOCKS_DIALOG.devin = true` (src/core/permission.ts:134); a WORKING settle claims an untouched record (an `update` or a start-only `start`, ts ≤ holdAt) for antigravity/devin/codex, and every working settle leaves `updatePending` debt (NOM-246 H8, both engines; src/core/permission.ts settleHeldRecord, src/core/shared.ts settleDecisionHoldRecordAt).
 - Unpaired → zero network on both hooks (src/core/devin.ts:245-246; src/core/devin-approval.ts:373 + runPermissionHook's own config gate).
 - Installer: no network.
 

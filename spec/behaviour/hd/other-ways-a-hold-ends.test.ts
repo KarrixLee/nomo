@@ -152,3 +152,76 @@ spec("BS-HD-59", "one signal path for every hook entry: SIGTERM mid-hold withdra
     expect(Date.now() - at).toBeLessThan(10_000); // SIGNAL_EXIT_GRACE_MS bounds it; in practice the signal wakes the hold at once
   }
 });
+
+// NOM-246 H8 (the M12 approval storm): a hold on a row whose ONLY frame so far is its prompt (`op:"start"`).
+// Devin and Antigravity write nothing between a prompt and a hold; the Claude and Codex variants pin that
+// the shared settle path (the debt, the untouched claim), not one agent, carries the fix. The hold is SIGTERMed: nothing follows it on the
+// agent's side, so the settled working row must reach the relay through the update debt alone.
+const H8_CX = "019c0000-0000-7000-8000-00000000c401", H8_AGY = "c0ffee00-0000-4000-8000-0000000a9401";
+const H8 = (sb: Sandbox) => [
+  { agent: "devin", sid: "h8-devin", op: "start", prompt: { entry: "devin-status", stdin: { hook_event_name: "UserPromptSubmit", session_id: "h8-devin", prompt_id: "p1", prompt: "go" } },
+    hold: { entry: "devin-approve", stdin: { hook_event_name: "PermissionRequest", session_id: "h8-devin", prompt_id: "p1", tool_name: "exec", tool_input: { command: "rm -rf dist" } } } },
+  // Antigravity's first model call writes the `start`; nothing else comes before its PreToolUse hold. Its
+  // contract is one line on every path: the fallback allow (the wrapper has already answered).
+  { agent: "antigravity", sid: H8_AGY, op: "start", stdout: '{"decision":"allow"}\n',
+    prompt: { entry: "antigravity-status", args: ["PreInvocation"], stdin: { conversationId: H8_AGY, workspacePaths: ["/w/api"], modelName: "gemini-3-pro" } },
+    hold: { entry: "antigravity-approve", stdin: { conversationId: H8_AGY, workspacePaths: ["/w/api"], toolCall: { name: "run_command", args: { CommandLine: "rm -rf dist" } } } } },
+  // Claude's prompt row is an `update` (only SessionStart writes a `start`), and its own `Notification` hook
+  // flips it to the prio-1 attention row the settle owns: the debt is what brings the relay back.
+  { agent: "claude", sid: "h8-claude", op: "update",
+    flip: { entry: "cc-status", stdin: { session_id: "h8-claude", hook_event_name: "Notification", notification_type: "permission_prompt", message: "Claude needs your permission to use Bash", cwd: "/tmp/p", transcript_path: "" } },
+    prompt: { entry: "cc-status", stdin: { session_id: "h8-claude", hook_event_name: "UserPromptSubmit", prompt: "go", cwd: "/tmp/p", transcript_path: "" } },
+    hold: { entry: "cc-permission", stdin: { session_id: "h8-claude", hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command: "rm -rf dist" }, permission_mode: "default", cwd: "/tmp/p", transcript_path: "" } } },
+  // Codex's prompt row is an `update` too, and no Codex hook flips it: the prio-0 twin of the same gap.
+  { agent: "codex", sid: H8_CX, op: "update", prompt: { entry: "codex-status", stdin: { session_id: H8_CX, turn_id: "t1", hook_event_name: "UserPromptSubmit", cwd: "/tmp/p", prompt: "go",
+    transcript_path: sb.codexRollout(H8_CX, [{ timestamp: new Date().toISOString(), type: "session_meta", payload: { id: H8_CX, cwd: "/tmp/p" } }, { type: "event_msg", payload: { type: "user_message", message: "go" } }]) } },
+    // An MCP tool: Codex's rollout reviewer gate is not authoritative for those, so it holds.
+    hold: { entry: "codex-permission", stdin: { session_id: H8_CX, turn_id: "t1", hook_event_name: "PermissionRequest", tool_name: "mcp__fs__write", tool_input: { path: "/w/a" }, permission_mode: "default", cwd: "/tmp/p", transcript_path: "" } } },
+];
+
+spec("BS-HD-401", "a hold SIGTERMed on a start-only row withdraws its card once and leaves the relay's row working, never yellow or purple (Devin, Antigravity; Claude and Codex share the settle path)", {
+  timeoutMs: 90_000, entries: ["devin-status", "devin-approve", "antigravity-status", "antigravity-approve", "cc-status", "cc-permission", "codex-status", "codex-permission", "cc-watchdog"],
+  env: { DEVIN_PROJECT_DIR: "/w/api", NOMO_OUTBOX: "0" },
+}, async (sb) => {
+  const helperEnv = { NOMO_NO_SERVICES: "lan,bridge,activity,presence", NOMO_POLL_MS: "200" };
+  await sb.helper.startPastFirstSweep({ env: helperEnv });
+  // A fresh helper greets the first row it sees once, re-sending that row's blob stamped now. Spend it on a
+  // bystander first, so nothing but the settle's own debt can move a held row off the card.
+  await sb.run("devin-status", { stdin: { hook_event_name: "UserPromptSubmit", session_id: "h8-greeter", prompt_id: "p0", prompt: "hi" } });
+  await sb.waitFor(() => sb.relay.find("POST /v1/cc/event").some((q) => q.json.sessionId === "h8-greeter" && q.headers["x-cc-role"]) || null, { what: "the helper's one greet", timeoutMs: 15_000 });
+
+  const rowOf = async (sid: string) => {
+    const accepted = sb.relay.requests.filter((q) => (q.route === "POST /v1/cc/event" || q.route === "POST /v1/cc/decision")
+      && q.json?.sessionId === sid && q.status === 200 && !(q.reply as { dropped?: unknown } | undefined)?.dropped);
+    const last = accepted.at(-1);
+    return last && (await sb.phone.open(last.route === "POST /v1/cc/decision" ? last.json.fallbackBlob : last.json.blob)).status as string;
+  };
+  type Step = { entry: string; args?: string[]; stdin: object };
+  for (const { agent, sid, op, stdout, prompt, flip, hold: h } of H8(sb) as { agent: string; sid: string; op: string; stdout?: string; prompt: Step; flip?: Step; hold: Step }[]) {
+    await sb.run(prompt.entry, { stdin: prompt.stdin, args: prompt.args });
+    expect({ agent, record: sb.file(`sessions/${sid}.json`).json() }).toMatchObject({ agent, record: { op, prio: 0 } });
+    const resolves = sb.relay.find("POST /v1/cc/decision/resolve").length;
+    const cards = sb.relay.find("POST /v1/cc/decision").length;
+    const hold = sb.start(h.entry, { stdin: h.stdin, env: FAST });
+    const card = await sb.relay.waitFor("POST /v1/cc/decision", { count: cards + 1, answered: true });
+    expect(card.json.sessionId).toBe(sid);
+    await sb.waitFor(() => sb.file(`sessions/${sid}.hold`).exists || null, { what: `${agent}'s hold marker` });
+    if (flip) {
+      await sb.run(flip.entry, { stdin: flip.stdin });
+      expect({ agent, record: sb.file(`sessions/${sid}.json`).json() }).toMatchObject({ agent, record: { op: "update", prio: 1, lastEvent: "needsAttention" } });
+    }
+    expect({ agent, row: await rowOf(sid) }).toEqual({ agent, row: "needsAttention" }); // the card is the row now
+    hold.kill("SIGTERM");
+    const r = await hold.done;
+    expect({ agent, exit: r.exitCode, stdout: r.stdout }).toEqual({ agent, exit: 0, stdout: stdout ?? "" });
+
+    // The card is withdrawn exactly once; the relay's row for the session comes back to working.
+    expect({ agent, withdrawn: sb.relay.find("POST /v1/cc/decision/resolve").slice(resolves).map((q) => q.json) }).toEqual({ agent, withdrawn: [{ requestId: card.json.requestId }] });
+    await sb.waitFor(async () => (await rowOf(sid)) === "working" || null, { what: `${agent}'s row back to working`, timeoutMs: 15_000 });
+    // No purple or yellow is left: no marker, no decision pending, the record settled and its debt paid.
+    expect({ agent, marker: sb.file(`sessions/${sid}.hold`).exists, decision: sb.relay.decisions.get(card.json.requestId)?.status })
+      .toEqual({ agent, marker: false, decision: "superseded" });
+    await sb.waitFor(() => sb.file(`sessions/${sid}.json`).json().updatePending === undefined || null, { what: `${agent}'s debt cleared` });
+    expect({ agent, record: sb.file(`sessions/${sid}.json`).json() }).toMatchObject({ agent, record: { op: "update", prio: 0, lastEvent: "working" } });
+  }
+});

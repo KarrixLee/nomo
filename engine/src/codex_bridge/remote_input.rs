@@ -371,6 +371,8 @@ enum Failure {
 /// What the `finally` needs once a hold exists.
 struct Held {
     session: SessionId,
+    /// When the hold began (the marker's `at`), the working settle's "untouched since" line.
+    at: i64,
     prompt_base: JsonObject,
     fallback: JsonObject,
     fallback_blob: String,
@@ -572,8 +574,11 @@ impl Relay {
                     // The phone answered (or the Mac did): contact plainly exists, so no stall rides forward.
                     ("attentionStalledAt", FieldValue::Absent),
                     ("blob", FieldValue::Text(&sealed)),
+                    // Owed to the relay (NOM-246 H8): the card left the phone on needsAttention.
+                    ("updatePending", FieldValue::Bool(true)),
                 ],
-                None,
+                // A working settle claims a record untouched since the hold began (the hook hold's rule).
+                Some(crate::base::clock::UnixMillis(held.at)),
             );
         } else if stalled {
             let sealed = self.stalled_fields(&held.fallback, &held.fallback_blob, settled_at);
@@ -840,6 +845,7 @@ impl Relay {
         .map_err(|_| Failure::Marker)?;
         out.held = Some(Held {
             session,
+            at: now,
             prompt_base,
             fallback,
             fallback_blob,
