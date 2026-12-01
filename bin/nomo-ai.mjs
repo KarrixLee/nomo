@@ -150,13 +150,13 @@ let REF = null;
 const COLOR =
   !process.env.NO_COLOR &&
   (process.stdout.isTTY || (!!process.env.FORCE_COLOR && process.env.FORCE_COLOR !== "0"));
-const bold = (s) => (COLOR ? `\u001b[1m${s}\u001b[0m` : s);
-const dim = (s) => (COLOR ? `\u001b[2m${s}\u001b[0m` : s);
+const bold = (/** @type {string} */ s) => (COLOR ? `\u001b[1m${s}\u001b[0m` : s);
+const dim = (/** @type {string} */ s) => (COLOR ? `\u001b[2m${s}\u001b[0m` : s);
 const say = (s = "") => console.log(s);
-const err = (s) => console.error(s);
+const err = (/** @type {string} */ s) => console.error(s);
 
 /** Is `name` an executable on PATH? A scan, not a `command -v` fork: no subprocess, and a test can
- *  point PATH at a throwaway directory and get a truthful answer. */
+ *  point PATH at a throwaway directory and get a truthful answer. @param {string} name */
 function onPath(name) {
   for (const dir of (process.env.PATH || "").split(":")) {
     if (!dir) continue;
@@ -182,8 +182,9 @@ function runtimeFloorWarning(name, version) {
   return undefined;
 }
 
-/** The runtime the plugin's hooks will run on: bun when there is one (run.sh prefers it), else node.
- *  A WARNING only — the install goes ahead either way. */
+/** The JavaScript runtime this computer will use for what is still JavaScript (this installer, the short
+ *  `nomo` command): bun when there is one, else node. Since 2.5.5 the hooks run the engine binary and
+ *  use neither. A WARNING only — the install goes ahead either way. */
 function hookRuntimeFloor() {
   if (process.versions.bun) return runtimeFloorWarning("bun", process.versions.bun);
   if (onPath("bun")) {
@@ -195,7 +196,9 @@ function hookRuntimeFloor() {
 }
 
 /** A step failed if it returns a message. stdio is inherited so the host's own output — which is
- *  usually the real explanation — reaches the user unfiltered. */
+ *  usually the real explanation — reaches the user unfiltered.
+ *  @param {string} cmd @param {string[]} args @param {import("node:child_process").SpawnSyncOptions} [opts]
+ *  @returns {string | null} */
 function run(cmd, args, opts = {}) {
   const line = [cmd, ...args].join(" ");
   if (DRY) {
@@ -211,7 +214,7 @@ function run(cmd, args, opts = {}) {
 
 /** A read-only git query inside CHECKOUT. Empty string on any failure — every caller treats
  *  "could not tell" the same as "not the thing I asked about", which is the safe reading. */
-const git = (...args) =>
+const git = (/** @type {string[]} */ ...args) =>
   (spawnSync("git", ["-C", CHECKOUT, ...args], { encoding: "utf8" }).stdout || "").trim();
 
 /** Does this `git remote get-url origin` output name EXACTLY our repo? Anchored at BOTH ends on a
@@ -488,7 +491,7 @@ const AGENTS = [
     // number of hooks changes between releases (status-cmd's CODEX_PLUGIN_HOOK_COUNT).
     next: () =>
       STATUS.get("codex")?.installed
-        ? STATUS.get("codex").lines.some((l) => l.startsWith("  "))
+        ? STATUS.get("codex").lines.some((/** @type {string} */ l) => l.startsWith("  "))
           ? ["Run the Codex command above, then restart Codex."]
           : [] // read live from a local marketplace — nothing to run, so nothing to list
         : ["Restart Codex, then type /hooks in it and trust the Nomo entries (Nomo stays off until you do)."],
@@ -759,6 +762,7 @@ function preflight(selected, explicit) {
 
 // ── argv ─────────────────────────────────────────────────────────────────────────────────────────
 
+/** @param {string[]} argv */
 function parseArgs(argv) {
   const picked = new Set();
   /** The agents spelled out by flag — as opposed to swept in by --all. */
@@ -795,7 +799,8 @@ function parseArgs(argv) {
 }
 
 /** --ref reaches exactly one leg. Saying so out loud is the whole point: a flag that reads as
- *  "install this version" while two of three legs quietly ignore it is worse than no flag. */
+ *  "install this version" while two of three legs quietly ignore it is worse than no flag.
+ *  @param {Set<string>} selected */
 function refCaveat(selected) {
   /** The two that install from ~/.nomo. @param {{id: string}} a */
   const pinned = (a) => a.id === "opencode" || a.id === "cursor" || a.id === "antigravity" || a.id === "devin";
@@ -812,6 +817,7 @@ function refCaveat(selected) {
 
 // ── the prompt ───────────────────────────────────────────────────────────────────────────────────
 
+/** @param {Set<string>} selected */
 function render(selected) {
   say();
   AGENTS.forEach((a, i) => {
@@ -1123,13 +1129,14 @@ function banner() {
  *  installer writes to: $XDG_CONFIG_HOME/opencode, else ~/.config/opencode. @returns {string | null} */
 function uninstallOpencode() {
   const dir = join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode");
-  const mine = (path, proof) => { try { return proof.test(readFileSync(path, "utf8")); } catch { return false; } };
+  const mine = (/** @type {string} */ path, /** @type {RegExp} */ proof) => { try { return proof.test(readFileSync(path, "utf8")); } catch { return false; } };
   const targets = [];
   // plugins/ is today's stub; plugin/ is the pre-631f3f2 one the installer migrates away.
   for (const sub of ["plugins", "plugin"]) {
     const stub = join(dir, sub, "nomo.js");
     if (mine(stub, /nomo-opencode-install|dist\/opencode\.js/)) targets.push(stub);
   }
+  /** @type {string[]} */
   let commands = [];
   try { commands = readdirSync(join(dir, "commands")).filter((n) => /^nomo-.*\.md$/.test(n)); } catch { /* none */ }
   for (const name of commands) {
@@ -1142,7 +1149,7 @@ function uninstallOpencode() {
   }
   for (const file of targets) {
     if (DRY) { say(`  ${dim("would remove:")} ${file}`); continue; }
-    try { unlinkSync(file); } catch (e) { return `could not remove ${file}: ${e.message}`; }
+    try { unlinkSync(file); } catch (e) { return `could not remove ${file}: ${/** @type {Error} */ (e).message}`; }
     say(`  ${dim("removed")} ${file}`);
   }
   if (!DRY) try { rmdirSync(join(dir, "plugin")); } catch { /* not empty, or never there */ }
@@ -1172,7 +1179,8 @@ function uninstall(selected) {
     }
     if (!agent.uninstallScript) {
       say(`  ${dim("not covered by nomo-ai — remove it with:")}`);
-      say(`    ${bold(agent.manualUninstall)}`);
+      // Every agent without an uninstall script (Claude Code, Codex) names its host command.
+      say(`    ${bold(/** @type {string} */ (agent.manualUninstall))}`);
       say();
       continue;
     }
@@ -1283,7 +1291,7 @@ function installedEntry(entry) {
  *  @param {string} root @returns {string | undefined} */
 function engineProblem(root) {
   if (!existsSync(join(root, "bin"))) return undefined;
-  const arch = { x64: "x86_64", arm64: "aarch64" }[process.arch] ?? process.arch;
+  const arch = /** @type {Record<string, string>} */ ({ x64: "x86_64", arm64: "aarch64" })[process.arch] ?? process.arch;
   const name = process.platform === "darwin" ? "nomo-darwin" : process.platform === "linux" ? `nomo-linux-${arch}` : "";
   const file = join(root, "bin", name);
   if (!name || !existsSync(file)) {
@@ -1546,10 +1554,12 @@ async function main() {
     say(VERSION);
     return 0;
   }
+  // Every return above is a parse without agents; from here on the agent set is always there.
+  const picked = /** @type {Set<string>} */ (args.picked);
 
   banner();
 
-  if (args.uninstall) return uninstall(args.picked);
+  if (args.uninstall) return uninstall(picked);
 
   const floor = hookRuntimeFloor();
   if (floor) {
@@ -1558,12 +1568,12 @@ async function main() {
     say();
   }
 
-  const explicit = args.picked.size > 0;
+  const explicit = picked.size > 0;
   const found = AGENTS.filter((a) => a.detect()).map((a) => a.id);
   // The prompt opens with every DETECTED agent ticked, so the common case is one Enter — the same
   // set --yes installs without asking. Undetected agents stay unticked. Agent flags are a caller who
   // already said what they want, so they replace the detected set.
-  const selected = explicit ? args.picked : new Set(found);
+  const selected = explicit ? picked : new Set(found);
 
   if (!explicit && found.length === 0) {
     err("\nnomo-ai: found no Claude Code, Codex, OpenCode, Cursor, Antigravity or Devin install on this machine.");
@@ -1615,6 +1625,7 @@ async function main() {
 
   if (DRY) say(dim("dry run — nothing will be written\n"));
 
+  /** @type {Array<{ agent: (typeof AGENTS)[number], error: string, hint: string }>} */
   const failures = [];
   for (const agent of AGENTS.filter((a) => selected.has(a.id))) {
     say(bold(agent.label));

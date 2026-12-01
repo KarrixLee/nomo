@@ -24,10 +24,6 @@ encrypted; one pairing covers every agent on a computer.
 This README is the **technical and security reference**. How to install, pair, use the commands,
 update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
 
-> [!NOTE]
-> Developed and tested on **macOS** and **Linux**. **Windows is untested** (the hooks are pure Node
-> built-ins, but nothing has been verified there), so treat it as unsupported.
-
 ## Security at a glance
 
 - **End-to-end encrypted.** Every session update is sealed with **AES-256-GCM** on your computer and
@@ -67,6 +63,10 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
   small forwarding files. [Development](#development)
 
 ## Install
+
+**Works on** macOS 12 or later (one universal engine for Apple silicon and Intel) and Linux on x86_64 and
+arm64 (static builds, no glibc version to match). Windows isn't supported. The installer needs bun or
+node ≥ 18; the hooks it sets up need neither ([Runtime and launch](#runtime-and-launch)).
 
 ```sh
 bunx nomo-ai     # or: npx nomo-ai
@@ -453,7 +453,7 @@ real installs never set it, and anything that can set your agent's environment c
   `edit_file`, `replace_file_content`, `multi_replace_file_content`. Antigravity treats a failing
   `PreToolUse` hook as a block, so `antigravity-approve.sh` passes through only Nomo's three replies
   (`allow`, `auto_approve`, `deny` with a reason) and answers `{"decision":"allow"}` — "no opinion":
-  Antigravity's own settings and prompt — for anything else (crash, no runtime, malformed output,
+  Antigravity's own settings and prompt — for anything else (crash, no engine for this system, malformed output,
   missing script, or a hold outliving its internal kill guard, which fires before the 24 h timeout). A
   signal mid-hold ends the hold, withdraws the card and leaves no process. `auto_approve` is sent only
   for an Allow sealed by your paired phone for that exact request id. Nomo never sends
@@ -579,6 +579,7 @@ real installs never set it, and anything that can set your agent's environment c
   - The Linux files are static (musl) and unsigned; `SHA256SUMS` sits beside them.
   - The signing keys live only in a protected CI environment, which a pull request (from a fork or not)
     can never reach.
+  - Check a copy yourself: [below](#check-the-engine-yourself).
 - **LAN listener.** Plain HTTP on the local network; the `K_lan` seal is the security boundary. Every
   rejection is an empty `400` so a prober cannot tell wrong key from stale timestamp from "no pairing
   here" (an unpaired listener still does the decryption work, so even its timing matches); requests carry
@@ -597,6 +598,34 @@ real installs never set it, and anything that can set your agent's environment c
     off the Wi-Fi or re-sent by the relay never runs twice, even right after a restart.
   - **Quiet trace.** At most 20 rejection lines a minute go to the local trace, then one summary line,
     and every trace file is emptied once it passes 256 KB, so nothing on the network can fill your disk.
+
+#### Check the engine yourself
+
+`status` prints the file it runs on, its version and the first 12 hex digits of its SHA-256:
+
+```
+Engine        /Users/you/.claude/plugins/cache/nomo/nomo-cc/2.5.5/bin/nomo-darwin 2.5.5 (sha256 3f9a1c0e7b2d…)
+```
+
+To check the whole copy, go to that `bin/` folder and compare the files with the `SHA256SUMS` the release
+workflow committed beside them:
+
+```sh
+cd /Users/you/.claude/plugins/cache/nomo/nomo-cc/2.5.5/bin   # the folder status printed
+shasum -a 256 -c SHA256SUMS                                     # Linux: sha256sum -c SHA256SUMS
+```
+
+That proves the files match the list next to them. To tie the list to the release, compare it with
+`plugin/bin/SHA256SUMS` at the release tag on GitHub (`https://github.com/KarrixLee/nomo/blob/v<version>/plugin/bin/SHA256SUMS`).
+On macOS, also check the signature:
+
+```sh
+codesign --verify --strict --verbose=2 nomo-darwin           # "valid on disk", "satisfies its Designated Requirement"
+codesign -dv --verbose=4 nomo-darwin 2>&1 | grep -E '^(Identifier|TeamIdentifier|CodeDirectory)'
+```
+
+The identifier is `gg.nomo.engine` and the flags include `runtime` (hardened runtime). The Linux files are
+not signed: the checksums are their check.
 
 ## How it works
 
@@ -630,7 +659,7 @@ the job (`nomo cc-status`, `nomo pair`, …); OpenCode loads one resident `.js` 
   version string, and is otherwise deleted unsent; only the known reasons in `outbox-fallbacks` are
   counted, from its first 16 KB. The watchdog deletes only the outbox and lock files it writes itself.
 - **Liveness watchdog.** Closing a terminal kills the agent with no end event. Each event records
-  `sessions/<id>.json` with the agent's pid; one detached `cc-watchdog.mjs` polls every 5 s and POSTs a
+  `sessions/<id>.json` with the agent's pid; one detached `nomo cc-watchdog` polls every 5 s and POSTs a
   corrective `end` once that pid is dead (Codex interrupts are read from the rollout transcript). It
   uploads the hooks' outbox files about 25 ms after they appear, on one kept-open connection with a 5 s
   timeout, oldest first per session; a plain "still working" update is skipped when a newer one is
