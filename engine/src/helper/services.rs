@@ -403,8 +403,14 @@ impl PresenceService {
 /// OWNED BY M8: the activity loop (`startActivityLoop`): a full cycle at once and every hour, and every
 /// minute a look at `config.json` for a re-pair under this helper (`pair` does not restart a same-build
 /// helper), which re-sends the rows on disk without a scan. Overlapping runs are skipped. A cycle is
-/// blocking work (files, SQLite) and runs on `spawn_blocking`, off the sweep's path; its one upload goes
-/// through this helper's runtime on a client of its own.
+/// blocking work (files, SQLite) and runs on `spawn_blocking`, off the sweep's path.
+///
+/// Its one upload runs on a runtime of its own ([`crate::wire::relay::send_blocking`], as `reset`'s), never
+/// on this helper's (NOM-261). A stopping helper does not wait for a cycle, but dropping its runtime does:
+/// the blocking pool is joined after the runtime's I/O and timers are shut down. An upload made through the
+/// helper's runtime was cut off there (its answer lost, so the summary went up again at the next start),
+/// and one begun after it (a scan that outlived the stop) polled a timer of a shut-down runtime, a panic.
+/// On its own runtime the upload in flight finishes (bounded by its 15 s timeout) and its stamp is saved.
 #[derive(Debug, Default)]
 struct ActivityService {
     task: Option<tokio::task::JoinHandle<()>>,
@@ -452,7 +458,6 @@ async fn activity_loop(
         std::time::Duration::from_millis(ms)
     };
     let (kick_every, repair_every) = (every(KICK_EVERY_MS), every(TICK_EVERY_MS));
-    let client = crate::wire::relay::RelayClient::new().ok();
     let mut decide = LoopState::default();
     let start = tokio::time::Instant::now();
     let (mut kick_at, mut repair_at) = (start, start + repair_every);
@@ -472,7 +477,7 @@ async fn activity_loop(
                 .map(|scan| (config, scan))
         };
         let Some((config, scan)) = run else { continue };
-        let pairing = spawn_cycle(&paths, &seams, config, scan, client.as_ref(), &stop)
+        let pairing = spawn_cycle(&paths, &seams, config, scan, &stop)
             .await
             .ok()
             .flatten();
@@ -495,15 +500,12 @@ fn spawn_cycle(
     seams: &Seams,
     config: Option<Config>,
     scan: bool,
-    client: Option<&crate::wire::relay::RelayClient>,
     stop: &std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> tokio::task::JoinHandle<Option<String>> {
     use crate::activity::upload::{Cycle, run_cycle};
-    // Moved to the blocking thread: its own handles on the paths, the clock, the client and the flag.
+    // Moved to the blocking thread: its own handles on the paths, the clock and the flag.
     let (paths, clock) = (paths.clone(), seams.clock);
-    let client = client.cloned();
     let stop = std::sync::Arc::clone(stop);
-    let runtime = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
         #[expect(
             clippy::cast_precision_loss,
@@ -521,11 +523,7 @@ fn spawn_cycle(
             force: false,
             stop: &stop,
         };
-        let mut send = |request: &crate::wire::relay::Request| match &client {
-            Some(client) => runtime.block_on(client.send(request)),
-            None => Err(crate::wire::relay::RelayError::Setup),
-        };
-        run_cycle(&cycle, &mut send);
+        run_cycle(&cycle, &mut crate::wire::relay::send_blocking);
         config.map(|c| c.pairing_id.as_str().to_owned())
     })
 }
