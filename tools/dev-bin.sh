@@ -14,6 +14,7 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 version=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([0-9.]*\)".*/\1/p' "$repo/plugin/.claude-plugin/plugin.json" | head -n 1)
 [ -n "$version" ] || { echo "dev-bin: no version in plugin.json" >&2; exit 1; }
 printf '%s\n' "$version" > "$repo/engine/VERSION"
+export NOMO_VERSION="$version" # engine/build.rs: VERSION is watched only while it exists; this says it does
 trap 'rm -f "$repo/engine/VERSION"' EXIT
 profile=release
 [ "${1:-}" = "--debug" ] && profile=debug
