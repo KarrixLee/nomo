@@ -15,8 +15,9 @@
  *  offered to each instance until one says it is its own.
  *
  *  RESTART: a dead child is started again by `revive()`, which the plugin calls once per OpenCode event
- *  (plan 3.9: "restarts the bridge once per event"). A hold that was running in a dead child resolves
- *  `null` — no reply is ever posted for it. */
+ *  (plan 3.9), AND on a timer of its own after the death (NOM-257): an idle session sends no events, and
+ *  the phone's replies and interrupts for it wait on a live bridge. A hold that was running in a dead child
+ *  resolves `null` — no reply is ever posted for it. */
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
@@ -29,9 +30,14 @@ import { fileURLToPath } from "node:url";
  *  this OpenCode gets no Nomo until it restarts, and its own prompts keep working. */
 const PROTO = 1;
 
-/** The longest line either side writes (engine/src/opencode_bridge/proto.rs LINE_MAX). A request past it
- *  is never sent (fail-open), a reply past it kills the child. */
+/** The longest line either side writes, in UTF-8 BYTES (engine/src/opencode_bridge/proto.rs LINE_MAX). A
+ *  request past it is never sent (fail-open: a line the bridge cannot read would never be answered, and a
+ *  hold has no timeout — NOM-259), a reply past it kills the child. */
 const LINE_MAX = 1024 * 1024;
+/** After the child dies, it is started again this long after, doubling per death without a paired hello
+ *  in between, up to the cap: an idle server still gets its bridge back, a crash-looping one costs little. */
+const REVIVE_FIRST_MS = 1_000;
+const REVIVE_MAX_MS = 60_000;
 /** A non-hold request unanswered this long means a wedged bridge: it is killed and the call fails open.
  *  The slowest honest answer is a `send` whose plan upload takes its whole 5 s budget after a 2 s POST. */
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -63,9 +69,13 @@ export interface HoldRequest {
 }
 
 export type BridgeEvent =
-  | { type: "reply"; sessionId: string; mid: string; text: string }
-  | { type: "interrupt"; sessionId: string }
+  /** The phone left a reply or an interrupt for this session; nothing is taken until its owner `take`s it. */
+  | { type: "pending"; sessionId: string }
   | { type: "helper"; ok: boolean };
+
+/** What a `take` consumed off disk for one session: a fresh interrupt this host can act on, then the
+ *  replies, oldest first. */
+export interface TakeReply { interrupt: boolean; replies: { mid: string; text: string }[] }
 
 /** What the plugin asks of the engine. Every method resolves; `null` = no answer (fail open). */
 export interface Bridge {
@@ -74,10 +84,13 @@ export interface Bridge {
   cancel(requestId: string): void;
   resolve(requestId: string): Promise<boolean>;
   receipt(sessionId: string, mid: string, state: "d" | "x"): Promise<boolean>;
+  /** Claim a `pending` session: the bridge consumes what waits for it and hands it over. Only the instance
+   *  that owns the session may ask (THE CLAIM RULE, proto.rs). */
+  take(sessionId: string): Promise<TakeReply | null>;
   trace(event: Record<string, unknown>): void;
   /** Offer every event to `handler` (true = consumed; the next subscriber is not asked). Returns `stop`. */
   subscribe(handler: (event: BridgeEvent) => boolean): () => void;
-  /** Start the child again if it died. Called once per OpenCode event. */
+  /** Start the child again if it died. Called once per OpenCode event (and by its own timer). */
   revive(): void;
   /** One instance is done with it; the last one closes the child's stdin (it then finishes in-flight work and exits). */
   release(): void;
@@ -131,6 +144,7 @@ class BridgeProcess implements Bridge {
   private users = 0;
   private buffer = "";
   private dropping = false;
+  private reviveMs = REVIVE_FIRST_MS;
   hello: Promise<HelloReply | null> = Promise.resolve(null);
 
   constructor(private readonly helloRequest: Record<string, unknown>) {}
@@ -168,6 +182,7 @@ class BridgeProcess implements Bridge {
         try { this.child?.stdin?.end(); } catch { /* gone */ }
         return null;
       }
+      if (r.paired === true) this.reviveMs = REVIVE_FIRST_MS;
       return {
         paired: r.paired === true,
         ...(typeof r.machine === "string" ? { machine: r.machine } : {}),
@@ -178,10 +193,14 @@ class BridgeProcess implements Bridge {
   }
 
   private died(child: ChildProcess): void {
-    if (this.child !== child) return;
+    if (this.child !== child || !this.alive) return; // `error` and `exit` can both report one death
     this.alive = false;
     for (const [, p] of this.pending) { if (p.timer) clearTimeout(p.timer); p.resolve(null); }
     this.pending.clear();
+    if (this.users === 0 || this.refused) return; // released (its stdin was closed) or never again
+    const timer = setTimeout(() => this.revive(), this.reviveMs);
+    (timer as { unref?: () => void }).unref?.();
+    this.reviveMs = Math.min(this.reviveMs * 2, REVIVE_MAX_MS);
   }
 
   private read(chunk: string): void {
@@ -230,7 +249,7 @@ class BridgeProcess implements Bridge {
   private write(message: Record<string, unknown>): boolean {
     if (!this.alive || !this.child?.stdin) return false;
     const line = JSON.stringify(message);
-    if (line.length > LINE_MAX) return false;
+    if (Buffer.byteLength(line, "utf8") > LINE_MAX) return false;
     try { this.child.stdin.write(`${line}\n`); return true; } catch { return false; }
   }
 
@@ -282,6 +301,17 @@ class BridgeProcess implements Bridge {
     return (await this.ask("receipt", { sessionId, mid, state }))?.ok === true;
   }
 
+  async take(sessionId: string): Promise<TakeReply | null> {
+    await this.hello;
+    const r = await this.ask("take", { sessionId });
+    if (!r || !Array.isArray(r.replies)) return null;
+    const replies = (r.replies as unknown[]).flatMap((m) => {
+      const x = m as { mid?: unknown; text?: unknown } | null;
+      return typeof x?.mid === "string" && x.mid.length > 0 && typeof x.text === "string" ? [{ mid: x.mid, text: x.text }] : [];
+    });
+    return { interrupt: r.interrupt === true, replies };
+  }
+
   trace(event: Record<string, unknown>): void { this.write({ type: "trace", event }); }
 
   subscribe(handler: (event: BridgeEvent) => boolean): () => void {
@@ -303,10 +333,7 @@ class BridgeProcess implements Bridge {
 
 function toEvent(m: Record<string, unknown>): BridgeEvent | undefined {
   const s = (v: unknown): v is string => typeof v === "string" && v.length > 0;
-  if (m.type === "reply" && s(m.sessionId) && s(m.mid) && typeof m.text === "string") {
-    return { type: "reply", sessionId: m.sessionId, mid: m.mid, text: m.text };
-  }
-  if (m.type === "interrupt" && s(m.sessionId)) return { type: "interrupt", sessionId: m.sessionId };
+  if (m.type === "pending" && s(m.sessionId)) return { type: "pending", sessionId: m.sessionId };
   if (m.type === "helper" && typeof m.ok === "boolean") return { type: "helper", ok: m.ok };
   return undefined;
 }

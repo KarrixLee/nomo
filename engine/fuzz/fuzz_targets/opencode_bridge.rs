@@ -1,6 +1,7 @@
 //! A line on the OpenCode bridge's stdin (plan 3.9): the plugin runs in another process, so every request
 //! type is parsed as hostile — hello (with its protocol version), send (frame + 2.x extra keys), hold (request id, card extras),
-//! cancel, resolve, receipt and trace — and the line reader that splits stdin under its 1 MiB cap. Half
+//! cancel, resolve, receipt, take and trace — the line reader that splits stdin under its 1 MiB cap, and
+//! the id read from the head of an over-long line (NOM-259). Half
 //! the inputs are wrapped as each request type's JSON so the typed validation behind the tag is reached.
 //! Must never panic.
 #![no_main]
@@ -8,13 +9,14 @@
 use std::io::BufReader;
 
 use libfuzzer_sys::fuzz_target;
-use nomo::opencode_bridge::{LINE_MAX, parse, read_capped_line};
+use nomo::opencode_bridge::{LINE_MAX, overlong_id, parse, read_capped_line};
 
-const TYPES: [&str; 7] = ["hello", "send", "hold", "cancel", "resolve", "receipt", "trace"];
+const TYPES: [&str; 8] = ["hello", "send", "hold", "cancel", "resolve", "receipt", "take", "trace"];
 
 fuzz_target!(|data: &[u8]| {
     let text = String::from_utf8_lossy(data);
     let _ = parse(&text);
+    let _ = overlong_id(data);
     // The raw bytes as a field set of every request type (an object body, or a JSON value spliced in).
     if let Some((&first, rest)) = data.split_first() {
         let kind = TYPES[usize::from(first) % TYPES.len()];

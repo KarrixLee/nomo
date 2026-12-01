@@ -288,7 +288,7 @@ const server = async (input: OpenCodePluginInput): Promise<OpenCodeHooks> => {
     return {
       event: async ({ event }) => {
         try {
-          ctx.bridge.revive(); // a bridge that died is started again, once per event
+          ctx.bridge.revive(); // a bridge that died is started again, once per event (and by its own timer)
           // The approval channels first, and they are EXCLUSIVE of the lifecycle reducer: neither
           // `permission.asked` nor `question.asked` is a session frame — each opens a hold that POSTs
           // its own decisionPending frame on a different route entirely.
@@ -411,7 +411,7 @@ const setup = async (ctx: OpenCodeV2Context): Promise<(() => Promise<void>) | un
       return true;
     };
     const dispatch = async (event: unknown): Promise<void> => {
-      engine.revive(); // a bridge that died is started again, once per event
+      engine.revive(); // a bridge that died is started again, once per event (and by its own timer)
       const scope = ocV2Scope(event, directory, known, foreign);
       if (scope === "theirs") return;
       const e = event as { type?: unknown; data?: { id?: unknown; requestID?: unknown; sessionID?: unknown; form?: { sessionID?: unknown } } };
@@ -430,9 +430,9 @@ const setup = async (ctx: OpenCodeV2Context): Promise<(() => Promise<void>) | un
       // synchronously and orders its sends on its own chain, and a slow reader overflows the 2.x stream.
       for (const translated of ocV1Events(event)) void onEvent({ event: translated });
     };
-    // Phone Reply / Interrupt: the helper leaves them on disk, the bridge takes them for the sessions this
-    // server sent frames for, and this instance acts on the ones in its own location (see remote.ts). One
-    // at a time, in arrival order, like the 1 s pump they replace.
+    // Phone Reply / Interrupt: the helper leaves them on disk, the bridge announces this server's sessions
+    // that have some, and this instance claims (`take`s) and acts on the ones in its own location (see
+    // remote.ts). One at a time, in arrival order, like the 1 s pump they replace.
     let remoteChain: Promise<void> = Promise.resolve();
     const stopRemote = engine.subscribe((event) => ocRemoteEvent(event, {
       owns: (sessionID) => known.has(sessionID),

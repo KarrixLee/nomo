@@ -15,7 +15,7 @@ const driver = join(import.meta.dir, "../test/opencode-plugin-driver.ts");
 
 async function replay(scenario: {
   hold: boolean; gateFirstEvent?: boolean; steps: unknown[]; v2?: boolean; answer?: string; answerMessage?: string;
-  sessions?: Record<string, unknown>;
+  sessions?: Record<string, unknown>; waiting?: Record<string, unknown>;
 }): Promise<string[]> {
   const home = await mkdtemp(join(tmpdir(), "oc-plugin-"));
   try {
@@ -176,13 +176,15 @@ describe("OpenCode 2.x through setup()", () => {
   test("a phone reply the bridge hands over is prompted into the session (steer, idempotent id), receipted, and repainted", async () => {
     const log = await replay({
       v2: true, hold: true,
+      waiting: { [S]: { interrupt: false, replies: [{ mid: "abcd1234", text: "also run lint" }] } },
       steps: [
         created2, started2, waitFor("send start"),
-        { emit: { type: "reply", sessionId: S, mid: "abcd1234", text: "also run lint" } },
+        { emit: { type: "pending", sessionId: S } },
         waitFor("prompt"), waitFor("receipt"), waitFor("send update"),
       ],
     });
     expect(timeouts(log)).toEqual([]);
+    expect(log.indexOf(`take ${S}`)).toBeLessThan(log.indexOf(`prompt ${S} also run lint steer msg_nomo_abcd1234`));
     expect(log).toContain(`prompt ${S} also run lint steer msg_nomo_abcd1234`);
     expect(log).toContain(`receipt ${S} abcd1234 d`);
     expect(log.indexOf("send update working")).toBeGreaterThan(log.indexOf(`receipt ${S} abcd1234 d`));
@@ -191,7 +193,11 @@ describe("OpenCode 2.x through setup()", () => {
   test("an interrupt the bridge hands over calls ctx.session.interrupt, once", async () => {
     const log = await replay({
       v2: true, hold: true,
-      steps: [created2, started2, waitFor("send start"), { emit: { type: "interrupt", sessionId: S } }, waitFor("interrupt"), { sleep: 300 }],
+      waiting: { [S]: { interrupt: true, replies: [] } },
+      steps: [
+        created2, started2, waitFor("send start"),
+        { emit: { type: "pending", sessionId: S } }, { emit: { type: "pending", sessionId: S } }, waitFor("interrupt"), { sleep: 300 },
+      ],
     });
     expect(log.filter((entry) => entry.startsWith("interrupt"))).toEqual([`interrupt ${S}`]);
     expect(log.find((entry) => entry.startsWith("trace"))).toContain('"result":"interrupted"');
@@ -203,12 +209,12 @@ describe("OpenCode 2.x through setup()", () => {
       sessions: { ses_far: { id: "ses_far", location: { directory: "/elsewhere" }, time: { created: 1 } } },
       steps: [
         created2, started2, waitFor("send start"),
-        { emit: { type: "interrupt", sessionId: "ses_far" } },
-        { emit: { type: "reply", sessionId: "ses_far", mid: "abcd1234", text: "hi" } },
+        { emit: { type: "pending", sessionId: "ses_far" } },
         { sleep: 500 },
       ],
     });
-    expect(log.some((entry) => entry.startsWith("interrupt") || entry.startsWith("prompt") || entry.startsWith("receipt"))).toBe(false);
+    // Never even claimed: the bridge keeps its files on disk for the instance that owns it.
+    expect(log.some((entry) => /^(take|interrupt|prompt|receipt)/.test(entry))).toBe(false);
   }, 30000);
 
   test("a phone Allow answers through ctx.permission.reply on a shell card with no Always allow", async () => {

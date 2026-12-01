@@ -8,16 +8,21 @@
 //! | Reply | `<session>.<mid>.agy-inbox`, receipt `<session>.<mid>.agy-reply` (agents/antigravity/inbox.rs) |
 //! | Interrupt | `<session>.oc-interrupt` = `{"at": <epoch ms>}` |
 //!
-//! Each second, for the sessions this server sent frames for (OpenCode session ids start with `ses`; every
-//! other agent's file in the shared folder is left alone), the bridge consumes the interrupt flags first
-//! (consume BEFORE acting, so nothing re-fires), then takes the queued messages (the rename-claim, so two
-//! bridges never deliver one twice), and hands them to the plugin, which alone holds
-//! `session.prompt` / `session.interrupt`. A stale or undeliverable interrupt is traced and dropped here.
+//! THE CLAIM RULE (NOM-257, NOM-258; the protocol doc in `proto.rs` has it in full): nothing leaves the
+//! disk until a plugin instance has claimed its session. Each second the bridge ANNOUNCES (`pending`)
+//! every session that has a command waiting and whose record is this server's — decided from the record
+//! on disk (agent `opencode`, `pid` = the server's), so a bridge started again after a death knows every
+//! session the dead one did, idle ones included. The instance that owns the session answers `take`; only
+//! then are the commands consumed (the interrupt flag first, removed BEFORE acting so nothing re-fires;
+//! then the rename-claim of the messages, so two bridges never deliver one twice) and handed over in the
+//! answer. An announcement no instance claims (its folder's instance is gone) leaves the files exactly
+//! where the helper put them. A stale or undeliverable interrupt is traced and dropped at `take`.
 
 use std::path::Path;
 
 use serde::Serialize;
 
+use crate::agents::Agent;
 use crate::agents::antigravity::inbox::take_replies;
 use crate::base::fsx;
 use crate::base::json::{LenientNumber, from_object_text};
@@ -26,9 +31,10 @@ use crate::base::procs::{self, Pid};
 use crate::base::version::{PLUGIN_VERSION, version_outranks};
 use crate::helper::ownership::{Pidfile, read_pidfile};
 use crate::session::marker::AGY_INBOX_SUFFIX;
+use crate::session::record::Record;
 use crate::session::{ConversationId, SessionId};
 
-use super::proto::{Controls, Event};
+use super::proto::{Controls, Event, RequestNo, TakeAnswer, TakenMessage};
 use super::{Bridge, write_line};
 
 /// The interrupt flag the helper leaves (`opencodeAdapter.interruptFlagSuffix`).
@@ -46,74 +52,92 @@ struct InterruptTrace<'a> {
     result: &'static str,
 }
 
-/// One pass: every owned session's interrupt flag, then its queued messages.
-pub(super) fn tick(bridge: &mut Bridge, controls: Controls) {
-    let dir = bridge.paths.sessions_dir();
-    let Ok(entries) = std::fs::read_dir(&dir) else {
+/// One tick: `pending` once for every session of this server (`server` = `hello.pid`) that has a reply or
+/// an interrupt waiting. Nothing is read but names and records, nothing is consumed.
+pub(super) fn announce(dir: &Path, server: Pid) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    let mut flags: Vec<SessionId> = Vec::new();
-    let mut inboxes: Vec<SessionId> = Vec::new();
+    // OpenCode session ids start with `ses`; every other agent's file in the shared folder is left alone.
+    let mut waiting: Vec<SessionId> = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        let session = if let Some(stem) = name.strip_suffix(OC_INTERRUPT_SUFFIX) {
-            Some((stem, &mut flags))
-        } else if name.ends_with(AGY_INBOX_SUFFIX) {
-            name.split('.').next().map(|stem| (stem, &mut inboxes))
-        } else {
-            None
-        };
-        if let Some((stem, into)) = session
+        let stem = name.strip_suffix(OC_INTERRUPT_SUFFIX).or_else(|| {
+            name.ends_with(AGY_INBOX_SUFFIX)
+                .then(|| name.split('.').next())
+                .flatten()
+        });
+        if let Some(stem) = stem
             && stem.starts_with("ses")
             && let Some(id) = SessionId::parse(stem)
-            && bridge.owned.contains(&id)
-            && !into.contains(&id)
+            && !waiting.contains(&id)
         {
-            into.push(id);
+            waiting.push(id);
         }
+    }
+    for session in waiting {
+        if is_this_servers(dir, &session, server) {
+            write_line(&Event::Pending {
+                session_id: session.as_str(),
+            });
+        }
+    }
+}
+
+/// Is `session` one of this server's? Its record says so: OpenCode's, under the server's pid (written by
+/// every `send`, kept by the hold and the helper, deleted by an `end`).
+fn is_this_servers(dir: &Path, session: &SessionId, server: Pid) -> bool {
+    Record::read(dir, session)
+        .is_some_and(|r| r.agent() == Some(Agent::OpenCode) && r.pid() == Some(server))
+}
+
+/// Serve `take`: an instance claimed `session`; consume what waits for it and hand it over.
+pub(super) fn take(bridge: &Bridge, id: RequestNo, session: &SessionId, controls: Controls) {
+    let dir = bridge.paths.sessions_dir();
+    let interrupt = take_interrupt(bridge, &dir, session, controls);
+    let replies = ConversationId::parse(session.as_str())
+        .map_or_else(Vec::new, |conv| take_replies(&dir, &conv));
+    write_line(&TakeAnswer {
+        id,
+        interrupt,
+        replies: replies
+            .iter()
+            .map(|r| TakenMessage {
+                mid: r.mid.as_str(),
+                text: &r.text,
+            })
+            .collect(),
+    });
+}
+
+/// The session's interrupt flag, consumed: true when it was fresh and this host can interrupt.
+fn take_interrupt(bridge: &Bridge, dir: &Path, session: &SessionId, controls: Controls) -> bool {
+    let path = dir.join(format!("{}{OC_INTERRUPT_SUFFIX}", session.as_str()));
+    let at = flag_time(&path);
+    // Consume BEFORE acting: a failure mid-interrupt must never re-fire it on the next tick.
+    if std::fs::remove_file(&path).is_err() {
+        return false; // none, or another server's bridge took it
     }
     let now = bridge.seams.clock.now();
-    for session in flags {
-        let path = dir.join(format!("{}{OC_INTERRUPT_SUFFIX}", session.as_str()));
-        let at = flag_time(&path);
-        // Consume BEFORE acting: a failure mid-interrupt must never re-fire it on the next tick.
-        if std::fs::remove_file(&path).is_err() {
-            continue; // another server's bridge took it
-        }
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "epoch milliseconds are far below 2^53"
-        )]
-        let fresh = at.is_some_and(|at| now.0 as f64 - at <= OC_INTERRUPT_MAX_AGE_MS);
-        if !fresh || !controls.interrupt {
-            bridge.trace_line(&InterruptTrace {
-                event: "oc-interrupt",
-                session_id: session.as_str(),
-                result: if controls.interrupt {
-                    "stale"
-                } else {
-                    "unsupported"
-                },
-            });
-            continue;
-        }
-        write_line(&Event::Interrupt {
-            session_id: session.as_str(),
-        });
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "epoch milliseconds are far below 2^53"
+    )]
+    let fresh = at.is_some_and(|at| now.0 as f64 - at <= OC_INTERRUPT_MAX_AGE_MS);
+    if fresh && controls.interrupt {
+        return true;
     }
-    for session in inboxes {
-        let Some(conv) = ConversationId::parse(session.as_str()) else {
-            continue;
-        };
-        for reply in take_replies(&dir, &conv) {
-            write_line(&Event::Reply {
-                session_id: session.as_str(),
-                mid: reply.mid.as_str(),
-                text: &reply.text,
-            });
-        }
-    }
+    bridge.trace_line(&InterruptTrace {
+        event: "oc-interrupt",
+        session_id: session.as_str(),
+        result: if controls.interrupt {
+            "stale"
+        } else {
+            "unsupported"
+        },
+    });
+    false
 }
 
 /// The flag's `at`, or `None` when it is unreadable (which reads as stale).
