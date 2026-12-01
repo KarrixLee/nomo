@@ -517,4 +517,40 @@ mod tests {
         );
         assert_eq!(parse_outbox_tmp_name("1700000000123.tmp"), None);
     }
+
+    /// `ledger-outbox-frame`: TS `checkOutboxFrame(raw)` → the frame (as TS returns it, `v` included),
+    /// `"malformed"`, or null (another format, left alone), compared as exact JSON text.
+    #[test]
+    fn ledger_outbox_frame_vectors() {
+        use crate::crypto::vectors::{rows, str_at};
+        for r in rows("ledger-outbox-frame.json") {
+            let name = str_at(&r, "/name");
+            let raw = match r["input"]["oversized"].as_object() {
+                Some(o) => {
+                    let mut frame = o["frame"].clone();
+                    let pad = usize::try_from(o["padChars"].as_u64().unwrap()).unwrap();
+                    frame["pad"] = "x".repeat(pad).into();
+                    frame.to_string()
+                }
+                None => str_at(&r, "/input/raw").to_owned(),
+            };
+            let got = match check_outbox_frame(&raw) {
+                FrameCheck::Send(f) => format!(
+                    r#"{{"v":{OUTBOX_FRAME_VERSION},"sessionId":{},"op":"{}","prio":{},"pairingId":{},"agent":{},"event":{},"version":{},"writtenAt":{},"body":{}}}"#,
+                    serde_json::Value::from(f.session_id),
+                    f.op.as_str(),
+                    f.prio.as_u8(),
+                    serde_json::Value::from(f.pairing_id),
+                    serde_json::Value::from(f.agent),
+                    serde_json::Value::from(f.event),
+                    serde_json::Value::from(f.version.as_str()),
+                    crate::base::json::js_number_text(f.written_at),
+                    f.body.get()
+                ),
+                FrameCheck::Malformed => r#""malformed""#.to_owned(),
+                FrameCheck::Unknown => "null".to_owned(),
+            };
+            assert_eq!(got, r["expected"].to_string(), "{name}");
+        }
+    }
 }

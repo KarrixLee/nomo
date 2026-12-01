@@ -1019,4 +1019,36 @@ mod tests {
         assert_eq!(Record::parse("[1]"), None);
         assert_eq!(Record::parse("{}").unwrap().agent(), Some(Agent::Claude));
     }
+
+    /// NEW-11: `spec/vectors/record-roundtrip.json`: a 2.5.3 record (with a key this engine does not know)
+    /// through `markDoneDeliveredAt` / `markUpdatePendingAt` / `stampPermissionDetailFullAt`; the file
+    /// afterwards must be TypeScript's byte for byte (slots kept, new keys last, cleared keys removed).
+    #[test]
+    fn record_roundtrip_vectors() {
+        for r in rows("record-roundtrip.json") {
+            let name = str_at(&r, "/name");
+            let dir = TestDir::new("record-roundtrip");
+            let id = sid("s1");
+            let path = record_path(dir.path(), &id);
+            std::fs::write(&path, str_at(&r, "/input/recordText")).unwrap();
+            let args = r["input"]["call"]["args"].as_array().unwrap();
+            let arg = |n: usize| args.get(n).map(|a| a.as_str().unwrap());
+            match str_at(&r, "/input/call/fn") {
+                "markDoneDeliveredAt" => mark_done_delivered_at(dir.path(), &id, arg(0)),
+                "markUpdatePendingAt" => mark_update_pending_at(dir.path(), &id, arg(0)),
+                "stampPermissionDetailFullAt" => stamp_permission_full_at(
+                    dir.path(),
+                    &id,
+                    &PermissionFull::new(arg(0), arg(1), arg(2)),
+                ),
+                other => panic!("unhandled call {other}"),
+            }
+            .unwrap();
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                str_at(&r, "/expected/recordText"),
+                "{name}"
+            );
+        }
+    }
 }

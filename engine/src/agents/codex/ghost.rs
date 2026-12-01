@@ -372,4 +372,47 @@ mod tests {
         assert!(!child_session_ghost("new", "x", Pid(7), &tracked));
         assert!(!child_session_ghost("real", "", Pid(7), &tracked));
     }
+
+    /// `spec/vectors/ledger-shared-process-match.json`: `codexCompanionBrokerEvidence(pid, ancestorsOf,
+    /// commandOf)`. Rust's evidence names the pid and the fingerprint; TypeScript's `command` is checked
+    /// as the matched pid's command line.
+    #[test]
+    fn ledger_shared_process_match_vectors() {
+        use crate::crypto::vectors::{rows, str_at};
+        for r in rows("ledger-shared-process-match.json") {
+            let name = str_at(&r, "/name");
+            let i = &r["input"];
+            let command_of = |pid: u64| i["commands"][pid.to_string()].as_str();
+            let pid = i["pid"].as_u64().unwrap();
+            let ancestors: Vec<(Pid, Option<String>)> = i["ancestors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| {
+                    let a = a.as_u64().unwrap();
+                    (
+                        Pid(u32::try_from(a).unwrap()),
+                        command_of(a).map(str::to_owned),
+                    )
+                })
+                .collect();
+            let got = companion_broker_evidence(
+                Pid(u32::try_from(pid).unwrap()),
+                command_of(pid),
+                &ancestors,
+            )
+            .map(|ev| {
+                serde_json::json!({
+                    "pid": ev.pid.0,
+                    "command": command_of(u64::from(ev.pid.0)),
+                    "matchedBy": ev.matched_by.as_str(),
+                })
+            });
+            assert_eq!(
+                got.as_ref().unwrap_or(&serde_json::Value::Null),
+                &r["expected"]["evidence"],
+                "{name}"
+            );
+        }
+    }
 }

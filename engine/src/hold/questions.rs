@@ -142,6 +142,35 @@ pub struct PermissionQuestion<'a> {
     pub x: Option<bool>,
 }
 
+#[cfg(test)]
+impl<'a> PermissionQuestion<'a> {
+    /// A golden vector's question JSON (`{q, h?, m?, o, d?, p?, x?}`) as the struct.
+    pub(crate) fn from_vector(v: &'a Value) -> Self {
+        fn texts(a: &Value) -> Vec<Cow<'_, str>> {
+            a.as_array()
+                .unwrap()
+                .iter()
+                .map(|t| Cow::Borrowed(t.as_str().unwrap()))
+                .collect()
+        }
+        PermissionQuestion {
+            q: Cow::Borrowed(v["q"].as_str().unwrap()),
+            h: v.get("h").map(|h| h.as_str().unwrap()),
+            m: v.get("m").map(|m| m.as_bool().unwrap()),
+            o: texts(&v["o"]),
+            d: v.get("d").map(texts),
+            p: v.get("p").map(|p| {
+                p.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|x| x.as_str().map(Cow::Borrowed))
+                    .collect()
+            }),
+            x: v.get("x").map(|x| x.as_bool().unwrap()),
+        }
+    }
+}
+
 /// Whether the card's texts are capped for the wire, or the uncut set (the `permission-questions` full
 /// text, NOM-239: one builder, so both have the same keys, order and length by construction).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -420,5 +449,45 @@ mod tests {
             &["n"]
         ));
         assert!(!answer_extras_accepted(AnswerExtras::None, &["t"], &[""]));
+    }
+
+    /// `spec/vectors/ledger-hold-questions.json`: `buildPermissionQuestions` capped and uncut (exact text),
+    /// and `questionsFullText` pinned by length, code points and sha256.
+    #[test]
+    fn ledger_hold_questions_vectors() {
+        use crate::crypto::vectors::{expand, rows, str_at};
+        use sha2::Digest as _;
+        for r in rows("ledger-hold-questions.json") {
+            let name = str_at(&r, "/name");
+            let i = expand(&r["input"]);
+            if let Some(full) = i["full"].as_array() {
+                let full: Vec<_> = full.iter().map(PermissionQuestion::from_vector).collect();
+                let got =
+                    questions_full_text(&full, i["truncated"].as_bool().unwrap()).map(|out| {
+                        serde_json::json!({
+                            "utf16Length": utf16_len(&out),
+                            "codePoints": code_point_len(&out),
+                            "sha256": crate::crypto::hex(&sha2::Sha256::digest(out.as_bytes())),
+                        })
+                    });
+                assert_eq!(
+                    got.as_ref().unwrap_or(&Value::Null),
+                    &r["expected"],
+                    "{name}"
+                );
+                continue;
+            }
+            let ti = input(&i["toolInput"].to_string());
+            assert_eq!(
+                to_js_json(&build_permission_questions(&ti, Caps::Wire)).unwrap(),
+                str_at(&r, "/expected/cappedText"),
+                "{name}: capped"
+            );
+            assert_eq!(
+                to_js_json(&build_permission_questions(&ti, Caps::Uncut)).unwrap(),
+                str_at(&r, "/expected/uncutText"),
+                "{name}: uncut"
+            );
+        }
     }
 }

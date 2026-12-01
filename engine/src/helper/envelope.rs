@@ -608,4 +608,40 @@ mod tests {
         let other = PairingId::parse("0123456789abcdef0123456789abcdef").unwrap();
         assert!(heartbeat(&id(), &rec, UnixMillis(9), Some(&other), false).is_none());
     }
+
+    /// AG-149: every frame the helper REBUILDS for a Cursor row (the corrective done, the working
+    /// heartbeat, the title repair) seals `agent:"cursor"` into the blob (`blobAgentFields`).
+    #[test]
+    fn rebuilt_cursor_blobs_carry_agent_cursor() {
+        let key = SymmetricKey::from_array([3; 32]);
+        let record = Record::parse(
+            r#"{"agent":"cursor","title":"t","machine":"m","label":"l","ts":1000,"lastEvent":"done"}"#,
+        )
+        .unwrap();
+        let agent = record_agent(&record);
+        assert_eq!(agent, "cursor");
+        let now = UnixMillis(2_000_000);
+        let built = [
+            done(&id(), &record, agent, now, &key, Some(1.0), None, false),
+            working(&id(), &record, agent, now, &key, None, false),
+            title_repair(
+                &id(),
+                &record,
+                agent,
+                "New",
+                now,
+                &key,
+                Some(1.0),
+                false,
+                false,
+            ),
+        ];
+        for envelope in built {
+            let envelope = envelope.unwrap();
+            let sealed = envelope["blob"].as_str().unwrap();
+            let plain = crate::crypto::blob::open(&key, sealed).unwrap();
+            let blob: Value = serde_json::from_slice(&plain).unwrap();
+            assert_eq!(blob["agent"], "cursor", "{blob}");
+        }
+    }
 }

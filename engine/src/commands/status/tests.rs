@@ -201,3 +201,131 @@ fn layout_columns() {
     assert_eq!(sub_row("Hooks", "x"), "  Hooks       x");
     assert_eq!(cont("! y"), format!("{}! y", " ".repeat(14)));
 }
+
+/// `spec/vectors/ledger-status-cmd.json`: `parseCodexPluginState`, `parseLanTrace` (numbers compared as
+/// JavaScript prints them), `hooksAppearStale`, `runtimeFloorWarning`, `humanAge` and `plainAge`.
+#[test]
+fn ledger_status_cmd_vectors() {
+    use crate::crypto::vectors::{rows, str_at};
+    use serde_json::{Value, json};
+    let num = |x: f64| -> Value { serde_json::from_str(&js_number_text(x)).unwrap() };
+    let with_text = |ts: f64, key: &str, text: Option<&String>| {
+        let mut v = json!({ "ts": num(ts) });
+        if let Some(t) = text {
+            v[key] = json!(t);
+        }
+        v
+    };
+    for r in rows("ledger-status-cmd.json") {
+        let name = str_at(&r, "/name");
+        let i = &r["input"];
+        let f = |k: &str| i[k].as_f64().unwrap();
+        let got = match name.split(' ').next().unwrap() {
+            "parseCodexPluginState" => {
+                let s = parse_codex_plugin_state(str_at(&r, "/input/toml"));
+                json!({ "installed": s.installed, "enabled": s.enabled, "trusted": s.trusted, "ccTrusted": s.cc_trusted })
+            }
+            "parseLanTrace" => {
+                let t = parse_lan_trace(str_at(&r, "/input/raw"));
+                let mut v = json!({});
+                if let Some((ts, port, lid)) = &t.bound {
+                    v["bound"] = json!({ "ts": num(*ts), "port": serde_json::from_str::<Value>(port).unwrap(), "lid": lid });
+                }
+                if let Some((ts, hosts)) = t.hint {
+                    v["hint"] = json!({ "ts": num(ts), "hosts": num(hosts) });
+                }
+                if let Some((ts, why)) = &t.reject {
+                    v["reject"] = with_text(*ts, "why", why.as_ref());
+                }
+                if let Some((ts, op)) = &t.served {
+                    v["served"] = with_text(*ts, "op", op.as_ref());
+                }
+                if let Some((ts, why)) = &t.bind_failed {
+                    v["bindFailed"] = with_text(*ts, "why", why.as_ref());
+                }
+                v
+            }
+            "hooksAppearStale" => json!(hooks_appear_stale(
+                f("now"),
+                f("sessionMtime"),
+                f("hookStamp")
+            )),
+            "runtimeFloorWarning" => {
+                runtime_floor_warning(str_at(&r, "/input/name"), str_at(&r, "/input/version"))
+                    .map_or(Value::Null, |p| json!({ "what": p.what, "fix": p.fix }))
+            }
+            "humanAge" => json!(human_age(f("ms"))),
+            "plainAge" => json!(plain_age(f("ms"))),
+            other => panic!("unhandled status row {other}"),
+        };
+        assert_eq!(got, r["expected"], "{name}");
+    }
+}
+
+/// AG-149 (the Cursor adapter's status seams): `hooksNotFiringHint` is Cursor's own text; the
+/// hooks-not-firing check looks for `.jsonl` transcripts under `<cursorHome>/projects` and for the
+/// `last-hook-cursor` stamp.
+#[test]
+fn cursor_hooks_not_firing_seams() {
+    use crate::base::fsx::testdir::TestDir;
+    let hint = "run `bunx nomo-ai --cursor` again, then restart Cursor (Settings → Hooks shows what it loaded)";
+    assert_eq!(not_firing_hint(Agent::Cursor), hint);
+
+    let dir = TestDir::new("status-cursor");
+    let root = dir.path().to_string_lossy().into_owned();
+    let cursor = format!("{root}/cursor");
+    let paths = StatePaths::at(dir.path().join("state"));
+    std::fs::create_dir_all(paths.sessions_dir()).unwrap();
+    std::fs::write(
+        paths.config(),
+        r#"{"url":"http://127.0.0.1:9","pairingId":"0123456789abcdef0123456789abcdef","pcSecret":"s","e2eKeyB64":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"#,
+    )
+    .unwrap();
+    let env = |k: &str| match k {
+        "HOME" => Some(format!("{root}/home")),
+        "CURSOR_CONFIG_DIR" => Some(cursor.clone()),
+        _ => None,
+    };
+    let no_socket = || false;
+    let lines = || {
+        let inputs = Inputs {
+            paths: &paths,
+            env: &env,
+            now: ms_f64(Seams::from_env(&|_: &str| None).clock.now()),
+            outbox_env_off: false,
+            codex_socket: &no_socket,
+        };
+        status_lines(&inputs, Some(Agent::Cursor), false)
+    };
+    let not_firing = |out: &[String]| out.iter().any(|l| l.contains("NOT FIRING"));
+    let hinted = |out: &[String]| out.iter().any(|l| l.ends_with(&format!("→ {hint}")));
+
+    let project = format!("{cursor}/projects/p");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(format!("{project}/chat.json"), "{}").unwrap();
+    std::fs::create_dir_all(format!("{cursor}/sessions")).unwrap();
+    std::fs::write(format!("{cursor}/sessions/chat.jsonl"), "{}").unwrap();
+    let out = lines();
+    assert!(
+        !not_firing(&out),
+        "only a .jsonl under <cursorHome>/projects counts: {out:#?}"
+    );
+
+    std::fs::write(format!("{project}/chat.jsonl"), "{}").unwrap();
+    let out = lines();
+    assert!(not_firing(&out), "{out:#?}");
+    assert!(hinted(&out), "{out:#?}");
+
+    std::fs::write(
+        paths.last_hook(Agent::Cursor),
+        ms_f64(Seams::from_env(&|_: &str| None).clock.now()).to_string(),
+    )
+    .unwrap();
+    assert!(paths.last_hook(Agent::Cursor).ends_with("last-hook-cursor"));
+    let out = lines();
+    assert!(
+        !not_firing(&out),
+        "the last-hook-cursor stamp is the liveness proof: {out:#?}"
+    );
+    assert!(out.iter().any(|l| l.contains("firing · last")), "{out:#?}");
+}

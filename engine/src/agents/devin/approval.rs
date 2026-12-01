@@ -823,4 +823,41 @@ mod tests {
             r#"{"hookSpecificOutput":{"decision":{"behavior":"allow"}}}"#
         )));
     }
+
+    #[test]
+    fn ledger_agent_devin_approval_vectors() {
+        for r in rows("ledger-agent-devin-approval.json") {
+            let name = str_at(&r, "/name");
+            let i = &r["input"];
+            let (func, _) = name.split_once('/').unwrap();
+            let got = match func {
+                "devinPermissionStdin" => {
+                    let text = i["input"].to_string();
+                    let mut scratch = None;
+                    let input = DevinInput::parse(&text, &mut scratch).unwrap();
+                    json!(permission_stdin(&input, i["cwd"].as_str()).map(|s| s.to_json().unwrap()))
+                }
+                "devinDecision" => json!(decision(
+                    i["line"].as_str(),
+                    i["isQuestion"].as_bool().unwrap()
+                )),
+                "devinGrantFor" => {
+                    let input = i["toolInput"].as_object().unwrap();
+                    let tool = str_at(i, "/cardTool");
+                    json!({"grant": serde_json::to_value(grant_for(tool, input)).unwrap(), "text": grant_text(tool, input)})
+                }
+                "devinGrantMatches" => json!(grant_matches(
+                    i["grant"].as_object().unwrap(),
+                    str_at(i, "/cardTool"),
+                    i["toolInput"].as_object().unwrap()
+                )),
+                "isDevinSkillCommand" => {
+                    json!(is_skill_command(str_at(i, "/command"), str_at(i, "/root")))
+                }
+                "isNomoLifecycleCommand" => json!(is_nomo_lifecycle_command(i.as_str().unwrap())),
+                other => panic!("unhandled function {other}"),
+            };
+            assert_eq!(got, r["expected"], "{name}");
+        }
+    }
 }

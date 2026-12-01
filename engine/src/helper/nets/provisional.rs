@@ -25,7 +25,7 @@ use crate::helper::post::{self, PostOutcome};
 use crate::helper::run::Cycle;
 
 /// Does this agent's adapter offer the pid turn-state probe (`adapter.pidTurnActive`)? Codex only.
-fn has_turn_probe(agent: &str) -> bool {
+pub(crate) fn has_turn_probe(agent: &str) -> bool {
     crate::agents::codex::live::is_discovery_agent(agent)
 }
 

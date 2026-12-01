@@ -509,4 +509,124 @@ mod tests {
             Some("m")
         );
     }
+
+    /// `ledger-adapter-codex-rollout`: the Codex rollout-tail classifiers, dispatched on the row name's
+    /// first word. `codexPlanPickerTailAnalysis` rows run `codexPidPlanPickerState` over a live pid (this
+    /// test process) and a rollout file holding the tail; a `readError` row points at a missing file.
+    #[test]
+    fn ledger_adapter_codex_rollout_vectors() {
+        use crate::agents::codex::{locate, plan_picker, request_user_input_detail, turn};
+        use crate::agents::tails::{self, ApprovalTail};
+        use crate::base::fsx::testdir::TestDir;
+        use crate::crypto::vectors::{rows, str_at};
+        let dir = TestDir::new("ledger-codex-rollout");
+        let rollout_path = dir.path().join("rollout.jsonl");
+        let user_input = |tail: &str| {
+            let u = tails::codex_tail_pending_user_input(tail);
+            (u.as_ref().map(|_| "userInput"), u.and_then(|u| u.detail))
+        };
+        for r in rows("ledger-adapter-codex-rollout.json") {
+            let name = str_at(&r, "/name");
+            let a = &r["input"];
+            let tail = || str_at(a, "/tail");
+            let got = match name.split(' ').next() {
+                Some("codexTurnActiveFromTail") => serde_json::json!({
+                    "active": turn::turn_active_from_tail(tail(), a["silentForMs"].as_f64().unwrap())
+                }),
+                Some("codexPlanPickerTailAnalysis") => {
+                    let path = if a["readError"].is_string() {
+                        dir.path().join("missing.jsonl")
+                    } else {
+                        std::fs::write(&rollout_path, tail()).unwrap();
+                        rollout_path.clone()
+                    };
+                    let pid = crate::base::procs::Pid(std::process::id());
+                    let evidence = plan_picker::pid_evidence(
+                        pid,
+                        path.to_str().unwrap(),
+                        "/nonexistent-codex-home",
+                    );
+                    serde_json::json!({ "state": evidence.state.as_str() })
+                }
+                Some("codexPlanPickerStateFromTail") => {
+                    serde_json::json!({ "state": plan_picker::state_from_tail(tail()).as_str() })
+                }
+                Some("rolloutMetaCwd") => {
+                    serde_json::json!({ "cwd": rollout_meta_cwd(str_at(a, "/head")) })
+                }
+                Some("codexTailPendingApproval") => {
+                    let (kind, detail) = user_input(tail());
+                    serde_json::json!({
+                        "pending": tails::codex_tail_pending_approval(tail()),
+                        "attentionKind": kind,
+                        "userInputDetail": detail,
+                    })
+                }
+                Some("requestUserInputDetail") => {
+                    let raw = serde_json::value::RawValue::from_string(a["toolInput"].to_string())
+                        .unwrap();
+                    serde_json::json!({ "detail": request_user_input_detail(Some(&raw)) })
+                }
+                Some("codexAdapter") => {
+                    let (kind, detail) = ApprovalTail::Codex
+                        .user_input(tail())
+                        .map_or((None, None), |u| (Some("userInput"), u.detail));
+                    serde_json::json!({
+                        "pending": ApprovalTail::Codex.pending(tail()),
+                        "attentionKind": kind,
+                        "detail": detail,
+                    })
+                }
+                Some("codexDesktopOriginator") => {
+                    serde_json::json!({ "desktop": locate::desktop_originator(str_at(a, "/head")) })
+                }
+                _ => panic!("unknown function in row {name}"),
+            };
+            assert_eq!(got, r["expected"], "{name}");
+        }
+    }
+
+    /// `ledger-adapter-codex-sessions-tree`: TS `codexNewestRolloutForCwd` and
+    /// `codexRolloutExistsForSession` over the row's `CODEX_HOME` tree, recreated with its mtimes.
+    #[test]
+    fn ledger_adapter_codex_sessions_tree_vectors() {
+        use crate::base::fsx::testdir::TestDir;
+        use crate::crypto::vectors::{rows, str_at};
+        for r in rows("ledger-adapter-codex-sessions-tree.json") {
+            let name = str_at(&r, "/name");
+            let a = &r["input"];
+            let dir = TestDir::new("ledger-codex-tree");
+            let home = dir.path().to_str().unwrap();
+            for (rel, f) in a["files"].as_object().unwrap() {
+                let path = dir.path().join(rel);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, str_at(f, "/text")).unwrap();
+                let mtime = std::time::UNIX_EPOCH
+                    + std::time::Duration::from_millis(f["mtimeMs"].as_u64().unwrap());
+                std::fs::File::options()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_modified(mtime)
+                    .unwrap();
+            }
+            let home = if a["home"] == "<missing>" {
+                "/nonexistent/codex-home"
+            } else {
+                home
+            };
+            let got = match name.split(' ').next() {
+                Some("codexNewestRolloutForCwd") => {
+                    let path = newest_rollout_for_cwd(str_at(a, "/cwd"), home)
+                        .map(|p| p.to_str().unwrap().replace(home, "<root>"));
+                    serde_json::json!({ "path": path })
+                }
+                Some("codexRolloutExistsForSession") => serde_json::json!({
+                    "exists": rollout_exists_for_session(str_at(a, "/sessionId"), home)
+                }),
+                _ => panic!("unknown function in row {name}"),
+            };
+            assert_eq!(got, r["expected"], "{name}");
+        }
+    }
 }

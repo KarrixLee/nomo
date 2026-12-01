@@ -498,4 +498,18 @@ mod tests {
             );
         }
     }
+
+    /// `spec/vectors/ledger-misc-redact-command-line.json`: `redactCommandLine` (input is the bare line).
+    #[test]
+    fn ledger_misc_redact_command_line_vectors() {
+        use crate::crypto::vectors::{rows, str_at};
+        for r in rows("ledger-misc-redact-command-line.json") {
+            assert_eq!(
+                redact_command_line(str_at(&r, "/input")),
+                str_at(&r, "/expected"),
+                "{}",
+                str_at(&r, "/name")
+            );
+        }
+    }
 }
