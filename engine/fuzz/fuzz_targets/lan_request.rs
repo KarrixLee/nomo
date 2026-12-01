@@ -17,7 +17,7 @@ fn walk(key: &SymmetricKey, body: &str, must_fail_open: bool) {
     assert!(!must_fail_open, "unsealed bytes authenticated");
     let mut scratch = None;
     let Ok(envelope) = parse_envelope(&plain, &mut scratch) else { return };
-    let _ = envelope_is_fresh(envelope.ts, UnixMillis(1_800_000_000_000));
+    let _ = envelope_is_fresh(envelope.op, envelope.ts, UnixMillis(1_800_000_000_000));
     let _ = check_payload(envelope.op, envelope.payload);
 }
 

@@ -122,3 +122,27 @@ spec("BS-HD-37", "a terminal worker status does not throw away an answer already
     lan.stop();
   }
 });
+
+spec("BS-HD-420", "with a proxy in the agent's shell, the LAN answer-poll still goes straight to the listener", async (sb) => {
+  // A proxy that only counts who dials it, then hangs up. Never used for this machine, in any spelling.
+  let dialled = 0;
+  const proxy = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open(s) { dialled += 1; s.end(); }, data() {} } });
+  const lan = await lanListener(sb, async (req) => ({ status: "answered", answerBlob: await phoneAnswer(sb, req, "allow") }));
+  try {
+    for (const env of [
+      { http_proxy: `http://127.0.0.1:${proxy.port}` },
+      { HTTP_PROXY: `http://127.0.0.1:${proxy.port}` },
+      { ALL_PROXY: `socks5://127.0.0.1:${proxy.port}` },
+    ]) {
+      const polls = lan.polls.length;
+      const r = await sb.run("cc-permission", { stdin: bashInput(sb), env });
+      expect(r.stdout).toBe(ALLOW_LINE);
+      expect(lan.polls.length).toBeGreaterThan(polls);
+    }
+    expect(sb.trace("lan-poll", "permission-trace.log")).toEqual([]);
+    expect(dialled).toBe(0);
+  } finally {
+    lan.stop();
+    proxy.stop(true);
+  }
+});
