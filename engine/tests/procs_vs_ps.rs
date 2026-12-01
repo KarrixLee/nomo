@@ -101,7 +101,15 @@ fn kernel_facts_match_ps_for_every_live_process() {
             .and_then(procs::tty_name)
             .unwrap_or_else(|| no_tty.to_owned());
         let start = p.started_at.map_or(0, |s| s.0);
-        if (p.ppid.0, p.uid, tty.as_str(), start)
+        // A parent that exits between the `ps` snapshot and our read hands its child to init (or a
+        // subreaper): the kernel then rightly reports the new parent. Tolerated like a process that exits
+        // mid-scan, and only when the parent `ps` named is really gone; every other field still counts.
+        let reparented = p.ppid.0 != row.ppid && !procs::alive(Pid(row.ppid));
+        if reparented {
+            vanished += 1;
+        }
+        let ppid_seen = if reparented { row.ppid } else { p.ppid.0 };
+        if (ppid_seen, p.uid, tty.as_str(), start)
             != (row.ppid, row.uid, row.tty.as_str(), row.start)
         {
             mismatches.push(format!(
@@ -111,7 +119,7 @@ fn kernel_facts_match_ps_for_every_live_process() {
         }
     }
     eprintln!(
-        "procs vs ps: {compared} compared, {vanished} exited mid-scan, {} mismatches",
+        "procs vs ps: {compared} compared, {vanished} exited or reparented mid-scan, {} mismatches",
         mismatches.len()
     );
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));

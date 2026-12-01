@@ -163,7 +163,9 @@ spec("BS-AG-209", "an idle agy CLI conversation is resumed headless once; later 
     await sb.waitFor(() => sb.file(`sessions/${CONV}.agy-resume`).text === String(run!.pid), { what: "the resume marker" });
 
     await lanSend(sb, "mid-bbbbbbbb", "left over");
-    expect(sb.file(inbox("mid-bbbbbbbb")).exists).toBe(true);
+    // The q receipt is written FIRST, then the message file (AG-246), so the receipt lanSend waits for can
+    // land before the message: wait for the message itself.
+    await sb.waitFor(() => sb.file(inbox("mid-bbbbbbbb")).exists || null, { what: "the queued message file" });
     expect(sb.file(receipt("mid-bbbbbbbb")).text).toBe("q");
     expect(agy.runs()).toHaveLength(1);
 
