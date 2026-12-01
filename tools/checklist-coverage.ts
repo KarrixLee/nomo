@@ -189,7 +189,8 @@ function seedLedger(junit: string): void {
 //   Rust test `name` that test passed in `cargo test`;
 //   UNIT-ONLY        a Rust test module that names the row id, with `cargo test` green, or the cases the
 //                    cell cites ("observed through BS-HK-12") passed;
-//   n/a for rust: …  the row has no Rust code (a repository property, code that stays shell or JS): n/a.
+//   n/a for rust: …  the row has no Rust code (a repository property, code that stays shell or JS): n/a;
+//   PENDING (what: …) verified only outside these runs (e.g. the first real release): stays ☐, named.
 // A row whose rust-applicable citations are all n/a is written "n/a (rust: …)" with the reason; anything
 // else stays ☐ and is listed with why.
 type CaseRun = "pass" | "fail" | "ts-only" | "lacks" | "skipped";
@@ -261,6 +262,8 @@ function rustGate(): never {
     let ok = 0;
     const rustTests = [...r.cell.matchAll(/Rust test `([^`]+)`/g)].map((m) => m[1]!);
     if (r.cell.startsWith("DEFERRED")) return { tick: "☐", why: [`deferred: ${r.cell.slice(0, 80)}`] };
+    // "PENDING (<what it waits for>: …)": verified only outside this repository's runs (a real release).
+    if (r.cell.startsWith("PENDING")) return { tick: "☐", why: [`pending: ${/^PENDING \(([^:)]+)/.exec(r.cell)?.[1] ?? r.cell.slice(0, 80)}`] };
     for (const c of r.cases) {
       const res = cases.get(c);
       if (!res) { why.push(`${c}: no result in the rust reports`); continue; }
