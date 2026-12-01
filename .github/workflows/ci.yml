@@ -139,17 +139,16 @@ jobs:
             NOMO_ENGINE=$e bun test spec/behaviour/ag/launch-direct-lines.test.ts spec/behaviour/new/launch-direct.test.ts spec/behaviour/ag/launch-hook-shim.test.ts spec/behaviour/ag/launch-host-manifests.test.ts
           done
 
-  # The M12 parity gate's other two platforms (plan 8, spec/README "Which run decides what"): the whole
-  # behaviour suite under NOMO_ENGINE=rust, sequentially, three runs in a row, on macOS x86_64 and Linux
-  # x86_64 (the owner's Mac covers macOS arm64). All three runs always run so a flake shows its rate; the
-  # job fails if any one is red. About 45 minutes per platform, so only for pull requests, feat/* pushes
+  # The M12 parity gate on all three platforms (plan 8, spec/README "Which run decides what"): the whole
+  # behaviour suite under NOMO_ENGINE=rust, sequentially, three runs in a row, on macOS arm64, macOS x86_64
+  # and Linux x86_64. All three runs always run so a flake shows its rate; the job fails if any one is red. About 45 minutes per platform, so only for pull requests, feat/* pushes
   # and a commit whose message says [spec-gate].
   spec-gate:
     if: ${{ github.event_name == 'pull_request' || startsWith(github.ref_name, 'feat/') || contains(github.event.head_commit.message, '[spec-gate]') }}
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, ubuntu-24.04]
+        os: [macos-15, macos-15-intel, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 240
     steps:
