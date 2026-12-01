@@ -745,4 +745,97 @@ mod tests {
             format!("{}…", "c".repeat(79))
         );
     }
+
+    /// HD-21: detail per tool, uncapped (P › buildPermissionDetail, all; › — codex tools), the
+    /// `NotebookEdit` case, and the `deps.detail` override (`deps.detail ?? buildPermissionDetail(…)`).
+    #[test]
+    fn permission_detail_per_tool() {
+        let ti = |j: &str| parse_object(j).unwrap();
+        let detail = |tool: &str, j: &str| build_permission_detail(tool, &ti(j), None).into_owned();
+        let multi = r#"{"command":"cd proj\nbun test\necho done"}"#;
+        for shell in ["Bash", "shell", "local_shell"] {
+            assert_eq!(
+                detail(shell, multi),
+                "cd proj\nbun test\necho done",
+                "{shell}"
+            );
+            let long = detail(shell, &format!(r#"{{"command":"{}"}}"#, "x".repeat(1000)));
+            assert_eq!(long, "x".repeat(1000), "{shell}: not capped");
+            assert_eq!(detail(shell, "{}"), "", "{shell}");
+        }
+        for t in ["Edit", "MultiEdit", "Write", "Read", "NotebookEdit"] {
+            assert_eq!(
+                detail(t, r#"{"file_path":"/Users/x/proj/src/main.ts"}"#),
+                "/Users/x/proj/src/main.ts",
+                "{t}"
+            );
+        }
+        assert_eq!(
+            detail("NotebookEdit", r#"{"notebook_path":"/n.ipynb"}"#),
+            ""
+        );
+        // With a diff, the edit tools carry it as V4A text (NOM-166).
+        let edit = ti(r#"{"file_path":"/a.ts","old_string":"one","new_string":"two"}"#);
+        let files = super::super::diff::build_permission_diff("Edit", &edit).unwrap();
+        assert_eq!(
+            build_permission_detail("Edit", &edit, Some(&files)),
+            render_v4a(&files)
+        );
+        assert_eq!(
+            detail("WebFetch", r#"{"url":"https://example.com/a/b?q=1"}"#),
+            "https://example.com/a/b?q=1"
+        );
+        assert_eq!(
+            detail("WebSearch", r#"{"query":"how to nomo"}"#),
+            "how to nomo"
+        );
+        let plan = "p".repeat(900);
+        assert_eq!(
+            detail("ExitPlanMode", &format!(r#"{{"plan":"{plan}"}}"#)),
+            plan
+        );
+        assert_eq!(
+            detail("apply_patch", r#"{"description":"patch main.ts"}"#),
+            "patch main.ts"
+        );
+        assert_eq!(
+            detail(
+                "apply_patch",
+                r#"{"command":"*** Begin Patch","description":"d"}"#
+            ),
+            "*** Begin Patch",
+            "command ?? description"
+        );
+        assert_eq!(detail("apply_patch", "{}"), "");
+        assert_eq!(detail("SomethingElse", r#"{"command":"x"}"#), "");
+        assert_eq!(detail("Edit", "{}"), "");
+        for q in ["AskUserQuestion", "question"] {
+            assert_eq!(detail(q, r#"{"questions":[],"command":"x"}"#), "", "{q}");
+        }
+
+        // `deps.detail` overrides the built detail, even when empty (`??` keeps "").
+        let base = ti(r#"{"status":"needsAttention"}"#);
+        let rm_input = ti(r#"{"command":"rm -rf build"}"#);
+        let card = |over: Option<&str>| {
+            assemble(&CardInput {
+                base: &base,
+                tool_name: "Bash",
+                tool_input: &rm_input,
+                request_id: "r",
+                grant: None,
+                card_extra: None,
+                detail: over,
+                marker_dbg: "",
+            })
+            .unwrap()
+            .card
+        };
+        assert!(card(None).contains(r#""permissionDetail":"rm -rf build""#));
+        let custom = card(Some("custom detail"));
+        assert!(
+            custom.contains(r#""permissionDetail":"custom detail""#),
+            "{custom}"
+        );
+        assert!(!card(Some("")).contains("permissionDetail"));
+    }
 }

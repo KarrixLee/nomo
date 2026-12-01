@@ -427,4 +427,47 @@ mod tests {
             Path::new("/x/free-mode")
         );
     }
+
+    /// HK-87: the LAN gate blocks on ANY marker (fresh, expired, malformed) and on a stat error other
+    /// than ENOENT; only a missing marker re-opens it (shared.test.ts › any marker blocks LAN…).
+    #[test]
+    fn lan_gate_blocks_on_any_marker_and_non_enoent_stat_error() {
+        let dir = TestDir::new("tier-lan");
+        let paths = StatePaths::at(dir.path());
+        let now = UnixMillis(10_000_000);
+        assert!(
+            !lan_blocked_by_free_mode(&paths),
+            "never told free: LAN open"
+        );
+        mark_free_mode(&paths, now);
+        assert!(is_free_mode(&paths, now));
+        assert!(lan_blocked_by_free_mode(&paths), "fresh marker blocks");
+        mark_free_mode(
+            &paths,
+            UnixMillis(now.0 - i64::from(FREE_MODE_TTL_MS) - 60_000),
+        );
+        assert!(!is_free_mode(&paths, now), "events fail open");
+        assert!(
+            lan_blocked_by_free_mode(&paths),
+            "expired marker still blocks"
+        );
+        std::fs::write(paths.free_mode(), "garbage").unwrap();
+        assert!(!is_free_mode(&paths, now));
+        assert!(lan_blocked_by_free_mode(&paths), "malformed marker blocks");
+        clear_free_mode(&paths);
+        assert!(!lan_blocked_by_free_mode(&paths), "cleared marker re-opens");
+
+        // A state root that is a FILE: stat of `<file>/free-mode` fails with ENOTDIR, not ENOENT.
+        let file_root = dir.path().join("not-a-dir");
+        std::fs::write(&file_root, "x").unwrap();
+        let broken = StatePaths::at(&file_root);
+        assert_ne!(
+            std::fs::metadata(broken.free_mode()).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert!(
+            lan_blocked_by_free_mode(&broken),
+            "a stat error other than ENOENT blocks"
+        );
+    }
 }
