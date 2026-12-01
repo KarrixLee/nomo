@@ -231,7 +231,7 @@ enum Exit {
 async fn run(env: &HelperEnv) {
     // Installed before anything else, like the entry's `process.on("SIGTERM")`.
     let mut signals = Signals::install();
-    if !ownership::claim_single_instance(&env.paths.watchdog_pid()) {
+    if !ownership::claim_single_instance(&env.paths.watchdog_pid()).await {
         return; // another live helper owns the beat
     }
     // NOM-242: redact raw argv a pre-2.5.4 plugin left in the trace (once per start; no-op when clean).

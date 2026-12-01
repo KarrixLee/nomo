@@ -87,9 +87,12 @@ hyper = { version = "1", default-features = false, features = ["server", "http1"
 hyper-util = { version = "0.1", default-features = false, features = ["tokio", "server", "http1"] }
 http-body-util = { version = "0.1", default-features = false }
 # The LAN host hint lists this computer's interface addresses (`os.networkInterfaces()` today):
-# `getifaddrs(3)` needs `unsafe`, which the engine allows nowhere but base/procs/macos_argv.rs. A small,
-# widely used wrapper (libc only on unix).
-if-addrs = { version = "0.13", default-features = false }
+# `getifaddrs(3)` needs `unsafe`, which the engine allows nowhere but base/procs/macos_argv.rs. nix-rust's
+# safe wrapper, because it is the one that hands back each entry's `ifa_flags`: libuv (and Bun's node:os)
+# list only interfaces that are UP and RUNNING and call an entry `internal` by IFF_LOOPBACK, and the hint
+# must advertise exactly that set (D90; `if-addrs` exposes no flags and listed the runner's down docker0).
+# `net` only (it pulls `memoffset`; bitflags, cfg-if, libc and cfg_aliases are already in the tree).
+nix = { version = "=0.32.0", default-features = false, features = ["net"] }
 # WHATWG URL parsing for one card field (M4): a WebFetch summary is `new URL(url).host`, which lowercases,
 # punycodes and drops a default port. Already in the tree under reqwest; named directly, it adds no crate.
 url = { version = "2", default-features = false, features = ["std"] }
