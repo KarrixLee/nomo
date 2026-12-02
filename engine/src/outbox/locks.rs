@@ -165,10 +165,20 @@ fn lock_live(lock: &LockFile) -> bool {
 }
 
 /// Something sits under a lock's name that is not a lock file of ours (a folder, a link, a FIFO, a file
-/// larger than any lock): [`read_lock`] refuses it, and an entry nobody can read is also one nobody can
-/// own. Absent (a lock released between our link attempt and this look) is not one: that is a retry.
+/// larger than any lock, a file we cannot open): [`read_lock`] refuses it, and an entry nobody can read is
+/// also one nobody can own. Absent (a lock released between our link attempt and this look) is not one:
+/// that is a retry. Judged from an lstat of the NAME; the open that tells an unreadable file apart is
+/// `O_NOFOLLOW | O_NONBLOCK` and runs only on a regular file, so a link is never followed nor a FIFO waited on.
+///
+/// NOM-282: a sudo run's lock is root's 0600 file, which this user cannot even open; it stood that session's
+/// frames off for good (every acquire retried, every survey skipped it). Breaking it needs no right over the
+/// file, only over our own folder.
 fn not_a_lock(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| !m.is_file() || m.len() > LOCK_MAX_BYTES)
+    fs::symlink_metadata(path).is_ok_and(|m| {
+        !m.is_file()
+            || m.len() > LOCK_MAX_BYTES
+            || open_no_follow(path).is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied)
+    })
 }
 
 /// Remove the lock at `path` only if it is still the one judged dead (`judged` is its text). Two couriers
@@ -677,6 +687,8 @@ mod tests {
 
     /// TR-2653 (NOM-265): an entry under a lock's name that is not a lock file stood every courier off
     /// that session for good. Both doors clear it on their own: an acquire (no survey first), and a survey.
+    /// NOM-282: so does a lock file this user cannot open (a sudo run's root-owned 0600 leftover, stood in for
+    /// by our own file at 0000, holding a live pid's lock text).
     #[test]
     fn an_entry_that_is_not_a_lock_is_cleared_by_an_acquire_and_by_a_survey() {
         let dir = TestDir::new("locks-garbage");
@@ -689,10 +701,14 @@ mod tests {
             match id {
                 "dir" => fs::create_dir(&path).unwrap(),
                 "link" => std::os::unix::fs::symlink(&target, &path).unwrap(),
+                "locked" => {
+                    fs::write(&path, format!("{} fedcba9876543210", std::process::id())).unwrap();
+                    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+                }
                 _ => fs::write(&path, " ".repeat(300)).unwrap(),
             }
         };
-        let kinds = ["dir", "link", "big"];
+        let kinds = ["dir", "link", "big", "locked"];
         for id in kinds {
             plant(id);
         }

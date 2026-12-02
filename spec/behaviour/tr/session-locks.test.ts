@@ -209,6 +209,17 @@ spec("BS-TR-2653", "an entry under a session's lock name that is not a lock file
   expect(sb.file("elsewhere").text).toBe(`${sb.livePid()} 0123456789abcdef`); // a link's target is never touched
 });
 
+spec("BS-NEW-2824", "NOM-282: a lock file this user cannot open (a sudo run's root-owned 0600 leftover; here our own file at 0000) is broken like a dead lock and the session's frame is sent", async (sb) => {
+  mkdirSync(sb.path("outbox-locks"), { mode: 0o700 });
+  chmodSync(sb.write(`outbox-locks/${lockName("locked")}`, `${sb.livePid()} 0123456789abcdef`), 0o000);
+  await writeFrame(sb, "locked");
+  await sb.helper.sweepOnce({ env: helperEnv });
+
+  expect((await uploads(sb)).map((u) => u.sessionId)).toEqual(["locked"]);
+  expect(sb.ls("outbox")).toEqual([]);
+  expect(sb.ls("outbox-locks")).toEqual([]);
+});
+
 spec("BS-TR-2654", "a live pid's lock dated more than 30 s ahead (the clock stepped back) is taken over; one dated a few seconds ahead is still respected", async (sb) => {
   sb.write(`outbox-locks/${lockName("ahead")}`, `${sb.livePid()} 0123456789abcdef`, { mtimeMs: Date.now() + 3_600_000 });
   sb.write(`outbox-locks/${lockName("near")}`, `${sb.livePid()} 0123456789abcdef`, { mtimeMs: Date.now() + 5_000 });
