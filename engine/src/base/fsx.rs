@@ -174,7 +174,8 @@ fn open_regular_owned(path: &Path, links: Links, owner: Option<u32>) -> io::Resu
 /// 0700 folder of ours), so a foreign file in it is a leftover: an agent once run under `sudo` that kept HOME
 /// leaves root's `session-trace.log`, which no later write could append to, silently, forever. Unlinking a
 /// name in our own folder needs no right over the file; the new file is made `O_EXCL`, so a name re-planted in
-/// between is refused, not used. A link, a FIFO or a folder at the name is left alone.
+/// between is refused, not used. Root's file is 0600, so we cannot even open it: whose it is then comes from
+/// an lstat of the name. A link, a FIFO or a folder at the name is left alone.
 pub fn open_own_append(path: &Path) -> Option<File> {
     open_append_owned(path, rustix::process::geteuid().as_raw())
 }
@@ -193,19 +194,31 @@ fn open_append_owned(path: &Path, uid: u32) -> Option<File> {
         } else {
             options.create(true);
         }
-        options.open(path).ok()
+        options.open(path)
     };
-    let file = open(false)?;
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() {
-        return None;
+    match open(false) {
+        Ok(file) => {
+            let meta = file.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            if meta.uid() == uid {
+                return Some(file);
+            }
+        }
+        // Root's 0600 leftover cannot be opened at all, so whose it is comes from the NAME (lstat, never
+        // followed): only a regular file of another owner is replaced. A link fails the open with ELOOP and a
+        // FIFO is not a regular file; neither reaches the unlink.
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            let meta = fs::symlink_metadata(path).ok()?;
+            if !meta.file_type().is_file() || meta.uid() == uid {
+                return None;
+            }
+        }
+        Err(_) => return None,
     }
-    if meta.uid() == uid {
-        return Some(file);
-    }
-    drop(file);
     fs::remove_file(path).ok()?;
-    let file = open(true)?;
+    let file = open(true).ok()?;
     file.metadata()
         .is_ok_and(|m| m.is_file() && m.uid() == uid)
         .then_some(file)
@@ -743,6 +756,43 @@ mod tests {
         assert!(open_append_owned(&link, me + 1).is_none());
         assert!(fs::symlink_metadata(&link)?.file_type().is_symlink());
         assert_eq!(fs::read(&victim)?, b"v");
+        Ok(())
+    }
+
+    /// The real sudo leftover: root's log is 0600, so we cannot even open it. It is still replaced (lstat, not
+    /// the failed open, tells whose it is). Stood in for by a file of ours at 000 and another owner's uid; a
+    /// FIFO we cannot open is never touched, nor is a 000 file that IS ours.
+    #[test]
+    fn an_unopenable_foreign_log_is_replaced() -> io::Result<()> {
+        use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
+        let dir = TestDir::new("fsx-append-locked");
+        let path = dir.path().join("session-trace.log");
+        fs::write(&path, b"root's old lines\n")?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000))?;
+        let me = fs::metadata(&path)?.uid();
+        let before = fs::metadata(&path)?.ino();
+        let held = dir.path().join("old-inode");
+        fs::hard_link(&path, &held)?;
+        // Ours at 000: left alone (not a leftover).
+        assert!(open_append_owned(&path, me).is_none());
+        assert_eq!(fs::metadata(&path)?.ino(), before);
+        // Another owner's: unlinked and made again, empty and 0600.
+        assert!(open_append_owned(&path, me + 1).is_none());
+        let after = fs::metadata(&path)?;
+        assert_ne!(after.ino(), before);
+        assert_eq!((after.len(), after.mode() & 0o777), (0, 0o600));
+        assert!(open_own_append(&path).is_some());
+        // A FIFO we cannot open is never replaced.
+        let fifo = dir.path().join("permission-trace.log");
+        assert!(
+            std::process::Command::new("/usr/bin/mkfifo")
+                .args(["-m", "000"])
+                .arg(&fifo)
+                .status()?
+                .success()
+        );
+        assert!(open_append_owned(&fifo, me + 1).is_none());
+        assert!(fs::symlink_metadata(&fifo)?.file_type().is_fifo());
         Ok(())
     }
 
