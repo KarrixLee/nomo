@@ -47,7 +47,10 @@ jobs:
   # team (H79Y35YW74, or the repository variable NOMO_TEAM_ID when set) with the hardened runtime (NOM-266; RELEASE.md, "Each release" and
   # "One-time setup"). Red on the release pull request until the release workflow has committed the binaries
   # to release/<version>: merge only when it is green.
-  shipped-binaries:
+  # One leg per platform; `shipped-binaries` below is the single required check (the main ruleset names
+  # exactly that context, and a matrix job only reports "shipped-binaries (<os>)").
+  shipped-binaries-leg:
+    name: shipped-binaries leg (${{ matrix.os }})
     if: ${{ github.ref_name == 'main' || github.base_ref == 'main' }}
     strategy:
       fail-fast: false
@@ -62,6 +65,18 @@ jobs:
       - run: tools/check-shipped-binaries.sh
         env:
           NOMO_TEAM_ID: ${{ vars.NOMO_TEAM_ID }}
+
+  # The required status check on `main` (ruleset protect-main). Green only when every leg above passed;
+  # a failed, cancelled or skipped leg makes it red, so a PR into main can never merge without the binaries.
+  shipped-binaries:
+    if: ${{ always() && (github.ref_name == 'main' || github.base_ref == 'main') }}
+    needs: shipped-binaries-leg
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          test "$LEGS" = success || { echo "shipped-binaries legs: $LEGS" >&2; exit 1; }
+        env:
+          LEGS: ${{ needs.shipped-binaries-leg.result }}
 
   # Review F2 (NOM-231): no release job that builds may reach the signing secrets. release-build.yml (every
   # release cargo run) names no secret and no environment, and no job of release.yml both builds and names

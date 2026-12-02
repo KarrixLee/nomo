@@ -347,9 +347,9 @@ account. Until they are done, the safeguards this file describes are requirement
      - **Block force pushes**.
      - **Require a pull request before merging**, with **Required approvals** set to 0 (you are the only
        maintainer).
-     - **Require status checks to pass**, with the three `shipped-binaries` jobs. GitHub offers a check
-       only after it has run once, so open the first release pull request into `main`, let the jobs run,
-       then come back and add them.
+     - **Require status checks to pass**, with the one check named exactly `shipped-binaries`. It is green
+       only when all three platform legs (`shipped-binaries leg (…)`) passed, so adding a platform never
+       needs a ruleset change.
    - Leave these rules off:
      - **Require linear history**: release merges use merge commits.
      - **Require signed commits**: the release workflow's binary commit is not signed.
