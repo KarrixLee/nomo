@@ -16,19 +16,19 @@ Run the ONE matching command with the exec tool, exactly as written, and show it
 - on:
 
 ```
-/bin/sh -c 'NOMOS="$HOME/.config/cc-status/hook-shim.sh"; for NOMOR in "$HOME"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x "$NOMOR/scripts/run.sh" ] && [ -f "$NOMOR/dist/cc-permission.mjs" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/cc-permission.mjs" on; done; [ -x "$NOMOS" ] && exec "$NOMOS" cc-permission on; echo "Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo"; exit 1'
+/bin/sh -c 'NOMOS="$HOME/.config/cc-status/hook-shim.sh"; for NOMOR in "$HOME"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x "$NOMOR/scripts/run.sh" ] && [ -f "$NOMOR/dist/cc-permission.mjs" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/cc-permission.mjs" on; done; [ -x "$NOMOS" ] && [ -O "$NOMOS" ] && exec "$NOMOS" cc-permission on; echo "Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo"; exit 1'
 ```
 
 - off:
 
 ```
-/bin/sh -c 'NOMOS="$HOME/.config/cc-status/hook-shim.sh"; for NOMOR in "$HOME"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x "$NOMOR/scripts/run.sh" ] && [ -f "$NOMOR/dist/cc-permission.mjs" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/cc-permission.mjs" off; done; [ -x "$NOMOS" ] && exec "$NOMOS" cc-permission off; echo "Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo"; exit 1'
+/bin/sh -c 'NOMOS="$HOME/.config/cc-status/hook-shim.sh"; for NOMOR in "$HOME"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x "$NOMOR/scripts/run.sh" ] && [ -f "$NOMOR/dist/cc-permission.mjs" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/cc-permission.mjs" off; done; [ -x "$NOMOS" ] && [ -O "$NOMOS" ] && exec "$NOMOS" cc-permission off; echo "Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo"; exit 1'
 ```
 
 - status:
 
 ```
-/bin/sh -c 'NOMOS="$HOME/.config/cc-status/hook-shim.sh"; for NOMOR in "$HOME"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x "$NOMOR/scripts/run.sh" ] && [ -f "$NOMOR/dist/cc-permission.mjs" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/cc-permission.mjs" status; done; [ -x "$NOMOS" ] && exec "$NOMOS" cc-permission status; echo "Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo"; exit 1'
+/bin/sh -c 'NOMOS="$HOME/.config/cc-status/hook-shim.sh"; for NOMOR in "$HOME"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x "$NOMOR/scripts/run.sh" ] && [ -f "$NOMOR/dist/cc-permission.mjs" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/cc-permission.mjs" status; done; [ -x "$NOMOS" ] && [ -O "$NOMOS" ] && exec "$NOMOS" cc-permission status; echo "Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo"; exit 1'
 ```
 
 It only flips a setting on this computer (no internet) and returns at once. Then say one of:

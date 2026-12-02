@@ -5,7 +5,7 @@ description: Update the Nomo plugin for OpenCode — check for a newer version, 
 Run this exact command and show its output verbatim to the user:
 
 ```
-NOMOR="__NOMO_ROOT__"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/opencode-update.mjs"; [ -x "$NOMOS" ] && exec "$NOMOS" opencode-update; echo "Nomo could not find its installed files - re-run plugin/scripts/opencode-install.sh."; exit 1
+NOMOR="__NOMO_ROOT__"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/opencode-update.mjs"; [ -x "$NOMOS" ] && [ -O "$NOMOS" ] && exec "$NOMOS" opencode-update; echo "Nomo could not find its installed files - re-run plugin/scripts/opencode-install.sh."; exit 1
 ```
 
 OpenCode has no marketplace and no `plugin update`, so the checkout Nomo was installed from **is** its

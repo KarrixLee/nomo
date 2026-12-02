@@ -316,12 +316,14 @@ dotfile manager links in is not read, so the computer reads as unpaired. `status
 plain words and how to fix it (replace the link with the file itself, `cp -L`); `pair` then changes
 nothing rather than replace your link. A file in the folder that belongs to another user is never read or
 written either; a log file of someone else's (root's, left by an earlier run under `sudo`) is replaced with
-a fresh one of yours. When the folder itself, or `sessions/`, was left owned by root that way, `status`
+a fresh one of yours, even when it cannot be opened at all. When the folder itself, or `sessions/`, was left owned by root that way, `status`
 says so and gives the command that hands it back (`sudo chown -R "$USER" ~/.config/cc-status`, or remove
 the folder). If the folder was writable by other users before Nomo tightened it, Nomo also reinstalls
 its hook launcher (`hook-shim.sh`), or removes it when it cannot, and `status` says so and recommends
 pairing again, since a file put there while it was open could still be someone else's; pairing again
-clears the warning. The hook lines run that launcher only when it is your own file. `run.sh` likewise
+clears the warning. The hook lines, slash commands and skills run that launcher only when it is your own
+file, and the launcher reads only its own `hook-shim.stamp` and runs only a plugin copy whose
+`scripts/run.sh` is your own file. `run.sh` likewise
 never writes into, or changes the mode of, a state folder that is a link, a relative one, or one spelled
 with a trailing `/`, and never creates its own small records there through a link at any level.
 

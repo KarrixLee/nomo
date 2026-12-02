@@ -85,7 +85,9 @@ nomo_atomic_copy() {
 # (hook/shim_upkeep.rs carries the same number; a behaviour case pins the two equal).
 # rev 7 (v2.5.5, NOM-250): the shim execs a binary directly only once run.sh has seen it answer
 # --version (its stamp in engine-ok/ newer than the binary, see ASK BEFORE EXEC); else through run.sh.
-NOMO_SHIM_REV=7
+# rev 8 (v2.5.5, D98): the shim reads only a stamp it owns and runs only a root whose scripts/run.sh is a
+# regular file it owns.
+NOMO_SHIM_REV=8
 
 # Numeric semver compare: true when $1 sorts strictly AFTER $2. A DELIBERATE TWIN of the function in
 # hook-shim.sh — run.sh has to stay a standalone file that works when nothing else on disk does, so it

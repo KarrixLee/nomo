@@ -217,16 +217,29 @@ const SAFE_SKILL_COMMANDS: [(&str, &str); 3] = [
     ("cc-permission", "on"),
 ];
 
+/// The shim fallback's test: 2.5.5's skills exec the shim only when it is this user's own file (D98).
+const SHIM_TEST: &str = "[ -x \"$NOMOS\" ] && [ -O \"$NOMOS\" ]";
+/// Before D98: a skill `nomo-ai --devin` wrote earlier stays as it was until the installer runs again, and is
+/// still Nomo's own command (it was auto-allowed then; the shim it falls back to sits in the 0700 state folder).
+const SHIM_TEST_BEFORE_D98: &str = "[ -x \"$NOMOS\" ]";
+
 /// The exact line a Devin skill runs for `script args`, searching `search` (the plugin-cache glob, or a
-/// quoted checkout path), then the hook-shim fallback. Mirrors plugin/devin-skills byte for byte.
-fn skill_command(search: &str, script: &str, args: &str, reinstall: &str) -> String {
+/// quoted checkout path), then the hook-shim fallback guarded by `shim_test`. With [`SHIM_TEST`] it mirrors
+/// plugin/devin-skills byte for byte.
+fn skill_command(
+    search: &str,
+    script: &str,
+    args: &str,
+    reinstall: &str,
+    shim_test: &str,
+) -> String {
     let a = if args.is_empty() {
         String::new()
     } else {
         format!(" {args}")
     };
     format!(
-        "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in {search}; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/{script}.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/{script}.mjs\"{a}; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" {script}{a}; echo \"Nomo could not find its installed files - {reinstall}\"; exit 1'"
+        "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in {search}; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/{script}.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/{script}.mjs\"{a}; done; {shim_test} && exec \"$NOMOS\" {script}{a}; echo \"Nomo could not find its installed files - {reinstall}\"; exit 1'"
     )
 }
 
@@ -240,13 +253,22 @@ pub fn is_skill_command(command: &str, root: &str) -> bool {
     }
     let quoted_root = format!("\"{root}\"");
     SAFE_SKILL_COMMANDS.iter().any(|(script, args)| {
-        skill_command(
-            PLUGIN_CACHE_GLOB,
-            script,
-            args,
-            "reinstall: devin plugins install KarrixLee/nomo",
-        ) == c
-            || skill_command(&quoted_root, script, args, "re-run: bunx nomo-ai --devin") == c
+        [SHIM_TEST, SHIM_TEST_BEFORE_D98].iter().any(|shim_test| {
+            skill_command(
+                PLUGIN_CACHE_GLOB,
+                script,
+                args,
+                "reinstall: devin plugins install KarrixLee/nomo",
+                shim_test,
+            ) == c
+                || skill_command(
+                    &quoted_root,
+                    script,
+                    args,
+                    "re-run: bunx nomo-ai --devin",
+                    shim_test,
+                ) == c
+        })
     })
 }
 

@@ -6,7 +6,7 @@ import { expect } from "bun:test";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PLUGIN, PLUGIN_VERSION, rustBinary, type Sandbox, spec } from "../../harness";
-import { shell } from "../ag/launch-kit";
+import { ran, shell, standinRoot } from "../ag/launch-kit";
 
 const prompt = (sid: string) => ({ session_id: sid, hook_event_name: "UserPromptSubmit", prompt: "hi", cwd: "/tmp/p", transcript_path: "" });
 const events = (sb: Sandbox, sid: string) => sb.relay.find("POST /v1/cc/event").filter((q) => q.json?.sessionId === sid);
@@ -168,4 +168,79 @@ spec("BS-NEW-286", "NOM-266: run.sh's --version probe has a time limit: an engin
     // No stamp: the next launch asks again rather than exec'ing an unproven binary.
     expect([round, existsSync(sb.path(`engine-ok${bin}`))]).toEqual([round, false]);
   }
+});
+
+/** Every command and skill line that falls back to the state folder's shim, with its placeholders filled for a
+ *  plugin root that is gone (`gone`): [where, line]. */
+function shimFallbackLines(gone: string): [string, string][] {
+  const out: [string, string][] = [];
+  const read = (rel: string) => {
+    for (const line of readFileSync(join(PLUGIN, rel), "utf8").split("\n")) {
+      if (!line.includes('exec "$NOMOS"')) continue;
+      out.push([rel, line.replaceAll("__NOMO_ROOT__", gone).replaceAll("<ROOT>", gone).replaceAll("<on|off|status>", "status")]);
+    }
+  };
+  for (const f of readdirSync(join(PLUGIN, "commands"))) read(join("commands", f));
+  for (const f of readdirSync(join(PLUGIN, "opencode-commands"))) read(join("opencode-commands", f));
+  for (const dir of ["codex-skills", "cursor-skills", "devin-skills"]) {
+    for (const s of readdirSync(join(PLUGIN, dir))) read(join(dir, s, "SKILL.md"));
+  }
+  return out;
+}
+
+spec("BS-NEW-287", "D98: a slash command or skill whose plugin root is gone never execs a shim it does not own: a shim that resolves to another user's executable is skipped (the reinstall message, nothing run), and one of ours still runs", async (sb) => {
+  const gone = join(sb.root, "gone");
+  const lines = shimFallbackLines(gone);
+  // Claude's five commands, OpenCode's six, Codex's five skills, Cursor's four, Devin's five: every one.
+  expect(new Set(lines.map(([rel]) => rel.split("/")[0])).size).toBe(5);
+  expect(lines.length).toBeGreaterThanOrEqual(25);
+  const work = join(sb.root, "work");
+  mkdirSync(work, { recursive: true });
+  for (const [rel, line] of lines) {
+    const entry = /exec "\$NOMOS" ([a-z-]+)/.exec(line)![1]!;
+    const env = { CLAUDE_PLUGIN_ROOT: gone };
+    // /usr/bin/touch is root's: run as the shim it would create files named after its arguments in the cwd.
+    rmTree(sb.path("hook-shim.sh"));
+    symlinkSync("/usr/bin/touch", sb.path("hook-shim.sh"));
+    const foreign = await shell(sb, line, { env, cwd: work });
+    expect([rel, foreign.exitCode, foreign.stdout.startsWith("Nomo could not find its installed files - "), readdirSync(work)]).toEqual([rel, 1, true, []]);
+    // Control: our own executable at the same name runs.
+    rmTree(sb.path("hook-shim.sh"));
+    writeFileSync(sb.path("hook-shim.sh"), `#!/bin/sh\ntouch '${work}/'"$1"\n`, { mode: 0o700 });
+    expect([rel, (await shell(sb, line, { env, cwd: work })).exitCode]).toEqual([rel, 0]);
+    expect([rel, readdirSync(work)]).toEqual([rel, [entry]]);
+    rmTree(join(work, entry));
+  }
+});
+
+spec("BS-NEW-288", "D98: the shim runs only a plugin copy whose scripts/run.sh is a regular file this user owns: a stamped root whose run.sh resolves to another user's file is never run, and a newer such copy in the cache never shadows ours", async (sb) => {
+  const marker = join(sb.root, "foreign-ran");
+  /** A copy whose run.sh is a link to root's /bin/sh: run, it would execute dist/cc-status.mjs as a script. */
+  const foreignRoot = (dir: string) => {
+    const root = sb.path(dir);
+    mkdirSync(join(root, "scripts"), { recursive: true });
+    symlinkSync("/bin/sh", join(root, "scripts", "run.sh"));
+    sb.write(join(root, "dist", "cc-status.mjs"), `touch '${marker}'\n`, { mode: 0o755 });
+    return root;
+  };
+  const shim = () => sb.exec([sb.path("hook-shim.sh"), "cc-status"], { stdin: prompt("s1") });
+
+  // (a) The stamp names it: nothing runs, exit 0 in silence.
+  const stamped = foreignRoot(join(sb.root, "planted", "nomo", "2.5.5"));
+  const rev = /^NOMO_SHIM_REV=(\d+)$/m.exec(readFileSync(join(PLUGIN, "scripts", "run.sh"), "utf8"))![1];
+  sb.write("hook-shim.stamp", `${rev} ${stamped}\n`);
+  const a = await shim();
+  expect([a.exitCode, a.stdout, a.stderr, existsSync(marker)]).toEqual([0, "", "", false]);
+
+  // (b) No stamp; the cache holds our 2.5.3 and a foreign 9.9.9: ours runs, the foreign copy never does.
+  rmTree(sb.path("hook-shim.stamp"));
+  standinRoot(sb, "~/.codex/plugins/cache/nomo/nomo/2.5.3");
+  foreignRoot("~/.codex/plugins/cache/nomo/nomo/9.9.9");
+  const b = await shim();
+  expect([b.exitCode, existsSync(marker)]).toEqual([0, false]);
+  expect(ran(sb).map((r) => r.bundle.split("/").slice(-3)[0])).toEqual(["2.5.3"]);
+
+  // The stamp is read only when it is ours. No test can make another user's file with chosen content without
+  // admin rights, so this pins the test itself.
+  expect(readFileSync(join(PLUGIN, "scripts", "hook-shim.sh"), "utf8")).toContain('if [ -r "$NOMO_STAMP" ] && [ -O "$NOMO_STAMP" ]; then');
 });

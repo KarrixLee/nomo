@@ -7,7 +7,7 @@ disable-model-invocation: true
 Run this exact command in the terminal and show its output verbatim to the user:
 
 ```
-NOMOR="__NOMO_ROOT__"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/status-cmd.mjs" cursor; [ -x "$NOMOS" ] && exec "$NOMOS" status-cmd cursor; echo "Nomo could not find its installed files - re-run: bunx nomo-ai --cursor"; exit 1
+NOMOR="__NOMO_ROOT__"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/status-cmd.mjs" cursor; [ -x "$NOMOS" ] && [ -O "$NOMOS" ] && exec "$NOMOS" status-cmd cursor; echo "Nomo could not find its installed files - re-run: bunx nomo-ai --cursor"; exit 1
 ```
 
 The trailing `cursor` tells the readout who is asking, so it leads with **Cursor**. It prints the

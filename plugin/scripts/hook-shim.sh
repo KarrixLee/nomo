@@ -91,6 +91,13 @@ nomo_notify() {
   exit 0
 }
 
+# Only OUR plugin copy is ever run (plan D98): its scripts/run.sh is a regular file this user owns. The stamp
+# or a cache directory could name a tree someone else put there. Both tests follow a link, so a link to
+# another user's file fails too. Builtins only.
+nomo_ours() {
+  [ -f "$1/scripts/run.sh" ] && [ -O "$1/scripts/run.sh" ]
+}
+
 # Hand off to a candidate root, or return non-zero so the caller keeps looking. TWO LAYOUTS (rev 6): a
 # root with an engine binary for this machine runs it directly (2.5.5 on); any other root needs the old
 # run.sh + dist/<entry>.mjs pair (2.5.4 and older, so a downgrade keeps working). Both tests of the old
@@ -99,6 +106,7 @@ nomo_notify() {
 # runtime's own error.
 nomo_launch() {
   _root=$1; shift
+  nomo_ours "$_root" || return 1
   # Directly only once run.sh has seen this binary answer --version (its stamp, engine-ok<root>/bin/<name> in
   # the state folder, is newer than the binary): a corrupt or foreign file must never meet `exec`, which dash turns into exit 2 (NOM-250).
   # Otherwise run.sh below, which asks first.
@@ -116,7 +124,8 @@ nomo_launch() {
 # (a) FAST PATH — the root run.sh last recorded. One open, one builtin read, two tests. This is the
 # answer in every real post-bump invocation, because the hook that ran before the bump wrote it.
 NOMO_STAMP="$HOME/.config/cc-status/hook-shim.stamp"
-if [ -r "$NOMO_STAMP" ]; then
+# Only a stamp of ours names the root (D98): one another user left (a sudo run that kept HOME) is ignored.
+if [ -r "$NOMO_STAMP" ] && [ -O "$NOMO_STAMP" ]; then
   # Fields: "<shim-rev> <plugin-root>". The root is last so a path containing spaces survives IFS.
   read -r nomo_rev nomo_root <"$NOMO_STAMP" 2>/dev/null
   if [ -n "$nomo_root" ]; then nomo_launch "$nomo_root" "$@"; fi
@@ -168,6 +177,8 @@ do
   # Codex marks a superseded version directory instead of always removing it immediately; launching one
   # would resurrect the very version the user just replaced. (Same marker claude-mem's bootstrap skips.)
   [ -e "$nomo_r/.orphaned_at" ] && continue
+  # Not ours: never a candidate, so a newer foreign copy cannot shadow ours.
+  nomo_ours "$nomo_r" || continue
   # Either layout nomo_launch can start: the engine binary, or run.sh with this entry's bundle.
   if [ ! -x "$nomo_r/bin/$NOMO_BIN" ]; then
     [ -x "$nomo_r/scripts/run.sh" ] || continue

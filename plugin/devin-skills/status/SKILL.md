@@ -8,7 +8,7 @@ triggers:
 Run this exact command with the exec tool and show its output verbatim to the user:
 
 ```
-/bin/sh -c 'NOMOS="$HOME/.config/cc-status/hook-shim.sh"; for NOMOR in "$HOME"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x "$NOMOR/scripts/run.sh" ] && [ -f "$NOMOR/dist/status-cmd.mjs" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/status-cmd.mjs" devin; done; [ -x "$NOMOS" ] && exec "$NOMOS" status-cmd devin; echo "Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo"; exit 1'
+/bin/sh -c 'NOMOS="$HOME/.config/cc-status/hook-shim.sh"; for NOMOR in "$HOME"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x "$NOMOR/scripts/run.sh" ] && [ -f "$NOMOR/dist/status-cmd.mjs" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/status-cmd.mjs" devin; done; [ -x "$NOMOS" ] && [ -O "$NOMOS" ] && exec "$NOMOS" status-cmd devin; echo "Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo"; exit 1'
 ```
 
 The trailing `devin` tells the readout who is asking, so it leads with **Devin**. It prints the

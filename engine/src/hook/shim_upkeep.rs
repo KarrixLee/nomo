@@ -16,9 +16,10 @@ use crate::base::paths::{EnvLookup, StatePaths};
 
 /// `NOMO_SHIM_REV` in `run.sh`: the revision of `scripts/hook-shim.sh` this plugin installs. A behaviour
 /// case pins the two equal (BS-NEW-100); bump both whenever `hook-shim.sh` changes. 7 since NOM-250 (the shim
-/// asks run.sh before it execs an unproven binary). 6 skipped 5: an unreleased dev build installed a rev-5
+/// asks run.sh before it execs an unproven binary); 8 since D98 (only its own stamp, only a root whose run.sh
+/// it owns). 6 skipped 5: an unreleased dev build installed a rev-5
 /// shim on real machines, and a 5 would tie with it and never replace it (see `run.sh`).
-pub const SHIM_REV: u32 = 7;
+pub const SHIM_REV: u32 = 8;
 
 /// A stamp is one short line; anything longer is not ours and reads as junk.
 const STAMP_LIMIT: usize = 4096;

@@ -32,7 +32,7 @@ import { Sandbox } from "../../spec/harness/sandbox";
 const argv = process.argv.slice(2);
 const flag = (name: string) => { const i = argv.indexOf(name); return i === -1 ? undefined : argv[i + 1]; };
 const REPO = join(import.meta.dir, "..", "..");
-/** The shim revision this checkout installs (run.sh's NOMO_SHIM_REV; 7 since NOM-250). */
+/** The shim revision this checkout installs (run.sh's NOMO_SHIM_REV; 8 since D98). */
 const SHIM_REV = /^NOMO_SHIM_REV=(\d+)$/m.exec(readFileSync(join(REPO, "plugin", "scripts", "run.sh"), "utf8"))![1]!;
 const OLD_TAG = "v2.5.4";
 const OLD = "2.5.4";
