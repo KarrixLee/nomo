@@ -765,6 +765,21 @@ mod tests {
     use crate::crypto::vectors::{rows, str_at};
     use serde_json::json;
 
+    /// The phone's answer is turned into text by `String(v)`, which walks nested arrays: one as deep as a parse
+    /// allows (a wrapping object, `updatedInput`, `answers`, then 509 arrays) is written out on the smallest stack.
+    #[test]
+    fn an_answer_nested_to_the_depth_limit_is_written_on_a_small_stack() {
+        use crate::base::json::{MAX_DEPTH, deep};
+        let reason = deep::on_small_stack(|| {
+            let input = deep::value(&format!(
+                r#"{{"answers":{{"q":{}}}}}"#,
+                deep::arrays(MAX_DEPTH - 3)
+            ));
+            answer_reason(Some(&input))
+        });
+        assert!(reason.unwrap().contains("\"q\" → 1."));
+    }
+
     #[test]
     fn the_lifecycle_patterns_compile() {
         assert_eq!(LIFECYCLE.len(), 7);

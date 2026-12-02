@@ -728,6 +728,46 @@ impl<'de, K: Kind<'de>> Visitor<'de> for LenientVisitor<K> {
     }
 }
 
+/// Test support for the depth limit: a document nested exactly `levels` deep, and the smallest stack any of the
+/// engine's JSON work runs on. Every recursive walk over a parsed value (tool input, phone answers, trace
+/// values) proves itself with these (`MAX_DEPTH` allows 512 levels where serde stops at 128).
+#[cfg(test)]
+pub(crate) mod deep {
+    /// `levels` brackets deep, objects and arrays alternating: `{"a":[{"a":[…1…]}]}`.
+    pub fn text(levels: usize) -> String {
+        let open: String = (0..levels)
+            .map(|i| if i % 2 == 0 { "{\"a\":" } else { "[" })
+            .collect();
+        let close: String = (0..levels)
+            .rev()
+            .map(|i| if i % 2 == 0 { '}' } else { ']' })
+            .collect();
+        format!("{open}1{close}")
+    }
+
+    /// `levels` arrays deep, `[[[…1…]]]`: what JavaScript's `String(v)` walks (an object stops it).
+    pub fn arrays(levels: usize) -> String {
+        format!("{}1{}", "[".repeat(levels), "]".repeat(levels))
+    }
+
+    /// `{"v": <text>}` parsed the way the engine parses (past serde's 128), and its `v`.
+    pub fn value(text: &str) -> serde_json::Value {
+        let mut doc = super::parse_object(&format!("{{\"v\":{text}}}")).unwrap();
+        doc.shift_remove("v").unwrap()
+    }
+
+    /// Run `f` on a 2 MiB thread: the default stack of a spawned thread and of tokio's blocking pool. Test
+    /// builds are debug builds, whose frames are about four times a release build's.
+    pub fn on_small_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(f)
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -329,3 +329,12 @@ fn cursor_hooks_not_firing_seams() {
     );
     assert!(out.iter().any(|l| l.contains("firing · last")), "{out:#?}");
 }
+
+/// The LAN trace's `lid` is shown through `String(v)`, which walks nested arrays: a trace value as deep as a
+/// parse allows (the line object, then 511 arrays) is written out on the smallest stack.
+#[test]
+fn a_trace_value_nested_to_the_depth_limit_is_written_on_a_small_stack() {
+    use crate::base::json::{MAX_DEPTH, deep};
+    let lid = deep::on_small_stack(|| js_string(&deep::value(&deep::arrays(MAX_DEPTH - 1))));
+    assert_eq!(lid, "1");
+}

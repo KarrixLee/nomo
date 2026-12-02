@@ -948,6 +948,29 @@ mod tests {
 
     /// F4: the sandbox switch is part of the key, so a sandboxed approval's ticket never matches the
     /// unsandboxed retry; the prose summary and the async wait still do not count.
+    /// The retry key walks the whole tool input (`canonical`, after a clone): a `run_command` whose args nest
+    /// as deep as a hook input may (the document 512 levels) is keyed on the smallest stack, not a crash.
+    #[test]
+    fn a_retry_key_walks_the_deepest_tool_input_on_a_small_stack() {
+        use crate::base::json::{MAX_DEPTH, deep};
+        let key = deep::on_small_stack(|| {
+            // The document's own three levels (the hook object, `toolCall`, `args`), then the rest.
+            let raw = format!(
+                r#"{{"conversationId":"c1","workspacePaths":["/w"],"toolCall":{{"name":"run_command","args":{{"CommandLine":"x","deep":{}}}}}}}"#,
+                deep::text(MAX_DEPTH - 3)
+            );
+            let mut scratch = None;
+            let input = AgyInput::parse(&raw, &mut scratch).unwrap();
+            let call = ToolCall::of(&input);
+            assert!(call.args.contains_key("deep"), "the deep arg was read");
+            retry_key(&input, &call)
+        });
+        assert!(
+            key.contains(&deep::text(MAX_DEPTH - 3)),
+            "keyed on the whole value"
+        );
+    }
+
     #[test]
     fn the_sandbox_switch_is_part_of_the_retry_key() {
         let key = |args: &str| {

@@ -800,6 +800,24 @@ mod tests {
     use crate::helper::run::HelperState;
     use crate::helper::run::test_rig::Rig;
 
+    /// A reply command's `mid` is keyed by `String(v)`, which walks nested arrays: one as deep as a command parse
+    /// allows (the payload object, then 511 arrays) is keyed on the smallest stack.
+    #[test]
+    fn a_mid_nested_to_the_depth_limit_is_keyed_on_a_small_stack() {
+        use crate::base::json::{MAX_DEPTH, deep};
+        let key = deep::on_small_stack(|| {
+            let text = format!(
+                r#"{{"kind":"send-message","sessionId":"s","ts":1,"nonce":"n","mid":{}}}"#,
+                deep::arrays(MAX_DEPTH - 1)
+            );
+            let Opened::Command(p) = parse_command_payload(&text) else {
+                panic!("not a command");
+            };
+            js_string(p.mid.as_ref())
+        });
+        assert_eq!(key, "1");
+    }
+
     #[test]
     fn golden_vectors() {
         let mut checked = 0;
