@@ -1184,8 +1184,10 @@ fn status_lines<E: EnvLookup>(
             })
             .collect();
         let questions = match probe(&crate::activity::sqlite::cursor_state_db(env), &live) {
-            Ok(()) => "watching — your phone shows a hand while Cursor asks; answer on your Mac"
-                .to_owned(),
+            Ok(()) => {
+                "watching — your phone shows a hand while Cursor asks; answer on your computer"
+                    .to_owned()
+            }
             Err(Unavailable::Missing) => "unavailable (Cursor's app data not found)".to_owned(),
             Err(Unavailable::Unreadable) => "unavailable (can't read Cursor's storage)".to_owned(),
             Err(Unavailable::Drift(_)) => format!(

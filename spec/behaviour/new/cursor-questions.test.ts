@@ -1,6 +1,6 @@
 // NEW (NOM-292): Cursor's Questions panel fires no hook, so the helper reads Cursor's own state.vscdb
 // (read-only, only the live Cursor chats, through the key index) and shows the yellow hand while a question
-// is open: needsAttention with a plain "answer on your Mac" detail, never purple, never the question text.
+// is open: needsAttention with a plain "Answer on your computer" detail, never purple, never the question text.
 // Answered or closed: the row goes back to working. A Cursor update that changes the storage is DRIFT: a
 // trace line naming Cursor's version, a status line, and no hand at all.
 //
@@ -12,7 +12,7 @@ import { dirname } from "node:path";
 import { type Sandbox, spec } from "../../harness";
 
 const C = "c0ffee00-aaaa-4bbb-8ccc-000000000292";
-const ASKING = "Question waiting on your Mac";
+const ASKING = "Answer on your computer";
 const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
 
 /** The platform's Cursor state DB under the sandbox HOME (XDG_CONFIG_HOME = $HOME/.config in the sandbox). */
@@ -81,7 +81,7 @@ spec("BS-NEW-2920", "a pending question raises the yellow hand within a second (
   expect(ok).toHaveLength(1);
   expect(ok[0]!.cursorVersion).toMatch(/^(unknown|[0-9][0-9A-Za-z.-]*)$/);
 
-  // Answered on the Mac: back to working, the marker gone.
+  // Answered on the computer: back to working, the marker gone.
   const before = sb.relay.events().length;
   cursor.run("insert into cursorDiskKV values (?, ?)", [key(C, "2"), ask("completed", "submitted")]);
   await sb.waitFor(() => sb.relay.events().slice(before).some((e) => e.sessionId === C && e.prio === 0) || null, { what: "the clear", timeoutMs: 8000 });
@@ -200,7 +200,7 @@ spec("BS-NEW-2927", "status cursor says whether question detection works: watchi
   expect(await questionsRow(sb)).toMatch(/Questions\s+unavailable \(Cursor's app data not found\)$/);
   put(sb, [[key(C, "1"), ask("completed", "submitted")]]);
   cursorRow(sb);
-  expect(await questionsRow(sb)).toMatch(/Questions\s+watching — your phone shows a hand while Cursor asks; answer on your Mac$/);
+  expect(await questionsRow(sb)).toMatch(/Questions\s+watching — your phone shows a hand while Cursor asks; answer on your computer$/);
   writeFileSync(vscdb(sb), "garbage ".repeat(500));
   expect(await questionsRow(sb)).toMatch(/Questions\s+unavailable \(can't read Cursor's storage\)$/);
 });
