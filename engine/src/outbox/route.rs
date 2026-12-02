@@ -1,9 +1,8 @@
 //! The route decision: may this hook leave its frame in the outbox, or must it upload directly
 //! (`outbox.ts` `outboxRoute`, `helperCanDrain`, `outboxDirProblem`, `noteFallback`, `sessionFrameFiles`).
 
-use std::fs::OpenOptions;
 use std::io::Write as _;
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 
 use serde::Serialize;
@@ -227,18 +226,13 @@ fn trace_stuck_once(
 /// `noteFallback`: one line per direct-upload fallback for the courier's stats, appended 0600, never
 /// through a link or into anything but a regular file, and not past [`FALLBACK_LOG_MAX_BYTES`].
 pub fn note_fallback(paths: &StatePaths, reason: FallbackReason) {
-    let Ok(mut file) = OpenOptions::new()
-        .append(true)
-        .create(true)
-        .mode(MODE_OWNER_ONLY)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(paths.outbox_fallbacks())
-    else {
+    // Another user's file at the name (root's, from an old sudo run) is replaced, never skipped (NOM-266).
+    let Some(mut file) = fsx::open_own_append(&paths.outbox_fallbacks()) else {
         return;
     };
     if file
         .metadata()
-        .is_ok_and(|m| fsx::is_own_regular(&m) && m.len() < FALLBACK_LOG_MAX_BYTES)
+        .is_ok_and(|m| m.len() < FALLBACK_LOG_MAX_BYTES)
     {
         let _ = file.write_all(format!("{}\n", reason.as_str()).as_bytes());
     }

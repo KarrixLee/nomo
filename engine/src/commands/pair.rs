@@ -78,7 +78,7 @@ pub fn main(args: &[String]) -> i32 {
     if let Some(problem) = fsx::state_file_problem(&env.paths.config()) {
         print(&format!(
             "{} Nothing was changed.",
-            super::refused_file_line("config.json", problem, "run pair again")
+            super::refused_file_line(env.paths.root(), "config.json", problem, "run pair again")
         ));
         return 1;
     }

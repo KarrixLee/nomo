@@ -137,11 +137,18 @@ nomo_dev_engine() {
     "$nomo_root/bin/$nomo_plat" --dev-build </dev/null >/dev/null 2>&1
 }
 
+# The state folder, spelled as the engine spells it (StatePaths::from_env, NOM-266): trailing slashes
+# stripped once, since `[ -L "<link>/" ]` is false (the slash resolves the link), and only an absolute path
+# counts: a relative one names a folder in whatever project the agent runs in, which the engine refuses.
+nomo_cc=${NOMO_CC_DIR:-$HOME/.config/cc-status}
+while :; do case $nomo_cc in ?*/) nomo_cc=${nomo_cc%/} ;; *) break ;; esac; done
+case $nomo_cc in /*) ;; *) nomo_cc= ;; esac
+
 # A state folder that is a symbolic link is skipped whole (NOM-236 F2): the chmod below would change the
 # link's TARGET and the install would write the shim into it.
-if [ -n "$HOME" ] && [ -n "$nomo_root" ] && [ ! -L "${NOMO_CC_DIR:-$HOME/.config/cc-status}" ]; then
-  nomo_shim="${NOMO_CC_DIR:-$HOME/.config/cc-status}/hook-shim.sh"
-  nomo_stamp="${NOMO_CC_DIR:-$HOME/.config/cc-status}/hook-shim.stamp"
+if [ -n "$HOME" ] && [ -n "$nomo_root" ] && [ -n "$nomo_cc" ] && [ ! -L "$nomo_cc" ]; then
+  nomo_shim="$nomo_cc/hook-shim.sh"
+  nomo_stamp="$nomo_cc/hook-shim.stamp"
   nomo_rev=
   nomo_recorded=
   # Fields: "<shim-rev> <plugin-root>"; the root is last so a path with spaces survives IFS splitting.
@@ -236,14 +243,46 @@ nomo_no_engine() {
 # hash in the stamp would catch it at the cost of hashing 5 MB on every launch.
 nomo_ok=
 [ -n "$HOME" ] && [ -n "$nomo_root" ] && nomo_ok="$HOME/.config/cc-status/engine-ok$nomo_root/bin/$nomo_plat"
+
+# The stamp's folders, made ONE LEVEL AT A TIME (NOM-266): `mkdir -p` walks through a link planted at any
+# level of the engine-ok tree and creates folders wherever it points. Every level, the state folder first,
+# must be a real folder (never a link) owned by this user; a missing one is made 0700 with plain `mkdir`,
+# which never follows a link at its own name. Built-ins and tests only, but for each missing level's mkdir.
+nomo_ok_dirs() {
+  _d="$HOME/.config/cc-status"
+  _rest=${nomo_ok#"$_d"/}
+  _rest=${_rest%/*}
+  [ -L "$_d" ] && return 1
+  [ -d "$_d" ] || (umask 077 && mkdir -p "$_d") 2>/dev/null || return 1
+  while :; do
+    [ ! -L "$_d" ] && [ -d "$_d" ] && [ -O "$_d" ] || return 1
+    [ -n "$_rest" ] || return 0
+    _d="$_d/${_rest%%/*}"
+    case $_rest in */*) _rest=${_rest#*/} ;; *) _rest= ;; esac
+    [ -e "$_d" ] || [ -L "$_d" ] || (umask 077 && mkdir "$_d") 2>/dev/null || return 1
+  done
+}
+
+# THE PROBE HAS A TIME LIMIT (NOM-266): a binary that hangs on --version would hold the hook until the host
+# gives up (an hour for a Codex approval hook). POSIX sh has no built-in timer (`read -t` is not in dash),
+# so a watcher subshell sleeps (one fork of sleep, only on this rare path) and kills the probe; the probe's
+# answer comes back through the command substitution as before. A probe that answers kills the watcher, whose
+# orphaned sleep then ends on its own without killing anything. NOMO_TEST_PROBE_S shortens it for the suite.
+nomo_probe() {
+  "$nomo_bin" --version </dev/null 2>/dev/null &
+  _probe=$!
+  (sleep "${NOMO_TEST_PROBE_S:-10}"; kill -9 "$_probe") </dev/null >/dev/null 2>&1 &
+  _watch=$!
+  wait "$_probe"
+  kill "$_watch" 2>/dev/null
+}
+
 if [ -x "$nomo_bin" ] && ! { [ -n "$nomo_ok" ] && [ "$nomo_ok" -nt "$nomo_bin" ]; }; then
   # </dev/null: the probe must never eat the hook's stdin. Its own output goes nowhere but the test.
-  case $("$nomo_bin" --version </dev/null 2>/dev/null) in
+  case $(nomo_probe 2>/dev/null) in
     # umask 077: a state folder this creates (first hook ever) is 0700, like the engine makes it.
-    # A state folder that is a link gets no stamp (NOM-236 F2): mkdir -p would create folders in its target.
-    [0-9]*.[0-9]*.[0-9]*) [ -n "$nomo_ok" ] && [ ! -L "$HOME/.config/cc-status" ] &&
-      (umask 077 && mkdir -p "${nomo_ok%/*}") 2>/dev/null &&
-      nomo_atomic_write "$nomo_ok" 600 "ok" ;;
+    # A link anywhere on the way gets no stamp (NOM-236 F2, NOM-266): see nomo_ok_dirs.
+    [0-9]*.[0-9]*.[0-9]*) [ -n "$nomo_ok" ] && nomo_ok_dirs && nomo_atomic_write "$nomo_ok" 600 "ok" ;;
     *) nomo_no_engine "$@" ;;
   esac
 fi

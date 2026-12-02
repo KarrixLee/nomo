@@ -123,13 +123,6 @@ fn locale_compare(a: &str, b: &str) -> std::cmp::Ordering {
 /// never gets the same one), oldest first. Their `d` receipts are the caller's to write, only AFTER the
 /// message was handed over; an unreadable message is refused (`x`) here.
 pub fn take_replies(dir: &Path, conv: &ConversationId) -> Vec<TakenReply> {
-    #[derive(serde::Deserialize)]
-    struct Message<'a> {
-        #[serde(borrow, default)]
-        text: LenientStr<'a>,
-        #[serde(default)]
-        ts: LenientNumber,
-    }
     let mut out = Vec::new();
     for mid in mids_of(dir, conv, AGY_INBOX_SUFFIX) {
         let path = reply_file(dir, conv, &mid, AGY_INBOX_SUFFIX);
@@ -139,27 +132,66 @@ pub fn take_replies(dir: &Path, conv: &ConversationId) -> Vec<TakenReply> {
         if std::fs::rename(&path, &claimed).is_err() {
             continue; // cancelled or taken by someone else
         }
-        let parsed = fsx::read_limited(&claimed, MESSAGE_READ_LIMIT)
-            .ok()
-            .and_then(|text| {
-                let mut scratch = None;
-                let m = from_object_text::<Message<'_>>(&text, &mut scratch)?;
-                let body = reply_text(m.text.get()?)?.to_owned();
-                Some((body, m.ts.0.unwrap_or(0.0)))
-            });
-        match parsed {
-            Some((text, ts)) => out.push(TakenReply { mid, text, ts }),
-            // Unreadable: dropped, and the phone told. A failed receipt write leaves the phone re-sending.
-            None => drop(write_receipt(dir, conv, &mid, Receipt::Refused)),
+        if let Some(reply) = read_reply(dir, conv, mid, &claimed) {
+            out.push(reply);
         }
         fsx::remove_if_present(&claimed);
     }
-    out.sort_by(|a, b| {
-        a.ts.partial_cmp(&b.ts)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| locale_compare(a.mid.as_str(), b.mid.as_str()))
-    });
+    out.sort_by(reply_order);
     out
+}
+
+/// Every queued message of `conv`, oldest first, LEFT ON DISK with the file each was read from: the OpenCode
+/// bridge removes them only once its answer carrying them is written (NOM-266), so a bridge that dies in
+/// between loses nothing. An unreadable message is refused (`x`) and removed here, as in [`take_replies`].
+pub fn read_replies(dir: &Path, conv: &ConversationId) -> Vec<(TakenReply, PathBuf)> {
+    let mut out: Vec<(TakenReply, PathBuf)> = Vec::new();
+    for mid in mids_of(dir, conv, AGY_INBOX_SUFFIX) {
+        let path = reply_file(dir, conv, &mid, AGY_INBOX_SUFFIX);
+        match read_reply(dir, conv, mid, &path) {
+            Some(reply) => out.push((reply, path)),
+            None => drop(fsx::remove_if_present(&path)),
+        }
+    }
+    out.sort_by(|(a, _), (b, _)| reply_order(a, b));
+    out
+}
+
+/// One message file, parsed; an unreadable one is refused to the phone (`x`) and `None`. A failed receipt
+/// write leaves the phone re-sending.
+fn read_reply(
+    dir: &Path,
+    conv: &ConversationId,
+    mid: MessageId,
+    path: &Path,
+) -> Option<TakenReply> {
+    #[derive(serde::Deserialize)]
+    struct Message<'a> {
+        #[serde(borrow, default)]
+        text: LenientStr<'a>,
+        #[serde(default)]
+        ts: LenientNumber,
+    }
+    let parsed = fsx::read_limited(path, MESSAGE_READ_LIMIT)
+        .ok()
+        .and_then(|text| {
+            let mut scratch = None;
+            let m = from_object_text::<Message<'_>>(&text, &mut scratch)?;
+            let body = reply_text(m.text.get()?)?.to_owned();
+            Some((body, m.ts.0.unwrap_or(0.0)))
+        });
+    if let Some((text, ts)) = parsed {
+        return Some(TakenReply { mid, text, ts });
+    }
+    drop(write_receipt(dir, conv, &mid, Receipt::Refused));
+    None
+}
+
+/// Oldest first; a timestamp tie broken by the mids' locale order.
+fn reply_order(a: &TakenReply, b: &TakenReply) -> std::cmp::Ordering {
+    a.ts.partial_cmp(&b.ts)
+        .unwrap_or(std::cmp::Ordering::Equal)
+        .then_with(|| locale_compare(a.mid.as_str(), b.mid.as_str()))
 }
 
 fn mtime_ms(path: &Path) -> Option<f64> {

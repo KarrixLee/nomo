@@ -295,17 +295,33 @@ Nobody builds a release binary on a laptop.
 
 **`main` must never ship without them.** Every Claude Code and Codex user auto-updates from `main`. A hook
 that finds no runnable binary exits 0 in silence, so a `main` without the binaries is Nomo dead for every
-agent, with no error anywhere. CI's `shipped-binaries` job guards it (NOM-249): on every push to `main` and
-every pull request into `main` it runs `tools/check-shipped-binaries.sh` on Linux x86_64, Linux aarch64 and
-macOS. It fails unless the three binaries are committed with mode 755, `SHA256SUMS` lists exactly them and
-matches, and each runner's own binary prints `plugin.json`'s version and is not a developer's build. Make
-it a required check on `main` (Settings → Branches → the `main` rule → **Require status checks** → add the
-three `shipped-binaries` jobs).
+agent, with no error anywhere. CI's `shipped-binaries` job guards it (NOM-249, NOM-266): on every push to
+`main` and every pull request into `main` it runs `tools/check-shipped-binaries.sh` on Linux x86_64, Linux
+aarch64 and macOS. It fails unless:
+
+- the three binaries are committed with mode 755, and `plugin/bin` holds nothing else but `SHA256SUMS`;
+- `SHA256SUMS` lists exactly them and matches;
+- `engine/`, `rust-toolchain.toml` and `plugin.json` are unchanged since the commit that last touched
+  `SHA256SUMS`, so the binaries are the build of the source beside them (any change there needs the release
+  workflow again);
+- each runner's own binary prints `plugin.json`'s version and is not a developer's build;
+- on macOS, `nomo-darwin` passes `codesign --verify --strict`, is signed by the release team, and has the
+  hardened runtime (both read from `codesign -dv --verbose=4`). The team is **H79Y35YW74**, from the
+  certificate `Developer ID Application: Pok Man Li (H79Y35YW74)`; the repository variable `NOMO_TEAM_ID`
+  overrides it if the certificate ever moves to another team. A laptop build fails here.
+
+`SHA256SUMS` sits next to the files it lists, so it catches a corrupted file, not a tampered tree: whoever can
+change a binary in a commit can change its line too. The protection is the ruleset and the `release`
+environment below, and on macOS the signature.
+
+The ruleset in step 3 below makes these three jobs required on `main`.
 
 ### One-time setup (owner)
 
-Three groups of GitHub settings, then the secrets. Do them once, in this order, on the `KarrixLee/nomo`
-repository. Nobody else can apply them: they need the owner's account.
+Do these once, **in this order**, on the `KarrixLee/nomo` repository, and finish steps 1 to 3 **before you
+add any secret**. A secret added first sits in a repository where an unprotected `main` and an environment
+without a reviewer would let a run reach it unapproved. Nobody else can apply these: they need the owner's
+account. Until they are done, the safeguards this file describes are requirements, not facts.
 
 1. **Create the `release` environment.** Settings → Environments → **New environment** → name it
    `release` → **Configure environment**. On that page:
@@ -321,7 +337,24 @@ repository. Nobody else can apply them: they need the owner's account.
    - Choose **Read repository contents and packages permissions**.
    - Untick **Allow GitHub Actions to create and approve pull requests**.
    - Click **Save**.
-3. **Add the secrets to the environment.** Settings → Environments → `release` → **Environment
+3. **Protect `main` with a branch ruleset.**
+   - Settings → Rules → Rulesets → **Add branch ruleset**, named `protect-main`.
+   - **Enforcement status:** Active.
+   - **Bypass list:** leave it empty.
+   - **Target branches:** **Add target** → **Include default branch**.
+   - Tick these rules:
+     - **Restrict deletions**.
+     - **Block force pushes**.
+     - **Require a pull request before merging**, with **Required approvals** set to 0 (you are the only
+       maintainer).
+     - **Require status checks to pass**, with the three `shipped-binaries` jobs. GitHub offers a check
+       only after it has run once, so open the first release pull request into `main`, let the jobs run,
+       then come back and add them.
+   - Leave these rules off:
+     - **Require linear history**: release merges use merge commits.
+     - **Require signed commits**: the release workflow's binary commit is not signed.
+   - Click **Create**.
+4. **Add the secrets to the environment.** Settings → Environments → `release` → **Environment
    secrets** → **Add environment secret**, once for each row below. Never add them as repository secrets.
    All six come from your Apple Developer account. Never paste their values anywhere else.
 
@@ -334,11 +367,15 @@ repository. Nobody else can apply them: they need the owner's account.
    | `NOTARY_KEY_ID` | that key's Key ID | same page |
    | `NOTARY_ISSUER_ID` | the Issuer ID shown above the keys list | same page |
 
-   The Team ID is the part in brackets in `NOMO_SIGN_IDENTITY`. No other secret is needed: the commit job
-   pushes with the workflow's own token.
+   The Team ID is the part in brackets in `NOMO_SIGN_IDENTITY`: `H79Y35YW74`, the team the macOS
+   `shipped-binaries` check expects. If you ever sign with a certificate of another team, set that team as
+   the repository variable `NOMO_TEAM_ID` (Settings → Secrets and variables → Actions → **Variables**; a Team
+   ID is printed in every signature, so it is not a secret). No other secret is needed: the commit job pushes
+   with the workflow's own token.
 
-To check it later: Settings → Environments → `release` should show "1 reviewer" and "release/*", and
-Settings → Actions → General should show the PR box unticked.
+To check it later: Settings → Environments → `release` should show "1 reviewer" and "release/*";
+Settings → Actions → General should show the PR box unticked; Settings → Rules → Rulesets should show
+`protect-main` as Active with no bypass.
 
 ### Each release
 

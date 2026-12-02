@@ -44,8 +44,9 @@
 //!   claimed its session. Each watch tick the bridge announces `pending` for every session whose record
 //!   is this server's (agent `opencode`, `pid` = `hello.pid`: on disk, so a restarted bridge knows them
 //!   too) and that has a reply or an interrupt waiting. Only the instance that owns the session answers,
-//!   with `take`; the bridge consumes then (the interrupt flag removed, the replies rename-claimed) and
-//!   hands them over in the answer. `interrupt` is true only for a fresh flag on a host that can interrupt
+//!   with `take`, for a session the bridge re-checks is still this server's (else the answer is empty and
+//!   nothing is touched, NOM-266); the bridge hands the commands over in the answer and removes their files
+//!   once that answer is written. `interrupt` is true only for a fresh flag on a host that can interrupt
 //!   (a stale or unsupported one is traced and dropped). An announcement nobody claims costs nothing: it
 //!   is repeated on the next tick while the files are there. A second `take` finds nothing.
 //! - `trace.event` is a flat object of at most [`TRACE_KEYS_MAX`] scalars; it is written to
