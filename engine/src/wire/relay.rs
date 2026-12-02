@@ -224,6 +224,27 @@ pub fn decision_resolve_request(
     }
 }
 
+/// `POST <url>/v1/cc/pong` (the answer to a connection-test ping, NOM-293): `x-cc-pairing, x-cc-auth,
+/// x-cc-version, content-type`, body `{"blob":"<sealed pong>"}`.
+pub fn pong_request(
+    base_url: &str,
+    auth: Auth<'_>,
+    version: &PluginVersion,
+    body_json: String,
+    timeout: Duration,
+) -> Request {
+    let mut headers: Vec<_> = auth_headers(auth).into();
+    headers.push(("x-cc-version", plain(version.as_str())));
+    headers.push(("content-type", plain("application/json")));
+    Request {
+        method: Method::Post,
+        url: format!("{base_url}/v1/cc/pong"),
+        headers,
+        body: Some(bytes::Bytes::from(body_json)),
+        timeout,
+    }
+}
+
 /// The presence ping's budget (`AbortSignal.timeout(5000)`).
 pub const PRESENCE_POST_TIMEOUT: Duration = Duration::from_millis(5000);
 
