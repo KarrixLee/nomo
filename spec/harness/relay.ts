@@ -207,6 +207,11 @@ export class FakeRelay {
     if (ap !== undefined && ap !== "on" && ap !== "off") return bad("bad approvals", `x-cc-approvals "${ap}" is not on|off`);
     const role = r.headers["x-cc-role"];
     if (role !== undefined && role !== "watchdog") return bad("bad role", `x-cc-role "${role}" is not "watchdog"`);
+    // NOM-290: Codex's verdict on Nomo's hooks, only on the presence ping, only from a closed vocabulary.
+    const ch = r.headers["x-cc-codex-hooks"];
+    if (ch !== undefined && (r.route !== "POST /v1/cc/presence" || !["trusted", "needs-retrust", "untrusted", "unknown"].includes(ch))) {
+      return bad("bad codex hooks", `x-cc-codex-hooks "${ch}" on ${r.route} (presence only; trusted|needs-retrust|untrusted|unknown)`);
+    }
 
     if (PC_ROUTES.test(r.path)) {
       const id = r.headers["x-cc-pairing"] ?? (r.method === "GET" ? r.query.p : undefined);

@@ -7,6 +7,7 @@ pub mod live;
 pub mod locate;
 pub mod plan_picker;
 pub mod rollout;
+pub mod trust;
 pub mod turn;
 
 use serde::Deserialize;

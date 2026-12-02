@@ -3,9 +3,9 @@
 // when the tier is unknown, the unpaired machine block, per-agent session counts, Devin, the no-argument
 // render and OpenCode's installed stub.
 import { expect } from "bun:test";
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { PLUGIN_VERSION, spec, type Sandbox } from "../../harness";
+import { PLUGIN, PLUGIN_VERSION, spec, type Sandbox } from "../../harness";
 
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
@@ -63,6 +63,11 @@ spec("BS-TR-73", "status codex: the Plugin row's states, the untrusted / disable
   expect(r.plugin).toBe(sub("Plugin", "not installed"));
   expect(r.problems).toEqual([]);
 
+  // Since NOM-290 the row is Codex's own verdict (BS-NEW-2910…2913), read from the installed copy: give
+  // Codex the real plugin's manifest and hook declarations, never trusted.
+  const cache = `${sb.codexHome}/plugins/cache/nomo/nomo/${PLUGIN_VERSION}`;
+  sb.write(`${cache}/.codex-plugin/plugin.json`, readFileSync(join(PLUGIN, ".codex-plugin/plugin.json")));
+  sb.write(`${cache}/hooks/codex-hooks.json`, readFileSync(join(PLUGIN, "hooks/codex-hooks.json")));
   r = await codex(codexToml({ enabled: true, trusted: 0 }), null);
   expect(r.plugin).toBe(sub("Plugin", "installed, hooks NOT trusted"));
   problemWithFix(r.out, "Codex has not trust-reviewed Nomo's hooks, so Codex sessions stay invisible.", "in Codex run /hooks and trust the Nomo entries");
@@ -76,9 +81,10 @@ spec("BS-TR-73", "status codex: the Plugin row's states, the untrusted / disable
   expect(r.out[r.out.indexOf(r.plugin!) + 1]).toBe(cont("these still work, but the native Nomo plugin is the supported path now"));
   expect(r.problems).toEqual([]);
 
-  // Native enabled + trusted AND the legacy entries: every event fires twice; no migrate hint.
+  // Native enabled + trusted AND the legacy entries: every event fires twice; no migrate hint. (These
+  // `#h<n>` entries are a key shape Codex no longer writes: the verdict is unknown, never a count.)
   r = await codex(codexToml({ enabled: true, trusted: 10 }), 6);
-  expect(r.plugin).toBe(sub("Plugin", "installed, trusted (10/10)"));
+  expect(r.plugin).toBe(sub("Plugin", "installed, hook trust unknown"));
   problemWithFix(r.out, "~/.codex/hooks.json still has 6 legacy Nomo event(s) — every Codex event is sent twice.",
     "delete the Nomo entries (command contains codex-status.mjs) from ~/.codex/hooks.json");
   expect(r.out.join("\n")).not.toContain("the supported path now");
@@ -88,7 +94,7 @@ spec("BS-TR-73", "status codex: the Plugin row's states, the untrusted / disable
   problemWithFix(r.out, CC_DOUBLE, "in Codex run /hooks and untrust the `nomo-cc@nomo` entries");
   // Only one of the two trusted: no auto-discovery warning.
   r = await codex(codexToml({ enabled: true, trusted: 7 }), null);
-  expect(r.plugin).toBe(sub("Plugin", "installed, trusted (7/10)"));
+  expect(r.plugin).toBe(sub("Plugin", "installed, hook trust unknown"));
   expect(r.problems).toEqual([]);
   r = await codex(codexToml({ installed: false, ccTrusted: 6 }), null);
   expect(r.plugin).toBe(sub("Plugin", "not installed"));

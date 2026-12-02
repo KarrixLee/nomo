@@ -387,6 +387,9 @@ impl PresenceService {
                 env.paths,
                 env.seams,
                 relay.clone(),
+                std::path::PathBuf::from(crate::base::paths::codex_home(
+                    &crate::base::paths::process_env,
+                )),
             ))),
             _ => PresenceService(None),
         }
