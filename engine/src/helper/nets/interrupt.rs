@@ -76,9 +76,16 @@ pub fn should_interrupt_check(record: &Record, now: UnixMillis) -> bool {
 /// op:"done"/prio:1 frame and re-attached the finished episode's question discriminator to it. Stamping
 /// prio:0 makes the record say what the wire says. It cannot resurrect anything: nothing keys "show the
 /// card" on prio:0, and every guard that keys on prio:1 already short-circuits on the terminal `done`.
-fn done_settled(record: &Record) -> Record {
+///
+/// `ts` IS RE-STAMPED to `settled_at` (NOM-265, the born-expired trap): the retire clock keys on `ts`, and a
+/// prompt parked past `RETIRE_AFTER_MS` (needsAttention never retires) kept its old stamp through this pin,
+/// so the done was born past the horizon and the next sweep retired it (the worker deleted the row) seconds
+/// after the phone first saw it finish. The done's blob `at` is the observed now too, so the display clock
+/// and the retention clock agree.
+fn done_settled(record: &Record, settled_at: UnixMillis) -> Record {
     let mut pinned = record.clone();
     pinned.patch(&[
+        ("ts", FieldValue::Int(settled_at.0)),
         ("lastEvent", FieldValue::Text("done")),
         ("sentDone", FieldValue::Bool(true)),
         ("op", FieldValue::Text("done")),
@@ -182,7 +189,7 @@ pub async fn correct(
         // Pinned done ON DISK → the gate closes; the bound has done its job. A pin that didn't land keeps
         // the gate OPEN and the in-memory count: clearing it would restart the whole retry cycle every cap,
         // exactly the unbounded re-POST spin the memory mirror exists to stop.
-        if write_at(path, &done_settled(record)).is_ok() {
+        if write_at(path, &done_settled(record, cx.env.now())).is_ok() {
             cx.state.clear_done_attempts(id);
         }
         cx.env
@@ -216,7 +223,7 @@ pub async fn correct(
         PostOutcome::Revoked => Fix::Revoked,
         PostOutcome::Delivered => {
             // Rewrite failed — worst case the net re-POSTs a done next sweep, which the worker drops.
-            let _ = write_at(path, &done_settled(record));
+            let _ = write_at(path, &done_settled(record, done_now));
             cx.state.clear_done_attempts(id);
             Fix::Corrected
         }
@@ -269,8 +276,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            done_settled(&r).to_json().unwrap(),
-            r#"{"op":"done","prio":0,"lastEvent":"done","title":"t","sentDone":true}"#
+            done_settled(&r, UnixMillis(42)).to_json().unwrap(),
+            r#"{"op":"done","prio":0,"lastEvent":"done","title":"t","ts":42,"sentDone":true}"#
         );
     }
 }

@@ -289,7 +289,7 @@ computer names from the app's own App Group container. It never leaves the devic
 | `~/.config/cc-status/folder-was-open` (`0600`) | which state folders were writable by other users until Nomo made them private, and their old mode, so `status` can recommend pairing again; deleted by the next pair | hooks, watchdog |
 | `~/.config/cc-status/command-nonces.json` (`0600`) | the phone commands already run (a hash of each command's one-time nonce and when it expires, at most 512, gone after 150 seconds), so a replayed command is refused even after the watchdog restarts; a missing or damaged file starts empty | watchdog |
 | `~/.config/cc-status/*-trace.log` (`0600`) | local diagnostics; never uploaded; never a full process command line (the watchdog redacts any an older version wrote); emptied whenever it passes 256 KB | hooks, watchdog |
-| `~/.codex/config.toml` | Codex `notify` backstop (your existing `notify` is chained, mode kept, one-time `config.toml.bak-nomo`); refuses an unparseable `notify` line | Codex pair; `nomo pair` (and the installer's pair question) when Codex has Nomo |
+| `~/.codex/config.toml` | Codex `notify` backstop (your existing `notify` is chained, mode kept, one-time `config.toml.bak-nomo`; a symbolic link, such as a dotfile manager's, is written through to its file and stays a link); refuses an unparseable `notify` line or a link to nothing | Codex pair; `nomo pair` (and the installer's pair question) when Codex has Nomo |
 | `~/.config/opencode/plugins/nomo.js`, `commands/nomo-*.md` | OpenCode stub + commands | `opencode-install.sh` |
 | `~/.cursor/hooks.json` (merged), `~/.cursor/skills/nomo-*/` | Cursor hooks + skills (`$CURSOR_CONFIG_DIR` if set) | `cursor-install.mjs` |
 | `~/.gemini/config/hooks.json` (`"nomo"` block), `~/.gemini/config/plugins/nomo/` | Antigravity hooks + plugin | `antigravity-install.mjs` |
@@ -617,7 +617,8 @@ real installs never set it, and anything that can set your agent's environment c
     closed after any rejected request, and refused before a byte is read once full.
   - **Replay window.** Each request nonce is remembered until the request could no longer pass the
     freshness check; when the window is full a new request is refused, never an old nonce forgotten.
-    That window starts empty when the watchdog restarts, but a phone command's own sealed nonce is kept
+    That window starts empty when the watchdog restarts (not when pairing pauses and resumes with the
+    same key: the key keeps its window), but a phone command's own sealed nonce is kept
     on disk until the command is too old to run (saved before the command acts), so a command recorded
     off the Wi-Fi or re-sent by the relay never runs twice, even right after a restart.
   - **Quiet trace.** At most 20 rejection lines a minute go to the local trace, then one summary line,

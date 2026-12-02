@@ -2,6 +2,7 @@
 // code (TR-112…TR-115) and the QR + local pairing page (TR-116…TR-119).
 import { expect } from "bun:test";
 import { pbkdf2Sync } from "node:crypto";
+import { chmodSync } from "node:fs";
 import { crypto, spec, TEST_PAIRING } from "../../harness";
 
 const EXPIRES = "This expires in 10 minutes. Keep this session open — the next step waits for your phone.";
@@ -149,6 +150,22 @@ spec("BS-TR-51", "re-pairing revokes the previous pairing only after /pair/start
   expect(lines(r.stdout)[0]).toBe(`Revoking the previous pairing (pairing ${pending.pairingId.slice(0, 8)}…) before starting fresh.`);
   expect(sb.relay.find("POST /v1/cc/pair/revoke")).toHaveLength(1);
   expect(sb.file("config.json").json().pairingId).not.toBe(pending.pairingId);
+});
+
+spec("BS-TR-2651", "a re-pair whose pending config cannot be written revokes nothing: the healthy pairing stays as it was", async (sb) => {
+  const healthy = sb.file("config.json").text;
+  chmodSync(sb.path(""), 0o500); // the state folder takes no new file: the pending config's write fails
+  let r;
+  try {
+    r = await sb.run("pair");
+  } finally {
+    chmodSync(sb.path(""), 0o700);
+  }
+  expect(r.exitCode).toBe(1);
+  expect(r.stderr).toBe("nomo pair: could not write config.json\n");
+  expect(sb.relay.find("POST /v1/cc/pair/start")).toHaveLength(1);
+  expect(sb.relay.find("POST /v1/cc/pair/revoke")).toEqual([]);
+  expect(sb.file("config.json").text).toBe(healthy);
 });
 
 /** codeIkm = PBKDF2-HMAC-SHA256("w1-…-w6", "nomo-pair-code-v2|" + pairingId, 600 000, 32), b64url. */

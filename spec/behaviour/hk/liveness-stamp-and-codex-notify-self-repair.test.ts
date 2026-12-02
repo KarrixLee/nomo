@@ -1,7 +1,9 @@
 // HK: Liveness stamp and Codex notify self-repair — both run before the pairing gate, so they work on
 // an unpaired machine too.
 import { expect } from "bun:test";
-import { spec } from "../../harness";
+import { existsSync, lstatSync, mkdirSync, readlinkSync, rmSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
+import { PLUGIN, spec } from "../../harness";
 
 spec("BS-HK-10", "an unpaired hook still stamps last-hook-<agent> with the epoch ms, and does nothing else", { paired: false }, async (sb) => {
   const t0 = Date.now();
@@ -44,4 +46,34 @@ spec("BS-HK-11", "a Codex SessionStart re-points a stale nomo notify at the stab
   sb.write(config, foreign);
   await sb.run("codex-status", { stdin: sessionStart("c3") });
   expect(sb.file(config).text).toBe(foreign);
+});
+
+spec("BS-HK-2651", "a linked ~/.codex/config.toml stays a link: the self-repair and wire-notify write through to its target, and a dangling link is refused", { paired: false }, async (sb) => {
+  const shim = `${sb.home}/.config/cc-status/hook-shim.sh`;
+  const target = sb.path("~/dotfiles/codex.toml");
+  const config = `${sb.codexHome}/config.toml`;
+  sb.write(target, `model = "gpt-5"\nnotify = ["/old/plugin/1.7.8/scripts/notify-chain.sh","/old/dist/codex-notify.mjs","--","say","hi"]\n`);
+  mkdirSync(sb.codexHome, { recursive: true });
+  symlinkSync(target, config);
+  const isLink = () => lstatSync(config).isSymbolicLink() && readlinkSync(config) === target;
+
+  await sb.run("codex-status", { stdin: { session_id: "c1", hook_event_name: "SessionStart", source: "startup", cwd: "/tmp/p", transcript_path: "" } });
+  expect(isLink()).toBe(true);
+  expect(sb.file(target).text).toBe(`model = "gpt-5"\nnotify = ${JSON.stringify([shim, "codex-notify", "--", "say", "hi"])}\n`);
+  expect(sb.file(target).mode).toBe("0600");
+
+  // `pair wire-notify` (the pair flow's step) writes through the same link.
+  sb.write(target, `model = "o3"\nnotify = ["prev","x"]\n`);
+  const wired = await sb.run("pair", { args: ["wire-notify", PLUGIN], env: { NOMO_CC_DIR: join(sb.root, "cc") } });
+  expect(wired.exitCode).toBe(0);
+  expect(isLink()).toBe(true);
+  expect(sb.file(target).text).toBe(`model = "o3"\nnotify = ${JSON.stringify([shim, "codex-notify", "--", "prev", "x"])}\n`);
+
+  // A link to nothing: never replaced by a file of ours.
+  rmSync(target);
+  const dangling = await sb.run("pair", { args: ["wire-notify", PLUGIN], env: { NOMO_CC_DIR: join(sb.root, "cc") } });
+  expect(dangling.exitCode).toBe(1);
+  expect(dangling.stderr).toBe("nomo pair: could not write config.toml\n");
+  expect(isLink()).toBe(true);
+  expect(existsSync(target)).toBe(false);
 });

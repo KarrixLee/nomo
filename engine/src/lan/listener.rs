@@ -219,6 +219,9 @@ pub struct ListenerDeps {
 /// The key every request of one pairing opens under, and the outer nonces seen under it. A rotation
 /// publishes a NEW epoch, which is how the seen-set is cleared on key rotation (the old nonces were
 /// sealed under a key that no longer opens anything, and keeping them would only shrink the live window).
+/// The SAME key coming back (unpaired or free mode for a sweep, then paired again) gets its own set back
+/// (NOM-265): a fresh one re-admitted, for the rest of its freshness window, every request captured
+/// before.
 struct Epoch {
     key: SymmetricKey,
     /// The pairing this key belongs to, as the frame store numbers it: every store read a request makes
@@ -226,8 +229,8 @@ struct Epoch {
     scope: ops::RequestScope,
     /// The outer nonces seen under this key. Contended by nothing: the helper runtime is one thread, and
     /// the lock is held for a lookup+insert, never across an `.await`; it exists only because request tasks
-    /// are spawned (`Send`).
-    seen: Mutex<SeenNonces>,
+    /// are spawned (`Send`). Shared only with [`LanListener::seen_for`], which keeps it for the key's return.
+    seen: Arc<Mutex<SeenNonces>>,
 }
 
 /// Everything a request task reads.
@@ -283,6 +286,9 @@ pub struct LanListener {
     answers: AnswerStore,
     epoch: watch::Sender<Option<Arc<Epoch>>>,
     epoch_memo: Option<[u8; 32]>,
+    /// The last key's fingerprint and its replay set, kept while the key is away (`sync(None)`). BOUND:
+    /// one set, replaced when another key arrives.
+    seen_for: Option<([u8; 32], Arc<Mutex<SeenNonces>>)>,
     auth: watch::Sender<Option<Arc<EchoAuth>>>,
     address: watch::Sender<Option<LanAddress>>,
     settled: watch::Receiver<bool>,
@@ -336,6 +342,7 @@ impl LanListener {
             answers: deps.answers,
             epoch: epoch_tx,
             epoch_memo: None,
+            seen_for: None,
             auth: auth_tx,
             address: address_tx,
             settled: settled_rx,
@@ -358,15 +365,23 @@ impl LanListener {
         let memo = config.map(|c| pairing_fingerprint(&c.pairing_id, &c.e2e_key));
         if memo != self.epoch_memo {
             self.epoch_memo = memo;
-            let epoch = config.and_then(|c| {
+            let epoch = config.zip(memo).and_then(|(c, fingerprint)| {
                 let key = kdf::derive_lan_key(&c.e2e_key, c.pairing_id.as_str()).ok()?;
+                let seen = match &self.seen_for {
+                    Some((known, seen)) if *known == fingerprint => Arc::clone(seen),
+                    _ => {
+                        let seen = Arc::new(Mutex::new(SeenNonces::new()));
+                        self.seen_for = Some((fingerprint, Arc::clone(&seen)));
+                        seen
+                    }
+                };
                 Some(Arc::new(Epoch {
                     key,
                     scope: ops::RequestScope {
                         generation,
                         pairing_id: c.pairing_id.clone(),
                     },
-                    seen: Mutex::new(SeenNonces::new()),
+                    seen,
                 }))
             });
             self.epoch.send_replace(epoch);
