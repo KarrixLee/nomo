@@ -353,7 +353,7 @@ mod tests {
         );
     }
 
-    /// An answer longer than LINE_MAX makes the plugin kill the bridge, and every reply in it is lost. 120 replies
+    /// An answer longer than `LINE_MAX` makes the plugin kill the bridge, and every reply in it is lost. 120 replies
     /// of 4,000 CJK characters (12 KB each, 1.4 MB together) go over two takes: each answer line fits, the
     /// first carries the oldest, what it could not carry stays on disk, and every reply arrives exactly once.
     #[test]

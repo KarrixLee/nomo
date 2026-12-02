@@ -271,7 +271,7 @@ fn the_release_check_recomputes_the_baked_stamp() {
     let recomputed = run(std::process::Command::new("perl")
         .arg(root.join("../tools/source-stamp.pl"))
         .arg(&root));
-    assert!(!baked.is_empty());
+    assert_ne!(baked, "");
     assert_eq!(recomputed, baked);
 }
 
