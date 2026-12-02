@@ -472,6 +472,8 @@ struct PostResult {
     reason: Option<String>,
     /// A signal arrived before an attempt: that attempt posted nothing.
     signalled: bool,
+    /// Attempts that timed out client-side: any one may have landed all the same.
+    timeouts: u8,
 }
 
 /// One GET's result: the parsed 2xx body, and the HTTP status (0 = no response).
@@ -946,9 +948,23 @@ impl<'h, 'c> Hold<'h, 'c> {
         let mut hold = first.hold;
         let mut reason = first.reason;
         if !first.posted {
-            // A client-side timeout says nothing about whether the POST LANDED: one GET asks. A live record
-            // means the phone shows the card, so the hold is honoured.
-            let probe = self.poll_decision(&mut g, 0).await;
+            // A client-side timeout says nothing about whether the POST LANDED: a GET asks. A live record
+            // means the phone shows the card, so the hold is honoured. After a POST TIMEOUT a probe that got
+            // no response at all is asked once more (NOM-287: a slow VPN/TUN link times out the first GET
+            // too); any HTTP answer is final. Worst case before the terminal dialog: 6 s POST + 2 × 4 s
+            // probes = 14 s (10 s before). The POST itself is never re-sent after a timeout (no duplicates).
+            let mut probe = self.poll_decision(&mut g, 0).await;
+            let attempts = if first.timeouts > 0 {
+                super::poll::LAND_CHECK_ATTEMPTS
+            } else {
+                1
+            };
+            for _ in 1..attempts {
+                if probe.status != 0 {
+                    break;
+                }
+                probe = self.poll_decision(&mut g, 0).await;
+            }
             let live = matches!(
                 probe.data.as_ref().and_then(PollReply::status),
                 Some("pending" | "answered")
@@ -1336,7 +1352,9 @@ impl<'h, 'c> Hold<'h, 'c> {
                         reason: None,
                         error: Some(name),
                     });
-                    if matches!(e, RelayError::Timeout) && self.call.agent.hold_blocks_dialog() {
+                    let timed_out = matches!(e, RelayError::Timeout);
+                    out.timeouts += u8::from(timed_out);
+                    if timed_out && self.call.agent.hold_blocks_dialog() {
                         break;
                     }
                     if attempt < max_attempts {

@@ -28,8 +28,12 @@ pub const POLL_LATENCY_SAMPLES: usize = 5;
 /// pays the proxy/tunnel handshake with nothing yet measured (field report 2026-08-03).
 pub const POLL_FIRST_CONTACT_TIMEOUT: Duration = Duration::from_millis(4000);
 /// The decision POST's ceiling: the one fetch the agent's dialog waits behind before it is held or
-/// released (NOM-45: 6 s buys a slow tunnel's handshake; a dead network costs at most 6 s + the 4 s probe).
+/// released (NOM-45: 6 s buys a slow tunnel's handshake; a black-holed network
+/// costs at most 6 s + two 4 s probes, NOM-287).
 pub const POST_FIRST_CONTACT_TIMEOUT: Duration = Duration::from_millis(6000);
+/// After a POST timeout, the did-it-land probe is asked this many times while it gets no response at all
+/// (NOM-287: on a slow link the first probe times out too, though the card landed): ~8 s of probing.
+pub const LAND_CHECK_ATTEMPTS: u8 = 2;
 /// One retry of the decision POST, and only after a FAST transport failure.
 pub const POST_MAX_ATTEMPTS: u8 = 2;
 /// The pause before that retry (ms); scaled by `NOMO_HOLD_POLL_MS`.
@@ -251,6 +255,14 @@ mod tests {
             Duration::from_millis(3000),
             "the window keeps the last five"
         );
+    }
+
+    #[test]
+    fn a_post_timeout_waits_at_most_14_s_before_the_dialog() {
+        // NOM-287: the 6 s POST, then up to two 4 s did-it-land probes.
+        let worst = POST_FIRST_CONTACT_TIMEOUT
+            + POLL_FIRST_CONTACT_TIMEOUT * u32::from(LAND_CHECK_ATTEMPTS);
+        assert_eq!(worst, Duration::from_secs(14));
     }
 
     #[test]
