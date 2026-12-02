@@ -107,6 +107,12 @@ pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
             write_lines(std::iter::once(PLUGIN_VERSION));
             0
         }
+        // The release check's tie between a shipped binary and the source beside it (NOM-266): the stamp
+        // build.rs baked from it, which tools/source-stamp.pl recomputes from the checked-out tree.
+        Some("--build-stamp") => {
+            write_lines(std::iter::once(crate::base::version::BUILD_STAMP));
+            0
+        }
         Some("cursor-status") => {
             if let Some(raw) = crate::hook::read_stdin_event(std::io::stdin().lock()) {
                 crate::agents::cursor::run_hook(

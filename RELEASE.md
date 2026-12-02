@@ -381,18 +381,31 @@ Settings → Actions → General should show the PR box unticked; Settings → R
 
 1. Finish the release branch as usual (manifests agree, `bun build.ts`, tests green). Push it as
    `release/<version>`.
-2. Start the release workflow by pushing a commit whose message contains `[release-build]`:
+2. Start the release workflow by pushing a commit whose message has `[release-build]` on a line of its own
+   (the second `-m` makes it its own paragraph):
 
    ```
-   git commit --allow-empty -m "release: build engine binaries [release-build]" && git push
+   git commit --allow-empty -m "release: build engine binaries" -m "[release-build]" && git push
    ```
+
+   A message that only mentions the marker inside another line starts nothing, so a commit that talks about
+   it (like this paragraph would) can never start a signing run by accident.
 
    A manual run (Actions → **release** → Run workflow) only works once `release.yml` is on `main`, which
    happens with the first release PR, so the push trigger is the way in. Either way it refuses any branch
    but `release/*`.
 3. When the build jobs are green, the run stops at **sign** with "Waiting for review". Open the run,
-   click **Review deployments**, tick `release`, **Approve and deploy**. Approve only a run you started,
-   on the branch you just pushed.
+   click **Review deployments**, tick `release`, **Approve and deploy**.
+
+   **Your approval is the only barrier in front of the signing keys**, and GitHub's approval screen does not
+   show the workflow file the run uses (a push runs the pushed branch's own copy). Before you approve, check
+   all three, and reject the run if any one fails:
+   - the run is on the `release/<version>` branch you just pushed;
+   - its head commit is the one you expect (the run page shows the commit; compare it with
+     `git rev-parse --short HEAD` on your machine);
+   - `.github/workflows/` is unchanged from the reviewed branch:
+     `git diff <reviewed-commit> <run-commit> -- .github/workflows/` prints nothing, where the reviewed
+     commit is the last one the release review read.
 4. Pull the branch. Check the files: `cd plugin/bin && shasum -a 256 -c SHA256SUMS`, and
    `codesign --verify --strict --verbose=2 nomo-darwin`. `tools/check-shipped-binaries.sh` runs the same
    check as CI.

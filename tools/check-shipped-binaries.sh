@@ -10,9 +10,13 @@
 #   - plugin/bin/SHA256SUMS is committed, lists exactly those three, and every sum matches;
 #   - engine/, rust-toolchain.toml and plugin/.claude-plugin/plugin.json are unchanged since the commit that
 #     last touched SHA256SUMS (NOM-266): the binaries are the release workflow's build of THIS source, not of
-#     a source that changed after it. Needs the history (CI checks out with fetch-depth: 0);
-#   - this machine's binary prints the version in plugin/.claude-plugin/plugin.json and is no developer's
-#     build (`--dev-build` exits 1);
+#     a source that changed after it. Needs the history (CI checks out with fetch-depth: 0). That commit must
+#     look like the release workflow's: it changes files under plugin/bin/ only, and a binary as well as the
+#     sums, so a later commit that only rewrites SHA256SUMS, or slips source in beside the binaries, cannot
+#     pose as "the binary commit";
+#   - this machine's binary prints the version in plugin/.claude-plugin/plugin.json, is no developer's
+#     build (`--dev-build` exits 1), and its `--build-stamp` (the source hash engine/build.rs baked in) equals
+#     the stamp tools/source-stamp.pl computes from the checked-out engine/ (NOM-266, needs perl);
 #   - on macOS (NOM-266), it passes `codesign --verify --strict`, is signed by the expected team and has the
 #     hardened runtime (both read from `codesign -dv --verbose=4`): a laptop build, ad-hoc or signed by anyone
 #     else, fails. The team is H79Y35YW74 (`Developer ID Application: Pok Man Li (H79Y35YW74)`, RELEASE.md);
@@ -46,12 +50,21 @@ if [ "$(git rev-parse --is-shallow-repository)" != false ]; then
   exit 1
 fi
 built=$(git log -1 --format=%H -- plugin/bin/SHA256SUMS)
+short=$(printf %.12s "$built")
+# A merge as the found commit lists nothing here (no combined diff), so it fails the binary test: the release
+# workflow never makes one.
+touched=$(git diff-tree --root --no-commit-id --name-only -r "$built")
+outside=$(printf '%s\n' "$touched" | grep -v '^plugin/bin/' || true)
+[ -z "$outside" ] || fail "the binary commit $short also changes $(echo $outside): the release workflow's commit changes plugin/bin/ only"
+printf '%s\n' "$touched" | grep -Eqx 'plugin/bin/nomo-(darwin|linux-aarch64|linux-x86_64)' ||
+  fail "the binary commit $short changes plugin/bin/SHA256SUMS but no binary: the release workflow's commit changes both"
+[ "$status" = 0 ] || exit 1
 changed=$(git diff --name-only "$built" HEAD -- engine rust-toolchain.toml plugin/.claude-plugin/plugin.json)
 if [ -n "$changed" ]; then
-  fail "the source changed since the binary commit $(printf %.12s "$built"): $(echo $changed). Run the release workflow on this commit again"
+  fail "the source changed since the binary commit $short: $(echo $changed). Run the release workflow on this commit again"
   exit 1
 fi
-echo "check-shipped-binaries: engine/, rust-toolchain.toml and plugin.json are as the binary commit $(printf %.12s "$built") built them"
+echo "check-shipped-binaries: engine/, rust-toolchain.toml and plugin.json are as the binary commit $short built them"
 
 listed=$(awk '{ sub(/^\*/, "", $2); print $2 }' plugin/bin/SHA256SUMS | sort | tr '\n' ' ')
 [ "$listed" = "$names " ] || fail "plugin/bin/SHA256SUMS lists '$listed', not exactly '$names'"
@@ -64,8 +77,11 @@ if [ "$os" = Darwin ]; then bin=plugin/bin/nomo-darwin; else bin=plugin/bin/nomo
 got=$("$bin" --version 2>&1) || got="(exit $?) $got"
 [ "$got" = "$want" ] || fail "$bin --version says '$got', plugin.json says '$want'"
 if "$bin" --dev-build >/dev/null 2>&1; then fail "$bin is a developer's build"; fi
+stamp=$("$bin" --build-stamp 2>&1) || stamp="(exit $?) $stamp"
+source=$(perl tools/source-stamp.pl engine 2>&1) || source="(tools/source-stamp.pl failed) $source"
+[ "$stamp" = "$source" ] || fail "$bin was built from source stamped '$stamp', the checked-out engine/ stamps '$source'"
 [ "$status" = 0 ] || exit 1
-echo "check-shipped-binaries: $bin reports $want and is a release build"
+echo "check-shipped-binaries: $bin reports $want, is a release build, and was built from this engine/ ($stamp)"
 
 [ "$os" = Darwin ] || exit 0
 codesign=${NOMO_CODESIGN:-codesign}

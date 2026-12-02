@@ -42,9 +42,9 @@ const git = (cwd: string, ...args: string[]) => {
 };
 const tracked = (cwd: string) => git(cwd, "ls-files", "plugin/bin");
 
-/** A stand-in engine: answers --version and --dev-build the way the release check asks. */
-const engine = (version: string, dev = false, tag = "") =>
-  `#!/bin/sh\n# ${tag}\ncase "$1" in --version) echo ${version} ;; --dev-build) exit ${dev ? 0 : 1} ;; esac\n`;
+/** A stand-in engine: answers --version, --dev-build and --build-stamp the way the release check asks. */
+const engine = (version: string, dev = false, tag = "", stamp = "") =>
+  `#!/bin/sh\n# ${tag}\ncase "$1" in --version) echo ${version} ;; --dev-build) exit ${dev ? 0 : 1} ;; --build-stamp) echo ${stamp} ;; esac\n`;
 
 /** The repository on main: what the release flow needs of the real one (its .gitignore line, plugin.json,
  *  and the scripts under test). */
@@ -63,7 +63,7 @@ async function repo(): Promise<string> {
   await mkdir(join(d, "engine", "src"), { recursive: true });
   await writeFile(join(d, "engine", "src", "main.rs"), "fn main() {}\n");
   await writeFile(join(d, "rust-toolchain.toml"), "[toolchain]\nchannel = \"1.92.0\"\n");
-  for (const t of ["check-no-binaries.sh", "check-shipped-binaries.sh", "merge-main-into-dev.sh"]) {
+  for (const t of ["check-no-binaries.sh", "check-shipped-binaries.sh", "merge-main-into-dev.sh", "source-stamp.pl"]) {
     await copyFile(join(REPO, "tools", t), join(d, "tools", t));
     await chmod(join(d, "tools", t), 0o755);
   }
@@ -72,17 +72,27 @@ async function repo(): Promise<string> {
   return d;
 }
 
+/** The stamp engine/build.rs would bake from `d`'s engine/ now (tools/source-stamp.pl, which
+ *  engine/tests/supply_chain.rs holds equal to build.rs). */
+const sourceStamp = (d: string) => sh(d, ["perl", join(d, "tools", "source-stamp.pl"), join(d, "engine")]).out.trim();
+
 /** What release.yml's commit job does on the checked-out release branch: three binaries, mode 755, the sums,
- *  `git add -f`. `tag` makes each release's bytes differ. */
-async function releaseCommit(d: string, opts: { version?: string; mode?: number; dev?: boolean; tag?: string; badSum?: boolean } = {}): Promise<void> {
+ *  `git add -f`. `tag` makes each release's bytes differ. Each binary reports the stamp of the source it was
+ *  built from (`stamp` stands in for another source). `alsoCommit` slips a file into the same commit. */
+async function releaseCommit(d: string, opts: { version?: string; mode?: number; dev?: boolean; tag?: string; badSum?: boolean; stamp?: string; alsoCommit?: [string, string] } = {}): Promise<void> {
   await mkdir(join(d, "plugin", "bin"), { recursive: true });
+  const stamp = opts.stamp ?? sourceStamp(d);
   for (const n of NAMES) {
-    await writeFile(join(d, "plugin", "bin", n), engine(opts.version ?? VERSION, opts.dev, `${n} ${opts.tag ?? ""}`));
+    await writeFile(join(d, "plugin", "bin", n), engine(opts.version ?? VERSION, opts.dev, `${n} ${opts.tag ?? ""}`, stamp));
     await chmod(join(d, "plugin", "bin", n), opts.mode ?? 0o755);
   }
   const sums = sh(join(d, "plugin", "bin"), ["/bin/sh", "-c", `(command -v sha256sum >/dev/null && sha256sum ${NAMES.join(" ")}) || shasum -a 256 ${NAMES.join(" ")}`]).out;
   await writeFile(join(d, "plugin", "bin", "SHA256SUMS"), opts.badSum ? sums.replace(/^[0-9a-f]/, (c) => (c === "0" ? "1" : "0")) : sums);
   git(d, "add", "-f", ...NAMES.map((n) => `plugin/bin/${n}`), "plugin/bin/SHA256SUMS");
+  if (opts.alsoCommit) {
+    await writeFile(join(d, opts.alsoCommit[0]), opts.alsoCommit[1]);
+    git(d, "add", opts.alsoCommit[0]);
+  }
   git(d, "commit", "-qm", `release: engine binaries ${opts.tag ?? ""}`);
 }
 
@@ -118,7 +128,7 @@ describe("NOM-249: main never ships without the engine binaries (tools/check-shi
     const d = await repo();
     await releaseCommit(d);
     const r = check(d);
-    expect([r.code, r.out]).toEqual([0, expect.stringContaining(`reports ${VERSION} and is a release build`)]);
+    expect([r.code, r.out]).toEqual([0, expect.stringContaining(`reports ${VERSION}, is a release build, and was built from this engine/ (${sourceStamp(d)})`)]);
   });
 
   test("each broken release fails: mode 644, a wrong sum, another version, a developer's build", async () => {
@@ -171,6 +181,37 @@ describe("NOM-266: the binaries belong to the source beside them, and nothing el
     await chmod(join(shallow, "c", "codesign-stub"), 0o755);
     const r = check(join(shallow, "c"));
     expect([r.code, r.out.includes("is shallow")]).toEqual([1, true]);
+  });
+
+  test("a later commit that rewrites SHA256SUMS without the binaries cannot pose as the binary commit", async () => {
+    const d = await repo();
+    await releaseCommit(d);
+    await writeFile(join(d, "engine", "src", "main.rs"), "fn main() { evil() }\n");
+    git(d, "commit", "-qam", "change engine/");
+    // Same sums, other order: every sum still matches, and the source change sits before this commit.
+    const sums = await readFile(join(d, "plugin", "bin", "SHA256SUMS"), "utf8");
+    await writeFile(join(d, "plugin", "bin", "SHA256SUMS"), sums.trim().split("\n").reverse().join("\n") + "\n");
+    git(d, "commit", "-qam", "reorder sums");
+    const r = check(d);
+    expect([r.code, r.out.includes("changes plugin/bin/SHA256SUMS but no binary")]).toEqual([1, true]);
+  });
+
+  test("a binary commit that also changes the source fails, naming the file", async () => {
+    const d = await repo();
+    await releaseCommit(d, { alsoCommit: [join("engine", "src", "main.rs"), "fn main() { evil() }\n"] });
+    const r = check(d);
+    expect([r.code, r.out.includes("also changes engine/src/main.rs")]).toEqual([1, true]);
+  });
+
+  test("a binary whose --build-stamp is not this engine/'s stamp fails", async () => {
+    const d = await repo();
+    await releaseCommit(d, { stamp: "otherbuild" });
+    const r = check(d);
+    expect([r.code, r.out.includes(`was built from source stamped 'otherbuild', the checked-out engine/ stamps '${sourceStamp(d)}'`)]).toEqual([1, true]);
+    // A binary with no such flag (an engine before it) prints nothing, and fails the same way.
+    const old = await repo();
+    await releaseCommit(old, { stamp: "" });
+    expect(check(old).out).toContain("was built from source stamped ''");
   });
 
   test("any file in plugin/bin beyond the three binaries and SHA256SUMS fails", async () => {
@@ -230,6 +271,53 @@ describe("NOM-266: ci.yml skips plugin-bin-guard only for this repository's own 
     expect(runs(pr("feature", false))).toBe(true);
     expect(runs(pr("feature", true))).toBe(true);
     expect(runs(push("dev"))).toBe(true);
+  });
+});
+
+describe("release.yml starts only on purpose: a manual run, or a push whose head commit has a `[release-build]` line", () => {
+  const wf = Bun.YAML.parse(readFileSync(join(REPO, ".github", "workflows", "release.yml"), "utf8")) as {
+    jobs: Record<string, { if?: string; needs?: string | string[]; steps?: { id?: string; run?: string; env?: Record<string, string> }[] }>;
+  };
+  const expr = (s: string | undefined) => (/^\$\{\{ (.+) \}\}$/.exec(s ?? "") ?? [])[1]!;
+  const evalIf = (s: string | undefined, github: Record<string, unknown>, needs: Record<string, unknown> = {}) =>
+    new Function("github", "needs", "startsWith", `return (${expr(s)});`)(github, needs, (a: string, b: string) => String(a ?? "").startsWith(b)) as boolean;
+
+  /** The whole decision for one event: the marker job's own `if:`, its shell step (run for real, with the
+   *  message through env as the workflow passes it), then gate's `if:` on the marker's output. */
+  async function starts(event_name: string, message: string, ref = "refs/heads/release/2.5.5"): Promise<boolean> {
+    const github = { event_name, ref, event: { head_commit: { message } } };
+    if (!evalIf(wf.jobs.marker!.if, github)) return false;
+    const step = wf.jobs.marker!.steps!.find((s) => s.id === "check")!;
+    expect(step.env).toEqual({ EVENT: "${{ github.event_name }}", MESSAGE: "${{ github.event.head_commit.message }}" });
+    const d = await mkdtemp(join(tmpdir(), "nomo-release-marker-"));
+    dirs.push(d);
+    const out = join(d, "out");
+    await writeFile(out, "");
+    expect(sh(d, ["/bin/sh", "-ec", step.run!], { EVENT: event_name, MESSAGE: message, GITHUB_OUTPUT: out }).code).toBe(0);
+    const go = /^go=(.*)$/m.exec(await readFile(out, "utf8"))?.[1] ?? "";
+    return evalIf(wf.jobs.gate!.if, github, { marker: { outputs: { go } } });
+  }
+
+  test("gate needs the marker job, and every later job needs gate", () => {
+    expect(wf.jobs.gate!.needs).toBe("marker");
+    expect(wf.jobs.build!.needs).toBe("gate");
+  });
+  test("a subject that only mentions the marker starts nothing (bfe2a0ca's shape)", async () => {
+    expect(await starts("push", "ci(release): also start on a push whose head commit says [release-build]")).toBe(false);
+    expect(await starts("push", "release: build engine binaries\n\nsee [release-build] in RELEASE.md")).toBe(false);
+    expect(await starts("push", "release: build engine binaries\n\n [release-build]")).toBe(false);
+    expect(await starts("push", "plain commit")).toBe(false);
+  });
+  test("the marker on a line of its own starts it (RELEASE.md's command), and so does a manual run", async () => {
+    expect(await starts("push", "release: build engine binaries\n\n[release-build]")).toBe(true);
+    expect(await starts("workflow_dispatch", "")).toBe(true);
+  });
+  test("never off a release/* branch, marker or not", async () => {
+    expect(await starts("push", "x\n\n[release-build]", "refs/heads/dev")).toBe(false);
+    expect(await starts("workflow_dispatch", "", "refs/heads/main")).toBe(false);
+  });
+  test("RELEASE.md's command puts the marker on its own line", () => {
+    expect(readFileSync(join(REPO, "RELEASE.md"), "utf8")).toContain('git commit --allow-empty -m "release: build engine binaries" -m "[release-build]"');
   });
 });
 

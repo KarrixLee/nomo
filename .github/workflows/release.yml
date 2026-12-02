@@ -5,8 +5,12 @@
 #   gate ──> build (release-build.yml) ──> sign [environment: release] ──> commit [contents: write]
 #
 # WHO CAN RUN IT, AND WITH WHAT (the repository is public):
-# - Only by hand (workflow_dispatch), which needs write access to the repository: no push, pull_request or
-#   pull_request_target trigger, so nothing from a fork can start it.
+# - Two ways in, both needing write access to the repository: by hand (workflow_dispatch), or a push to a
+#   release/* branch whose head commit carries `[release-build]` as a line of its own (the marker job checks
+#   it; a message that only mentions the marker starts nothing). Pushing a branch needs write access, and
+#   there is no pull_request or pull_request_target trigger, so nothing from a fork can start it. The push
+#   runs the PUSHED branch's copy of this file, so the owner's approval (below, RELEASE.md step 3) is the
+#   barrier in front of the signing keys.
 # - Only on a release/* branch: every job checks the ref, and the `release` environment that holds the
 #   signing secrets allows release/* only and waits for the owner's approval (RELEASE.md, one-time setup).
 #   Repository-level secrets are not used.
@@ -20,7 +24,7 @@
 name: release
 on:
   workflow_dispatch:
-  # Also a push to a release branch whose head commit says [release-build]. A manual run (workflow_dispatch)
+  # Also a push to a release branch whose head commit has a `[release-build]` line. A manual run (workflow_dispatch)
   # needs this file on the default branch, and `main` only gets it through the release PR, which needs the
   # binaries this workflow makes: the push trigger breaks that loop. The push runs this branch's own copy.
   # Safety is unchanged: release/* only, the sign job still waits for the owner's approval (environment
@@ -36,9 +40,31 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
+  # Is this run deliberate? A manual run is. A push is only when its head commit has a line that is exactly
+  # `[release-build]` (trailer style): a subject that merely mentions the marker (bfe2a0ca's did) starts
+  # nothing. An expression cannot match a whole line, so a shell does. Nothing is checked out; the message
+  # reaches the shell through env, never pasted into the script.
+  marker:
+    if: ${{ startsWith(github.ref, 'refs/heads/release/') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      go: ${{ steps.check.outputs.go }}
+    steps:
+      - id: check
+        env:
+          EVENT: ${{ github.event_name }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ] || printf '%s\n' "$MESSAGE" | grep -qx '\[release-build\]'; then
+            echo go=true >> "$GITHUB_OUTPUT"
+          fi
+
   gate:
-    # build, sign and commit need gate, so a push without the marker skips the whole run.
-    if: ${{ startsWith(github.ref, 'refs/heads/release/') && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[release-build]')) }}
+    # build, sign and commit need gate, so a run the marker job did not pass skips the whole run.
+    needs: marker
+    if: ${{ startsWith(github.ref, 'refs/heads/release/') && needs.marker.outputs.go == 'true' }}
     runs-on: ubuntu-24.04
     defaults:
       run:

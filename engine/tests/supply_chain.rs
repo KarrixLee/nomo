@@ -254,6 +254,27 @@ fn build_stamp_inputs_are_complete() {
     );
 }
 
+/// tools/source-stamp.pl (what tools/check-shipped-binaries.sh compares a shipped binary's `--build-stamp`
+/// with, NOM-266) computes exactly the stamp build.rs baked into this binary from this tree. The tree has
+/// `x.rs` beside `x/` (src/lan/listener.rs and src/lan/listener/), where Rust's Path order and a byte sort
+/// disagree, so a re-typed walk that sorts differently fails here.
+#[test]
+fn the_release_check_recomputes_the_baked_stamp() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    assert!(root.join("src/lan/listener.rs").is_file() && root.join("src/lan/listener").is_dir());
+    let run = |cmd: &mut std::process::Command| {
+        let out = cmd.output().unwrap_or_else(|e| panic!("{cmd:?}: {e}"));
+        assert!(out.status.success(), "{cmd:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    let baked = run(std::process::Command::new(env!("CARGO_BIN_EXE_nomo")).arg("--build-stamp"));
+    let recomputed = run(std::process::Command::new("perl")
+        .arg(root.join("../tools/source-stamp.pl"))
+        .arg(&root));
+    assert!(!baked.is_empty());
+    assert_eq!(recomputed, baked);
+}
+
 /// Finder and editor droppings (`.DS_Store`, vim's `.x.rs.swp`, emacs's `x.rs~` and `#x.rs#`) do not
 /// change what the binary does, so they must not change the stamp (a changed stamp evicts the installed
 /// helper: re-review nit 3).
