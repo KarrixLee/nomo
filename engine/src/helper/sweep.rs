@@ -212,7 +212,7 @@ pub async fn sweep_paired(cx: &mut Cycle<'_>) -> SweepResult {
     for name in &names {
         // D30: a LAN command that arrived meanwhile is served between records, not after the whole sweep
         // (TypeScript's LAN sink drains concurrently with it).
-        super::run::serve_lan_commands(cx).await;
+        super::run::serve_pushed_commands(cx).await;
         let Some(entry) = read_entry(&mut cx.state.records, &dir, name) else {
             continue;
         };
@@ -303,7 +303,7 @@ pub async fn sweep_paired(cx: &mut Cycle<'_>) -> SweepResult {
         }
         // D30: and once more right before the file goes, so a command that arrived during this record's own
         // end POST still finds the session (TypeScript's concurrent drain sees it until the unlink).
-        super::run::serve_lan_commands(cx).await;
+        super::run::serve_pushed_commands(cx).await;
         remove_session(cx.state, &entry);
     }
     // Claim the greet only once an envelope landed; with no sessions the flag stays unclaimed and the

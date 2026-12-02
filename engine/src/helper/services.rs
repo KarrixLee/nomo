@@ -26,6 +26,9 @@ use crate::session::SessionId;
 use crate::session::record::Record;
 use crate::wire::relay::RelayClient;
 
+use super::cmd_socket::{CmdSocket, SocketTrace};
+use super::commands::SealedCommand;
+
 /// The most phone commands a LAN burst can queue before the loop drains them (`COMMAND_BUFFER_MAX`,
 /// the worker leg's bound too: `acceptLanCommand` drops a command that would exceed it).
 pub const LAN_COMMAND_QUEUE_MAX: usize = 32;
@@ -43,6 +46,9 @@ pub struct ServiceSinks {
     /// The LAN listener's command sink (`onCommand: acceptLanCommand`). `try_send` and move on: the HTTP
     /// response must never wait for the drain; a full queue drops the command like TypeScript's buffer.
     pub lan_commands: mpsc::Sender<LanCommand>,
+    /// The command socket's sink (NOM-294): a pushed command, still sealed, for the same drain. `try_send`
+    /// and ack only what fit; the relay keeps the rest for the piggyback.
+    pub socket_commands: mpsc::Sender<SealedCommand>,
 }
 
 /// `CodexThreadWaitState`: whether the Codex app-server reports a thread blocked on user input. The
@@ -85,6 +91,8 @@ pub struct Services {
     presence: PresenceService,
     activity: ActivityService,
     focus: FocusService,
+    /// The command socket (NOM-294). `None` = off (`NOMO_NO_SERVICES=cmdsocket`, or no HTTP client).
+    cmd_socket: Option<CmdSocket>,
     /// The services' shared HTTP client (`None` only if TLS set-up failed).
     relay: Option<RelayClient>,
 }
@@ -116,9 +124,29 @@ impl Services {
             crate::lan::answers::scaled_ttl_ms(env.seams.time_scale),
             crate::lan::answers::LAN_ANSWER_STORE_MAX,
         );
+        let cmd_socket = relay
+            .as_ref()
+            .filter(|_| !off(Service::CmdSocket))
+            .map(|relay| {
+                CmdSocket::new(
+                    relay.clone(),
+                    sinks.socket_commands,
+                    SocketTrace::new(
+                        crate::base::trace::TraceFile::new(env.paths.session_trace()),
+                        env.seams.clock,
+                    ),
+                )
+            });
         Services {
             bridge: BridgeService::start(env, off(Service::Bridge), relay.as_ref(), &answers),
-            lan: LanService::start(env, off(Service::Lan), sinks, relay.as_ref(), &answers),
+            lan: LanService::start(
+                env,
+                off(Service::Lan),
+                sinks.lan_commands,
+                relay.as_ref(),
+                &answers,
+            ),
+            cmd_socket,
             presence: PresenceService::default(),
             activity: ActivityService::default(),
             focus: FocusService::start(env),
@@ -152,6 +180,14 @@ impl Services {
     /// (unpaired, or any free-mode marker). Must not await I/O.
     pub fn lan_sync(&mut self, config: Option<&Config>) {
         self.lan.sync(config);
+    }
+
+    /// Open, keep or close the command socket (NOM-294) for this cycle's config. `None` closes it
+    /// (unpaired, or any free-mode marker: a free pairing gets no commands). Must not await I/O.
+    pub fn cmd_socket_sync(&mut self, config: Option<&Config>) {
+        if let Some(socket) = self.cmd_socket.as_mut() {
+            socket.sync(config);
+        }
     }
 
     /// The presence ping's gone answer since the last cycle (`presenceGoneFor`), taken: the pairing the
@@ -220,6 +256,9 @@ impl Services {
     pub fn shutdown(&mut self) {
         self.bridge.shutdown();
         self.lan.stop();
+        if let Some(socket) = self.cmd_socket.as_mut() {
+            socket.stop();
+        }
     }
 
     /// The `finally`'s timers: stop the activity loop, then stop presence. `clear_presence` is asked
@@ -261,7 +300,7 @@ impl LanService {
     fn start(
         env: ServiceEnv<'_>,
         disabled: bool,
-        sinks: ServiceSinks,
+        lan_commands: mpsc::Sender<LanCommand>,
         relay: Option<&RelayClient>,
         answers: &AnswerStore,
     ) -> Self {
@@ -276,7 +315,7 @@ impl LanService {
             ListenerOptions::production(env.paths, env.seams, cc_sessions_dir(home.as_deref())),
             ListenerDeps {
                 answers: answers.share(),
-                commands: sinks.lan_commands,
+                commands: lan_commands,
                 relay: relay.clone(),
             },
         );

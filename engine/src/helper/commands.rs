@@ -189,7 +189,21 @@ pub fn extract_commands(body: &str) -> Vec<SealedCommand> {
     else {
         return Vec::new();
     };
-    list.into_iter()
+    sealed_commands(&list)
+}
+
+/// The command socket's `{"t":"cmds","commands":[…]}` push (NOM-294): the SAME `commands` array, read by
+/// the same rules and cap as a piggybacked one. Any other frame (the keepalive's pong) is no commands.
+pub fn commands_in_frame(frame: &serde_json::Value) -> Vec<SealedCommand> {
+    match frame.get("commands") {
+        Some(serde_json::Value::Array(list)) => sealed_commands(list),
+        _ => Vec::new(),
+    }
+}
+
+/// The entries whose `id` and `blob` are non-empty strings, at most [`COMMANDS_PER_RESPONSE_MAX`].
+fn sealed_commands(list: &[serde_json::Value]) -> Vec<SealedCommand> {
+    list.iter()
         .filter_map(|item| {
             let id = item.get("id")?.as_str().filter(|s| !s.is_empty())?;
             let blob = item.get("blob")?.as_str().filter(|s| !s.is_empty())?;
@@ -1664,7 +1678,7 @@ mod tests {
     /// in one batch; a drain with nothing new writes nothing.
     #[test]
     fn drains_requested_back_to_back_run_strictly_one_after_another() {
-        use crate::helper::run::serve_lan_commands;
+        use crate::helper::run::serve_pushed_commands;
         use crate::lan::ops::LanCommand;
         let rig = Rig::new("drain-serial");
         let now = rig.env.now().0;
@@ -1694,9 +1708,9 @@ mod tests {
                 .collect()
         };
         let (first, idle, back_to_back) = rig.cycle(&mut state, async |cx| {
-            serve_lan_commands(cx).await;
+            serve_pushed_commands(cx).await;
             let first = rig.take_trace();
-            serve_lan_commands(cx).await;
+            serve_pushed_commands(cx).await;
             drain(cx).await;
             let idle = rig.take_trace();
             buffer(
@@ -1705,7 +1719,7 @@ mod tests {
             );
             drain(cx).await;
             tx.try_send(lan("n6", "s1")).unwrap();
-            serve_lan_commands(cx).await;
+            serve_pushed_commands(cx).await;
             (first, idle, rig.take_trace())
         });
         assert_eq!(ids(&first), ["w1", "lan:n2", "lan:n3", "lan:n4"]);

@@ -18,6 +18,8 @@ pub enum Service {
     Bridge,
     Activity,
     Presence,
+    /// The command socket (NOM-294).
+    CmdSocket,
 }
 
 impl Service {
@@ -27,6 +29,7 @@ impl Service {
             "bridge" => Service::Bridge,
             "activity" => Service::Activity,
             "presence" => Service::Presence,
+            "cmdsocket" => Service::CmdSocket,
             _ => return None,
         })
     }
