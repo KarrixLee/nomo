@@ -1,0 +1,43 @@
+{
+  "family": "ledger-hook-transcript-head",
+  "source": "src/core/hook.ts transcriptStartMs(prefix)",
+  "note": "expected startedAt is epoch ms, null = unknown.",
+  "rows": [
+    {
+      "name": "torn first line is skipped, the next valid timestamp wins",
+      "input": {
+        "prefix": "{\"type\":\"attachment\",\"timestamp\":\"2026-07-07T16:14:10.1\n{\"type\":\"user\",\"timestamp\":\"2026-07-07T16:20:00.000Z\"}"
+      },
+      "expected": {
+        "startedAt": 1783441200000
+      }
+    },
+    {
+      "name": "bad timestamp values: a number and an unparseable string are ignored",
+      "input": {
+        "prefix": "{\"timestamp\":12345}\n{\"timestamp\":\"not-a-date\"}"
+      },
+      "expected": {
+        "startedAt": null
+      }
+    },
+    {
+      "name": "codex session_meta: the top-level timestamp wins over a differing payload.timestamp",
+      "input": {
+        "prefix": "{\"timestamp\":\"2026-06-02T23:34:34.587Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"019e8ab0\",\"timestamp\":\"2026-06-02T23:34:34.452Z\"}}"
+      },
+      "expected": {
+        "startedAt": 1780443274587
+      }
+    },
+    {
+      "name": "bad timestamp values then a good one",
+      "input": {
+        "prefix": "{\"timestamp\":12345}\n{\"timestamp\":\"not-a-date\"}\n{\"timestamp\":\"2026-06-02T23:34:34.587Z\"}"
+      },
+      "expected": {
+        "startedAt": 1780443274587
+      }
+    }
+  ]
+}

@@ -1,0 +1,132 @@
+{
+  "family": "ledger-misc-opencode-update",
+  "source": "src/core/shared.ts (REMOTE_IS_OURS)",
+  "note": "input = an origin URL; expected = REMOTE_IS_OURS.test(url). The regex: ^(https:\\/\\/github\\.com\\/|ssh:\\/\\/git@github\\.com\\/|git@github\\.com:)KarrixLee\\/nomo(\\.git)?\\/?$ (flags i).",
+  "rows": [
+    {
+      "name": "REMOTE_IS_OURS/\"https://github.com/KarrixLee/nomo\"",
+      "input": "https://github.com/KarrixLee/nomo",
+      "expected": true
+    },
+    {
+      "name": "REMOTE_IS_OURS/\"https://github.com/KarrixLee/nomo.git\"",
+      "input": "https://github.com/KarrixLee/nomo.git",
+      "expected": true
+    },
+    {
+      "name": "REMOTE_IS_OURS/\"https://github.com/KarrixLee/nomo/\"",
+      "input": "https://github.com/KarrixLee/nomo/",
+      "expected": true
+    },
+    {
+      "name": "REMOTE_IS_OURS/\"https://github.com/KarrixLee/nomo.git/\"",
+      "input": "https://github.com/KarrixLee/nomo.git/",
+      "expected": true
+    },
+    {
+      "name": "REMOTE_IS_OURS/\"ssh://git@github.com/KarrixLee/nomo.git\"",
+      "input": "ssh://git@github.com/KarrixLee/nomo.git",
+      "expected": true
+    },
+    {
+      "name": "REMOTE_IS_OURS/\"git@github.com:KarrixLee/nomo.git\"",
+      "input": "git@github.com:KarrixLee/nomo.git",
+      "expected": true
+    },
+    {
+      "name": "REMOTE_IS_OURS/\"git@github.com:KarrixLee/nomo\"",
+      "input": "git@github.com:KarrixLee/nomo",
+      "expected": true
+    },
+    {
+      "name": "REMOTE_IS_OURS/\"https://github.com/karrixlee/nomo.git\"",
+      "input": "https://github.com/karrixlee/nomo.git",
+      "expected": true
+    },
+    {
+      "name": "REMOTE_IS_OURS/\"git@github.com:karrixlee/NOMO\"",
+      "input": "git@github.com:karrixlee/NOMO",
+      "expected": true
+    },
+    {
+      "name": "REMOTE_IS_OURS/\"https://github.com/KarrixLee/nomo-evil.git\"",
+      "input": "https://github.com/KarrixLee/nomo-evil.git",
+      "expected": false
+    },
+    {
+      "name": "REMOTE_IS_OURS/\"https://evil.example/KarrixLee/nomo.git\"",
+      "input": "https://evil.example/KarrixLee/nomo.git",
+      "expected": false
+    },
+    {
+      "name": "REMOTE_IS_OURS/\"git@evil.example:KarrixLee/nomo.git\"",
+      "input": "git@evil.example:KarrixLee/nomo.git",
+      "expected": false
+    },
+    {
+      "name": "REMOTE_IS_OURS/\"ssh://git@evil.example/KarrixLee/nomo\"",
+      "input": "ssh://git@evil.example/KarrixLee/nomo",
+      "expected": false
+    },
+    {
+      "name": "REMOTE_IS_OURS/\"https://github.com.evil.example/KarrixLee/nomo\"",
+      "input": "https://github.com.evil.example/KarrixLee/nomo",
+      "expected": false
+    },
+    {
+      "name": "REMOTE_IS_OURS/\"https://evil.example/github.com/KarrixLee/nomo\"",
+      "input": "https://evil.example/github.com/KarrixLee/nomo",
+      "expected": false
+    },
+    {
+      "name": "REMOTE_IS_OURS/\"https://gitlab.com/group/KarrixLee/nomo.git\"",
+      "input": "https://gitlab.com/group/KarrixLee/nomo.git",
+      "expected": false
+    },
+    {
+      "name": "REMOTE_IS_OURS/\"https://github.com/group/KarrixLee/nomo\"",
+      "input": "https://github.com/group/KarrixLee/nomo",
+      "expected": false
+    },
+    {
+      "name": "REMOTE_IS_OURS/\"git@github.com:group/KarrixLee/nomo\"",
+      "input": "git@github.com:group/KarrixLee/nomo",
+      "expected": false
+    },
+    {
+      "name": "REMOTE_IS_OURS/\"/Users/me/KarrixLee/nomo\"",
+      "input": "/Users/me/KarrixLee/nomo",
+      "expected": false
+    },
+    {
+      "name": "REMOTE_IS_OURS/\"KarrixLee/nomo\"",
+      "input": "KarrixLee/nomo",
+      "expected": false
+    },
+    {
+      "name": "REMOTE_IS_OURS/\"\"",
+      "input": "",
+      "expected": false
+    },
+    {
+      "name": "REMOTE_IS_OURS/\"https://github.com/KarrixLee/nomo//\"",
+      "input": "https://github.com/KarrixLee/nomo//",
+      "expected": false
+    },
+    {
+      "name": "REMOTE_IS_OURS/\"https://github.com/KarrixLee/nomo.git.bak\"",
+      "input": "https://github.com/KarrixLee/nomo.git.bak",
+      "expected": false
+    },
+    {
+      "name": "REMOTE_IS_OURS/\"http://github.com/KarrixLee/nomo\"",
+      "input": "http://github.com/KarrixLee/nomo",
+      "expected": false
+    },
+    {
+      "name": "REMOTE_IS_OURS/\"https://github.com/KarrixLee/nomo\\n\"",
+      "input": "https://github.com/KarrixLee/nomo\n",
+      "expected": false
+    }
+  ]
+}

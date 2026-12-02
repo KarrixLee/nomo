@@ -1,0 +1,273 @@
+# CI for every push and pull request (plan 4.4, RUST-STYLE 6). No secrets, a read-only token, and nothing
+# that runs code from a pull request with any privilege: pull_request (never pull_request_target), so a
+# fork's PR runs here with an empty secret store. The release build lives in release.yml.
+name: ci
+on:
+  # A release/* branch always has its pull request into main, whose run covers every push to it: a push trigger
+  # there too ran the same jobs twice (2 Dec 2026).
+  push:
+    branches-ignore: ['release/**']
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  # A 5 MB binary never slips into a feature commit: plugin/bin/ is committed only on release/* by
+  # release.yml. Skipped for this repository's own release/* and main (and a PR from its release branch into
+  # main). A fork's branch is never skipped, whatever it is named (NOM-266): anyone can call a fork's branch
+  # release/x. dev takes main back through tools/merge-main-into-dev.sh, which leaves the binaries out
+  # (NOM-251).
+  plugin-bin-guard:
+    if: ${{ !((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (startsWith(github.head_ref || github.ref_name, 'release/') || (github.head_ref || github.ref_name) == 'main')) }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: no plugin/bin files in this push or pull request
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then base=$(git merge-base "$PR_BASE" HEAD)
+          elif [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ]; then base=$BEFORE
+          else base=$(git merge-base origin/main HEAD); fi
+          tools/check-no-binaries.sh "$base" HEAD
+
+  # NOM-249: main never ships without its engine. Every user auto-updates from main, and a hook that finds no
+  # runnable binary exits 0 in silence, so a main without the release workflow's binaries is Nomo dead for
+  # every agent with no error. On every push to main and every pull request into main: the three binaries
+  # committed 100755 and nothing else in plugin/bin, SHA256SUMS matching, engine/, the toolchain and
+  # plugin.json unchanged since the binary commit (hence the full history), each runner's own binary
+  # reporting plugin.json's version as a release build, and on macOS a strict-valid signature by the release
+  # team (H79Y35YW74, or the repository variable NOMO_TEAM_ID when set) with the hardened runtime (NOM-266; RELEASE.md, "Each release" and
+  # "One-time setup"). Red on the release pull request until the release workflow has committed the binaries
+  # to release/<version>: merge only when it is green.
+  # One leg per platform; `shipped-binaries` below is the single required check (the main ruleset names
+  # exactly that context, and a matrix job only reports "shipped-binaries (<os>)").
+  shipped-binaries-leg:
+    name: shipped-binaries leg (${{ matrix.os }})
+    if: ${{ github.ref_name == 'main' || github.base_ref == 'main' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: tools/check-shipped-binaries.sh
+        env:
+          NOMO_TEAM_ID: ${{ vars.NOMO_TEAM_ID }}
+
+  # The required status check on `main` (ruleset protect-main). Green only when every leg above passed;
+  # a failed, cancelled or skipped leg makes it red, so a PR into main can never merge without the binaries.
+  shipped-binaries:
+    if: ${{ always() && (github.ref_name == 'main' || github.base_ref == 'main') }}
+    needs: shipped-binaries-leg
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          test "$LEGS" = success || { echo "shipped-binaries legs: $LEGS" >&2; exit 1; }
+        env:
+          LEGS: ${{ needs.shipped-binaries-leg.result }}
+
+  # Review F2 (NOM-231): no release job that builds may reach the signing secrets. release-build.yml (every
+  # release cargo run) names no secret and no environment, and no job of release.yml both builds and names
+  # a secret or an environment. Comment lines are skipped.
+  release-guard:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: no secrets where release code is built
+        run: |
+          if grep -nE 'secrets|environment' .github/workflows/release-build.yml | grep -vE '^[0-9]+:[[:space:]]*#'; then
+            echo "release-build.yml runs cargo: it must never name a secret or an environment" >&2; exit 1
+          fi
+          awk '
+            function flush() { if (s && b) { print FILENAME ": job " job " builds and can reach secrets" > "/dev/stderr"; bad = 1 } }
+            /^[[:space:]]*#/ { next }
+            /^jobs:/ { injobs = 1; next }
+            injobs && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { flush(); job = $1; s = 0; b = 0; next }
+            injobs && job != "" {
+              if ($0 ~ /secrets|environment/) s = 1
+              if ($0 ~ /cargo|rustup|zig|pip|bun|npm|build-release|dev-bin|sign-macos\.sh build|release-build\.yml/) b = 1
+            }
+            END { flush(); if (!bad) print FILENAME ": no job both builds and names a secret"; exit bad }
+          ' .github/workflows/release.yml
+
+  # fmt, clippy (-D warnings) and the unit and integration tests, on both systems the engine ships for.
+  # Always from engine/, so engine/.cargo/config.toml applies (SQLite flags, the macOS 12 floor).
+  engine:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain # installs the toolchain rust-toolchain.toml pins
+      # tests/cross_engine.rs runs its JavaScript (WebCrypto) half, spec/m2-cross-engine.ts, under Bun: the
+      # same pinned action and version as the linux-launch job.
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+        working-directory: .
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  # Licences, advisories, banned and duplicate crates; RustSec advisories. On every push (RUST-STYLE 6).
+  supply-chain:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain
+      - run: cargo install --locked cargo-deny@0.22.2 cargo-audit@0.23.0
+      - run: cargo deny --locked check
+      - run: cargo audit
+
+  # Plan 4.1 on Linux: the hook lines pick nomo-linux-<arch> from /proc/sys/kernel/arch with no fork, and
+  # every launch path reaches the engine. Native runners for both architectures; the engine is a
+  # developer's build (tools/dev-bin.sh), as for any behaviour-suite run.
+  linux-launch:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        with:
+          bun-version: 1.4.4
+      - run: rustup show active-toolchain
+      - name: the platform pick names this machine's binary, without uname
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          read -r a </proc/sys/kernel/arch
+          test "$a" = "$ARCH" && test "$a" = "$(uname -m)"
+      - run: tools/dev-bin.sh
+      - run: test -x "plugin/bin/nomo-linux-${{ matrix.arch }}"
+      - run: bun install --frozen-lockfile
+      - name: launch cases
+        run: bun test spec/behaviour/ag/launch-direct-lines.test.ts spec/behaviour/new/launch-direct.test.ts spec/behaviour/ag/launch-hook-shim.test.ts spec/behaviour/ag/launch-host-manifests.test.ts
+
+  # What is still JavaScript (plan 8 M13): plugin/dist is reproducible from source, the frozen golden vectors
+  # are well formed and still loaded by Rust tests, the TypeScript left typechecks, and the kept tests pass
+  # (installers, wrappers, manifests, the OpenCode plugin). The Devin installer tests run the engine, so a
+  # developer's debug build comes first.
+  js:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        with:
+          bun-version: 1.4.4
+      - run: rustup show active-toolchain
+      - run: bun install --frozen-lockfile
+      - name: plugin/dist is what bun build.ts writes
+        run: bun build.ts && git diff --exit-code plugin/dist
+      - run: bun spec/gen-vectors.ts --check
+      - run: bunx tsc -p tsconfig.json --noEmit
+      - run: bunx tsc -p tsconfig.bin.json --noEmit # the installer (bin/nomo-ai.mjs), type-checked through JSDoc
+      - run: tools/dev-bin.sh --debug
+      - run: bun test test/ src/
+
+  # The behaviour suite against the Rust engine on macOS arm64, macOS x86_64 and Linux x86_64 (spec/README
+  # "Which run decides what"). Every pull request and feat/* push runs it in parallel through tools/spec-run.ts
+  # (4 groups balanced by measured duration; a few minutes, and the busier machine exposes timing races sooner).
+  # The slow sequential `bun test spec/` runs once when a commit message says [spec-gate]: put it on the
+  # release's [release-build] commit, and use it to chase a suspected flake (owner's call, 2 Dec 2026).
+  spec-gate:
+    if: ${{ github.event_name == 'pull_request' || startsWith(github.ref_name, 'feat/') || contains(github.event.head_commit.message, '[spec-gate]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # the PR's merge ref and its parents: the head commit's message decides [spec-gate]
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        with:
+          bun-version: 1.4.4
+      - run: rustup show active-toolchain
+      # The installer cases drive a pty through expect(1) (spec/README, sb.pty); macOS ships it.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q expect
+      - run: bun install --frozen-lockfile
+      - run: tools/dev-bin.sh
+      - name: behaviour suite (parallel; sequential when the commit says [spec-gate])
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          mkdir -p spec-gate
+          # The commit that was pushed: HEAD on a push, the merge ref's second parent on a pull request.
+          if [ "$EVENT" = pull_request ]; then head=HEAD^2; else head=HEAD; fi
+          if git log -1 --format=%B "$head" | grep -qx '\[spec-gate\]'; then
+            bun test spec/ --reporter=junit --reporter-outfile=spec-gate/rust-sequential.xml 2>&1 | tee spec-gate/rust-sequential.log
+          else
+            # A failing group's own log (each case's sandbox report) is copied in, so the artifact keeps it.
+            bun tools/spec-run.ts -j 4 --keep-logs spec-gate 2>&1 | tee spec-gate/rust-parallel.log
+          fi
+        shell: bash # -eo pipefail: tee never hides bun's exit status
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: spec-gate-${{ matrix.os }}
+          path: spec-gate/
+          retention-days: 14
+
+  # The upgrade test (plan 6.7, NOM-231) on Linux x64: the released 2.5.4 (git tag) → this branch's engine
+  # (a developer's build reporting 2.5.5) → 2.5.4 again, in a sandbox with the fake relay and phone. The
+  # tag needs the full history (fetch-depth 0 brings the tags). Prints the report either way.
+  upgrade-test-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        with:
+          bun-version: 1.4.4
+      - run: rustup show active-toolchain
+      - run: bun install --frozen-lockfile
+      - run: bun tools/upgrade-test/upgrade-test.ts --out "$RUNNER_TEMP/upgrade-report"
+      - if: always()
+        run: cat "$RUNNER_TEMP/upgrade-report/report.md" || true

@@ -1,7 +1,8 @@
-// The resident plugin's WIRING — the send chain, the hold registry and the repaint edges — which the
-// pure reducer/approval suites cannot see. Each case replays a scripted OpenCode event stream through
-// the real plugin in a child process (HOME isolated; see src/test/opencode-plugin-driver.ts) against a
-// fake worker, and asserts on the order the worker saw things in.
+// The resident plugin's WIRING — the send chain, the hold registry, the repaint edges and the bridge
+// events — which the pure reducer/approval suites cannot see. Each case replays a scripted OpenCode event
+// stream through the real plugin in a child process (see src/test/opencode-plugin-driver.ts) against a
+// FAKE bridge (src/test/opencode-fake-bridge.ts), and asserts on the order the bridge saw things in. What
+// the real bridge does with them (seal, record, relay) is the behaviour suite's business (spec/, BS-AG-7xx).
 
 import { describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -14,7 +15,7 @@ const driver = join(import.meta.dir, "../test/opencode-plugin-driver.ts");
 
 async function replay(scenario: {
   hold: boolean; gateFirstEvent?: boolean; steps: unknown[]; v2?: boolean; answer?: string; answerMessage?: string;
-  sessions?: Record<string, unknown>; logKeys?: boolean;
+  sessions?: Record<string, unknown>; waiting?: Record<string, unknown>;
 }): Promise<string[]> {
   const home = await mkdtemp(join(tmpdir(), "oc-plugin-"));
   try {
@@ -29,6 +30,9 @@ async function replay(scenario: {
   }
 }
 
+const sends = (log: string[]): string[] => log.filter((entry) => entry.startsWith("send "));
+const timeouts = (log: string[]): string[] => log.filter((entry) => entry.startsWith("TIMEOUT"));
+
 const S = "ses_root";
 const created = { ev: { type: "session.created", properties: { info: { id: S, time: { created: 1_700_000_000_000 } } } } };
 const busy = { ev: { type: "session.status", properties: { sessionID: S, status: { type: "busy" } } } };
@@ -42,44 +46,47 @@ const replied = (id: string) => ({
 const waitFor = (prefix: string, count = 1) => ({ waitFor: prefix, count });
 
 describe("a queued working frame never lands on a newer prompt's card", () => {
-  // The send chain is backed up behind one slow POST. per_1 is answered at the Mac (→ "repaint working")
+  // The send chain is backed up behind one slow send. per_1 is answered at the Mac (→ "repaint working")
   // and per_2 is asked and HELD before the chain drains. A frame decided when it was ENQUEUED would be
   // that stale working, sent after per_2's card went up — and a prio:0 frame takes the card down.
   test("repaint decides its frame when it is SENT, not when it is queued", async () => {
     const log = await replay({
       hold: true, gateFirstEvent: true,
       steps: [
-        created, busy, waitFor("event start"),
-        asked("per_1"), waitFor("decision", 1),
+        created, busy, waitFor("send start"),
+        asked("per_1"), waitFor("hold ", 1),
         replied("per_1"),
-        asked("per_2"), waitFor("decision", 2),
+        asked("per_2"), waitFor("hold ", 2),
         { release: true },
       ],
     });
-    expect(log.filter((entry) => entry.startsWith("TIMEOUT"))).toEqual([]);
-    expect(log.slice(0, 2)).toEqual(["event start working", "decision"]);
-    expect(log.filter((entry) => entry === "decision")).toHaveLength(2);
-    expect(log).not.toContain("event update working");
+    expect(timeouts(log)).toEqual([]);
+    expect(log[0]).toBe("send start working");
+    expect(log[1]).toStartWith("hold shell");
+    expect(log.filter((entry) => entry.startsWith("hold "))).toHaveLength(2);
+    expect(log).toContain("resolve"); // per_1's card is retired when it is answered at the Mac
+    expect(log).not.toContain("send update working");
   }, 30000);
 
   // The same hazard for a frame the REDUCER planned (a todo tick) while no prompt was up yet.
   test("a reducer-planned working update is dropped at send time when a prompt is held on its row", async () => {
     const log = await replay({
       hold: true, gateFirstEvent: true,
-      steps: [created, busy, waitFor("event start"), todos, asked("per_1"), waitFor("decision"), { release: true }],
+      steps: [created, busy, waitFor("send start"), todos, asked("per_1"), waitFor("hold "), { release: true }],
     });
-    expect(log.filter((entry) => entry.startsWith("TIMEOUT"))).toEqual([]);
-    expect(log.slice(0, 2)).toEqual(["event start working", "decision"]);
-    expect(log).not.toContain("event update working");
+    expect(timeouts(log)).toEqual([]);
+    expect(log[0]).toBe("send start working");
+    expect(log[1]).toStartWith("hold shell");
+    expect(log).not.toContain("send update working");
   }, 30000);
 
   // CONTROL for both: with nothing held, the very same queued frames are sent.
   test("with no prompt held the queued working update goes out as before", async () => {
     const log = await replay({
       hold: true, gateFirstEvent: true,
-      steps: [created, busy, waitFor("event start"), todos, { release: true }, waitFor("event update")],
+      steps: [created, busy, waitFor("send start"), todos, { release: true }, waitFor("send update")],
     });
-    expect(log.slice(0, 2)).toEqual(["event start working", "event update working"]);
+    expect(sends(log).slice(0, 2)).toEqual(["send start working", "send update working"]);
   }, 30000);
 });
 
@@ -89,11 +96,19 @@ describe("a hold the worker never granted", () => {
   test("falls back to the plain needsAttention row", async () => {
     const log = await replay({
       hold: false,
-      steps: [created, busy, waitFor("event start"), asked("per_1"), waitFor("event update needsAttention")],
+      steps: [created, busy, waitFor("send start"), asked("per_1"), waitFor("send update needsAttention")],
     });
-    expect(log.filter((entry) => entry.startsWith("TIMEOUT"))).toEqual([]);
-    expect(log).toContain("event update needsAttention");
-    expect(log.indexOf("event update needsAttention")).toBeGreaterThan(log.indexOf("decision"));
+    expect(timeouts(log)).toEqual([]);
+    expect(log.indexOf("send update needsAttention")).toBeGreaterThan(log.findIndex((entry) => entry.startsWith("hold ")));
+  }, 30000);
+});
+
+describe("an answered 1.x hold", () => {
+  test("the phone's Allow becomes the client reply `once`, traced through the bridge", async () => {
+    const log = await replay({ hold: true, answer: "allow", steps: [created, busy, waitFor("send start"), asked("per_1"), waitFor("trace")] });
+    expect(timeouts(log)).toEqual([]);
+    expect(log).toContain("post /permission/per_1/reply");
+    expect(log.find((entry) => entry.startsWith("trace"))).toContain('"event":"oc-replied"');
   }, 30000);
 });
 
@@ -118,22 +133,22 @@ describe("OpenCode 2.x through setup()", () => {
       steps: [
         { ev: { id: "evt_y", created: 1, type: "session.created", location: { directory: "/elsewhere" }, data: { sessionID: "ses_far" } } },
         { ev: { id: "evt_z", created: 1, type: "session.execution.started", data: { sessionID: "ses_far" } } },
-        created2, started2, waitFor("event start"), succeeded2, waitFor("event done"),
+        created2, started2, waitFor("send start"), succeeded2, waitFor("send done"),
       ],
     });
-    expect(log.filter((entry) => entry.startsWith("TIMEOUT"))).toEqual([]);
-    expect(log.slice(0, 2)).toEqual(["event start working", "event done done"]);
+    expect(timeouts(log)).toEqual([]);
+    expect(sends(log).slice(0, 2)).toEqual(["send start working", "send done done"]);
   }, 30000);
 
-  test("frames carry `controls`; the card carries controls + the PROJECT grant while permissionGrant stays \"\"", async () => {
+  test("frames carry `controls`; the hold asks for controls + the PROJECT grant while the grant stays \"\"", async () => {
     const log = await replay({
-      v2: true, hold: true, answer: "allow_always", logKeys: true,
-      steps: [created2, started2, waitFor("event start"), asked2, waitFor("reply")],
+      v2: true, hold: true, answer: "allow_always",
+      steps: [created2, started2, waitFor("send start"), asked2, waitFor("reply")],
     });
-    expect(log.filter((entry) => entry.startsWith("TIMEOUT"))).toEqual([]);
+    expect(timeouts(log)).toEqual([]);
     expect(log).toContain('keys start {"controls":["reply","interrupt","denyNote"]}');
-    expect(log).toContain('card shell grant=""');
-    expect(log).toContain('cardkeys {"permissionProjectGrant":"cmd:ls","controls":["reply","interrupt","denyNote"]}');
+    expect(log).toContain('hold shell grant=""');
+    expect(log).toContain('holdextra {"permissionProjectGrant":"cmd:ls","controls":["reply","interrupt","denyNote"]}');
     // Always allow from a 2.5.3 app is a real `always` now: OpenCode saves `ls *` for the project.
     expect(log).toContain(`reply ${S} per_2 always`);
   }, 30000);
@@ -141,51 +156,51 @@ describe("OpenCode 2.x through setup()", () => {
   test("Deny with note reaches ctx.permission.reply as `message`", async () => {
     const log = await replay({
       v2: true, hold: true, answer: "deny", answerMessage: "use bun test instead",
-      steps: [created2, started2, waitFor("event start"), asked2, waitFor("reply")],
+      steps: [created2, started2, waitFor("send start"), asked2, waitFor("reply")],
     });
     expect(log).toContain(`reply ${S} per_2 reject use bun test instead`);
   }, 30000);
 
   test("a failed turn ends with outcome:failed on its done frame", async () => {
     const log = await replay({
-      v2: true, hold: true, logKeys: true,
-      steps: [
-        created2, started2, waitFor("event start"),
-        v2("session.execution.failed", { sessionID: S, error: { type: "APIError", message: "bad key" } }, false),
-        waitFor("event done"),
-      ],
-    });
-    expect(log).toContain('keys done {"controls":["reply","interrupt","denyNote"],"outcome":"failed"}');
-  }, 30000);
-
-  test("a phone reply left by the watchdog is prompted into the session (steer, idempotent id) and receipted", async () => {
-    const log = await replay({
-      v2: true, hold: true, logKeys: true,
-      steps: [
-        created2, started2, waitFor("event start"),
-        { write: { name: `${S}.abcd1234.agy-reply`, content: "q" } },
-        { write: { name: `${S}.abcd1234.agy-inbox`, content: JSON.stringify({ mid: "abcd1234", text: "also run lint", ts: 1 }) } },
-        waitFor("prompt"),
-        waitFor("keys update"),
-      ],
-    });
-    expect(log.filter((entry) => entry.startsWith("TIMEOUT"))).toEqual([]);
-    expect(log).toContain(`prompt ${S} also run lint steer msg_nomo_abcd1234`);
-    expect(log.find((entry) => entry.startsWith("keys update"))).toContain('"replies":{"abcd1234":"d"}');
-  }, 30000);
-
-  test("an interrupt flag is consumed once and calls ctx.session.interrupt; a stale one is dropped unread", async () => {
-    const log = await replay({
       v2: true, hold: true,
       steps: [
-        created2, started2, waitFor("event start"),
-        { write: { name: `${S}.oc-interrupt`, content: JSON.stringify({ at: Date.now() }) } },
-        waitFor("interrupt"),
-        { write: { name: `${S}.oc-interrupt`, content: JSON.stringify({ at: Date.now() - 10 * 60_000 }) } },
-        { sleep: 2500 },
+        created2, started2, waitFor("send start"),
+        v2("session.execution.failed", { sessionID: S, error: { type: "APIError", message: "bad key" } }, false),
+        waitFor("send done"),
+      ],
+    });
+    expect(log).toContain('keys done {"controls":["reply","interrupt","denyNote"],"outcome":"failed","outcomeReason":"bad key"}');
+  }, 30000);
+
+  test("a phone reply the bridge hands over is prompted into the session (steer, idempotent id), receipted, and repainted", async () => {
+    const log = await replay({
+      v2: true, hold: true,
+      waiting: { [S]: { interrupt: false, replies: [{ mid: "abcd1234", text: "also run lint" }] } },
+      steps: [
+        created2, started2, waitFor("send start"),
+        { emit: { type: "pending", sessionId: S } },
+        waitFor("prompt"), waitFor("receipt"), waitFor("send update"),
+      ],
+    });
+    expect(timeouts(log)).toEqual([]);
+    expect(log.indexOf(`take ${S}`)).toBeLessThan(log.indexOf(`prompt ${S} also run lint steer msg_nomo_abcd1234`));
+    expect(log).toContain(`prompt ${S} also run lint steer msg_nomo_abcd1234`);
+    expect(log).toContain(`receipt ${S} abcd1234 d`);
+    expect(log.indexOf("send update working")).toBeGreaterThan(log.indexOf(`receipt ${S} abcd1234 d`));
+  }, 30000);
+
+  test("an interrupt the bridge hands over calls ctx.session.interrupt, once", async () => {
+    const log = await replay({
+      v2: true, hold: true,
+      waiting: { [S]: { interrupt: true, replies: [] } },
+      steps: [
+        created2, started2, waitFor("send start"),
+        { emit: { type: "pending", sessionId: S } }, { emit: { type: "pending", sessionId: S } }, waitFor("interrupt"), { sleep: 300 },
       ],
     });
     expect(log.filter((entry) => entry.startsWith("interrupt"))).toEqual([`interrupt ${S}`]);
+    expect(log.find((entry) => entry.startsWith("trace"))).toContain('"result":"interrupted"');
   }, 30000);
 
   test("another folder's session is never prompted or interrupted from here", async () => {
@@ -193,29 +208,29 @@ describe("OpenCode 2.x through setup()", () => {
       v2: true, hold: true,
       sessions: { ses_far: { id: "ses_far", location: { directory: "/elsewhere" }, time: { created: 1 } } },
       steps: [
-        created2, started2, waitFor("event start"),
-        { write: { name: "ses_far.oc-interrupt", content: JSON.stringify({ at: Date.now() }) } },
-        { write: { name: "ses_far.abcd1234.agy-inbox", content: JSON.stringify({ mid: "abcd1234", text: "hi", ts: 1 }) } },
-        { sleep: 2500 },
+        created2, started2, waitFor("send start"),
+        { emit: { type: "pending", sessionId: "ses_far" } },
+        { sleep: 500 },
       ],
     });
-    expect(log.some((entry) => entry.startsWith("interrupt") || entry.startsWith("prompt"))).toBe(false);
+    // Never even claimed: the bridge keeps its files on disk for the instance that owns it.
+    expect(log.some((entry) => /^(take|interrupt|prompt|receipt)/.test(entry))).toBe(false);
   }, 30000);
 
   test("a phone Allow answers through ctx.permission.reply on a shell card with no Always allow", async () => {
     const log = await replay({
       v2: true, hold: true, answer: "allow",
-      steps: [created2, started2, waitFor("event start"), asked2, waitFor("reply")],
+      steps: [created2, started2, waitFor("send start"), asked2, waitFor("reply")],
     });
-    expect(log.filter((entry) => entry.startsWith("TIMEOUT"))).toEqual([]);
-    expect(log).toContain('card shell grant=""');
+    expect(timeouts(log)).toEqual([]);
+    expect(log).toContain('hold shell grant=""');
     expect(log).toContain(`reply ${S} per_2 once`);
   }, 30000);
 
   test("a phone Deny is a reject", async () => {
     const log = await replay({
       v2: true, hold: true, answer: "deny",
-      steps: [created2, started2, waitFor("event start"), asked2, waitFor("reply")],
+      steps: [created2, started2, waitFor("send start"), asked2, waitFor("reply")],
     });
     expect(log).toContain(`reply ${S} per_2 reject`);
   }, 30000);
@@ -224,16 +239,16 @@ describe("OpenCode 2.x through setup()", () => {
     const log = await replay({
       v2: true, hold: true,
       steps: [
-        created2, started2, waitFor("event start"),
+        created2, started2, waitFor("send start"),
         v2("form.created", { form: { id: "frm_1", sessionID: S, title: "Questions", fields: [{ key: "q0", type: "string" }] } }),
-        waitFor("event update needsAttention"),
+        waitFor("send update needsAttention"),
         v2("form.replied", { id: "frm_1", sessionID: S, answer: { q0: "Red" } }),
-        waitFor("event update working"),
+        waitFor("send update working"),
       ],
     });
-    expect(log.filter((entry) => entry.startsWith("TIMEOUT"))).toEqual([]);
-    expect(log).not.toContain("decision");
-    expect(log.indexOf("event update working")).toBeGreaterThan(log.indexOf("event update needsAttention"));
+    expect(timeouts(log)).toEqual([]);
+    expect(log.some((entry) => entry.startsWith("hold "))).toBe(false);
+    expect(log.indexOf("send update working")).toBeGreaterThan(log.indexOf("send update needsAttention"));
   }, 30000);
 
   test("a session first met mid-flight is looked up: ours opens a row, a subagent or another folder does not", async () => {
@@ -248,10 +263,10 @@ describe("OpenCode 2.x through setup()", () => {
         v2("session.execution.started", { sessionID: "ses_far" }, false),
         v2("session.execution.started", { sessionID: "ses_sub" }, false),
         v2("session.execution.started", { sessionID: "ses_gone" }, false), // lookup throws: dropped
-        started2, waitFor("event start"), succeeded2, waitFor("event done"),
+        started2, waitFor("send start"), succeeded2, waitFor("send done"),
       ],
     });
-    expect(log.filter((entry) => entry.startsWith("TIMEOUT"))).toEqual([]);
-    expect(log.slice(0, 2)).toEqual(["event start working", "event done done"]);
+    expect(timeouts(log)).toEqual([]);
+    expect(sends(log).slice(0, 2)).toEqual(["send start working", "send done done"]);
   }, 30000);
 });

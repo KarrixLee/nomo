@@ -1,0 +1,249 @@
+{
+  "routes": {
+    "POST /v1/cc/event": [
+      {
+        "v": 2,
+        "sessionId": "ses_700",
+        "op": "start",
+        "prio": 0,
+        "ts": "<ms>",
+        "startedAt": "number",
+        "blob": {
+          "status": "working",
+          "title": "Fix the bug",
+          "machine": "Test Mac",
+          "label": "api",
+          "agent": "opencode",
+          "turnStartedAt": "<s>",
+          "at": "<s>",
+          "folderKey": "<key>",
+          "sid": "ses_700",
+          "pluginVersion": "<plugin version>"
+        }
+      },
+      {
+        "v": 2,
+        "sessionId": "ses_700",
+        "op": "update",
+        "prio": 0,
+        "ts": "<ms>",
+        "startedAt": "number",
+        "blob": {
+          "status": "working",
+          "title": "Fix the bug",
+          "machine": "Test Mac",
+          "label": "api",
+          "agent": "opencode",
+          "turnStartedAt": "<s>",
+          "at": "<s>",
+          "folderKey": "<key>",
+          "sid": "ses_700",
+          "pluginVersion": "<plugin version>",
+          "plan": "- [x] read\n- [ ] **write**"
+        }
+      },
+      {
+        "v": 2,
+        "sessionId": "ses_700",
+        "op": "update",
+        "prio": 0,
+        "ts": "<ms>",
+        "startedAt": "number",
+        "blob": {
+          "status": "working",
+          "title": "Fix the bug",
+          "machine": "Test Mac",
+          "label": "api",
+          "agent": "opencode",
+          "turnStartedAt": "<s>",
+          "at": "<s>",
+          "folderKey": "<key>",
+          "sid": "ses_700",
+          "pluginVersion": "<plugin version>",
+          "plan": "- [x] read\n- [ ] **write**"
+        }
+      },
+      {
+        "v": 2,
+        "sessionId": "ses_700",
+        "op": "update",
+        "prio": 0,
+        "ts": "<ms>",
+        "startedAt": "number",
+        "blob": {
+          "status": "working",
+          "title": "Fix the bug",
+          "machine": "Test Mac",
+          "label": "api",
+          "agent": "opencode",
+          "turnStartedAt": "<s>",
+          "at": "<s>",
+          "folderKey": "<key>",
+          "sid": "ses_700",
+          "pluginVersion": "<plugin version>",
+          "plan": "- [x] read\n- [ ] **write**"
+        }
+      },
+      {
+        "v": 2,
+        "sessionId": "ses_700",
+        "op": "update",
+        "prio": 0,
+        "ts": "<ms>",
+        "startedAt": "number",
+        "blob": {
+          "status": "working",
+          "title": "Fix the bug",
+          "machine": "Test Mac",
+          "label": "api",
+          "agent": "opencode",
+          "turnStartedAt": "<s>",
+          "at": "<s>",
+          "folderKey": "<key>",
+          "sid": "ses_700",
+          "pluginVersion": "<plugin version>",
+          "plan": "- [x] read\n- [ ] **write**"
+        }
+      },
+      {
+        "v": 2,
+        "sessionId": "ses_700",
+        "op": "done",
+        "prio": 0,
+        "ts": "<ms>",
+        "startedAt": "number",
+        "blob": {
+          "status": "done",
+          "title": "Fix the bug",
+          "machine": "Test Mac",
+          "label": "api",
+          "agent": "opencode",
+          "turnStartedAt": "<s>",
+          "at": "<s>",
+          "folderKey": "<key>",
+          "sid": "ses_700",
+          "pluginVersion": "<plugin version>",
+          "plan": "- [x] read\n- [ ] **write**"
+        }
+      },
+      {
+        "v": 2,
+        "sessionId": "ses_700",
+        "op": "end",
+        "prio": 0,
+        "ts": "<ms>",
+        "startedAt": "number",
+        "blob": {
+          "status": "done",
+          "title": "Fix the bug",
+          "machine": "Test Mac",
+          "label": "api",
+          "agent": "opencode",
+          "at": "<s>",
+          "folderKey": "<key>",
+          "sid": "ses_700",
+          "pluginVersion": "<plugin version>",
+          "plan": "- [x] read\n- [ ] **write**"
+        }
+      }
+    ],
+    "POST /v1/cc/decision": [
+      {
+        "v": 2,
+        "sessionId": "ses_700",
+        "requestId": "<uuid>",
+        "op": "update",
+        "prio": 1,
+        "ts": "<ms>",
+        "blob": {
+          "status": "decisionPending",
+          "title": "Fix the bug",
+          "machine": "Test Mac",
+          "label": "api",
+          "agent": "opencode",
+          "turnStartedAt": "<s>",
+          "at": "<s>",
+          "folderKey": "<key>",
+          "sid": "ses_700",
+          "pluginVersion": "<plugin version>",
+          "permissionSummary": "ls -la",
+          "permissionRequestId": "<uuid>",
+          "permissionToolName": "shell",
+          "permissionDetail": "ls -la",
+          "permissionGrant": "cmd:ls"
+        },
+        "fallbackBlob": {
+          "status": "needsAttention",
+          "title": "Fix the bug",
+          "machine": "Test Mac",
+          "label": "api",
+          "agent": "opencode",
+          "turnStartedAt": "<s>",
+          "at": "<s>",
+          "folderKey": "<key>",
+          "sid": "ses_700",
+          "pluginVersion": "<plugin version>"
+        }
+      },
+      {
+        "v": 2,
+        "sessionId": "ses_700",
+        "requestId": "<uuid>",
+        "op": "update",
+        "prio": 1,
+        "ts": "<ms>",
+        "blob": {
+          "status": "decisionPending",
+          "title": "Fix the bug",
+          "machine": "Test Mac",
+          "label": "api",
+          "agent": "opencode",
+          "turnStartedAt": "<s>",
+          "at": "<s>",
+          "folderKey": "<key>",
+          "sid": "ses_700",
+          "pluginVersion": "<plugin version>",
+          "permissionSummary": "ls -la",
+          "permissionRequestId": "<uuid>",
+          "permissionToolName": "shell",
+          "permissionDetail": "ls -la",
+          "permissionGrant": "cmd:ls"
+        },
+        "fallbackBlob": {
+          "status": "needsAttention",
+          "title": "Fix the bug",
+          "machine": "Test Mac",
+          "label": "api",
+          "agent": "opencode",
+          "turnStartedAt": "<s>",
+          "at": "<s>",
+          "folderKey": "<key>",
+          "sid": "ses_700",
+          "pluginVersion": "<plugin version>"
+        }
+      }
+    ],
+    "POST /v1/cc/decision/resolve": [
+      {
+        "requestId": "<uuid>"
+      }
+    ]
+  },
+  "headers": {
+    "content-type": "application/json",
+    "x-cc-pairing": "0123456789abcdef0123456789abcdef",
+    "x-cc-auth": "test-pc-secret-0000000000000000",
+    "x-cc-version": "<plugin version>",
+    "x-cc-approvals": "on",
+    "x-cc-role": null
+  },
+  "opencode": [
+    {
+      "call": "post",
+      "url": "/permission/per_1/reply",
+      "body": {
+        "reply": "once"
+      }
+    }
+  ]
+}

@@ -1,0 +1,43 @@
+{
+  "family": "ledger-hook-config",
+  "source": "src/core/shared.ts parseConfig(raw)",
+  "note": "expected config null = refused; a parsed config has e2eKey as hex.",
+  "rows": [
+    {
+      "name": "parseConfig missing url",
+      "input": {
+        "raw": "{\"pairingId\":\"pair-1\",\"pcSecret\":\"secret-1\",\"e2eKeyB64\":\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\"}"
+      },
+      "expected": {
+        "config": null
+      }
+    },
+    {
+      "name": "parseConfig missing pairingId",
+      "input": {
+        "raw": "{\"url\":\"https://x.dev/\",\"pcSecret\":\"secret-1\",\"e2eKeyB64\":\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\"}"
+      },
+      "expected": {
+        "config": null
+      }
+    },
+    {
+      "name": "parseConfig missing pcSecret",
+      "input": {
+        "raw": "{\"url\":\"https://x.dev/\",\"pairingId\":\"pair-1\",\"e2eKeyB64\":\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\"}"
+      },
+      "expected": {
+        "config": null
+      }
+    },
+    {
+      "name": "parseConfig missing e2eKeyB64",
+      "input": {
+        "raw": "{\"url\":\"https://x.dev/\",\"pairingId\":\"pair-1\",\"pcSecret\":\"secret-1\"}"
+      },
+      "expected": {
+        "config": null
+      }
+    }
+  ]
+}

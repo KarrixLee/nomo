@@ -1,0 +1,545 @@
+//! The helper's pidfile and who owns the helper slot (`shared.ts` `formatWatchdogPidfile`,
+//! `parseWatchdogPidfile`, `isWatchdogCommand`, `watchdogHolderIsLive`, the decision half of
+//! `ensureWatchdogStatus`).
+//!
+//! FORMAT, frozen across versions: `"<pid> <version>[ <build>]"`, single spaces, no newline. It is
+//! `parseInt`-compatible on purpose: every old reader does `parseInt(raw.trim(), 10)` and still gets the
+//! pid, and a bare-pid file from an old build reads here as "version unknown", i.e. older.
+//!
+//! The parse, the identity test and the eviction DECISION are pure functions; [`ensure_helper`] acts on
+//! them for a hook (signal an outranked incumbent once, spawn `nomo cc-watchdog`).
+
+use std::path::Path;
+use std::time::Duration;
+
+use crate::base::fsx;
+use crate::base::jsstr::{is_js_whitespace, js_parse_int, js_trim};
+use crate::base::procs::{self, Pid};
+use crate::base::version::{BUILD_STAMP, PLUGIN_VERSION, build_differs, version_outranks};
+
+/// A pidfile is a few dozen bytes; anything bigger is not ours.
+const PIDFILE_READ_LIMIT: usize = 4096;
+
+/// The parsed pidfile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pidfile {
+    pub pid: Pid,
+    /// The incumbent's version; absent for a pre-stamp build (→ older).
+    pub version: Option<String>,
+    /// The incumbent's build stamp; absent when it predates stamps or could not compute one.
+    pub build: Option<String>,
+}
+
+/// The pidfile text for this process. An empty or absent build is omitted, byte for byte the two-field
+/// form older builds wrote.
+pub fn format_pidfile(pid: Pid, version: &str, build: Option<&str>) -> String {
+    match build.filter(|b| !b.is_empty()) {
+        Some(build) => format!("{} {version} {build}", pid.0),
+        None => format!("{} {version}", pid.0),
+    }
+}
+
+/// Parse pidfile text: whitespace-split, pid by `parseInt` (`"12abc"` is 12). `None` when there is no pid
+/// above 0. A pid beyond the kernel's range cannot name a live process and also reads as `None`.
+pub fn parse_pidfile(raw: &str) -> Option<Pidfile> {
+    let mut fields = js_trim(raw)
+        .split(is_js_whitespace)
+        .filter(|f| !f.is_empty());
+    let pid = js_parse_int(fields.next().unwrap_or("")).filter(|p| *p > 0.0)?;
+    let pid = Pid::from_f64(pid)?;
+    Some(Pidfile {
+        pid,
+        version: fields.next().map(str::to_owned),
+        build: fields.next().map(str::to_owned),
+    })
+}
+
+/// The pidfile at `path`, or `None` when absent, unreadable or naming no usable pid.
+pub fn read_pidfile(path: &Path) -> Option<Pidfile> {
+    parse_pidfile(&fsx::read_limited(path, PIDFILE_READ_LIMIT).ok()?)
+}
+
+/// Is a process command line our helper? A SUBSTRING test, and it must stay one: released TypeScript
+/// hooks decide "this live pid is the helper" by `cc-watchdog` appearing in its `ps` line, so the Rust
+/// helper's entry is `nomo cc-watchdog` and nothing else (plan 3.1, risk 3).
+pub fn is_helper_command(command: &str) -> bool {
+    command.contains("cc-watchdog")
+}
+
+/// What `ensure_helper` must do about the current pidfile holder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnsureDecision {
+    /// A suitable helper is running; nothing to spawn. Carries its version for the outbox's routing rule.
+    Confirmed { pid: Pid, version: Option<String> },
+    /// Spawn a helper, first sending SIGTERM to `evict` (a live, outranked helper) when present.
+    Spawn { evict: Option<Pid> },
+}
+
+/// The facts about the pidfile holder the decision needs (gathered from the kernel by the caller).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Holder<'a> {
+    /// No pidfile, garbage, a dead pid, or a live pid whose command line is not the helper (recycled):
+    /// spawn beside it, never signal it.
+    Absent,
+    /// A live helper (its command line contains `cc-watchdog`, or its command line could not be read).
+    Live {
+        pid: Pid,
+        version: Option<&'a str>,
+        build: Option<&'a str>,
+    },
+}
+
+/// Who holds the pidfile right now (`watchdogHolderIsLive`), from the kernel:
+/// - a dead pid, or a zombie (it can never release the pidfile) → absent;
+/// - a live pid of ANOTHER effective uid → absent: the kernel shows us no other user's argv, so its
+///   identity cannot be checked, and our helper never runs as another user (plan D10);
+/// - a live pid whose command line does not contain `cc-watchdog` → absent (a recycled pid: spawn beside
+///   it, never signal it);
+/// - otherwise live, with the pidfile's version and build. An unreadable command line of our own uid
+///   keeps the single-instance guarantee (no evidence of recycling is not evidence of it).
+pub fn holder(pidfile: &Pidfile, my_euid: u32) -> Holder<'_> {
+    let Some(process) = procs::process(pidfile.pid) else {
+        return Holder::Absent;
+    };
+    if process.zombie || process.euid != my_euid {
+        return Holder::Absent;
+    }
+    if procs::command_line(pidfile.pid).is_some_and(|cmd| !is_helper_command(&cmd)) {
+        return Holder::Absent;
+    }
+    Holder::Live {
+        pid: pidfile.pid,
+        version: pidfile.version.as_deref(),
+        build: pidfile.build.as_deref(),
+    }
+}
+
+/// The decision of `ensureWatchdogStatus` for a live holder versus this build:
+/// - same version and builds not both-known-and-different → confirmed;
+/// - a different version this build does not outrank (newer, or unparseable) → confirmed, left alone;
+/// - otherwise evict it once and spawn.
+pub fn ensure_decision(
+    holder: Holder<'_>,
+    my_version: &str,
+    my_build: Option<&str>,
+) -> EnsureDecision {
+    match holder {
+        Holder::Absent => EnsureDecision::Spawn { evict: None },
+        Holder::Live {
+            pid,
+            version,
+            build,
+        } => {
+            let same_version = version == Some(my_version);
+            if same_version && !build_differs(build, my_build)
+                || !same_version && !version_outranks(my_version, version)
+            {
+                EnsureDecision::Confirmed {
+                    pid,
+                    version: version.map(str::to_owned),
+                }
+            } else {
+                EnsureDecision::Spawn { evict: Some(pid) }
+            }
+        }
+    }
+}
+
+/// What [`ensure_helper`] found (`WatchdogStatus`): `confirmed` only when a live helper of an acceptable
+/// build was ALREADY running (a spawn is never a confirmation), with its pidfile version and pid — the
+/// outbox's routing rule reads both.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HelperStatus {
+    pub confirmed: bool,
+    pub version: Option<String>,
+    pub pid: Option<Pid>,
+}
+
+/// `ensureWatchdogStatus`: make sure the helper runs THIS build or a newer one. A live helper this build
+/// outranks (older, bare pid, or the same version built from other sources) is sent SIGTERM once, so it
+/// releases the pidfile through its normal shutdown; a dead, recycled, absent or garbage pidfile gets a
+/// fresh helper beside it with no signal. `skip` is `NOMO_SKIP_WATCHDOG=1`: nothing is checked or spawned.
+///
+/// The check itself is kernel queries only (no child process). SPAWNS a detached `nomo cc-watchdog`
+/// when needed.
+pub fn ensure_helper(pidfile_path: &Path, skip: bool) -> HelperStatus {
+    ensure_helper_with(pidfile_path, skip, &mut spawn_helper)
+}
+
+/// [`ensure_helper`] with the spawn left to the caller: a LONG-LIVED caller (the OpenCode bridge) must reap
+/// the helper it starts, or each replacement stays a zombie under it for the rest of its life. `spawn` is
+/// called at most once, exactly where [`ensure_helper`] would start `<this binary> cc-watchdog`.
+pub fn ensure_helper_with(
+    pidfile_path: &Path,
+    skip: bool,
+    spawn: &mut dyn FnMut(),
+) -> HelperStatus {
+    if skip {
+        return HelperStatus::default();
+    }
+    let my_euid = rustix::process::geteuid().as_raw();
+    let pidfile = read_pidfile(pidfile_path);
+    let holder = pidfile
+        .as_ref()
+        .map_or(Holder::Absent, |p| holder(p, my_euid));
+    match ensure_decision(holder, PLUGIN_VERSION, Some(BUILD_STAMP)) {
+        EnsureDecision::Confirmed { pid, version } => HelperStatus {
+            confirmed: true,
+            version,
+            pid: Some(pid),
+        },
+        EnsureDecision::Spawn { evict } => {
+            if let Some(pid) = evict {
+                // Raced its own exit: spawn anyway.
+                let _ = procs::terminate(pid);
+            }
+            spawn();
+            HelperStatus::default()
+        }
+    }
+}
+
+/// Is `pid` still the live helper holding the pidfile (`watchdogHolderIsLive`)? For a caller that already
+/// confirmed a helper and only asks whether that one is still there.
+pub fn holder_is_live(pidfile: &Pidfile) -> bool {
+    matches!(
+        holder(pidfile, rustix::process::geteuid().as_raw()),
+        Holder::Live { .. }
+    )
+}
+
+/// Start `<this binary> cc-watchdog`, detached like Node's `detached: true`: stdio closed, never waited on
+/// (the hook exits at once and the helper is re-parented), and in a NEW SESSION, which the helper's entry
+/// makes itself with `setsid()` as its very first action (`cli.rs`). The entry name keeps `cc-watchdog`
+/// in the helper's command line, which is how released TypeScript hooks recognise it (plan 3.1, risk 3).
+fn spawn_helper() {
+    let _ = spawn_helper_child();
+}
+
+/// Start `<this binary> cc-watchdog` (see [`spawn_helper`]) and hand back the child, for a caller that
+/// outlives it and so must wait on it.
+///
+/// # Errors
+///
+/// The spawn's I/O error, or `current_exe`'s.
+pub fn spawn_helper_child() -> std::io::Result<std::process::Child> {
+    spawn_detached(&std::env::current_exe()?, &["cc-watchdog"])
+}
+
+/// Spawn `program args…` with stdio closed and in THIS process's group: `setsid()` refuses a process-group
+/// leader (EPERM), so the child must not be made one here; it calls `setsid()` itself and becomes the
+/// leader of its own session and group. The caller drops the handle (a hook exits right away).
+///
+/// # Errors
+///
+/// The spawn's I/O error.
+pub fn spawn_detached(program: &Path, args: &[&str]) -> std::io::Result<std::process::Child> {
+    std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+}
+
+// ---- the helper's own side of the pidfile (`claimSingleInstance`, `isRightfulWatchdogOwner`,
+// `successorHoldsPidfile`, `releaseSingleInstance`) ------------------------------------------------
+
+/// How long a new helper waits for an outranked incumbent to hand the pidfile back (D91), and how often it
+/// looks. The hook SIGTERMs the incumbent in the same breath as it spawns us, and every released helper's
+/// signal handler releases first thing, so the wait is normally a few milliseconds; an incumbent that never
+/// lets go is taken over at the bound, as before (it notices the lost claim at its next cycle).
+const TAKEOVER_WAIT: Duration = Duration::from_secs(1);
+const TAKEOVER_POLL: Duration = Duration::from_millis(5);
+
+/// `claimSingleInstance`: write our pidfile unless another LIVE helper on the same build, or on a NEWER
+/// version, already holds it. A recycled pid reads as stale (the identity check), and a live incumbent on
+/// a different build of the same version or an older version is taken over: the hook that spawned us
+/// SIGTERMs it in the same breath, and backing off would leave the old code running. Written with the
+/// umask's mode, atomically, as today. `false` = exit at once.
+///
+/// D91: the takeover waits until the outranked incumbent has released the pidfile (or died), bounded by
+/// [`TAKEOVER_WAIT`]. Every release (`releaseSingleInstance` in every shipped version, frozen in 2.5.3)
+/// reads the pidfile and unlinks it if it names itself: two steps, not one. This binary starts in about a
+/// millisecond, so its claim landed between the incumbent's read and its unlink, the claim was unlinked,
+/// and the new helper left as ownerless at its first iteration: no helper at all (BS-NEW-03, 1 in 6 on
+/// Linux CI). TypeScript never hit it only because Node takes tens of milliseconds to start.
+pub async fn claim_single_instance(pidfile_path: &Path) -> bool {
+    let me = Pid::current();
+    let deadline = tokio::time::Instant::now() + TAKEOVER_WAIT;
+    while let Some(holder) = read_pidfile(pidfile_path).filter(|h| h.pid != me && holder_is_live(h))
+    {
+        let keeps_slot = holder.version.as_deref() == Some(PLUGIN_VERSION)
+            && !build_differs(holder.build.as_deref(), Some(BUILD_STAMP))
+            // A live NEWER helper is never overthrown (2.5.3): highest version wins, as in ensure_helper.
+            || holder
+                .version
+                .as_deref()
+                .is_some_and(|v| version_outranks(v, Some(PLUGIN_VERSION)));
+        if keeps_slot {
+            return false;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(TAKEOVER_POLL).await;
+    }
+    fsx::atomic_write(
+        pidfile_path,
+        format_pidfile(me, PLUGIN_VERSION, Some(BUILD_STAMP)).as_bytes(),
+        None,
+    )
+    .is_ok()
+}
+
+/// `isRightfulWatchdogOwner`: does the pidfile still name THIS process and version? Missing or unreadable
+/// means nobody may keep sweeping. Checked before every iteration: a newer build, `reset`, `unpair` or a
+/// racing spawn can replace the claim while we sleep.
+pub fn is_rightful_owner(pidfile_path: &Path) -> bool {
+    read_pidfile(pidfile_path)
+        .is_some_and(|h| h.pid == Pid::current() && h.version.as_deref() == Some(PLUGIN_VERSION))
+}
+
+/// `successorHoldsPidfile`: does ANOTHER live helper hold the pidfile now?
+pub fn successor_holds_pidfile(pidfile_path: &Path) -> bool {
+    read_pidfile(pidfile_path).is_some_and(|h| h.pid != Pid::current() && holder_is_live(&h))
+}
+
+/// `releaseSingleInstance`: remove the pidfile only while it still names us, so a successor's claim is
+/// never stomped.
+pub fn release_single_instance(pidfile_path: &Path) {
+    if read_pidfile(pidfile_path).is_some_and(|h| h.pid == Pid::current()) {
+        fsx::remove_if_present(pidfile_path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crypto::vectors::{rows, str_at};
+
+    #[test]
+    fn pidfile_vectors() {
+        for r in rows("m2-pidfile.json") {
+            let name = str_at(&r, "/name");
+            if name.starts_with("format") {
+                let pid = Pid(u32::try_from(r["input"]["pid"].as_u64().unwrap()).unwrap());
+                assert_eq!(
+                    format_pidfile(
+                        pid,
+                        str_at(&r, "/input/version"),
+                        r["input"]["build"].as_str()
+                    ),
+                    str_at(&r, "/expected/text"),
+                    "{name}"
+                );
+            } else {
+                let got =
+                    parse_pidfile(str_at(&r, "/input/raw")).map_or(serde_json::Value::Null, |p| {
+                        let mut v = serde_json::json!({ "pid": p.pid.0 });
+                        if let Some(x) = p.version {
+                            v["version"] = x.into();
+                        }
+                        if let Some(x) = p.build {
+                            v["build"] = x.into();
+                        }
+                        v
+                    });
+                assert_eq!(got, r["expected"]["parsed"], "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_eviction_matrix() {
+        let live = |version, build| Holder::Live {
+            pid: Pid(9),
+            version,
+            build,
+        };
+        let confirmed = |v: Option<&str>| EnsureDecision::Confirmed {
+            pid: Pid(9),
+            version: v.map(str::to_owned),
+        };
+        let evict = EnsureDecision::Spawn {
+            evict: Some(Pid(9)),
+        };
+        assert_eq!(
+            ensure_decision(Holder::Absent, "2.5.4", Some("b")),
+            EnsureDecision::Spawn { evict: None }
+        );
+        assert_eq!(
+            ensure_decision(live(Some("2.5.4"), Some("b")), "2.5.4", Some("b")),
+            confirmed(Some("2.5.4"))
+        );
+        assert_eq!(
+            ensure_decision(live(Some("2.5.4"), None), "2.5.4", Some("b")),
+            confirmed(Some("2.5.4")),
+            "unknown build: version rule only"
+        );
+        assert_eq!(
+            ensure_decision(live(Some("2.5.4"), Some("a")), "2.5.4", Some("b")),
+            evict,
+            "same version, rebuilt"
+        );
+        assert_eq!(
+            ensure_decision(live(Some("2.5.3"), Some("a")), "2.5.4", Some("b")),
+            evict,
+            "older TypeScript helper is replaced"
+        );
+        assert_eq!(
+            ensure_decision(live(Some("2.5.5"), Some("a")), "2.5.4", Some("b")),
+            confirmed(Some("2.5.5")),
+            "a newer helper is left alone"
+        );
+        assert_eq!(
+            ensure_decision(live(Some("junk"), None), "2.5.4", None),
+            confirmed(Some("junk")),
+            "unparseable: never evict"
+        );
+        assert_eq!(
+            ensure_decision(live(None, None), "2.5.4", None),
+            evict,
+            "bare pid = older"
+        );
+        assert_eq!(
+            ensure_decision(live(Some("2.5.4"), None), "0.0.0-dev", None),
+            confirmed(Some("2.5.4")),
+            "a dev build never evicts a release"
+        );
+    }
+
+    #[test]
+    fn holder_identity_from_the_kernel() {
+        let me = procs::process(Pid::current()).unwrap().euid;
+        let file = |pid| Pidfile {
+            pid: Pid(pid),
+            version: Some("2.5.4".into()),
+            build: None,
+        };
+        // Another user's process (launchd, root) is absent: its argv cannot be read, so it is not ours.
+        assert_eq!(holder(&file(1), me), Holder::Absent);
+        // Our own live process whose argv lacks cc-watchdog: a recycled pid.
+        assert_eq!(holder(&file(std::process::id()), me), Holder::Absent);
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 5; true", "nomo", "cc-watchdog"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let pidfile = file(pid);
+        let live = holder(&pidfile, me);
+        let as_other_user = holder(&pidfile, me + 1);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(
+            live,
+            Holder::Live {
+                pid: Pid(pid),
+                version: Some("2.5.4"),
+                build: None
+            }
+        );
+        assert_eq!(
+            as_other_user,
+            Holder::Absent,
+            "a holder of a different uid is absent"
+        );
+        assert_eq!(
+            holder(&file(pid), me),
+            Holder::Absent,
+            "gone after it exits"
+        );
+    }
+
+    /// A live helper-named process (argv[0] ends in `cc-watchdog`) holding `watchdog.pid` with no version
+    /// (older than any build), for the takeover tests.
+    fn outranked_incumbent(dir: &Path) -> (std::process::Child, std::path::PathBuf) {
+        let link = dir.join("cc-watchdog");
+        std::os::unix::fs::symlink("/bin/sleep", &link).unwrap();
+        let child = std::process::Command::new(&link).arg("30").spawn().unwrap();
+        let pidfile = dir.join("watchdog.pid");
+        std::fs::write(&pidfile, child.id().to_string()).unwrap();
+        (child, pidfile)
+    }
+
+    /// D91: the incumbent's release reads the pidfile, then unlinks it, here 200 ms apart. A claim written
+    /// in between is unlinked with it; the takeover must wait for the release.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_takeover_waits_for_the_outranked_incumbent_to_release() {
+        let dir = crate::base::fsx::testdir::TestDir::new("claim-takeover");
+        let (mut old, pidfile) = outranked_incumbent(dir.path());
+        assert!(read_pidfile(&pidfile).is_some_and(|h| h.pid.0 == old.id()));
+        let release = {
+            let pidfile = pidfile.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                std::fs::remove_file(&pidfile).unwrap();
+            })
+        };
+        let t0 = std::time::Instant::now();
+        assert!(claim_single_instance(&pidfile).await);
+        release.join().unwrap();
+        assert!(
+            t0.elapsed() >= Duration::from_millis(200),
+            "claimed before the release"
+        );
+        assert!(
+            is_rightful_owner(&pidfile),
+            "the claim survived the release"
+        );
+        old.kill().unwrap();
+        old.wait().unwrap();
+    }
+
+    /// An incumbent that never lets go is taken over at the bound, as before D91.
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_incumbent_that_never_releases_is_taken_over_at_the_bound() {
+        let dir = crate::base::fsx::testdir::TestDir::new("claim-bound");
+        let (mut old, pidfile) = outranked_incumbent(dir.path());
+        let t0 = std::time::Instant::now();
+        assert!(claim_single_instance(&pidfile).await);
+        assert!(t0.elapsed() >= TAKEOVER_WAIT);
+        assert!(is_rightful_owner(&pidfile));
+        old.kill().unwrap();
+        old.wait().unwrap();
+    }
+
+    #[test]
+    fn helper_identity_is_a_substring_test() {
+        assert!(is_helper_command(
+            "/usr/local/bin/bun --config=/dev/null /p/dist/cc-watchdog.mjs"
+        ));
+        assert!(is_helper_command("/p/plugin/bin/nomo-darwin cc-watchdog"));
+        assert!(!is_helper_command(
+            "/p/plugin/bin/nomo-darwin opencode-bridge"
+        ));
+    }
+
+    /// WDB-84: `successorHoldsPidfile` is true only for ANOTHER live helper: a pidfile naming this very
+    /// process is never a successor, a live process whose argv carries `cc-watchdog` is, and a dead pid or
+    /// a missing pidfile is not.
+    #[test]
+    fn only_another_live_helper_is_a_successor() {
+        use crate::base::fsx::testdir::TestDir;
+        let dir = TestDir::new("successor");
+        let pidfile = dir.path().join("watchdog.pid");
+        let holds = |pid: u32| {
+            std::fs::write(&pidfile, format_pidfile(Pid(pid), "2.5.4", None)).unwrap();
+            successor_holds_pidfile(&pidfile)
+        };
+        assert!(!successor_holds_pidfile(&pidfile), "no pidfile");
+        assert!(!holds(std::process::id()), "the pidfile names us");
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 5; true", "nomo", "cc-watchdog"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let live = holds(pid);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(live, "another live cc-watchdog");
+        assert!(!holds(pid), "the same pid once it is dead");
+    }
+}

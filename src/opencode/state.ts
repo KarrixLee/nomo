@@ -1,4 +1,4 @@
-/** OpenCode session-state reducer + the one POST helper the resident plugin needs.
+/** OpenCode session-state reducer.
  *
  *  WHY A REDUCER AND NOT THE HOOK PIPELINE: OpenCode has no hooks. It loads ONE resident plugin
  *  inside its own server process and feeds it a fire-and-forget event firehose (see plugin.ts). So
@@ -14,12 +14,12 @@
  *  here reads `unknown` and narrows by hand.
  */
 
-import {
-  atomicWrite, CCOp, CCStatus, Config, isFreeMode, LAST_SEND_PATH, localApprovalsState, applyTierFromResponse, PLUGIN_VERSION,
-} from "../core/shared";
+/** A frame's op and status: the relay's closed sets (the bridge refuses anything else). */
+export type CCOp = "start" | "update" | "done" | "end";
+export type CCStatus = "working" | "needsAttention" | "done";
 
 /** One frame to send: already planned (op/prio/status), already carrying the display fields this
- *  session has accumulated. plugin.ts turns it into a blob + envelope + record; the reducer never
+ *  session has accumulated. the bridge turns it into a blob + envelope + record; the reducer never
  *  touches the network or the disk so the state machine stays a pure unit under test. */
 export interface OcFrame {
   sessionId: string;
@@ -339,7 +339,7 @@ export function reduceOcEvent(state: OcState, event: unknown, now: number = Date
       // so a title or a todo tick landing mid-turn still gets through on the very next busy.
       //
       // CACHED ON PLAN, RETRACTED ON A FAILED SEND. The key says "the phone already shows this", which
-      // is only true once the POST is CONFIRMED — and postOcEvent swallows every failure. So the
+      // is only true once the POST is CONFIRMED — and the bridge reports every failure as undelivered. So the
       // sender calls ocForgetStatusFrame on a frame it could not deliver; otherwise one dropped POST
       // silenced every byte-identical busy for the rest of the turn (~5 min of frozen island).
       const key = statusKey(planned);
@@ -434,7 +434,7 @@ export function ocEndFrames(state: OcState, now: number = Date.now()): OcFrame[]
  *  is sent even though it is byte-identical to the frame we last PLANNED.
  *
  *  The sender calls this for any frame it could not deliver. The cache means "the phone already shows
- *  this"; a POST that timed out, 4xx'd or threw makes that false, and postOcEvent reports failure by
+ *  this"; a POST that timed out, 4xx'd or threw makes that false, and the bridge reports failure by
  *  returning false rather than throwing — so without this retraction one lost POST muted the whole
  *  remainder of a turn (busy repeats identically until a todo/title/model changes), leaving the island
  *  frozen for the ~5 minutes until `session.idle`. No-op for a session we no longer track. */
@@ -671,41 +671,4 @@ function frame(
     // a resumed session flashing its whole age), so the timer silently vanished on anything older.
     ...(entry.turnStartedAt !== undefined ? { turnStartedAt: entry.turnStartedAt } : {}),
   };
-}
-
-/** POST one envelope to the worker. A deliberate ~30-line duplication of the hook's POST
- *  (`hook.ts`'s runHook tail): `runHook` is stdin/exit-shaped — it reads a hook payload, plans an op
- *  from a hook name and calls process.exit — and cc-watchdog's `postEvent` lives inside an ENTRY, which
- *  a resident plugin must never import (Bun collapses `import.meta.main`, so importing an entry runs
- *  it). Headers are byte-identical to the hook's, including `x-cc-approvals`: it is a per-COMPUTER
- *  toggle, so an OpenCode frame reports whatever Claude/Codex frames report and can never flip it.
- *
- *  Returns whether the worker accepted it — the caller gates `markDoneDelivered` on that, exactly like
- *  the hook does. Non-2xx is NOT triaged here (no gone-strike teardown): the pairing is shared, and the
- *  hooks + watchdog already own that lifecycle. Silence on every failure is the contract. */
-export async function postOcEvent(config: Config, envelope: Record<string, unknown>): Promise<boolean> {
-  // Free pairing (2.5.0): the resident OpenCode plugin posts through here (Cursor, Antigravity and Devin
-  // use core/outbox.ts's sendHookFrame). Nothing is owed to a relay that refuses session events, so
-  // report it settled and send nothing.
-  if (await isFreeMode()) return true;
-  try {
-    const res = await fetch(`${config.url}/v1/cc/event`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-cc-pairing": config.pairingId,
-        "x-cc-auth": config.pcSecret,
-        "x-cc-version": PLUGIN_VERSION,
-        "x-cc-approvals": await localApprovalsState(),
-      },
-      body: JSON.stringify(envelope),
-      signal: AbortSignal.timeout(2000),
-    });
-    await applyTierFromResponse(res);
-    if (!res.ok) return false;
-    await atomicWrite(LAST_SEND_PATH, String(Date.now())).catch(() => {});
-    return true;
-  } catch {
-    return false;
-  }
 }

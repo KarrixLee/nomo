@@ -1,0 +1,889 @@
+//! The one HTTP client: exact header sets per route, timeouts, a capped response body, and the status
+//! classes every caller acts on (today: every `fetch` call; `outbox.ts:273-400`, `shared.ts:493-520,
+//! 1743-1840`, `cc-watchdog.ts:1036-1134`).
+//!
+//! Rules a port most easily breaks (plan 5.2), each made a type here:
+//! - hook frames NEVER send `x-cc-role`; only the helper's own posts send `x-cc-role: watchdog` ([`Role`]);
+//! - `x-cc-approvals` is exactly `on` or `off` ([`Approvals`]);
+//! - `x-cc-version` is the version stored with the frame, plain dotted numbers;
+//! - 404 and 410 are "gone" strikes, nothing else is; a 200 with `dropped` is a success ([`Outcome`]).
+//!
+//! TLS is rustls with bundled Mozilla roots and verification always on. Redirects are NOT followed: the
+//! relay never redirects, and following one would carry `x-cc-auth` (the pairing secret) to whatever host
+//! the redirect names; Bun's fetch did follow them (proposed to the owner as a
+//! deliberate difference for plan 5.6 in the NOM-227 report).
+//! A hook builds this client only when it must upload directly; the normal path never does.
+
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use serde::Deserialize;
+
+use crate::base::config::{PairingId, PcSecret};
+use crate::base::json::{LenientStr, from_object_text};
+use crate::base::tier::Approvals;
+use crate::base::version::PluginVersion;
+
+/// A direct hook POST gives up after 2 s: a dead network must never stall a session.
+pub const HOOK_POST_TIMEOUT: Duration = Duration::from_millis(2000);
+/// A full-text upload (up to ~350 KB of base64) rides in parallel and gets 5 s.
+pub const FULL_TEXT_POST_TIMEOUT: Duration = Duration::from_millis(5000);
+/// `pair wait` polls with 10 s; the helper's self-heal uses 2 s.
+pub const PAIR_POLL_TIMEOUT: Duration = Duration::from_millis(10_000);
+pub const PAIR_POLL_TIMEOUT_HELPER: Duration = Duration::from_millis(2000);
+/// Responses the engine reads are small JSON; anything past this is cut off and the request fails.
+pub const RESPONSE_BODY_LIMIT: usize = 1024 * 1024;
+
+/// Who is posting. Only the helper's OWN posts (heartbeats, correctives, command drains) are `Watchdog`;
+/// a hook frame relayed by the courier is still `Hook` (the server treats `watchdog` as bookkeeping: it
+/// keeps the old `lastTs`, refuses a done over an open card, and delivers phone commands only to it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Hook,
+    Watchdog,
+}
+
+/// The pairing credentials a request authenticates with.
+#[derive(Debug, Clone, Copy)]
+pub struct Auth<'a> {
+    pub pairing_id: &'a PairingId,
+    pub pc_secret: &'a PcSecret,
+}
+
+/// HTTP method of a relay request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    Get,
+    Post,
+}
+
+/// One request, fully built: the header list is in insertion order and is exactly what goes on the wire.
+#[derive(Debug)]
+pub struct Request {
+    pub method: Method,
+    pub url: String,
+    pub headers: Vec<(&'static str, HeaderValue)>,
+    /// Shared, immutable bytes: a retry re-sends the same buffer (a reference-count bump, no copy).
+    pub body: Option<bytes::Bytes>,
+    pub timeout: Duration,
+}
+
+/// A header value; the pairing secret is kept out of `Debug`.
+pub enum HeaderValue {
+    Plain(String),
+    Secret(zeroize::Zeroizing<String>),
+}
+
+impl HeaderValue {
+    pub fn as_str(&self) -> &str {
+        match self {
+            HeaderValue::Plain(s) => s,
+            HeaderValue::Secret(s) => s,
+        }
+    }
+}
+
+impl HeaderValue {
+    /// The value as reqwest takes it. A secret is marked sensitive, so the HTTP stack never logs or
+    /// prints it and HPACK never indexes it. `None` for bytes a header cannot carry (never for ours).
+    fn to_reqwest(&self) -> Option<reqwest::header::HeaderValue> {
+        let mut value = reqwest::header::HeaderValue::from_str(self.as_str()).ok()?;
+        value.set_sensitive(matches!(self, HeaderValue::Secret(_)));
+        Some(value)
+    }
+}
+
+impl std::fmt::Debug for HeaderValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HeaderValue::Plain(s) => write!(f, "{s:?}"),
+            HeaderValue::Secret(_) => f.write_str("<redacted>"),
+        }
+    }
+}
+
+fn plain(s: &str) -> HeaderValue {
+    HeaderValue::Plain(s.to_owned())
+}
+
+pub fn auth_headers(auth: Auth<'_>) -> [(&'static str, HeaderValue); 2] {
+    [
+        ("x-cc-pairing", plain(auth.pairing_id.as_str())),
+        (
+            "x-cc-auth",
+            HeaderValue::Secret(zeroize::Zeroizing::new(auth.pc_secret.expose().to_owned())),
+        ),
+    ]
+}
+
+/// `POST <url>/v1/cc/event`: `content-type, x-cc-pairing, x-cc-auth, x-cc-version, x-cc-approvals`, and
+/// `x-cc-role: watchdog` last for the helper's own posts. `version` is the version stored with the frame
+/// (an older hook's frame keeps its own), never the courier's.
+pub fn event_request(
+    base_url: &str,
+    auth: Auth<'_>,
+    version: &PluginVersion,
+    approvals: Approvals,
+    role: Role,
+    envelope_json: String,
+) -> Request {
+    let mut headers = vec![("content-type", plain("application/json"))];
+    headers.extend(auth_headers(auth));
+    headers.push(("x-cc-version", plain(version.as_str())));
+    headers.push(("x-cc-approvals", plain(approvals.header_value())));
+    if role == Role::Watchdog {
+        headers.push(("x-cc-role", plain("watchdog")));
+    }
+    Request {
+        method: Method::Post,
+        url: format!("{base_url}/v1/cc/event"),
+        headers,
+        body: Some(bytes::Bytes::from(envelope_json)),
+        timeout: HOOK_POST_TIMEOUT,
+    }
+}
+
+/// `POST <url>/v1/cc/full`: the same identity headers WITHOUT `x-cc-approvals`, 5 s, never retried.
+pub fn full_text_request(
+    base_url: &str,
+    auth: Auth<'_>,
+    version: &PluginVersion,
+    body_json: String,
+) -> Request {
+    let mut headers = vec![("content-type", plain("application/json"))];
+    headers.extend(auth_headers(auth));
+    headers.push(("x-cc-version", plain(version.as_str())));
+    Request {
+        method: Method::Post,
+        url: format!("{base_url}/v1/cc/full"),
+        headers,
+        body: Some(bytes::Bytes::from(body_json)),
+        timeout: FULL_TEXT_POST_TIMEOUT,
+    }
+}
+
+/// `POST <url>/v1/cc/decision` (an approval hold's card): `content-type, x-cc-pairing, x-cc-auth,
+/// x-cc-version`. No `x-cc-approvals` on this route from a hook.
+pub fn decision_request(
+    base_url: &str,
+    auth: Auth<'_>,
+    version: &PluginVersion,
+    body_json: String,
+    timeout: Duration,
+) -> Request {
+    let mut headers = vec![("content-type", plain("application/json"))];
+    headers.extend(auth_headers(auth));
+    headers.push(("x-cc-version", plain(version.as_str())));
+    Request {
+        method: Method::Post,
+        url: format!("{base_url}/v1/cc/decision"),
+        headers,
+        body: Some(bytes::Bytes::from(body_json)),
+        timeout,
+    }
+}
+
+/// `GET <url>/v1/cc/decision/<requestId>` (the hold's heartbeat): the three pairing headers, no
+/// `content-type`. `request_id` is the hold's own UUID, never input.
+pub fn decision_poll_request(
+    base_url: &str,
+    auth: Auth<'_>,
+    version: &PluginVersion,
+    request_id: &str,
+    timeout: Duration,
+) -> Request {
+    let mut headers: Vec<_> = auth_headers(auth).into();
+    headers.push(("x-cc-version", plain(version.as_str())));
+    Request {
+        method: Method::Get,
+        url: format!("{base_url}/v1/cc/decision/{request_id}"),
+        headers,
+        body: None,
+        timeout,
+    }
+}
+
+/// `POST <url>/v1/cc/decision/resolve` (withdraw a card): `x-cc-pairing, x-cc-auth, x-cc-version,
+/// content-type`, in that order.
+pub fn decision_resolve_request(
+    base_url: &str,
+    auth: Auth<'_>,
+    version: &PluginVersion,
+    body_json: String,
+    timeout: Duration,
+) -> Request {
+    let mut headers: Vec<_> = auth_headers(auth).into();
+    headers.push(("x-cc-version", plain(version.as_str())));
+    headers.push(("content-type", plain("application/json")));
+    Request {
+        method: Method::Post,
+        url: format!("{base_url}/v1/cc/decision/resolve"),
+        headers,
+        body: Some(bytes::Bytes::from(body_json)),
+        timeout,
+    }
+}
+
+/// `POST <url>/v1/cc/pong` (the answer to a connection-test ping, NOM-293): `x-cc-pairing, x-cc-auth,
+/// x-cc-version, content-type`, body `{"blob":"<sealed pong>"}`.
+pub fn pong_request(
+    base_url: &str,
+    auth: Auth<'_>,
+    version: &PluginVersion,
+    body_json: String,
+    timeout: Duration,
+) -> Request {
+    let mut headers: Vec<_> = auth_headers(auth).into();
+    headers.push(("x-cc-version", plain(version.as_str())));
+    headers.push(("content-type", plain("application/json")));
+    Request {
+        method: Method::Post,
+        url: format!("{base_url}/v1/cc/pong"),
+        headers,
+        body: Some(bytes::Bytes::from(body_json)),
+        timeout,
+    }
+}
+
+/// The presence ping's budget (`AbortSignal.timeout(5000)`).
+pub const PRESENCE_POST_TIMEOUT: Duration = Duration::from_millis(5000);
+
+/// `POST <url>/v1/cc/presence`: `content-type, x-cc-pairing, x-cc-auth, x-cc-version` (the helper's own
+/// version), then `x-cc-codex-hooks` when given (NOM-290: Codex's verdict on Nomo's hooks), 5 s.
+pub fn presence_request(
+    base_url: &str,
+    auth: Auth<'_>,
+    version: &PluginVersion,
+    body_json: String,
+    codex_hooks: Option<&str>,
+) -> Request {
+    let mut headers = vec![("content-type", plain("application/json"))];
+    headers.extend(auth_headers(auth));
+    headers.push(("x-cc-version", plain(version.as_str())));
+    if let Some(verdict) = codex_hooks {
+        headers.push(("x-cc-codex-hooks", plain(verdict)));
+    }
+    Request {
+        method: Method::Post,
+        url: format!("{base_url}/v1/cc/presence"),
+        headers,
+        body: Some(bytes::Bytes::from(body_json)),
+        timeout: PRESENCE_POST_TIMEOUT,
+    }
+}
+
+/// `GET <url>/v1/cc/pair/status?p=<pairingId>` with only `x-cc-auth`.
+pub fn pair_status_request(base_url: &str, auth: Auth<'_>, timeout: Duration) -> Request {
+    let [_, secret] = auth_headers(auth);
+    Request {
+        method: Method::Get,
+        url: format!(
+            "{base_url}/v1/cc/pair/status?p={}",
+            auth.pairing_id.as_str()
+        ),
+        headers: vec![secret],
+        body: None,
+        timeout,
+    }
+}
+
+/// `POST <url>/v1/cc/pair/ack`: `x-cc-pairing, x-cc-auth, x-cc-version`, no body.
+pub fn pair_ack_request(
+    base_url: &str,
+    auth: Auth<'_>,
+    version: &PluginVersion,
+    timeout: Duration,
+) -> Request {
+    let mut headers: Vec<_> = auth_headers(auth).into();
+    headers.push(("x-cc-version", plain(version.as_str())));
+    Request {
+        method: Method::Post,
+        url: format!("{base_url}/v1/cc/pair/ack"),
+        headers,
+        body: None,
+        timeout,
+    }
+}
+
+/// A response: the status and at most [`RESPONSE_BODY_LIMIT`] bytes of body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Response {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+impl Response {
+    pub fn body_text(&self) -> std::borrow::Cow<'_, str> {
+        String::from_utf8_lossy(&self.body)
+    }
+}
+
+/// What a session-route POST's answer means for the sender's bookkeeping (`outbox.ts:323-400`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// 2xx. `dropped` names the server's reason when it accepted and deliberately dropped the frame
+    /// (`{"dropped":"decision-pending"}`): still a success, never retried.
+    Delivered { dropped: Option<String> },
+    /// 404 or 410: one "gone" strike; two in a row tear the pairing down.
+    Gone,
+    /// 409 (pairing not claimed yet), 429 and 5xx: retry later; never a strike.
+    Retryable,
+    /// Anything else (400, 401, 403, …): not delivered, not retryable, and it RESETS the gone streak.
+    Rejected,
+}
+
+/// Classify a response (`classifyStatus` in the outbox). The body is parsed only for a 2xx.
+pub fn classify(response: &Response) -> Outcome {
+    match response.status {
+        200..=299 => {
+            #[derive(Deserialize)]
+            struct Body<'a> {
+                #[serde(borrow, default)]
+                dropped: LenientStr<'a>,
+            }
+            let text = response.body_text();
+            let mut scratch = None;
+            let dropped = from_object_text::<Body<'_>>(&text, &mut scratch)
+                .and_then(|b| b.dropped.get().map(str::to_owned));
+            Outcome::Delivered { dropped }
+        }
+        404 | 410 => Outcome::Gone,
+        409 | 429 | 500..=599 => Outcome::Retryable,
+        _ => Outcome::Rejected,
+    }
+}
+
+/// Why a request produced no response.
+#[derive(Debug, thiserror::Error)]
+pub enum RelayError {
+    #[error("relay: client setup failed")]
+    Setup,
+    #[error("relay: timed out")]
+    Timeout,
+    #[error("relay: transport error")]
+    Transport,
+    #[error("relay: response body over {RESPONSE_BODY_LIMIT} bytes")]
+    BodyTooLarge,
+}
+
+/// The one HTTP client: HTTP/1.1 with keep-alive (no HTTP/2: owner decision, NOM-227).
+///
+/// A request to this machine never goes through a proxy. reqwest takes `http_proxy`, `https_proxy` and
+/// `ALL_PROXY` from the environment and has no loopback bypass of its own, so with a remote or socks-only
+/// proxy in the agent's shell every hold's LAN `answer-poll` went to the proxy and failed (NOM-254). The
+/// relay itself still honours the proxy: behind a corporate proxy it may be the only way out.
+#[derive(Debug, Clone)]
+pub struct RelayClient {
+    /// Remote hosts (the relay), through the environment's proxy if it names one.
+    client: reqwest::Client,
+    /// Loopback hosts, never proxied. Built on first use (only a hold's LAN poll and a local relay ever
+    /// ask) and shared by every clone, so a hold builds it once.
+    direct: Arc<OnceLock<reqwest::Client>>,
+}
+
+fn builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .use_rustls_tls()
+        .https_only(false) // a local relay (tests, NOMO_WORKER_URL) is plain http, as today
+        .redirect(reqwest::redirect::Policy::none())
+}
+
+/// Is `url`'s host this machine: `localhost`, 127.0.0.0/8 or `::1` (an IPv4-mapped one included)?
+fn is_loopback_url(url: &str) -> bool {
+    match reqwest::Url::parse(url)
+        .ok()
+        .as_ref()
+        .and_then(reqwest::Url::host)
+    {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip
+            .to_ipv4_mapped()
+            .map_or(ip.is_loopback(), |v4| v4.is_loopback()),
+        Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+        None => false,
+    }
+}
+
+impl RelayClient {
+    ///
+    /// # Errors
+    ///
+    /// [`RelayError::Setup`] when the TLS client cannot be built.
+    pub fn new() -> Result<Self, RelayError> {
+        let client = builder().build().map_err(|_| RelayError::Setup)?;
+        Ok(Self {
+            client,
+            direct: Arc::default(),
+        })
+    }
+
+    /// The client for `url`: the never-proxied one for this machine, the relay one otherwise.
+    fn client_for(&self, url: &str) -> Result<&reqwest::Client, RelayError> {
+        if !is_loopback_url(url) {
+            return Ok(&self.client);
+        }
+        if let Some(direct) = self.direct.get() {
+            return Ok(direct);
+        }
+        let built = builder()
+            .no_proxy()
+            .build()
+            .map_err(|_| RelayError::Setup)?;
+        Ok(self.direct.get_or_init(|| built))
+    }
+
+    /// Send one request; the timeout covers the whole exchange including the body.
+    ///
+    /// # Errors
+    ///
+    /// [`RelayError::Timeout`], [`RelayError::Transport`] (connection, TLS, protocol) or [`RelayError::BodyTooLarge`].
+    pub async fn send(&self, request: &Request) -> Result<Response, RelayError> {
+        let client = self.client_for(&request.url)?;
+        let mut builder = match request.method {
+            Method::Get => client.get(&request.url),
+            Method::Post => client.post(&request.url),
+        };
+        for (name, value) in &request.headers {
+            let Some(value) = value.to_reqwest() else {
+                return Err(RelayError::Setup);
+            };
+            builder = builder.header(*name, value);
+        }
+        if let Some(body) = &request.body {
+            // reqwest takes the body by value and the caller keeps the request for a retry: `Bytes` is
+            // shared, so this is a reference-count bump, never a copy of the frame.
+            builder = builder.body(bytes::Bytes::clone(body));
+        }
+        let exchange = async {
+            let mut response = builder.send().await.map_err(|_| RelayError::Transport)?;
+            let status = response.status().as_u16();
+            let mut body = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(|_| RelayError::Transport)? {
+                if body.len() + chunk.len() > RESPONSE_BODY_LIMIT {
+                    return Err(RelayError::BodyTooLarge);
+                }
+                body.extend_from_slice(&chunk);
+            }
+            Ok(Response { status, body })
+        };
+        tokio::time::timeout(request.timeout, exchange)
+            .await
+            .map_err(|_| RelayError::Timeout)?
+    }
+}
+
+/// One request from synchronous code (a hook that must upload directly): a current-thread runtime is
+/// built for it and shut down after without waiting for a name lookup still in flight, so the request's
+/// timeout bounds the whole call (plan 3.3: the normal hook path starts no runtime at all).
+///
+/// # Errors
+///
+/// As [`RelayClient::send`], or [`RelayError::Setup`] when no runtime can be built.
+pub fn send_blocking(request: &Request) -> Result<Response, RelayError> {
+    send_blocking_with(RelayClient::new, request)
+}
+
+/// [`send_blocking`] with the client built by `client` (tests hand it one with a stand-in resolver).
+fn send_blocking_with(
+    client: impl FnOnce() -> Result<RelayClient, RelayError>,
+    request: &Request,
+) -> Result<Response, RelayError> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| RelayError::Setup)?;
+    let result = runtime.block_on(async { client()?.send(request).await });
+    // Never wait for the blocking pool on the way out. The system resolver runs `getaddrinfo` there, and
+    // against a black-holed name server it outlives the request's timeout by tens of seconds; dropping the
+    // runtime would wait for it while the agent's tool call waits for the hook (NOM-252). The thread is
+    // left to finish on its own; the process does not wait for it.
+    runtime.shutdown_background();
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(version: &str) -> PluginVersion {
+        PluginVersion::parse(version).unwrap()
+    }
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+
+    /// A one-shot fake relay on 127.0.0.1 (never the real relay): records the raw request head and body,
+    /// then answers `status` with `body` after `delay`.
+    fn fake_relay(
+        status: u16,
+        body: &'static str,
+        delay: Duration,
+    ) -> (String, std::thread::JoinHandle<(Vec<String>, String)>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut head = Vec::new();
+            let mut length = 0usize;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let line = line.trim_end().to_owned();
+                if line.is_empty() {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length: ") {
+                    length = v.parse().unwrap();
+                }
+                head.push(line);
+            }
+            let mut buf = vec![0; length];
+            reader.read_exact(&mut buf).unwrap();
+            std::thread::sleep(delay);
+            let mut stream = stream;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            (head, String::from_utf8(buf).unwrap())
+        });
+        (url, handle)
+    }
+
+    fn auth_parts() -> (PairingId, PcSecret) {
+        (
+            PairingId::parse("0123abcd0123abcd0123abcd0123abcd").unwrap(),
+            PcSecret::new("pc-secret"),
+        )
+    }
+
+    #[test]
+    fn hook_event_headers_in_order_and_never_a_role() {
+        let (pid, secret) = auth_parts();
+        let (url, server) = fake_relay(
+            200,
+            r#"{"ok":true,"dropped":"decision-pending"}"#,
+            Duration::ZERO,
+        );
+        let request = event_request(
+            &url,
+            Auth {
+                pairing_id: &pid,
+                pc_secret: &secret,
+            },
+            &v("2.5.4"),
+            Approvals::Off,
+            Role::Hook,
+            "{\"v\":2}".into(),
+        );
+        let response = send_blocking(&request).unwrap();
+        assert_eq!(
+            classify(&response),
+            Outcome::Delivered {
+                dropped: Some("decision-pending".into())
+            }
+        );
+        let (head, body) = server.join().unwrap();
+        assert_eq!(head[0], "POST /v1/cc/event HTTP/1.1");
+        let ours: Vec<&String> = head
+            .iter()
+            .filter(|h| h.starts_with("x-cc-") || h.starts_with("content-type"))
+            .collect();
+        assert_eq!(
+            ours,
+            [
+                "content-type: application/json",
+                "x-cc-pairing: 0123abcd0123abcd0123abcd0123abcd",
+                "x-cc-auth: pc-secret",
+                "x-cc-version: 2.5.4",
+                "x-cc-approvals: off"
+            ]
+        );
+        assert!(!head.iter().any(|h| h.starts_with("x-cc-role")));
+        assert_eq!(body, "{\"v\":2}");
+        assert!(
+            !format!("{request:?}").contains("pc-secret"),
+            "the secret never reaches Debug"
+        );
+    }
+
+    #[test]
+    fn watchdog_role_full_text_and_pairing_routes() {
+        let (pid, secret) = auth_parts();
+        let auth = Auth {
+            pairing_id: &pid,
+            pc_secret: &secret,
+        };
+        let names = |r: &Request| r.headers.iter().map(|(n, _)| *n).collect::<Vec<_>>();
+        let wd = event_request(
+            "u",
+            auth,
+            &v("2.5.4"),
+            Approvals::On,
+            Role::Watchdog,
+            String::new(),
+        );
+        assert_eq!(names(&wd).last(), Some(&"x-cc-role"));
+        assert_eq!(
+            names(&full_text_request("u", auth, &v("2.5.4"), String::new())),
+            ["content-type", "x-cc-pairing", "x-cc-auth", "x-cc-version"]
+        );
+        let status = pair_status_request("https://r", auth, PAIR_POLL_TIMEOUT);
+        assert_eq!(
+            (status.url.as_str(), names(&status)),
+            (
+                "https://r/v1/cc/pair/status?p=0123abcd0123abcd0123abcd0123abcd",
+                vec!["x-cc-auth"]
+            )
+        );
+        assert_eq!(
+            names(&pair_ack_request("u", auth, &v("2.5.4"), PAIR_POLL_TIMEOUT)),
+            ["x-cc-pairing", "x-cc-auth", "x-cc-version"]
+        );
+    }
+
+    #[test]
+    fn the_pairing_secret_header_is_marked_sensitive() {
+        let (pid, secret) = auth_parts();
+        let request = event_request(
+            "u",
+            Auth {
+                pairing_id: &pid,
+                pc_secret: &secret,
+            },
+            &v("2.5.4"),
+            Approvals::On,
+            Role::Hook,
+            String::new(),
+        );
+        for (name, value) in &request.headers {
+            let wire = value.to_reqwest().unwrap();
+            assert_eq!(wire.is_sensitive(), *name == "x-cc-auth", "{name}");
+        }
+    }
+
+    #[test]
+    fn a_retry_shares_the_body_instead_of_copying_it() {
+        let (pid, secret) = auth_parts();
+        let request = event_request(
+            "u",
+            Auth {
+                pairing_id: &pid,
+                pc_secret: &secret,
+            },
+            &v("2.5.4"),
+            Approvals::On,
+            Role::Hook,
+            "{\"v\":2}".into(),
+        );
+        let body = request.body.as_ref().unwrap();
+        let resent = bytes::Bytes::clone(body);
+        assert_eq!(
+            resent.as_ptr(),
+            body.as_ptr(),
+            "the same buffer, not a copy"
+        );
+    }
+
+    #[test]
+    fn status_classes() {
+        let r = |status| Response {
+            status,
+            body: Vec::new(),
+        };
+        assert_eq!(classify(&r(204)), Outcome::Delivered { dropped: None });
+        assert_eq!(classify(&r(404)), Outcome::Gone);
+        assert_eq!(classify(&r(410)), Outcome::Gone);
+        for s in [409, 429, 500, 503] {
+            assert_eq!(classify(&r(s)), Outcome::Retryable, "{s}");
+        }
+        for s in [400, 401, 403, 302] {
+            assert_eq!(classify(&r(s)), Outcome::Rejected, "{s}");
+        }
+    }
+
+    /// The child half of [`loopback_requests_never_go_through_a_proxy`]: requests to a relay on this
+    /// machine, made with the proxy variables the parent set.
+    fn proxied_child() {
+        let (pid, secret) = auth_parts();
+        for host in ["127.0.0.1", "localhost"] {
+            let (url, server) = fake_relay(204, "", Duration::ZERO);
+            let url = url.replace("127.0.0.1", host);
+            let request = event_request(
+                &url,
+                Auth {
+                    pairing_id: &pid,
+                    pc_secret: &secret,
+                },
+                &v("2.5.4"),
+                Approvals::On,
+                Role::Hook,
+                "{}".into(),
+            );
+            assert_eq!(
+                send_blocking(&request).map(|r| r.status).ok(),
+                Some(204),
+                "{url}"
+            );
+            server.join().unwrap();
+        }
+        // The relay itself still goes through the proxy (the parent counts the connection).
+        let mut remote = event_request(
+            "http://relay.invalid",
+            Auth {
+                pairing_id: &pid,
+                pc_secret: &secret,
+            },
+            &v("2.5.4"),
+            Approvals::On,
+            Role::Hook,
+            "{}".into(),
+        );
+        remote.timeout = Duration::from_millis(300);
+        assert!(send_blocking(&remote).is_err());
+    }
+
+    /// NOM-254: with `http_proxy` or a socks-only `ALL_PROXY` in the agent's shell, a request to this
+    /// machine (the hold's LAN `answer-poll`) still goes straight to it, never to the proxy. reqwest reads
+    /// the variables when a client is built and has no loopback bypass of its own; the environment belongs
+    /// to the process, so each case runs in a child copy of this test binary.
+    #[test]
+    fn loopback_requests_never_go_through_a_proxy() {
+        const CHILD: &str = "NOMO_TEST_PROXIED_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            return proxied_child();
+        }
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        proxy.set_nonblocking(true).unwrap();
+        let at = proxy.local_addr().unwrap();
+        // The third field: does the remote request reach this proxy? reqwest is built without socks
+        // support, so a socks proxy is never dialled (unchanged here: only loopback is kept off proxies).
+        for (name, value, remote_dials) in [
+            ("http_proxy", format!("http://{at}"), true),
+            ("HTTP_PROXY", format!("http://{at}"), true),
+            ("ALL_PROXY", format!("socks5://{at}"), false),
+        ] {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "wire::relay::tests::loopback_requests_never_go_through_a_proxy",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(CHILD, "1")
+                .env(name, &value)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{name}={value}: {}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            // The remote request's connection, and none of the loopback ones.
+            assert_eq!(
+                proxy.accept().is_ok(),
+                remote_dials,
+                "{name}={value}: the relay's request and the proxy"
+            );
+            assert!(
+                proxy.accept().is_err(),
+                "{name}={value}: a loopback request went to the proxy"
+            );
+        }
+    }
+
+    /// A name server that never answers, as the system resolver meets it: reqwest's own resolver runs
+    /// `getaddrinfo` on tokio's blocking pool, so this one parks a blocking-pool thread the same way, for
+    /// longer than any hook budget.
+    struct BlackHoledDns;
+
+    const BLACK_HOLE: Duration = Duration::from_secs(10);
+
+    impl reqwest::dns::Resolve for BlackHoledDns {
+        fn resolve(&self, _: reqwest::dns::Name) -> reqwest::dns::Resolving {
+            Box::pin(async {
+                let _ = tokio::task::spawn_blocking(|| std::thread::sleep(BLACK_HOLE)).await;
+                Err("black-holed".into())
+            })
+        }
+    }
+
+    /// NOM-252: a hook's direct upload ends at its budget even while the name lookup is still stuck, as the
+    /// TypeScript hook did (it ended with `process.exit` and never waited for the lookup).
+    #[test]
+    fn a_black_holed_name_lookup_never_holds_a_hook_past_its_budget() {
+        let (pid, secret) = auth_parts();
+        let mut request = event_request(
+            "http://relay.invalid",
+            Auth {
+                pairing_id: &pid,
+                pc_secret: &secret,
+            },
+            &v("2.5.4"),
+            Approvals::On,
+            Role::Hook,
+            "{}".into(),
+        );
+        request.timeout = Duration::from_millis(200);
+        let started = std::time::Instant::now();
+        let result = send_blocking_with(
+            || {
+                let client = reqwest::Client::builder()
+                    .dns_resolver(Arc::new(BlackHoledDns))
+                    .build()
+                    .map_err(|_| RelayError::Setup)?;
+                Ok(RelayClient {
+                    client,
+                    direct: Arc::default(),
+                })
+            },
+            &request,
+        );
+        let took = started.elapsed();
+        assert!(matches!(result, Err(RelayError::Timeout)), "{result:?}");
+        assert!(
+            took < Duration::from_secs(2),
+            "the hook waited {took:?} for a lookup it had already given up on"
+        );
+    }
+
+    #[test]
+    fn timeouts_and_redirects_are_failures_not_hangs() {
+        let (pid, secret) = auth_parts();
+        let (url, server) = fake_relay(200, "{}", Duration::from_millis(600));
+        let mut request = event_request(
+            &url,
+            Auth {
+                pairing_id: &pid,
+                pc_secret: &secret,
+            },
+            &v("2.5.4"),
+            Approvals::On,
+            Role::Hook,
+            "{}".into(),
+        );
+        request.timeout = Duration::from_millis(150);
+        assert!(matches!(send_blocking(&request), Err(RelayError::Timeout)));
+        let _ = server.join();
+        let (url, server) = fake_relay(302, "", Duration::ZERO);
+        let request = event_request(
+            &url,
+            Auth {
+                pairing_id: &pid,
+                pc_secret: &secret,
+            },
+            &v("2.5.4"),
+            Approvals::On,
+            Role::Hook,
+            "{}".into(),
+        );
+        assert_eq!(
+            send_blocking(&request).map(|r| r.status).ok(),
+            Some(302),
+            "a redirect is answered, not followed"
+        );
+        let _ = server.join();
+    }
+}

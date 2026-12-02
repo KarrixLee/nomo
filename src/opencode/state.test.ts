@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { PLAN_BLOB_TEXT_MAX_CHARS } from "../core/shared";
 import {
   isDefaultOcTitle, newOcState, ocAttentionFrame, ocEndFrames, ocForgetStatusFrame, ocModelFromMessage,
   ocCloseUnattended, ocPromptAsked, ocPromptFrame, ocPromptHeld, ocPromptResolved, ocPromptsEndedBy,
@@ -498,7 +497,7 @@ describe("todos", () => {
       status: i === 0 ? "completed" : i === 1 ? "in_progress" : "pending",
       priority: "medium",
     })))!;
-    expect(plan.length).toBeLessThan(PLAN_BLOB_TEXT_MAX_CHARS);
+    expect(plan.length).toBeLessThan(1800); // the blob's plan budget (the engine's PLAN_BLOB_TEXT_MAX_CHARS)
   });
 });
 

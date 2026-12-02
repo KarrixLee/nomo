@@ -1,0 +1,305 @@
+{
+  "family": "ledger-antigravity-settle",
+  "source": "src/entries/cc-watchdog.ts antigravityRunSettled",
+  "note": "input.run is what the injected run-status probe returns for the conversation (null = no probe result).",
+  "rows": [
+    {
+      "name": "antigravityRunSettled Stop IDLE before the stamp settles via this turn's prompt",
+      "input": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "record": {
+          "op": "update",
+          "lastEvent": "working",
+          "ts": 1799999990000,
+          "agent": "antigravity",
+          "turnStartedAt": 1799999990
+        },
+        "now": 1800000000000,
+        "run": {
+          "readAt": 1800000000000,
+          "status": "CASCADE_RUN_STATUS_IDLE",
+          "lastModifiedMs": 1799999989406,
+          "lastUserInputMs": 1799999989406
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "antigravityRunSettled Stop IDLE with a previous turn's prompt → not",
+      "input": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "record": {
+          "op": "update",
+          "lastEvent": "working",
+          "ts": 1799999990000,
+          "agent": "antigravity",
+          "turnStartedAt": 1799999990
+        },
+        "now": 1800000000000,
+        "run": {
+          "readAt": 1800000000000,
+          "status": "CASCADE_RUN_STATUS_IDLE",
+          "lastModifiedMs": 1799999989406,
+          "lastUserInputMs": 1799999929406
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "antigravityRunSettled RUNNING with this turn's prompt → not",
+      "input": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "record": {
+          "op": "update",
+          "lastEvent": "working",
+          "ts": 1799999990000,
+          "agent": "antigravity",
+          "turnStartedAt": 1799999990
+        },
+        "now": 1800000000000,
+        "run": {
+          "readAt": 1800000000000,
+          "status": "CASCADE_RUN_STATUS_RUNNING",
+          "lastModifiedMs": 1799999989406,
+          "lastUserInputMs": 1799999989406
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "antigravityRunSettled IDLE modified after the stamp → settled",
+      "input": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "record": {
+          "op": "update",
+          "lastEvent": "working",
+          "ts": 1799999990000,
+          "agent": "antigravity"
+        },
+        "now": 1800000000000,
+        "run": {
+          "readAt": 1800000000000,
+          "status": "CASCADE_RUN_STATUS_IDLE",
+          "lastModifiedMs": 1799999995000
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "antigravityRunSettled inside the grace → not",
+      "input": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "record": {
+          "op": "update",
+          "lastEvent": "working",
+          "ts": 1799999999000,
+          "agent": "antigravity"
+        },
+        "now": 1800000000000,
+        "run": {
+          "readAt": 1800000000000,
+          "status": "CASCADE_RUN_STATUS_IDLE",
+          "lastModifiedMs": 1800000000000
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "antigravityRunSettled RUNNING → not",
+      "input": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "record": {
+          "op": "update",
+          "lastEvent": "working",
+          "ts": 1799999990000,
+          "agent": "antigravity"
+        },
+        "now": 1800000000000,
+        "run": {
+          "readAt": 1800000000000,
+          "status": "CASCADE_RUN_STATUS_RUNNING",
+          "lastModifiedMs": 1800000000000
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "antigravityRunSettled IDLE older than the row's stamp → not",
+      "input": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "record": {
+          "op": "update",
+          "lastEvent": "working",
+          "ts": 1799999990000,
+          "agent": "antigravity"
+        },
+        "now": 1800000000000,
+        "run": {
+          "readAt": 1800000000000,
+          "status": "CASCADE_RUN_STATUS_IDLE",
+          "lastModifiedMs": 1799999989999
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "antigravityRunSettled IDLE with no parseable time → not",
+      "input": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "record": {
+          "op": "update",
+          "lastEvent": "working",
+          "ts": 1799999990000,
+          "agent": "antigravity"
+        },
+        "now": 1800000000000,
+        "run": {
+          "readAt": 1800000000000,
+          "status": "CASCADE_RUN_STATUS_IDLE"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "antigravityRunSettled no probe result → not",
+      "input": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "record": {
+          "op": "update",
+          "lastEvent": "working",
+          "ts": 1799999990000,
+          "agent": "antigravity"
+        },
+        "now": 1800000000000,
+        "run": null
+      },
+      "expected": false
+    },
+    {
+      "name": "antigravityRunSettled another agent → not",
+      "input": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "record": {
+          "op": "update",
+          "lastEvent": "working",
+          "ts": 1799999990000,
+          "agent": "cursor"
+        },
+        "now": 1800000000000,
+        "run": {
+          "readAt": 1800000000000,
+          "status": "CASCADE_RUN_STATUS_IDLE",
+          "lastModifiedMs": 1800000000000
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "antigravityRunSettled done row → not",
+      "input": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "record": {
+          "op": "done",
+          "lastEvent": "done",
+          "ts": 1799999990000,
+          "agent": "antigravity"
+        },
+        "now": 1800000000000,
+        "run": {
+          "readAt": 1800000000000,
+          "status": "CASCADE_RUN_STATUS_IDLE",
+          "lastModifiedMs": 1800000000000
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "antigravityRunSettled read confirmed at the row's stamp → not",
+      "input": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "record": {
+          "op": "update",
+          "lastEvent": "working",
+          "ts": 1799999970000,
+          "agent": "antigravity",
+          "turnStartedAt": 1799999970
+        },
+        "now": 1800000000000,
+        "run": {
+          "readAt": 1799999970000,
+          "status": "CASCADE_RUN_STATUS_IDLE",
+          "lastModifiedMs": 1799999969500,
+          "lastUserInputMs": 1799999969500,
+          "notFullyIdle": false
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "antigravityRunSettled read confirmed 1 ms after the stamp → settled",
+      "input": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "record": {
+          "op": "update",
+          "lastEvent": "working",
+          "ts": 1799999970000,
+          "agent": "antigravity",
+          "turnStartedAt": 1799999970
+        },
+        "now": 1800000000000,
+        "run": {
+          "readAt": 1799999970001,
+          "status": "CASCADE_RUN_STATUS_IDLE",
+          "lastModifiedMs": 1799999969500,
+          "lastUserInputMs": 1799999969500,
+          "notFullyIdle": false
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "antigravityRunSettled RUNNING + notFullyIdle → not",
+      "input": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "record": {
+          "op": "update",
+          "lastEvent": "working",
+          "ts": 1799999970000,
+          "agent": "antigravity",
+          "turnStartedAt": 1799999970
+        },
+        "now": 1800000000000,
+        "run": {
+          "readAt": 1800000000000,
+          "status": "CASCADE_RUN_STATUS_RUNNING",
+          "lastModifiedMs": 1799999969500,
+          "lastUserInputMs": 1799999969500,
+          "notFullyIdle": true
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "antigravityRunSettled IDLE + notFullyIdle → not",
+      "input": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "record": {
+          "op": "update",
+          "lastEvent": "working",
+          "ts": 1799999970000,
+          "agent": "antigravity",
+          "turnStartedAt": 1799999970
+        },
+        "now": 1800000000000,
+        "run": {
+          "readAt": 1800000000000,
+          "status": "CASCADE_RUN_STATUS_IDLE",
+          "lastModifiedMs": 1799999969500,
+          "lastUserInputMs": 1799999969500,
+          "notFullyIdle": true
+        }
+      },
+      "expected": false
+    }
+  ]
+}

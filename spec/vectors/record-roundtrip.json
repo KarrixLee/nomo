@@ -1,0 +1,110 @@
+{
+  "family": "record-roundtrip",
+  "source": "src/core/outbox.ts markDoneDeliveredAt, markUpdatePendingAt; src/core/shared.ts stampPermissionDetailFullAt (each: readRecord, then atomicWrite of JSON.stringify({...record, <key>}))",
+  "note": "input.recordText is a session record as 2.5.3 writes it, with a key this engine does not know (fromAnotherVersion). input.call is the function and its arguments after (sessionsDir, sessionId); a missing argument is undefined. expected.recordText is the file afterwards: unknown keys keep their slot, a changed key keeps its slot, a new key goes last, a cleared marker is REMOVED (never null or false), a call that changes nothing leaves the file as it was, and the text is re-serialised as JSON.stringify does (escapes become raw UTF-8, 1.50 becomes 1.5).",
+  "rows": [
+    {
+      "name": "a delivered done removes donePending; the unknown key keeps its slot",
+      "input": {
+        "recordText": "{\"pid\":4242,\"machine\":\"Test Mac\",\"label\":\"proj\",\"fromAnotherVersion\":{\"kept\":[1,\"two\"]},\"ts\":1795960992221,\"transcript\":\"/nonexistent/t.jsonl\",\"lastEvent\":\"done\",\"sentDone\":true,\"donePending\":true,\"op\":\"done\",\"prio\":0,\"blob\":\"B1\",\"pluginVersion\":\"2.5.3\"}",
+        "call": {
+          "fn": "markDoneDeliveredAt",
+          "args": [
+            "B1"
+          ]
+        }
+      },
+      "expected": {
+        "recordText": "{\"pid\":4242,\"machine\":\"Test Mac\",\"label\":\"proj\",\"fromAnotherVersion\":{\"kept\":[1,\"two\"]},\"ts\":1795960992221,\"transcript\":\"/nonexistent/t.jsonl\",\"lastEvent\":\"done\",\"sentDone\":true,\"op\":\"done\",\"prio\":0,\"blob\":\"B1\",\"pluginVersion\":\"2.5.3\"}"
+      }
+    },
+    {
+      "name": "a done delivered for another blob leaves the debt",
+      "input": {
+        "recordText": "{\"pid\":4242,\"machine\":\"Test Mac\",\"label\":\"proj\",\"fromAnotherVersion\":{\"kept\":[1,\"two\"]},\"ts\":1795960992221,\"transcript\":\"/nonexistent/t.jsonl\",\"lastEvent\":\"done\",\"sentDone\":true,\"donePending\":true,\"op\":\"done\",\"prio\":0,\"blob\":\"B1\",\"pluginVersion\":\"2.5.3\"}",
+        "call": {
+          "fn": "markDoneDeliveredAt",
+          "args": [
+            "B0"
+          ]
+        }
+      },
+      "expected": {
+        "recordText": "{\"pid\":4242,\"machine\":\"Test Mac\",\"label\":\"proj\",\"fromAnotherVersion\":{\"kept\":[1,\"two\"]},\"ts\":1795960992221,\"transcript\":\"/nonexistent/t.jsonl\",\"lastEvent\":\"done\",\"sentDone\":true,\"donePending\":true,\"op\":\"done\",\"prio\":0,\"blob\":\"B1\",\"pluginVersion\":\"2.5.3\"}"
+      }
+    },
+    {
+      "name": "a failed update appends updatePending last",
+      "input": {
+        "recordText": "{\"pid\":4242,\"machine\":\"Test Mac\",\"label\":\"proj\",\"fromAnotherVersion\":{\"kept\":[1,\"two\"]},\"ts\":1795960992221,\"transcript\":\"/nonexistent/t.jsonl\",\"lastEvent\":\"working\",\"sentDone\":false,\"op\":\"update\",\"prio\":0,\"blob\":\"B2\",\"pluginVersion\":\"2.5.3\"}",
+        "call": {
+          "fn": "markUpdatePendingAt",
+          "args": [
+            "B2"
+          ]
+        }
+      },
+      "expected": {
+        "recordText": "{\"pid\":4242,\"machine\":\"Test Mac\",\"label\":\"proj\",\"fromAnotherVersion\":{\"kept\":[1,\"two\"]},\"ts\":1795960992221,\"transcript\":\"/nonexistent/t.jsonl\",\"lastEvent\":\"working\",\"sentDone\":false,\"op\":\"update\",\"prio\":0,\"blob\":\"B2\",\"pluginVersion\":\"2.5.3\",\"updatePending\":true}"
+      }
+    },
+    {
+      "name": "a new key goes last",
+      "input": {
+        "recordText": "{\"pid\":4242,\"machine\":\"Test Mac\",\"label\":\"proj\",\"fromAnotherVersion\":{\"kept\":[1,\"two\"]},\"ts\":1795960992221,\"transcript\":\"/nonexistent/t.jsonl\",\"lastEvent\":\"working\",\"sentDone\":false,\"op\":\"update\",\"prio\":0,\"blob\":\"B2\",\"pluginVersion\":\"2.5.3\"}",
+        "call": {
+          "fn": "stampPermissionDetailFullAt",
+          "args": [
+            "rm -rf build"
+          ]
+        }
+      },
+      "expected": {
+        "recordText": "{\"pid\":4242,\"machine\":\"Test Mac\",\"label\":\"proj\",\"fromAnotherVersion\":{\"kept\":[1,\"two\"]},\"ts\":1795960992221,\"transcript\":\"/nonexistent/t.jsonl\",\"lastEvent\":\"working\",\"sentDone\":false,\"op\":\"update\",\"prio\":0,\"blob\":\"B2\",\"pluginVersion\":\"2.5.3\",\"permissionDetailFull\":\"rm -rf build\"}"
+      }
+    },
+    {
+      "name": "a changed key keeps its slot",
+      "input": {
+        "recordText": "{\"pid\":4242,\"machine\":\"Test Mac\",\"label\":\"proj\",\"fromAnotherVersion\":{\"kept\":[1,\"two\"]},\"ts\":1795960992221,\"transcript\":\"/nonexistent/t.jsonl\",\"permissionDetailFull\":\"old\",\"op\":\"update\",\"prio\":1,\"blob\":\"B3\",\"pluginVersion\":\"2.5.3\"}",
+        "call": {
+          "fn": "stampPermissionDetailFullAt",
+          "args": [
+            "new"
+          ]
+        }
+      },
+      "expected": {
+        "recordText": "{\"pid\":4242,\"machine\":\"Test Mac\",\"label\":\"proj\",\"fromAnotherVersion\":{\"kept\":[1,\"two\"]},\"ts\":1795960992221,\"transcript\":\"/nonexistent/t.jsonl\",\"permissionDetailFull\":\"new\",\"op\":\"update\",\"prio\":1,\"blob\":\"B3\",\"pluginVersion\":\"2.5.3\"}"
+      }
+    },
+    {
+      "name": "an undefined value removes the key",
+      "input": {
+        "recordText": "{\"pid\":4242,\"machine\":\"Test Mac\",\"label\":\"proj\",\"fromAnotherVersion\":{\"kept\":[1,\"two\"]},\"ts\":1795960992221,\"transcript\":\"/nonexistent/t.jsonl\",\"permissionDetailFull\":\"old\",\"op\":\"update\",\"prio\":1,\"blob\":\"B3\",\"pluginVersion\":\"2.5.3\"}",
+        "call": {
+          "fn": "stampPermissionDetailFullAt",
+          "args": []
+        }
+      },
+      "expected": {
+        "recordText": "{\"pid\":4242,\"machine\":\"Test Mac\",\"label\":\"proj\",\"fromAnotherVersion\":{\"kept\":[1,\"two\"]},\"ts\":1795960992221,\"transcript\":\"/nonexistent/t.jsonl\",\"op\":\"update\",\"prio\":1,\"blob\":\"B3\",\"pluginVersion\":\"2.5.3\"}"
+      }
+    },
+    {
+      "name": "re-serialised like JSON.stringify",
+      "input": {
+        "recordText": "{\"pid\":4242,\"title\":\"caf\\u00e9 \\ud83d\\ude80\",\"n\":1.50,\"big\":1795960992221,\"op\":\"update\",\"prio\":0,\"blob\":\"B4\"}",
+        "call": {
+          "fn": "markUpdatePendingAt",
+          "args": [
+            "B4"
+          ]
+        }
+      },
+      "expected": {
+        "recordText": "{\"pid\":4242,\"title\":\"café 🚀\",\"n\":1.5,\"big\":1795960992221,\"op\":\"update\",\"prio\":0,\"blob\":\"B4\",\"updatePending\":true}"
+      }
+    }
+  ]
+}

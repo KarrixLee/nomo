@@ -1,0 +1,4153 @@
+{
+  "family": "ledger-session-state",
+  "source": "src/core/session-state.ts (computeSessionState)",
+  "note": "input is the SessionStateInput verbatim (JSON; an absent key is undefined). A NaN attentionStalledAt / hold.at cannot ride JSON, so those test variants appear as null (the same non-finite branch). expected null = refused.",
+  "rows": [
+    {
+      "name": "computeSessionState rank1 end: delivered op:end",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "end",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "ended",
+        "terminal": true,
+        "ts": 1800000000000,
+        "why": "end",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState rank1 end: pre-delivery corrective",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "correctives": {
+          "ended": true
+        }
+      },
+      "expected": {
+        "state": "ended",
+        "terminal": true,
+        "ts": 1800000000000,
+        "why": "end",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState rank1 stale: 1 ms past the 24 h cap",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799913599999,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "ended",
+        "terminal": true,
+        "ts": 1799913599999,
+        "why": "stale",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState rank1 stale: exactly at the cap is working",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799913600000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "working",
+        "terminal": false,
+        "ts": 1799913600000,
+        "why": "work",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState rank1 reap: pid gone",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": false,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "ended",
+        "terminal": true,
+        "ts": 1800000000000,
+        "why": "reap",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState rank1 reap: record gone",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": null,
+        "pairingId": "pairing-abc",
+        "pidAlive": false,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "ended",
+        "terminal": true,
+        "ts": 1800000000000,
+        "why": "reap",
+        "blob": {
+          "kind": "last"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState rank2 hold: hold blob verbatim",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "hold": {
+          "blob": "sealed-decision-pending",
+          "at": 1799999994000,
+          "pid": 5555
+        },
+        "holdPidAlive": true
+      },
+      "expected": {
+        "state": "decisionPending",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "hold",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-decision-pending"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState rank3 done: op:done",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "done",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1800000000,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState rank3 done: lastEvent done",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "lastEvent": "done"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "done",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1800000000,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState rank3 done: corrective done",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "correctives": {
+          "done": true
+        }
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "done",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1800000000,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState rank3 done authored: corrective done over a needsAttention blob",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "done",
+          "prio": 1,
+          "blob": "sealed-needs-attention",
+          "pairingId": "pairing-abc",
+          "lastEvent": "done"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "done",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1800000000,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState rank3 done authored: stamped at the record ts",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "done",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1799999970,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState sid: LAN-authored plaintext carries sid",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "done",
+          "prio": 1,
+          "blob": "sealed",
+          "pairingId": "pairing-abc",
+          "lastEvent": "done"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "done",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1800000000,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState rank4 attn: prio 1, no hold",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "needsAttention",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "attn",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState rank5 work: live pid",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "working",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "work",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState order: end beats done/hold/attn",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "end",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "hold": {
+          "blob": "sealed-decision-pending",
+          "at": 1799999994000,
+          "pid": 5555
+        },
+        "holdPidAlive": true
+      },
+      "expected": {
+        "state": "ended",
+        "terminal": true,
+        "ts": 1800000000000,
+        "why": "end",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState order: done beats hold/attn",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "done",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "hold": {
+          "blob": "sealed-decision-pending",
+          "at": 1799999994000,
+          "pid": 5555
+        },
+        "holdPidAlive": true
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "done",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1800000000,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState order: hold beats attn",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "hold": {
+          "blob": "sealed-decision-pending",
+          "at": 1799999994000,
+          "pid": 5555
+        },
+        "holdPidAlive": true
+      },
+      "expected": {
+        "state": "decisionPending",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "hold",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-decision-pending"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState order: prio 0 is work",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "working",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "work",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState ride-along: codex agent and startedAt",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "agent": "codex",
+          "sessionStartedAt": 1700000000000
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "working",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "work/cx",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "codex",
+        "startedAt": 1700000000000
+      }
+    },
+    {
+      "name": "computeSessionState attn/net: prio 1 + attentionStalledAt",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "attentionStalledAt": 1799999995000
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "needsAttention",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "attn/net",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState attn/net additive: no marker is plain attn",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "needsAttention",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "attn",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState attn/net never relabels: hold",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "attentionStalledAt": 1799999995000
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "hold": {
+          "blob": "sealed-decision-pending",
+          "at": 1799999994000,
+          "pid": 5555
+        },
+        "holdPidAlive": true
+      },
+      "expected": {
+        "state": "decisionPending",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "hold",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-decision-pending"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState attn/net never relabels: done",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "done",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "attentionStalledAt": 1799999995000
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "done",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1800000000,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState attn/net never relabels: end",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "end",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "attentionStalledAt": 1799999995000
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "ended",
+        "terminal": true,
+        "ts": 1800000000000,
+        "why": "end",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState attn/net never relabels: reap",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "attentionStalledAt": 1799999995000
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": false,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "ended",
+        "terminal": true,
+        "ts": 1800000000000,
+        "why": "reap",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState attn/net never relabels: work",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "attentionStalledAt": 1799999995000
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "working",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "work",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState attn/net garbage: null marker",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "attentionStalledAt": null
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "needsAttention",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "attn",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState attn/net garbage: string marker",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "attentionStalledAt": "soon"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "needsAttention",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "attn",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState attn/net with attentionKind: stalled question",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "attentionKind": "userInput",
+          "attentionStalledAt": 1799999995000
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "needsAttention",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "attn/net",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude",
+        "attentionKind": "userInput"
+      }
+    },
+    {
+      "name": "computeSessionState attentionKind rides: needsAttention",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "attentionKind": "userInput"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "needsAttention",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "attn",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude",
+        "attentionKind": "userInput"
+      }
+    },
+    {
+      "name": "computeSessionState attentionKind rides: decisionPending",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "attentionKind": "userInput"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "hold": {
+          "blob": "sealed-decision-pending",
+          "at": 1799999994000,
+          "pid": 5555
+        },
+        "holdPidAlive": true
+      },
+      "expected": {
+        "state": "decisionPending",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "hold",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-decision-pending"
+        },
+        "agent": "claude",
+        "attentionKind": "userInput"
+      }
+    },
+    {
+      "name": "computeSessionState attentionKind rides: held question on a prio-0 record",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "attentionKind": "userInput"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "hold": {
+          "blob": "sealed-decision-pending",
+          "at": 1799999994000,
+          "pid": 5555
+        },
+        "holdPidAlive": true
+      },
+      "expected": {
+        "state": "decisionPending",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "hold",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-decision-pending"
+        },
+        "agent": "claude",
+        "attentionKind": "userInput"
+      }
+    },
+    {
+      "name": "computeSessionState attentionKind never relabels: done",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "attentionKind": "userInput"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "done",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1800000000,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState attentionKind never relabels: working",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "attentionKind": "userInput"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "working",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "work",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState attentionKind never relabels: end",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "end",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "attentionKind": "userInput"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "ended",
+        "terminal": true,
+        "ts": 1800000000000,
+        "why": "end",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState attentionKind never relabels: reap",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "attentionKind": "userInput"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": false,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "ended",
+        "terminal": true,
+        "ts": 1800000000000,
+        "why": "reap",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState attentionKind omitted: no marker",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "needsAttention",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "attn",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState refusal: no blob",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "computeSessionState refusal: empty blob",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "computeSessionState refusal: other pairing",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-old"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "computeSessionState refusal: record pairing unknown",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "computeSessionState refusal: unpaired",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "computeSessionState no ts: stamped now, not dropped",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "working",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "work",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState hold vs prio0: write during the hold keeps the card",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "hold": {
+          "blob": "sealed-decision-pending",
+          "at": 1799999994000,
+          "pid": 5555
+        },
+        "holdPidAlive": true
+      },
+      "expected": {
+        "state": "decisionPending",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "hold",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-decision-pending"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState hold vs terminal: done takes the card down",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "hold": {
+          "blob": "sealed-decision-pending",
+          "at": 1799999994000,
+          "pid": 5555
+        },
+        "holdPidAlive": true
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "done",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1800000000,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState hold vs terminal: end takes the card down",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "end",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "hold": {
+          "blob": "sealed-decision-pending",
+          "at": 1799999994000,
+          "pid": 5555
+        },
+        "holdPidAlive": true
+      },
+      "expected": {
+        "state": "ended",
+        "terminal": true,
+        "ts": 1800000000000,
+        "why": "end",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState hold vs terminal: dead pid takes the card down",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": false,
+        "now": 1800000000000,
+        "hold": {
+          "blob": "sealed-decision-pending",
+          "at": 1799999994000,
+          "pid": 5555
+        },
+        "holdPidAlive": true
+      },
+      "expected": {
+        "state": "ended",
+        "terminal": true,
+        "ts": 1800000000000,
+        "why": "reap",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState hold release: dead holder",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "hold": {
+          "blob": "sealed-decision-pending",
+          "at": 1799999994000,
+          "pid": 5555
+        },
+        "holdPidAlive": false
+      },
+      "expected": {
+        "state": "needsAttention",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "attn",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState hold release: TTL",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "hold": {
+          "blob": "sealed-decision-pending",
+          "at": 1799999399999,
+          "pid": 5555
+        },
+        "holdPidAlive": true
+      },
+      "expected": {
+        "state": "needsAttention",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "attn",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState hold release: empty blob",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "hold": {
+          "blob": "",
+          "at": 1799999994000,
+          "pid": 5555
+        },
+        "holdPidAlive": true
+      },
+      "expected": {
+        "state": "needsAttention",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "attn",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState hold release: no marker",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "hold": null,
+        "holdPidAlive": true
+      },
+      "expected": {
+        "state": "needsAttention",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "attn",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState hold release: null at",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "hold": {
+          "blob": "sealed-decision-pending",
+          "at": null,
+          "pid": 5555
+        },
+        "holdPidAlive": true
+      },
+      "expected": {
+        "state": "needsAttention",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "attn",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState hold release: no pid",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "hold": {
+          "blob": "sealed-decision-pending",
+          "at": 1799999994000
+        },
+        "holdPidAlive": true
+      },
+      "expected": {
+        "state": "needsAttention",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "attn",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc holds back done: busy later",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "busy",
+          "statusUpdatedAt": 1799999999000
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "working",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "work+cc",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "working",
+            "title": "api-status-53",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1799999999,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc holds back done: same at now+1000",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000001000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "busy",
+          "statusUpdatedAt": 1799999999000
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "working",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "work+cc",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "working",
+            "title": "api-status-53",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1799999999,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc holds back done: same at now+10000",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000010000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "busy",
+          "statusUpdatedAt": 1799999999000
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "working",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "work+cc",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "working",
+            "title": "api-status-53",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1799999999,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc holds back done: same at now+60000",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000060000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "busy",
+          "statusUpdatedAt": 1799999999000
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "working",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "work+cc",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "working",
+            "title": "api-status-53",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1799999999,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc holds back done: new title re-describes",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "title": "Fix the LAN feed"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "busy",
+          "statusUpdatedAt": 1799999999000
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "working",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "work+cc",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "working",
+            "title": "Fix the LAN feed",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1799999999,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc holds back done: new status write re-describes",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000005000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "busy",
+          "statusUpdatedAt": 1800000004000
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "working",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "work+cc",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "working",
+            "title": "api-status-53",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1800000004,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc busy older than the record holds nothing back",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "busy",
+          "statusUpdatedAt": 1799999999999
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "done",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "api-status-53",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1800000000,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc future status write ignored",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "busy",
+          "statusUpdatedAt": 1800000060000
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "done",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1799999970,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc advances working: idle past grace",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "statusUpdatedAt": 1799999973001
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "done+cc",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "api-status-53",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1799999973,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc advances working: idle at grace edge stays working",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "statusUpdatedAt": 1799999973000
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "working",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "work",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc corroborates done",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "statusUpdatedAt": 1799999999000
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "done+cc",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "api-status-53",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1799999970,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc corroborates done: same record without cc",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "done",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1799999970,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc never creates a row",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": null,
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "busy",
+          "statusUpdatedAt": 1799999999000
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "ended",
+        "terminal": true,
+        "ts": 1800000000000,
+        "why": "reap",
+        "blob": {
+          "kind": "last"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc never overrides hold or rank1: hold, busy",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "busy",
+          "statusUpdatedAt": 1799999999000
+        },
+        "ccProcStartedAt": 1799996400000,
+        "hold": {
+          "blob": "sealed-decision-pending",
+          "at": 1799999994000,
+          "pid": 5555
+        },
+        "holdPidAlive": true
+      },
+      "expected": {
+        "state": "decisionPending",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "hold",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-decision-pending"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc never overrides hold or rank1: hold, idle",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "statusUpdatedAt": 1799999999000
+        },
+        "ccProcStartedAt": 1799996400000,
+        "hold": {
+          "blob": "sealed-decision-pending",
+          "at": 1799999994000,
+          "pid": 5555
+        },
+        "holdPidAlive": true
+      },
+      "expected": {
+        "state": "decisionPending",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "hold",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-decision-pending"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc never overrides hold or rank1: reap",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": false,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "busy",
+          "statusUpdatedAt": 1799999999000
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "ended",
+        "terminal": true,
+        "ts": 1799999970000,
+        "why": "reap",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc never overrides hold or rank1: end",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "end",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "busy",
+          "statusUpdatedAt": 1799999999000
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "ended",
+        "terminal": true,
+        "ts": 1799999970000,
+        "why": "end",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc never clears attention: prio 1",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "statusUpdatedAt": 1799999999000
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "needsAttention",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "attn",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc never clears attention: lastEvent needsAttention",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "lastEvent": "needsAttention"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "statusUpdatedAt": 1799999999000
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "working",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "work",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc unusable degrades: no cc input, working",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "working",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "work",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc unusable degrades: no cc input, done",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "done",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1799999970,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc unusable degrades: cc null, working",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": null
+      },
+      "expected": {
+        "state": "working",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "work",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc unusable degrades: cc null, done",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": null
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "done",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1799999970,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc unusable degrades: no probe, working",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "statusUpdatedAt": 1799999999000
+        }
+      },
+      "expected": {
+        "state": "working",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "work",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc unusable degrades: no probe, done",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "statusUpdatedAt": 1799999999000
+        }
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "done",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1799999970,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc unusable degrades: no status, working",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "statusUpdatedAt": 1799999999000
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "working",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "work",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc unusable degrades: no status, done",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "statusUpdatedAt": 1799999999000
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "done",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1799999970,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc unusable degrades: 3-day-old status, working",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "statusUpdatedAt": 1799740800000
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "working",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "work",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc unusable degrades: 3-day-old status, done",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "statusUpdatedAt": 1799740800000
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "done",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1799999970,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc unusable degrades: other sessionId, working",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "other",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "statusUpdatedAt": 1799999999000
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "working",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "work",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc unusable degrades: other sessionId, done",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "other",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "statusUpdatedAt": 1799999999000
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "done",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1799999970,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc unusable degrades: other pid, working",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 9999,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "statusUpdatedAt": 1799999999000
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "working",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "work",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc unusable degrades: other pid, done",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 9999,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "statusUpdatedAt": 1799999999000
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "done",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1799999970,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc store corpus ignored: other sessionId",
+      "input": {
+        "sessionId": "s1",
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4242,
+          "sessionId": "someone-else",
+          "startedAt": 1799996400000,
+          "status": "busy",
+          "statusUpdatedAt": 1799999999000
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "done",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1799999970,
+            "sid": "s1"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc store corpus ignored: other pid",
+      "input": {
+        "sessionId": "s1",
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 9999,
+          "sessionId": "s1",
+          "startedAt": 1799996400000,
+          "status": "busy",
+          "statusUpdatedAt": 1799999999000
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "done",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1799999970,
+            "sid": "s1"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc store corpus ignored: start 2 h off",
+      "input": {
+        "sessionId": "s1",
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4242,
+          "sessionId": "s1",
+          "startedAt": 1799992800000,
+          "status": "busy",
+          "statusUpdatedAt": 1799999999000
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "done",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1799999970,
+            "sid": "s1"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc store corpus ignored: no status",
+      "input": {
+        "sessionId": "s1",
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4242,
+          "sessionId": "s1",
+          "startedAt": 1799996400000,
+          "statusUpdatedAt": 1799999999000
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "done",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1799999970,
+            "sid": "s1"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc store corpus ignored: 3-day-old status",
+      "input": {
+        "sessionId": "s1",
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4242,
+          "sessionId": "s1",
+          "startedAt": 1799996400000,
+          "status": "busy",
+          "statusUpdatedAt": 1799740800000
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "done",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1799999970,
+            "sid": "s1"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc store corpus ignored: future status",
+      "input": {
+        "sessionId": "s1",
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4242,
+          "sessionId": "s1",
+          "startedAt": 1799996400000,
+          "status": "busy",
+          "statusUpdatedAt": 1800000060000
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "done",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1799999970,
+            "sid": "s1"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc title fallback: record has none",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "statusUpdatedAt": 1799999973001
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "done+cc",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "api-status-53",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1799999973,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc title fallback: record title wins",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "title": "Fix the LAN feed"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "statusUpdatedAt": 1799999973001
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "done+cc",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "Fix the LAN feed",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1799999973,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState cc title fallback: non-derived nameSource",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "user",
+          "status": "idle",
+          "statusUpdatedAt": 1799999973001
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "done+cc",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1799999973,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState codex suffix: work/cx",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "agent": "codex"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "working",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "work/cx",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "codex"
+      }
+    },
+    {
+      "name": "computeSessionState codex suffix: done/cx",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "agent": "codex"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "done/cx",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "agent": "codex",
+            "at": 1800000000,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+            "dbg": "0.0.0-dev ev:done cls:done mk:0 dq:na(na) ttl:- by:wd"
+          }
+        },
+        "agent": "codex"
+      }
+    },
+    {
+      "name": "computeSessionState codex ignores cc: busy over done",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "agent": "codex"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "busy",
+          "statusUpdatedAt": 1799999999000
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "done/cx",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "agent": "codex",
+            "at": 1799999970,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+            "dbg": "0.0.0-dev ev:done cls:done mk:0 dq:na(na) ttl:- by:wd"
+          }
+        },
+        "agent": "codex"
+      }
+    },
+    {
+      "name": "computeSessionState codex ignores cc: idle over working",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "agent": "codex"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "statusUpdatedAt": 1799999999000
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "working",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "work/cx",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "codex"
+      }
+    },
+    {
+      "name": "computeSessionState provisional ignores cc: busy over done",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "provisional": true
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "busy",
+          "statusUpdatedAt": 1799999999000
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "done",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "done",
+        "blob": {
+          "kind": "plain",
+          "value": {
+            "status": "done",
+            "title": "",
+            "machine": "mac-mini",
+            "label": "api-status",
+            "at": 1799999970,
+            "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+          }
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState provisional ignores cc: idle over working",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999970000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "provisional": true
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "cc": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "statusUpdatedAt": 1799999999000
+        },
+        "ccProcStartedAt": 1799996400000
+      },
+      "expected": {
+        "state": "working",
+        "terminal": false,
+        "ts": 1799999970000,
+        "why": "work",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState no suffix claude: end",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "end",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "agent": "claude"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "ended",
+        "terminal": true,
+        "ts": 1800000000000,
+        "why": "end",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState no suffix claude: reap",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "agent": "claude"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": false,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "ended",
+        "terminal": true,
+        "ts": 1800000000000,
+        "why": "reap",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState no suffix claude: hold",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "agent": "claude"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "hold": {
+          "blob": "sealed-decision-pending",
+          "at": 1799999994000,
+          "pid": 5555
+        },
+        "holdPidAlive": true
+      },
+      "expected": {
+        "state": "decisionPending",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "hold",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-decision-pending"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState no suffix claude: attn",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "agent": "claude"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "needsAttention",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "attn",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "claude"
+      }
+    },
+    {
+      "name": "computeSessionState no suffix codex: end",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "end",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "agent": "codex"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "ended",
+        "terminal": true,
+        "ts": 1800000000000,
+        "why": "end",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "codex"
+      }
+    },
+    {
+      "name": "computeSessionState no suffix codex: reap",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "agent": "codex"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": false,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "ended",
+        "terminal": true,
+        "ts": 1800000000000,
+        "why": "reap",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "codex"
+      }
+    },
+    {
+      "name": "computeSessionState no suffix codex: hold",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "agent": "codex"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000,
+        "hold": {
+          "blob": "sealed-decision-pending",
+          "at": 1799999994000,
+          "pid": 5555
+        },
+        "holdPidAlive": true
+      },
+      "expected": {
+        "state": "decisionPending",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "hold",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-decision-pending"
+        },
+        "agent": "codex"
+      }
+    },
+    {
+      "name": "computeSessionState no suffix codex: attn",
+      "input": {
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "agent": "codex"
+        },
+        "pairingId": "pairing-abc",
+        "pidAlive": true,
+        "now": 1800000000000
+      },
+      "expected": {
+        "state": "needsAttention",
+        "terminal": false,
+        "ts": 1800000000000,
+        "why": "attn",
+        "blob": {
+          "kind": "sealed",
+          "value": "sealed-blob"
+        },
+        "agent": "codex"
+      }
+    }
+  ]
+}

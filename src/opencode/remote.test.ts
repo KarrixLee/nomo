@@ -1,72 +1,86 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { receiptOf } from "../core/antigravity-inbox";
-import { ocMessageId, ocRemoteTick, OcRemoteDeps } from "./remote";
+import { describe, expect, test } from "bun:test";
+import type { BridgeEvent, TakeReply } from "./bridge";
+import { ocMessageId, ocRemoteEvent, type OcRemoteDeps } from "./remote";
 
-const S = "ses_remote000000000000000001";
-const NOW = 1_800_000_000_000;
-const dirs: string[] = [];
-afterEach(async () => { await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true }))); });
+const pending = (sessionId: string): BridgeEvent => ({ type: "pending", sessionId });
 
-async function setup(files: Record<string, string>, over: Partial<OcRemoteDeps> = {}) {
-  const dir = await mkdtemp(join(tmpdir(), "oc-remote-"));
-  dirs.push(dir);
-  for (const [name, content] of Object.entries(files)) await writeFile(join(dir, name), content);
-  const calls: string[] = [];
-  const deps: OcRemoteDeps = {
-    dir, owns: async (id) => id === S, now: () => NOW, trace: () => {},
-    published: (id) => calls.push(`published ${id}`),
-    prompt: async (i) => { calls.push(`prompt ${i.text} ${i.id}`); },
-    interrupt: async (i) => { calls.push(`interrupt ${i.sessionID}`); return { interrupted: true }; },
+/** Run one event through ocRemoteEvent with recording deps (the bridge's `take` answers `taken`);
+ *  resolves once its task finished. */
+async function handle(event: BridgeEvent, taken: TakeReply | null, over: Partial<OcRemoteDeps> = {}): Promise<{ consumed: boolean; log: string[] }> {
+  const log: string[] = [];
+  const tasks: Promise<void>[] = [];
+  const consumed = ocRemoteEvent(event, {
+    owns: (sid) => sid.startsWith("ses_mine"),
+    prompt: async (i) => { log.push(`prompt ${i.sessionID} ${i.text} ${i.delivery} ${i.id}`); },
+    interrupt: async (i) => { log.push(`interrupt ${i.sessionID}`); return { interrupted: true }; },
+    published: (sid) => log.push(`published ${sid}`),
+    bridge: {
+      take: async (sid) => { log.push(`take ${sid}`); return taken; },
+      receipt: async (sid, mid, state) => { log.push(`receipt ${sid} ${mid} ${state}`); return true; },
+      trace: (e) => log.push(`trace ${JSON.stringify(e)}`),
+    },
     ...over,
-  };
-  await ocRemoteTick(deps);
-  return { dir, calls };
+  }, (task) => { tasks.push(task()); });
+  await Promise.all(tasks);
+  return { consumed, log };
 }
-const inbox = (mid: string, text: string, ts = 1) => ({ [`${S}.${mid}.agy-inbox`]: JSON.stringify({ mid, text, ts }) });
+const reply = (mid: string, text = "hi"): TakeReply => ({ interrupt: false, replies: [{ mid, text }] });
 
-describe("ocRemoteTick", () => {
-  test("messages are delivered oldest first, receipted d, then the row is republished once", async () => {
-    const { dir, calls } = await setup({ ...inbox("bbbbbbbb", "second", 2), ...inbox("aaaaaaaa", "first", 1) });
-    expect(calls).toEqual([`prompt first ${ocMessageId("aaaaaaaa")}`, `prompt second ${ocMessageId("bbbbbbbb")}`, `published ${S}`]);
-    expect(await receiptOf(dir, S, "aaaaaaaa")).toBe("d");
-    expect((await readdir(dir)).filter((n) => n.endsWith(".agy-inbox"))).toEqual([]);
+describe("ocRemoteEvent", () => {
+  test("an owned pending session is taken, and a reply is prompted (steer, idempotent id), receipted d, traced, then the row is republished", async () => {
+    const { consumed, log } = await handle(pending("ses_mine"), reply("m1"));
+    expect(consumed).toBe(true);
+    expect(log).toEqual([
+      "take ses_mine",
+      `prompt ses_mine hi steer ${ocMessageId("m1")}`,
+      "receipt ses_mine m1 d",
+      'trace {"event":"reply","sessionId":"ses_mine","agent":"opencode","result":"delivered","mid":"m1"}',
+      "published ses_mine",
+    ]);
   });
 
-  test("no prompt on this OpenCode → refused (x), never left queued", async () => {
-    const { dir } = await setup(inbox("aaaaaaaa", "hi"), { prompt: undefined });
-    expect(await receiptOf(dir, S, "aaaaaaaa")).toBe("x");
+  test("no prompt on this OpenCode → refused (x), never left queued, still republished", async () => {
+    const { log } = await handle(pending("ses_mine"), reply("m1"), { prompt: undefined });
+    expect(log).toEqual(["take ses_mine", "receipt ses_mine m1 x", "published ses_mine"]);
   });
 
   test("a conflict on our own id means it was admitted already (d); any other failure is x", async () => {
-    const conflict = await setup(inbox("aaaaaaaa", "hi"), {
+    const conflict = await handle(pending("ses_mine"), reply("m1"), {
       prompt: async () => { throw Object.assign(new Error("dup"), { _tag: "Session.PromptConflictError" }); },
     });
-    expect(await receiptOf(conflict.dir, S, "aaaaaaaa")).toBe("d");
-    const broken = await setup(inbox("aaaaaaaa", "hi"), { prompt: async () => { throw new Error("NotFound"); } });
-    expect(await receiptOf(broken.dir, S, "aaaaaaaa")).toBe("x");
-  });
-
-  test("files of sessions we do not own (or not OpenCode's) are left alone", async () => {
-    const { dir, calls } = await setup({
-      "ses_other.aaaaaaaa.agy-inbox": JSON.stringify({ mid: "aaaaaaaa", text: "x", ts: 1 }),
-      "c0ffee00-0000.aaaaaaaa.agy-inbox": JSON.stringify({ mid: "aaaaaaaa", text: "x", ts: 1 }),
-      "ses_other.oc-interrupt": JSON.stringify({ at: NOW }),
+    expect(conflict.log).toContain("receipt ses_mine m1 d");
+    const failed = await handle(pending("ses_mine"), reply("m2"), {
+      prompt: async () => { throw new Error("boom"); },
     });
-    expect(calls).toEqual([]);
-    expect((await readdir(dir)).length).toBe(3);
+    expect(failed.log).toContain("receipt ses_mine m2 x");
+    expect(failed.log[1]).toContain('"result":"failed"');
   });
 
-  test("a fresh interrupt flag is consumed and interrupts; a stale or unreadable one is consumed and dropped", async () => {
-    const fresh = await setup({ [`${S}.oc-interrupt`]: JSON.stringify({ at: NOW - 5_000 }) });
-    expect(fresh.calls).toEqual([`interrupt ${S}`]);
-    expect(await readdir(fresh.dir)).toEqual([]);
-    const stale = await setup({ [`${S}.oc-interrupt`]: JSON.stringify({ at: NOW - 121_000 }) });
-    expect(stale.calls).toEqual([]);
-    expect(await readdir(stale.dir)).toEqual([]);
-    const junk = await setup({ [`${S}.oc-interrupt`]: "nope" });
-    expect(junk.calls).toEqual([]);
+  test("a session this instance does not own is left for another: never taken (not consumed, no effect)", async () => {
+    const { consumed, log } = await handle(pending("ses_far"), reply("m1"));
+    expect([consumed, log]).toEqual([false, []]);
+    expect((await handle({ type: "helper", ok: true }, null)).consumed).toBe(false);
+  });
+
+  test("a take that hands nothing over (no bridge, or nothing left) does nothing more", async () => {
+    expect((await handle(pending("ses_mine"), null)).log).toEqual(["take ses_mine"]);
+    expect((await handle(pending("ses_mine"), { interrupt: false, replies: [] })).log).toEqual(["take ses_mine"]);
+  });
+
+  test("an interrupt is acted on before the replies taken with it, and traces what it found", async () => {
+    const both = await handle(pending("ses_mine"), { interrupt: true, replies: [{ mid: "m1", text: "a" }, { mid: "m2", text: "b" }] });
+    expect(both.log.filter((l) => !l.startsWith("trace") && !l.startsWith("published"))).toEqual([
+      "take ses_mine", "interrupt ses_mine",
+      `prompt ses_mine a steer ${ocMessageId("m1")}`, "receipt ses_mine m1 d",
+      `prompt ses_mine b steer ${ocMessageId("m2")}`, "receipt ses_mine m2 d",
+    ]);
+    const only = { interrupt: true, replies: [] };
+    expect((await handle(pending("ses_mine"), only)).log).toEqual([
+      "take ses_mine", "interrupt ses_mine", 'trace {"event":"oc-interrupt","sessionId":"ses_mine","result":"interrupted"}',
+    ]);
+    const idle = await handle(pending("ses_mine"), only, { interrupt: async () => ({ interrupted: false }) });
+    expect(idle.log).toEqual(["take ses_mine", 'trace {"event":"oc-interrupt","sessionId":"ses_mine","result":"not-running"}']);
+    const none = await handle(pending("ses_mine"), only, { interrupt: undefined });
+    expect(none.log).toEqual(["take ses_mine", 'trace {"event":"oc-interrupt","sessionId":"ses_mine","result":"unsupported"}']);
   });
 });

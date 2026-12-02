@@ -1,0 +1,694 @@
+{
+  "family": "ledger-activity-state",
+  "source": "src/core/activity.ts (addEvent, freeze, parseState, serializeState, parseClaudeLine)",
+  "note": "Steps: event = addEvent(ev); claudeLine = addEvent(parseClaudeLine(line)) (null result = unparsed); reload = parseState(serializeState(state)); freeze = freeze(state, now). expected.state is serializeState's JSON. Zone Asia/Tokyo throughout; parseState rows give the process zone as currentZone.",
+  "rows": [
+    {
+      "name": "addEvent claude repeated id keeps the largest output across reload and re-read",
+      "input": {
+        "tz": "Asia/Tokyo",
+        "steps": [
+          {
+            "op": "claudeLine",
+            "line": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-03T01:00:00Z\",\"sessionId\":\"s1\",\"requestId\":\"r1\",\"userType\":\"external\",\"message\":{\"id\":\"m1\",\"model\":\"claude-x\",\"usage\":{\"input_tokens\":1,\"output_tokens\":5,\"cache_creation_input_tokens\":2,\"cache_read_input_tokens\":3}}}"
+          },
+          {
+            "op": "claudeLine",
+            "line": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-03T01:00:00Z\",\"sessionId\":\"s1\",\"requestId\":\"r1\",\"userType\":\"external\",\"message\":{\"id\":\"m1\",\"model\":\"claude-x\",\"usage\":{\"input_tokens\":1,\"output_tokens\":5,\"cache_creation_input_tokens\":2,\"cache_read_input_tokens\":3}}}"
+          },
+          {
+            "op": "reload"
+          },
+          {
+            "op": "claudeLine",
+            "line": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-03T01:00:00Z\",\"sessionId\":\"s1\",\"requestId\":\"r1\",\"userType\":\"external\",\"message\":{\"id\":\"m1\",\"model\":\"claude-x\",\"usage\":{\"input_tokens\":1,\"output_tokens\":364,\"cache_creation_input_tokens\":2,\"cache_read_input_tokens\":3}}}"
+          },
+          {
+            "op": "claudeLine",
+            "line": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-03T01:00:00Z\",\"sessionId\":\"s1\",\"requestId\":\"r1\",\"userType\":\"external\",\"message\":{\"id\":\"m1\",\"model\":\"claude-x\",\"usage\":{\"input_tokens\":1,\"output_tokens\":5,\"cache_creation_input_tokens\":2,\"cache_read_input_tokens\":3}}}"
+          },
+          {
+            "op": "claudeLine",
+            "line": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-03T01:00:00Z\",\"sessionId\":\"s1\",\"requestId\":\"r1\",\"userType\":\"external\",\"message\":{\"id\":\"m1\",\"model\":\"claude-x\",\"usage\":{\"input_tokens\":1,\"output_tokens\":364,\"cache_creation_input_tokens\":2,\"cache_read_input_tokens\":3}}}"
+          },
+          {
+            "op": "claudeLine",
+            "line": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-03T01:00:00Z\",\"sessionId\":\"s1\",\"requestId\":\"r1\",\"userType\":\"external\",\"message\":{\"id\":\"m1\",\"model\":\"claude-x\",\"usage\":{\"input_tokens\":1,\"output_tokens\":300,\"cache_creation_input_tokens\":2,\"cache_read_input_tokens\":3}}}"
+          }
+        ]
+      },
+      "expected": {
+        "results": [
+          true,
+          false,
+          true,
+          false,
+          false,
+          false
+        ],
+        "state": {
+          "v": 1,
+          "lastUpload": 0,
+          "lastHash": "",
+          "lastPairing": "",
+          "lastVersion": "",
+          "tz": "Asia/Tokyo",
+          "days": [
+            {
+              "d": "2026-11-03",
+              "a": "claude",
+              "s": 1,
+              "t": 0,
+              "b": "AAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+              "u": {
+                "claude-x": {
+                  "i": 1,
+                  "o": 364,
+                  "cw": 2,
+                  "cr": 3
+                }
+              },
+              "k": [
+                "TD2ldyMVqEiQ"
+              ],
+              "ss": [
+                "ZA2H50Hmqkxm"
+              ],
+              "ko": {
+                "TD2ldyMVqEiQ": [
+                  364,
+                  0
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "addEvent claude reasoning growth is added across reload, a re-read adds nothing",
+      "input": {
+        "tz": "Asia/Tokyo",
+        "steps": [
+          {
+            "op": "claudeLine",
+            "line": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-03T01:00:00Z\",\"sessionId\":\"s1\",\"requestId\":\"r1\",\"userType\":\"external\",\"message\":{\"id\":\"m1\",\"model\":\"claude-x\",\"usage\":{\"input_tokens\":1,\"output_tokens\":10,\"cache_creation_input_tokens\":2,\"cache_read_input_tokens\":3,\"output_tokens_details\":{\"thinking_tokens\":0}}}}"
+          },
+          {
+            "op": "claudeLine",
+            "line": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-03T01:00:00Z\",\"sessionId\":\"s1\",\"requestId\":\"r1\",\"userType\":\"external\",\"message\":{\"id\":\"m1\",\"model\":\"claude-x\",\"usage\":{\"input_tokens\":1,\"output_tokens\":500,\"cache_creation_input_tokens\":2,\"cache_read_input_tokens\":3,\"output_tokens_details\":{\"thinking_tokens\":300}}}}"
+          },
+          {
+            "op": "reload"
+          },
+          {
+            "op": "claudeLine",
+            "line": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-03T01:00:00Z\",\"sessionId\":\"s1\",\"requestId\":\"r1\",\"userType\":\"external\",\"message\":{\"id\":\"m1\",\"model\":\"claude-x\",\"usage\":{\"input_tokens\":1,\"output_tokens\":900,\"cache_creation_input_tokens\":2,\"cache_read_input_tokens\":3,\"output_tokens_details\":{\"thinking_tokens\":600}}}}"
+          },
+          {
+            "op": "claudeLine",
+            "line": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-03T01:00:00Z\",\"sessionId\":\"s1\",\"requestId\":\"r1\",\"userType\":\"external\",\"message\":{\"id\":\"m1\",\"model\":\"claude-x\",\"usage\":{\"input_tokens\":1,\"output_tokens\":10,\"cache_creation_input_tokens\":2,\"cache_read_input_tokens\":3,\"output_tokens_details\":{\"thinking_tokens\":0}}}}"
+          },
+          {
+            "op": "claudeLine",
+            "line": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-03T01:00:00Z\",\"sessionId\":\"s1\",\"requestId\":\"r1\",\"userType\":\"external\",\"message\":{\"id\":\"m1\",\"model\":\"claude-x\",\"usage\":{\"input_tokens\":1,\"output_tokens\":500,\"cache_creation_input_tokens\":2,\"cache_read_input_tokens\":3,\"output_tokens_details\":{\"thinking_tokens\":300}}}}"
+          },
+          {
+            "op": "claudeLine",
+            "line": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-03T01:00:00Z\",\"sessionId\":\"s1\",\"requestId\":\"r1\",\"userType\":\"external\",\"message\":{\"id\":\"m1\",\"model\":\"claude-x\",\"usage\":{\"input_tokens\":1,\"output_tokens\":900,\"cache_creation_input_tokens\":2,\"cache_read_input_tokens\":3,\"output_tokens_details\":{\"thinking_tokens\":600}}}}"
+          }
+        ]
+      },
+      "expected": {
+        "results": [
+          true,
+          true,
+          true,
+          false,
+          false,
+          false
+        ],
+        "state": {
+          "v": 1,
+          "lastUpload": 0,
+          "lastHash": "",
+          "lastPairing": "",
+          "lastVersion": "",
+          "tz": "Asia/Tokyo",
+          "days": [
+            {
+              "d": "2026-11-03",
+              "a": "claude",
+              "s": 1,
+              "t": 0,
+              "b": "AAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+              "u": {
+                "claude-x": {
+                  "i": 1,
+                  "o": 300,
+                  "cw": 2,
+                  "cr": 3,
+                  "r": 600
+                }
+              },
+              "k": [
+                "TD2ldyMVqEiQ"
+              ],
+              "ss": [
+                "ZA2H50Hmqkxm"
+              ],
+              "ko": {
+                "TD2ldyMVqEiQ": [
+                  300,
+                  600
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "addEvent claude message across local midnight counts on the day first seen (earlier line first)",
+      "input": {
+        "tz": "Asia/Tokyo",
+        "steps": [
+          {
+            "op": "claudeLine",
+            "line": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-02T14:59:50Z\",\"sessionId\":\"s1\",\"requestId\":\"r1\",\"userType\":\"external\",\"message\":{\"id\":\"m1\",\"model\":\"claude-x\",\"usage\":{\"input_tokens\":1,\"output_tokens\":5,\"cache_creation_input_tokens\":2,\"cache_read_input_tokens\":3}}}"
+          },
+          {
+            "op": "claudeLine",
+            "line": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-02T15:00:10Z\",\"sessionId\":\"s1\",\"requestId\":\"r1\",\"userType\":\"external\",\"message\":{\"id\":\"m1\",\"model\":\"claude-x\",\"usage\":{\"input_tokens\":1,\"output_tokens\":364,\"cache_creation_input_tokens\":2,\"cache_read_input_tokens\":3}}}"
+          }
+        ]
+      },
+      "expected": {
+        "results": [
+          true,
+          true
+        ],
+        "state": {
+          "v": 1,
+          "lastUpload": 0,
+          "lastHash": "",
+          "lastPairing": "",
+          "lastVersion": "",
+          "tz": "Asia/Tokyo",
+          "days": [
+            {
+              "d": "2026-11-02",
+              "a": "claude",
+              "s": 1,
+              "t": 0,
+              "b": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB",
+              "u": {
+                "claude-x": {
+                  "i": 1,
+                  "o": 364,
+                  "cw": 2,
+                  "cr": 3
+                }
+              },
+              "k": [
+                "TD2ldyMVqEiQ"
+              ],
+              "ss": [
+                "ZA2H50Hmqkxm"
+              ],
+              "ko": {
+                "TD2ldyMVqEiQ": [
+                  364,
+                  0
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "addEvent claude message across local midnight counts on the day first seen (later line first)",
+      "input": {
+        "tz": "Asia/Tokyo",
+        "steps": [
+          {
+            "op": "claudeLine",
+            "line": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-02T15:00:10Z\",\"sessionId\":\"s1\",\"requestId\":\"r2\",\"userType\":\"external\",\"message\":{\"id\":\"m2\",\"model\":\"claude-x\",\"usage\":{\"input_tokens\":1,\"output_tokens\":364,\"cache_creation_input_tokens\":2,\"cache_read_input_tokens\":3}}}"
+          },
+          {
+            "op": "claudeLine",
+            "line": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-02T14:59:50Z\",\"sessionId\":\"s1\",\"requestId\":\"r2\",\"userType\":\"external\",\"message\":{\"id\":\"m2\",\"model\":\"claude-x\",\"usage\":{\"input_tokens\":1,\"output_tokens\":5,\"cache_creation_input_tokens\":2,\"cache_read_input_tokens\":3}}}"
+          }
+        ]
+      },
+      "expected": {
+        "results": [
+          true,
+          false
+        ],
+        "state": {
+          "v": 1,
+          "lastUpload": 0,
+          "lastHash": "",
+          "lastPairing": "",
+          "lastVersion": "",
+          "tz": "Asia/Tokyo",
+          "days": [
+            {
+              "d": "2026-11-03",
+              "a": "claude",
+              "s": 1,
+              "t": 0,
+              "b": "gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+              "u": {
+                "claude-x": {
+                  "i": 1,
+                  "o": 364,
+                  "cw": 2,
+                  "cr": 3
+                }
+              },
+              "k": [
+                "5tOfFgS0WstJ"
+              ],
+              "ss": [
+                "ZA2H50Hmqkxm"
+              ],
+              "ko": {
+                "5tOfFgS0WstJ": [
+                  364,
+                  0
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "addEvent claude id with no ko entry (2.3.6) takes later output growth",
+      "input": {
+        "tz": "Asia/Tokyo",
+        "state": "{\"v\":1,\"lastUpload\":0,\"lastHash\":\"\",\"lastPairing\":\"\",\"lastVersion\":\"\",\"tz\":\"Asia/Tokyo\",\"days\":[{\"d\":\"2026-11-03\",\"a\":\"claude\",\"s\":1,\"t\":0,\"b\":\"AAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"u\":{\"claude-x\":{\"i\":1,\"o\":5,\"cw\":2,\"cr\":3}},\"k\":[\"TD2ldyMVqEiQ\"],\"ss\":[\"ZA2H50Hmqkxm\"]}]}",
+        "steps": [
+          {
+            "op": "claudeLine",
+            "line": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-03T01:00:00Z\",\"sessionId\":\"s1\",\"requestId\":\"r1\",\"userType\":\"external\",\"message\":{\"id\":\"m1\",\"model\":\"claude-x\",\"usage\":{\"input_tokens\":1,\"output_tokens\":5,\"cache_creation_input_tokens\":2,\"cache_read_input_tokens\":3}}}"
+          },
+          {
+            "op": "claudeLine",
+            "line": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-03T01:00:00Z\",\"sessionId\":\"s1\",\"requestId\":\"r1\",\"userType\":\"external\",\"message\":{\"id\":\"m1\",\"model\":\"claude-x\",\"usage\":{\"input_tokens\":1,\"output_tokens\":364,\"cache_creation_input_tokens\":2,\"cache_read_input_tokens\":3}}}"
+          }
+        ]
+      },
+      "expected": {
+        "results": [
+          false,
+          true
+        ],
+        "state": {
+          "v": 1,
+          "lastUpload": 0,
+          "lastHash": "",
+          "lastPairing": "",
+          "lastVersion": "",
+          "tz": "Asia/Tokyo",
+          "days": [
+            {
+              "d": "2026-11-03",
+              "a": "claude",
+              "s": 1,
+              "t": 0,
+              "b": "AAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+              "u": {
+                "claude-x": {
+                  "i": 1,
+                  "o": 364,
+                  "cw": 2,
+                  "cr": 3
+                }
+              },
+              "k": [
+                "TD2ldyMVqEiQ"
+              ],
+              "ss": [
+                "ZA2H50Hmqkxm"
+              ],
+              "ko": {
+                "TD2ldyMVqEiQ": [
+                  364,
+                  0
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "addEvent codex repeated id is a plain duplicate",
+      "input": {
+        "tz": "Asia/Tokyo",
+        "steps": [
+          {
+            "op": "event",
+            "event": {
+              "ts": 1793667600000,
+              "agent": "codex",
+              "sessionId": "s",
+              "kind": "assistant",
+              "id": "cx:u:a:1",
+              "tokens": {
+                "i": 1,
+                "o": 5,
+                "cw": 0,
+                "cr": 0
+              }
+            }
+          },
+          {
+            "op": "event",
+            "event": {
+              "ts": 1793667600000,
+              "agent": "codex",
+              "sessionId": "s",
+              "kind": "assistant",
+              "id": "cx:u:a:1",
+              "tokens": {
+                "i": 1,
+                "o": 50,
+                "cw": 0,
+                "cr": 0
+              }
+            }
+          }
+        ]
+      },
+      "expected": {
+        "results": [
+          true,
+          false
+        ],
+        "state": {
+          "v": 1,
+          "lastUpload": 0,
+          "lastHash": "",
+          "lastPairing": "",
+          "lastVersion": "",
+          "tz": "Asia/Tokyo",
+          "days": [
+            {
+              "d": "2026-11-03",
+              "a": "codex",
+              "s": 1,
+              "t": 0,
+              "b": "AAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+              "u": {
+                "unknown": {
+                  "i": 1,
+                  "o": 5,
+                  "cw": 0,
+                  "cr": 0
+                }
+              },
+              "k": [
+                "mhbLT8dx+p6+"
+              ],
+              "ss": [
+                "oPFJCiDQIRyZ"
+              ],
+              "ko": {}
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "addEvent slot bits OR within a day and after reload",
+      "input": {
+        "tz": "Asia/Tokyo",
+        "steps": [
+          {
+            "op": "event",
+            "event": {
+              "ts": 1793631600000,
+              "agent": "claude",
+              "sessionId": "s",
+              "kind": "turn",
+              "id": "a"
+            }
+          },
+          {
+            "op": "event",
+            "event": {
+              "ts": 1793632020000,
+              "agent": "claude",
+              "sessionId": "s",
+              "kind": "turn",
+              "id": "b"
+            }
+          },
+          {
+            "op": "event",
+            "event": {
+              "ts": 1793717940000,
+              "agent": "claude",
+              "sessionId": "s",
+              "kind": "turn",
+              "id": "c"
+            }
+          },
+          {
+            "op": "reload"
+          },
+          {
+            "op": "event",
+            "event": {
+              "ts": 1793632320000,
+              "agent": "claude",
+              "sessionId": "s",
+              "kind": "turn",
+              "id": "d"
+            }
+          }
+        ]
+      },
+      "expected": {
+        "results": [
+          true,
+          true,
+          true,
+          true
+        ],
+        "state": {
+          "v": 1,
+          "lastUpload": 0,
+          "lastHash": "",
+          "lastPairing": "",
+          "lastVersion": "",
+          "tz": "Asia/Tokyo",
+          "days": [
+            {
+              "d": "2026-11-03",
+              "a": "claude",
+              "s": 1,
+              "t": 4,
+              "b": "4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB",
+              "u": {},
+              "k": [
+                "hvfkN/qlp/zh",
+                "6dcfXufJLW3J",
+                "hKUWhBuneltG",
+                "PDY4Ns9OFmZm"
+              ],
+              "ss": [
+                "oPFJCiDQIRyZ"
+              ],
+              "ko": {}
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "addEvent a frozen day row accepts nothing, old rows are pruned",
+      "input": {
+        "tz": "Asia/Tokyo",
+        "steps": [
+          {
+            "op": "event",
+            "event": {
+              "ts": 1789430400000,
+              "agent": "claude",
+              "sessionId": "s",
+              "kind": "turn",
+              "id": "a"
+            }
+          },
+          {
+            "op": "freeze",
+            "now": 1793750400000
+          },
+          {
+            "op": "event",
+            "event": {
+              "ts": 1789430400000,
+              "agent": "claude",
+              "sessionId": "s",
+              "kind": "turn",
+              "id": "b"
+            }
+          },
+          {
+            "op": "freeze",
+            "now": 1828310400000
+          }
+        ]
+      },
+      "expected": {
+        "results": [
+          true,
+          false
+        ],
+        "state": {
+          "v": 1,
+          "lastUpload": 0,
+          "lastHash": "",
+          "lastPairing": "",
+          "lastVersion": "",
+          "tz": "Asia/Tokyo",
+          "days": []
+        }
+      }
+    },
+    {
+      "name": "addEvent finite ts past Date's range is refused",
+      "input": {
+        "tz": "Asia/Tokyo",
+        "steps": [
+          {
+            "op": "event",
+            "event": {
+              "ts": 100000000000000000000,
+              "agent": "claude",
+              "sessionId": "s",
+              "kind": "turn",
+              "id": "x"
+            }
+          }
+        ]
+      },
+      "expected": {
+        "results": [
+          false
+        ],
+        "state": {
+          "v": 1,
+          "lastUpload": 0,
+          "lastHash": "",
+          "lastPairing": "",
+          "lastVersion": "",
+          "tz": "Asia/Tokyo",
+          "days": []
+        }
+      }
+    },
+    {
+      "name": "parseState unknown tz is ignored, the current zone kept",
+      "input": {
+        "currentZone": "Europe/Paris",
+        "text": "{\"v\":1,\"lastUpload\":0,\"lastHash\":\"\",\"lastPairing\":\"\",\"lastVersion\":\"\",\"tz\":\"Mars/Olympus\",\"days\":[{\"d\":\"2026-11-03\",\"a\":\"claude\",\"s\":1,\"t\":1,\"b\":\"AAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"u\":{},\"k\":[\"hvfkN/qlp/zh\"],\"ss\":[\"oPFJCiDQIRyZ\"],\"ko\":{}}]}"
+      },
+      "expected": {
+        "v": 1,
+        "lastUpload": 0,
+        "lastHash": "",
+        "lastPairing": "",
+        "lastVersion": "",
+        "tz": "Europe/Paris",
+        "days": [
+          {
+            "d": "2026-11-03",
+            "a": "claude",
+            "s": 1,
+            "t": 1,
+            "b": "AAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "u": {},
+            "k": [
+              "hvfkN/qlp/zh"
+            ],
+            "ss": [
+              "oPFJCiDQIRyZ"
+            ],
+            "ko": {}
+          }
+        ]
+      }
+    },
+    {
+      "name": "parseState missing tz adopts the current zone, rows kept",
+      "input": {
+        "currentZone": "Europe/Paris",
+        "text": "{\"v\":1,\"lastUpload\":0,\"lastHash\":\"\",\"lastPairing\":\"\",\"lastVersion\":\"\",\"days\":[{\"d\":\"2026-11-03\",\"a\":\"claude\",\"s\":1,\"t\":1,\"b\":\"AAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"u\":{},\"k\":[\"hvfkN/qlp/zh\"],\"ss\":[\"oPFJCiDQIRyZ\"],\"ko\":{}}]}"
+      },
+      "expected": {
+        "v": 1,
+        "lastUpload": 0,
+        "lastHash": "",
+        "lastPairing": "",
+        "lastVersion": "",
+        "tz": "Europe/Paris",
+        "days": [
+          {
+            "d": "2026-11-03",
+            "a": "claude",
+            "s": 1,
+            "t": 1,
+            "b": "AAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "u": {},
+            "k": [
+              "hvfkN/qlp/zh"
+            ],
+            "ss": [
+              "oPFJCiDQIRyZ"
+            ],
+            "ko": {}
+          }
+        ]
+      }
+    },
+    {
+      "name": "parseState valid foreign tz is kept",
+      "input": {
+        "currentZone": "Asia/Tokyo",
+        "text": "{\"v\":1,\"lastUpload\":0,\"lastHash\":\"\",\"lastPairing\":\"\",\"lastVersion\":\"\",\"tz\":\"America/New_York\",\"days\":[{\"d\":\"2026-11-03\",\"a\":\"claude\",\"s\":1,\"t\":1,\"b\":\"AAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"u\":{},\"k\":[\"hvfkN/qlp/zh\"],\"ss\":[\"oPFJCiDQIRyZ\"],\"ko\":{}}]}"
+      },
+      "expected": {
+        "v": 1,
+        "lastUpload": 0,
+        "lastHash": "",
+        "lastPairing": "",
+        "lastVersion": "",
+        "tz": "America/New_York",
+        "days": [
+          {
+            "d": "2026-11-03",
+            "a": "claude",
+            "s": 1,
+            "t": 1,
+            "b": "AAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "u": {},
+            "k": [
+              "hvfkN/qlp/zh"
+            ],
+            "ss": [
+              "oPFJCiDQIRyZ"
+            ],
+            "ko": {}
+          }
+        ]
+      }
+    }
+  ]
+}

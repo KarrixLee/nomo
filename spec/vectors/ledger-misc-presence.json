@@ -1,0 +1,273 @@
+{
+  "family": "ledger-misc-presence",
+  "source": "src/core/presence.ts (presenceVersion)",
+  "note": "PRESENCE_EVERY_MS = 60000 (generation refuses a scaled clock). A record with no agent is claude. null expected = undefined (no version to report).",
+  "rows": [
+    {
+      "name": "presenceVersion/minute 0 → claude, its highest",
+      "input": {
+        "records": [
+          {
+            "pid": 1,
+            "machine": "m",
+            "label": "l",
+            "ts": 1,
+            "agent": "opencode",
+            "pluginVersion": "2.5.3"
+          },
+          {
+            "pid": 1,
+            "machine": "m",
+            "label": "l",
+            "ts": 1,
+            "pluginVersion": "2.5.1"
+          },
+          {
+            "pid": 1,
+            "machine": "m",
+            "label": "l",
+            "ts": 1,
+            "pluginVersion": "2.5.0"
+          },
+          {
+            "pid": 1,
+            "machine": "m",
+            "label": "l",
+            "ts": 1,
+            "agent": "codex"
+          }
+        ],
+        "now": 0
+      },
+      "expected": {
+        "agent": "claude",
+        "pluginVersion": "2.5.1"
+      }
+    },
+    {
+      "name": "presenceVersion/minute 1 → opencode",
+      "input": {
+        "records": [
+          {
+            "pid": 1,
+            "machine": "m",
+            "label": "l",
+            "ts": 1,
+            "agent": "opencode",
+            "pluginVersion": "2.5.3"
+          },
+          {
+            "pid": 1,
+            "machine": "m",
+            "label": "l",
+            "ts": 1,
+            "pluginVersion": "2.5.1"
+          },
+          {
+            "pid": 1,
+            "machine": "m",
+            "label": "l",
+            "ts": 1,
+            "pluginVersion": "2.5.0"
+          },
+          {
+            "pid": 1,
+            "machine": "m",
+            "label": "l",
+            "ts": 1,
+            "agent": "codex"
+          }
+        ],
+        "now": 60000
+      },
+      "expected": {
+        "agent": "opencode",
+        "pluginVersion": "2.5.3"
+      }
+    },
+    {
+      "name": "presenceVersion/minute 2 → claude again",
+      "input": {
+        "records": [
+          {
+            "pid": 1,
+            "machine": "m",
+            "label": "l",
+            "ts": 1,
+            "agent": "opencode",
+            "pluginVersion": "2.5.3"
+          },
+          {
+            "pid": 1,
+            "machine": "m",
+            "label": "l",
+            "ts": 1,
+            "pluginVersion": "2.5.1"
+          },
+          {
+            "pid": 1,
+            "machine": "m",
+            "label": "l",
+            "ts": 1,
+            "pluginVersion": "2.5.0"
+          },
+          {
+            "pid": 1,
+            "machine": "m",
+            "label": "l",
+            "ts": 1,
+            "agent": "codex"
+          }
+        ],
+        "now": 120000
+      },
+      "expected": {
+        "agent": "claude",
+        "pluginVersion": "2.5.1"
+      }
+    },
+    {
+      "name": "presenceVersion/late in minute 1 → still opencode",
+      "input": {
+        "records": [
+          {
+            "pid": 1,
+            "machine": "m",
+            "label": "l",
+            "ts": 1,
+            "agent": "opencode",
+            "pluginVersion": "2.5.3"
+          },
+          {
+            "pid": 1,
+            "machine": "m",
+            "label": "l",
+            "ts": 1,
+            "pluginVersion": "2.5.1"
+          },
+          {
+            "pid": 1,
+            "machine": "m",
+            "label": "l",
+            "ts": 1,
+            "pluginVersion": "2.5.0"
+          },
+          {
+            "pid": 1,
+            "machine": "m",
+            "label": "l",
+            "ts": 1,
+            "agent": "codex"
+          }
+        ],
+        "now": 119999
+      },
+      "expected": {
+        "agent": "opencode",
+        "pluginVersion": "2.5.3"
+      }
+    },
+    {
+      "name": "presenceVersion/no record names a version → none",
+      "input": {
+        "records": [
+          {
+            "pid": 1,
+            "machine": "m",
+            "label": "l",
+            "ts": 1,
+            "agent": "codex"
+          }
+        ],
+        "now": 0
+      },
+      "expected": null
+    },
+    {
+      "name": "presenceVersion/empty version string ignored → none",
+      "input": {
+        "records": [
+          {
+            "pid": 1,
+            "machine": "m",
+            "label": "l",
+            "ts": 1,
+            "agent": "codex",
+            "pluginVersion": ""
+          }
+        ],
+        "now": 0
+      },
+      "expected": null
+    },
+    {
+      "name": "presenceVersion/no records → none",
+      "input": {
+        "records": [],
+        "now": 0
+      },
+      "expected": null
+    },
+    {
+      "name": "presenceVersion/numeric outranking, not string order (2.5.10 > 2.5.9)",
+      "input": {
+        "records": [
+          {
+            "pid": 1,
+            "machine": "m",
+            "label": "l",
+            "ts": 1,
+            "pluginVersion": "2.5.9"
+          },
+          {
+            "pid": 1,
+            "machine": "m",
+            "label": "l",
+            "ts": 1,
+            "pluginVersion": "2.5.10"
+          }
+        ],
+        "now": 0
+      },
+      "expected": {
+        "agent": "claude",
+        "pluginVersion": "2.5.10"
+      }
+    },
+    {
+      "name": "presenceVersion/three agents rotate (minute 5 → index 2)",
+      "input": {
+        "records": [
+          {
+            "pid": 1,
+            "machine": "m",
+            "label": "l",
+            "ts": 1,
+            "agent": "cursor",
+            "pluginVersion": "2.5.4"
+          },
+          {
+            "pid": 1,
+            "machine": "m",
+            "label": "l",
+            "ts": 1,
+            "agent": "devin",
+            "pluginVersion": "2.5.4"
+          },
+          {
+            "pid": 1,
+            "machine": "m",
+            "label": "l",
+            "ts": 1,
+            "pluginVersion": "2.5.3"
+          }
+        ],
+        "now": 300000
+      },
+      "expected": {
+        "agent": "devin",
+        "pluginVersion": "2.5.4"
+      }
+    }
+  ]
+}

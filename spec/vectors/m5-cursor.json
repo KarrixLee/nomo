@@ -1,0 +1,1327 @@
+{
+  "family": "m5-cursor",
+  "source": "src/core/cursor.ts cursorEventKind, cursorSessionIds, cursorOwnerPid, planCursor; src/core/adapter.ts cursorHostInvocation, cursorModel",
+  "note": "kind host: env is the process env (absent key = unset). kind owner: resolve maps an absolute argv0 to its real path; chain is nearest-first, command null = unreadable. kind plan: record null = no row; now is epoch ms.",
+  "rows": [
+    {
+      "name": "kind each mapped name",
+      "input": {
+        "kind": "kind",
+        "input": {
+          "hook_event_name": "beforeSubmitPrompt"
+        }
+      },
+      "expected": "prompt"
+    },
+    {
+      "name": "kind camelCase name",
+      "input": {
+        "kind": "kind",
+        "input": {
+          "hookEventName": "afterShellExecution"
+        }
+      },
+      "expected": "tool"
+    },
+    {
+      "name": "kind snake wins over camel",
+      "input": {
+        "kind": "kind",
+        "input": {
+          "hook_event_name": "stop",
+          "hookEventName": "sessionEnd"
+        }
+      },
+      "expected": "stop"
+    },
+    {
+      "name": "kind empty snake falls to camel",
+      "input": {
+        "kind": "kind",
+        "input": {
+          "hook_event_name": "",
+          "hookEventName": "postToolUse"
+        }
+      },
+      "expected": "tool"
+    },
+    {
+      "name": "kind unknown name: no shape fallback",
+      "input": {
+        "kind": "kind",
+        "input": {
+          "hook_event_name": "preToolUse",
+          "prompt": "x"
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "kind shape prompt",
+      "input": {
+        "kind": "kind",
+        "input": {
+          "prompt": ""
+        }
+      },
+      "expected": "prompt"
+    },
+    {
+      "name": "kind shape reason",
+      "input": {
+        "kind": "kind",
+        "input": {
+          "reason": "x",
+          "tool_name": "t"
+        }
+      },
+      "expected": "end"
+    },
+    {
+      "name": "kind shape tool",
+      "input": {
+        "kind": "kind",
+        "input": {
+          "tool_name": "Shell",
+          "status": "x"
+        }
+      },
+      "expected": "tool"
+    },
+    {
+      "name": "kind shape status",
+      "input": {
+        "kind": "kind",
+        "input": {
+          "status": "completed"
+        }
+      },
+      "expected": "stop"
+    },
+    {
+      "name": "kind nothing",
+      "input": {
+        "kind": "kind",
+        "input": {
+          "foo": 1
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "kind non-string name",
+      "input": {
+        "kind": "kind",
+        "input": {
+          "hook_event_name": 7,
+          "prompt": "p"
+        }
+      },
+      "expected": "prompt"
+    },
+    {
+      "name": "kind sessionStart",
+      "input": {
+        "kind": "kind",
+        "input": {
+          "hook_event_name": "sessionStart"
+        }
+      },
+      "expected": "start"
+    },
+    {
+      "name": "kind afterAgentResponse",
+      "input": {
+        "kind": "kind",
+        "input": {
+          "hook_event_name": "afterAgentResponse"
+        }
+      },
+      "expected": "tool"
+    },
+    {
+      "name": "kind postToolUseFailure",
+      "input": {
+        "kind": "kind",
+        "input": {
+          "hook_event_name": "postToolUseFailure"
+        }
+      },
+      "expected": "tool"
+    },
+    {
+      "name": "kind afterMCPExecution",
+      "input": {
+        "kind": "kind",
+        "input": {
+          "hook_event_name": "afterMCPExecution"
+        }
+      },
+      "expected": "tool"
+    },
+    {
+      "name": "kind afterFileEdit",
+      "input": {
+        "kind": "kind",
+        "input": {
+          "hook_event_name": "afterFileEdit"
+        }
+      },
+      "expected": "tool"
+    },
+    {
+      "name": "kind afterAgentThought",
+      "input": {
+        "kind": "kind",
+        "input": {
+          "hook_event_name": "afterAgentThought"
+        }
+      },
+      "expected": "tool"
+    },
+    {
+      "name": "kind sessionEnd",
+      "input": {
+        "kind": "kind",
+        "input": {
+          "hook_event_name": "sessionEnd"
+        }
+      },
+      "expected": "end"
+    },
+    {
+      "name": "kind postToolUse",
+      "input": {
+        "kind": "kind",
+        "input": {
+          "hook_event_name": "postToolUse"
+        }
+      },
+      "expected": "tool"
+    },
+    {
+      "name": "kind toString is not an event",
+      "input": {
+        "kind": "kind",
+        "input": {
+          "hook_event_name": "toString"
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "ids conversation first",
+      "input": {
+        "kind": "ids",
+        "input": {
+          "session_id": "s1",
+          "conversation_id": "c1"
+        }
+      },
+      "expected": [
+        "c1",
+        "s1"
+      ]
+    },
+    {
+      "name": "ids all four, deduped",
+      "input": {
+        "kind": "ids",
+        "input": {
+          "conversationId": "c1",
+          "conversation_id": "c1",
+          "session_id": "s1",
+          "sessionId": "s2"
+        }
+      },
+      "expected": [
+        "c1",
+        "s1",
+        "s2"
+      ]
+    },
+    {
+      "name": "ids unsafe ids dropped",
+      "input": {
+        "kind": "ids",
+        "input": {
+          "conversation_id": "../x",
+          "session_id": ".hidden",
+          "sessionId": "a/b",
+          "conversationId": "ok.id-1_2"
+        }
+      },
+      "expected": [
+        "ok.id-1_2"
+      ]
+    },
+    {
+      "name": "ids too long",
+      "input": {
+        "kind": "ids",
+        "input": {
+          "conversation_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "session_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      },
+      "expected": [
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      ]
+    },
+    {
+      "name": "ids non-strings",
+      "input": {
+        "kind": "ids",
+        "input": {
+          "conversation_id": 5,
+          "session_id": null
+        }
+      },
+      "expected": []
+    },
+    {
+      "name": "ids leading dash and dot inside",
+      "input": {
+        "kind": "ids",
+        "input": {
+          "session_id": "-a.b"
+        }
+      },
+      "expected": [
+        "-a.b"
+      ]
+    },
+    {
+      "name": "ids unicode",
+      "input": {
+        "kind": "ids",
+        "input": {
+          "session_id": "café"
+        }
+      },
+      "expected": []
+    },
+    {
+      "name": "ids empty",
+      "input": {
+        "kind": "ids",
+        "input": {
+          "session_id": ""
+        }
+      },
+      "expected": []
+    },
+    {
+      "name": "host env empty counts",
+      "input": {
+        "kind": "host",
+        "input": {},
+        "env": {
+          "CURSOR_VERSION": ""
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "host key with null",
+      "input": {
+        "kind": "host",
+        "input": {
+          "cursor_version": null
+        },
+        "env": {}
+      },
+      "expected": true
+    },
+    {
+      "name": "host key with number",
+      "input": {
+        "kind": "host",
+        "input": {
+          "cursor_version": 7
+        },
+        "env": {}
+      },
+      "expected": true
+    },
+    {
+      "name": "host neither",
+      "input": {
+        "kind": "host",
+        "input": {
+          "cursorVersion": "1"
+        },
+        "env": {
+          "CURSOR_VERSIONX": "1"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "model model",
+      "input": {
+        "kind": "model",
+        "input": {
+          "model": " cursor-grok-4.6-high-fast ",
+          "model_id": "x"
+        }
+      },
+      "expected": "cursor-grok-4.6-high-fast"
+    },
+    {
+      "name": "model blank model falls to model_id",
+      "input": {
+        "kind": "model",
+        "input": {
+          "model": "   ",
+          "model_id": "m2"
+        }
+      },
+      "expected": "m2"
+    },
+    {
+      "name": "model capped at 80 units",
+      "input": {
+        "kind": "model",
+        "input": {
+          "model": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀"
+        }
+      },
+      "expected": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé🚀🚀🚀🚀🚀"
+    },
+    {
+      "name": "model none",
+      "input": {
+        "kind": "model",
+        "input": {
+          "model": 3
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "model nbsp trimmed",
+      "input": {
+        "kind": "model",
+        "input": {
+          "model": " m "
+        }
+      },
+      "expected": "m"
+    },
+    {
+      "name": "owner nearest cli",
+      "input": {
+        "kind": "owner",
+        "chain": [
+          {
+            "pid": 10,
+            "command": "/bin/zsh -c x"
+          },
+          {
+            "pid": 11,
+            "command": "/Users/me/.local/bin/cursor-agent --x"
+          },
+          {
+            "pid": 12,
+            "command": "cursor-agent"
+          }
+        ],
+        "resolve": {}
+      },
+      "expected": 11
+    },
+    {
+      "name": "owner bundled node layout",
+      "input": {
+        "kind": "owner",
+        "chain": [
+          {
+            "pid": 20,
+            "command": "/Users/me/.local/share/cursor-agent/versions/2025.1/node index.js"
+          }
+        ],
+        "resolve": {}
+      },
+      "expected": 20
+    },
+    {
+      "name": "owner bundled layout needs the binary last",
+      "input": {
+        "kind": "owner",
+        "chain": [
+          {
+            "pid": 21,
+            "command": "/x/cursor-agent/versions/1/sub/node"
+          }
+        ],
+        "resolve": {}
+      },
+      "expected": null
+    },
+    {
+      "name": "owner argument never counts",
+      "input": {
+        "kind": "owner",
+        "chain": [
+          {
+            "pid": 30,
+            "command": "tail -f /var/log/cursor-agent"
+          },
+          {
+            "pid": 31,
+            "command": "node /x/cursor-agent/versions/1/index.js"
+          }
+        ],
+        "resolve": {}
+      },
+      "expected": null
+    },
+    {
+      "name": "owner outermost app",
+      "input": {
+        "kind": "owner",
+        "chain": [
+          {
+            "pid": 40,
+            "command": "/Applications/Cursor.app/Contents/Frameworks/Cursor Helper (Plugin).app/Contents/MacOS/Cursor Helper (Plugin) --type=x"
+          },
+          {
+            "pid": 41,
+            "command": "/Applications/Cursor.app/Contents/MacOS/Cursor"
+          },
+          {
+            "pid": 42,
+            "command": "/Applications/Cursor.app/Contents/MacOS/Cursor --x"
+          }
+        ],
+        "resolve": {}
+      },
+      "expected": 42
+    },
+    {
+      "name": "owner app path with spaces",
+      "input": {
+        "kind": "owner",
+        "chain": [
+          {
+            "pid": 50,
+            "command": "/Users/John Doe/Applications/Cursor.app/Contents/MacOS/Cursor --no-sandbox"
+          }
+        ],
+        "resolve": {}
+      },
+      "expected": 50
+    },
+    {
+      "name": "owner vim of the app is not the app",
+      "input": {
+        "kind": "owner",
+        "chain": [
+          {
+            "pid": 51,
+            "command": "vim /Applications/Cursor.app/Contents/MacOS/Cursor"
+          }
+        ],
+        "resolve": {}
+      },
+      "expected": null
+    },
+    {
+      "name": "owner second absolute arg rejected",
+      "input": {
+        "kind": "owner",
+        "chain": [
+          {
+            "pid": 52,
+            "command": "/usr/bin/x /Applications/Cursor.app/Contents/MacOS/Cursor"
+          }
+        ],
+        "resolve": {}
+      },
+      "expected": null
+    },
+    {
+      "name": "owner linux basename",
+      "input": {
+        "kind": "owner",
+        "chain": [
+          {
+            "pid": 60,
+            "command": "/opt/cursor/cursor --x"
+          },
+          {
+            "pid": 61,
+            "command": "/opt/Cursor/Cursor"
+          }
+        ],
+        "resolve": {}
+      },
+      "expected": 61
+    },
+    {
+      "name": "owner cli inside the app",
+      "input": {
+        "kind": "owner",
+        "chain": [
+          {
+            "pid": 70,
+            "command": "cursor-agent"
+          },
+          {
+            "pid": 71,
+            "command": "/Applications/Cursor.app/Contents/MacOS/Cursor"
+          }
+        ],
+        "resolve": {}
+      },
+      "expected": 70
+    },
+    {
+      "name": "owner agent alias resolved",
+      "input": {
+        "kind": "owner",
+        "chain": [
+          {
+            "pid": 80,
+            "command": "/Users/me/.local/bin/agent chat"
+          }
+        ],
+        "resolve": {
+          "/Users/me/.local/bin/agent": "/Users/me/.local/share/cursor-agent/versions/1/cursor-agent"
+        }
+      },
+      "expected": 80
+    },
+    {
+      "name": "owner agent alias unresolved",
+      "input": {
+        "kind": "owner",
+        "chain": [
+          {
+            "pid": 81,
+            "command": "/usr/local/bin/agent"
+          }
+        ],
+        "resolve": {
+          "/usr/local/bin/agent": "/opt/other/agent"
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "owner bare agent never resolved",
+      "input": {
+        "kind": "owner",
+        "chain": [
+          {
+            "pid": 82,
+            "command": "agent"
+          }
+        ],
+        "resolve": {
+          "agent": "/x/cursor-agent/agent"
+        }
+      },
+      "expected": 82
+    },
+    {
+      "name": "owner unreadable and none",
+      "input": {
+        "kind": "owner",
+        "chain": [
+          {
+            "pid": 90,
+            "command": null
+          },
+          {
+            "pid": 91,
+            "command": "/bin/bash"
+          }
+        ],
+        "resolve": {}
+      },
+      "expected": null
+    },
+    {
+      "name": "owner leading whitespace",
+      "input": {
+        "kind": "owner",
+        "chain": [
+          {
+            "pid": 92,
+            "command": "   cursor-agent  x"
+          }
+        ],
+        "resolve": {}
+      },
+      "expected": 92
+    },
+    {
+      "name": "owner app with trailing tab",
+      "input": {
+        "kind": "owner",
+        "chain": [
+          {
+            "pid": 93,
+            "command": "/Applications/Cursor.app/Contents/MacOS/Cursor\t-x"
+          }
+        ],
+        "resolve": {}
+      },
+      "expected": 93
+    },
+    {
+      "name": "owner Cursor without bundle suffix",
+      "input": {
+        "kind": "owner",
+        "chain": [
+          {
+            "pid": 94,
+            "command": "/Applications/Cursor.app/Contents/MacOS/CursorX"
+          }
+        ],
+        "resolve": {}
+      },
+      "expected": null
+    },
+    {
+      "name": "owner app under relative path",
+      "input": {
+        "kind": "owner",
+        "chain": [
+          {
+            "pid": 95,
+            "command": "Applications/Cursor.app/Contents/MacOS/Cursor"
+          }
+        ],
+        "resolve": {}
+      },
+      "expected": 95
+    },
+    {
+      "name": "plan prompt creates",
+      "input": {
+        "kind": "plan",
+        "event": "prompt",
+        "input": {
+          "generation_id": "g1"
+        },
+        "record": null,
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "start",
+        "prio": 0,
+        "status": "working",
+        "turnStartedAt": 1795960992,
+        "generation": "g1"
+      }
+    },
+    {
+      "name": "plan prompt creates, camel generation",
+      "input": {
+        "kind": "plan",
+        "event": "prompt",
+        "input": {
+          "generationId": "g2"
+        },
+        "record": null,
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "start",
+        "prio": 0,
+        "status": "working",
+        "turnStartedAt": 1795960992,
+        "generation": "g2"
+      }
+    },
+    {
+      "name": "plan tool without a row",
+      "input": {
+        "kind": "plan",
+        "event": "tool",
+        "input": {},
+        "record": null,
+        "now": 1795960992221
+      },
+      "expected": null
+    },
+    {
+      "name": "plan stop without a row",
+      "input": {
+        "kind": "plan",
+        "event": "stop",
+        "input": {},
+        "record": null,
+        "now": 1795960992221
+      },
+      "expected": null
+    },
+    {
+      "name": "plan prompt on a row",
+      "input": {
+        "kind": "plan",
+        "event": "prompt",
+        "input": {
+          "generation_id": "g9"
+        },
+        "record": {
+          "agent": "cursor",
+          "op": "update",
+          "lastEvent": "working",
+          "turnId": "g1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working",
+        "turnStartedAt": 1795960992,
+        "generation": "g9"
+      }
+    },
+    {
+      "name": "plan prompt without generation on a done row",
+      "input": {
+        "kind": "plan",
+        "event": "prompt",
+        "input": {},
+        "record": {
+          "agent": "cursor",
+          "op": "done",
+          "lastEvent": "working",
+          "turnId": "g1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221,
+          "stoppedGeneration": "g1"
+        },
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working",
+        "turnStartedAt": 1795960992
+      }
+    },
+    {
+      "name": "plan tool throttled",
+      "input": {
+        "kind": "plan",
+        "event": "tool",
+        "input": {
+          "generation_id": "g1"
+        },
+        "record": {
+          "agent": "cursor",
+          "op": "update",
+          "lastEvent": "working",
+          "turnId": "g1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960987221
+        },
+        "now": 1795960992221
+      },
+      "expected": null
+    },
+    {
+      "name": "plan tool keep-alive keeps the turn",
+      "input": {
+        "kind": "plan",
+        "event": "tool",
+        "input": {
+          "generation_id": "other"
+        },
+        "record": {
+          "agent": "cursor",
+          "op": "update",
+          "lastEvent": "working",
+          "turnId": "g1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working",
+        "turnStartedAt": 1795960000,
+        "generation": "g1"
+      }
+    },
+    {
+      "name": "plan tool on a stopped row",
+      "input": {
+        "kind": "plan",
+        "event": "tool",
+        "input": {
+          "generation_id": "g1"
+        },
+        "record": {
+          "agent": "cursor",
+          "op": "done",
+          "lastEvent": "working",
+          "turnId": "g1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221,
+          "stoppedGeneration": "g1"
+        },
+        "now": 1795960992221
+      },
+      "expected": null
+    },
+    {
+      "name": "plan tool on a stopped row with empty marker",
+      "input": {
+        "kind": "plan",
+        "event": "tool",
+        "input": {},
+        "record": {
+          "agent": "cursor",
+          "op": "update",
+          "lastEvent": "done",
+          "turnId": "g1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221,
+          "stoppedGeneration": ""
+        },
+        "now": 1795960992221
+      },
+      "expected": null
+    },
+    {
+      "name": "plan tool re-arms an idle-reaped row",
+      "input": {
+        "kind": "plan",
+        "event": "tool",
+        "input": {
+          "generation_id": "g1"
+        },
+        "record": {
+          "agent": "cursor",
+          "op": "done",
+          "lastEvent": "working",
+          "turnId": "g1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working",
+        "turnStartedAt": 1795960000,
+        "generation": "g1"
+      }
+    },
+    {
+      "name": "plan tool re-arm refused for a foreign generation",
+      "input": {
+        "kind": "plan",
+        "event": "tool",
+        "input": {
+          "generation_id": "g2"
+        },
+        "record": {
+          "agent": "cursor",
+          "op": "done",
+          "lastEvent": "working",
+          "turnId": "g1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": null
+    },
+    {
+      "name": "plan tool re-arm with no generation",
+      "input": {
+        "kind": "plan",
+        "event": "tool",
+        "input": {},
+        "record": {
+          "agent": "cursor",
+          "op": "update",
+          "lastEvent": "done",
+          "turnId": "g1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working",
+        "turnStartedAt": 1795960000,
+        "generation": "g1"
+      }
+    },
+    {
+      "name": "plan stop ends the turn",
+      "input": {
+        "kind": "plan",
+        "event": "stop",
+        "input": {
+          "generation_id": "g1"
+        },
+        "record": {
+          "agent": "cursor",
+          "op": "update",
+          "lastEvent": "working",
+          "turnId": "g1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done",
+        "turnStartedAt": 1795960000,
+        "generation": "g1",
+        "stoppedGeneration": "g1"
+      }
+    },
+    {
+      "name": "plan stop with no generation",
+      "input": {
+        "kind": "plan",
+        "event": "stop",
+        "input": {},
+        "record": {
+          "agent": "cursor",
+          "op": "update",
+          "lastEvent": "working",
+          "turnId": "g1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done",
+        "turnStartedAt": 1795960000,
+        "generation": "g1",
+        "stoppedGeneration": "g1"
+      }
+    },
+    {
+      "name": "plan stale stop ignored",
+      "input": {
+        "kind": "plan",
+        "event": "stop",
+        "input": {
+          "generation_id": "g0"
+        },
+        "record": {
+          "agent": "cursor",
+          "op": "update",
+          "lastEvent": "working",
+          "turnId": "g1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": null
+    },
+    {
+      "name": "plan stop on a row without turnId",
+      "input": {
+        "kind": "plan",
+        "event": "stop",
+        "input": {
+          "generation_id": "gx"
+        },
+        "record": {
+          "agent": "cursor",
+          "op": "update",
+          "lastEvent": "working",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done",
+        "turnStartedAt": 1795960000,
+        "stoppedGeneration": "gx"
+      }
+    },
+    {
+      "name": "plan second stop delivered",
+      "input": {
+        "kind": "plan",
+        "event": "stop",
+        "input": {
+          "generation_id": "g1"
+        },
+        "record": {
+          "agent": "cursor",
+          "op": "done",
+          "lastEvent": "working",
+          "turnId": "g1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221,
+          "stoppedGeneration": "g1"
+        },
+        "now": 1795960992221
+      },
+      "expected": null
+    },
+    {
+      "name": "plan second stop still pending",
+      "input": {
+        "kind": "plan",
+        "event": "stop",
+        "input": {
+          "generation_id": "g1"
+        },
+        "record": {
+          "agent": "cursor",
+          "op": "done",
+          "lastEvent": "working",
+          "turnId": "g1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221,
+          "stoppedGeneration": "g1",
+          "donePending": true
+        },
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done",
+        "turnStartedAt": 1795960000,
+        "generation": "g1",
+        "stoppedGeneration": "g1"
+      }
+    },
+    {
+      "name": "plan stop on done without a stop seen",
+      "input": {
+        "kind": "plan",
+        "event": "stop",
+        "input": {},
+        "record": {
+          "agent": "cursor",
+          "op": "done",
+          "lastEvent": "working",
+          "turnId": "g1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done",
+        "turnStartedAt": 1795960000,
+        "generation": "g1",
+        "stoppedGeneration": "g1"
+      }
+    },
+    {
+      "name": "plan end",
+      "input": {
+        "kind": "plan",
+        "event": "end",
+        "input": {
+          "generation_id": "g1"
+        },
+        "record": {
+          "agent": "cursor",
+          "op": "update",
+          "lastEvent": "working",
+          "turnId": "g1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "end",
+        "prio": 0,
+        "status": "done",
+        "turnStartedAt": 1795960000,
+        "generation": "g1"
+      }
+    },
+    {
+      "name": "plan start does nothing",
+      "input": {
+        "kind": "plan",
+        "event": "start",
+        "input": {},
+        "record": {
+          "agent": "cursor",
+          "op": "update",
+          "lastEvent": "working",
+          "turnId": "g1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": null
+    },
+    {
+      "name": "plan non-finite cached turn",
+      "input": {
+        "kind": "plan",
+        "event": "tool",
+        "input": {},
+        "record": {
+          "agent": "cursor",
+          "op": "update",
+          "lastEvent": "working",
+          "turnId": "g1",
+          "turnStartedAt": "x",
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working",
+        "generation": "g1"
+      }
+    },
+    {
+      "name": "plan empty turnId is no turn",
+      "input": {
+        "kind": "plan",
+        "event": "stop",
+        "input": {
+          "generation_id": "g7"
+        },
+        "record": {
+          "agent": "cursor",
+          "op": "update",
+          "lastEvent": "working",
+          "turnId": "",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done",
+        "turnStartedAt": 1795960000,
+        "stoppedGeneration": "g7"
+      }
+    },
+    {
+      "name": "plan ts not a number never throttles",
+      "input": {
+        "kind": "plan",
+        "event": "tool",
+        "input": {},
+        "record": {
+          "agent": "cursor",
+          "op": "update",
+          "lastEvent": "working",
+          "turnId": "g1",
+          "turnStartedAt": 1795960000,
+          "ts": "1"
+        },
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working",
+        "turnStartedAt": 1795960000,
+        "generation": "g1"
+      }
+    },
+    {
+      "name": "plan empty generation is none",
+      "input": {
+        "kind": "plan",
+        "event": "stop",
+        "input": {
+          "generation_id": ""
+        },
+        "record": {
+          "agent": "cursor",
+          "op": "update",
+          "lastEvent": "working",
+          "turnId": "g1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done",
+        "turnStartedAt": 1795960000,
+        "generation": "g1",
+        "stoppedGeneration": "g1"
+      }
+    },
+    {
+      "name": "plan throttle edge 15000",
+      "input": {
+        "kind": "plan",
+        "event": "tool",
+        "input": {},
+        "record": {
+          "agent": "cursor",
+          "op": "update",
+          "lastEvent": "working",
+          "turnId": "g1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960977221
+        },
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working",
+        "turnStartedAt": 1795960000,
+        "generation": "g1"
+      }
+    },
+    {
+      "name": "plan throttle edge 14999",
+      "input": {
+        "kind": "plan",
+        "event": "tool",
+        "input": {},
+        "record": {
+          "agent": "cursor",
+          "op": "update",
+          "lastEvent": "working",
+          "turnId": "g1",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960977222
+        },
+        "now": 1795960992221
+      },
+      "expected": null
+    }
+  ]
+}
