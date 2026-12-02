@@ -447,12 +447,22 @@ pub enum FileProblem {
 pub fn state_file_problem(path: &Path) -> Option<FileProblem> {
     use std::os::unix::fs::MetadataExt as _;
     let meta = fs::symlink_metadata(path).ok()?;
-    if meta.file_type().is_symlink() {
+    file_problem(
+        meta.file_type(),
+        meta.uid(),
+        rustix::process::geteuid().as_raw(),
+    )
+}
+
+/// [`state_file_problem`]'s verdict on what the lstat saw: a file of type `kind` owned by `owner`, read by `me`.
+/// Apart so a test can name root's file without a root-owned file to point at (none can be made without root).
+fn file_problem(kind: fs::FileType, owner: u32, me: u32) -> Option<FileProblem> {
+    if kind.is_symlink() {
         Some(FileProblem::Link)
-    } else if !meta.is_file() {
+    } else if !kind.is_file() {
         Some(FileProblem::NotRegular)
-    } else if meta.uid() != rustix::process::geteuid().as_raw() {
-        Some(if meta.uid() == 0 {
+    } else if owner != me {
+        Some(if owner == 0 {
             FileProblem::RootOwned
         } else {
             FileProblem::Owner
@@ -798,6 +808,7 @@ mod tests {
 
     #[test]
     fn state_file_problem_names_what_the_reads_refuse() -> io::Result<()> {
+        use std::os::unix::fs::MetadataExt as _;
         let dir = TestDir::new("fsx-fileproblem");
         let real = dir.path().join("real.json");
         fs::write(&real, b"{}")?;
@@ -811,11 +822,15 @@ mod tests {
             state_file_problem(dir.path()),
             Some(FileProblem::NotRegular)
         );
-        // Root's file (NOM-266: a leftover of a run under sudo) is told apart from another user's plant.
-        assert_eq!(
-            state_file_problem(Path::new("/etc/hosts")),
-            Some(FileProblem::RootOwned)
-        );
+        // Root's file (NOM-266: a leftover of a run under sudo) is told apart from another user's plant. No
+        // system file stands in for root's (on NixOS `/etc/hosts` is a link, NOM-282): the owner is named.
+        let meta = fs::symlink_metadata(&real)?;
+        let (kind, me) = (meta.file_type(), meta.uid());
+        assert_eq!(file_problem(kind, me, me), None);
+        assert_eq!(file_problem(kind, 0, me), Some(FileProblem::RootOwned));
+        assert_eq!(file_problem(kind, me + 1, me), Some(FileProblem::Owner));
+        let link_kind = fs::symlink_metadata(&link)?.file_type();
+        assert_eq!(file_problem(link_kind, 0, me), Some(FileProblem::Link));
         Ok(())
     }
 
