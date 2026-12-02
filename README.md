@@ -459,8 +459,9 @@ real installs never set it, and anything that can set your agent's environment c
 - **Phone approvals are opt-in and off by default.** `bunx nomo-ai --cursor --approvals on` (it runs
   `cursor-install.mjs --approvals on` in `~/.nomo`) adds one more entry, `cursor-approve` on
   `beforeShellExecution` (timeout 86400 s, `failClosed: true`); `bunx nomo-ai --cursor --approvals off`
-  removes only that entry, and a plain re-install keeps whichever you chose (the installer asks once on
-  first install, in a terminal; Enter keeps it off). With it on, each shell
+  removes only that entry (where Nomo is not set up yet, either one is a full install), and a plain
+  re-install keeps whichever you chose (the installer asks once on first install, in a terminal; Enter
+  keeps it off). With it on, each shell
   command's text goes sealed to the phone. It prints only one of three answers: `{"permission":"deny"}`
   with a message, for a Deny sealed by your paired phone for that exact request; `{"permission":"allow"}`
   for such an Allow; and `{"permission":"ask"}` (Cursor's own prompt) on **every** other path: unpaired,

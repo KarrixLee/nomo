@@ -206,6 +206,8 @@ spec("BS-NEW-2897", "--approvals on appends one failClosed entry beside foreign 
   // A user's copy (a key we never write) is theirs: never removed, never counted as ours.
   const theirs = { ...ours, command: line(moved, "cursor-approve"), matcher: "git" };
   sb.write("~/.cursor/hooks.json", `${JSON.stringify({ version: 1, hooks: { beforeShellExecution: [theirs] } })}\n`);
+  expect((await install(sb, moved)).exitCode).toBe(0); // wired, so `off` below is the hooks-only edit
+  expect(hooksJson(sb).hooks.beforeShellExecution).toEqual([theirs]);
   expect((await install(sb, moved, ["--approvals", "off"])).stdout.split("\n")[0]).toBe("cursor-install: approvals -> off (already off)");
   expect(hooksJson(sb).hooks.beforeShellExecution).toEqual([theirs]);
 
@@ -338,19 +340,24 @@ const RUN_EVERYTHING = "Phone approvals are on. They need Cursor's Run Everythin
 const firstInstall = (sb: Sandbox, guard: Record<string, unknown>) =>
   sb.write("~/.cursor/hooks.json", `${JSON.stringify({ version: 1, hooks: { beforeShellExecution: [guard] } }, null, 2)}\n`);
 
-spec("BS-NEW-2903", "nomo-ai --cursor on a terminal, first Cursor install: the question comes once, after the wiring and before What's left; Enter (or anything but y/yes) keeps approvals off and says how to turn them on later", INSTALLER, async (sb) => {
+/** The Cursor leg's own output, which must appear once: the installer runs cursor-install.mjs once. */
+const WIRED = "cursor-install: hooks    -> ";
+const count = (s: string, part: string) => s.split(part).length - 1;
+
+spec("BS-NEW-2903", "nomo-ai --cursor on a terminal, first Cursor install: the question comes once, right before the Cursor leg; Enter (or anything but y/yes) keeps approvals off, says how to turn them on later, and the leg runs once without the switch", INSTALLER, async (sb) => {
   const { cli, guard } = nomoAiCursor(sb);
   const r = await cli.pty(["--cursor", "--no-global"], [[TURN_ON, "\r"]]);
   const out = plain(r.out);
   expect(r.exitCode).toBe(0);
-  expect(out).toContain(QUESTION);
-  expect(out.split(QUESTION).length).toBe(2); // once
-  expect(out.indexOf("cursor-install: then run /nomo-status")).toBeLessThan(out.indexOf(QUESTION));
-  expect(out.indexOf(QUESTION)).toBeLessThan(out.indexOf("What's left:"));
-  expect(out).toContain(`${LATER}\n`);
-  expect(out).not.toContain("cursor-install.mjs --approvals on");
+  expect(count(out, QUESTION)).toBe(1);
+  expect(out).toContain(`${LATER}\n\nCursor\n`); // the answer, then the Cursor leg
+  expect(count(out, WIRED)).toBe(1);
+  expect(out.indexOf(QUESTION)).toBeLessThan(out.indexOf(WIRED));
+  expect(out).toContain(`$ ${realpathSync(NODE)} ${sb.home}/.nomo/plugin/scripts/cursor-install.mjs\n`);
+  expect(out).not.toContain("cursor-install.mjs --approvals");
   expect(out).not.toContain(RUN_EVERYTHING);
   expect(hooksJson(sb).hooks.beforeShellExecution).toEqual([guard]);
+  expect(JSON.stringify(hooksJson(sb).hooks.sessionStart)).toContain("cursor-status");
 
   firstInstall(sb, guard);
   const no = plain((await cli.pty(["--cursor", "--no-global"], [[TURN_ON, "sure\r"]])).out);
@@ -358,14 +365,16 @@ spec("BS-NEW-2903", "nomo-ai --cursor on a terminal, first Cursor install: the q
   expect(hooksJson(sb).hooks.beforeShellExecution).toEqual([guard]);
 });
 
-spec("BS-NEW-2904", "y on a first Cursor install (picked in the menu, or named with --cursor) is --approvals on: the leg runs it, the entry is written, What's left names Run Everything", INSTALLER, async (sb) => {
+spec("BS-NEW-2904", "y on a first Cursor install (picked in the menu, or named with --cursor) is --approvals on: asked before the leg, which runs once with the switch; the entry is written, What's left names Run Everything", INSTALLER, async (sb) => {
   const { cli, guard, ours } = nomoAiCursor(sb);
   const leg = `$ ${realpathSync(NODE)} ${sb.home}/.nomo/plugin/scripts/cursor-install.mjs --approvals on\n`;
   // The all-agents menu: Cursor is the one detected agent, Enter installs it.
   const menu = await cli.pty(["--no-global"], [["space tick/untick", "\r"], [TURN_ON, "y\r"]]);
   const out = plain(menu.out);
   expect(menu.exitCode).toBe(0);
-  expect(out).toContain(QUESTION);
+  expect(count(out, QUESTION)).toBe(1);
+  expect(out).toContain(`${QUESTION}y\n\nCursor\n`); // the answer, then the Cursor leg
+  expect(count(out, WIRED)).toBe(1);
   expect(out).toContain(leg);
   expect(out).toContain("cursor-install: approvals -> on: each shell command waits for Allow or Deny on your phone.");
   expect(out.split("What's left:\n")[1]).toContain(RUN_EVERYTHING);
@@ -373,9 +382,9 @@ spec("BS-NEW-2904", "y on a first Cursor install (picked in the menu, or named w
   expect(hooksJson(sb).hooks.beforeShellExecution).toEqual([guard, ours]);
 
   firstInstall(sb, guard);
-  const named = await cli.pty(["--cursor", "--no-global"], [[TURN_ON, "YES\r"]]);
-  expect(named.exitCode).toBe(0);
-  expect(plain(named.out)).toContain(leg);
+  const named = plain((await cli.pty(["--cursor", "--no-global"], [[TURN_ON, "YES\r"]])).out);
+  expect(named).toContain(leg);
+  expect(count(named, WIRED)).toBe(1);
   expect(hooksJson(sb).hooks.beforeShellExecution).toEqual([guard, ours]);
 });
 
@@ -395,12 +404,15 @@ spec("BS-NEW-2905", "a re-run on a terminal (Nomo already in hooks.json) never a
   expect(hooksJson(sb).hooks.beforeShellExecution).toEqual([guard, ours]);
 });
 
-spec("BS-NEW-2906", "a first Cursor install never asks without a terminal, under -y or CI, or with --approvals on|off given", INSTALLER, async (sb) => {
+spec("BS-NEW-2906", "a first Cursor install never asks without a terminal, under -y or CI, or with --approvals on|off given; each one wires Cursor fully (off included)", INSTALLER, async (sb) => {
   const { cli, guard, ours } = nomoAiCursor(sb);
   const quiet = async (what: string, r: Promise<{ exitCode: number; out: string }>, want: Record<string, unknown>[]) => {
     const { exitCode, out } = await r;
-    expect([what, exitCode, plain(out).includes(TURN_ON), plain(out).includes("What's left:")]).toEqual([what, 0, false, true]);
+    expect([what, exitCode, plain(out).includes(TURN_ON), plain(out).includes("What's left:"), count(plain(out), WIRED)]).toEqual([what, 0, false, true, 1]);
     expect([what, hooksJson(sb).hooks.beforeShellExecution]).toEqual([what, want]);
+    expect([what, JSON.stringify(hooksJson(sb).hooks.sessionStart)]).toEqual([what, expect.stringContaining("cursor-status")]);
+    expect([what, existsSync(sb.path("~/.cursor/skills/nomo-pair/SKILL.md"))]).toEqual([what, true]);
+    rmSync(sb.path("~/.cursor/skills"), { recursive: true });
     firstInstall(sb, guard);
   };
   const piped = cli.run(["--cursor", "--no-global"]).then((x) => ({ exitCode: x.exitCode, out: x.stdout }));
@@ -409,4 +421,27 @@ spec("BS-NEW-2906", "a first Cursor install never asks without a terminal, under
   await quiet("CI=true on a terminal", cli.pty(["--cursor", "--no-global"], [], { env: { CI: "true" }, waitS: 8 }), [guard]);
   await quiet("--approvals on", cli.pty(["--cursor", "--approvals", "on", "--no-global"], [], { waitS: 8 }), [guard, ours]);
   await quiet("--approvals off", cli.pty(["--cursor", "--approvals", "off", "--no-global"], [], { waitS: 8 }), [guard]);
+});
+
+spec("BS-NEW-2907", "cursor-install.mjs --approvals off|on on a Cursor without Nomo is a full install (eight events, skills) with approvals off|on; a wired Cursor's off stays the hooks-only edit", S0, async (sb) => {
+  const root = installerRoot(sb);
+  mkdirSync(sb.path("~/.cursor"));
+  const guard = { command: "./guard.sh", matcher: "rm" };
+  const ours = { command: line(root, "cursor-approve"), timeout: 86400, failClosed: true };
+  const statusEvents = ["sessionStart", "beforeSubmitPrompt", "postToolUse", "postToolUseFailure", "afterShellExecution", "afterFileEdit", "stop", "sessionEnd"];
+  for (const [v, want] of [["off", [guard]], ["on", [guard, ours]]] as const) {
+    firstInstall(sb, guard);
+    rmSync(sb.path("~/.cursor/skills"), { recursive: true, force: true });
+    const r = await install(sb, root, ["--approvals", v]);
+    expect([v, r.exitCode, r.stderr]).toEqual([v, 0, ""]);
+    expect([v, r.stdout.split("\n")[0]]).toEqual([v, `cursor-install: hooks    -> ${sb.path("~/.cursor")}/hooks.json`]);
+    const doc = hooksJson(sb);
+    expect([v, statusEvents.filter((e) => doc.hooks[e]?.some((x) => x.command === line(root, "cursor-status")))]).toEqual([v, statusEvents]);
+    expect([v, doc.hooks.beforeShellExecution]).toEqual([v, want]);
+    expect([v, existsSync(sb.path("~/.cursor/skills/nomo-pair/SKILL.md"))]).toEqual([v, true]);
+  }
+  // Wired now (approvals on): off is the hooks-only edit again.
+  const off = await install(sb, root, ["--approvals", "off"]);
+  expect(off.stdout.split("\n")[0]).toBe(`cursor-install: approvals -> off (removed from ${sb.path("~/.cursor")}/hooks.json)`);
+  expect(hooksJson(sb).hooks.beforeShellExecution).toEqual([guard]);
 });

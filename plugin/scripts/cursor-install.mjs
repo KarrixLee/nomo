@@ -6,6 +6,7 @@
 //   node plugin/scripts/cursor-install.mjs --force       also overwrite a same-named skill we did not write
 //   node plugin/scripts/cursor-install.mjs --approvals on    install, plus phone approvals for shell commands
 //   node plugin/scripts/cursor-install.mjs --approvals off   remove only the phone-approvals entry
+//                                                            (not wired yet: install, approvals off)
 //
 // PHONE APPROVALS (NOM-289, opt-in, OFF by default). `--approvals on` appends ONE `beforeShellExecution`
 // entry running `cursor-approve` (timeout 86400 s, `failClosed: true`): each shell command waits for the
@@ -134,11 +135,23 @@ for (let i = 0; i < args.length; i++) {
   } else if (a !== "--uninstall" && a !== "--force") fail(`unknown argument: ${a}`);
 }
 if (UNINSTALL && APPROVALS !== undefined) fail("--approvals cannot be combined with --uninstall");
-/** `--approvals off` edits hooks.json only: no preflight, no skills. */
-const APPROVALS_OFF_ONLY = APPROVALS === "off";
 
 const CURSOR_DIR = process.env.CURSOR_CONFIG_DIR || join(homedir(), ".cursor");
 const HOOKS = join(CURSOR_DIR, "hooks.json");
+
+/** Is Nomo already wired into hooks.json (a status entry of ours, any checkout)? A file that cannot be read
+ *  or parsed counts as no: the full install then refuses it with the reason. */
+function wired() {
+  try {
+    const doc = JSON.parse(readFileSync(HOOKS, "utf8"));
+    return Object.entries(doc?.hooks ?? {}).some(([event, entries]) => Array.isArray(entries) && entries.some((e) => isOurs(event, e)));
+  } catch {
+    return false;
+  }
+}
+/** `--approvals off` on a wired Cursor edits hooks.json only: no preflight, no skills. On a Cursor without
+ *  Nomo it means "Cursor support, no phone approvals": a normal install with approvals off. */
+const APPROVALS_OFF_ONLY = APPROVALS === "off" && wired();
 
 if (!UNINSTALL && !APPROVALS_OFF_ONLY) {
   // ROOT is written inside single quotes in the hook command and inside DOUBLE quotes in every skill
