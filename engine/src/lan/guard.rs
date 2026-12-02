@@ -11,6 +11,8 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use tokio::task::AbortHandle;
+
 use crate::lan::wire::{LanOp, freshness};
 
 // ── who may connect ─────────────────────────────────────────────────────────────────────────────────
@@ -111,71 +113,115 @@ impl Limits {
     };
 }
 
-/// Open-connection counts. Owned by the accept loop; a connection's [`Slot`] gives its place back when the
-/// connection task ends (however it ends: done, reset, or aborted at teardown).
+/// The open connections, oldest first. Owned by the accept loop; a connection's [`Slot`] gives its place
+/// back when the connection task ends (however it ends: done, reset, evicted, or aborted at teardown).
+///
+/// A FULL BUDGET EVICTS BEFORE IT REFUSES (NOM-264). The caps alone let a stranger keep the phone out: one
+/// device with 8 addresses holds all 64 network places (8 each), and any local process all 64 loopback
+/// ones, by reconnecting as the 5 s header timeout closes each idle connection. So a newcomer to a full
+/// budget takes the place of the OLDEST connection there that has never carried an authenticated request
+/// (one whose seal opened, was fresh and not a replay). The phone's long-polls and a hold's `answer-poll`
+/// authenticate on their first request and are never evicted; a stranger, who cannot authenticate, can
+/// only push out other unauthenticated connections. Over the per-address cap a connection is still
+/// refused, never evicting.
+/// ponytail: a flood that opens a whole budget of new connections inside the few milliseconds between the
+/// phone's connect and its first request opening can still evict that one fresh connection (the phone's
+/// next request reconnects, and the relay leg never stops); reserving places for an address that recently
+/// authenticated would close it.
 #[derive(Debug)]
 pub struct Admission {
     limits: Limits,
-    loopback: usize,
-    network: usize,
-    per_peer: HashMap<IpAddr, usize>,
+    /// At most `limits.loopback + limits.network` entries, in admission order. Linear scans over that.
+    open: Vec<Open>,
+    next_id: u64,
+}
+
+/// One open connection.
+#[derive(Debug)]
+struct Open {
+    id: u64,
+    ip: IpAddr,
+    class: PeerClass,
+    authenticated: bool,
+    /// Its connection task, once spawned: what an eviction aborts. A connection without one is never evicted.
+    task: Option<AbortHandle>,
 }
 
 /// The accept loop's admission table, shared with each connection's [`Slot`]. Contended by nothing: the
-/// helper runtime is one thread and the lock is held for a counter update, never across an `.await`; it is
+/// helper runtime is one thread and the lock is held for a table update, never across an `.await`; it is
 /// a `Mutex` only because connection tasks are spawned (`Send`).
 pub type SharedAdmission = Arc<Mutex<Admission>>;
+
+/// Why a connection was not admitted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// Its address holds `per_peer` connections already.
+    PerPeer,
+    /// Its class's budget is full of authenticated connections.
+    Full,
+}
 
 impl Admission {
     pub fn new(limits: Limits) -> Self {
         Admission {
             limits,
-            loopback: 0,
-            network: 0,
-            per_peer: HashMap::new(),
+            open: Vec::new(),
+            next_id: 0,
         }
     }
 
-    /// Take a place for `ip`, or `false` when its budget is full (the connection is dropped unread).
-    fn admit(&mut self, ip: IpAddr, class: PeerClass) -> bool {
-        match class {
-            PeerClass::Loopback => {
-                if self.loopback >= self.limits.loopback {
-                    return false;
-                }
-                self.loopback += 1;
-            }
-            PeerClass::Network => {
-                let mine = self.per_peer.get(&ip).copied().unwrap_or(0);
-                if self.network >= self.limits.network || mine >= self.limits.per_peer {
-                    return false;
-                }
-                self.network += 1;
-                self.per_peer.insert(ip, mine + 1);
-            }
+    /// Take a place for `ip`: its id, and the task of the connection it evicted to make room (the caller
+    /// aborts it), or why not (the connection is dropped unread).
+    fn admit(
+        &mut self,
+        ip: IpAddr,
+        class: PeerClass,
+    ) -> Result<(u64, Option<AbortHandle>), Refusal> {
+        if class == PeerClass::Network
+            && self.count(|o| o.class == class && o.ip == ip) >= self.limits.per_peer
+        {
+            return Err(Refusal::PerPeer);
         }
-        true
+        let budget = match class {
+            PeerClass::Loopback => self.limits.loopback,
+            PeerClass::Network => self.limits.network,
+        };
+        let mut evicted = None;
+        if self.count(|o| o.class == class) >= budget {
+            let oldest = self
+                .open
+                .iter()
+                .position(|o| o.class == class && !o.authenticated && o.task.is_some())
+                .ok_or(Refusal::Full)?;
+            evicted = self.open.remove(oldest).task;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.open.push(Open {
+            id,
+            ip,
+            class,
+            authenticated: false,
+            task: None,
+        });
+        Ok((id, evicted))
     }
 
-    fn release(&mut self, ip: IpAddr, class: PeerClass) {
-        match class {
-            PeerClass::Loopback => self.loopback = self.loopback.saturating_sub(1),
-            PeerClass::Network => {
-                self.network = self.network.saturating_sub(1);
-                // The map holds only peers with an open connection, so it is bounded by `limits.network`.
-                if let Some(n) = self.per_peer.get_mut(&ip) {
-                    *n -= 1;
-                    if *n == 0 {
-                        self.per_peer.remove(&ip);
-                    }
-                }
-            }
-        }
+    fn count(&self, matches: impl Fn(&Open) -> bool) -> usize {
+        self.open.iter().filter(|o| matches(o)).count()
+    }
+
+    fn entry(&mut self, id: u64) -> Option<&mut Open> {
+        self.open.iter_mut().find(|o| o.id == id)
+    }
+
+    fn release(&mut self, id: u64) {
+        self.open.retain(|o| o.id != id);
     }
 
     /// Open connections, loopback plus network (tests and diagnostics).
     pub fn open(&self) -> usize {
-        self.loopback + self.network
+        self.open.len()
     }
 }
 
@@ -183,31 +229,55 @@ impl Admission {
 #[derive(Debug)]
 pub struct Slot {
     admission: SharedAdmission,
-    ip: IpAddr,
-    class: PeerClass,
+    id: u64,
 }
 
 impl Slot {
-    /// A place for `ip` in `admission`, or `None` when its budget is full.
-    pub fn take(admission: &SharedAdmission, ip: IpAddr, class: PeerClass) -> Option<Slot> {
-        let admitted = admission
+    /// A place for `ip` in `admission` and the task it evicted (abort it), or why there is none.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal`] when the address or the class is full.
+    pub fn take(
+        admission: &SharedAdmission,
+        ip: IpAddr,
+        class: PeerClass,
+    ) -> Result<(Slot, Option<AbortHandle>), Refusal> {
+        let (id, evicted) = admission
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .admit(ip, class);
-        admitted.then(|| Slot {
+            .admit(ip, class)?;
+        let slot = Slot {
             admission: Arc::clone(admission),
-            ip,
-            class,
-        })
+            id,
+        };
+        Ok((slot, evicted))
+    }
+
+    /// The task serving this connection, so an eviction can end it.
+    pub fn serve_with(&self, task: AbortHandle) {
+        if let Some(open) = self.lock().entry(self.id) {
+            open.task = Some(task);
+        }
+    }
+
+    /// The connection carried an authenticated request: never evicted from here on.
+    pub fn authenticated(&self) {
+        if let Some(open) = self.lock().entry(self.id) {
+            open.authenticated = true;
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Admission> {
+        self.admission
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        self.admission
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .release(self.ip, self.class);
+        self.lock().release(self.id);
     }
 }
 
@@ -524,47 +594,152 @@ mod tests {
         assert!(attached_subnets().contains(&lo), "{:?}", attached_subnets());
     }
 
+    /// A connection task to admit, evict and count: a task that never ends on its own.
+    fn task(rt: &tokio::runtime::Runtime) -> AbortHandle {
+        rt.spawn(std::future::pending::<()>()).abort_handle()
+    }
+
+    fn shared(limits: Limits) -> SharedAdmission {
+        Arc::new(Mutex::new(Admission::new(limits)))
+    }
+
+    /// Take a place for `ip` and give it a running task, as the accept loop does.
+    fn connect(
+        table: &SharedAdmission,
+        rt: &tokio::runtime::Runtime,
+        ip: IpAddr,
+        class: PeerClass,
+    ) -> Result<(Slot, Option<AbortHandle>), Refusal> {
+        let (slot, evicted) = Slot::take(table, ip, class)?;
+        slot.serve_with(task(rt));
+        Ok((slot, evicted))
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+    }
+
     #[test]
     fn admission_caps_per_class_and_peer_and_gives_places_back() {
-        let shared: SharedAdmission = Arc::new(Mutex::new(Admission::new(Limits {
+        let rt = runtime();
+        let table = shared(Limits {
             loopback: 2,
             network: 3,
             per_peer: 2,
-        })));
+        });
         let (a, b, c, lo) = (
             v4("192.168.1.2"),
             v4("192.168.1.3"),
             v4("192.168.1.4"),
             v4("127.0.0.1"),
         );
-        let a1 = Slot::take(&shared, a, PeerClass::Network).unwrap();
-        let a2 = Slot::take(&shared, a, PeerClass::Network).unwrap();
-        assert!(
-            Slot::take(&shared, a, PeerClass::Network).is_none(),
-            "per-peer cap"
+        let take = |ip, class| {
+            let (slot, evicted) = connect(&table, &rt, ip, class).unwrap();
+            assert!(evicted.is_none());
+            slot.authenticated(); // authenticated places are never evicted: the caps alone decide
+            slot
+        };
+        let a1 = take(a, PeerClass::Network);
+        let a2 = take(a, PeerClass::Network);
+        assert_eq!(
+            Slot::take(&table, a, PeerClass::Network).err(),
+            Some(Refusal::PerPeer)
         );
-        let b1 = Slot::take(&shared, b, PeerClass::Network).unwrap();
-        assert!(
-            Slot::take(&shared, c, PeerClass::Network).is_none(),
-            "network cap"
+        let b1 = take(b, PeerClass::Network);
+        assert_eq!(
+            Slot::take(&table, c, PeerClass::Network).err(),
+            Some(Refusal::Full)
         );
         // The network budget being full never touches the loopback one, and the reverse.
-        let l1 = Slot::take(&shared, lo, PeerClass::Loopback).unwrap();
-        let l2 = Slot::take(&shared, lo, PeerClass::Loopback).unwrap();
-        assert!(
-            Slot::take(&shared, lo, PeerClass::Loopback).is_none(),
-            "loopback cap"
+        let l1 = take(lo, PeerClass::Loopback);
+        let l2 = take(lo, PeerClass::Loopback);
+        assert_eq!(
+            Slot::take(&table, lo, PeerClass::Loopback).err(),
+            Some(Refusal::Full)
         );
-        assert_eq!(shared.lock().unwrap().open(), 5);
+        assert_eq!(table.lock().unwrap().open(), 5);
         drop(a1);
-        let c1 = Slot::take(&shared, c, PeerClass::Network).unwrap();
+        let c1 = take(c, PeerClass::Network);
         drop((a2, b1, c1, l1, l2));
-        let table = shared.lock().unwrap();
-        assert_eq!(table.open(), 0);
+        let t = table.lock().unwrap();
+        assert_eq!(t.open(), 0);
+        assert!(t.open.is_empty(), "no entry outlives its connection");
+    }
+
+    /// NOM-264: one device with 8 addresses (8 connections each, under the per-address cap) fills the
+    /// whole network budget with idle connections that never authenticate; the phone still gets in.
+    #[test]
+    fn eight_addresses_cannot_hold_every_network_place() {
+        let rt = runtime();
+        let table = shared(Limits::PRODUCTION);
+        let mut flood = Vec::new();
+        for host in 0..8 {
+            for _ in 0..8 {
+                let ip = v4(&format!("192.168.1.{}", 100 + host));
+                flood.push(connect(&table, &rt, ip, PeerClass::Network).unwrap());
+            }
+        }
+        let phone = v4("192.168.1.20");
+        let (slot, evicted) =
+            connect(&table, &rt, phone, PeerClass::Network).expect("the phone is let in");
+        assert!(evicted.is_some(), "a stranger's connection gives way");
+        {
+            let t = table.lock().unwrap();
+            assert_eq!(t.open(), 64);
+            let oldest = flood[0].0.id;
+            assert!(!t.open.iter().any(|o| o.id == oldest), "the oldest one");
+        }
+        // The phone authenticates; the flood keeps reconnecting and only ever pushes out its own.
+        slot.authenticated();
+        for round in 0..200 {
+            let ip = v4(&format!("192.168.1.{}", 100 + round % 8));
+            match connect(&table, &rt, ip, PeerClass::Network) {
+                Ok((again, gone)) => {
+                    assert!(gone.is_some(), "every place is taken: someone gives way");
+                    flood.push((again, gone));
+                }
+                Err(refused) => assert_eq!(refused, Refusal::PerPeer),
+            }
+        }
+        let t = table.lock().unwrap();
+        assert_eq!(t.open(), 64);
         assert!(
-            table.per_peer.is_empty(),
-            "no entry outlives its last connection"
+            t.open.iter().any(|o| o.ip == phone),
+            "the phone's connection stays"
         );
+    }
+
+    /// The same on loopback, where every local process shares one address and one budget: a hold's
+    /// `answer-poll` connection gets in past 64 idle ones, and once authenticated it stays.
+    #[test]
+    fn idle_loopback_connections_give_way_to_a_hold() {
+        let rt = runtime();
+        let table = shared(Limits::PRODUCTION);
+        let lo = v4("127.0.0.1");
+        let idle: Vec<_> = (0..64)
+            .map(|_| connect(&table, &rt, lo, PeerClass::Loopback).unwrap())
+            .collect();
+        let (hold, evicted) = connect(&table, &rt, lo, PeerClass::Loopback).unwrap();
+        assert!(evicted.is_some());
+        hold.authenticated();
+        // A budget full of authenticated holds refuses a newcomer rather than evict one.
+        let holds: Vec<_> = (0..63)
+            .map(|_| {
+                let (s, _) = connect(&table, &rt, lo, PeerClass::Loopback).unwrap();
+                s.authenticated();
+                s
+            })
+            .collect();
+        assert_eq!(
+            Slot::take(&table, lo, PeerClass::Loopback).err(),
+            Some(Refusal::Full)
+        );
+        drop((idle, holds));
+        let t = table.lock().unwrap();
+        assert_eq!(t.open(), 1);
+        assert!(t.open.iter().all(|o| o.authenticated));
     }
 
     #[test]

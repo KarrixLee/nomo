@@ -23,8 +23,10 @@ serde = { version = "1", default-features = false, features = ["std", "derive"] 
 # so an object read from a session record keeps its keys in place exactly like `JSON.parse` does.
 # `raw_value`: hook stdin's open sub-objects (`tool_input`) are kept as borrowed text until a reader
 # needs them, instead of being parsed into a tree on every hook. `float_roundtrip`: floats parse correctly
-# rounded, as `JSON.parse` does (the default fast path can be one ulp off).
-serde_json = { version = "1", default-features = false, features = ["std", "preserve_order", "raw_value", "float_roundtrip"] }
+# rounded, as `JSON.parse` does (the default fast path can be one ulp off). `unbounded_depth`: lets
+# base/json.rs read documents nested past serde_json's 128 levels, up to its own stack-checked 512
+# (NOM-264); no new crate.
+serde_json = { version = "1", default-features = false, features = ["std", "preserve_order", "raw_value", "float_roundtrip", "unbounded_depth"] }
 # One small error enum per module, `?` to pass it up (RUST-STYLE section 2).
 thiserror = { version = "2", default-features = false, features = ["std"] }
 # Audited RustCrypto implementations of exactly the algorithms the TypeScript engine and the phone use

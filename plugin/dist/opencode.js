@@ -298,6 +298,7 @@ class BridgeProcess {
   dropping = false;
   reviveMs = REVIVE_FIRST_MS;
   hello = Promise.resolve(null);
+  helloTimedOut = false;
   constructor(helloRequest) {
     this.helloRequest = helloRequest;
   }
@@ -305,6 +306,7 @@ class BridgeProcess {
     this.alive = false;
     this.buffer = "";
     this.dropping = false;
+    this.helloTimedOut = false;
     try {
       const [cmd, ...args] = bridgeArgv();
       const child = spawn(cmd, args, { stdio: ["pipe", "pipe", "ignore"] });
@@ -448,6 +450,8 @@ class BridgeProcess {
       if (timeout) {
         p.timer = setTimeout(() => {
           this.pending.delete(id);
+          if (type === "hello")
+            this.helloTimedOut = true;
           resolve(null);
           this.kill();
         }, REQUEST_TIMEOUT_MS);
@@ -542,11 +546,10 @@ async function connect(hello) {
     }
     bridge.retain();
     const reply = await bridge.hello;
-    if (!reply?.paired) {
-      bridge.release();
-      return null;
-    }
-    return { bridge, hello: reply };
+    if (reply?.paired || reply === null && bridge.helloTimedOut && !protoRefused)
+      return { bridge };
+    bridge.release();
+    return null;
   } catch {
     return null;
   }

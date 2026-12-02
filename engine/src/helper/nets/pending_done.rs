@@ -18,7 +18,7 @@ use crate::session::record::{FieldValue, Record};
 
 use super::Fix;
 use super::hold_prune::decision_hold_is_live;
-use super::pending_update::{note_long_send, resend_allowed};
+use super::pending_update::{backoff_ms, frame_refused, note_long_send, resend_allowed};
 use super::snapshot::{is_done_state, read_record_at, record_moved_since, write_record_at};
 use crate::helper::envelope;
 use crate::helper::post::{self, PostDetail, PostOutcome};
@@ -31,8 +31,14 @@ use crate::helper::run::Cycle;
 /// D79: past them the debt is NOT dropped. Until NOM-246 the net gave up here and pinned the record settled,
 /// so a relay outage of 30 s right after a Stop left the phone showing "working" until the 75-minute retire,
 /// for every agent. Now each later attempt waits for the shared resend back-off (the update-debt net's
-/// clock: 5 s doubling to 60 s, pairing-wide, fed by every slow send), so a dead pairing costs at most one
-/// done per minute, and the 24 h stale path is the final bound.
+/// clock: 5 s doubling to 60 s, pairing-wide), so a dead pairing costs at most one done per minute, and the
+/// 24 h stale path is the final bound.
+///
+/// NOM-264: a slow try also waits out its OWN doubling (the same 5 s to 60 s, on its own count), and feeds
+/// the shared clock only when its failure says the relay cannot be reached ([`frame_refused`]). A debt
+/// whose frame the relay refuses (400 "bad event") used to re-arm the shared clock on every try, so each
+/// time the window opened it closed it again, and the stale heartbeats of every session listed after it in
+/// the sweep never went out.
 pub const PENDING_DONE_FAST_ATTEMPTS: u32 = 5;
 
 /// Age grace (`PENDING_DONE_GRACE_MS`): a debt younger than this may simply be the hook's own send still in
@@ -210,7 +216,8 @@ pub async fn correct(
     // D79: past the fast attempts, one try per window of the shared back-off. "pending" (untraced: not an
     // attempt): the net keeps owning the session, so the retire net stays off a done the relay never got.
     let slow = attempts >= PENDING_DONE_FAST_ATTEMPTS;
-    if slow && !resend_allowed(&cx.state.resend, now) {
+    if slow && !(resend_allowed(&cx.state.resend, now) && cx.state.done_retry_due(id, record, now))
+    {
         return Fix::Pending;
     }
     // The settled record: the debt dropped and the terminal done state pinned (the hook already wrote
@@ -239,9 +246,10 @@ pub async fn correct(
         return Fix::Uncorrected; // the seal failed: TypeScript's catch-all
     };
     let (outcome, detail) = post::post_done(cx, id, record, done, post::SLOW_POST_TIMEOUT).await;
-    // Only a slow attempt feeds the shared clock: the fast ones are this net's own every-sweep retries.
+    let next = attempts.saturating_add(1);
+    // Only a slow attempt is paced: the fast ones are this net's own every-sweep retries.
     let backoff_ms = if slow {
-        note_long_send(cx, outcome, now)
+        note_slow_try(cx, outcome, &detail, next, now)
     } else {
         None
     };
@@ -263,16 +271,50 @@ pub async fn correct(
             Fix::Corrected
         }
         PostOutcome::Failed => {
-            let next = attempts.saturating_add(1);
             let retry = pending_done_retry_write(record, read_record_at(path), next);
             // Memory first: the count holds even if the counter write below fails.
             cx.state.note_done_attempt(id, record, next);
+            if let Some(wait) = backoff_ms {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "a back-off of at most 60 s in ms fits i64 exactly"
+                )]
+                cx.state
+                    .delay_done_retry(id, UnixMillis(now.0 + wait as i64));
+            }
             if let Some(retry) = retry {
                 let _ = write_record_at(path, &retry);
             }
             Fix::Pending
         }
     }
+}
+
+/// Pace one slow try: the wait before this debt's next one (its own doubling: 0 once delivered), or
+/// `None` for a revoke. The pairing-wide clock hears a delivery (the relay is reachable) and a failure that
+/// says it is not; a frame the relay refused says nothing about the other sessions' sends.
+fn note_slow_try(
+    cx: &Cycle<'_>,
+    outcome: PostOutcome,
+    detail: &PostDetail,
+    next: u32,
+    now: UnixMillis,
+) -> Option<f64> {
+    if outcome == PostOutcome::Revoked {
+        return None;
+    }
+    if !frame_refused(detail) {
+        note_long_send(cx, outcome, now);
+    }
+    Some(if outcome == PostOutcome::Delivered {
+        0.0
+    } else {
+        backoff_ms(
+            next.saturating_sub(PENDING_DONE_FAST_ATTEMPTS),
+            cx.env.seams.poll_ms,
+            cx.env.seams.time_scale,
+        )
+    })
 }
 
 #[expect(

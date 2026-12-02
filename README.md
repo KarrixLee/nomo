@@ -69,8 +69,9 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
 
 ## Install
 
-**Works on** macOS 12 or later (one universal engine for Apple silicon and Intel) and Linux on x86_64 and
-arm64 (static builds, no glibc version to match). Windows isn't supported. The installer needs bun or
+**Works on** macOS 12 or newer (one universal engine for Apple silicon and Intel) and Linux on x86_64 and
+arm64 (static builds, no glibc version to match). Windows isn't supported. On macOS 11 or older the hooks
+stay silent and every command says `Nomo needs macOS 12 or newer.` The installer needs bun or
 node ≥ 18; the hooks it sets up need neither ([Runtime and launch](#runtime-and-launch)).
 
 ```sh
@@ -633,8 +634,11 @@ real installs never set it, and anything that can set your agent's environment c
     hotspots and overlay VPNs), or a network this computer is attached to; anything that can only be
     coming from the internet is closed unread. A phone the listener refuses still works over the relay.
   - **Bounded.** At most 64 connections from the network (8 per address) and 64 from this computer, each
-    closed after any rejected request, and refused before a byte is read once full. A request's headers
-    may use at most 16 KB before anything is checked.
+    closed after any rejected request. When one of those budgets is full, the oldest connection there that
+    has never carried a correctly sealed request makes room for the newcomer, so a stranger who cannot
+    seal a request can only push out other such connections, never the phone's or an approval's. A budget
+    full of sealed connections refuses the newcomer before a byte is read. A request's headers may use at
+    most 16 KB before anything is checked.
   - **Replay window.** Each request nonce is remembered until the request could no longer pass the
     freshness check; when the window is full a new request is refused, never an old nonce forgotten.
     That window starts empty when the watchdog restarts (not when pairing pauses and resumes with the
