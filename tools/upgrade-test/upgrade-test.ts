@@ -757,8 +757,20 @@ function codexTrust(t: Trees) {
   const ho = hooks(t.old), hn = hooks(t.neu);
   const events = Object.keys(hn);
   const perEvent = events.map((e) => ({ event: e, commandChanged: ho[e]?.[0]?.hooks[0]?.command !== hn[e]![0]!.hooks[0]!.command, timeout: `${ho[e]?.[0]?.hooks[0]?.timeout}→${hn[e]![0]!.hooks[0]!.timeout}`, matcher: `${ho[e]?.[0]?.matcher ?? "-"}→${hn[e]![0]!.matcher ?? "-"}` }));
-  check("5", "codex-hooks.json: same 10 events, each command gains the binary clause only", events.length === 10 && Object.keys(ho).sort().join() === events.sort().join()
-    && events.every((e) => { const o = ho[e]![0]!.hooks[0]!.command, n = hn[e]![0]!.hooks[0]!.command; return n.endsWith(o.slice(o.indexOf("[ -n \"$NOMOR\" ] && [ -x \"$NOMOR/scripts/run.sh\" ]"))) && n.includes("/bin/$NOMOB\""); }),
+  // Each 2.5.4 line changes in exactly two ways: (1) the binary clause goes in front of the run.sh clause, and
+  // runs the engine directly only once run.sh has proved it (the engine-ok stamp newer than the binary,
+  // NOM-250); (2) the shim fallback also requires the shim to be ours ([ -O ], NOM-266). Nothing else moves.
+  const RUNSH = "[ -n \"$NOMOR\" ] && [ -x \"$NOMOR/scripts/run.sh\" ]";
+  const lineOk = (o: string, n: string) => {
+    const tail = o.slice(o.indexOf(RUNSH)).replace("[ -x \"$NOMOS\" ] && exec", "[ -x \"$NOMOS\" ] && [ -O \"$NOMOS\" ] && exec");
+    const head = o.slice(0, o.indexOf(RUNSH));
+    const mid = n.slice(head.length, n.length - tail.length);
+    return n.startsWith(head) && n.endsWith(tail) && tail.includes("[ -O \"$NOMOS\" ]")
+      && mid.includes("[ -x \"$NOMOR/bin/$NOMOB\" ]")
+      && mid.includes("[ \"$HOME/.config/cc-status/engine-ok$NOMOR/bin/$NOMOB\" -nt \"$NOMOR/bin/$NOMOB\" ] && exec \"$NOMOR/bin/$NOMOB\"");
+  };
+  check("5", "codex-hooks.json: same 10 events, each command gains the stamped binary clause and the owned-shim test, nothing else", events.length === 10 && Object.keys(ho).sort().join() === events.sort().join()
+    && events.every((e) => lineOk(ho[e]![0]!.hooks[0]!.command, hn[e]![0]!.hooks[0]!.command)),
     perEvent);
   writeFileSync(join(OUT, "codex-plugin-diff.json"), JSON.stringify({ added, removed, changed, perEvent }, null, 1));
   check("5", "the Codex plugin content changes (so Codex re-asks trust once, as on every update)", added.length + removed.length + changed.length > 0,
