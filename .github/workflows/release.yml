@@ -100,7 +100,10 @@ jobs:
   sign:
     needs: build
     if: ${{ startsWith(github.ref, 'refs/heads/release/') }}
-    runs-on: macos-latest
+    # Intel on purpose: on 2 Dec 2026 GitHub could not find an arm64 macOS runner for this job twice
+    # ("capacity constraints"). Signing and notarising are the same on either; the check below runs the
+    # universal file natively here, as the x86_64 half.
+    runs-on: macos-15-intel
     environment: release
     steps:
       # Only tools/ (sign-macos.sh, check-release-binary.sh) and plugin.json: no Cargo files on this runner.
