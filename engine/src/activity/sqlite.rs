@@ -148,7 +148,7 @@ fn query_text(
 }
 
 /// `file:<each path segment percent-encoded>?immutable=1`, as `encodeURIComponent` spelled it.
-fn immutable_uri(db: &Path) -> PathBuf {
+pub(crate) fn immutable_uri(db: &Path) -> PathBuf {
     let text = db.to_string_lossy();
     let encoded: Vec<String> = text.split('/').map(encode_uri_component).collect();
     PathBuf::from(format!("file:{}?immutable=1", encoded.join("/")))

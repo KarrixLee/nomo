@@ -205,6 +205,8 @@ pub async fn sweep_paired(cx: &mut Cycle<'_>) -> SweepResult {
     let pairing_is_new = cx.state.greeted_pairing.as_ref() != Some(&cx.config.pairing_id);
     let mut greet_delivered = false;
     let lan_config = post::lan_keyed(cx).then_some(cx.config);
+    // Re-armed below by any kept Cursor session: the question tick runs only while one is live.
+    cx.state.cursor_questions.live = false;
     // A LAN hint the worker has never received for this listener: re-asked per session (one POST).
     let mut listed = HashSet::new();
     for name in &names {
@@ -238,6 +240,9 @@ pub async fn sweep_paired(cx: &mut Cycle<'_>) -> SweepResult {
             if record.agent_literal() == Some("antigravity") {
                 super::replies::resume_stranded_replies(cx.env, Some(&mut *cx), &dir, id, record)
                     .await;
+            }
+            if record.agent_literal() == Some("cursor") {
+                cx.state.cursor_questions.live = true;
             }
             let kept = keep(
                 cx,

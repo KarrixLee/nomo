@@ -172,6 +172,9 @@ pub struct HelperState {
     /// The parsed session records, each reused only while its file is the same version (reconcile, the
     /// sweep and the settle tick). BOUND: pruned to the latest sweep's listing (`record_cache.rs`).
     pub records: RecordCache,
+    /// The Cursor question tick (NOM-292). BOUND: one entry per live Cursor session
+    /// (`agents/cursor_question.rs`).
+    pub cursor_questions: nets::cursor_question::CursorQuestions,
 }
 
 impl HelperState {
@@ -188,6 +191,7 @@ impl HelperState {
             commands: CommandState::new(),
             lan_commands: None,
             records: RecordCache::default(),
+            cursor_questions: nets::cursor_question::CursorQuestions::new(),
         }
     }
 
@@ -544,6 +548,9 @@ impl Lane {
                 .await;
                 let result = sweep::sweep_paired(&mut cx).await;
                 drop(gate);
+                // Right behind the sweep that just listed the live Cursor sessions (also the one tick a
+                // `--sweep-once` run gets); then every 300 ms in the pause.
+                nets::cursor_question::tick(&mut cx).await;
                 // 9. Commands piggybacked on THIS cycle's responses, off the POST path.
                 commands::drain(&mut cx).await;
                 result
@@ -648,6 +655,7 @@ impl Lane {
             return Flow::Stop(Exit::Plain);
         }
         let until = tokio::time::Instant::now() + env.poll_interval();
+        let mut next_question = tokio::time::Instant::now() + nets::cursor_question::TICK;
         loop {
             // D92: a signal arrived while work was in flight; that work is done now.
             if self.phase.get() == Phase::Stopping {
@@ -671,7 +679,26 @@ impl Lane {
                 }
                 continue;
             }
-            let wake = until.min(self.next_settle);
+            // The Cursor question tick, only while the last sweep kept a Cursor session.
+            let questions = state.cursor_questions.live && self.tick_config.is_some();
+            if questions && now >= next_question {
+                next_question = now + nets::cursor_question::TICK;
+                if let Some(config) = &self.tick_config {
+                    let mut cx = Cycle {
+                        env,
+                        config,
+                        state: &mut *state,
+                        services: &mut *services,
+                        courier: &*courier,
+                    };
+                    nets::cursor_question::tick(&mut cx).await;
+                }
+                continue;
+            }
+            let mut wake = until.min(self.next_settle);
+            if questions {
+                wake = wake.min(next_question);
+            }
             let Some(rx) = state.lan_commands.as_mut() else {
                 self.phase.set(Phase::Waiting);
                 tokio::time::sleep_until(wake).await;

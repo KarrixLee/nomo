@@ -492,6 +492,14 @@ real installs never set it, and anything that can set your agent's environment c
   the rename so another tool's concurrent write is merged. A checkout path containing `'`, `"`, `$`,
   `\` or a backtick is refused. Uninstall removes exactly Nomo's entries and skills.
 - The account email in Cursor's hook payloads is never read and is in no frame, record or log.
+- **Questions panel (read-only).** Cursor fires no hook for its Questions panel, so while a Cursor session
+  is live the watchdog reads Cursor's own `state.vscdb` (`~/Library/Application Support/Cursor/User/globalStorage`,
+  Linux `~/.config/Cursor/…`) about every 300 ms: opened read-only (never created, no busy wait), only the
+  live chats' tool-call keys through the table's index, and nothing while the file and its `-wal` are
+  unchanged. Only whether a question is open leaves that read: the phone shows a yellow hand with "Question
+  waiting on your Mac" (only for a question the agent waits on, not an async one), never the question's
+  text. Nomo never writes Cursor's database. When Cursor changes how it stores questions, the hand stays
+  off, `status cursor` says so, and one trace line names Cursor's version.
 
 ### Antigravity hooks
 

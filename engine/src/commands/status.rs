@@ -1169,6 +1169,32 @@ fn status_lines<E: EnvLookup>(
         "read-only — sessions show on your phone; approvals stay in Cursor"
     };
     cursor.detail.push(("Mode", mode.to_owned()));
+    // Cursor's Questions panel fires no hook; the helper reads Cursor's own database for it (NOM-292).
+    if cursor_installed {
+        use crate::agents::cursor_question::{Unavailable, cursor_version, probe};
+        // The drift detector runs over the Cursor sessions Nomo tracks (none: the schema check alone).
+        let live: Vec<_> = std::fs::read_dir(paths.sessions_dir())
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter_map(|name| crate::session::SessionId::parse(name.strip_suffix(".json")?))
+            .filter(|id| {
+                crate::session::record::Record::read(&paths.sessions_dir(), id)
+                    .is_some_and(|r| r.agent_literal() == Some("cursor"))
+            })
+            .collect();
+        let questions = match probe(&crate::activity::sqlite::cursor_state_db(env), &live) {
+            Ok(()) => "watching — your phone shows a hand while Cursor asks; answer on your Mac"
+                .to_owned(),
+            Err(Unavailable::Missing) => "unavailable (Cursor's app data not found)".to_owned(),
+            Err(Unavailable::Unreadable) => "unavailable (can't read Cursor's storage)".to_owned(),
+            Err(Unavailable::Drift(_)) => format!(
+                "Cursor changed how it stores questions (Cursor {}) — the yellow hand is off until Nomo updates",
+                cursor_version(env).as_deref().unwrap_or("unknown version")
+            ),
+        };
+        cursor.detail.push(("Questions", questions));
+    }
     cursor.problems.extend(duplicate_hooks_problem(
         Installer::Cursor,
         &cursor_hooks_text,
