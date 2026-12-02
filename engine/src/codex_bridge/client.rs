@@ -929,9 +929,19 @@ impl Actor {
         self.set_state(State::Connecting);
         self.epoch += 1;
         self.connect_epoch = Some(self.epoch);
+        // BOUNDED like every request (NOM-265): a proxy that never answers the upgrade (a wedged `codex
+        // app-server proxy`) otherwise kept this open pending for good, the client Connecting with no error
+        // and no reconnect until the helper restarted. Dropping the timed-out open abandons the upgrade,
+        // and the transport stops that proxy.
+        let open = (self.factory)();
+        let limit = self.options.request_timeout;
         self.opening = Some(Opening {
             epoch: self.epoch,
-            future: (self.factory)(),
+            future: Box::pin(async move {
+                tokio::time::timeout(limit, open)
+                    .await
+                    .unwrap_or(Err(TransportError::UpgradeTimeout))
+            }),
         });
     }
 
@@ -1807,6 +1817,30 @@ pub(crate) mod tests {
             (bridge.reconnect_delay, bridge.max_reconnect_delay),
             (ms(50), ms(3000))
         );
+    }
+
+    /// HD-2651 (NOM-265): a proxy that never answers the websocket upgrade (a wedged `codex app-server
+    /// proxy`) left the client Connecting for good: no error, no reconnect, the bridge dead until the
+    /// helper restarted. The open is bounded like every request; the abandoned attempt is dropped, which
+    /// stops its proxy (the transport's upgrade-abandoned exit).
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_open_that_never_completes_times_out_and_reconnects() {
+        let mut opts = options();
+        opts.request_timeout = Duration::from_millis(300);
+        opts.reconnect_delay = Duration::from_millis(100);
+        let mut h = harness(opts);
+        let client = h.client.clone();
+        let started = tokio::spawn(async move { client.start().await });
+        let first = h.attempts.recv().await.unwrap(); // held open: the proxy never answers
+        let start = tokio::time::timeout(Duration::from_secs(5), started).await;
+        assert!(matches!(start, Ok(Ok(false))), "{start:?}");
+        assert!(first.is_closed(), "the abandoned open was dropped");
+        assert_eq!(
+            next_error(&mut h).await,
+            TransportError::UpgradeTimeout.to_string()
+        );
+        let second = tokio::time::timeout(Duration::from_secs(5), h.attempts.recv()).await;
+        assert!(matches!(second, Ok(Some(_))), "a reconnect was scheduled");
     }
 
     #[tokio::test(flavor = "current_thread")]

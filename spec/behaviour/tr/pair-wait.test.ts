@@ -201,3 +201,25 @@ spec("BS-TR-600", "a pairing started by one engine is completed by the other eng
   expect([r.exitCode, lines(r.stdout)]).toEqual([0, [WAITING, "Paired with Phone B ✓"]]);
   await completed("Phone B", 2);
 });
+
+spec("BS-TR-2652", "a stale pair wait never deletes a newer pending pairing's config or page", { paired: false }, async (sb) => {
+  expect((await sb.run("pair")).exitCode).toBe(0);
+  const first = sb.file("config.json").json();
+  const stale = sb.start("pair", { args: ["wait"], timeoutMs: 30_000 });
+  await sb.waitFor(() => sb.relay.find("GET /v1/cc/pair/status").some((q) => q.query.p === first.pairingId), { what: "the first wait's first poll" });
+  // A second `pair` (another window) revokes the first pairing and writes its own pending config and page.
+  expect((await sb.run("pair")).exitCode).toBe(0);
+  const newer = sb.file("config.json").text;
+  const page = sb.file("pair.html").text;
+  expect(JSON.parse(newer).pairingId).not.toBe(first.pairingId);
+
+  const r = await stale.done;
+  expect(r.exitCode).toBe(1);
+  expect(lines(r.stdout)).toEqual([WAITING, GONE]);
+  expect(sb.file("config.json").text).toBe(newer);
+  expect(sb.file("pair.html").text).toBe(page);
+  // The newer pairing still completes.
+  await sb.phone.claim();
+  expect((await wait(sb)).exitCode).toBe(0);
+  expect(sb.file("config.json").json().pairingId).toBe(JSON.parse(newer).pairingId);
+});

@@ -92,6 +92,21 @@ spec("BS-HK-22", "Claude /clear retires the same-pid predecessor (even undeliver
   });
 });
 
+spec("BS-HK-2652", "a /clear end is stamped past the predecessor's last sent ts, so a clock that stepped back still deletes its row", opts, async (sb) => {
+  // The predecessor's last frame was sealed a minute "ahead": the clock has since stepped back.
+  const ahead = Date.now() + 60_000;
+  sb.record(A, { pid: sb.parentPid, lastEnvTs: ahead });
+  sb.relay.sessions.set(A, { lastTs: ahead, ended: false });
+  await sb.run("cc-status", { stdin: claude("B", "SessionStart", { source: "clear" }) });
+
+  const [end, ...more] = sb.relay.events();
+  expect(more).toEqual([]);
+  expectJson(end, { v: 2, sessionId: A, op: "end", prio: 0, ts: ahead + 1 });
+  expect(sb.relay.sessions.has(A)).toBe(false);
+  expect(sb.file(`sessions/${A}.json`).exists).toBe(false);
+  expect(sb.trace("retire").at(-1)).toMatchObject({ sessionId: A, reason: "claude SessionStart source:clear", delivered: true });
+});
+
 spec("BS-HK-23", "a /clear successor with no title yet waits: predecessor retired, no new row", opts, async (sb) => {
   sb.record(A, { pid: sb.parentPid });
   await sb.run("cc-status", { stdin: claude("B", "SessionStart", { source: "clear" }) });

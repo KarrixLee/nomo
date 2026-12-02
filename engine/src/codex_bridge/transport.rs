@@ -102,6 +102,9 @@ pub enum TransportError {
     Exited(String),
     #[error("Codex proxy transport closed during websocket upgrade")]
     ClosedDuringUpgrade,
+    /// The open (spawn + websocket upgrade) ran past its bound (NOM-265).
+    #[error("Codex app-server proxy did not answer the websocket upgrade in time")]
+    UpgradeTimeout,
 }
 
 // ---- the pure decoder --------------------------------------------------------------------------------

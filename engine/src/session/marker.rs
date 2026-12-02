@@ -106,6 +106,12 @@ pub fn parse_hold<'a>(text: &'a str, scratch: &'a mut Option<String>) -> Option<
 /// (nobody can own it). `before_unlink` runs only when the clear is accepted and always BEFORE the unlink:
 /// the LAN feed reads record and marker independently, so the record must be settled first. Returns
 /// whether this caller owned the marker.
+///
+/// THE UNLINK RE-CHECKS WHAT IT REMOVES (NOM-265): `before_unlink` seals and rewrites the record, and a
+/// parallel prompt's hook can stamp its own hold in that window; a plain unlink then deleted the NEWER
+/// hold, and the LAN feed stopped outranking the attention frame with its card. The marker is moved aside
+/// to a name unique to this call (one atomic rename), judged again there, and a hold that turns out not to
+/// be ours is linked straight back (unless a still newer one has landed meanwhile, which then wins).
 pub fn clear_decision_hold(
     sessions_dir: &Path,
     session_id: &SessionId,
@@ -114,27 +120,47 @@ pub fn clear_decision_hold(
     before_unlink: impl FnOnce(),
 ) -> bool {
     let path = sessions_dir.join(hold_file_name(session_id));
-    let text = fsx::read_limited(&path, MARKER_READ_LIMIT).ok();
-    let mut scratch = None;
-    if let Some(text) = &text
-        && let Some(marker) = parse_hold(text, &mut scratch)
-    {
-        if marker
-            .pid
-            .0
-            .is_some_and(|owner| Pid::from_f64(owner) != Some(pid))
-        {
-            return false; // a newer hold owns this session now
-        }
-        if let (Some(mine), Some(theirs)) = (hold_id, marker.hold_id.get())
-            && mine != theirs
-        {
-            return false; // same process, a sibling decision stamped over ours
-        }
+    if !hold_is_ours(&path, pid, hold_id) {
+        return false;
     }
     before_unlink();
-    fsx::remove_if_present(&path);
+    // Unique to this call: holds of one process (OpenCode) clear under the same pid.
+    let seq = CLEAR_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut moved = path.clone().into_os_string();
+    moved.push(format!(".{}.{seq}.clearing", std::process::id()));
+    let moved = std::path::PathBuf::from(moved);
+    if std::fs::rename(&path, &moved).is_err() {
+        return true; // already gone (an op:end removed it)
+    }
+    if !hold_is_ours(&moved, pid, hold_id) {
+        let _ = std::fs::hard_link(&moved, &path);
+    }
+    fsx::remove_if_present(&moved);
     true
+}
+
+/// Numbers each clear's moved-aside name within this process.
+static CLEAR_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// May this hook clear the marker at `path`? Not when another pid owns it, nor (both present) another
+/// `holdId` of the same pid. No marker, or one that is unreadable or not an object, is nobody's.
+fn hold_is_ours(path: &Path, pid: Pid, hold_id: Option<&str>) -> bool {
+    let Ok(text) = fsx::read_limited(path, MARKER_READ_LIMIT) else {
+        return true;
+    };
+    let mut scratch = None;
+    let Some(marker) = parse_hold(&text, &mut scratch) else {
+        return true;
+    };
+    if marker
+        .pid
+        .0
+        .is_some_and(|owner| Pid::from_f64(owner) != Some(pid))
+    {
+        return false; // a newer hold owns this session now
+    }
+    // Same process: a sibling decision stamped over ours.
+    !matches!((hold_id, marker.hold_id.get()), (Some(mine), Some(theirs)) if mine != theirs)
 }
 
 /// Which phone-interrupt flag: Claude's status hook, Antigravity's, or OpenCode's.
@@ -562,6 +588,42 @@ mod tests {
             clear_decision_hold(d, &sid("s"), Pid(1), None, || ()),
             "no marker: nothing to do, still ours"
         );
+    }
+
+    /// HK-2653 (NOM-265): a parallel permission hook that stamps its own hold while ours is settling the
+    /// record (the `before_unlink` window: a seal and a record rewrite) keeps it; only our marker goes.
+    #[test]
+    fn a_hold_stamped_while_ours_settles_survives_our_clear() {
+        let dir = TestDir::new("clear-race");
+        let d = dir.path();
+        let hold = |pid, hold_id: Option<&'static str>| DecisionHold {
+            blob: "B",
+            at: 1,
+            pid,
+            hold_id,
+            request_id: None,
+        };
+        for (theirs, ours_id) in [(hold(8, None), None), (hold(7, Some("h2")), Some("h1"))] {
+            write_decision_hold(d, &sid("s"), &hold(7, ours_id)).unwrap();
+            assert!(clear_decision_hold(d, &sid("s"), Pid(7), ours_id, || {
+                write_decision_hold(d, &sid("s"), &theirs).unwrap();
+            }));
+            let left = read_decision_hold_text(d, &sid("s"));
+            let mut scratch = None;
+            let marker = left.as_deref().and_then(|t| parse_hold(t, &mut scratch));
+            let owner = marker.map(|m| (m.pid.0, m.hold_id.get().map(str::to_owned)));
+            assert_eq!(
+                owner,
+                Some((
+                    Some(f64::from(theirs.pid)),
+                    theirs.hold_id.map(str::to_owned)
+                )),
+                "{left:?}"
+            );
+            std::fs::remove_file(d.join("s.hold")).unwrap();
+        }
+        // Nothing but the marker itself is ever left behind.
+        assert_eq!(std::fs::read_dir(d).unwrap().count(), 0);
     }
 
     #[test]

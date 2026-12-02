@@ -617,6 +617,13 @@ impl Store {
     /// maps are cleared, every cursor at or below the current v2 counter becomes `complete`, and the caller
     /// reconciles. The counters keep climbing, so the rebuild reaches the phone as ordinary new frames.
     /// Returns whether it rotated.
+    ///
+    /// THE v2 COUNTER STEPS ONCE PAST THE ROTATION (NOM-265): the complete answer then hands the phone a
+    /// cursor ABOVE `complete_from_seq`, so its next poll is an ordinary one that is held. Without the step,
+    /// a rotation to a pairing with no sessions left the counter AT the rotation point: every poll at the
+    /// phone's own cursor read as "from before the rotation", was answered complete at once (a complete
+    /// answer is never held), and the phone re-polled about twice a second until a session appeared. A
+    /// counter still at 0 has handed out no cursor yet, and its empty map is already held (`state_seq > 0`).
     pub fn set_pairing(&mut self, next: Option<Arc<PairingKey>>) -> bool {
         let fingerprint = next.as_deref().map(|p| pairing_fingerprint(&p.id, &p.key));
         let rotated = next.as_ref().map(|p| &p.id) != self.pairing.as_ref().map(|p| &p.id)
@@ -629,6 +636,9 @@ impl Store {
             self.entries.clear();
             self.state_entries.clear();
             self.complete_from_seq = self.state_counter;
+            if self.state_counter > 0 {
+                self.state_counter += 1;
+            }
         }
         rotated
     }
