@@ -73,8 +73,11 @@ jobs:
   # Both macOS architectures, unsigned, on one runner (tools/sign-macos.sh build). lipo and the signature
   # happen in release.yml's sign job.
   macos:
-    # macos-latest: GitHub retired macos-14 runners; the macOS 12 floor comes from engine/.cargo/config.toml.
-    runs-on: macos-latest
+    # Intel: on 2 Dec 2026 GitHub twice found no arm64 macOS runner for this job in 15 minutes ("capacity
+    # constraints"); Intel runners were free. Both targets cross-compile on either host. The macOS 12 floor
+    # comes from engine/.cargo/config.toml. The arm64 file still runs on arm64 before main: the sign job's
+    # arm64 leg and ci.yml's required shipped-binaries leg on macos-latest both execute it.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -87,8 +90,10 @@ jobs:
           want=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([0-9.]*\)".*/\1/p' plugin/.claude-plugin/plugin.json | head -n 1)
           test "$(lipo -archs out/nomo-darwin-arm64)" = arm64
           test "$(lipo -archs out/nomo-darwin-x86_64)" = x86_64
-          # The x86_64 file runs under Rosetta on the arm64 runner.
-          for f in out/nomo-darwin-arm64 out/nomo-darwin-x86_64; do
+          # Run each file this host can run: x86_64 on Intel; both on arm64 (x86_64 under Rosetta).
+          runnable=out/nomo-darwin-x86_64
+          [ "$(uname -m)" = arm64 ] && runnable="out/nomo-darwin-arm64 $runnable"
+          for f in $runnable; do
             test "$("$f" --version)" = "$want"
             if "$f" --dev-build; then echo "$f: a developer's build" >&2; exit 1; fi
           done
