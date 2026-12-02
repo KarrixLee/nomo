@@ -725,10 +725,14 @@ mod tests {
         drop(file);
         assert_eq!(fs::read(&path)?, b"root's old lines\nx\n");
         // Another owner's: unlinked and made again, empty and 0600. (Made by us, it is still not the stand-in
-        // owner's, so this call answers `None`; the real owner check passes it.)
+        // owner's, so this call answers `None`; the real owner check passes it.) A second name holds the old
+        // inode alive, so the new file can never reuse its number (Linux hands a freed inode straight back).
+        let held = dir.path().join("old-inode");
+        fs::hard_link(&path, &held)?;
         assert!(open_append_owned(&path, me + 1).is_none());
         let after = fs::metadata(&path)?;
         assert_ne!(after.ino(), before);
+        assert_eq!(fs::read(&held)?, b"root's old lines\nx\n"); // the old file was unlinked, never written
         assert_eq!((after.len(), after.mode() & 0o777), (0, 0o600));
         assert!(open_own_append(&path).is_some());
         // A link or a FIFO at the name is never replaced, written or followed.
