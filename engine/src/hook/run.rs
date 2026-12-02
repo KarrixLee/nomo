@@ -706,10 +706,12 @@ fn run(
         );
     };
 
-    // One record read serves every guard. A Codex retired-owner marker counts as no record: a genuine
-    // interactive hook rebuilds it whole, a headless resume stays suppressed.
-    let mut existing = Record::read(&sessions_dir, &reported)
-        .filter(|r| !(r.agent_literal() == Some("codex") && r.retired_at().is_some()));
+    // One record read serves every guard. A Codex retired-owner marker counts as no record FOR A CODEX HOOK: a
+    // genuine interactive hook rebuilds it whole, a headless resume stays suppressed. To any other agent's hook
+    // it is still Codex's row (NOM-282: hidden here, it slipped past the check below and the frame went out).
+    let mut existing = Record::read(&sessions_dir, &reported).filter(|r| {
+        !(agent == Agent::Codex && r.agent_literal() == Some("codex") && r.retired_at().is_some())
+    });
     // Another agent's row under this id is never taken over (NOM-266): no rewrite, no frame, no deletion.
     if existing.as_ref().is_some_and(|r| r.agent() != Some(agent)) {
         suppress(

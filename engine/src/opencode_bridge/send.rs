@@ -26,7 +26,7 @@ use crate::hook::run::{FullTextKind, start_full_text_upload};
 use crate::hook::{HookInput, SealedFrame, seal_frame};
 use crate::session::folder::FolderIdentity;
 use crate::session::record::{
-    Origin, SessionOrigin, Track, mark_done_delivered_at, track_session_at,
+    Origin, Record, SessionOrigin, Track, mark_done_delivered_at, track_session_at,
 };
 use crate::session::{ConversationId, SessionId};
 use crate::wire::blob::full_text_for_record;
@@ -57,6 +57,14 @@ impl Bridge {
             write_line(&refused);
             return;
         };
+        // Another agent's row under this id is never taken over (NOM-266, NOM-282): refused before anything is
+        // sealed, uploaded or sent. `track_session_at` refuses the write too, but by then the frame was on its way.
+        if Record::read(&paths.sessions_dir(), &frame.session)
+            .is_some_and(|r| r.agent() != Some(Agent::OpenCode))
+        {
+            write_line(&refused);
+            return;
+        }
         let config = &session.config;
         let now = seams.clock.now();
         let extra = extra.map(|extra| extra_keys(&extra, paths, &frame.session, now));
