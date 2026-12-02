@@ -381,7 +381,15 @@ Settings → Actions → General should show the PR box unticked; Settings → R
 
 1. Finish the release branch as usual (manifests agree, `bun build.ts`, tests green). Push it as
    `release/<version>`.
-2. Actions → **release** → Run workflow, on `release/<version>`. It refuses any other branch.
+2. Start the release workflow by pushing a commit whose message contains `[release-build]`:
+
+   ```
+   git commit --allow-empty -m "release: build engine binaries [release-build]" && git push
+   ```
+
+   A manual run (Actions → **release** → Run workflow) only works once `release.yml` is on `main`, which
+   happens with the first release PR, so the push trigger is the way in. Either way it refuses any branch
+   but `release/*`.
 3. When the build jobs are green, the run stops at **sign** with "Waiting for review". Open the run,
    click **Review deployments**, tick `release`, **Approve and deploy**. Approve only a run you started,
    on the branch you just pushed.
