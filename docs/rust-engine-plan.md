@@ -478,7 +478,7 @@ Verified from the repository: "Developed and tested on **macOS** and **Linux**. 
 
 | Target | File in `plugin/bin/` | Built on | Notes |
 | -- | -- | -- | -- |
-| `aarch64-apple-darwin` + `x86_64-apple-darwin` | `nomo-darwin` (universal, `lipo`) | GitHub Actions `macos-latest` (macos-14 is retired) | Deployment target macOS 12. Signed and notarised. |
+| `aarch64-apple-darwin` + `x86_64-apple-darwin` | `nomo-darwin` (universal, `lipo`) | GitHub Actions `macos-latest` builds; signing runs on two legs, `macos-latest` and `macos-15-intel`, and the arm64 leg's file wins if both finish (macos-14 is retired) | Deployment target macOS 12. Signed and notarised. |
 | `x86_64-unknown-linux-musl` | `nomo-linux-x86_64` | `ubuntu-latest` with `cargo-zigbuild` | Static: no glibc version to match. |
 | `aarch64-unknown-linux-musl` | `nomo-linux-aarch64` | same | Static. |
 

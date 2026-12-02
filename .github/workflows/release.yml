@@ -97,13 +97,21 @@ jobs:
 
   # lipo, Developer ID signature with hardened runtime, notarisation. The only job that can read the
   # signing secrets, and it never runs cargo or any build tool.
+  # Two legs, one per macOS runner kind, so a capacity shortage on one does not stop a release: on
+  # 2 Dec 2026 GitHub twice found no arm64 macOS runner for this job ("capacity constraints"). Both legs
+  # wait on the same environment, so the owner's one approval releases both; each signs the same
+  # unsigned build, and the commit job takes the arm64 runner's file if it has one, else the Intel one.
+  # The check step runs the universal file on either (natively as its arm64 or x86_64 half).
   sign:
     needs: build
     if: ${{ startsWith(github.ref, 'refs/heads/release/') }}
-    # Intel on purpose: on 2 Dec 2026 GitHub could not find an arm64 macOS runner for this job twice
-    # ("capacity constraints"). Signing and notarising are the same on either; the check below runs the
-    # universal file natively here, as the x86_64 half.
-    runs-on: macos-15-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-latest, leg: arm64 }
+          - { runner: macos-15-intel, leg: x86_64 }
+    runs-on: ${{ matrix.runner }}
     environment: release
     steps:
       # Only tools/ (sign-macos.sh, check-release-binary.sh) and plugin.json: no Cargo files on this runner.
@@ -155,7 +163,7 @@ jobs:
           (cd out && shasum -a 256 nomo-darwin >nomo-darwin.sha256 && cat nomo-darwin.sha256)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: nomo-darwin
+          name: nomo-darwin-signed-on-${{ matrix.leg }}
           path: out/
           if-no-files-found: error
 
@@ -163,7 +171,9 @@ jobs:
   # A push made with GITHUB_TOKEN starts no workflow, so this never re-triggers anything. Runs no cargo.
   commit:
     needs: [build, sign]
-    if: ${{ startsWith(github.ref, 'refs/heads/release/') }}
+    # always(): a leg GitHub could not place reports cancelled and fails the matrix, yet the other leg may
+    # have signed. The step below decides, and fails when neither leg left a signed file (also on a rejection).
+    if: ${{ always() && needs.build.result == 'success' && needs.sign.result != 'skipped' && startsWith(github.ref, 'refs/heads/release/') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -175,6 +185,13 @@ jobs:
       - name: SHA256SUMS and commit
         run: |
           mkdir -p plugin/bin
+          # The arm64 runner's signed file if that leg finished, else the Intel runner's.
+          for leg in arm64 x86_64; do
+            if [ -f "artifacts/nomo-darwin-signed-on-$leg/nomo-darwin" ]; then
+              mv "artifacts/nomo-darwin-signed-on-$leg" artifacts/nomo-darwin; echo "signed on the $leg runner"; break
+            fi
+          done
+          [ -d artifacts/nomo-darwin ] || { echo "no sign leg produced a signed nomo-darwin" >&2; exit 1; }
           for n in nomo-darwin nomo-linux-x86_64 nomo-linux-aarch64; do
             (cd "artifacts/$n" && sha256sum -c "$n.sha256")
             cp "artifacts/$n/$n" "plugin/bin/$n"
