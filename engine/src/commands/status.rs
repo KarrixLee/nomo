@@ -635,6 +635,44 @@ fn render_lan_trace(s: &LanTrace, now: f64) -> Vec<String> {
     lines
 }
 
+/// The `Cloud push` row (NOM-294): the command socket's state, from its last `cmd-socket` trace line; `None`
+/// with no socket history (an older helper, or `NOMO_NO_SERVICES=cmdsocket`).
+fn render_cmd_socket(raw: &str, now: f64) -> Option<String> {
+    use serde_json::Value;
+    // Newest first: only the last parseable socket line matters (a torn line is skipped, as the LAN's).
+    let (ts, line) = raw.rsplit('\n').find_map(|l| {
+        if !l.contains("\"cmd-socket\"") {
+            return None;
+        }
+        let e = parse_object(l)?;
+        if e.get("event").and_then(Value::as_str) != Some("cmd-socket") {
+            return None;
+        }
+        Some((e.get("ts").and_then(Value::as_f64)?, e))
+    })?;
+    let num = |k: &str| line.get(k).and_then(Value::as_f64);
+    let text = |k: &str| line.get(k).and_then(Value::as_str);
+    let age = human_age(now - ts);
+    let detail = match (num("status"), num("code"), text("why")) {
+        (Some(status), ..) => format!(" (HTTP {})", js_number_text(status)),
+        (None, Some(code), _) => format!(" (code {})", js_number_text(code)),
+        (None, None, Some(why)) => format!(" ({why})"),
+        (None, None, None) => String::new(),
+    };
+    Some(match text("result")? {
+        "open" => format!("open since {age} — phone commands arrive at once"),
+        "refused" => format!(
+            "refused {age}{detail} — not retried until re-paired; commands ride the check-ins"
+        ),
+        "backoff" => format!(
+            "reconnecting{detail}, next try {} s after {age}; commands ride the check-ins",
+            whole(num("ms").unwrap_or(0.0) / 1000.0)
+        ),
+        "closed" => format!("closed {age}{detail}"),
+        _ => return None,
+    })
+}
+
 /// What `--plain` says (`plainStatusLines`'s input).
 #[derive(Debug, Clone, Copy)]
 #[expect(
@@ -1386,6 +1424,9 @@ fn push_paired_rows<E: EnvLookup>(
         out.push(row("LAN", first));
         out.extend(rest.iter().map(|l| cont(l)));
     }
+    if let Some(socket) = render_cmd_socket(&trace, now) {
+        out.push(row("Cloud push", &socket));
+    }
 
     // The whole answer to "why didn't my phone ask me?". A free pairing never holds, so it outranks the
     // switch ("on" would be false).
@@ -1560,6 +1601,7 @@ pub fn read_planted_text(text: &str, now: f64) -> Vec<String> {
     let _ = count_codex_hook_events(text);
     let _ = parse_codex_plugin_state(text);
     let _ = runtime_floor_warning("bun", text);
+    let _ = render_cmd_socket(text, now);
     render_lan_trace(&parse_lan_trace(text), now)
 }
 
