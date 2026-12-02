@@ -34,8 +34,8 @@ use crate::base::json::{LenientStr, LenientTrue, from_object_text};
 use crate::session::SessionId;
 
 /// What the phone shows on the row while the panel is open (the blob's free-text `detail`). Plain words,
-/// never the question itself: that is the user's content and stays on the Mac.
-pub const ASKING_DETAIL: &str = "Question waiting on your Mac";
+/// never the question itself: that is the user's content and stays on the computer.
+pub const ASKING_DETAIL: &str = "Answer on your computer";
 
 /// Read again after this long even if the gate saw no change: a file system with a coarse clock can
 /// give two writes in a row the same size and modification time.

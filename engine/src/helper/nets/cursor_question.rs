@@ -1,5 +1,5 @@
 //! The Cursor question tick (NOM-292): while Cursor's Questions panel is open, the session wears the yellow
-//! hand ("answer on your Mac"); when it is answered or closed, the row goes back to working. New in the
+//! hand ("Answer on your computer"); when it is answered or closed, the row goes back to working. New in the
 //! Rust engine. The reading is `agents/cursor_question.rs`; this file only raises and clears.
 //!
 //! WHO ELSE WRITES THE ROW, and why this never fights them:
