@@ -6,7 +6,7 @@ import { expect } from "bun:test";
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { PLUGIN, PLUGIN_VERSION, type Sandbox, spec } from "../../harness";
-import { INSTALLER, installer, NODE } from "../ag/cli-kit";
+import { INSTALLER, installer, NODE, plain } from "../ag/cli-kit";
 import { shell } from "../ag/launch-kit";
 
 const C = "c0ffee00-aaaa-4bbb-8ccc-000000000289";
@@ -270,7 +270,7 @@ function nomoAiCursor(sb: Sandbox) {
   const guard = { command: "./guard.sh", matcher: "rm" };
   sb.write("~/.cursor/hooks.json", `${JSON.stringify({ version: 1, hooks: { beforeShellExecution: [guard] } }, null, 2)}\n`);
   const ours = { command: line(realpathSync(sb.path("~/.nomo/plugin")), "cursor-approve"), timeout: 86400, failClosed: true };
-  return { guard, ours, run: (args: readonly string[]) => cli.run([...args, "-y", "--no-global"]) };
+  return { cli, guard, ours, run: (args: readonly string[]) => cli.run([...args, "-y", "--no-global"]) };
 }
 
 spec("BS-NEW-2900", "nomo-ai --cursor --approvals on forwards the switch: the failClosed entry is written beside the user's guard, and What's left names the restart and Run Everything", INSTALLER, async (sb) => {
@@ -322,4 +322,91 @@ spec("BS-NEW-2902", "nomo-ai --approvals with a bad value, without --cursor, bes
   expect(sb.file("~/.cursor/hooks.json").text).toBe(before);
   expect(sb.fakeCalls("git")).toEqual([]);
   expect(existsSync(sb.path("~/.cursor/skills"))).toBe(false);
+});
+
+// ── the first-install question: one [y/N] on a terminal, only when Cursor has no Nomo entries yet ──
+
+const QUESTION = [
+  "Send Cursor's shell commands to your phone for Allow / Deny?",
+  `It needs Cursor's "Run Everything" mode. Details: https://docs.nomo.gg/sessions/cursor#phone-approvals`,
+  "Turn on? [y/N] ",
+].join("\n");
+const TURN_ON = "Turn on? [y/N]"; // what a pty step waits for
+const LATER = "Phone approvals stay off. To turn them on later: bunx nomo-ai --cursor --approvals on";
+const RUN_EVERYTHING = "Phone approvals are on. They need Cursor's Run Everything mode";
+/** Back to a first install: the user's guard alone, no Nomo entry. */
+const firstInstall = (sb: Sandbox, guard: Record<string, unknown>) =>
+  sb.write("~/.cursor/hooks.json", `${JSON.stringify({ version: 1, hooks: { beforeShellExecution: [guard] } }, null, 2)}\n`);
+
+spec("BS-NEW-2903", "nomo-ai --cursor on a terminal, first Cursor install: the question comes once, after the wiring and before What's left; Enter (or anything but y/yes) keeps approvals off and says how to turn them on later", INSTALLER, async (sb) => {
+  const { cli, guard } = nomoAiCursor(sb);
+  const r = await cli.pty(["--cursor", "--no-global"], [[TURN_ON, "\r"]]);
+  const out = plain(r.out);
+  expect(r.exitCode).toBe(0);
+  expect(out).toContain(QUESTION);
+  expect(out.split(QUESTION).length).toBe(2); // once
+  expect(out.indexOf("cursor-install: then run /nomo-status")).toBeLessThan(out.indexOf(QUESTION));
+  expect(out.indexOf(QUESTION)).toBeLessThan(out.indexOf("What's left:"));
+  expect(out).toContain(`${LATER}\n`);
+  expect(out).not.toContain("cursor-install.mjs --approvals on");
+  expect(out).not.toContain(RUN_EVERYTHING);
+  expect(hooksJson(sb).hooks.beforeShellExecution).toEqual([guard]);
+
+  firstInstall(sb, guard);
+  const no = plain((await cli.pty(["--cursor", "--no-global"], [[TURN_ON, "sure\r"]])).out);
+  expect(no).toContain(LATER);
+  expect(hooksJson(sb).hooks.beforeShellExecution).toEqual([guard]);
+});
+
+spec("BS-NEW-2904", "y on a first Cursor install (picked in the menu, or named with --cursor) is --approvals on: the leg runs it, the entry is written, What's left names Run Everything", INSTALLER, async (sb) => {
+  const { cli, guard, ours } = nomoAiCursor(sb);
+  const leg = `$ ${realpathSync(NODE)} ${sb.home}/.nomo/plugin/scripts/cursor-install.mjs --approvals on\n`;
+  // The all-agents menu: Cursor is the one detected agent, Enter installs it.
+  const menu = await cli.pty(["--no-global"], [["space tick/untick", "\r"], [TURN_ON, "y\r"]]);
+  const out = plain(menu.out);
+  expect(menu.exitCode).toBe(0);
+  expect(out).toContain(QUESTION);
+  expect(out).toContain(leg);
+  expect(out).toContain("cursor-install: approvals -> on: each shell command waits for Allow or Deny on your phone.");
+  expect(out.split("What's left:\n")[1]).toContain(RUN_EVERYTHING);
+  expect(out).not.toContain(LATER);
+  expect(hooksJson(sb).hooks.beforeShellExecution).toEqual([guard, ours]);
+
+  firstInstall(sb, guard);
+  const named = await cli.pty(["--cursor", "--no-global"], [[TURN_ON, "YES\r"]]);
+  expect(named.exitCode).toBe(0);
+  expect(plain(named.out)).toContain(leg);
+  expect(hooksJson(sb).hooks.beforeShellExecution).toEqual([guard, ours]);
+});
+
+spec("BS-NEW-2905", "a re-run on a terminal (Nomo already in hooks.json) never asks: approvals stay exactly as they were, off or on", INSTALLER, async (sb) => {
+  const { cli, guard, ours, run } = nomoAiCursor(sb);
+  expect((await run(["--cursor"])).exitCode).toBe(0); // installed, approvals off
+  const off = await cli.pty(["--cursor", "--no-global"], [], { waitS: 8 });
+  expect(off.exitCode).toBe(0);
+  expect(plain(off.out)).not.toContain(TURN_ON);
+  expect(plain(off.out)).toContain("What's left:");
+  expect(hooksJson(sb).hooks.beforeShellExecution).toEqual([guard]);
+
+  expect((await run(["--cursor", "--approvals", "on"])).exitCode).toBe(0);
+  const on = await cli.pty(["--no-global"], [["space tick/untick", "\r"]], { waitS: 8 });
+  expect(on.exitCode).toBe(0);
+  expect(plain(on.out)).not.toContain(TURN_ON);
+  expect(hooksJson(sb).hooks.beforeShellExecution).toEqual([guard, ours]);
+});
+
+spec("BS-NEW-2906", "a first Cursor install never asks without a terminal, under -y or CI, or with --approvals on|off given", INSTALLER, async (sb) => {
+  const { cli, guard, ours } = nomoAiCursor(sb);
+  const quiet = async (what: string, r: Promise<{ exitCode: number; out: string }>, want: Record<string, unknown>[]) => {
+    const { exitCode, out } = await r;
+    expect([what, exitCode, plain(out).includes(TURN_ON), plain(out).includes("What's left:")]).toEqual([what, 0, false, true]);
+    expect([what, hooksJson(sb).hooks.beforeShellExecution]).toEqual([what, want]);
+    firstInstall(sb, guard);
+  };
+  const piped = cli.run(["--cursor", "--no-global"]).then((x) => ({ exitCode: x.exitCode, out: x.stdout }));
+  await quiet("not a terminal", piped, [guard]);
+  await quiet("-y on a terminal", cli.pty(["--cursor", "-y", "--no-global"], [], { waitS: 8 }), [guard]);
+  await quiet("CI=true on a terminal", cli.pty(["--cursor", "--no-global"], [], { env: { CI: "true" }, waitS: 8 }), [guard]);
+  await quiet("--approvals on", cli.pty(["--cursor", "--approvals", "on", "--no-global"], [], { waitS: 8 }), [guard, ours]);
+  await quiet("--approvals off", cli.pty(["--cursor", "--approvals", "off", "--no-global"], [], { waitS: 8 }), [guard]);
 });

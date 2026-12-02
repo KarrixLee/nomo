@@ -1499,6 +1499,36 @@ async function offerPair(yes) {
   }
 }
 
+/** Ask once whether to turn on Cursor phone approvals (NOM-289), so the opt-in is found without reading
+ *  the docs. The caller asks only after a FIRST Cursor install worked: an update keeps what the user
+ *  chose before. Never asked when --approvals already answered it, nor under --yes, --dry-run, CI, or
+ *  without a terminal on both ends (approvals stay off). Enter, Ctrl-D or anything but y/yes is no.
+ *  A yes is `--approvals on`: cursor-install.mjs runs again with it, so that script never asks anything.
+ *  Returns a failure message when that run failed. @param {boolean} yes @returns {Promise<string | null>} */
+async function offerApprovals(yes) {
+  if (APPROVALS || yes || DRY || inCI() || !interactive()) return null;
+  const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: false });
+  /** @type {string | null} */
+  let answer;
+  try {
+    say(bold("Send Cursor's shell commands to your phone for Allow / Deny?"));
+    say(`It needs Cursor's "Run Everything" mode. Details: https://docs.nomo.gg/sessions/cursor#phone-approvals`);
+    answer = await ask(rl, `${bold("Turn on?")} [y/N] `);
+  } finally {
+    rl.close();
+  }
+  if (answer === null || !/^y(es)?$/i.test(answer.trim())) {
+    say(`Phone approvals stay off. To turn them on later: ${CMD} --cursor --approvals on`);
+    say();
+    return null;
+  }
+  const fail = run(process.execPath, [CURSOR_SCRIPT, "--approvals", "on"]);
+  say();
+  if (fail) return fail;
+  APPROVALS = "on"; // What's left now carries the Run Everything step, as after --approvals on
+  return null;
+}
+
 /** Exactly what `nomo pair` runs (runCommand: the installed pair entry, start then wait). Ctrl-C while
  *  it waits stops the pairing, not the installer — the restart steps still need printing. spawnSync
  *  blocks the loop, so the no-op listener only has to exist to stop node's default SIGINT exit. */
@@ -1683,6 +1713,16 @@ async function main() {
   }
 
   const done = AGENTS.filter((a) => selected.has(a.id) && !failures.some((f) => f.agent === a));
+  // A first Cursor install (no Nomo entry in hooks.json before this run) that worked: the one approvals question.
+  const approvalsFail = done.some((a) => a.id === "cursor") && !STATUS.get("cursor").installed
+    ? await offerApprovals(!!args.yes)
+    : null;
+  if (approvalsFail) {
+    err("nomo-ai: Cursor phone approvals — FAILED");
+    err(`  ${approvalsFail.split("\n").join("\n  ")}`);
+    err(`  Cursor is installed with approvals off. Try again: ${CMD} --cursor --approvals on`);
+    err("");
+  }
   // An install that worked but whose engine cannot run here would leave every hook silent: say so once,
   // for the checkout (Cursor, Devin, Antigravity, OpenCode) and the copy the commands run.
   if (done.length > 0 && !DRY) {
@@ -1710,7 +1750,7 @@ async function main() {
     summary(done, cli, wasPaired);
   }
 
-  return failures.length > 0 ? 1 : 0;
+  return failures.length > 0 || approvalsFail ? 1 : 0;
 }
 
 process.exitCode = await main();
