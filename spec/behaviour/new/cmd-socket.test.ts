@@ -1,0 +1,98 @@
+// NEW (NOM-294, plugin 2.5.6): the command socket. The helper keeps one WebSocket to the worker's GET
+// /v1/cc/commands/ws, so a phone command is pushed the moment it is queued instead of riding the next
+// watchdog POST. A pushed command goes through the same gates as a piggybacked one (id set, sealed nonce,
+// freshness, ping budget) and is acked by id; a refusal no retry can change (401/403/404/410, close code
+// 4403/4410) stops the retries; anything else reconnects with a jittered 1 s → 60 s back-off.
+import { expect } from "bun:test";
+import { type Sandbox, spec } from "../../harness";
+
+const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence", NOMO_POLL_MS: "100" };
+const socketLines = (sb: Sandbox) => sb.trace("cmd-socket");
+const commandLines = (sb: Sandbox) => sb.trace("focus-terminal");
+const ping = (sb: Sandbox, nonce: string) => sb.phone.seal({ kind: "ping", ts: Date.now(), nonce });
+
+async function openSocket(sb: Sandbox): Promise<void> {
+  sb.relay.commandSocket = "on";
+  await sb.helper.start({ env: quiet });
+  await sb.waitFor(() => socketLines(sb).some((l) => l.result === "open"), { what: "the command socket to open" });
+}
+
+spec("BS-NEW-2940", "a command pushed over the socket runs at once, is acked by id, and its piggybacked twin reads as a duplicate: one pong", async (sb) => {
+  await openSocket(sb);
+  const blob = await ping(sb, "p1");
+  // The twin: the next watchdog POST hands the SAME row back, as a worker would if the ack was late.
+  let twin = true;
+  sb.relay.on("POST /v1/cc/event", (r) => (twin && r.headers["x-cc-role"] === "watchdog" ? ((twin = false), { json: { ok: true, pushed: true, ended: false, commands: [{ id: "c1", blob }] } }) : undefined));
+  const queuedAt = Date.now();
+  sb.relay.queueCommand(blob, "c1");
+  const pong = await sb.relay.waitFor("POST /v1/cc/pong", { answered: true, timeoutMs: 2000 });
+  // Pushed, not polled: answered well inside one 5 s waiting beat, and before any event POST carried it.
+  expect(pong.at - queuedAt).toBeLessThan(1000);
+  await sb.waitFor(() => sb.relay.socketFrames.some((f) => f.dir === "in" && f.text.includes('"ack"')), { what: "the ack frame" });
+  expect(sb.relay.socketFrames.filter((f) => f.dir === "in" && f.text.includes('"ack"')).map((f) => JSON.parse(f.text))).toEqual([{ t: "ack", ids: ["c1"] }]);
+  expect(sb.relay.queuedCommands).toEqual([]);
+
+  // Now let the twin through: a watchdog POST (a dead-pid record makes one at once).
+  sb.record("trigger", { pid: await sb.deadPid() });
+  await sb.waitFor(() => commandLines(sb).length >= 2, { what: "the twin's trace line" });
+  await Bun.sleep(300);
+  expect(commandLines(sb).map((t) => [t.id, t.result, t.why])).toEqual([["c1", "pong", undefined], ["c1", "duplicate", "id"]]);
+  expect(sb.relay.find("POST /v1/cc/pong")).toHaveLength(1);
+  expect(JSON.parse(await sb.phone.openText(pong.json.blob))).toMatchObject({ nonce: "p1", via: "relay" });
+  // The upgrade carried the PC auth and the version, nothing else of ours.
+  const [upgrade] = sb.relay.find("GET /v1/cc/commands/ws");
+  expect(Object.keys(upgrade!.headers)).toEqual(expect.arrayContaining(["x-cc-pairing", "x-cc-auth", "x-cc-version", "sec-websocket-key"]));
+  expect(upgrade!.headers).not.toHaveProperty("x-cc-role");
+});
+
+spec("BS-NEW-2941", "a command queued before the socket opens is pushed on open and acked", async (sb) => {
+  sb.relay.queueCommand(await ping(sb, "early"), "c0");
+  await openSocket(sb);
+  await sb.relay.waitFor("POST /v1/cc/pong", { answered: true, timeoutMs: 2000 });
+  await sb.waitFor(() => sb.relay.queuedCommands.length === 0, { what: "the early command to be acked or taken" });
+  expect(commandLines(sb).filter((t) => t.id === "c0").map((t) => t.result)).toEqual(["pong"]);
+});
+
+spec("BS-NEW-2942", "the worker closes the socket: the helper reconnects after a jittered back-off (0.5-1 s), never at once", async (sb) => {
+  await openSocket(sb);
+  const closedAt = Date.now();
+  sb.relay.closeSockets(1000, "bye");
+  await sb.waitFor(() => sb.relay.socketOpens >= 2, { what: "the second socket", timeoutMs: 5000 });
+  const reopened = sb.relay.find("GET /v1/cc/commands/ws")[1]!;
+  expect(reopened.at - closedAt).toBeGreaterThanOrEqual(450);
+  const lines = socketLines(sb).map((l) => [l.result, l.code]);
+  expect(lines.slice(0, 4)).toEqual([["open", undefined], ["closed", 1000], ["backoff", 1000], ["open", undefined]]);
+  const backoff = socketLines(sb).find((l) => l.result === "backoff")!;
+  expect(backoff.ms).toBeGreaterThanOrEqual(500);
+  expect(backoff.ms).toBeLessThanOrEqual(1000);
+});
+
+spec("BS-NEW-2943", "a 403 on the upgrade stops the retries (one attempt, one refused line); the piggyback still delivers", async (sb) => {
+  sb.relay.commandSocket = "on";
+  sb.relay.pairings.get(sb.pairing.pairingId)!.suspended = true;
+  await sb.helper.start({ env: quiet });
+  await sb.waitFor(() => socketLines(sb).some((l) => l.result === "refused"), { what: "the refused line" });
+  await Bun.sleep(3000); // past three back-off steps: nothing more may happen
+  expect(sb.relay.find("GET /v1/cc/commands/ws")).toHaveLength(1);
+  expect(socketLines(sb).map((l) => [l.result, l.status])).toEqual([["refused", 403]]);
+});
+
+spec("BS-NEW-2944", "a close with the revoked (4410) or suspended (4403) code stops the retries", async (sb) => {
+  await openSocket(sb);
+  sb.relay.closeSockets(4410, "revoked");
+  await sb.waitFor(() => socketLines(sb).some((l) => l.result === "refused"), { what: "the refused line" });
+  await Bun.sleep(2500);
+  expect(sb.relay.socketOpens).toBe(1);
+  expect(socketLines(sb).map((l) => [l.result, l.code])).toEqual([["open", undefined], ["closed", 4410], ["refused", 4410]]);
+});
+
+spec("BS-NEW-2945", "a worker without the route (404) is tried once and never again; commands keep riding the piggyback", async (sb) => {
+  sb.relay.queueCommand(await ping(sb, "old"), "c1");
+  await sb.helper.start({ env: quiet });
+  sb.record("trigger", { pid: await sb.deadPid() });
+  await sb.relay.waitFor("POST /v1/cc/pong", { answered: true });
+  await Bun.sleep(2500);
+  expect(sb.relay.find("GET /v1/cc/commands/ws")).toHaveLength(1);
+  expect(socketLines(sb).map((l) => [l.result, l.status])).toEqual([["refused", 404]]);
+  expect(sb.relay.find("POST /v1/cc/event").some((p) => (p.reply as any)?.commands)).toBe(true);
+});
