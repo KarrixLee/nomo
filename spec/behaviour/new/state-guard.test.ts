@@ -256,7 +256,9 @@ spec("BS-NEW-134", "D98: a state folder that was WRITABLE by other users is tigh
   expect(readFileSync(elsewhere, "utf8")).toBe("#!/bin/sh\necho elsewhere\n");
 });
 
-spec("BS-NEW-135", "run.sh never chmods or writes into a state folder that is a link: no shim, no stamp, the target's mode kept", { installShim: false, entries: ["cc-status"] }, async (sb) => {
+spec("BS-NEW-135", "run.sh never chmods or writes into a state folder that is a link: no shim, no stamp, the target's mode kept", { installShim: false, entries: ["cc-status"], env: { NOMO_DEV_UPKEEP: "1" } }, async (sb) => {
+  // NOMO_DEV_UPKEEP=1: run.sh skips its upkeep for a developer's build (dev-bin) otherwise, and the case
+  // would pass without reaching the link guard it is about (NOM-266).
   const cc = sb.path("");
   const real = join(sb.root, "real-cc");
   renameSync(cc, real);
