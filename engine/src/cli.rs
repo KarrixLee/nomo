@@ -21,6 +21,7 @@ const STDIN_ENTRIES: &[&str] = &[
     "codex-status",
     "codex-permission",
     "cursor-status",
+    "cursor-approve",
     "antigravity-status",
     "antigravity-approve",
     "devin-status",
@@ -37,6 +38,7 @@ const IMPLEMENTED: &[&str] = &[
     "cc-permission",
     "codex-permission",
     "cursor-status",
+    "cursor-approve",
     "devin-status",
     "antigravity-status",
     "devin-approve",
@@ -59,6 +61,7 @@ const ENTRIES: &[&str] = &[
     "codex-permission",
     "codex-notify",
     "cursor-status",
+    "cursor-approve",
     "antigravity-status",
     "antigravity-approve",
     "devin-status",
@@ -142,6 +145,7 @@ pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
             devin_approve_entry(args);
             0
         }
+        Some("cursor-approve") => cursor_approve_entry(),
         Some("antigravity-approve") => {
             antigravity_approve_entry();
             0
@@ -253,6 +257,10 @@ fn refuse(
     }
     if entry == "antigravity-approve" {
         print_and_exit(crate::agents::antigravity::approval::FALLBACK_LINE);
+    }
+    // Cursor runs this entry `failClosed`: nothing on stdout would block the command, not ask about it.
+    if entry == "cursor-approve" {
+        print_and_exit(crate::agents::cursor_approval::ASK);
     }
     0
 }
@@ -454,6 +462,41 @@ fn devin_approve_entry(args: impl Iterator<Item = OsString>) {
         &process_env,
         &raw,
         &plugin_root(),
+        &mut abandoned,
+        deadline,
+    );
+    print_and_exit(&line);
+}
+
+/// `cursor-approve` (NOM-289, the opt-in phone gate): EXACTLY one answer line, `{"permission":"ask"}` (Cursor's
+/// own prompt) on every path without a phone answer, its own cap included. No signal handler: the hold owns
+/// the one signal path; Cursor giving up on the hook shows as a parent-pid change (the hook line `exec`s us).
+fn cursor_approve_entry() -> ! {
+    use crate::agents::cursor_approval as cursor;
+    let parent_at_start = std::os::unix::process::parent_id();
+    let cap = crate::base::seams::lower_only_ms(
+        &process_env,
+        "NOMO_APPROVE_ENTRY_CAP_MS",
+        f64::from(cursor::ENTRY_CAP_MS),
+    );
+    start_entry_cap(cap, cursor::ASK);
+    let Some(raw) = crate::hook::read_stdin_event(std::io::stdin().lock()) else {
+        print_and_exit(cursor::ASK);
+    };
+    let deadline = crate::base::seams::lower_only_ms(
+        &process_env,
+        "NOMO_APPROVE_HOLD_DEADLINE_MS",
+        f64::from(cursor::HOLD_DEADLINE_MS),
+    );
+    let mut gone = false;
+    let mut abandoned = || {
+        gone = gone || std::os::unix::process::parent_id() != parent_at_start;
+        gone
+    };
+    let line = cursor::run_approval(
+        &crate::hook::HookEnv::from_process(),
+        &process_env,
+        &raw,
         &mut abandoned,
         deadline,
     );

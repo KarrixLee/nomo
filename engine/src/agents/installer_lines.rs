@@ -33,8 +33,29 @@ const DIRECT_PICK: &str = "if [ -d /System/Library/CoreServices ]; then NOMOB=no
 /// One of Nomo's commands as the installer writes it, in either shape: the checkout root (with its trailing
 /// slash) when it matches.
 pub fn command_root(installer: Installer, value: &str) -> Option<&str> {
+    command_line(installer, value).map(|(root, _)| root)
+}
+
+/// Which of Nomo's lines a command is: a status line (either shape) or an approval line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Line {
+    Status,
+    /// Devin's `devin-approve`, or Cursor's opt-in `cursor-approve` (NOM-289), which the installer writes
+    /// with `failClosed: true`.
+    Approve,
+}
+
+/// [`command_root`] plus which line it is.
+fn command_line(installer: Installer, value: &str) -> Option<(&str, Line)> {
     old_command_parts(installer, value)
-        .map(|(root, _)| root)
+        .map(|(root, tail)| {
+            let line = if tail.starts_with("approve") {
+                Line::Approve
+            } else {
+                Line::Status
+            };
+            (root, line)
+        })
         .or_else(|| direct_command_root(installer, value))
 }
 
@@ -42,8 +63,9 @@ pub fn command_root(installer: Installer, value: &str) -> Option<&str> {
 /// `[ "$HOME/.config/cc-status/engine-ok"'<root>bin/'"$NOMOB" -nt '<root>bin/'"$NOMOB" ] && ` (NOM-250; optional:
 /// 2.5.5 builds before it wrote none, and both are ours), then `exec '<root>bin/'"$NOMOB" <agent>-status; `
 /// or (Devin only) `{ '<root>bin/'"$NOMOB" devin-approve; exit 0; }; `, then the old command for the SAME
-/// root and entry (status without, approve with its `; exit 0`).
-fn direct_command_root(installer: Installer, value: &str) -> Option<&str> {
+/// root and entry (status without, approve with its `; exit 0`). Cursor's phone gate (NOM-289) is the status
+/// shape with `cursor-approve`, in this shape only (no 2.5.4 line ever named it).
+fn direct_command_root(installer: Installer, value: &str) -> Option<(&str, Line)> {
     let test = value.strip_prefix(DIRECT_PICK)?.strip_prefix("[ -x ")?;
     // The root holds no quote (the installer refuses such a path), so it ends at the first `bin/'`.
     let quoted = test.strip_prefix('\'')?;
@@ -57,17 +79,19 @@ fn direct_command_root(installer: Installer, value: &str) -> Option<&str> {
         format!("[ \"$HOME/.config/cc-status/engine-ok\"'{root}bin/'\"$NOMOB\" -nt {bin} ] && ");
     let rest = rest.strip_prefix(stamp.as_str()).unwrap_or(rest);
     let prefix = installer.entry_prefix();
-    let (rest, wanted_tail) =
+    let (rest, wanted_tail, line) =
         if let Some(r) = rest.strip_prefix(format!("exec {bin} {prefix}status; ").as_str()) {
-            (r, "status.mjs'")
+            (r, "status.mjs'", Line::Status)
         } else if installer == Installer::Devin {
             let r = rest.strip_prefix(format!("{{ {bin} devin-approve; exit 0; }}; ").as_str())?;
-            (r, "approve.mjs'; exit 0")
+            (r, "approve.mjs'; exit 0", Line::Approve)
         } else {
-            return None;
+            let r = rest.strip_prefix(format!("exec {bin} cursor-approve; ").as_str())?;
+            let old = format!("'{root}scripts/run.sh' '{root}dist/cursor-approve.mjs'");
+            return (r == old).then_some((root, Line::Approve));
         };
     let (old, tail) = old_command_parts(installer, rest)?;
-    (old == root && tail == wanted_tail).then_some(root)
+    (old == root && tail == wanted_tail).then_some((root, line))
 }
 
 /// 2.5.4's shape, by hand (`regex` has no back-references): `'<root>scripts/run.sh' '<root>dist/<entry>.mjs'`.
@@ -116,8 +140,9 @@ enum EventList<E> {
     Other(IgnoredAny),
 }
 
-/// A Cursor entry. Ours only with no key but the two the installer writes (`isOurs`): a `matcher` or
-/// `failClosed` means somebody made it their own, and a re-install leaves it alone.
+/// A Cursor entry. Ours only with no key but the ones the installer writes (`isOurs`): `command` and
+/// `timeout`, plus `failClosed` on the approval line only. A `matcher`, or `failClosed` on a status line,
+/// means somebody made it their own, and a re-install leaves it alone.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum CursorEntry {
@@ -132,6 +157,9 @@ struct CursorLine {
     /// Its value is free (ours across versions, and a user may tune it).
     #[serde(default, rename = "timeout")]
     _timeout: Option<IgnoredAny>,
+    /// Its value is free too, but only the approval line carries it.
+    #[serde(default, rename = "failClosed")]
+    fail_closed: Option<IgnoredAny>,
 }
 
 /// A Devin entry: ours when every command in its non-empty `hooks` list is ours (`isOurs`).
@@ -150,7 +178,15 @@ enum DevinHook {
 }
 
 fn cursor_entry_is_ours(entry: &CursorEntry) -> bool {
-    matches!(entry, CursorEntry::Line(line) if command_root(Installer::Cursor, &line.command).is_some())
+    cursor_entry_line(entry).is_some()
+}
+
+fn cursor_entry_line(entry: &CursorEntry) -> Option<Line> {
+    let CursorEntry::Line(entry) = entry else {
+        return None;
+    };
+    let (_, line) = command_line(Installer::Cursor, &entry.command)?;
+    (line == Line::Approve || entry.fail_closed.is_none()).then_some(line)
 }
 
 fn devin_entry_is_ours(entry: &DevinEntry) -> bool {
@@ -175,6 +211,22 @@ where
         EventList::List(entries) => entries.iter().filter(|e| is_ours(e)).count() > 1,
         EventList::Other(_) => false,
     })
+}
+
+/// Is Cursor's opt-in phone gate on (NOM-289): does this `hooks.json` text hold Nomo's approval line on
+/// `beforeShellExecution`? Text that is not one JSON object reads as no.
+pub fn cursor_approvals_on(config_text: &str) -> bool {
+    let mut scratch = None;
+    let Some(file) =
+        crate::base::json::from_object_text::<HooksFile<CursorEntry>>(config_text, &mut scratch)
+    else {
+        return false;
+    };
+    matches!(
+        file.hooks.get("beforeShellExecution"),
+        Some(EventList::List(entries))
+            if entries.iter().any(|e| cursor_entry_line(e) == Some(Line::Approve))
+    )
 }
 
 /// Does this config text (Cursor's `hooks.json`, Devin's `config.json`) hold more than one of Nomo's
@@ -288,6 +340,54 @@ mod tests {
             cursor_old("/r/p/").replace("cursor-status", "cursor-approve"),
         ] {
             assert_eq!(command_root(Installer::Cursor, &bad), None, "{bad}");
+        }
+    }
+
+    fn cursor_approve(root: &str) -> String {
+        cursor_new(root).replace("cursor-status", "cursor-approve")
+    }
+
+    /// NOM-289: the opt-in phone gate's line is ours (with `failClosed`, which only it may carry), counts as a
+    /// duplicate like any other, and is what "approvals on" reads.
+    #[test]
+    fn the_cursor_approval_line_is_ours_and_switches_the_gate() {
+        let r = "/h/.nomo/plugin/";
+        let approve = cursor_approve(r);
+        assert_eq!(command_root(Installer::Cursor, &approve), Some(r));
+        for bad in [
+            cursor_old(r).replace("cursor-status", "cursor-approve"),
+            approve.replacen("dist/cursor-approve", "dist/cursor-status", 1),
+            format!("{approve}; exit 0"),
+        ] {
+            assert_eq!(command_root(Installer::Cursor, &bad), None, "{bad}");
+        }
+        let on = json!({"version": 1, "hooks": {
+            "beforeShellExecution": [{"command": "herdr guard"}, {"command": approve, "timeout": 86400, "failClosed": true}],
+            "stop": [{"command": cursor_new(r), "timeout": 10}],
+        }})
+        .to_string();
+        assert!(cursor_approvals_on(&on));
+        assert!(!duplicated(Installer::Cursor, &on));
+        let twice = json!({"hooks": {"beforeShellExecution": [
+            {"command": approve, "failClosed": true}, {"command": approve, "timeout": 5},
+        ]}})
+        .to_string();
+        assert!(duplicated(Installer::Cursor, &twice));
+        // `failClosed` makes a STATUS line the user's own; a `matcher` makes the approval line theirs.
+        let users = json!({"hooks": {
+            "stop": [{"command": cursor_new(r)}, {"command": cursor_new(r), "failClosed": true}],
+            "beforeShellExecution": [{"command": approve, "matcher": "rm"}],
+        }})
+        .to_string();
+        assert!(!duplicated(Installer::Cursor, &users));
+        assert!(!cursor_approvals_on(&users));
+        // Only on its own event, and only Nomo's line.
+        for off in [
+            json!({"hooks": {"stop": [{"command": approve, "failClosed": true}]}}).to_string(),
+            json!({"hooks": {"beforeShellExecution": [{"command": cursor_new(r)}]}}).to_string(),
+            "not json".to_owned(),
+        ] {
+            assert!(!cursor_approvals_on(&off), "{off}");
         }
     }
 

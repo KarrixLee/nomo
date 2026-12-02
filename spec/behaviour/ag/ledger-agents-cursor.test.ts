@@ -139,10 +139,10 @@ spec("BS-AG-355", "status and Cursor: its own reader sees it lead, firing and re
   // `…/bin/nomo-darwin` (M11) is not a command: `/nomo-` must not follow a path character.
   expect(own).not.toMatch(/(?<![\w.~-])\/nomo-|\$nomo-/);
 
-  // The commands it names are the /nomo-pair family Cursor accepts: approvals paused points at the switch
-  // in Claude Code (Cursor has none), and unpaired names Cursor's own /nomo-pair.
+  // The commands it names are the /nomo-* family Cursor accepts: approvals paused points at Cursor's own
+  // /nomo-approvals skill (NOM-289), and unpaired names Cursor's own /nomo-pair.
   sb.write("no-hold", "");
-  expect((await status("cursor")).split("\n")).toContain(`${" ".repeat(14)}→ run /nomo-cc:approvals on (in Claude Code — Cursor sessions are read-only)`);
+  expect((await status("cursor")).split("\n")).toContain(`${" ".repeat(14)}→ run /nomo-approvals on`);
   rmSync(sb.path("no-hold"));
   rmSync(sb.path("config.json"));
   expect((await status("cursor")).split("\n")).toContain(`${" ".repeat(14)}→ run /nomo-pair, or nomo pair (or bunx nomo-ai pair) in a terminal`);

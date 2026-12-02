@@ -8,14 +8,14 @@ import { PLUGIN_VERSION, REPO, spec } from "../../harness";
 
 const DIST_FILES = [
   "antigravity-approve.mjs", "antigravity-status.mjs", "cc-permission.mjs", "cc-status.mjs", "cc-watchdog.mjs",
-  "codex-notify.mjs", "codex-permission.mjs", "codex-status.mjs", "cursor-status.mjs", "devin-approve.mjs",
+  "codex-notify.mjs", "codex-permission.mjs", "codex-status.mjs", "cursor-approve.mjs", "cursor-status.mjs", "devin-approve.mjs",
   "devin-status.mjs", "opencode-bridge.mjs", "opencode-update.mjs", "opencode.js", "pair.mjs", "reset.mjs", "status-cmd.mjs", "unpair.mjs",
 ];
 /** The engine entries: each has a forwarding file in dist/ (plan 4.1). */
 const FORWARDING = DIST_FILES.filter((f) => f.endsWith(".mjs"));
 const prompt = { session_id: "s1", hook_event_name: "UserPromptSubmit", prompt: "hi", cwd: "/tmp/p", transcript_path: "" };
 
-spec("BS-AG-38", "build.ts refuses on any manifest version drift before touching dist, and otherwise writes all 18 artifacts: 17 forwarding files and opencode.js stamped with the version", { timeoutMs: 90_000 }, async (sb) => {
+spec("BS-AG-38", "build.ts refuses on any manifest version drift before touching dist, and otherwise writes all 19 artifacts: 18 forwarding files and opencode.js stamped with the version", { timeoutMs: 90_000 }, async (sb) => {
   const repo = join(sb.root, "repo");
   for (const p of ["build.ts", "package.json", "src", "plugin", ".claude-plugin", ".agents", ".devin-plugin"]) cpSync(join(REPO, p), join(repo, p), { recursive: true });
   const devin = join(repo, ".devin-plugin", "plugin.json");

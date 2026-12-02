@@ -58,11 +58,12 @@ function readVersion(): string {
 }
 
 /** Every engine entry that has a `dist/<entry>.mjs`: the 16 the TypeScript engine shipped, plus
- *  opencode-bridge (plan 3.9), which the 2.5.5 OpenCode plugin's fallback launcher names. */
+ *  opencode-bridge (plan 3.9), which the 2.5.5 OpenCode plugin's fallback launcher names, and cursor-approve
+ *  (NOM-289), whose installer line falls back to run.sh with this path like cursor-status's. */
 const ENTRY_NAMES = [
   "cc-status", "cc-permission", "codex-status", "codex-permission", "codex-notify", "cc-watchdog",
   "pair", "unpair", "reset", "status-cmd", "opencode-update", "cursor-status", "antigravity-status",
-  "antigravity-approve", "devin-status", "devin-approve", "opencode-bridge",
+  "antigravity-approve", "devin-status", "devin-approve", "opencode-bridge", "cursor-approve",
 ];
 
 /** A forwarding file (plan 4.1). Old holders still name these paths: rev ≤ 4 shims, Codex daemons holding

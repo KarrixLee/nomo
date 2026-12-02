@@ -40,7 +40,7 @@ export function rustReadiness(): { entries: Set<string> | null; reason?: string 
 
 /** Every entry name the engine knows (plan §3.1). */
 export const ENTRIES = [
-  "cc-status", "cc-permission", "codex-status", "codex-permission", "codex-notify", "cursor-status",
+  "cc-status", "cc-permission", "codex-status", "codex-permission", "codex-notify", "cursor-status", "cursor-approve",
   "antigravity-status", "antigravity-approve", "devin-status", "devin-approve", "cc-watchdog",
   "pair", "unpair", "reset", "status-cmd", "opencode-update", "opencode-bridge",
 ] as const;

@@ -63,6 +63,8 @@ spec("BS-AG-125", "unsafe ids and unknown events: no request, no file — but th
     ev("beforeSubmitPrompt", { prompt: "x", conversation_id: "a".repeat(129) }),
     ev("beforeSubmitPrompt", { prompt: "x", conversation_id: 42 }),
     ev("preToolUse", { tool_name: "Shell" }),
+    // The shell gate belongs to `cursor-approve` (the opt-in phone gate, NOM-289): the status hook ignores it.
+    ev("beforeShellExecution", { command: "rm -rf build" }),
   ];
   const before = sb.ls();
   for (const stdin of payloads) {

@@ -41,7 +41,8 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
   `/nomo-update` also run `git` against `github.com/KarrixLee/nomo`. [Network](#network)
 - **Hooks can only do what you answered.** A phone Allow, Deny or answer is acted on only when it is
   sealed by your paired phone for that exact request. Every failure — unpaired, offline, timeout,
-  crash — **fails open** to the agent's own prompt. Nomo can delay a decision; it never makes one for
+  crash — **fails open** to the agent's own prompt (the one exception: Cursor's opt-in shell gate blocks
+  the command if the hook itself crashes, see [Cursor hooks](#cursor-hooks)). Nomo can delay a decision; it never makes one for
   you, except auto-approving its **own** status commands, matched byte for byte. Nomo's own pair,
   unpair, reset and uninstall commands always ask.
   [Hooks security](#hooks-security)
@@ -451,18 +452,34 @@ real installs never set it, and anything that can set your agent's environment c
 
 ### Cursor hooks
 
-- **Read-only by construction.** Eight events, **no permission hook**; the hook prints nothing and
-  always exits 0, so it cannot allow, deny or redirect anything. `beforeSubmitPrompt` is awaited by
-  Cursor, so a prompt can be **delayed** by one HTTPS request — at most ~2 s when the relay is
+- **The status hook is read-only by construction.** Eight events, **no permission hook**; it prints
+  nothing and always exits 0, so it cannot allow, deny or redirect anything. `beforeSubmitPrompt` is
+  awaited by Cursor, so a prompt can be **delayed** by one HTTPS request — at most ~2 s when the relay is
   unreachable.
+- **Phone approvals are opt-in and off by default.** `cursor-install.mjs --approvals on` adds one more
+  entry, `cursor-approve` on `beforeShellExecution` (timeout 86400 s, `failClosed: true`); `--approvals
+  off` removes only that entry, and a plain re-install keeps whichever you chose. With it on, each shell
+  command's text goes sealed to the phone. It prints only one of three answers: `{"permission":"deny"}`
+  with a message, for a Deny sealed by your paired phone for that exact request; `{"permission":"allow"}`
+  for such an Allow; and `{"permission":"ask"}` (Cursor's own prompt) on **every** other path: unpaired,
+  approvals paused (`/nomo-approvals off`), a free pairing, session id unsafe, offline, expiry, the hold's
+  own deadline, or a payload it can't read. Cursor ignores a hook's `allow`, so the command then runs only
+  if Cursor is in **Run Everything** mode; in any other mode Cursor asks again on the computer. Nomo does
+  not read Cursor's mode from disk (it lives in Cursor's app state and team policies, and a wrong read
+  would run a command silently), so `--approvals on` and `status` state the requirement instead.
+  **This entry fails closed, not open:** if the hook itself crashes or is killed before it answers,
+  Cursor blocks that one command (without `failClosed`, a crash would let it run in Run Everything). The
+  same entry is read by Grok Build, which gets `{"decision":"allow"}` ("no objection"; Grok's own checks
+  still run). Steps: [docs.nomo.gg/sessions/cursor](https://docs.nomo.gg/sessions/cursor).
 - **`hooks.json` is merged, never clobbered.** The installer refuses before writing if the file is not
   valid JSON of the expected shape, is a dangling symlink, has more than one hard link, or it or the
   skills directory is not writable; if a same-named skill it did not write exists (`--force`
   overrides); if the Cursor config directory is missing; or if `plugin/dist/` is not built. A live
   symlink is written through. It appends an entry only if that exact entry is absent, adds
   `"version": 1` only if missing, and never edits, reorders or removes an entry it did not write — an
-  entry is Nomo's only if it is on one of its eight events, its command is exactly Nomo's two quoted
-  paths under one checkout, and it has no keys besides `command` and `timeout`. A changed file is
+  entry is Nomo's only if it is on one of its eight events, its command is exactly Nomo's line for one
+  checkout, and it has no keys besides `command` and `timeout` (the approval entry: on
+  `beforeShellExecution`, plus `failClosed`). A changed file is
   re-serialised as 2-space JSON (entries, key order and positions kept); an unchanged file is not
   rewritten. Writes are atomic (temp + rename) with the file's existing mode, re-reading just before
   the rename so another tool's concurrent write is merged. A checkout path containing `'`, `"`, `$`,
@@ -793,7 +810,9 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
 - One user-level `hooks.json` serves both the desktop app and `cursor-agent`. Events: `sessionStart`,
   `beforeSubmitPrompt`, `postToolUse`, `postToolUseFailure`, `afterShellExecution`, `afterFileEdit`,
   `stop`, `sessionEnd`. Commands are Cursor skills (`~/.cursor/skills/nomo-*/SKILL.md`).
-- Status-only: no hold, no answer, and no `locateTuiPid` seam, so a session is only *working* or *done*.
+- Status-only by default: no `locateTuiPid` seam, so a session is *working* or *done*. With phone
+  approvals on (`--approvals on`), a held shell command shows as waiting for approval and settles back to
+  working after the answer. Cursor's questions fire no hook and stay on the computer.
 - A row starts at `beforeSubmitPrompt`, and only a new prompt reopens a stopped turn.
 - The title is Cursor's own chat name, one field read read-only with the system `sqlite3` from the
   desktop app's state database; until then, and for `cursor-agent` chats, the first prompt.

@@ -4,6 +4,16 @@
 //   node plugin/scripts/cursor-install.mjs               install / refresh
 //   node plugin/scripts/cursor-install.mjs --uninstall   remove exactly what install wrote
 //   node plugin/scripts/cursor-install.mjs --force       also overwrite a same-named skill we did not write
+//   node plugin/scripts/cursor-install.mjs --approvals on    install, plus phone approvals for shell commands
+//   node plugin/scripts/cursor-install.mjs --approvals off   remove only the phone-approvals entry
+//
+// PHONE APPROVALS (NOM-289, opt-in, OFF by default). `--approvals on` appends ONE `beforeShellExecution`
+// entry running `cursor-approve` (timeout 86400 s, `failClosed: true`): each shell command waits for the
+// phone. Cursor reads only `deny` and `ask` from that hook, never `allow`, and runs the hook BEFORE its own
+// check, so a phone Allow runs the command only in Cursor's Run Everything mode; anything without a phone
+// answer is `ask` (Cursor's own prompt), and `failClosed` turns a crash into a block, never a silent run.
+// A plain re-install (an update) keeps the entry when it is there and never adds it; `--uninstall`
+// removes it with the rest.
 //
 // WHY A MERGE INTO hooks.json AND NOT A CURSOR PLUGIN. Cursor's plugin docs describe plugins for the
 // desktop app (Customize panel, `~/.cursor/plugins/local/`, "Reload Window") and say nothing about the
@@ -68,7 +78,9 @@ const PICK = "if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; el
 /** The engine binary directly (NOM-245) once run.sh has seen it answer --version (its stamp in the state folder
  *  is newer, NOM-250: a corrupt or foreign binary must never meet `exec`), else the 2.5.4 command byte for byte, whose
  *  run.sh asks first. */
-const COMMAND = `${PICK}[ -x '${ROOT}/bin/'"$NOMOB" ] && [ "$HOME/.config/cc-status/engine-ok"'${ROOT}/bin/'"$NOMOB" -nt '${ROOT}/bin/'"$NOMOB" ] && exec '${ROOT}/bin/'"$NOMOB" cursor-status; '${RUN}' '${BUNDLE}'`;
+const lineFor = (entry) =>
+  `${PICK}[ -x '${ROOT}/bin/'"$NOMOB" ] && [ "$HOME/.config/cc-status/engine-ok"'${ROOT}/bin/'"$NOMOB" -nt '${ROOT}/bin/'"$NOMOB" ] && exec '${ROOT}/bin/'"$NOMOB" ${entry}; '${RUN}' '${join(ROOT, "dist", `${entry}.mjs`)}'`;
+const COMMAND = lineFor("cursor-status");
 /** The commands we write, for ANY checkout path, in both shapes: 2.5.4's two single-quoted paths under ONE
  *  root (the backreference), and 2.5.5's engine clause in front of them. Matching any root is what lets a
  *  re-install from a moved checkout replace its old entries instead of firing every event twice; matching
@@ -80,6 +92,17 @@ const OWNED_RE = [
 ];
 const owned = (command) => OWNED_RE.some((re) => re.test(command));
 const isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** The opt-in phone gate (see PHONE APPROVALS above): one entry, on one event, in today's shape only. */
+const APPROVE_EVENT = "beforeShellExecution";
+const APPROVE_COMMAND = lineFor("cursor-approve");
+/** Seconds: above the entry's own cap (T − 300 s), which answers `ask` before Cursor would time it out. */
+const APPROVE_TIMEOUT = 86400;
+const APPROVE_RE = /^if \[ -d \/System\/Library\/CoreServices \]; then NOMOB=nomo-darwin; else read -r NOMOB <\/proc\/sys\/kernel\/arch; NOMOB=nomo-linux-\$NOMOB; fi 2>\/dev\/null; \[ -x '([^']+\/)bin\/'"\$NOMOB" \] && \[ "\$HOME\/\.config\/cc-status\/engine-ok"'\1bin\/'"\$NOMOB" -nt '\1bin\/'"\$NOMOB" \] && exec '\1bin\/'"\$NOMOB" cursor-approve; '\1scripts\/run\.sh' '\1dist\/cursor-approve\.mjs'$/;
+/** Ours like a status entry, but the keys we write here are three: `failClosed` is ours on this line. */
+const isOurApprove = (event, entry) =>
+  event === APPROVE_EVENT && isObject(entry) && typeof entry.command === "string" && APPROVE_RE.test(entry.command) &&
+  Object.keys(entry).every((k) => k === "command" || k === "timeout" || k === "failClosed");
 /** Is this entry one WE wrote? All three, or it is somebody else's and is never touched:
  *    - it sits on an event we register (our command on any other event was put there by its owner);
  *    - its command is exactly one of the OWNED_RE shapes;
@@ -97,18 +120,27 @@ const fail = (msg) => {
 const args = process.argv.slice(2);
 const UNINSTALL = args.includes("--uninstall");
 const FORCE = args.includes("--force");
-for (const a of args) {
+/** "on" | "off" | undefined (keep whatever is there). */
+let APPROVALS;
+for (let i = 0; i < args.length; i++) {
+  const a = args[i];
   if (a === "-h" || a === "--help") {
-    console.log("usage: cursor-install.mjs [--uninstall] [--force]");
+    console.log("usage: cursor-install.mjs [--uninstall] [--force] [--approvals on|off]");
     process.exit(0);
   }
-  if (a !== "--uninstall" && a !== "--force") fail(`unknown argument: ${a}`);
+  if (a === "--approvals") {
+    APPROVALS = args[++i];
+    if (APPROVALS !== "on" && APPROVALS !== "off") fail("--approvals takes on or off");
+  } else if (a !== "--uninstall" && a !== "--force") fail(`unknown argument: ${a}`);
 }
+if (UNINSTALL && APPROVALS !== undefined) fail("--approvals cannot be combined with --uninstall");
+/** `--approvals off` edits hooks.json only: no preflight, no skills. */
+const APPROVALS_OFF_ONLY = APPROVALS === "off";
 
 const CURSOR_DIR = process.env.CURSOR_CONFIG_DIR || join(homedir(), ".cursor");
 const HOOKS = join(CURSOR_DIR, "hooks.json");
 
-if (!UNINSTALL) {
+if (!UNINSTALL && !APPROVALS_OFF_ONLY) {
   // ROOT is written inside single quotes in the hook command and inside DOUBLE quotes in every skill
   // (`NOMOR="<root>"`), where `$(…)`, backticks, `"` and `\` would run, expand or break out.
   if (/['"$\\`]/.test(ROOT)) {
@@ -236,11 +268,38 @@ function mergeInstall(doc) {
     const entries = (doc.hooks[event] ??= []);
     if (!entries.some((e) => e?.command === COMMAND)) entries.push({ command: COMMAND, timeout: TIMEOUT });
   }
+  // An update keeps the phone gate exactly as the user left it: on stays on (from today's checkout), off
+  // stays off.
+  mergeApprovals(doc, APPROVALS === undefined ? hasApprovals(doc) : APPROVALS === "on");
 }
+
+const hasApprovals = (doc) => (doc.hooks?.[APPROVE_EVENT] ?? []).some((e) => isOurApprove(APPROVE_EVENT, e));
+
+/** The phone gate on (one entry, today's command; the first current one kept as the user tuned it) or off
+ *  (every one of ours gone, and the event key too when removing ours is what emptied it). */
+function mergeApprovals(doc, on) {
+  const entries = doc.hooks?.[APPROVE_EVENT];
+  if (entries !== undefined) {
+    let first = true;
+    const kept = entries.filter((e) => {
+      if (!isOurApprove(APPROVE_EVENT, e)) return true;
+      if (!on || e.command !== APPROVE_COMMAND || !first) return false;
+      first = false;
+      return true;
+    });
+    if (kept.length === 0 && entries.length > 0 && !on) delete doc.hooks[APPROVE_EVENT];
+    else if (kept.length !== entries.length) doc.hooks[APPROVE_EVENT] = kept;
+  }
+  if (on && !hasCurrentApprove(doc)) {
+    (doc.hooks[APPROVE_EVENT] ??= []).push({ command: APPROVE_COMMAND, timeout: APPROVE_TIMEOUT, failClosed: true });
+  }
+}
+
+const hasCurrentApprove = (doc) => (doc.hooks?.[APPROVE_EVENT] ?? []).some((e) => e?.command === APPROVE_COMMAND);
 
 function mergeUninstall(doc) {
   for (const [event, entries] of Object.entries(doc.hooks ?? {})) {
-    const kept = entries.filter((e) => !isOurs(event, e));
+    const kept = entries.filter((e) => !isOurs(event, e) && !isOurApprove(event, e));
     if (kept.length === entries.length) continue; // nothing of ours here — not even an empty array is touched
     if (kept.length === 0) delete doc.hooks[event]; // removing OURS is what emptied it
     else doc.hooks[event] = kept;
@@ -306,6 +365,11 @@ try {
     console.log(`cursor-install: hooks    -> ${changed ? `removed Nomo's entries from ${HOOKS}` : "no Nomo entries found"}`);
     console.log(`cursor-install: skills   -> ${removed.length > 0 ? `removed ${removed.map((n) => `/${n}`).join(" ")}` : "none found"}`);
     console.log("cursor-install: pairing is untouched (it is shared with your other agents) — run /nomo-unpair there to drop it.");
+  } else if (APPROVALS_OFF_ONLY) {
+    const changed = existsSync(HOOKS) ? updateHooks((doc) => mergeApprovals(doc, false)) : false;
+    console.log(`cursor-install: approvals -> off${changed ? ` (removed from ${HOOKS})` : " (already off)"}`);
+    console.log("cursor-install:             Cursor asks on this computer as before; sessions still show on your phone.");
+    if (changed) console.log("cursor-install: restart Cursor (and any open cursor-agent) so it re-reads hooks.json.");
   } else {
     // Every refusal happens before the first write. claimSkills only CHECKS (ownership and
     // writability of every skill destination); hooks.json is then the first thing written, and
@@ -318,6 +382,13 @@ try {
     console.log(`cursor-install:             ${EVENTS.length} events run ${BUNDLE}`);
     console.log(`cursor-install: skills   -> ${names.map((n) => `/${n}`).join(" ")}`);
     console.log(`cursor-install:             in ${join(CURSOR_DIR, "skills")}/`);
+    if (APPROVALS === "on") {
+      // The requirement, stated by the switch itself: Cursor ignores a hook's allow (see PHONE APPROVALS).
+      console.log("cursor-install: approvals -> on: each shell command waits for Allow or Deny on your phone.");
+      console.log("cursor-install:             Set Cursor to Run Everything, or Cursor asks again after your phone's Allow.");
+      console.log("cursor-install:             No answer from your phone: Cursor asks on this computer instead.");
+      console.log("cursor-install:             Turn off: --approvals off — docs.nomo.gg/sessions/cursor");
+    }
     console.log("cursor-install: restart Cursor (and any open cursor-agent) so it re-reads hooks.json.");
     console.log("cursor-install: then run /nomo-status — or /nomo-pair if this computer has never been paired.");
   }
