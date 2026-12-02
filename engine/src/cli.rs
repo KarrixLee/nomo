@@ -234,7 +234,8 @@ fn refuse(
             "pair" => "run pair again",
             _ => "try again",
         };
-        let line = crate::commands::refused_folder_line(&folder, problem.problem, again);
+        let line =
+            crate::commands::refused_folder_line(paths.root(), &folder, problem.problem, again);
         write_lines(std::iter::once(
             format!("{line} Nothing was changed.").as_str(),
         ));

@@ -620,13 +620,13 @@ impl Lane {
             return Flow::Stop(Exit::Plain);
         };
         if pairing_heal::pending_pairing_expired(&pending, env.now(), self.fallback_deadline) {
-            pairing_heal::remove_pending_config(&env.paths);
+            pairing_heal::remove_pending_config(&env.paths, &pending.pairing_id);
             return Flow::Stop(Exit::Plain);
         }
         match pairing_heal::self_heal_pairing(env, &pending).await {
             pairing_heal::Heal::Stop => Flow::Stop(Exit::Plain),
             pairing_heal::Heal::Cleanup => {
-                pairing_heal::remove_pending_config(&env.paths);
+                pairing_heal::remove_pending_config(&env.paths, &pending.pairing_id);
                 Flow::Stop(Exit::Plain)
             }
             pairing_heal::Heal::Continue => self.pause_or_stop(env, state, services, courier).await,

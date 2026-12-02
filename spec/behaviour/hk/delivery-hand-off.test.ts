@@ -55,3 +55,17 @@ spec("BS-HK-51", "a Codex hook ends its TUI's provisional row first, deleting it
   await codexEvent(sb);
   expect(sb.file(`sessions/${sentinel}.json`).exists).toBe(true);
 });
+
+spec("BS-HK-2653", "a provisional's end is stamped past its start, so a clock that stepped back still deletes its row", { ...opts, entries: ["codex-status"] }, async (sb) => {
+  // The helper posted the provisional's start a minute "ahead": the clock has since stepped back.
+  const sentinel = `codex-pid-${sb.parentPid}`;
+  const ahead = Date.now() + 60_000;
+  sb.write(`sessions/${sentinel}.json`, { pid: sb.parentPid, machine: "Test Mac", label: "p", ts: ahead, transcript: "", lastEvent: "working", sentDone: false, op: "start", prio: 0, agent: "codex", provisional: true });
+  sb.relay.sessions.set(sentinel, { lastTs: ahead, ended: false });
+  await codexEvent(sb);
+
+  const [end] = sb.relay.events().filter((e) => e.sessionId === sentinel);
+  expectJson(end, { v: 2, sessionId: sentinel, op: "end", prio: 0, ts: ahead + 1 });
+  expect(sb.relay.sessions.has(sentinel)).toBe(false);
+  expect(sb.file(`sessions/${sentinel}.json`).exists).toBe(false);
+});

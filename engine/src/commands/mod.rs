@@ -22,8 +22,9 @@ use crate::base::jsstr::js_trim;
 use crate::base::paths::StatePaths;
 
 /// The plain sentence for a state folder the guard refused (plan D93), ending with what to do and `again`
-/// (`run status again`, `run pair again`). The rule itself never bends; the user is told why.
-pub fn refused_folder_line(folder: &Path, problem: DirProblem, again: &str) -> String {
+/// (`run status again`, `run pair again`). The rule itself never bends; the user is told why. `root` is the
+/// state folder, which the remedy for a folder another user owns names.
+pub fn refused_folder_line(root: &Path, folder: &Path, problem: DirProblem, again: &str) -> String {
     let folder = folder.display();
     match problem {
         DirProblem::Link => format!(
@@ -32,8 +33,14 @@ pub fn refused_folder_line(folder: &Path, problem: DirProblem, again: &str) -> S
         DirProblem::NotDir => format!(
             "{folder} is not a folder. For your security, Nomo only uses a real folder here. Move it out of the way, then {again}."
         ),
+        DirProblem::Owner if running_as_root() => format!(
+            "{folder} belongs to another user, and Nomo is running as root (under sudo?). For your security, Nomo only uses a folder you own. Run it as yourself, then {again}."
+        ),
+        // NOM-266: the usual cause is the past, not the present. An agent once run under `sudo` that kept HOME
+        // left the folder (or `sessions/`) owned by root; running as yourself is exactly what fails now.
         DirProblem::Owner => format!(
-            "{folder} belongs to another user. For your security, Nomo only uses a folder you own (is Nomo running under sudo, or as another user?). Run it as yourself, then {again}."
+            "{folder} belongs to another user, most likely root from an earlier run under sudo. For your security, Nomo only uses a folder you own. Give it back to yourself with {} (or remove the folder), then {again}.",
+            give_back(root)
         ),
         DirProblem::Relative => format!(
             "{folder} is not an absolute path. For your security, Nomo only uses a state folder named from the root (NOMO_CC_DIR must start with /). Fix it, then {again}."
@@ -44,8 +51,9 @@ pub fn refused_folder_line(folder: &Path, problem: DirProblem, again: &str) -> S
     }
 }
 
-/// The plain sentence for a state file Nomo will not read (plan D16), in the same words.
-pub fn refused_file_line(name: &str, problem: FileProblem, again: &str) -> String {
+/// The plain sentence for a state file Nomo will not read (plan D16), in the same words. `root` as in
+/// [`refused_folder_line`].
+pub fn refused_file_line(root: &Path, name: &str, problem: FileProblem, again: &str) -> String {
     match problem {
         FileProblem::Link => format!(
             "{name} is a link. For your security, Nomo only reads a real file here. Replace the link with the file itself (cp -L), then {again}."
@@ -53,10 +61,26 @@ pub fn refused_file_line(name: &str, problem: FileProblem, again: &str) -> Strin
         FileProblem::Owner => format!(
             "{name} belongs to another user: it was put there while the folder was open to other users. For your security, Nomo only reads a file you own. Remove it, then pair this computer again."
         ),
+        // NOM-266: root's file is a leftover of a run under sudo (another user cannot plant one as root).
+        FileProblem::RootOwned => format!(
+            "{name} belongs to root, most likely from an earlier run under sudo. For your security, Nomo only reads a file you own. Give the folder back to yourself with {} (or remove {name}), then {again}.",
+            give_back(root)
+        ),
         FileProblem::NotRegular => format!(
             "{name} is not a regular file. For your security, Nomo only reads a real file here. Remove it, then {again}."
         ),
     }
+}
+
+/// `sudo chown -R "$USER" '<root>'`: the command as the user can paste it, the path single-quoted for the
+/// shell.
+fn give_back(root: &Path) -> String {
+    let quoted = root.to_string_lossy().replace('\'', "'\\''");
+    format!("sudo chown -R \"$USER\" '{quoted}'")
+}
+
+fn running_as_root() -> bool {
+    rustix::process::geteuid().is_root()
 }
 
 /// One stdout line, flushed at once: a command's lines must interleave correctly with a child process that
@@ -87,12 +111,14 @@ mod tests {
 
     #[test]
     fn a_refused_entry_is_explained_in_plain_words() {
+        let root = Path::new("/h/.config/cc-status");
         assert_eq!(
-            refused_file_line("config.json", FileProblem::Link, "run status again"),
+            refused_file_line(root, "config.json", FileProblem::Link, "run status again"),
             "config.json is a link. For your security, Nomo only reads a real file here. Replace the link with the file itself (cp -L), then run status again."
         );
         assert_eq!(
             refused_folder_line(
+                root,
                 Path::new("/h/.config/cc-status"),
                 DirProblem::Link,
                 "run pair again"
@@ -105,13 +131,38 @@ mod tests {
             DirProblem::Unreadable,
         ] {
             assert!(
-                refused_folder_line(Path::new("/x"), problem, "try again")
+                refused_folder_line(root, Path::new("/x"), problem, "try again")
                     .ends_with("then try again.")
             );
         }
         assert!(
-            refused_file_line("config.json", FileProblem::NotRegular, "run pair again")
-                .starts_with("config.json is not a regular file.")
+            refused_file_line(
+                root,
+                "config.json",
+                FileProblem::NotRegular,
+                "run pair again"
+            )
+            .starts_with("config.json is not a regular file.")
+        );
+        // NOM-266: what an old sudo run left behind names that cause and the command that undoes it, with the
+        // folder quoted for the shell. Running as yourself, the old advice, is exactly what fails here.
+        assert_eq!(
+            refused_folder_line(
+                Path::new("/h/it's cc"),
+                Path::new("/h/it's cc/sessions"),
+                DirProblem::Owner,
+                "run status again"
+            ),
+            "/h/it's cc/sessions belongs to another user, most likely root from an earlier run under sudo. For your security, Nomo only uses a folder you own. Give it back to yourself with sudo chown -R \"$USER\" '/h/it'\\''s cc' (or remove the folder), then run status again."
+        );
+        assert_eq!(
+            refused_file_line(
+                root,
+                "config.json",
+                FileProblem::RootOwned,
+                "run pair again"
+            ),
+            "config.json belongs to root, most likely from an earlier run under sudo. For your security, Nomo only reads a file you own. Give the folder back to yourself with sudo chown -R \"$USER\" '/h/.config/cc-status' (or remove config.json), then run pair again."
         );
     }
 

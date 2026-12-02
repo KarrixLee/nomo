@@ -15,10 +15,12 @@ env:
 
 jobs:
   # A 5 MB binary never slips into a feature commit: plugin/bin/ is committed only on release/* by
-  # release.yml. Skipped for release/* and main (and for a PR from a release branch into main). dev takes
-  # main back through tools/merge-main-into-dev.sh, which leaves the binaries out (NOM-251).
+  # release.yml. Skipped for this repository's own release/* and main (and a PR from its release branch into
+  # main). A fork's branch is never skipped, whatever it is named (NOM-266): anyone can call a fork's branch
+  # release/x. dev takes main back through tools/merge-main-into-dev.sh, which leaves the binaries out
+  # (NOM-251).
   plugin-bin-guard:
-    if: ${{ !startsWith(github.head_ref || github.ref_name, 'release/') && (github.head_ref || github.ref_name) != 'main' }}
+    if: ${{ !((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (startsWith(github.head_ref || github.ref_name, 'release/') || (github.head_ref || github.ref_name) == 'main')) }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -39,9 +41,12 @@ jobs:
   # NOM-249: main never ships without its engine. Every user auto-updates from main, and a hook that finds no
   # runnable binary exits 0 in silence, so a main without the release workflow's binaries is Nomo dead for
   # every agent with no error. On every push to main and every pull request into main: the three binaries
-  # committed 100755, SHA256SUMS matching, and each runner's own binary reporting plugin.json's version as a
-  # release build (RELEASE.md, "Each release"). Red on the release pull request until the release workflow
-  # has committed the binaries to release/<version>: merge only when it is green.
+  # committed 100755 and nothing else in plugin/bin, SHA256SUMS matching, engine/, the toolchain and
+  # plugin.json unchanged since the binary commit (hence the full history), each runner's own binary
+  # reporting plugin.json's version as a release build, and on macOS a strict-valid signature by the release
+  # team (H79Y35YW74, or the repository variable NOMO_TEAM_ID when set) with the hardened runtime (NOM-266; RELEASE.md, "Each release" and
+  # "One-time setup"). Red on the release pull request until the release workflow has committed the binaries
+  # to release/<version>: merge only when it is green.
   shipped-binaries:
     if: ${{ github.ref_name == 'main' || github.base_ref == 'main' }}
     strategy:
@@ -52,8 +57,11 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          fetch-depth: 0
           persist-credentials: false
       - run: tools/check-shipped-binaries.sh
+        env:
+          NOMO_TEAM_ID: ${{ vars.NOMO_TEAM_ID }}
 
   # Review F2 (NOM-231): no release job that builds may reach the signing secrets. release-build.yml (every
   # release cargo run) names no secret and no environment, and no job of release.yml both builds and names

@@ -151,32 +151,55 @@ fn pid_alive(pid: f64) -> bool {
         .is_some_and(|n| n > 0 && procs::alive(Pid(n)))
 }
 
-/// Live = a finite positive pid that is alive, and refreshed less than [`LOCK_STALE_MS`] ago.
+/// Live = a finite positive pid that is alive, and refreshed less than [`LOCK_STALE_MS`] ago — on either
+/// side of now (NOM-265): a lock dated in the future comes from before a clock step back, and its age read
+/// as negative, so a live (or reused) pid kept it "fresh" for as long as the clock had jumped (an hour
+/// back: an hour of standing off the session's frames). A live owner re-stamps it at its next send start,
+/// on the new clock, and is live again.
 #[expect(clippy::cast_precision_loss, reason = "30 000 is exact in an f64")]
 fn lock_live(lock: &LockFile) -> bool {
     lock.pid.is_finite()
         && lock.pid > 0.0
         && pid_alive(lock.pid)
-        && lock.age_ms < LOCK_STALE_MS as f64
+        && lock.age_ms.abs() < LOCK_STALE_MS as f64
+}
+
+/// Something sits under a lock's name that is not a lock file of ours (a folder, a link, a FIFO, a file
+/// larger than any lock): [`read_lock`] refuses it, and an entry nobody can read is also one nobody can
+/// own. Absent (a lock released between our link attempt and this look) is not one: that is a retry.
+fn not_a_lock(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| !m.is_file() || m.len() > LOCK_MAX_BYTES)
 }
 
 /// Remove the lock at `path` only if it is still the one judged dead (`judged` is its text). Two couriers
 /// may judge the same dead lock at once; a plain unlink by the slower one would delete the lock the faster
 /// one has just linked in its place. A rename moves one file atomically, so the slower one moves either
 /// nothing (ENOENT) or the winner's lock — which it sees by the text and links straight back. `breaker`
-/// makes the moved name unique to the caller.
+/// makes the moved name unique to the caller. `judged` is `None` for an entry that is not a lock at all
+/// ([`not_a_lock`]): whatever lock is found moved instead is put back.
+///
+/// The moved entry is then removed: a file, link or FIFO by unlink (a link's target is never touched), an
+/// empty folder by rmdir. A folder with something in it stays under its `.broken` name, out of the
+/// session's way (NOM-265: under the lock's name it stood every courier off that session for good).
 /// ponytail: a THIRD courier linking in during that put-back leaves the winner lockless; its next refresh
 /// sees a foreign token and it stands off. Two couriers is the real-world maximum (idle exit + successor).
-pub fn break_lock(path: &Path, judged: &str, breaker: &str) {
+pub fn break_lock(path: &Path, judged: Option<&str>, breaker: &str) {
     let moved = sibling(path, &format!(".{}.{breaker}.broken", std::process::id()));
     if fs::rename(path, &moved).is_err() {
         return; // already gone: another courier broke it
     }
     let text = read_lock(&moved).map(|l| l.text);
-    if text.as_deref().is_some_and(|t| t != judged) {
+    if text.as_deref().is_some_and(|t| judged != Some(t)) {
         let _ = fs::hard_link(&moved, path);
     }
-    let _ = fs::remove_file(&moved);
+    remove_leftover(&moved);
+}
+
+/// Unlink one leftover of ours; an (empty) folder by rmdir. Best-effort: a survey retries what stays.
+fn remove_leftover(path: &Path) {
+    if fs::remove_file(path).is_err() {
+        let _ = fs::remove_dir(path);
+    }
 }
 
 /// `<path><suffix>`.
@@ -354,19 +377,24 @@ impl SessionLocks {
     /// The lock exists: ours (left by our own release), a live owner's, or a dead one to take over.
     /// `Some(true)` = ours now, `Some(false)` = held by another, `None` = try again.
     fn judge_existing(&mut self, path: &Path, name: &str) -> Option<bool> {
-        let lock = read_lock(path);
-        if let Some(lock) = &lock {
-            if lock.token == self.token && self.refresh(path) {
-                return Some(true);
+        let Some(lock) = read_lock(path) else {
+            // Not a lock at all: cleared like a dead one, or it stands this session off forever.
+            if not_a_lock(path) {
+                let breaker = self.next_breaker();
+                break_lock(path, None, &breaker);
             }
-            if lock_live(lock) {
-                self.foreign.insert(name.to_owned());
-                return Some(false);
-            }
-            // A dead or wedged owner's lock: take it over.
-            let breaker = self.next_breaker();
-            break_lock(path, &lock.text, &breaker);
+            return None;
+        };
+        if lock.token == self.token && self.refresh(path) {
+            return Some(true);
         }
+        if lock_live(&lock) {
+            self.foreign.insert(name.to_owned());
+            return Some(false);
+        }
+        // A dead or wedged owner's lock: take it over.
+        let breaker = self.next_breaker();
+        break_lock(path, Some(&lock.text), &breaker);
         None
     }
 
@@ -410,6 +438,10 @@ impl SessionLocks {
             let path = self.dir.join(&name);
             if is_lock_name(&name) {
                 let Some(lock) = read_lock(&path) else {
+                    if not_a_lock(&path) {
+                        let breaker = self.next_breaker();
+                        break_lock(&path, None, &breaker);
+                    }
                     continue;
                 };
                 if lock.token == self.token {
@@ -419,7 +451,7 @@ impl SessionLocks {
                     live.insert(name);
                 } else {
                     let breaker = self.next_breaker();
-                    break_lock(&path, &lock.text, &breaker);
+                    break_lock(&path, Some(&lock.text), &breaker);
                 }
             } else if is_leftover_name(&name)
                 && let Ok(meta) = fs::symlink_metadata(&path)
@@ -427,7 +459,7 @@ impl SessionLocks {
                     .modified()
                     .is_ok_and(|m| age_ms(m) > LEFTOVER_MAX_MS as f64)
             {
-                let _ = fs::remove_file(&path);
+                remove_leftover(&path);
             }
         }
         self.foreign = live;
@@ -568,7 +600,7 @@ mod tests {
         let judged = format!("{} 0123456789abcdef", dead_pid());
         // The faster courier already broke the dead lock and linked its own in place.
         fs::write(&path, format!("{} fedcba9876543210", std::process::id())).unwrap();
-        break_lock(&path, &judged, "slow.0");
+        break_lock(&path, Some(&judged), "slow.0");
         assert!(
             fs::read_to_string(&path)
                 .unwrap()
@@ -577,7 +609,7 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
         // The judged lock itself goes.
         fs::write(&path, &judged).unwrap();
-        break_lock(&path, &judged, "slow.1");
+        break_lock(&path, Some(&judged), "slow.1");
         assert!(!path.exists());
     }
 
@@ -641,6 +673,50 @@ mod tests {
         want.sort();
         assert_eq!(left, want);
         assert!(a.foreign_names().contains(&session_lock_name("live")));
+    }
+
+    /// TR-2653 (NOM-265): an entry under a lock's name that is not a lock file stood every courier off
+    /// that session for good. Both doors clear it on their own: an acquire (no survey first), and a survey.
+    #[test]
+    fn an_entry_that_is_not_a_lock_is_cleared_by_an_acquire_and_by_a_survey() {
+        let dir = TestDir::new("locks-garbage");
+        let d = dir.path();
+        let t = trace(&dir);
+        let target = d.join("target");
+        fs::write(&target, format!("{} fedcba9876543210", std::process::id())).unwrap();
+        let plant = |id: &str| {
+            let path = d.join(session_lock_name(id));
+            match id {
+                "dir" => fs::create_dir(&path).unwrap(),
+                "link" => std::os::unix::fs::symlink(&target, &path).unwrap(),
+                _ => fs::write(&path, " ".repeat(300)).unwrap(),
+            }
+        };
+        let kinds = ["dir", "link", "big"];
+        for id in kinds {
+            plant(id);
+        }
+        let mut a = SessionLocks::new(d.to_owned());
+        for id in kinds {
+            assert!(a.acquire(id, &t, UnixMillis(0)), "{id}");
+            a.release(id);
+        }
+        for id in kinds {
+            plant(id);
+        }
+        let mut b = SessionLocks::new(d.to_owned());
+        b.survey();
+        let left: Vec<String> = fs::read_dir(d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n != "trace.log")
+            .collect();
+        assert_eq!(left, ["target"]);
+        assert!(
+            fs::read_to_string(&target)
+                .unwrap()
+                .ends_with("fedcba9876543210")
+        );
     }
 
     #[test]

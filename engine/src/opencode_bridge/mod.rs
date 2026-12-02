@@ -558,12 +558,9 @@ impl Bridge {
     }
 
     fn take(&self, id: RequestNo, session: &crate::session::SessionId) {
-        let controls = self
-            .session
-            .as_ref()
-            .and_then(|s| s.hello.controls)
-            .unwrap_or_default();
-        remote::take(self, id, session, controls);
+        let hello = self.session.as_ref().map(|s| &s.hello);
+        let controls = hello.and_then(|h| h.controls).unwrap_or_default();
+        remote::take(self, id, session, hello.map(|h| h.pid), controls);
     }
 }
 
@@ -755,19 +752,24 @@ fn write_line<T: Serialize>(message: &T) {
     write_raw(&answer_text(message));
 }
 
+/// [`write_line`], saying whether the line was written (false: the plugin is gone).
+fn wrote_line<T: Serialize>(message: &T) -> bool {
+    write_raw(&answer_text(message))
+}
+
 fn answer_text<T: Serialize>(message: &T) -> String {
     serde_json::to_string(message).unwrap_or_default()
 }
 
-fn write_raw(line: &str) {
+fn write_raw(line: &str) -> bool {
     if line.is_empty() {
-        return;
+        return false;
     }
     let mut out = std::io::stdout().lock();
-    let _ = out
-        .write_all(line.as_bytes())
+    out.write_all(line.as_bytes())
         .and_then(|()| out.write_all(b"\n"))
-        .and_then(|()| out.flush());
+        .and_then(|()| out.flush())
+        .is_ok()
 }
 
 // ---- signals --------------------------------------------------------------------------------------------

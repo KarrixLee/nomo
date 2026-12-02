@@ -39,6 +39,32 @@ spec("BS-WDA-23", "an interrupt in the transcript tail is closed with one done, 
   expect(eventsFor(sb, "s1")).toHaveLength(1);
 });
 
+spec("BS-WDA-2651", "a prompt parked past the retire horizon and then aborted is re-stamped by its settled done, so the next sweep does not retire it", async (sb) => {
+  // Parked 80 minutes (past RETIRE_AFTER_MS, 75): s1's done is delivered, s2's retries are already used up.
+  const parkedAt = Date.now() - 80 * 60_000;
+  const transcript = sb.claudeTranscript(interrupted);
+  sb.record("s1", { ...attentionRow(transcript), ts: parkedAt });
+  sb.record("s2", { ...attentionRow(transcript), ts: parkedAt, doneAttempts: 5 });
+  sb.relay.sessions.set("s1", { lastTs: 1, ended: false });
+  const t0 = Date.now();
+  await sb.helper.sweepOnce({ env: quiet });
+
+  expect(eventsFor(sb, "s1").map((e) => e.op)).toEqual(["done"]);
+  expect(eventsFor(sb, "s2")).toEqual([]);
+  for (const id of ["s1", "s2"]) {
+    const rec = sb.file(`sessions/${id}.json`).json();
+    expect({ id, ...rec }).toMatchObject({ id, lastEvent: "done", op: "done", sentDone: true });
+    expect({ id, fresh: rec.ts >= t0 }).toEqual({ id, fresh: true });
+  }
+  // The next sweep leaves both rows alone: no retire, no end, nothing deleted.
+  await sb.helper.sweepOnce({ env: quiet });
+  expect(eventsFor(sb, "s1").map((e) => e.op)).toEqual(["done"]);
+  expect(eventsFor(sb, "s2")).toEqual([]);
+  expect(sb.file("sessions/s1.json").exists).toBe(true);
+  expect(sb.file("sessions/s2.json").exists).toBe(true);
+  expect(sb.trace("retire")).toEqual([]);
+});
+
 spec("BS-WDA-24", "a failing corrective done is retried 5 times, then pinned done locally — also when no write lands", { timeoutMs: 40_000 }, async (sb) => {
   sb.relay.on("POST /v1/cc/event", { status: 500, json: { error: "boom" } });
   const transcript = sb.claudeTranscript(interrupted);

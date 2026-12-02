@@ -1007,6 +1007,7 @@ fn status_lines<E: EnvLookup>(
         // words, instead of a "run pair" that would not help.
         match fsx::state_file_problem(&paths.config()) {
             Some(problem) => out.push(cont(&super::refused_file_line(
+                paths.root(),
                 "config.json",
                 problem,
                 "run status again",

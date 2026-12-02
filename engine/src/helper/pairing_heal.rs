@@ -9,7 +9,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::base::clock::UnixMillis;
-use crate::base::config::{self, ClaimPath, PendingConfig, PhoneClaim};
+use crate::base::config::{self, ClaimPath, PairingId, PendingConfig, PhoneClaim};
 use crate::base::fsx::{self, MODE_OWNER_ONLY};
 use crate::base::json::{JsonObject, LenientStr, from_object_text, parse_object, to_js_json};
 use crate::base::paths::StatePaths;
@@ -83,9 +83,17 @@ pub fn pending_pairing_expired(
 }
 
 /// `removePendingConfig`: delete the pending `config.json` and the pairing page beside it (it embeds the
-/// QR secret and the one-time code). ENOENT is fine. Callers only reach here after confirming the config
-/// on disk is NOT completed.
-pub fn remove_pending_config(paths: &StatePaths) {
+/// QR secret and the one-time code). ENOENT is fine.
+///
+/// ONLY WHILE `config.json` IS STILL THIS PENDING PAIRING (NOM-265): the caller decided from a copy read
+/// earlier (a `pair wait` holds its pending config for up to 10 minutes), and a `pair` run meanwhile in
+/// another window revoked that pairing and wrote its own pending config and page. The stale caller's next
+/// poll answered 404, and the unconditional delete took the NEWER pairing's config and page with it.
+pub fn remove_pending_config(paths: &StatePaths, pairing_id: &PairingId) {
+    if !config::load_pending_config(paths).is_some_and(|on_disk| on_disk.pairing_id == *pairing_id)
+    {
+        return; // completed, gone, or another pairing's now
+    }
     fsx::remove_if_present(&paths.config());
     fsx::remove_if_present(&paths.pair_html());
 }

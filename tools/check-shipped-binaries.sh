@@ -5,16 +5,29 @@
 # and every pull request into main, on Linux x86_64, Linux aarch64 and macOS.
 #
 # It passes only when:
-#   - nomo-darwin, nomo-linux-x86_64 and nomo-linux-aarch64 are committed under plugin/bin/, mode 100755;
+#   - nomo-darwin, nomo-linux-x86_64 and nomo-linux-aarch64 are committed under plugin/bin/, mode 100755, and
+#     nothing else is (NOM-266: plugin/bin is exactly those three and SHA256SUMS);
 #   - plugin/bin/SHA256SUMS is committed, lists exactly those three, and every sum matches;
+#   - engine/, rust-toolchain.toml and plugin/.claude-plugin/plugin.json are unchanged since the commit that
+#     last touched SHA256SUMS (NOM-266): the binaries are the release workflow's build of THIS source, not of
+#     a source that changed after it. Needs the history (CI checks out with fetch-depth: 0);
 #   - this machine's binary prints the version in plugin/.claude-plugin/plugin.json and is no developer's
-#     build (`--dev-build` exits 1).
+#     build (`--dev-build` exits 1);
+#   - on macOS (NOM-266), it passes `codesign --verify --strict`, is signed by the expected team and has the
+#     hardened runtime (both read from `codesign -dv --verbose=4`): a laptop build, ad-hoc or signed by anyone
+#     else, fails. The team is H79Y35YW74 (`Developer ID Application: Pok Man Li (H79Y35YW74)`, RELEASE.md);
+#     a Team ID is printed in every signature, so it is no secret. CI passes the repository variable
+#     NOMO_TEAM_ID, which overrides it when set (a new certificate under another team).
+# NOMO_CHECK_OS (default `uname -s`) and NOMO_CODESIGN (default codesign) stand in for the platform in
+# test/release-flow.test.ts. SHA256SUMS sits beside the files it lists, so it catches a corrupted file, not
+# a tampered tree; the codesign check and the release workflow are what tie the macOS file to the release.
 # Prints every problem it finds, then exits 1; one OK line per check otherwise.
 set -eu
 cd "${1:-.}"
 status=0
 fail() { echo "check-shipped-binaries: $*" >&2; status=1; }
 names="nomo-darwin nomo-linux-aarch64 nomo-linux-x86_64"
+os=${NOMO_CHECK_OS:-$(uname -s)}
 
 for n in $names SHA256SUMS; do
   mode=$(git ls-files -s -- "plugin/bin/$n" | cut -d' ' -f1)
@@ -22,8 +35,23 @@ for n in $names SHA256SUMS; do
   elif [ "$n" != SHA256SUMS ] && [ "$mode" != 100755 ]; then fail "plugin/bin/$n is committed as mode $mode, not 100755"
   fi
 done
+files=$(git ls-files plugin/bin | LC_ALL=C sort | tr '\n' ' ')
+want="plugin/bin/SHA256SUMS plugin/bin/nomo-darwin plugin/bin/nomo-linux-aarch64 plugin/bin/nomo-linux-x86_64 "
+[ "$files" = "$want" ] || fail "plugin/bin holds '$files', not exactly '$want'"
 [ "$status" = 0 ] || exit 1
-echo "check-shipped-binaries: the three binaries and SHA256SUMS are committed, the binaries 100755"
+echo "check-shipped-binaries: the three binaries and SHA256SUMS are committed, the binaries 100755, nothing else"
+
+if [ "$(git rev-parse --is-shallow-repository)" != false ]; then
+  fail "the checkout is shallow, so the binary commit cannot be found (check out with fetch-depth: 0)"
+  exit 1
+fi
+built=$(git log -1 --format=%H -- plugin/bin/SHA256SUMS)
+changed=$(git diff --name-only "$built" HEAD -- engine rust-toolchain.toml plugin/.claude-plugin/plugin.json)
+if [ -n "$changed" ]; then
+  fail "the source changed since the binary commit $(printf %.12s "$built"): $(echo $changed). Run the release workflow on this commit again"
+  exit 1
+fi
+echo "check-shipped-binaries: engine/, rust-toolchain.toml and plugin.json are as the binary commit $(printf %.12s "$built") built them"
 
 listed=$(awk '{ sub(/^\*/, "", $2); print $2 }' plugin/bin/SHA256SUMS | sort | tr '\n' ' ')
 [ "$listed" = "$names " ] || fail "plugin/bin/SHA256SUMS lists '$listed', not exactly '$names'"
@@ -32,9 +60,21 @@ if command -v sha256sum >/dev/null 2>&1; then sum="sha256sum"; else sum="shasum 
 [ "$status" = 0 ] || exit 1
 
 want=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([0-9.]*\)".*/\1/p' plugin/.claude-plugin/plugin.json | head -n 1)
-if [ -d /System/Library/CoreServices ]; then bin=plugin/bin/nomo-darwin; else bin=plugin/bin/nomo-linux-$(uname -m); fi
+if [ "$os" = Darwin ]; then bin=plugin/bin/nomo-darwin; else bin=plugin/bin/nomo-linux-$(uname -m); fi
 got=$("$bin" --version 2>&1) || got="(exit $?) $got"
 [ "$got" = "$want" ] || fail "$bin --version says '$got', plugin.json says '$want'"
 if "$bin" --dev-build >/dev/null 2>&1; then fail "$bin is a developer's build"; fi
 [ "$status" = 0 ] || exit 1
 echo "check-shipped-binaries: $bin reports $want and is a release build"
+
+[ "$os" = Darwin ] || exit 0
+codesign=${NOMO_CODESIGN:-codesign}
+"$codesign" --verify --strict "$bin" >/dev/null 2>&1 || fail "$bin: codesign --verify --strict fails (not signed, or not intact)"
+# Captured once: both checks below read it.
+info=$("$codesign" -dv --verbose=4 "$bin" 2>&1) || info=
+team=$(printf '%s\n' "$info" | sed -n 's/^TeamIdentifier=//p')
+want_team=${NOMO_TEAM_ID:-H79Y35YW74}
+[ "$team" = "$want_team" ] || fail "$bin is signed by team '$team', not '$want_team'"
+printf '%s\n' "$info" | grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime' || fail "$bin is not signed with the hardened runtime"
+[ "$status" = 0 ] || exit 1
+echo "check-shipped-binaries: $bin is signed by team $want_team with the hardened runtime"

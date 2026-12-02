@@ -241,6 +241,42 @@ async fn a_replayed_outer_nonce_is_refused_and_never_reaches_the_sink() {
     assert!(rig.trace().contains(r#""result":"reject","why":"replay"}"#));
 }
 
+/// TR-2656 (NOM-265): the key going away and coming back (a free-mode marker, an unreadable config for
+/// one sweep) rebuilt the epoch with an EMPTY replay set under the same key, so a captured request was
+/// accepted again inside its freshness window. The set belongs to the key, not to the epoch object.
+#[tokio::test(flavor = "current_thread")]
+async fn a_replay_is_refused_after_the_same_key_goes_away_and_comes_back() {
+    let cfg = config();
+    let mut rig = start(Some(&cfg)).await;
+    let body = sealed(&cfg, "command", "n1", r#"{"blob":"B"}"#);
+    assert_eq!(raw(rig.port, "POST", LAN_PATH, &body).await.0, 200);
+    assert!(rig.commands.try_recv().is_ok());
+    rig.listener.sync(None);
+    expect_opaque(&rig, "POST", LAN_PATH, &body).await; // unpaired: every request is the opaque 400
+    rig.listener.sync(Some(&cfg));
+    expect_opaque(&rig, "POST", LAN_PATH, &body).await;
+    assert!(
+        rig.commands.try_recv().is_err(),
+        "the replay reached the sink"
+    );
+    assert!(rig.trace().contains(r#""result":"reject","why":"replay"}"#));
+    // A new key starts its own set: the same nonce sealed under it is a new request.
+    let next = config_with(OTHER, 9, "http://127.0.0.1:9");
+    rig.listener.sync(Some(&next));
+    assert_eq!(
+        raw(
+            rig.port,
+            "POST",
+            LAN_PATH,
+            &sealed(&next, "command", "n1", r#"{"blob":"B"}"#)
+        )
+        .await
+        .0,
+        200
+    );
+    assert!(rig.commands.try_recv().is_ok());
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn stale_future_path_method_size_and_shape_are_all_the_same_400() {
     let cfg = config();
@@ -329,6 +365,29 @@ async fn an_oversized_body_is_refused_before_it_is_buffered() {
     assert!(text.starts_with("HTTP/1.1 400"), "{text:.80}");
     assert!(text.ends_with("{}"));
     assert!(rig.trace().contains(r#""why":"body-size"}"#));
+}
+
+/// NOM-266: the request head is buffered up to `max_buf_size` before any key check, so a stranger's header
+/// block is cut off at 16 KiB (hyper's default lets each connection hold about 417 KB).
+#[tokio::test(flavor = "current_thread")]
+async fn a_huge_header_block_is_cut_off_at_the_read_buffer_cap() {
+    let cfg = config();
+    let rig = start(Some(&cfg)).await;
+    let s = TcpStream::connect(("127.0.0.1", rig.port)).await.unwrap();
+    let head = format!(
+        "POST /v1/lan HTTP/1.1\r\nhost: x\r\nx-pad: {}\r\ncontent-length: 2\r\n\r\n{{}}",
+        "A".repeat(32 * 1024)
+    );
+    let (mut reader, mut writer) = s.into_split();
+    let writing = tokio::spawn(async move {
+        let _ = writer.write_all(head.as_bytes()).await;
+        writer
+    });
+    let mut out = Vec::new();
+    let _ = reader.read_to_end(&mut out).await;
+    let _ = writing.await;
+    let text = String::from_utf8_lossy(&out);
+    assert!(text.starts_with("HTTP/1.1 431"), "{text:.80}");
 }
 
 #[tokio::test(flavor = "current_thread")]

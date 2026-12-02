@@ -58,8 +58,11 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
   unreachable); uninstall removes only Nomo's own entries. Steps: [docs.nomo.gg/sessions/commands](https://docs.nomo.gg/sessions/commands).
 - **A signed, checkable engine.** Hooks run one compiled program, `plugin/bin/nomo-<platform>`, built by CI
   from the release commit (never on a laptop) with no builder paths inside. The macOS file is signed with
-  a Developer ID and hardened runtime and notarised by Apple; every release commits `plugin/bin/SHA256SUMS`,
-  and `status` prints the running file's SHA-256 so you can compare. [Runtime and launch](#runtime-and-launch)
+  a Developer ID and hardened runtime and notarised by Apple. The plugin arrives as a git checkout, so
+  macOS Gatekeeper never checks it at install time: the signature is there for you (and CI) to check.
+  Every release commits `plugin/bin/SHA256SUMS`, which catches a corrupted file, not a tampered one (it
+  travels with the files it lists), and `status` prints the running file's SHA-256 so you can compare it
+  with the list at the release tag on GitHub. [Runtime and launch](#runtime-and-launch)
 - **Open source (MIT), zero npm dependencies.** The engine is built from `engine/` (Rust, `Cargo.lock`
   committed, `cargo deny` and `cargo audit` on every push); `plugin/dist/` holds the OpenCode plugin and
   small forwarding files. [Development](#development)
@@ -290,7 +293,7 @@ computer names from the app's own App Group container. It never leaves the devic
 | `~/.config/cc-status/folder-was-open` (`0600`) | which state folders were writable by other users until Nomo made them private, and their old mode, so `status` can recommend pairing again; deleted by the next pair | hooks, watchdog |
 | `~/.config/cc-status/command-nonces.json` (`0600`) | the phone commands already run (a hash of each command's one-time nonce and when it expires, at most 512, gone after 150 seconds), so a replayed command is refused even after the watchdog restarts; a missing or damaged file starts empty | watchdog |
 | `~/.config/cc-status/*-trace.log` (`0600`) | local diagnostics; never uploaded; never a full process command line (the watchdog redacts any an older version wrote); emptied whenever it passes 256 KB | hooks, watchdog |
-| `~/.codex/config.toml` | Codex `notify` backstop (your existing `notify` is chained, mode kept, one-time `config.toml.bak-nomo`); refuses an unparseable `notify` line | Codex pair; `nomo pair` (and the installer's pair question) when Codex has Nomo |
+| `~/.codex/config.toml` | Codex `notify` backstop (your existing `notify` is chained, mode kept, one-time `config.toml.bak-nomo`; a symbolic link, such as a dotfile manager's, is written through to its file and stays a link); refuses an unparseable `notify` line or a link to nothing | Codex pair; `nomo pair` (and the installer's pair question) when Codex has Nomo |
 | `~/.config/opencode/plugins/nomo.js`, `commands/nomo-*.md` | OpenCode stub + commands | `opencode-install.sh` |
 | `~/.cursor/hooks.json` (merged), `~/.cursor/skills/nomo-*/` | Cursor hooks + skills (`$CURSOR_CONFIG_DIR` if set) | `cursor-install.mjs` |
 | `~/.gemini/config/hooks.json` (`"nomo"` block), `~/.gemini/config/plugins/nomo/` | Antigravity hooks + plugin | `antigravity-install.mjs` |
@@ -312,10 +315,18 @@ folder no file is ever opened through a link, for reading or writing. That inclu
 dotfile manager links in is not read, so the computer reads as unpaired. `status` and `pair` say so in
 plain words and how to fix it (replace the link with the file itself, `cp -L`); `pair` then changes
 nothing rather than replace your link. A file in the folder that belongs to another user is never read or
-written either. If the folder was writable by other users before Nomo tightened it, Nomo also reinstalls
-its hook launcher (`hook-shim.sh`), and `status` says so and recommends pairing again, since a file put
-there while it was open could still be someone else's; pairing again clears the warning. `run.sh` likewise
-never writes into, or changes the mode of, a state folder that is a link.
+written either; a log file of someone else's (root's, left by an earlier run under `sudo`) is replaced with
+a fresh one of yours. When the folder itself, or `sessions/`, was left owned by root that way, `status`
+says so and gives the command that hands it back (`sudo chown -R "$USER" ~/.config/cc-status`, or remove
+the folder). If the folder was writable by other users before Nomo tightened it, Nomo also reinstalls
+its hook launcher (`hook-shim.sh`), or removes it when it cannot, and `status` says so and recommends
+pairing again, since a file put there while it was open could still be someone else's; pairing again
+clears the warning. The hook lines run that launcher only when it is your own file. `run.sh` likewise
+never writes into, or changes the mode of, a state folder that is a link, a relative one, or one spelled
+with a trailing `/`, and never creates its own small records there through a link at any level.
+
+A hook never takes over another agent's session: if a session id already belongs to a different agent's
+row, the hook changes nothing and sends nothing.
 
 Claude Code and Codex install through their own marketplaces; Nomo writes nothing into `~/.claude` or
 `~/.codex` except the Codex `notify` line above. `NOMO_CC_DIR` (testing only) moves the state folder;
@@ -415,8 +426,10 @@ real installs never set it, and anything that can set your agent's environment c
   never seen before, naming a session this computer tracks). The watchdog then leaves them as
   owner-only files in `~/.config/cc-status/sessions/`: a reply as one `.agy-inbox` file (at most 4,000
   characters, no control characters but line breaks), an interrupt as `<session>.oc-interrupt`. The
-  plugin, inside OpenCode, checks once a second, acts only for sessions in its own folder, claims each
-  file with an atomic rename (so it acts once), and calls only `ctx.session.prompt` (`delivery:
+  plugin, inside OpenCode, checks once a second and asks only for sessions in its own folder; its bridge
+  hands over a session's files only while that session's record says it belongs to this OpenCode server,
+  and deletes them only after the plugin has been handed them (so a crash in between loses nothing). The
+  plugin calls only `ctx.session.prompt` (`delivery:
   "steer"`, with a fixed message id so a retry is never added twice) or `ctx.session.interrupt`. An
   interrupt flag older than 2 minutes is dropped unread; unclaimed messages are deleted after a day.
   Interrupt needs the local link, like every agent's; Reply also works over the relay. The plugin
@@ -600,10 +613,16 @@ real installs never set it, and anything that can set your agent's environment c
 - **How the engine is built and checked.**
   - CI builds the release files from the release commit only, with every builder path stripped from the
     binary; a check refuses any file that still carries `/Users/` or `/home/`.
-  - The macOS file is signed (Developer ID, hardened runtime, no entitlements) and notarised.
-  - The Linux files are static (musl) and unsigned; `SHA256SUMS` sits beside them.
-  - The signing keys live only in a protected CI environment, which a pull request (from a fork or not)
-    can never reach.
+  - The macOS file is signed (Developer ID, hardened runtime, no entitlements) and notarised. Nothing asks
+    Gatekeeper about files that arrive by git, so the signature protects you when you, or CI, check it.
+  - The Linux files are static (musl) and unsigned; `SHA256SUMS` sits beside them. It shows a copy is
+    intact, not that it is genuine: compare it with the one at the release tag on GitHub.
+  - [`RELEASE.md`](RELEASE.md#one-time-setup-owner) requires the signing keys to live only in a protected
+    CI environment (owner approval, `release/*` only), which a pull request (from a fork or not) can never
+    reach, and `main` to be protected by a ruleset with no bypass.
+  - CI's `shipped-binaries` check refuses a `main` whose binaries were built from another source than the
+    one beside them, that ships any other file in `plugin/bin`, or whose macOS file is not signed by the
+    expected team with the hardened runtime.
   - Check a copy yourself: [below](#check-the-engine-yourself).
 - **LAN listener.** Plain HTTP on the local network; the `K_lan` seal is the security boundary. Every
   rejection is an empty `400` so a prober cannot tell wrong key from stale timestamp from "no pairing
@@ -618,10 +637,12 @@ real installs never set it, and anything that can set your agent's environment c
     closed after any rejected request. When one of those budgets is full, the oldest connection there that
     has never carried a correctly sealed request makes room for the newcomer, so a stranger who cannot
     seal a request can only push out other such connections, never the phone's or an approval's. A budget
-    full of sealed connections refuses the newcomer before a byte is read.
+    full of sealed connections refuses the newcomer before a byte is read. A request's headers may use at
+    most 16 KB before anything is checked.
   - **Replay window.** Each request nonce is remembered until the request could no longer pass the
     freshness check; when the window is full a new request is refused, never an old nonce forgotten.
-    That window starts empty when the watchdog restarts, but a phone command's own sealed nonce is kept
+    That window starts empty when the watchdog restarts (not when pairing pauses and resumes with the
+    same key: the key keeps its window), but a phone command's own sealed nonce is kept
     on disk until the command is too old to run (saved before the command acts), so a command recorded
     off the Wi-Fi or re-sent by the relay never runs twice, even right after a restart.
   - **Quiet trace.** At most 20 rejection lines a minute go to the local trace, then one summary line,
@@ -643,9 +664,10 @@ cd /Users/you/.claude/plugins/cache/nomo/nomo-cc/2.5.5/bin   # the folder status
 shasum -a 256 -c SHA256SUMS                                     # Linux: sha256sum -c SHA256SUMS
 ```
 
-That proves the files match the list next to them. To tie the list to the release, compare it with
+That proves the files match the list next to them, which catches a corrupted copy. It does not prove they
+are genuine: the list came with them. To tie the list to the release, compare it with
 `plugin/bin/SHA256SUMS` at the release tag on GitHub (`https://github.com/KarrixLee/nomo/blob/v<version>/plugin/bin/SHA256SUMS`).
-On macOS, also check the signature:
+On macOS, also check the signature (Gatekeeper never does for files that arrive by git):
 
 ```sh
 codesign --verify --strict --verbose=2 nomo-darwin           # "valid on disk", "satisfies its Designated Requirement"
@@ -963,8 +985,9 @@ in short:
    to the branch.
 4. Tag after that commit.
 
-The workflow cannot run from a pull request. Its signing secrets live in the `release` environment, which
-only `release/*` can use and only after the owner approves the run. The jobs that build (and so run every
+The workflow cannot run from a pull request. [`RELEASE.md`](RELEASE.md#one-time-setup-owner) puts its
+signing secrets in the `release` environment, which only `release/*` can use and only after the owner
+approves the run, and has that environment and `main`'s ruleset set up before any secret is added. The jobs that build (and so run every
 dependency's build script) never see them: signing is a separate job that runs no cargo.
 
 

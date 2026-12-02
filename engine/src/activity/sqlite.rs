@@ -928,6 +928,48 @@ mod tests {
         assert_eq!(devin_rejected_at("calm-fox", &db), None);
     }
 
+    /// The open check reaches the private-copy fallback (NOM-265 review item, refuted): preparing even
+    /// `select 1` loads the schema, which reads page 1 under a read lock, so a database the plain read-only
+    /// open cannot read fails the check there. Here a writer holds the WAL database in exclusive locking
+    /// mode, so every other reader is `SQLITE_BUSY`; only the copy of db + `-wal` can yield the rows.
+    #[test]
+    fn a_wal_db_the_read_only_open_cannot_read_is_read_through_the_private_copy() {
+        let dir = TestDir::new("sqlwalbusy");
+        let db = dir.path().join("w.db");
+        let writer = Connection::open(&db).unwrap();
+        writer
+            .execute_batch(
+                "pragma locking_mode=exclusive; pragma journal_mode=wal; pragma wal_autocheckpoint=0;
+                 create table t (x); insert into t values (1), (2), (3), (4);",
+            )
+            .unwrap();
+        assert!(with_suffix(&db, "-wal").exists());
+        // The plain read-only open fails right at its check: `select 1` loads the schema.
+        let plain = Connection::open_with_flags(
+            &db,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .unwrap();
+        plain.busy_timeout(Duration::ZERO).unwrap();
+        let check = plain.query_row("select 1", [], |_| Ok(()));
+        assert!(
+            matches!(&check, Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::DatabaseBusy),
+            "{check:?}"
+        );
+        drop(plain);
+        let scan = ScanDb::open(db.to_str().unwrap());
+        let mut seen = Vec::new();
+        let read = scan.as_ref().map(|scan| {
+            scan.rows("select x from t order by x", f64::NAN, &mut |row| {
+                seen.push(row[0].template().into_owned());
+            })
+        });
+        drop(scan);
+        drop(writer);
+        assert!(matches!(read, Some(Ok(()))), "{read:?}");
+        assert_eq!(seen, ["1", "2", "3", "4"]);
+    }
+
     #[test]
     fn uri_and_cells_match_the_cli() {
         assert_eq!(

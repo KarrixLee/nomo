@@ -14,6 +14,7 @@
 //! not write, a backup before the first change, an atomic write keeping the file's mode, and silence on
 //! anything it does not fully understand.
 
+use std::borrow::Cow;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
@@ -202,6 +203,23 @@ pub fn toml_may_need_notify_repair(toml: &str, program: &str) -> bool {
     !flat.contains(program)
 }
 
+/// Where a rewrite of `config.toml` lands (NOM-265). Dotfile managers (stow, chezmoi, a dotfiles repo)
+/// keep it as a symbolic link, and the atomic write's rename replaced the LINK with a regular file,
+/// silently cutting Codex's config off from the user's dotfiles. A link is written through to the file it
+/// names (resolved whole, so a chain of links lands on the real file, and the temp file is made beside
+/// it); a link to nothing is an error, never replaced. Reads already follow the link, so this changes no
+/// file the engine trusts.
+///
+/// # Errors
+///
+/// The resolution's error for a link that names nothing (or a loop).
+pub fn config_toml_write_path(path: &Path) -> std::io::Result<Cow<'_, Path>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => std::fs::canonicalize(path).map(Cow::Owned),
+        _ => Ok(Cow::Borrowed(path)),
+    }
+}
+
 /// What the self-repair did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotifyRepairOutcome {
@@ -238,6 +256,9 @@ pub fn repair_notify_wiring(home: Option<&str>, codex_home: &str) -> NotifyRepai
     if next == current {
         return NotifyRepairOutcome::Unchanged;
     }
+    let Ok(target) = config_toml_write_path(Path::new(&toml_path)) else {
+        return NotifyRepairOutcome::Refused;
+    };
     // Keep the file's own permission bits (it may hold MCP API keys): the atomic rename would not.
     let mode = std::fs::metadata(&toml_path).map_or(0o600, |m| m.permissions().mode() & 0o777);
     // One-time backup under the pair flow's name, never overwritten: the first version nomo ever changed.
@@ -248,7 +269,7 @@ pub fn repair_notify_wiring(home: Option<&str>, codex_home: &str) -> NotifyRepai
         return NotifyRepairOutcome::Refused;
     }
     match fsx::atomic_write(
-        Path::new(&toml_path),
+        &target,
         replace_notify_in_toml(&toml, &next).as_bytes(),
         Some(mode),
     ) {

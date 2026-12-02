@@ -6,8 +6,9 @@
 // dead pid, and a second helper claims it in the SAME state dir, so both drain the same frames. (Not
 // links to a shared outbox: since NOM-235 a courier stands down on a linked outbox/ or outbox-locks/.)
 import { expect } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { PLUGIN_VERSION, spec, TEST_PAIRING, type Sandbox } from "../../harness";
 
 const helperEnv = { NOMO_NO_SERVICES: "lan,bridge,activity,presence", NOMO_POLL_MS: "50" };
@@ -190,4 +191,32 @@ spec("BS-TR-402", "a frame whose lock attempt loses to another courier mid-scan 
 
   const sent = (await uploads(sb)).filter((u) => u.sessionId === "c").map((u) => u.label);
   expect(sent).toEqual([first, second]);
+});
+
+spec("BS-TR-2653", "an entry under a session's lock name that is not a lock file (a folder, a link, a FIFO, an oversized file) is cleared and the session's frame is sent", async (sb) => {
+  mkdirSync(sb.path("outbox-locks"), { mode: 0o700 });
+  mkdirSync(sb.path(`outbox-locks/${lockName("dir")}`));
+  const target = sb.write("elsewhere", `${sb.livePid()} 0123456789abcdef`);
+  symlinkSync(target, sb.path(`outbox-locks/${lockName("link")}`));
+  expect(spawnSync("/usr/bin/mkfifo", [sb.path(`outbox-locks/${lockName("fifo")}`)]).status).toBe(0);
+  sb.write(`outbox-locks/${lockName("big")}`, `${sb.livePid()} 0123456789abcdef`.padEnd(300, " "));
+  for (const s of ["dir", "link", "fifo", "big"]) await writeFrame(sb, s);
+  await sb.helper.sweepOnce({ env: helperEnv });
+
+  expect((await uploads(sb)).map((u) => u.sessionId).sort()).toEqual(["big", "dir", "fifo", "link"]);
+  expect(sb.ls("outbox")).toEqual([]);
+  expect(sb.ls("outbox-locks")).toEqual([]);
+  expect(sb.file("elsewhere").text).toBe(`${sb.livePid()} 0123456789abcdef`); // a link's target is never touched
+});
+
+spec("BS-TR-2654", "a live pid's lock dated more than 30 s ahead (the clock stepped back) is taken over; one dated a few seconds ahead is still respected", async (sb) => {
+  sb.write(`outbox-locks/${lockName("ahead")}`, `${sb.livePid()} 0123456789abcdef`, { mtimeMs: Date.now() + 3_600_000 });
+  sb.write(`outbox-locks/${lockName("near")}`, `${sb.livePid()} 0123456789abcdef`, { mtimeMs: Date.now() + 5_000 });
+  await writeFrame(sb, "ahead");
+  await writeFrame(sb, "near");
+  await sb.helper.sweepOnce({ env: helperEnv });
+
+  expect((await uploads(sb)).map((u) => u.sessionId)).toEqual(["ahead"]);
+  expect(sb.ls("outbox")).toHaveLength(1);
+  expect(sb.ls("outbox-locks")).toEqual([lockName("near")]);
 });

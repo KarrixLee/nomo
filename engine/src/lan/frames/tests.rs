@@ -1090,6 +1090,39 @@ async fn after_a_re_point_only_the_new_generation_is_served_and_old_queries_get_
     store.stop();
 }
 
+/// TR-2655 (NOM-265): a re-point to a pairing with no sessions answered EVERY poll at its own cursor at
+/// once (`complete`, empty), and the phone, re-polling on each answer, spun about twice a second. The
+/// complete answer is given once; the cursor it hands out is past the rotation, so the next poll is held.
+#[tokio::test(flavor = "current_thread")]
+async fn after_a_re_point_to_no_sessions_the_whole_map_is_answered_once_then_the_poll_is_held() {
+    let dir = TestDir::new("actor-repoint-empty");
+    let world = World::default();
+    live_record(dir.path(), "s1", "old-pairing-blob");
+    let mut store = FrameStore::spawn(options(dir.path(), &world, false));
+    let old = resync(&mut store);
+    let client = store.client();
+    let before = client.states(old, 0, 2_000).await;
+    assert_eq!(before.sessions.len(), 1);
+    let new = sync_to(&mut store, &other_pairing());
+    let handoff = client.states(new, before.seq, 2_000).await;
+    assert!(
+        handoff.complete && handoff.sessions.is_empty(),
+        "{handoff:?}"
+    );
+    let started = std::time::Instant::now();
+    let next = client.states(new, handoff.seq, 1_500).await;
+    assert!(
+        started.elapsed() >= Duration::from_millis(1_500),
+        "answered at once: {:?}",
+        started.elapsed()
+    );
+    assert!(!next.complete && next.sessions.is_empty(), "{next:?}");
+    // A cursor from before the rotation is still answered whole, at once.
+    let stale = client.states(new, before.seq, 2_000).await;
+    assert!(stale.complete && stale.sessions.is_empty(), "{stale:?}");
+    store.stop();
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_held_poll_from_before_a_re_point_is_answered_empty_never_with_the_new_map() {
     let dir = TestDir::new("actor-repoint-held");

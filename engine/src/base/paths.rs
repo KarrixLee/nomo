@@ -57,9 +57,16 @@ pub struct StatePaths {
 
 impl StatePaths {
     /// `CC_DIR = $NOMO_CC_DIR || $HOME/.config/cc-status` (an empty `NOMO_CC_DIR` falls back; no XDG).
+    ///
+    /// Trailing slashes are stripped here, once (NOM-266): `lstat("/x/cc/")` resolves a link at `/x/cc`, so
+    /// `NOMO_CC_DIR=/x/cc/` would walk the guard's link check straight through a linked state folder. `run.sh`
+    /// strips them the same way.
     pub fn from_env(env: &impl EnvLookup) -> Self {
-        let root = non_empty(env, "NOMO_CC_DIR")
+        let mut root = non_empty(env, "NOMO_CC_DIR")
             .unwrap_or_else(|| format!("{}/.config/cc-status", home_text(env)));
+        while root.len() > 1 && root.ends_with('/') {
+            root.pop();
+        }
         Self {
             root: PathBuf::from(root),
         }
@@ -524,6 +531,38 @@ mod tests {
         assert_eq!(
             problem("sessions", DirProblem::NotDir).map_err(|e: StateProblem| e.to_string()),
             Err::<Vec<OpenedFolder>, _>("sessions:not-dir".to_owned())
+        );
+        Ok(())
+    }
+
+    /// NOM-266: `lstat("/x/cc/")` resolves a link at `/x/cc`, so a trailing slash on `NOMO_CC_DIR` would hide
+    /// a linked state folder from the guard. The root is stripped of trailing slashes once, at the source.
+    #[test]
+    fn a_trailing_slash_never_hides_a_linked_state_folder() -> std::io::Result<()> {
+        use crate::base::fsx::{DirProblem, testdir::TestDir};
+        use std::os::unix::fs::MetadataExt as _;
+        let dir = TestDir::new("guard-slash");
+        let me = std::fs::metadata(dir.path())?.uid();
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real)?;
+        let link = dir.path().join("cc");
+        std::os::unix::fs::symlink(&real, &link)?;
+        for spelled in ["", "/", "//"] {
+            let value = format!("{}{spelled}", link.display());
+            let paths = StatePaths::from_env(&env_of(&[("NOMO_CC_DIR", &value)]));
+            assert_eq!(
+                paths.guard(me),
+                Err(StateProblem {
+                    folder: "state",
+                    problem: DirProblem::Link
+                }),
+                "{value:?}"
+            );
+            assert_eq!(paths.root().as_os_str(), link.as_os_str(), "{value:?}");
+        }
+        assert_eq!(
+            StatePaths::from_env(&env_of(&[("NOMO_CC_DIR", "/")])).root(),
+            Path::new("/")
         );
         Ok(())
     }

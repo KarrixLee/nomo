@@ -12,18 +12,18 @@
 //! disk until a plugin instance has claimed its session. Each second the bridge ANNOUNCES (`pending`)
 //! every session that has a command waiting and whose record is this server's — decided from the record
 //! on disk (agent `opencode`, `pid` = the server's), so a bridge started again after a death knows every
-//! session the dead one did, idle ones included. The instance that owns the session answers `take`; only
-//! then are the commands consumed (the interrupt flag first, removed BEFORE acting so nothing re-fires;
-//! then the rename-claim of the messages, so two bridges never deliver one twice) and handed over in the
-//! answer. An announcement no instance claims (its folder's instance is gone) leaves the files exactly
-//! where the helper put them. A stale or undeliverable interrupt is traced and dropped at `take`.
+//! session the dead one did, idle ones included. The instance that owns the session answers `take`, which
+//! re-checks that rule (NOM-266); only then are the commands handed over in the answer, and removed once
+//! that answer is written (a death before it loses nothing). An announcement no instance claims (its
+//! folder's instance is gone) leaves the files exactly where the helper put them. A stale or undeliverable
+//! interrupt is traced and dropped at `take`.
 
 use std::path::Path;
 
 use serde::Serialize;
 
 use crate::agents::Agent;
-use crate::agents::antigravity::inbox::take_replies;
+use crate::agents::antigravity::inbox::read_replies;
 use crate::base::fsx;
 use crate::base::json::{LenientNumber, from_object_text};
 use crate::base::paths::StatePaths;
@@ -35,7 +35,7 @@ use crate::session::record::Record;
 use crate::session::{ConversationId, SessionId};
 
 use super::proto::{Controls, Event, RequestNo, TakeAnswer, TakenMessage};
-use super::{Bridge, write_line};
+use super::{Bridge, write_line, wrote_line};
 
 /// The interrupt flag the helper leaves (`opencodeAdapter.interruptFlagSuffix`).
 pub const OC_INTERRUPT_SUFFIX: &str = ".oc-interrupt";
@@ -92,34 +92,108 @@ fn is_this_servers(dir: &Path, session: &SessionId, server: Pid) -> bool {
         .is_some_and(|r| r.agent() == Some(Agent::OpenCode) && r.pid() == Some(server))
 }
 
-/// Serve `take`: an instance claimed `session`; consume what waits for it and hand it over.
-pub(super) fn take(bridge: &Bridge, id: RequestNo, session: &SessionId, controls: Controls) {
-    let dir = bridge.paths.sessions_dir();
-    let interrupt = take_interrupt(bridge, &dir, session, controls);
+/// Serve `take`: an instance claimed `session`; hand over what waits for it, then consume it.
+///
+/// THE SESSION IS RE-CHECKED HERE (NOM-266): it must still be this server's (`is_this_servers`, the same rule
+/// the announcement used), or the answer is empty and nothing is touched. Without it the plugin, a process
+/// outside the engine, could name any session in the shared folder and be handed another server's, or
+/// another agent's, phone replies. A bridge that has no hello yet has no server and serves nothing.
+pub(super) fn take(
+    bridge: &Bridge,
+    id: RequestNo,
+    session: &SessionId,
+    server: Option<Pid>,
+    controls: Controls,
+) {
+    serve_take(
+        &bridge.paths.sessions_dir(),
+        TakeRequest {
+            id,
+            session,
+            server,
+            controls,
+            now: bridge.seams.clock.now(),
+        },
+        &mut |trace| bridge.trace_line(trace),
+        &mut |answer| wrote_line(answer),
+    );
+}
+
+/// What one `take` names, and when it is served.
+#[derive(Clone, Copy)]
+struct TakeRequest<'a> {
+    id: RequestNo,
+    session: &'a SessionId,
+    server: Option<Pid>,
+    controls: Controls,
+    now: crate::base::clock::UnixMillis,
+}
+
+/// [`take`] with its two outputs passed in: `write` sends the answer line and says whether it was written.
+///
+/// WRITE FIRST, THEN REMOVE (NOM-266). The files leave the disk only once the answer that carries them is
+/// written; a bridge that dies (or a plugin that is gone, so the write fails) before that leaves them where the
+/// helper put them, announced again on the next tick. The price is a narrow window between the write and the
+/// removal in which a death delivers them twice, which beats losing a reply. No rename-claim is needed for
+/// exclusivity: only the bridge of the server the record names may take (the check above), and a bridge
+/// serves one request at a time.
+fn serve_take(
+    dir: &Path,
+    request: TakeRequest<'_>,
+    trace: &mut dyn FnMut(&InterruptTrace<'_>),
+    write: &mut dyn FnMut(&TakeAnswer<'_>) -> bool,
+) {
+    let TakeRequest {
+        id,
+        session,
+        server,
+        controls,
+        now,
+    } = request;
+    if !server.is_some_and(|server| is_this_servers(dir, session, server)) {
+        write(&TakeAnswer {
+            id,
+            interrupt: false,
+            replies: Vec::new(),
+        });
+        return;
+    }
+    let flag = dir.join(format!("{}{OC_INTERRUPT_SUFFIX}", session.as_str()));
+    let interrupt = std::fs::symlink_metadata(&flag).is_ok()
+        && interrupt_due(&flag, session, controls, now, trace);
     let replies = ConversationId::parse(session.as_str())
-        .map_or_else(Vec::new, |conv| take_replies(&dir, &conv));
-    write_line(&TakeAnswer {
+        .map_or_else(Vec::new, |conv| read_replies(dir, &conv));
+    let written = write(&TakeAnswer {
         id,
         interrupt,
         replies: replies
             .iter()
-            .map(|r| TakenMessage {
+            .map(|(r, _)| TakenMessage {
                 mid: r.mid.as_str(),
                 text: &r.text,
             })
             .collect(),
     });
+    if !written {
+        return;
+    }
+    // A stale or undeliverable flag is consumed as well: it was traced and dropped.
+    fsx::remove_if_present(&flag);
+    for (_, path) in &replies {
+        fsx::remove_if_present(path);
+    }
 }
 
-/// The session's interrupt flag, consumed: true when it was fresh and this host can interrupt.
-fn take_interrupt(bridge: &Bridge, dir: &Path, session: &SessionId, controls: Controls) -> bool {
-    let path = dir.join(format!("{}{OC_INTERRUPT_SUFFIX}", session.as_str()));
-    let at = flag_time(&path);
-    // Consume BEFORE acting: a failure mid-interrupt must never re-fire it on the next tick.
-    if std::fs::remove_file(&path).is_err() {
-        return false; // none, or another server's bridge took it
-    }
-    let now = bridge.seams.clock.now();
+/// Is the session's interrupt flag one to act on: fresh, on a host that can interrupt? Otherwise it is traced
+/// (stale, or unsupported here) and will be dropped.
+fn interrupt_due(
+    flag: &Path,
+    session: &SessionId,
+    controls: Controls,
+    now: crate::base::clock::UnixMillis,
+    trace: &mut dyn FnMut(&InterruptTrace<'_>),
+) -> bool {
+    let at = flag_time(flag);
     #[expect(
         clippy::cast_precision_loss,
         reason = "epoch milliseconds are far below 2^53"
@@ -128,7 +202,7 @@ fn take_interrupt(bridge: &Bridge, dir: &Path, session: &SessionId, controls: Co
     if fresh && controls.interrupt {
         return true;
     }
-    bridge.trace_line(&InterruptTrace {
+    trace(&InterruptTrace {
         event: "oc-interrupt",
         session_id: session.as_str(),
         result: if controls.interrupt {
@@ -187,6 +261,70 @@ mod tests {
         assert!(!serves_us("42")); // a pre-stamp pidfile
         assert!(!serves_us("junk"));
         assert!(!serves(None, &alive, "2.5.3"));
+    }
+
+    /// NOM-266: the files leave the disk only after the answer carrying them is written; an answer that cannot
+    /// be written (the plugin is gone) leaves them for the next announcement. Another server's session is
+    /// answered empty and untouched.
+    #[test]
+    fn take_writes_the_answer_before_it_removes_anything() {
+        let dir = crate::base::fsx::testdir::TestDir::new("oc-take");
+        let d = dir.path();
+        let session = SessionId::parse("ses_1").unwrap();
+        std::fs::write(
+            d.join("ses_1.json"),
+            r#"{"pid":42,"agent":"opencode","op":"update"}"#,
+        )
+        .unwrap();
+        let now = crate::base::clock::UnixMillis(1_700_000_000_000);
+        let files = [
+            d.join("ses_1.oc-interrupt"),
+            d.join("ses_1.abcd1234.agy-inbox"),
+        ];
+        let plant = || {
+            std::fs::write(&files[0], format!(r#"{{"at":{}}}"#, now.0)).unwrap();
+            std::fs::write(&files[1], r#"{"mid":"abcd1234","text":"run lint","ts":1}"#).unwrap();
+        };
+        let request = |server| TakeRequest {
+            id: RequestNo(3),
+            session: &session,
+            server,
+            controls: Controls {
+                reply: true,
+                interrupt: true,
+            },
+            now,
+        };
+        let take = |server, wrote: bool| {
+            let mut answers = Vec::new();
+            serve_take(d, request(server), &mut |_| {}, &mut |answer| {
+                // At the moment the answer is written, nothing has been consumed yet.
+                assert!(
+                    files.iter().all(|f| f.exists()),
+                    "consumed before the answer"
+                );
+                answers.push(serde_json::to_string(answer).unwrap());
+                wrote
+            });
+            answers
+        };
+        let full = r#"{"id":3,"interrupt":true,"replies":[{"mid":"abcd1234","text":"run lint"}]}"#;
+        let empty = r#"{"id":3,"interrupt":false,"replies":[]}"#;
+        plant();
+        for server in [Some(Pid(43)), None] {
+            assert_eq!(take(server, true), vec![empty.to_owned()], "{server:?}");
+            assert!(files.iter().all(|f| f.exists()));
+        }
+        assert_eq!(take(Some(Pid(42)), false), vec![full.to_owned()]);
+        assert!(
+            files.iter().all(|f| f.exists()),
+            "an unwritten answer consumes nothing"
+        );
+        assert_eq!(take(Some(Pid(42)), true), vec![full.to_owned()]);
+        assert!(
+            files.iter().all(|f| !f.exists()),
+            "a written one consumes both"
+        );
     }
 
     #[test]

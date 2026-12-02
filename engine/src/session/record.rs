@@ -555,6 +555,21 @@ pub fn track_session_at(
     session_id: &SessionId,
     track: &Track<'_>,
 ) -> io::Result<()> {
+    // NEVER ANOTHER AGENT'S RECORD (NOM-266). A hook carrying an id another agent's row already uses (a
+    // payload that names it, or two integrations that mint the same id) would rebuild that row whole under
+    // its own agent, or delete it on its end. The entries refuse earlier and send nothing (the Claude/Codex
+    // status hook, Codex's notify backstop, Cursor, Devin, Antigravity); this is the one place every writer
+    // passes, so no path is left out.
+    let existing = Record::read(sessions_dir, session_id);
+    if existing
+        .as_ref()
+        .is_some_and(|r| r.agent() != Some(track.agent))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the record belongs to another agent",
+        ));
+    }
     if track.op == Op::End {
         fsx::remove_if_present(&record_path(sessions_dir, session_id));
         fsx::remove_if_present(&sessions_dir.join(super::marker::hold_file_name(session_id)));
@@ -567,7 +582,7 @@ pub fn track_session_at(
     let carried;
     let track = if track.last_env_ts.is_none() {
         carried = Track {
-            last_env_ts: Record::read(sessions_dir, session_id).and_then(|r| r.last_env_ts()),
+            last_env_ts: existing.as_ref().and_then(Record::last_env_ts),
             ..*track
         };
         &carried
@@ -770,10 +785,12 @@ mod tests {
             let sessions = dir.path().join("sessions");
             std::fs::create_dir_all(&sessions).unwrap();
             let id = &sid(a["sessionId"].as_str().unwrap());
+            // A seeded record is the same agent's (NOM-266: another agent's is never rewritten or deleted).
+            let agent_key = format!("\"agent\":\"{}\"", a["agent"].as_str().unwrap());
             if let Some(seed) = a["seedLastEnvTs"].as_f64() {
                 std::fs::write(
                     record_path(&sessions, id),
-                    format!("{{\"pid\":2,\"lastEnvTs\":{seed}}}"),
+                    format!("{{\"pid\":2,\"lastEnvTs\":{seed},{agent_key}}}"),
                 )
                 .unwrap();
             }
@@ -781,6 +798,7 @@ mod tests {
                 for ext in [".json", ".hold", ".interrupt", ".devin-allow"] {
                     std::fs::write(sessions.join(format!("{}{ext}", id.as_str())), "{}").unwrap();
                 }
+                std::fs::write(record_path(&sessions, id), format!("{{{agent_key}}}")).unwrap();
             }
             let folder = match &a["folder"] {
                 serde_json::Value::String(label) => FolderIdentity {
@@ -857,6 +875,60 @@ mod tests {
                 .map(|v| v.as_str().unwrap().to_owned())
                 .collect();
             assert_eq!(left, want, "{name}: files left");
+        }
+    }
+
+    /// NOM-266: another agent's record is never rebuilt or deleted under this agent's name, whatever the op.
+    #[test]
+    fn another_agents_record_is_never_taken_over() {
+        let dir = TestDir::new("track-other");
+        let sessions = dir.path().join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let id = &sid("s1");
+        let codex = r#"{"pid":7,"agent":"codex","op":"update","title":"Codex work"}"#;
+        let folder = FolderIdentity::default();
+        for op in [Op::Update, Op::Done, Op::End] {
+            std::fs::write(record_path(&sessions, id), codex).unwrap();
+            let track = Track {
+                pid: Pid(8),
+                machine: "m",
+                folder: &folder,
+                now: UnixMillis(1),
+                transcript: "",
+                op,
+                prio: Prio::Normal,
+                status: Status::Working,
+                blob: None,
+                agent: Agent::Claude,
+                plugin_version: "0",
+                session_started_at: None,
+                turn_started_at: None,
+                turn_id: None,
+                title: None,
+                model: None,
+                pairing_id: None,
+                pending_plan_picker: false,
+                plan_picker_verification_pending: false,
+                dbg: None,
+                origin: None,
+                attention_kind: None,
+                plan_full: None,
+                awaiting_prompt: false,
+                last_env_ts: None,
+            };
+            let refused = track_session_at(&sessions, id, &track).map_err(|e| e.kind());
+            assert_eq!(refused, Err(std::io::ErrorKind::PermissionDenied), "{op:?}");
+            assert_eq!(
+                std::fs::read_to_string(record_path(&sessions, id)).unwrap(),
+                codex,
+                "{op:?}"
+            );
+            // The owner itself is served as before.
+            let own = Track {
+                agent: Agent::Codex,
+                ..track
+            };
+            assert!(track_session_at(&sessions, id, &own).is_ok(), "{op:?}");
         }
     }
 

@@ -8,13 +8,13 @@ import { ran, shell, standinRoot } from "./launch-kit";
 
 /** The command every Claude/Codex hook runs (plan 4.1, NOM-245): the engine binary under the live root
  *  (a fork-free platform pick) once run.sh has seen it answer --version (NOM-250), then the live root's run.sh with the old path spelling, then the
- *  version-stable shim. Codex trusts a hook by a hash of the whole plugin, so a change re-asks once, like
+ *  version-stable shim, only while it is this user's own file (`-O`, NOM-266). Codex trusts a hook by a hash of the whole plugin, so a change re-asks once, like
  *  every update; the bytes are pinned so a change is always deliberate. */
 const template = (rootVar: string, entry: string) =>
   `NOMOR="\${${rootVar}}"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; ` +
   `if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; ` +
   `[ -n "$NOMOR" ] && [ -x "$NOMOR/bin/$NOMOB" ] && [ "$HOME/.config/cc-status/engine-ok$NOMOR/bin/$NOMOB" -nt "$NOMOR/bin/$NOMOB" ] && exec "$NOMOR/bin/$NOMOB" ${entry}; ` +
-  `[ -n "$NOMOR" ] && [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/${entry}.mjs"; [ -x "$NOMOS" ] && exec "$NOMOS" ${entry}; exit 0`;
+  `[ -n "$NOMOR" ] && [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/${entry}.mjs"; [ -x "$NOMOS" ] && [ -O "$NOMOS" ] && exec "$NOMOS" ${entry}; exit 0`;
 
 type Row = [event: string, matcher: string | undefined, entry: string, timeout: number | undefined];
 const table = (file: string): Row[] =>

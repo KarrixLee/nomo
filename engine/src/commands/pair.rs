@@ -38,8 +38,8 @@ use crate::helper::pairing_heal::{
     CompleteOpts, PairPoll, complete_pending_pairing, remove_pending_config,
 };
 use crate::hook::notify_wire::{
-    NotifyLine, nomo_notify_program, parse_notify_from_toml, replace_notify_in_toml,
-    wire_notify_array,
+    NotifyLine, config_toml_write_path, nomo_notify_program, parse_notify_from_toml,
+    replace_notify_in_toml, wire_notify_array,
 };
 use crate::wire::relay::{self, Auth, HeaderValue, Method, RelayClient, Request};
 
@@ -78,7 +78,7 @@ pub fn main(args: &[String]) -> i32 {
     if let Some(problem) = fsx::state_file_problem(&env.paths.config()) {
         print(&format!(
             "{} Nothing was changed.",
-            super::refused_file_line("config.json", problem, "run pair again")
+            super::refused_file_line(env.paths.root(), "config.json", problem, "run pair again")
         ));
         return 1;
     }
@@ -224,17 +224,23 @@ async fn pair_start(env: &PairEnv, client: &RelayClient, show_code: bool) -> i32
         None => None,
     };
 
-    // /start succeeded: NOW revoke the old pairing (completed, or an abandoned pending one: both own a
-    // claimable server record). It reads the OLD config, so it runs before the write below.
-    revoke_existing(client, &env.paths.config()).await;
-    // The old pairing's tier must not leak into this one (completion sets it from the claim).
-    tier::clear_free_mode(&env.paths);
+    // The pairing about to be replaced (completed, or an abandoned pending one: both own a claimable server
+    // record), read BEFORE the write below overwrites it.
+    let previous = read_config_text(&env.paths.config()).and_then(|raw| revoke_creds(&raw));
 
     // Persisted BEFORE the page opens, so `wait` or the helper can finish even if this process is killed
     // the instant after. Owner-only: it is key material.
     if let Err(what) = write_pending(env, &m, code.as_ref().map(|(_, ikm)| ikm)) {
         return fail(what);
     }
+    // /start succeeded AND the new config is on disk: NOW revoke the old pairing. Never before the write
+    // (NOM-265): a write that failed after the revoke left config.json naming a pairing the worker no
+    // longer knew, so a healthy pairing was lost to a full disk or a read-only folder.
+    if let Some(previous) = previous {
+        revoke_existing(client, &previous).await;
+    }
+    // The old pairing's tier must not leak into this one (completion sets it from the claim).
+    tier::clear_free_mode(&env.paths);
     // The helper completes a claimed-but-pending config if `wait` never runs (Ctrl-C, closed terminal).
     ensure_helper(&env.paths.watchdog_pid(), env.seams.skip_helper);
 
@@ -485,21 +491,16 @@ pub fn read_config_text(path: &Path) -> Option<Zeroizing<String>> {
         .map(Zeroizing::new)
 }
 
-/// `revokeExisting`: best-effort revoke of the pairing about to be overwritten, so the worker keeps no
-/// orphan (an unclaimed pending record squats 600 s, a claimed-but-unacked one 24 h). Any failure is
-/// ignored: an unreachable worker must not block re-pairing.
-async fn revoke_existing(client: &RelayClient, config_path: &Path) {
-    let Some(raw) = read_config_text(config_path) else {
-        return; // no config: a fresh pair
-    };
-    let Some(creds) = revoke_creds(&raw) else {
-        return; // corrupt / pre-v2: just start fresh
-    };
+/// `revokeExisting`: best-effort revoke of the pairing just replaced, so the worker keeps no orphan (an
+/// unclaimed pending record squats 600 s, a claimed-but-unacked one 24 h). No previous config, or a
+/// corrupt / pre-v2 one, has nothing to revoke. Any failure is ignored: an unreachable worker must not block
+/// re-pairing.
+async fn revoke_existing(client: &RelayClient, creds: &RevokeCreds) {
     print(&format!(
         "Revoking the previous pairing (pairing {}…) before starting fresh.",
         creds.pairing_id.as_str().get(..8).unwrap_or_default()
     ));
-    let _ = client.send(&revoke_request(&creds, FETCH_TIMEOUT)).await;
+    let _ = client.send(&revoke_request(creds, FETCH_TIMEOUT)).await;
 }
 
 // ── phase 2: the wait ───────────────────────────────────────────────────────────────────────────
@@ -564,7 +565,7 @@ async fn pair_wait(env: &PairEnv, client: &RelayClient, soft_timeout_ms: Option<
             .created_at
             .is_some_and(|created| env.now_ms() - created.0 >= MAX_WAIT_MS)
         {
-            remove_pending_config(&env.paths);
+            remove_pending_config(&env.paths, &pending.pairing_id);
             print(WINDOW_EXPIRED);
             return 1;
         }
@@ -585,7 +586,7 @@ async fn pair_wait(env: &PairEnv, client: &RelayClient, soft_timeout_ms: Option<
                     print_paired(&done);
                     return 0;
                 }
-                remove_pending_config(&env.paths);
+                remove_pending_config(&env.paths, &pending.pairing_id);
                 print(
                     "The pairing expired or was removed before a phone claimed it — run /nomo-cc:pair again.",
                 );
@@ -696,13 +697,14 @@ fn wire_notify(env: &PairEnv, root: &str) -> i32 {
             return fail("could not write config.toml.bak-nomo");
         }
     }
-    if fsx::atomic_write(
-        Path::new(&toml_path),
-        replace_notify_in_toml(&toml, &next).as_bytes(),
-        Some(mode),
-    )
-    .is_err()
-    {
+    let written = config_toml_write_path(Path::new(&toml_path)).and_then(|target| {
+        fsx::atomic_write(
+            &target,
+            replace_notify_in_toml(&toml, &next).as_bytes(),
+            Some(mode),
+        )
+    });
+    if written.is_err() {
         return fail("could not write config.toml");
     }
     print(if next.iter().any(|a| a == "--") {

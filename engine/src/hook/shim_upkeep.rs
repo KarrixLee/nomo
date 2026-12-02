@@ -36,7 +36,36 @@ pub const DEV_BUILD: bool = matches!(env!("NOMO_DEV_BUILD").as_bytes(), b"1");
 ///
 /// `force` reinstalls whatever the stamp says: the state folder was just tightened after being open to
 /// other users (plan D98), so a shim and stamp found there may be another user's plant.
+///
+/// WHATEVER HAPPENS, A SHIM OR STAMP THAT IS NOT OURS IS NEVER LEFT IN PLACE (NOM-266). The install can be
+/// skipped (a dev build, no HOME, an argv[0] that names no plugin root, a root without `hook-shim.sh`, a
+/// failed write), and a skipped forced reinstall would keep exactly the plant it was forced to replace. No
+/// shim is better than one we cannot vouch for: it is only the hook lines' last fallback, and the next start
+/// that can install puts ours back.
 pub fn keep_shim_current(env: &impl EnvLookup, force: bool) {
+    let paths = StatePaths::from_env(env);
+    let shim = paths.root().join("hook-shim.sh");
+    let stamp = paths.root().join("hook-shim.stamp");
+    install_if_due(env, &paths, &shim, &stamp, force);
+    // Only in an absolute state folder: the guard refuses a relative one before any entry gets here, and a
+    // name relative to the cwd would be the agent's project.
+    if paths.root().is_absolute() {
+        if !is_own_file(&shim, true) {
+            fsx::remove_if_present(&shim);
+        }
+        if !is_own_file(&stamp, false) {
+            fsx::remove_if_present(&stamp);
+        }
+    }
+}
+
+fn install_if_due(
+    env: &impl EnvLookup,
+    paths: &StatePaths,
+    shim: &Path,
+    stamp_path: &Path,
+    force: bool,
+) {
     if DEV_BUILD && env("NOMO_DEV_UPKEEP").as_deref() != Some("1") {
         return;
     }
@@ -49,22 +78,19 @@ pub fn keep_shim_current(env: &impl EnvLookup, force: bool) {
     let Some(root) = argv0.to_str().and_then(root_from_argv0) else {
         return;
     };
-    let paths = StatePaths::from_env(env);
-    let shim = paths.root().join("hook-shim.sh");
-    let stamp_path = paths.root().join("hook-shim.stamp");
     // A stamp behind a link, or not a regular file, reads as no stamp (the state-file rule, D16/D75): the
     // install below then replaces the link itself, never writing through it.
-    let stamp = fsx::read_state_prefix(&stamp_path, STAMP_LIMIT).unwrap_or_default();
+    let stamp = fsx::read_state_prefix(stamp_path, STAMP_LIMIT).unwrap_or_default();
     let (rev, recorded) = parse_stamp(&stamp);
     let wanted = force
-        || wants_install(is_own_executable(&shim), rev, recorded, root, |r| {
+        || wants_install(is_own_file(shim, true), rev, recorded, root, |r| {
             is_executable(&Path::new(r).join("scripts/run.sh"))
         });
     let source = Path::new(root).join("scripts/hook-shim.sh");
     if !wanted || !source.is_file() {
         return;
     }
-    install(paths.root(), &shim, &stamp_path, &source, root);
+    install(paths.root(), shim, stamp_path, &source, root);
 }
 
 /// `<root>` when argv[0] is `<absolute root>/bin/nomo-<platform>`: the twin of `run.sh` taking its root from
@@ -160,15 +186,16 @@ fn basename(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// The installed shim counts only when it is a REGULAR file of ours with an execute bit (D98): never through
-/// a link (`lstat`), never another user's (one put there while the folder was open to them). Anything else
-/// reads as no shim, and the install replaces it.
-fn is_own_executable(path: &Path) -> bool {
+/// The installed shim (`executable`) or stamp counts only when it is a REGULAR file of ours, the shim with an
+/// execute bit (D98): never through a link (`lstat`), never another user's (one put there while the folder
+/// was open to them). Anything else reads as none: the install replaces it, and a skipped install removes it.
+/// An absent file is not ours either; removing it is a no-op.
+fn is_own_file(path: &Path, executable: bool) -> bool {
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
     std::fs::symlink_metadata(path).is_ok_and(|m| {
         m.is_file()
             && m.uid() == rustix::process::geteuid().as_raw()
-            && m.permissions().mode() & 0o111 != 0
+            && (!executable || m.permissions().mode() & 0o111 != 0)
     })
 }
 
@@ -313,11 +340,54 @@ mod tests {
             format!("{SHIM_REV} {root_text}\n")
         );
         assert!(is_executable(&state.join("hook-shim.sh")));
-        assert!(is_own_executable(&state.join("hook-shim.sh")));
+        assert!(is_own_file(&state.join("hook-shim.sh"), true));
         // D98: a link to an executable is not our shim, though `[ -x ]` (is_executable) says yes.
         let link = state.join("linked-shim.sh");
         std::os::unix::fs::symlink(state.join("hook-shim.sh"), &link).unwrap();
         assert!(is_executable(&link));
-        assert!(!is_own_executable(&link));
+        assert!(!is_own_file(&link, true));
+    }
+
+    /// NOM-266: a forced reinstall (the folder was just found open to other users, D98) that cannot go ahead
+    /// still never leaves a shim it cannot vouch for. This test binary's argv[0] is no `<root>/bin/nomo-…`,
+    /// which is one of the early returns; a link at the name stands for another user's plant.
+    #[test]
+    fn a_forced_reinstall_that_cannot_run_removes_a_shim_that_is_not_ours() {
+        use std::collections::HashMap;
+        let dir = crate::base::fsx::testdir::TestDir::new("shimforce");
+        let state = dir.path().join("cc");
+        std::fs::create_dir_all(&state).unwrap();
+        let elsewhere = dir.path().join("planted.sh");
+        std::fs::write(&elsewhere, "#!/bin/sh\necho planted\n").unwrap();
+        let shim = state.join("hook-shim.sh");
+        let env_map: HashMap<&str, String> = [
+            ("HOME", dir.path().to_string_lossy().into_owned()),
+            ("NOMO_CC_DIR", state.to_string_lossy().into_owned()),
+            ("NOMO_DEV_UPKEEP", "1".to_owned()),
+        ]
+        .into_iter()
+        .collect();
+        let env = |name: &str| env_map.get(name).cloned();
+        let plant = || {
+            let _ = std::fs::remove_file(&shim);
+            std::os::unix::fs::symlink(&elsewhere, &shim).unwrap();
+        };
+        plant();
+        keep_shim_current(&env, true);
+        assert!(
+            std::fs::symlink_metadata(&shim).is_err(),
+            "the plant is gone"
+        );
+        assert!(elsewhere.exists(), "and what it pointed at is untouched");
+        // Not forced: a shim that is not ours is still never kept when nothing can replace it.
+        plant();
+        keep_shim_current(&env, false);
+        assert!(std::fs::symlink_metadata(&shim).is_err());
+        // Ours stays.
+        std::fs::write(&shim, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&shim, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .unwrap();
+        keep_shim_current(&env, true);
+        assert!(is_own_file(&shim, true));
     }
 }
