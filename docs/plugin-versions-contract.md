@@ -114,3 +114,33 @@ existing `/v1/cc/pong` mailbox (`server/src/pong.ts`).
   helper that answers may be an older copy still running, so treat no pong within 120 s as "no answer from
   the computer", not as a delivery time.
 - **Free pairings:** no answer. A free pairing's helper sends no session events, so no command reaches it.
+
+## Command socket (plugin 2.5.6, NOM-294)
+
+The helper keeps one hibernating WebSocket to the worker so a phone command reaches the computer the
+moment it is queued, instead of on the helper's next event POST (`engine/src/helper/cmd_socket.rs`,
+`server/src/pairing-window.ts`). A faster leg, never the only one: the piggyback on watchdog event POSTs
+is unchanged, so a dead socket only means 2.5.5's speed.
+
+- **Route:** `GET /v1/cc/commands/ws`, `Upgrade: websocket`, PC auth (`x-cc-pairing`, `x-cc-auth`) plus
+  `x-cc-version`. 101 opens it; 401 bad auth, 404 pairing gone (or a worker without the route), 409 not
+  claimed, 403 suspended, 426 no Upgrade, 429 more than 6 upgrades a minute for this pairing, 503 the
+  pairing's Durable Object is unavailable.
+- **Down (worker → computer):** `{"t":"cmds","commands":[{"id","blob"}]}`: the piggyback's own `commands`
+  array, sealed blobs only. Everything queued is pushed once when the socket opens, then each command as
+  the phone queues it. A push does not consume: the row stays queued until it is acked, a watchdog POST
+  takes it, or its 120 s TTL ends. The same command may arrive twice (socket and piggyback, or LAN): the
+  helper runs it once (same id, or same sealed nonce).
+- **Up (computer → worker):** `{"t":"ack","ids":[…]}` for the commands the helper took; `{"t":"ping"}`
+  every 30 s, answered `{"t":"pong"}` by the runtime without waking the Durable Object. No pong within
+  10 s → the helper reconnects.
+- **Close codes:** 4410 revoked or GC'd, 4403 suspended (the helper stops retrying until the pairing
+  changes, as on a 401/403/404/410 upgrade answer); 4409 replaced by a newer socket of the same pairing
+  (at most 2 per pairing). Anything else reconnects after a jittered back-off from 1 s doubling to 60 s.
+- **When it is open:** while the helper runs (it exists while a session is live, plus its idle grace) and
+  the computer is paired and not on the free tier. Closed on idle exit and on unpair.
+- **App:** gate on plugin 2.5.6 or later (the computer's `pluginVersion` / `pluginVersions[agent]`).
+  From 2.5.6 a cloud command lands in about one phone → worker round trip plus a push, so: time the
+  connection-test ping on the worker leg only and show the number (expect well under a second); send
+  Interrupt on both legs (LAN and cloud). Keep the 120 s "no answer" bound: a socket can be down (network
+  change, backoff) and the ping then rides the next check-in, which is still a real (slow) delivery.
