@@ -409,6 +409,10 @@ Settings → Actions → General should show the PR box unticked; Settings → R
 4. Pull the branch. Check the files: `cd plugin/bin && shasum -a 256 -c SHA256SUMS`, and
    `codesign --verify --strict --verbose=2 nomo-darwin`. `tools/check-shipped-binaries.sh` runs the same
    check as CI.
+   The binary commit is pushed with the workflow's own token, and GitHub starts no workflow for such a
+   push, so the pull request shows no checks on it yet. Push one commit of your own on top (any change
+   outside `engine/`, `rust-toolchain.toml` and `plugin.json`, or an empty commit) and the pull request's
+   checks, `shipped-binaries` included, run on the signed files.
 5. Then tag. **Tag after the binary commit**, so the tag holds the files.
 6. Merge release → main. The pull request's `shipped-binaries` checks are red until step 2's commit is on
    the branch: never merge it red.
