@@ -430,7 +430,8 @@ real installs never set it, and anything that can set your agent's environment c
   characters, no control characters but line breaks), an interrupt as `<session>.oc-interrupt`. The
   plugin, inside OpenCode, checks once a second and asks only for sessions in its own folder; its bridge
   hands over a session's files only while that session's record says it belongs to this OpenCode server,
-  and deletes them only after the plugin has been handed them (so a crash in between loses nothing). The
+  and deletes them only after the plugin has been handed them (so a crash in between loses nothing; an
+  interrupt written meanwhile is kept for the next check). The
   plugin calls only `ctx.session.prompt` (`delivery:
   "steer"`, with a fixed message id so a retry is never added twice) or `ctx.session.interrupt`. An
   interrupt flag older than 2 minutes is dropped unread; unclaimed messages are deleted after a day.

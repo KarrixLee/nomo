@@ -159,8 +159,13 @@ fn serve_take(
         return;
     }
     let flag = dir.join(format!("{}{OC_INTERRUPT_SUFFIX}", session.as_str()));
-    let interrupt = std::fs::symlink_metadata(&flag).is_ok()
-        && interrupt_due(&flag, session, controls, now, trace);
+    // The flag as judged: `None` = no flag, `Some(None)` = one that cannot be read (stale).
+    let judged = std::fs::symlink_metadata(&flag)
+        .is_ok()
+        .then(|| read_flag(&flag));
+    let interrupt = judged
+        .as_ref()
+        .is_some_and(|text| interrupt_due(text.as_deref(), session, controls, now, trace));
     let replies = ConversationId::parse(session.as_str())
         .map_or_else(Vec::new, |conv| read_replies(dir, &conv));
     let mut answer = TakeAnswer {
@@ -179,7 +184,9 @@ fn serve_take(
         return;
     }
     // A stale or undeliverable flag is consumed as well: it was traced and dropped.
-    fsx::remove_if_present(&flag);
+    if let Some(judged) = judged {
+        consume_flag(&flag, judged.as_deref());
+    }
     for (_, path) in replies.iter().take(answer.replies.len()) {
         fsx::remove_if_present(path);
     }
@@ -210,16 +217,40 @@ fn json_len<T: Serialize>(value: &T) -> usize {
     serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len())
 }
 
-/// Is the session's interrupt flag one to act on: fresh, on a host that can interrupt? Otherwise it is traced
-/// (stale, or unsupported here) and will be dropped.
+/// Remove the flag at `path` only if it is still the one judged (`judged` is its text, `None` if it could not be
+/// read). The helper writes a new Stop over the name at any time, also while the answer is being written (the
+/// stdout write blocks on a slow plugin); a plain unlink after it deleted that Stop unseen (NOM-282). One atomic
+/// rename moves exactly one file aside, judged again there: a flag that is not the one judged is linked straight
+/// back, unless a still newer one has landed meanwhile, which then wins (`clear_decision_hold`'s rule).
+fn consume_flag(path: &Path, judged: Option<&str>) {
+    let mut moved = path.as_os_str().to_owned();
+    // One bridge per process, serving one request at a time: the pid makes the name ours.
+    moved.push(format!(".{}.taking", std::process::id()));
+    let moved = std::path::PathBuf::from(moved);
+    if std::fs::rename(path, &moved).is_err() {
+        return; // already gone
+    }
+    if read_flag(&moved).as_deref() != judged {
+        let _ = std::fs::hard_link(&moved, path);
+    }
+    fsx::remove_if_present(&moved);
+}
+
+/// The flag's text, `None` when it cannot be read (which reads as stale).
+fn read_flag(path: &Path) -> Option<String> {
+    fsx::read_limited(path, FLAG_READ_LIMIT).ok()
+}
+
+/// Is the session's interrupt flag (`text`, as read) one to act on: fresh, on a host that can interrupt?
+/// Otherwise it is traced (stale, or unsupported here) and will be dropped.
 fn interrupt_due(
-    flag: &Path,
+    text: Option<&str>,
     session: &SessionId,
     controls: Controls,
     now: crate::base::clock::UnixMillis,
     trace: &mut dyn FnMut(&InterruptTrace<'_>),
 ) -> bool {
-    let at = flag_time(flag);
+    let at = text.and_then(flag_time);
     #[expect(
         clippy::cast_precision_loss,
         reason = "epoch milliseconds are far below 2^53"
@@ -240,16 +271,15 @@ fn interrupt_due(
     false
 }
 
-/// The flag's `at`, or `None` when it is unreadable (which reads as stale).
-fn flag_time(path: &Path) -> Option<f64> {
+/// The flag's `at`, or `None` when it is not one (which reads as stale).
+fn flag_time(text: &str) -> Option<f64> {
     #[derive(serde::Deserialize)]
     struct Flag {
         #[serde(default)]
         at: LenientNumber,
     }
-    let text = fsx::read_limited(path, FLAG_READ_LIMIT).ok()?;
     let mut scratch = None;
-    from_object_text::<Flag>(&text, &mut scratch)?
+    from_object_text::<Flag>(text, &mut scratch)?
         .at
         .0
         .filter(|n| n.is_finite())
@@ -415,15 +445,79 @@ mod tests {
         );
     }
 
+    /// NOM-282: the helper can write a new Stop while the answer is being written (the stdout write blocks on a
+    /// slow plugin). The removal after it consumes only the flag that was judged: a flag rewritten meanwhile, or
+    /// one that appeared where there was none, stays for the next take.
+    #[test]
+    fn a_flag_written_during_the_answer_survives_it() {
+        let dir = crate::base::fsx::testdir::TestDir::new("oc-take-race");
+        let d = dir.path();
+        let session = SessionId::parse("ses_1").unwrap();
+        std::fs::write(
+            d.join("ses_1.json"),
+            r#"{"pid":42,"agent":"opencode","op":"update"}"#,
+        )
+        .unwrap();
+        let flag = d.join("ses_1.oc-interrupt");
+        let now = crate::base::clock::UnixMillis(1_700_000_000_000);
+        let request = TakeRequest {
+            id: RequestNo(3),
+            session: &session,
+            server: Some(Pid(42)),
+            controls: Controls {
+                reply: true,
+                interrupt: true,
+            },
+            now,
+        };
+        let newer = format!(r#"{{"at":{}}}"#, now.0 + 1);
+        let take_while_the_helper_writes = |judged: Option<&str>| {
+            match judged {
+                Some(text) => std::fs::write(&flag, text).unwrap(),
+                None => {
+                    crate::base::fsx::remove_if_present(&flag);
+                }
+            }
+            let mut answers = Vec::new();
+            serve_take(d, request, &mut |_| {}, &mut |answer| {
+                std::fs::write(&flag, &newer).unwrap();
+                answers.push(answer.interrupt);
+                true
+            });
+            answers
+        };
+        // A stale flag (judged and dropped) rewritten by a fresh Stop: the fresh one stays.
+        assert_eq!(take_while_the_helper_writes(Some(r#"{"at":1}"#)), [false]);
+        assert_eq!(std::fs::read_to_string(&flag).unwrap(), newer);
+        // A fresh flag rewritten by a newer one: the newer one stays.
+        let fresh = format!(r#"{{"at":{}}}"#, now.0);
+        assert_eq!(take_while_the_helper_writes(Some(&fresh)), [true]);
+        assert_eq!(std::fs::read_to_string(&flag).unwrap(), newer);
+        // No flag at the judgment, one written meanwhile: it stays.
+        assert_eq!(take_while_the_helper_writes(None), [false]);
+        assert_eq!(std::fs::read_to_string(&flag).unwrap(), newer);
+        // Nothing rewritten: the judged flag is consumed, and nothing of ours is left beside it.
+        let mut answers = Vec::new();
+        serve_take(d, request, &mut |_| {}, &mut |answer| {
+            answers.push(answer.interrupt);
+            true
+        });
+        assert_eq!(answers, [true]);
+        let left: Vec<String> = d
+            .read_dir()
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(left, ["ses_1.json"]);
+    }
+
     #[test]
     fn an_unreadable_flag_has_no_time() {
-        let dir = std::env::temp_dir().join(format!("oc-flag-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let f = dir.join("f");
-        std::fs::write(&f, r#"{"at":1700000000000}"#).unwrap();
-        assert_eq!(flag_time(&f), Some(1_700_000_000_000.0));
-        std::fs::write(&f, "nope").unwrap();
-        assert_eq!(flag_time(&f), None);
-        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(
+            flag_time(r#"{"at":1700000000000}"#),
+            Some(1_700_000_000_000.0)
+        );
+        assert_eq!(flag_time("nope"), None);
     }
 }
