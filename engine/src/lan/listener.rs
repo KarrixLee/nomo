@@ -613,9 +613,13 @@ async fn accept_loop(options: ListenerOptions, ctx: Arc<Ctx>, socket: TcpListene
                 async move { Ok::<_, Infallible>(handle(&ctx, peer, class, req).await) }
             });
             let mut http = hyper::server::conn::http1::Builder::new();
+            // The read buffer is capped before any key check (NOM-266): hyper's default lets a stranger
+            // park about 417 KB per connection in a header block; a phone's request head is a few hundred
+            // bytes, and its body is streamed under its own cap.
             http.timer(TokioTimer::new())
                 .keep_alive(true)
-                .header_read_timeout(keepalive);
+                .header_read_timeout(keepalive)
+                .max_buf_size(16 * 1024);
             // A connection error (reset, header timeout, malformed request) ends that connection only.
             let _ = http.serve_connection(TokioIo::new(stream), service).await;
         });

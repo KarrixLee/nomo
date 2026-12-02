@@ -166,11 +166,49 @@ fn open_regular_owned(path: &Path, links: Links, owner: Option<u32>) -> io::Resu
     Ok(file)
 }
 
-/// Is this open file one the engine may append to in the state folder (D16, D98): a regular file owned by
-/// this process's effective uid. The trace and fallback-log appends check it on the descriptor they opened.
-pub fn is_own_regular(meta: &fs::Metadata) -> bool {
+/// Open a state-folder log for appending (the traces, `outbox-fallbacks`): created 0600, never through a link
+/// (`O_NOFOLLOW`), never blocking on a planted FIFO (`O_NONBLOCK`), and only ever a regular file of ours
+/// (D98), checked on the opened descriptor. `None` when it cannot be used.
+///
+/// ANOTHER USER'S REGULAR FILE IS REPLACED, not skipped (NOM-266). The folder already passed the guard (a real
+/// 0700 folder of ours), so a foreign file in it is a leftover: an agent once run under `sudo` that kept HOME
+/// leaves root's `session-trace.log`, which no later write could append to, silently, forever. Unlinking a
+/// name in our own folder needs no right over the file; the new file is made `O_EXCL`, so a name re-planted in
+/// between is refused, not used. A link, a FIFO or a folder at the name is left alone.
+pub fn open_own_append(path: &Path) -> Option<File> {
+    open_append_owned(path, rustix::process::geteuid().as_raw())
+}
+
+/// [`open_own_append`] for the owner `uid` (tests stand in another owner).
+fn open_append_owned(path: &Path, uid: u32) -> Option<File> {
     use std::os::unix::fs::MetadataExt as _;
-    meta.is_file() && meta.uid() == rustix::process::geteuid().as_raw()
+    let open = |create: bool| {
+        let mut options = OpenOptions::new();
+        options
+            .append(true)
+            .mode(MODE_OWNER_ONLY)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        if create {
+            options.create_new(true);
+        } else {
+            options.create(true);
+        }
+        options.open(path).ok()
+    };
+    let file = open(false)?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    if meta.uid() == uid {
+        return Some(file);
+    }
+    drop(file);
+    fs::remove_file(path).ok()?;
+    let file = open(true)?;
+    file.metadata()
+        .is_ok_and(|m| m.is_file() && m.uid() == uid)
+        .then_some(file)
 }
 
 /// Up to `max_bytes` from the START of a file, UTF-8 decoded with replacement characters (a transcript's
@@ -387,6 +425,8 @@ pub enum FileProblem {
     NotRegular,
     /// A regular file another user owns (put there while the folder was open to them, D98).
     Owner,
+    /// A regular file root owns: a leftover of an agent once run under `sudo` that kept HOME (NOM-266).
+    RootOwned,
 }
 
 /// Why the state file at `path` would not be read, `None` when it is a regular file or absent. One
@@ -399,7 +439,11 @@ pub fn state_file_problem(path: &Path) -> Option<FileProblem> {
     } else if !meta.is_file() {
         Some(FileProblem::NotRegular)
     } else if meta.uid() != rustix::process::geteuid().as_raw() {
-        Some(FileProblem::Owner)
+        Some(if meta.uid() == 0 {
+            FileProblem::RootOwned
+        } else {
+            FileProblem::Owner
+        })
     } else {
         None
     }
@@ -665,6 +709,39 @@ mod tests {
         Ok(())
     }
 
+    /// NOM-266: a log another user owns in our folder (root's, from an old sudo run) is replaced by a fresh file,
+    /// never left to swallow every later line. The owner is stood in for, as no test can chown.
+    #[test]
+    fn a_foreign_log_is_replaced_not_skipped() -> io::Result<()> {
+        use std::os::unix::fs::MetadataExt as _;
+        let dir = TestDir::new("fsx-append");
+        let path = dir.path().join("session-trace.log");
+        fs::write(&path, b"root's old lines\n")?;
+        let me = fs::metadata(&path)?.uid();
+        let before = fs::metadata(&path)?.ino();
+        // Ours: appended to in place.
+        let mut file = open_append_owned(&path, me).ok_or_else(|| io::Error::other("refused"))?;
+        file.write_all(b"x\n")?;
+        drop(file);
+        assert_eq!(fs::read(&path)?, b"root's old lines\nx\n");
+        // Another owner's: unlinked and made again, empty and 0600. (Made by us, it is still not the stand-in
+        // owner's, so this call answers `None`; the real owner check passes it.)
+        assert!(open_append_owned(&path, me + 1).is_none());
+        let after = fs::metadata(&path)?;
+        assert_ne!(after.ino(), before);
+        assert_eq!((after.len(), after.mode() & 0o777), (0, 0o600));
+        assert!(open_own_append(&path).is_some());
+        // A link or a FIFO at the name is never replaced, written or followed.
+        let victim = dir.path().join("victim");
+        fs::write(&victim, b"v")?;
+        let link = dir.path().join("permission-trace.log");
+        std::os::unix::fs::symlink(&victim, &link)?;
+        assert!(open_append_owned(&link, me + 1).is_none());
+        assert!(fs::symlink_metadata(&link)?.file_type().is_symlink());
+        assert_eq!(fs::read(&victim)?, b"v");
+        Ok(())
+    }
+
     #[test]
     fn state_file_problem_names_what_the_reads_refuse() -> io::Result<()> {
         let dir = TestDir::new("fsx-fileproblem");
@@ -679,6 +756,11 @@ mod tests {
         assert_eq!(
             state_file_problem(dir.path()),
             Some(FileProblem::NotRegular)
+        );
+        // Root's file (NOM-266: a leftover of a run under sudo) is told apart from another user's plant.
+        assert_eq!(
+            state_file_problem(Path::new("/etc/hosts")),
+            Some(FileProblem::RootOwned)
         );
         Ok(())
     }
@@ -699,7 +781,6 @@ mod tests {
         );
         // The real entry points ask for this process's euid: our own file passes.
         assert!(read_limited(&path, 100).is_ok());
-        assert!(is_own_regular(&fs::metadata(&path)?));
         Ok(())
     }
 

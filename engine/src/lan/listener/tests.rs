@@ -331,6 +331,29 @@ async fn an_oversized_body_is_refused_before_it_is_buffered() {
     assert!(rig.trace().contains(r#""why":"body-size"}"#));
 }
 
+/// NOM-266: the request head is buffered up to `max_buf_size` before any key check, so a stranger's header
+/// block is cut off at 16 KiB (hyper's default lets each connection hold about 417 KB).
+#[tokio::test(flavor = "current_thread")]
+async fn a_huge_header_block_is_cut_off_at_the_read_buffer_cap() {
+    let cfg = config();
+    let rig = start(Some(&cfg)).await;
+    let s = TcpStream::connect(("127.0.0.1", rig.port)).await.unwrap();
+    let head = format!(
+        "POST /v1/lan HTTP/1.1\r\nhost: x\r\nx-pad: {}\r\ncontent-length: 2\r\n\r\n{{}}",
+        "A".repeat(32 * 1024)
+    );
+    let (mut reader, mut writer) = s.into_split();
+    let writing = tokio::spawn(async move {
+        let _ = writer.write_all(head.as_bytes()).await;
+        writer
+    });
+    let mut out = Vec::new();
+    let _ = reader.read_to_end(&mut out).await;
+    let _ = writing.await;
+    let text = String::from_utf8_lossy(&out);
+    assert!(text.starts_with("HTTP/1.1 431"), "{text:.80}");
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn command_payload_limits() {
     let cfg = config();

@@ -5,9 +5,7 @@
 //! Local only and best-effort: a trace write never fails the caller and never reaches stdout. Nothing
 //! secret goes in: callers pass typed events, and the panic hook writes a location, never a message.
 
-use std::fs::OpenOptions;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
 use serde::Serialize;
@@ -75,22 +73,12 @@ impl TraceFile {
         let mut text = to_js_json(&line).ok()?;
         text.push('\n');
         // Neither the size check, the truncate nor the append follows a link planted at the log's path
-        // (NOM-235): the engine must never empty or write into a file somewhere else. `O_NONBLOCK` keeps a
-        // planted FIFO from hanging the append; it is refused as not a regular file. The size is the OPEN
-        // file's, so the truncate empties exactly the file this line is appended to.
-        let mut file = OpenOptions::new()
-            .append(true)
-            .create(true)
-            .mode(MODE_OWNER_ONLY)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&self.path)
-            .ok()?;
-        // A regular file of ours only (D98): one another user put here while the folder was open to them
-        // is never appended to.
+        // (NOM-235): the engine must never empty or write into a file somewhere else. A planted FIFO never
+        // hangs it. Only a regular file of ours is appended to (D98); another user's is replaced by a fresh
+        // one (NOM-266, `fsx::open_own_append`). The size is the OPEN file's, so the truncate empties exactly
+        // the file this line is appended to.
+        let mut file = super::fsx::open_own_append(&self.path)?;
         let meta = file.metadata().ok()?;
-        if !super::fsx::is_own_regular(&meta) {
-            return None;
-        }
         if meta.len() > TRACE_MAX_BYTES {
             file.set_len(0).ok()?;
         }

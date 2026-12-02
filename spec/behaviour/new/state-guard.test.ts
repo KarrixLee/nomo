@@ -52,7 +52,7 @@ spec("BS-NEW-124", "D93: a state folder that is a link, belongs to another user,
   renameSync(real, cc);
 
   // (b) The folder belongs to another user (an agent run under sudo that keeps HOME).
-  expect(await untouched("owner", cc, { NOMO_TEST_UID: String(process.getuid!() + 1) })).toContain(`${cc} belongs to another user. For your security, Nomo only uses a folder you own`);
+  expect(await untouched("owner", cc, { NOMO_TEST_UID: String(process.getuid!() + 1) })).toContain(`${cc} belongs to another user, most likely root from an earlier run under sudo. For your security, Nomo only uses a folder you own`);
 
   // (c) sessions/ is a link: no record is written into the folder it points at.
   const elsewhere = join(sb.root, "elsewhere");

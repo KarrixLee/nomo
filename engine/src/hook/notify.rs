@@ -100,12 +100,16 @@ impl<'a> NotifyPayload<'a> {
     }
 }
 
-/// Should the backstop stand aside for this record? A newer turn owns it (stale notify), or the hooks
-/// already delivered this turn's done, or the Stop delegated an incomplete Plan completion to the helper.
+/// Should the backstop stand aside for this record? It is another agent's (NOM-266: never taken over), a
+/// newer turn owns it (stale notify), or the hooks already delivered this turn's done, or the Stop
+/// delegated an incomplete Plan completion to the helper.
 fn stands_aside(record: Option<&Record>, payload_turn_id: Option<&str>) -> bool {
     let Some(record) = record else {
         return false;
     };
+    if record.agent() != Some(Agent::Codex) {
+        return true;
+    }
     let stale = matches!((record.turn_id().filter(|t| !t.is_empty()), payload_turn_id), (Some(r), Some(p)) if r != p);
     stale || record.sent_done() || record.plan_picker_verification_pending()
 }

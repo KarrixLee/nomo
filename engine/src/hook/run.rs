@@ -702,6 +702,15 @@ fn run(
     // interactive hook rebuilds it whole, a headless resume stays suppressed.
     let mut existing = Record::read(&sessions_dir, &reported)
         .filter(|r| !(r.agent_literal() == Some("codex") && r.retired_at().is_some()));
+    // Another agent's row under this id is never taken over (NOM-266): no rewrite, no frame, no deletion.
+    if existing.as_ref().is_some_and(|r| r.agent() != Some(agent)) {
+        suppress(
+            "other-agent",
+            "the record under this session id belongs to another agent",
+            SuppressExtra::default(),
+        );
+        return;
+    }
 
     // Claude's openai-codex companion runs a headless Codex app-server under a dedicated broker: delegated
     // work, never a user's session. Structural proof from the process ancestry (missing data fails open);
