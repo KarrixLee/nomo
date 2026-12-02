@@ -48,7 +48,9 @@
 //!   nothing is touched, NOM-266); the bridge hands the commands over in the answer and removes their files
 //!   once that answer is written. `interrupt` is true only for a fresh flag on a host that can interrupt
 //!   (a stale or unsupported one is traced and dropped). An announcement nobody claims costs nothing: it
-//!   is repeated on the next tick while the files are there. A second `take` finds nothing.
+//!   is repeated on the next tick while the files are there. A second `take` finds nothing, unless the
+//!   first answer was full: an answer is one line of at most [`LINE_MAX`] bytes, so replies go in oldest
+//!   first while they fit and the rest stay on disk for the next announcement.
 //! - `trace.event` is a flat object of at most [`TRACE_KEYS_MAX`] scalars; it is written to
 //!   `permission-trace.log` as `{ts, pid, ...event, agent:"opencode"}`.
 //! - A request with an `id` that cannot be parsed is answered `{id, error:"bad-request"}`; one without a

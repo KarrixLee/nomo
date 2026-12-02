@@ -34,7 +34,7 @@ use crate::session::marker::AGY_INBOX_SUFFIX;
 use crate::session::record::Record;
 use crate::session::{ConversationId, SessionId};
 
-use super::proto::{Controls, Event, RequestNo, TakeAnswer, TakenMessage};
+use super::proto::{Controls, Event, LINE_MAX, RequestNo, TakeAnswer, TakenMessage};
 use super::{Bridge, write_line, wrote_line};
 
 /// The interrupt flag the helper leaves (`opencodeAdapter.interruptFlagSuffix`).
@@ -163,25 +163,51 @@ fn serve_take(
         && interrupt_due(&flag, session, controls, now, trace);
     let replies = ConversationId::parse(session.as_str())
         .map_or_else(Vec::new, |conv| read_replies(dir, &conv));
-    let written = write(&TakeAnswer {
+    let mut answer = TakeAnswer {
         id,
         interrupt,
-        replies: replies
-            .iter()
-            .map(|(r, _)| TakenMessage {
-                mid: r.mid.as_str(),
-                text: &r.text,
-            })
-            .collect(),
-    });
-    if !written {
+        replies: Vec::new(),
+    };
+    fill_to_line_max(
+        &mut answer,
+        replies.iter().map(|(r, _)| TakenMessage {
+            mid: r.mid.as_str(),
+            text: &r.text,
+        }),
+    );
+    if !write(&answer) {
         return;
     }
     // A stale or undeliverable flag is consumed as well: it was traced and dropped.
     fsx::remove_if_present(&flag);
-    for (_, path) in &replies {
+    for (_, path) in replies.iter().take(answer.replies.len()) {
         fsx::remove_if_present(path);
     }
+}
+
+/// ONE ANSWER IS ONE LINE OF AT MOST [`LINE_MAX`] BYTES: the plugin kills a bridge whose line is longer, and every
+/// reply that line carried would be lost. Replies go in oldest first while the serialised line still fits; the
+/// rest stay on disk, announced again on the next tick. A reply is at most 4,000 UTF-16 units (about 12 KB as
+/// JSON), so the first always fits and every take makes progress.
+fn fill_to_line_max<'a>(
+    answer: &mut TakeAnswer<'a>,
+    replies: impl Iterator<Item = TakenMessage<'a>>,
+) {
+    let mut size = json_len(answer);
+    for reply in replies {
+        // `,` between two replies.
+        let add = json_len(&reply).saturating_add(usize::from(!answer.replies.is_empty()));
+        if size.saturating_add(add) > LINE_MAX {
+            break;
+        }
+        size += add;
+        answer.replies.push(reply);
+    }
+}
+
+/// The bytes `value` serialises to (`usize::MAX`, so it never fits, if it cannot be).
+fn json_len<T: Serialize>(value: &T) -> usize {
+    serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len())
 }
 
 /// Is the session's interrupt flag one to act on: fresh, on a host that can interrupt? Otherwise it is traced
@@ -324,6 +350,68 @@ mod tests {
         assert!(
             files.iter().all(|f| !f.exists()),
             "a written one consumes both"
+        );
+    }
+
+    /// An answer longer than LINE_MAX makes the plugin kill the bridge, and every reply in it is lost. 120 replies
+    /// of 4,000 CJK characters (12 KB each, 1.4 MB together) go over two takes: each answer line fits, the
+    /// first carries the oldest, what it could not carry stays on disk, and every reply arrives exactly once.
+    #[test]
+    fn a_take_answer_never_outgrows_a_line() {
+        let dir = crate::base::fsx::testdir::TestDir::new("oc-take-big");
+        let d = dir.path();
+        let session = SessionId::parse("ses_1").unwrap();
+        std::fs::write(
+            d.join("ses_1.json"),
+            r#"{"pid":42,"agent":"opencode","op":"update"}"#,
+        )
+        .unwrap();
+        let text = "\u{8fd4}".repeat(crate::session::marker::REPLY_TEXT_MAX_CHARS);
+        let mids: Vec<String> = (0..120).map(|i| format!("m{i:07}")).collect();
+        for (i, mid) in mids.iter().enumerate() {
+            let body = serde_json::json!({"mid": mid, "text": text, "ts": i + 1});
+            std::fs::write(d.join(format!("ses_1.{mid}.agy-inbox")), body.to_string()).unwrap();
+        }
+        let request = TakeRequest {
+            id: RequestNo(3),
+            session: &session,
+            server: Some(Pid(42)),
+            controls: Controls {
+                reply: true,
+                interrupt: true,
+            },
+            now: crate::base::clock::UnixMillis(1_700_000_000_000),
+        };
+        let mut got: Vec<String> = Vec::new();
+        for round in 0..2 {
+            let mut lines = Vec::new();
+            serve_take(d, request, &mut |_| {}, &mut |answer| {
+                lines.push(serde_json::to_string(answer).unwrap());
+                true
+            });
+            assert_eq!(lines.len(), 1);
+            let line = &lines[0];
+            assert!(
+                line.len() <= LINE_MAX,
+                "round {round}: {} bytes",
+                line.len()
+            );
+            let answer: serde_json::Value = serde_json::from_str(line).unwrap();
+            let taken: Vec<String> = answer["replies"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["mid"].as_str().unwrap().to_owned())
+                .collect();
+            assert!(!taken.is_empty(), "round {round} handed nothing over");
+            got.extend(taken);
+        }
+        assert_eq!(got, mids, "every reply once, oldest first");
+        assert!(
+            !d.read_dir()
+                .unwrap()
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().ends_with(".agy-inbox"))
         );
     }
 
