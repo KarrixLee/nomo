@@ -9,8 +9,10 @@
 #     nothing else is (NOM-266: plugin/bin is exactly those three and SHA256SUMS);
 #   - plugin/bin/SHA256SUMS is committed, lists exactly those three, and every sum matches;
 #   - engine/, rust-toolchain.toml and plugin/.claude-plugin/plugin.json are unchanged since the commit that
-#     last touched SHA256SUMS (NOM-266): the binaries are the release workflow's build of THIS source, not of
-#     a source that changed after it. Needs the history (CI checks out with fetch-depth: 0). That commit must
+#     last touched SHA256SUMS (NOM-266): this catches a stale build (binaries made from a source that changed
+#     after them). It does not prove who built a binary: the binary prints its own stamp, so a hand-made one
+#     could lie. The macOS file's signature (team check below) proves its origin; for the unsigned Linux files
+#     that tie is NOM-280 (build attestations). Needs the history (CI checks out with fetch-depth: 0). That commit must
 #     look like the release workflow's: it changes files under plugin/bin/ only, and a binary as well as the
 #     sums, so a later commit that only rewrites SHA256SUMS, or slips source in beside the binaries, cannot
 #     pose as "the binary commit";
