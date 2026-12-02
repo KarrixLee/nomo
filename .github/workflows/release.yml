@@ -20,6 +20,13 @@
 name: release
 on:
   workflow_dispatch:
+  # Also a push to a release branch whose head commit says [release-build]. A manual run (workflow_dispatch)
+  # needs this file on the default branch, and `main` only gets it through the release PR, which needs the
+  # binaries this workflow makes: the push trigger breaks that loop. The push runs this branch's own copy.
+  # Safety is unchanged: release/* only, the sign job still waits for the owner's approval (environment
+  # `release`), and the commit job's own push (workflow token) never starts a workflow.
+  push:
+    branches: ['release/**']
 permissions:
   contents: read
 concurrency:
@@ -30,7 +37,8 @@ env:
 
 jobs:
   gate:
-    if: ${{ startsWith(github.ref, 'refs/heads/release/') }}
+    # build, sign and commit need gate, so a push without the marker skips the whole run.
+    if: ${{ startsWith(github.ref, 'refs/heads/release/') && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[release-build]')) }}
     runs-on: ubuntu-24.04
     defaults:
       run:
