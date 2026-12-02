@@ -121,7 +121,7 @@ nomo_launch() {
   exec "$_root/scripts/run.sh" "$_root/dist/$NOMO_ENTRY.mjs" "$@"
 }
 
-# (a) FAST PATH — the root run.sh last recorded. One open, one builtin read, two tests. This is the
+# (a) FAST PATH — the root run.sh last recorded. One open, one builtin read, a few builtin tests. This is the
 # answer in every real post-bump invocation, because the hook that ran before the bump wrote it.
 NOMO_STAMP="$HOME/.config/cc-status/hook-shim.stamp"
 # Only a stamp of ours names the root (D98): one another user left (a sudo run that kept HOME) is ignored.
