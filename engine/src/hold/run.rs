@@ -1091,9 +1091,13 @@ impl<'h, 'c> Hold<'h, 'c> {
                 let settled_at = self.now();
                 // A WORKING settle also claims a record (prio 0 or start-only) no hook touched since the hold
                 // began, for the agents with no hook that flips it to needsAttention (Antigravity, Devin,
-                // Codex; NOM-96, NOM-246 H8). Claude's `Notification` hook flips it; OpenCode repaints its own.
+                // Codex, Cursor; NOM-96, NOM-246 H8, NOM-289). Claude's `Notification` hook flips it;
+                // OpenCode repaints its own.
                 let held_since = (settle == Settle::Working
-                    && matches!(agent, Agent::Antigravity | Agent::Devin | Agent::Codex))
+                    && matches!(
+                        agent,
+                        Agent::Antigravity | Agent::Devin | Agent::Codex | Agent::Cursor
+                    ))
                 .then_some(fin.hold_at);
                 match settle {
                     Settle::Working => {

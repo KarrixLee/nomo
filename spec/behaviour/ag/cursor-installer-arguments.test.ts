@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { PLUGIN, spec, type Sandbox } from "../../harness";
 
 const EVENTS = ["sessionStart", "beforeSubmitPrompt", "postToolUse", "postToolUseFailure", "afterShellExecution", "afterFileEdit", "stop", "sessionEnd"];
-const SKILLS = ["nomo-pair", "nomo-reset", "nomo-status", "nomo-unpair"];
+const SKILLS = ["nomo-approvals", "nomo-pair", "nomo-reset", "nomo-status", "nomo-unpair"];
 const MARK = "\n\n<!-- nomo-cursor-install -->\n";
 
 /** A plugin root with the installer, the skills, a stub bundle and run.sh — real path (node resolves it). */
@@ -27,7 +27,7 @@ spec("BS-AG-151", "--help prints the usage and writes nothing; an unknown argume
   const root = pluginRoot(sb);
   mkdirSync(sb.path("~/.cursor"));
   const help = await install(sb, root, ["--help"]);
-  expect([help.exitCode, help.stdout, help.stderr]).toEqual([0, "usage: cursor-install.mjs [--uninstall] [--force]\n", ""]);
+  expect([help.exitCode, help.stdout, help.stderr]).toEqual([0, "usage: cursor-install.mjs [--uninstall] [--force] [--approvals on|off]\n", ""]);
   const bogus = await install(sb, root, ["--bogus"]);
   expect([bogus.exitCode, bogus.stdout, bogus.stderr]).toEqual([1, "", "cursor-install: unknown argument: --bogus\n"]);
   expect(sb.ls("~/.cursor")).toEqual([]);
@@ -44,7 +44,7 @@ spec("BS-AG-139", "a fresh install writes hooks.json (8 events, our command, 2-s
   const doc = { version: 1, hooks: Object.fromEntries(EVENTS.map((e) => [e, [{ command, timeout: 10 }]])) };
   expect(sb.file(join(dir, "hooks.json")).text).toBe(`${JSON.stringify(doc, null, 2)}\n`);
 
-  expect(readdirSync(join(dir, "skills")).sort()).toEqual(SKILLS); // no nomo-approvals: Cursor is read-only
+  expect(readdirSync(join(dir, "skills")).sort()).toEqual(SKILLS); // nomo-approvals pauses the shared switch (NOM-289)
   for (const name of SKILLS) {
     const text = sb.file(join(dir, "skills", name, "SKILL.md")).text;
     const source = readFileSync(join(root, "cursor-skills", name, "SKILL.md"), "utf8");
@@ -56,7 +56,7 @@ spec("BS-AG-139", "a fresh install writes hooks.json (8 events, our command, 2-s
   expect(r.stdout).toBe([
     `cursor-install: hooks    -> ${dir}/hooks.json`,
     `cursor-install:             8 events run ${root}/dist/cursor-status.mjs`,
-    "cursor-install: skills   -> /nomo-pair /nomo-reset /nomo-status /nomo-unpair",
+    "cursor-install: skills   -> /nomo-approvals /nomo-pair /nomo-reset /nomo-status /nomo-unpair",
     `cursor-install:             in ${dir}/skills/`,
     "cursor-install: restart Cursor (and any open cursor-agent) so it re-reads hooks.json.",
     "cursor-install: then run /nomo-status — or /nomo-pair if this computer has never been paired.",

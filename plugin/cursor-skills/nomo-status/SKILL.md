@@ -19,5 +19,7 @@ Present the block as-is; do not summarise or re-order it. Any line beginning wit
 problem and the `→` line under it is the fix — read those out. It always exits 0 — "NOT PAIRED" is
 information, not an error; if the user isn't paired, suggest `/nomo-pair`.
 
-Cursor sessions are read-only in Nomo: they show as working / done on the phone, and Cursor's own
-approval prompts stay in Cursor. The "Approvals" row describes the other agents on this computer.
+Cursor sessions show as working / done on the phone. The Cursor section's "Mode" row says whether
+Nomo's phone approvals for Cursor are on (shell commands wait for the phone; Cursor must be in Run
+Everything) or off (Cursor's own prompts stay in Cursor). The "Approvals" row is the machine-wide
+pause switch, `/nomo-approvals`.

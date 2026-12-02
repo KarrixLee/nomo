@@ -92,12 +92,11 @@ const fn ui(agent: Agent) -> Ui {
             approvals_on: "/nomo-approvals on",
             status: "/nomo-status",
         },
-        // Cursor has no approvals command (v1 is read-only), but the Approvals row is machine-wide, so a
-        // Cursor reader who sees it PAUSED is pointed at an agent that does have the switch.
+        // Cursor's /nomo-approvals skill (NOM-289) pauses and resumes the same machine-wide switch.
         Agent::Cursor => Ui {
             name: "Cursor",
             pair: "/nomo-pair",
-            approvals_on: "/nomo-cc:approvals on (in Claude Code — Cursor sessions are read-only)",
+            approvals_on: "/nomo-approvals on",
             status: "/nomo-status",
         },
         Agent::Antigravity => Ui {
@@ -1150,10 +1149,14 @@ fn status_lines<E: EnvLookup>(
         ),
         cursor_installed,
     );
-    cursor.detail.push((
-        "Mode",
-        "read-only — sessions show on your phone; approvals stay in Cursor".to_owned(),
-    ));
+    // The opt-in phone gate (NOM-289) states its requirement wherever it shows: Cursor ignores a hook's
+    // allow, so outside Run Everything a phone Allow is followed by Cursor's own prompt.
+    let mode = if installer_lines::cursor_approvals_on(&cursor_hooks_text) {
+        "phone approvals on — shell commands wait for your phone; needs Cursor's Run Everything mode"
+    } else {
+        "read-only — sessions show on your phone; approvals stay in Cursor"
+    };
+    cursor.detail.push(("Mode", mode.to_owned()));
     cursor.problems.extend(duplicate_hooks_problem(
         Installer::Cursor,
         &cursor_hooks_text,

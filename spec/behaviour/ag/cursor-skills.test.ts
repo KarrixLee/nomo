@@ -18,6 +18,7 @@ const node = (sb: Sandbox) => (existsSync(join(sb.binDir, "node")) ? join(sb.bin
 
 /** [entry, args] of each command, in skill order. */
 const COMMANDS: [string, string][] = [
+  ["cc-permission", "on"], ["cc-permission", "off"], ["cc-permission", "status"], // nomo-approvals (NOM-289)
   ["pair", ""], ["pair", "--show-code"], ["pair", "wait --timeout 60"], // nomo-pair
   ["reset", ""], ["status-cmd", "cursor"], ["unpair", ""],
 ];
@@ -27,7 +28,7 @@ spec("BS-AG-155", "each installed skill command runs run.sh from the root, else 
   mkdirSync(sb.path("~/.cursor"));
   const inst = await sb.exec([node(sb), join(root, "scripts", "cursor-install.mjs")], { env: { CURSOR_CONFIG_DIR: sb.path("~/.cursor") } });
   expect(inst.exitCode).toBe(0);
-  const lines = ["nomo-pair", "nomo-reset", "nomo-status", "nomo-unpair"]
+  const lines = ["nomo-approvals", "nomo-pair", "nomo-reset", "nomo-status", "nomo-unpair"]
     .flatMap((n) => sb.file(`~/.cursor/skills/${n}/SKILL.md`).text.split("\n").filter((l) => l.startsWith("NOMOR=")));
   expect(lines).toHaveLength(COMMANDS.length);
   const runAll = () => Promise.all(lines.map((l) => sb.exec(["/bin/sh", "-c", l])));
