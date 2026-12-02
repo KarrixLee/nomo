@@ -16,8 +16,20 @@ ref=${1:-origin/main}
 [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "merge-main-into-dev: commit or stash first" >&2; exit 2; }
 before=$(git rev-parse HEAD)
 
-git merge --no-ff --no-commit "$ref" >/dev/null 2>&1 || true
-git rev-parse -q --verify MERGE_HEAD >/dev/null || { echo "merge-main-into-dev: dev already has $ref"; exit 0; }
+# A conflict also exits non-zero, with the merge in progress (MERGE_HEAD): that is handled below. With no merge
+# in progress, only a ref dev already contains is "nothing to do"; anything else (a bad ref, an untracked file
+# the merge would overwrite) is git's error, shown, and a failure.
+status=0
+out=$(git merge --no-ff --no-commit "$ref" 2>&1) || status=$?
+if ! git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+  if git merge-base --is-ancestor "$ref" HEAD 2>/dev/null; then
+    echo "merge-main-into-dev: dev already has $ref"
+    exit 0
+  fi
+  printf '%s\n' "$out" >&2
+  echo "merge-main-into-dev: git merge $ref failed (exit $status); nothing was merged" >&2
+  exit 1
+fi
 git rm -q --cached -r --ignore-unmatch -- plugin/bin
 left=$(git diff --name-only --diff-filter=U)
 if [ -n "$left" ]; then
