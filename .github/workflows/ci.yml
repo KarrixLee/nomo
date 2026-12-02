@@ -242,7 +242,8 @@ jobs:
           if git log -1 --format=%B "$head" | grep -qx '\[spec-gate\]'; then
             bun test spec/ --reporter=junit --reporter-outfile=spec-gate/rust-sequential.xml 2>&1 | tee spec-gate/rust-sequential.log
           else
-            bun tools/spec-run.ts -j 4 2>&1 | tee spec-gate/rust-parallel.log
+            # A failing group's own log (each case's sandbox report) is copied in, so the artifact keeps it.
+            bun tools/spec-run.ts -j 4 --keep-logs spec-gate 2>&1 | tee spec-gate/rust-parallel.log
           fi
         shell: bash # -eo pipefail: tee never hides bun's exit status
       - if: ${{ always() }}

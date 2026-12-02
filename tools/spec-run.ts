@@ -7,6 +7,8 @@
 //                                         sandbox is isolated, so copies must not see each other)
 //   bun tools/spec-run.ts --record        also rewrite spec/spec-durations.json from this run's timings
 //   bun tools/spec-run.ts spec/behaviour/hd   only the files under these paths
+//   bun tools/spec-run.ts --keep-logs d   also copy each failing group's log and junit report into d (CI
+//                                         points it at spec-gate/, the folder it uploads)
 //   bun tools/spec-run.ts -- --bail       anything after `--` goes to every `bun test`
 //
 // CI's per-push check runs this tool with -j 4 on all three platforms; the sequential `bun test spec/` runs
@@ -15,9 +17,9 @@
 // group fails.
 
 import { spawn } from "node:child_process";
-import { mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
 
 const REPO = join(import.meta.dir, "..");
 const SPEC = join(REPO, "spec");
@@ -37,8 +39,13 @@ const num = (flag: string, fallback: number) => {
 const stress = own.includes("--stress") ? num("--stress", 3) : 0;
 const jobs = num("-j", 4);
 const record = own.includes("--record");
+// Only a failing group's files are copied there: the logs themselves stay under the system tmpdir, where the
+// sandboxes live too (macOS caps a unix socket path at 104 bytes, so TMPDIR must stay short).
+const keepAt = own.indexOf("--keep-logs");
+const keepLogs = keepAt >= 0 ? own[keepAt + 1] : undefined;
+if (keepAt >= 0 && (!keepLogs || keepLogs.startsWith("-"))) throw new Error("--keep-logs needs a folder");
 // Positional arguments narrow the run to files under those paths (e.g. spec/behaviour/hk).
-const only = own.filter((a, i) => !a.startsWith("-") && !["-j", "--stress"].includes(own[i - 1] ?? "")).map((a) => relative(REPO, resolve(a)));
+const only = own.filter((a, i) => !a.startsWith("-") && !["-j", "--stress", "--keep-logs"].includes(own[i - 1] ?? "")).map((a) => relative(REPO, resolve(a)));
 
 // Every file `bun test spec/` would run (bun's own test-file name patterns), relative to the repo.
 const files = [...new Bun.Glob("spec/**/*{.test,_test,.spec,_spec}.{ts,tsx,js,jsx,mjs,cjs}").scanSync({ cwd: REPO })]
@@ -103,6 +110,11 @@ for (const o of outcomes) {
   const summary = readFileSync(o.log, "utf8").split("\n").filter((l) => /^ \d+ (pass|fail|skip|todo)$|^Ran \d+ tests? across/.test(l)).map((l) => l.trim());
   if (summary.length) console.log(`      bun: ${summary.join(" · ")}`);
   for (const name of o.failed) console.log(`      (fail) ${name.replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")}`);
+  if (!ok && keepLogs) {
+    mkdirSync(keepLogs, { recursive: true });
+    for (const f of [o.log, o.junit]) if (existsSync(f)) copyFileSync(f, join(keepLogs, basename(f)));
+    console.log(`      kept: ${join(keepLogs, basename(o.log))}`);
+  }
 }
 console.log(`spec-run: ${bad ? "FAILED" : "passed"} in ${wall.toFixed(1)} s wall`);
 
