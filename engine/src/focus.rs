@@ -30,7 +30,7 @@
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -295,7 +295,7 @@ fn run_child(
     let pid = Pid(child.id());
     let stdout = child.stdout.take();
     let (tx, rx) = mpsc::channel();
-    // The reader owns the child and reaps it, so a timed-out child is still waited for (no zombie).
+    // The reader only reads; THIS thread is the child's one waiter (see the timeout arm).
     // ponytail: a child that leaves a grandchild holding its stdout keeps this thread alive until that
     // grandchild exits; bounded by such grandchildren, which neither osascript nor herdr spawns.
     std::thread::spawn(move || {
@@ -310,21 +310,47 @@ fn run_child(
             let _ = std::io::copy(&mut s, &mut std::io::sink());
             ok
         });
-        let status = child.wait();
-        let _ = tx.send((read, status, out));
+        let _ = tx.send((read, out));
     });
-    match rx.recv_timeout(timeout) {
-        Ok((Some(true), Ok(status), out)) if status.success() => {
+    let deadline = Instant::now() + timeout;
+    let finished = rx
+        .recv_timeout(timeout)
+        .ok()
+        .and_then(|(read, out)| exit_status_by(&mut child, deadline).map(|s| (read, s, out)));
+    match finished {
+        Some((Some(true), Ok(status), out)) if status.success() => {
             if out.len() > CHILD_OUTPUT_LIMIT {
                 return Err(RunError::TooLarge);
             }
             Ok(String::from_utf8_lossy(&out).into_owned())
         }
-        Ok(_) => Err(RunError::Failed),
-        Err(_) => {
-            // Still unreaped (the reader thread waits on it), so the pid cannot have been recycled.
+        Some(_) => Err(RunError::Failed),
+        None => {
+            // Unreaped: nothing but this thread waits on the child, and it has not, so the pid is still
+            // the child's (a zombie at worst), never a recycled stranger's (NOM-264: the reader used to
+            // reap it, and a timeout landing between its wait and its answer signalled a reaped pid).
             procs::terminate(pid);
+            // Reaped off this thread, so a child that ignores SIGTERM costs a thread, never a zombie.
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
             Err(RunError::Timeout)
+        }
+    }
+}
+
+/// The child's exit status once its stdout has closed: osascript and herdr exit as they close it, so a
+/// short poll until `deadline`; `None` while it is still running at the deadline.
+fn exit_status_by(
+    child: &mut std::process::Child,
+    deadline: Instant,
+) -> Option<std::io::Result<std::process::ExitStatus>> {
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(Ok(status)),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(2)),
+            Ok(None) => return None,
+            Err(e) => return Some(Err(e)),
         }
     }
 }

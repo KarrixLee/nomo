@@ -29,7 +29,9 @@ use crate::agents::Agent;
 use crate::base::clock::{Clock, UnixMillis};
 use crate::base::config::{Config, load_config};
 use crate::base::fsx;
-use crate::base::json::{JsonObject, LenientStr, from_object_text, parse_object, to_js_json};
+use crate::base::json::{
+    JsonObject, LenientStr, Present, from_object_text, parse_object, to_js_json,
+};
 use crate::base::jsstr::utf16_len;
 use crate::base::paths::{StatePaths, codex_home};
 use crate::base::seams::Seams;
@@ -214,25 +216,30 @@ struct SignalState {
     wake: tokio::sync::Notify,
 }
 
-/// THE ONE SIGNAL PATH for the hold entries. Installed once, before stdin is read.
+/// THE ONE SIGNAL PATH for the hold entries. Installed once per hold, before stdin is read.
 #[derive(Debug)]
 struct Signals {
     state: Arc<SignalState>,
+    /// The handler flags this hold registered, given back when it ends. A hook runs one hold and exits,
+    /// but the OpenCode bridge runs every hold of its server in one long-lived process: kept, each hold
+    /// left three registrations (and a clone of its flag) in the process-wide registry (NOM-264).
+    registered: Vec<signal_hook::SigId>,
 }
 
 impl Signals {
     fn install(paths: &StatePaths, clock: Clock, trace_agent: Option<&'static str>) -> Self {
         use tokio::signal::unix::{SignalKind, signal};
         let state = Arc::new(SignalState::default());
-        for signum in [
+        // Registered beside tokio's own handler (the registry runs both). Failing to register only costs
+        // the synchronous flag; the stream below still catches the signal at the next turn.
+        let registered = [
             signal_hook::consts::SIGTERM,
             signal_hook::consts::SIGINT,
             signal_hook::consts::SIGHUP,
-        ] {
-            // Registered beside tokio's own handler (the registry runs both). Failing to register only
-            // costs the synchronous flag; the stream below still catches the signal at the next turn.
-            let _ = signal_hook::flag::register(signum, Arc::clone(&state.caught));
-        }
+        ]
+        .into_iter()
+        .filter_map(|signum| signal_hook::flag::register(signum, Arc::clone(&state.caught)).ok())
+        .collect();
         let kinds = [
             (SignalKind::terminate(), "SIGTERM"),
             (SignalKind::interrupt(), "SIGINT"),
@@ -275,7 +282,7 @@ impl Signals {
                 }
             }
         });
-        Self { state }
+        Self { state, registered }
     }
 
     /// Has a signal arrived? Exact at any moment (the handler's own flag).
@@ -321,6 +328,16 @@ impl Signals {
     }
 }
 
+impl Drop for Signals {
+    /// Tokio's own handler stays (tokio never removes one), so a signal after this is still not fatal: the
+    /// delegate that may run after the hold keeps TypeScript's "finish, then exit" behaviour.
+    fn drop(&mut self) {
+        for id in self.registered.drain(..) {
+            signal_hook::low_level::unregister(id);
+        }
+    }
+}
+
 // ---- the hook input ------------------------------------------------------------------------------
 
 /// The `PermissionRequest` fields the hold reads beyond the status pipeline's [`HookInput`].
@@ -330,11 +347,13 @@ struct PermissionFields<'a> {
     permission_mode: LenientStr<'a>,
     #[serde(borrow, default)]
     permission_suggestions: Option<&'a RawValue>,
-    /// Presence is what counts (`"cursor_version" in input`).
-    #[serde(borrow, default)]
-    cursor_version: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    transcript_path: Option<&'a RawValue>,
+    /// Presence is what counts (`"cursor_version" in input`), so a JSON `null` value is present too
+    /// (NOM-264: an `Option` read `null` as absent).
+    #[serde(default)]
+    cursor_version: Present,
+    /// As `cursor_version`: `!("transcript_path" in input)` is the Devin check.
+    #[serde(default)]
+    transcript_path: Present,
 }
 
 /// Why the hold ended with an error (traced by class, never by message).
@@ -685,12 +704,12 @@ impl<'h, 'c> Hold<'h, 'c> {
         let mut scratch2 = None;
         let fields: PermissionFields<'_> =
             from_object_text(&raw, &mut scratch2).unwrap_or_default();
-        if agent == Agent::Claude && fields.cursor_version.is_some() {
+        if agent == Agent::Claude && fields.cursor_version.0 {
             return Ok(Step::Done); // a Cursor payload: Cursor's own prompt
         }
         if agent == Agent::Claude
             && (env.env)("DEVIN_PROJECT_DIR").is_some()
-            && fields.transcript_path.is_none()
+            && !fields.transcript_path.0
         {
             return Ok(Step::Done); // a Devin payload: Devin's own prompt
         }
@@ -1759,6 +1778,24 @@ mod tests {
             ('-', '-', '4', '-', '-')
         );
         assert!(matches!(bytes[19], '8' | '9' | 'a' | 'b'));
+    }
+
+    #[test]
+    fn a_finished_hold_gives_its_signal_registrations_back() {
+        // Each registration keeps a clone of the hold's flag, so the flag's count says how many are left.
+        let dir = crate::base::fsx::testdir::TestDir::new("hold-signals");
+        let paths = StatePaths::at(dir.path());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let caught = runtime.block_on(async {
+            let signals = Signals::install(&paths, Clock::real(), None);
+            assert_eq!(signals.registered.len(), 3);
+            Arc::clone(&signals.state.caught)
+        });
+        runtime.shutdown_background(); // the signal task (and its handle on the state) goes with it
+        assert_eq!(Arc::strong_count(&caught), 1, "registrations left behind");
     }
 
     #[test]

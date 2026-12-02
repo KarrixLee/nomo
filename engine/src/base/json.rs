@@ -76,11 +76,11 @@ pub fn to_js_json<T: Serialize + ?Sized>(value: &T) -> Result<String, JsonError>
 /// parsed again, so the cost of `JSON.parse` parity is paid only by the rare document that needs it.
 /// Duplicate keys need nothing here: the ordered map already keeps a key's first slot and last value.
 pub fn parse_object(text: &str) -> Option<JsonObject> {
-    let value = match serde_json::from_str::<serde_json::Value>(text) {
+    let value = match from_str_deep::<serde_json::Value>(text) {
         Ok(value) => value,
         Err(_) => match repair_lexically(text) {
             Cow::Borrowed(_) => return None, // nothing to repair: genuinely malformed
-            Cow::Owned(fixed) => serde_json::from_str(&fixed).ok()?,
+            Cow::Owned(fixed) => from_str_deep(&fixed).ok()?,
         },
     };
     match value {
@@ -177,13 +177,69 @@ pub fn from_json_text<'a, T: serde::Deserialize<'a>>(
     text: &'a str,
     scratch: &'a mut Option<String>,
 ) -> Option<T> {
-    if let Ok(value) = serde_json::from_str(text) {
+    if let Ok(value) = from_str_deep(text) {
         return Some(value);
     }
     let Cow::Owned(fixed) = prepare(text) else {
         return None; // nothing to repair: genuinely malformed
     };
-    serde_json::from_str(scratch.insert(fixed)).ok()
+    from_str_deep(scratch.insert(fixed)).ok()
+}
+
+/// `serde_json`'s nesting limit while `disable_recursion_limit` is not called: a document nested this deep
+/// or deeper is refused whole.
+const SERDE_DEPTH: usize = 128;
+
+/// The deepest document the parses here read (NOM-264). `JSON.parse` has no limit and `serde_json` stops at
+/// [`SERDE_DEPTH`], so a hook input whose `tool_input` nested deeper read as no input at all: the hold
+/// stepped aside and the phone never saw the card. Raised, not removed, because reading, ordering
+/// ([`js_property_order`]), writing and dropping a `Value` all recurse: about 1 KB of stack per level in a
+/// release build (measured; ~4 KB in a debug build), so 512 levels stay inside a quarter of the smallest
+/// stack anything here parses on (2 MiB: spawned threads and tokio's blocking pool;
+/// `a_document_at_the_depth_limit_round_trips_on_a_small_stack`). Deeper still is refused as before.
+pub const MAX_DEPTH: usize = 512;
+
+/// `serde_json::from_str`, reading up to [`MAX_DEPTH`] levels. Only a document serde refused AND that
+/// nests past serde's own limit is scanned and read again, so a normal document pays nothing.
+fn from_str_deep<'a, T: serde::Deserialize<'a>>(text: &'a str) -> serde_json::Result<T> {
+    let first = serde_json::from_str(text);
+    if first.is_ok() || !(SERDE_DEPTH..=MAX_DEPTH).contains(&nesting_depth(text)) {
+        return first;
+    }
+    let mut de = serde_json::Deserializer::from_str(text);
+    de.disable_recursion_limit();
+    let value = T::deserialize(&mut de)?;
+    de.end()?;
+    Ok(value)
+}
+
+/// How deep `text`'s arrays and objects nest (brackets inside strings ignored). One pass, no allocation;
+/// for a malformed document only an estimate, which is all [`from_str_deep`] needs (serde decides).
+fn nesting_depth(text: &str) -> usize {
+    let (mut depth, mut deepest) = (0usize, 0usize);
+    let (mut in_string, mut escaped) = (false, false);
+    for &b in text.as_bytes() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'{' | b'[' => {
+                depth += 1;
+                deepest = deepest.max(depth);
+            }
+            b'}' | b']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    deepest
 }
 
 /// Make JSON text parse the way `JSON.parse` reads it (see the module notes): unpaired surrogate escapes
@@ -195,7 +251,7 @@ fn prepare(text: &str) -> Cow<'_, str> {
     let lexical = repair_lexically(text);
     // One normalising round trip through the ordered map, whose insert keeps a key's first slot.
     if has_duplicate_keys(&lexical)
-        && let Ok(value) = serde_json::from_str::<serde_json::Value>(&lexical)
+        && let Ok(value) = from_str_deep::<serde_json::Value>(&lexical)
         && let Ok(text) = to_js_json(&value)
     {
         return Cow::Owned(text);
@@ -758,6 +814,60 @@ mod tests {
             to_js_json(&v).unwrap_or_default(),
             "[12345678901234567000,-9007199254740992,9007199254740991]"
         );
+    }
+
+    /// `{"a":{"a":…1…}}`, `levels` objects deep.
+    fn nested(levels: usize) -> String {
+        format!("{}1{}", "{\"a\":".repeat(levels), "}".repeat(levels))
+    }
+
+    #[test]
+    fn a_tool_input_nested_past_serdes_limit_is_still_read() {
+        #[derive(serde::Deserialize)]
+        struct Hook<'a> {
+            #[serde(borrow)]
+            session_id: &'a str,
+            #[serde(borrow)]
+            tool_input: &'a serde_json::value::RawValue,
+        }
+        // A hook input two levels above its tool_input, which nests 300 deep (serde alone stops at 128).
+        let deep = format!(
+            r#"{{"session_id":"s1","tool_input":{{"deep":{}}}}}"#,
+            nested(300)
+        );
+        assert!(parse_object(&deep).is_some(), "parse_object");
+        let mut scratch = None;
+        let hook: Hook<'_> = from_object_text(&deep, &mut scratch).expect("from_object_text");
+        assert_eq!(hook.session_id, "s1");
+        assert!(
+            parse_object(hook.tool_input.get()).is_some(),
+            "the tool input itself"
+        );
+        // A repaired document (a lone surrogate) is read past the limit too.
+        let repaired = format!(r#"{{"t":"\ud800","d":{}}}"#, nested(300));
+        assert!(parse_object(&repaired).is_some(), "repaired");
+        // Brackets inside strings are not nesting.
+        assert_eq!(nesting_depth(r#"{"a":"[[{{\"]]"}"#), 1);
+    }
+
+    #[test]
+    fn a_document_at_the_depth_limit_round_trips_on_a_small_stack() {
+        // 2 MiB: the default stack of a spawned thread and of tokio's blocking pool, the smallest any parse
+        // runs on. A debug build, whose frames are about four times a release build's.
+        let at_limit = std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                let text = nested(MAX_DEPTH);
+                let mut value = serde_json::Value::Object(parse_object(&text).unwrap());
+                js_property_order(&mut value);
+                assert_eq!(to_js_json(&value).unwrap(), text);
+                drop(value);
+                parse_object(&nested(MAX_DEPTH + 1))
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(at_limit.is_none(), "past the limit is refused, as before");
     }
 
     #[test]

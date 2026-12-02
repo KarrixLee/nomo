@@ -52,7 +52,7 @@ use serde_json::value::RawValue;
 use subtle::ConstantTimeEq as _;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch};
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 
 use crate::base::clock::Clock;
 use crate::base::config::{Config, PcSecret};
@@ -68,7 +68,7 @@ use crate::wire::relay::RelayClient;
 
 use super::frames::{FrameStore, FrameStoreOptions, pairing_fingerprint};
 use super::guard::{
-    Admission, Limits, Loudness, Noise, PeerClass, RejectLog, ReplayError, SeenNonces,
+    Admission, Limits, Loudness, Noise, PeerClass, Refusal, RejectLog, ReplayError, SeenNonces,
     SharedAdmission, Slot, Suppressed, TRACE_WINDOW_MS, attached_subnets, classify_peer,
 };
 use super::ops::{self, EchoAuth, LAN_ANSWER_ECHO_DELAY_MS, LanCommand, OpsContext, Reject};
@@ -555,12 +555,18 @@ struct TraceDrop {
     why: &'static str,
 }
 
-/// Admit a fresh connection, or say why it is dropped unread: a peer that is not on a local network
-/// (`peer`, plan D81), or a full connection budget (`full`).
-fn admit(admission: &SharedAdmission, peer: IpAddr) -> Result<(PeerClass, Slot), &'static str> {
+/// Admit a fresh connection (with the task of the connection it evicted, if any), or say why it is
+/// dropped unread: a peer that is not on a local network (`peer`, plan D81), or a full connection budget
+/// (`full`: its address, or a class full of authenticated connections).
+fn admit(
+    admission: &SharedAdmission,
+    peer: IpAddr,
+) -> Result<(PeerClass, Slot, Option<AbortHandle>), &'static str> {
     let class = classify_peer(peer, attached_subnets).ok_or("peer")?;
-    let slot = Slot::take(admission, peer, class).ok_or("full")?;
-    Ok((class, slot))
+    let (slot, evicted) = Slot::take(admission, peer, class).map_err(|r| match r {
+        Refusal::PerPeer | Refusal::Full => "full",
+    })?;
+    Ok((class, slot, evicted))
 }
 
 async fn accept_loop(options: ListenerOptions, ctx: Arc<Ctx>, socket: TcpListener) {
@@ -588,7 +594,7 @@ async fn accept_loop(options: ListenerOptions, ctx: Arc<Ctx>, socket: TcpListene
             continue;
         };
         // Refused BEFORE a byte is read or a task is spawned: dropping the stream closes it.
-        let (class, slot) = match admit(&admission, peer.ip()) {
+        let (class, slot, evicted) = match admit(&admission, peer.ip()) {
             Ok(admitted) => admitted,
             Err(why) => {
                 drop(stream);
@@ -603,14 +609,29 @@ async fn accept_loop(options: ListenerOptions, ctx: Arc<Ctx>, socket: TcpListene
                 continue;
             }
         };
+        if let Some(evicted) = evicted {
+            // An unauthenticated connection gave its place to this one (guard.rs, NOM-264).
+            evicted.abort();
+            ctx.trace_noise(
+                Noise::Dropped,
+                &TraceDrop {
+                    event: "lan",
+                    result: "drop",
+                    why: "evicted",
+                },
+            );
+        }
         let ctx = Arc::clone(&ctx);
         let keepalive = options.keepalive;
-        connections.spawn(async move {
-            // Held for the connection's whole life; dropped (place given back) however the task ends.
-            let _slot = slot;
+        // Shared by the connection task (its life) and each request (which marks it authenticated); the
+        // place is given back when the last of them drops, however the task ends.
+        let slot = Arc::new(slot);
+        let served = Arc::clone(&slot);
+        let task = connections.spawn(async move {
             let service = hyper::service::service_fn(move |req| {
                 let ctx = Arc::clone(&ctx);
-                async move { Ok::<_, Infallible>(handle(&ctx, peer, class, req).await) }
+                let slot = Arc::clone(&served);
+                async move { Ok::<_, Infallible>(handle(&ctx, peer, class, &slot, req).await) }
             });
             let mut http = hyper::server::conn::http1::Builder::new();
             http.timer(TokioTimer::new())
@@ -619,6 +640,7 @@ async fn accept_loop(options: ListenerOptions, ctx: Arc<Ctx>, socket: TcpListene
             // A connection error (reset, header timeout, malformed request) ends that connection only.
             let _ = http.serve_connection(TokioIo::new(stream), service).await;
         });
+        slot.serve_with(task);
     }
 }
 
@@ -644,9 +666,10 @@ async fn handle(
     ctx: &Ctx,
     peer: SocketAddr,
     class: PeerClass,
+    slot: &Slot,
     req: Request<Incoming>,
 ) -> Response<Full<Bytes>> {
-    match serve(ctx, peer, class, req).await {
+    match serve(ctx, peer, class, slot, req).await {
         Ok((sealed, op)) => {
             ctx.ops.trace.write(&TraceOk {
                 event: "lan",
@@ -733,6 +756,7 @@ async fn serve(
     ctx: &Ctx,
     peer: SocketAddr,
     class: PeerClass,
+    slot: &Slot,
     req: Request<Incoming>,
 ) -> Result<(String, String), Option<Reject>> {
     if !req.method().as_str().eq_ignore_ascii_case("POST") {
@@ -795,7 +819,8 @@ async fn serve(
             })
         })?;
 
-    // Authenticated from here on: everything below answers SEALED.
+    // Authenticated from here on: everything below answers SEALED, and the connection keeps its place.
+    slot.authenticated();
     let peer_is_loopback = is_loopback_address(&peer.ip().to_string());
     let payload = ops::dispatch(&ctx.ops, &envelope, peer_is_loopback, &epoch.scope)
         .await

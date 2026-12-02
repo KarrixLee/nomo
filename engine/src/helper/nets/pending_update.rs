@@ -129,6 +129,16 @@ impl<'a> ResendTrace<'a> {
     }
 }
 
+/// Did the relay answer and refuse THIS frame? Any 4xx but 401 and 403 (the pairing's credentials or
+/// entitlement, which every send shares), 408 and 429 (the relay's own load), and 404/410 (a revoke, never
+/// a failure). Such an answer proves the relay is reachable, so it must not close the pairing-wide window
+/// (NOM-264; today only the done debt asks).
+pub(super) fn frame_refused(detail: &PostDetail) -> bool {
+    detail
+        .status
+        .is_some_and(|s| (400..500).contains(&s) && !matches!(s, 401 | 403 | 404 | 408 | 410 | 429))
+}
+
 /// Feed a long-timeout send into the shared back-off; a revoke never does (`None`).
 pub(super) fn note_long_send(cx: &Cycle<'_>, outcome: PostOutcome, now: UnixMillis) -> Option<f64> {
     (outcome != PostOutcome::Revoked).then(|| {
@@ -221,6 +231,21 @@ pub async fn correct(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_refusal_of_the_frame_itself_spares_the_shared_clock() {
+        let with = |status: Option<u16>| PostDetail {
+            status,
+            ..PostDetail::default()
+        };
+        for s in [400, 409, 413, 422] {
+            assert!(frame_refused(&with(Some(s))), "{s}");
+        }
+        for s in [401, 403, 404, 408, 410, 429, 500, 503] {
+            assert!(!frame_refused(&with(Some(s))), "{s}");
+        }
+        assert!(!frame_refused(&with(None)), "no answer at all");
+    }
 
     #[test]
     fn backoff_doubles_to_its_cap_and_resets_on_delivery() {

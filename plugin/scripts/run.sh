@@ -206,6 +206,11 @@ nomo_no_engine() {
     cc-permission|codex-permission) case "$1" in on|off|status) ;; *) exit 0 ;; esac ;;
     *) exit 0 ;;
   esac
+  # macOS 11 or older (Darwin 20 and below): the engine is built for macOS 12 (plan 4.3, owner decision
+  # NOM-264), so it cannot start there whatever its state. One fork, on this failure path only.
+  case "$(uname -sr 2>/dev/null)" in
+    'Darwin '[0-9].*|'Darwin '1[0-9].*|'Darwin '20.*) printf 'Nomo needs macOS 12 or newer.\n'; exit 1 ;;
+  esac
   if [ -x "$nomo_bin" ]; then
     # Executable, yet it did not start (the probe below): corrupt, or another machine's build.
     printf '! The Nomo engine cannot run: %s\n' "$nomo_bin"
@@ -237,8 +242,12 @@ nomo_no_engine() {
 nomo_ok=
 [ -n "$HOME" ] && [ -n "$nomo_root" ] && nomo_ok="$HOME/.config/cc-status/engine-ok$nomo_root/bin/$nomo_plat"
 if [ -x "$nomo_bin" ] && ! { [ -n "$nomo_ok" ] && [ "$nomo_ok" -nt "$nomo_bin" ]; }; then
-  # </dev/null: the probe must never eat the hook's stdin. Its own output goes nowhere but the test.
-  case $("$nomo_bin" --version </dev/null 2>/dev/null) in
+  # </dev/null: the probe must never eat the hook's stdin. Its own output goes nowhere but the test. The
+  # braces' 2>/dev/null covers the SHELL's own line too: a binary the loader refuses (macOS 11 meeting
+  # this macOS 12 build, NOM-264) dies of SIGABRT, and dash, /bin/sh on Debian and on Macs set up that
+  # way, prints "Abort trap: 6" for a command substitution killed by a signal.
+  { nomo_ver=$("$nomo_bin" --version </dev/null 2>/dev/null); } 2>/dev/null
+  case $nomo_ver in
     # umask 077: a state folder this creates (first hook ever) is 0700, like the engine makes it.
     # A state folder that is a link gets no stamp (NOM-236 F2): mkdir -p would create folders in its target.
     [0-9]*.[0-9]*.[0-9]*) [ -n "$nomo_ok" ] && [ ! -L "$HOME/.config/cc-status" ] &&

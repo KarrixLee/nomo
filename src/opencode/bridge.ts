@@ -146,6 +146,9 @@ class BridgeProcess implements Bridge {
   private dropping = false;
   private reviveMs = REVIVE_FIRST_MS;
   hello: Promise<HelloReply | null> = Promise.resolve(null);
+  /** This child's hello went unanswered for REQUEST_TIMEOUT_MS: a bridge that started but was slow, not a
+   *  missing or unpaired one (`connect`). */
+  helloTimedOut = false;
 
   constructor(private readonly helloRequest: Record<string, unknown>) {}
 
@@ -154,6 +157,7 @@ class BridgeProcess implements Bridge {
     this.alive = false;
     this.buffer = "";
     this.dropping = false;
+    this.helloTimedOut = false;
     try {
       const [cmd, ...args] = bridgeArgv();
       const child = spawn(cmd!, args, { stdio: ["pipe", "pipe", "ignore"] });
@@ -271,7 +275,12 @@ class BridgeProcess implements Bridge {
         return;
       }
       if (timeout) {
-        p.timer = setTimeout(() => { this.pending.delete(id); resolve(null); this.kill(); }, REQUEST_TIMEOUT_MS);
+        p.timer = setTimeout(() => {
+          this.pending.delete(id);
+          if (type === "hello") this.helloTimedOut = true;
+          resolve(null);
+          this.kill();
+        }, REQUEST_TIMEOUT_MS);
         (p.timer as { unref?: () => void }).unref?.();
       }
     });
@@ -345,9 +354,15 @@ let shared: BridgeProcess | undefined;
 let protoRefused = false;
 
 /** Connect one plugin instance: start the shared bridge if none is running, and say who we are.
- *  Resolves the bridge and its hello, or null when no bridge could answer (the instance then stays inert,
- *  exactly like an unpaired machine). An unpaired answer releases the bridge again. */
-export async function connect(hello: { controls?: string[] }): Promise<{ bridge: Bridge; hello: HelloReply } | null> {
+ *  Resolves the bridge, or null when no bridge could answer (the instance then stays inert, exactly like an
+ *  unpaired machine). An unpaired answer releases the bridge again.
+ *
+ *  A hello that TIMED OUT is not "no bridge" (NOM-264): the child started and was killed as wedged (a cold
+ *  start on a loaded machine), so the instance stays attached and the bridge's revive timer (and every
+ *  event) starts it again. Read as unpaired, it left this OpenCode without Nomo until it was restarted.
+ *  A child that died before answering (no engine for this system) still leaves the instance inert, so an
+ *  engine-less machine is never asked to start one again per event. */
+export async function connect(hello: { controls?: string[] }): Promise<{ bridge: Bridge } | null> {
   if (protoRefused) return null;
   try {
     const bridge = shared ?? new BridgeProcess({
@@ -357,8 +372,9 @@ export async function connect(hello: { controls?: string[] }): Promise<{ bridge:
     if (!shared) { shared = bridge; void bridge.start(); }
     bridge.retain();
     const reply = await bridge.hello;
-    if (!reply?.paired) { bridge.release(); return null; }
-    return { bridge, hello: reply };
+    if (reply?.paired || (reply === null && bridge.helloTimedOut && !protoRefused)) return { bridge };
+    bridge.release();
+    return null;
   } catch {
     return null;
   }

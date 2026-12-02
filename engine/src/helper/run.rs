@@ -215,8 +215,28 @@ impl HelperState {
         let noted = DoneAttempts {
             count: attempts,
             episode: DoneAttempts::episode_of(record),
+            retry_at: None,
         };
         self.done_attempts.insert(session_id.clone(), noted);
+    }
+
+    /// The done-debt net's slow back-off (NOM-264): the attempt just noted for this session is not
+    /// retried before `at`.
+    pub fn delay_done_retry(&mut self, session_id: &SessionId, at: UnixMillis) {
+        if let Some(noted) = self.done_attempts.get_mut(session_id) {
+            noted.retry_at = Some(at);
+        }
+    }
+
+    /// May `record`'s done debt try again at `now`? Only a back-off noted on this same episode holds it
+    /// off; a new episode (or a restarted helper) tries at once.
+    pub fn done_retry_due(&self, session_id: &SessionId, record: &Record, now: UnixMillis) -> bool {
+        let episode = DoneAttempts::episode_of(record);
+        self.done_attempts
+            .get(session_id)
+            .filter(|m| m.episode == episode)
+            .and_then(|m| m.retry_at)
+            .is_none_or(|at| now >= at)
     }
 
     /// `clearDoneAttempts`.
@@ -238,6 +258,8 @@ pub struct DoneAttempts {
     count: u32,
     /// The bits of the record's numeric `ts` (`None`: no numeric `ts`), compared exactly.
     episode: Option<u64>,
+    /// The done-debt net's own back-off for its slow tries (NOM-264): not before this instant.
+    retry_at: Option<UnixMillis>,
 }
 
 impl DoneAttempts {
@@ -908,6 +930,34 @@ mod tests {
         state.note_done_attempt(&s, &untimed, 3);
         assert_eq!(state.effective_done_attempts(&s, &rec("{}")), 3);
         assert_eq!(state.effective_done_attempts(&s, &next_turn), 0);
+    }
+
+    /// NOM-264: the done debt's own slow back-off holds only the episode it was noted on.
+    #[test]
+    fn a_done_retry_delay_holds_its_episode_only() {
+        let mut state = HelperState::new();
+        let s = id("s");
+        let stop = rec(r#"{"ts":1000,"op":"done","donePending":true}"#);
+        assert!(
+            state.done_retry_due(&s, &stop, UnixMillis(0)),
+            "nothing noted"
+        );
+        state.delay_done_retry(&s, UnixMillis(500));
+        assert!(
+            state.done_retry_due(&s, &stop, UnixMillis(0)),
+            "no attempt to delay"
+        );
+        state.note_done_attempt(&s, &stop, 6);
+        state.delay_done_retry(&s, UnixMillis(500));
+        assert!(!state.done_retry_due(&s, &stop, UnixMillis(499)));
+        assert!(state.done_retry_due(&s, &stop, UnixMillis(500)));
+        let next_turn = rec(r#"{"ts":2000,"op":"done","donePending":true}"#);
+        assert!(state.done_retry_due(&s, &next_turn, UnixMillis(0)));
+        state.note_done_attempt(&s, &stop, 7);
+        assert!(
+            state.done_retry_due(&s, &stop, UnixMillis(0)),
+            "a new note clears it"
+        );
     }
 
     #[test]
