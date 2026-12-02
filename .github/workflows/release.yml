@@ -53,6 +53,12 @@ jobs:
       - run: cargo audit
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
+      # tests/cross_engine.rs runs the JavaScript half of the crypto check under bun (as ci.yml's engine job).
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+        working-directory: .
       - run: cargo test --locked
 
   # All four files, unsigned. No `secrets:` is passed, so the called workflow has none.
