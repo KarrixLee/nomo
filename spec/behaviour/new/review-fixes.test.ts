@@ -69,3 +69,16 @@ spec("BS-NEW-2823", "NOM-282: a provisional's end clears the later of the record
   expect(sb.relay.sessions.has(sentinel)).toBe(false);
   expect(sb.file(`sessions/${sentinel}.json`).exists).toBe(false);
 });
+
+spec("BS-NEW-2825", "NOM-282: a hook input nested past serde's 128 levels that repeats a key is still read (the last value wins), up to 512 levels", { entries: ["cc-permission"] }, async (sb) => {
+  sb.relay.holds = false;
+  sb.record("s1", { ts: Date.now() - 10 * 60_000 });
+  const nested = (levels: number) => `${'{"a":'.repeat(levels)}"x"${"}".repeat(levels)}`;
+  // Written by hand: JSON.stringify cannot repeat a key. The document nests 2 + 300 levels.
+  const stdin = `{"session_id":"s1","hook_event_name":"PermissionRequest","tool_name":"Bash","tool_name":"mcp__db__query","tool_input":{"q":${nested(300)}},"permission_mode":"default","transcript_path":${JSON.stringify(sb.path("~/t.jsonl"))}}`;
+  const r = await sb.run("cc-permission", { stdin, env: { NOMO_HOLD_POLL_MS: "100" } });
+  expect([r.exitCode, r.stdout, r.stderr]).toEqual([0, "", ""]);
+  const posts = sb.relay.find("POST /v1/cc/decision");
+  expect(posts).toHaveLength(1);
+  expect(JSON.parse(await sb.phone.openText(posts[0]!.json.blob))).toMatchObject({ status: "decisionPending", permissionToolName: "mcp__db__query" });
+});

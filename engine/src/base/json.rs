@@ -192,9 +192,9 @@ const SERDE_DEPTH: usize = 128;
 
 /// The deepest document the parses here read (NOM-264). `JSON.parse` has no limit and `serde_json` stops at
 /// [`SERDE_DEPTH`], so a hook input whose `tool_input` nested deeper read as no input at all: the hold
-/// stepped aside and the phone never saw the card. Raised, not removed, because reading, ordering
-/// ([`js_property_order`]), writing and dropping a `Value` all recurse: about 1 KB of stack per level in a
-/// release build (measured; ~4 KB in a debug build), so 512 levels stay inside a quarter of the smallest
+/// stepped aside and the phone never saw the card. Raised, not removed, because reading, the duplicate-key
+/// scan, ordering ([`js_property_order`]), writing and dropping a `Value` all recurse: about 1 KB of stack per
+/// level in a release build (measured; ~4 KB in a debug build), so 512 levels stay inside a quarter of the smallest
 /// stack anything here parses on (2 MiB: spawned threads and tokio's blocking pool;
 /// `a_document_at_the_depth_limit_round_trips_on_a_small_stack`). Deeper still is refused as before.
 pub const MAX_DEPTH: usize = 512;
@@ -336,7 +336,8 @@ fn repair_lexically(text: &str) -> Cow<'_, str> {
     }
 }
 
-/// Does any object in the document repeat a key? (A walk that keeps only key names.)
+/// Does any object in the document repeat a key? (A walk that keeps only key names, up to [`MAX_DEPTH`]
+/// levels: it recurses like the parse, inside the stack bound proven for it.)
 fn has_duplicate_keys(text: &str) -> bool {
     struct Scan(bool);
     impl<'de> de::Deserialize<'de> for Scan {
@@ -385,7 +386,9 @@ fn has_duplicate_keys(text: &str) -> bool {
             Ok(Scan(found))
         }
     }
-    serde_json::from_str::<Scan>(text).is_ok_and(|s| s.0)
+    // Through the same depth rule as every parse here (NOM-282): with plain serde a document nested past 128
+    // that repeats a key was never normalised, and the typed read that needed the repair failed.
+    from_str_deep::<Scan>(text).is_ok_and(|s| s.0)
 }
 
 /// Insert or replace a key the way `{...obj, key: value}` does: an existing key keeps its slot, a new
@@ -897,11 +900,26 @@ mod tests {
         let at_limit = std::thread::Builder::new()
             .stack_size(2 * 1024 * 1024)
             .spawn(|| {
+                #[derive(serde::Deserialize)]
+                struct Probe<'a> {
+                    #[serde(borrow, default)]
+                    id: LenientStr<'a>,
+                }
                 let text = nested(MAX_DEPTH);
                 let mut value = serde_json::Value::Object(parse_object(&text).unwrap());
                 js_property_order(&mut value);
                 assert_eq!(to_js_json(&value).unwrap(), text);
                 drop(value);
+                // NOM-282: a typed read of a document that deep which repeats a key goes through the duplicate
+                // scan and its normalising round trip; both must read past serde's 128 too, on this stack.
+                let doubled = format!(
+                    r#"{{"id":"first","id":"last","v":{}}}"#,
+                    nested(MAX_DEPTH - 1)
+                );
+                let mut scratch = None;
+                let probe: Probe<'_> =
+                    from_object_text(&doubled, &mut scratch).expect("typed read");
+                assert_eq!(probe.id.get(), Some("last"));
                 parse_object(&nested(MAX_DEPTH + 1))
             })
             .unwrap()
