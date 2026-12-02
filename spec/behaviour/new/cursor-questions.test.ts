@@ -12,7 +12,7 @@ import { dirname } from "node:path";
 import { type Sandbox, spec } from "../../harness";
 
 const C = "c0ffee00-aaaa-4bbb-8ccc-000000000292";
-const ASKING = "Cursor is asking you a question — answer on your Mac";
+const ASKING = "Question waiting on your Mac";
 const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
 
 /** The platform's Cursor state DB under the sandbox HOME (XDG_CONFIG_HOME = $HOME/.config in the sandbox). */
@@ -21,11 +21,11 @@ const vscdb = (sb: Sandbox) => process.platform === "darwin"
   : sb.path("~/.config/Cursor/User/globalStorage/state.vscdb");
 const key = (chat: string, call: string) => `bubbleId:${chat}:b-${call}/t:call-${call}\nfc_${call}_0`;
 /** One ask_question tool-call record; `status`/`panel` undefined leave the key out. */
-const ask = (status: string | undefined, panel?: string, extra: Record<string, unknown> = {}) => JSON.stringify({
+const ask = (status: string | undefined, panel?: string, extra: Record<string, unknown> = {}, params: Record<string, unknown> = {}) => JSON.stringify({
   _v: 3, type: 2, text: "", createdAt: new Date().toISOString(),
   toolFormerData: {
     tool: 51, toolCallId: "call-1", ...(status === undefined ? {} : { status }), name: "ask_question",
-    params: JSON.stringify({ questions: [{ prompt: "Which database should we use?" }] }),
+    params: JSON.stringify({ ...params, questions: [{ prompt: "Which database should we use?" }] }),
     ...(panel === undefined ? {} : { additionalData: { status: panel } }), ...extra,
   },
 });
@@ -203,4 +203,16 @@ spec("BS-NEW-2927", "status cursor says whether question detection works: watchi
   expect(await questionsRow(sb)).toMatch(/Questions\s+watching — your phone shows a hand while Cursor asks; answer on your Mac$/);
   writeFileSync(vscdb(sb), "garbage ".repeat(500));
   expect(await questionsRow(sb)).toMatch(/Questions\s+unavailable \(can't read Cursor's storage\)$/);
+});
+
+spec("BS-NEW-2928", "an async question (the agent keeps working) raises no hand; the same question blocking does", { env: quiet }, async (sb) => {
+  cursorRow(sb);
+  put(sb, [[key(C, "1"), ask("completed", "pending", {}, { runAsync: true })]]);
+  await sb.helper.sweepOnce({ env: quiet });
+  expect(await attention(sb)).toEqual([]);
+  expect(lines(sb).filter((l) => l.result === "raised")).toEqual([]);
+  expect(sb.file(`sessions/${C}.json`).json()).toMatchObject({ lastEvent: "working", prio: 0 });
+  put(sb, [[key(C, "1"), ask("completed", "pending", {}, { runAsync: false })]]);
+  await sb.helper.sweepOnce({ env: quiet });
+  expect((await attention(sb)).map((f) => f.blob.detail)).toEqual([ASKING]);
 });

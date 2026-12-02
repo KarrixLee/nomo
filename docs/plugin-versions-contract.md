@@ -76,9 +76,11 @@ Cursor's Questions panel fires no hook, so the helper reads Cursor's own `state.
 Cursor session is live (`engine/src/agents/cursor_question.rs`). No new wire key:
 
 - **Open question:** the ordinary `POST /v1/cc/event` `op:update prio:1`, blob `status:"needsAttention"`,
-  `agent:"cursor"`, `detail:"Cursor is asking you a question — answer on your Mac"`. No `attentionKind`, no
+  `agent:"cursor"`, `detail:"Question waiting on your Mac"`. No `attentionKind`, no
   permission keys, never the question text. LAN frames read the same record (rank `needsAttention`).
 - **Answered or closed:** a plain `working` update (no `detail`).
+- **Async questions** (`params.runAsync: true`, the agent keeps working): no hand.
 - **Purple wins:** nothing is raised or cleared while a `.hold` exists for the session.
 - **App:** nothing to change. A needsAttention row already prints the blob's free-text `detail`
-  ("Needs attention · …" on the row, "NEED HELP · …" in the island), and Cursor offers no controls.
+  ("Needs attention · Question waiting on your Mac" on the row, "NEED HELP · Question waiting on your
+  Mac" in the island), and Cursor offers no controls.

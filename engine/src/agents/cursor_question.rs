@@ -30,12 +30,12 @@ use rusqlite::{Connection, OptionalExtension as _};
 use serde::Deserialize;
 
 use crate::activity::sqlite::{immutable_uri, open_read_only};
-use crate::base::json::{LenientStr, from_object_text};
+use crate::base::json::{LenientStr, LenientTrue, from_object_text};
 use crate::session::SessionId;
 
 /// What the phone shows on the row while the panel is open (the blob's free-text `detail`). Plain words,
 /// never the question itself: that is the user's content and stays on the Mac.
-pub const ASKING_DETAIL: &str = "Cursor is asking you a question — answer on your Mac";
+pub const ASKING_DETAIL: &str = "Question waiting on your Mac";
 
 /// Read again after this long even if the gate saw no change: a file system with a coarse clock can
 /// give two writes in a row the same size and modification time.
@@ -117,6 +117,29 @@ struct ToolFormer<'a> {
     status: LenientStr<'a>,
     #[serde(borrow, default, rename = "additionalData")]
     additional: Option<Additional<'a>>,
+    /// The tool's arguments: a JSON string on disk (an object in Cursor's memory; both are read).
+    #[serde(borrow, default)]
+    params: Option<&'a serde_json::value::RawValue>,
+}
+
+#[derive(Default, Deserialize)]
+struct Params {
+    #[serde(default, rename = "runAsync")]
+    run_async: LenientTrue,
+}
+
+/// `params.runAsync === true`: an ASYNC question, which the agent does not wait for (it keeps working,
+/// its hooks keep firing). Anything unreadable reads as a blocking question.
+fn runs_async(params: Option<&serde_json::value::RawValue>) -> bool {
+    let Some(raw) = params else {
+        return false;
+    };
+    let mut scratch = None;
+    let parsed = match serde_json::from_str::<String>(raw.get()) {
+        Ok(text) => from_object_text::<Params>(&text, &mut None).map(|p| p.run_async.0),
+        Err(_) => from_object_text::<Params>(raw.get(), &mut scratch).map(|p| p.run_async.0),
+    };
+    parsed.unwrap_or(false)
 }
 
 #[derive(Deserialize)]
@@ -150,8 +173,10 @@ pub fn classify(value: &str) -> ToolCall {
     if !TOOL_STATUSES.contains(&status) || panel.is_some_and(|p| !PANEL_STATUSES.contains(&p)) {
         return ToolCall::Drift(Drift::Status);
     }
+    // Only a BLOCKING question raises the hand: an async one leaves the agent working, and its hooks
+    // resetting the row every 15 s against a re-raise would flicker and cost a POST each time.
     ToolCall::Question {
-        pending: status == "pending" || panel == Some("pending"),
+        pending: (status == "pending" || panel == Some("pending")) && !runs_async(tool.params),
     }
 }
 
@@ -529,6 +554,32 @@ mod tests {
             classify(&record(Some("pending"), Some("cancelled"), "")),
             OPEN
         );
+    }
+
+    #[test]
+    fn an_async_question_never_raises() {
+        let asynced =
+            |r: String| r.replace(r#"\"questions\""#, r#"\"runAsync\":true,\"questions\""#);
+        assert_eq!(
+            classify(&asynced(record(Some("completed"), Some("pending"), ""))),
+            CLOSED
+        );
+        assert_eq!(
+            classify(&asynced(record(Some("pending"), None, ""))),
+            CLOSED
+        );
+        // As an object (Cursor's in-memory shape) too; `runAsync:false` or junk stays blocking.
+        let object = |p: &str| {
+            record(Some("pending"), None, "").replacen(
+                r#""params":"{\"questions\":[{\"prompt\":\"Pick one\"}]}""#,
+                &format!(r#""params":{p}"#),
+                1,
+            )
+        };
+        assert_eq!(classify(&object(r#"{"runAsync":true}"#)), CLOSED);
+        assert_eq!(classify(&object(r#"{"runAsync":false}"#)), OPEN);
+        assert_eq!(classify(&object(r#""not json""#)), OPEN);
+        assert_eq!(classify(&object("7")), OPEN);
     }
 
     #[test]
