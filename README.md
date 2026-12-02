@@ -50,6 +50,8 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
   run only when sealed by your paired phone, fresh (under 2 minutes) and never replayed, for a session
   this computer tracks. A reply is handed to the agent as a user message; nothing from the phone is
   ever run as a shell command. [OpenCode 2.x remote control](#opencode-plugin)
+  The connection test's `ping` command does nothing but acknowledge: it names no session, and the
+  watchdog only answers it with a sealed receipt (at most 10 a minute).
 - **Local files are owner-only.** Pairing keys and session records live in `~/.config/cc-status/`,
   written `0600` in a `0700` folder. Nomo uses that folder only when it is a real folder (never a link)
   owned by the user it runs as, tightens it to `0700` if other users could enter it, and never follows a
@@ -200,7 +202,7 @@ valid. The page is deleted when pairing completes.
 
 | Destination | When | What |
 |---|---|---|
-| Relay Worker (`https://api.nomo.gg`, or `NOMO_WORKER_URL` at pair time) | every session event; approval holds; pairing; unpair; the activity summary; presence about once a minute while an agent session is open, plus one when it changes (at most every ~27 s) | `/v1/cc/event`, `/v1/cc/decision*`, `/v1/cc/full`, `/v1/cc/pair/*`, `/v1/cc/presence` |
+| Relay Worker (`https://api.nomo.gg`, or `NOMO_WORKER_URL` at pair time) | every session event; approval holds; pairing; unpair; the activity summary; presence about once a minute while an agent session is open, plus one when it changes (at most every ~27 s); the sealed answer to a connection-test ping | `/v1/cc/event`, `/v1/cc/decision*`, `/v1/cc/full`, `/v1/cc/pair/*`, `/v1/cc/presence`, `/v1/cc/pong` |
 | Your iPhone, on the same network (only if LAN is turned on in the app) | commands and answers | `POST /v1/lan`, sealed under `K_lan` |
 | `github.com/KarrixLee/nomo` via `git` | `bunx nomo-ai` (OpenCode, Cursor, Antigravity, Devin legs) and `/nomo-update` | clone / fetch / pull of this repo |
 | The npm registry, via your package manager | `bunx nomo-ai`, for the short `nomo` command (skip with `--no-global`) | `bun add -g nomo-ai` or `npm install -g nomo-ai` |

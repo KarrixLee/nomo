@@ -11,8 +11,13 @@
 //! by the inner-nonce replay check (step 6). Every drain (the loop's once-per-cycle one and the LAN
 //! command's immediate one) runs on the helper's one loop with `&mut` access to [`CommandState`], so two
 //! drains can never interleave (TypeScript needed a promise chain for that).
+//!
+//! The connection-test `ping` (NOM-293) rides the same channels and gates but names no session and acts on
+//! nothing: it is answered with a sealed pong on `POST /v1/cc/pong`, so the phone can time the real
+//! phone → worker → computer delivery.
 
-use std::collections::HashSet;
+use std::borrow::Cow;
+use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 use std::time::Duration;
 
@@ -72,6 +77,19 @@ pub const COMMAND_FUTURE_SKEW_MS: f64 = 30_000.0;
 /// The relay resolve that cleans up after Open on Mac released a TUI picker hold (`resolveOnRelay`'s
 /// `POST_TIMEOUT_MS` in `codex-remote-input.ts`).
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(15);
+/// The connection-test command's kind (NOM-293, plugin 2.5.5).
+pub const PING_KIND: &str = "ping";
+/// The longest ping nonce answered. The phone sends 22 characters; the cap keeps the sealed pong far under
+/// the worker's 1024-character `/v1/cc/pong` limit.
+pub const PING_NONCE_MAX: usize = 64;
+/// Pings answered per [`PING_WINDOW_MS`] at most. The phone pings about once a minute while the connection
+/// page is open; a buggy or compromised phone or worker must not keep the helper busy, nor fill the nonce
+/// set the real commands share (a refused ping never reaches it).
+pub const PINGS_PER_WINDOW_MAX: usize = 10;
+/// The ping budget's sliding window.
+pub const PING_WINDOW_MS: i64 = 60_000;
+/// The pong POST's budget (fire-and-forget: it never holds up the batch).
+const PONG_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// One command as it arrives: an opaque id and the sealed payload. Nothing is trustworthy until the blob
 /// decrypts.
@@ -93,6 +111,27 @@ pub struct CommandState {
     pub buffer: Vec<SealedCommand>,
     pub executed_ids: BoundedSet,
     pub seen_nonces: CommandNonces,
+    pub pings: PingBudget,
+}
+
+/// When the last answered pings were, newest last. BOUND: [`PINGS_PER_WINDOW_MAX`] entries.
+#[derive(Debug, Default)]
+pub struct PingBudget {
+    answered: VecDeque<UnixMillis>,
+}
+
+impl PingBudget {
+    /// Room for one more ping now. Entries leave the window after [`PING_WINDOW_MS`], or at once when the
+    /// clock stepped back past them (a wake from sleep must not block pings for hours).
+    fn has_room(&mut self, now: UnixMillis) -> bool {
+        self.answered
+            .retain(|at| at.0 <= now.0 && now.0 - at.0 < PING_WINDOW_MS);
+        self.answered.len() < PINGS_PER_WINDOW_MAX
+    }
+
+    fn spend(&mut self, now: UnixMillis) {
+        self.answered.push_back(now);
+    }
 }
 
 impl CommandState {
@@ -103,6 +142,7 @@ impl CommandState {
             buffer: Vec::new(),
             executed_ids: BoundedSet::new(EXECUTED_COMMAND_IDS_MAX),
             seen_nonces: CommandNonces::in_memory(),
+            pings: PingBudget::default(),
         }
     }
 
@@ -210,6 +250,15 @@ pub enum Opened {
     /// JSON, but not a command (`parseCommandPayload` → undefined): only a phone bug can produce it.
     Malformed,
     Command(Box<CommandPayload>),
+    /// A connection-test ping: exactly `{"kind":"ping","ts":<epoch ms>,"nonce":"<1-64 chars>"}`.
+    Ping(Ping),
+}
+
+/// The authenticated ping. `ts` is the phone's send time (epoch ms); nothing else is accepted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ping {
+    pub ts: f64,
+    pub nonce: String,
 }
 
 /// `"key" in obj` for an open value: `null` is kept as `Some(Null)` (`p.mid !== undefined`), absence is
@@ -245,6 +294,9 @@ pub fn parse_command_payload(plain: &str) -> Opened {
     let Some(raw) = from_object_text::<Raw<'_>>(plain, &mut scratch) else {
         return Opened::Malformed;
     };
+    if raw.kind.get() == Some(PING_KIND) {
+        return parse_ping(plain);
+    }
     let (Some(kind), Some(session_id), Some(ts), Some(nonce)) = (
         raw.kind.non_empty(),
         raw.session_id.non_empty(),
@@ -261,6 +313,34 @@ pub fn parse_command_payload(plain: &str) -> Opened {
         mid: raw.mid,
         text: raw.text,
     }))
+}
+
+/// A ping's plaintext, STRICTLY: `kind`, `ts` and `nonce` and no other key (not even `sessionId`), so a
+/// ping can never carry anything for the helper to act on. A finite `ts`, a 1-64 character `nonce`.
+fn parse_ping(plain: &str) -> Opened {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Raw<'a> {
+        #[serde(rename = "kind")]
+        _kind: serde::de::IgnoredAny,
+        ts: f64,
+        #[serde(borrow)]
+        nonce: Cow<'a, str>,
+    }
+    let mut scratch = None;
+    match from_object_text::<Raw<'_>>(plain, &mut scratch) {
+        Some(raw)
+            if raw.ts.is_finite()
+                && !raw.nonce.is_empty()
+                && raw.nonce.chars().count() <= PING_NONCE_MAX =>
+        {
+            Opened::Ping(Ping {
+                ts: raw.ts,
+                nonce: raw.nonce.into_owned(),
+            })
+        }
+        _ => Opened::Malformed,
+    }
 }
 
 /// `commandIsFresh(ts, now)`: false when the tap is older than the queue TTL (stale intent) or sits
@@ -351,6 +431,10 @@ enum Outcome {
     NoTurn,
     /// send-message / cancel-message.
     Reply(ReplyResult),
+    /// ping: refused, more than [`PINGS_PER_WINDOW_MAX`] in the last minute.
+    RateLimited,
+    /// ping: answered (the pong POST runs on its own; its status is a `pong` line).
+    Pong,
 }
 
 impl Outcome {
@@ -375,6 +459,8 @@ impl Outcome {
             Outcome::BridgeUnavailable => "bridge-unavailable",
             Outcome::NoTurn => "no-turn",
             Outcome::Reply(r) => r.as_str(),
+            Outcome::RateLimited => "rate-limited",
+            Outcome::Pong => "pong",
         }
     }
 }
@@ -419,7 +505,9 @@ impl Line {
 ///   7. sessionId is tracked locally   -> unknown-session
 ///   8. first (kind, sessionId) in this batch -> duplicate (two rapid taps raise the window once)
 ///
-/// and only then the action: the agent's interrupt, the reply handler, or locate + focus.
+/// and only then the action: the agent's interrupt, the reply handler, or locate + focus. A `ping` leaves
+/// after step 3 for its own gates (freshness, a budget, the nonce) and its only action, the pong
+/// ([`answer_ping`]).
 ///
 /// The id set alone cannot stop replay (ids are worker-chosen, so an old blob can be re-delivered under a
 /// fresh one); the sealed nonce plus the 120 s freshness window bound it together. Batch collapsing lives
@@ -478,6 +566,7 @@ async fn execute(
     let payload = match parse_command_payload(&String::from_utf8_lossy(&plain)) {
         Opened::NotJson => return Line::of(Outcome::DecryptFailed),
         Opened::Malformed => return Line::of(Outcome::Malformed),
+        Opened::Ping(ping) => return answer_ping(cx, command, &ping, now, base),
         Opened::Command(payload) => *payload,
     };
     base.insert("sessionId".to_owned(), payload.session_id.as_str().into());
@@ -493,18 +582,8 @@ async fn execute(
     // 6. Replay of an older sealed command under a fresh id (check and remember in one step). Saved to
     // disk BEFORE anything acts (D85): a crash or restart from here on can never forget this nonce. A set
     // that cannot be saved refuses the command (`why:"unsaved"`): running it would reopen the restart gap.
-    match commands
-        .seen_nonces
-        .remember(&payload.nonce, payload.ts, now)
-    {
-        Ok(()) => {}
-        Err(NonceRefusal::Seen) => return Line::of(Outcome::Replay),
-        Err(NonceRefusal::Full) => {
-            return Line::of(Outcome::Replay).with("why", Some("full".into()));
-        }
-        Err(NonceRefusal::Unsaved) => {
-            return Line::of(Outcome::Replay).with("why", Some("unsaved".into()));
-        }
+    if let Some(refused) = remember_nonce(commands, &payload.nonce, payload.ts, now) {
+        return refused;
     }
     // 7. A command may only ever name a session THIS machine tracks. The phone seals
     // CCSessionBrief.sessionId verbatim, and BOTH halves of the id-form question check out (verified
@@ -546,6 +625,131 @@ async fn execute(
         }
         Kind::Focus => focus_terminal(cx, dir, agent, &id, &record, now).await,
     }
+}
+
+/// Gate 6: check and remember a sealed nonce in one step; `Some(line)` when it is refused.
+fn remember_nonce(
+    commands: &mut CommandState,
+    nonce: &str,
+    ts: f64,
+    now: UnixMillis,
+) -> Option<Line> {
+    match commands.seen_nonces.remember(nonce, ts, now) {
+        Ok(()) => None,
+        Err(NonceRefusal::Seen) => Some(Line::of(Outcome::Replay)),
+        Err(NonceRefusal::Full) => Some(Line::of(Outcome::Replay).with("why", Some("full".into()))),
+        Err(NonceRefusal::Unsaved) => {
+            Some(Line::of(Outcome::Replay).with("why", Some("unsaved".into())))
+        }
+    }
+}
+
+/// The connection-test ping (NOM-293), after the tag check: fresh on its sealed `ts`, inside the budget, its
+/// nonce never seen (the LAN and worker copies of one ping share it, so only the first is answered). Then a
+/// sealed pong `{nonce, recvAt, via}` goes to `POST /v1/cc/pong`. NOTHING ELSE: no session is read, no
+/// focus, no file or process is touched; the trace line carries no `sessionId`.
+fn answer_ping(
+    cx: &mut Cycle<'_>,
+    command: &SealedCommand,
+    ping: &Ping,
+    now: UnixMillis,
+    base: &mut JsonObject,
+) -> Line {
+    base.insert("kind".to_owned(), PING_KIND.into());
+    if !command_is_fresh(ping.ts, now) {
+        return Line::of(Outcome::Stale).with("age", Some(js_number(js_f64(now.0) - ping.ts)));
+    }
+    let commands = &mut cx.state.commands;
+    // Before the nonce is remembered: a refused flood never fills the set the real commands share.
+    if !commands.pings.has_room(now) {
+        return Line::of(Outcome::RateLimited);
+    }
+    if let Some(refused) = remember_nonce(commands, &ping.nonce, ping.ts, now) {
+        return refused;
+    }
+    commands.pings.spend(now);
+    let via = if command.id.starts_with(LAN_COMMAND_ID_PREFIX) {
+        "lan"
+    } else {
+        "relay"
+    };
+    let line = Line::of(Outcome::Pong).with("via", Some(via.into()));
+    match pong_body(&cx.config.e2e_key, &ping.nonce, now, via) {
+        Some(body) => {
+            post_pong(cx, &command.id, body);
+            line
+        }
+        None => line.with("why", Some("seal-failed".into())),
+    }
+}
+
+/// The `POST /v1/cc/pong` body: `{"blob": seal({nonce, recvAt, via})}`. `recvAt` is the helper's clock (epoch
+/// ms) when the drain took the ping; never subtract it from a phone time (two clocks).
+pub fn pong_body(
+    key: &crate::crypto::SymmetricKey,
+    nonce: &str,
+    now: UnixMillis,
+    via: &str,
+) -> Option<String> {
+    #[derive(Serialize)]
+    struct Pong<'a> {
+        nonce: &'a str,
+        #[serde(rename = "recvAt")]
+        recv_at: i64,
+        via: &'a str,
+    }
+    #[derive(Serialize)]
+    struct Body {
+        blob: String,
+    }
+    let plain = to_js_json(&Pong {
+        nonce,
+        recv_at: now.0,
+        via,
+    })
+    .ok()?;
+    let blob = blob::seal(key, plain.as_bytes()).ok()?;
+    to_js_json(&Body { blob }).ok()
+}
+
+/// Fire-and-forget, like [`resolve_on_relay`]: a slow worker must not hold up the batch or the loop. The
+/// answer is one `{event:"pong", id, status}` line (`status` absent when no response came).
+fn post_pong(cx: &Cycle<'_>, id: &str, body: String) {
+    #[derive(Serialize)]
+    struct PongLine<'a> {
+        event: &'static str,
+        id: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        status: Option<u16>,
+    }
+    let auth = relay::Auth {
+        pairing_id: &cx.config.pairing_id,
+        pc_secret: &cx.config.pc_secret,
+    };
+    let request = relay::pong_request(
+        &cx.config.url,
+        auth,
+        &PluginVersion::current(),
+        body,
+        PONG_TIMEOUT,
+    );
+    // Cloned on purpose: the send outlives this drain on its own local task (the client is a shared handle
+    // to one connection pool, the trace a path, the clock a copy).
+    let client = cx.env.relay.clone();
+    let trace = cx.env.trace.clone();
+    let clock = cx.env.seams.clock;
+    let id = id.to_owned();
+    drop(tokio::task::spawn_local(async move {
+        let status = client.send(&request).await.ok().map(|r| r.status);
+        trace.write(
+            clock.now(),
+            &PongLine {
+                event: "pong",
+                id: &id,
+                status,
+            },
+        );
+    }));
 }
 
 /// `isDoneState(record)`.
@@ -1116,6 +1320,230 @@ mod tests {
         };
         assert_eq!(receipt("mid-aaaaaaaa"), "c");
         assert_eq!(receipt("mid-bbbbbbbb"), "q");
+    }
+
+    /// The ping helpers: a sealed ping as the phone builds it, and the drain's command lines only (the
+    /// pong POST's own `pong` line may or may not have landed before the cycle ended).
+    impl Rig {
+        fn ping(&self, nonce: &str, ts: i64) -> String {
+            self.seal(&serde_json::json!({"kind": "ping", "ts": ts, "nonce": nonce}))
+        }
+
+        fn drain_lines(
+            &self,
+            state: &mut HelperState,
+            commands: Vec<(&str, String)>,
+        ) -> Vec<Value> {
+            buffer(state, commands);
+            self.cycle(state, async |cx| drain(cx).await);
+            self.take_trace()
+                .into_iter()
+                .filter(|l| l["event"] == "focus-terminal")
+                .collect()
+        }
+    }
+
+    fn results(lines: &[Value]) -> Vec<(String, String)> {
+        lines
+            .iter()
+            .map(|l| {
+                (
+                    l["id"].as_str().unwrap().to_owned(),
+                    l["result"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    /// NOM-293: a valid ping is answered (`pong`, with the leg that delivered it) and does nothing else: no
+    /// session is named or read, the sessions folder is byte-for-byte as it was, no flag or receipt appears.
+    #[test]
+    fn a_ping_is_answered_and_touches_nothing_else() {
+        let rig = Rig::new("ping-ok");
+        let now = rig.env.now().0;
+        let record = serde_json::json!({"pid": std::process::id(), "ts": now, "lastEvent": "working", "op": "update"});
+        rig.record("s1", &record);
+        let before = std::fs::read(rig.sessions().join("s1.json")).unwrap();
+        let mut state = HelperState::new();
+        let lines = rig.drain_lines(
+            &mut state,
+            vec![("c1", rig.ping("p1", now)), ("lan:x", rig.ping("p2", now))],
+        );
+        assert_eq!(
+            results(&lines),
+            [
+                ("c1".into(), "pong".into()),
+                ("lan:x".into(), "pong".into())
+            ]
+        );
+        assert_eq!(
+            (&lines[0]["via"], &lines[1]["via"]),
+            (&"relay".into(), &"lan".into())
+        );
+        let keys: Vec<&str> = lines[0]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            ["ts", "pid", "event", "id", "kind", "result", "via"],
+            "no sessionId, no agent"
+        );
+        let mut names: Vec<String> = std::fs::read_dir(rig.sessions())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["s1.json"]);
+        assert_eq!(
+            std::fs::read(rig.sessions().join("s1.json")).unwrap(),
+            before
+        );
+        assert_eq!(state.commands.seen_nonces.len(), 2);
+    }
+
+    /// The pong the phone reads: `{nonce, recvAt, via}` in that order, sealed under the pairing key, inside
+    /// the worker's 1024-character blob limit even at the longest nonce.
+    #[test]
+    fn the_pong_is_sealed_nonce_recv_at_and_via() {
+        let rig = Rig::new("ping-pong");
+        let nonce = "n".repeat(PING_NONCE_MAX);
+        let body = pong_body(&rig.key, &nonce, UnixMillis(1_765_000_000_123), "relay").unwrap();
+        let body: Value = serde_json::from_str(&body).unwrap();
+        let sealed = body["blob"].as_str().unwrap();
+        assert!(sealed.len() <= 1024);
+        assert_eq!(
+            body.as_object().unwrap().len(),
+            1,
+            "the body is {{blob}} only"
+        );
+        let plain = String::from_utf8(blob::open(&rig.key, sealed).unwrap()).unwrap();
+        assert_eq!(
+            plain,
+            format!(r#"{{"nonce":"{nonce}","recvAt":1765000000123,"via":"relay"}}"#)
+        );
+    }
+
+    /// A ping is exactly `{kind, ts, nonce}`: any other key (even `sessionId`), a missing or empty nonce, a
+    /// nonce over the cap, or a ts that is not a number is malformed and never answered. (A repeated key reads as
+    /// `JSON.parse` reads it, last value wins, as for every command.)
+    #[test]
+    fn a_ping_with_any_extra_field_is_rejected() {
+        assert_eq!(
+            parse_command_payload(r#"{"kind":"ping","ts":5,"nonce":"n"}"#),
+            Opened::Ping(Ping {
+                ts: 5.0,
+                nonce: "n".to_owned()
+            })
+        );
+        let long = "n".repeat(PING_NONCE_MAX + 1);
+        for bad in [
+            r#"{"kind":"ping","ts":5,"nonce":"n","sessionId":"s1"}"#.to_owned(),
+            r#"{"kind":"ping","ts":5,"nonce":"n","sentAt":5}"#.to_owned(),
+            r#"{"kind":"ping","ts":5,"nonce":"n","mid":null}"#.to_owned(),
+            r#"{"kind":"ping","ts":5}"#.to_owned(),
+            r#"{"kind":"ping","ts":5,"nonce":""}"#.to_owned(),
+            r#"{"kind":"ping","ts":"5","nonce":"n"}"#.to_owned(),
+            r#"{"kind":"ping","nonce":"n"}"#.to_owned(),
+            r#"{"kind":"ping","ts":5,"nonce":7}"#.to_owned(),
+            format!(r#"{{"kind":"ping","ts":5,"nonce":"{long}"}}"#),
+        ] {
+            assert_eq!(parse_command_payload(&bad), Opened::Malformed, "{bad}");
+        }
+        let rig = Rig::new("ping-extra");
+        let now = rig.env.now().0;
+        let extra = rig.seal(
+            &serde_json::json!({"kind": "ping", "ts": now, "nonce": "p1", "sessionId": "s1"}),
+        );
+        let mut state = HelperState::new();
+        let lines = rig.drain_lines(&mut state, vec![("c1", extra)]);
+        assert_eq!(results(&lines), [("c1".into(), "malformed".into())]);
+        assert!(
+            state.commands.seen_nonces.is_empty(),
+            "a refused ping costs no nonce"
+        );
+    }
+
+    /// Stale (older than 120 s, or more than 30 s ahead) and replayed pings are refused like every command;
+    /// one ping delivered over LAN and the worker (the same blob) is answered once.
+    #[test]
+    fn stale_and_replayed_pings_are_refused_and_two_legs_answer_once() {
+        let rig = Rig::new("ping-gates");
+        let now = rig.env.now().0;
+        let both = rig.ping("p3", now);
+        let mut state = HelperState::new();
+        let lines = rig.drain_lines(
+            &mut state,
+            vec![
+                ("c1", rig.ping("p1", now - 121_000)),
+                ("c2", rig.ping("p2", now + 31_000)),
+                ("lan:p3", both.clone()),
+                ("c3", both.clone()),
+            ],
+        );
+        let more = rig.drain_lines(&mut state, vec![("c4", both)]);
+        assert_eq!(
+            results(&lines),
+            [
+                ("c1".into(), "stale".into()),
+                ("c2".into(), "stale".into()),
+                ("lan:p3".into(), "pong".into()),
+                ("c3".into(), "replay".into()),
+            ]
+        );
+        assert_eq!(results(&more), [("c4".into(), "replay".into())]);
+        assert!(lines[0]["age"].as_f64().unwrap() >= 121_000.0);
+    }
+
+    /// At most 10 pings a minute are answered; the 11th is refused BEFORE its nonce is remembered, so a
+    /// flood never fills the replay set the real commands share. Real commands are not rate-limited.
+    #[test]
+    fn the_ping_rate_limit_holds() {
+        let rig = Rig::new("ping-limit");
+        let now = rig.env.now().0;
+        rig.record(
+            "s1",
+            &serde_json::json!({"pid": std::process::id(), "ts": now, "lastEvent": "working", "op": "update"}),
+        );
+        let mut commands: Vec<(String, String)> = (0..=PINGS_PER_WINDOW_MAX)
+            .map(|i| (format!("c{i}"), rig.ping(&format!("p{i}"), now)))
+            .collect();
+        commands.push((
+            "int".to_owned(),
+            rig.command("interrupt-session", "s1", "i1", &serde_json::json!({})),
+        ));
+        let mut state = HelperState::new();
+        let lines = rig.drain_lines(
+            &mut state,
+            commands
+                .iter()
+                .map(|(id, b)| (id.as_str(), b.clone()))
+                .collect(),
+        );
+        let got: Vec<String> = results(&lines).into_iter().map(|(_, r)| r).collect();
+        let mut want = vec!["pong"; PINGS_PER_WINDOW_MAX];
+        want.extend(["rate-limited", "interrupt-flagged"]);
+        assert_eq!(got, want);
+        assert_eq!(state.commands.seen_nonces.len(), PINGS_PER_WINDOW_MAX + 1);
+
+        // The window slides, and a clock stepped back frees it rather than blocking for hours.
+        let mut budget = PingBudget::default();
+        for i in 0..PINGS_PER_WINDOW_MAX {
+            assert!(budget.has_room(UnixMillis(1_000 + i64::try_from(i).unwrap())));
+            budget.spend(UnixMillis(1_000 + i64::try_from(i).unwrap()));
+        }
+        assert!(!budget.has_room(UnixMillis(1_000 + PING_WINDOW_MS - 1)));
+        assert!(
+            budget.has_room(UnixMillis(1_000 + PING_WINDOW_MS)),
+            "the oldest left the window"
+        );
+        assert!(
+            budget.has_room(UnixMillis(500)),
+            "the clock stepped back past every entry"
+        );
+        assert_eq!(budget.answered.len(), 0);
     }
 
     /// WDA-59: an empty buffer costs nothing: the drain returns 0 at once, writes no trace line and touches

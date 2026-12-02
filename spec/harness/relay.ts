@@ -250,6 +250,11 @@ export class FakeRelay {
           && Array.isArray(b.coding) && b.coding.length <= 8 && b.coding.every((a: unknown) => typeof a === "string") && opt(b.agent) && opt(b.pluginVersion);
         return ok ? undefined : bad("bad presence", `presence body ${JSON.stringify(b)} (only coding, waiting, agent?, pluginVersion?; no nulls)`);
       }
+      case "POST /v1/cc/pong": {
+        // server/src/pong.ts: {blob} only matters; a 1..1024-character string (NOM-293).
+        const ok = b && typeof b.blob === "string" && b.blob.length > 0 && b.blob.length <= 1024;
+        return ok ? (blobProblem(b.blob, "blob") ? bad("bad pong", blobProblem(b.blob, "blob")!) : undefined) : bad("bad pong", "pong body must be {blob} (1..1024 chars)");
+      }
       case "POST /v1/cc/pair/start": {
         const ok = b && /^[0-9a-f]{32}$/.test(b.pairingId) && /^[0-9a-f]{64}$/.test(b.pcAuthHash)
           && typeof b.pcEphPub === "string" && Buffer.from(b.pcEphPub, "base64url").length === 65;
@@ -283,6 +288,7 @@ export class FakeRelay {
       return { json: { ok: true, status: d.status } };
     }
     if (r.route === "POST /v1/cc/full") { this.full.set(`${b.sessionId}:${b.what}`, b.blob); return { json: { ok: true } }; }
+    if (r.route === "POST /v1/cc/pong") return { json: { ok: true } };
     if (r.route === "POST /v1/cc/presence") {
       const p = this.pairings.get(r.headers["x-cc-pairing"]!);
       return { json: { ok: true, tier: p?.suspended ? "free" : "pro" } };

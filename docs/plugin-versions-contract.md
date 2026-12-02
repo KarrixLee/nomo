@@ -84,3 +84,33 @@ Cursor session is live (`engine/src/agents/cursor_question.rs`). No new wire key
 - **App:** nothing to change. A needsAttention row already prints the blob's free-text `detail`
   ("Needs attention · Answer on your computer" on the row, "NEED HELP · Answer on your computer" in
   the island), and Cursor offers no controls.
+
+## Connection test ping (plugin 2.5.5, NOM-293)
+
+The phone times the real phone → computer delivery through the cloud with a sealed command the helper only
+acknowledges (`engine/src/helper/commands.rs`). No new server route: it reuses the command queue and the
+existing `/v1/cc/pong` mailbox (`server/src/pong.ts`).
+
+- **Phone → computer:** `POST /v1/cc/command` `{blob}` (app auth, as every command), the blob sealing
+  EXACTLY `{"kind":"ping","ts":<epoch ms, the send time>,"nonce":"<1-64 chars, fresh per ping>"}`. No
+  `sessionId`, no other key: anything else is refused as malformed. The same blob may also go over the LAN
+  `command` op; the shared nonce means only the first copy is answered.
+- **Checks:** the tag, `ts` inside [now − 120 s, now + 30 s], at most 10 answered pings per 60 s, the nonce
+  never seen. A refused ping gets no answer.
+- **Computer → phone:** `POST /v1/cc/pong` `{"blob": seal({"nonce", "recvAt", "via"})}` (PC auth), sent
+  when the helper takes the ping: on the worker leg that is the helper's next event POST (a heartbeat or
+  any session change), on the LAN at once. `recvAt` is the helper's epoch ms, `via` is `"relay"` or
+  `"lan"`. The phone polls `GET /v1/cc/pong` (app auth) → `{blob}`, or 404 until there is one; the worker
+  keeps only the latest pong, for 120 s.
+- **Measure on the phone's clock only:** delivery = the moment the phone first sees the pong carrying its
+  nonce − the moment it sent the ping. Never subtract `recvAt` from a phone time (two clocks; skew of
+  seconds is normal). To split it, compare round trips the phone times itself: the `POST /v1/cc/command`
+  round trip and a `GET /v1/cc/pong` round trip approximate the cloud legs; the rest is the wait for the
+  computer's next contact. For the cloud number send the ping on the worker leg only: a LAN copy wins the
+  race and the pong then says `via:"lan"`.
+- **Which plugins answer:** 2.5.5 and later. An older helper refuses the kind (`bad-kind`, traced only) and
+  never answers. Offer the test when the computer's legacy `pluginVersion` (or any `pluginVersions[agent]`)
+  from `GET /v1/cc/presence` / the sessions response is 2.5.5 or later, else show "Update the plugin". The
+  helper that answers may be an older copy still running, so treat no pong within 120 s as "no answer from
+  the computer", not as a delivery time.
+- **Free pairings:** no answer. A free pairing's helper sends no session events, so no command reaches it.
