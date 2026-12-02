@@ -233,6 +233,12 @@ impl Record {
     pub fn last_env_ts(&self) -> Option<UnixMillis> {
         self.number("lastEnvTs").and_then(UnixMillis::from_js)
     }
+    /// The latest ts the relay may hold for this session: the record's `ts` or its `lastEnvTs`, whichever is
+    /// later. A blob-less end is stamped past it, or the relay drops it as stale and the row stays a ghost
+    /// (NOM-265); the two retire paths read it from this one place (NOM-282).
+    pub fn latest_ts(&self) -> Option<UnixMillis> {
+        self.ts().max(self.last_env_ts())
+    }
     pub fn session_started_at(&self) -> Option<UnixMillis> {
         self.number("sessionStartedAt")
             .and_then(UnixMillis::from_js)

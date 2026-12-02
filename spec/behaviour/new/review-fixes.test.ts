@@ -4,7 +4,7 @@
 // that repeats a key is still read. (The unopenable lock is BS-NEW-2824 in tr/session-locks.test.ts, beside its
 // helpers.)
 import { expect } from "bun:test";
-import { PLUGIN_VERSION, type Sandbox, spec } from "../../harness";
+import { expectJson, PLUGIN_VERSION, type Sandbox, spec } from "../../harness";
 
 const events = (sb: Sandbox, sid: string) => sb.relay.find("POST /v1/cc/event").filter((q) => q.json?.sessionId === sid);
 
@@ -53,4 +53,19 @@ spec("BS-NEW-2821", "NOM-282: the OpenCode bridge's send and a Claude hook facin
     expect([sid, events(sb, sid)]).toEqual([sid, []]);
   }
   expect(events(sb, "ses_oc")).toHaveLength(1);
+});
+
+spec("BS-NEW-2823", "NOM-282: a provisional's end clears the later of the record's ts and lastEnvTs, so a clock that stepped back still deletes its row", { entries: ["codex-status"], env: { NOMO_OUTBOX: "0" } }, async (sb) => {
+  const sentinel = `codex-pid-${sb.parentPid}`;
+  const start = Date.now() + 60_000;
+  const sealed = start + 60_000; // a frame stamped after the start: the relay's last ts is this one
+  sb.write(`sessions/${sentinel}.json`, { pid: sb.parentPid, machine: "Test Mac", label: "p", ts: start, transcript: "", lastEvent: "working", sentDone: false, op: "start", prio: 0, agent: "codex", provisional: true, lastEnvTs: sealed });
+  sb.relay.sessions.set(sentinel, { lastTs: sealed, ended: false });
+  sb.record("c1", { agent: "codex" });
+  await sb.run("codex-status", { stdin: { session_id: "c1", turn_id: "t1", hook_event_name: "PreToolUse", tool_name: "shell", cwd: "/tmp/p", transcript_path: "" } });
+
+  const [end] = sb.relay.events().filter((e) => e.sessionId === sentinel);
+  expectJson(end, { v: 2, sessionId: sentinel, op: "end", prio: 0, ts: sealed + 1 });
+  expect(sb.relay.sessions.has(sentinel)).toBe(false);
+  expect(sb.file(`sessions/${sentinel}.json`).exists).toBe(false);
 });

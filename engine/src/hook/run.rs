@@ -412,8 +412,8 @@ fn retire_lineage_session(
     // Never at or below the last ts this session sealed (NOM-265): the relay drops an end stamped below the
     // row's last ts as stale, so after a clock step back the delete never landed and the row stayed a ghost.
     let sessions_dir = env.paths.sessions_dir();
-    let last_env_ts = Record::read(&sessions_dir, session_id).and_then(|r| r.last_env_ts());
-    let ts = next_envelope_ts(last_env_ts, env.seams.clock.now());
+    let latest = Record::read(&sessions_dir, session_id).and_then(|r| r.latest_ts());
+    let ts = next_envelope_ts(latest, env.seams.clock.now());
     let Ok(json) = super::bare_end_json(session_id.as_str(), ts) else {
         return;
     };
@@ -511,9 +511,10 @@ fn reconcile_provisional(env: &HookEnv, config: &Config) {
     let mut status = None;
     let mut error = None;
     // Past the row's start (NOM-265): the relay's last ts for a provisional is its start's, which the
-    // record keeps as `ts` (heartbeats never advance it), and an end below it is dropped as stale.
-    let started_ts = Record::read(&sessions_dir, &sentinel.session_id).and_then(|r| r.ts());
-    let ts = next_envelope_ts(started_ts, clock.now());
+    // record keeps as `ts` (heartbeats never advance it), and an end below it is dropped as stale. Past a
+    // `lastEnvTs` too, should the record carry one (NOM-282): the same rule as the lineage retire.
+    let latest = Record::read(&sessions_dir, &sentinel.session_id).and_then(|r| r.latest_ts());
+    let ts = next_envelope_ts(latest, clock.now());
     if !delivered && let Ok(json) = super::bare_end_json(sentinel.session_id.as_str(), ts) {
         let request = relay::event_request(
             &config.url,
