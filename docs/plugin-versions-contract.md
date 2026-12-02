@@ -69,3 +69,16 @@ decides that exactly as Codex does (`engine/src/agents/codex/trust.rs`) and tell
   when presence stops (the state does not heal by itself; the next helper run reports the truth).
 - **App:** show the banner while `codexHooks == "needs-retrust"` ("Codex paused Nomo after an update ·
   Re-trust in Codex"); `untrusted` may get its own "Trust Nomo in Codex" wording. Key absent → nothing.
+
+## Cursor questions (plugin 2.5.5, NOM-292)
+
+Cursor's Questions panel fires no hook, so the helper reads Cursor's own `state.vscdb` read-only while a
+Cursor session is live (`engine/src/agents/cursor_question.rs`). No new wire key:
+
+- **Open question:** the ordinary `POST /v1/cc/event` `op:update prio:1`, blob `status:"needsAttention"`,
+  `agent:"cursor"`, `detail:"Cursor is asking you a question — answer on your Mac"`. No `attentionKind`, no
+  permission keys, never the question text. LAN frames read the same record (rank `needsAttention`).
+- **Answered or closed:** a plain `working` update (no `detail`).
+- **Purple wins:** nothing is raised or cleared while a `.hold` exists for the session.
+- **App:** nothing to change. A needsAttention row already prints the blob's free-text `detail`
+  ("Needs attention · …" on the row, "NEED HELP · …" in the island), and Cursor offers no controls.

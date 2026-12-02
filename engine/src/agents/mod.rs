@@ -10,6 +10,7 @@ pub mod claude;
 pub mod codex;
 pub mod cursor;
 pub mod cursor_approval;
+pub mod cursor_question;
 pub mod devin;
 pub mod installer_lines;
 pub mod locate;

@@ -2,6 +2,7 @@
 //! them in the fixed order; a net never calls another net.
 
 pub mod antigravity_settle;
+pub mod cursor_question;
 pub mod heartbeat;
 pub mod hold_prune;
 pub mod idle_reap;
