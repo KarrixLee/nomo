@@ -6,6 +6,7 @@ import { expect } from "bun:test";
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { PLUGIN, PLUGIN_VERSION, type Sandbox, spec } from "../../harness";
+import { INSTALLER, installer, NODE } from "../ag/cli-kit";
 import { shell } from "../ag/launch-kit";
 
 const C = "c0ffee00-aaaa-4bbb-8ccc-000000000289";
@@ -254,4 +255,71 @@ spec("BS-NEW-2899", "Cursor's /nomo-approvals skill pauses and resumes the share
   const hold = sb.start("cursor-approve", { stdin: shellEvent("rm -rf build") });
   await sb.phone.answerNextDecision({ decision: "allow" });
   expect((await hold.done).stdout).toBe(ALLOW);
+});
+
+// ── the documented switch: `bunx nomo-ai --cursor --approvals on|off` (bin/nomo-ai.mjs forwards it) ──
+
+/** The real cursor-install.mjs in a ~/.nomo checkout the installer will pull (git is faked as ours), a
+ *  hooks.json holding a user's own shell guard, and the installer kit. */
+function nomoAiCursor(sb: Sandbox) {
+  const cli = installer(sb);
+  mkdirSync(sb.path("~/.nomo"), { recursive: true });
+  renameSync(installerRoot(sb, "nomo-src"), sb.path("~/.nomo/plugin"));
+  sb.write("~/.nomo/.git/HEAD", "ref: refs/heads/main\n");
+  sb.fakeBin("git", `case "$3" in remote) echo https://github.com/KarrixLee/nomo.git ;; symbolic-ref) echo main ;; esac`);
+  const guard = { command: "./guard.sh", matcher: "rm" };
+  sb.write("~/.cursor/hooks.json", `${JSON.stringify({ version: 1, hooks: { beforeShellExecution: [guard] } }, null, 2)}\n`);
+  const ours = { command: line(realpathSync(sb.path("~/.nomo/plugin")), "cursor-approve"), timeout: 86400, failClosed: true };
+  return { guard, ours, run: (args: readonly string[]) => cli.run([...args, "-y", "--no-global"]) };
+}
+
+spec("BS-NEW-2900", "nomo-ai --cursor --approvals on forwards the switch: the failClosed entry is written beside the user's guard, and What's left names the restart and Run Everything", INSTALLER, async (sb) => {
+  const { guard, ours, run } = nomoAiCursor(sb);
+  const r = await run(["--cursor", "--approvals", "on"]);
+  expect([r.exitCode, r.stderr]).toEqual([0, ""]);
+  expect(r.stdout).toContain(`$ ${realpathSync(NODE)} ${sb.home}/.nomo/plugin/scripts/cursor-install.mjs --approvals on\n`);
+  expect(hooksJson(sb).hooks.beforeShellExecution).toEqual([guard, ours]);
+  expect(r.stdout).toContain("Restart Cursor (and any open cursor-agent) so it re-reads hooks.json.");
+  expect(r.stdout).toContain("Phone approvals are on. They need Cursor's Run Everything mode: turn it on in Cursor's settings, or Cursor asks again on this computer after you tap Allow.");
+  // The `=` spelling is the same switch.
+  expect((await run(["--cursor", "--approvals=on"])).exitCode).toBe(0);
+  expect(hooksJson(sb).hooks.beforeShellExecution).toEqual([guard, ours]);
+});
+
+spec("BS-NEW-2901", "nomo-ai --cursor --approvals off removes only Nomo's approval entry; the user's guard stays, and no Run Everything line is printed", INSTALLER, async (sb) => {
+  const { guard, ours, run } = nomoAiCursor(sb);
+  expect((await run(["--cursor", "--approvals", "on"])).exitCode).toBe(0);
+  expect(hooksJson(sb).hooks.beforeShellExecution).toEqual([guard, ours]);
+  const r = await run(["--cursor", "--approvals", "off"]);
+  expect([r.exitCode, r.stderr]).toEqual([0, ""]);
+  expect(r.stdout).toContain("cursor-install.mjs --approvals off\n");
+  expect(r.stdout).toContain(`cursor-install: approvals -> off (removed from ${sb.home}/.cursor/hooks.json)`);
+  expect(hooksJson(sb).hooks.beforeShellExecution).toEqual([guard]);
+  expect(r.stdout).not.toContain("Run Everything");
+});
+
+spec("BS-NEW-2902", "nomo-ai --approvals with a bad value, without --cursor, beside another agent, or with uninstall: a clear error, exit 2, nothing pulled, run or written", INSTALLER, async (sb) => {
+  const { run } = nomoAiCursor(sb);
+  const before = sb.file("~/.cursor/hooks.json").text;
+  const value = "nomo-ai: --approvals takes on or off, e.g. bunx nomo-ai --cursor --approvals on";
+  const cursorOnly = "nomo-ai: --approvals is for Cursor only. Use it with --cursor and no other agent: bunx nomo-ai --cursor --approvals on";
+  const notUninstall = "nomo-ai: --approvals cannot be combined with uninstall. `uninstall --cursor` already removes the approvals entry; to keep Nomo and only turn approvals off: bunx nomo-ai --cursor --approvals off";
+  const cases: [string[], string][] = [
+    [["--cursor", "--approvals", "maybe"], value],
+    [["--cursor", "--approvals"], value],
+    [["--cursor", "--approvals", "--claude"], value],
+    [["--cursor", "--approvals="], value],
+    [["--approvals", "on"], cursorOnly],
+    [["--cursor", "--claude", "--approvals", "on"], cursorOnly],
+    [["--all", "--approvals", "on"], cursorOnly],
+    [["uninstall", "--cursor", "--approvals", "off"], notUninstall],
+    [["--cursor", "--uninstall", "--approvals", "on"], notUninstall],
+  ];
+  for (const [args, msg] of cases) {
+    const r = await run(args);
+    expect([args, r.exitCode, r.stderr.split("\n")[0], r.stdout]).toEqual([args, 2, msg, ""]);
+  }
+  expect(sb.file("~/.cursor/hooks.json").text).toBe(before);
+  expect(sb.fakeCalls("git")).toEqual([]);
+  expect(existsSync(sb.path("~/.cursor/skills"))).toBe(false);
 });

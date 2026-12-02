@@ -456,9 +456,10 @@ real installs never set it, and anything that can set your agent's environment c
   nothing and always exits 0, so it cannot allow, deny or redirect anything. `beforeSubmitPrompt` is
   awaited by Cursor, so a prompt can be **delayed** by one HTTPS request — at most ~2 s when the relay is
   unreachable.
-- **Phone approvals are opt-in and off by default.** `cursor-install.mjs --approvals on` adds one more
-  entry, `cursor-approve` on `beforeShellExecution` (timeout 86400 s, `failClosed: true`); `--approvals
-  off` removes only that entry, and a plain re-install keeps whichever you chose. With it on, each shell
+- **Phone approvals are opt-in and off by default.** `bunx nomo-ai --cursor --approvals on` (it runs
+  `cursor-install.mjs --approvals on` in `~/.nomo`) adds one more entry, `cursor-approve` on
+  `beforeShellExecution` (timeout 86400 s, `failClosed: true`); `bunx nomo-ai --cursor --approvals off`
+  removes only that entry, and a plain re-install keeps whichever you chose. With it on, each shell
   command's text goes sealed to the phone. It prints only one of three answers: `{"permission":"deny"}`
   with a message, for a Deny sealed by your paired phone for that exact request; `{"permission":"allow"}`
   for such an Allow; and `{"permission":"ask"}` (Cursor's own prompt) on **every** other path: unpaired,
@@ -811,7 +812,7 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
   `beforeSubmitPrompt`, `postToolUse`, `postToolUseFailure`, `afterShellExecution`, `afterFileEdit`,
   `stop`, `sessionEnd`. Commands are Cursor skills (`~/.cursor/skills/nomo-*/SKILL.md`).
 - Status-only by default: no `locateTuiPid` seam, so a session is *working* or *done*. With phone
-  approvals on (`--approvals on`), a held shell command shows as waiting for approval and settles back to
+  approvals on (`bunx nomo-ai --cursor --approvals on`), a held shell command shows as waiting for approval and settles back to
   working after the answer. Cursor's questions fire no hook and stay on the computer.
 - A row starts at `beforeSubmitPrompt`, and only a new prompt reopens a stopped turn.
 - The title is Cursor's own chat name, one field read read-only with the system `sqlite3` from the

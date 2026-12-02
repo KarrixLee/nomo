@@ -40,4 +40,4 @@ It only flips a setting on this computer (no internet) and returns at once. Then
 
 The switch is shared by every coding agent on this computer that uses Nomo (Claude Code, Codex and others
 too). It does not disconnect the phone. Cursor's phone approvals are off unless they were turned on for
-Cursor (docs.nomo.gg/sessions/cursor); while they are off, this switch changes nothing in Cursor.
+Cursor in a terminal with `bunx nomo-ai --cursor --approvals on` (docs.nomo.gg/sessions/cursor); while they are off, this switch changes nothing in Cursor.

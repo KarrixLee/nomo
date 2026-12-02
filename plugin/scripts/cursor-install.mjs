@@ -387,7 +387,7 @@ try {
       console.log("cursor-install: approvals -> on: each shell command waits for Allow or Deny on your phone.");
       console.log("cursor-install:             Set Cursor to Run Everything, or Cursor asks again after your phone's Allow.");
       console.log("cursor-install:             No answer from your phone: Cursor asks on this computer instead.");
-      console.log("cursor-install:             Turn off: --approvals off — docs.nomo.gg/sessions/cursor");
+      console.log("cursor-install:             Turn off: bunx nomo-ai --cursor --approvals off — docs.nomo.gg/sessions/cursor");
     }
     console.log("cursor-install: restart Cursor (and any open cursor-agent) so it re-reads hooks.json.");
     console.log("cursor-install: then run /nomo-status — or /nomo-pair if this computer has never been paired.");

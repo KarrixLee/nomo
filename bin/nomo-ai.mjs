@@ -116,6 +116,8 @@ Options:
                           repo instead of its default branch. Claude Code and Codex
                           install through their own marketplaces, which read the
                           default branch and take no ref — --ref cannot pin them.
+      --approvals on|off  Cursor only: send Cursor's shell commands to your phone
+                          (needs Cursor's Run Everything mode), e.g. ${CMD} --cursor --approvals on
   -h, --help              this
   -v, --version           print the version
 
@@ -144,6 +146,10 @@ let DRY = false;
 // "install this version": it is scoped to the one leg that owns its own checkout.
 /** @type {string | null} */
 let REF = null;
+// --approvals on|off: forwarded to cursor-install.mjs, the Cursor leg only (main refuses it anywhere
+// else). null = not given, so the script keeps whatever the user chose before.
+/** @type {"on" | "off" | null} */
+let APPROVALS = null;
 
 /** One colour decision for the whole file, so NO_COLOR turns off the banner and the bold/dim runs
  *  together instead of half of them. NO_COLOR is honoured as the convention defines it — set and
@@ -250,6 +256,8 @@ const UPDATE_OPTS = { cwd: homedir() };
  *  own documented override — the installer honours the same variable). */
 const CURSOR_SCRIPT = join(CHECKOUT, "plugin", "scripts", "cursor-install.mjs");
 const cursorDir = () => process.env.CURSOR_CONFIG_DIR || join(homedir(), ".cursor");
+/** What the Cursor leg passes its installer: `--approvals on|off` when given, else nothing. */
+const cursorArgs = () => (APPROVALS ? ["--approvals", APPROVALS] : []);
 /** Antigravity's installer, and its global customization dir (holds hooks.json). */
 const ANTIGRAVITY_SCRIPT = join(CHECKOUT, "plugin", "scripts", "antigravity-install.mjs");
 const antigravityDir = () => join(homedir(), ".gemini", "config");
@@ -577,12 +585,18 @@ const AGENTS = [
     label: "Cursor",
     plan: () =>
       STATUS.get("cursor")?.installed
-        ? [`already installed — updates ${CHECKOUT}, then refreshes hooks.json and the /nomo-* skills`]
+        ? [`already installed — updates ${CHECKOUT}, then refreshes hooks.json and the /nomo-* skills` +
+            (APPROVALS ? ` (phone approvals ${APPROVALS})` : "")]
         : [
             `git clone --depth 1 ${REF ? `--branch ${REF} ` : ""}${CLONE_URL} ${CHECKOUT}`,
-            `node ${CURSOR_SCRIPT}`,
+            `node ${[CURSOR_SCRIPT, ...cursorArgs()].join(" ")}`,
           ],
-    next: () => ["Restart Cursor (and any open cursor-agent) so it re-reads hooks.json."],
+    next: () => [
+      "Restart Cursor (and any open cursor-agent) so it re-reads hooks.json.",
+      ...(APPROVALS === "on"
+        ? ["Phone approvals are on. They need Cursor's Run Everything mode: turn it on in Cursor's settings, or Cursor asks again on this computer after you tap Allow."]
+        : []),
+    ],
     pair: "/nomo-pair in Cursor",
     uninstallScript: CURSOR_SCRIPT,
     detect: () => onPath("cursor-agent") || onPath("cursor") || existsSync(cursorDir()),
@@ -611,12 +625,12 @@ const AGENTS = [
         };
       }
       // process.execPath, not `node`: whatever is running this script can run that one.
-      const fail = run(process.execPath, [CURSOR_SCRIPT]);
+      const fail = run(process.execPath, [CURSOR_SCRIPT, ...cursorArgs()]);
       return fail
         ? {
             error: fail,
             hint: "The script's own line above says what it refused and why. Fix that and re-run;\n" +
-              `    ${process.execPath} ${CURSOR_SCRIPT}`,
+              `    ${[process.execPath, CURSOR_SCRIPT, ...cursorArgs()].join(" ")}`,
           }
         : null;
     },
@@ -792,6 +806,10 @@ function parseArgs(argv) {
       // A missing value would otherwise swallow the next flag and pin the checkout to "--opencode".
       REF = a === "--ref" ? argv[++i] : a.slice("--ref=".length);
       if (!REF || REF.startsWith("-")) return { needsValue: "--ref" };
+    } else if (a === "--approvals" || a.startsWith("--approvals=")) {
+      const v = a === "--approvals" ? argv[++i] : a.slice("--approvals=".length);
+      if (v !== "on" && v !== "off") return { badApprovals: true };
+      APPROVALS = v;
     } else if (a.startsWith("--") && AGENTS.some((ag) => ag.id === a.slice(2))) {
       picked.add(a.slice(2));
       named.add(a.slice(2));
@@ -1548,6 +1566,10 @@ async function main() {
     err(USAGE);
     return 2;
   }
+  if (args.badApprovals) {
+    err(`nomo-ai: --approvals takes on or off, e.g. ${CMD} --cursor --approvals on`);
+    return 2;
+  }
   if (args.help) {
     say(USAGE);
     return 0;
@@ -1558,6 +1580,18 @@ async function main() {
   }
   // Every return above is a parse without agents; from here on the agent set is always there.
   const picked = /** @type {Set<string>} */ (args.picked);
+
+  // --approvals is cursor-install.mjs's switch, so it goes only where that script runs: an install of
+  // Cursor alone. Refused before anything is printed, pulled or written.
+  if (APPROVALS && args.uninstall) {
+    err("nomo-ai: --approvals cannot be combined with uninstall. `uninstall --cursor` already removes the approvals entry;" +
+      ` to keep Nomo and only turn approvals off: ${CMD} --cursor --approvals off`);
+    return 2;
+  }
+  if (APPROVALS && (picked.size !== 1 || !picked.has("cursor"))) {
+    err(`nomo-ai: --approvals is for Cursor only. Use it with --cursor and no other agent: ${CMD} --cursor --approvals ${APPROVALS}`);
+    return 2;
+  }
 
   banner();
 
