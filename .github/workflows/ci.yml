@@ -204,10 +204,9 @@ jobs:
 
   # The parity gate on all three platforms (plan 8, spec/README "Which run decides what"): the whole
   # behaviour suite against the Rust engine (the only one since the M13 switch-over), sequentially, on macOS arm64, macOS x86_64 and Linux x86_64.
-  # The gate decision (a pull request, or a commit whose message says [spec-gate]) runs it three times in a
-  # row, all three always, so a flake shows its rate; a plain feat/* push runs it once to catch regressions.
-  # The job fails if any run is red. About 45 minutes per platform, so only for pull requests, feat/* pushes
-  # and a commit whose message says [spec-gate].
+  # Every pull request and feat/* push runs it once, like any other check (the owner's call, 2 Dec 2026, once
+  # the engine had proved stable). Three runs in a row, to show a flake's rate, only when a commit message
+  # says [spec-gate]. The job fails if any run is red. About 45 minutes per platform.
   spec-gate:
     if: ${{ github.event_name == 'pull_request' || startsWith(github.ref_name, 'feat/') || contains(github.event.head_commit.message, '[spec-gate]') }}
     strategy:
@@ -229,9 +228,9 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -y -q expect
       - run: bun install --frozen-lockfile
       - run: tools/dev-bin.sh
-      - name: bun test spec/, sequential runs (3 for the gate decision, else 1)
+      - name: bun test spec/, sequential runs (3 when the commit says [spec-gate], else 1)
         env:
-          RUNS: ${{ (github.event_name == 'pull_request' || contains(github.event.head_commit.message, '[spec-gate]')) && 3 || 1 }}
+          RUNS: ${{ contains(github.event.head_commit.message, '[spec-gate]') && 3 || 1 }}
         run: |
           mkdir -p spec-gate
           failed=0

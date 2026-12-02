@@ -22,9 +22,9 @@ bun tools/pressure/run.ts         # the pressure test (tools/pressure/README.md)
 
 **Which run decides what:**
 
-- **The gate is the sequential run, `bun test spec/`.** It must pass three times in a row before a change
-  lands; CI runs it three times on macOS arm64, macOS x86_64 and Linux x86_64 (`ci.yml` `spec-gate`).
-  Nothing else replaces it.
+- **The gate is the sequential run, `bun test spec/`.** It must pass before a change lands; CI runs it once
+  on macOS arm64, macOS x86_64 and Linux x86_64 (`ci.yml` `spec-gate`). A commit message with
+  `[spec-gate]` makes CI run it three times in a row, to measure a suspected flake. Nothing else replaces it.
 - `bun tools/spec-run.ts` is the fast check while you iterate (same files, split by measured duration).
   `--record` after a passing run rewrites `spec/spec-durations.json`; a new file without a timing weighs
   the median.
@@ -59,7 +59,7 @@ bun tools/pressure/run.ts         # the pressure test (tools/pressure/README.md)
    failure report, the trace line, the facts section). The coordinator corrects the row or the engine;
    nobody papers over it. (BS-WDA-04 and BS-AG-157 went this way in M1.)
 8. Cases must be deterministic: no fixed ports, no wall-clock equality, timing only through the seams.
-   Run your part three times in a row before handing it back. A case never filters out "foreign" rows or
+   Run your part before handing it back. A case never filters out "foreign" rows or
    reads the machine's process table itself: the sandbox is isolated (it must pass while other copies of the
    suite run).
 
