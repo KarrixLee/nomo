@@ -9,8 +9,8 @@
 //   bun tools/spec-run.ts spec/behaviour/hd   only the files under these paths
 //   bun tools/spec-run.ts -- --bail       anything after `--` goes to every `bun test`
 //
-// THE GATE stays the sequential run, `bun test spec/` (the Rust engine; CI runs it three times in a row, see
-// spec/README.md): this tool is for speed while iterating and for --stress, never a replacement.
+// CI's per-push check runs this tool with -j 4 on all three platforms; the sequential `bun test spec/` runs
+// once per release and on demand (`[spec-gate]` in a commit message, see spec/README.md).
 // Each group writes a junit report; a failing group's log is kept and its path printed. Exit 1 when any
 // group fails.
 

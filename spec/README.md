@@ -22,9 +22,10 @@ bun tools/pressure/run.ts         # the pressure test (tools/pressure/README.md)
 
 **Which run decides what:**
 
-- **The gate is the sequential run, `bun test spec/`.** It must pass before a change lands; CI runs it once
-  on macOS arm64, macOS x86_64 and Linux x86_64 (`ci.yml` `spec-gate`). A commit message with
-  `[spec-gate]` makes CI run it three times in a row, to measure a suspected flake. Nothing else replaces it.
+- **CI runs the whole suite on every push and pull request,** on macOS arm64, macOS x86_64 and Linux x86_64
+  (`ci.yml` `spec-gate`), in parallel through `bun tools/spec-run.ts -j 4`. The sequential run,
+  `bun test spec/`, runs once when a commit message says `[spec-gate]`: on the release's `[release-build]`
+  commit, and to chase a suspected flake (or use the `spec-pick` workflow to repeat one case).
 - `bun tools/spec-run.ts` is the fast check while you iterate (same files, split by measured duration).
   `--record` after a passing run rewrites `spec/spec-durations.json`; a new file without a timing weighs
   the median.
