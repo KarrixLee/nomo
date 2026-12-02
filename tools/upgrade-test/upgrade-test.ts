@@ -543,7 +543,16 @@ async function oldFilesAreRead(m: Machine, copy: string) {
   // Same lines apart from the Engine row and the version in the header line.
   // The two runs are seconds apart: relative ages ("30s ago") are normalised, so are the header's version.
   const norm = (s: string) => s.split("\n").map((l) => l.replace(new RegExp(`Nomo ${m.V.replace(/\./g, "\\.")}`, "g"), `Nomo ${OLD}`).replace(/\d+(s|m|h|d) ago/g, "N ago").replace(/oldest \d+ s/g, "oldest N s"));
-  const a = norm(oldOut), b = norm(newOut).filter((l) => !/^Engine\s/.test(l));
+  // Intended 2.5.5 changes, matched as whole lines so any other difference still fails.
+  const gone = new Set([
+    // NOM-289: Cursor phone approvals, so the "Cursor sessions are read-only" hint is gone.
+    "              → run /nomo-cc:approvals on (in Claude Code — Cursor sessions are read-only)",
+  ]);
+  const added = new Set([
+    // NOM-292: the Cursor Questions row (the sandbox has no Cursor app data).
+    "  Questions   unavailable (Cursor's app data not found)",
+  ]);
+  const a = norm(oldOut).filter((l) => !gone.has(l)), b = norm(newOut).filter((l) => !/^Engine\s/.test(l) && !added.has(l));
   const onlyOld = a.filter((l) => !b.includes(l)), onlyNew = b.filter((l) => !a.includes(l));
   const engineRows = norm(newOut).filter((l) => /^Engine\s/.test(l));
   check("6", "status-cmd prints the same lines apart from the new Engine row", onlyOld.length === 0 && onlyNew.length === 0 && engineRows.length > 0,
