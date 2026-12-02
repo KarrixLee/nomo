@@ -9,7 +9,8 @@ fn codex_plugin_state_is_a_line_scan() {
             installed: true,
             enabled: false,
             trusted: 2,
-            cc_trusted: 1
+            cc_trusted: 1,
+            cc_disabled: false,
         }
     );
     assert_eq!(parse_codex_plugin_state("garbage ["), NO_CODEX_PLUGIN);

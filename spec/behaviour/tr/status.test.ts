@@ -158,7 +158,9 @@ spec("BS-TR-62", "Claude hooks NOT FIRING after recent transcript activity, and 
   ].join("\n") + "\n");
   out = await status(sb, ["codex"], at(T));
   expect(out).toContain("Codex — you are here");
-  expect(out).toContain("  Plugin      installed, trusted (7/10)");
+  // NOM-290: never a count of entries; these keys are a shape Codex does not write, so the verdict is
+  // unknown (the real verdicts: BS-NEW-2910…2913).
+  expect(out).toContain("  Plugin      installed, hook trust unknown");
 });
 
 spec("BS-TR-63", "status antigravity --plain prints only the plain emoji lines", { entries: ["status-cmd"], paired: false }, async (sb) => {

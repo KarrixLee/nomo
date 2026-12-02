@@ -42,3 +42,30 @@ watchdog happens to be running, and never on one per-computer number.
   on GET presence `pluginVersions[agent]`, else on the legacy `pluginVersion`.
 - Server (api-status PR #132): stores `versions[agent]` from presence; GET adds
   `pluginVersions: {agent: version}`. The legacy `pluginVersion` (last `x-cc-version`) is unchanged.
+
+## Codex hook trust (plugin 2.5.5, NOM-290)
+
+Codex pauses Nomo's hooks after every update until the user re-trusts them in `/hooks`. The plugin
+decides that exactly as Codex does (`engine/src/agents/codex/trust.rs`) and tells the phone.
+
+- **Plugin → server:** every `POST /v1/cc/presence` carries the header
+  `x-cc-codex-hooks: trusted | needs-retrust | untrusted | unknown` (after `x-cc-version`). A header, not
+  a body key, so a worker that predates it ignores it. The clear-on-stop presence (the helper exiting)
+  carries no header: it says nothing about Codex.
+  - `needs-retrust`: Nomo's Codex hooks were trusted before and Codex now holds them for review.
+  - `untrusted`: Nomo's Codex hooks are installed and enabled but were never trusted.
+  - `trusted`: Codex runs every Nomo hook.
+  - `unknown`: Nomo cannot tell exactly (no Codex, the Nomo Codex plugin off or not installed, a config
+    or hash format it does not read). Never shown.
+- **Freshness:** the helper re-reads the verdict every 5 s (a few `stat`s; the plugin folder is
+  re-hashed only when `config.toml` or the active plugin folder changed, or every 10 min). A change goes
+  out on the next presence at least 27 s after the previous one; otherwise presence repeats it every
+  60 s. So the server sees a flip within about 30 s, both ways, while the helper runs (any agent session
+  open, plus 30 min; Codex's `notify` backstop starts it after a Codex turn even while the hooks are paused).
+- **Server (to build):** take the header only on presence, only those four literals (anything else or
+  absent: no change, the same posture as `x-cc-approvals`). Store it on the pairing record on change only.
+  Echo `codexHooks: "needs-retrust" | "untrusted"` per computer in `GET /v1/cc/sessions` and
+  `GET /v1/cc/presence`; omit the key for `trusted`, `unknown`, or never reported. A stored value is kept
+  when presence stops (the state does not heal by itself; the next helper run reports the truth).
+- **App:** show the banner while `codexHooks == "needs-retrust"` ("Codex paused Nomo after an update ·
+  Re-trust in Codex"); `untrusted` may get its own "Trust Nomo in Codex" wording. Key absent → nothing.

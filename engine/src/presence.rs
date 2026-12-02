@@ -8,6 +8,13 @@
 //! that 400s them). No session ids, titles, folders, commands or timing beyond the request itself. The
 //! reply carries the pairing's tier, which is how the plugin learns a free → Pro flip or Pro → free.
 //!
+//! Since 2.5.5 (NOM-290) every ping also carries one header, `x-cc-codex-hooks: trusted | needs-retrust |
+//! untrusted | unknown`: whether Codex runs Nomo's hooks or holds them for a re-trust
+//! (`agents/codex/trust.rs`). A header, not a body key: a worker that predates it ignores it (an extra body
+//! key is a 400), and the clear-on-stop ping sends none (it says nothing about Codex, so the worker keeps
+//! what it holds). The verdict is part of the loop's change key, so a flip goes out on the next check past
+//! the 27 s gap, both ways.
+//!
 //! How the run loop drives it:
 //! - start: [`Presence::start`] once, after the courier (inside the helper's Tokio runtime; it spawns the
 //!   loop task). Skip it entirely when `NOMO_NO_SERVICES` names `presence`.
@@ -23,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
+use crate::agents::codex::trust::{CodexHooks, TrustWatch};
 use crate::base::clock::{Clock, UnixMillis};
 use crate::base::config::{Config, PairingId, load_config};
 use crate::base::json::{LenientStr, from_object_text, to_js_json};
@@ -149,6 +157,17 @@ impl PresenceState {
     fn key(&self) -> Option<String> {
         to_js_json(self).ok()
     }
+}
+
+/// The loop's change key: the state's key, then the Codex verdict on its own line (the JSON key holds no
+/// raw newline), so a verdict flip alone is a change.
+fn change_key(state_key: &str, codex: CodexHooks) -> String {
+    format!("{state_key}\ncodexHooks={}", codex.as_str())
+}
+
+/// The state part of a change key (what the server holds as presence).
+fn state_part(key: &str) -> &str {
+    key.split('\n').next().unwrap_or(key)
 }
 
 /// `buildPresence`: an agent is "coding" while one of its sessions has a turn open (working, or blocked
@@ -291,13 +310,19 @@ struct Body<'a> {
 
 /// `sendPresence`: POST one ping and apply the tier it reports to the free-mode marker. A 400 while the
 /// version keys were sent → remember the refusal for 6 h and resend at once without them (a 400 stored
-/// nothing, so the 25 s gate does not apply). Never fails: every error is [`PresenceAnswer::Silent`].
+/// nothing, so the 25 s gate does not apply). `codex` is the `x-cc-codex-hooks` header (`None`: no header).
+/// Never fails: every error is [`PresenceAnswer::Silent`].
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one ping's inputs, each a different owner's; a struct would only rename them"
+)]
 pub async fn send_presence(
     client: &RelayClient,
     config: &Config,
     paths: &StatePaths,
     state: &PresenceState,
     version: Option<PresenceVersion<'_>>,
+    codex: Option<CodexHooks>,
     probe: &mut VersionProbe,
     clock: Clock,
 ) -> PresenceAnswer {
@@ -314,7 +339,15 @@ pub async fn send_presence(
             agent: v.map(|v| v.agent),
             plugin_version: v.map(|v| v.plugin_version),
         })
-        .map(|body| presence_request(&config.url, auth, &helper_version, body));
+        .map(|body| {
+            presence_request(
+                &config.url,
+                auth,
+                &helper_version,
+                body,
+                codex.map(CodexHooks::as_str),
+            )
+        });
         async move {
             match request {
                 Ok(r) => client.send(&r).await.ok(),
@@ -363,6 +396,8 @@ struct PresenceLoop {
     /// The records' presence facts, each reused while its file is unchanged. BOUND: pruned to every
     /// check's listing.
     files: ParsedFiles<PresenceRecord>,
+    /// Codex's verdict on Nomo's hooks, re-hashed only when its signals change (one entry).
+    codex: TrustWatch,
 }
 
 impl PresenceLoop {
@@ -370,18 +405,24 @@ impl PresenceLoop {
     async fn tick(&mut self) {
         let dir = self.paths.sessions_dir();
         let mut files = std::mem::take(&mut self.files);
-        let Ok((records, files)) = tokio::task::spawn_blocking(move || {
+        let mut codex = std::mem::take(&mut self.codex);
+        let at = self.clock.now();
+        let Ok((records, files, codex, verdict)) = tokio::task::spawn_blocking(move || {
             let records = read_presence_records(&dir, &mut files);
-            (records, files)
+            // A few stats; the full plugin-folder hash only when one of them changed (NOM-290).
+            let verdict = codex.current(at);
+            (records, files, codex, verdict)
         })
         .await
         else {
             return; // the read task died (its parsed files with it): nothing honest to send this check
         };
         self.files = files;
+        self.codex = codex;
         let state = build_presence(&records);
         // The version rotation never triggers a POST of its own: it is not in the key.
-        let Some(key) = state.key() else { return };
+        let Some(state_key) = state.key() else { return };
+        let key = change_key(&state_key, verdict);
         let now = ms(self.clock.now());
         if !presence_due(
             &key,
@@ -396,7 +437,8 @@ impl PresenceLoop {
             return;
         };
         let version = presence_version(&records, now, self.times.every_ms);
-        self.attempt(&config, &state, key, version).await;
+        self.attempt(&config, &state, key, version, Some(verdict))
+            .await;
     }
 
     /// One POST and its bookkeeping (`attempt` + the helper's `onResult`).
@@ -406,6 +448,7 @@ impl PresenceLoop {
         state: &PresenceState,
         key: String,
         version: Option<PresenceVersion<'_>>,
+        codex: Option<CodexHooks>,
     ) {
         self.last_attempt_at = Some(ms(self.clock.now()));
         let answer = send_presence(
@@ -414,6 +457,7 @@ impl PresenceLoop {
             &self.paths,
             state,
             version,
+            codex,
             &mut self.probe,
             self.clock,
         )
@@ -472,7 +516,12 @@ pub struct Presence {
 impl Presence {
     /// Start the loop: a check at once, then every 5 s (scaled by `NOMO_TIME_SCALE`). Must be called
     /// inside the helper's Tokio runtime (it spawns the loop task).
-    pub fn start(paths: &StatePaths, seams: &Seams, client: RelayClient) -> Self {
+    pub fn start(
+        paths: &StatePaths,
+        seams: &Seams,
+        client: RelayClient,
+        codex_home: std::path::PathBuf,
+    ) -> Self {
         let (gone_tx, gone) = mpsc::channel(GONE_QUEUE);
         let (stop_tx, stop_rx) = oneshot::channel();
         let (first_tx, first_rx) = oneshot::channel();
@@ -487,6 +536,7 @@ impl Presence {
             last_attempt_at: None,
             gone: gone_tx,
             files: ParsedFiles::default(),
+            codex: TrustWatch::new(codex_home),
         };
         Presence {
             gone,
@@ -526,7 +576,11 @@ impl Presence {
         let Ok(mut state) = task.await else {
             return; // the loop task died: there is no accepted state to clear
         };
-        if state.sent_key.as_deref().is_none_or(|k| k == EMPTY_KEY) {
+        if state
+            .sent_key
+            .as_deref()
+            .is_none_or(|k| state_part(k) == EMPTY_KEY)
+        {
             return;
         }
         let Some(config) = load_config(&state.paths) else {
@@ -537,8 +591,9 @@ impl Presence {
                 coding: Vec::new(),
                 waiting: false,
             };
+            // No Codex header: this ping says nothing about Codex, so the worker keeps what it holds.
             state
-                .attempt(&config, &empty, EMPTY_KEY.to_owned(), None)
+                .attempt(&config, &empty, EMPTY_KEY.to_owned(), None, None)
                 .await;
         }
     }
@@ -584,6 +639,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_codex_verdict_flip_alone_is_due_at_the_gap_and_an_empty_state_stays_empty() {
+        let times = PresenceTimes::scaled_by(1.0);
+        let trusted = change_key(EMPTY_KEY, CodexHooks::Trusted);
+        let paused = change_key(EMPTY_KEY, CodexHooks::NeedsRetrust);
+        assert_ne!(trusted, paused);
+        // Accepted and unchanged: not before the heartbeat. Flipped: due at the 27 s gap, both ways.
+        assert!(!presence_due(
+            &trusted,
+            Some(&trusted),
+            Some(0.0),
+            times.min_gap_ms,
+            &times
+        ));
+        assert!(presence_due(
+            &paused,
+            Some(&trusted),
+            Some(0.0),
+            times.min_gap_ms,
+            &times
+        ));
+        assert!(presence_due(
+            &trusted,
+            Some(&paused),
+            Some(0.0),
+            times.min_gap_ms,
+            &times
+        ));
+        // The clear-on-stop test reads only the state part.
+        assert_eq!(state_part(&paused), EMPTY_KEY);
+        assert_eq!(state_part(EMPTY_KEY), EMPTY_KEY);
     }
 
     #[test]
@@ -731,6 +819,7 @@ mod tests {
             &paths,
             &state,
             None,
+            Some(CodexHooks::NeedsRetrust),
             &mut probe,
             Clock::real(),
         ));
@@ -745,8 +834,15 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            ["content-type", "x-cc-pairing", "x-cc-auth", "x-cc-version"]
+            [
+                "content-type",
+                "x-cc-pairing",
+                "x-cc-auth",
+                "x-cc-version",
+                "x-cc-codex-hooks"
+            ]
         );
+        assert!(head.contains(&"x-cc-codex-hooks: needs-retrust".to_owned()));
         assert!(head.contains(&"x-cc-auth: s3cret".to_owned()));
         assert_eq!(body, r#"{"coding":["codex"],"waiting":true}"#);
     }
@@ -781,6 +877,7 @@ mod tests {
                 &paths,
                 &state,
                 Some(v),
+                None,
                 &mut probe,
                 clock,
             ))
@@ -815,6 +912,7 @@ mod tests {
                 agent: "opencode",
                 plugin_version: "2.5.3",
             }),
+            None,
             &mut probe,
             Clock::real(),
         ));
@@ -870,8 +968,12 @@ mod tests {
         .unwrap();
         std::fs::write(paths.gone_strikes(), r#"{"pairingId":"x","n":1}"#).unwrap();
         rt().block_on(async {
-            let mut presence =
-                Presence::start(&paths, &seams_scaled(), RelayClient::new().unwrap());
+            let mut presence = Presence::start(
+                &paths,
+                &seams_scaled(),
+                RelayClient::new().unwrap(),
+                paths.root().join("no-codex"),
+            );
             // The first check POSTs at once, version keys and all; a tier answer clears the strikes.
             let (first, seen) = next_body(seen).await;
             assert_eq!(
@@ -929,8 +1031,12 @@ mod tests {
         )
         .unwrap();
         rt().block_on(async {
-            let mut presence =
-                Presence::start(&paths, &seams_scaled(), RelayClient::new().unwrap());
+            let mut presence = Presence::start(
+                &paths,
+                &seams_scaled(),
+                RelayClient::new().unwrap(),
+                paths.root().join("no-codex"),
+            );
             let (_, seen) = next_body(seen).await;
             tokio::time::sleep(Duration::from_millis(30)).await;
             presence.stop(&|| false).await;
@@ -945,8 +1051,12 @@ mod tests {
         let dir = TestDir::new("presence-unpaired");
         let paths = StatePaths::at(dir.path());
         rt().block_on(async {
-            let mut presence =
-                Presence::start(&paths, &seams_scaled(), RelayClient::new().unwrap());
+            let mut presence = Presence::start(
+                &paths,
+                &seams_scaled(),
+                RelayClient::new().unwrap(),
+                paths.root().join("no-codex"),
+            );
             tokio::time::sleep(Duration::from_millis(150)).await;
             presence.stop(&|| true).await;
         });

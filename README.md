@@ -250,7 +250,8 @@ is open), and as soon as the answer changes (never more than once per ~27 s), th
 which agents (`claude`, `codex`, …) have a turn open, and whether any session is waiting for an
 approval. No session id, title, folder, command or text. It is not sealed (the relay keeps it about 3
 minutes so the phone can show "Claude is coding"), and the reply tells the plugin whether the pairing is
-Pro.
+Pro. One header rides along: `x-cc-codex-hooks: trusted | needs-retrust | untrusted | unknown`, whether
+Codex runs Nomo's hooks or holds them for a re-trust (see [Codex hooks](#codex-hooks)).
 
 **Free pairing (not Pro) — only presence and the activity summary leave the computer.** When the relay
 says a pairing is not Pro (the presence reply, or a 403 `{"error":"entitlement suspended"}` on any
@@ -398,8 +399,11 @@ real installs never set it, and anything that can set your agent's environment c
 ### Codex hooks
 
 - The ten hooks ship in `plugin/hooks/codex-hooks.json` and stay **inert until you trust them** in
-  Codex's `/hooks` review — Codex's own gate, which Nomo cannot pre-approve. The command lines are
-  byte-stable across releases, so a trust holds through updates.
+  Codex's `/hooks` review — Codex's own gate, which Nomo cannot pre-approve. Codex (0.167+) also hashes
+  the whole plugin folder, so every Nomo update pauses the hooks until you trust them again.
+- Nomo reads Codex's hook trust state from `~/.codex/config.toml` and hashes its own plugin folder the
+  way Codex does, to tell you when a re-trust is pending (`status`, and one word to your phone); it never
+  changes trust itself. The check runs in the background helper, never in a hook.
 - `PermissionRequest` (timeout 1 h) is the answering hook; status hooks are fail-silent like Claude
   Code's. Pairing also chains a `notify` backstop into `~/.codex/config.toml` (see
   [Files](#files-on-your-computer)).

@@ -15,6 +15,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::agents::Agent;
+use crate::agents::codex::trust::{self, CodexHooks};
 use crate::agents::installer_lines::{self, Installer};
 use crate::base::clock::UnixMillis;
 use crate::base::config;
@@ -34,11 +35,6 @@ use crate::outbox::frame::parse_outbox_name;
 use super::{print, terminal_command};
 
 const USAGE: &str = "usage: status [claude|codex|opencode|cursor|antigravity|devin] [--plain] [--check]  — show pairing, delivery and per-agent health (--plain: a few lines in plain words)";
-
-/// Native Codex plugin hook declarations in `plugin/hooks/codex-hooks.json`: the status denominator, kept
-/// in lockstep with the manifest (`SessionEnd` is the seventh, `PreCompact` / `PostCompact` / `Interrupt` (NOM-67)
-/// make ten). An install that trusted the first seven reads 7/10 until the user re-opens `/hooks`.
-const CODEX_PLUGIN_HOOK_COUNT: u32 = 10;
 
 /// The newest session activity may lead the hook stamp by this much and still read healthy (the hook
 /// fires slightly after the transcript line lands; the slack absorbs clock skew).
@@ -290,11 +286,15 @@ struct CodexPlugin {
     installed: bool,
     /// Unless that section says `enabled = false`.
     enabled: bool,
-    /// `[hooks.state."nomo@…"]` headers: one per trust-reviewed hook.
+    /// `[hooks.state."nomo@…"]` headers: one per trust-reviewed hook, CURRENT OR NOT. A count, never a
+    /// verdict: whether Codex runs the hooks is `agents/codex/trust.rs`'s hash check (NOM-290).
     trusted: u32,
     /// `[hooks.state."nomo-cc@…"]` headers: Codex auto-discovers the Claude plugin too; both trusted means
     /// every Codex event runs both plugins' hooks (double-fire).
     cc_trusted: u32,
+    /// A `[plugins."nomo-cc@…"]` section says `enabled = false`: Codex never runs its hooks, so its stale
+    /// trust entries (left on some Macs) are not a double-fire.
+    cc_disabled: bool,
 }
 
 const NO_CODEX_PLUGIN: CodexPlugin = CodexPlugin {
@@ -302,17 +302,20 @@ const NO_CODEX_PLUGIN: CodexPlugin = CodexPlugin {
     enabled: true,
     trusted: 0,
     cc_trusted: 0,
+    cc_disabled: false,
 };
 
 /// `parseCodexPluginState`.
 fn parse_codex_plugin_state(toml: &str) -> CodexPlugin {
     let mut state = NO_CODEX_PLUGIN;
     let mut in_plugin_section = false;
+    let mut in_cc_section = false;
     for raw in toml.split('\n') {
         let line = js_trim(raw);
         if line.starts_with('[') {
             // A new section header ends the nomo plugin section we may have been scanning.
             in_plugin_section = line.starts_with("[plugins.\"nomo@");
+            in_cc_section = line.starts_with("[plugins.\"nomo-cc@");
             if in_plugin_section {
                 state.installed = true;
             }
@@ -325,6 +328,9 @@ fn parse_codex_plugin_state(toml: &str) -> CodexPlugin {
         }
         if in_plugin_section && let Some(v) = enabled_value(line) {
             state.enabled = v;
+        }
+        if in_cc_section && let Some(v) = enabled_value(line) {
+            state.cc_disabled = !v;
         }
     }
     state
@@ -1119,7 +1125,13 @@ fn status_lines<E: EnvLookup>(
         ),
         plugin.installed || legacy_events > 0,
     );
-    codex_details(&mut codex, plugin, legacy_events);
+    // The real verdict, the way Codex itself decides (NOM-290). Hashes the plugin folder: a command may.
+    let trust = if plugin.installed && plugin.enabled {
+        trust::check(Path::new(&codex_home))
+    } else {
+        CodexHooks::Unknown
+    };
+    codex_details(&mut codex, plugin, legacy_events, trust);
     // Capability, not fault: only Codex's own full section shows it, so the socket is probed only then.
     if !plain && matches!(audience, None | Some(Agent::Codex)) {
         codex.detail.push((
@@ -1375,18 +1387,25 @@ fn push_paired_rows<E: EnvLookup>(
     }
 }
 
-/// Codex's Plugin row and its misconfigurations.
-fn codex_details(codex: &mut AgentReport, plugin: CodexPlugin, legacy_events: usize) {
+/// Codex's Plugin row and its misconfigurations. `trust` is Codex's own verdict on Nomo's hooks; the row
+/// never counts trust entries, which stay in `config.toml` long after an update made them stale.
+fn codex_details(
+    codex: &mut AgentReport,
+    plugin: CodexPlugin,
+    legacy_events: usize,
+    trust: CodexHooks,
+) {
     let plugin_state = if plugin.installed {
-        if !plugin.enabled {
-            "installed, disabled".to_owned()
-        } else if plugin.trusted == 0 {
-            "installed, hooks NOT trusted".to_owned()
+        if plugin.enabled {
+            match trust {
+                CodexHooks::Trusted => "installed, hooks trusted",
+                CodexHooks::NeedsRetrust => "installed, hooks PAUSED until you re-trust them",
+                CodexHooks::Untrusted => "installed, hooks NOT trusted",
+                CodexHooks::Unknown => "installed, hook trust unknown",
+            }
+            .to_owned()
         } else {
-            format!(
-                "installed, trusted ({}/{CODEX_PLUGIN_HOOK_COUNT})",
-                plugin.trusted
-            )
+            "installed, disabled".to_owned()
         }
     } else if legacy_events > 0 {
         // No native plugin, but the legacy hooks.json path is still wired: functional, not supported.
@@ -1407,10 +1426,17 @@ fn codex_details(codex: &mut AgentReport, plugin: CodexPlugin, legacy_events: us
             "re-enable the nomo plugin in Codex",
         );
     }
-    if plugin.installed && plugin.enabled && plugin.trusted == 0 {
+    if plugin.installed && plugin.enabled && trust == CodexHooks::Untrusted {
         problem(
             "Codex has not trust-reviewed Nomo's hooks, so Codex sessions stay invisible."
                 .to_owned(),
+            "in Codex run /hooks and trust the Nomo entries",
+        );
+    }
+    // Codex re-checks a plugin's whole folder before each hook: every Nomo update pauses them all.
+    if plugin.installed && plugin.enabled && trust == CodexHooks::NeedsRetrust {
+        problem(
+            "Codex: Nomo's hooks are paused until you re-trust them in Codex — Codex asks again after every Nomo update, and until then Codex sessions don't reach your phone.".to_owned(),
             "in Codex run /hooks and trust the Nomo entries",
         );
     }
@@ -1424,7 +1450,8 @@ fn codex_details(codex: &mut AgentReport, plugin: CodexPlugin, legacy_events: us
         );
     }
     // Auto-discovery double-fire: Codex also runs the Claude plugin's hooks once they are trusted there.
-    if plugin.trusted > 0 && plugin.cc_trusted > 0 {
+    // Not when the Claude plugin is switched off in Codex: its trust entries are then stale, never run.
+    if plugin.trusted > 0 && plugin.cc_trusted > 0 && !plugin.cc_disabled {
         problem(
             "Also runs the Claude Code plugin's hooks on every Codex event — double the work, no benefit.".to_owned(),
             "in Codex run /hooks and untrust the `nomo-cc@nomo` entries",
