@@ -699,7 +699,10 @@ mod tests {
             .as_ref()
             .is_some_and(|tx| tx.try_send(pong_frame("S3AL")).is_ok());
         assert!(sent);
-        assert_eq!(next_text(&mut server).await, r#"{"t":"pong","blob":"S3AL"}"#);
+        assert_eq!(
+            next_text(&mut server).await,
+            r#"{"t":"pong","blob":"S3AL"}"#
+        );
         server
             .write_all(&server_frame(OP_CLOSE, &1000_u16.to_be_bytes()))
             .await
@@ -712,7 +715,12 @@ mod tests {
     fn only_a_hello_naming_pong_1_enables_the_socket_pong() {
         let v = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
         assert!(is_hello_with_pong(&v(r#"{"t":"hello","pong":1}"#)));
-        for other in [r#"{"t":"hello"}"#, r#"{"t":"hello","pong":true}"#, r#"{"t":"cmds","pong":1}"#, r#"{"t":"pong"}"#] {
+        for other in [
+            r#"{"t":"hello"}"#,
+            r#"{"t":"hello","pong":true}"#,
+            r#"{"t":"cmds","pong":1}"#,
+            r#"{"t":"pong"}"#,
+        ] {
             assert!(!is_hello_with_pong(&v(other)), "{other}");
         }
     }
