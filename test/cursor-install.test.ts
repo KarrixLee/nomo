@@ -23,7 +23,7 @@ const EVENTS = [
   "sessionStart", "beforeSubmitPrompt", "postToolUse", "postToolUseFailure",
   "afterShellExecution", "afterFileEdit", "stop", "sessionEnd",
 ];
-const SKILLS = ["nomo-pair", "nomo-reset", "nomo-status", "nomo-unpair"];
+const SKILLS = ["nomo-approvals", "nomo-pair", "nomo-reset", "nomo-status", "nomo-unpair"]; // nomo-approvals: NOM-289
 
 /** What another tool left in hooks.json: its own entry on an event we also use, an entry with extra
  *  keys on another, an event we never touch, an empty array, and a top-level key we know nothing about. */
@@ -439,8 +439,8 @@ describe("the /nomo-* skills", () => {
       expect(text).toContain(`NOMOR="${b.root}"`);
       expect(text).not.toContain("__NOMO_ROOT__");
     }
-    // Cursor has no approvals in v1 — there must be no such skill to mislead anyone.
-    expect(await skillsIn(b)).not.toContain("nomo-approvals");
+    // Cursor phone approvals exist since 2.5.5 (NOM-289), so its opt-in skill ships with the others.
+    expect(await readFile(join(b.cursor, "skills", "nomo-approvals", "SKILL.md"), "utf8")).toContain("name: nomo-approvals\n");
     expect(await readFile(join(b.cursor, "skills", "nomo-status", "SKILL.md"), "utf8")).toContain("status-cmd.mjs\" cursor");
 
     await run(b, ["--uninstall"]);

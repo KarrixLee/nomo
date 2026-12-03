@@ -103,7 +103,8 @@ spec("BS-NEW-2894", "on, no phone answer is Cursor's own prompt: no hold, an exp
   sb.relay.on("GET /v1/cc/decision/:id", { json: { status: "expired" } });
   await once("expired");
   sb.relay.on("GET /v1/cc/decision/:id", () => undefined); // pending, never answered
-  for (const env of [{ NOMO_APPROVE_HOLD_DEADLINE_MS: "1500" }, { NOMO_APPROVE_ENTRY_CAP_MS: "1500" }]) {
+  const envs: Record<string, string>[] = [{ NOMO_APPROVE_HOLD_DEADLINE_MS: "1500" }, { NOMO_APPROVE_ENTRY_CAP_MS: "1500" }];
+  for (const env of envs) {
     const polls = sb.relay.find("GET /v1/cc/decision/:id").length;
     const r = await once(Object.keys(env)[0]!, env);
     expect(r.ms).toBeGreaterThanOrEqual(1500);
@@ -406,7 +407,7 @@ spec("BS-NEW-2905", "a re-run on a terminal (Nomo already in hooks.json) never a
 
 spec("BS-NEW-2906", "a first Cursor install never asks without a terminal, under -y or CI, or with --approvals on|off given; each one wires Cursor fully (off included)", INSTALLER, async (sb) => {
   const { cli, guard, ours } = nomoAiCursor(sb);
-  const quiet = async (what: string, r: Promise<{ exitCode: number; out: string }>, want: Record<string, unknown>[]) => {
+  const quiet = async (what: string, r: Promise<{ exitCode: number | null; out: string }>, want: Record<string, unknown>[]) => {
     const { exitCode, out } = await r;
     expect([what, exitCode, plain(out).includes(TURN_ON), plain(out).includes("What's left:"), count(plain(out), WIRED)]).toEqual([what, 0, false, true, 1]);
     expect([what, hooksJson(sb).hooks.beforeShellExecution]).toEqual([what, want]);
@@ -429,7 +430,8 @@ spec("BS-NEW-2907", "cursor-install.mjs --approvals off|on on a Cursor without N
   const guard = { command: "./guard.sh", matcher: "rm" };
   const ours = { command: line(root, "cursor-approve"), timeout: 86400, failClosed: true };
   const statusEvents = ["sessionStart", "beforeSubmitPrompt", "postToolUse", "postToolUseFailure", "afterShellExecution", "afterFileEdit", "stop", "sessionEnd"];
-  for (const [v, want] of [["off", [guard]], ["on", [guard, ours]]] as const) {
+  const cases: [string, Record<string, unknown>[]][] = [["off", [guard]], ["on", [guard, ours]]];
+  for (const [v, want] of cases) {
     firstInstall(sb, guard);
     rmSync(sb.path("~/.cursor/skills"), { recursive: true, force: true });
     const r = await install(sb, root, ["--approvals", v]);

@@ -91,6 +91,8 @@ spec("BS-NEW-2920", "a pending question raises the yellow hand within a second (
   const row = sb.file(`sessions/${C}.json`).json<any>();
   expect(row).toMatchObject({ lastEvent: "working", prio: 0 });
   expect(row).not.toHaveProperty("cursorQuestion");
+  // The helper writes the cleared line after the POST returns: the relay can see the clear first.
+  await sb.waitFor(() => lines(sb).some((l) => l.result === "cleared") || null, { what: "the cleared trace" });
   expect(lines(sb).map((l) => l.result)).toEqual(["ok", "raised", "cleared"]);
   expect(lines(sb).filter((l) => l.result === "ok")).toHaveLength(1); // once per helper, not per question
   await sb.helper.stop();
