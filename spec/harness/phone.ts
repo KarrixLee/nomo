@@ -56,16 +56,29 @@ export class FakePhone {
    *  the phone's side of the ratchet, and the relay's /pair/status then says `claimed`. From then on this
    *  phone holds the new key. `qrSecret`: the secret the phone read from the QR (default: the pending
    *  config's; another one makes a claim the engine must refuse as tampered). `swapEphemeralKey`: the relay
-   *  hands over another phone ephemeral key than the one the claim was made with (also tampered). */
-  async claim(opts: { deviceName?: string; suspended?: boolean; qrSecret?: Uint8Array; swapEphemeralKey?: boolean } = {}): Promise<void> {
+   *  hands over another phone ephemeral key than the one the claim was made with (also tampered).
+   *
+   *  Pairing v4 (NOM-243): `pq` makes this an iOS 26+ phone (17-byte nonce ending 0x02). It encapsulates to
+   *  the `pcKemEk` the engine sent to /pair/start (the relay's /pair/offer), unless `stripOffer` (the relay
+   *  hid it: the phone falls back to v1, still with its capability byte). On the way back to the engine
+   *  the relay may `stripCiphertext` (drop `phoneKemCt`) or `tamperCiphertext` (flip one bit of it).
+   *  Without `pq` the phone is a shipped app: v1 only, 16-byte nonce. */
+  async claim(opts: { deviceName?: string; suspended?: boolean; qrSecret?: Uint8Array; swapEphemeralKey?: boolean; pq?: boolean; stripOffer?: boolean; stripCiphertext?: boolean; tamperCiphertext?: boolean } = {}): Promise<void> {
     await this.relay.waitFor("POST /v1/cc/pair/start");
     const start = this.relay.find("POST /v1/cc/pair/start").at(-1)!;
     const pending = JSON.parse(readFileSync(join(this.ccDir, "config.json"), "utf8"));
     if (typeof pending.qrSecretB64 !== "string") throw new Error("phone.claim: config.json is not a pending (QR) config");
-    const claim = () => phoneClaim({ pairingId: start.json.pairingId, pcEphPubB64url: start.json.pcEphPub, ikm: opts.qrSecret ?? fromB64url(pending.qrSecretB64), deviceName: opts.deviceName ?? "Test iPhone" });
+    const offer = opts.pq && !opts.stripOffer ? start.json.pcKemEk : undefined;
+    const claim = () => phoneClaim({ pairingId: start.json.pairingId, pcEphPubB64url: start.json.pcEphPub, ikm: opts.qrSecret ?? fromB64url(pending.qrSecretB64), deviceName: opts.deviceName ?? "Test iPhone", capable: opts.pq, pcKemEkB64url: offer });
     const c = await claim();
     const phoneEphPub = opts.swapEphemeralKey ? (await claim()).phoneEphPub : c.phoneEphPub;
-    this.relay.setClaim(start.json.pairingId, { phoneNonce: c.phoneNonce, deviceNameEnc: c.deviceNameEnc, phoneEphPub, path: "qr" }, opts.suspended ?? false);
+    let phoneKemCt = opts.stripCiphertext ? undefined : c.phoneKemCt;
+    if (phoneKemCt && opts.tamperCiphertext) {
+      const ct = fromB64url(phoneKemCt);
+      ct[500]! ^= 0x01;
+      phoneKemCt = b64url(ct);
+    }
+    this.relay.setClaim(start.json.pairingId, { phoneNonce: c.phoneNonce, deviceNameEnc: c.deviceNameEnc, phoneEphPub, path: "qr", ...(phoneKemCt ? { phoneKemCt } : {}) }, opts.suspended ?? false);
     this.key = c.k1;
     this.pairingId = start.json.pairingId;
   }

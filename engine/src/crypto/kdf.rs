@@ -13,6 +13,8 @@ const E2E_INFO: &[u8] = b"nomo-cc-e2e-v1";
 const LAN_INFO_PREFIX: &str = "nomo-lan-v1|";
 /// The ratchet's info prefix, followed by the pairing id.
 pub(crate) const RATCHET_INFO_PREFIX: &str = "nomo-cc-ratchet-v1|";
+/// The hybrid (P-256 + ML-KEM-768) ratchet's info prefix, followed by `<pairingId>|<hex transcript hash>`.
+pub(crate) const RATCHET_V2_INFO_PREFIX: &str = "nomo-cc-ratchet-v2|";
 /// The six-word code's PBKDF2 salt prefix, followed by the pairing id.
 const CODE_SALT_PREFIX: &str = "nomo-pair-code-v2|";
 /// PBKDF2 rounds for the six-word code: the brute-force cost against a relay holding the known-plaintext

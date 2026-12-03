@@ -55,17 +55,33 @@ export async function openText(key: Uint8Array, blob: string): Promise<string> {
   }
 }
 
-/** Pairing: the phone's side of the ECDH ratchet. Returns what the phone POSTs at claim and the key it keeps. */
+/** Pairing: the phone's side of the ratchet. Returns what the phone POSTs at claim and the key it keeps.
+ *  `capable`: an iOS 26+ phone (pairing v4, NOM-243): its nonce is 17 bytes, the last one 0x02. With a
+ *  `pcKemEkB64url` too it encapsulates (ML-KEM-768, Bun's WebCrypto) and runs the hybrid KDF:
+ *  K1 = HKDF(Z ‖ ss, salt K0, "nomo-cc-ratchet-v2|" + id + "|" + hex SHA-256(QPC ‖ QPh ‖ ek ‖ ct)). */
 export async function phoneClaim(opts: {
-  pairingId: string; pcEphPubB64url: string; ikm: Uint8Array; deviceName: string;
-}): Promise<{ phoneNonce: string; phoneEphPub: string; deviceNameEnc: string; k1: Bytes }> {
-  const nonce = randomBytes(16);
+  pairingId: string; pcEphPubB64url: string; ikm: Uint8Array; deviceName: string; capable?: boolean; pcKemEkB64url?: string;
+}): Promise<{ phoneNonce: string; phoneEphPub: string; deviceNameEnc: string; phoneKemCt?: string; k1: Bytes }> {
+  const nonce = opts.capable ? new Uint8Array([...randomBytes(16), 2]) : randomBytes(16);
   const k0 = await hkdf(opts.ikm, nonce, "nomo-cc-e2e-v1");
   const pair = await subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]) as CryptoKeyPair;
-  const pcPub = await subtle.importKey("raw", fromB64url(opts.pcEphPubB64url), { name: "ECDH", namedCurve: "P-256" }, false, []);
+  const pcPubRaw = fromB64url(opts.pcEphPubB64url);
+  const pcPub = await subtle.importKey("raw", pcPubRaw, { name: "ECDH", namedCurve: "P-256" }, false, []);
   const z = new Uint8Array(await subtle.deriveBits({ name: "ECDH", public: pcPub }, pair.privateKey, 256));
-  const k1 = await hkdf(z, k0, `nomo-cc-ratchet-v1|${opts.pairingId}`);
   const phonePub = new Uint8Array(await subtle.exportKey("raw", pair.publicKey));
+  let k1: Bytes;
+  let phoneKemCt: string | undefined;
+  if (opts.capable && opts.pcKemEkB64url) {
+    const ek = fromB64url(opts.pcKemEkB64url);
+    const pub = await subtle.importKey("raw-public" as any, ek, { name: "ML-KEM-768" } as any, false, ["encapsulateBits" as any]);
+    const { ciphertext, sharedKey } = await (subtle as any).encapsulateBits({ name: "ML-KEM-768" }, pub) as { ciphertext: ArrayBuffer; sharedKey: ArrayBuffer };
+    const ct = new Uint8Array(ciphertext);
+    const th = toHex(new Uint8Array(await subtle.digest("SHA-256", new Uint8Array([...pcPubRaw, ...phonePub, ...ek, ...ct]))));
+    k1 = await hkdf(new Uint8Array([...z, ...new Uint8Array(sharedKey)]), k0, `nomo-cc-ratchet-v2|${opts.pairingId}|${th}`);
+    phoneKemCt = b64url(ct);
+  } else {
+    k1 = await hkdf(z, k0, `nomo-cc-ratchet-v1|${opts.pairingId}`);
+  }
   // The phone seals the device name as a JSON STRING with the default JSONEncoder (facts, Part 1).
-  return { phoneNonce: b64url(nonce), phoneEphPub: b64url(phonePub), deviceNameEnc: await seal(k1, JSON.stringify(opts.deviceName)), k1 };
+  return { phoneNonce: b64url(nonce), phoneEphPub: b64url(phonePub), deviceNameEnc: await seal(k1, JSON.stringify(opts.deviceName)), ...(phoneKemCt ? { phoneKemCt } : {}), k1 };
 }

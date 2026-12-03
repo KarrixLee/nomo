@@ -341,8 +341,10 @@ export class FakeRelay {
         return ok ? (blobProblem(b.blob, "blob") ? bad("bad pong", blobProblem(b.blob, "blob")!) : undefined) : bad("bad pong", "pong body must be {blob} (1..1024 chars)");
       }
       case "POST /v1/cc/pair/start": {
+        // pcKemEk (pairing v4, NOM-243): optional, exactly 1184 bytes as 1579 base64url characters.
         const ok = b && /^[0-9a-f]{32}$/.test(b.pairingId) && /^[0-9a-f]{64}$/.test(b.pcAuthHash)
-          && typeof b.pcEphPub === "string" && Buffer.from(b.pcEphPub, "base64url").length === 65;
+          && typeof b.pcEphPub === "string" && Buffer.from(b.pcEphPub, "base64url").length === 65
+          && (b.pcKemEk === undefined || (typeof b.pcKemEk === "string" && /^[A-Za-z0-9_-]{1579}$/.test(b.pcKemEk)));
         return ok ? undefined : bad("bad body", "pair/start body shape");
       }
     }
@@ -394,8 +396,9 @@ export class FakeRelay {
     const p = this.pairings.get(id)!;
     if (r.route === "GET /v1/cc/pair/status") {
       if (!p.claim) return { json: { state: "pending" } };
-      const { phoneNonce, deviceNameEnc, ...rest } = p.claim;
-      return { json: { state: "claimed", ...(p.acked ? {} : { phoneNonce, deviceNameEnc }), ...rest, suspended: p.suspended } };
+      // The worker drops the nonce, the name blob and the ML-KEM ciphertext at ack.
+      const { phoneNonce, deviceNameEnc, phoneKemCt, ...rest } = p.claim;
+      return { json: { state: "claimed", ...(p.acked ? {} : { phoneNonce, deviceNameEnc, ...(phoneKemCt ? { phoneKemCt } : {}) }), ...rest, suspended: p.suspended } };
     }
     if (r.route === "POST /v1/cc/pair/ack") { p.acked = true; return { json: { ok: true } }; }
     if (r.route === "POST /v1/cc/pair/revoke") { this.pairings.delete(id); return { json: { ok: true } }; }

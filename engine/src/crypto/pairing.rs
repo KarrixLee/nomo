@@ -9,8 +9,8 @@ use p256::pkcs8::{DecodePrivateKey, EncodePrivateKey};
 use p256::{PublicKey, SecretKey};
 use zeroize::Zeroizing;
 
-use super::kdf::{RATCHET_INFO_PREFIX, hkdf_sha256};
-use super::{CryptoError, SymmetricKey, blob, random_bytes};
+use super::kdf::{RATCHET_INFO_PREFIX, RATCHET_V2_INFO_PREFIX, hkdf_sha256, sha256};
+use super::{CryptoError, SymmetricKey, blob, kem, random_bytes};
 
 /// An uncompressed SEC1 P-256 public key: `0x04 ‖ X ‖ Y`, the shape the server checks and the phone sends.
 pub const PUBLIC_KEY_LEN: usize = 65;
@@ -73,6 +73,15 @@ fn shared_x(
     other_public_sec1: &[u8],
 ) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
     let own = SecretKey::from_pkcs8_der(own_private_pkcs8).map_err(|_| CryptoError::Key)?;
+    shared_x_with(&own, other_public_sec1)
+}
+
+/// [`shared_x`] for an already parsed key (parsing PKCS#8 checks the embedded public key, a scalar
+/// multiplication, so the hybrid ratchet parses once).
+fn shared_x_with(
+    own: &SecretKey,
+    other_public_sec1: &[u8],
+) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
     if other_public_sec1.len() != PUBLIC_KEY_LEN || other_public_sec1.first() != Some(&0x04) {
         return Err(CryptoError::Key);
     }
@@ -104,6 +113,82 @@ pub fn derive_ratchet_key(
         z.as_ref(),
         k0.expose(),
         format!("{RATCHET_INFO_PREFIX}{pairing_id}").as_bytes(),
+    )
+}
+
+/// The hybrid ratchet (pairing v4, NOM-243): `K1 = HKDF(ikm = Z ‖ ss, salt = K0, info =
+/// "nomo-cc-ratchet-v2|" + pairingId + "|" + hex(SHA-256(pcEphPub ‖ phoneEphPub ‖ ek ‖ ct)))`, with `Z`
+/// the P-256 ECDH secret and `ss` the ML-KEM-768 secret decapsulated from the phone's ciphertext with our
+/// stored key. K1 stays secret while EITHER Z or ss does (and K0 still authenticates both). Hashing the
+/// four public values into `info` binds them, as NIST SP 800-227 4.6.2 asks of a hybrid KDF. All four are
+/// fixed length, so no length prefixes.
+///
+/// A tampered ciphertext does not fail here (ML-KEM's implicit rejection): it gives another K1, which the
+/// device-name gate then refuses.
+///
+/// # Errors
+///
+/// [`CryptoError::Key`] for a malformed private key, a phone key that is not an uncompressed point on the
+/// curve, or a decapsulation key or ciphertext of the wrong size.
+pub fn derive_ratchet_key_v2(
+    own_private_pkcs8: &[u8],
+    other_public_sec1: &[u8],
+    own_kem_dk: &[u8],
+    phone_kem_ct: &[u8],
+    k0: &SymmetricKey,
+    pairing_id: &str,
+) -> Result<SymmetricKey, CryptoError> {
+    let own = SecretKey::from_pkcs8_der(own_private_pkcs8).map_err(|_| CryptoError::Key)?;
+    let z = shared_x_with(&own, other_public_sec1)?;
+    let ss = kem::decapsulate(own_kem_dk, phone_kem_ct)?;
+    let own_public = uncompressed(&own.public_key())?;
+    let ek = kem::encapsulation_key(own_kem_dk)?;
+    let mut transcript = Vec::with_capacity(2 * PUBLIC_KEY_LEN + kem::EK_LEN + kem::CT_LEN);
+    for part in [&own_public[..], other_public_sec1, &ek, phone_kem_ct] {
+        transcript.extend_from_slice(part);
+    }
+    let info = format!(
+        "{RATCHET_V2_INFO_PREFIX}{pairing_id}|{}",
+        super::hex(&sha256(&transcript))
+    );
+    let mut ikm = Zeroizing::new([0u8; 64]);
+    let (z_half, ss_half) = ikm.split_at_mut(32);
+    z_half.copy_from_slice(z.as_ref());
+    ss_half.copy_from_slice(ss.as_ref());
+    hkdf_sha256(ikm.as_ref(), k0.expose(), info.as_bytes())
+}
+
+/// The PHONE's half of the hybrid ratchet, for tests only (the engine is never the phone): encapsulate to
+/// the computer's `ek`, then the same KDF from the other side. Returns `(ciphertext, K1)`.
+///
+/// # Panics
+///
+/// On malformed keys (a test bug).
+#[cfg(test)]
+pub(crate) fn phone_side_v2(
+    phone_private_pkcs8: &[u8],
+    pc_public_sec1: &[u8],
+    pc_kem_ek: &[u8],
+    k0: &SymmetricKey,
+    pairing_id: &str,
+) -> (Vec<u8>, SymmetricKey) {
+    let z = shared_x(phone_private_pkcs8, pc_public_sec1).expect("phone ECDH");
+    let phone_public = uncompressed(
+        &SecretKey::from_pkcs8_der(phone_private_pkcs8)
+            .expect("phone key")
+            .public_key(),
+    )
+    .expect("phone public");
+    let (ct, ss) = kem::encapsulate(pc_kem_ek);
+    let transcript = [pc_public_sec1, &phone_public[..], pc_kem_ek, &ct].concat();
+    let info = format!(
+        "nomo-cc-ratchet-v2|{pairing_id}|{}",
+        super::hex(&sha256(&transcript))
+    );
+    let ikm = [&z[..], &ss].concat();
+    (
+        ct,
+        hkdf_sha256(&ikm, k0.expose(), info.as_bytes()).expect("hkdf"),
     )
 }
 
@@ -213,6 +298,79 @@ mod tests {
         let b = derive_ratchet_key(&other.private_pkcs8, &pair.public_sec1, &k0, "p")?;
         assert_eq!(a.expose(), b.expose());
         assert!(format!("{pair:?}").contains("<redacted>"));
+        Ok(())
+    }
+
+    /// `ratchetV2` in the cross-platform vectors (what the phone asserts too): the hybrid K1, and the
+    /// phone's device name opens under it and not under the same claim's v1 key.
+    #[test]
+    fn hybrid_ratchet_vector() -> Result<(), CryptoError> {
+        let v = crate::crypto::vectors::cross_platform("ratchetV2");
+        let pc_private = b64::decode_forgiving(str_at(&v, "/dPC_pkcs8"))?;
+        let k0 = SymmetricKey::from_slice(&bytes_at(&v, "/k0Hex"))?;
+        let k1 = derive_ratchet_key_v2(
+            &pc_private,
+            &bytes_at(&v, "/qphHex"),
+            &bytes_at(&v, "/mlkemDkExpandedHex"),
+            &bytes_at(&v, "/mlkemCtHex"),
+            &k0,
+            str_at(&v, "/pairingId"),
+        )?;
+        assert_eq!(hex(k1.expose()), str_at(&v, "/k1Hex"));
+        assert_eq!(
+            decrypt_device_name(&k1, str_at(&v, "/deviceNameEnc"))?,
+            str_at(&v, "/deviceName")
+        );
+        let v1 = derive_ratchet_key(
+            &pc_private,
+            &bytes_at(&v, "/qphHex"),
+            &k0,
+            str_at(&v, "/pairingId"),
+        )?;
+        assert_eq!(hex(v1.expose()), str_at(&v, "/k1V1Hex"));
+        assert_eq!(
+            decrypt_device_name(&v1, str_at(&v, "/deviceNameEnc")),
+            Err(CryptoError::Open)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn hybrid_ratchet_round_trip_and_size_checks() -> Result<(), CryptoError> {
+        let pc = EphemeralKeyPair::generate()?;
+        let phone = EphemeralKeyPair::generate()?;
+        let kem_pair = kem::KemKeyPair::generate()?;
+        let k0 = SymmetricKey::from_array([5; 32]);
+        let (ct, phone_k1) = phone_side_v2(
+            &phone.private_pkcs8,
+            &pc.public_sec1,
+            &kem_pair.ek,
+            &k0,
+            "p",
+        );
+        let a = derive_ratchet_key_v2(
+            &pc.private_pkcs8,
+            &phone.public_sec1,
+            &kem_pair.dk,
+            &ct,
+            &k0,
+            "p",
+        )?;
+        assert_eq!(a.expose(), phone_k1.expose(), "both sides derive one K1");
+        let v1 = derive_ratchet_key(&pc.private_pkcs8, &phone.public_sec1, &k0, "p")?;
+        assert_ne!(a.expose(), v1.expose());
+        assert_eq!(
+            derive_ratchet_key_v2(
+                &pc.private_pkcs8,
+                &phone.public_sec1,
+                &kem_pair.dk,
+                &ct[1..],
+                &k0,
+                "p"
+            )
+            .map(|_| ()),
+            Err(CryptoError::Key)
+        );
         Ok(())
     }
 

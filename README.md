@@ -197,6 +197,17 @@ valid. The page is deleted when pairing completes.
   keys are discarded after pairing. A code leaked **after** pairing cannot decrypt anything, and mixing
   it into the handshake means a relay that swaps the public keys (man-in-the-middle) makes pairing
   fail rather than succeed under its key. Only public keys transit the relay in the clear.
+- **Hybrid post-quantum pairing (plugin 2.5.6 and later, iPhone on iOS 26 and later).** Pairing adds
+  **ML-KEM-768** (NIST FIPS 203) next to the P-256 exchange. The computer makes an ML-KEM key, the phone
+  encapsulates a secret to it, and both secrets go into one key derivation together with the QR secret or
+  code. To rebuild your key later, an attacker would have to break P-256 **and** ML-KEM **and** learn the
+  QR secret or code. A relay that strips the post-quantum part makes pairing fail; it cannot quietly fall
+  back to the older pairing. The ML-KEM private key stays on your computer (`0600`) and is deleted when
+  pairing completes.
+- **Older iPhones and existing pairings keep the current pairing.** iPhones before iOS 26, older app
+  versions and older plugins pair exactly as before. That pairing is still protected by the QR secret or
+  the six-word code, even if P-256 were broken. What it misses is only the extra forward secrecy.
+  Pairings you already have are not changed. To upgrade one, re-pair from an iPhone on iOS 26 or later.
 - **Each sealed update names its own session.** The session id travels in the clear for routing, so
   the sealed blob repeats it (`sid`). The app treats a blob whose sealed `sid` differs from the session
   it is listed under as unreadable, so a relay cannot relabel one session's update as another's and

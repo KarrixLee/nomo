@@ -10,6 +10,11 @@
 # fixups) and -21 KB arm64, with no change in behaviour. A CI job that sets the variable itself still wins
 # (no `force`).
 MACOSX_DEPLOYMENT_TARGET = "12.0"
+# AWS-LC (aws-lc-rs, ML-KEM for pairing v4, NOM-243) seeds its random generator from the OS, as ring and
+# the p256 path already do, not from its CPU-jitter source: jitter seeding cost ~21 ms on the first random
+# call in every `pair` process (measured on an M-series Mac, 2026-12-04) for a FIPS rule-of-two property we
+# do not claim. With it off AWS-LC uses getentropy/getrandom for the seed and RNDR/RDRAND where present.
+AWS_LC_SYS_NO_JITTER_ENTROPY = "1"
 # Compile-time options for the bundled SQLite (libsqlite3-sys's build script reads LIBSQLITE3_FLAGS; plan 7,
 # about 320 KB). Every flag removes something no query of ours uses; the read-only, immutable=1 and
 # copy-fallback opens are untouched, and so is JSON (json_extract / json_object / json_type / json_valid are

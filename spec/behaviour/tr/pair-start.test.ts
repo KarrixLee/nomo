@@ -57,24 +57,29 @@ spec("BS-TR-48", "pair registers a fresh pairing, writes the pending config and 
   const config = sb.file("config.json");
   expect(config.mode).toBe("0600");
   const c = config.json();
-  expect(Object.keys(c)).toEqual(["url", "pairingId", "pcSecret", "qrSecretB64", "pcEphPrivB64", "createdAt"]);
+  expect(Object.keys(c)).toEqual(["url", "pairingId", "pcSecret", "qrSecretB64", "pcEphPrivB64", "pcKemDkB64", "createdAt"]);
   expect(c.url).toBe(sb.relay.url);
   expect(c.pairingId).toMatch(/^[0-9a-f]{32}$/);
   expect(c.pcSecret).toMatch(/^[A-Za-z0-9_-]{32}$/);
   expect(crypto.fromB64url(c.qrSecretB64)).toHaveLength(16);
   expect(c.qrSecretB64).toMatch(/^[A-Za-z0-9_-]{22}$/);
   expect(c.pcEphPrivB64).toMatch(/^[A-Za-z0-9_-]+$/);
+  // The ML-KEM-768 decapsulation key of the hybrid ratchet (NOM-243): 2400 bytes, 0600 with the rest.
+  expect(c.pcKemDkB64).toMatch(/^[A-Za-z0-9_-]{3200}$/);
   expect(c.createdAt).toBeGreaterThanOrEqual(t0);
 
   const [start, ...more] = sb.relay.find("POST /v1/cc/pair/start");
   expect(more).toEqual([]);
-  expect(Object.keys(start!.json)).toEqual(["pairingId", "pcAuthHash", "pcEphPub"]);
+  expect(Object.keys(start!.json)).toEqual(["pairingId", "pcAuthHash", "pcEphPub", "pcKemEk"]);
   expect(start!.json.pairingId).toBe(c.pairingId);
   expect(start!.json.pcAuthHash).toBe(await crypto.sha256Hex(c.pcSecret));
   expect(start!.json.pcEphPub).toMatch(/^[A-Za-z0-9_-]{87}$/);
   const pub = crypto.fromB64url(start!.json.pcEphPub);
   expect(pub).toHaveLength(65);
   expect(pub[0]).toBe(0x04);
+  // Its encapsulation key, 1184 bytes, is the one inside the stored decapsulation key (FIPS 203 dk layout).
+  expect(start!.json.pcKemEk).toMatch(/^[A-Za-z0-9_-]{1579}$/);
+  expect(crypto.toHex(crypto.fromB64url(c.pcKemDkB64).slice(1152, 2336))).toBe(crypto.toHex(crypto.fromB64url(start!.json.pcKemEk)));
 
   expect(page.mode).toBe("0600");
   expect(page.text).toContain("<title>Pair with Nomo</title>");
@@ -94,7 +99,7 @@ spec("BS-TR-49", "with a channel the page carries the hidden six-word code and a
   const page = sb.file("pair.html");
   expect(lines(r.stdout)).toEqual([`Open this file in a browser: ${page.path}`, EXPIRES, HIDDEN_CODE]);
   let c = sb.file("config.json").json();
-  expect(Object.keys(c)).toEqual(["url", "pairingId", "pcSecret", "qrSecretB64", "pcEphPrivB64", "codeIkmB64", "createdAt"]);
+  expect(Object.keys(c)).toEqual(["url", "pairingId", "pcSecret", "qrSecretB64", "pcEphPrivB64", "pcKemDkB64", "codeIkmB64", "createdAt"]);
 
   // The code: "<channel>-w1-…-w6", blurred until revealed, and codeIkm = PBKDF2 of the six words.
   const code = /<span class="code code-hidden" id="code"[^>]*>([^<]*)<\/span>/.exec(page.text)?.[1];

@@ -163,6 +163,7 @@ fn rust_and_typescript_interoperate() {
                 phone_eph_pub: claim["phoneEphPub"].as_str().unwrap(),
                 device_name_enc: claim["deviceNameEnc"].as_str().unwrap(),
                 path: ClaimPath::from_wire(claim["path"].as_str()),
+                phone_kem_ct: None,
             },
         )
         .unwrap();

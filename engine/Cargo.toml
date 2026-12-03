@@ -84,6 +84,11 @@ rustls = { version = "=0.23.47", default-features = false, features = ["aws_lc_r
 # Named only to pin the provider rustls's `aws_lc_rs` feature links (as `hmac` above): the ML-KEM, X25519
 # and AES-GCM under the relay's TLS change only in a reviewed commit. No features: rustls turns on what it
 # needs (`aws-lc-sys`, `prebuilt-nasm` for Windows builds).
+# The engine also calls its `kem` module directly: ML-KEM-768 (FIPS 203) for the hybrid post-quantum
+# pairing ratchet (NOM-243, pairing v4). `pair` makes a key pair at `/pair/start`, and `pair wait` or the
+# helper decapsulates the phone's ciphertext later, maybe in another process. aws-lc-rs rather than RustCrypto
+# `ml-kem` (pre-1.0, unaudited, no constant-time claim): AWS-LC's ML-KEM is the formally verified
+# mlkem-native code, constant time, and `DecapsulationKey::key_bytes` / `new` persist and restore the key.
 aws-lc-rs = { version = "=1.19.0", default-features = false }
 # The request body type reqwest takes: shared immutable bytes, so a retried frame is never copied.
 # Already in the tree under reqwest; no new crate.
