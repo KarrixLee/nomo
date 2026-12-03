@@ -237,7 +237,7 @@ Rules for builders:
 | Need | Crate | Why this one |
 | -- | -- | -- |
 | HTTP client | `reqwest` (no default features; `rustls-tls-webpki-roots` only) | The standard client. HTTP/1.1 keep-alive gives the courier its warm connection; HTTP/2 was dropped in M2 (about 265 KB of binary for a few small POSTs a minute; owner decision, NOM-227), and request bodies are the exact JSON text the engine built, so no `json` feature. Bundled Mozilla roots match what Bun does today (it does not read the system keychain either). Honours `HTTPS_PROXY` like Bun's `fetch`. |
-| TLS | `rustls` with the `ring` provider (via reqwest) | No OpenSSL to cross-compile or link. |
+| TLS | `rustls` with the `aws-lc-rs` provider and `prefer-post-quantum` (via reqwest; `ring` until 2.5.6) | No OpenSSL to cross-compile or link. aws-lc-rs has the hybrid post-quantum `X25519MLKEM768` key exchange, which `ring` lacks (NOM-300). |
 | LAN server | `hyper` 1 + `hyper-util` (already pulled in by reqwest) | The listener is one route, `POST /v1/lan`, plain HTTP. A web framework would be more code than the handler. |
 | WebSocket to Codex | hand-written framing (M7, `codex_bridge/transport.rs`) over the child's stdio, with `sha1` for the accept key | Today's transport is a hand-written WebSocket client over `codex app-server proxy` stdin/stdout (`codex-proxy-transport.ts`). M7 ported it as hand-written framing instead of `tungstenite`, because the exact handshake bytes, caps (1 MiB / 16 KiB) and error texts the supervisor matches need our own code. Fuzzed (`codex_ws_frames`, `codex_jsonrpc`). |
 | AES-256-GCM | `aes-gcm` (RustCrypto) | 12-byte IV, 16-byte tag, no AAD: exactly today's layout. |

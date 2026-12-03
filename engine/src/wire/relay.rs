@@ -8,7 +8,8 @@
 //! - `x-cc-version` is the version stored with the frame, plain dotted numbers;
 //! - 404 and 410 are "gone" strikes, nothing else is; a 200 with `dropped` is a success ([`Outcome`]).
 //!
-//! TLS is rustls with bundled Mozilla roots and verification always on. Redirects are NOT followed: the
+//! TLS is rustls (aws-lc-rs provider, post-quantum X25519MLKEM768 key exchange first: NOM-300) with bundled
+//! Mozilla roots and verification always on. Redirects are NOT followed: the
 //! relay never redirects, and following one would carry `x-cc-auth` (the pairing secret) to whatever host
 //! the redirect names; Bun's fetch did follow them (proposed to the owner as a
 //! deliberate difference for plan 5.6 in the NOM-227 report).
@@ -410,7 +411,22 @@ pub struct RelayClient {
     direct: Arc<OnceLock<reqwest::Client>>,
 }
 
+/// Make rustls's aws-lc-rs provider the process default (NOM-300): post-quantum X25519MLKEM768 offered
+/// first (Cargo.toml says why). reqwest 0.12 without its ring feature reads the default when a client is
+/// built and PANICS ("No provider set") without one, so every engine client goes through [`builder`],
+/// which calls this first.
+fn install_tls_provider() {
+    if rustls::crypto::CryptoProvider::get_default().is_some() {
+        return;
+    }
+    // `Err` only when another thread installed one between the check and here. aws-lc-rs is the only
+    // provider compiled in (nothing in the tree enables rustls's `ring`), so it is this same provider and
+    // there is nothing to do.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 fn builder() -> reqwest::ClientBuilder {
+    install_tls_provider();
     reqwest::Client::builder()
         .use_rustls_tls()
         .https_only(false) // a local relay (tests, NOMO_WORKER_URL) is plain http, as today
@@ -910,7 +926,8 @@ mod tests {
         let started = std::time::Instant::now();
         let result = send_blocking_with(
             || {
-                let client = reqwest::Client::builder()
+                // Through `builder()`: a bare reqwest builder has no TLS provider and panics.
+                let client = builder()
                     .dns_resolver(Arc::new(BlackHoledDns))
                     .build()
                     .map_err(|_| RelayError::Setup)?;
