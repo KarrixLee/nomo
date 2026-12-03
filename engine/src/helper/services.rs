@@ -190,6 +190,13 @@ impl Services {
         }
     }
 
+    /// Write the connection-test pong on the open command socket (NOM-294); `false` → the caller POSTs it.
+    pub fn cmd_socket_pong(&self, blob: &str) -> bool {
+        self.cmd_socket
+            .as_ref()
+            .is_some_and(|socket| socket.send_pong(blob))
+    }
+
     /// The presence ping's gone answer since the last cycle (`presenceGoneFor`), taken: the pairing the
     /// 404/410 was for. Presence itself resets the gone streak on any tier answer.
     pub fn take_presence_gone(&mut self) -> Option<PairingId> {

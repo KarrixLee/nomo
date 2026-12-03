@@ -96,3 +96,28 @@ spec("BS-NEW-2945", "a worker without the route (404) is tried once and never ag
   expect(socketLines(sb).map((l) => [l.result, l.status])).toEqual([["refused", 404]]);
   expect(sb.relay.find("POST /v1/cc/event").some((p) => (p.reply as any)?.commands)).toBe(true);
 });
+
+spec("BS-NEW-2946", "a worker that says hello with pong:1 gets the pong on the socket, not POST /v1/cc/pong; an older one (no hello) still gets the POST", async (sb) => {
+  sb.relay.socketPong = true;
+  await openSocket(sb);
+  const queuedAt = Date.now();
+  sb.relay.queueCommand(await ping(sb, "sock1"), "c1");
+  await sb.waitFor(() => sb.relay.socketPongs.length === 1, { what: "the socket pong", timeoutMs: 2000 });
+  expect(sb.relay.socketPongs[0]!.at - queuedAt).toBeLessThan(1000);
+  expect(JSON.parse(await sb.phone.openText(sb.relay.socketPongs[0]!.blob))).toMatchObject({ nonce: "sock1", via: "relay" });
+  const frame = sb.relay.socketFrames.find((f) => f.dir === "in" && f.text.includes('"pong"') && f.text.includes("blob"))!;
+  expect(Object.keys(JSON.parse(frame.text))).toEqual(["t", "blob"]);
+  await sb.waitFor(() => sb.trace("pong").length === 1, { what: "the pong trace line" });
+  expect(sb.trace("pong").map((l) => [l.id, l.via, l.status])).toEqual([["c1", "socket", undefined]]);
+  await Bun.sleep(300);
+  expect(sb.relay.find("POST /v1/cc/pong")).toHaveLength(0);
+
+  // The same helper against a worker without the socket pong (no hello on the next socket): the POST.
+  sb.relay.socketPong = false;
+  sb.relay.closeSockets(1000, "redeploy");
+  await sb.waitFor(() => sb.relay.socketOpens >= 2 && socketLines(sb).filter((l) => l.result === "open").length >= 2, { what: "the second socket", timeoutMs: 5000 });
+  sb.relay.queueCommand(await ping(sb, "post2"), "c2");
+  const pong = await sb.relay.waitFor("POST /v1/cc/pong", { answered: true, timeoutMs: 2000 });
+  expect(JSON.parse(await sb.phone.openText(pong.json.blob))).toMatchObject({ nonce: "post2" });
+  expect(sb.relay.socketPongs).toHaveLength(1);
+});

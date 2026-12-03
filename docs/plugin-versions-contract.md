@@ -134,6 +134,10 @@ is unchanged, so a dead socket only means 2.5.5's speed.
 - **Up (computer → worker):** `{"t":"ack","ids":[…]}` for the commands the helper took; `{"t":"ping"}`
   every 30 s, answered `{"t":"pong"}` by the runtime without waking the Durable Object. No pong within
   10 s → the helper reconnects.
+- **Socket pong:** a worker that parks socket pongs sends `{"t":"hello","pong":1}` first on every socket.
+  On such a socket the helper sends the connection-test pong as `{"t":"pong","blob":"<sealed>"}` instead
+  of `POST /v1/cc/pong`; the worker stores it in the same row (same 1024-char cap, 30 a minute, 120 s,
+  same `GET /v1/cc/pong`). No hello (an older worker), or no open socket: the POST, as before.
 - **Close codes:** 4410 revoked or GC'd, 4403 suspended (the helper stops retrying until the pairing
   changes, as on a 401/403/404/410 upgrade answer); 4409 replaced by a newer socket of the same pairing
   (at most 2 per pairing). Anything else reconnects after a jittered back-off from 1 s doubling to 60 s.

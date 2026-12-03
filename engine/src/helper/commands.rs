@@ -688,18 +688,21 @@ fn answer_ping(
         "relay"
     };
     let line = Line::of(Outcome::Pong).with("via", Some(via.into()));
-    match pong_body(&cx.config.e2e_key, &ping.nonce, now, via) {
-        Some(body) => {
-            post_pong(cx, &command.id, body);
-            line
-        }
-        None => line.with("why", Some("seal-failed".into())),
+    let Some(blob) = pong_blob(&cx.config.e2e_key, &ping.nonce, now, via) else {
+        return line.with("why", Some("seal-failed".into()));
+    };
+    // NOM-294: on the open command socket when the relay takes it (no HTTP request, no worker rate-limit
+    // write: ~0.65 s faster on the staging e2e); otherwise the POST, as before.
+    if cx.services.cmd_socket_pong(&blob) {
+        trace_pong(cx, &command.id, None, "socket");
+    } else if let Some(body) = pong_post_body(&blob) {
+        post_pong(cx, &command.id, body);
     }
+    line
 }
 
-/// The `POST /v1/cc/pong` body: `{"blob": seal({nonce, recvAt, via})}`. `recvAt` is the helper's clock (epoch
-/// ms) when the drain took the ping; never subtract it from a phone time (two clocks).
-pub fn pong_body(
+/// The sealed pong `seal({nonce, recvAt, via})`, for the socket frame or the POST body.
+fn pong_blob(
     key: &crate::crypto::SymmetricKey,
     nonce: &str,
     now: UnixMillis,
@@ -712,30 +715,62 @@ pub fn pong_body(
         recv_at: i64,
         via: &'a str,
     }
-    #[derive(Serialize)]
-    struct Body {
-        blob: String,
-    }
     let plain = to_js_json(&Pong {
         nonce,
         recv_at: now.0,
         via,
     })
     .ok()?;
-    let blob = blob::seal(key, plain.as_bytes()).ok()?;
+    blob::seal(key, plain.as_bytes()).ok()
+}
+
+/// `{"blob": <sealed>}`.
+fn pong_post_body(blob: &str) -> Option<String> {
+    #[derive(Serialize)]
+    struct Body<'a> {
+        blob: &'a str,
+    }
     to_js_json(&Body { blob }).ok()
+}
+
+/// One `{event:"pong", id, status?, via?}` line: `status` is the POST's answer (absent when none came),
+/// `via:"socket"` a pong written on the command socket.
+fn trace_pong(cx: &Cycle<'_>, id: &str, status: Option<u16>, via: &str) {
+    cx.env.trace.write(
+        cx.env.seams.clock.now(),
+        &PongLine {
+            event: "pong",
+            id,
+            status,
+            via: Some(via),
+        },
+    );
+}
+
+#[derive(Serialize)]
+struct PongLine<'a> {
+    event: &'static str,
+    id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    via: Option<&'a str>,
+}
+
+/// The `POST /v1/cc/pong` body: `{"blob": seal({nonce, recvAt, via})}`. `recvAt` is the helper's clock (epoch
+/// ms) when the drain took the ping; never subtract it from a phone time (two clocks).
+pub fn pong_body(
+    key: &crate::crypto::SymmetricKey,
+    nonce: &str,
+    now: UnixMillis,
+    via: &str,
+) -> Option<String> {
+    pong_post_body(&pong_blob(key, nonce, now, via)?)
 }
 
 /// Fire-and-forget, like [`resolve_on_relay`]: a slow worker must not hold up the batch or the loop. The
 /// answer is one `{event:"pong", id, status}` line (`status` absent when no response came).
 fn post_pong(cx: &Cycle<'_>, id: &str, body: String) {
-    #[derive(Serialize)]
-    struct PongLine<'a> {
-        event: &'static str,
-        id: &'a str,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        status: Option<u16>,
-    }
     let auth = relay::Auth {
         pairing_id: &cx.config.pairing_id,
         pc_secret: &cx.config.pc_secret,
@@ -761,6 +796,7 @@ fn post_pong(cx: &Cycle<'_>, id: &str, body: String) {
                 event: "pong",
                 id: &id,
                 status,
+                via: None,
             },
         );
     }));

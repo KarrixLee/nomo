@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -60,6 +60,12 @@ const STOP_STATUSES: [u16; 4] = [401, 403, 404, 410];
 const STOP_CLOSE_CODES: [u16; 2] = [4403, 4410];
 
 const PING_FRAME: &str = r#"{"t":"ping"}"#;
+/// Frames the loop may queue for one open socket (a pong per ping; the ping budget keeps it far below).
+const OUTGOING_MAX: usize = 4;
+
+/// The open socket's outgoing frames, published once the relay's hello said it takes them, `None` otherwise
+/// (connecting, backing off, parked, or a relay from before the socket pong).
+type Outgoing = Option<mpsc::Sender<String>>;
 const OP_TEXT: u8 = 0x1;
 const OP_CLOSE: u8 = 0x8;
 const OP_PONG: u8 = 0xa;
@@ -80,6 +86,7 @@ struct Running {
     pairing: PairingId,
     url: String,
     task: JoinHandle<()>,
+    outgoing: watch::Receiver<Outgoing>,
 }
 
 impl CmdSocket {
@@ -116,17 +123,33 @@ impl CmdSocket {
         );
         // Each task owns its handles: the relay client is a shared pool (`Clone` = one more reference), the
         // sink one more sender, the trace a path.
+        let (ready, outgoing) = watch::channel(None);
         let task = tokio::spawn(keep_open(
             self.relay.clone(),
             request,
             self.sink.clone(),
             self.trace.clone(),
+            ready,
         ));
         self.running = Some(Running {
             pairing: config.pairing_id.clone(),
             url: config.url.clone(),
             task,
+            outgoing,
         });
+    }
+
+    /// Send the connection-test pong `{"t":"pong","blob"}` on the open socket instead of `POST /v1/cc/pong`
+    /// (the relay parks it in the same row). `false` when there is no open socket whose relay takes it, or
+    /// its queue is full: the caller POSTs as before.
+    pub fn send_pong(&self, blob: &str) -> bool {
+        let Some(running) = &self.running else {
+            return false;
+        };
+        let outgoing = running.outgoing.borrow();
+        outgoing
+            .as_ref()
+            .is_some_and(|tx| tx.try_send(pong_frame(blob)).is_ok())
     }
 
     /// Close the socket now (the connection drops with the task). Idempotent.
@@ -211,6 +234,7 @@ async fn keep_open(
     request: relay::Request,
     sink: mpsc::Sender<SealedCommand>,
     trace: SocketTrace,
+    ready: watch::Sender<Outgoing>,
 ) {
     let mut failures: u32 = 0;
     loop {
@@ -219,7 +243,8 @@ async fn keep_open(
             Ok(Upgrade::Open(stream)) => {
                 trace.write(&SocketLine::of("open"));
                 let opened = Instant::now();
-                let end = serve(stream, &sink).await;
+                let end = serve(stream, &sink, &ready).await;
+                ready.send_replace(None);
                 let mut closed = SocketLine::of("closed");
                 match end {
                     End::Closed(code) => closed.code = code,
@@ -278,9 +303,18 @@ fn jitter() -> u8 {
     random_bytes::<1>().map_or(u8::MAX, |[b]| b)
 }
 
-/// Read frames, hand every pushed command to the loop and ack the ones it took, keep the socket alive.
-async fn serve<S: AsyncRead + AsyncWrite>(stream: S, sink: &mpsc::Sender<SealedCommand>) -> End {
+/// Read frames, hand every pushed command to the loop and ack the ones it took, write what the loop queues
+/// (once the relay's hello says it takes it), keep the socket alive.
+async fn serve<S: AsyncRead + AsyncWrite>(
+    stream: S,
+    sink: &mpsc::Sender<SealedCommand>,
+    ready: &watch::Sender<Outgoing>,
+) -> End {
     let (mut reader, mut writer) = tokio::io::split(stream);
+    // One channel per socket: a frame queued for a socket that died is dropped with it, never written to
+    // the next one late. The sender is handed out only on the relay's hello.
+    let (out_tx, mut out_rx) = mpsc::channel::<String>(OUTGOING_MAX);
+    let mut out_tx = Some(out_tx);
     let mut decoder = Decoder::after_upgrade();
     let mut chunk = vec![0_u8; READ_CHUNK];
     let mut events = Vec::new();
@@ -301,6 +335,9 @@ async fn serve<S: AsyncRead + AsyncWrite>(stream: S, sink: &mpsc::Sender<SealedC
                 for event in events.drain(..) {
                     match event {
                         Decoded::Message(frame) => {
+                            if is_hello_with_pong(&frame) && let Some(tx) = out_tx.take() {
+                                ready.send_replace(Some(tx));
+                            }
                             let ids = hand_over(commands_in_frame(&frame), sink);
                             if !ids.is_empty() && send(&mut writer, OP_TEXT, ack_frame(&ids).as_bytes()).await.is_err() {
                                 return End::Dropped("write");
@@ -320,6 +357,11 @@ async fn serve<S: AsyncRead + AsyncWrite>(stream: S, sink: &mpsc::Sender<SealedC
                 }
                 if pushed.is_err() {
                     return End::Dropped("protocol");
+                }
+            }
+            Some(frame) = out_rx.recv() => {
+                if send(&mut writer, OP_TEXT, frame.as_bytes()).await.is_err() {
+                    return End::Dropped("write");
                 }
             }
             () = tokio::time::sleep_until(pong_due.unwrap_or(next_ping)) => {
@@ -350,6 +392,22 @@ fn hand_over(commands: Vec<SealedCommand>, sink: &mpsc::Sender<SealedCommand>) -
         taken.push(id);
     }
     taken
+}
+
+/// The relay's `{"t":"hello","pong":1}`, sent first on every socket by a relay that parks socket pongs.
+fn is_hello_with_pong(frame: &serde_json::Value) -> bool {
+    frame.get("t").and_then(serde_json::Value::as_str) == Some("hello")
+        && frame.get("pong").and_then(serde_json::Value::as_i64) == Some(1)
+}
+
+/// `{"t":"pong","blob":"<sealed>"}`: the same sealed blob `POST /v1/cc/pong` carries.
+fn pong_frame(blob: &str) -> String {
+    #[derive(Serialize)]
+    struct Pong<'a> {
+        t: &'static str,
+        blob: &'a str,
+    }
+    serde_json::to_string(&Pong { t: "pong", blob }).unwrap_or_default()
 }
 
 /// `{"t":"ack","ids":[…]}`.
@@ -434,7 +492,8 @@ mod tests {
     async fn push_is_handed_over_and_acked_then_keepalive_then_close() {
         let (client, mut server) = tokio::io::duplex(64 * 1024);
         let (tx, mut rx) = mpsc::channel(SOCKET_COMMAND_QUEUE_MAX);
-        let task = tokio::spawn(async move { serve(client, &tx).await });
+        let (ready, _outgoing) = watch::channel(None);
+        let task = tokio::spawn(async move { serve(client, &tx, &ready).await });
         let push = br#"{"t":"cmds","commands":[{"id":"c1","blob":"QQ=="},{"id":"","blob":"x"}]}"#;
         server
             .write_all(&server_frame(OP_TEXT, push))
@@ -451,11 +510,56 @@ mod tests {
         assert_eq!(task.await.unwrap(), End::Closed(Some(4410)));
     }
 
+    /// The socket pong: nothing may be written before the relay's hello (an older relay would drop it and
+    /// the phone's ping would be lost); after it, a queued pong goes out as `{"t":"pong","blob"}`; when the
+    /// socket ends the sender is gone with it.
+    #[tokio::test(start_paused = true)]
+    async fn pongs_go_out_only_after_the_relays_hello() {
+        let (client, mut server) = tokio::io::duplex(64 * 1024);
+        let (tx, _rx) = mpsc::channel(SOCKET_COMMAND_QUEUE_MAX);
+        let (ready, outgoing) = watch::channel(None);
+        let task = tokio::spawn(async move {
+            let end = serve(client, &tx, &ready).await;
+            ready.send_replace(None);
+            end
+        });
+        tokio::task::yield_now().await;
+        assert!(outgoing.borrow().is_none());
+        server
+            .write_all(&server_frame(OP_TEXT, br#"{"t":"hello","pong":1}"#))
+            .await
+            .unwrap();
+        let mut seen = outgoing.clone();
+        seen.wait_for(Option::is_some).await.unwrap();
+        let sent = outgoing
+            .borrow()
+            .as_ref()
+            .is_some_and(|tx| tx.try_send(pong_frame("S3AL")).is_ok());
+        assert!(sent);
+        assert_eq!(next_text(&mut server).await, r#"{"t":"pong","blob":"S3AL"}"#);
+        server
+            .write_all(&server_frame(OP_CLOSE, &1000_u16.to_be_bytes()))
+            .await
+            .unwrap();
+        assert_eq!(task.await.unwrap(), End::Closed(Some(1000)));
+        assert!(outgoing.borrow().is_none());
+    }
+
+    #[test]
+    fn only_a_hello_naming_pong_1_enables_the_socket_pong() {
+        let v = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
+        assert!(is_hello_with_pong(&v(r#"{"t":"hello","pong":1}"#)));
+        for other in [r#"{"t":"hello"}"#, r#"{"t":"hello","pong":true}"#, r#"{"t":"cmds","pong":1}"#, r#"{"t":"pong"}"#] {
+            assert!(!is_hello_with_pong(&v(other)), "{other}");
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn an_unanswered_keepalive_drops_the_socket() {
         let (client, _server) = tokio::io::duplex(64 * 1024);
         let (tx, _rx) = mpsc::channel(SOCKET_COMMAND_QUEUE_MAX);
-        let task = tokio::spawn(async move { serve(client, &tx).await });
+        let (ready, _outgoing) = watch::channel(None);
+        let task = tokio::spawn(async move { serve(client, &tx, &ready).await });
         tokio::time::advance(KEEPALIVE + PONG_WAIT + Duration::from_millis(1)).await;
         assert_eq!(task.await.unwrap(), End::Dropped("keepalive"));
     }

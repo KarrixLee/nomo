@@ -7,6 +7,8 @@
 // push per queueCommand, `{"t":"ack","ids"}` drops rows, `{"t":"ping"}` → `{"t":"pong"}`, at most 2
 // sockets, the oldest closed 4409). Off (the default) it answers 404 like a worker deployed before the
 // route, which parks the helper's socket, so cases about other things see the piggyback as before.
+// `socketPong = true` models the worker that also parks socket pongs: `{"t":"hello","pong":1}` first on every
+// socket, and `{"t":"pong","blob"}` frames land in `socketPongs` (the worker stores them as POST /v1/cc/pong does).
 //
 // Contract checks: a request the real worker would refuse as malformed (bad envelope, null blob, extra
 // presence key, missing auth, url-safe blob, junk telemetry header) is answered as the worker would
@@ -84,6 +86,10 @@ export class FakeRelay {
   readonly socketFrames: { dir: "in" | "out"; text: string; at: number }[] = [];
   /** Sockets accepted so far. */
   socketOpens = 0;
+  /** Say hello with `pong:1` and accept `{"t":"pong","blob"}` frames (a worker with the socket pong). */
+  socketPong = false;
+  /** Blobs of the `{"t":"pong"}` frames received, in order. */
+  readonly socketPongs: { blob: string; at: number }[] = [];
   private sockets: import("bun").ServerWebSocket<unknown>[] = [];
   private scripts: { re: RegExp; route: string; replies: Responder[] }[] = [];
   private hung = new Set<() => void>();
@@ -100,6 +106,7 @@ export class FakeRelay {
           const open = this.sockets.filter((s) => s.readyState === 1);
           for (const old of open.slice(0, Math.max(0, open.length - 1))) old.close(4409, "replaced");
           this.sockets = [...open.slice(-1), ws];
+          if (this.socketPong) this.send(ws, '{"t":"hello","pong":1}');
           this.push(ws, this.commandQueue);
         },
         message: (ws, msg) => {
@@ -108,6 +115,10 @@ export class FakeRelay {
           if (text === '{"t":"ping"}') { this.send(ws, '{"t":"pong"}'); return; }
           let frame: any;
           try { frame = JSON.parse(text); } catch { return; }
+          if (this.socketPong && frame?.t === "pong" && typeof frame.blob === "string" && frame.blob.length > 0 && frame.blob.length <= 1024) {
+            this.socketPongs.push({ blob: frame.blob, at: Date.now() });
+            return;
+          }
           if (frame?.t === "ack" && Array.isArray(frame.ids)) {
             const ids = new Set(frame.ids);
             this.commandQueue = this.commandQueue.filter((c) => !ids.has(c.id));
