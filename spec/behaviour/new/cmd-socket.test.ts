@@ -4,6 +4,7 @@
 // freshness, ping budget) and is acked by id; a refusal no retry can change (401/403/404/410, close code
 // 4403/4410) stops the retries; anything else reconnects with a jittered 1 s → 60 s back-off.
 import { expect } from "bun:test";
+import { rmSync } from "node:fs";
 import { type Sandbox, spec } from "../../harness";
 
 const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence", NOMO_POLL_MS: "100" };
@@ -195,4 +196,106 @@ spec("BS-NEW-2948", "the same wake-up reaches the in-helper Codex question relay
   expect(await app.waitFor("the answer", (m) => m.id === 7 && "result" in m)).toEqual({ id: 7, result: { answers: { q1: { answers: ["Slow"] } } } });
   expect(Date.now() - answeredAt).toBeLessThan(1500);
   expect(sb.trace("socket-decided").map((l) => [l.requestId, l.via, l.result])).toEqual([[requestId, "frame", "stored"]]);
+});
+
+// NOM-298 checks (2.5.6 phone-step stand-ins).
+const statusRows = async (sb: Sandbox) => {
+  const r = await sb.run("status-cmd", { args: ["claude"] });
+  expect(r.exitCode).toBe(0);
+  return r.stdout.split("\n");
+};
+
+spec("BS-NEW-2980", "a free pairing never opens the command socket and status prints no Cloud push row; Pro again opens it, free again closes it", { entries: ["cc-watchdog", "status-cmd"] }, async (sb) => {
+  sb.relay.commandSocket = "on";
+  sb.write("free-mode", String(Date.now() - 1000));
+  await sb.helper.start({ env: quiet });
+  await Bun.sleep(1500); // ~15 helper loops at NOMO_POLL_MS=100
+  expect(sb.relay.find("GET /v1/cc/commands/ws")).toHaveLength(0);
+  expect(socketLines(sb)).toEqual([]);
+  expect((await statusRows(sb)).filter((l) => l.startsWith("Cloud push"))).toEqual([]);
+
+  // Not vacuous: the marker cleared (Pro), the same helper opens the socket and status says so.
+  rmSync(sb.path("free-mode"));
+  await sb.waitFor(() => socketLines(sb).some((l) => l.result === "open"), { what: "the command socket to open" });
+  expect((await statusRows(sb)).filter((l) => l.startsWith("Cloud push"))).toEqual([expect.stringMatching(/^Cloud push\s+open since/)]);
+
+  // Free again: closed at once, and status no longer says open.
+  sb.write("free-mode", String(Date.now() - 1000));
+  await sb.waitFor(() => socketLines(sb).some((l) => l.result === "closed" && l.why === "stopped"), { what: "the socket to close" });
+  const rows = (await statusRows(sb)).filter((l) => l.startsWith("Cloud push"));
+  expect(rows).toEqual([expect.stringMatching(/^Cloud push\s+closed .*\(stopped\)$/)]);
+  await Bun.sleep(1000);
+  expect(sb.relay.find("GET /v1/cc/commands/ws")).toHaveLength(1);
+});
+
+const C298 = "c0ffee00-aaaa-4bbb-8ccc-000000000298";
+const cursorShell = (command: string) => ({
+  conversation_id: C298, generation_id: "G1", model: "claude-4.5-sonnet", hook_event_name: "beforeShellExecution",
+  cursor_version: "3.33.7", workspace_roots: ["/tmp/x/api"], transcript_path: null, command, cwd: "/tmp/x/api",
+  sandbox: false, tool_use_id: "tu1",
+});
+
+async function decidedHelper(sb: Sandbox) {
+  sb.relay.commandSocket = "on";
+  sb.relay.socketDecided = "blob";
+  await sb.helper.start({ env: { NOMO_NO_SERVICES: "bridge,activity,presence" } });
+  await sb.waitFor(() => socketLines(sb).some((l) => l.result === "open"), { what: "the command socket to open" });
+  await sb.waitFor(() => sb.file("lan.json").exists || null, { what: "the LAN listener" });
+}
+
+spec("BS-NEW-2981", "Cursor: the decided frame wakes a cursor-approve hold for Allow and Deny well inside one 3 s poll, through the loopback, no helper GET", { entries: ["cc-watchdog", "cursor-approve"], timeoutMs: 45_000 }, async (sb) => {
+  await decidedHelper(sb);
+  sb.record(C298, { agent: "cursor", pid: sb.livePid(), op: "update", prio: 0, lastEvent: "working", ts: Date.now() - 60_000, title: "Fix it" });
+  const cases: [Record<string, unknown>, string][] = [
+    [{ decision: "allow" }, '{"permission":"allow"}\n'],
+    [{ decision: "deny", message: "no" }, '{"permission":"deny","user_message":"Denied from your phone (Nomo).","agent_message":"no"}\n'],
+  ];
+  let n = 0;
+  for (const [answer, out] of cases) {
+    n++;
+    const hold = sb.start("cursor-approve", { stdin: cursorShell("rm -rf build") }); // production cadence: 3 s polls
+    const requestId = (await sb.relay.waitFor("POST /v1/cc/decision", { count: n })).json.requestId;
+    await sb.relay.waitFor(`GET /v1/cc/decision/${requestId}`);
+    const answeredAt = Date.now();
+    sb.relay.answer(requestId, await sb.phone.answer({ requestId, ...answer } as { requestId: string; decision: string }));
+    const r = await hold.done;
+    const took = Date.now() - answeredAt;
+    console.log(`BS-NEW-2981 ${answer.decision}: phone answer → hook output in ${took} ms`);
+    expect([r.exitCode, r.stdout]).toEqual([0, out]);
+    expect(took).toBeLessThan(1500);
+    expect(sb.relay.find(`GET /v1/cc/decision/${requestId}`)).toHaveLength(1);
+  }
+  expect(sb.trace("socket-decided").map((l) => [l.via, l.result])).toEqual([["frame", "stored"], ["frame", "stored"]]);
+});
+
+spec("BS-NEW-2982", "OpenCode: the decided frame wakes the bridge's hold for Allow and Deny well inside one 3 s poll, through the loopback, no helper GET", { timeoutMs: 60_000 }, async (sb) => {
+  await decidedHelper(sb);
+  const S = "ses_298";
+  const ev = (type: string, properties: Record<string, unknown>) => ({ ev: { type, properties } });
+  const ask = (id: string) => ev("permission.asked", { id, sessionID: S, permission: "bash", patterns: ["ls -la"], metadata: { command: "ls -la" }, always: [] });
+  const replied = (count: number) => ({ waitText: [sb.path("permission-trace.log"), '"event":"oc-replied"'], count });
+  const run = sb.opencode({
+    mode: "v1", client: {},
+    steps: [ev("session.created", { info: { id: S, title: "Work" } }), ev("session.status", { sessionID: S, status: { type: "busy" } }),
+      ask("per_1"), { waitCall: "post" }, ask("per_2"), { waitCall: "post", count: 2 }],
+  }); // production cadence: 3 s polls
+  const tooks: number[] = [];
+  for (const [n, decision] of [[1, "allow"], [2, "deny"]] as const) {
+    const requestId = (await sb.relay.waitFor("POST /v1/cc/decision", { count: n, timeoutMs: 20_000 })).json.requestId;
+    await sb.relay.waitFor(`GET /v1/cc/decision/${requestId}`);
+    const answeredAt = Date.now();
+    sb.relay.answer(requestId, await sb.phone.answer({ requestId, decision }));
+    await sb.waitFor(() => sb.trace("oc-replied", "permission-trace.log").length >= n || null, { what: `reply ${n}`, timeoutMs: 5000 });
+    tooks.push(Date.now() - answeredAt);
+    expect(sb.relay.find(`GET /v1/cc/decision/${requestId}`)).toHaveLength(1);
+  }
+  const { r, calls } = await run;
+  console.log(`BS-NEW-2982: phone answer → OpenCode reply in ${tooks.join(" / ")} ms`);
+  expect(r.exitCode).toBe(0);
+  expect(calls.filter((c) => c.call === "post")).toEqual([
+    { call: "post", url: "/permission/per_1/reply", body: { reply: "once" } },
+    { call: "post", url: "/permission/per_2/reply", body: { reply: "reject" } },
+  ]);
+  for (const t of tooks) expect(t).toBeLessThan(1500);
+  expect(sb.trace("socket-decided").map((l) => [l.via, l.result])).toEqual([["frame", "stored"], ["frame", "stored"]]);
 });
