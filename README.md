@@ -36,14 +36,17 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
   A free (not Pro) pairing sends only that ping and the sealed daily activity summary, except that after
   a quiet spell the first prompt's requests still go out (end-to-end encrypted, as always) and are refused.
   [What leaves your computer](#what-leaves-your-computer)
-- **The command socket carries nothing new.** Since 2.5.6 the helper holds one WebSocket to the relay
-  (`/v1/cc/commands/ws`, the computer's pairing auth) so phone commands arrive at once. Down it come only
-  the same sealed commands the event replies already carried, checked exactly as before (your phone's
-  seal, a fresh timestamp, a never-seen nonce), plus a bare "this approval was answered" id, on which the
-  helper reads that answer with the same authenticated request a waiting approval already makes (the
-  answer stays sealed to your phone's key). Up it go only command ids, the sealed connection-test answer
-  and a keepalive. Bad auth, unpair or a lapsed plan close it, and it is not retried until the pairing
-  changes or the helper restarts.
+- **The command socket carries nothing new.** Since 2.5.6 the computer keeps one sleeping WebSocket to
+  the relay (`/v1/cc/commands/ws`, the computer's pairing auth), so phone commands and Allow/Deny answers
+  arrive at once. Down it come only the same sealed commands the event replies already carried, checked
+  exactly as before (your phone's seal, a fresh timestamp, a never-seen nonce), and a "decided" frame when
+  an approval is answered. That frame carries the answer still sealed by your phone, the same bytes the
+  waiting approval would read from the relay, and it is opened and checked the same way. The relay still
+  sees nothing readable. Up it go only command ids, the sealed connection-test answer and a keepalive. A
+  free pairing opens no socket. Bad auth, unpair or a lapsed plan close it, and it is not retried until
+  the pairing changes or the helper restarts.
+- **Post-quantum TLS to the relay.** Since 2.5.6 the engine's HTTPS uses the hybrid post-quantum key
+  exchange `X25519MLKEM768`. [Encryption](#encryption)
 - **No telemetry, no credentials.** The plugin's only network peer is that relay (`https://api.nomo.gg`
   by default). It never reads your agents' API keys or logins, and has no analytics. The installer and
   `/nomo-update` also run `git` against `github.com/KarrixLee/nomo`. [Network](#network)
@@ -199,6 +202,12 @@ valid. The page is deleted when pairing completes.
   it is listed under as unreadable, so a relay cannot relabel one session's update as another's and
   steer an approval or interrupt onto the wrong session. (Plugins older than this send no `sid`; their
   updates are still shown.)
+- **Post-quantum TLS to the relay (2.5.6).** The engine's HTTPS (rustls with the aws-lc-rs provider)
+  offers the hybrid key exchange `X25519MLKEM768` first, and the relay's Cloudflare edge accepts it in
+  one round trip. It protects what TLS alone carries: the pairing auth headers and the routing metadata
+  listed under [Network](#network). Someone who records that traffic today cannot read it later, even
+  if a quantum computer breaks X25519. Message contents never depended on TLS: they are sealed end to
+  end. A server without the hybrid exchange still gets classical X25519.
 - **LAN fast path has its own seal.** Local-network traffic is sealed under `K_lan` =
   HKDF-SHA256(pairing key, info `nomo-lan-v1|<pairing id>`), so nobody on the Wi-Fi can read even the
   metadata, and a relay ciphertext will not open on the LAN channel (or vice versa).
