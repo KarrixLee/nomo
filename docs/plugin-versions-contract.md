@@ -139,12 +139,14 @@ is unchanged, so a dead socket only means 2.5.5's speed.
   of `POST /v1/cc/pong`; the worker stores it in the same row (same 1024-char cap, 30 a minute, 120 s,
   same `GET /v1/cc/pong`). No hello (an older worker), or no open socket: the POST, as before.
 - **Decided wake-up (Allow/Deny over the socket):** when the phone's answer is stored, the worker sends
-  `{"t":"decided","requestId":"…"}` on every open socket of the pairing (the id only, never the answer).
-  The helper makes one `GET /v1/cc/decision/<id>` with the PC auth (the hold's own request) and, when it
-  reads `answered`, puts the still-sealed blob into its answer store, the one a LAN answer lands in. Hook
+  `{"t":"decided","requestId":"…","blob":"…"}` on every open socket of the pairing; `blob` is the phone's
+  still-sealed answer, the bytes the PC-authenticated decision GET returns (NOM-297). The helper puts it
+  straight into its answer store, the one a LAN answer lands in. A frame without a usable blob (a worker
+  from before NOM-297, or over the 3072-unit ceiling) falls back to one `GET /v1/cc/decision/<id>` with
+  the PC auth (the hold's own request), whose `answered` blob goes into the same store. Hook
   holds (Claude Code, Codex, Cursor, OpenCode…) read it through their 300 ms loopback `answer-poll`; the
-  in-helper Codex question relay wakes at once. Trace `{event:"socket-decided", requestId, result, status?,
-  ms}`, `result` ∈ `stored | already | pending | timeout | network`. No hello flag: a helper without it
+  in-helper Codex question relay wakes at once. Trace `{event:"socket-decided", requestId, via, result,
+  status?, ms}`, `via` ∈ `frame | get`, `result` ∈ `stored | already | pending | timeout | network`. No hello flag: a helper without it
   ignores the frame and every hold keeps its 3 s poll, which stays the fallback either way. Phone answer →
   hook output about 0.3 s instead of up to 3.5 s. Needs the LAN listener's loopback (on whenever the pairing
   is not free, like the socket).

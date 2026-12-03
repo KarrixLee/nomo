@@ -17,12 +17,18 @@
 //! task until the pairing changes or the helper restarts.
 //!
 //! THE `decided` WAKE-UP (Allow/Deny over the socket). A worker that just stored the phone's answer sends
-//! `{"t":"decided","requestId":"…"}`: no answer content, only "re-read this record now". The helper then
-//! makes the hold's own authenticated `GET /v1/cc/decision/<id>` once and, when it reads `answered`, puts
-//! the still-sealed blob into its answer store, the same store a LAN answer lands in. Every waiter already
-//! reads that store: a hook hold's loopback `answer-poll` (≤ 300 ms, OpenCode's holds included) and the
-//! in-helper Codex relay's waiter (at once). Nothing is trusted from the frame itself; the 3 s worker poll
-//! is untouched, so a lost frame, a dead socket or an older worker only means the old speed.
+//! `{"t":"decided","requestId":"…","blob":"…"}`: the phone's still-sealed answer, the same bytes the
+//! decision GET would return. The helper puts that blob straight into its answer store, the same store a
+//! LAN answer lands in. Every waiter already reads that store: a hook hold's loopback `answer-poll`
+//! (≤ 300 ms, OpenCode's holds included) and the in-helper Codex relay's waiter (at once). Nothing is
+//! trusted from the frame: the hold opens and checks the blob exactly as it would the worker poll's or the
+//! LAN's (the phone sealed it; the relay is as blind carrying it here as in the GET).
+//!
+//! A frame with no usable blob (a worker from before NOM-297's blob, or one over the 3072-unit ceiling)
+//! falls back to the hold's own authenticated `GET /v1/cc/decision/<id>`. That GET was the only path
+//! before, and it cost a whole extra round trip after the frame: on a cellular + VPN path the warm,
+//! reused connection still took 0.8–1.6 s (staging, 3 Dec), so the hold's own 3 s poll often won. The 3 s
+//! worker poll is untouched, so a lost frame, a dead socket or an older worker only means the old speed.
 
 use std::time::Duration;
 
@@ -34,13 +40,14 @@ use tokio::time::Instant;
 
 use crate::base::clock::Clock;
 use crate::base::config::{Config, PairingId, PcSecret};
+use crate::base::jsstr::utf16_len;
 use crate::base::trace::TraceFile;
 use crate::base::version::PluginVersion;
 use crate::codex_bridge::transport::{Decoded, Decoder, encode_client_frame};
 use crate::crypto::random_bytes;
 use crate::hold::poll::{POLL_TIMEOUT, PollReply, parse_poll_reply};
 use crate::lan::answers::{AnswerStore, PutOutcome};
-use crate::lan::wire::is_wire_id;
+use crate::lan::wire::{LAN_ANSWER_BLOB_MAX_CHARS, is_wire_id};
 use crate::wire::relay::{self, Auth, RelayClient, RelayError, Upgrade};
 
 use super::commands::{SealedCommand, commands_in_frame};
@@ -73,7 +80,7 @@ const STOP_CLOSE_CODES: [u16; 2] = [4403, 4410];
 const PING_FRAME: &str = r#"{"t":"ping"}"#;
 /// Frames the loop may queue for one open socket (a pong per ping; the ping budget keeps it far below).
 const OUTGOING_MAX: usize = 4;
-/// `decided` wake-ups waiting for their fetch; past this one is dropped (its hold's own poll still reads
+/// `decided` wake-ups waiting for the fetcher; past this one is dropped (its hold's own poll still reads
 /// the answer). The fetches run one at a time, so this also bounds what a chatty relay can make us send.
 const DECIDED_QUEUE_MAX: usize = 8;
 
@@ -284,7 +291,7 @@ async fn connect_loop(
     sink: mpsc::Sender<SealedCommand>,
     trace: SocketTrace,
     ready: watch::Sender<Outgoing>,
-    decided: mpsc::Sender<String>,
+    decided: mpsc::Sender<Wake>,
 ) {
     let mut failures: u32 = 0;
     loop {
@@ -354,13 +361,13 @@ fn jitter() -> u8 {
 }
 
 /// Read frames, hand every pushed command to the loop and ack the ones it took, pass each `decided`
-/// request id to the fetcher, write what the loop queues (once the relay's hello says it takes it), keep
+/// wake-up to the fetcher, write what the loop queues (once the relay's hello says it takes it), keep
 /// the socket alive. Any other frame is ignored, so a newer relay's frames never break this one.
 async fn serve<S: AsyncRead + AsyncWrite>(
     stream: S,
     sink: &mpsc::Sender<SealedCommand>,
     ready: &watch::Sender<Outgoing>,
-    decided: &mpsc::Sender<String>,
+    decided: &mpsc::Sender<Wake>,
 ) -> End {
     let (mut reader, mut writer) = tokio::io::split(stream);
     // One channel per socket: a frame queued for a socket that died is dropped with it, never written to
@@ -390,9 +397,9 @@ async fn serve<S: AsyncRead + AsyncWrite>(
                             if is_hello_with_pong(&frame) && let Some(tx) = out_tx.take() {
                                 ready.send_replace(Some(tx));
                             }
-                            if let Some(request_id) = decided_request_id(&frame) {
+                            if let Some(wake) = decided_wake(&frame) {
                                 // Full = the fetcher is behind: drop it, the hold's own poll reads the answer.
-                                let _ = decided.try_send(request_id);
+                                let _ = decided.try_send(wake);
                             }
                             let ids = hand_over(commands_in_frame(&frame), sink);
                             if !ids.is_empty() && send(&mut writer, OP_TEXT, ack_frame(&ids).as_bytes()).await.is_err() {
@@ -456,17 +463,33 @@ fn is_hello_with_pong(frame: &serde_json::Value) -> bool {
         && frame.get("pong").and_then(serde_json::Value::as_i64) == Some(1)
 }
 
-/// The request id of the relay's `{"t":"decided","requestId":"…"}`, when it is a wire id (the charset the
-/// worker and the LAN accept, so it is safe in the GET's path).
-fn decided_request_id(frame: &serde_json::Value) -> Option<String> {
+/// One `decided` frame: the record to read, and the sealed answer when the relay sent it along.
+#[derive(Debug, PartialEq, Eq)]
+struct Wake {
+    request_id: String,
+    /// `None` = fetch it with the GET (an older relay, or a blob outside the ceiling).
+    blob: Option<String>,
+}
+
+/// The relay's `{"t":"decided","requestId":"…","blob"?:"…"}`, when its id is a wire id (the charset the
+/// worker and the LAN accept, so it is safe in the GET's path). The blob is kept only inside the answer
+/// ceiling every other channel enforces (the worker's 3072 units); anything else means "GET it".
+fn decided_wake(frame: &serde_json::Value) -> Option<Wake> {
     if frame.get("t").and_then(serde_json::Value::as_str) != Some("decided") {
         return None;
     }
-    frame
+    let request_id = frame
         .get("requestId")
         .and_then(serde_json::Value::as_str)
-        .filter(|id| is_wire_id(id))
-        .map(str::to_owned)
+        .filter(|id| is_wire_id(id))?;
+    let blob = frame
+        .get("blob")
+        .and_then(serde_json::Value::as_str)
+        .filter(|b| (1..=LAN_ANSWER_BLOB_MAX_CHARS).contains(&utf16_len(b)));
+    Some(Wake {
+        request_id: request_id.to_owned(),
+        blob: blob.map(str::to_owned),
+    })
 }
 
 /// The `decided` fetcher of one socket task: the PC auth to read a decision record with, and where the
@@ -481,14 +504,16 @@ struct Decided {
     trace: SocketTrace,
 }
 
-/// `{event:"socket-decided", requestId, result, status?, ms?}`: what one wake-up's fetch found. `result` is
-/// `stored` (the answer is in the store now), `already` (it was there: LAN, or a twin frame), `pending`
-/// (the record is not answered: nothing to do), `timeout` or `network`. Never the blob.
+/// `{event:"socket-decided", requestId, via, result, status?, ms?}`: what one wake-up found. `via` is
+/// `frame` (the blob came on the socket) or `get` (fetched). `result` is `stored` (the answer is in the
+/// store now), `already` (it was there: LAN, or a twin frame), `pending` (the record is not answered:
+/// nothing to do), `timeout` or `network`. Never the blob.
 #[derive(Debug, Serialize)]
 struct DecidedLine<'a> {
     event: &'static str,
     #[serde(rename = "requestId")]
     request_id: &'a str,
+    via: &'static str,
     result: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     status: Option<u16>,
@@ -497,17 +522,22 @@ struct DecidedLine<'a> {
 }
 
 impl Decided {
-    /// One fetch per wake-up, in order, until the socket task ends.
-    async fn run(self, mut ids: mpsc::Receiver<String>) {
-        while let Some(request_id) = ids.recv().await {
+    /// One wake-up at a time, in order, until the socket task ends: the frame's blob into the store, or
+    /// one fetch when it brought none.
+    async fn run(self, mut wakes: mpsc::Receiver<Wake>) {
+        while let Some(Wake { request_id, blob }) = wakes.recv().await {
             let started = Instant::now();
-            let (result, status) = self.fetch(&request_id).await;
+            let (via, (result, status)) = match blob {
+                Some(blob) => ("frame", (self.store(&request_id, &blob), None)),
+                None => ("get", self.fetch(&request_id).await),
+            };
             let ms = u64::try_from(started.elapsed().as_millis()).ok();
             self.trace.file.write(
                 self.trace.clock.now(),
                 &DecidedLine {
                     event: "socket-decided",
                     request_id: &request_id,
+                    via,
                     result,
                     status,
                     ms,
@@ -516,9 +546,17 @@ impl Decided {
         }
     }
 
-    /// The hold's own `GET /v1/cc/decision/<id>` (same auth, same 2 s ceiling); an `answered` record's blob
-    /// goes into the store, still sealed: the hold that takes it opens and checks it as it would the
+    /// Put a still-sealed answer in the store: the hold that takes it opens and checks it as it would the
     /// worker's or the LAN's.
+    fn store(&self, request_id: &str, blob: &str) -> &'static str {
+        match self.answers.put(request_id, blob, self.trace.clock.now()) {
+            PutOutcome::Stored => "stored",
+            PutOutcome::Duplicate => "already",
+        }
+    }
+
+    /// The hold's own `GET /v1/cc/decision/<id>` (same auth, same 2 s ceiling); an `answered` record's blob
+    /// goes into the store ([`Decided::store`]).
     async fn fetch(&self, request_id: &str) -> (&'static str, Option<u16>) {
         let now = self.trace.clock.now();
         if self.answers.peek(request_id, now).is_some() {
@@ -554,10 +592,7 @@ impl Decided {
         if state != "answered" || blob.is_empty() {
             return ("pending", status);
         }
-        match self.answers.put(request_id, &blob, self.trace.clock.now()) {
-            PutOutcome::Stored => ("stored", status),
-            PutOutcome::Duplicate => ("already", status),
-        }
+        (self.store(request_id, &blob), status)
     }
 }
 
@@ -725,8 +760,10 @@ mod tests {
         }
     }
 
-    /// `decided` names a record to re-read: its id goes to the fetcher and nothing is written back (no
-    /// ack). A bad id and a frame this build does not know are ignored, and the socket stays up.
+    /// `decided` names a record to re-read: it goes to the fetcher with the sealed blob when the frame
+    /// carries a usable one (none, empty, not a string or over the ceiling = fetch it), and nothing is
+    /// written back (no ack). A bad id and a frame this build does not know are ignored, and the socket
+    /// stays up.
     #[tokio::test(start_paused = true)]
     async fn a_decided_frame_wakes_the_fetcher_and_unknown_frames_are_ignored() {
         let (client, mut server) = tokio::io::duplex(64 * 1024);
@@ -736,16 +773,30 @@ mod tests {
         let task = tokio::spawn(async move { serve(client, &tx, &ready, &decided_tx).await });
         for frame in [
             r#"{"t":"later","x":1}"#,
-            r#"{"t":"decided","requestId":"a/b"}"#,
+            r#"{"t":"decided","requestId":"a/b","blob":"S3AL"}"#,
             r#"{"t":"decided"}"#,
             r#"{"t":"decided","requestId":"r-1_A"}"#,
+            r#"{"t":"decided","requestId":"r-2","blob":"S3AL"}"#,
+            r#"{"t":"decided","requestId":"r-3","blob":""}"#,
+            r#"{"t":"decided","requestId":"r-4","blob":7}"#,
         ] {
             server
                 .write_all(&server_frame(OP_TEXT, frame.as_bytes()))
                 .await
                 .unwrap();
         }
-        assert_eq!(decided_rx.recv().await.as_deref(), Some("r-1_A"));
+        let wake = |id: &str, blob: Option<&str>| Wake {
+            request_id: id.to_owned(),
+            blob: blob.map(str::to_owned),
+        };
+        for want in [
+            wake("r-1_A", None),
+            wake("r-2", Some("S3AL")),
+            wake("r-3", None),
+            wake("r-4", None),
+        ] {
+            assert_eq!(decided_rx.recv().await, Some(want));
+        }
         assert!(decided_rx.try_recv().is_err());
         tokio::time::advance(KEEPALIVE).await;
         assert_eq!(next_text(&mut server).await, PING_FRAME);
@@ -754,6 +805,75 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(task.await.unwrap(), End::Closed(Some(1000)));
+    }
+
+    /// The blob ceiling is the worker's 3072 UTF-16 units, as on the LAN: one over means "GET it".
+    #[test]
+    fn a_decided_blob_over_the_ceiling_falls_back_to_the_get() {
+        let frame =
+            |blob: &str| serde_json::json!({"t": "decided", "requestId": "r1", "blob": blob});
+        let at_cap = "A".repeat(LAN_ANSWER_BLOB_MAX_CHARS);
+        let over = "A".repeat(LAN_ANSWER_BLOB_MAX_CHARS + 1);
+        assert_eq!(
+            decided_wake(&frame(&at_cap)).and_then(|w| w.blob),
+            Some(at_cap)
+        );
+        assert_eq!(decided_wake(&frame(&over)).map(|w| w.blob), Some(None));
+    }
+
+    /// NOM-297: a `decided` frame that carries the sealed blob lands it in the answer store with no
+    /// network at all. The decision GET it used to make cost a whole extra round trip after the frame
+    /// (0.8–1.6 s on a cellular + VPN path). The relay here is a listener that is never answered: before
+    /// the fix the wake-up's GET connected and hung there, so the store stayed empty; now no connection is
+    /// ever made.
+    #[tokio::test]
+    async fn a_decided_frame_with_its_blob_is_stored_without_a_fetch() {
+        let relay = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        relay.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", relay.local_addr().unwrap());
+        let dir = crate::base::fsx::testdir::TestDir::new("cmd-socket-decided");
+        let trace_path = dir.path().join("session-trace.log");
+        let answers = AnswerStore::new(120_000, 8);
+        let decided = Decided {
+            relay: RelayClient::new().unwrap(),
+            url,
+            pairing_id: PairingId::parse("0123456789abcdef0123456789abcdef").unwrap(),
+            pc_secret: PcSecret::new("pc-secret"),
+            answers: answers.share(),
+            trace: SocketTrace::new(TraceFile::new(trace_path.clone()), Clock::real()),
+        };
+        let (client, mut server) = tokio::io::duplex(64 * 1024);
+        let (tx, _rx) = mpsc::channel(SOCKET_COMMAND_QUEUE_MAX);
+        let (ready, _outgoing) = watch::channel(None);
+        let (decided_tx, decided_rx) = mpsc::channel(DECIDED_QUEUE_MAX);
+        let socket = tokio::spawn(async move { serve(client, &tx, &ready, &decided_tx).await });
+        let fetcher = tokio::spawn(decided.run(decided_rx));
+        let mut arrived = answers.waiter("r-1_A", Clock::real().now());
+        server
+            .write_all(&server_frame(
+                OP_TEXT,
+                br#"{"t":"decided","requestId":"r-1_A","blob":"S3ALED"}"#,
+            ))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), arrived.arrived())
+            .await
+            .expect("the frame's blob reaches the store");
+        let stored = answers.peek("r-1_A", Clock::real().now()).unwrap();
+        assert_eq!(stored.answer_blob, "S3ALED");
+        assert_eq!(
+            relay.accept().map_err(|e| e.kind()).err(),
+            Some(std::io::ErrorKind::WouldBlock),
+            "no request went to the relay"
+        );
+        let line = std::fs::read_to_string(&trace_path).unwrap();
+        assert!(
+            line.contains(r#""via":"frame","result":"stored""#),
+            "{line}"
+        );
+        assert!(!line.contains("S3ALED"), "the trace never carries the blob");
+        socket.abort();
+        fetcher.abort();
     }
 
     #[tokio::test(start_paused = true)]

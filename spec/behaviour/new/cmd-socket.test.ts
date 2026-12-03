@@ -122,9 +122,9 @@ spec("BS-NEW-2946", "a worker that says hello with pong:1 gets the pong on the s
   expect(sb.relay.socketPongs).toHaveLength(1);
 });
 
-spec("BS-NEW-2947", "a worker that sends decided wakes the waiting hold: the phone's Allow lands well inside one 3 s poll, through one helper GET and the loopback", async (sb) => {
+spec("BS-NEW-2947", "a worker that sends decided with the sealed blob wakes the waiting hold: the phone's Allow lands well inside one 3 s poll, through the loopback, with no helper GET", async (sb) => {
   sb.relay.commandSocket = "on";
-  sb.relay.socketDecided = true;
+  sb.relay.socketDecided = "blob";
   await sb.helper.start({ env: { NOMO_NO_SERVICES: "bridge,activity,presence" } });
   await sb.waitFor(() => socketLines(sb).some((l) => l.result === "open"), { what: "the command socket to open" });
   await sb.waitFor(() => sb.file("lan.json").exists || null, { what: "the LAN listener" });
@@ -141,10 +141,36 @@ spec("BS-NEW-2947", "a worker that sends decided wakes the waiting hold: the pho
   const took = Date.now() - answeredAt;
   expect(took).toBeLessThan(1500);
   console.log(`BS-NEW-2947: phone answer → hook output in ${took} ms`);
+  // The frame carried the sealed answer: the helper stored it without reading the record (only the hold's
+  // first poll ever GETs), and the hold took it from the store.
+  expect(sb.relay.pushes().filter((f) => f.t === "decided").map((f) => [f.requestId, typeof f.blob])).toEqual([[requestId, "string"]]);
+  expect(sb.relay.find("GET /v1/cc/decision/:id")).toHaveLength(1);
+  expect(sb.trace("socket-decided").map((l) => [l.requestId, l.via, l.result, l.status])).toEqual([[requestId, "frame", "stored", undefined]]);
+});
+
+spec("BS-NEW-2949", "a worker from before the decided blob (id only) still wakes the waiting hold: one helper GET, then the loopback, well inside one 3 s poll", async (sb) => {
+  sb.relay.commandSocket = "on";
+  sb.relay.socketDecided = "id";
+  await sb.helper.start({ env: { NOMO_NO_SERVICES: "bridge,activity,presence" } });
+  await sb.waitFor(() => socketLines(sb).some((l) => l.result === "open"), { what: "the command socket to open" });
+  await sb.waitFor(() => sb.file("lan.json").exists || null, { what: "the LAN listener" });
+  const stdin = {
+    session_id: "s1", hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command: "rm -rf build" },
+    permission_mode: "default", transcript_path: sb.path("~/t.jsonl"),
+  };
+  const hold = sb.start("cc-permission", { stdin }); // production cadence: worker polls 3 s apart
+  const requestId = (await sb.relay.waitFor("POST /v1/cc/decision")).json.requestId;
+  await sb.relay.waitFor("GET /v1/cc/decision/:id"); // the hold's first poll: pending; the next is 3 s away
+  const answeredAt = Date.now();
+  sb.relay.answer(requestId, await sb.phone.answer({ requestId, decision: "allow" }));
+  expect((await hold.done).stdout).toBe('{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}\n');
+  const took = Date.now() - answeredAt;
+  expect(took).toBeLessThan(1500);
+  console.log(`BS-NEW-2949: phone answer → hook output in ${took} ms`);
   // The frame carried only the id; the helper read the record once with the PC auth; the hold took it from the store.
   expect(sb.relay.pushes().filter((f) => f.t === "decided")).toEqual([{ t: "decided", requestId }]);
   expect(sb.relay.find("GET /v1/cc/decision/:id")).toHaveLength(2);
-  expect(sb.trace("socket-decided").map((l) => [l.requestId, l.result, l.status])).toEqual([[requestId, "stored", 200]]);
+  expect(sb.trace("socket-decided").map((l) => [l.requestId, l.via, l.result, l.status])).toEqual([[requestId, "get", "stored", 200]]);
 });
 
 spec("BS-NEW-2948", "the same wake-up reaches the in-helper Codex question relay: the phone's pick lands well inside one 3 s poll", { entries: ["cc-watchdog"], timeoutMs: 45_000 }, async (sb) => {
@@ -152,7 +178,7 @@ spec("BS-NEW-2948", "the same wake-up reaches the in-helper Codex question relay
   sb.record(T, { agent: "codex", label: "proj", title: "Speed run", op: "update", prio: 1, lastEvent: "needsAttention" });
   const app = await sb.codexAppServer({ loaded: [[T]] });
   sb.relay.commandSocket = "on";
-  sb.relay.socketDecided = true;
+  sb.relay.socketDecided = "blob";
   await sb.helper.start({ env: { NOMO_NO_SERVICES: "activity,presence" } }); // production cadence: polls 3 s apart
   await app.waitFor(`thread/resume ${T}`, (m) => m.method === "thread/resume" && m.params?.threadId === T);
   await sb.waitFor(() => socketLines(sb).some((l) => l.result === "open"), { what: "the command socket to open" });
@@ -168,5 +194,5 @@ spec("BS-NEW-2948", "the same wake-up reaches the in-helper Codex question relay
   sb.relay.answer(requestId, await sb.phone.answer({ requestId, decision: "answer", answers: ["Slow"] } as { requestId: string; decision: string }));
   expect(await app.waitFor("the answer", (m) => m.id === 7 && "result" in m)).toEqual({ id: 7, result: { answers: { q1: { answers: ["Slow"] } } } });
   expect(Date.now() - answeredAt).toBeLessThan(1500);
-  expect(sb.trace("socket-decided").map((l) => [l.requestId, l.result])).toEqual([[requestId, "stored"]]);
+  expect(sb.trace("socket-decided").map((l) => [l.requestId, l.via, l.result])).toEqual([[requestId, "frame", "stored"]]);
 });
