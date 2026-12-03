@@ -39,8 +39,11 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
 - **The command socket carries nothing new.** Since 2.5.6 the helper holds one WebSocket to the relay
   (`/v1/cc/commands/ws`, the computer's pairing auth) so phone commands arrive at once. Down it come only
   the same sealed commands the event replies already carried, checked exactly as before (your phone's
-  seal, a fresh timestamp, a never-seen nonce); up it go only command ids and a keepalive. Bad auth,
-  unpair or a lapsed plan close it, and it is not retried until the pairing changes or the helper restarts.
+  seal, a fresh timestamp, a never-seen nonce), plus a bare "this approval was answered" id, on which the
+  helper reads that answer with the same authenticated request a waiting approval already makes (the
+  answer stays sealed to your phone's key). Up it go only command ids, the sealed connection-test answer
+  and a keepalive. Bad auth, unpair or a lapsed plan close it, and it is not retried until the pairing
+  changes or the helper restarts.
 - **No telemetry, no credentials.** The plugin's only network peer is that relay (`https://api.nomo.gg`
   by default). It never reads your agents' API keys or logins, and has no analytics. The installer and
   `/nomo-update` also run `git` against `github.com/KarrixLee/nomo`. [Network](#network)

@@ -9,6 +9,8 @@
 // route, which parks the helper's socket, so cases about other things see the piggyback as before.
 // `socketPong = true` models the worker that also parks socket pongs: `{"t":"hello","pong":1}` first on every
 // socket, and `{"t":"pong","blob"}` frames land in `socketPongs` (the worker stores them as POST /v1/cc/pong does).
+// `socketDecided = true` models the worker that wakes a waiting hold: `answer()` also sends
+// `{"t":"decided","requestId"}` (no answer content) down every open socket.
 //
 // Contract checks: a request the real worker would refuse as malformed (bad envelope, null blob, extra
 // presence key, missing auth, url-safe blob, junk telemetry header) is answered as the worker would
@@ -88,6 +90,8 @@ export class FakeRelay {
   socketOpens = 0;
   /** Say hello with `pong:1` and accept `{"t":"pong","blob"}` frames (a worker with the socket pong). */
   socketPong = false;
+  /** Send `{"t":"decided","requestId"}` on every open socket when `answer()` stores an answer. */
+  socketDecided = false;
   /** Blobs of the `{"t":"pong"}` frames received, in order. */
   readonly socketPongs: { blob: string; at: number }[] = [];
   private sockets: import("bun").ServerWebSocket<unknown>[] = [];
@@ -149,6 +153,7 @@ export class FakeRelay {
   answer(requestId: string, answerBlob: string): void {
     const d = this.decisions.get(requestId) ?? { sessionId: "", status: "pending" as const };
     this.decisions.set(requestId, { ...d, status: "answered", answerBlob });
+    if (this.socketDecided) for (const ws of this.sockets) this.send(ws, JSON.stringify({ t: "decided", requestId }));
   }
   /** A phone command for the helper: delivered once, on the next `x-cc-role: watchdog` event POST. */
   queueCommand(blob: string, id = `c${this.commandQueue.length + 1}`): void {

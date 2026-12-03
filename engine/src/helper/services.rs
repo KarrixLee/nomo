@@ -131,6 +131,7 @@ impl Services {
                 CmdSocket::new(
                     relay.clone(),
                     sinks.socket_commands,
+                    answers.share(),
                     SocketTrace::new(
                         crate::base::trace::TraceFile::new(env.paths.session_trace()),
                         env.seams.clock,

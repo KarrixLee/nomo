@@ -138,6 +138,16 @@ is unchanged, so a dead socket only means 2.5.5's speed.
   On such a socket the helper sends the connection-test pong as `{"t":"pong","blob":"<sealed>"}` instead
   of `POST /v1/cc/pong`; the worker stores it in the same row (same 1024-char cap, 30 a minute, 120 s,
   same `GET /v1/cc/pong`). No hello (an older worker), or no open socket: the POST, as before.
+- **Decided wake-up (Allow/Deny over the socket):** when the phone's answer is stored, the worker sends
+  `{"t":"decided","requestId":"…"}` on every open socket of the pairing (the id only, never the answer).
+  The helper makes one `GET /v1/cc/decision/<id>` with the PC auth (the hold's own request) and, when it
+  reads `answered`, puts the still-sealed blob into its answer store, the one a LAN answer lands in. Hook
+  holds (Claude Code, Codex, Cursor, OpenCode…) read it through their 300 ms loopback `answer-poll`; the
+  in-helper Codex question relay wakes at once. Trace `{event:"socket-decided", requestId, result, status?,
+  ms}`, `result` ∈ `stored | already | pending | timeout | network`. No hello flag: a helper without it
+  ignores the frame and every hold keeps its 3 s poll, which stays the fallback either way. Phone answer →
+  hook output about 0.3 s instead of up to 3.5 s. Needs the LAN listener's loopback (on whenever the pairing
+  is not free, like the socket).
 - **Close codes:** 4410 revoked or GC'd, 4403 suspended (the helper stops retrying until the pairing
   changes, as on a 401/403/404/410 upgrade answer); 4409 replaced by a newer socket of the same pairing
   (at most 2 per pairing). Anything else reconnects after a jittered back-off from 1 s doubling to 60 s.
@@ -146,5 +156,6 @@ is unchanged, so a dead socket only means 2.5.5's speed.
 - **App:** gate on plugin 2.5.6 or later (the computer's `pluginVersion` / `pluginVersions[agent]`).
   From 2.5.6 a cloud command lands in about one phone → worker round trip plus a push, so: time the
   connection-test ping on the worker leg only and show the number (expect well under a second); send
-  Interrupt on both legs (LAN and cloud). Keep the 120 s "no answer" bound: a socket can be down (network
+  Interrupt and Open on Mac (`focus-terminal`) on both legs (LAN and cloud), so both show without a live
+  LAN link. Keep the 120 s "no answer" bound: a socket can be down (network
   change, backoff) and the ping then rides the next check-in, which is still a real (slow) delivery.
