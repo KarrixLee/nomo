@@ -61,12 +61,14 @@ outside=$(printf '%s\n' "$touched" | grep -v '^plugin/bin/' || true)
 printf '%s\n' "$touched" | grep -Eqx 'plugin/bin/nomo-(darwin|linux-aarch64|linux-x86_64)' ||
   fail "the binary commit $short changes plugin/bin/SHA256SUMS but no binary: the release workflow's commit changes both"
 [ "$status" = 0 ] || exit 1
-changed=$(git diff --name-only "$built" HEAD -- engine rust-toolchain.toml plugin/.claude-plugin/plugin.json)
+# engine/tests is left out: integration tests are never compiled into the binary (tools/source-stamp.pl, which
+# build.rs bakes into it, skips them too), so a test-only fix after a release build needs no new signed build.
+changed=$(git diff --name-only "$built" HEAD -- engine ':(exclude)engine/tests' rust-toolchain.toml plugin/.claude-plugin/plugin.json)
 if [ -n "$changed" ]; then
   fail "the source changed since the binary commit $short: $(echo $changed). Run the release workflow on this commit again"
   exit 1
 fi
-echo "check-shipped-binaries: engine/, rust-toolchain.toml and plugin.json are as the binary commit $short built them"
+echo "check-shipped-binaries: engine/ (tests aside), rust-toolchain.toml and plugin.json are as the binary commit $short built them"
 
 listed=$(awk '{ sub(/^\*/, "", $2); print $2 }' plugin/bin/SHA256SUMS | sort | tr '\n' ' ')
 [ "$listed" = "$names " ] || fail "plugin/bin/SHA256SUMS lists '$listed', not exactly '$names'"
