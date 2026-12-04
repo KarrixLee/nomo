@@ -1,0 +1,215 @@
+{
+  "family": "m2-pidfile",
+  "source": "src/core/shared.ts formatWatchdogPidfile, parseWatchdogPidfile",
+  "rows": [
+    {
+      "name": "format 123 2.5.4 abc12",
+      "input": {
+        "pid": 123,
+        "version": "2.5.4",
+        "build": "abc12"
+      },
+      "expected": {
+        "text": "123 2.5.4 abc12"
+      }
+    },
+    {
+      "name": "format 123 2.5.4 undefined",
+      "input": {
+        "pid": 123,
+        "version": "2.5.4",
+        "build": null
+      },
+      "expected": {
+        "text": "123 2.5.4"
+      }
+    },
+    {
+      "name": "format 7 0.0.0-dev ",
+      "input": {
+        "pid": 7,
+        "version": "0.0.0-dev",
+        "build": ""
+      },
+      "expected": {
+        "text": "7 0.0.0-dev"
+      }
+    },
+    {
+      "name": "parse \"123 2.5.4 abc\"",
+      "input": {
+        "raw": "123 2.5.4 abc"
+      },
+      "expected": {
+        "parsed": {
+          "pid": 123,
+          "version": "2.5.4",
+          "build": "abc"
+        }
+      }
+    },
+    {
+      "name": "parse \"123 2.5.4\"",
+      "input": {
+        "raw": "123 2.5.4"
+      },
+      "expected": {
+        "parsed": {
+          "pid": 123,
+          "version": "2.5.4"
+        }
+      }
+    },
+    {
+      "name": "parse \"123\"",
+      "input": {
+        "raw": "123"
+      },
+      "expected": {
+        "parsed": {
+          "pid": 123
+        }
+      }
+    },
+    {
+      "name": "parse \" 42\\t2.5.4 \\n\"",
+      "input": {
+        "raw": " 42\t2.5.4 \n"
+      },
+      "expected": {
+        "parsed": {
+          "pid": 42,
+          "version": "2.5.4"
+        }
+      }
+    },
+    {
+      "name": "parse \"12abc 2.5.4\"",
+      "input": {
+        "raw": "12abc 2.5.4"
+      },
+      "expected": {
+        "parsed": {
+          "pid": 12,
+          "version": "2.5.4"
+        }
+      }
+    },
+    {
+      "name": "parse \"-5 x\"",
+      "input": {
+        "raw": "-5 x"
+      },
+      "expected": {
+        "parsed": null
+      }
+    },
+    {
+      "name": "parse \"0 x\"",
+      "input": {
+        "raw": "0 x"
+      },
+      "expected": {
+        "parsed": null
+      }
+    },
+    {
+      "name": "parse \"\"",
+      "input": {
+        "raw": ""
+      },
+      "expected": {
+        "parsed": null
+      }
+    },
+    {
+      "name": "parse \"abc\"",
+      "input": {
+        "raw": "abc"
+      },
+      "expected": {
+        "parsed": null
+      }
+    },
+    {
+      "name": "parse \"123 2.5.4 b extra\"",
+      "input": {
+        "raw": "123 2.5.4 b extra"
+      },
+      "expected": {
+        "parsed": {
+          "pid": 123,
+          "version": "2.5.4",
+          "build": "b"
+        }
+      }
+    },
+    {
+      "name": "parse \"1e3 x\"",
+      "input": {
+        "raw": "1e3 x"
+      },
+      "expected": {
+        "parsed": {
+          "pid": 1,
+          "version": "x"
+        }
+      }
+    },
+    {
+      "name": "parse \"0x10\"",
+      "input": {
+        "raw": "0x10"
+      },
+      "expected": {
+        "parsed": null
+      }
+    },
+    {
+      "name": "parse \"+7 v\"",
+      "input": {
+        "raw": "+7 v"
+      },
+      "expected": {
+        "parsed": {
+          "pid": 7,
+          "version": "v"
+        }
+      }
+    },
+    {
+      "name": "parse \"  \"",
+      "input": {
+        "raw": "  "
+      },
+      "expected": {
+        "parsed": null
+      }
+    },
+    {
+      "name": "parse \"2147483647 v\"",
+      "input": {
+        "raw": "2147483647 v"
+      },
+      "expected": {
+        "parsed": {
+          "pid": 2147483647,
+          "version": "v"
+        }
+      }
+    },
+    {
+      "name": "parse \"  9 v　b\"",
+      "input": {
+        "raw": "  9 v　b"
+      },
+      "expected": {
+        "parsed": {
+          "pid": 9,
+          "version": "v",
+          "build": "b"
+        }
+      }
+    }
+  ]
+}

@@ -30,13 +30,13 @@ and the QR art must NEVER be echoed or reconstructed.**
 **Default browser path:**
 
 ```
-NOMOR="__NOMO_ROOT__"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/pair.mjs"; [ -x "$NOMOS" ] && exec "$NOMOS" pair; echo "Nomo could not find its installed files - re-run: bunx nomo-ai --cursor"; exit 1
+NOMOR="__NOMO_ROOT__"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/pair.mjs"; [ -x "$NOMOS" ] && [ -O "$NOMOS" ] && exec "$NOMOS" pair; echo "Nomo could not find its installed files - re-run: bunx nomo-ai --cursor"; exit 1
 ```
 
 **Code path** (the text after `/nomo-pair` is `code`):
 
 ```
-NOMOR="__NOMO_ROOT__"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/pair.mjs" --show-code; [ -x "$NOMOS" ] && exec "$NOMOS" pair --show-code; echo "Nomo could not find its installed files - re-run: bunx nomo-ai --cursor"; exit 1
+NOMOR="__NOMO_ROOT__"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/pair.mjs" --show-code; [ -x "$NOMOS" ] && [ -O "$NOMOS" ] && exec "$NOMOS" pair --show-code; echo "Nomo could not find its installed files - re-run: bunx nomo-ai --cursor"; exit 1
 ```
 
 Neither waits for the phone — that is step 2. **Relay what the command printed, in your own words:**
@@ -54,7 +54,7 @@ Neither waits for the phone — that is step 2. **Relay what the command printed
 ## Step 2 — wait for the scan
 
 ```
-NOMOR="__NOMO_ROOT__"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/pair.mjs" wait --timeout 60; [ -x "$NOMOS" ] && exec "$NOMOS" pair wait --timeout 60; echo "Nomo could not find its installed files - re-run: bunx nomo-ai --cursor"; exit 1
+NOMOR="__NOMO_ROOT__"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/pair.mjs" wait --timeout 60; [ -x "$NOMOS" ] && [ -O "$NOMOS" ] && exec "$NOMOS" pair wait --timeout 60; echo "Nomo could not find its installed files - re-run: bunx nomo-ai --cursor"; exit 1
 ```
 
 - `Paired with … ✓` / `Paired ✓` → pairing is complete; this computer's Cursor sessions now appear in

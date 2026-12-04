@@ -1,0 +1,157 @@
+{
+  "family": "ledger-hook-interrupt",
+  "source": "src/core/hook.ts clearsInterruptFlag(hookName, input)",
+  "note": "expected clears = the hook deletes sessions/<id>.interrupt.",
+  "rows": [
+    {
+      "name": "clearsInterruptFlag prompt",
+      "input": {
+        "hookName": "UserPromptSubmit",
+        "input": {}
+      },
+      "expected": {
+        "clears": true
+      }
+    },
+    {
+      "name": "clearsInterruptFlag stop",
+      "input": {
+        "hookName": "Stop",
+        "input": {}
+      },
+      "expected": {
+        "clears": true
+      }
+    },
+    {
+      "name": "clearsInterruptFlag stop failure",
+      "input": {
+        "hookName": "StopFailure",
+        "input": {}
+      },
+      "expected": {
+        "clears": true
+      }
+    },
+    {
+      "name": "clearsInterruptFlag session end",
+      "input": {
+        "hookName": "SessionEnd",
+        "input": {}
+      },
+      "expected": {
+        "clears": true
+      }
+    },
+    {
+      "name": "clearsInterruptFlag stop with a running subagent",
+      "input": {
+        "hookName": "Stop",
+        "input": {
+          "background_tasks": [
+            {
+              "type": "subagent",
+              "status": "running"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "clears": false
+      }
+    },
+    {
+      "name": "clearsInterruptFlag stop with a pending subagent",
+      "input": {
+        "hookName": "Stop",
+        "input": {
+          "background_tasks": [
+            {
+              "type": "subagent",
+              "status": "pending"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "clears": false
+      }
+    },
+    {
+      "name": "clearsInterruptFlag stop with a completed subagent",
+      "input": {
+        "hookName": "Stop",
+        "input": {
+          "background_tasks": [
+            {
+              "type": "subagent",
+              "status": "completed"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "clears": true
+      }
+    },
+    {
+      "name": "clearsInterruptFlag stop with an empty background list",
+      "input": {
+        "hookName": "Stop",
+        "input": {
+          "background_tasks": []
+        }
+      },
+      "expected": {
+        "clears": true
+      }
+    },
+    {
+      "name": "clearsInterruptFlag stop failure with a running subagent",
+      "input": {
+        "hookName": "StopFailure",
+        "input": {
+          "background_tasks": [
+            {
+              "type": "subagent",
+              "status": "running"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "clears": true
+      }
+    },
+    {
+      "name": "clearsInterruptFlag pre tool use",
+      "input": {
+        "hookName": "PreToolUse",
+        "input": {}
+      },
+      "expected": {
+        "clears": false
+      }
+    },
+    {
+      "name": "clearsInterruptFlag post tool use",
+      "input": {
+        "hookName": "PostToolUse",
+        "input": {}
+      },
+      "expected": {
+        "clears": false
+      }
+    },
+    {
+      "name": "clearsInterruptFlag post tool use failure",
+      "input": {
+        "hookName": "PostToolUseFailure",
+        "input": {}
+      },
+      "expected": {
+        "clears": false
+      }
+    }
+  ]
+}

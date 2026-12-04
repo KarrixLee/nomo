@@ -1,0 +1,985 @@
+{
+  "family": "ledger-lan-frames",
+  "source": "src/core/lan-frames.ts (lanFrameContent, lanFrameSessionLive)",
+  "note": "`alive` is the injected liveness probe's answer for every pid (the hold's holder and the session's). pairingId absent = unpaired listener. expected null = no frame.",
+  "rows": [
+    {
+      "name": "lanFrameContent defaults: plain record",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "hold": null,
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "ts": 1800000000000,
+        "blob": "sealed-blob"
+      }
+    },
+    {
+      "name": "lanFrameContent defaults: pre-v2 record has no op/prio",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "hold": null,
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "ts": 1800000000000,
+        "blob": "sealed-blob"
+      }
+    },
+    {
+      "name": "lanFrameContent defaults: codex done carries agent",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "agent": "codex"
+        },
+        "pairingId": "pairing-abc",
+        "hold": null,
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "ts": 1800000000000,
+        "blob": "sealed-blob",
+        "agent": "codex"
+      }
+    },
+    {
+      "name": "lanFrameContent refusal: no blob",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "hold": null,
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": null
+    },
+    {
+      "name": "lanFrameContent refusal: empty blob",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "hold": null,
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": null
+    },
+    {
+      "name": "lanFrameContent refusal: other pairing",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-old"
+        },
+        "pairingId": "pairing-abc",
+        "hold": null,
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": null
+    },
+    {
+      "name": "lanFrameContent refusal: record pairing unknown",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob"
+        },
+        "pairingId": "pairing-abc",
+        "hold": null,
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": null
+    },
+    {
+      "name": "lanFrameContent refusal: unpaired listener",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "hold": null,
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": null
+    },
+    {
+      "name": "lanFrameContent refusal: no ts",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "hold": null,
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": null
+    },
+    {
+      "name": "lanFrameContent refusal: retired codex record",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "agent": "codex",
+          "retiredAt": 1800000000000
+        },
+        "pairingId": "pairing-abc",
+        "hold": null,
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": null
+    },
+    {
+      "name": "lanFrameContent attentionKind: rides a prio-1 frame",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "attentionKind": "userInput"
+        },
+        "pairingId": "pairing-abc",
+        "hold": null,
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": {
+        "op": "update",
+        "prio": 1,
+        "ts": 1800000000000,
+        "blob": "sealed-blob",
+        "attentionKind": "userInput"
+      }
+    },
+    {
+      "name": "lanFrameContent attentionKind: dropped on a done prio-0 frame",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "attentionKind": "userInput"
+        },
+        "pairingId": "pairing-abc",
+        "hold": null,
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "ts": 1800000000000,
+        "blob": "sealed-blob"
+      }
+    },
+    {
+      "name": "lanFrameContent legacy: record without the attentionKind key",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "hold": null,
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": {
+        "op": "update",
+        "prio": 1,
+        "ts": 1800000000000,
+        "blob": "sealed-blob"
+      }
+    },
+    {
+      "name": "lanFrameContent hold overlay: live hold over a concurrent prio-1 write",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "hold": {
+          "blob": "sealed-decision-pending",
+          "at": 1799999994000,
+          "pid": 4242
+        },
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": {
+        "op": "update",
+        "prio": 1,
+        "ts": 1800000000000,
+        "blob": "sealed-decision-pending"
+      }
+    },
+    {
+      "name": "lanFrameContent hold overlay: record older than the hold, stamped at the hold",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799999993000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "hold": {
+          "blob": "sealed-decision-pending",
+          "at": 1799999994000,
+          "pid": 4242
+        },
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": {
+        "op": "update",
+        "prio": 1,
+        "ts": 1799999994000,
+        "blob": "sealed-decision-pending"
+      }
+    },
+    {
+      "name": "lanFrameContent hold overlay: codex question keeps agent and attentionKind",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "agent": "codex",
+          "attentionKind": "userInput"
+        },
+        "pairingId": "pairing-abc",
+        "hold": {
+          "blob": "sealed-decision-pending",
+          "at": 1799999994000,
+          "pid": 4242
+        },
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": {
+        "op": "update",
+        "prio": 1,
+        "ts": 1800000000000,
+        "blob": "sealed-decision-pending",
+        "agent": "codex",
+        "attentionKind": "userInput"
+      }
+    },
+    {
+      "name": "lanFrameContent hold release: prio-0 write after the hold speaks",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "hold": {
+          "blob": "sealed-decision-pending",
+          "at": 1799999994000,
+          "pid": 4242
+        },
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "ts": 1800000000000,
+        "blob": "sealed-blob"
+      }
+    },
+    {
+      "name": "lanFrameContent hold release: done write after the hold speaks",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "hold": {
+          "blob": "sealed-decision-pending",
+          "at": 1799999994000,
+          "pid": 4242
+        },
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "ts": 1800000000000,
+        "blob": "sealed-blob"
+      }
+    },
+    {
+      "name": "lanFrameContent hold release: dead holder",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "hold": {
+          "blob": "sealed-decision-pending",
+          "at": 1799999994000,
+          "pid": 4242
+        },
+        "now": 1800000000000,
+        "alive": false
+      },
+      "expected": {
+        "op": "update",
+        "prio": 1,
+        "ts": 1800000000000,
+        "blob": "sealed-blob"
+      }
+    },
+    {
+      "name": "lanFrameContent hold release: TTL",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "hold": {
+          "blob": "sealed-decision-pending",
+          "at": 1799999994000,
+          "pid": 4242
+        },
+        "now": 1800000594001,
+        "alive": true
+      },
+      "expected": {
+        "op": "update",
+        "prio": 1,
+        "ts": 1800000000000,
+        "blob": "sealed-blob"
+      }
+    },
+    {
+      "name": "lanFrameContent hold release: TTL edge still live",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "hold": {
+          "blob": "sealed-decision-pending",
+          "at": 1799999994000,
+          "pid": 4242
+        },
+        "now": 1800000594000,
+        "alive": true
+      },
+      "expected": {
+        "op": "update",
+        "prio": 1,
+        "ts": 1800000000000,
+        "blob": "sealed-decision-pending"
+      }
+    },
+    {
+      "name": "lanFrameContent hold release: empty marker",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "hold": {
+          "blob": "",
+          "at": 1799999994000,
+          "pid": 4242
+        },
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": {
+        "op": "update",
+        "prio": 1,
+        "ts": 1800000000000,
+        "blob": "sealed-blob"
+      }
+    },
+    {
+      "name": "lanFrameContent hold release: no marker",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "hold": null,
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": {
+        "op": "update",
+        "prio": 1,
+        "ts": 1800000000000,
+        "blob": "sealed-blob"
+      }
+    },
+    {
+      "name": "lanFrameContent corpus: plain",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "hold": null,
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "ts": 1800000000000,
+        "blob": "sealed-blob"
+      }
+    },
+    {
+      "name": "lanFrameContent corpus: prio 1",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "hold": null,
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": {
+        "op": "update",
+        "prio": 1,
+        "ts": 1800000000000,
+        "blob": "sealed-blob"
+      }
+    },
+    {
+      "name": "lanFrameContent corpus: prio 1 question",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "attentionKind": "userInput"
+        },
+        "pairingId": "pairing-abc",
+        "hold": null,
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": {
+        "op": "update",
+        "prio": 1,
+        "ts": 1800000000000,
+        "blob": "sealed-blob",
+        "attentionKind": "userInput"
+      }
+    },
+    {
+      "name": "lanFrameContent corpus: done",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "done",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "hold": null,
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "ts": 1800000000000,
+        "blob": "sealed-blob"
+      }
+    },
+    {
+      "name": "lanFrameContent corpus: codex, prio absent",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "agent": "codex"
+        },
+        "pairingId": "pairing-abc",
+        "hold": null,
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "ts": 1800000000000,
+        "blob": "sealed-blob",
+        "agent": "codex"
+      }
+    },
+    {
+      "name": "lanFrameContent corpus: prio 1 under a live hold",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "hold": {
+          "blob": "sealed-card",
+          "at": 1799999999000,
+          "pid": 4242
+        },
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": {
+        "op": "update",
+        "prio": 1,
+        "ts": 1800000000000,
+        "blob": "sealed-card"
+      }
+    },
+    {
+      "name": "lanFrameContent corpus: prio 0 under a live hold",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "hold": {
+          "blob": "sealed-card",
+          "at": 1799999999000,
+          "pid": 4242
+        },
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "ts": 1800000000000,
+        "blob": "sealed-blob"
+      }
+    },
+    {
+      "name": "lanFrameContent corpus: prio 1 under a hold, dead holder",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 1,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "pairingId": "pairing-abc",
+        "hold": {
+          "blob": "sealed-card",
+          "at": 1799999999000,
+          "pid": 4242
+        },
+        "now": 1800000000000,
+        "alive": false
+      },
+      "expected": {
+        "op": "update",
+        "prio": 1,
+        "ts": 1800000000000,
+        "blob": "sealed-blob"
+      }
+    },
+    {
+      "name": "lanFrameContent agent: unknown literal carried",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 5000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-by-the-peer",
+          "pairingId": "p1",
+          "agent": "some-future-agent",
+          "title": "t",
+          "folderKey": "0123456789ab"
+        },
+        "pairingId": "p1",
+        "hold": null,
+        "now": 5000,
+        "alive": true
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "ts": 5000,
+        "blob": "sealed-by-the-peer",
+        "agent": "some-future-agent"
+      }
+    },
+    {
+      "name": "lanFrameContent agent: claude omitted",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 5000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-by-the-peer",
+          "pairingId": "p1",
+          "title": "t",
+          "folderKey": "0123456789ab"
+        },
+        "pairingId": "p1",
+        "hold": null,
+        "now": 5000,
+        "alive": true
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "ts": 5000,
+        "blob": "sealed-by-the-peer"
+      }
+    },
+    {
+      "name": "lanFrameSessionLive live pid",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": true
+    },
+    {
+      "name": "lanFrameSessionLive dead pid",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "now": 1800000000000,
+        "alive": false
+      },
+      "expected": false
+    },
+    {
+      "name": "lanFrameSessionLive 24 h cap: 1 ms past",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799913599999,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": false
+    },
+    {
+      "name": "lanFrameSessionLive 24 h cap: exactly at",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1799913600000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": true
+    },
+    {
+      "name": "lanFrameSessionLive no pid",
+      "input": {
+        "record": {
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": false
+    },
+    {
+      "name": "lanFrameSessionLive no ts",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": false
+    },
+    {
+      "name": "lanFrameSessionLive codex retiredAt",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "agent": "codex",
+          "retiredAt": 1800000000000
+        },
+        "now": 1800000000000,
+        "alive": true
+      },
+      "expected": false
+    }
+  ]
+}

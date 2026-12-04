@@ -1,0 +1,515 @@
+//! One process: parent, controlling tty, start time, owner, liveness, command line, working directory,
+//! open files (today: `ps`/`lsof` calls in `shared.ts:2557-2602`, `adapter.ts:1193-1667`,
+//! `lan-frames.ts:388`). Kernel calls, not child processes, wherever a safe interface exists (plan 3.8,
+//! D2); see `procs/macos.rs` for the one fact that still comes from `/bin/ps` and why.
+//!
+//! The cheap facts ([`Proc`]) are one kernel call per process. The command line, the working directory
+//! and the open files cost more, so they are separate calls a caller makes only when it needs them: a
+//! hook never pays for what it does not use (plan 3.2).
+//!
+//! Every matcher (headless, daemon ring, desktop, Codex TUI, Cursor owner, helper identity) runs on the
+//! same joined command-line text as today, so the patterns port unchanged.
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub mod macos_argv;
+
+#[cfg(target_os = "linux")]
+use linux as platform;
+#[cfg(target_os = "macos")]
+use macos as platform;
+
+use std::path::PathBuf;
+
+use super::clock::UnixSeconds;
+use super::jsstr::js_trim;
+
+/// A process id. Distinct from every other integer in the engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Pid(pub u32);
+
+impl Pid {
+    /// This process.
+    pub fn current() -> Self {
+        Pid(std::process::id())
+    }
+
+    /// A pid read as a JavaScript number (a pidfile, a record's `pid`): a whole number in the kernel's
+    /// range, else `None` (no live process can have it).
+    pub fn from_f64(n: f64) -> Option<Self> {
+        if n.fract() != 0.0 || n < 0.0 || n > f64::from(i32::MAX) {
+            return None;
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "checked above: a whole number in 0..=i32::MAX"
+        )]
+        let pid = n as u32;
+        Some(Pid(pid))
+    }
+}
+
+/// A controlling-terminal device number as the kernel reports it (`dev_t` on macOS, `tty_nr` on Linux).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TtyDev(pub i64);
+
+/// The cheap kernel facts about one process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proc {
+    pub pid: Pid,
+    /// The parent; `Pid(0)` when there is none (launchd/init), as `ps -o ppid=` prints it.
+    pub ppid: Pid,
+    /// The controlling terminal, `None` when there is none (`ps` prints `??` on macOS, `?` on Linux).
+    pub tty: Option<TtyDev>,
+    /// Start time, whole seconds since the epoch (replaces parsing `ps -o lstart=` text; plan 3.8).
+    pub started_at: Option<UnixSeconds>,
+    /// The real user id (`ps -o ruid=`).
+    pub uid: u32,
+    /// The effective user id: what decides whether the kernel shows us its argv.
+    pub euid: u32,
+    /// A zombie: exited, not yet reaped. Still "alive" to `kill(pid, 0)`, but it has no command line.
+    pub zombie: bool,
+}
+
+/// The facts for `pid`, or `None` when no such process exists (or it vanished while being read).
+pub fn process(pid: Pid) -> Option<Proc> {
+    platform::process(pid)
+}
+
+/// Every process the kernel lists, read one by one; a process that exits mid-scan is simply absent.
+pub fn all_processes() -> Vec<Proc> {
+    platform::all_processes()
+}
+
+/// `kill(pid, 0)`: the process exists, whoever owns it (EPERM counts as alive) and even as a zombie. The
+/// signal-0 probe itself, not a facts read: the sweep asks this for every record every cycle, and a
+/// `KERN_PROC_PID` read costs ~12 µs on macOS where the probe is a bare syscall (NOM-246).
+pub fn alive(pid: Pid) -> bool {
+    let Some(target) = i32::try_from(pid.0)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    else {
+        return false; // pid 0 (a process group) or past the kernel's range: no process
+    };
+    match rustix::process::test_kill_process(target) {
+        Ok(()) => true,
+        Err(e) => e == rustix::io::Errno::PERM,
+    }
+}
+
+/// The command line exactly as `ps -o args= -p <pid>` prints it, trimmed (`pidCommand`): argv joined by
+/// single spaces, control characters escaped the way `ps` escapes them. `None` when the process is gone
+/// or its arguments are unreadable.
+pub fn command_line(pid: Pid) -> Option<String> {
+    platform::command_line(pid)
+        .map(|s| js_trim(&s).to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+/// The command line of every process (`ps -axo pid=,args=` in one pass), for whole-table matchers such
+/// as the Codex locate. Untrimmed, as the table prints it.
+pub fn all_command_lines() -> Vec<(Pid, String)> {
+    platform::all_command_lines()
+}
+
+/// [`all_command_lines`] restricted to the processes with a controlling terminal ([`Proc::tty`] set), for
+/// matchers that require one (Codex TUI discovery). The terminal is checked first with a cheap kernel
+/// call, so the many terminal-less processes (daemons, apps, their helpers) never pay for an argv read:
+/// the helper runs this every sweep (NOM-246).
+pub fn terminal_command_lines() -> Vec<(Pid, String)> {
+    platform::terminal_command_lines()
+}
+
+/// The working directory, `None` when unreadable (another user's process, or gone).
+pub fn cwd(pid: Pid) -> Option<PathBuf> {
+    platform::cwd(pid)
+}
+
+/// The paths of the files and directories the process has open by name (what `lsof -p` lists as
+/// REG/DIR). Empty when unreadable.
+pub fn open_files(pid: Pid) -> Vec<PathBuf> {
+    platform::open_files(pid)
+}
+
+/// The terminal's short name as `ps -o tty=` prints it (`ttys003` on macOS, `pts/3` on Linux).
+pub fn tty_name(dev: TtyDev) -> Option<String> {
+    platform::tty_name(dev)
+}
+
+/// Send SIGTERM to `pid` (`kill(2)`); true when it was delivered. Used on the eviction of an outranked
+/// helper. Never pid 0 or 1 (a process group, init).
+pub fn terminate(pid: Pid) -> bool {
+    let Some(target) = i32::try_from(pid.0)
+        .ok()
+        .filter(|p| *p > 1)
+        .and_then(rustix::process::Pid::from_raw)
+    else {
+        return false;
+    };
+    rustix::process::kill_process(target, rustix::process::Signal::TERM).is_ok()
+}
+
+/// The redaction mark a redacted command-line token becomes (`REDACTED`).
+pub const REDACTED: &str = "‹…›";
+/// The cap on a redacted command line, UTF-16 units (`REDACTED_COMMAND_MAX_CHARS`).
+pub const REDACTED_COMMAND_MAX_CHARS: usize = 256;
+
+/// Fixed classifier words, never user data (`KEPT_COMMAND_WORDS`: the headless, daemon-ring and fork
+/// flags, and the words the helper's Codex TUI and herdr matchers read off the persisted line).
+fn kept_command_word(word: &str) -> bool {
+    matches!(
+        word,
+        "-p" | "--print"
+            | "--output-format"
+            | "--fork-session"
+            | "--reply-on-resume"
+            | "--resume"
+            | "--bg-spare"
+            | "--bg-pty-host"
+            | "--origin"
+            | "daemon"
+            | "run"
+            | "transient"
+            | "app-server"
+            | "exec"
+            | "server"
+    )
+}
+
+/// Bare (PATH-resolved) executable names the classifiers match (`KEPT_BARE_EXECUTABLES`).
+fn kept_bare_executable(exe: &str) -> bool {
+    matches!(
+        exe,
+        "claude"
+            | "codex"
+            | "node"
+            | "bun"
+            | "herdr"
+            | "cursor-agent"
+            | "agent"
+            | "cursor"
+            | "Cursor"
+            | "devin"
+            | "agy"
+            | "antigravity"
+    )
+}
+
+/// NOM-242 (`redactCommandLine`): the ONE shape a process command line may take on disk (a record's
+/// `origin.ppid_command`, the trace's `create` line). A command line is unsafe to persist: an argument can
+/// be a secret (`--api-key sk-…`), and TypeScript's `ps` printed an empty-argv[0] process's first
+/// ENVIRONMENT variable as an argument. Classifiers keep reading the raw command line in memory.
+///
+/// Kept: the executable when it is an absolute path without `=` (at most 200 UTF-16 units) or a known
+/// agent name, and the fixed classifier words (a kept `--flag=value` as `--flag=‹…›`). Every other token
+/// becomes `‹…›`, a run of them one `‹…›`; capped at 256 UTF-16 units ending in `‹…›`. Idempotent.
+pub fn redact_command_line(command: &str) -> String {
+    use super::jsstr::{is_js_whitespace, utf16_len};
+    let mut tokens = js_trim(command)
+        .split(is_js_whitespace)
+        .filter(|t| !t.is_empty());
+    let exe = tokens.next().unwrap_or("");
+    let exe_kept = (exe.starts_with('/') && !exe.contains('=') && utf16_len(exe) <= 200)
+        || kept_bare_executable(exe);
+    let first = if exe_kept { exe } else { REDACTED };
+    let redacted_len = utf16_len(REDACTED);
+    let mut out = String::from(first);
+    let mut length = utf16_len(first);
+    let mut last_redacted = !exe_kept;
+    for tok in tokens {
+        // `tok.indexOf("=")` only for a flag, and only `eq > 0` splits it.
+        let eq = if tok.starts_with('-') {
+            tok.find('=')
+        } else {
+            None
+        }
+        .filter(|i| *i > 0);
+        let word = eq.and_then(|i| tok.get(..i)).unwrap_or(tok);
+        let kept = if kept_command_word(word) {
+            if eq.is_some() {
+                format!("{word}={REDACTED}")
+            } else {
+                word.to_owned()
+            }
+        } else {
+            REDACTED.to_owned()
+        };
+        let is_redacted = kept == REDACTED;
+        if is_redacted && last_redacted {
+            continue;
+        }
+        if length + 1 + utf16_len(&kept) > REDACTED_COMMAND_MAX_CHARS - redacted_len - 1 {
+            if !last_redacted {
+                out.push(' ');
+                out.push_str(REDACTED);
+            }
+            break;
+        }
+        out.push(' ');
+        out.push_str(&kept);
+        length += 1 + utf16_len(&kept);
+        last_redacted = is_redacted;
+    }
+    out
+}
+
+/// The default ancestor walk depth (`pidAncestors(pid, 12)`).
+pub const ANCESTOR_DEPTH: usize = 12;
+
+/// The ancestor chain of `pid` (parent, grandparent, …), at most `max_depth` hops, stopping at pid ≤ 1,
+/// at a cycle or at a process that cannot be read (`pidAncestors`).
+pub fn ancestors(pid: Pid, max_depth: usize) -> Vec<Pid> {
+    let mut chain = Vec::new();
+    let mut cur = pid;
+    for _ in 0..max_depth {
+        let Some(proc) = process(cur) else { break };
+        let parent = proc.ppid;
+        if parent.0 <= 1 || chain.contains(&parent) {
+            break;
+        }
+        chain.push(parent);
+        cur = parent;
+    }
+    chain
+}
+
+/// A REAL controlling terminal name: non-empty and not one of the "no tty" spellings `ps` uses
+/// (`??` on macOS, `?`/`-` elsewhere). Shared by Codex discovery and the terminal-focus locator.
+pub fn is_real_tty(tty: &str) -> bool {
+    !tty.is_empty() && tty != "??" && tty != "?" && tty != "-"
+}
+
+/// The `NOMO_TEST_PROC_ROOT` seam: keep only the processes descending from `root` (at most 64 hops up,
+/// never counting pid ≤ 1), so concurrent behaviour cases never see each other's fake TUIs.
+pub fn descendants_of(procs: &[Proc], root: Pid) -> Vec<&Proc> {
+    let parent_of: std::collections::HashMap<Pid, Pid> =
+        procs.iter().map(|p| (p.pid, p.ppid)).collect();
+    procs
+        .iter()
+        .filter(|p| {
+            let mut cur = parent_of.get(&p.pid).copied();
+            for _ in 0..64 {
+                match cur {
+                    Some(parent) if parent.0 > 1 => {
+                        if parent == root {
+                            return true;
+                        }
+                        cur = parent_of.get(&parent).copied();
+                    }
+                    _ => return false,
+                }
+            }
+            false
+        })
+        .collect()
+}
+
+/// Escape one argument byte the way macOS `ps` prints it (`vis` with octal for tab and newline, `^X` for
+/// other C0 controls, `^?` for DEL). Printable ASCII passes through, and so does every byte ≥ 0x80: the
+/// joined bytes are then decoded as UTF-8 with replacement characters. That is deliberate difference D9
+/// (plan 5.6): `ps` output for non-ASCII arguments depends on the locale of whoever ran it (a C-locale
+/// `ps` prints `M-x` escapes, a UTF-8 `ps` mangles wide characters such as CJK and emoji into raw wchar
+/// bytes), so TypeScript saw different text in different environments; the kernel reader always gives
+/// the true UTF-8. ASCII arguments are byte-identical to `ps` in every locale.
+#[cfg(any(target_os = "macos", test))]
+fn ps_escape_byte(b: u8, out: &mut Vec<u8>) {
+    match b {
+        b'\t' => out.extend_from_slice(b"\\011"),
+        b'\n' => out.extend_from_slice(b"\\012"),
+        0x00..=0x1f => out.extend_from_slice(&[b'^', b + 0x40]),
+        0x7f => out.extend_from_slice(b"^?"),
+        _ => out.push(b),
+    }
+}
+
+/// argv as `ps -o args=` joins it: every argument escaped, single spaces between, empty arguments kept
+/// (two spaces in a row), nothing trimmed.
+#[cfg(any(target_os = "macos", test))]
+fn join_args<'a>(args: impl Iterator<Item = &'a [u8]>) -> String {
+    let mut out = Vec::new();
+    for (i, arg) in args.enumerate() {
+        if i > 0 {
+            out.push(b' ');
+        }
+        for &b in arg {
+            ps_escape_byte(b, &mut out);
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The real and effective uid from a Linux `/proc/<pid>/status` (`Uid:\treal\teffective\tsaved\tfs`).
+#[cfg(any(target_os = "linux", test))]
+fn status_uids(status: &str) -> Option<(u32, u32)> {
+    let line = status.lines().find_map(|l| l.strip_prefix("Uid:"))?;
+    let mut ids = line.split_whitespace().map(str::parse::<u32>);
+    Some((ids.next()?.ok()?, ids.next()?.ok()?))
+}
+
+/// A Linux `/proc/<pid>/cmdline` as procps `ps -o args=` prints it: NULs become spaces, control
+/// characters `?`. `None` when empty (a kernel thread or a zombie). A cmdline longer than the read cap
+/// arrives cut, and is shown cut (procps would show it whole), never dropped.
+#[cfg(any(target_os = "linux", test))]
+fn cmdline_text(raw: &[u8]) -> Option<String> {
+    let trimmed = raw.strip_suffix(b"\0").unwrap_or(raw);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let cleaned: Vec<u8> = trimmed
+        .iter()
+        .map(|&b| {
+            if b == 0 {
+                b' '
+            } else if b < 0x20 || b == 0x7f {
+                b'?'
+            } else {
+                b
+            }
+        })
+        .collect();
+    Some(String::from_utf8_lossy(&cleaned).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn this_process_and_its_parent() {
+        let me = process(Pid::current()).expect("own process readable");
+        assert_eq!(me.pid, Pid::current());
+        assert!(alive(Pid::current()));
+        assert!(!me.zombie);
+        assert!(me.started_at.is_some_and(|s| s.0 > 1_600_000_000));
+        let line = command_line(Pid::current()).expect("own command line");
+        let exe = std::env::current_exe().unwrap();
+        assert!(
+            line.contains(exe.file_name().unwrap().to_str().unwrap()),
+            "{line}"
+        );
+        assert_eq!(
+            ancestors(Pid::current(), ANCESTOR_DEPTH).first(),
+            Some(&me.ppid).filter(|p| p.0 > 1)
+        );
+        assert!(!alive(Pid(0)));
+    }
+
+    #[test]
+    fn cwd_and_open_files_from_the_kernel() {
+        let dir = crate::base::fsx::testdir::TestDir::new("procs");
+        let canonical = dir.path().canonicalize().unwrap();
+        let held = canonical.join("held.txt");
+        std::fs::write(&held, b"x").unwrap();
+        // A child sitting in the temp dir with the file open on stdin.
+        let file = std::fs::File::open(&held).unwrap();
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .current_dir(&canonical)
+            .stdin(file)
+            .spawn()
+            .unwrap();
+        let pid = Pid(child.id());
+        let mut seen_cwd = None;
+        let mut seen_files = Vec::new();
+        for _ in 0..50 {
+            seen_cwd = cwd(pid);
+            seen_files = open_files(pid);
+            if seen_cwd.is_some() && seen_files.contains(&held) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(seen_cwd.as_deref(), Some(canonical.as_path()));
+        assert!(seen_files.contains(&held), "{seen_files:?}");
+        assert_eq!(cwd(Pid(0)), None);
+    }
+
+    #[test]
+    fn ps_style_escaping_and_joining() {
+        // Bytes and output captured from macOS `ps -o args=` on the owner's Mac (macOS 27, NOM-227).
+        let args: [&[u8]; 6] = [b"x\ty", b"n\nl", b"", b"bs\\q", b"ctl\x01\x7f", b"a\x1bb"];
+        assert_eq!(
+            join_args(args.iter().copied()),
+            "x\\011y n\\012l  bs\\q ctl^A^? a^[b"
+        );
+        let more: [&[u8]; 1] = [b"r\rv\x0bf\x0cb\x08z"];
+        assert_eq!(join_args(more.iter().copied()), "r^Mv^Kf^Lb^Hz");
+    }
+
+    #[test]
+    fn helpers() {
+        assert!(is_real_tty("ttys003"));
+        for none in ["", "??", "?", "-"] {
+            assert!(!is_real_tty(none));
+        }
+        assert_eq!(Pid::from_f64(42.0), Some(Pid(42)));
+        assert_eq!(Pid::from_f64(1e20), None);
+        assert_eq!(Pid::from_f64(1.5), None);
+        assert_eq!(
+            status_uids("Name:\tx\nUid:\t501\t0\t0\t0\nGid:\t20\n"),
+            Some((501, 0))
+        );
+        assert_eq!(status_uids("Name:\tx\n"), None);
+        assert_eq!(
+            cmdline_text(b"sh\0-c\0\0x\ty\0").as_deref(),
+            Some("sh -c  x?y")
+        );
+        assert_eq!(cmdline_text(b"").as_deref(), None);
+        assert_eq!(
+            cmdline_text(b"cut-in-the-mid").as_deref(),
+            Some("cut-in-the-mid"),
+            "a cut cmdline is shown, not dropped"
+        );
+        let p = |pid, ppid| Proc {
+            pid: Pid(pid),
+            ppid: Pid(ppid),
+            tty: None,
+            started_at: None,
+            uid: 0,
+            euid: 0,
+            zombie: false,
+        };
+        let table = [p(1, 0), p(10, 1), p(11, 10), p(12, 11), p(20, 1), p(21, 20)];
+        let scoped: Vec<u32> = descendants_of(&table, Pid(10))
+            .iter()
+            .map(|p| p.pid.0)
+            .collect();
+        assert_eq!(scoped, vec![11, 12]);
+    }
+
+    #[test]
+    fn redact_command_line_vectors() {
+        use crate::crypto::vectors::{rows, str_at};
+        for r in rows("redact-command-line.json") {
+            let want = str_at(&r, "/expected");
+            let got = redact_command_line(str_at(&r, "/input/command"));
+            assert_eq!(got, want, "{}", str_at(&r, "/name"));
+            assert_eq!(
+                redact_command_line(&got),
+                got,
+                "idempotent: {}",
+                str_at(&r, "/name")
+            );
+        }
+    }
+
+    /// `spec/vectors/ledger-misc-redact-command-line.json`: `redactCommandLine` (input is the bare line).
+    #[test]
+    fn ledger_misc_redact_command_line_vectors() {
+        use crate::crypto::vectors::{rows, str_at};
+        for r in rows("ledger-misc-redact-command-line.json") {
+            assert_eq!(
+                redact_command_line(str_at(&r, "/input")),
+                str_at(&r, "/expected"),
+                "{}",
+                str_at(&r, "/name")
+            );
+        }
+    }
+}

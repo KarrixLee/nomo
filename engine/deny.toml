@@ -1,0 +1,49 @@
+# cargo-deny policy for the engine (RUST-STYLE.md section 6, review S7, NOM-227). Run `cargo deny check`
+# from engine/; CI runs it with `cargo audit`. A change here needs a reason in its PR.
+
+[graph]
+# The targets the engine ships for (plan 4.3); Windows-only crates in the lock file are not linked.
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+
+[advisories]
+# Every RustSec advisory fails the check unless listed here with a reason (none today).
+yanked = "deny"
+ignore = []
+
+[licenses]
+# Permissive licences only (the engine is MIT); each one below is in the tree today.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0", # notify (the courier's outbox watch, M6, and the LAN frame store's sessions watch, M7): a public-domain dedication, no conditions at all
+    "CDLA-Permissive-2.0", # webpki-roots: Mozilla's root list
+    "ISC",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.93
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+# Never in the engine: an OpenSSL to link, a heavy process crate the plan rules out (and whose argv
+# parser drops empty arguments), a second TLS crypto provider.
+deny = [
+    { crate = "openssl", reason = "rustls only (plan 3.4)" },
+    { crate = "openssl-sys", reason = "rustls only (plan 3.4)" },
+    { crate = "native-tls", reason = "rustls only (plan 3.4)" },
+    { crate = "sysinfo", reason = "heavy; its argv parser reads environment strings as arguments (NOM-227)" },
+    { crate = "ring", reason = "aws-lc-rs is the TLS provider: ring has no ML-KEM (NOM-300)" },
+]
+skip = [
+    # reqwest 0.12 links base64 0.22 while its own hyper-util links 0.23 (ours is 0.23); goes away when
+    # reqwest moves. Not a second implementation of anything the engine calls directly.
+    { crate = "base64@0.22.1", reason = "reqwest 0.12 vs hyper-util; ours matches hyper-util" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -19,7 +19,7 @@ column starts with `nomo@` and take that row's **PATH** column value as `<ROOT>`
 Run this exact command and present its output block **as-is**:
 
 ```
-NOMOR="<ROOT>"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; [ -n "$NOMOR" ] && [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/status-cmd.mjs" codex; [ -x "$NOMOS" ] && exec "$NOMOS" status-cmd codex; echo "Nomo could not find its installed files - reinstall the nomo plugin."; exit 1
+NOMOR="<ROOT>"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; [ -n "$NOMOR" ] && [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/status-cmd.mjs" codex; [ -x "$NOMOS" ] && [ -O "$NOMOS" ] && exec "$NOMOS" status-cmd codex; echo "Nomo could not find its installed files - reinstall the nomo plugin."; exit 1
 ```
 
 The trailing `codex` tells the readout who is asking, so it leads with **Codex**. It prints the

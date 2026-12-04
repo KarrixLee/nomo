@@ -1,0 +1,1473 @@
+{
+  "family": "ledger-courier-plan",
+  "source": "src/core/courier.ts (planOutbox)",
+  "note": "input is planOutbox's argument verbatim. expected projects the plan to names: send = entry names in start order, drop = [name, reason] in decision order, waiting = per-session count (a Map in TS).",
+  "rows": [
+    {
+      "name": "planOutbox merge: older prio-0 update merged by a newer one",
+      "input": {
+        "entries": [
+          {
+            "name": "1800000000000-1-0.json",
+            "writtenAt": 1800000000000,
+            "held": false,
+            "frame": {
+              "v": 1,
+              "sessionId": "A",
+              "op": "update",
+              "prio": 0,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000000,
+              "body": {
+                "v": 2,
+                "sessionId": "A",
+                "op": "update",
+                "prio": 0,
+                "ts": 1800000000000,
+                "blob": "b-A-1800000000000"
+              }
+            }
+          },
+          {
+            "name": "1800000000005-1-1.json",
+            "writtenAt": 1800000000005,
+            "held": false,
+            "frame": {
+              "v": 1,
+              "sessionId": "A",
+              "op": "update",
+              "prio": 0,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000005,
+              "body": {
+                "v": 2,
+                "sessionId": "A",
+                "op": "update",
+                "prio": 0,
+                "ts": 1800000000005,
+                "blob": "b-A-1800000000005"
+              }
+            }
+          }
+        ],
+        "inFlight": [],
+        "pairingId": "pair-1",
+        "now": 1800000001000,
+        "retryAllowed": true
+      },
+      "expected": {
+        "send": [
+          "1800000000005-1-1.json"
+        ],
+        "drop": [
+          [
+            "1800000000000-1-0.json",
+            "merged"
+          ]
+        ],
+        "waiting": {}
+      }
+    },
+    {
+      "name": "planOutbox merge: important frames never merged",
+      "input": {
+        "entries": [
+          {
+            "name": "1800000000000-1-2.json",
+            "writtenAt": 1800000000000,
+            "held": false,
+            "frame": {
+              "v": 1,
+              "sessionId": "A",
+              "op": "update",
+              "prio": 1,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000000,
+              "body": {
+                "v": 2,
+                "sessionId": "A",
+                "op": "update",
+                "prio": 1,
+                "ts": 1800000000000,
+                "blob": "b-A-1800000000000"
+              }
+            }
+          },
+          {
+            "name": "1800000000001-1-3.json",
+            "writtenAt": 1800000000001,
+            "held": false,
+            "frame": {
+              "v": 1,
+              "sessionId": "A",
+              "op": "start",
+              "prio": 0,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000001,
+              "body": {
+                "v": 2,
+                "sessionId": "A",
+                "op": "start",
+                "prio": 0,
+                "ts": 1800000000001,
+                "blob": "b-A-1800000000001"
+              }
+            }
+          },
+          {
+            "name": "1800000000002-1-4.json",
+            "writtenAt": 1800000000002,
+            "held": false,
+            "frame": {
+              "v": 1,
+              "sessionId": "A",
+              "op": "done",
+              "prio": 0,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000002,
+              "body": {
+                "v": 2,
+                "sessionId": "A",
+                "op": "done",
+                "prio": 0,
+                "ts": 1800000000002,
+                "blob": "b-A-1800000000002"
+              }
+            }
+          },
+          {
+            "name": "1800000000003-1-5.json",
+            "writtenAt": 1800000000003,
+            "held": false,
+            "frame": {
+              "v": 1,
+              "sessionId": "A",
+              "op": "end",
+              "prio": 0,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000003,
+              "body": {
+                "v": 2,
+                "sessionId": "A",
+                "op": "end",
+                "prio": 0,
+                "ts": 1800000000003
+              }
+            }
+          },
+          {
+            "name": "1800000000010-1-6.json",
+            "writtenAt": 1800000000010,
+            "held": false,
+            "frame": {
+              "v": 1,
+              "sessionId": "A",
+              "op": "update",
+              "prio": 0,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000010,
+              "body": {
+                "v": 2,
+                "sessionId": "A",
+                "op": "update",
+                "prio": 0,
+                "ts": 1800000000010,
+                "blob": "b-A-1800000000010"
+              }
+            }
+          }
+        ],
+        "inFlight": [],
+        "pairingId": "pair-1",
+        "now": 1800000001000,
+        "retryAllowed": true
+      },
+      "expected": {
+        "send": [
+          "1800000000000-1-2.json"
+        ],
+        "drop": [],
+        "waiting": {
+          "A": 4
+        }
+      }
+    },
+    {
+      "name": "planOutbox merge: a newer prio-0 frame in flight merges an older waiting one",
+      "input": {
+        "entries": [
+          {
+            "name": "1800000000000-1-7.json",
+            "writtenAt": 1800000000000,
+            "held": false,
+            "frame": {
+              "v": 1,
+              "sessionId": "A",
+              "op": "update",
+              "prio": 0,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000000,
+              "body": {
+                "v": 2,
+                "sessionId": "A",
+                "op": "update",
+                "prio": 0,
+                "ts": 1800000000000,
+                "blob": "b-A-1800000000000"
+              }
+            }
+          }
+        ],
+        "inFlight": [
+          {
+            "name": "1800000000005-1-8.json",
+            "sessionId": "A",
+            "ts": 1800000000005,
+            "writtenAt": 1800000000005,
+            "important": false
+          }
+        ],
+        "pairingId": "pair-1",
+        "now": 1800000001000,
+        "retryAllowed": true
+      },
+      "expected": {
+        "send": [],
+        "drop": [
+          [
+            "1800000000000-1-7.json",
+            "merged"
+          ]
+        ],
+        "waiting": {}
+      }
+    },
+    {
+      "name": "planOutbox merge: an older prio-0 frame in flight merges nothing",
+      "input": {
+        "entries": [
+          {
+            "name": "1800000000005-1-9.json",
+            "writtenAt": 1800000000005,
+            "held": false,
+            "frame": {
+              "v": 1,
+              "sessionId": "A",
+              "op": "update",
+              "prio": 0,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000005,
+              "body": {
+                "v": 2,
+                "sessionId": "A",
+                "op": "update",
+                "prio": 0,
+                "ts": 1800000000005,
+                "blob": "b-A-1800000000005"
+              }
+            }
+          }
+        ],
+        "inFlight": [
+          {
+            "name": "1800000000000-1-10.json",
+            "sessionId": "A",
+            "ts": 1800000000000,
+            "writtenAt": 1800000000000,
+            "important": false
+          }
+        ],
+        "pairingId": "pair-1",
+        "now": 1800000001000,
+        "retryAllowed": true
+      },
+      "expected": {
+        "send": [],
+        "drop": [],
+        "waiting": {
+          "A": 1
+        }
+      }
+    },
+    {
+      "name": "planOutbox order: body.ts beats the file name",
+      "input": {
+        "entries": [
+          {
+            "name": "1799999940000-1-11.json",
+            "writtenAt": 1799999940000,
+            "held": false,
+            "frame": {
+              "v": 1,
+              "sessionId": "A",
+              "op": "update",
+              "prio": 1,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000050,
+              "body": {
+                "v": 2,
+                "sessionId": "A",
+                "op": "update",
+                "prio": 1,
+                "ts": 1800000000050,
+                "blob": "b-A-1800000000050"
+              }
+            }
+          },
+          {
+            "name": "1800000000000-1-12.json",
+            "writtenAt": 1800000000000,
+            "held": false,
+            "frame": {
+              "v": 1,
+              "sessionId": "A",
+              "op": "start",
+              "prio": 0,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000010,
+              "body": {
+                "v": 2,
+                "sessionId": "A",
+                "op": "start",
+                "prio": 0,
+                "ts": 1800000000010,
+                "blob": "b-A-1800000000010"
+              }
+            }
+          }
+        ],
+        "inFlight": [],
+        "pairingId": "pair-1",
+        "now": 1800000001000,
+        "retryAllowed": true
+      },
+      "expected": {
+        "send": [
+          "1800000000000-1-12.json"
+        ],
+        "drop": [],
+        "waiting": {
+          "A": 1
+        }
+      }
+    },
+    {
+      "name": "planOutbox order: important frame starts past a plain one in flight",
+      "input": {
+        "entries": [
+          {
+            "name": "1800000000005-1-13.json",
+            "writtenAt": 1800000000005,
+            "held": false,
+            "frame": {
+              "v": 1,
+              "sessionId": "A",
+              "op": "update",
+              "prio": 1,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000005,
+              "body": {
+                "v": 2,
+                "sessionId": "A",
+                "op": "update",
+                "prio": 1,
+                "ts": 1800000000005,
+                "blob": "b-A-1800000000005"
+              }
+            }
+          }
+        ],
+        "inFlight": [
+          {
+            "name": "1800000000000-1-14.json",
+            "sessionId": "A",
+            "ts": 1800000000000,
+            "writtenAt": 1800000000000,
+            "important": false
+          }
+        ],
+        "pairingId": "pair-1",
+        "now": 1800000001000,
+        "retryAllowed": true
+      },
+      "expected": {
+        "send": [
+          "1800000000005-1-13.json"
+        ],
+        "drop": [],
+        "waiting": {}
+      }
+    },
+    {
+      "name": "planOutbox order: plain frame waits behind a plain one in flight",
+      "input": {
+        "entries": [
+          {
+            "name": "1800000000005-1-15.json",
+            "writtenAt": 1800000000005,
+            "held": false,
+            "frame": {
+              "v": 1,
+              "sessionId": "A",
+              "op": "update",
+              "prio": 0,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000005,
+              "body": {
+                "v": 2,
+                "sessionId": "A",
+                "op": "update",
+                "prio": 0,
+                "ts": 1800000000005,
+                "blob": "b-A-1800000000005"
+              }
+            }
+          }
+        ],
+        "inFlight": [
+          {
+            "name": "1800000000000-1-16.json",
+            "sessionId": "A",
+            "ts": 1800000000000,
+            "writtenAt": 1800000000000,
+            "important": false
+          }
+        ],
+        "pairingId": "pair-1",
+        "now": 1800000001000,
+        "retryAllowed": true
+      },
+      "expected": {
+        "send": [],
+        "drop": [],
+        "waiting": {
+          "A": 1
+        }
+      }
+    },
+    {
+      "name": "planOutbox order: nothing starts while an important frame is in flight (update prio 1)",
+      "input": {
+        "entries": [
+          {
+            "name": "1800000000005-1-18.json",
+            "writtenAt": 1800000000005,
+            "held": false,
+            "frame": {
+              "v": 1,
+              "sessionId": "A",
+              "op": "update",
+              "prio": 1,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000005,
+              "body": {
+                "v": 2,
+                "sessionId": "A",
+                "op": "update",
+                "prio": 1,
+                "ts": 1800000000005,
+                "blob": "b-A-1800000000005"
+              }
+            }
+          }
+        ],
+        "inFlight": [
+          {
+            "name": "1800000000000-1-17.json",
+            "sessionId": "A",
+            "ts": 1800000000000,
+            "writtenAt": 1800000000000,
+            "important": true
+          }
+        ],
+        "pairingId": "pair-1",
+        "now": 1800000001000,
+        "retryAllowed": true
+      },
+      "expected": {
+        "send": [],
+        "drop": [],
+        "waiting": {
+          "A": 1
+        }
+      }
+    },
+    {
+      "name": "planOutbox order: nothing starts while an important frame is in flight (done prio 0)",
+      "input": {
+        "entries": [
+          {
+            "name": "1800000000006-1-19.json",
+            "writtenAt": 1800000000006,
+            "held": false,
+            "frame": {
+              "v": 1,
+              "sessionId": "A",
+              "op": "done",
+              "prio": 0,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000006,
+              "body": {
+                "v": 2,
+                "sessionId": "A",
+                "op": "done",
+                "prio": 0,
+                "ts": 1800000000006,
+                "blob": "b-A-1800000000006"
+              }
+            }
+          }
+        ],
+        "inFlight": [
+          {
+            "name": "1800000000000-1-17.json",
+            "sessionId": "A",
+            "ts": 1800000000000,
+            "writtenAt": 1800000000000,
+            "important": true
+          }
+        ],
+        "pairingId": "pair-1",
+        "now": 1800000001000,
+        "retryAllowed": true
+      },
+      "expected": {
+        "send": [],
+        "drop": [],
+        "waiting": {
+          "A": 1
+        }
+      }
+    },
+    {
+      "name": "planOutbox order: nothing starts while an important frame is in flight (update prio 0)",
+      "input": {
+        "entries": [
+          {
+            "name": "1800000000007-1-20.json",
+            "writtenAt": 1800000000007,
+            "held": false,
+            "frame": {
+              "v": 1,
+              "sessionId": "A",
+              "op": "update",
+              "prio": 0,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000007,
+              "body": {
+                "v": 2,
+                "sessionId": "A",
+                "op": "update",
+                "prio": 0,
+                "ts": 1800000000007,
+                "blob": "b-A-1800000000007"
+              }
+            }
+          }
+        ],
+        "inFlight": [
+          {
+            "name": "1800000000000-1-17.json",
+            "sessionId": "A",
+            "ts": 1800000000000,
+            "writtenAt": 1800000000000,
+            "important": true
+          }
+        ],
+        "pairingId": "pair-1",
+        "now": 1800000001000,
+        "retryAllowed": true
+      },
+      "expected": {
+        "send": [],
+        "drop": [],
+        "waiting": {
+          "A": 1
+        }
+      }
+    },
+    {
+      "name": "planOutbox order: blob-less end never overtakes",
+      "input": {
+        "entries": [
+          {
+            "name": "1800000000005-1-21.json",
+            "writtenAt": 1800000000005,
+            "held": false,
+            "frame": {
+              "v": 1,
+              "sessionId": "A",
+              "op": "end",
+              "prio": 0,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000005,
+              "body": {
+                "v": 2,
+                "sessionId": "A",
+                "op": "end",
+                "prio": 0,
+                "ts": 1800000000005
+              }
+            }
+          }
+        ],
+        "inFlight": [
+          {
+            "name": "1800000000000-1-22.json",
+            "sessionId": "A",
+            "ts": 1800000000000,
+            "writtenAt": 1800000000000,
+            "important": false
+          }
+        ],
+        "pairingId": "pair-1",
+        "now": 1800000001000,
+        "retryAllowed": true
+      },
+      "expected": {
+        "send": [],
+        "drop": [],
+        "waiting": {
+          "A": 1
+        }
+      }
+    },
+    {
+      "name": "planOutbox order: blob-bearing end keeps rule 4",
+      "input": {
+        "entries": [
+          {
+            "name": "1800000000005-1-23.json",
+            "writtenAt": 1800000000005,
+            "held": false,
+            "frame": {
+              "v": 1,
+              "sessionId": "A",
+              "op": "end",
+              "prio": 0,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000005,
+              "body": {
+                "v": 2,
+                "sessionId": "A",
+                "op": "end",
+                "prio": 0,
+                "ts": 1800000000005,
+                "blob": "b"
+              }
+            }
+          }
+        ],
+        "inFlight": [
+          {
+            "name": "1800000000000-1-24.json",
+            "sessionId": "A",
+            "ts": 1800000000000,
+            "writtenAt": 1800000000000,
+            "important": false
+          }
+        ],
+        "pairingId": "pair-1",
+        "now": 1800000001000,
+        "retryAllowed": true
+      },
+      "expected": {
+        "send": [
+          "1800000000005-1-23.json"
+        ],
+        "drop": [],
+        "waiting": {}
+      }
+    },
+    {
+      "name": "planOutbox order: sessions independent, important first then oldest",
+      "input": {
+        "entries": [
+          {
+            "name": "1800000000000-1-25.json",
+            "writtenAt": 1800000000000,
+            "held": false,
+            "frame": {
+              "v": 1,
+              "sessionId": "A",
+              "op": "update",
+              "prio": 0,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000000,
+              "body": {
+                "v": 2,
+                "sessionId": "A",
+                "op": "update",
+                "prio": 0,
+                "ts": 1800000000000,
+                "blob": "b-A-1800000000000"
+              }
+            }
+          },
+          {
+            "name": "1800000000009-1-26.json",
+            "writtenAt": 1800000000009,
+            "held": false,
+            "frame": {
+              "v": 1,
+              "sessionId": "B",
+              "op": "done",
+              "prio": 0,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000009,
+              "body": {
+                "v": 2,
+                "sessionId": "B",
+                "op": "done",
+                "prio": 0,
+                "ts": 1800000000009,
+                "blob": "b-B-1800000000009"
+              }
+            }
+          },
+          {
+            "name": "1800000000001-1-27.json",
+            "writtenAt": 1800000000001,
+            "held": false,
+            "frame": {
+              "v": 1,
+              "sessionId": "C",
+              "op": "update",
+              "prio": 0,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000001,
+              "body": {
+                "v": 2,
+                "sessionId": "C",
+                "op": "update",
+                "prio": 0,
+                "ts": 1800000000001,
+                "blob": "b-C-1800000000001"
+              }
+            }
+          }
+        ],
+        "inFlight": [],
+        "pairingId": "pair-1",
+        "now": 1800000001000,
+        "retryAllowed": true
+      },
+      "expected": {
+        "send": [
+          "1800000000009-1-26.json",
+          "1800000000000-1-25.json",
+          "1800000000001-1-27.json"
+        ],
+        "drop": [],
+        "waiting": {}
+      }
+    },
+    {
+      "name": "planOutbox order: sessions independent, one with a frame in flight starts nothing",
+      "input": {
+        "entries": [
+          {
+            "name": "1800000000000-1-25.json",
+            "writtenAt": 1800000000000,
+            "held": false,
+            "frame": {
+              "v": 1,
+              "sessionId": "A",
+              "op": "update",
+              "prio": 0,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000000,
+              "body": {
+                "v": 2,
+                "sessionId": "A",
+                "op": "update",
+                "prio": 0,
+                "ts": 1800000000000,
+                "blob": "b-A-1800000000000"
+              }
+            }
+          },
+          {
+            "name": "1800000000009-1-26.json",
+            "writtenAt": 1800000000009,
+            "held": false,
+            "frame": {
+              "v": 1,
+              "sessionId": "B",
+              "op": "done",
+              "prio": 0,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000009,
+              "body": {
+                "v": 2,
+                "sessionId": "B",
+                "op": "done",
+                "prio": 0,
+                "ts": 1800000000009,
+                "blob": "b-B-1800000000009"
+              }
+            }
+          },
+          {
+            "name": "1800000000001-1-27.json",
+            "writtenAt": 1800000000001,
+            "held": false,
+            "frame": {
+              "v": 1,
+              "sessionId": "C",
+              "op": "update",
+              "prio": 0,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000001,
+              "body": {
+                "v": 2,
+                "sessionId": "C",
+                "op": "update",
+                "prio": 0,
+                "ts": 1800000000001,
+                "blob": "b-C-1800000000001"
+              }
+            }
+          }
+        ],
+        "inFlight": [
+          {
+            "name": "1799999999995-1-28.json",
+            "sessionId": "C",
+            "ts": 1799999999995,
+            "writtenAt": 1799999999995,
+            "important": false
+          }
+        ],
+        "pairingId": "pair-1",
+        "now": 1800000001000,
+        "retryAllowed": true
+      },
+      "expected": {
+        "send": [
+          "1800000000009-1-26.json",
+          "1800000000000-1-25.json"
+        ],
+        "drop": [],
+        "waiting": {
+          "C": 1
+        }
+      }
+    },
+    {
+      "name": "planOutbox drop: wrong pairingId",
+      "input": {
+        "entries": [
+          {
+            "name": "1800000000000-1-29.json",
+            "writtenAt": 1800000000000,
+            "held": false,
+            "frame": {
+              "v": 1,
+              "sessionId": "A",
+              "op": "update",
+              "prio": 0,
+              "pairingId": "old-pair",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000000,
+              "body": {
+                "v": 2,
+                "sessionId": "A",
+                "op": "update",
+                "prio": 0,
+                "ts": 1800000000000,
+                "blob": "b-A-1800000000000"
+              }
+            }
+          },
+          {
+            "name": "1800000000000-1-30.json",
+            "writtenAt": 1800000000000,
+            "held": false,
+            "frame": {
+              "v": 1,
+              "sessionId": "B",
+              "op": "update",
+              "prio": 0,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000000,
+              "body": {
+                "v": 2,
+                "sessionId": "B",
+                "op": "update",
+                "prio": 0,
+                "ts": 1800000000000,
+                "blob": "b-B-1800000000000"
+              }
+            }
+          }
+        ],
+        "inFlight": [],
+        "pairingId": "pair-1",
+        "now": 1800000001000,
+        "retryAllowed": true
+      },
+      "expected": {
+        "send": [
+          "1800000000000-1-30.json"
+        ],
+        "drop": [
+          [
+            "1800000000000-1-29.json",
+            "pairing"
+          ]
+        ],
+        "waiting": {}
+      }
+    },
+    {
+      "name": "planOutbox drop: unpaired drops everything",
+      "input": {
+        "entries": [
+          {
+            "name": "1800000000000-1-29.json",
+            "writtenAt": 1800000000000,
+            "held": false,
+            "frame": {
+              "v": 1,
+              "sessionId": "A",
+              "op": "update",
+              "prio": 0,
+              "pairingId": "old-pair",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000000,
+              "body": {
+                "v": 2,
+                "sessionId": "A",
+                "op": "update",
+                "prio": 0,
+                "ts": 1800000000000,
+                "blob": "b-A-1800000000000"
+              }
+            }
+          },
+          {
+            "name": "1800000000000-1-30.json",
+            "writtenAt": 1800000000000,
+            "held": false,
+            "frame": {
+              "v": 1,
+              "sessionId": "B",
+              "op": "update",
+              "prio": 0,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000000,
+              "body": {
+                "v": 2,
+                "sessionId": "B",
+                "op": "update",
+                "prio": 0,
+                "ts": 1800000000000,
+                "blob": "b-B-1800000000000"
+              }
+            }
+          }
+        ],
+        "inFlight": [],
+        "pairingId": null,
+        "now": 1800000001000,
+        "retryAllowed": true
+      },
+      "expected": {
+        "send": [],
+        "drop": [
+          [
+            "1800000000000-1-29.json",
+            "unpaired"
+          ],
+          [
+            "1800000000000-1-30.json",
+            "unpaired"
+          ]
+        ],
+        "waiting": {}
+      }
+    },
+    {
+      "name": "planOutbox drop: expired past 10 min",
+      "input": {
+        "entries": [
+          {
+            "name": "1800000000000-1-31.json",
+            "writtenAt": 1800000000000,
+            "held": false,
+            "frame": {
+              "v": 1,
+              "sessionId": "A",
+              "op": "update",
+              "prio": 1,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000000,
+              "body": {
+                "v": 2,
+                "sessionId": "A",
+                "op": "update",
+                "prio": 1,
+                "ts": 1800000000000,
+                "blob": "b-A-1800000000000"
+              }
+            }
+          }
+        ],
+        "inFlight": [],
+        "pairingId": "pair-1",
+        "now": 1800000600001,
+        "retryAllowed": true
+      },
+      "expected": {
+        "send": [],
+        "drop": [
+          [
+            "1800000000000-1-31.json",
+            "expired"
+          ]
+        ],
+        "waiting": {}
+      }
+    },
+    {
+      "name": "planOutbox drop: not expired inside 10 min",
+      "input": {
+        "entries": [
+          {
+            "name": "1800000000000-1-31.json",
+            "writtenAt": 1800000000000,
+            "held": false,
+            "frame": {
+              "v": 1,
+              "sessionId": "A",
+              "op": "update",
+              "prio": 1,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000000,
+              "body": {
+                "v": 2,
+                "sessionId": "A",
+                "op": "update",
+                "prio": 1,
+                "ts": 1800000000000,
+                "blob": "b-A-1800000000000"
+              }
+            }
+          }
+        ],
+        "inFlight": [],
+        "pairingId": "pair-1",
+        "now": 1800000599999,
+        "retryAllowed": true
+      },
+      "expected": {
+        "send": [
+          "1800000000000-1-31.json"
+        ],
+        "drop": [],
+        "waiting": {}
+      }
+    },
+    {
+      "name": "planOutbox drop: unknown format left alone while young",
+      "input": {
+        "entries": [
+          {
+            "name": "1800000000000-1-32.json",
+            "writtenAt": 1800000000000,
+            "held": false,
+            "frame": null
+          }
+        ],
+        "inFlight": [],
+        "pairingId": "pair-1",
+        "now": 1800000060000,
+        "retryAllowed": true
+      },
+      "expected": {
+        "send": [],
+        "drop": [],
+        "waiting": {}
+      }
+    },
+    {
+      "name": "planOutbox drop: unknown format dropped after a day",
+      "input": {
+        "entries": [
+          {
+            "name": "1800000000000-1-32.json",
+            "writtenAt": 1800000000000,
+            "held": false,
+            "frame": null
+          }
+        ],
+        "inFlight": [],
+        "pairingId": "pair-1",
+        "now": 1800086400001,
+        "retryAllowed": true
+      },
+      "expected": {
+        "send": [],
+        "drop": [
+          [
+            "1800000000000-1-32.json",
+            "unknown"
+          ]
+        ],
+        "waiting": {}
+      }
+    },
+    {
+      "name": "planOutbox drop: malformed dropped at once",
+      "input": {
+        "entries": [
+          {
+            "name": "1800000000000-1-33.json",
+            "writtenAt": 1800000000000,
+            "held": false,
+            "frame": null,
+            "malformed": true
+          }
+        ],
+        "inFlight": [],
+        "pairingId": "pair-1",
+        "now": 1800000000001,
+        "retryAllowed": true
+      },
+      "expected": {
+        "send": [],
+        "drop": [
+          [
+            "1800000000000-1-33.json",
+            "malformed"
+          ]
+        ],
+        "waiting": {}
+      }
+    },
+    {
+      "name": "planOutbox held end: sent when the back-off allows",
+      "input": {
+        "entries": [
+          {
+            "name": "1800000000000-1-34.held.json",
+            "writtenAt": 1800000000000,
+            "held": true,
+            "frame": {
+              "v": 1,
+              "sessionId": "A",
+              "op": "end",
+              "prio": 0,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000000,
+              "body": {
+                "v": 2,
+                "sessionId": "A",
+                "op": "end",
+                "prio": 0,
+                "ts": 1800000000000
+              }
+            }
+          }
+        ],
+        "inFlight": [],
+        "pairingId": "pair-1",
+        "now": 1800000001000,
+        "retryAllowed": true
+      },
+      "expected": {
+        "send": [
+          "1800000000000-1-34.held.json"
+        ],
+        "drop": [],
+        "waiting": {}
+      }
+    },
+    {
+      "name": "planOutbox held end: waits for the back-off clock",
+      "input": {
+        "entries": [
+          {
+            "name": "1800000000000-1-34.held.json",
+            "writtenAt": 1800000000000,
+            "held": true,
+            "frame": {
+              "v": 1,
+              "sessionId": "A",
+              "op": "end",
+              "prio": 0,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000000,
+              "body": {
+                "v": 2,
+                "sessionId": "A",
+                "op": "end",
+                "prio": 0,
+                "ts": 1800000000000
+              }
+            }
+          }
+        ],
+        "inFlight": [],
+        "pairingId": "pair-1",
+        "now": 1800000001000,
+        "retryAllowed": false
+      },
+      "expected": {
+        "send": [],
+        "drop": [],
+        "waiting": {}
+      }
+    },
+    {
+      "name": "planOutbox held end: exempt from the 10-min rule",
+      "input": {
+        "entries": [
+          {
+            "name": "1800000000000-1-34.held.json",
+            "writtenAt": 1800000000000,
+            "held": true,
+            "frame": {
+              "v": 1,
+              "sessionId": "A",
+              "op": "end",
+              "prio": 0,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000000,
+              "body": {
+                "v": 2,
+                "sessionId": "A",
+                "op": "end",
+                "prio": 0,
+                "ts": 1800000000000
+              }
+            }
+          }
+        ],
+        "inFlight": [],
+        "pairingId": "pair-1",
+        "now": 1800000600001,
+        "retryAllowed": true
+      },
+      "expected": {
+        "send": [
+          "1800000000000-1-34.held.json"
+        ],
+        "drop": [],
+        "waiting": {}
+      }
+    },
+    {
+      "name": "planOutbox held end: expires after an hour",
+      "input": {
+        "entries": [
+          {
+            "name": "1800000000000-1-34.held.json",
+            "writtenAt": 1800000000000,
+            "held": true,
+            "frame": {
+              "v": 1,
+              "sessionId": "A",
+              "op": "end",
+              "prio": 0,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000000,
+              "body": {
+                "v": 2,
+                "sessionId": "A",
+                "op": "end",
+                "prio": 0,
+                "ts": 1800000000000
+              }
+            }
+          }
+        ],
+        "inFlight": [],
+        "pairingId": "pair-1",
+        "now": 1800003600001,
+        "retryAllowed": true
+      },
+      "expected": {
+        "send": [],
+        "drop": [
+          [
+            "1800000000000-1-34.held.json",
+            "expired"
+          ]
+        ],
+        "waiting": {}
+      }
+    },
+    {
+      "name": "planOutbox held end: superseded by a newer frame",
+      "input": {
+        "entries": [
+          {
+            "name": "1800000000000-1-34.held.json",
+            "writtenAt": 1800000000000,
+            "held": true,
+            "frame": {
+              "v": 1,
+              "sessionId": "A",
+              "op": "end",
+              "prio": 0,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000000,
+              "body": {
+                "v": 2,
+                "sessionId": "A",
+                "op": "end",
+                "prio": 0,
+                "ts": 1800000000000
+              }
+            }
+          },
+          {
+            "name": "1800000000100-1-35.json",
+            "writtenAt": 1800000000100,
+            "held": false,
+            "frame": {
+              "v": 1,
+              "sessionId": "A",
+              "op": "start",
+              "prio": 0,
+              "pairingId": "pair-1",
+              "agent": "claude",
+              "event": "e",
+              "version": "2.5.4",
+              "writtenAt": 1800000000100,
+              "body": {
+                "v": 2,
+                "sessionId": "A",
+                "op": "start",
+                "prio": 0,
+                "ts": 1800000000100,
+                "blob": "b-A-1800000000100"
+              }
+            }
+          }
+        ],
+        "inFlight": [],
+        "pairingId": "pair-1",
+        "now": 1800000001000,
+        "retryAllowed": false
+      },
+      "expected": {
+        "send": [
+          "1800000000100-1-35.json"
+        ],
+        "drop": [
+          [
+            "1800000000000-1-34.held.json",
+            "superseded"
+          ]
+        ],
+        "waiting": {}
+      }
+    }
+  ]
+}

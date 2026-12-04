@@ -5,7 +5,7 @@ description: Unpair this computer from the Nomo iPhone app and remove local pair
 Run this exact command and show its output verbatim to the user:
 
 ```
-NOMOR="__NOMO_ROOT__"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/unpair.mjs"; [ -x "$NOMOS" ] && exec "$NOMOS" unpair; echo "Nomo could not find its installed files - re-run plugin/scripts/opencode-install.sh."; exit 1
+NOMOR="__NOMO_ROOT__"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/unpair.mjs"; [ -x "$NOMOS" ] && [ -O "$NOMOS" ] && exec "$NOMOS" unpair; echo "Nomo could not find its installed files - re-run plugin/scripts/opencode-install.sh."; exit 1
 ```
 
 It revokes the pairing on the server (best-effort) and deletes the local pairing config, then prints

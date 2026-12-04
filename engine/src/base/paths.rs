@@ -1,0 +1,729 @@
+//! `CC_DIR`, every state file's name, the agents' config homes, and Node's `path` rules for the path
+//! strings that end up inside records (today: `core/shared.ts` paths, `stateFilePaths`, `codexHome`…).
+//!
+//! The environment is passed in as a lookup function instead of being read here, so tests never need
+//! `std::env::set_var` (which edition 2024 rightly makes `unsafe`), and so an entry reads each variable
+//! once at start-up.
+
+use std::path::{Path, PathBuf};
+
+use crate::agents::Agent;
+use crate::base::fsx;
+
+/// How this module reads the environment: `Some` only for a set, valid-UTF-8 variable. Production passes
+/// [`process_env`]; tests pass a closure over a fixed map.
+pub trait EnvLookup: Fn(&str) -> Option<String> {}
+impl<F: Fn(&str) -> Option<String>> EnvLookup for F {}
+
+/// The real process environment (`process.env.X`). A value that is not valid UTF-8 reads as unset.
+pub fn process_env(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+/// `${process.env.HOME}`, byte for byte: an unset HOME interpolates as the literal text `undefined`.
+/// Copied, not fixed (plan rule 7): it is what every TypeScript path did, so a Rust engine that "fixed"
+/// it would look for the pairing somewhere else than the hook that wrote it. Candidate for plan 5.6.
+fn home_text(env: &impl EnvLookup) -> String {
+    env("HOME").unwrap_or_else(|| "undefined".to_owned())
+}
+
+/// `env && env.length > 0 ? env : fallback`.
+fn non_empty(env: &impl EnvLookup, name: &str) -> Option<String> {
+    env(name).filter(|v| !v.is_empty())
+}
+
+/// Why the state folder must not be used ([`StatePaths::guard`]): `"<folder>:<problem>"`, named like the
+/// outbox guard's (`state:owner`, `sessions:link`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("{folder}:{}", problem.as_str())]
+pub struct StateProblem {
+    pub folder: &'static str,
+    pub problem: fsx::DirProblem,
+}
+
+/// A state folder the guard found WRITABLE by other users and tightened (plan D98): `folder` as in
+/// [`StateProblem`], `from` its old mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenedFolder {
+    pub folder: &'static str,
+    pub from: u32,
+}
+
+/// The state root and every file under it: the ONE place their names live (`stateFilePaths`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatePaths {
+    root: PathBuf,
+}
+
+impl StatePaths {
+    /// `CC_DIR = $NOMO_CC_DIR || $HOME/.config/cc-status` (an empty `NOMO_CC_DIR` falls back; no XDG).
+    ///
+    /// Trailing slashes are stripped here, once (NOM-266): `lstat("/x/cc/")` resolves a link at `/x/cc`, so
+    /// `NOMO_CC_DIR=/x/cc/` would walk the guard's link check straight through a linked state folder. `run.sh`
+    /// strips them the same way.
+    pub fn from_env(env: &impl EnvLookup) -> Self {
+        let mut root = non_empty(env, "NOMO_CC_DIR")
+            .unwrap_or_else(|| format!("{}/.config/cc-status", home_text(env)));
+        while root.len() > 1 && root.ends_with('/') {
+            root.pop();
+        }
+        Self {
+            root: PathBuf::from(root),
+        }
+    }
+
+    /// The same root made absolute against the current directory (a relative `NOMO_CC_DIR`), for a process
+    /// about to leave that directory. An absolute root, or an unreadable cwd, is kept as is.
+    #[must_use]
+    pub fn anchored(self) -> Self {
+        if self.root.is_absolute() {
+            return self;
+        }
+        match std::env::current_dir() {
+            Ok(cwd) => Self {
+                root: cwd.join(self.root),
+            },
+            Err(_) => self,
+        }
+    }
+
+    /// A state root given directly (tests, and code that already holds a root).
+    pub fn at(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// THE STATE-FOLDER GUARD (plan D93, D94), which `cli::run` applies once before any entry reads or
+    /// writes here: the root, then `sessions/` and `cursor-ignored/`, must each be a real folder (never a
+    /// link) owned by `uid`, and a folder of ours that other users can enter is tightened to 0700 first
+    /// ([`fsx::secure_own_dir`]). Root first: once it is 0700 nobody but its owner (and root) can reach, let
+    /// alone swap, anything below it. Absent folders pass (they are created 0700, plan D88). `outbox/` and
+    /// `outbox-locks/` keep their own guard, [`crate::outbox::route::outbox_dir_problem`], whose answer
+    /// to a problem is a direct upload rather than no service.
+    ///
+    /// With this guard passed, every open below the root refuses a link at its last component (the state
+    /// reads, the trace appends, `O_EXCL` temps, renames over a link), so no read or write the engine makes
+    /// here can be steered through a link.
+    ///
+    /// # Errors
+    ///
+    /// The first folder that fails, and why.
+    pub fn guard(&self, uid: u32) -> Result<Vec<OpenedFolder>, StateProblem> {
+        let mut opened = Vec::new();
+        let mut check = |folder: &'static str, path: &Path| match fsx::secure_own_dir(path, uid) {
+            // Writable by others before the tighten (D98): what is inside may not be ours.
+            Ok(fsx::DirCheck::Tightened { from }) if from & 0o022 != 0 => {
+                opened.push(OpenedFolder { folder, from });
+                Ok(())
+            }
+            Ok(_) => Ok(()),
+            Err(problem) => Err(StateProblem { folder, problem }),
+        };
+        // A relative root names a folder in the cwd: a hook's is the agent's project (F6). Testing-only
+        // (`NOMO_CC_DIR`), and never a reason to trust a folder a repository could ship.
+        if !self.root.is_absolute() {
+            return Err(StateProblem {
+                folder: "state",
+                problem: fsx::DirProblem::Relative,
+            });
+        }
+        check("state", &self.root)?;
+        check("sessions", &self.sessions_dir())?;
+        check("cursor-ignored", &self.cursor_ignored_dir())?;
+        Ok(opened)
+    }
+
+    /// The folders the guard just found writable by other users and tightened (plan D98): one
+    /// `{event:"state-guard",result:"tightened",folder,from}` trace line each, and the `folder-was-open`
+    /// record `status-cmd` turns into a plain warning (a new pairing deletes it). Nothing when `opened` is
+    /// empty. Best-effort, like every write here. The caller reinstalls the hook shim.
+    pub fn record_opened(&self, now: crate::base::clock::UnixMillis, opened: &[OpenedFolder]) {
+        #[derive(serde::Serialize)]
+        struct Tightened<'a> {
+            event: &'static str,
+            result: &'static str,
+            folder: &'a str,
+            from: &'a str,
+        }
+        if opened.is_empty() {
+            return;
+        }
+        let trace = crate::base::trace::TraceFile::new(self.session_trace());
+        let mut record = String::new();
+        for o in opened {
+            let from = format!("{:04o}", o.from);
+            record.push_str(o.folder);
+            record.push(' ');
+            record.push_str(&from);
+            record.push('\n');
+            trace.write(
+                now,
+                &Tightened {
+                    event: "state-guard",
+                    result: "tightened",
+                    folder: o.folder,
+                    from: &from,
+                },
+            );
+        }
+        let _ = fsx::atomic_write(
+            &self.folder_was_open(),
+            record.as_bytes(),
+            Some(fsx::MODE_OWNER_ONLY),
+        );
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.root.join(name)
+    }
+
+    pub fn config(&self) -> PathBuf {
+        self.file("config.json")
+    }
+    pub fn sessions_dir(&self) -> PathBuf {
+        self.file("sessions")
+    }
+    pub fn session_trace(&self) -> PathBuf {
+        self.file("session-trace.log")
+    }
+    pub fn permission_trace(&self) -> PathBuf {
+        self.file("permission-trace.log")
+    }
+    pub fn watchdog_pid(&self) -> PathBuf {
+        self.file("watchdog.pid")
+    }
+    pub fn last_send(&self) -> PathBuf {
+        self.file("last-send")
+    }
+    pub fn send_fail(&self) -> PathBuf {
+        self.file("last-send-fail")
+    }
+    pub fn gone_strikes(&self) -> PathBuf {
+        self.file("gone-strikes")
+    }
+    pub fn no_hold(&self) -> PathBuf {
+        self.file("no-hold")
+    }
+    pub fn free_mode(&self) -> PathBuf {
+        self.file("free-mode")
+    }
+    pub fn pending_stash(&self) -> PathBuf {
+        self.file("pending-event.json")
+    }
+    pub fn pair_html(&self) -> PathBuf {
+        self.file("pair.html")
+    }
+    pub fn short_command(&self) -> PathBuf {
+        self.file("short-command")
+    }
+    /// The outbox kill switch (zero-byte flag; `outbox.ts` `killSwitch`).
+    pub fn no_outbox(&self) -> PathBuf {
+        self.file("no-outbox")
+    }
+    pub fn outbox_dir(&self) -> PathBuf {
+        self.file("outbox")
+    }
+    pub fn outbox_locks_dir(&self) -> PathBuf {
+        self.file("outbox-locks")
+    }
+    pub fn outbox_fallbacks(&self) -> PathBuf {
+        self.file("outbox-fallbacks")
+    }
+    pub fn outbox_stuck(&self) -> PathBuf {
+        self.file("outbox-stuck")
+    }
+    /// The phone-command replay set (plan D85).
+    /// The record that the state folder was open to other users until the guard tightened it (plan D98):
+    /// one `<folder> <old mode>` line each. `status-cmd` reads it; a new pairing deletes it.
+    pub fn folder_was_open(&self) -> PathBuf {
+        self.file("folder-was-open")
+    }
+    pub fn command_nonces(&self) -> PathBuf {
+        self.file("command-nonces.json")
+    }
+    pub fn lan_json(&self) -> PathBuf {
+        self.file("lan.json")
+    }
+    pub fn activity_days(&self) -> PathBuf {
+        self.file("activity-days.json")
+    }
+    pub fn activity_cursor(&self) -> PathBuf {
+        self.file("activity-cursor.json")
+    }
+    pub fn machine_id(&self) -> PathBuf {
+        self.file("machine-id")
+    }
+    pub fn cursor_ignored_dir(&self) -> PathBuf {
+        self.file("cursor-ignored")
+    }
+    /// The per-agent liveness stamp `last-hook-<agent>` (epoch-ms text, rewritten by every hook run
+    /// before the pairing gate, so a hook that never fires leaves no stamp at all).
+    pub fn last_hook(&self, agent: Agent) -> PathBuf {
+        self.file(&format!("last-hook-{}", agent.as_str()))
+    }
+}
+
+/// `$CODEX_HOME` when set and non-empty, else `$HOME/.codex` (Codex's own `find_codex_home`).
+pub fn codex_home(env: &impl EnvLookup) -> String {
+    non_empty(env, "CODEX_HOME").unwrap_or_else(|| format!("{}/.codex", home_text(env)))
+}
+
+/// `$CURSOR_CONFIG_DIR` when set and non-empty, else `$HOME/.cursor`.
+pub fn cursor_home(env: &impl EnvLookup) -> String {
+    non_empty(env, "CURSOR_CONFIG_DIR").unwrap_or_else(|| format!("{}/.cursor", home_text(env)))
+}
+
+/// Antigravity's global customization dir (holds the `hooks.json` the installer writes).
+pub fn antigravity_config_dir(env: &impl EnvLookup) -> String {
+    format!("{}/.gemini/config", home_text(env))
+}
+
+/// Devin's user config dir (holds the `config.json` whose `hooks` key the installer merges into).
+pub fn devin_config_dir(env: &impl EnvLookup) -> String {
+    format!("{}/.config/devin", home_text(env))
+}
+
+/// The shared Codex app-server control socket (`codexAppServerSocketPath`).
+pub fn codex_app_server_socket(env: &impl EnvLookup) -> String {
+    format!(
+        "{}/app-server-control/app-server-control.sock",
+        codex_home(env)
+    )
+}
+
+/// The substrings that identify OUR hook inside each agent's own config (what `status` greps for).
+pub const CURSOR_HOOK_MARKER: &str = "cursor-status.mjs";
+pub const ANTIGRAVITY_HOOK_MARKER: &str = "antigravity-hook.sh";
+pub const DEVIN_HOOK_MARKER: &str = "devin-status.mjs";
+pub const CODEX_HOOK_MARKER: &str = "codex-status.mjs";
+
+/// Where a GLOBAL OpenCode plugin stub lives, newest name first: `plugins/` is what the installer writes
+/// now, `plugin/` what it wrote until 2026-08-19 (OpenCode's discovery glob accepts both, so a machine
+/// that never re-ran the installer still has a working stub there).
+pub fn opencode_stub_paths(env: &impl EnvLookup) -> [String; 2] {
+    let base =
+        non_empty(env, "XDG_CONFIG_HOME").unwrap_or_else(|| format!("{}/.config", home_text(env)));
+    [
+        format!("{base}/opencode/plugins/nomo.js"),
+        format!("{base}/opencode/plugin/nomo.js"),
+    ]
+}
+
+/// The absolute `<plugin-root>/dist/opencode.js` an installed stub re-exports: the first line that is
+/// exactly `export { default } from "<target>";` (`/^export \{ default \} from "(.+)";$/m`).
+pub fn opencode_stub_target(text: &str) -> Option<&str> {
+    text.split(crate::base::jsstr::is_js_line_terminator)
+        .find_map(|line| {
+            let target = line
+                .strip_prefix("export { default } from \"")?
+                .strip_suffix("\";")?;
+            // `.+` is greedy and `.` matches `"`, so the target is everything between the fixed ends.
+            (!target.is_empty()).then_some(target)
+        })
+}
+
+/// Does a `git remote get-url origin` output name EXACTLY our repository? Anchored at both ends, the
+/// host must be github.com, case-insensitive, optional `.git` and trailing `/` (`REMOTE_IS_OURS`). A
+/// substring test would also accept `evil.example/KarrixLee/nomo` or `KarrixLee/nomo-evil`.
+pub fn remote_is_ours(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let Some(rest) = [
+        "https://github.com/",
+        "ssh://git@github.com/",
+        "git@github.com:",
+    ]
+    .iter()
+    .find_map(|prefix| lower.strip_prefix(prefix)) else {
+        return false;
+    };
+    let Some(rest) = rest.strip_prefix("karrixlee/nomo") else {
+        return false;
+    };
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    rest.is_empty() || rest == ".git"
+}
+
+/// Node's POSIX `path` functions, for path strings that are stored (a record's `gitDir`) and must be
+/// byte-identical to what TypeScript stored. File access itself uses `std::path`.
+pub mod node {
+    /// `path.isAbsolute`.
+    pub fn is_absolute(p: &str) -> bool {
+        p.starts_with('/')
+    }
+
+    /// `path.normalize` (POSIX): resolves `.` and `..`, collapses repeated `/`, keeps one trailing `/`
+    /// when the input had one, and `"."` for an empty relative result.
+    pub fn normalize(p: &str) -> String {
+        if p.is_empty() {
+            return ".".to_owned();
+        }
+        let absolute = is_absolute(p);
+        let trailing = p.ends_with('/');
+        let mut parts: Vec<&str> = Vec::new();
+        for segment in p.split('/') {
+            match segment {
+                "" | "." => {}
+                ".." => {
+                    if parts.last().is_some_and(|last| *last != "..") {
+                        parts.pop();
+                    } else if !absolute {
+                        parts.push("..");
+                    }
+                }
+                s => parts.push(s),
+            }
+        }
+        let out = parts.join("/");
+        if out.is_empty() {
+            return (if absolute {
+                "/"
+            } else if trailing {
+                "./"
+            } else {
+                "."
+            })
+            .to_owned();
+        }
+        let out = if trailing { format!("{out}/") } else { out };
+        if absolute { format!("/{out}") } else { out }
+    }
+
+    /// `path.join(a, b)`: non-empty segments joined with `/`, then normalised.
+    pub fn join(a: &str, b: &str) -> String {
+        let joined = match (a.is_empty(), b.is_empty()) {
+            (true, true) => return ".".to_owned(),
+            (true, false) => b.to_owned(),
+            (false, true) => a.to_owned(),
+            (false, false) => format!("{a}/{b}"),
+        };
+        normalize(&joined)
+    }
+
+    /// `path.dirname` (POSIX): trailing slashes ignored, `"/"` for the root, `"."` for a bare name.
+    pub fn dirname(p: &str) -> String {
+        if p.is_empty() {
+            return ".".to_owned();
+        }
+        let absolute = is_absolute(p);
+        let trimmed = p.trim_end_matches('/');
+        if trimmed.is_empty() {
+            return "/".to_owned();
+        }
+        match trimmed.rfind('/') {
+            None => ".".to_owned(),
+            Some(index) => {
+                let head = trimmed.get(..index).unwrap_or("").trim_end_matches('/');
+                if head.is_empty() {
+                    if absolute {
+                        "/".to_owned()
+                    } else {
+                        ".".to_owned()
+                    }
+                } else {
+                    head.to_owned()
+                }
+            }
+        }
+    }
+
+    /// `path.basename` (POSIX): the last segment, trailing slashes ignored, `""` for the root.
+    pub fn basename(p: &str) -> &str {
+        let trimmed = p.trim_end_matches('/');
+        match trimmed.rfind('/') {
+            Some(index) => trimmed.get(index + 1..).unwrap_or(""),
+            None => trimmed,
+        }
+    }
+
+    /// `path.resolve(base, rel)` for a relative `rel`: joined onto `base` (itself made absolute against
+    /// the process's working directory, as Node does), normalised, trailing slash dropped.
+    pub fn resolve(base: &str, rel: &str) -> String {
+        let start = if is_absolute(rel) {
+            rel.to_owned()
+        } else if is_absolute(base) {
+            format!("{base}/{rel}")
+        } else {
+            let cwd = std::env::current_dir()
+                .map_or_else(|_| "/".to_owned(), |d| d.to_string_lossy().into_owned());
+            format!("{cwd}/{base}/{rel}")
+        };
+        let normalized = normalize(&start);
+        if normalized.len() > 1 {
+            normalized.trim_end_matches('/').to_owned()
+        } else {
+            normalized
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn env_of(pairs: &[(&str, &str)]) -> impl EnvLookup + use<> {
+        let map: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        move |name: &str| map.get(name).cloned()
+    }
+
+    #[test]
+    fn the_guard_checks_the_root_then_its_folders_and_tightens_them() -> std::io::Result<()> {
+        use crate::base::fsx::{DirProblem, testdir::TestDir};
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        let dir = TestDir::new("guard");
+        let me = std::fs::metadata(dir.path())?.uid();
+        let paths = StatePaths::at(dir.path().join("cc"));
+        assert_eq!(paths.guard(me), Ok(vec![]), "a state folder not made yet");
+        assert_eq!(
+            StatePaths::at("rel/cc").guard(me),
+            Err(StateProblem {
+                folder: "state",
+                problem: DirProblem::Relative
+            })
+        );
+        let open = || std::fs::Permissions::from_mode(0o777);
+        std::fs::create_dir_all(paths.sessions_dir())?;
+        std::fs::set_permissions(paths.root(), open())?;
+        std::fs::set_permissions(paths.sessions_dir(), open())?;
+        assert_eq!(
+            paths.guard(me),
+            Ok(vec![
+                OpenedFolder {
+                    folder: "state",
+                    from: 0o777
+                },
+                OpenedFolder {
+                    folder: "sessions",
+                    from: 0o777
+                },
+            ])
+        );
+        // Only group- or world-READABLE (no write bit): tightened silently, nothing to distrust.
+        std::fs::set_permissions(paths.root(), std::fs::Permissions::from_mode(0o755))?;
+        assert_eq!(paths.guard(me), Ok(vec![]));
+        assert_eq!(std::fs::metadata(paths.root())?.mode() & 0o777, 0o700);
+        for folder in [paths.root().to_owned(), paths.sessions_dir()] {
+            assert_eq!(
+                std::fs::metadata(&folder)?.mode() & 0o777,
+                0o700,
+                "{folder:?}"
+            );
+        }
+        let problem = |folder, problem| Err(StateProblem { folder, problem });
+        assert_eq!(paths.guard(me + 1), problem("state", DirProblem::Owner));
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere)?;
+        std::os::unix::fs::symlink(&elsewhere, paths.cursor_ignored_dir())?;
+        assert_eq!(paths.guard(me), problem("cursor-ignored", DirProblem::Link));
+        std::fs::remove_file(paths.cursor_ignored_dir())?;
+        std::fs::remove_dir(paths.sessions_dir())?;
+        std::os::unix::fs::symlink(&elsewhere, paths.sessions_dir())?;
+        assert_eq!(paths.guard(me), problem("sessions", DirProblem::Link));
+        let linked_root = StatePaths::at(dir.path().join("linked"));
+        std::os::unix::fs::symlink(paths.root(), linked_root.root())?;
+        assert_eq!(linked_root.guard(me), problem("state", DirProblem::Link));
+        assert_eq!(
+            problem("sessions", DirProblem::NotDir).map_err(|e: StateProblem| e.to_string()),
+            Err::<Vec<OpenedFolder>, _>("sessions:not-dir".to_owned())
+        );
+        Ok(())
+    }
+
+    /// NOM-266: `lstat("/x/cc/")` resolves a link at `/x/cc`, so a trailing slash on `NOMO_CC_DIR` would hide
+    /// a linked state folder from the guard. The root is stripped of trailing slashes once, at the source.
+    #[test]
+    fn a_trailing_slash_never_hides_a_linked_state_folder() -> std::io::Result<()> {
+        use crate::base::fsx::{DirProblem, testdir::TestDir};
+        use std::os::unix::fs::MetadataExt as _;
+        let dir = TestDir::new("guard-slash");
+        let me = std::fs::metadata(dir.path())?.uid();
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real)?;
+        let link = dir.path().join("cc");
+        std::os::unix::fs::symlink(&real, &link)?;
+        for spelled in ["", "/", "//"] {
+            let value = format!("{}{spelled}", link.display());
+            let paths = StatePaths::from_env(&env_of(&[("NOMO_CC_DIR", &value)]));
+            assert_eq!(
+                paths.guard(me),
+                Err(StateProblem {
+                    folder: "state",
+                    problem: DirProblem::Link
+                }),
+                "{value:?}"
+            );
+            assert_eq!(paths.root().as_os_str(), link.as_os_str(), "{value:?}");
+        }
+        assert_eq!(
+            StatePaths::from_env(&env_of(&[("NOMO_CC_DIR", "/")])).root(),
+            Path::new("/")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn anchored_makes_only_a_relative_root_absolute() {
+        let cwd = std::env::current_dir().unwrap();
+        assert_eq!(
+            StatePaths::at("rel/cc").anchored().root(),
+            cwd.join("rel/cc")
+        );
+        assert_eq!(
+            StatePaths::at("/abs/cc").anchored().root(),
+            Path::new("/abs/cc")
+        );
+    }
+
+    #[test]
+    fn cc_dir_resolution_matches_the_typescript_or_chain() {
+        assert_eq!(
+            StatePaths::from_env(&env_of(&[("NOMO_CC_DIR", "/x"), ("HOME", "/h")])).root(),
+            Path::new("/x")
+        );
+        assert_eq!(
+            StatePaths::from_env(&env_of(&[("NOMO_CC_DIR", ""), ("HOME", "/h")])).root(),
+            Path::new("/h/.config/cc-status")
+        );
+        assert_eq!(
+            StatePaths::from_env(&env_of(&[])).root(),
+            Path::new("undefined/.config/cc-status")
+        );
+        let p = StatePaths::at("/s");
+        assert_eq!(p.last_hook(Agent::Codex), Path::new("/s/last-hook-codex"));
+        assert_eq!(p.config(), Path::new("/s/config.json"));
+    }
+
+    #[test]
+    fn homes() {
+        let env = env_of(&[
+            ("HOME", "/h"),
+            ("CODEX_HOME", ""),
+            ("CURSOR_CONFIG_DIR", "/c"),
+        ]);
+        assert_eq!(codex_home(&env), "/h/.codex");
+        assert_eq!(cursor_home(&env), "/c");
+        assert_eq!(
+            codex_app_server_socket(&env),
+            "/h/.codex/app-server-control/app-server-control.sock"
+        );
+        assert_eq!(
+            opencode_stub_paths(&env)[1],
+            "/h/.config/opencode/plugin/nomo.js"
+        );
+    }
+
+    #[test]
+    fn stub_target_and_remote() {
+        assert_eq!(
+            opencode_stub_target("// x\nexport { default } from \"/p/dist/opencode.js\";\n"),
+            Some("/p/dist/opencode.js")
+        );
+        assert_eq!(opencode_stub_target("export { default } from \"\";"), None);
+        for ok in [
+            "https://github.com/KarrixLee/nomo",
+            "git@github.com:karrixlee/NOMO.git",
+            "ssh://git@github.com/KarrixLee/nomo.git/",
+        ] {
+            assert!(remote_is_ours(ok), "{ok}");
+        }
+        for bad in [
+            "https://evil.example/KarrixLee/nomo",
+            "https://github.com/KarrixLee/nomo-evil",
+            "https://github.com/x/KarrixLee/nomo",
+        ] {
+            assert!(!remote_is_ours(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn node_path_rules() {
+        assert_eq!(node::join("/a/b/", ".git"), "/a/b/.git");
+        assert_eq!(node::join("a//b", ".git"), "a/b/.git");
+        assert_eq!(node::join("/a/./c/..", ".git"), "/a/.git");
+        assert_eq!(node::dirname("/a/b"), "/a");
+        assert_eq!(node::dirname("/a/b/"), "/a");
+        assert_eq!(node::dirname("/a"), "/");
+        assert_eq!(node::dirname("/"), "/");
+        assert_eq!(node::dirname("a"), ".");
+        assert_eq!(node::dirname("."), ".");
+        assert_eq!(node::basename("/a/b/"), "b");
+        assert_eq!(node::basename("/"), "");
+        assert_eq!(
+            node::resolve("/r/sub", "../.git/modules/x"),
+            "/r/.git/modules/x"
+        );
+        assert_eq!(node::resolve("/r", "x/"), "/r/x");
+        assert_eq!(node::normalize("/../x"), "/x");
+        assert_eq!(node::normalize("a/../../b"), "../b");
+        assert_eq!(node::normalize("./"), "./");
+        assert_eq!(node::normalize("a/"), "a/");
+    }
+
+    /// `spec/vectors/ledger-misc-opencode-update.json`: `REMOTE_IS_OURS.test(url)` per origin URL.
+    #[test]
+    fn ledger_misc_opencode_update_vectors() {
+        use crate::crypto::vectors::{rows, str_at};
+        for r in rows("ledger-misc-opencode-update.json") {
+            assert_eq!(
+                Some(remote_is_ours(str_at(&r, "/input"))),
+                r["expected"].as_bool(),
+                "{}",
+                str_at(&r, "/name")
+            );
+        }
+    }
+
+    /// HK-130: `opencodeStubPaths` — `${XDG_CONFIG_HOME:-~/.config}/opencode/plugins/nomo.js` FIRST,
+    /// then the legacy `plugin/nomo.js`; `opencodeStubTarget` is `/^export \{ default \} from "(.+)";$/m`.
+    #[test]
+    fn opencode_stub_paths_and_target() {
+        assert_eq!(
+            opencode_stub_paths(&env_of(&[("HOME", "/h")])),
+            [
+                "/h/.config/opencode/plugins/nomo.js",
+                "/h/.config/opencode/plugin/nomo.js"
+            ]
+        );
+        assert_eq!(
+            opencode_stub_paths(&env_of(&[("HOME", "/h"), ("XDG_CONFIG_HOME", "/x")])),
+            ["/x/opencode/plugins/nomo.js", "/x/opencode/plugin/nomo.js"]
+        );
+        // `${XDG_CONFIG_HOME:-…}`: empty counts as unset.
+        assert_eq!(
+            opencode_stub_paths(&env_of(&[("HOME", "/h"), ("XDG_CONFIG_HOME", "")]))[0],
+            "/h/.config/opencode/plugins/nomo.js"
+        );
+
+        let line = "export { default } from \"/p/dist/opencode.js\";";
+        assert_eq!(opencode_stub_target(line), Some("/p/dist/opencode.js"));
+        // Multiline: the matching line may sit anywhere; the first match wins.
+        assert_eq!(
+            opencode_stub_target(&format!(
+                "// a\n{line}\nexport {{ default }} from \"/q.js\";\n"
+            )),
+            Some("/p/dist/opencode.js")
+        );
+        // `.+` is greedy over `"`.
+        assert_eq!(
+            opencode_stub_target("export { default } from \"a\"b\";"),
+            Some("a\"b")
+        );
+        // Anchored at both ends of the line.
+        for miss in [
+            " export { default } from \"/p.js\";",
+            "export { default } from \"/p.js\"; ",
+            "export { default } from \"/p.js\"",
+            "export {default} from \"/p.js\";",
+            "export { default } from \"\";",
+            "",
+        ] {
+            assert_eq!(opencode_stub_target(miss), None, "{miss:?}");
+        }
+    }
+}

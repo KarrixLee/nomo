@@ -1,0 +1,785 @@
+{
+  "family": "ledger-codex-rpc",
+  "source": "src/core/codex-app-server-client.ts parseThreadStatus, parseUserInputParams, validAnswers",
+  "note": "parseThreadStatus input is the thread's `status` value (0.167 Thread's other fields never reach it). expected null = undefined (payload dropped / answer invalid).",
+  "rows": [
+    {
+      "name": "parseThreadStatus idle",
+      "input": {
+        "status": {
+          "type": "idle"
+        }
+      },
+      "expected": {
+        "type": "idle"
+      }
+    },
+    {
+      "name": "parseThreadStatus notLoaded ignores extra keys",
+      "input": {
+        "status": {
+          "type": "notLoaded",
+          "extra": 1
+        }
+      },
+      "expected": {
+        "type": "notLoaded"
+      }
+    },
+    {
+      "name": "parseThreadStatus active with flags",
+      "input": {
+        "status": {
+          "type": "active",
+          "activeFlags": [
+            "waitingOnUserInput",
+            "waitingOnApproval"
+          ]
+        }
+      },
+      "expected": {
+        "type": "active",
+        "activeFlags": [
+          "waitingOnUserInput",
+          "waitingOnApproval"
+        ]
+      }
+    },
+    {
+      "name": "parseThreadStatus active with an unknown flag",
+      "input": {
+        "status": {
+          "type": "active",
+          "activeFlags": [
+            "waitingOnUserInput",
+            "somethingNew"
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "parseThreadStatus active without activeFlags",
+      "input": {
+        "status": {
+          "type": "active"
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "parseThreadStatus unknown type",
+      "input": {
+        "status": {
+          "type": "sleeping"
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "parseThreadStatus not an object",
+      "input": {
+        "status": "idle"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseUserInputParams the baseline request",
+      "input": {
+        "params": {
+          "threadId": "thread-1",
+          "turnId": "turn-1",
+          "itemId": "item-1",
+          "questions": [
+            {
+              "id": "scope",
+              "header": "Scope",
+              "question": "How much should I change?",
+              "isOther": false,
+              "isSecret": false,
+              "options": [
+                {
+                  "label": "Fast",
+                  "description": "Smallest change"
+                },
+                {
+                  "label": "Thorough",
+                  "description": "Include hardening"
+                }
+              ]
+            }
+          ],
+          "autoResolutionMs": null
+        }
+      },
+      "expected": {
+        "threadId": "thread-1",
+        "turnId": "turn-1",
+        "itemId": "item-1",
+        "questions": [
+          {
+            "id": "scope",
+            "header": "Scope",
+            "question": "How much should I change?",
+            "isOther": false,
+            "isSecret": false,
+            "options": [
+              {
+                "label": "Fast",
+                "description": "Smallest change"
+              },
+              {
+                "label": "Thorough",
+                "description": "Include hardening"
+              }
+            ]
+          }
+        ],
+        "autoResolutionMs": null
+      }
+    },
+    {
+      "name": "parseUserInputParams 0.167 isBlocking with no autoResolutionMs reads as no deadline",
+      "input": {
+        "params": {
+          "threadId": "thread-1",
+          "turnId": "turn-1",
+          "itemId": "item-1",
+          "questions": [
+            {
+              "id": "scope",
+              "header": "Scope",
+              "question": "How much should I change?",
+              "isOther": false,
+              "isSecret": false,
+              "options": [
+                {
+                  "label": "Fast",
+                  "description": "Smallest change"
+                },
+                {
+                  "label": "Thorough",
+                  "description": "Include hardening"
+                }
+              ]
+            }
+          ],
+          "isBlocking": true
+        }
+      },
+      "expected": {
+        "threadId": "thread-1",
+        "turnId": "turn-1",
+        "itemId": "item-1",
+        "questions": [
+          {
+            "id": "scope",
+            "header": "Scope",
+            "question": "How much should I change?",
+            "isOther": false,
+            "isSecret": false,
+            "options": [
+              {
+                "label": "Fast",
+                "description": "Smallest change"
+              },
+              {
+                "label": "Thorough",
+                "description": "Include hardening"
+              }
+            ]
+          }
+        ],
+        "autoResolutionMs": null
+      }
+    },
+    {
+      "name": "parseUserInputParams a numeric deadline is kept",
+      "input": {
+        "params": {
+          "threadId": "thread-1",
+          "turnId": "turn-1",
+          "itemId": "item-1",
+          "questions": [
+            {
+              "id": "scope",
+              "header": "Scope",
+              "question": "How much should I change?",
+              "isOther": false,
+              "isSecret": false,
+              "options": [
+                {
+                  "label": "Fast",
+                  "description": "Smallest change"
+                },
+                {
+                  "label": "Thorough",
+                  "description": "Include hardening"
+                }
+              ]
+            }
+          ],
+          "autoResolutionMs": 30000
+        }
+      },
+      "expected": {
+        "threadId": "thread-1",
+        "turnId": "turn-1",
+        "itemId": "item-1",
+        "questions": [
+          {
+            "id": "scope",
+            "header": "Scope",
+            "question": "How much should I change?",
+            "isOther": false,
+            "isSecret": false,
+            "options": [
+              {
+                "label": "Fast",
+                "description": "Smallest change"
+              },
+              {
+                "label": "Thorough",
+                "description": "Include hardening"
+              }
+            ]
+          }
+        ],
+        "autoResolutionMs": 30000
+      }
+    },
+    {
+      "name": "parseUserInputParams a negative deadline is invalid",
+      "input": {
+        "params": {
+          "threadId": "thread-1",
+          "turnId": "turn-1",
+          "itemId": "item-1",
+          "questions": [
+            {
+              "id": "scope",
+              "header": "Scope",
+              "question": "How much should I change?",
+              "isOther": false,
+              "isSecret": false,
+              "options": [
+                {
+                  "label": "Fast",
+                  "description": "Smallest change"
+                },
+                {
+                  "label": "Thorough",
+                  "description": "Include hardening"
+                }
+              ]
+            }
+          ],
+          "autoResolutionMs": -1
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "parseUserInputParams a string deadline is invalid",
+      "input": {
+        "params": {
+          "threadId": "thread-1",
+          "turnId": "turn-1",
+          "itemId": "item-1",
+          "questions": [
+            {
+              "id": "scope",
+              "header": "Scope",
+              "question": "How much should I change?",
+              "isOther": false,
+              "isSecret": false,
+              "options": [
+                {
+                  "label": "Fast",
+                  "description": "Smallest change"
+                },
+                {
+                  "label": "Thorough",
+                  "description": "Include hardening"
+                }
+              ]
+            }
+          ],
+          "autoResolutionMs": "30"
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "parseUserInputParams questions [] is invalid",
+      "input": {
+        "params": {
+          "threadId": "thread-1",
+          "turnId": "turn-1",
+          "itemId": "item-1",
+          "questions": [],
+          "autoResolutionMs": null
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "parseUserInputParams a duplicate question id is invalid",
+      "input": {
+        "params": {
+          "threadId": "thread-1",
+          "turnId": "turn-1",
+          "itemId": "item-1",
+          "questions": [
+            {
+              "id": "scope",
+              "header": "Scope",
+              "question": "How much should I change?",
+              "isOther": false,
+              "isSecret": false,
+              "options": [
+                {
+                  "label": "Fast",
+                  "description": "Smallest change"
+                },
+                {
+                  "label": "Thorough",
+                  "description": "Include hardening"
+                }
+              ]
+            },
+            {
+              "id": "scope",
+              "header": "Scope",
+              "question": "How much should I change?",
+              "isOther": false,
+              "isSecret": false,
+              "options": [
+                {
+                  "label": "Fast",
+                  "description": "Smallest change"
+                },
+                {
+                  "label": "Thorough",
+                  "description": "Include hardening"
+                }
+              ]
+            }
+          ],
+          "autoResolutionMs": null
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "parseUserInputParams an empty question id is invalid",
+      "input": {
+        "params": {
+          "threadId": "thread-1",
+          "turnId": "turn-1",
+          "itemId": "item-1",
+          "questions": [
+            {
+              "id": "",
+              "header": "Scope",
+              "question": "How much should I change?",
+              "isOther": false,
+              "isSecret": false,
+              "options": [
+                {
+                  "label": "Fast",
+                  "description": "Smallest change"
+                },
+                {
+                  "label": "Thorough",
+                  "description": "Include hardening"
+                }
+              ]
+            }
+          ],
+          "autoResolutionMs": null
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "parseUserInputParams options [] is invalid",
+      "input": {
+        "params": {
+          "threadId": "thread-1",
+          "turnId": "turn-1",
+          "itemId": "item-1",
+          "questions": [
+            {
+              "id": "scope",
+              "header": "Scope",
+              "question": "How much should I change?",
+              "isOther": false,
+              "isSecret": false,
+              "options": []
+            }
+          ],
+          "autoResolutionMs": null
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "parseUserInputParams options null is a free-text question",
+      "input": {
+        "params": {
+          "threadId": "thread-1",
+          "turnId": "turn-1",
+          "itemId": "item-1",
+          "questions": [
+            {
+              "id": "scope",
+              "header": "Scope",
+              "question": "How much should I change?",
+              "isOther": true,
+              "isSecret": false,
+              "options": null
+            }
+          ],
+          "autoResolutionMs": null
+        }
+      },
+      "expected": {
+        "threadId": "thread-1",
+        "turnId": "turn-1",
+        "itemId": "item-1",
+        "questions": [
+          {
+            "id": "scope",
+            "header": "Scope",
+            "question": "How much should I change?",
+            "isOther": true,
+            "isSecret": false,
+            "options": null
+          }
+        ],
+        "autoResolutionMs": null
+      }
+    },
+    {
+      "name": "parseUserInputParams a missing isSecret is invalid",
+      "input": {
+        "params": {
+          "threadId": "thread-1",
+          "turnId": "turn-1",
+          "itemId": "item-1",
+          "questions": [
+            {
+              "id": "scope",
+              "header": "Scope",
+              "question": "How much should I change?",
+              "isOther": false,
+              "options": [
+                {
+                  "label": "Fast",
+                  "description": "Smallest change"
+                },
+                {
+                  "label": "Thorough",
+                  "description": "Include hardening"
+                }
+              ]
+            }
+          ],
+          "autoResolutionMs": null
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "parseUserInputParams an empty threadId is invalid",
+      "input": {
+        "params": {
+          "threadId": "",
+          "turnId": "turn-1",
+          "itemId": "item-1",
+          "questions": [
+            {
+              "id": "scope",
+              "header": "Scope",
+              "question": "How much should I change?",
+              "isOther": false,
+              "isSecret": false,
+              "options": [
+                {
+                  "label": "Fast",
+                  "description": "Smallest change"
+                },
+                {
+                  "label": "Thorough",
+                  "description": "Include hardening"
+                }
+              ]
+            }
+          ],
+          "autoResolutionMs": null
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "validAnswers a label among the options",
+      "input": {
+        "questions": [
+          {
+            "id": "scope",
+            "header": "Scope",
+            "question": "How much should I change?",
+            "isOther": false,
+            "isSecret": false,
+            "options": [
+              {
+                "label": "Fast",
+                "description": "Smallest change"
+              },
+              {
+                "label": "Thorough",
+                "description": "Include hardening"
+              }
+            ]
+          }
+        ],
+        "answers": {
+          "scope": [
+            "Thorough"
+          ]
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "validAnswers an empty map is missing the question",
+      "input": {
+        "questions": [
+          {
+            "id": "scope",
+            "header": "Scope",
+            "question": "How much should I change?",
+            "isOther": false,
+            "isSecret": false,
+            "options": [
+              {
+                "label": "Fast",
+                "description": "Smallest change"
+              },
+              {
+                "label": "Thorough",
+                "description": "Include hardening"
+              }
+            ]
+          }
+        ],
+        "answers": {}
+      },
+      "expected": false
+    },
+    {
+      "name": "validAnswers an unknown id",
+      "input": {
+        "questions": [
+          {
+            "id": "scope",
+            "header": "Scope",
+            "question": "How much should I change?",
+            "isOther": false,
+            "isSecret": false,
+            "options": [
+              {
+                "label": "Fast",
+                "description": "Smallest change"
+              },
+              {
+                "label": "Thorough",
+                "description": "Include hardening"
+              }
+            ]
+          }
+        ],
+        "answers": {
+          "unknown": [
+            "Fast"
+          ]
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "validAnswers a forged label not among the options",
+      "input": {
+        "questions": [
+          {
+            "id": "scope",
+            "header": "Scope",
+            "question": "How much should I change?",
+            "isOther": false,
+            "isSecret": false,
+            "options": [
+              {
+                "label": "Fast",
+                "description": "Smallest change"
+              },
+              {
+                "label": "Thorough",
+                "description": "Include hardening"
+              }
+            ]
+          }
+        ],
+        "answers": {
+          "scope": [
+            "Faster"
+          ]
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "validAnswers an extra key next to the real one",
+      "input": {
+        "questions": [
+          {
+            "id": "scope",
+            "header": "Scope",
+            "question": "How much should I change?",
+            "isOther": false,
+            "isSecret": false,
+            "options": [
+              {
+                "label": "Fast",
+                "description": "Smallest change"
+              },
+              {
+                "label": "Thorough",
+                "description": "Include hardening"
+              }
+            ]
+          }
+        ],
+        "answers": {
+          "scope": [
+            "Fast"
+          ],
+          "other": [
+            "Fast"
+          ]
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "validAnswers an empty answers list",
+      "input": {
+        "questions": [
+          {
+            "id": "scope",
+            "header": "Scope",
+            "question": "How much should I change?",
+            "isOther": false,
+            "isSecret": false,
+            "options": [
+              {
+                "label": "Fast",
+                "description": "Smallest change"
+              },
+              {
+                "label": "Thorough",
+                "description": "Include hardening"
+              }
+            ]
+          }
+        ],
+        "answers": {
+          "scope": []
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "validAnswers a blank answer",
+      "input": {
+        "questions": [
+          {
+            "id": "scope",
+            "header": "Scope",
+            "question": "How much should I change?",
+            "isOther": false,
+            "isSecret": false,
+            "options": [
+              {
+                "label": "Fast",
+                "description": "Smallest change"
+              },
+              {
+                "label": "Thorough",
+                "description": "Include hardening"
+              }
+            ]
+          }
+        ],
+        "answers": {
+          "scope": [
+            "  "
+          ]
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "validAnswers free text on an isOther question",
+      "input": {
+        "questions": [
+          {
+            "id": "scope",
+            "header": "Scope",
+            "question": "How much should I change?",
+            "isOther": true,
+            "isSecret": false,
+            "options": [
+              {
+                "label": "Fast",
+                "description": "Smallest change"
+              },
+              {
+                "label": "Thorough",
+                "description": "Include hardening"
+              }
+            ]
+          }
+        ],
+        "answers": {
+          "scope": [
+            "None of the above",
+            "user_note: x"
+          ]
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "validAnswers any text on an option-less question",
+      "input": {
+        "questions": [
+          {
+            "id": "scope",
+            "header": "Scope",
+            "question": "How much should I change?",
+            "isOther": false,
+            "isSecret": false,
+            "options": null
+          }
+        ],
+        "answers": {
+          "scope": [
+            "anything"
+          ]
+        }
+      },
+      "expected": true
+    }
+  ]
+}

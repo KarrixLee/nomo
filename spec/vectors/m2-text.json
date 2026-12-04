@@ -1,0 +1,467 @@
+{
+  "family": "m2-text",
+  "source": "JS String#trim, String#replace(/\\s+/g,\" \"); src/core/adapter.ts requestUserInputDetail, computerUseAccessDetail; src/core/hook.ts detailForHook",
+  "rows": [
+    {
+      "name": "trim+collapse \"﻿ a 　\"",
+      "input": {
+        "text": "﻿ a 　"
+      },
+      "expected": {
+        "trim": "a",
+        "collapse": " a "
+      }
+    },
+    {
+      "name": "trim+collapse \"x\"",
+      "input": {
+        "text": "x"
+      },
+      "expected": {
+        "trim": "x",
+        "collapse": "x"
+      }
+    },
+    {
+      "name": "trim+collapse \"\\t\\n\\u000b\\f\\r         \"",
+      "input": {
+        "text": "\t\n\u000b\f\r         "
+      },
+      "expected": {
+        "trim": "",
+        "collapse": " "
+      }
+    },
+    {
+      "name": "trim+collapse \"a  b\\t\\tc\"",
+      "input": {
+        "text": "a  b\t\tc"
+      },
+      "expected": {
+        "trim": "a  b\t\tc",
+        "collapse": "a b c"
+      }
+    },
+    {
+      "name": "trim+collapse \"plain\"",
+      "input": {
+        "text": "plain"
+      },
+      "expected": {
+        "trim": "plain",
+        "collapse": "plain"
+      }
+    },
+    {
+      "name": "requestUserInputDetail header prefix",
+      "input": {
+        "toolInput": {
+          "questions": [
+            {
+              "header": "Scope",
+              "question": "Which  files?"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "detail": "Scope: Which files?"
+      }
+    },
+    {
+      "name": "requestUserInputDetail question already starts with header",
+      "input": {
+        "toolInput": {
+          "questions": [
+            {
+              "header": "Scope",
+              "question": "scope: which files?"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "detail": "scope: which files?"
+      }
+    },
+    {
+      "name": "requestUserInputDetail json string arguments",
+      "input": {
+        "toolInput": "{\"questions\":[{\"question\":\"  Multi\\nline  \"}]}"
+      },
+      "expected": {
+        "detail": "Multi line"
+      }
+    },
+    {
+      "name": "requestUserInputDetail bad json string",
+      "input": {
+        "toolInput": "{not json"
+      },
+      "expected": {
+        "detail": null
+      }
+    },
+    {
+      "name": "requestUserInputDetail no questions",
+      "input": {
+        "toolInput": {
+          "questions": []
+        }
+      },
+      "expected": {
+        "detail": null
+      }
+    },
+    {
+      "name": "requestUserInputDetail first is not an object",
+      "input": {
+        "toolInput": {
+          "questions": [
+            "What?"
+          ]
+        }
+      },
+      "expected": {
+        "detail": null
+      }
+    },
+    {
+      "name": "requestUserInputDetail first is an array",
+      "input": {
+        "toolInput": {
+          "questions": [
+            [
+              "What?"
+            ]
+          ]
+        }
+      },
+      "expected": {
+        "detail": null
+      }
+    },
+    {
+      "name": "requestUserInputDetail top-level array",
+      "input": {
+        "toolInput": [
+          {
+            "questions": [
+              {
+                "question": "x"
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "detail": null
+      }
+    },
+    {
+      "name": "requestUserInputDetail non-string question",
+      "input": {
+        "toolInput": {
+          "questions": [
+            {
+              "question": 5
+            }
+          ]
+        }
+      },
+      "expected": {
+        "detail": null
+      }
+    },
+    {
+      "name": "requestUserInputDetail long is clipped",
+      "input": {
+        "toolInput": {
+          "questions": [
+            {
+              "question": "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "detail": "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq…"
+      }
+    },
+    {
+      "name": "requestUserInputDetail cjk clipped by code point",
+      "input": {
+        "toolInput": {
+          "questions": [
+            {
+              "header": "修",
+              "question": "🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "detail": "修: 🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀…"
+      }
+    },
+    {
+      "name": "requestUserInputDetail unicode lowercase header",
+      "input": {
+        "toolInput": {
+          "questions": [
+            {
+              "header": "ÉTAPE",
+              "question": "étape: deux"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "detail": "étape: deux"
+      }
+    },
+    {
+      "name": "computerUseAccessDetail two apps",
+      "input": {
+        "toolInput": {
+          "apps": [
+            "iPhone Mirroring",
+            " Safari  Web "
+          ]
+        }
+      },
+      "expected": {
+        "detail": "Use iPhone Mirroring, Safari Web"
+      }
+    },
+    {
+      "name": "computerUseAccessDetail mixed types",
+      "input": {
+        "toolInput": {
+          "apps": [
+            "A",
+            5,
+            null,
+            "",
+            "  "
+          ]
+        }
+      },
+      "expected": {
+        "detail": "Use A"
+      }
+    },
+    {
+      "name": "computerUseAccessDetail no apps",
+      "input": {
+        "toolInput": {
+          "apps": []
+        }
+      },
+      "expected": {
+        "detail": null
+      }
+    },
+    {
+      "name": "computerUseAccessDetail not an array",
+      "input": {
+        "toolInput": {
+          "apps": "Safari"
+        }
+      },
+      "expected": {
+        "detail": null
+      }
+    },
+    {
+      "name": "computerUseAccessDetail no input",
+      "input": {
+        "toolInput": null
+      },
+      "expected": {
+        "detail": null
+      }
+    },
+    {
+      "name": "computerUseAccessDetail string input",
+      "input": {
+        "toolInput": "apps"
+      },
+      "expected": {
+        "detail": null
+      }
+    },
+    {
+      "name": "computerUseAccessDetail long list",
+      "input": {
+        "toolInput": {
+          "apps": [
+            "Application 0",
+            "Application 1",
+            "Application 2",
+            "Application 3",
+            "Application 4",
+            "Application 5",
+            "Application 6",
+            "Application 7",
+            "Application 8",
+            "Application 9",
+            "Application 10",
+            "Application 11",
+            "Application 12",
+            "Application 13",
+            "Application 14",
+            "Application 15",
+            "Application 16",
+            "Application 17",
+            "Application 18",
+            "Application 19",
+            "Application 20",
+            "Application 21",
+            "Application 22",
+            "Application 23",
+            "Application 24",
+            "Application 25",
+            "Application 26",
+            "Application 27",
+            "Application 28",
+            "Application 29",
+            "Application 30",
+            "Application 31",
+            "Application 32",
+            "Application 33",
+            "Application 34",
+            "Application 35",
+            "Application 36",
+            "Application 37",
+            "Application 38",
+            "Application 39"
+          ]
+        }
+      },
+      "expected": {
+        "detail": "Use Application 0, Application 1, Application 2, Application 3, Application 4, Application 5, Application 6, Application 7, Application 8, Application 9, Application 10, Application 11, Application 12, Application 13, Application 14, Appli…"
+      }
+    },
+    {
+      "name": "detailForHook PreToolUse Bash",
+      "input": {
+        "hookName": "PreToolUse",
+        "toolName": "Bash",
+        "toolInput": null
+      },
+      "expected": {
+        "detail": "running"
+      }
+    },
+    {
+      "name": "detailForHook PreToolUse apply_patch",
+      "input": {
+        "hookName": "PreToolUse",
+        "toolName": "apply_patch",
+        "toolInput": null
+      },
+      "expected": {
+        "detail": "editing"
+      }
+    },
+    {
+      "name": "detailForHook PreToolUse mcp__x__y",
+      "input": {
+        "hookName": "PreToolUse",
+        "toolName": "mcp__x__y",
+        "toolInput": null
+      },
+      "expected": {
+        "detail": null
+      }
+    },
+    {
+      "name": "detailForHook PreToolUse null",
+      "input": {
+        "hookName": "PreToolUse",
+        "toolName": null,
+        "toolInput": null
+      },
+      "expected": {
+        "detail": null
+      }
+    },
+    {
+      "name": "detailForHook PreToolUse request_user_input",
+      "input": {
+        "hookName": "PreToolUse",
+        "toolName": "request_user_input",
+        "toolInput": {
+          "questions": [
+            {
+              "question": "Pick?"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "detail": "Pick?"
+      }
+    },
+    {
+      "name": "detailForHook PreToolUse mcp__computer-use__request_access",
+      "input": {
+        "hookName": "PreToolUse",
+        "toolName": "mcp__computer-use__request_access",
+        "toolInput": {
+          "apps": [
+            "Notes"
+          ]
+        }
+      },
+      "expected": {
+        "detail": "Use Notes"
+      }
+    },
+    {
+      "name": "detailForHook PostToolUse Bash",
+      "input": {
+        "hookName": "PostToolUse",
+        "toolName": "Bash",
+        "toolInput": null
+      },
+      "expected": {
+        "detail": "thinking"
+      }
+    },
+    {
+      "name": "detailForHook PostToolUseFailure null",
+      "input": {
+        "hookName": "PostToolUseFailure",
+        "toolName": null,
+        "toolInput": null
+      },
+      "expected": {
+        "detail": "thinking"
+      }
+    },
+    {
+      "name": "detailForHook Stop Bash",
+      "input": {
+        "hookName": "Stop",
+        "toolName": "Bash",
+        "toolInput": null
+      },
+      "expected": {
+        "detail": null
+      }
+    },
+    {
+      "name": "detailForHook UserPromptSubmit null",
+      "input": {
+        "hookName": "UserPromptSubmit",
+        "toolName": null,
+        "toolInput": null
+      },
+      "expected": {
+        "detail": null
+      }
+    }
+  ]
+}

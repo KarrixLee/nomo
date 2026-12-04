@@ -29,13 +29,13 @@ and the QR art must NEVER be echoed or reconstructed.**
 **Default browser path** (no argument):
 
 ```
-NOMOR="__NOMO_ROOT__"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/pair.mjs"; [ -x "$NOMOS" ] && exec "$NOMOS" pair; echo "Nomo could not find its installed files - re-run plugin/scripts/opencode-install.sh."; exit 1
+NOMOR="__NOMO_ROOT__"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/pair.mjs"; [ -x "$NOMOS" ] && [ -O "$NOMOS" ] && exec "$NOMOS" pair; echo "Nomo could not find its installed files - re-run plugin/scripts/opencode-install.sh."; exit 1
 ```
 
 **Code path** (`$ARGUMENTS` is `code`) — no browser; prints the one-time code into this transcript:
 
 ```
-NOMOR="__NOMO_ROOT__"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/pair.mjs" --show-code; [ -x "$NOMOS" ] && exec "$NOMOS" pair --show-code; echo "Nomo could not find its installed files - re-run plugin/scripts/opencode-install.sh."; exit 1
+NOMOR="__NOMO_ROOT__"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/pair.mjs" --show-code; [ -x "$NOMOS" ] && [ -O "$NOMOS" ] && exec "$NOMOS" pair --show-code; echo "Nomo could not find its installed files - re-run plugin/scripts/opencode-install.sh."; exit 1
 ```
 
 Neither one waits for the phone — that is step 2. **The command's output tells you what happened —
@@ -65,7 +65,7 @@ staring at a blocked terminal with nothing to scan.
 Then run this exact command once in the foreground and relay its final line:
 
 ```
-NOMOR="__NOMO_ROOT__"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/pair.mjs" wait --timeout 100; [ -x "$NOMOS" ] && exec "$NOMOS" pair wait --timeout 100; echo "Nomo could not find its installed files - re-run plugin/scripts/opencode-install.sh."; exit 1
+NOMOR="__NOMO_ROOT__"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/pair.mjs" wait --timeout 100; [ -x "$NOMOS" ] && [ -O "$NOMOS" ] && exec "$NOMOS" pair wait --timeout 100; echo "Nomo could not find its installed files - re-run plugin/scripts/opencode-install.sh."; exit 1
 ```
 
 - `Paired with … ✓` / `Paired ✓` → pairing is complete; this machine's OpenCode sessions will now

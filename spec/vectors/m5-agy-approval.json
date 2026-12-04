@@ -1,0 +1,1664 @@
+{
+  "family": "m5-agy-approval",
+  "source": "src/core/antigravity-approval.ts commandWords, antigravityApprovalRequest, antigravityDecision, antigravityRetryKey, isNomoSkillCommand",
+  "note": "kind skill: the plugin root is /Users/me/.nomo/plugin. kind request: protected = nomoProtectedDirs (passed in); null = not ours to hold.",
+  "rows": [
+    {
+      "name": "words \"ls -la\"",
+      "input": {
+        "kind": "words",
+        "line": "ls -la"
+      },
+      "expected": [
+        "ls"
+      ]
+    },
+    {
+      "name": "words \"sudo -u root rm -rf /\"",
+      "input": {
+        "kind": "words",
+        "line": "sudo -u root rm -rf /"
+      },
+      "expected": [
+        "sudo",
+        "root",
+        "rm",
+        ""
+      ]
+    },
+    {
+      "name": "words \"FOO=1 BAR=2 /bin/rm x\"",
+      "input": {
+        "kind": "words",
+        "line": "FOO=1 BAR=2 /bin/rm x"
+      },
+      "expected": [
+        "rm"
+      ]
+    },
+    {
+      "name": "words \"ls && rm x\"",
+      "input": {
+        "kind": "words",
+        "line": "ls && rm x"
+      },
+      "expected": [
+        "ls",
+        "rm"
+      ]
+    },
+    {
+      "name": "words \"echo $(rm -rf ~)\"",
+      "input": {
+        "kind": "words",
+        "line": "echo $(rm -rf ~)"
+      },
+      "expected": [
+        "echo",
+        "rm"
+      ]
+    },
+    {
+      "name": "words \"a | b; c & d\"",
+      "input": {
+        "kind": "words",
+        "line": "a | b; c & d"
+      },
+      "expected": [
+        "a",
+        "b",
+        "c",
+        "d"
+      ]
+    },
+    {
+      "name": "words \"`whoami`\"",
+      "input": {
+        "kind": "words",
+        "line": "`whoami`"
+      },
+      "expected": [
+        "whoami"
+      ]
+    },
+    {
+      "name": "words \"(cd x; make)\"",
+      "input": {
+        "kind": "words",
+        "line": "(cd x; make)"
+      },
+      "expected": [
+        "cd",
+        "make"
+      ]
+    },
+    {
+      "name": "words \"{ rm; }\"",
+      "input": {
+        "kind": "words",
+        "line": "{ rm; }"
+      },
+      "expected": [
+        "rm"
+      ]
+    },
+    {
+      "name": "words \"env A=1 python -c 'print(1)'\"",
+      "input": {
+        "kind": "words",
+        "line": "env A=1 python -c 'print(1)'"
+      },
+      "expected": [
+        "env",
+        "python",
+        "print",
+        "1"
+      ]
+    },
+    {
+      "name": "words \"'quoted' \\\"cmd\\\" a\\\\b\"",
+      "input": {
+        "kind": "words",
+        "line": "'quoted' \"cmd\" a\\b"
+      },
+      "expected": [
+        "quoted"
+      ]
+    },
+    {
+      "name": "words \"  \"",
+      "input": {
+        "kind": "words",
+        "line": "  "
+      },
+      "expected": []
+    },
+    {
+      "name": "words \"\"",
+      "input": {
+        "kind": "words",
+        "line": ""
+      },
+      "expected": []
+    },
+    {
+      "name": "words \"if true; then rm x; fi\"",
+      "input": {
+        "kind": "words",
+        "line": "if true; then rm x; fi"
+      },
+      "expected": [
+        "if",
+        "true",
+        "then",
+        "rm",
+        "x",
+        "fi"
+      ]
+    },
+    {
+      "name": "words \"! rm x\"",
+      "input": {
+        "kind": "words",
+        "line": "! rm x"
+      },
+      "expected": [
+        "!",
+        "rm",
+        "x"
+      ]
+    },
+    {
+      "name": "words \"xargs -n1 rm\"",
+      "input": {
+        "kind": "words",
+        "line": "xargs -n1 rm"
+      },
+      "expected": [
+        "xargs",
+        "rm"
+      ]
+    },
+    {
+      "name": "words \"find . -exec rm {} \\\\;\"",
+      "input": {
+        "kind": "words",
+        "line": "find . -exec rm {} \\;"
+      },
+      "expected": [
+        "find",
+        ".",
+        "rm"
+      ]
+    },
+    {
+      "name": "words \"a\\nb\\rc\"",
+      "input": {
+        "kind": "words",
+        "line": "a\nb\rc"
+      },
+      "expected": [
+        "a",
+        "b",
+        "c"
+      ]
+    },
+    {
+      "name": "words \"VAR=1\"",
+      "input": {
+        "kind": "words",
+        "line": "VAR=1"
+      },
+      "expected": []
+    },
+    {
+      "name": "words \"/usr/bin/env -i FOO=bar node\"",
+      "input": {
+        "kind": "words",
+        "line": "/usr/bin/env -i FOO=bar node"
+      },
+      "expected": [
+        "env",
+        "node"
+      ]
+    },
+    {
+      "name": "words \"nice rm\"",
+      "input": {
+        "kind": "words",
+        "line": "nice rm"
+      },
+      "expected": [
+        "nice",
+        "rm"
+      ]
+    },
+    {
+      "name": "words \"busybox sh -c x\"",
+      "input": {
+        "kind": "words",
+        "line": "busybox sh -c x"
+      },
+      "expected": [
+        "busybox",
+        "sh",
+        "x"
+      ]
+    },
+    {
+      "name": "words \"./x/\"",
+      "input": {
+        "kind": "words",
+        "line": "./x/"
+      },
+      "expected": []
+    },
+    {
+      "name": "words \"ls　-la\"",
+      "input": {
+        "kind": "words",
+        "line": "ls　-la"
+      },
+      "expected": [
+        "ls"
+      ]
+    },
+    {
+      "name": "request shell",
+      "input": {
+        "kind": "request",
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/w/proj"
+          ],
+          "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "npm test",
+              "toolSummary": "run tests",
+              "Cwd": "/w"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": []
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/w/proj",
+        "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "npm test",
+          "description": "run tests"
+        }
+      }
+    },
+    {
+      "name": "request shell via command",
+      "input": {
+        "kind": "request",
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/w/proj"
+          ],
+          "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "command": "ls",
+              "toolSummary": ""
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": []
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/w/proj",
+        "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "ls"
+        }
+      }
+    },
+    {
+      "name": "request no command",
+      "input": {
+        "kind": "request",
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/w/proj"
+          ],
+          "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {}
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": []
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "request write",
+      "input": {
+        "kind": "request",
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/w/proj"
+          ],
+          "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+          "toolCall": {
+            "name": "write_to_file",
+            "args": {
+              "TargetFile": "/w/proj/a.ts",
+              "Content": "x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": []
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/w/proj",
+        "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+        "agyTool": "write_to_file",
+        "toolName": "Write",
+        "toolInput": {
+          "file_path": "/w/proj/a.ts"
+        }
+      }
+    },
+    {
+      "name": "request edit relative",
+      "input": {
+        "kind": "request",
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/w/proj"
+          ],
+          "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+          "toolCall": {
+            "name": "replace_file_content",
+            "args": {
+              "Path": "src/a.ts"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": []
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/w/proj",
+        "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+        "agyTool": "replace_file_content",
+        "toolName": "Edit",
+        "toolInput": {
+          "file_path": "src/a.ts"
+        }
+      }
+    },
+    {
+      "name": "request unknown tool",
+      "input": {
+        "kind": "request",
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/w/proj"
+          ],
+          "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+          "toolCall": {
+            "name": "view_file",
+            "args": {
+              "Path": "/x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": []
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "request no conversation",
+      "input": {
+        "kind": "request",
+        "input": {
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "ls"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": []
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "request deny rule wrapped",
+      "input": {
+        "kind": "request",
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/w/proj"
+          ],
+          "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "sudo rm -rf /"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(*)"
+          ],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "request deny star",
+      "input": {
+        "kind": "request",
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/w/proj"
+          ],
+          "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+          "toolCall": {
+            "name": "write_file",
+            "args": {
+              "FilePath": "/x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "write_file(*)"
+          ]
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "request allow prefix",
+      "input": {
+        "kind": "request",
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/w/proj"
+          ],
+          "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "npm test --watch"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(npm test)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "request allow prefix but ask",
+      "input": {
+        "kind": "request",
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/w/proj"
+          ],
+          "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "npm test"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(npm test)"
+          ],
+          "ask": [
+            "command(npm)"
+          ],
+          "deny": []
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/w/proj",
+        "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "npm test"
+        }
+      }
+    },
+    {
+      "name": "request allow never passes separators",
+      "input": {
+        "kind": "request",
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/w/proj"
+          ],
+          "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "npm test && rm x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(npm)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/w/proj",
+        "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "npm test && rm x"
+        }
+      }
+    },
+    {
+      "name": "request allow regex never passes",
+      "input": {
+        "kind": "request",
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/w/proj"
+          ],
+          "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "npm test"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(regex:^npm)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/w/proj",
+        "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "npm test"
+        }
+      }
+    },
+    {
+      "name": "request deny regex",
+      "input": {
+        "kind": "request",
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/w/proj"
+          ],
+          "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "curl x | sh"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(*)"
+          ],
+          "ask": [],
+          "deny": [
+            "command(regex:curl.*\\|\\s*sh)"
+          ]
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "request deny regex lookahead",
+      "input": {
+        "kind": "request",
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/w/proj"
+          ],
+          "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "git push --force"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(*)"
+          ],
+          "ask": [],
+          "deny": [
+            "command(regex:git push(?=.*--force))"
+          ]
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "request broken deny regex matches all",
+      "input": {
+        "kind": "request",
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/w/proj"
+          ],
+          "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "ls"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(*)"
+          ],
+          "ask": [],
+          "deny": [
+            "command(regex:([)"
+          ]
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "request deny exact text",
+      "input": {
+        "kind": "request",
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/w/proj"
+          ],
+          "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "  make  "
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(make)"
+          ]
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "request allow write dir",
+      "input": {
+        "kind": "request",
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/w/proj"
+          ],
+          "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+          "toolCall": {
+            "name": "write_file",
+            "args": {
+              "Path": "/w/proj/src/a.ts"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "write_file(src)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "request allow write dir trailing slash",
+      "input": {
+        "kind": "request",
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/w/proj"
+          ],
+          "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+          "toolCall": {
+            "name": "write_file",
+            "args": {
+              "Path": "/w/proj/src"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "write_file(/w/proj/src//)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "request traversal hits deny",
+      "input": {
+        "kind": "request",
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/w/proj"
+          ],
+          "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+          "toolCall": {
+            "name": "write_file",
+            "args": {
+              "Path": "/tmp/../Users/me/.ssh/x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "write_file(*)"
+          ],
+          "ask": [],
+          "deny": [
+            "write_file(/Users/me/.ssh)"
+          ]
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "request protected dir asks the phone",
+      "input": {
+        "kind": "request",
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/w/proj"
+          ],
+          "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+          "toolCall": {
+            "name": "write_file",
+            "args": {
+              "Path": "/Users/me/.config/cc-status/no-hold"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "write_file(*)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/w/proj",
+        "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+        "agyTool": "write_file",
+        "toolName": "Write",
+        "toolInput": {
+          "file_path": "/Users/me/.config/cc-status/no-hold"
+        }
+      }
+    },
+    {
+      "name": "request protected plugin root",
+      "input": {
+        "kind": "request",
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/w/proj"
+          ],
+          "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+          "toolCall": {
+            "name": "edit_file",
+            "args": {
+              "AbsolutePath": "/Users/me/.nomo/plugin/scripts/run.sh"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "write_file(/)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/w/proj",
+        "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+        "agyTool": "edit_file",
+        "toolName": "Edit",
+        "toolInput": {
+          "file_path": "/Users/me/.nomo/plugin/scripts/run.sh"
+        }
+      }
+    },
+    {
+      "name": "request rule with spaces and newline",
+      "input": {
+        "kind": "request",
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/w/proj"
+          ],
+          "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "go test ./..."
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            " command( go  test )\n"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "request rule for another action",
+      "input": {
+        "kind": "request",
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/w/proj"
+          ],
+          "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "ls"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "write_file(*)"
+          ],
+          "ask": [],
+          "deny": [
+            "command_x(*)"
+          ]
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/w/proj",
+        "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "ls"
+        }
+      }
+    },
+    {
+      "name": "request no workspace relative rule",
+      "input": {
+        "kind": "request",
+        "input": {
+          "conversationId": "c1",
+          "toolCall": {
+            "name": "write_file",
+            "args": {
+              "Path": "/a/b"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "write_file(a)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c1",
+        "agyTool": "write_file",
+        "toolName": "Write",
+        "toolInput": {
+          "file_path": "/a/b"
+        }
+      }
+    },
+    {
+      "name": "request relative path no workspace",
+      "input": {
+        "kind": "request",
+        "input": {
+          "conversationId": "c1",
+          "toolCall": {
+            "name": "write_file",
+            "args": {
+              "Path": "a/b"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "write_file(/)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c1",
+        "agyTool": "write_file",
+        "toolName": "Write",
+        "toolInput": {
+          "file_path": "a/b"
+        }
+      }
+    },
+    {
+      "name": "request args not an object",
+      "input": {
+        "kind": "request",
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/w/proj"
+          ],
+          "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": "ls"
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": []
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "request deny command path basename",
+      "input": {
+        "kind": "request",
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/w/proj"
+          ],
+          "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "rm x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(/bin/rm -f)"
+          ]
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "request allow with quotes refused",
+      "input": {
+        "kind": "request",
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/w/proj"
+          ],
+          "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "echo 'a'"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(echo)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/w/proj",
+        "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "echo 'a'"
+        }
+      }
+    },
+    {
+      "name": "request multiline rule",
+      "input": {
+        "kind": "request",
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/w/proj"
+          ],
+          "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "ls"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(l\ns)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/w/proj",
+        "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "ls"
+        }
+      }
+    },
+    {
+      "name": "request toolCall name proto",
+      "input": {
+        "kind": "request",
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/w/proj"
+          ],
+          "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+          "toolCall": {
+            "name": "constructor",
+            "args": {}
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": []
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "request allow longer than command",
+      "input": {
+        "kind": "request",
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/w/proj"
+          ],
+          "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "npm"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(npm test)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/w/proj",
+        "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "npm"
+        }
+      }
+    },
+    {
+      "name": "request multi_replace",
+      "input": {
+        "kind": "request",
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/w/proj"
+          ],
+          "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+          "toolCall": {
+            "name": "multi_replace_file_content",
+            "args": {
+              "TargetFile": "./x/../y.ts"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": []
+        },
+        "protected": [
+          "/Users/me/.nomo/plugin",
+          "/Users/me/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/w/proj",
+        "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/c/t.jsonl",
+        "agyTool": "multi_replace_file_content",
+        "toolName": "Edit",
+        "toolInput": {
+          "file_path": "./x/../y.ts"
+        }
+      }
+    },
+    {
+      "name": "decision nothing",
+      "input": {
+        "kind": "decision",
+        "line": null
+      },
+      "expected": "{\"decision\":\"allow\"}"
+    },
+    {
+      "name": "decision allow",
+      "input": {
+        "kind": "decision",
+        "line": "{\"hookSpecificOutput\":{\"decision\":{\"behavior\":\"allow\"}}}"
+      },
+      "expected": "{\"decision\":\"auto_approve\"}"
+    },
+    {
+      "name": "decision deny",
+      "input": {
+        "kind": "decision",
+        "line": "{\"hookSpecificOutput\":{\"decision\":{\"behavior\":\"deny\",\"message\":\"no \\\"x\\\" \"}}}"
+      },
+      "expected": "{\"decision\":\"deny\",\"reason\":\"no \\\"x\\\" \"}"
+    },
+    {
+      "name": "decision deny default",
+      "input": {
+        "kind": "decision",
+        "line": "{\"hookSpecificOutput\":{\"decision\":{\"behavior\":\"deny\"}}}"
+      },
+      "expected": "{\"decision\":\"deny\",\"reason\":\"Denied from phone\"}"
+    },
+    {
+      "name": "decision garbage",
+      "input": {
+        "kind": "decision",
+        "line": "x"
+      },
+      "expected": "{\"decision\":\"allow\"}"
+    },
+    {
+      "name": "decision empty",
+      "input": {
+        "kind": "decision",
+        "line": ""
+      },
+      "expected": "{\"decision\":\"allow\"}"
+    },
+    {
+      "name": "retry ignored args dropped, sorted",
+      "input": {
+        "kind": "retry",
+        "input": {
+          "workspacePaths": [
+            "/w"
+          ],
+          "toolCall": {
+            "args": {
+              "CommandLine": "ls",
+              "BypassSandbox": true,
+              "toolSummary": "s",
+              "WaitMsBeforeAsync": 5,
+              "Cwd": "/w",
+              "Env": {
+                "b": 1,
+                "a": [
+                  1,
+                  {
+                    "d": null,
+                    "c": "x"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "expected": "{\"args\":{\"BypassSandbox\":true,\"CommandLine\":\"ls\",\"Cwd\":\"/w\",\"Env\":{\"a\":[1,{\"c\":\"x\",\"d\":null}],\"b\":1}},\"workspace\":\"/w\"}"
+    },
+    {
+      "name": "retry no workspace",
+      "input": {
+        "kind": "retry",
+        "input": {
+          "toolCall": {
+            "args": {
+              "CommandLine": "ls"
+            }
+          }
+        }
+      },
+      "expected": "{\"args\":{\"CommandLine\":\"ls\"},\"workspace\":null}"
+    },
+    {
+      "name": "retry no args",
+      "input": {
+        "kind": "retry",
+        "input": {
+          "workspacePaths": [
+            "file:///a%20b"
+          ]
+        }
+      },
+      "expected": "{\"args\":{},\"workspace\":\"/a b\"}"
+    },
+    {
+      "name": "retry unicode and floats",
+      "input": {
+        "kind": "retry",
+        "input": {
+          "toolCall": {
+            "args": {
+              "z": "日本 ",
+              "y": 1.5,
+              "x": 1e+21,
+              "w": 0,
+              "v": true
+            }
+          }
+        }
+      },
+      "expected": "{\"args\":{\"v\":true,\"w\":0,\"x\":1e+21,\"y\":1.5,\"z\":\"日本 \"},\"workspace\":null}"
+    },
+    {
+      "name": "retry array args",
+      "input": {
+        "kind": "retry",
+        "input": {
+          "toolCall": {
+            "args": [
+              1,
+              2
+            ]
+          }
+        }
+      },
+      "expected": "{\"args\":{\"0\":1,\"1\":2},\"workspace\":null}"
+    },
+    {
+      "name": "retry index-like arg keys (raw text)",
+      "input": {
+        "kind": "retry",
+        "raw": "{\"toolCall\":{\"args\":{\"10\":1,\"1\":2,\"01\":3,\"b\":{\"2\":0,\"a\":1}}}}"
+      },
+      "expected": "{\"args\":{\"01\":3,\"1\":2,\"10\":1,\"b\":{\"2\":0,\"a\":1}},\"workspace\":null}"
+    },
+    {
+      "name": "skill status",
+      "input": {
+        "kind": "skill",
+        "command": "'/Users/me/.nomo/plugin/scripts/run.sh' '/Users/me/.nomo/plugin/dist/status-cmd.mjs' antigravity --plain",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": true
+    },
+    {
+      "name": "skill status verbose",
+      "input": {
+        "kind": "skill",
+        "command": "'/Users/me/.nomo/plugin/scripts/run.sh' '/Users/me/.nomo/plugin/dist/status-cmd.mjs' antigravity",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": true
+    },
+    {
+      "name": "skill approvals status",
+      "input": {
+        "kind": "skill",
+        "command": "'/Users/me/.nomo/plugin/scripts/run.sh' '/Users/me/.nomo/plugin/dist/cc-permission.mjs' status",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": true
+    },
+    {
+      "name": "skill approvals on",
+      "input": {
+        "kind": "skill",
+        "command": "'/Users/me/.nomo/plugin/scripts/run.sh' '/Users/me/.nomo/plugin/dist/cc-permission.mjs' on",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": true
+    },
+    {
+      "name": "skill approvals off",
+      "input": {
+        "kind": "skill",
+        "command": "'/Users/me/.nomo/plugin/scripts/run.sh' '/Users/me/.nomo/plugin/dist/cc-permission.mjs' off",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "skill pair",
+      "input": {
+        "kind": "skill",
+        "command": "'/Users/me/.nomo/plugin/scripts/run.sh' '/Users/me/.nomo/plugin/dist/pair.mjs'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "skill reset",
+      "input": {
+        "kind": "skill",
+        "command": "'/Users/me/.nomo/plugin/scripts/run.sh' '/Users/me/.nomo/plugin/dist/reset.mjs'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "skill trailing newline",
+      "input": {
+        "kind": "skill",
+        "command": "'/Users/me/.nomo/plugin/scripts/run.sh' '/Users/me/.nomo/plugin/dist/status-cmd.mjs' antigravity --plain\n",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": true
+    },
+    {
+      "name": "skill two newlines",
+      "input": {
+        "kind": "skill",
+        "command": "'/Users/me/.nomo/plugin/scripts/run.sh' '/Users/me/.nomo/plugin/dist/status-cmd.mjs' antigravity --plain\n\n",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "skill cd first",
+      "input": {
+        "kind": "skill",
+        "command": "cd /x && '/Users/me/.nomo/plugin/scripts/run.sh' '/Users/me/.nomo/plugin/dist/status-cmd.mjs' antigravity",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "skill other root",
+      "input": {
+        "kind": "skill",
+        "command": "'/other/scripts/run.sh' '/other/dist/status-cmd.mjs' antigravity",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "skill CRLF",
+      "input": {
+        "kind": "skill",
+        "command": "'/Users/me/.nomo/plugin/scripts/run.sh' '/Users/me/.nomo/plugin/dist/cc-permission.mjs' on\r\n",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    }
+  ]
+}

@@ -1,0 +1,104 @@
+{
+  "family": "ledger-activity-parse",
+  "source": "src/core/activity.ts (parseClaudeLine, parseCodexLine)",
+  "note": "expected null = skipped. parseCodexLine also records the per-file state after the line.",
+  "rows": [
+    {
+      "name": "parseClaudeLine plain external prompt is a turn",
+      "input": {
+        "line": "{\"type\":\"user\",\"userType\":\"external\",\"timestamp\":\"2026-11-03T01:00:00Z\",\"sessionId\":\"s1\",\"uuid\":\"u1\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}"
+      },
+      "expected": {
+        "ts": 1793667600000,
+        "agent": "claude",
+        "sessionId": "s1",
+        "kind": "turn",
+        "id": "cc:u:u1"
+      }
+    },
+    {
+      "name": "parseClaudeLine text block prompt is a turn",
+      "input": {
+        "line": "{\"type\":\"user\",\"userType\":\"external\",\"timestamp\":\"2026-11-03T01:00:00Z\",\"sessionId\":\"s1\",\"uuid\":\"u6\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"do it\"}]}}"
+      },
+      "expected": {
+        "ts": 1793667600000,
+        "agent": "claude",
+        "sessionId": "s1",
+        "kind": "turn",
+        "id": "cc:u:u6"
+      }
+    },
+    {
+      "name": "parseClaudeLine tool_result echo is not a turn",
+      "input": {
+        "line": "{\"type\":\"user\",\"userType\":\"external\",\"timestamp\":\"2026-11-03T01:00:00Z\",\"sessionId\":\"s1\",\"uuid\":\"u2\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"content\":\"x\"}]}}"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseClaudeLine isMeta is not a turn",
+      "input": {
+        "line": "{\"type\":\"user\",\"userType\":\"external\",\"timestamp\":\"2026-11-03T01:00:00Z\",\"sessionId\":\"s1\",\"uuid\":\"u3\",\"message\":{\"role\":\"user\",\"content\":\"x\"},\"isMeta\":true}"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseClaudeLine task-notification is not a turn",
+      "input": {
+        "line": "{\"type\":\"user\",\"userType\":\"external\",\"timestamp\":\"2026-11-03T01:00:00Z\",\"sessionId\":\"s1\",\"uuid\":\"u4\",\"message\":{\"role\":\"user\",\"content\":\"<task-notification>x\"}}"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseClaudeLine isSidechain is not a turn",
+      "input": {
+        "line": "{\"type\":\"user\",\"userType\":\"external\",\"timestamp\":\"2026-11-03T01:00:00Z\",\"sessionId\":\"s1\",\"uuid\":\"u5\",\"message\":{\"role\":\"user\",\"content\":\"x\"},\"isSidechain\":true}"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseClaudeLine broken JSON",
+      "input": {
+        "line": "{\"type\":\"assistant\", broken"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseClaudeLine non-finite timestamp",
+      "input": {
+        "line": "{\"type\":\"assistant\",\"timestamp\":\"nope\"}"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseClaudeLine assistant without usage",
+      "input": {
+        "line": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-03T01:00:00Z\"}"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseClaudeLine unknown type",
+      "input": {
+        "line": "{\"type\":\"weird\",\"payload\":1}"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseCodexLine token_count with info null",
+      "input": {
+        "line": "{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":null}}",
+        "state": {
+          "sid": "x"
+        }
+      },
+      "expected": {
+        "event": null,
+        "state": {
+          "sid": "x"
+        }
+      }
+    }
+  ]
+}

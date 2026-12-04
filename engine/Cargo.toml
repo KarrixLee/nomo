@@ -1,0 +1,298 @@
+[package]
+name = "nomo"
+version = "2.5.6"
+edition = "2024"
+publish = false
+description = "The Nomo plugin engine: every hook, the helper and the commands, in one binary."
+license = "MIT"
+# Bakes PLUGIN_VERSION (from engine/VERSION) and the build stamp in at compile time (plan 5.4, D5).
+build = "build.rs"
+
+[[bin]]
+name = "nomo"
+path = "src/main.rs"
+
+# Every dependency is justified here (RUST-STYLE.md section 6, plan section 3.4). Default features are
+# off wherever a crate has them, so nothing is compiled in that the engine does not call. A new crate
+# needs its reason written next to it and in its PR.
+[dependencies]
+# Wire formats are explicit structs (RUST-STYLE section 3); derive keeps them declarative and the key
+# order is the field order.
+serde = { version = "1", default-features = false, features = ["std", "derive"] }
+# The one JSON implementation. `preserve_order`: key order is a wire and on-disk contract (plan 5.3),
+# so an object read from a session record keeps its keys in place exactly like `JSON.parse` does.
+# `raw_value`: hook stdin's open sub-objects (`tool_input`) are kept as borrowed text until a reader
+# needs them, instead of being parsed into a tree on every hook. `float_roundtrip`: floats parse correctly
+# rounded, as `JSON.parse` does (the default fast path can be one ulp off). `unbounded_depth`: lets
+# base/json.rs read documents nested past serde_json's 128 levels, up to its own stack-checked 512
+# (NOM-264); no new crate.
+serde_json = { version = "1", default-features = false, features = ["std", "preserve_order", "raw_value", "float_roundtrip", "unbounded_depth"] }
+# One small error enum per module, `?` to pass it up (RUST-STYLE section 2).
+thiserror = { version = "2", default-features = false, features = ["std"] }
+# Audited RustCrypto implementations of exactly the algorithms the TypeScript engine and the phone use
+# (plan 5.3): AES-256-GCM blobs (12-byte IV, 16-byte tag, no AAD), HKDF-SHA256 for K0/K1/K_lan,
+# SHA-256 for folder keys and the pairing auth hash, PBKDF2-HMAC-SHA256 for the six-word code, and
+# ECDH P-256 with PKCS#8 import/export (a pending pairing stores the private key as WebCrypto PKCS#8,
+# and `ring` cannot import or export an ECDH private key). Pinned EXACTLY (`=`): a crypto crate changes
+# only in a reviewed commit that bumps the pin, never through a `cargo update` (review S7, NOM-227).
+# `hmac` is named only to pin the HMAC under HKDF and PBKDF2 (used as `Hmac<Sha256>` in crypto/kdf.rs).
+aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "alloc"] }
+hkdf = { version = "=0.13.0", default-features = false }
+hmac = { version = "=0.13.0", default-features = false }
+sha2 = { version = "=0.11.3", default-features = false }
+# SHA-1 only for names, never for security (plan 3.4 lists it): the courier's session lock file is
+# `outbox-locks/<sha1(sessionId) hex, first 24>.lock`, a name a TypeScript courier must find during a
+# mixed-version hand-over (M6), the Codex app-server WebSocket accept key `base64(sha1(key + GUID))`
+# (RFC 6455, M7; the framing itself is ours, codex_bridge/transport.rs), and later the activity ids (M8). RustCrypto on the same `digest` 0.11,
+# `cpufeatures` and `cfg-if` sha2 already links: it adds this one crate.
+# Also the activity scanner's frozen dedupe ids (`h12` = base64(SHA-1)[0:12], on disk in
+# activity-days.json) and its payload hash (M8).
+sha1 = { version = "=0.11.0", default-features = false }
+pbkdf2 = { version = "=0.13.0", default-features = false, features = ["hmac"] }
+p256 = { version = "=0.14.0", default-features = false, features = ["ecdh", "pkcs8", "alloc"] }
+# OS randomness for IVs, pairing secrets and key generation, as `crypto.getRandomValues` today. The 0.2
+# line: the one ring linked until NOM-300 moved TLS to aws-lc-rs (which brings its own randomness).
+getrandom = { version = "0.2", default-features = false }
+# Explicit base64 engines per field: standard padded for sealed blobs, URL-safe unpadded for config and
+# the QR. The JS `atob` leniency is written on top of it in crypto/b64.rs. reqwest's own
+# tree already links 0.22 and 0.23 (hyper-util); ours is 0.23, so it adds no third copy.
+base64 = { version = "0.23", default-features = false, features = ["alloc"] }
+# Insertion-ordered set for the bounded replay/dedupe sets (base/bounded.rs): JavaScript `Set` semantics.
+# Already in the tree as serde_json's `preserve_order` map; named directly, it adds no new crate.
+indexmap = { version = "2", default-features = false, features = ["std"] }
+# Keys and secrets are wiped from memory when dropped (RUST-STYLE section 6).
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
+# Constant-time equality where engine code compares a secret (RUST-STYLE section 6; review I1): the LAN
+# listener's echo credentials. Already in the tree under aes-gcm and p256 (their tag and scalar compares);
+# named directly, it adds no new crate.
+subtle = { version = "2.6", default-features = false }
+# The one HTTP client (plan 3.4): rustls with bundled Mozilla roots (what Bun's fetch trusts today;
+# certificate verification always on), HTTP/1.1 keep-alive for the courier's warm connection. No `http2`
+# (about 265 KB of binary for a few small POSTs per minute over one warm HTTP/1.1 connection; owner
+# decision, NOM-227) and no `json` feature (request bodies are the exact JSON text the engine built, never
+# re-serialised). `-no-provider`: the crypto provider is rustls's aws-lc-rs one below, installed by
+# wire/relay.rs before any client is built. Stays on 0.12: 0.13 drops the webpki-roots features and builds
+# rustls without `prefer-post-quantum` (NOM-300).
+reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls-webpki-roots-no-provider"] }
+# Post-quantum TLS to the relay (NOM-300): the aws-lc-rs provider has the hybrid X25519MLKEM768 key
+# exchange (`ring` has no ML-KEM), and `prefer-post-quantum` offers it FIRST with its own key share, so
+# Cloudflare's edge never answers with a HelloRetryRequest (one extra round trip on every hook upload).
+# The pairing headers and the metadata ride under TLS alone (message contents are sealed end to end), so
+# a recording made today stays unreadable later. Pinned EXACTLY like the other crypto crates; >= 0.23.46
+# for GHSA-w44r-93j7-qv28 (a forged ServerHello could downgrade later handshakes to classical).
+rustls = { version = "=0.23.47", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"] }
+# Named only to pin the provider rustls's `aws_lc_rs` feature links (as `hmac` above): the ML-KEM, X25519
+# and AES-GCM under the relay's TLS change only in a reviewed commit. No features: rustls turns on what it
+# needs (`aws-lc-sys`, `prebuilt-nasm` for Windows builds).
+# The engine also calls its `kem` module directly: ML-KEM-768 (FIPS 203) for the hybrid post-quantum
+# pairing ratchet (NOM-243, pairing v4). `pair` makes a key pair at `/pair/start`, and `pair wait` or the
+# helper decapsulates the phone's ciphertext later, maybe in another process. aws-lc-rs rather than RustCrypto
+# `ml-kem` (pre-1.0, unaudited, no constant-time claim): AWS-LC's ML-KEM is the formally verified
+# mlkem-native code, constant time, and `DecapsulationKey::key_bytes` / `new` persist and restore the key.
+aws-lc-rs = { version = "=1.19.0", default-features = false }
+# The request body type reqwest takes: shared immutable bytes, so a retried frame is never copied.
+# Already in the tree under reqwest; no new crate.
+bytes = { version = "1", default-features = false, features = ["std"] }
+# The runtime reqwest needs, current-thread only (plan 3.3). A hook builds one only when it must upload
+# directly; the normal hook path never starts it. `signal` + `sync` (M4, plan 3.3 and 3.6): an approval
+# hold must catch SIGTERM/SIGINT/SIGHUP to withdraw its phone card before it exits (NOM-234), and a
+# signal wakes every wait at once (D18). `signal` adds `signal-hook-registry` (tokio's own, the one
+# vetted way to install a handler without `unsafe` in our code); `sync` (Notify) adds no crate.
+tokio = { version = "1", default-features = false, features = ["rt", "time", "signal", "sync", "net", "process", "io-util", "macros"] }
+# M7 (helper services, plan 3.3/3.4): `net` for the LAN listener's TCP socket and the Codex daemon-socket
+# probe (a bounded unix connect), `process` + `io-util` for the `codex app-server proxy` child whose
+# stdio carries the WebSocket, `macros` for `select!` in the services' single-task loops (each service
+# owns its state in one task and talks to the run loop over channels, RUST-STYLE 1). No new crate.
+# The LAN listener (plan 3.4): one route, `POST /v1/lan`, plain HTTP/1.1. hyper does the request parsing
+# (a hand-written HTTP parser facing the network is exactly what RUST-STYLE 6 rules out); `server` + `http1`
+# only. hyper-util gives the tokio IO/timer adapters (header-read timeout), http-body-util the size-capped
+# body read (`Limited`, 65 536 bytes). All three are already in the tree under reqwest; no new crate.
+hyper = { version = "1", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio", "server", "http1"] }
+http-body-util = { version = "0.1", default-features = false }
+# The LAN host hint lists this computer's interface addresses (`os.networkInterfaces()` today):
+# `getifaddrs(3)` needs `unsafe`, which the engine allows nowhere but base/procs/macos_argv.rs. nix-rust's
+# safe wrapper, because it is the one that hands back each entry's `ifa_flags`: libuv (and Bun's node:os)
+# list only interfaces that are UP and RUNNING and call an entry `internal` by IFF_LOOPBACK, and the hint
+# must advertise exactly that set (D90; `if-addrs` exposes no flags and listed the runner's down docker0).
+# `net` only (it pulls `memoffset`; bitflags, cfg-if, libc and cfg_aliases are already in the tree).
+nix = { version = "=0.32.0", default-features = false, features = ["net"] }
+# WHATWG URL parsing for one card field (M4): a WebFetch summary is `new URL(url).host`, which lowercases,
+# punycodes and drops a default port. Already in the tree under reqwest; named directly, it adds no crate.
+url = { version = "2", default-features = false, features = ["std"] }
+# The approval hold's signal FLAG (rust/hold-signal-gap): `signal_hook::flag::register` sets an AtomicBool
+# inside the signal handler itself, with no `unsafe` in our code. Tokio's signal stream only reports a
+# signal once its driver runs, and the stretch between the hold's stdin read and its first card POST is
+# synchronous: a SIGTERM landing there was missed and the card went up anyway. signal-hook is the vetted
+# crate whose registry tokio already links (same author, same `signal-hook-registry`); no features.
+signal-hook = { version = "0.4", default-features = false }
+
+# Constants for opening state files safely (`O_NOFOLLOW`, `O_NONBLOCK`; base/fsx.rs) on every target, and on
+# macOS the one FFI call `sysctl(KERN_PROCARGS2)` in base/procs/macos_argv.rs: the engine's only `unsafe`
+# (owner decision, NOM-227). Already in the tree under tokio and libproc; no new crate.
+libc = { version = "0.2", default-features = false }
+
+# `os.hostname()` for the blob's `machine` when the config carries no `machineName` (every re-paired
+# computer: re-pair drops it), on every hook. `gethostname(2)` needs `unsafe` and the engine allows none
+# outside base/procs/macos_argv.rs; this 100-line crate (djc, MIT) wraps exactly that call, and its only
+# dependencies, `libc` and `cfg-if`, are already in the tree. A fork of `hostname` would cost ~1 ms a hook.
+hostname = { version = "=0.4.2", default-features = false }
+# The process calls the hook and helper make, without `unsafe` (RUST-STYLE section 4: the engine's only
+# `unsafe` is base/procs/macos_argv.rs): `kill(2)` to SIGTERM an outranked helper (instead of forking
+# `/bin/kill`), `setsid(2)` so the helper runs in its own session like Node's `detached: true`, and
+# `getuid`/`geteuid` for the state-dir and helper-identity checks. bytecodealliance's vetted syscall
+# layer; only `process`, no `std` default. Its libc backend on macOS reuses `libc`/`errno`/`bitflags`.
+# `fs` (M9, no extra crate): `access(2)` with `X_OK` for `pair wire-notify`'s shim check, exactly as
+# TypeScript's `fs.access(program, X_OK)` (the uid-aware answer, not a guess from the mode bits).
+rustix = { version = "=1.1.6", default-features = false, features = ["process", "fs"] }
+# The one SQLite (plan 3.4, D2): the agent databases the hooks read titles from (Cursor's state.vscdb,
+# Antigravity's conversation_summaries.db, Devin's sessions.db) and the activity scanner's readers.
+# `bundled` compiles SQLite in, so no system library (Linux) and no `PATH` lookup of a `sqlite3` binary.
+# Opened read-only with no busy wait, as the `sqlite3 -readonly` child did (activity/sqlite.rs); `hooks`
+# for the progress handler that enforces the CLI's 300 ms timeout on a query.
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "hooks"] }
+# Our own patterns (plan 3.4), only on rare paths (approval matchers, prompt-title cleaning); the hot
+# status path matches by hand. No Unicode class tables: every pattern spells its classes out, because
+# JavaScript's `\s`/`\w`/`\b` differ from Unicode's (base/jsstr.rs). Already in the tree (bindgen).
+regex = { version = "1.13.2", default-features = false, features = ["std"] }
+# User-written Antigravity `regex:` permission rules only (plan 3.4): they are JavaScript RegExp syntax
+# (look-around, back-references), which `regex` refuses. Shares regex-automata/regex-syntax with `regex`.
+fancy-regex = { version = "0.20.2", default-features = false, features = ["std", "unicode"] }
+# Codex `.jsonl.zst` rollouts (plan 3.4, D4): a pure-Rust zstd DECODER, streamed (never a whole file in
+# memory), no C library. `hash` verifies a frame's content checksum, as libzstd (Node's zstd) does; its one
+# dependency is `twox-hash`.
+ruzstd = { version = "0.9.1", default-features = false, features = ["std", "hash"] }
+# Day buckets in the IANA zone pinned in activity-days.json (plan 3.4): reads the OS tz database
+# (`/usr/share/zoneinfo`, `TZ`, `/etc/localtime`), so no zone table in the binary; `tz-system` names the
+# computer's own zone like `Intl` does. Its one dependency is `jiff-core`.
+jiff = { version = "1.0.3", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Kernel process facts on macOS without `ps`/`lsof` (plan 3.8): the process list, `sysctl(KERN_PROC_PID)`
+# (parent, controlling tty, start time; readable for every user's process, like `ps`), the working
+# directory and open file descriptors. Its unsafe FFI stays inside the crate; ours stays
+# `deny(unsafe_code)`. argv is not here (libproc has no argv call): see base/procs/macos_argv.rs.
+libproc = { version = "0.15", default-features = false }
+# The folder doorbell on macOS (base/watch.rs): the courier's watch on `outbox/` and the LAN frame store's on
+# `sessions/` and CC's `~/.claude/sessions` (plan 3.4, M6/M7; hook-outbox-design.md 2.4: a hook's frame
+# starts uploading within tens of milliseconds instead of at the next 5 s sweep, which stays the safety
+# net). kqueue's `kevent` is `unsafe` in rustix and libc; this crate (MIT, the one notify's own kqueue
+# backend uses) wraps it behind a safe API, so our code stays `deny(unsafe_code)`. Only `add_fd` is used:
+# base/watch.rs opens every folder and file itself (`O_NOFOLLOW`, `O_EVTONLY`, a regular-file or
+# owned-directory check), never through the crate's open-by-name. Pinned EXACTLY: it holds the FFI.
+# WHY NOT FSEvents (measured, NOM-244): notify's `macos_fsevent` links CoreServices and CoreFoundation,
+# and dyld then loads 704 libraries and runs 409 initialisers at EVERY start of this binary, hooks
+# included: +1.25 ms per hook (+3.3 ms in Low Power Mode) for a watcher only the helper runs.
+# Its one dependency, `kqueue-sys`, is the FFI declarations; `libc` and `bitflags` are already in the tree.
+kqueue = { version = "=1.2.1", default-features = false }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+# The folder doorbell everywhere but macOS (base/watch.rs): inotify, which is safe to use and reports file
+# writes inside a watched folder (no feature: always on there). notify, notify-types and walkdir/same-file;
+# log is already in the tree. Never built for macOS, so it cannot bring CoreFoundation back there.
+notify = { version = "=8.2.2", default-features = false }
+
+[dev-dependencies]
+# Tests only: paused time (`start_paused`) pins the Codex bridge's 2 s and 15 s deadlines exactly without
+# waiting them out. A feature of the tokio already in the tree; no new crate, and the shipped build never
+# sees it (dev-dependency features stay out of `cargo build`).
+tokio = { version = "1", default-features = false, features = ["test-util"] }
+
+[lints.rust]
+# No unsafe in our code, with ONE audited exception: the `sysctl(KERN_PROCARGS2)` call in
+# base/procs/macos_argv.rs (owner decision, NOM-227; RUST-STYLE section 4). `deny`, not `forbid`, only so
+# that one private function can carry `#[allow(unsafe_code)]`; tests/supply_chain.rs fails on any other.
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+# Error handling: a hook must never crash or fail loudly, so errors are values, handled on purpose.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+indexing_slicing = "warn"       # prefer .get(); a stray index on attacker-shaped JSON is a panic
+# Memory: borrow instead of copying; copy only where ownership truly has to move.
+redundant_clone = "deny"
+clone_on_ref_ptr = "deny"       # make Arc/Rc clones visible as Arc::clone(&x)
+implicit_clone = "deny"
+unnecessary_to_owned = "deny"
+needless_pass_by_value = "warn"
+large_types_passed_by_value = "warn"
+# Clarity.
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"   # engine::wire::WireEnvelope reads fine
+must_use_candidate = "allow"
+dbg_macro = "deny"
+# The audited unsafe block: a written SAFETY argument, exactly one unsafe operation.
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+print_stdout = "warn"           # stdout is a protocol channel for hooks; write it on purpose
+print_stderr = "warn"
+
+# Tuned for the hook path: a process that starts, does a few milliseconds of work and exits, many
+# times per agent turn, from a binary committed to git at every release. So start-up and size win
+# over peak throughput and build time.
+[profile.release]
+# "s" (optimise for size): the hot path is short and I/O-bound, so -O3's extra inlining and
+# unrolling buy no measurable time, while a smaller file pages in faster on a cold start and
+# costs less in every clone (plan sections 1 and 7: <= 6 MB arm64, <= 6.5 MB x86_64).
+opt-level = "s"
+# Whole-program LTO across our crate and every dependency: drops unused code from crates we only
+# use a corner of (reqwest, rustls, tokio), which is most of the size, and lets small helpers
+# inline across crate boundaries.
+lto = "fat"
+# One codegen unit so LTO sees everything at once: smaller and slightly faster code. The cost is
+# a slower release build, paid by CI, never by a user.
+codegen-units = 1
+# Abort instead of unwinding: no unwind tables or landing pads in the file, smaller and simpler.
+# A hook must never fail loudly, so M2 adds a panic hook that writes one trace line and exits 0
+# before the abort (plan section 3.4); nothing ever catches a panic, so unwinding buys nothing.
+panic = "abort"
+# Strip symbols and debug info from the shipped file: about half the size of an unstripped
+# binary, and nothing reads them at run time. Crash triage uses a separate unstripped build.
+strip = true
+
+# Dependencies are built for size (`"z"`) and our own crate for speed-and-size (`"s"`, above): plan 7 measured
+# -274 KB with no change to the hook bench or the activity scan's CPU time, where a global `"z"` cost the scan
+# +32% CPU. These stay at `"s"` because they are on a hot path or are crypto:
+[profile.release.package."*"]
+opt-level = "z"
+# Every hook and every scanned line is parsed through serde/serde_json (and `"z"` here is where most of
+# the global-`"z"` scan slowdown came from).
+[profile.release.package.serde]
+opt-level = "s"
+[profile.release.package.serde_core]
+opt-level = "s"
+[profile.release.package.serde_json]
+opt-level = "s"
+# Decodes every Codex `.jsonl.zst` rollout the scan reads.
+[profile.release.package.ruzstd]
+opt-level = "s"
+# Crypto and TLS: the blob seal on every hook, HKDF/PBKDF2 at pairing, the relay's TLS. Not traded for size
+# (RUST-STYLE 6); left exactly as before.
+[profile.release.package.rustls]
+opt-level = "s"
+[profile.release.package.aws-lc-rs]
+opt-level = "s"
+# aws-lc-rs's C library (ML-KEM, X25519, AES-GCM, certificate signatures): its cc build follows this level.
+[profile.release.package.aws-lc-sys]
+opt-level = "s"
+[profile.release.package.aes-gcm]
+opt-level = "s"
+[profile.release.package.aes]
+opt-level = "s"
+[profile.release.package.ghash]
+opt-level = "s"
+[profile.release.package.polyval]
+opt-level = "s"
+[profile.release.package.sha1]
+opt-level = "s"
+[profile.release.package.sha2]
+opt-level = "s"
+[profile.release.package.hkdf]
+opt-level = "s"
+[profile.release.package.hmac]
+opt-level = "s"

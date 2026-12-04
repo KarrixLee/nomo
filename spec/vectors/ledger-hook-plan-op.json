@@ -1,0 +1,1091 @@
+{
+  "family": "ledger-hook-plan-op",
+  "source": "src/core/hook.ts planOp(hookName, input, sentDone), detailForHook(hookName, toolName, toolInput), isPermissionNotification(input), yieldsToLiveHold(hookName, input)",
+  "note": "planOp expected null = the event sends nothing. detailForHook expected detail null = no detail key. isPermissionNotification / yieldsToLiveHold expected is the boolean.",
+  "rows": [
+    {
+      "name": "planOp stop carrying a blocking tool_name AskUserQuestion is done",
+      "input": {
+        "hookName": "Stop",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "tool_name": "AskUserQuestion"
+        },
+        "sentDone": false
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done"
+      }
+    },
+    {
+      "name": "planOp session end carrying a blocking tool_name ExitPlanMode is end",
+      "input": {
+        "hookName": "SessionEnd",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "tool_name": "ExitPlanMode"
+        },
+        "sentDone": false
+      },
+      "expected": {
+        "op": "end",
+        "prio": 0,
+        "status": "done"
+      }
+    },
+    {
+      "name": "planOp prompt after a done is a working update",
+      "input": {
+        "hookName": "UserPromptSubmit",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x"
+        },
+        "sentDone": true
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working"
+      }
+    },
+    {
+      "name": "planOp tool use after a done is a working update",
+      "input": {
+        "hookName": "PreToolUse",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x"
+        },
+        "sentDone": true
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working"
+      }
+    },
+    {
+      "name": "planOp stop after a done stays done",
+      "input": {
+        "hookName": "Stop",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x"
+        },
+        "sentDone": true
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done"
+      }
+    },
+    {
+      "name": "planOp computer-use request_access needs attention",
+      "input": {
+        "hookName": "PreToolUse",
+        "input": {
+          "tool_name": "mcp__computer-use__request_access"
+        },
+        "sentDone": false
+      },
+      "expected": {
+        "op": "update",
+        "prio": 1,
+        "status": "needsAttention"
+      }
+    },
+    {
+      "name": "planOp notification elicitation_dialog needs attention",
+      "input": {
+        "hookName": "Notification",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "notification_type": "elicitation_dialog",
+          "message": "x"
+        },
+        "sentDone": false
+      },
+      "expected": {
+        "op": "update",
+        "prio": 1,
+        "status": "needsAttention"
+      }
+    },
+    {
+      "name": "planOp notification elicitation_url_dialog needs attention",
+      "input": {
+        "hookName": "Notification",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "notification_type": "elicitation_url_dialog",
+          "message": "x"
+        },
+        "sentDone": false
+      },
+      "expected": {
+        "op": "update",
+        "prio": 1,
+        "status": "needsAttention"
+      }
+    },
+    {
+      "name": "planOp notification elicitation_complete with permission words sends nothing",
+      "input": {
+        "hookName": "Notification",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "notification_type": "elicitation_complete",
+          "message": "Please allow permission to approve"
+        },
+        "sentDone": false
+      },
+      "expected": null
+    },
+    {
+      "name": "planOp notification elicitation_response with permission words sends nothing",
+      "input": {
+        "hookName": "Notification",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "notification_type": "elicitation_response",
+          "message": "Please allow permission to approve"
+        },
+        "sentDone": false
+      },
+      "expected": null
+    },
+    {
+      "name": "planOp notification idle_prompt with permission words sends nothing",
+      "input": {
+        "hookName": "Notification",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "notification_type": "idle_prompt",
+          "message": "Please allow permission to approve"
+        },
+        "sentDone": false
+      },
+      "expected": null
+    },
+    {
+      "name": "planOp notification auth_success with permission words sends nothing",
+      "input": {
+        "hookName": "Notification",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "notification_type": "auth_success",
+          "message": "Please allow permission to approve"
+        },
+        "sentDone": false
+      },
+      "expected": null
+    },
+    {
+      "name": "planOp notification agent_completed with permission words sends nothing",
+      "input": {
+        "hookName": "Notification",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "notification_type": "agent_completed",
+          "message": "Please allow permission to approve"
+        },
+        "sentDone": false
+      },
+      "expected": null
+    },
+    {
+      "name": "planOp notification quota_auto_resume_disabled with permission words sends nothing",
+      "input": {
+        "hookName": "Notification",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "notification_type": "quota_auto_resume_disabled",
+          "message": "Please allow permission to approve"
+        },
+        "sentDone": false
+      },
+      "expected": null
+    },
+    {
+      "name": "planOp post compact auto is working",
+      "input": {
+        "hookName": "PostCompact",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "trigger": "auto",
+          "compact_summary": "…"
+        },
+        "sentDone": false
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working"
+      }
+    },
+    {
+      "name": "planOp post compact manual sends nothing",
+      "input": {
+        "hookName": "PostCompact",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "trigger": "manual",
+          "compact_summary": "…"
+        },
+        "sentDone": false
+      },
+      "expected": null
+    },
+    {
+      "name": "planOp pre compact manual after a done sends nothing",
+      "input": {
+        "hookName": "PreCompact",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "trigger": "manual"
+        },
+        "sentDone": true
+      },
+      "expected": null
+    },
+    {
+      "name": "planOp post compact manual after a done sends nothing",
+      "input": {
+        "hookName": "PostCompact",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "trigger": "manual"
+        },
+        "sentDone": true
+      },
+      "expected": null
+    },
+    {
+      "name": "planOp pre compact without a trigger is working",
+      "input": {
+        "hookName": "PreCompact",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x"
+        },
+        "sentDone": false
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working"
+      }
+    },
+    {
+      "name": "planOp pre compact auto after a done sends nothing",
+      "input": {
+        "hookName": "PreCompact",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "trigger": "auto"
+        },
+        "sentDone": true
+      },
+      "expected": null
+    },
+    {
+      "name": "planOp post compact auto after a done sends nothing",
+      "input": {
+        "hookName": "PostCompact",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "trigger": "auto",
+          "compact_summary": "…"
+        },
+        "sentDone": true
+      },
+      "expected": null
+    },
+    {
+      "name": "planOp session start compact before a done is a start",
+      "input": {
+        "hookName": "SessionStart",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "source": "compact"
+        },
+        "sentDone": false
+      },
+      "expected": {
+        "op": "start",
+        "prio": 0,
+        "status": "working"
+      }
+    },
+    {
+      "name": "planOp session start startup after a done is a working update",
+      "input": {
+        "hookName": "SessionStart",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "source": "startup"
+        },
+        "sentDone": true
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working"
+      }
+    },
+    {
+      "name": "planOp session start resume after a done is a working update",
+      "input": {
+        "hookName": "SessionStart",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "source": "resume"
+        },
+        "sentDone": true
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working"
+      }
+    },
+    {
+      "name": "planOp session start clear after a done is a working update",
+      "input": {
+        "hookName": "SessionStart",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "source": "clear"
+        },
+        "sentDone": true
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working"
+      }
+    },
+    {
+      "name": "planOp session start without a source after a done is a working update",
+      "input": {
+        "hookName": "SessionStart",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x"
+        },
+        "sentDone": true
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working"
+      }
+    },
+    {
+      "name": "planOp stop with a running subagent",
+      "input": {
+        "hookName": "Stop",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "hook_event_name": "Stop",
+          "background_tasks": [
+            {
+              "id": "t1",
+              "type": "subagent",
+              "status": "running",
+              "description": "audit",
+              "agent_type": "Explore"
+            }
+          ],
+          "session_crons": []
+        },
+        "sentDone": false
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working"
+      }
+    },
+    {
+      "name": "planOp stop with a pending subagent",
+      "input": {
+        "hookName": "Stop",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "hook_event_name": "Stop",
+          "background_tasks": [
+            {
+              "id": "t6",
+              "type": "subagent",
+              "status": "pending"
+            }
+          ],
+          "session_crons": []
+        },
+        "sentDone": false
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working"
+      }
+    },
+    {
+      "name": "planOp stop with an empty list",
+      "input": {
+        "hookName": "Stop",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "hook_event_name": "Stop",
+          "background_tasks": [],
+          "session_crons": []
+        },
+        "sentDone": false
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done"
+      }
+    },
+    {
+      "name": "planOp stop with a running shell",
+      "input": {
+        "hookName": "Stop",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "hook_event_name": "Stop",
+          "background_tasks": [
+            {
+              "id": "t2",
+              "type": "shell",
+              "status": "running",
+              "command": "tail -f log"
+            }
+          ],
+          "session_crons": []
+        },
+        "sentDone": false
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done"
+      }
+    },
+    {
+      "name": "planOp stop with a running monitor",
+      "input": {
+        "hookName": "Stop",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "hook_event_name": "Stop",
+          "background_tasks": [
+            {
+              "id": "t3",
+              "type": "monitor",
+              "status": "running"
+            }
+          ],
+          "session_crons": []
+        },
+        "sentDone": false
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done"
+      }
+    },
+    {
+      "name": "planOp stop with a pending shell",
+      "input": {
+        "hookName": "Stop",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "hook_event_name": "Stop",
+          "background_tasks": [
+            {
+              "id": "t7",
+              "type": "shell",
+              "status": "pending"
+            }
+          ],
+          "session_crons": []
+        },
+        "sentDone": false
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done"
+      }
+    },
+    {
+      "name": "planOp stop with a completed subagent",
+      "input": {
+        "hookName": "Stop",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "hook_event_name": "Stop",
+          "background_tasks": [
+            {
+              "id": "t4",
+              "type": "subagent",
+              "status": "completed"
+            }
+          ],
+          "session_crons": []
+        },
+        "sentDone": false
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done"
+      }
+    },
+    {
+      "name": "planOp stop with a subagent with no status",
+      "input": {
+        "hookName": "Stop",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "hook_event_name": "Stop",
+          "background_tasks": [
+            {
+              "id": "t5",
+              "type": "subagent"
+            }
+          ],
+          "session_crons": []
+        },
+        "sentDone": false
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done"
+      }
+    },
+    {
+      "name": "planOp stop with a non-array background_tasks",
+      "input": {
+        "hookName": "Stop",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "hook_event_name": "Stop",
+          "background_tasks": "subagent",
+          "session_crons": []
+        },
+        "sentDone": false
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done"
+      }
+    },
+    {
+      "name": "planOp stop with malformed entries",
+      "input": {
+        "hookName": "Stop",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "hook_event_name": "Stop",
+          "background_tasks": [
+            null,
+            "subagent",
+            3
+          ],
+          "session_crons": []
+        },
+        "sentDone": false
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done"
+      }
+    },
+    {
+      "name": "planOp AskUserQuestion after a done needs attention",
+      "input": {
+        "hookName": "PreToolUse",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "tool_name": "AskUserQuestion"
+        },
+        "sentDone": true
+      },
+      "expected": {
+        "op": "update",
+        "prio": 1,
+        "status": "needsAttention"
+      }
+    },
+    {
+      "name": "planOp ExitPlanMode after a done needs attention",
+      "input": {
+        "hookName": "PreToolUse",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "tool_name": "ExitPlanMode"
+        },
+        "sentDone": true
+      },
+      "expected": {
+        "op": "update",
+        "prio": 1,
+        "status": "needsAttention"
+      }
+    },
+    {
+      "name": "planOp request_user_input after a done needs attention",
+      "input": {
+        "hookName": "PreToolUse",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "tool_name": "request_user_input"
+        },
+        "sentDone": true
+      },
+      "expected": {
+        "op": "update",
+        "prio": 1,
+        "status": "needsAttention"
+      }
+    },
+    {
+      "name": "planOp request_user_input needs attention",
+      "input": {
+        "hookName": "PreToolUse",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "tool_name": "request_user_input"
+        },
+        "sentDone": false
+      },
+      "expected": {
+        "op": "update",
+        "prio": 1,
+        "status": "needsAttention"
+      }
+    },
+    {
+      "name": "planOp request_user_input answer resumes working",
+      "input": {
+        "hookName": "PostToolUse",
+        "input": {
+          "session_id": "s",
+          "cwd": "/x",
+          "tool_name": "request_user_input"
+        },
+        "sentDone": false
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working"
+      }
+    },
+    {
+      "name": "detailForHook codex tool apply_patch",
+      "input": {
+        "hookName": "PreToolUse",
+        "toolName": "apply_patch"
+      },
+      "expected": {
+        "detail": "editing"
+      }
+    },
+    {
+      "name": "detailForHook codex tool update_plan",
+      "input": {
+        "hookName": "PreToolUse",
+        "toolName": "update_plan"
+      },
+      "expected": {
+        "detail": "planning"
+      }
+    },
+    {
+      "name": "detailForHook codex tool view_image",
+      "input": {
+        "hookName": "PreToolUse",
+        "toolName": "view_image"
+      },
+      "expected": {
+        "detail": "reading"
+      }
+    },
+    {
+      "name": "detailForHook codex tool web_search",
+      "input": {
+        "hookName": "PreToolUse",
+        "toolName": "web_search"
+      },
+      "expected": {
+        "detail": "web"
+      }
+    },
+    {
+      "name": "detailForHook codex tool spawn_agent",
+      "input": {
+        "hookName": "PreToolUse",
+        "toolName": "spawn_agent"
+      },
+      "expected": {
+        "detail": "delegating"
+      }
+    },
+    {
+      "name": "detailForHook codex tool shell",
+      "input": {
+        "hookName": "PreToolUse",
+        "toolName": "shell"
+      },
+      "expected": {
+        "detail": "running"
+      }
+    },
+    {
+      "name": "detailForHook codex tool local_shell",
+      "input": {
+        "hookName": "PreToolUse",
+        "toolName": "local_shell"
+      },
+      "expected": {
+        "detail": "running"
+      }
+    },
+    {
+      "name": "detailForHook codex tool Bash",
+      "input": {
+        "hookName": "PreToolUse",
+        "toolName": "Bash"
+      },
+      "expected": {
+        "detail": "running"
+      }
+    },
+    {
+      "name": "detailForHook codex tool mcp__memory__create_entities",
+      "input": {
+        "hookName": "PreToolUse",
+        "toolName": "mcp__memory__create_entities"
+      },
+      "expected": {
+        "detail": null
+      }
+    },
+    {
+      "name": "isPermissionNotification typed idle_prompt with permission words",
+      "input": {
+        "input": {
+          "notification_type": "idle_prompt",
+          "message": "Allow? Claude needs your permission to approve"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "isPermissionNotification typed auth_success with permission words",
+      "input": {
+        "input": {
+          "notification_type": "auth_success",
+          "message": "Allow? Claude needs your permission to approve"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "isPermissionNotification typed agent_completed with permission words",
+      "input": {
+        "input": {
+          "notification_type": "agent_completed",
+          "message": "Allow? Claude needs your permission to approve"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "isPermissionNotification typed quota_auto_resume_disabled with permission words",
+      "input": {
+        "input": {
+          "notification_type": "quota_auto_resume_disabled",
+          "message": "Allow? Claude needs your permission to approve"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "isPermissionNotification typed elicitation_dialog with permission words",
+      "input": {
+        "input": {
+          "notification_type": "elicitation_dialog",
+          "message": "Allow? Claude needs your permission to approve"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "isPermissionNotification typed permission_prompt with an empty message",
+      "input": {
+        "input": {
+          "notification_type": "permission_prompt",
+          "message": ""
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "isPermissionNotification typed permission_prompt without a message",
+      "input": {
+        "input": {
+          "notification_type": "permission_prompt"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "isPermissionNotification untyped needs your permission",
+      "input": {
+        "input": {
+          "message": "Claude needs your permission to use Bash"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "isPermissionNotification untyped allow",
+      "input": {
+        "input": {
+          "message": "Allow edits to this file?"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "isPermissionNotification untyped approve",
+      "input": {
+        "input": {
+          "message": "Please approve this command"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "isPermissionNotification untyped idle nudge",
+      "input": {
+        "input": {
+          "message": "Claude is waiting for your input"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "isPermissionNotification no fields",
+      "input": {
+        "input": {}
+      },
+      "expected": false
+    },
+    {
+      "name": "yieldsToLiveHold PostToolUseFailure",
+      "input": {
+        "hookName": "PostToolUseFailure",
+        "input": {}
+      },
+      "expected": true
+    },
+    {
+      "name": "yieldsToLiveHold PreCompact",
+      "input": {
+        "hookName": "PreCompact",
+        "input": {}
+      },
+      "expected": true
+    },
+    {
+      "name": "yieldsToLiveHold PostCompact",
+      "input": {
+        "hookName": "PostCompact",
+        "input": {}
+      },
+      "expected": true
+    },
+    {
+      "name": "yieldsToLiveHold Elicitation",
+      "input": {
+        "hookName": "Elicitation",
+        "input": {}
+      },
+      "expected": true
+    },
+    {
+      "name": "yieldsToLiveHold ElicitationResult",
+      "input": {
+        "hookName": "ElicitationResult",
+        "input": {}
+      },
+      "expected": true
+    },
+    {
+      "name": "yieldsToLiveHold Notification {\"notification_type\":\"elicitation_dialog\"}",
+      "input": {
+        "hookName": "Notification",
+        "input": {
+          "notification_type": "elicitation_dialog"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "yieldsToLiveHold Notification {\"notification_type\":\"permission_prompt\"}",
+      "input": {
+        "hookName": "Notification",
+        "input": {
+          "notification_type": "permission_prompt"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "yieldsToLiveHold Stop {\"background_tasks\":[{\"type\":\"subagent\",\"status\":\"running\"}]}",
+      "input": {
+        "hookName": "Stop",
+        "input": {
+          "background_tasks": [
+            {
+              "type": "subagent",
+              "status": "running"
+            }
+          ]
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "yieldsToLiveHold Stop {\"background_tasks\":[]}",
+      "input": {
+        "hookName": "Stop",
+        "input": {
+          "background_tasks": []
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "yieldsToLiveHold SessionStart",
+      "input": {
+        "hookName": "SessionStart",
+        "input": {}
+      },
+      "expected": false
+    },
+    {
+      "name": "yieldsToLiveHold UserPromptSubmit",
+      "input": {
+        "hookName": "UserPromptSubmit",
+        "input": {}
+      },
+      "expected": false
+    },
+    {
+      "name": "yieldsToLiveHold PreToolUse",
+      "input": {
+        "hookName": "PreToolUse",
+        "input": {}
+      },
+      "expected": false
+    },
+    {
+      "name": "yieldsToLiveHold PostToolUse",
+      "input": {
+        "hookName": "PostToolUse",
+        "input": {}
+      },
+      "expected": false
+    },
+    {
+      "name": "yieldsToLiveHold PermissionRequest",
+      "input": {
+        "hookName": "PermissionRequest",
+        "input": {}
+      },
+      "expected": false
+    },
+    {
+      "name": "yieldsToLiveHold SessionEnd",
+      "input": {
+        "hookName": "SessionEnd",
+        "input": {}
+      },
+      "expected": false
+    },
+    {
+      "name": "yieldsToLiveHold Stop",
+      "input": {
+        "hookName": "Stop",
+        "input": {}
+      },
+      "expected": false
+    },
+    {
+      "name": "yieldsToLiveHold StopFailure",
+      "input": {
+        "hookName": "StopFailure",
+        "input": {}
+      },
+      "expected": false
+    },
+    {
+      "name": "yieldsToLiveHold Interrupt",
+      "input": {
+        "hookName": "Interrupt",
+        "input": {}
+      },
+      "expected": false
+    }
+  ]
+}

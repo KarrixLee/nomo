@@ -1,0 +1,40 @@
+# Build settings every cargo command run from engine/ (or engine/fuzz/, which inherits this file) picks up:
+# `cargo build`/`test`, tools/dev-bin.sh, build-release.sh, `cargo fuzz`, and CI (M11 must run cargo from
+# engine/, not with --manifest-path from the repo root, or this file is not read).
+
+[env]
+# The macOS floor the plan ships (section 4.3: deployment target macOS 12), for rustc's link and for the
+# bundled SQLite's C build alike. Left to the toolchain default the binary said macOS 11 (arm64) / 10.12
+# (x86_64), so it carried the old opcode-based dyld fixups; from 12 the linker writes CHAINED fixups, which
+# dyld applies in place at launch. Measured on the hook path: -0.13 ms per start (dyld work for ~14,800
+# fixups) and -21 KB arm64, with no change in behaviour. A CI job that sets the variable itself still wins
+# (no `force`).
+MACOSX_DEPLOYMENT_TARGET = "12.0"
+# AWS-LC (aws-lc-rs, ML-KEM for pairing v4, NOM-243) seeds its random generator from the OS, as ring and
+# the p256 path already do, not from its CPU-jitter source: jitter seeding cost ~21 ms on the first random
+# call in every `pair` process (measured on an M-series Mac, 2026-12-04) for a FIPS rule-of-two property we
+# do not claim. With it off AWS-LC uses getentropy/getrandom for the seed and RNDR/RDRAND where present.
+AWS_LC_SYS_NO_JITTER_ENTROPY = "1"
+# Compile-time options for the bundled SQLite (libsqlite3-sys's build script reads LIBSQLITE3_FLAGS; plan 7,
+# about 320 KB). Every flag removes something no query of ours uses; the read-only, immutable=1 and
+# copy-fallback opens are untouched, and so is JSON (json_extract / json_object / json_type / json_valid are
+# core SQLite, used by the Devin and Cursor lookups).
+LIBSQLITE3_FLAGS = """\
+-USQLITE_ENABLE_FTS3 -USQLITE_ENABLE_FTS3_PARENTHESIS -USQLITE_ENABLE_FTS5 \
+-USQLITE_ENABLE_RTREE \
+-USQLITE_ENABLE_DBSTAT_VTAB \
+-USQLITE_ENABLE_STAT4 \
+-USQLITE_SOUNDEX \
+-USQLITE_ENABLE_COLUMN_METADATA \
+-USQLITE_ENABLE_LOAD_EXTENSION -DSQLITE_OMIT_LOAD_EXTENSION\
+"""
+# Why each group is safe:
+#   FTS3/FTS5   full-text search virtual tables: we never create or query one (an agent db with an FTS table
+#               still opens; only a query ON that table would fail, and none of ours touches one).
+#   RTREE       spatial index virtual table: never queried.
+#   DBSTAT      the dbstat virtual table: never queried.
+#   STAT4       extra planner statistics from ANALYZE: may change a query PLAN on a db that has them, never a
+#               result.
+#   SOUNDEX     the soundex() SQL function: never called.
+#   COLUMN_METADATA  sqlite3_column_table_name & co.: rusqlite's `column_metadata` feature is off, nothing calls it.
+#   LOAD_EXTENSION   loading native extensions: never wanted (and one less thing a db file could ask for).

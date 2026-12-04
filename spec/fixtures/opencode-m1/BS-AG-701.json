@@ -1,0 +1,233 @@
+{
+  "routes": {
+    "POST /v1/cc/event": [
+      {
+        "v": 2,
+        "sessionId": "ses_701",
+        "op": "start",
+        "prio": 0,
+        "ts": "<ms>",
+        "startedAt": "number",
+        "blob": {
+          "status": "working",
+          "title": "Ship it",
+          "machine": "Test Mac",
+          "label": "api",
+          "agent": "opencode",
+          "turnStartedAt": "<s>",
+          "model": "claude-sonnet-4-5",
+          "at": "<s>",
+          "folderKey": "<key>",
+          "sid": "ses_701",
+          "pluginVersion": "<plugin version>",
+          "controls": [
+            "reply",
+            "interrupt",
+            "denyNote"
+          ]
+        }
+      },
+      {
+        "v": 2,
+        "sessionId": "ses_701",
+        "op": "update",
+        "prio": 1,
+        "ts": "<ms>",
+        "startedAt": "number",
+        "blob": {
+          "status": "needsAttention",
+          "title": "Ship it",
+          "machine": "Test Mac",
+          "label": "api",
+          "agent": "opencode",
+          "turnStartedAt": "<s>",
+          "model": "claude-sonnet-4-5",
+          "at": "<s>",
+          "folderKey": "<key>",
+          "sid": "ses_701",
+          "pluginVersion": "<plugin version>",
+          "controls": [
+            "reply",
+            "interrupt",
+            "denyNote"
+          ],
+          "replies": {
+            "abcd1234": "d"
+          }
+        }
+      },
+      {
+        "v": 2,
+        "sessionId": "ses_701",
+        "op": "update",
+        "prio": 0,
+        "ts": "<ms>",
+        "startedAt": "number",
+        "blob": {
+          "status": "working",
+          "title": "Ship it",
+          "machine": "Test Mac",
+          "label": "api",
+          "agent": "opencode",
+          "turnStartedAt": "<s>",
+          "model": "claude-sonnet-4-5",
+          "at": "<s>",
+          "folderKey": "<key>",
+          "sid": "ses_701",
+          "pluginVersion": "<plugin version>",
+          "controls": [
+            "reply",
+            "interrupt",
+            "denyNote"
+          ],
+          "replies": {
+            "abcd1234": "d"
+          }
+        }
+      },
+      {
+        "v": 2,
+        "sessionId": "ses_701",
+        "op": "done",
+        "prio": 0,
+        "ts": "<ms>",
+        "startedAt": "number",
+        "blob": {
+          "status": "done",
+          "title": "Ship it",
+          "machine": "Test Mac",
+          "label": "api",
+          "agent": "opencode",
+          "turnStartedAt": "<s>",
+          "model": "claude-sonnet-4-5",
+          "at": "<s>",
+          "folderKey": "<key>",
+          "sid": "ses_701",
+          "pluginVersion": "<plugin version>",
+          "controls": [
+            "reply",
+            "interrupt",
+            "denyNote"
+          ],
+          "outcome": "interrupted",
+          "replies": {
+            "abcd1234": "d"
+          }
+        }
+      },
+      {
+        "v": 2,
+        "sessionId": "ses_701",
+        "op": "end",
+        "prio": 0,
+        "ts": "<ms>",
+        "startedAt": "number",
+        "blob": {
+          "status": "done",
+          "title": "Ship it",
+          "machine": "Test Mac",
+          "label": "api",
+          "agent": "opencode",
+          "model": "claude-sonnet-4-5",
+          "at": "<s>",
+          "folderKey": "<key>",
+          "sid": "ses_701",
+          "pluginVersion": "<plugin version>",
+          "controls": [
+            "reply",
+            "interrupt",
+            "denyNote"
+          ],
+          "replies": {
+            "abcd1234": "d"
+          }
+        }
+      }
+    ],
+    "POST /v1/cc/decision": [
+      {
+        "v": 2,
+        "sessionId": "ses_701",
+        "requestId": "<uuid>",
+        "op": "update",
+        "prio": 1,
+        "ts": "<ms>",
+        "blob": {
+          "status": "decisionPending",
+          "title": "Ship it",
+          "machine": "Test Mac",
+          "label": "api",
+          "agent": "opencode",
+          "turnStartedAt": "<s>",
+          "model": "claude-sonnet-4-5",
+          "at": "<s>",
+          "folderKey": "<key>",
+          "sid": "ses_701",
+          "pluginVersion": "<plugin version>",
+          "permissionSummary": "ls -la",
+          "permissionRequestId": "<uuid>",
+          "permissionToolName": "shell",
+          "permissionDetail": "ls -la",
+          "permissionGrant": "",
+          "permissionProjectGrant": "cmd:ls",
+          "controls": [
+            "reply",
+            "interrupt",
+            "denyNote"
+          ]
+        },
+        "fallbackBlob": {
+          "status": "needsAttention",
+          "title": "Ship it",
+          "machine": "Test Mac",
+          "label": "api",
+          "agent": "opencode",
+          "turnStartedAt": "<s>",
+          "model": "claude-sonnet-4-5",
+          "at": "<s>",
+          "folderKey": "<key>",
+          "sid": "ses_701",
+          "pluginVersion": "<plugin version>",
+          "controls": [
+            "reply",
+            "interrupt",
+            "denyNote"
+          ]
+        }
+      }
+    ]
+  },
+  "headers": {
+    "content-type": "application/json",
+    "x-cc-pairing": "0123456789abcdef0123456789abcdef",
+    "x-cc-auth": "test-pc-secret-0000000000000000",
+    "x-cc-version": "<plugin version>",
+    "x-cc-approvals": "on",
+    "x-cc-role": null
+  },
+  "opencode": [
+    {
+      "call": "reply",
+      "input": {
+        "sessionID": "ses_701",
+        "requestID": "per_a",
+        "decision": "once"
+      }
+    },
+    {
+      "call": "prompt",
+      "input": {
+        "sessionID": "ses_701",
+        "text": "also run lint",
+        "delivery": "steer",
+        "id": "msg_nomo_abcd1234"
+      }
+    },
+    {
+      "call": "interrupt",
+      "input": {
+        "sessionID": "ses_701"
+      }
+    }
+  ]
+}

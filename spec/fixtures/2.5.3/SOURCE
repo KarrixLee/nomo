@@ -1,0 +1,4 @@
+The released Nomo plugin 2.5.3, vendored for the mixed-version behaviour cases (BS-NEW-02/03/24).
+Taken from git tag v2.5.3 (commit e07def79744b48eaaddcb426fd264f6d8cb1f30e), never from a live install:
+  git archive v2.5.3 plugin/.claude-plugin plugin/.codex-plugin plugin/dist plugin/scripts/run.sh plugin/scripts/hook-shim.sh
+dist/opencode.js is left out (no case runs the OpenCode plugin from 2.5.3). Do not edit these files.

@@ -1,0 +1,147 @@
+{
+  "family": "ledger-activity-antigravity",
+  "source": "src/core/activity-antigravity.ts (decode, agModel)",
+  "note": "decode expected: [field, varint] or [field, {hex}] for length-delimited; fixed32/fixed64 are skipped (not emitted). agModel null = no name.",
+  "rows": [
+    {
+      "name": "decode truncated varint",
+      "input": {
+        "bytesHex": "0880"
+      },
+      "expected": {
+        "throws": "truncated varint"
+      }
+    },
+    {
+      "name": "decode field 0",
+      "input": {
+        "bytesHex": "0001"
+      },
+      "expected": {
+        "throws": "field 0"
+      }
+    },
+    {
+      "name": "decode truncated fixed32",
+      "input": {
+        "bytesHex": "0d0102"
+      },
+      "expected": {
+        "throws": "truncated fixed"
+      }
+    },
+    {
+      "name": "decode 2^40 varint is exact",
+      "input": {
+        "bytesHex": "18808080808020"
+      },
+      "expected": [
+        [
+          3,
+          1099511627776
+        ]
+      ]
+    },
+    {
+      "name": "decode length-delimited, fixed32 and fixed64 skipped",
+      "input": {
+        "bytesHex": "0a02abcd15010203041901020304050607082007"
+      },
+      "expected": [
+        [
+          1,
+          {
+            "hex": "abcd"
+          }
+        ],
+        [
+          4,
+          7
+        ]
+      ]
+    },
+    {
+      "name": "decode truncated bytes",
+      "input": {
+        "bytesHex": "0a05ab"
+      },
+      "expected": {
+        "throws": "truncated bytes"
+      }
+    },
+    {
+      "name": "decode group wire type 3",
+      "input": {
+        "bytesHex": "0b"
+      },
+      "expected": {
+        "throws": "wire type 3"
+      }
+    },
+    {
+      "name": "decode varint longer than 10 bytes",
+      "input": {
+        "bytesHex": "08ffffffffffffffffffff01"
+      },
+      "expected": {
+        "throws": "varint too long"
+      }
+    },
+    {
+      "name": "agModel Gemini 3.8 Flash (Low) 1320",
+      "input": {
+        "label": "Gemini 3.8 Flash (Low)",
+        "enumId": 1320
+      },
+      "expected": "gemini-3.8-flash-low"
+    },
+    {
+      "name": "agModel no label 1320",
+      "input": {
+        "label": null,
+        "enumId": 1320
+      },
+      "expected": "gemini-3.8-flash-low"
+    },
+    {
+      "name": "agModel no label 1999",
+      "input": {
+        "label": null,
+        "enumId": 1999
+      },
+      "expected": "model_placeholder_m999"
+    },
+    {
+      "name": "agModel no label 0",
+      "input": {
+        "label": null,
+        "enumId": 0
+      },
+      "expected": null
+    },
+    {
+      "name": "agModel no label 1035",
+      "input": {
+        "label": null,
+        "enumId": 1035
+      },
+      "expected": "claude-sonnet-4-6"
+    },
+    {
+      "name": "agModel no label 42",
+      "input": {
+        "label": null,
+        "enumId": 42
+      },
+      "expected": "antigravity-model-42"
+    },
+    {
+      "name": "agModel Claude Opus 4.6 (Thinking) 0",
+      "input": {
+        "label": "Claude Opus 4.6 (Thinking)",
+        "enumId": 0
+      },
+      "expected": "claude-opus-4.6-thinking"
+    }
+  ]
+}

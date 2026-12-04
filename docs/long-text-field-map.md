@@ -1,5 +1,7 @@
 # Long text on the phone: field map (NOM-239)
 
+> **Since the M13 switch-over (plugin 2.5.5) the TypeScript engine is gone from the tree.** Every `src/core/…`, `src/entries/…` and `src/qr/…` path below names that engine; read it at `2131024` (the last commit of `feat/2.5.5-rust-engine` before the switch-over) or at the `v2.5.4` tag.
+
 Every field that can reach the phone shortened, where it is cut, how the app can tell, and how the
 app gets the whole text. "Pull" means the existing full-text path: LAN `read` first, then
 `GET /v1/cc/full?sessionId=&what=`. Both return the same `{content: String, complete: Bool}`.

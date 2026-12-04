@@ -1,0 +1,196 @@
+{
+  "family": "ledger-adapter-model",
+  "source": "src/core/adapter.ts firstAssistantModel, lastAssistantModel, codexModelFromRollout, codexConfigModel, codexSessionModel",
+  "note": "expected model null = unknown (the blob omits the key; never an empty string). codexSessionModel rows run with transcriptPath \"\" and a CODEX_HOME that does not exist (no config.toml).",
+  "rows": [
+    {
+      "name": "firstAssistantModel the first assistant line wins",
+      "input": {
+        "text": "{\"type\":\"user\",\"message\":{\"content\":\"hi\"}}\n{\"type\":\"assistant\",\"message\":{\"model\":\"claude-opus-4-5\",\"content\":[]}}\n{\"type\":\"assistant\",\"message\":{\"model\":\"claude-fable-5\",\"content\":[]}}"
+      },
+      "expected": {
+        "model": "claude-opus-4-5"
+      }
+    },
+    {
+      "name": "firstAssistantModel empty",
+      "input": {
+        "text": ""
+      },
+      "expected": {
+        "model": null
+      }
+    },
+    {
+      "name": "codexModelFromRollout the last turn_context wins over noise and a byte-sliced fragment",
+      "input": {
+        "text": "{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/x\"}}\n{\"timestamp\":\"t\",\"type\":\"turn_context\",\"payload\":{\"cwd\":\"/x\",\"model\":\"gpt-5\"}}\n{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n{\"timestamp\":\"t\",\"type\":\"turn_context\",\"payload\":{\"cwd\":\"/x\",\"model\":\"gpt-5-codex\"}}\n{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\"}}\nontext\",\"payload\":{\"model\":\"sliced-turn_context\""
+      },
+      "expected": {
+        "model": "gpt-5-codex"
+      }
+    },
+    {
+      "name": "codexModelFromRollout empty",
+      "input": {
+        "text": ""
+      },
+      "expected": {
+        "model": null
+      }
+    },
+    {
+      "name": "codexModelFromRollout whitespace model",
+      "input": {
+        "text": "{\"timestamp\":\"t\",\"type\":\"turn_context\",\"payload\":{\"cwd\":\"/x\",\"model\":\" \"}}"
+      },
+      "expected": {
+        "model": null
+      }
+    },
+    {
+      "name": "codexConfigModel basic string, table keys skipped",
+      "input": {
+        "toml": "model = \"gpt-5-codex\"\n\n[table]\nmodel = \"nope\"\n"
+      },
+      "expected": {
+        "model": "gpt-5-codex"
+      }
+    },
+    {
+      "name": "codexConfigModel literal string",
+      "input": {
+        "toml": "model = 'gpt-5'\n"
+      },
+      "expected": {
+        "model": "gpt-5"
+      }
+    },
+    {
+      "name": "codexConfigModel trailing comment",
+      "input": {
+        "toml": "model = \"gpt-5-codex\" # the default\n"
+      },
+      "expected": {
+        "model": "gpt-5-codex"
+      }
+    },
+    {
+      "name": "codexConfigModel only a table key",
+      "input": {
+        "toml": "[profile.x]\nmodel = \"nope\"\n"
+      },
+      "expected": {
+        "model": null
+      }
+    },
+    {
+      "name": "codexConfigModel empty string",
+      "input": {
+        "toml": "model = \"\"\n"
+      },
+      "expected": {
+        "model": null
+      }
+    },
+    {
+      "name": "codexConfigModel non-string",
+      "input": {
+        "toml": "model = 42\n"
+      },
+      "expected": {
+        "model": null
+      }
+    },
+    {
+      "name": "codexConfigModel empty file",
+      "input": {
+        "toml": ""
+      },
+      "expected": {
+        "model": null
+      }
+    },
+    {
+      "name": "lastAssistantModel a Task tool_use input model is not the session model",
+      "input": {
+        "text": "{\"type\":\"assistant\",\"message\":{\"model\":\"claude-fable-5\",\"content\":[{\"type\":\"tool_use\",\"name\":\"Task\",\"input\":{\"model\":\"opus\",\"prompt\":\"go\"}}]}}"
+      },
+      "expected": {
+        "model": "claude-fable-5"
+      }
+    },
+    {
+      "name": "lastAssistantModel a non-assistant row carrying a model field is skipped",
+      "input": {
+        "text": "{\"type\":\"progress\",\"model\":\"opus\"}"
+      },
+      "expected": {
+        "model": null
+      }
+    },
+    {
+      "name": "lastAssistantModel no assistant line",
+      "input": {
+        "text": "{\"type\":\"user\",\"message\":{\"content\":\"hi\"}}"
+      },
+      "expected": {
+        "model": null
+      }
+    },
+    {
+      "name": "lastAssistantModel an empty-string model is no model",
+      "input": {
+        "text": "{\"type\":\"assistant\",\"message\":{\"model\":\"\",\"content\":[]}}"
+      },
+      "expected": {
+        "model": null
+      }
+    },
+    {
+      "name": "lastAssistantModel an unparseable line",
+      "input": {
+        "text": "not json\n"
+      },
+      "expected": {
+        "model": null
+      }
+    },
+    {
+      "name": "codexSessionModel the hook model beats the rollout",
+      "input": {
+        "input": {
+          "model": "gpt-5-codex"
+        },
+        "prefix": "{\"timestamp\":\"t\",\"type\":\"turn_context\",\"payload\":{\"cwd\":\"/x\",\"model\":\"gpt-5\"}}"
+      },
+      "expected": {
+        "model": "gpt-5-codex"
+      }
+    },
+    {
+      "name": "codexSessionModel a whitespace-only hook model falls through to the rollout prefix",
+      "input": {
+        "input": {
+          "model": "   "
+        },
+        "prefix": "{\"timestamp\":\"t\",\"type\":\"turn_context\",\"payload\":{\"cwd\":\"/x\",\"model\":\"gpt-5\"}}"
+      },
+      "expected": {
+        "model": "gpt-5"
+      }
+    },
+    {
+      "name": "codexSessionModel a whitespace-only hook model with nothing else is unknown",
+      "input": {
+        "input": {
+          "model": "   "
+        },
+        "prefix": ""
+      },
+      "expected": {
+        "model": null
+      }
+    }
+  ]
+}

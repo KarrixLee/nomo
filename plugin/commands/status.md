@@ -5,7 +5,7 @@ description: Show Nomo pairing, watchdog, and event-delivery health for this com
 Run this exact command and show its output verbatim to the user:
 
 ```
-NOMOR="${CLAUDE_PLUGIN_ROOT}"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; [ -n "$NOMOR" ] && [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/status-cmd.mjs" claude; [ -x "$NOMOS" ] && exec "$NOMOS" status-cmd claude; echo "Nomo could not find its installed files - reinstall the nomo plugin."; exit 1
+NOMOR="${CLAUDE_PLUGIN_ROOT}"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; [ -n "$NOMOR" ] && [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/status-cmd.mjs" claude; [ -x "$NOMOS" ] && [ -O "$NOMOS" ] && exec "$NOMOS" status-cmd claude; echo "Nomo could not find its installed files - reinstall the nomo plugin."; exit 1
 ```
 
 The trailing `claude` tells the readout who is asking, so it leads with **Claude Code**. It prints

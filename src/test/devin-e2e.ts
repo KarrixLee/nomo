@@ -1,10 +1,10 @@
 // devin-e2e — a local smoke test against the REAL Devin CLI with a fake worker (NOM-158). Run by hand,
 // never by `bun test` (not a *.test.ts):
 //
-//   bun run build && bun src/test/devin-e2e.ts allow     # a real `devin -p` run; the phone allows
+//   tools/dev-bin.sh && bun src/test/devin-e2e.ts allow  # a real `devin -p` run; the phone allows
 //   bun src/test/devin-e2e.ts deny                       # …the phone denies with a note
 //   bun src/test/devin-e2e.ts abandon                    # NO Devin: replays Devin's give-up (a SIGKILL
-//                                                        # of the hook's direct child) on the real bundle
+//                                                        # of the hook's direct child) on the real engine
 //   bun src/test/devin-e2e.ts interrupt                  # a real `devin -p` run: the phone answers Always
 //                                                        # allow on the first `touch`, the second runs with
 //                                                        # no card, then a phone Interrupt ends the turn
@@ -27,7 +27,7 @@ import { spawn, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { decryptBlob, encryptBlob } from "../core/crypto";
+import { openText, seal } from "../../spec/harness/crypto";
 
 const mode = process.argv[2];
 if (mode !== "allow" && mode !== "deny" && mode !== "abandon" && mode !== "interrupt" && mode !== "question") {
@@ -40,14 +40,14 @@ const key = new Uint8Array(32).fill(7);
 const log: string[] = [];
 const say = (line: string) => { log.push(line); console.log(line); };
 
-/** The process chain above every live devin-approve bundle: "pid comm" lines, nearest first. */
+/** The process chain above every live devin-approve hold: "pid comm" lines, nearest first. */
 function approveAncestry(): string[] {
   const rows = execFileSync("ps", ["-eo", "pid=,ppid=,command="], { encoding: "utf8" }).split("\n")
     .map((l) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l)).filter((m): m is RegExpExecArray => m !== null)
     .map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), cmd: m[3]! }));
   const byPid = new Map(rows.map((r) => [r.pid, r]));
-  // The bundle itself, not the shell running the hook command (`bash -c '…devin-approve.mjs'; exit 0`).
-  return rows.filter((r) => r.cmd.includes("devin-approve.mjs") && !/^\S*\b(ba|z|da)?sh -c /.test(r.cmd))
+  // The engine itself (`…/bin/nomo-<platform> devin-approve`), not the shell running the hook command.
+  return rows.filter((r) => /\/bin\/nomo-\S+ devin-approve\b/.test(r.cmd) && !/^\S*\b(ba|z|da)?sh -c /.test(r.cmd))
     .map((r) => {
       const chain: string[] = [];
       for (let p = byPid.get(r.ppid), i = 0; p && i < 3; p = byPid.get(p.ppid), i++) chain.push(p.cmd.slice(0, 60));
@@ -64,7 +64,7 @@ const server = Bun.serve({
   async fetch(req) {
     const path = new URL(req.url).pathname;
     const body = (req.method === "POST" ? await req.json().catch(() => ({})) : {}) as Record<string, unknown>;
-    const open = async (blob: unknown) => (typeof blob === "string" ? await decryptBlob(key, blob) as Record<string, unknown> : {});
+    const open = async (blob: unknown) => (typeof blob === "string" ? JSON.parse(await openText(key, blob)) as Record<string, unknown> : {});
     if (path === "/v1/cc/event") {
       if (typeof body.sessionId === "string") sessionIds.add(body.sessionId);
       const b = await open(body.blob);
@@ -88,7 +88,7 @@ const server = Bun.serve({
         : mode === "question" ? (cardTool === "AskUserQuestion" ? { decision: "answer", answers: ["Blue"] } : { decision: "allow" })
         : { decision: "deny", message: "nomo e2e deny" };
       say(`answer ${decision.decision}`);
-      return Response.json({ status: "answered", answerBlob: await encryptBlob(key, { requestId: path.slice("/v1/cc/decision/".length), ...decision, ts: Date.now() }) });
+      return Response.json({ status: "answered", answerBlob: await seal(key, { requestId: path.slice("/v1/cc/decision/".length), ...decision, ts: Date.now() }) });
     }
     return Response.json({});
   },
@@ -132,7 +132,7 @@ if (mode === "abandon") {
   expectLog("ancestry");
   expectLog("resolve same-request");
   if (out.trim() !== "") failures.push(`printed to a dead pipe: ${out.trim()}`);
-  if (approveAncestry().length > 0) failures.push("the bundle is still running after its card was withdrawn");
+  if (approveAncestry().length > 0) failures.push("the hold is still running after its card was withdrawn");
 } else if (mode === "interrupt") {
   // The watchdog's half of a phone Interrupt, replayed: stamp the flag once the second `touch` has run
   // (that one must have been approved by the stored grant, with no card).
