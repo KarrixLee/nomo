@@ -272,6 +272,7 @@ fn kernel_argv_matches_ps_for_every_same_uid_process() {
 /// two alive, so `procs::alive` cannot tell them from a real refusal. That is how an on-demand XPC service
 /// that idle-exits mid-scan failed CI (macos-26, `BackgroundShortcutRunner`). A process still running
 /// normally here is a real gap and still fails.
+#[cfg(target_os = "macos")]
 fn still_running(pid: u32) -> Option<String> {
     let out = Command::new("/bin/ps")
         .args(["-o", "stat=", "-p", &pid.to_string()])
