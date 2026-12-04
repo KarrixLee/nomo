@@ -228,7 +228,7 @@ export class FakeRelay {
   }
 
   // ── the server ───────────────────────────────────────────────────────────────────────────────
-  private async handle(req: Request, server: import("bun").Server): Promise<Response | undefined> {
+  private async handle(req: Request, server: import("bun").Server<undefined>): Promise<Response | undefined> {
     const url = new URL(req.url);
     const text = await req.text().catch(() => "");
     let json: any;
