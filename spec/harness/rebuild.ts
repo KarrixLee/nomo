@@ -49,12 +49,18 @@ function anotherRustBuild(): string {
   const key = h.digest("hex").slice(0, 16);
   const done = join(CACHE, key, `nomo-${process.platform}`);
   if (existsSync(done)) return done;
+  // spec-run's parallel groups share this cache: two cases calling this at once would build in the same
+  // folder, and one's clean-up would delete the other's sources mid-build ("couldn't find file src/main.rs").
+  mkdirSync(CACHE, { recursive: true });
+  return withLock(join(CACHE, "lock"), () => (existsSync(done) ? done : build(key, done)));
+}
 
+function build(key: string, done: string): string {
   // A copy of the package at <key>/engine with the toolchain file beside it (build.rs hashes
   // ../rust-toolchain.toml, and rustup picks the pinned compiler from it).
   const work = join(CACHE, key);
   // One key at a time: an older key's binary belongs to sources that no longer exist.
-  if (existsSync(CACHE)) for (const name of readdirSync(CACHE)) if (name !== "target") rmSync(join(CACHE, name), { recursive: true, force: true });
+  for (const name of readdirSync(CACHE)) if (name !== "target" && name !== "lock") rmSync(join(CACHE, name), { recursive: true, force: true });
   const pkg = join(work, "engine");
   mkdirSync(pkg, { recursive: true });
   for (const f of ["Cargo.toml", "Cargo.lock", "build.rs"]) copyFileSync(join(ENGINE_DIR, f), join(pkg, f));
@@ -73,4 +79,42 @@ function anotherRustBuild(): string {
   renameSync(tmp, done);
   rmSync(join(pkg, "src"), { recursive: true, force: true }); // keep only the binary and the manifest
   return done;
+}
+
+/** Run `fn` holding a lock file shared by every process on this machine; a dead holder's lock is taken over. */
+function withLock<T>(path: string, fn: () => T): T {
+  for (;;) {
+    try {
+      writeFileSync(path, `${process.pid}`, { flag: "wx" });
+      break;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    }
+    // ponytail: two waiters can both see a dead holder and the second can remove the first's fresh lock;
+    // only after a crashed run, so take an flock-style lock if that ever shows up.
+    if (holderDead(path)) rmSync(path, { force: true });
+    else Bun.sleepSync(200);
+  }
+  try {
+    return fn();
+  } finally {
+    rmSync(path, { force: true });
+  }
+}
+
+function holderDead(path: string): boolean {
+  let pid: number, age: number;
+  try {
+    pid = Number(readFileSync(path, "utf8"));
+    age = Date.now() - statSync(path).mtimeMs;
+  } catch {
+    return false; // released meanwhile: try again
+  }
+  if (!pid) return age > 5_000; // created but not yet written; only a crash leaves it empty for long
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ESRCH";
+  }
 }
