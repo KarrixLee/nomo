@@ -987,6 +987,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)] // Windows: the transcript folders are Unix paths, not built yet
     #[test]
     fn rules_come_from_the_transcript_dir_or_both() {
         let dir = crate::base::fsx::testdir::TestDir::new("agyrules");

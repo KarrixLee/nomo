@@ -696,7 +696,9 @@ pub fn fit_permission_diff(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::base::json::{parse_object, to_js_json};
+    #[cfg(unix)]
+    use crate::base::json::parse_object;
+    use crate::base::json::to_js_json;
 
     fn hunks_json(old: &str, new: &str) -> String {
         let files = vec![DiffFile {
@@ -742,6 +744,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)] // Windows: FIFOs and Unix paths, not built yet
     #[test]
     fn write_never_reads_a_fifo_and_creates_as_added() {
         let dir = crate::base::fsx::testdir::TestDir::new("diff-fifo");
@@ -782,6 +785,7 @@ mod tests {
     }
 
     /// `files` as TypeScript's `JSON.stringify(files)` writes them (nothing capped: the vectors' lines are short).
+    #[cfg(unix)]
     fn files_json(files: &[DiffFile]) -> String {
         let preview = preview_diff(files, usize::MAX);
         assert_eq!(preview.truncated, None, "a vector line was capped");
@@ -790,6 +794,7 @@ mod tests {
 
     /// `spec/vectors/ledger-hold-diff.json`: `parseV4APatch`, and `buildPermissionDiff` + the rendered V4A
     /// detail for `Edit` / `MultiEdit` / `Write` (a `Write`'s old file staged under a temp `<root>`).
+    #[cfg(unix)] // Windows: the vectors are written with Unix paths, not built yet
     #[test]
     fn ledger_hold_diff_vectors() {
         use crate::crypto::vectors::{expand, rows, str_at};

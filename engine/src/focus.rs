@@ -1317,6 +1317,7 @@ mod tests {
         assert!(!record_title_matches_pane(None, Some("x")));
     }
 
+    #[cfg(unix)] // Windows: focus runs Unix programs, not built yet
     #[test]
     fn the_production_runner() {
         // A real child, never osascript/herdr: `/bin/sh` stands in for the runner's own rules.
