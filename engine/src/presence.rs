@@ -839,6 +839,7 @@ mod tests {
                 "x-cc-pairing",
                 "x-cc-auth",
                 "x-cc-version",
+                "x-cc-os",
                 "x-cc-codex-hooks"
             ]
         );

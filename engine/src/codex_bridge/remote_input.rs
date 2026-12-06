@@ -30,7 +30,7 @@ use crate::base::paths::StatePaths;
 use crate::base::procs::Pid;
 use crate::base::seams::Seams;
 use crate::base::tier::{Approvals, apply_tier, is_free_mode, local_approvals, tier_signal};
-use crate::base::version::PluginVersion;
+use crate::base::version::{OS_ARCH, PluginVersion};
 use crate::crypto::blob;
 use crate::hold::card::{
     CardBase, CardFrame, Part, Spread, build_permission_summary, fit_permission_detail,
@@ -216,7 +216,7 @@ pub async fn resolve_on_relay(deps: &RelayDeps, request_id: &str) {
         return;
     };
     let config = &deps.config;
-    // `content-type, x-cc-pairing, x-cc-auth, x-cc-version`: this route's own header order.
+    // `content-type, x-cc-pairing, x-cc-auth, x-cc-version, x-cc-os`: this route's own header order.
     let request = Request {
         method: Method::Post,
         url: format!("{}/v1/cc/decision/resolve", config.url),
@@ -239,6 +239,7 @@ pub async fn resolve_on_relay(deps: &RelayDeps, request_id: &str) {
                 "x-cc-version",
                 HeaderValue::Plain(PluginVersion::current().as_str().to_owned()),
             ),
+            ("x-cc-os", HeaderValue::Plain(OS_ARCH.to_owned())),
         ],
         body: Some(bytes::Bytes::from(body)),
         timeout: POST_TIMEOUT,
@@ -1368,6 +1369,10 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one hold end to end: the card POST's exact header and body shape, the poll, the answer"
+    )]
     async fn posts_the_question_frame_polls_and_answers_app_server() {
         let relay = FakeRelay::start(answering(
             json!({"decision": "answer", "answers": ["Fast"]}),
@@ -1404,6 +1409,7 @@ pub(crate) mod tests {
                 "x-cc-pairing",
                 "x-cc-auth",
                 "x-cc-version",
+                "x-cc-os",
                 "x-cc-approvals"
             ]
         );
