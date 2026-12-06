@@ -763,3 +763,45 @@ describe("both layouts: the engine binary (2.5.5) and run.sh + dist (2.5.4), rev
     }
   });
 });
+
+describe("Windows (Git Bash, MSYS2, Cygwin): hooks stay silent, commands say Windows isn't supported (NOM-305)", () => {
+  const WINDOWS_LINE = "Nomo doesn't support Windows yet. It runs on macOS and Linux. Details: https://docs.nomo.gg/setup/install\n";
+
+  /** A home whose PATH answers `uname` as Git Bash does, and a 2.5.5 root whose engine cannot start there:
+   *  "unrunnable" is the Linux build MSYS sees as not executable, "absent" is no build at all. */
+  async function windows(engine: "unrunnable" | "absent") {
+    const home = await newHome();
+    const fake = join(home, "fakebin");
+    await mkdir(fake);
+    await writeFile(join(fake, "uname"),
+      '#!/bin/sh\ncase "$*" in -m) echo x86_64 ;; -sr) echo "MINGW64_NT-10.0-19045 3.4.10-87d57229.x86_64" ;; *) echo MINGW64_NT-10.0-19045 ;; esac\n');
+    await chmod(join(fake, "uname"), 0o755);
+    const root = await installRoot(join(home, ".claude/plugins/cache/nomo/nomo-cc/2.5.5"));
+    if (engine === "absent") await rm(join(root, "bin"), { recursive: true, force: true });
+    else await chmod(join(root, "bin", ENGINE), 0o644);
+    const env = { PATH: `${fake}:${process.env.PATH}`, NOMO_FORWARDED: undefined, NOMO_DEV_BUILD: undefined, NOMO_DEV_UPKEEP: undefined };
+    return { home, root, env };
+  }
+
+  for (const engine of ["unrunnable", "absent"] as const) {
+    test(`engine ${engine}: every hooks.json line and run.sh's hook entries exit 0 with no output`, async () => {
+      const { home, root, env } = await windows(engine);
+      for (const { event, command } of await hookCommands(CLAUDE_HOOKS)) {
+        const r = await runShell(["/bin/sh", "-c", command], home, { ...env, CLAUDE_PLUGIN_ROOT: root });
+        expect([event, r]).toEqual([event, { code: 0, stdout: "", stderr: "" }]);
+      }
+      for (const argv of [["cc-status"], ["cc-permission"], ["codex-status"], [join(root, "dist/cc-status.mjs")]]) {
+        const r = await runShell([join(root, "scripts/run.sh"), ...argv], home, env);
+        expect([argv, r]).toEqual([argv, { code: 0, stdout: "", stderr: "" }]);
+      }
+    });
+
+    test(`engine ${engine}: pair, status, reset, unpair and approvals print the Windows line and exit 1`, async () => {
+      const { home, root, env } = await windows(engine);
+      for (const argv of [["pair"], ["pair", "wait"], ["status-cmd", "claude"], ["reset"], ["unpair"], ["cc-permission", "status"], [join(root, "dist/pair.mjs")]]) {
+        const r = await runShell([join(root, "scripts/run.sh"), ...argv], home, env);
+        expect([argv, r]).toEqual([argv, { code: 1, stdout: WINDOWS_LINE, stderr: "" }]);
+      }
+    });
+  }
+});
