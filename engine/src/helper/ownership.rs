@@ -188,10 +188,16 @@ pub fn ensure_helper_with(
             pid: Some(pid),
         },
         EnsureDecision::Spawn { evict } => {
+            // Windows: no SIGTERM, and `terminate` there is a hard stop for after a grace period, which
+            // nothing here waits out. The outranked helper still goes, with its own shutdown: the new one
+            // takes the pidfile over (D91) and the old one leaves at its next iteration (not rightful owner).
+            #[cfg(unix)]
             if let Some(pid) = evict {
                 // Raced its own exit: spawn anyway.
                 let _ = procs::terminate(pid);
             }
+            #[cfg(windows)]
+            let _ = evict;
             spawn();
             HelperStatus::default()
         }
@@ -204,11 +210,11 @@ fn my_euid() -> u32 {
     rustix::process::geteuid().as_raw()
 }
 
-/// Windows has no uid. Never compared there: process facts are not built yet (NOM-321), so [`holder`] reads
-/// every pidfile as [`Holder::Absent`] before it would compare; a user identity for helpers is NOM-328's.
+/// Windows has no numeric uid: process facts say whether a process's owner is ours ([`procs::THIS_USER`]),
+/// so a helper of another user, or one whose owner cannot be read, is [`Holder::Absent`] as on Unix.
 #[cfg(windows)]
 fn my_euid() -> u32 {
-    0
+    procs::THIS_USER
 }
 
 /// Is `pid` still the live helper holding the pidfile (`watchdogHolderIsLive`)? For a caller that already
