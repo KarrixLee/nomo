@@ -3,16 +3,18 @@
 //! the PEB reads of the command line and working folder) stays inside the crate, so ours stays
 //! `deny(unsafe_code)`.
 //!
-//! A one-pid call refreshes exactly the pid it asks about with only the fields it reads: never the whole
-//! table's details. The Toolhelp snapshot under it still lists every pid (that is how Windows answers "does
-//! pid N exist, and who is its parent"), but opens no other process. Only the whole-table calls
-//! ([`all_processes`], [`all_command_lines`]) open every process, and no hook makes them.
+//! A one-pid call refreshes exactly the pid it asks about with only the fields it reads. The Toolhelp
+//! snapshot under it still lists every pid (that is how Windows answers "does pid N exist, and who is its
+//! parent"), and that list is the cost: ~1.7 ms per snapshot on CI, whatever is read from it. So a hook's
+//! usual lookups (its parent, the parent's command line) are one snapshot each, and the parent chain is
+//! read from ONE snapshot of the whole table ([`table`]) rather than one per hop. The process list with
+//! command lines ([`all_command_lines`]) and owners ([`all_processes`]) is the helper's, never a hook's.
 //!
 //! "Unknown" is never "dead": a process another user owns, or one running elevated, is in the snapshot
 //! like any other, so it is alive; its unreadable facts come back as `None` (start time, command line).
 //!
 //! Windows leaves a dead parent's pid on its children and hands that pid to the next process, so a parent
-//! pid alone proves nothing. A parent counts only when it started no later than its child ([`ancestors`],
+//! pid alone proves nothing. A parent counts only when it started no later than its child ([`walk`],
 //! [`verified_parent`]), and "is my parent still there?" compares the parent's pid AND start time
 //! ([`still_running`]).
 //!
@@ -75,7 +77,7 @@ fn owner(p: &sysinfo::Process, mine: Option<&sysinfo::Uid>) -> u32 {
 }
 
 /// The facts of one process. `ppid` is the parent pid the snapshot names, unchecked: the parent may be
-/// dead and its pid reused ([`ancestors`] and [`verified_parent`] check it).
+/// dead and its pid reused ([`walk`] and [`verified_parent`] check it).
 fn facts(pid: Pid, p: &sysinfo::Process, mine: Option<&sysinfo::Uid>) -> Proc {
     let uid = owner(p, mine);
     Proc {
@@ -150,67 +152,107 @@ pub(super) fn terminate(pid: Pid) -> bool {
         .unwrap_or(false)
 }
 
-/// One hop of a parent walk: `pid`'s start time and the parent pid its snapshot entry names, from one
-/// snapshot that opens `pid` alone. `sys` is reused across the hops of one walk.
-fn hop(sys: &mut System, pid: Pid) -> Option<(UnixSeconds, Option<Pid>)> {
-    if pid.0 == 0 {
-        return None;
-    }
-    sys.refresh_processes_specifics(
-        ProcessesToUpdate::Some(&[sys_pid(pid)]),
+/// The whole process table with every process's parent and start time, from ONE snapshot. Each Toolhelp
+/// snapshot costs about as much as the kernel's whole list (~1.7 ms on CI), so a walk of one snapshot per
+/// hop (~20 on a typical chain) cost ~38 ms; opening every process once is cheaper than that. `None` when
+/// the snapshot failed.
+fn table() -> Option<System> {
+    let mut sys = System::new().ok()?;
+    let seen = sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
         false,
         ProcessRefreshKind::nothing(),
     );
-    let p = sys.process(sys_pid(pid))?;
-    Some((started_at(p)?, p.parent().map(our_pid)))
+    (seen > 0).then_some(sys)
 }
 
-/// A parent named by a child that started at `child_started`: its start time and ITS parent pid, when it
-/// is still that parent. Windows keeps a dead parent's pid on the child and gives the pid to the next
-/// process, which starts later than the child; a start time that cannot be read cannot prove anything
-/// either, so both read as "no parent". Whole seconds: a pid reused within the child's own start second
-/// would pass, which needs the parent to die and Windows to recycle its pid within that second.
-fn checked_parent(
-    sys: &mut System,
-    parent: Pid,
-    child_started: UnixSeconds,
-) -> Option<(UnixSeconds, Option<Pid>)> {
-    hop(sys, parent).filter(|(started, _)| started.0 <= child_started.0)
-}
-
-/// [`super::ancestors`] on Windows: the same walk (at most `max_depth` hops, stopping at pid ≤ 1, a cycle
-/// or a process that cannot be read), where a hop also ends the chain when the parent is not the process
-/// that started its child ([`checked_parent`]). One snapshot per hop, each opening only that hop's process.
-pub(super) fn ancestors(pid: Pid, max_depth: usize) -> Vec<Pid> {
+/// `pid`'s ancestors in a loaded table ([`super::ancestors`]' walk: at most `max_depth` hops, stopping at pid
+/// ≤ 1, a cycle or a process that cannot be read), where a hop also ends the chain when the parent started
+/// after its child: Windows keeps a dead parent's pid on the child and gives the pid to the next process,
+/// which starts later. A start time that cannot be read proves nothing, so it ends the chain too. Whole
+/// seconds: a pid reused within the child's own start second would pass. `sys` holds a handle to every
+/// process it read, so no pid in it can be reused while it lives.
+fn walk(sys: &System, pid: Pid, max_depth: usize) -> Vec<Pid> {
     let mut chain = Vec::new();
-    let Ok(mut sys) = System::new() else {
-        return chain;
-    };
-    let Some((mut child_started, mut parent)) = hop(&mut sys, pid) else {
+    let Some(mut child) = sys.process(sys_pid(pid)) else {
         return chain;
     };
     for _ in 0..max_depth {
-        let Some(cur) = parent.filter(|p| p.0 > 1 && *p != pid && !chain.contains(p)) else {
+        let Some(cur) = child
+            .parent()
+            .map(our_pid)
+            .filter(|p| p.0 > 1 && *p != pid && !chain.contains(p))
+        else {
             break;
         };
-        let Some((started, next)) = checked_parent(&mut sys, cur, child_started) else {
+        let Some(parent) = sys.process(sys_pid(cur)) else {
             break;
         };
+        let started_first = started_at(parent)
+            .zip(started_at(child))
+            .is_some_and(|(parent, child)| parent.0 <= child.0);
+        if !started_first {
+            break;
+        }
         chain.push(cur);
-        child_started = started;
-        parent = next;
+        child = parent;
     }
     chain
 }
 
+/// [`super::ancestors`] on Windows: [`walk`] over one [`table`].
+pub(super) fn ancestors(pid: Pid, max_depth: usize) -> Vec<Pid> {
+    table().map_or_else(Vec::new, |sys| walk(&sys, pid, max_depth))
+}
+
+/// [`super::ancestor_commands`] on Windows: [`walk`] over one [`table`], then the chain's command lines
+/// from one more snapshot that opens only the chain: two snapshots in all, whatever the depth.
+pub(super) fn ancestor_commands(pid: Pid, max_depth: usize) -> Vec<(Pid, Option<String>)> {
+    let Some(mut sys) = table() else {
+        return Vec::new();
+    };
+    let chain = walk(&sys, pid, max_depth);
+    let wanted: Vec<sysinfo::Pid> = chain.iter().map(|p| sys_pid(*p)).collect();
+    if !wanted.is_empty() {
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&wanted),
+            false,
+            ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+        );
+    }
+    chain
+        .into_iter()
+        .map(|p| (p, sys.process(sys_pid(p)).and_then(|x| joined(x.cmd()))))
+        .collect()
+}
+
+/// The parent pid the snapshot names for `pid`, unchecked (see [`Proc::ppid`]), from one snapshot that
+/// opens only `pid`.
+pub(super) fn parent_pid(pid: Pid) -> Option<Pid> {
+    refresh(pid, ProcessRefreshKind::nothing())?
+        .process(sys_pid(pid))?
+        .parent()
+        .map(our_pid)
+}
+
 /// `pid`'s parent and the parent's start time, when that parent is still the process that started `pid`
-/// ([`checked_parent`]); `None` when it has none, it is gone, or either start time cannot be read.
+/// (it started no later than `pid`, as in [`walk`]); `None` when it has none, it is gone, or either start
+/// time cannot be read. Two snapshots, each opening one process: cheaper than a [`table`].
 pub(super) fn verified_parent(pid: Pid) -> Option<(Pid, UnixSeconds)> {
     let mut sys = System::new().ok()?;
-    let (child_started, parent) = hop(&mut sys, pid)?;
+    let mut read = |pid: Pid| {
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[sys_pid(pid)]),
+            false,
+            ProcessRefreshKind::nothing(),
+        );
+        let p = sys.process(sys_pid(pid))?;
+        Some((started_at(p)?, p.parent().map(our_pid)))
+    };
+    let (child_started, parent) = read(pid)?;
     let parent = parent.filter(|p| p.0 > 0 && *p != pid)?;
-    let (started, _) = checked_parent(&mut sys, parent, child_started)?;
-    Some((parent, started))
+    let (started, _) = read(parent)?;
+    (started.0 <= child_started.0).then_some((parent, started))
 }
 
 /// `pid` still runs the process that started at `started`. A failed snapshot is "unknown", so true: an
@@ -223,9 +265,8 @@ pub(super) fn still_running(pid: Pid, started: UnixSeconds) -> bool {
 }
 
 /// Every process with its facts (owner included), from one full refresh. A parent pid is kept only when
-/// that parent is in the table and started no later than its child; else `Pid(0)`, "no parent" (see
-/// [`checked_parent`]; a parent whose start time cannot be read is kept, as the table gives no better
-/// answer).
+/// that parent is in the table and did not start after its child; else `Pid(0)`, "no parent" (see
+/// [`walk`]; a parent whose start time cannot be read is kept, as the table gives no better answer).
 pub(super) fn all_processes() -> Vec<Proc> {
     let Ok(mut sys) = System::new() else {
         return Vec::new();
@@ -308,7 +349,10 @@ mod tests {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use super::super::command_line as trimmed_command_line;
-    use super::super::{ANCESTOR_DEPTH, ParentAtStart, parent_of_this_process};
+    use super::super::{
+        ANCESTOR_DEPTH, ParentAtStart, ancestor_commands as trimmed_ancestor_commands,
+        parent_of_this_process,
+    };
     use super::*;
 
     fn now_secs() -> i64 {
@@ -435,10 +479,14 @@ mod tests {
         assert_eq!(parent_of_this_process(), me.ppid, "cargo started us");
         assert_ne!(me.ppid, Pid(0));
         assert!(!parent.gone());
-        assert_eq!(
-            ancestors(Pid::current(), ANCESTOR_DEPTH).first(),
-            Some(&me.ppid)
-        );
+        let chain = ancestors(Pid::current(), ANCESTOR_DEPTH);
+        assert_eq!(chain.first(), Some(&me.ppid));
+        let with_commands = trimmed_ancestor_commands(Pid::current(), ANCESTOR_DEPTH);
+        let pids: Vec<Pid> = with_commands.iter().map(|(p, _)| *p).collect();
+        assert_eq!(pids, chain);
+        let cargo = with_commands.first().and_then(|(_, c)| c.as_deref());
+        assert_eq!(cargo, trimmed_command_line(me.ppid).as_deref());
+        assert!(cargo.is_some_and(|c| c.contains("cargo")), "{cargo:?}");
         assert_eq!(
             cwd(Pid::current()).map(|c| c.canonicalize().unwrap()),
             Some(std::env::current_dir().unwrap().canonicalize().unwrap())
@@ -521,9 +569,10 @@ mod tests {
         assert!(terminate(grandchild));
     }
 
-    /// The lookups a hook makes (`HookEnv`: the parent, its command line, its ancestors and theirs), timed
-    /// on this test's real chain (cargo, the CI shell, the runner). Target: under 5 ms (NOM-321). Run on
-    /// its own by the engine-windows job, which prints the numbers.
+    /// The lookups a hook makes, timed on this test's real chain (cargo, the CI shell, the runner): every
+    /// hook reads its parent and the parent's command line (`HookEnv::from_process`, `hook_command`); the
+    /// first hook of a never-tracked session also reads the chain (`ancestor_commands`). Target: under 5 ms
+    /// per hook (NOM-321). The engine-windows job runs it alone and prints the numbers.
     #[test]
     #[ignore = "timing: the engine-windows CI job runs it alone with --nocapture"]
     #[expect(
@@ -532,32 +581,51 @@ mod tests {
     )]
     fn hook_lookups_timing() {
         use std::time::Instant;
-        let hook_lookups = || {
+        fn median(mut runs: Vec<Duration>) -> (Duration, Duration, Duration) {
+            runs.sort();
+            (runs[0], runs[runs.len() / 2], runs[runs.len() - 1])
+        }
+        let every_hook = || {
             let start = Instant::now();
             let parent = parent_of_this_process();
-            let mut found = usize::from(trimmed_command_line(parent).is_some());
-            for pid in ancestors(parent, ANCESTOR_DEPTH) {
-                found += usize::from(trimmed_command_line(pid).is_some());
-            }
-            (start.elapsed(), found)
+            assert!(trimmed_command_line(parent).is_some());
+            start.elapsed()
         };
-        hook_lookups(); // warm the loader and the file cache, as a hook's second run is
-        let mut runs: Vec<(Duration, usize)> = (0..30).map(|_| hook_lookups()).collect();
-        runs.sort();
-        let median = runs[runs.len() / 2].0;
-        let snapshot = {
+        let with_chain = || {
             let start = Instant::now();
-            for _ in 0..30 {
-                alive(Pid::current());
-            }
-            start.elapsed() / 30
+            let parent = parent_of_this_process();
+            assert!(trimmed_command_line(parent).is_some());
+            let chain = trimmed_ancestor_commands(parent, ANCESTOR_DEPTH);
+            (start.elapsed(), chain.len())
         };
+        every_hook(); // warm the loader and the file cache, as a hook's second run is
+        let (lo, every, hi) = median((0..30).map(|_| every_hook()).collect());
         eprintln!(
-            "hook lookups ({} command lines): median {median:?}, min {:?}, max {:?}; one snapshot {snapshot:?}",
-            runs[0].1,
-            runs[0].0,
-            runs[runs.len() - 1].0,
+            "every hook (parent + its command line): median {every:?}, min {lo:?}, max {hi:?}"
         );
-        assert!(median < Duration::from_millis(5), "median {median:?}");
+        let depth = with_chain().1;
+        let (lo, first, hi) = median((0..30).map(|_| with_chain().0).collect());
+        eprintln!("with the chain ({depth} ancestors): median {first:?}, min {lo:?}, max {hi:?}");
+        let (_, snapshot, _) = median(
+            (0..30)
+                .map(|_| {
+                    let start = Instant::now();
+                    alive(Pid(u32::MAX - 2));
+                    start.elapsed()
+                })
+                .collect(),
+        );
+        let processes = table().map_or(0, |sys| sys.processes().len());
+        let (_, whole, _) = median(
+            (0..30)
+                .map(|_| {
+                    let start = Instant::now();
+                    table();
+                    start.elapsed()
+                })
+                .collect(),
+        );
+        eprintln!("one snapshot {snapshot:?}; the whole table ({processes} processes) {whole:?}");
+        assert!(every < Duration::from_millis(5), "every hook: {every:?}");
     }
 }

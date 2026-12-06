@@ -128,11 +128,13 @@ pub fn parent_of_this_process() -> Pid {
     Pid(std::os::unix::process::parent_id())
 }
 
-/// [`parent_of_this_process`] on Windows: the parent that started this process, `Pid(0)` ("no parent") when
-/// that parent is already gone and its pid may name another process ([`ParentAtStart`]).
+/// [`parent_of_this_process`] on Windows: the parent pid the kernel names, from one snapshot. Unchecked
+/// against start times (that costs a second snapshot on every hook): a hook's parent is the agent waiting
+/// for it to exit, so it is alive and its pid not reused. A check that outlives that moment pins the
+/// parent with [`ParentAtStart`].
 #[cfg(windows)]
 pub fn parent_of_this_process() -> Pid {
-    ParentAtStart::read().pid
+    platform::parent_pid(Pid::current()).unwrap_or(Pid(0))
 }
 
 /// This process's parent as it was first read, for "has the process that started us gone away?" (an
@@ -378,6 +380,31 @@ pub fn ancestors(pid: Pid, max_depth: usize) -> Vec<Pid> {
         cur = parent;
     }
     chain
+}
+
+/// [`ancestors`] of `pid`, each with its [`command_line`] (`pidAncestors` + `pidCommand`): who invoked a
+/// hook. One call so Windows can read it in two snapshots in all instead of two per hop.
+#[cfg(windows)]
+pub fn ancestor_commands(pid: Pid, max_depth: usize) -> Vec<(Pid, Option<String>)> {
+    platform::ancestor_commands(pid, max_depth)
+        .into_iter()
+        .map(|(p, line)| {
+            let line = line
+                .map(|s| js_trim(&s).to_owned())
+                .filter(|s| !s.is_empty());
+            (p, line)
+        })
+        .collect()
+}
+
+/// [`ancestors`] of `pid`, each with its [`command_line`] (`pidAncestors` + `pidCommand`): who invoked a
+/// hook. One call so Windows can read it in two snapshots in all instead of two per hop.
+#[cfg(unix)]
+pub fn ancestor_commands(pid: Pid, max_depth: usize) -> Vec<(Pid, Option<String>)> {
+    ancestors(pid, max_depth)
+        .into_iter()
+        .map(|p| (p, command_line(p)))
+        .collect()
 }
 
 /// A REAL controlling terminal name: non-empty and not one of the "no tty" spellings `ps` uses

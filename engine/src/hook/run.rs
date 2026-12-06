@@ -110,13 +110,8 @@ impl<'e> Lazy<'e> {
 
     /// Its ancestors' pids and command lines (`pidAncestors` + `pidCommand`).
     fn ancestor_commands(&self) -> &[(Pid, Option<String>)] {
-        self.ancestor_commands.get_or_init(|| {
-            self.env
-                .ancestors(self.env.hook_pid)
-                .into_iter()
-                .map(|p| (p, self.env.pid_command(p)))
-                .collect()
-        })
+        self.ancestor_commands
+            .get_or_init(|| self.env.ancestor_commands(self.env.hook_pid))
     }
 
     fn ancestor_args(&self) -> Vec<Option<&str>> {
