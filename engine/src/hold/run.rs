@@ -1812,7 +1812,7 @@ fn seal(key: &SymmetricKey, json: &str) -> Result<String, HoldError> {
 }
 
 #[cfg(test)]
-// Unix only for now: the hold reads owner-checked state files and catches Unix signals, not built on Windows yet.
+// Unix only for now: the hold catches Unix signals; console signals on Windows are NOM-328.
 #[cfg(unix)]
 mod tests {
     use super::*;

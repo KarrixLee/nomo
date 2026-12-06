@@ -244,7 +244,7 @@ fn install(dir: &Path, shim: &Path, stamp: &Path, source: &Path, root: &str) {
 }
 
 #[cfg(test)]
-// Unix only for now: the shell shim is an owner-checked executable file, not built on Windows yet.
+// Unix only for now: no shell shim runs on Windows until the Claude Code hook path is built (NOM-333).
 #[cfg(unix)]
 mod tests {
     use super::*;

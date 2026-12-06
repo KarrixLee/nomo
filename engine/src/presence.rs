@@ -806,7 +806,7 @@ mod tests {
             .unwrap()
     }
 
-    #[cfg(unix)] // Windows: owner-checked state files, not built yet
+    #[cfg(unix)] // Windows: uses this module's Unix-only test helpers
     #[test]
     fn send_presence_headers_body_and_tier() {
         let (url, seen) = fake_relay(|_| (200, r#"{"ok":true,"tier":"free"}"#.into()));
@@ -956,7 +956,7 @@ mod tests {
         (dir, paths)
     }
 
-    #[cfg(unix)] // Windows: owner-checked state files, not built yet
+    #[cfg(unix)] // Windows: uses this module's Unix-only test helpers
     #[test]
     fn the_loop_pings_at_start_reports_gone_and_clears_on_an_idle_stop() {
         let gone = Arc::new(AtomicBool::new(false));
@@ -1030,7 +1030,7 @@ mod tests {
         });
     }
 
-    #[cfg(unix)] // Windows: owner-checked state files, not built yet
+    #[cfg(unix)] // Windows: uses this module's Unix-only test helpers
     #[test]
     fn a_stop_that_should_not_clear_sends_nothing() {
         let (url, seen) = fake_relay(|_| (200, r#"{"tier":"pro"}"#.into()));

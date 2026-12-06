@@ -910,7 +910,7 @@ mod tests {
         assert_eq!(js_words(" a\u{3000}b "), vec!["", "a", "b", ""]);
     }
 
-    #[cfg(unix)] // Windows: owner-only ticket files, not built yet
+    #[cfg(unix)] // Windows: asserts Unix file modes
     #[test]
     fn retry_tickets_are_one_use_and_expire() {
         use std::os::unix::fs::PermissionsExt as _;
