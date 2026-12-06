@@ -2,6 +2,9 @@
 //! `ps` prints. Processes that exit mid-scan are tolerated (they vanish between the `ps` snapshot and our
 //! read); every other difference fails the test with the pid and both values.
 
+// Unix only: compared against `ps` (process facts on Windows are NOM-321).
+#![cfg(unix)]
+
 use std::process::Command;
 
 use nomo::base::procs::{self, Pid};

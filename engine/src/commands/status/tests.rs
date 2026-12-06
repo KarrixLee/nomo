@@ -266,6 +266,7 @@ fn ledger_status_cmd_vectors() {
 /// AG-149 (the Cursor adapter's status seams): `hooksNotFiringHint` is Cursor's own text; the
 /// hooks-not-firing check looks for `.jsonl` transcripts under `<cursorHome>/projects` and for the
 /// `last-hook-cursor` stamp.
+#[cfg(unix)] // Windows: owner-checked state files, not built yet
 #[test]
 fn cursor_hooks_not_firing_seams() {
     use crate::base::fsx::testdir::TestDir;

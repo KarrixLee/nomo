@@ -510,6 +510,8 @@ impl Actor {
 }
 
 #[cfg(test)]
+// Unix only for now: the Codex bridge is not on Windows yet, not built on Windows yet.
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::base::clock::Clock;

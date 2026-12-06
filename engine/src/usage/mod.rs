@@ -677,6 +677,7 @@ impl Collector {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt as _;
 
     const NOW: i64 = 1_765_100_000_000;
@@ -861,6 +862,7 @@ mod tests {
         assert!(!off_upload_due(&u, NOW + HOUR_MS));
     }
 
+    #[cfg(unix)] // Windows: an owner-only state file, not built yet
     #[test]
     fn the_state_file_round_trips_and_a_damaged_one_starts_over() {
         let mut state = UsageState::default();

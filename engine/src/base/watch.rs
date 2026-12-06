@@ -281,7 +281,7 @@ mod imp {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 mod imp {
     use std::io;
     use std::os::unix::fs::MetadataExt as _;
@@ -374,7 +374,40 @@ mod imp {
     }
 }
 
+/// Windows: no folder watch until a folder can be checked to be this user's there (NOM-326). Every caller
+/// already lives without one (the watch is a doorbell; the sweep re-reads each folder on its timer), and
+/// `Watch` has no value, so nothing can pretend a watch is running.
+#[cfg(windows)]
+mod imp {
+    use std::convert::Infallible;
+    use std::io;
+    use std::path::Path;
+
+    use super::Files;
+
+    #[derive(Debug)]
+    pub struct Watch(Infallible);
+
+    impl Watch {
+        pub fn start<R: Fn() + Send + 'static>(
+            _dir: &Path,
+            _files: Files,
+            _ring: R,
+        ) -> io::Result<Self> {
+            Err(crate::base::fsx::not_on_windows_yet(
+                "folder watch (NOM-326)",
+            ))
+        }
+
+        pub fn is_alive(&self) -> bool {
+            match self.0 {}
+        }
+    }
+}
+
+// Unix only: the folders under test are checked to be this user's, which Windows refuses until NOM-326.
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::base::fsx::testdir::TestDir;

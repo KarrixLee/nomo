@@ -335,6 +335,7 @@ mod tests {
         assert_eq!(l.tick(Some("b")), Some(false), "re-pair: re-send only");
     }
 
+    #[cfg(unix)] // Windows: an owner-checked state file, not built yet
     #[test]
     fn machine_id_is_kept_or_minted() {
         let dir = crate::base::fsx::testdir::TestDir::new("mid");

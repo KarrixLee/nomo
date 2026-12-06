@@ -8,6 +8,7 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
+#[cfg(unix)]
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 
 /// The most stdout kept: more is a broken tool, and the read fails as [`RunError::TooLarge`].
@@ -15,12 +16,15 @@ pub const STDOUT_CAP: usize = 1024 * 1024;
 /// The most stderr kept (enough for an error line); the rest is read and dropped so the child never blocks.
 pub const STDERR_CAP: usize = 4096;
 /// The child's nice value: a read never competes with the agent for the CPU.
+#[cfg(unix)]
 const CHILD_NICE: i32 = 10;
 /// How long the pipes may stay open after the leader exited and its group was killed: only a leftover that
 /// left the group (`setsid`) can still hold them, and it must not turn every read into a timeout.
+#[cfg(unix)]
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
 /// How long the reap after a SIGKILL may take. SIGKILL is immediate, so only a process stuck in the kernel
 /// (a hung network mount) outlives this; the collector moves on and tokio's own reaper collects it later.
+#[cfg(unix)]
 const REAP_BOUND: Duration = Duration::from_secs(5);
 
 /// The variables a child inherits, when set. Nothing else from the helper's environment reaches it (no
@@ -28,6 +32,7 @@ const REAP_BOUND: Duration = Duration::from_secs(5);
 /// user's keyring; they are addresses, not secrets. The proxy and CA names are the user's own network
 /// settings: the child is Google's agy talking to Google, and behind a proxy it only times out without
 /// them. A proxy URL can hold a password, so no value is ever traced.
+#[cfg(unix)]
 const ENV_ALLOW: [&str; 21] = [
     "HOME",
     "PATH",
@@ -103,9 +108,11 @@ pub enum Note {
 /// (POSIX), so it reaches only the tool's own leftovers; an empty group's id could name another group only
 /// after the pid space wrapped round to it and a new process made itself leader there, never within the
 /// microseconds between the reap and the kill.
+#[cfg(unix)]
 #[derive(Debug)]
 struct GroupKill(Option<rustix::process::Pid>);
 
+#[cfg(unix)]
 impl GroupKill {
     fn kill(&self) {
         if let Some(group) = self.0 {
@@ -119,6 +126,7 @@ impl GroupKill {
     }
 }
 
+#[cfg(unix)]
 impl Drop for GroupKill {
     fn drop(&mut self) {
         self.kill();
@@ -133,6 +141,7 @@ impl Drop for GroupKill {
 /// [`RunError`]: the program could not start, outlived `spec.timeout`, printed more than [`STDOUT_CAP`], or
 /// its pipes failed. In every case, as on success, the group has been killed and the child reaped (or left
 /// to tokio's reaper after [`REAP_BOUND`]).
+#[cfg(unix)]
 pub async fn run_sandboxed(
     spec: &ChildSpec<'_>,
     tmp: &Path,
@@ -223,9 +232,26 @@ pub async fn run_sandboxed(
     })
 }
 
+/// Windows: not built yet (NOM-330: a job object in place of the process group, and a lower priority
+/// class). Nothing is started.
+///
+/// # Errors
+///
+/// Always [`RunError::Spawn`] with [`io::ErrorKind::Unsupported`].
+#[cfg(windows)]
+pub async fn run_sandboxed(
+    _spec: &ChildSpec<'_>,
+    _tmp: &Path,
+    _env: &dyn Fn(&str) -> Option<String>,
+    _note: &dyn Fn(Note),
+) -> Result<Output, RunError> {
+    Err(RunError::Spawn(io::ErrorKind::Unsupported))
+}
+
 /// Read `pipe` to its end into `kept`, keeping at most `cap` bytes. `strict`: more than `cap` fails the
 /// read at once (the caller kills the child); otherwise the rest is read and dropped, so the child never
 /// blocks on a full pipe.
+#[cfg(unix)]
 async fn read_capped<R: AsyncRead + Unpin>(
     pipe: Option<R>,
     kept: &mut Vec<u8>,
@@ -249,6 +275,8 @@ async fn read_capped<R: AsyncRead + Unpin>(
 }
 
 #[cfg(test)]
+// Unix only for now: every case runs a `/bin/sh` script in its own process group.
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::base::fsx::testdir::TestDir;

@@ -110,22 +110,9 @@ tokio = { version = "1", default-features = false, features = ["rt", "time", "si
 hyper = { version = "1", default-features = false, features = ["server", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio", "server", "http1"] }
 http-body-util = { version = "0.1", default-features = false }
-# The LAN host hint lists this computer's interface addresses (`os.networkInterfaces()` today):
-# `getifaddrs(3)` needs `unsafe`, which the engine allows nowhere but base/procs/macos_argv.rs. nix-rust's
-# safe wrapper, because it is the one that hands back each entry's `ifa_flags`: libuv (and Bun's node:os)
-# list only interfaces that are UP and RUNNING and call an entry `internal` by IFF_LOOPBACK, and the hint
-# must advertise exactly that set (D90; `if-addrs` exposes no flags and listed the runner's down docker0).
-# `net` only (it pulls `memoffset`; bitflags, cfg-if, libc and cfg_aliases are already in the tree).
-nix = { version = "=0.32.0", default-features = false, features = ["net"] }
 # WHATWG URL parsing for one card field (M4): a WebFetch summary is `new URL(url).host`, which lowercases,
 # punycodes and drops a default port. Already in the tree under reqwest; named directly, it adds no crate.
 url = { version = "2", default-features = false, features = ["std"] }
-# The approval hold's signal FLAG (rust/hold-signal-gap): `signal_hook::flag::register` sets an AtomicBool
-# inside the signal handler itself, with no `unsafe` in our code. Tokio's signal stream only reports a
-# signal once its driver runs, and the stretch between the hold's stdin read and its first card POST is
-# synchronous: a SIGTERM landing there was missed and the card went up anyway. signal-hook is the vetted
-# crate whose registry tokio already links (same author, same `signal-hook-registry`); no features.
-signal-hook = { version = "0.4", default-features = false }
 
 # Constants for opening state files safely (`O_NOFOLLOW`, `O_NONBLOCK`; base/fsx.rs) on every target, and on
 # macOS the one FFI call `sysctl(KERN_PROCARGS2)` in base/procs/macos_argv.rs: the engine's only `unsafe`
@@ -137,14 +124,6 @@ libc = { version = "0.2", default-features = false }
 # outside base/procs/macos_argv.rs; this 100-line crate (djc, MIT) wraps exactly that call, and its only
 # dependencies, `libc` and `cfg-if`, are already in the tree. A fork of `hostname` would cost ~1 ms a hook.
 hostname = { version = "=0.4.2", default-features = false }
-# The process calls the hook and helper make, without `unsafe` (RUST-STYLE section 4: the engine's only
-# `unsafe` is base/procs/macos_argv.rs): `kill(2)` to SIGTERM an outranked helper (instead of forking
-# `/bin/kill`), `setsid(2)` so the helper runs in its own session like Node's `detached: true`, and
-# `getuid`/`geteuid` for the state-dir and helper-identity checks. bytecodealliance's vetted syscall
-# layer; only `process`, no `std` default. Its libc backend on macOS reuses `libc`/`errno`/`bitflags`.
-# `fs` (M9, no extra crate): `access(2)` with `X_OK` for `pair wire-notify`'s shim check, exactly as
-# TypeScript's `fs.access(program, X_OK)` (the uid-aware answer, not a guess from the mode bits).
-rustix = { version = "=1.1.6", default-features = false, features = ["process", "fs"] }
 # The one SQLite (plan 3.4, D2): the agent databases the hooks read titles from (Cursor's state.vscdb,
 # Antigravity's conversation_summaries.db, Devin's sessions.db) and the activity scanner's readers.
 # `bundled` compiles SQLite in, so no system library (Linux) and no `PATH` lookup of a `sqlite3` binary.
@@ -165,7 +144,37 @@ ruzstd = { version = "0.9.1", default-features = false, features = ["std", "hash
 # Day buckets in the IANA zone pinned in activity-days.json (plan 3.4): reads the OS tz database
 # (`/usr/share/zoneinfo`, `TZ`, `/etc/localtime`), so no zone table in the binary; `tz-system` names the
 # computer's own zone like `Intl` does. Its one dependency is `jiff-core`.
-jiff = { version = "1.0.3", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+# `tzdb-bundle-platform` (NOM-319): Windows has no `/usr/share/zoneinfo`, so there (and only there) jiff
+# links its bundled copy of the tz database (`jiff-tzdb`, via `jiff-tzdb-platform`, both BurntSushi, MIT or
+# Unlicense). Its target gate is jiff's own (`cfg(any(windows, wasm))`), so macOS and Linux link nothing new.
+# On Windows `tz-system` reads the computer's zone through `windows-link` (Microsoft's raw-dylib linker shim,
+# MIT or Apache-2.0, no code of its own), with jiff's own mapping from Windows zone names to IANA names.
+jiff = { version = "1.0.3", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
+
+# Unix-only system calls (NOM-319): none of these has a Windows build, and every caller sits behind
+# `#[cfg(unix)]` (Windows paths that are not built yet say "not on Windows yet"; see base/fsx.rs, base/procs.rs).
+[target.'cfg(unix)'.dependencies]
+# The process calls the hook and helper make, without `unsafe` (RUST-STYLE section 4: the engine's only
+# `unsafe` is base/procs/macos_argv.rs): `kill(2)` to SIGTERM an outranked helper (instead of forking
+# `/bin/kill`), `setsid(2)` so the helper runs in its own session like Node's `detached: true`, and
+# `getuid`/`geteuid` for the state-dir and helper-identity checks. bytecodealliance's vetted syscall
+# layer; only `process`, no `std` default. Its libc backend on macOS reuses `libc`/`errno`/`bitflags`.
+# `fs` (M9, no extra crate): `access(2)` with `X_OK` for `pair wire-notify`'s shim check, exactly as
+# TypeScript's `fs.access(program, X_OK)` (the uid-aware answer, not a guess from the mode bits).
+rustix = { version = "=1.1.6", default-features = false, features = ["process", "fs"] }
+# The LAN host hint lists this computer's interface addresses (`os.networkInterfaces()` today):
+# `getifaddrs(3)` needs `unsafe`, which the engine allows nowhere but base/procs/macos_argv.rs. nix-rust's
+# safe wrapper, because it is the one that hands back each entry's `ifa_flags`: libuv (and Bun's node:os)
+# list only interfaces that are UP and RUNNING and call an entry `internal` by IFF_LOOPBACK, and the hint
+# must advertise exactly that set (D90; `if-addrs` exposes no flags and listed the runner's down docker0).
+# `net` only (it pulls `memoffset`; bitflags, cfg-if, libc and cfg_aliases are already in the tree).
+nix = { version = "=0.32.0", default-features = false, features = ["net"] }
+# The approval hold's signal FLAG (rust/hold-signal-gap): `signal_hook::flag::register` sets an AtomicBool
+# inside the signal handler itself, with no `unsafe` in our code. Tokio's signal stream only reports a
+# signal once its driver runs, and the stretch between the hold's stdin read and its first card POST is
+# synchronous: a SIGTERM landing there was missed and the card went up anyway. signal-hook is the vetted
+# crate whose registry tokio already links (same author, same `signal-hook-registry`); no features.
+signal-hook = { version = "0.4", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Kernel process facts on macOS without `ps`/`lsof` (plan 3.8): the process list, `sysctl(KERN_PROC_PID)`
@@ -186,10 +195,11 @@ libproc = { version = "0.15", default-features = false }
 # Its one dependency, `kqueue-sys`, is the FFI declarations; `libc` and `bitflags` are already in the tree.
 kqueue = { version = "=1.2.1", default-features = false }
 
-[target.'cfg(not(target_os = "macos"))'.dependencies]
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 # The folder doorbell everywhere but macOS (base/watch.rs): inotify, which is safe to use and reports file
 # writes inside a watched folder (no feature: always on there). notify, notify-types and walkdir/same-file;
-# log is already in the tree. Never built for macOS, so it cannot bring CoreFoundation back there.
+# log is already in the tree. Never built for macOS, so it cannot bring CoreFoundation back there. Not on
+# Windows yet: no folder watch there until the folder owner check exists (NOM-326).
 notify = { version = "=8.2.2", default-features = false }
 
 [dev-dependencies]

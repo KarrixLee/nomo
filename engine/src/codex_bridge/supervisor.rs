@@ -151,6 +151,7 @@ impl DaemonStart {
 
 /// `codexAppServerSocketAvailable`: a bounded CONNECT, closed at once (nothing sent or read). A stale
 /// socket file refuses the connect, which is the whole point (a `stat` read that corpse as alive).
+#[cfg(unix)]
 pub async fn socket_accepts(path: &std::path::Path) -> bool {
     matches!(
         tokio::time::timeout(
@@ -160,6 +161,17 @@ pub async fn socket_accepts(path: &std::path::Path) -> bool {
         .await,
         Ok(Ok(_))
     )
+}
+
+/// [`socket_accepts`] on Windows: the Codex app-server control socket is a Unix socket, and the Codex bridge
+/// is not built for Windows (Codex on Windows comes after 2.5.7), so it never accepts.
+#[cfg(windows)]
+#[expect(
+    clippy::unused_async,
+    reason = "the same signature as the Unix probe, which awaits a bounded connect"
+)]
+pub async fn socket_accepts(_path: &std::path::Path) -> bool {
+    false
 }
 
 impl RealBackend {
@@ -176,6 +188,7 @@ impl RealBackend {
     /// `startCodexAppServerDaemon`: non-interactive (stdio all null), never failing, traced. Exit 0 is not
     /// proof: only a socket that accepts within the bounded wait is.
     async fn run_daemon_start(&self) -> bool {
+        #[cfg(unix)]
         use std::os::unix::process::ExitStatusExt as _;
         // Resolved on an absolute PATH entry (plan D86); a missing binary is the same spawn failure.
         let spawned = crate::base::program::find_program("codex", &crate::base::paths::process_env)
@@ -206,11 +219,15 @@ impl RealBackend {
             }
         };
         if status.code() != Some(0) {
+            #[cfg(unix)]
+            let signal = status.signal().map(signal_text);
+            #[cfg(windows)]
+            let signal = None;
             self.trace(&DaemonExit {
                 event: "codex-daemon-start",
                 outcome: "nonzero-exit",
                 code: status.code(),
-                signal: status.signal().map(signal_text),
+                signal,
             });
             return false;
         }
@@ -237,6 +254,7 @@ impl RealBackend {
     }
 }
 
+#[cfg(unix)]
 fn signal_text(signal: i32) -> String {
     match signal {
         libc::SIGTERM => "SIGTERM".to_owned(),
@@ -255,14 +273,19 @@ impl Backend for RealBackend {
     }
 
     async fn diagnose(&self) -> SocketState {
-        use std::os::unix::fs::FileTypeExt as _;
         if self.probe().await {
             return SocketState::Live;
         }
-        match std::fs::metadata(&self.socket) {
-            Ok(meta) if meta.file_type().is_socket() => SocketState::Stale,
-            _ => SocketState::Absent,
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::FileTypeExt as _;
+            match std::fs::metadata(&self.socket) {
+                Ok(meta) if meta.file_type().is_socket() => SocketState::Stale,
+                _ => SocketState::Absent,
+            }
         }
+        #[cfg(windows)]
+        SocketState::Absent
     }
 
     async fn start_daemon(&self) -> bool {
@@ -1022,6 +1045,7 @@ mod tests {
         sup.shutdown_and_wait().await;
     }
 
+    #[cfg(unix)] // Windows: a Unix socket, not built yet
     #[tokio::test(flavor = "current_thread")]
     async fn the_real_probe_is_a_connect_not_a_stat() {
         let dir = TestDir::new("cx-sock");

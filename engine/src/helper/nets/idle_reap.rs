@@ -393,8 +393,12 @@ mod tests {
     use super::*;
     use crate::crypto::vectors::{rows, str_at};
     use crate::helper::nets::snapshot::persisted_done_attempts;
+    #[cfg(unix)]
     use crate::helper::run::HelperState;
-    use crate::helper::run::test_rig::{Rig, counting_relay};
+    #[cfg(unix)]
+    use crate::helper::run::test_rig::Rig;
+    #[cfg(unix)]
+    use crate::helper::run::test_rig::counting_relay;
 
     fn rec(json: &str) -> Record {
         Record::parse(json).unwrap()
@@ -474,6 +478,7 @@ mod tests {
     }
 
     /// An idle Claude row past its 30-min clock, as the sweep would snapshot it, with `extra` keys merged.
+    #[cfg(unix)]
     fn idle_row(rig: &Rig, id: &str, extra: &Value) -> (std::path::PathBuf, SessionId, Record) {
         #[expect(
             clippy::cast_precision_loss,
@@ -497,6 +502,7 @@ mod tests {
     /// WDA-95: `CLAUDE_IDLE_REAP_MAX_ATTEMPTS = 5` bounds the reap's retries. Below the cap a failing POST
     /// goes out and the persisted count is bumped; AT the cap no POST goes out and the record is pinned done
     /// LOCALLY (lastEvent/op done, sentDone, the count cleared) so RETIRE can fire offline.
+    #[cfg(unix)] // Windows: owner-checked state files, not built yet
     #[test]
     fn the_idle_reap_retry_is_bounded_at_five_attempts() {
         use std::sync::atomic::Ordering;
@@ -539,6 +545,7 @@ mod tests {
     /// WDB-05: one reap per session at a time. A session already in flight (the sweep and the Antigravity
     /// settle tick reaching it together) is `Uncorrected` with no POST and no write; a normal call takes
     /// the session out of the in-flight set when it returns.
+    #[cfg(unix)] // Windows: owner-checked state files, not built yet
     #[test]
     fn a_session_already_being_reaped_is_left_alone() {
         use std::sync::atomic::Ordering;

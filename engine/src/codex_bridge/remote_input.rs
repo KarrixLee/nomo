@@ -1070,6 +1070,8 @@ fn truthy(value: &Value) -> bool {
 }
 
 #[cfg(test)]
+// Unix only for now: the Codex bridge is not on Windows yet, not built on Windows yet.
+#[cfg(unix)]
 pub(crate) mod tests {
     use super::*;
     use crate::base::clock::Clock;

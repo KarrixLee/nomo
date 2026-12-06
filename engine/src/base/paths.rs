@@ -23,8 +23,29 @@ pub fn process_env(name: &str) -> Option<String> {
 /// `${process.env.HOME}`, byte for byte: an unset HOME interpolates as the literal text `undefined`.
 /// Copied, not fixed (plan rule 7): it is what every TypeScript path did, so a Rust engine that "fixed"
 /// it would look for the pairing somewhere else than the hook that wrote it. Candidate for plan 5.6.
+#[cfg(unix)]
 fn home_text(env: &impl EnvLookup) -> String {
     env("HOME").unwrap_or_else(|| "undefined".to_owned())
+}
+
+/// Windows: the user's profile folder, `USERPROFILE` (what `std::env::home_dir` reads), never `HOME`. Git Bash
+/// sets HOME and cmd or PowerShell do not, so a hook started from either shell finds the same state folder
+/// (NOM-319); Git Bash's own `$HOME` is that same profile folder, so its `~/.config/cc-status` is ours too.
+/// Unset or empty: the literal `undefined`, as on Unix.
+#[cfg(windows)]
+fn home_text(env: &impl EnvLookup) -> String {
+    non_empty(env, "USERPROFILE").unwrap_or_else(|| "undefined".to_owned())
+}
+
+/// `$HOME/.config/cc-status`; on Windows written with the platform's separator
+/// (`C:\Users\me\.config\cc-status`).
+fn default_state_root(env: &impl EnvLookup) -> String {
+    let home = home_text(env);
+    if cfg!(windows) {
+        format!(r"{home}\.config\cc-status")
+    } else {
+        format!("{home}/.config/cc-status")
+    }
 }
 
 /// `env && env.length > 0 ? env : fallback`.
@@ -62,9 +83,9 @@ impl StatePaths {
     /// `NOMO_CC_DIR=/x/cc/` would walk the guard's link check straight through a linked state folder. `run.sh`
     /// strips them the same way.
     pub fn from_env(env: &impl EnvLookup) -> Self {
-        let mut root = non_empty(env, "NOMO_CC_DIR")
-            .unwrap_or_else(|| format!("{}/.config/cc-status", home_text(env)));
-        while root.len() > 1 && root.ends_with('/') {
+        let mut root = non_empty(env, "NOMO_CC_DIR").unwrap_or_else(|| default_state_root(env));
+        // `/` on Unix; a backslash or `/` on Windows.
+        while root.len() > 1 && root.ends_with(std::path::is_separator) {
             root.pop();
         }
         Self {
@@ -485,6 +506,7 @@ mod tests {
         move |name: &str| map.get(name).cloned()
     }
 
+    #[cfg(unix)] // HOME, `/` roots, modes and links: Unix paths
     #[test]
     fn the_guard_checks_the_root_then_its_folders_and_tightens_them() -> std::io::Result<()> {
         use crate::base::fsx::{DirProblem, testdir::TestDir};
@@ -550,6 +572,7 @@ mod tests {
 
     /// NOM-266: `lstat("/x/cc/")` resolves a link at `/x/cc`, so a trailing slash on `NOMO_CC_DIR` would hide
     /// a linked state folder from the guard. The root is stripped of trailing slashes once, at the source.
+    #[cfg(unix)] // HOME, `/` roots, modes and links: Unix paths
     #[test]
     fn a_trailing_slash_never_hides_a_linked_state_folder() -> std::io::Result<()> {
         use crate::base::fsx::{DirProblem, testdir::TestDir};
@@ -580,6 +603,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)] // HOME, `/` roots, modes and links: Unix paths
     #[test]
     fn anchored_makes_only_a_relative_root_absolute() {
         let cwd = std::env::current_dir().unwrap();
@@ -593,6 +617,36 @@ mod tests {
         );
     }
 
+    /// NOM-319: on Windows the state folder is under the profile folder whatever shell started the hook: Git
+    /// Bash sets HOME (its own spelling, or anything a profile script put there), cmd and PowerShell do not.
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_state_folder_ignores_home() {
+        let profile = r"C:\Users\me";
+        let cmd = StatePaths::from_env(&env_of(&[("USERPROFILE", profile)]));
+        assert_eq!(cmd.root(), Path::new(r"C:\Users\me\.config\cc-status"));
+        for home in ["/c/Users/me", r"C:\Users\me", r"D:\elsewhere", ""] {
+            let git_bash =
+                StatePaths::from_env(&env_of(&[("USERPROFILE", profile), ("HOME", home)]));
+            assert_eq!(git_bash.root(), cmd.root(), "HOME={home}");
+        }
+        assert_eq!(
+            StatePaths::from_env(&env_of(&[("HOME", "/c/Users/me")])).root(),
+            Path::new(r"undefined\.config\cc-status")
+        );
+        // NOMO_CC_DIR still wins, and a trailing separator of either kind is dropped.
+        for (set, want) in [
+            (r"D:\cc\", r"D:\cc"),
+            ("D:/cc/", "D:/cc"),
+            (r"D:\cc", r"D:\cc"),
+        ] {
+            let paths =
+                StatePaths::from_env(&env_of(&[("USERPROFILE", profile), ("NOMO_CC_DIR", set)]));
+            assert_eq!(paths.root(), Path::new(want), "{set}");
+        }
+    }
+
+    #[cfg(unix)] // HOME, `/` roots, modes and links: Unix paths
     #[test]
     fn cc_dir_resolution_matches_the_typescript_or_chain() {
         assert_eq!(
@@ -612,6 +666,7 @@ mod tests {
         assert_eq!(p.config(), Path::new("/s/config.json"));
     }
 
+    #[cfg(unix)] // HOME, `/` roots, modes and links: Unix paths
     #[test]
     fn homes() {
         let env = env_of(&[
@@ -694,6 +749,7 @@ mod tests {
 
     /// HK-130: `opencodeStubPaths` — `${XDG_CONFIG_HOME:-~/.config}/opencode/plugins/nomo.js` FIRST,
     /// then the legacy `plugin/nomo.js`; `opencodeStubTarget` is `/^export \{ default \} from "(.+)";$/m`.
+    #[cfg(unix)] // HOME, `/` roots, modes and links: Unix paths
     #[test]
     fn opencode_stub_paths_and_target() {
         assert_eq!(

@@ -68,7 +68,7 @@ pub struct HookEnv {
 impl HookEnv {
     /// The real process.
     pub fn from_process() -> Self {
-        Self::from_env(&process_env, Pid(std::os::unix::process::parent_id()))
+        Self::from_env(&process_env, procs::parent_of_this_process())
     }
 
     /// From an environment lookup and a given parent pid.

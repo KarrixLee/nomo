@@ -70,6 +70,7 @@ use super::poll::{
 use super::{Either, Exit, Trace, Tracer, Withdraw, race};
 
 /// A signalled process exits by this deadline even if the hold's withdraw never finishes.
+#[cfg(unix)]
 const SIGNAL_EXIT_GRACE: Duration = Duration::from_secs(10);
 /// How long an exit waits for the signal task to trace a signal the handler already caught.
 const SIGNAL_TRACE_WAIT: Duration = Duration::from_millis(500);
@@ -223,13 +224,36 @@ struct Signals {
     /// The handler flags this hold registered, given back when it ends. A hook runs one hold and exits,
     /// but the OpenCode bridge runs every hold of its server in one long-lived process: kept, each hold
     /// left three registrations (and a clone of its flag) in the process-wide registry (NOM-264).
+    #[cfg(unix)]
     registered: Vec<signal_hook::SigId>,
 }
 
 impl Signals {
     fn install(paths: &StatePaths, clock: Clock, trace_agent: Option<&'static str>) -> Self {
-        use tokio::signal::unix::{SignalKind, signal};
         let state = Arc::new(SignalState::default());
+        // Windows: no console-signal path yet (Ctrl+C, Ctrl+Break, a closed window: NOM-328), so a hold there
+        // ends only by its answer or its deadline.
+        #[cfg(windows)]
+        let _ = (paths, clock, trace_agent);
+        #[cfg(unix)]
+        let registered = Self::install_unix(&state, paths, clock, trace_agent);
+        Self {
+            state,
+            #[cfg(unix)]
+            registered,
+        }
+    }
+
+    /// The Unix half of [`Signals::install`]: the handler flags (returned, to be given back on drop) and the
+    /// task that traces a signal, wakes every wait and arms the exit grace.
+    #[cfg(unix)]
+    fn install_unix(
+        state: &Arc<SignalState>,
+        paths: &StatePaths,
+        clock: Clock,
+        trace_agent: Option<&'static str>,
+    ) -> Vec<signal_hook::SigId> {
+        use tokio::signal::unix::{SignalKind, signal};
         // Registered beside tokio's own handler (the registry runs both). Failing to register only costs
         // the synchronous flag; the stream below still catches the signal at the next turn.
         let registered = [
@@ -249,7 +273,7 @@ impl Signals {
             .into_iter()
             .filter_map(|(kind, name)| signal(kind).ok().map(|s| (s, name)))
             .collect();
-        let task_state = Arc::clone(&state);
+        let task_state = Arc::clone(state);
         let trace_path = paths.permission_trace();
         let exit_paths = paths.clone();
         tokio::spawn(async move {
@@ -282,7 +306,7 @@ impl Signals {
                 }
             }
         });
-        Self { state, registered }
+        registered
     }
 
     /// Has a signal arrived? Exact at any moment (the handler's own flag).
@@ -332,6 +356,7 @@ impl Drop for Signals {
     /// Tokio's own handler stays (tokio never removes one), so a signal after this is still not fatal: the
     /// delegate that may run after the hold keeps TypeScript's "finish, then exit" behaviour.
     fn drop(&mut self) {
+        #[cfg(unix)]
         for id in self.registered.drain(..) {
             signal_hook::low_level::unregister(id);
         }
@@ -1787,6 +1812,8 @@ fn seal(key: &SymmetricKey, json: &str) -> Result<String, HoldError> {
 }
 
 #[cfg(test)]
+// Unix only for now: the hold reads owner-checked state files and catches Unix signals, not built on Windows yet.
+#[cfg(unix)]
 mod tests {
     use super::*;
 

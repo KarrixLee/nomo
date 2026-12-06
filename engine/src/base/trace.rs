@@ -129,6 +129,8 @@ pub fn scrub_command_lines(path: &std::path::Path) {
 }
 
 #[cfg(test)]
+// Unix only for now: traces are owner-only state files, not built on Windows yet.
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::base::fsx::testdir::TestDir;

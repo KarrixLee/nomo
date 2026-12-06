@@ -4,6 +4,9 @@
 //! the first card answers `hold:false` on a young row, SIGTERM lands in the re-ask wait, and the hold must
 //! withdraw the card and exit 0 within a second, with no second card and nothing on stdout.
 
+// Unix only: Windows has no SIGTERM (console signals for the hold are NOM-328).
+#![cfg(unix)]
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::process::{Command, Stdio};

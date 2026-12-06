@@ -789,6 +789,7 @@ fn push_stderr(tail: &mut String, chunk: &[u8]) {
 }
 
 /// libuv's error name for an I/O error (`ENOENT`), as Node puts it in `spawn codex ENOENT`.
+#[cfg(unix)]
 fn errno_code(e: &std::io::Error) -> &'static str {
     match e.raw_os_error() {
         Some(libc::ENOENT) => "ENOENT",
@@ -814,7 +815,26 @@ fn errno_code(e: &std::io::Error) -> &'static str {
     }
 }
 
+/// [`errno_code`] on Windows, where `raw_os_error` is a Win32 code (not an errno): named from the error kind.
+#[cfg(windows)]
+fn errno_code(e: &std::io::Error) -> &'static str {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => "ENOENT",
+        std::io::ErrorKind::PermissionDenied => "EACCES",
+        std::io::ErrorKind::BrokenPipe => "EPIPE",
+        std::io::ErrorKind::ConnectionReset => "ECONNRESET",
+        _ => "UNKNOWN",
+    }
+}
+
+/// Windows has no signals (and never makes an [`ExitInfo::Signal`]): the number as is.
+#[cfg(windows)]
+fn signal_name(signal: i32) -> String {
+    signal.to_string()
+}
+
 /// The signal's name as Node reports it (`SIGTERM`).
+#[cfg(unix)]
 fn signal_name(signal: i32) -> String {
     let name = match signal {
         libc::SIGHUP => "SIGHUP",
@@ -847,6 +867,7 @@ fn signal_name(signal: i32) -> String {
 /// # Errors
 ///
 /// The spawn failure (`spawn codex ENOENT`) or whatever ended the connection before the upgrade.
+#[cfg(unix)]
 pub async fn open_codex_proxy() -> Result<Link, TransportError> {
     use std::os::unix::process::ExitStatusExt as _;
     use std::process::Stdio;
@@ -901,6 +922,19 @@ pub async fn open_codex_proxy() -> Result<Link, TransportError> {
         }
     });
     connect(stdout, stdin, stderr, exit, terminate).await
+}
+
+/// [`open_codex_proxy`] on Windows: the Codex bridge is not built there (Codex on Windows comes after 2.5.7),
+/// so the connect fails like a missing program, said plainly.
+///
+/// # Errors
+///
+/// Always [`TransportError::Spawn`].
+#[cfg(windows)]
+pub async fn open_codex_proxy() -> Result<Link, TransportError> {
+    Err(TransportError::Spawn(
+        "spawn codex: not supported on Windows yet".to_owned(),
+    ))
 }
 
 #[cfg(test)]
@@ -1281,6 +1315,7 @@ mod tests {
             TransportError::Exited("code 3: socket not found".to_owned()).to_string(),
             "Codex app-server proxy exited with code 3: socket not found"
         );
+        #[cfg(unix)]
         assert_eq!(ExitInfo::Signal(libc::SIGTERM).describe(), "signal SIGTERM");
     }
 

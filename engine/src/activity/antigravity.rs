@@ -16,12 +16,12 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::os::unix::fs::MetadataExt as _;
 
 use super::js::js_eq;
 use super::scan::{Cursor, CursorEntry, Scan};
 use super::sqlite::{ScanDb, SqlValue};
 use super::{Agent, Event, Kind, Tokens};
+use crate::base::fsx;
 use crate::base::json::js_number_text;
 use crate::base::jsstr::{is_js_whitespace, js_trim};
 
@@ -394,11 +394,27 @@ fn conversation_uuid(name: &str) -> Option<&str> {
     clippy::cast_precision_loss,
     reason = "deliberate: Node's stat numbers are doubles (`mtimeMs = sec * 1e3 + nsec / 1e6`)"
 )]
+#[cfg(unix)]
 fn stat_numbers(m: &std::fs::Metadata) -> (f64, f64) {
+    use std::os::unix::fs::MetadataExt as _;
     (
         m.len() as f64,
         m.mtime() as f64 * 1000.0 + m.mtime_nsec() as f64 / 1e6,
     )
+}
+
+#[cfg(windows)]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "deliberate: Node's stat numbers are doubles"
+)]
+fn stat_numbers(m: &std::fs::Metadata) -> (f64, f64) {
+    let mtime = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+    (m.len() as f64, mtime)
 }
 
 /// `readAntigravity`: every conversation db of every surface under `gemini` (`~/.gemini`). An unchanged
@@ -430,6 +446,10 @@ fn read_one(path: &str, uuid: &str, cursor: &mut Cursor, scan: &mut Scan<'_>) {
     let Ok(st) = std::fs::metadata(path) else {
         return;
     };
+    // Windows: no inode for the cursor yet (NOM-330), so no db is read there.
+    let Ok(ino) = fsx::inode(&st) else {
+        return;
+    };
     let (size, mtime) = stat_numbers(&st);
     let (wal_size, wal_mtime) =
         std::fs::metadata(format!("{path}-wal")).map_or((0.0, 0.0), |w| stat_numbers(&w));
@@ -451,7 +471,7 @@ fn read_one(path: &str, uuid: &str, cursor: &mut Cursor, scan: &mut Scan<'_>) {
             clippy::cast_precision_loss,
             reason = "deliberate: the cursor's ino is a JavaScript number"
         )]
-        let ino = st.ino() as f64;
+        let ino = ino as f64;
         cursor.insert(
             path.to_owned(),
             CursorEntry {

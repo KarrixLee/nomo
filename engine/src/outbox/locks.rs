@@ -16,10 +16,10 @@
 //! the same session can never interleave: TypeScript needed a per-session promise queue for that
 //! (`oneAtATime`, TR-57); here it holds by construction.
 
+use crate::base::fsx;
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read as _, Write as _};
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -104,10 +104,7 @@ struct LockFile {
 
 /// Never through a link, and a FIFO under a lock's name cannot hang the open (TR-157).
 fn open_no_follow(path: &Path) -> io::Result<File> {
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
+    fsx::refuse_links_and_fifos(OpenOptions::new().read(true)).open(path)
 }
 
 fn age_ms(modified: SystemTime) -> f64 {
@@ -220,6 +217,7 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
 }
 
 /// The errno's name, as Node's `error.code` reports it (only for the one trace line).
+#[cfg(unix)]
 fn errno_code(e: &io::Error) -> Option<&'static str> {
     Some(match e.raw_os_error()? {
         libc::EACCES => "EACCES",
@@ -235,6 +233,25 @@ fn errno_code(e: &io::Error) -> Option<&'static str> {
         libc::ELOOP => "ELOOP",
         libc::EIO => "EIO",
         libc::EISDIR => "EISDIR",
+        _ => return None,
+    })
+}
+
+/// [`errno_code`] on Windows, where `raw_os_error` is a Win32 code (not an errno): named from the error kind
+/// where the kind says it, else none.
+#[cfg(windows)]
+fn errno_code(e: &io::Error) -> Option<&'static str> {
+    Some(match e.kind() {
+        io::ErrorKind::PermissionDenied => "EACCES",
+        io::ErrorKind::ReadOnlyFilesystem => "EROFS",
+        io::ErrorKind::StorageFull => "ENOSPC",
+        io::ErrorKind::QuotaExceeded => "EDQUOT",
+        io::ErrorKind::TooManyLinks => "EMLINK",
+        io::ErrorKind::CrossesDevices => "EXDEV",
+        io::ErrorKind::Unsupported => "ENOTSUP",
+        io::ErrorKind::NotFound => "ENOENT",
+        io::ErrorKind::NotADirectory => "ENOTDIR",
+        io::ErrorKind::IsADirectory => "EISDIR",
         _ => return None,
     })
 }
@@ -323,10 +340,7 @@ impl SessionLocks {
             }
             self.held.remove(session_id); // lost: try again like any other courier
         }
-        let _ = fs::DirBuilder::new()
-            .recursive(true)
-            .mode(LOCK_DIR_MODE)
-            .create(&self.dir);
+        let _ = fsx::create_dir_all_mode(&self.dir, LOCK_DIR_MODE);
         let tmp = sibling(
             &path,
             &format!(".{}.{}.tmp", std::process::id(), self.token),
@@ -374,13 +388,10 @@ impl SessionLocks {
 
     /// The temp file `<pid> <token>`, 0600, never through a link planted at its name.
     fn write_temp(&self, tmp: &Path) -> io::Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(tmp)?;
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        let mut file =
+            fsx::refuse_links_and_fifos(fsx::new_file_mode(&mut options, 0o600)?).open(tmp)?;
         file.write_all(format!("{} {}", std::process::id(), self.token).as_bytes())
     }
 
@@ -477,6 +488,8 @@ impl SessionLocks {
 }
 
 #[cfg(test)]
+// Unix only for now: lock files are owner-only files, not built on Windows yet.
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::base::fsx::testdir::TestDir;

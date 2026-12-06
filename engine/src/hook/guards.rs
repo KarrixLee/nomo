@@ -134,8 +134,10 @@ pub struct SuppressTrace<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::base::fsx::testdir::TestDir;
 
+    #[cfg(unix)] // Windows: owner-checked state files, not built yet
     #[test]
     fn hold_liveness() {
         let dir = TestDir::new("hold");

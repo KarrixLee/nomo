@@ -269,6 +269,7 @@ mod tests {
 
     /// `command` run by bash inside a fresh pseudo-terminal (`script`), so it has a controlling tty the way
     /// a TUI in a terminal window does.
+    #[cfg(unix)]
     fn in_terminal(command: &str) -> std::process::Child {
         let mut cmd = if cfg!(target_os = "macos") {
             let mut c = std::process::Command::new("/usr/bin/script");
@@ -290,6 +291,7 @@ mod tests {
     /// on a process name. So a renamed binary (executable `sleep`, argv[0] `/opt/renamed/codex`) and a
     /// `codex` symlink to another binary, each in a terminal, are still candidates, and the terminal table
     /// agrees with the whole table on them.
+    #[cfg(unix)] // Windows: process facts, not built yet
     #[test]
     fn a_renamed_or_symlinked_codex_in_a_terminal_is_still_a_candidate() {
         let dir = crate::base::fsx::testdir::TestDir::new("live-renamed");

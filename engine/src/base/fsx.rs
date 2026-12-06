@@ -4,9 +4,33 @@
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The error every Windows path that is not built yet returns (NOM-319): said plainly and passed up like any
+/// other I/O error (an entry traces it), never a panic and never a pretend success. `what` names the missing
+/// piece and the issue that builds it.
+#[cfg(windows)]
+pub fn not_on_windows_yet(what: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        format!("{what}: not supported on Windows yet"),
+    )
+}
+
+/// `FILE_FLAG_OPEN_REPARSE_POINT`: open a symbolic link or junction ITSELF instead of what it points to, the
+/// Windows counterpart of `O_NOFOLLOW` (a link then fails the regular-file check). A Win32 constant, no crate.
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+/// What the state folder's privacy (owner-only folders and files, plan D88/D98) needs and Windows does not
+/// have yet: an owner-only access list and an owner check by SID (NOM-326).
+#[cfg(windows)]
+const PRIVATE_STATE_ON_WINDOWS: &str = "owner-only state files (NOM-326)";
 
 /// Owner-only, for every credential- or content-bearing file (config, records, markers, traces).
 pub const MODE_OWNER_ONLY: u32 = 0o600;
@@ -43,11 +67,111 @@ pub fn atomic_write(path: &Path, data: &[u8], mode: Option<u32>) -> io::Result<(
 ///
 /// The `mkdir` error.
 pub fn create_private_dir_all(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt as _;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)
+    create_dir_all_mode(path, 0o700)
+}
+
+/// `mkdir -p` with `mode` on every folder it creates (`DirBuilder::mode`, under the umask). Windows: refused
+/// until folders get an owner-only access list (NOM-326).
+///
+/// # Errors
+///
+/// The `mkdir` error; on Windows always [`not_on_windows_yet`].
+pub fn create_dir_all_mode(path: &Path, mode: u32) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(mode)
+            .create(path)
+    }
+    #[cfg(windows)]
+    {
+        let _ = path;
+        Err(not_on_windows_yet(&format!(
+            "{PRIVATE_STATE_ON_WINDOWS}, folder mode {mode:o}"
+        )))
+    }
+}
+
+/// `mkdir` of ONE new folder with `mode` (it must not exist yet: `AlreadyExists` otherwise). Windows: refused,
+/// as [`create_dir_all_mode`].
+///
+/// # Errors
+///
+/// The `mkdir` error; on Windows always [`not_on_windows_yet`].
+pub fn create_dir_mode(path: &Path, mode: u32) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        fs::DirBuilder::new().mode(mode).create(path)
+    }
+    #[cfg(windows)]
+    {
+        let _ = path;
+        Err(not_on_windows_yet(&format!(
+            "{PRIVATE_STATE_ON_WINDOWS}, folder mode {mode:o}"
+        )))
+    }
+}
+
+/// The mode a file created through `options` gets (`OpenOptionsExt::mode`, under the umask). Windows: refused,
+/// a file mode has no meaning there and an owner-only access list comes with NOM-326.
+///
+/// # Errors
+///
+/// On Windows always [`not_on_windows_yet`].
+pub fn new_file_mode(options: &mut OpenOptions, mode: u32) -> io::Result<&mut OpenOptions> {
+    #[cfg(unix)]
+    {
+        Ok(options.mode(mode))
+    }
+    #[cfg(windows)]
+    {
+        let _ = options;
+        Err(not_on_windows_yet(&format!(
+            "{PRIVATE_STATE_ON_WINDOWS}, mode {mode:o}"
+        )))
+    }
+}
+
+/// `O_NOFOLLOW`: a link at the final path component fails the open. Windows: the link is opened as itself
+/// (`FILE_FLAG_OPEN_REPARSE_POINT`), so it is never followed and fails any regular-file check.
+pub fn refuse_links(options: &mut OpenOptions) -> &mut OpenOptions {
+    #[cfg(unix)]
+    {
+        options.custom_flags(libc::O_NOFOLLOW)
+    }
+    #[cfg(windows)]
+    {
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+    }
+}
+
+/// `O_NOFOLLOW | O_NONBLOCK`: as [`refuse_links`], and a FIFO planted at the name cannot hang the open.
+/// Windows has no FIFOs at file paths, so only the link rule applies there.
+pub fn refuse_links_and_fifos(options: &mut OpenOptions) -> &mut OpenOptions {
+    #[cfg(unix)]
+    {
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+    }
+    #[cfg(windows)]
+    {
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+    }
+}
+
+/// `O_NONBLOCK`: a FIFO at the path cannot hang the open (links are followed). Nothing to add on Windows,
+/// which has no FIFOs at file paths.
+pub fn never_block(options: &mut OpenOptions) -> &mut OpenOptions {
+    #[cfg(unix)]
+    {
+        options.custom_flags(libc::O_NONBLOCK)
+    }
+    #[cfg(windows)]
+    {
+        options
+    }
 }
 
 /// [`atomic_write`], with the caller's way of creating a missing parent (a folder that must be created
@@ -110,7 +234,7 @@ fn write_new(tmp: &Path, data: &[u8], mode: Option<u32>) -> io::Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     if let Some(mode) = mode {
-        options.mode(mode);
+        new_file_mode(&mut options, mode)?;
     }
     let mut file = options.open(tmp)?;
     file.write_all(data)
@@ -135,11 +259,32 @@ pub enum Links {
 /// hold a regular file another user put there (a `config.json` with their url and key, so events would be
 /// sealed to their phone); tightening the folder afterwards does not make that file ours, so it is not
 /// read. An agent's or repository's file ([`Links::Follow`]) is read whoever owns it.
+///
+/// Windows: a link is refused the same way (opened as itself, `FILE_FLAG_OPEN_REPARSE_POINT`, it is not a
+/// regular file) and there are no FIFOs at file paths, but a STATE file has no owner check yet, so it is not
+/// read at all (NOM-326).
+#[cfg(unix)]
 fn open_regular(path: &Path, links: Links) -> io::Result<File> {
     let owner = (links == Links::Refuse).then(|| rustix::process::geteuid().as_raw());
     open_regular_owned(path, links, owner)
 }
 
+#[cfg(windows)]
+fn open_regular(path: &Path, links: Links) -> io::Result<File> {
+    if links == Links::Refuse {
+        return Err(not_on_windows_yet(PRIVATE_STATE_ON_WINDOWS));
+    }
+    let file = OpenOptions::new().read(true).open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    Ok(file)
+}
+
+#[cfg(unix)]
 fn open_regular_owned(path: &Path, links: Links, owner: Option<u32>) -> io::Result<File> {
     use std::os::unix::fs::MetadataExt as _;
     let mut flags = libc::O_NONBLOCK;
@@ -176,11 +321,19 @@ fn open_regular_owned(path: &Path, links: Links, owner: Option<u32>) -> io::Resu
 /// name in our own folder needs no right over the file; the new file is made `O_EXCL`, so a name re-planted in
 /// between is refused, not used. Root's file is 0600, so we cannot even open it: whose it is then comes from
 /// an lstat of the name. A link, a FIFO or a folder at the name is left alone.
+#[cfg(unix)]
 pub fn open_own_append(path: &Path) -> Option<File> {
     open_append_owned(path, rustix::process::geteuid().as_raw())
 }
 
+/// [`open_own_append`] on Windows: `None` (no log is written) until files have an owner check (NOM-326).
+#[cfg(windows)]
+pub fn open_own_append(_path: &Path) -> Option<File> {
+    None
+}
+
 /// [`open_own_append`] for the owner `uid` (tests stand in another owner).
+#[cfg(unix)]
 fn open_append_owned(path: &Path, uid: u32) -> Option<File> {
     use std::os::unix::fs::MetadataExt as _;
     let open = |create: bool| {
@@ -344,6 +497,7 @@ pub struct FileIdentity {
 }
 
 impl FileIdentity {
+    #[cfg(unix)]
     fn of(meta: &fs::Metadata) -> Self {
         use std::os::unix::fs::MetadataExt;
         Self {
@@ -356,6 +510,7 @@ impl FileIdentity {
     }
 
     /// This identity with both times moved by `secs`: an earlier version of the same inode and size.
+    #[cfg(unix)]
     #[cfg(test)]
     pub(crate) fn with_times_shifted(self, secs: i64) -> Self {
         Self {
@@ -374,11 +529,19 @@ impl FileIdentity {
 
     /// The identity of the regular file at `path` now, `None` on any error. Links are not followed: a link
     /// has its own inode, so it never matches the identity of a file read with [`read_limited_identified`].
+    #[cfg(unix)]
     pub fn at(path: &Path) -> Option<Self> {
         fs::symlink_metadata(path)
             .ok()
             .filter(fs::Metadata::is_file)
             .map(|m| Self::of(&m))
+    }
+
+    /// [`FileIdentity::at`] on Windows: always `None` ("not known", which every caller already handles by not
+    /// keeping what it read). std has no stable file index or change time there yet (NOM-326).
+    #[cfg(windows)]
+    pub fn at(_path: &Path) -> Option<Self> {
+        None
     }
 }
 
@@ -389,6 +552,7 @@ impl FileIdentity {
 /// # Errors
 ///
 /// As [`read_limited`].
+#[cfg(unix)]
 pub fn read_limited_identified(
     path: &Path,
     limit: usize,
@@ -398,6 +562,19 @@ pub fn read_limited_identified(
     let text = read_text(&file, before.size, limit)?;
     let after = FileIdentity::of(&file.metadata()?);
     Ok((text, (before == after).then_some(before)))
+}
+
+/// [`read_limited_identified`] on Windows: the text with no identity (see [`FileIdentity::at`]).
+///
+/// # Errors
+///
+/// As [`read_limited`].
+#[cfg(windows)]
+pub fn read_limited_identified(
+    path: &Path,
+    limit: usize,
+) -> Result<(String, Option<FileIdentity>), ReadError> {
+    Ok((read_limited(path, limit)?, None))
 }
 
 /// Why a folder of the state tree must not be used (plan D93).
@@ -414,6 +591,9 @@ pub enum DirProblem {
     /// A relative state root (`NOMO_CC_DIR=rel`): it would name a folder inside whatever project the agent
     /// runs in (security read F6).
     Relative,
+    /// Windows, until the state folder can be checked there (owner by SID, owner-only access list; NOM-326).
+    #[cfg(windows)]
+    NotOnWindowsYet,
 }
 
 impl DirProblem {
@@ -424,6 +604,8 @@ impl DirProblem {
             DirProblem::Owner => "owner",
             DirProblem::Unreadable => "unreadable",
             DirProblem::Relative => "relative",
+            #[cfg(windows)]
+            DirProblem::NotOnWindowsYet => "not-on-windows-yet",
         }
     }
 }
@@ -440,10 +622,14 @@ pub enum FileProblem {
     Owner,
     /// A regular file root owns: a leftover of an agent once run under `sudo` that kept HOME (NOM-266).
     RootOwned,
+    /// Windows, where no state file is read until files have an owner check (NOM-326).
+    #[cfg(windows)]
+    NotOnWindowsYet,
 }
 
 /// Why the state file at `path` would not be read, `None` when it is a regular file or absent. One
 /// `lstat`, for the commands that explain; the reads themselves refuse on their own (`O_NOFOLLOW`).
+#[cfg(unix)]
 pub fn state_file_problem(path: &Path) -> Option<FileProblem> {
     use std::os::unix::fs::MetadataExt as _;
     let meta = fs::symlink_metadata(path).ok()?;
@@ -454,8 +640,23 @@ pub fn state_file_problem(path: &Path) -> Option<FileProblem> {
     )
 }
 
+/// [`state_file_problem`] on Windows: a link or a non-file is named as on Unix; any other file that is there is
+/// refused, because the reads refuse it (NOM-326).
+#[cfg(windows)]
+pub fn state_file_problem(path: &Path) -> Option<FileProblem> {
+    let kind = fs::symlink_metadata(path).ok()?.file_type();
+    Some(if kind.is_symlink() {
+        FileProblem::Link
+    } else if !kind.is_file() {
+        FileProblem::NotRegular
+    } else {
+        FileProblem::NotOnWindowsYet
+    })
+}
+
 /// [`state_file_problem`]'s verdict on what the lstat saw: a file of type `kind` owned by `owner`, read by `me`.
 /// Apart so a test can name root's file without a root-owned file to point at (none can be made without root).
+#[cfg(unix)]
 fn file_problem(kind: fs::FileType, owner: u32, me: u32) -> Option<FileProblem> {
     if kind.is_symlink() {
         Some(FileProblem::Link)
@@ -497,6 +698,7 @@ pub enum DirCheck {
 /// # Errors
 ///
 /// The [`DirProblem`] that makes the folder unusable.
+#[cfg(unix)]
 pub fn secure_own_dir(path: &Path, uid: u32) -> Result<DirCheck, DirProblem> {
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
     let meta = match fs::symlink_metadata(path) {
@@ -535,14 +737,63 @@ pub fn secure_own_dir(path: &Path, uid: u32) -> Result<DirCheck, DirProblem> {
     Ok(DirCheck::Tightened { from: mode })
 }
 
+/// [`secure_own_dir`] on Windows: a missing folder is still [`DirCheck::Absent`] (whoever needs it creates it,
+/// and that is refused too), anything there is refused until it can be checked (NOM-326).
+///
+/// # Errors
+///
+/// [`DirProblem::NotOnWindowsYet`] for any folder that exists, [`DirProblem::Unreadable`] when it cannot be
+/// looked at.
+#[cfg(windows)]
+pub fn secure_own_dir(path: &Path, _uid: u32) -> Result<DirCheck, DirProblem> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(DirCheck::Absent),
+        Err(_) => Err(DirProblem::Unreadable),
+        Ok(_) => Err(DirProblem::NotOnWindowsYet),
+    }
+}
+
 /// The (device, inode) of the real folder at `path` now, `None` when it is missing, a link or not a folder:
 /// a folder re-made or swapped under the same name has another one.
+///
+/// Windows: always `None` (std has no stable file index there yet; NOM-326), which callers read as "not
+/// known", as for a missing folder.
+#[cfg(windows)]
+pub fn dir_id(_path: &Path) -> Option<(u64, u64)> {
+    None
+}
+
+/// The (device, inode) of the real folder at `path` now, `None` when it is missing, a link or not a folder:
+/// a folder re-made or swapped under the same name has another one.
+#[cfg(unix)]
 pub fn dir_id(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt as _;
     fs::symlink_metadata(path)
         .ok()
         .filter(fs::Metadata::is_dir)
         .map(|m| (m.dev(), m.ino()))
+}
+
+/// The file's inode number (`st_ino`, Node's `stat.ino`): the activity cursor tells a replaced file from an
+/// appended one by it.
+///
+/// # Errors
+///
+/// None on Unix. On Windows always [`not_on_windows_yet`]: std has no stable file index there yet, and the
+/// activity scan comes to Windows with NOM-330.
+pub fn inode(meta: &fs::Metadata) -> io::Result<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        Ok(meta.ino())
+    }
+    #[cfg(windows)]
+    {
+        let _ = meta;
+        Err(not_on_windows_yet(
+            "file identity for the activity scan (NOM-330)",
+        ))
+    }
 }
 
 /// `fs.access(path)` succeeds: the zero-byte flag files (`no-hold`, `no-outbox`). Any error, including a
@@ -589,7 +840,10 @@ pub(crate) mod testdir {
     }
 }
 
+// Unix only: every case here is about modes, links, FIFOs and owners, or reads a state file, which Windows
+// refuses until NOM-326.
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::testdir::TestDir;
     use super::*;

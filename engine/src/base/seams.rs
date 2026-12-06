@@ -113,9 +113,18 @@ impl Seams {
     /// The uid the state folder must belong to: the whole-folder guard (plan D93, `cli::run`) and the
     /// outbox's own check compare against it. `NOMO_TEST_UID` stands for a folder another user owns (no
     /// test can `chown` without root); otherwise this process's real uid (`process.getuid()`).
+    #[cfg(unix)]
     pub fn state_uid(&self) -> u32 {
         self.test_uid
             .unwrap_or_else(|| rustix::process::getuid().as_raw())
+    }
+
+    /// [`Seams::state_uid`] on Windows, which has no uid: `NOMO_TEST_UID` or 0, never compared, because every
+    /// owner check refuses there before it would compare (`fsx::secure_own_dir`, `outbox_dir_problem`; an
+    /// owner check by SID is NOM-326).
+    #[cfg(windows)]
+    pub fn state_uid(&self) -> u32 {
+        self.test_uid.unwrap_or(0)
     }
 
     pub const DEFAULT_POLL_MS: f64 = 5000.0;

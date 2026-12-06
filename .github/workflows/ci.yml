@@ -134,6 +134,33 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
 
+  # The engine on Windows (NOM-320): fmt, clippy (-D warnings) and the unit and integration tests for
+  # x86_64-pc-windows-msvc, the runner's own host, on every push (public repository: Windows runners are free).
+  # Windows paths that are not built yet refuse with "not supported on Windows yet" (NOM-319); the tests that
+  # need them are Unix-only until their slice lands (NOM-321, NOM-326, NOM-328, NOM-330). The behaviour suite
+  # does not run here yet.
+  engine-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: engine
+        shell: bash
+    steps:
+      # Byte-exact fixtures and vectors: no CRLF conversion in the checkout.
+      - run: git config --global core.autocrlf false
+        working-directory: .
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain # installs the toolchain rust-toolchain.toml pins
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      # tests/cross_engine.rs checks the crypto against WebCrypto under Bun; the crypto is the same code on
+      # every platform and runs that check on macOS and Linux above.
+      - run: cargo test --locked
+        env:
+          NOMO_SKIP_CROSS_ENGINE: '1'
+
   # Licences, advisories, banned and duplicate crates; RustSec advisories. On every push (RUST-STYLE 6).
   supply-chain:
     runs-on: ubuntu-24.04

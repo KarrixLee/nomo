@@ -471,7 +471,9 @@ pub fn main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::base::fsx::testdir::TestDir;
+    #[cfg(unix)]
     use std::collections::HashMap;
 
     #[test]
@@ -510,6 +512,7 @@ mod tests {
     }
 
     /// A scripted git: answers by the exact argument line, anything else exits 1.
+    #[cfg(unix)]
     fn scripted(answers: &[(&str, i32, &str)]) -> impl Fn(&str, &[&str]) -> GitRun {
         let map: HashMap<String, (i32, String)> = answers
             .iter()
@@ -528,6 +531,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)] // Windows: the OpenCode install is a later Windows slice, not built yet
     #[test]
     fn a_checkout_one_commit_behind_reports_the_remote_version() {
         let dir = TestDir::new("ocupdate");

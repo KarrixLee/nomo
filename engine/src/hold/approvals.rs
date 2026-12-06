@@ -70,6 +70,8 @@ pub fn run(paths: &StatePaths, switch: Switch) -> i32 {
 }
 
 #[cfg(test)]
+// Unix only for now: the approvals flag is an owner-only state file, not built on Windows yet.
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::base::fsx::testdir::TestDir;

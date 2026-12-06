@@ -16,11 +16,15 @@ mod linux;
 mod macos;
 #[cfg(target_os = "macos")]
 pub mod macos_argv;
+#[cfg(windows)]
+mod windows;
 
 #[cfg(target_os = "linux")]
 use linux as platform;
 #[cfg(target_os = "macos")]
 use macos as platform;
+#[cfg(windows)]
+use windows as platform;
 
 use std::path::PathBuf;
 
@@ -88,6 +92,7 @@ pub fn all_processes() -> Vec<Proc> {
 /// `kill(pid, 0)`: the process exists, whoever owns it (EPERM counts as alive) and even as a zombie. The
 /// signal-0 probe itself, not a facts read: the sweep asks this for every record every cycle, and a
 /// `KERN_PROC_PID` read costs ~12 µs on macOS where the probe is a bare syscall (NOM-246).
+#[cfg(unix)]
 pub fn alive(pid: Pid) -> bool {
     let Some(target) = i32::try_from(pid.0)
         .ok()
@@ -99,6 +104,26 @@ pub fn alive(pid: Pid) -> bool {
         Ok(()) => true,
         Err(e) => e == rustix::io::Errno::PERM,
     }
+}
+
+/// [`alive`] on Windows, not built yet (NOM-321): always `true`. "Unknown" must read as alive, so nothing is
+/// reaped, taken over or replaced on a guess (a live session's record, a held lock, a running helper).
+#[cfg(windows)]
+pub fn alive(_pid: Pid) -> bool {
+    true
+}
+
+/// This process's parent, as `process.ppid` (Unix: `getppid(2)`).
+#[cfg(unix)]
+pub fn parent_of_this_process() -> Pid {
+    Pid(std::os::unix::process::parent_id())
+}
+
+/// [`parent_of_this_process`] on Windows, not built yet (NOM-321): `Pid(0)`, "no parent" in [`Proc::ppid`]'s
+/// terms, so a parent-gone check never fires and a parent walk ends at once.
+#[cfg(windows)]
+pub fn parent_of_this_process() -> Pid {
+    Pid(0)
 }
 
 /// The command line exactly as `ps -o args= -p <pid>` prints it, trimmed (`pidCommand`): argv joined by
@@ -142,6 +167,7 @@ pub fn tty_name(dev: TtyDev) -> Option<String> {
 
 /// Send SIGTERM to `pid` (`kill(2)`); true when it was delivered. Used on the eviction of an outranked
 /// helper. Never pid 0 or 1 (a process group, init).
+#[cfg(unix)]
 pub fn terminate(pid: Pid) -> bool {
     let Some(target) = i32::try_from(pid.0)
         .ok()
@@ -151,6 +177,12 @@ pub fn terminate(pid: Pid) -> bool {
         return false;
     };
     rustix::process::kill_process(target, rustix::process::Signal::TERM).is_ok()
+}
+
+/// [`terminate`] on Windows, not built yet (NOM-328): nothing is sent, so `false`.
+#[cfg(windows)]
+pub fn terminate(_pid: Pid) -> bool {
+    false
 }
 
 /// The redaction mark a redacted command-line token becomes (`REDACTED`).
@@ -378,6 +410,7 @@ fn cmdline_text(raw: &[u8]) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)] // Windows: process facts, not built yet
     #[test]
     fn this_process_and_its_parent() {
         let me = process(Pid::current()).expect("own process readable");
@@ -398,6 +431,7 @@ mod tests {
         assert!(!alive(Pid(0)));
     }
 
+    #[cfg(unix)] // Windows: process facts, not built yet
     #[test]
     fn cwd_and_open_files_from_the_kernel() {
         let dir = crate::base::fsx::testdir::TestDir::new("procs");

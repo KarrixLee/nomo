@@ -877,6 +877,7 @@ mod tests {
         assert_eq!(watch.poll(&[id("live")]), reading(&[], true));
     }
 
+    #[cfg(unix)] // Windows: the Cursor app's macOS/Linux install layout, not built yet
     #[test]
     fn the_version_comes_from_the_apps_plist() {
         let dir = TestDir::new("cq-ver");
