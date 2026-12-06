@@ -1,0 +1,21 @@
+// HD: approvalsCommand — `off | on | status`, the local switch that pauses remote approvals.
+import { expect } from "bun:test";
+import { spec } from "../../harness";
+
+spec("BS-HD-02", "off / status / on / status toggle the no-hold flag with the exact sentences", { paired: false }, async (sb) => {
+  for (const entry of ["cc-permission", "codex-permission"]) {
+    const off = await sb.run(entry, { args: ["off"] });
+    expect(off.stdout).toBe("Remote approvals are OFF for this computer — Claude Code permission prompts will appear in the terminal as usual (your phone is not asked).\n");
+    expect(sb.file("no-hold")).toMatchObject({ mode: "0600", size: 0 });
+    expect((await sb.run(entry, { args: ["status"] })).stdout).toBe("Remote approvals: OFF (paused locally) — permission prompts appear in the terminal. Run `on` to resume.\n");
+
+    const on = await sb.run(entry, { args: ["on"] });
+    expect(on.stdout).toBe("Remote approvals are ON for this computer — when a session is on your phone's Live Activity, its permission prompts are sent to the phone to Allow or Deny.\n");
+    expect(sb.file("no-hold").exists).toBe(false);
+    expect((await sb.run(entry, { args: ["status"] })).stdout).toBe("Remote approvals: ON — permission prompts for phone-attached sessions are sent to your phone. Run `off` to pause them here.\n");
+  }
+  // `on` when already on is fine too.
+  expect((await sb.run("cc-permission", { args: ["on"] })).exitCode).toBe(0);
+  expect(sb.runs.every((r) => r.exitCode === 0)).toBe(true);
+  expect(sb.relay.requests).toEqual([]);
+});

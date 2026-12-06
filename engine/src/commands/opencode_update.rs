@@ -1,0 +1,598 @@
+//! `opencode-update`: what `/nomo-update` runs, and the ONE implementation of "is there a newer nomo for
+//! OpenCode" (`bin/nomo-ai.mjs` shells out to this entry rather than growing a second copy)
+//! (`entries/opencode-update.ts`).
+//!
+//! WHY THIS EXISTS AT ALL. Claude Code and Codex update through their hosts. OpenCode has neither: it
+//! auto-discovers a plugin file and imports it, so the checkout IS the version and updating means pulling
+//! it. That mechanism used to live in the docs, which is the tell that it had leaked into the UX.
+//!
+//! CHECK FIRST, THEN UPDATE. `git fetch` (touches nothing in the working tree), read the target version out
+//! of the remote side with `git show <upstream>:…` (no checkout, no reset), and only then decide. The common
+//! case is "nothing to do", and that path must not modify a working tree or ask for a restart it does not
+//! need. When there IS an update the user sees `2.1.21 → 2.1.23` BEFORE it happens.
+//!
+//! THE STUB IS THE AUTHORITY, not this binary's location and not the root baked into the command file:
+//! `~/.config/opencode/plugins/nomo.js` re-exports `<plugin-root>/dist/opencode.js`, which is what OpenCode
+//! actually imports, so it is the only honest answer to "which checkout am I updating?".
+//!
+//! LOUD ON FAILURE, deliberately unlike the hooks: this is a command the user typed on purpose, so every
+//! refusal names what is wrong AND the command to run by hand.
+
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use serde::Deserialize;
+
+use crate::base::fsx::{self, ReadError};
+use crate::base::json::{LenientStr, from_object_text};
+use crate::base::jsstr::js_trim;
+use crate::base::paths::{
+    node, opencode_stub_paths, opencode_stub_target, process_env, remote_is_ours,
+};
+
+use super::print;
+
+/// The manifest the build takes `PLUGIN_VERSION` from, relative to the repository root: reading the SAME
+/// file is what makes this number agree with the `x-cc-version` the worker sees (and the app's banner).
+const VERSION_MANIFEST: &str = "plugin/.claude-plugin/plugin.json";
+
+/// A stub is a two-line file and a manifest a few hundred bytes; past this neither is read (D58).
+const READ_LIMIT: usize = 1024 * 1024;
+
+const USAGE: &str = "usage: opencode-update [--dry-run] [--global] [--check]  — pull the checkout OpenCode loads Nomo from, then re-run its installer (--dry-run reports the verdict and changes nothing)";
+
+const RESTART: &str = "Restart OpenCode — plugins are imported once at server start, so this one is still running the old copy.";
+
+/// One `git -C <dir> …` run: exit status (127 when git could not be started, 1 when killed by a signal)
+/// and both streams, trimmed as TypeScript's `.trim()` did.
+#[derive(Debug, Default)]
+pub struct GitRun {
+    pub status: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// How a check runs git; tests pass a scripted stand-in.
+pub type Git<'a> = dyn Fn(&str, &[&str]) -> GitRun + 'a;
+
+fn real_git(dir: &str, args: &[&str]) -> GitRun {
+    // Resolved on an absolute PATH entry (plan D86): the command runs in the user's project folder.
+    let git = crate::base::program::find_program("git", &crate::base::paths::process_env);
+    match git.and_then(|git| {
+        Command::new(git)
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+    }) {
+        Ok(out) => GitRun {
+            status: out.status.code().unwrap_or(1),
+            stdout: js_trim(&String::from_utf8_lossy(&out.stdout)).to_owned(),
+            stderr: js_trim(&String::from_utf8_lossy(&out.stderr)).to_owned(),
+        },
+        Err(e) => GitRun {
+            status: 127,
+            stdout: String::new(),
+            stderr: e.to_string(),
+        },
+    }
+}
+
+/// Where to look and what to name (`UpdateDeps`).
+#[derive(Debug)]
+pub struct UpdateEnv<'a> {
+    /// Candidate global stub paths (`opencodeStubPaths()`).
+    pub stub_paths: &'a [String],
+    /// The project OpenCode would also load from (`<cwd>/.opencode`).
+    pub cwd: &'a str,
+    /// Global scope only: never read `<cwd>/.opencode` (`bin/nomo-ai.mjs` passes `--global`, so the folder
+    /// somebody ran `bunx nomo-ai` from cannot name the checkout that gets pulled and whose installer runs).
+    pub global: bool,
+    /// The plugin root this binary runs from: its `scripts/opencode-install.sh` is the installer to name
+    /// when no checkout resolves (TypeScript: the bundle's `<root>/dist`, whose sibling `scripts/`).
+    pub plugin_root: &'a str,
+}
+
+/// What the check found (`UpdateCheck`). `line` is the one sentence a human reads; a refusal always carries
+/// its by-hand escape hatch.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Check {
+    Blocked {
+        line: String,
+        hint: String,
+    },
+    Current {
+        root: String,
+        line: String,
+    },
+    Behind {
+        root: String,
+        /// The ref a fast-forward lands on (`origin/dev` …).
+        upstream: String,
+        from: String,
+        to: Option<String>,
+        /// The stub came from `<cwd>/.opencode`, so the re-install must run there too.
+        project: bool,
+        line: String,
+    },
+}
+
+fn blocked(line: String, hint: String) -> Check {
+    Check::Blocked { line, hint }
+}
+
+#[derive(Deserialize)]
+struct Manifest<'a> {
+    #[serde(borrow, default)]
+    version: LenientStr<'a>,
+}
+
+/// The `version` in a plugin manifest (working tree or `git show <ref>:<path>`, the same parse for both
+/// sides), or `None` when it is not a JSON object with a non-empty string `version`.
+pub fn manifest_version(text: &str) -> Option<String> {
+    let mut scratch = None;
+    let manifest: Manifest<'_> = from_object_text(text, &mut scratch)?;
+    manifest
+        .version
+        .get()
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+}
+
+/// The stub's target, accepted only when it is what the installer writes: an ABSOLUTE
+/// `<checkout>/plugin/dist/opencode.js` (its root comes from `pwd -P`). A relative path would resolve
+/// against whatever cwd this runs in; a file elsewhere is not a stub we wrote.
+pub fn accepted_target(stub_text: &str) -> Option<&str> {
+    opencode_stub_target(stub_text)
+        .filter(|t| node::is_absolute(t) && t.ends_with("/plugin/dist/opencode.js"))
+}
+
+/// The first readable stub: `(path, accepted target, project scope)`. A stub too large to be ours reads as
+/// present but not a Nomo stub (D58).
+fn find_stub(env: &UpdateEnv<'_>) -> Option<(String, Option<String>, bool)> {
+    let project = [
+        node::join(env.cwd, ".opencode/plugins/nomo.js"),
+        node::join(env.cwd, ".opencode/plugin/nomo.js"),
+    ];
+    let global = env.stub_paths.iter().map(|p| (p.as_str(), false));
+    let local = project.iter().map(|p| (p.as_str(), true));
+    let candidates: Vec<(&str, bool)> = if env.global {
+        global.collect()
+    } else {
+        global.chain(local).collect()
+    };
+    candidates.into_iter().find_map(|(path, is_project)| {
+        let target = match fsx::read_limited_following(Path::new(path), READ_LIMIT) {
+            Ok(text) => accepted_target(&text).map(str::to_owned),
+            Err(ReadError::TooLarge { .. }) => None,
+            Err(ReadError::Io(_)) => return None,
+        };
+        Some((path.to_owned(), target, is_project))
+    })
+}
+
+/// `" — <first line of git's stderr>"`, or `"."` when git said nothing.
+fn git_why(stderr: &str) -> String {
+    match stderr.split('\n').next() {
+        Some(first) if !stderr.is_empty() => format!(" — {first}"),
+        _ => ".".to_owned(),
+    }
+}
+
+/// Which checkout, and is it Nomo's own: `(repository root, project scope)`, or the refusal.
+fn resolve_checkout(env: &UpdateEnv<'_>, git: &Git<'_>) -> Result<(String, bool), Check> {
+    // Which checkout? Global first (what the installer writes by default), then project scope: re-running
+    // the installer in the wrong scope would leave the real install untouched and create a second one.
+    let installer = node::join(env.plugin_root, "scripts/opencode-install.sh");
+    let Some((stub, target, project)) = find_stub(env) else {
+        let line = if env.global {
+            // --global never looks at the cwd, so "nothing here" would mislead a --project user.
+            "OpenCode has no global Nomo plugin stub, so there is nothing to update globally. If you installed Nomo into a project, run /nomo-update inside OpenCode there."
+        } else {
+            "OpenCode has no Nomo plugin stub — nothing here is installed, so there is nothing to update."
+        };
+        return Err(blocked(line.to_owned(), format!("install it: {installer}")));
+    };
+    let Some(target) = target else {
+        return Err(blocked(
+            format!("{stub} exists but is not a Nomo stub — something else wrote that file."),
+            format!("move it aside, then: {installer}"),
+        ));
+    };
+    if !Path::new(&target).exists() {
+        // The stub survives a moved or deleted checkout, and OpenCode then fails the import silently,
+        // forever. This is the one failure a user cannot diagnose.
+        return Err(blocked(
+            format!(
+                "{stub} points at {target}, which is gone — the checkout was moved or deleted."
+            ),
+            "re-run the installer from wherever your nomo checkout is now:\n  <checkout>/plugin/scripts/opencode-install.sh".to_owned(),
+        ));
+    }
+
+    // <plugin-root>/dist/opencode.js → <plugin-root> → the repository it lives in, asked of git (a checkout
+    // is not obliged to keep the plugin folder one level down).
+    let plugin_root = node::dirname(&node::dirname(&target));
+    let top = git(&plugin_root, &["rev-parse", "--show-toplevel"]);
+    if top.status != 0 || top.stdout.is_empty() {
+        return Err(blocked(
+            format!(
+                "{plugin_root} is not a git checkout — this copy of Nomo cannot be updated in place."
+            ),
+            "clone it and re-install:\n  git clone https://github.com/KarrixLee/nomo.git ~/.nomo\n  ~/.nomo/plugin/scripts/opencode-install.sh".to_owned(),
+        ));
+    }
+    let root = top.stdout;
+
+    // ONLY NOMO'S OWN CHECKOUT. Everything after this runs git in `root` and, on a real update, executes
+    // `<root>/plugin/scripts/opencode-install.sh`, so a stub naming another repository stops here, before
+    // `status` in particular (which can run configured hooks).
+    let origin = git(&root, &["remote", "get-url", "origin"]);
+    let origin_url = js_trim(&origin.stdout);
+    if origin.status != 0 || !remote_is_ours(origin_url) {
+        let shown = if origin_url.is_empty() {
+            "unset"
+        } else {
+            origin_url
+        };
+        return Err(blocked(
+            format!("{root} is not a Nomo checkout (its origin is {shown}) — it is left alone."),
+            "re-install from Nomo's own checkout:\n  bunx nomo-ai --opencode".to_owned(),
+        ));
+    }
+
+    Ok((root, project))
+}
+
+/// `checkUpdate`: fetch, compare and report WITHOUT touching the working tree. Everything that can refuse
+/// is decided here, before anything is pulled.
+pub fn check_update(env: &UpdateEnv<'_>, git: &Git<'_>) -> Check {
+    let (root, project) = match resolve_checkout(env, git) {
+        Ok(found) => found,
+        Err(refusal) => return refusal,
+    };
+    let manifest =
+        fsx::read_limited_following(Path::new(&node::join(&root, VERSION_MANIFEST)), READ_LIMIT);
+    let Some(from) = manifest.ok().as_deref().and_then(manifest_version) else {
+        return blocked(
+            format!(
+                "{root} has no readable {VERSION_MANIFEST} — it does not look like a nomo checkout."
+            ),
+            format!("check what is there: git -C {root} remote -v"),
+        );
+    };
+
+    // Refusals, all BEFORE the network.
+    // DETACHED IS A PIN, NOT A PROBLEM TO FIX: `bunx nomo-ai --opencode --ref <branch|tag>` leaves the clone
+    // detached on purpose so a later plain run will not silently un-pin somebody testing a branch. Same
+    // test as the installer: symbolic-ref is empty exactly when HEAD is detached.
+    let branch = git(&root, &["symbolic-ref", "--short", "-q", "HEAD"]).stdout;
+    if branch.is_empty() {
+        let described = git(&root, &["describe", "--tags", "--always"]).stdout;
+        let at = if described.is_empty() {
+            "?"
+        } else {
+            &described
+        };
+        return blocked(
+            format!(
+                "{root} is detached at {at} — pinned by an earlier --ref install, so it is left alone."
+            ),
+            format!(
+                "a detached HEAD cannot fast-forward. Move the pin, or go back to a branch:\n  bunx nomo-ai --opencode --ref <branch-or-tag>\n  git -C {root} checkout main"
+            ),
+        );
+    }
+
+    let dirty = git(&root, &["status", "--porcelain"]).stdout;
+    if !dirty.is_empty() {
+        let n = dirty.split('\n').count();
+        let s = if n == 1 { "" } else { "s" };
+        return blocked(
+            format!("{root} has {n} uncommitted change{s} — a pull would fight them."),
+            format!("commit or stash them first:\n  git -C {root} status"),
+        );
+    }
+
+    let upstream = git(
+        &root,
+        &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+    )
+    .stdout;
+    if upstream.is_empty() {
+        return blocked(
+            format!(
+                "{root} is on {branch}, which tracks nothing — there is no upstream to update from."
+            ),
+            format!(
+                "point it at one:\n  git -C {root} branch --set-upstream-to origin/{branch} {branch}"
+            ),
+        );
+    }
+
+    // The one network call.
+    let fetched = git(&root, &["fetch", "--quiet"]);
+    if fetched.status != 0 {
+        return blocked(
+            format!(
+                "could not reach the remote for {root}{}",
+                git_why(&fetched.stderr)
+            ),
+            format!("check network access to github.com, then:\n  git -C {root} fetch"),
+        );
+    }
+
+    // Already contains the upstream tip: up to date, and ALSO the answer when the checkout is ahead.
+    if git(&root, &["merge-base", "--is-ancestor", &upstream, "HEAD"]).status == 0 {
+        return Check::Current {
+            line: format!("Already on {from} — nothing to do."),
+            root,
+        };
+    }
+    // Not an ancestor either way = diverged. `--ff-only` would fail with git's own wording; saying it here
+    // means the user learns it before anything is attempted.
+    if git(&root, &["merge-base", "--is-ancestor", "HEAD", &upstream]).status != 0 {
+        return blocked(
+            format!("{root} has diverged from {upstream} — it cannot fast-forward."),
+            format!(
+                "see what is local, then rebase or reset it yourself:\n  git -C {root} log --oneline {upstream}..HEAD"
+            ),
+        );
+    }
+
+    // The version that will actually ship, read from the REMOTE side without checking anything out.
+    let remote = git(&root, &["show", &format!("{upstream}:{VERSION_MANIFEST}")]);
+    let to = if remote.status == 0 {
+        manifest_version(&remote.stdout)
+    } else {
+        None
+    };
+    // A pull without a version bump is normal (a fix between releases); "2.1.21 → 2.1.21" reads as a bug.
+    let line = match &to {
+        Some(to) if *to != from => format!("Update available: {from} → {to}."),
+        _ => format!("Newer commits on {upstream} — still {from}."),
+    };
+    Check::Behind {
+        root,
+        upstream,
+        from,
+        to,
+        project,
+        line,
+    }
+}
+
+fn print_hint(hint: &str) {
+    for line in hint.split('\n') {
+        print(&format!("→ {line}"));
+    }
+}
+
+/// `opencodeUpdate`: check, then (only when behind) fast-forward and re-run the installer. 0 for both
+/// "updated" and "already current", 1 for anything refused.
+fn opencode_update(env: &UpdateEnv<'_>, git: &Git<'_>) -> i32 {
+    let (root, upstream, from, to, project, line) = match check_update(env, git) {
+        Check::Blocked { line, hint } => {
+            print(&format!("Nomo could not update OpenCode: {line}"));
+            print_hint(&hint);
+            return 1;
+        }
+        // Up to date costs the reader nothing: no pull, no re-install, no restart advice.
+        Check::Current { root, line } => {
+            print(&format!("OpenCode plugin: {root}"));
+            print(&line);
+            return 0;
+        }
+        Check::Behind {
+            root,
+            upstream,
+            from,
+            to,
+            project,
+            line,
+        } => (root, upstream, from, to, project, line),
+    };
+    print(&format!("OpenCode plugin: {root}"));
+    print(&line);
+    // `merge --ff-only`, not `pull --ff-only`: the check already fetched.
+    let merged = git(&root, &["merge", "--ff-only", &upstream]);
+    if merged.status != 0 {
+        print(&format!(
+            "Nomo could not fast-forward {root}{}",
+            git_why(&merged.stderr)
+        ));
+        print(&format!(
+            "→ run it by hand: git -C {root} merge --ff-only {upstream}"
+        ));
+        return 1;
+    }
+
+    // Re-run the installer ALWAYS: it refreshes the stub and installs any new /nomo-* command the pulled
+    // version added, and it is idempotent. Inherited stdio, so its lines land between ours.
+    let installer = node::join(&root, "plugin/scripts/opencode-install.sh");
+    let mut command = Command::new(&installer);
+    command.current_dir(if project { env.cwd } else { root.as_str() });
+    if project {
+        command.arg("--project");
+    }
+    if !command.status().is_ok_and(|s| s.success()) {
+        print(&format!(
+            "Nomo pulled {} but the installer failed.",
+            to.as_deref().unwrap_or("the update")
+        ));
+        let flag = if project { " --project" } else { "" };
+        print(&format!("→ run it by hand: {installer}{flag}"));
+        return 1;
+    }
+
+    match to {
+        Some(to) if to != from => print(&format!("Updated to {to}.")),
+        _ => print("Updated."),
+    }
+    print(RESTART);
+    0
+}
+
+/// The entry: argv after the entry name. `--check` prints the usage (and checks nothing); `--dry-run`/`-n`
+/// is the read-only half `bin/nomo-ai.mjs` shows in its plan preview; `--global` restricts to global scope.
+pub fn main(args: &[String]) -> i32 {
+    let has = |flag: &str| args.iter().any(|a| a == flag);
+    if has("--check") {
+        print(USAGE);
+        return 0;
+    }
+    let stub_paths = opencode_stub_paths(&process_env);
+    let cwd = std::env::current_dir()
+        .map_or_else(|_| String::new(), |d| d.to_string_lossy().into_owned());
+    let plugin_root = crate::cli::plugin_root();
+    let env = UpdateEnv {
+        stub_paths: &stub_paths,
+        cwd: &cwd,
+        global: has("--global"),
+        plugin_root: &plugin_root,
+    };
+    if has("--dry-run") || has("-n") {
+        return match check_update(&env, &real_git) {
+            Check::Blocked { line, hint } => {
+                print(&line);
+                print_hint(&hint);
+                1
+            }
+            Check::Current { line, .. } | Check::Behind { line, .. } => {
+                print(&line);
+                0
+            }
+        };
+    }
+    opencode_update(&env, &real_git)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::base::fsx::testdir::TestDir;
+    use std::collections::HashMap;
+
+    #[test]
+    fn manifest_version_reads_like_json_parse() {
+        assert_eq!(
+            manifest_version(r#"{"name":"nomo","version":"2.1.22"}"#).as_deref(),
+            Some("2.1.22")
+        );
+        assert_eq!(
+            manifest_version(r#"{"version":"1","version":"2"}"#).as_deref(),
+            Some("2")
+        );
+        for text in [
+            r#"{"version":""}"#,
+            r#"{"version":3}"#,
+            "null",
+            r#"["2.1"]"#,
+            "nope",
+            "",
+        ] {
+            assert_eq!(manifest_version(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn only_an_absolute_plugin_dist_target_is_accepted() {
+        let stub =
+            |t: &str| format!("// nomo-opencode-install\nexport {{ default }} from \"{t}\";\n");
+        assert_eq!(
+            accepted_target(&stub("/a/plugin/dist/opencode.js")),
+            Some("/a/plugin/dist/opencode.js")
+        );
+        assert_eq!(accepted_target(&stub("./a/plugin/dist/opencode.js")), None);
+        assert_eq!(accepted_target(&stub("/a/other/opencode.js")), None);
+        assert_eq!(accepted_target("export default {};\n"), None);
+    }
+
+    /// A scripted git: answers by the exact argument line, anything else exits 1.
+    fn scripted(answers: &[(&str, i32, &str)]) -> impl Fn(&str, &[&str]) -> GitRun {
+        let map: HashMap<String, (i32, String)> = answers
+            .iter()
+            .map(|(k, s, o)| ((*k).to_owned(), (*s, (*o).to_owned())))
+            .collect();
+        move |_dir, args| {
+            let (status, stdout) = map
+                .get(&args.join(" "))
+                .cloned()
+                .unwrap_or((1, String::new()));
+            GitRun {
+                status,
+                stdout,
+                stderr: String::new(),
+            }
+        }
+    }
+
+    #[test]
+    fn a_checkout_one_commit_behind_reports_the_remote_version() {
+        let dir = TestDir::new("ocupdate");
+        let root = dir.path().join("nomo").to_string_lossy().into_owned();
+        let target = format!("{root}/plugin/dist/opencode.js");
+        std::fs::create_dir_all(format!("{root}/plugin/dist")).unwrap();
+        std::fs::create_dir_all(format!("{root}/plugin/.claude-plugin")).unwrap();
+        std::fs::write(&target, "").unwrap();
+        std::fs::write(
+            format!("{root}/{VERSION_MANIFEST}"),
+            r#"{"version":"2.1.22"}"#,
+        )
+        .unwrap();
+        let stub = dir.path().join("nomo.js").to_string_lossy().into_owned();
+        std::fs::write(&stub, format!("export {{ default }} from \"{target}\";\n")).unwrap();
+        let stubs = [stub];
+        let env = UpdateEnv {
+            stub_paths: &stubs,
+            cwd: "/nonexistent",
+            global: true,
+            plugin_root: "/p",
+        };
+        let mut answers = vec![
+            ("rev-parse --show-toplevel", 0, root.as_str()),
+            (
+                "remote get-url origin",
+                0,
+                "https://github.com/KarrixLee/nomo.git",
+            ),
+            ("symbolic-ref --short -q HEAD", 0, "main"),
+            ("status --porcelain", 0, ""),
+            (
+                "rev-parse --abbrev-ref --symbolic-full-name @{u}",
+                0,
+                "origin/main",
+            ),
+            ("fetch --quiet", 0, ""),
+            ("merge-base --is-ancestor HEAD origin/main", 0, ""),
+            (
+                "show origin/main:plugin/.claude-plugin/plugin.json",
+                0,
+                r#"{"version":"2.1.23"}"#,
+            ),
+        ];
+        let check = check_update(&env, &scripted(&answers));
+        assert!(
+            matches!(&check, Check::Behind { line, .. } if line == "Update available: 2.1.22 → 2.1.23."),
+            "{check:?}"
+        );
+        answers[2] = ("symbolic-ref --short -q HEAD", 1, "");
+        let check = check_update(&env, &scripted(&answers));
+        assert!(
+            matches!(&check, Check::Blocked { line, .. } if line.ends_with("is detached at ? — pinned by an earlier --ref install, so it is left alone.")),
+            "{check:?}"
+        );
+        let none = UpdateEnv {
+            stub_paths: &[],
+            ..env
+        };
+        assert_eq!(
+            check_update(&none, &scripted(&[])),
+            Check::Blocked {
+                line: "OpenCode has no global Nomo plugin stub, so there is nothing to update globally. If you installed Nomo into a project, run /nomo-update inside OpenCode there.".to_owned(),
+                hint: "install it: /p/scripts/opencode-install.sh".to_owned(),
+            }
+        );
+    }
+}

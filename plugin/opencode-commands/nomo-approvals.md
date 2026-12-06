@@ -27,7 +27,7 @@ Run this exact command with your chosen sub-command substituted for the placehol
 single output line to the user:
 
 ```
-NOMOR="__NOMO_ROOT__"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/cc-permission.mjs" <on|off|status>; [ -x "$NOMOS" ] && exec "$NOMOS" cc-permission <on|off|status>; echo "Nomo could not find its installed files - re-run plugin/scripts/opencode-install.sh."; exit 1
+NOMOR="__NOMO_ROOT__"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/cc-permission.mjs" <on|off|status>; [ -x "$NOMOS" ] && [ -O "$NOMOS" ] && exec "$NOMOS" cc-permission <on|off|status>; echo "Nomo could not find its installed files - re-run plugin/scripts/opencode-install.sh."; exit 1
 ```
 
 Substitute only one of the three literal words `on`, `off`, `status` — never pass the user's raw text

@@ -1,0 +1,807 @@
+{
+  "family": "ledger-session-state-cc",
+  "source": "src/core/session-state.ts (parseCcSessionFile, parseCcProcStart, ccOpinion)",
+  "note": "parse rows: input.raw is the file text. parseCcProcStart: input.value absent = undefined. ccOpinion: input.join.pid absent = undefined, procStartedAt absent = no probe; null expected = no opinion.",
+  "rows": [
+    {
+      "name": "parseCcSessionFile real CC 2.1.220 row",
+      "input": {
+        "raw": "{\"pid\":4391,\"sessionId\":\"996bca26-c381-4cf3-acb8-314eb3e8c0a8\",\"cwd\":\"/Users/karrix/api-status\",\"startedAt\":1785615095362,\"procStart\":\"Sat Aug  1 20:11:34 2026\",\"version\":\"2.1.220\",\"peerProtocol\":1,\"kind\":\"interactive\",\"entrypoint\":\"cli\",\"name\":\"api-status-53\",\"nameSource\":\"derived\",\"status\":\"idle\",\"updatedAt\":1785673169315,\"statusUpdatedAt\":1785673169315}"
+      },
+      "expected": {
+        "pid": 4391,
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "cwd": "/Users/karrix/api-status",
+        "startedAt": 1785615095362,
+        "procStart": "Sat Aug  1 20:11:34 2026",
+        "version": "2.1.220",
+        "kind": "interactive",
+        "entrypoint": "cli",
+        "name": "api-status-53",
+        "nameSource": "derived",
+        "status": "idle",
+        "updatedAt": 1785673169315,
+        "statusUpdatedAt": 1785673169315
+      }
+    },
+    {
+      "name": "parseCcSessionFile version allow-list: unknown version",
+      "input": {
+        "raw": "{\"pid\":4391,\"sessionId\":\"996bca26-c381-4cf3-acb8-314eb3e8c0a8\",\"cwd\":\"/Users/karrix/api-status\",\"startedAt\":1785615095362,\"procStart\":\"Sat Aug  1 20:11:34 2026\",\"version\":\"9.9.9-canary\",\"peerProtocol\":1,\"kind\":\"interactive\",\"entrypoint\":\"cli\",\"name\":\"api-status-53\",\"nameSource\":\"derived\",\"status\":\"idle\",\"updatedAt\":1785673169315,\"statusUpdatedAt\":1785673169315}"
+      },
+      "expected": {
+        "pid": 4391,
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+        "cwd": "/Users/karrix/api-status",
+        "startedAt": 1785615095362,
+        "procStart": "Sat Aug  1 20:11:34 2026",
+        "version": "9.9.9-canary",
+        "kind": "interactive",
+        "entrypoint": "cli",
+        "name": "api-status-53",
+        "nameSource": "derived",
+        "status": "idle",
+        "updatedAt": 1785673169315,
+        "statusUpdatedAt": 1785673169315
+      }
+    },
+    {
+      "name": "parseCcSessionFile version allow-list: no version",
+      "input": {
+        "raw": "{\"pid\":1,\"sessionId\":\"s\",\"status\":\"busy\",\"statusUpdatedAt\":2}"
+      },
+      "expected": {
+        "pid": 1,
+        "sessionId": "s",
+        "status": "busy",
+        "statusUpdatedAt": 2
+      }
+    },
+    {
+      "name": "parseCcSessionFile wrong-typed fields dropped",
+      "input": {
+        "raw": "{\"pid\":4391,\"sessionId\":\"996bca26-c381-4cf3-acb8-314eb3e8c0a8\",\"status\":7,\"statusUpdatedAt\":\"soon\",\"name\":null,\"startedAt\":true}"
+      },
+      "expected": {
+        "pid": 4391,
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+      }
+    },
+    {
+      "name": "parseCcSessionFile void: no pid",
+      "input": {
+        "raw": "{\"sessionId\":\"s\",\"status\":\"idle\"}"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseCcSessionFile void: no sessionId",
+      "input": {
+        "raw": "{\"pid\":1,\"status\":\"idle\"}"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseCcSessionFile void: pid of the wrong type",
+      "input": {
+        "raw": "{\"pid\":\"1\",\"sessionId\":\"s\"}"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseCcSessionFile void: not json",
+      "input": {
+        "raw": "not json"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseCcSessionFile void: array",
+      "input": {
+        "raw": "[]"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseCcSessionFile void: null",
+      "input": {
+        "raw": "null"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseCcProcStart UTC: CC file rendering",
+      "input": {
+        "value": "Sat Aug  1 20:11:34 2026"
+      },
+      "expected": 1785615094000
+    },
+    {
+      "name": "parseCcProcStart UTC: Wed Jul 29",
+      "input": {
+        "value": "Wed Jul 29 11:35:12 2026"
+      },
+      "expected": 1785324912000
+    },
+    {
+      "name": "parseCcProcStart UTC: Tue Jul 28",
+      "input": {
+        "value": "Tue Jul 28 07:14:39 2026"
+      },
+      "expected": 1785222879000
+    },
+    {
+      "name": "parseCcProcStart renderings: ps lstart (local) rendering is not this shape",
+      "input": {
+        "value": "Sun  2 Aug 04:11:34 2026"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseCcProcStart unrecognised: rolled-over date",
+      "input": {
+        "value": "Sat Feb 31 10:00:00 2026"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseCcProcStart unrecognised: bad month",
+      "input": {
+        "value": "Sat Xyz  1 20:11:34 2026"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseCcProcStart unrecognised: ISO rendering",
+      "input": {
+        "value": "2026-08-01T20:11:34Z"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseCcProcStart unrecognised: absent",
+      "input": {},
+      "expected": null
+    },
+    {
+      "name": "ccOpinion join: real file vs real ps probe",
+      "input": {
+        "file": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "cwd": "/Users/karrix/api-status",
+          "startedAt": 1785615095362,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "version": "2.1.220",
+          "kind": "interactive",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "updatedAt": 1785673169315,
+          "statusUpdatedAt": 1785673169315
+        },
+        "join": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "procStartedAt": 1785615094000
+        },
+        "now": 1785673170315
+      },
+      "expected": {
+        "status": "idle",
+        "statusUpdatedAt": 1785673169315,
+        "name": "api-status-53"
+      }
+    },
+    {
+      "name": "ccOpinion join: recycled pid (start 1 h off)",
+      "input": {
+        "file": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "cwd": "/Users/karrix/api-status",
+          "startedAt": 1785615095362,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "version": "2.1.220",
+          "kind": "interactive",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "updatedAt": 1785673169315,
+          "statusUpdatedAt": 1785673169315
+        },
+        "join": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "procStartedAt": 1785618694000
+        },
+        "now": 1785673170315
+      },
+      "expected": null
+    },
+    {
+      "name": "ccOpinion join: start tolerance edge accepted",
+      "input": {
+        "file": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "cwd": "/Users/karrix/api-status",
+          "startedAt": 1785615095362,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "version": "2.1.220",
+          "kind": "interactive",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "updatedAt": 1785673169315,
+          "statusUpdatedAt": 1785673169315
+        },
+        "join": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "procStartedAt": 1785615100362
+        },
+        "now": 1785673170315
+      },
+      "expected": {
+        "status": "idle",
+        "statusUpdatedAt": 1785673169315,
+        "name": "api-status-53"
+      }
+    },
+    {
+      "name": "ccOpinion join: 1 ms past start tolerance",
+      "input": {
+        "file": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "cwd": "/Users/karrix/api-status",
+          "startedAt": 1785615095362,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "version": "2.1.220",
+          "kind": "interactive",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "updatedAt": 1785673169315,
+          "statusUpdatedAt": 1785673169315
+        },
+        "join": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "procStartedAt": 1785615100363
+        },
+        "now": 1785673170315
+      },
+      "expected": null
+    },
+    {
+      "name": "ccOpinion procStart fallback: no startedAt",
+      "input": {
+        "file": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "statusUpdatedAt": 1800000000000
+        },
+        "join": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "procStartedAt": 1785615094000
+        },
+        "now": 1800000000000
+      },
+      "expected": {
+        "status": "idle",
+        "statusUpdatedAt": 1800000000000,
+        "name": "api-status-53"
+      }
+    },
+    {
+      "name": "ccOpinion procStart fallback: unrecognised rendering",
+      "input": {
+        "file": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "procStart": "2026-08-01T20:11:34Z",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "statusUpdatedAt": 1799999999000
+        },
+        "join": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "procStartedAt": 1785615094000
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "ccOpinion procStart fallback: rolled-over date",
+      "input": {
+        "file": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "procStart": "Sat Feb 31 10:00:00 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "statusUpdatedAt": 1799999999000
+        },
+        "join": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "procStartedAt": 1785615094000
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "ccOpinion no probe",
+      "input": {
+        "file": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "statusUpdatedAt": 1799999999000
+        },
+        "join": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "ccOpinion join keys: filename pid differs",
+      "input": {
+        "file": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "statusUpdatedAt": 1799999999000
+        },
+        "join": {
+          "pid": 4392,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "procStartedAt": 1799996400000
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "ccOpinion join keys: record pid absent",
+      "input": {
+        "file": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "statusUpdatedAt": 1799999999000
+        },
+        "join": {
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "procStartedAt": 1799996400000
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "ccOpinion join keys: other sessionId",
+      "input": {
+        "file": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "statusUpdatedAt": 1799999999000
+        },
+        "join": {
+          "pid": 4391,
+          "sessionId": "some-other-session",
+          "procStartedAt": 1799996400000
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "ccOpinion join keys: no file",
+      "input": {
+        "file": null,
+        "join": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "procStartedAt": 1799996400000
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "ccOpinion status: absent (sdk-cli row)",
+      "input": {
+        "file": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "sdk-cli",
+          "name": "api-status-53",
+          "nameSource": "derived"
+        },
+        "join": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "procStartedAt": 1799996400000
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "ccOpinion status: not a literal",
+      "input": {
+        "file": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "thinking",
+          "statusUpdatedAt": 1799999999000
+        },
+        "join": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "procStartedAt": 1799996400000
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "ccOpinion status: empty",
+      "input": {
+        "file": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "",
+          "statusUpdatedAt": 1799999999000
+        },
+        "join": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "procStartedAt": 1799996400000
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "ccOpinion status: busy accepted",
+      "input": {
+        "file": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "busy",
+          "statusUpdatedAt": 1799999999000
+        },
+        "join": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "procStartedAt": 1799996400000
+        },
+        "now": 1800000000000
+      },
+      "expected": {
+        "status": "busy",
+        "statusUpdatedAt": 1799999999000,
+        "name": "api-status-53"
+      }
+    },
+    {
+      "name": "ccOpinion freshness: three days old",
+      "input": {
+        "file": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "statusUpdatedAt": 1799740800000
+        },
+        "join": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "procStartedAt": 1799996400000
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "ccOpinion freshness: 1 ms inside max age",
+      "input": {
+        "file": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "statusUpdatedAt": 1799999400001
+        },
+        "join": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "procStartedAt": 1799996400000
+        },
+        "now": 1800000000000
+      },
+      "expected": {
+        "status": "idle",
+        "statusUpdatedAt": 1799999400001,
+        "name": "api-status-53"
+      }
+    },
+    {
+      "name": "ccOpinion freshness: exactly max age",
+      "input": {
+        "file": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "statusUpdatedAt": 1799999400000
+        },
+        "join": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "procStartedAt": 1799996400000
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "ccOpinion freshness: future-dated",
+      "input": {
+        "file": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle",
+          "statusUpdatedAt": 1800000060000
+        },
+        "join": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "procStartedAt": 1799996400000
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "ccOpinion freshness: absent",
+      "input": {
+        "file": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "derived",
+          "status": "idle"
+        },
+        "join": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "procStartedAt": 1799996400000
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "ccOpinion name: non-derived nameSource carries no name",
+      "input": {
+        "file": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "startedAt": 1799996400000,
+          "procStart": "Sat Aug  1 20:11:34 2026",
+          "entrypoint": "cli",
+          "name": "api-status-53",
+          "nameSource": "user",
+          "status": "idle",
+          "statusUpdatedAt": 1799999999000
+        },
+        "join": {
+          "pid": 4391,
+          "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8",
+          "procStartedAt": 1799996400000
+        },
+        "now": 1800000000000
+      },
+      "expected": {
+        "status": "idle",
+        "statusUpdatedAt": 1799999999000
+      }
+    },
+    {
+      "name": "ccOpinion store corpus: other sessionId",
+      "input": {
+        "file": {
+          "pid": 4242,
+          "sessionId": "someone-else",
+          "startedAt": 1799996400000,
+          "status": "busy",
+          "statusUpdatedAt": 1799999999000
+        },
+        "join": {
+          "pid": 4242,
+          "sessionId": "s1",
+          "procStartedAt": 1799996400000
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "ccOpinion store corpus: other pid",
+      "input": {
+        "file": {
+          "pid": 9999,
+          "sessionId": "s1",
+          "startedAt": 1799996400000,
+          "status": "busy",
+          "statusUpdatedAt": 1799999999000
+        },
+        "join": {
+          "pid": 4242,
+          "sessionId": "s1",
+          "procStartedAt": 1799996400000
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "ccOpinion store corpus: start 2 h off",
+      "input": {
+        "file": {
+          "pid": 4242,
+          "sessionId": "s1",
+          "startedAt": 1799992800000,
+          "status": "busy",
+          "statusUpdatedAt": 1799999999000
+        },
+        "join": {
+          "pid": 4242,
+          "sessionId": "s1",
+          "procStartedAt": 1799996400000
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "ccOpinion store corpus: no status",
+      "input": {
+        "file": {
+          "pid": 4242,
+          "sessionId": "s1",
+          "startedAt": 1799996400000,
+          "statusUpdatedAt": 1799999999000
+        },
+        "join": {
+          "pid": 4242,
+          "sessionId": "s1",
+          "procStartedAt": 1799996400000
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "ccOpinion store corpus: 3-day-old status",
+      "input": {
+        "file": {
+          "pid": 4242,
+          "sessionId": "s1",
+          "startedAt": 1799996400000,
+          "status": "busy",
+          "statusUpdatedAt": 1799740800000
+        },
+        "join": {
+          "pid": 4242,
+          "sessionId": "s1",
+          "procStartedAt": 1799996400000
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    },
+    {
+      "name": "ccOpinion store corpus: future status",
+      "input": {
+        "file": {
+          "pid": 4242,
+          "sessionId": "s1",
+          "startedAt": 1799996400000,
+          "status": "busy",
+          "statusUpdatedAt": 1800000060000
+        },
+        "join": {
+          "pid": 4242,
+          "sessionId": "s1",
+          "procStartedAt": 1799996400000
+        },
+        "now": 1800000000000
+      },
+      "expected": null
+    }
+  ]
+}

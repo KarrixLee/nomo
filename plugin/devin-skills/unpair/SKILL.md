@@ -8,7 +8,7 @@ triggers:
 Run this exact command with the exec tool and show its output verbatim to the user:
 
 ```
-/bin/sh -c 'NOMOS="$HOME/.config/cc-status/hook-shim.sh"; for NOMOR in "$HOME"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x "$NOMOR/scripts/run.sh" ] && [ -f "$NOMOR/dist/unpair.mjs" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/unpair.mjs"; done; [ -x "$NOMOS" ] && exec "$NOMOS" unpair; echo "Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo"; exit 1'
+/bin/sh -c 'NOMOS="$HOME/.config/cc-status/hook-shim.sh"; for NOMOR in "$HOME"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x "$NOMOR/scripts/run.sh" ] && [ -f "$NOMOR/dist/unpair.mjs" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/unpair.mjs"; done; [ -x "$NOMOS" ] && [ -O "$NOMOS" ] && exec "$NOMOS" unpair; echo "Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo"; exit 1'
 ```
 
 It revokes the pairing on the server (best-effort) and deletes the local pairing config, then prints

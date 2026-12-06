@@ -1,4 +1,5 @@
 [test]
 # Point CC_DIR (NOMO_CC_DIR) at a fresh temp dir for the whole run, so no in-process test reads or writes
-# the developer's real ~/.config/cc-status (free-mode marker, no-hold flag, sessions).
-preload = ["./src/test/preload.ts"]
+# the developer's real ~/.config/cc-status (free-mode marker, no-hold flag, sessions). The spec harness's
+# preload fails the run if any sandbox left a helper process behind.
+preload = ["./src/test/preload.ts", "./spec/harness/preload.ts"]

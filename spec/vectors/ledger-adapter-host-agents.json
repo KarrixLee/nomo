@@ -1,0 +1,357 @@
+{
+  "family": "ledger-adapter-host-agents",
+  "source": "src/core/adapter.ts cursorHostInvocation(input, env), devinHostInvocation(input, env), devinSessionMeta(sessionId, db)",
+  "note": "input.payload \"<undefined>\" = no payload at all (undefined). devinSessionMeta rows read a sessions.db built from input.rows (columns id, working_directory, model, title; null = SQL NULL); db \"<missing>\" = a path that does not exist.",
+  "rows": [
+    {
+      "name": "cursorHostInvocation a genuine Claude Code hook under VS Code",
+      "input": {
+        "payload": {
+          "session_id": "s",
+          "hook_event_name": "Stop"
+        },
+        "env": {
+          "HOME": "/x",
+          "TERM_PROGRAM": "vscode"
+        }
+      },
+      "expected": {
+        "host": false
+      }
+    },
+    {
+      "name": "cursorHostInvocation no payload, no env",
+      "input": {
+        "payload": "<undefined>",
+        "env": {}
+      },
+      "expected": {
+        "host": false
+      }
+    },
+    {
+      "name": "cursorHostInvocation a string payload naming the key",
+      "input": {
+        "payload": "cursor_version",
+        "env": {}
+      },
+      "expected": {
+        "host": false
+      }
+    },
+    {
+      "name": "cursorHostInvocation a null payload",
+      "input": {
+        "payload": null,
+        "env": {}
+      },
+      "expected": {
+        "host": false
+      }
+    },
+    {
+      "name": "cursorHostInvocation CURSOR_VERSION present",
+      "input": {
+        "payload": {},
+        "env": {
+          "CURSOR_VERSION": "1.7.52"
+        }
+      },
+      "expected": {
+        "host": true
+      }
+    },
+    {
+      "name": "cursorHostInvocation CURSOR_VERSION empty, no payload",
+      "input": {
+        "payload": "<undefined>",
+        "env": {
+          "CURSOR_VERSION": ""
+        }
+      },
+      "expected": {
+        "host": true
+      }
+    },
+    {
+      "name": "cursorHostInvocation a payload cursor_version key",
+      "input": {
+        "payload": {
+          "hook_event_name": "PreToolUse",
+          "cursor_version": "1.7.52"
+        },
+        "env": {}
+      },
+      "expected": {
+        "host": true
+      }
+    },
+    {
+      "name": "devinHostInvocation a Devin payload under DEVIN_PROJECT_DIR",
+      "input": {
+        "payload": {
+          "session_id": "brawny-shirt",
+          "prompt_id": "p"
+        },
+        "env": {
+          "DEVIN_PROJECT_DIR": "/w"
+        }
+      },
+      "expected": {
+        "host": true
+      }
+    },
+    {
+      "name": "devinHostInvocation a real Claude payload under an inherited Devin env",
+      "input": {
+        "payload": {
+          "session_id": "s",
+          "transcript_path": "/x.jsonl"
+        },
+        "env": {
+          "DEVIN_PROJECT_DIR": "/w"
+        }
+      },
+      "expected": {
+        "host": false
+      }
+    },
+    {
+      "name": "devinHostInvocation no env",
+      "input": {
+        "payload": {
+          "session_id": "s"
+        },
+        "env": {}
+      },
+      "expected": {
+        "host": false
+      }
+    },
+    {
+      "name": "devinHostInvocation no payload under DEVIN_PROJECT_DIR",
+      "input": {
+        "payload": "<undefined>",
+        "env": {
+          "DEVIN_PROJECT_DIR": "/w"
+        }
+      },
+      "expected": {
+        "host": false
+      }
+    },
+    {
+      "name": "devinHostInvocation an array payload under DEVIN_PROJECT_DIR",
+      "input": {
+        "payload": [
+          "x"
+        ],
+        "env": {
+          "DEVIN_PROJECT_DIR": "/w"
+        }
+      },
+      "expected": {
+        "host": false
+      }
+    },
+    {
+      "name": "devinHostInvocation a null payload under DEVIN_PROJECT_DIR",
+      "input": {
+        "payload": null,
+        "env": {
+          "DEVIN_PROJECT_DIR": "/w"
+        }
+      },
+      "expected": {
+        "host": false
+      }
+    },
+    {
+      "name": "devinSessionMeta title, model and cwd",
+      "input": {
+        "rows": [
+          [
+            "special-knight",
+            "/w",
+            "swe-2-flash-medium",
+            "Create hello.txt file"
+          ],
+          [
+            "blank-one",
+            "",
+            "  ",
+            null
+          ],
+          [
+            "placeholder",
+            "/w",
+            "m",
+            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx..."
+          ]
+        ],
+        "sessionId": "special-knight",
+        "db": "sessions.db"
+      },
+      "expected": {
+        "meta": {
+          "title": "Create hello.txt file",
+          "model": "swe-2-flash-medium",
+          "cwd": "/w"
+        }
+      }
+    },
+    {
+      "name": "devinSessionMeta blank fields are dropped",
+      "input": {
+        "rows": [
+          [
+            "special-knight",
+            "/w",
+            "swe-2-flash-medium",
+            "Create hello.txt file"
+          ],
+          [
+            "blank-one",
+            "",
+            "  ",
+            null
+          ],
+          [
+            "placeholder",
+            "/w",
+            "m",
+            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx..."
+          ]
+        ],
+        "sessionId": "blank-one",
+        "db": "sessions.db"
+      },
+      "expected": {
+        "meta": {}
+      }
+    },
+    {
+      "name": "devinSessionMeta the 77-char ... placeholder is not a title",
+      "input": {
+        "rows": [
+          [
+            "special-knight",
+            "/w",
+            "swe-2-flash-medium",
+            "Create hello.txt file"
+          ],
+          [
+            "blank-one",
+            "",
+            "  ",
+            null
+          ],
+          [
+            "placeholder",
+            "/w",
+            "m",
+            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx..."
+          ]
+        ],
+        "sessionId": "placeholder",
+        "db": "sessions.db"
+      },
+      "expected": {
+        "meta": {
+          "model": "m",
+          "cwd": "/w"
+        }
+      }
+    },
+    {
+      "name": "devinSessionMeta a missing row",
+      "input": {
+        "rows": [
+          [
+            "special-knight",
+            "/w",
+            "swe-2-flash-medium",
+            "Create hello.txt file"
+          ],
+          [
+            "blank-one",
+            "",
+            "  ",
+            null
+          ],
+          [
+            "placeholder",
+            "/w",
+            "m",
+            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx..."
+          ]
+        ],
+        "sessionId": "missing-row",
+        "db": "sessions.db"
+      },
+      "expected": {
+        "meta": {}
+      }
+    },
+    {
+      "name": "devinSessionMeta an unsafe id is refused before any query",
+      "input": {
+        "rows": [
+          [
+            "special-knight",
+            "/w",
+            "swe-2-flash-medium",
+            "Create hello.txt file"
+          ],
+          [
+            "blank-one",
+            "",
+            "  ",
+            null
+          ],
+          [
+            "placeholder",
+            "/w",
+            "m",
+            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx..."
+          ]
+        ],
+        "sessionId": "x' or '1'='1",
+        "db": "sessions.db"
+      },
+      "expected": {
+        "meta": {}
+      }
+    },
+    {
+      "name": "devinSessionMeta a missing db",
+      "input": {
+        "rows": [
+          [
+            "special-knight",
+            "/w",
+            "swe-2-flash-medium",
+            "Create hello.txt file"
+          ],
+          [
+            "blank-one",
+            "",
+            "  ",
+            null
+          ],
+          [
+            "placeholder",
+            "/w",
+            "m",
+            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx..."
+          ]
+        ],
+        "sessionId": "special-knight",
+        "db": "<missing>"
+      },
+      "expected": {
+        "meta": {}
+      }
+    }
+  ]
+}

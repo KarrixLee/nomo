@@ -1,0 +1,498 @@
+{
+  "family": "ledger-session-state-plaintext",
+  "source": "src/core/session-state.ts (buildStatePlaintext)",
+  "note": "input mirrors the call buildStatePlaintext(record, status, at, titleFallback?, sessionId?). `fixture` (branch rows only): files to write under a temp dir before the call, relative to it; \"<root>\" in input/expected is that dir. The codex `dbg` tail embeds PLUGIN_VERSION, the unbundled 0.0.0-dev.",
+  "rows": [
+    {
+      "name": "buildStatePlaintext keys: full codex record",
+      "input": {
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "title": "Fix the LAN feed",
+          "model": "claude-fable-5",
+          "turnStartedAt": 1700000000,
+          "agent": "codex"
+        },
+        "status": "done",
+        "at": 1800000000000
+      },
+      "expected": {
+        "status": "done",
+        "title": "Fix the LAN feed",
+        "machine": "mac-mini",
+        "label": "api-status",
+        "agent": "codex",
+        "turnStartedAt": 1700000000,
+        "model": "claude-fable-5",
+        "at": 1800000000,
+        "dbg": "0.0.0-dev ev:done cls:done mk:0 dq:na(na) ttl:- by:wd"
+      }
+    },
+    {
+      "name": "buildStatePlaintext shape: claude minimal key order",
+      "input": {
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "title": "t"
+        },
+        "status": "working",
+        "at": 1800000000000
+      },
+      "expected": {
+        "status": "working",
+        "title": "t",
+        "machine": "mac-mini",
+        "label": "api-status",
+        "at": 1800000000
+      }
+    },
+    {
+      "name": "buildStatePlaintext shape: corrupt record coerces to empty strings",
+      "input": {
+        "record": {
+          "pid": 1,
+          "ts": 1800000000000
+        },
+        "status": "done",
+        "at": 1800000000000
+      },
+      "expected": {
+        "status": "done",
+        "title": "",
+        "machine": "",
+        "label": "",
+        "at": 1800000000
+      }
+    },
+    {
+      "name": "buildStatePlaintext shape: no sessionId omits sid",
+      "input": {
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "status": "working",
+        "at": 1800000000000
+      },
+      "expected": {
+        "status": "working",
+        "title": "",
+        "machine": "mac-mini",
+        "label": "api-status",
+        "at": 1800000000
+      }
+    },
+    {
+      "name": "buildStatePlaintext shape: sessionId rides as sid",
+      "input": {
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "title": "t"
+        },
+        "status": "done",
+        "at": 1800000000000,
+        "sessionId": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+      },
+      "expected": {
+        "status": "done",
+        "title": "t",
+        "machine": "mac-mini",
+        "label": "api-status",
+        "at": 1800000000,
+        "sid": "996bca26-c381-4cf3-acb8-314eb3e8c0a8"
+      }
+    },
+    {
+      "name": "buildStatePlaintext shape: title fallback when the record has none",
+      "input": {
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc"
+        },
+        "status": "done",
+        "at": 1800000000000,
+        "titleFallback": "api-status-53"
+      },
+      "expected": {
+        "status": "done",
+        "title": "api-status-53",
+        "machine": "mac-mini",
+        "label": "api-status",
+        "at": 1800000000
+      }
+    },
+    {
+      "name": "buildStatePlaintext shape: pluginVersion restamped",
+      "input": {
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "title": "t",
+          "pluginVersion": "2.5.4"
+        },
+        "status": "working",
+        "at": 1800000000999
+      },
+      "expected": {
+        "status": "working",
+        "title": "t",
+        "machine": "mac-mini",
+        "label": "api-status",
+        "at": 1800000000,
+        "pluginVersion": "2.5.4"
+      }
+    },
+    {
+      "name": "buildStatePlaintext plan: ambient (opencode) restated",
+      "input": {
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "title": "t",
+          "agent": "opencode",
+          "planFull": "- [x] read the feed\n- [ ] **fix the skip**"
+        },
+        "status": "working",
+        "at": 1800000000000
+      },
+      "expected": {
+        "status": "working",
+        "title": "t",
+        "machine": "mac-mini",
+        "label": "api-status",
+        "agent": "opencode",
+        "at": 1800000000,
+        "plan": "- [x] read the feed\n- [ ] **fix the skip**"
+      }
+    },
+    {
+      "name": "buildStatePlaintext plan: claude proposal not restated",
+      "input": {
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "title": "t",
+          "planFull": "- [x] read the feed\n- [ ] **fix the skip**"
+        },
+        "status": "working",
+        "at": 1800000000000
+      },
+      "expected": {
+        "status": "working",
+        "title": "t",
+        "machine": "mac-mini",
+        "label": "api-status",
+        "at": 1800000000
+      }
+    },
+    {
+      "name": "buildStatePlaintext plan: codex proposal not restated",
+      "input": {
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "title": "t",
+          "agent": "codex",
+          "planFull": "- [x] read the feed\n- [ ] **fix the skip**"
+        },
+        "status": "working",
+        "at": 1800000000000
+      },
+      "expected": {
+        "status": "working",
+        "title": "t",
+        "machine": "mac-mini",
+        "label": "api-status",
+        "agent": "codex",
+        "at": 1800000000,
+        "dbg": "0.0.0-dev ev:working cls:resolved mk:0 dq:na(na) ttl:- by:wd"
+      }
+    },
+    {
+      "name": "buildStatePlaintext plan: opencode with no parked plan",
+      "input": {
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "title": "t",
+          "agent": "opencode"
+        },
+        "status": "done",
+        "at": 1800000000000
+      },
+      "expected": {
+        "status": "done",
+        "title": "t",
+        "machine": "mac-mini",
+        "label": "api-status",
+        "agent": "opencode",
+        "at": 1800000000
+      }
+    },
+    {
+      "name": "buildStatePlaintext fit: codex dbg rides when there is room",
+      "input": {
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "agent": "codex",
+          "title": "short"
+        },
+        "status": "done",
+        "at": 1800000000000
+      },
+      "expected": {
+        "status": "done",
+        "title": "short",
+        "machine": "mac-mini",
+        "label": "api-status",
+        "agent": "codex",
+        "at": 1800000000,
+        "dbg": "0.0.0-dev ev:done cls:done mk:0 dq:na(na) ttl:- by:wd"
+      }
+    },
+    {
+      "name": "buildStatePlaintext fit: dbg is the first sacrifice",
+      "input": {
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "agent": "codex",
+          "title": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt"
+        },
+        "status": "done",
+        "at": 1800000000000
+      },
+      "expected": {
+        "status": "done",
+        "title": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+        "machine": "mac-mini",
+        "label": "api-status",
+        "agent": "codex",
+        "at": 1800000000
+      }
+    },
+    {
+      "name": "buildStatePlaintext agent: unknown literal carried",
+      "input": {
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 5000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-by-the-peer",
+          "pairingId": "p1",
+          "agent": "some-future-agent",
+          "title": "t",
+          "folderKey": "0123456789ab"
+        },
+        "status": "done",
+        "at": 5000
+      },
+      "expected": {
+        "status": "done",
+        "title": "t",
+        "machine": "mac-mini",
+        "label": "api-status",
+        "agent": "some-future-agent",
+        "at": 5,
+        "folderKey": "0123456789ab"
+      }
+    },
+    {
+      "name": "buildStatePlaintext agent: claude omitted",
+      "input": {
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 5000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-by-the-peer",
+          "pairingId": "p1",
+          "title": "t",
+          "folderKey": "0123456789ab"
+        },
+        "status": "done",
+        "at": 5000
+      },
+      "expected": {
+        "status": "done",
+        "title": "t",
+        "machine": "mac-mini",
+        "label": "api-status",
+        "at": 5,
+        "folderKey": "0123456789ab"
+      }
+    },
+    {
+      "name": "buildStatePlaintext branch: feat/hybrid-lan",
+      "input": {
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "title": "t",
+          "folderKey": "0123456789ab",
+          "cwd": "<root>",
+          "gitDir": "<root>/.git"
+        },
+        "status": "working",
+        "at": 1800000000000,
+        "fixture": {
+          ".git/HEAD": "ref: refs/heads/feat/hybrid-lan\n"
+        }
+      },
+      "expected": {
+        "status": "working",
+        "title": "t",
+        "machine": "mac-mini",
+        "label": "api-status",
+        "at": 1800000000,
+        "folderKey": "0123456789ab",
+        "branch": "feat/hybrid-lan"
+      }
+    },
+    {
+      "name": "buildStatePlaintext branch: release/2.0",
+      "input": {
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "title": "t",
+          "folderKey": "0123456789ab",
+          "cwd": "<root>",
+          "gitDir": "<root>/.git"
+        },
+        "status": "working",
+        "at": 1800000000000,
+        "fixture": {
+          ".git/HEAD": "ref: refs/heads/release/2.0\n"
+        }
+      },
+      "expected": {
+        "status": "working",
+        "title": "t",
+        "machine": "mac-mini",
+        "label": "api-status",
+        "at": 1800000000,
+        "folderKey": "0123456789ab",
+        "branch": "release/2.0"
+      }
+    },
+    {
+      "name": "buildStatePlaintext branch: no pinned cwd omits the key",
+      "input": {
+        "record": {
+          "pid": 4391,
+          "machine": "mac-mini",
+          "label": "api-status",
+          "ts": 1800000000000,
+          "op": "update",
+          "prio": 0,
+          "blob": "sealed-blob",
+          "pairingId": "pairing-abc",
+          "title": "t"
+        },
+        "status": "working",
+        "at": 1800000000000
+      },
+      "expected": {
+        "status": "working",
+        "title": "t",
+        "machine": "mac-mini",
+        "label": "api-status",
+        "at": 1800000000
+      }
+    }
+  ]
+}

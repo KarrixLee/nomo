@@ -1,0 +1,644 @@
+{
+  "family": "ledger-adapter-claude-invocation",
+  "source": "src/core/adapter.ts claudeHeadlessInvocation(selfArgs, ancestorArgs, entrypoint?), claudeDesktopInvocation(selfArgs, ancestorArgs, entrypoint?)",
+  "note": "selfArgs/ancestorArgs null = an unreadable argv (ps failed for that pid). entrypoint is CLAUDE_CODE_ENTRYPOINT; omitted = unset.",
+  "rows": [
+    {
+      "name": "claudeHeadlessInvocation daemon shape: claude-mem run as self",
+      "input": {
+        "selfArgs": "claude-mem run",
+        "ancestorArgs": []
+      },
+      "expected": {
+        "headless": true
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation daemon shape: transient daemon ancestor",
+      "input": {
+        "selfArgs": "claude",
+        "ancestorArgs": [
+          "daemon run --origin transient"
+        ]
+      },
+      "expected": {
+        "headless": true
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation daemon shape: bg-pty-host ancestor",
+      "input": {
+        "selfArgs": "claude",
+        "ancestorArgs": [
+          "bg-pty-host --socket x"
+        ]
+      },
+      "expected": {
+        "headless": true
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation daemon shape: bg-spare ancestor",
+      "input": {
+        "selfArgs": "claude",
+        "ancestorArgs": [
+          "bg-spare"
+        ]
+      },
+      "expected": {
+        "headless": true
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation tokenized flags: a path containing -p",
+      "input": {
+        "selfArgs": "/opt/my-project/bin/claude",
+        "ancestorArgs": []
+      },
+      "expected": {
+        "headless": false
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation tokenized flags: --model opus-p",
+      "input": {
+        "selfArgs": "claude --model opus-p",
+        "ancestorArgs": []
+      },
+      "expected": {
+        "headless": false
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation unknown invoker",
+      "input": {
+        "selfArgs": null,
+        "ancestorArgs": [
+          null
+        ]
+      },
+      "expected": {
+        "headless": false
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation desktop: future claude-code version",
+      "input": {
+        "selfArgs": "/Users/karrix/Library/Application Support/Claude/claude-code/9.9.999/claude.app/Contents/MacOS/claude --output-format stream-json --verbose --input-format stream-json --effort high --model claude-opus-4-8 --permission-prompt-tool stdio --allowedTools mcp__computer-use,mcp__web --setting-sources=user,project,local --permission-mode auto --include-partial-messages --plugin-dir /Users/karrix/.claude/plugins/cache/thedotmack/claude-mem/13.12.4 --plugin-dir /Users/karrix/.claude/plugins/cache/karrixlee/nomo/2.0.1 --thinking-display summarized --replay-user-messages --settings {}",
+        "ancestorArgs": [
+          "/Applications/Claude.app/Contents/Helpers/disclaimer /Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude",
+          "/Applications/Claude.app/Contents/MacOS/Claude"
+        ]
+      },
+      "expected": {
+        "headless": false
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation desktop: relocated Claude.app",
+      "input": {
+        "selfArgs": "/Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude --output-format stream-json --verbose --input-format stream-json --effort high --model claude-opus-4-8 --permission-prompt-tool stdio --allowedTools mcp__computer-use,mcp__web --setting-sources=user,project,local --permission-mode auto --include-partial-messages --plugin-dir /Users/karrix/.claude/plugins/cache/thedotmack/claude-mem/13.12.4 --plugin-dir /Users/karrix/.claude/plugins/cache/karrixlee/nomo/2.0.1 --thinking-display summarized --replay-user-messages --settings {}",
+        "ancestorArgs": [
+          "/Users/karrix/Applications/Claude.app/Contents/Helpers/disclaimer /Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude",
+          "/Users/karrix/Applications/Claude.app/Contents/MacOS/Claude"
+        ]
+      },
+      "expected": {
+        "headless": false
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation desktop: user folder named claude-mem stays mirrored",
+      "input": {
+        "selfArgs": "/Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude --output-format stream-json --verbose --input-format stream-json --effort high --model claude-opus-4-8 --permission-prompt-tool stdio --add-dir \"/Users/karrix/Downloads/some claude-mem folder\" --allowedTools mcp__computer-use,mcp__web --setting-sources=user,project,local --permission-mode auto --include-partial-messages --plugin-dir /Users/karrix/.claude/plugins/cache/thedotmack/claude-mem/13.12.4 --plugin-dir /Users/karrix/.claude/plugins/cache/karrixlee/nomo/2.0.1 --thinking-display summarized --replay-user-messages --settings {}",
+        "ancestorArgs": [
+          "/Applications/Claude.app/Contents/Helpers/disclaimer /Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude",
+          "/Applications/Claude.app/Contents/MacOS/Claude"
+        ]
+      },
+      "expected": {
+        "headless": false
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation desktop ring: --bg-spare self",
+      "input": {
+        "selfArgs": "/Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude --bg-spare 3",
+        "ancestorArgs": [
+          "/Applications/Claude.app/Contents/Helpers/disclaimer /Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude",
+          "/Applications/Claude.app/Contents/MacOS/Claude"
+        ]
+      },
+      "expected": {
+        "headless": true
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation desktop ring: --bg-pty-host ancestor",
+      "input": {
+        "selfArgs": "/Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude --output-format stream-json --verbose --input-format stream-json --effort high --model claude-opus-4-8 --permission-prompt-tool stdio --allowedTools mcp__computer-use,mcp__web --setting-sources=user,project,local --permission-mode auto --include-partial-messages --plugin-dir /Users/karrix/.claude/plugins/cache/thedotmack/claude-mem/13.12.4 --plugin-dir /Users/karrix/.claude/plugins/cache/karrixlee/nomo/2.0.1 --thinking-display summarized --replay-user-messages --settings {}",
+        "ancestorArgs": [
+          "/Applications/Claude.app/Contents/Helpers/disclaimer /Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude",
+          "/Applications/Claude.app/Contents/MacOS/Claude",
+          "/Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude --bg-pty-host"
+        ]
+      },
+      "expected": {
+        "headless": true
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation desktop ring: daemon ancestor",
+      "input": {
+        "selfArgs": "/Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude --output-format stream-json --verbose --input-format stream-json --effort high --model claude-opus-4-8 --permission-prompt-tool stdio --allowedTools mcp__computer-use,mcp__web --setting-sources=user,project,local --permission-mode auto --include-partial-messages --plugin-dir /Users/karrix/.claude/plugins/cache/thedotmack/claude-mem/13.12.4 --plugin-dir /Users/karrix/.claude/plugins/cache/karrixlee/nomo/2.0.1 --thinking-display summarized --replay-user-messages --settings {}",
+        "ancestorArgs": [
+          "/Applications/Claude.app/Contents/Helpers/disclaimer /Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude",
+          "/Applications/Claude.app/Contents/MacOS/Claude",
+          "claude daemon run --origin transient"
+        ]
+      },
+      "expected": {
+        "headless": true
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation desktop ring: fork-reply replay",
+      "input": {
+        "selfArgs": "/Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude --fork-session --resume old.jsonl --reply-on-resume",
+        "ancestorArgs": [
+          "/Applications/Claude.app/Contents/Helpers/disclaimer /Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude",
+          "/Applications/Claude.app/Contents/MacOS/Claude"
+        ]
+      },
+      "expected": {
+        "headless": true
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation fork-reply replay pair",
+      "input": {
+        "selfArgs": "claude --fork-session --resume old.jsonl --reply-on-resume",
+        "ancestorArgs": []
+      },
+      "expected": {
+        "headless": true
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation an interactive fork without --reply-on-resume",
+      "input": {
+        "selfArgs": "claude --fork-session --resume old.jsonl",
+        "ancestorArgs": []
+      },
+      "expected": {
+        "headless": false
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation terminal: bare --print",
+      "input": {
+        "selfArgs": "claude --print",
+        "ancestorArgs": []
+      },
+      "expected": {
+        "headless": true
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation empty entrypoint: desktop anchors stand alone",
+      "input": {
+        "selfArgs": "/Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude --output-format stream-json --verbose --input-format stream-json --effort high --model claude-opus-4-8 --permission-prompt-tool stdio --allowedTools mcp__computer-use,mcp__web --setting-sources=user,project,local --permission-mode auto --include-partial-messages --plugin-dir /Users/karrix/.claude/plugins/cache/thedotmack/claude-mem/13.12.4 --plugin-dir /Users/karrix/.claude/plugins/cache/karrixlee/nomo/2.0.1 --thinking-display summarized --replay-user-messages --settings {}",
+        "ancestorArgs": [
+          "/Applications/Claude.app/Contents/Helpers/disclaimer /Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude",
+          "/Applications/Claude.app/Contents/MacOS/Claude"
+        ],
+        "entrypoint": ""
+      },
+      "expected": {
+        "headless": false
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation observer under claude-mem worker",
+      "input": {
+        "selfArgs": "/Users/karrix/.local/bin/claude --output-format stream-json --verbose --input-format stream-json --model claude-sonnet-4-6 --permission-prompt-tool stdio --permission-mode dontAsk --no-session-persistence",
+        "ancestorArgs": [
+          "/Users/karrix/.bun/bin/bun /Users/karrix/.claude/plugins/cache/thedotmack/claude-mem/13.12.4/scripts/worker-service.cjs --daemon"
+        ]
+      },
+      "expected": {
+        "headless": true
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation observer with the desktop app as an ancestor",
+      "input": {
+        "selfArgs": "/Users/karrix/.local/bin/claude --output-format stream-json --verbose --input-format stream-json --model claude-sonnet-4-6 --permission-prompt-tool stdio --permission-mode dontAsk --no-session-persistence",
+        "ancestorArgs": [
+          "/Users/karrix/.bun/bin/bun /Users/karrix/.claude/plugins/cache/thedotmack/claude-mem/13.12.4/scripts/worker-service.cjs --daemon",
+          "/Applications/Claude.app/Contents/Helpers/disclaimer /Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude",
+          "/Applications/Claude.app/Contents/MacOS/Claude"
+        ]
+      },
+      "expected": {
+        "headless": true
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation half match: bundled binary without disclaimer",
+      "input": {
+        "selfArgs": "/Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude --output-format stream-json --verbose --input-format stream-json --effort high --model claude-opus-4-8 --permission-prompt-tool stdio --allowedTools mcp__computer-use,mcp__web --setting-sources=user,project,local --permission-mode auto --include-partial-messages --plugin-dir /Users/karrix/.claude/plugins/cache/thedotmack/claude-mem/13.12.4 --plugin-dir /Users/karrix/.claude/plugins/cache/karrixlee/nomo/2.0.1 --thinking-display summarized --replay-user-messages --settings {}",
+        "ancestorArgs": [
+          "/bin/zsh -l"
+        ]
+      },
+      "expected": {
+        "headless": true
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation half match: disclaimer over a PATH claude",
+      "input": {
+        "selfArgs": "/Users/karrix/.local/bin/claude --output-format stream-json --verbose --input-format stream-json --model claude-sonnet-4-6 --permission-prompt-tool stdio --permission-mode dontAsk --no-session-persistence",
+        "ancestorArgs": [
+          "/Applications/Claude.app/Contents/Helpers/disclaimer /Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude",
+          "/Applications/Claude.app/Contents/MacOS/Claude"
+        ]
+      },
+      "expected": {
+        "headless": true
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation terminal: herdr and ghostty ancestry",
+      "input": {
+        "selfArgs": "claude",
+        "ancestorArgs": [
+          "/bin/zsh -l",
+          "/opt/homebrew/bin/herdr",
+          "ghostty"
+        ]
+      },
+      "expected": {
+        "headless": false
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation terminal: --resume uuid",
+      "input": {
+        "selfArgs": "claude --resume ef0bb7c5-d12e-4763-82a5-0d03999ed407",
+        "ancestorArgs": [
+          "/bin/zsh -l"
+        ]
+      },
+      "expected": {
+        "headless": false
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation terminal: -p",
+      "input": {
+        "selfArgs": "claude -p 'x'",
+        "ancestorArgs": [
+          "/bin/zsh -l"
+        ]
+      },
+      "expected": {
+        "headless": true
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation terminal: --print",
+      "input": {
+        "selfArgs": "claude --print",
+        "ancestorArgs": [
+          "/bin/zsh -l"
+        ]
+      },
+      "expected": {
+        "headless": true
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation cli entrypoint: observer",
+      "input": {
+        "selfArgs": "/Users/karrix/.local/bin/claude --output-format stream-json --verbose --input-format stream-json --model claude-sonnet-4-6 --permission-prompt-tool stdio --permission-mode dontAsk --no-session-persistence",
+        "ancestorArgs": [
+          "/Users/karrix/.bun/bin/bun /Users/karrix/.claude/plugins/cache/thedotmack/claude-mem/13.12.4/scripts/worker-service.cjs --daemon"
+        ],
+        "entrypoint": "cli"
+      },
+      "expected": {
+        "headless": true
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation cli entrypoint: -p",
+      "input": {
+        "selfArgs": "claude -p 'x'",
+        "ancestorArgs": [
+          "/bin/zsh -l"
+        ],
+        "entrypoint": "cli"
+      },
+      "expected": {
+        "headless": true
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation cli entrypoint: bare claude",
+      "input": {
+        "selfArgs": "claude",
+        "ancestorArgs": [
+          "/bin/zsh -l"
+        ],
+        "entrypoint": "cli"
+      },
+      "expected": {
+        "headless": false
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation cli entrypoint on the bundled binary stays desktop",
+      "input": {
+        "selfArgs": "/Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude --output-format stream-json --verbose --input-format stream-json --effort high --model claude-opus-4-8 --permission-prompt-tool stdio --allowedTools mcp__computer-use,mcp__web --setting-sources=user,project,local --permission-mode auto --include-partial-messages --plugin-dir /Users/karrix/.claude/plugins/cache/thedotmack/claude-mem/13.12.4 --plugin-dir /Users/karrix/.claude/plugins/cache/karrixlee/nomo/2.0.1 --thinking-display summarized --replay-user-messages --settings {}",
+        "ancestorArgs": [
+          "/Applications/Claude.app/Contents/Helpers/disclaimer /Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude",
+          "/Applications/Claude.app/Contents/MacOS/Claude"
+        ],
+        "entrypoint": "cli"
+      },
+      "expected": {
+        "headless": false
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation desktop entrypoint: --bg-spare self",
+      "input": {
+        "selfArgs": "/Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude --bg-spare 3",
+        "ancestorArgs": [
+          "/Applications/Claude.app/Contents/Helpers/disclaimer /Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude",
+          "/Applications/Claude.app/Contents/MacOS/Claude"
+        ],
+        "entrypoint": "claude-desktop"
+      },
+      "expected": {
+        "headless": true
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation desktop entrypoint: bare --bg-spare",
+      "input": {
+        "selfArgs": "claude --bg-spare 3",
+        "ancestorArgs": [],
+        "entrypoint": "claude-desktop"
+      },
+      "expected": {
+        "headless": true
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation desktop entrypoint: --bg-pty-host ancestor",
+      "input": {
+        "selfArgs": "/Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude --output-format stream-json --verbose --input-format stream-json --effort high --model claude-opus-4-8 --permission-prompt-tool stdio --allowedTools mcp__computer-use,mcp__web --setting-sources=user,project,local --permission-mode auto --include-partial-messages --plugin-dir /Users/karrix/.claude/plugins/cache/thedotmack/claude-mem/13.12.4 --plugin-dir /Users/karrix/.claude/plugins/cache/karrixlee/nomo/2.0.1 --thinking-display summarized --replay-user-messages --settings {}",
+        "ancestorArgs": [
+          "/Applications/Claude.app/Contents/Helpers/disclaimer /Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude",
+          "/Applications/Claude.app/Contents/MacOS/Claude",
+          "/Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude --bg-pty-host"
+        ],
+        "entrypoint": "claude-desktop"
+      },
+      "expected": {
+        "headless": true
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation desktop entrypoint: daemon ancestor",
+      "input": {
+        "selfArgs": "/Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude --output-format stream-json --verbose --input-format stream-json --effort high --model claude-opus-4-8 --permission-prompt-tool stdio --allowedTools mcp__computer-use,mcp__web --setting-sources=user,project,local --permission-mode auto --include-partial-messages --plugin-dir /Users/karrix/.claude/plugins/cache/thedotmack/claude-mem/13.12.4 --plugin-dir /Users/karrix/.claude/plugins/cache/karrixlee/nomo/2.0.1 --thinking-display summarized --replay-user-messages --settings {}",
+        "ancestorArgs": [
+          "/Applications/Claude.app/Contents/Helpers/disclaimer /Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude",
+          "/Applications/Claude.app/Contents/MacOS/Claude",
+          "claude daemon run --origin transient"
+        ],
+        "entrypoint": "claude-desktop"
+      },
+      "expected": {
+        "headless": true
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation desktop entrypoint: fork-reply replay",
+      "input": {
+        "selfArgs": "/Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude --fork-session --resume old.jsonl --reply-on-resume",
+        "ancestorArgs": [
+          "/Applications/Claude.app/Contents/Helpers/disclaimer /Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude",
+          "/Applications/Claude.app/Contents/MacOS/Claude"
+        ],
+        "entrypoint": "claude-desktop"
+      },
+      "expected": {
+        "headless": true
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation ring: nothing above the daemon but a shell",
+      "input": {
+        "selfArgs": "bun /Users/karrix/.claude/plugins/cache/karrixlee/nomo/2.3.0/plugin/dist/cc-status.mjs",
+        "ancestorArgs": [
+          "claude bg-spare --bg-spare /tmp/cc-daemon-501/55d18213/spare/0d5a9b0d.claim.sock",
+          "claude bg-pty-host --bg-pty-host /tmp/cc-daemon-501/55d18213/spare/0d5a9b0d.pty.sock 200 50 -- /Users/karrix/.local/share/claude/versions/2.1.296 --bg-spare /tmp/cc-daemon-501/55d18213/spare/0d5a9b0d.claim.sock",
+          "/Users/karrix/.local/bin/claude daemon run --origin transient --spawned-by {\"label\":\"claude\",\"cwd\":\"/Users/karrix/api-status/nomo\",\"pid\":18723}",
+          "-zsh"
+        ],
+        "entrypoint": "cli"
+      },
+      "expected": {
+        "headless": true
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation ring: launchd above the daemon",
+      "input": {
+        "selfArgs": "bun /Users/karrix/.claude/plugins/cache/karrixlee/nomo/2.3.0/plugin/dist/cc-status.mjs",
+        "ancestorArgs": [
+          "claude bg-spare --bg-spare /tmp/cc-daemon-501/55d18213/spare/0d5a9b0d.claim.sock",
+          "claude bg-pty-host --bg-pty-host /tmp/cc-daemon-501/55d18213/spare/0d5a9b0d.pty.sock 200 50 -- /Users/karrix/.local/share/claude/versions/2.1.296 --bg-spare /tmp/cc-daemon-501/55d18213/spare/0d5a9b0d.claim.sock",
+          "/Users/karrix/.local/bin/claude daemon run --origin transient --spawned-by {\"label\":\"claude\",\"cwd\":\"/Users/karrix/api-status/nomo\",\"pid\":18723}",
+          "/sbin/launchd"
+        ],
+        "entrypoint": "cli"
+      },
+      "expected": {
+        "headless": true
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation ring: chain ends at the daemon",
+      "input": {
+        "selfArgs": "bun /Users/karrix/.claude/plugins/cache/karrixlee/nomo/2.3.0/plugin/dist/cc-status.mjs",
+        "ancestorArgs": [
+          "claude bg-spare --bg-spare /tmp/cc-daemon-501/55d18213/spare/0d5a9b0d.claim.sock",
+          "claude bg-pty-host --bg-pty-host /tmp/cc-daemon-501/55d18213/spare/0d5a9b0d.pty.sock 200 50 -- /Users/karrix/.local/share/claude/versions/2.1.296 --bg-spare /tmp/cc-daemon-501/55d18213/spare/0d5a9b0d.claim.sock",
+          "/Users/karrix/.local/bin/claude daemon run --origin transient --spawned-by {\"label\":\"claude\",\"cwd\":\"/Users/karrix/api-status/nomo\",\"pid\":18723}"
+        ],
+        "entrypoint": "cli"
+      },
+      "expected": {
+        "headless": true
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation ring: claude-mem worker above the daemon",
+      "input": {
+        "selfArgs": "bun /Users/karrix/.claude/plugins/cache/karrixlee/nomo/2.3.0/plugin/dist/cc-status.mjs",
+        "ancestorArgs": [
+          "claude bg-spare --bg-spare /tmp/cc-daemon-501/55d18213/spare/0d5a9b0d.claim.sock",
+          "claude bg-pty-host --bg-pty-host /tmp/cc-daemon-501/55d18213/spare/0d5a9b0d.pty.sock 200 50 -- /Users/karrix/.local/share/claude/versions/2.1.296 --bg-spare /tmp/cc-daemon-501/55d18213/spare/0d5a9b0d.claim.sock",
+          "/Users/karrix/.local/bin/claude daemon run --origin transient --spawned-by {\"label\":\"claude\",\"cwd\":\"/Users/karrix/api-status/nomo\",\"pid\":18723}",
+          "node /Users/x/.claude-mem/worker-service.js",
+          "claude"
+        ],
+        "entrypoint": "cli"
+      },
+      "expected": {
+        "headless": true
+      }
+    },
+    {
+      "name": "claudeHeadlessInvocation ring: under a desktop conversation window",
+      "input": {
+        "selfArgs": "bun /Users/karrix/.claude/plugins/cache/karrixlee/nomo/2.3.0/plugin/dist/cc-status.mjs",
+        "ancestorArgs": [
+          "claude bg-spare --bg-spare /tmp/cc-daemon-501/55d18213/spare/0d5a9b0d.claim.sock",
+          "claude bg-pty-host --bg-pty-host /tmp/cc-daemon-501/55d18213/spare/0d5a9b0d.pty.sock 200 50 -- /Users/karrix/.local/share/claude/versions/2.1.296 --bg-spare /tmp/cc-daemon-501/55d18213/spare/0d5a9b0d.claim.sock",
+          "/Users/karrix/.local/bin/claude daemon run --origin transient --spawned-by {\"label\":\"claude\",\"cwd\":\"/Users/karrix/api-status/nomo\",\"pid\":18723}",
+          "/Users/karrix/Library/Application Support/Claude/claude-code/2.1.296/claude.app/Contents/MacOS/claude --output-format stream-json --verbose --input-format stream-json",
+          "/Applications/Claude.app/Contents/Helpers/disclaimer /Users/karrix/Library/Application Support/Claude/claude-code/2.1.296/claude.app/Contents/MacOS/claude",
+          "/Applications/Claude.app/Contents/MacOS/Claude"
+        ],
+        "entrypoint": "claude-desktop"
+      },
+      "expected": {
+        "headless": true
+      }
+    },
+    {
+      "name": "claudeDesktopInvocation future claude-code version",
+      "input": {
+        "selfArgs": "/Users/karrix/Library/Application Support/Claude/claude-code/9.9.999/claude.app/Contents/MacOS/claude --output-format stream-json --verbose --input-format stream-json --effort high --model claude-opus-4-8 --permission-prompt-tool stdio --allowedTools mcp__computer-use,mcp__web --setting-sources=user,project,local --permission-mode auto --include-partial-messages --plugin-dir /Users/karrix/.claude/plugins/cache/thedotmack/claude-mem/13.12.4 --plugin-dir /Users/karrix/.claude/plugins/cache/karrixlee/nomo/2.0.1 --thinking-display summarized --replay-user-messages --settings {}",
+        "ancestorArgs": [
+          "/Applications/Claude.app/Contents/Helpers/disclaimer /Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude",
+          "/Applications/Claude.app/Contents/MacOS/Claude"
+        ]
+      },
+      "expected": {
+        "desktop": true
+      }
+    },
+    {
+      "name": "claudeDesktopInvocation relocated Claude.app",
+      "input": {
+        "selfArgs": "/Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude --output-format stream-json --verbose --input-format stream-json --effort high --model claude-opus-4-8 --permission-prompt-tool stdio --allowedTools mcp__computer-use,mcp__web --setting-sources=user,project,local --permission-mode auto --include-partial-messages --plugin-dir /Users/karrix/.claude/plugins/cache/thedotmack/claude-mem/13.12.4 --plugin-dir /Users/karrix/.claude/plugins/cache/karrixlee/nomo/2.0.1 --thinking-display summarized --replay-user-messages --settings {}",
+        "ancestorArgs": [
+          "/Users/karrix/Applications/Claude.app/Contents/Helpers/disclaimer /Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude",
+          "/Users/karrix/Applications/Claude.app/Contents/MacOS/Claude"
+        ]
+      },
+      "expected": {
+        "desktop": true
+      }
+    },
+    {
+      "name": "claudeDesktopInvocation half match: bundled binary without disclaimer",
+      "input": {
+        "selfArgs": "/Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude --output-format stream-json --verbose --input-format stream-json --effort high --model claude-opus-4-8 --permission-prompt-tool stdio --allowedTools mcp__computer-use,mcp__web --setting-sources=user,project,local --permission-mode auto --include-partial-messages --plugin-dir /Users/karrix/.claude/plugins/cache/thedotmack/claude-mem/13.12.4 --plugin-dir /Users/karrix/.claude/plugins/cache/karrixlee/nomo/2.0.1 --thinking-display summarized --replay-user-messages --settings {}",
+        "ancestorArgs": [
+          "/bin/zsh -l"
+        ]
+      },
+      "expected": {
+        "desktop": false
+      }
+    },
+    {
+      "name": "claudeDesktopInvocation half match: disclaimer over a PATH claude",
+      "input": {
+        "selfArgs": "/Users/karrix/.local/bin/claude --output-format stream-json --verbose --input-format stream-json --model claude-sonnet-4-6 --permission-prompt-tool stdio --permission-mode dontAsk --no-session-persistence",
+        "ancestorArgs": [
+          "/Applications/Claude.app/Contents/Helpers/disclaimer /Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude",
+          "/Applications/Claude.app/Contents/MacOS/Claude"
+        ]
+      },
+      "expected": {
+        "desktop": false
+      }
+    },
+    {
+      "name": "claudeDesktopInvocation full anchor match",
+      "input": {
+        "selfArgs": "/Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude --output-format stream-json --verbose --input-format stream-json --effort high --model claude-opus-4-8 --permission-prompt-tool stdio --allowedTools mcp__computer-use,mcp__web --setting-sources=user,project,local --permission-mode auto --include-partial-messages --plugin-dir /Users/karrix/.claude/plugins/cache/thedotmack/claude-mem/13.12.4 --plugin-dir /Users/karrix/.claude/plugins/cache/karrixlee/nomo/2.0.1 --thinking-display summarized --replay-user-messages --settings {}",
+        "ancestorArgs": [
+          "/Applications/Claude.app/Contents/Helpers/disclaimer /Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude",
+          "/Applications/Claude.app/Contents/MacOS/Claude"
+        ]
+      },
+      "expected": {
+        "desktop": true
+      }
+    },
+    {
+      "name": "claudeDesktopInvocation empty entrypoint: anchors stand alone",
+      "input": {
+        "selfArgs": "/Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude --output-format stream-json --verbose --input-format stream-json --effort high --model claude-opus-4-8 --permission-prompt-tool stdio --allowedTools mcp__computer-use,mcp__web --setting-sources=user,project,local --permission-mode auto --include-partial-messages --plugin-dir /Users/karrix/.claude/plugins/cache/thedotmack/claude-mem/13.12.4 --plugin-dir /Users/karrix/.claude/plugins/cache/karrixlee/nomo/2.0.1 --thinking-display summarized --replay-user-messages --settings {}",
+        "ancestorArgs": [
+          "/Applications/Claude.app/Contents/Helpers/disclaimer /Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude",
+          "/Applications/Claude.app/Contents/MacOS/Claude"
+        ],
+        "entrypoint": ""
+      },
+      "expected": {
+        "desktop": true
+      }
+    },
+    {
+      "name": "claudeDesktopInvocation unknown invoker",
+      "input": {
+        "selfArgs": null,
+        "ancestorArgs": [
+          null
+        ]
+      },
+      "expected": {
+        "desktop": false
+      }
+    },
+    {
+      "name": "claudeDesktopInvocation cli entrypoint on an ordinary invoker",
+      "input": {
+        "selfArgs": "claude",
+        "ancestorArgs": [
+          "/bin/zsh -l"
+        ],
+        "entrypoint": "cli"
+      },
+      "expected": {
+        "desktop": false
+      }
+    },
+    {
+      "name": "claudeDesktopInvocation cli entrypoint on the bundled binary (anchors are a fallback, not a veto)",
+      "input": {
+        "selfArgs": "/Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude --output-format stream-json --verbose --input-format stream-json --effort high --model claude-opus-4-8 --permission-prompt-tool stdio --allowedTools mcp__computer-use,mcp__web --setting-sources=user,project,local --permission-mode auto --include-partial-messages --plugin-dir /Users/karrix/.claude/plugins/cache/thedotmack/claude-mem/13.12.4 --plugin-dir /Users/karrix/.claude/plugins/cache/karrixlee/nomo/2.0.1 --thinking-display summarized --replay-user-messages --settings {}",
+        "ancestorArgs": [
+          "/Applications/Claude.app/Contents/Helpers/disclaimer /Users/karrix/Library/Application Support/Claude/claude-code/2.1.227/claude.app/Contents/MacOS/claude",
+          "/Applications/Claude.app/Contents/MacOS/Claude"
+        ],
+        "entrypoint": "cli"
+      },
+      "expected": {
+        "desktop": true
+      }
+    }
+  ]
+}

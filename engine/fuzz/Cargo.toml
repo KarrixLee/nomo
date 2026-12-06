@@ -1,0 +1,230 @@
+# Fuzz targets for every parser a stranger can reach (RUST-STYLE section 6, review S7, NOM-227).
+# Needs a nightly toolchain, used only here: `cargo +nightly fuzz run <target> -- -max_total_time=60`.
+# A crash is a release blocker. Its own workspace, so it never joins the engine's build.
+[package]
+name = "nomo-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+
+[dependencies]
+# The libFuzzer driver cargo-fuzz uses.
+libfuzzer-sys = "=0.4.13"
+nomo = { path = ".." }
+serde_json = { version = "1", default-features = false, features = ["std", "preserve_order"] }
+
+[[bin]]
+name = "hook_stdin"
+path = "fuzz_targets/hook_stdin.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "record"
+path = "fuzz_targets/record.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config"
+path = "fuzz_targets/config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "relay_reply"
+path = "fuzz_targets/relay_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "procargs2"
+path = "fuzz_targets/procargs2.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decision_reply"
+path = "fuzz_targets/decision_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "agent_payloads"
+path = "fuzz_targets/agent_payloads.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lan_loopback"
+path = "fuzz_targets/lan_loopback.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "codex_policy"
+path = "fuzz_targets/codex_policy.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "agent_files"
+path = "fuzz_targets/agent_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "outbox_frame"
+path = "fuzz_targets/outbox_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "notify_payload"
+path = "fuzz_targets/notify_payload.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "agent_transcripts"
+path = "fuzz_targets/agent_transcripts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cc_session_file"
+path = "fuzz_targets/cc_session_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "activity_lines"
+path = "fuzz_targets/activity_lines.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "codex_ws_frames"
+path = "fuzz_targets/codex_ws_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "activity_rows"
+path = "fuzz_targets/activity_rows.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "herdr_panes"
+path = "fuzz_targets/herdr_panes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lan_request"
+path = "fuzz_targets/lan_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lan_ops"
+path = "fuzz_targets/lan_ops.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "codex_jsonrpc"
+path = "fuzz_targets/codex_jsonrpc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "activity_state"
+path = "fuzz_targets/activity_state.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "helper_commands"
+path = "fuzz_targets/helper_commands.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pair_status"
+path = "fuzz_targets/pair_status.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pair_start"
+path = "fuzz_targets/pair_start.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pair_page"
+path = "fuzz_targets/pair_page.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "status_inputs"
+path = "fuzz_targets/status_inputs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "opencode_update"
+path = "fuzz_targets/opencode_update.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "opencode_bridge"
+path = "fuzz_targets/opencode_bridge.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "command_nonces"
+path = "fuzz_targets/command_nonces.rs"
+test = false
+doc = false
+bench = false

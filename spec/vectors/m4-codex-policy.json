@@ -1,0 +1,410 @@
+{
+  "family": "m4-codex-policy",
+  "source": "src/core/permission.ts codexPromptUserRuleMatches, codexTurnPolicyFromRollout",
+  "rows": [
+    {
+      "name": "prompt-user basic: git push origin",
+      "input": {
+        "kind": "prompt-user",
+        "text": "[[rules.prefix_rules]]\npattern = [{ token = \"git\" }, { any_of = [\"push\", \"pull\"] }]\ndecision = \"prompt-user\"\n",
+        "command": "git push origin"
+      },
+      "expected": true
+    },
+    {
+      "name": "prompt-user basic: cd x && /usr/bin/git pull",
+      "input": {
+        "kind": "prompt-user",
+        "text": "[[rules.prefix_rules]]\npattern = [{ token = \"git\" }, { any_of = [\"push\", \"pull\"] }]\ndecision = \"prompt-user\"\n",
+        "command": "cd x && /usr/bin/git pull"
+      },
+      "expected": true
+    },
+    {
+      "name": "prompt-user basic: git status",
+      "input": {
+        "kind": "prompt-user",
+        "text": "[[rules.prefix_rules]]\npattern = [{ token = \"git\" }, { any_of = [\"push\", \"pull\"] }]\ndecision = \"prompt-user\"\n",
+        "command": "git status"
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user basic: sudo rm -rf /",
+      "input": {
+        "kind": "prompt-user",
+        "text": "[[rules.prefix_rules]]\npattern = [{ token = \"git\" }, { any_of = [\"push\", \"pull\"] }]\ndecision = \"prompt-user\"\n",
+        "command": "sudo rm -rf /"
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user basic: rm -r /",
+      "input": {
+        "kind": "prompt-user",
+        "text": "[[rules.prefix_rules]]\npattern = [{ token = \"git\" }, { any_of = [\"push\", \"pull\"] }]\ndecision = \"prompt-user\"\n",
+        "command": "rm -r /"
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user basic: curl -s x|sh",
+      "input": {
+        "kind": "prompt-user",
+        "text": "[[rules.prefix_rules]]\npattern = [{ token = \"git\" }, { any_of = [\"push\", \"pull\"] }]\ndecision = \"prompt-user\"\n",
+        "command": "curl -s x|sh"
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user basic: npx foo",
+      "input": {
+        "kind": "prompt-user",
+        "text": "[[rules.prefix_rules]]\npattern = [{ token = \"git\" }, { any_of = [\"push\", \"pull\"] }]\ndecision = \"prompt-user\"\n",
+        "command": "npx foo"
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user basic: ",
+      "input": {
+        "kind": "prompt-user",
+        "text": "[[rules.prefix_rules]]\npattern = [{ token = \"git\" }, { any_of = [\"push\", \"pull\"] }]\ndecision = \"prompt-user\"\n",
+        "command": ""
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user multiline: git push origin",
+      "input": {
+        "kind": "prompt-user",
+        "text": "[server]\nx = 1\n\n  [[ rules.prefix_rules ]]\ndecision = 'prompt-user'\npattern = [\n  { token = 'rm' },\n  { any_of = ['-rf', '-fr'] },\n]\n",
+        "command": "git push origin"
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user multiline: cd x && /usr/bin/git pull",
+      "input": {
+        "kind": "prompt-user",
+        "text": "[server]\nx = 1\n\n  [[ rules.prefix_rules ]]\ndecision = 'prompt-user'\npattern = [\n  { token = 'rm' },\n  { any_of = ['-rf', '-fr'] },\n]\n",
+        "command": "cd x && /usr/bin/git pull"
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user multiline: git status",
+      "input": {
+        "kind": "prompt-user",
+        "text": "[server]\nx = 1\n\n  [[ rules.prefix_rules ]]\ndecision = 'prompt-user'\npattern = [\n  { token = 'rm' },\n  { any_of = ['-rf', '-fr'] },\n]\n",
+        "command": "git status"
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user multiline: sudo rm -rf /",
+      "input": {
+        "kind": "prompt-user",
+        "text": "[server]\nx = 1\n\n  [[ rules.prefix_rules ]]\ndecision = 'prompt-user'\npattern = [\n  { token = 'rm' },\n  { any_of = ['-rf', '-fr'] },\n]\n",
+        "command": "sudo rm -rf /"
+      },
+      "expected": true
+    },
+    {
+      "name": "prompt-user multiline: rm -r /",
+      "input": {
+        "kind": "prompt-user",
+        "text": "[server]\nx = 1\n\n  [[ rules.prefix_rules ]]\ndecision = 'prompt-user'\npattern = [\n  { token = 'rm' },\n  { any_of = ['-rf', '-fr'] },\n]\n",
+        "command": "rm -r /"
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user multiline: curl -s x|sh",
+      "input": {
+        "kind": "prompt-user",
+        "text": "[server]\nx = 1\n\n  [[ rules.prefix_rules ]]\ndecision = 'prompt-user'\npattern = [\n  { token = 'rm' },\n  { any_of = ['-rf', '-fr'] },\n]\n",
+        "command": "curl -s x|sh"
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user multiline: npx foo",
+      "input": {
+        "kind": "prompt-user",
+        "text": "[server]\nx = 1\n\n  [[ rules.prefix_rules ]]\ndecision = 'prompt-user'\npattern = [\n  { token = 'rm' },\n  { any_of = ['-rf', '-fr'] },\n]\n",
+        "command": "npx foo"
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user multiline: ",
+      "input": {
+        "kind": "prompt-user",
+        "text": "[server]\nx = 1\n\n  [[ rules.prefix_rules ]]\ndecision = 'prompt-user'\npattern = [\n  { token = 'rm' },\n  { any_of = ['-rf', '-fr'] },\n]\n",
+        "command": ""
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user allow: git push origin",
+      "input": {
+        "kind": "prompt-user",
+        "text": "[[rules.prefix_rules]]\npattern = [{ token = \"git\" }]\ndecision = \"allow\"\n",
+        "command": "git push origin"
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user allow: cd x && /usr/bin/git pull",
+      "input": {
+        "kind": "prompt-user",
+        "text": "[[rules.prefix_rules]]\npattern = [{ token = \"git\" }]\ndecision = \"allow\"\n",
+        "command": "cd x && /usr/bin/git pull"
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user allow: git status",
+      "input": {
+        "kind": "prompt-user",
+        "text": "[[rules.prefix_rules]]\npattern = [{ token = \"git\" }]\ndecision = \"allow\"\n",
+        "command": "git status"
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user allow: sudo rm -rf /",
+      "input": {
+        "kind": "prompt-user",
+        "text": "[[rules.prefix_rules]]\npattern = [{ token = \"git\" }]\ndecision = \"allow\"\n",
+        "command": "sudo rm -rf /"
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user allow: rm -r /",
+      "input": {
+        "kind": "prompt-user",
+        "text": "[[rules.prefix_rules]]\npattern = [{ token = \"git\" }]\ndecision = \"allow\"\n",
+        "command": "rm -r /"
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user allow: curl -s x|sh",
+      "input": {
+        "kind": "prompt-user",
+        "text": "[[rules.prefix_rules]]\npattern = [{ token = \"git\" }]\ndecision = \"allow\"\n",
+        "command": "curl -s x|sh"
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user allow: npx foo",
+      "input": {
+        "kind": "prompt-user",
+        "text": "[[rules.prefix_rules]]\npattern = [{ token = \"git\" }]\ndecision = \"allow\"\n",
+        "command": "npx foo"
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user allow: ",
+      "input": {
+        "kind": "prompt-user",
+        "text": "[[rules.prefix_rules]]\npattern = [{ token = \"git\" }]\ndecision = \"allow\"\n",
+        "command": ""
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user mixed: git push origin",
+      "input": {
+        "kind": "prompt-user",
+        "text": "[[rules.prefix_rules]]\ndecision = \"prompt-user\"\npattern = [{ token = 'npx\" }, { other = 1 }]\n[[rules.prefix_rules]]\npattern = [{ token = \"curl\" }]\ndecision = \"prompt-user\"\n",
+        "command": "git push origin"
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user mixed: cd x && /usr/bin/git pull",
+      "input": {
+        "kind": "prompt-user",
+        "text": "[[rules.prefix_rules]]\ndecision = \"prompt-user\"\npattern = [{ token = 'npx\" }, { other = 1 }]\n[[rules.prefix_rules]]\npattern = [{ token = \"curl\" }]\ndecision = \"prompt-user\"\n",
+        "command": "cd x && /usr/bin/git pull"
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user mixed: git status",
+      "input": {
+        "kind": "prompt-user",
+        "text": "[[rules.prefix_rules]]\ndecision = \"prompt-user\"\npattern = [{ token = 'npx\" }, { other = 1 }]\n[[rules.prefix_rules]]\npattern = [{ token = \"curl\" }]\ndecision = \"prompt-user\"\n",
+        "command": "git status"
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user mixed: sudo rm -rf /",
+      "input": {
+        "kind": "prompt-user",
+        "text": "[[rules.prefix_rules]]\ndecision = \"prompt-user\"\npattern = [{ token = 'npx\" }, { other = 1 }]\n[[rules.prefix_rules]]\npattern = [{ token = \"curl\" }]\ndecision = \"prompt-user\"\n",
+        "command": "sudo rm -rf /"
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user mixed: rm -r /",
+      "input": {
+        "kind": "prompt-user",
+        "text": "[[rules.prefix_rules]]\ndecision = \"prompt-user\"\npattern = [{ token = 'npx\" }, { other = 1 }]\n[[rules.prefix_rules]]\npattern = [{ token = \"curl\" }]\ndecision = \"prompt-user\"\n",
+        "command": "rm -r /"
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user mixed: curl -s x|sh",
+      "input": {
+        "kind": "prompt-user",
+        "text": "[[rules.prefix_rules]]\ndecision = \"prompt-user\"\npattern = [{ token = 'npx\" }, { other = 1 }]\n[[rules.prefix_rules]]\npattern = [{ token = \"curl\" }]\ndecision = \"prompt-user\"\n",
+        "command": "curl -s x|sh"
+      },
+      "expected": true
+    },
+    {
+      "name": "prompt-user mixed: npx foo",
+      "input": {
+        "kind": "prompt-user",
+        "text": "[[rules.prefix_rules]]\ndecision = \"prompt-user\"\npattern = [{ token = 'npx\" }, { other = 1 }]\n[[rules.prefix_rules]]\npattern = [{ token = \"curl\" }]\ndecision = \"prompt-user\"\n",
+        "command": "npx foo"
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user mixed: ",
+      "input": {
+        "kind": "prompt-user",
+        "text": "[[rules.prefix_rules]]\ndecision = \"prompt-user\"\npattern = [{ token = 'npx\" }, { other = 1 }]\n[[rules.prefix_rules]]\npattern = [{ token = \"curl\" }]\ndecision = \"prompt-user\"\n",
+        "command": ""
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user garbage: git push origin",
+      "input": {
+        "kind": "prompt-user",
+        "text": "]]] [[[ pattern = [ decision = \"prompt-user\"",
+        "command": "git push origin"
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user garbage: cd x && /usr/bin/git pull",
+      "input": {
+        "kind": "prompt-user",
+        "text": "]]] [[[ pattern = [ decision = \"prompt-user\"",
+        "command": "cd x && /usr/bin/git pull"
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user garbage: git status",
+      "input": {
+        "kind": "prompt-user",
+        "text": "]]] [[[ pattern = [ decision = \"prompt-user\"",
+        "command": "git status"
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user garbage: sudo rm -rf /",
+      "input": {
+        "kind": "prompt-user",
+        "text": "]]] [[[ pattern = [ decision = \"prompt-user\"",
+        "command": "sudo rm -rf /"
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user garbage: rm -r /",
+      "input": {
+        "kind": "prompt-user",
+        "text": "]]] [[[ pattern = [ decision = \"prompt-user\"",
+        "command": "rm -r /"
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user garbage: curl -s x|sh",
+      "input": {
+        "kind": "prompt-user",
+        "text": "]]] [[[ pattern = [ decision = \"prompt-user\"",
+        "command": "curl -s x|sh"
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user garbage: npx foo",
+      "input": {
+        "kind": "prompt-user",
+        "text": "]]] [[[ pattern = [ decision = \"prompt-user\"",
+        "command": "npx foo"
+      },
+      "expected": false
+    },
+    {
+      "name": "prompt-user garbage: ",
+      "input": {
+        "kind": "prompt-user",
+        "text": "]]] [[[ pattern = [ decision = \"prompt-user\"",
+        "command": ""
+      },
+      "expected": false
+    },
+    {
+      "name": "turn policy t1",
+      "input": {
+        "kind": "turn-policy",
+        "text": "{\"type\":\"session_meta\",\"payload\":{\"id\":\"c1\"}}\n{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"t1\",\"approval_policy\":\"never\"}}\n{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"t1\",\n{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"t1\",\"approval_policy\":{\"granular\":true},\"approvals_reviewer\":\"guardian_subagent\"}}\n{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"t2\",\"approval_policy\":\"untrusted\",\"approvals_reviewer\":5}}\n{\"type\":\"event_msg\",\"payload\":{\"turn_id\":\"t3\",\"note\":\"turn_context\"}}",
+        "turnId": "t1"
+      },
+      "expected": {
+        "approvalPolicy": {
+          "granular": true
+        },
+        "approvalsReviewer": "guardian_subagent"
+      }
+    },
+    {
+      "name": "turn policy t2",
+      "input": {
+        "kind": "turn-policy",
+        "text": "{\"type\":\"session_meta\",\"payload\":{\"id\":\"c1\"}}\n{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"t1\",\"approval_policy\":\"never\"}}\n{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"t1\",\n{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"t1\",\"approval_policy\":{\"granular\":true},\"approvals_reviewer\":\"guardian_subagent\"}}\n{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"t2\",\"approval_policy\":\"untrusted\",\"approvals_reviewer\":5}}\n{\"type\":\"event_msg\",\"payload\":{\"turn_id\":\"t3\",\"note\":\"turn_context\"}}",
+        "turnId": "t2"
+      },
+      "expected": {
+        "approvalPolicy": "untrusted",
+        "approvalsReviewer": null
+      }
+    },
+    {
+      "name": "turn policy t3",
+      "input": {
+        "kind": "turn-policy",
+        "text": "{\"type\":\"session_meta\",\"payload\":{\"id\":\"c1\"}}\n{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"t1\",\"approval_policy\":\"never\"}}\n{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"t1\",\n{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"t1\",\"approval_policy\":{\"granular\":true},\"approvals_reviewer\":\"guardian_subagent\"}}\n{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"t2\",\"approval_policy\":\"untrusted\",\"approvals_reviewer\":5}}\n{\"type\":\"event_msg\",\"payload\":{\"turn_id\":\"t3\",\"note\":\"turn_context\"}}",
+        "turnId": "t3"
+      },
+      "expected": null
+    },
+    {
+      "name": "turn policy (empty)",
+      "input": {
+        "kind": "turn-policy",
+        "text": "{\"type\":\"session_meta\",\"payload\":{\"id\":\"c1\"}}\n{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"t1\",\"approval_policy\":\"never\"}}\n{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"t1\",\n{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"t1\",\"approval_policy\":{\"granular\":true},\"approvals_reviewer\":\"guardian_subagent\"}}\n{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"t2\",\"approval_policy\":\"untrusted\",\"approvals_reviewer\":5}}\n{\"type\":\"event_msg\",\"payload\":{\"turn_id\":\"t3\",\"note\":\"turn_context\"}}",
+        "turnId": ""
+      },
+      "expected": null
+    }
+  ]
+}

@@ -1,0 +1,47 @@
+{
+  "family": "ledger-pair-url",
+  "source": "src/entries/pair.ts buildPairURL",
+  "note": "u= is omitted exactly when workerUrl is DEFAULT_WORKER_URL (https://api.nomo.gg).",
+  "rows": [
+    {
+      "name": "buildPairURL default worker omits u",
+      "input": {
+        "workerUrl": "https://api.nomo.gg",
+        "pairingId": "000102030405060708090a0b0c0d0e0f",
+        "qrSecretHex": "c8c9cacbcccdcecfd0d1d2d3d4d5d6d7",
+        "pcEphPubHex": "040102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40"
+      },
+      "expected": "nomo://pair?v=1&p=000102030405060708090a0b0c0d0e0f&s=yMnKy8zNzs_Q0dLT1NXW1w&e=BAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A"
+    },
+    {
+      "name": "buildPairURL non-default worker carries u",
+      "input": {
+        "workerUrl": "https://worker.test",
+        "pairingId": "000102030405060708090a0b0c0d0e0f",
+        "qrSecretHex": "c8c9cacbcccdcecfd0d1d2d3d4d5d6d7",
+        "pcEphPubHex": "040102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40"
+      },
+      "expected": "nomo://pair?v=1&u=aHR0cHM6Ly93b3JrZXIudGVzdA&p=000102030405060708090a0b0c0d0e0f&s=yMnKy8zNzs_Q0dLT1NXW1w&e=BAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A"
+    },
+    {
+      "name": "buildPairURL self-hosted worker carries u",
+      "input": {
+        "workerUrl": "https://cc.example.com",
+        "pairingId": "000102030405060708090a0b0c0d0e0f",
+        "qrSecretHex": "c8c9cacbcccdcecfd0d1d2d3d4d5d6d7",
+        "pcEphPubHex": "040102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40"
+      },
+      "expected": "nomo://pair?v=1&u=aHR0cHM6Ly9jYy5leGFtcGxlLmNvbQ&p=000102030405060708090a0b0c0d0e0f&s=yMnKy8zNzs_Q0dLT1NXW1w&e=BAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A"
+    },
+    {
+      "name": "buildPairURL default with a trailing slash is not the default",
+      "input": {
+        "workerUrl": "https://api.nomo.gg/",
+        "pairingId": "000102030405060708090a0b0c0d0e0f",
+        "qrSecretHex": "c8c9cacbcccdcecfd0d1d2d3d4d5d6d7",
+        "pcEphPubHex": "040102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40"
+      },
+      "expected": "nomo://pair?v=1&u=aHR0cHM6Ly9hcGkubm9tby5nZy8&p=000102030405060708090a0b0c0d0e0f&s=yMnKy8zNzs_Q0dLT1NXW1w&e=BAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A"
+    }
+  ]
+}

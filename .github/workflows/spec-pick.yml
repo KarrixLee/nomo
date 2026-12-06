@@ -1,0 +1,81 @@
+# Run part of the behaviour suite by hand, on the platforms you pick, as many times as you want (Actions →
+# spec-pick → Run workflow, or `gh workflow run spec-pick.yml --ref <branch> -f files=... -f repeat=30`).
+# Made for proving a flake fix: one suspect case 30 times on Linux says more than three full suites and
+# takes minutes, not 45. The merge gate stays ci.yml's spec-gate (the whole suite, three runs per platform).
+# No secrets and a read-only token; the inputs reach the shell only through env and are checked first.
+name: spec-pick
+on:
+  workflow_dispatch:
+    inputs:
+      files:
+        description: Spec files or folders, space-separated (e.g. spec/behaviour/tr/lan-frames.test.ts)
+        default: spec/
+        required: true
+      name:
+        description: Only cases whose name matches this pattern (bun test -t), e.g. BS-TR-39. Empty runs them all
+        default: ""
+      repeat:
+        description: Sequential runs per platform (1–50); every run always runs, so the flake rate shows
+        default: "1"
+        required: true
+      platform:
+        description: Where to run
+        type: choice
+        default: all
+        options: [all, macos-15, macos-15-intel, ubuntu-24.04]
+permissions:
+  contents: read
+
+jobs:
+  pick:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.platform == 'all' && '["macos-15","macos-15-intel","ubuntu-24.04"]' || format('["{0}"]', inputs.platform)) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: check the inputs
+        env:
+          FILES: ${{ inputs.files }}
+          REPEAT: ${{ inputs.repeat }}
+        run: |
+          [[ "$FILES" =~ ^[A-Za-z0-9_./\ -]+$ ]] || { echo "files: only paths, letters, digits, . _ / - and spaces" >&2; exit 2; }
+          for f in $FILES; do [[ "$f" == spec* && "$f" != *..* && -e "$f" ]] || { echo "files: $f is not a path under spec/" >&2; exit 2; }; done
+          [[ "$REPEAT" =~ ^[0-9]+$ ]] && (( REPEAT >= 1 && REPEAT <= 50 )) || { echo "repeat: a whole number from 1 to 50" >&2; exit 2; }
+        shell: bash
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        with:
+          bun-version: 1.4.4
+      - run: rustup show active-toolchain
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q expect
+      - run: bun install --frozen-lockfile
+      - run: tools/dev-bin.sh
+      - name: the picked cases, sequential runs
+        env:
+          FILES: ${{ inputs.files }}
+          NAME: ${{ inputs.name }}
+          REPEAT: ${{ inputs.repeat }}
+        run: |
+          mkdir -p spec-pick
+          read -ra files <<<"$FILES"
+          filter=(); [ -n "$NAME" ] && filter=(-t "$NAME")
+          failed=0
+          for i in $(seq 1 "$REPEAT"); do
+            # A pass needs at least one case that ran and passed: a case that skips itself here is no proof.
+            if bun test "${files[@]}" "${filter[@]}" >"spec-pick/run-$i.log" 2>&1 && grep -qE '^ *[1-9][0-9]* pass' "spec-pick/run-$i.log"; then echo "run $i: pass"; else echo "run $i: FAIL"; failed=$((failed + 1)); fi
+            tail -n 4 "spec-pick/run-$i.log"
+          done
+          echo "== $failed of $REPEAT runs failed on ${{ matrix.os }}"
+          [ "$failed" -eq 0 ]
+        shell: bash
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: spec-pick-${{ matrix.os }}
+          path: spec-pick/
+          retention-days: 14

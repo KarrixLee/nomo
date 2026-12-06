@@ -1,0 +1,105 @@
+# The release BUILD (RELEASE.md "Engine binaries"; review F2, NOM-231): every cargo run of a release, and
+# nothing else. Called only by release.yml (workflow_call: it cannot be started on its own).
+#
+# THIS FILE MUST NEVER SEE A SECRET. Every dependency build script and proc-macro (ring and libsqlite3-sys
+# compile C, serde_derive, thiserror-impl, ...) runs here, so: no `secrets.*`, no `environment:`, a
+# read-only token that is not left on disk (persist-credentials: false). release.yml calls this without
+# `secrets:`, so its secret store is empty anyway. Signing happens in release.yml's `sign` job, which never
+# runs cargo. ci.yml's release-guard job fails any push that breaks these rules.
+#
+# Output: unsigned files as artifacts, each beside a SHA-256 the next job checks before using it.
+name: release-build
+on:
+  workflow_call:
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  # Static musl files with cargo-zigbuild, each on its own architecture so the result can be run and
+  # checked here. Always through engine/build-release.sh: builder paths remapped, run from engine/
+  # (.cargo/config.toml applies), engine/VERSION stamped from plugin.json, never a dev build.
+  linux:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain && rustup target add ${{ matrix.arch }}-unknown-linux-musl
+      # Every downloaded tool is pinned: cargo-zigbuild by exact version with its own Cargo.lock (crates.io
+      # checks each crate's checksum), zig by the SHA-256 of the PyPI wheel for each runner (review I3).
+      # zig links the shipped Linux files.
+      - name: tools
+        run: |
+          cargo install --locked cargo-zigbuild@0.24.1
+          cat >"$RUNNER_TEMP/zig-requirements.txt" <<'EOF'
+          ziglang==0.17.1 \
+              --hash=sha256:ea6cc5d87b033cf0aedfbc8f9549a908cae6c50ac31f1698188fa48a74524b54 \
+              --hash=sha256:b7c5f02fccd40f89b999ee16a1f5ddced56e6182370f8affe494bcf8a28cf07e
+          EOF
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install --require-hashes --no-deps --only-binary :all: -r "$RUNNER_TEMP/zig-requirements.txt"
+          # cargo-zigbuild finds zig through `python3 -m ziglang`: this venv's python3 first on PATH.
+          echo "$RUNNER_TEMP/zig/bin" >>"$GITHUB_PATH"
+      - name: build
+        env:
+          NOMO_CARGO_BUILD: zigbuild
+        run: |
+          env -u NOMO_DEV_BUILD engine/build-release.sh --locked --target ${{ matrix.arch }}-unknown-linux-musl
+          mkdir -p out && cp engine/target/${{ matrix.arch }}-unknown-linux-musl/release/nomo out/nomo-linux-${{ matrix.arch }}
+      - name: check
+        run: |
+          f=out/nomo-linux-${{ matrix.arch }}
+          tools/check-release-binary.sh "$f"
+          file "$f" | grep -q 'statically linked'
+          want=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([0-9.]*\)".*/\1/p' plugin/.claude-plugin/plugin.json | head -n 1)
+          test "$("$f" --version)" = "$want"
+          if "$f" --dev-build; then echo "a developer's build" >&2; exit 1; fi
+          (cd out && sha256sum nomo-linux-${{ matrix.arch }} >nomo-linux-${{ matrix.arch }}.sha256 && cat nomo-linux-${{ matrix.arch }}.sha256)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nomo-linux-${{ matrix.arch }}
+          path: out/
+          if-no-files-found: error
+
+  # Both macOS architectures, unsigned, on one runner (tools/sign-macos.sh build). lipo and the signature
+  # happen in release.yml's sign job.
+  macos:
+    # Intel: on 2 Dec 2026 GitHub twice found no arm64 macOS runner for this job in 15 minutes ("capacity
+    # constraints"); Intel runners were free. Both targets cross-compile on either host. The macOS 12 floor
+    # comes from engine/.cargo/config.toml. The arm64 file still runs on arm64 before main: the sign job's
+    # arm64 leg and ci.yml's required shipped-binaries leg on macos-latest both execute it.
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain
+      - name: build
+        run: env -u NOMO_DEV_BUILD tools/sign-macos.sh build out
+      - name: check
+        run: |
+          want=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([0-9.]*\)".*/\1/p' plugin/.claude-plugin/plugin.json | head -n 1)
+          test "$(lipo -archs out/nomo-darwin-arm64)" = arm64
+          test "$(lipo -archs out/nomo-darwin-x86_64)" = x86_64
+          # Run each file this host can run: x86_64 on Intel; both on arm64 (x86_64 under Rosetta).
+          runnable=out/nomo-darwin-x86_64
+          [ "$(uname -m)" = arm64 ] && runnable="out/nomo-darwin-arm64 $runnable"
+          for f in $runnable; do
+            test "$("$f" --version)" = "$want"
+            if "$f" --dev-build; then echo "$f: a developer's build" >&2; exit 1; fi
+          done
+          (cd out && shasum -a 256 nomo-darwin-arm64 nomo-darwin-x86_64 >nomo-darwin-unsigned.sha256 && cat nomo-darwin-unsigned.sha256)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nomo-darwin-unsigned
+          path: out/
+          if-no-files-found: error

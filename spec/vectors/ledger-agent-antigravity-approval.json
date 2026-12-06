@@ -1,0 +1,3648 @@
+{
+  "family": "ledger-agent-antigravity-approval",
+  "source": "src/core/antigravity-approval.ts (antigravityApprovalRequest)",
+  "note": "input = {input: the PreToolUse payload, rules: {allow, ask, deny}, protectedDirs}. expected = the phone request (sessionId, cwd?, transcriptPath, agyTool, toolName, toolInput) or null = not held (answer the fallback). regex: rule patterns are JavaScript RegExp source (no flags); one that does not compile matches everything on the deny/ask side.",
+  "rows": [
+    {
+      "name": "antigravityApprovalRequest/card: run_command → shell with summary",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "rm -rf build",
+              "WaitMsBeforeAsync": 5000,
+              "toolSummary": "Clean the build dir"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "rm -rf build",
+          "description": "Clean the build dir"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/card: write_file → Write",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "write_file",
+            "args": {
+              "Path": "/Users/x/proj/a.txt"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "write_file",
+        "toolName": "Write",
+        "toolInput": {
+          "file_path": "/Users/x/proj/a.txt"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/card: replace_file_content → card with file_path",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "replace_file_content",
+            "args": {
+              "TargetFile": "/etc/hosts"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "replace_file_content",
+        "toolName": "Edit",
+        "toolInput": {
+          "file_path": "/etc/hosts"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/card: edit_file → card with file_path",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "edit_file",
+            "args": {
+              "Path": "/etc/hosts"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "edit_file",
+        "toolName": "Edit",
+        "toolInput": {
+          "file_path": "/etc/hosts"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/card: multi_replace_file_content → card with file_path",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "multi_replace_file_content",
+            "args": {
+              "TargetFile": "/etc/hosts"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "multi_replace_file_content",
+        "toolName": "Edit",
+        "toolInput": {
+          "file_path": "/etc/hosts"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/card: write_to_file → card with file_path",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "write_to_file",
+            "args": {
+              "TargetFile": "/etc/hosts"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "write_to_file",
+        "toolName": "Write",
+        "toolInput": {
+          "file_path": "/etc/hosts"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/not held: read_file",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "read_file",
+            "args": {
+              "Path": "/x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/not held: view_file",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "view_file",
+            "args": {
+              "Path": "/x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/not held: list_dir",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "list_dir",
+            "args": {
+              "Path": "/x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/not held: grep_search",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "grep_search",
+            "args": {
+              "Path": "/x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/not held: search_web",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "search_web",
+            "args": {
+              "Path": "/x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/not held: ask_question",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "ask_question",
+            "args": {
+              "Path": "/x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/not held: unsafe conversationId",
+      "input": {
+        "input": {
+          "conversationId": "../../etc",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "rm -rf build",
+              "WaitMsBeforeAsync": 5000,
+              "toolSummary": "Clean the build dir"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/not held: run_command with no CommandLine",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {}
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/allow: git status prefix passes",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "git status -s"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(git status)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/allow: command(*) passes everything",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "anything"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(*)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/allow: command(git) does not match gitx",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "gitx status"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(git)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "gitx status"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/allow: compound line never passes",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "git status && rm -rf /"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(git)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "git status && rm -rf /"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/allow: ask beats allow",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "git push"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(git)"
+          ],
+          "ask": [
+            "command(git push)"
+          ],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "git push"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/allow: deny regex:.* beats allow",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "git push"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(git)"
+          ],
+          "ask": [],
+          "deny": [
+            "command(regex:.*)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/allow: regex allow never passes",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "git push"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(regex:git.*)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "git push"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/allow: write_file(src/) relative to workspace",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "write_file",
+            "args": {
+              "Path": "/Users/x/proj/src/a.ts"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "write_file(src/)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/allow: write_file(src/) not srcx/",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "write_file",
+            "args": {
+              "Path": "/Users/x/proj/srcx/a.ts"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "write_file(src/)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "write_file",
+        "toolName": "Write",
+        "toolInput": {
+          "file_path": "/Users/x/proj/srcx/a.ts"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/deny: plain",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "rm -rf build"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny: beats matching allow AND ask",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "rm -rf build"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(rm)"
+          ],
+          "ask": [
+            "command(rm)"
+          ],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny: compound line containing it",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "ls && rm -rf build"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny: relative write_file(secrets/) resolved against workspace",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "write_file",
+            "args": {
+              "Path": "/Users/x/proj/secrets/k"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "write_file(secrets/)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny: unrelated command → phone",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "ls -la"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "ls -la"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose: \"rm -rf x\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "rm -rf x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose: \"FOO=1 rm -rf x\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "FOO=1 rm -rf x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose: \"sudo rm x\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "sudo rm x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose: \"sudo -u root rm x\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "sudo -u root rm x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose: \"doas rm x\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "doas rm x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose: \"env rm x\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "env rm x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose: \"env A=1 rm x\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "env A=1 rm x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose: \"command rm x\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "command rm x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose: \"exec rm x\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "exec rm x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose: \"nice -n 5 rm x\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "nice -n 5 rm x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose: \"time rm x\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "time rm x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose: \"nohup rm x &\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "nohup rm x &"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose: \"find . | xargs rm\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "find . | xargs rm"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose: \"builtin rm x\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "builtin rm x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose: \"/bin/rm x\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "/bin/rm x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose: \"\\\\rm x\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "\\rm x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose: \"'rm' x\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "'rm' x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose: \"\\\"rm\\\" x\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "\"rm\" x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose: \"ls && rm x\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "ls && rm x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose: \"ls || rm x\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "ls || rm x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose: \"ls; rm x\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "ls; rm x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose: \"ls | rm\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "ls | rm"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose: \"ls & rm x\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "ls & rm x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose: \"ls\\nrm x\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "ls\nrm x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose: \"echo $(rm x)\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "echo $(rm x)"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose: \"echo `rm x`\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "echo `rm x`"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose: \"(rm x)\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "(rm x)"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose: \"{ rm x; }\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "{ rm x; }"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/ask loose: sudo rm under allow sudo → phone",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "sudo rm x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(sudo)"
+          ],
+          "ask": [
+            "command(rm)"
+          ],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "sudo rm x"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose, unrelated → phone: ls -la",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "ls -la"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "ls -la"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose, unrelated → phone: git rm-cache",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "git rm-cache"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "git rm-cache"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose, unrelated → phone: echo removing",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "echo removing"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "echo removing"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose through wrappers: \"sh -c 'rm -rf x'\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "sh -c 'rm -rf x'"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose through wrappers: \"bash -c \\\"rm x\\\"\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "bash -c \"rm x\""
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose through wrappers: \"zsh -lc 'cd /; rm x'\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "zsh -lc 'cd /; rm x'"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose through wrappers: \"/bin/bash -c 'echo hi && rm x'\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "/bin/bash -c 'echo hi && rm x'"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose through wrappers: \"eval rm x\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "eval rm x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose through wrappers: \"eval 'rm x'\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "eval 'rm x'"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose through wrappers: \"timeout 5 rm x\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "timeout 5 rm x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose through wrappers: \"timeout -s KILL 10s rm x\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "timeout -s KILL 10s rm x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose through wrappers: \"watch -n 1 rm x\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "watch -n 1 rm x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose through wrappers: \"stdbuf -oL rm x\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "stdbuf -oL rm x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose through wrappers: \"nice -n 5 nohup env A=1 rm x\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "nice -n 5 nohup env A=1 rm x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose through wrappers: \"find . -exec rm {} +\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "find . -exec rm {} +"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose through wrappers: \"if true; then rm x; fi\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "if true; then rm x; fi"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose through wrappers: \"! rm x\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "! rm x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose through wrappers: \"su -c 'rm x'\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "su -c 'rm x'"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose through wrappers, unrelated → phone: timeout 5 ls",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "timeout 5 ls"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "timeout 5 ls"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/deny loose through wrappers, unrelated → phone: bash -c 'ls -la'",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "bash -c 'ls -la'"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(rm)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "bash -c 'ls -la'"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/deny path normalised: /Users/me/.ssh/authorized_keys",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "write_file",
+            "args": {
+              "Path": "/Users/me/.ssh/authorized_keys"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "write_file(/Users/me/.ssh)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny path normalised: /tmp/../Users/me/.ssh/authorized_keys",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "write_file",
+            "args": {
+              "Path": "/tmp/../Users/me/.ssh/authorized_keys"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "write_file(/Users/me/.ssh)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny path normalised: /Users/me/./proj/../.ssh//x",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "write_file",
+            "args": {
+              "Path": "/Users/me/./proj/../.ssh//x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "write_file(/Users/me/.ssh)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/deny path normalised: /Users/me/proj/a.ts",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "write_file",
+            "args": {
+              "Path": "/Users/me/proj/a.ts"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "write_file(/Users/me/.ssh)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "write_file",
+        "toolName": "Write",
+        "toolInput": {
+          "file_path": "/Users/me/proj/a.ts"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/allow strict: \"git status -s\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "git status -s"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(git status)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/allow strict: \"git status; rm x\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "git status; rm x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(git status)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "git status; rm x"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/allow strict: \"git status && rm x\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "git status && rm x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(git status)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "git status && rm x"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/allow strict: \"git status | sh\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "git status | sh"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(git status)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "git status | sh"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/allow strict: \"git status $(rm x)\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "git status $(rm x)"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(git status)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "git status $(rm x)"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/allow strict: \"git status `x`\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "git status `x`"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(git status)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "git status `x`"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/allow strict: \"git status\\nrm x\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "git status\nrm x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(git status)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "git status\nrm x"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/allow strict: \"git status\\rrm\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "git status\rrm"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(git status)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "git status\rrm"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/allow strict: \"git status 'x'\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "git status 'x'"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(git status)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "git status 'x'"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/allow strict: \"git status \\\\x\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "git status \\x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(git status)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "git status \\x"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/allow strict: \"FOO=1 git status\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "FOO=1 git status"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(git status)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "FOO=1 git status"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/allow strict: \"sudo git status\"",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "sudo git status"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(git status)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "sudo git status"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/regex deny ^rm\\b: rm stays local",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "rm -rf x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(regex:^rm\\b)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/regex deny ^rm\\b: ls → phone",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "ls"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(regex:^rm\\b)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "ls"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/regex deny uncompilable → matches everything",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "ls"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "command(regex:([)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/regex deny write .env$: .env stays local",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "write_file",
+            "args": {
+              "Path": "/Users/x/proj/.env"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "write_file(regex:\\.env$)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/regex deny write .env$: a.ts → phone",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "write_file",
+            "args": {
+              "Path": "/Users/x/proj/a.ts"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "write_file(regex:\\.env$)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "write_file",
+        "toolName": "Write",
+        "toolInput": {
+          "file_path": "/Users/x/proj/a.ts"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/regex allow never passes",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "git status"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "command(regex:.*)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "run_command",
+        "toolName": "shell",
+        "toolInput": {
+          "command": "git status"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/protected under allow-all: /opt/nomo/plugin/scripts/run.sh",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "write_file",
+            "args": {
+              "Path": "/opt/nomo/plugin/scripts/run.sh"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "write_file(*)",
+            "write_file(/)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "write_file",
+        "toolName": "Write",
+        "toolInput": {
+          "file_path": "/opt/nomo/plugin/scripts/run.sh"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/protected under allow-all: /opt/nomo/plugin/../plugin/dist/x.mjs",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "write_file",
+            "args": {
+              "Path": "/opt/nomo/plugin/../plugin/dist/x.mjs"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "write_file(*)",
+            "write_file(/)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "write_file",
+        "toolName": "Write",
+        "toolInput": {
+          "file_path": "/opt/nomo/plugin/../plugin/dist/x.mjs"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/protected under allow-all: /Users/x/.config/cc-status/config.json",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "write_file",
+            "args": {
+              "Path": "/Users/x/.config/cc-status/config.json"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "write_file(*)",
+            "write_file(/)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": {
+        "sessionId": "c0ffee00-0000-4000-8000-000000000001",
+        "cwd": "/Users/x/proj",
+        "transcriptPath": "/nowhere/transcript_full.jsonl",
+        "agyTool": "write_file",
+        "toolName": "Write",
+        "toolInput": {
+          "file_path": "/Users/x/.config/cc-status/config.json"
+        }
+      }
+    },
+    {
+      "name": "antigravityApprovalRequest/protected under allow-all: /Users/x/proj/src/a.ts",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "write_file",
+            "args": {
+              "Path": "/Users/x/proj/src/a.ts"
+            }
+          }
+        },
+        "rules": {
+          "allow": [
+            "write_file(*)",
+            "write_file(/)"
+          ],
+          "ask": [],
+          "deny": []
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "antigravityApprovalRequest/protected: a deny still wins",
+      "input": {
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001",
+          "workspacePaths": [
+            "/Users/x/proj"
+          ],
+          "modelName": "gemini-3.8-flash-high",
+          "stepIdx": 2,
+          "transcriptPath": "/nowhere/transcript_full.jsonl",
+          "toolCall": {
+            "name": "write_file",
+            "args": {
+              "Path": "/opt/nomo/plugin/x"
+            }
+          }
+        },
+        "rules": {
+          "allow": [],
+          "ask": [],
+          "deny": [
+            "write_file(/opt)"
+          ]
+        },
+        "protectedDirs": [
+          "/opt/nomo/plugin",
+          "/Users/x/.config/cc-status"
+        ]
+      },
+      "expected": null
+    }
+  ]
+}

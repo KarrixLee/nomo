@@ -1,0 +1,406 @@
+{
+  "family": "m2-crypto",
+  "source": "src/core/crypto.ts (deriveE2EKey, deriveLanKey, deriveRatchetKey, sha256Hex, b64url, fromB64url, decryptBlob), src/core/pair-code.ts deriveCodeIkm, src/core/shared.ts decryptDeviceName",
+  "note": "Carries src/core/cc-e2e-test-vectors.json (the cross-platform KATs the phone also asserts), each value re-derived here by the TS functions. zHex is the KAT file's (TS exposes only K1, which is checked).",
+  "rows": [
+    {
+      "name": "hkdf K0",
+      "input": {
+        "ikmHex": "01010101010101010101010101010101",
+        "phoneNonceHex": "02020202020202020202020202020202"
+      },
+      "expected": {
+        "keyHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22"
+      }
+    },
+    {
+      "name": "lan key",
+      "input": {
+        "e2eKeyHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22",
+        "pairingId": "0123456789abcdef0123456789abcdef"
+      },
+      "expected": {
+        "lanKeyHex": "7a682e7a0a1164f46d87f4a5c9e0b57fee0b0a7357e123e7274971a631b5e0ea"
+      }
+    },
+    {
+      "name": "ratchet",
+      "input": {
+        "pairingId": "0123456789abcdef0123456789abcdef",
+        "words": [
+          "ocean",
+          "sunset",
+          "mango",
+          "river",
+          "atlas",
+          "cabin"
+        ],
+        "phoneNonceHex": "000102030405060708090a0b0c0d0e0f",
+        "dPC_pkcs8": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgERERERERERERERERERERERERERERERERERERERERERGhRANCAAQCF+YX8LZEOSgnj5aZnmmiOk8sFSvfbWzfZuW4AoLU7RlKfevLl3EtLdo8qFqodlpW9F/HWFmWUvKJfGUwbleU",
+        "dPh_pkcs8": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiKhRANCAATWWpOXfKo9GwgYUv9Xp55GXxZgV3MEuurVBd06SFic81AYXolTct9iIeo6E3VX5HP922dV8FvVB8PFM/zpyRKF",
+        "qpcHex": "040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794",
+        "qphHex": "04d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c91285"
+      },
+      "expected": {
+        "codeIkmHex": "9643dc4cd683b866afa5bd764394ccb1c063bfba8224e64209d01055655c758c",
+        "k0Hex": "39f005d941b7bfc87b66e5a1f6a6b8c78562da363189f5ba55208812fe6b3a9e",
+        "zHex": "ccfc261f58193c98ca4ad4a53bbac6f0ee29bc4d48438090446908622ca79af6",
+        "k1Hex": "68d279545f9944d1c3a311a45af087e4eaf14a2b740e79faa5cdce84ee806f45"
+      }
+    },
+    {
+      "name": "gcm 0",
+      "input": {
+        "keyHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22",
+        "blobB64": "AAECAwQFBgcICQoLch1QtWnCLYcaDRuU8aJWm9Di2nz9VwYZqUrEiEl6QP9Gj02Z2oOsoOheW1hckz2Ws8o7O8jLgJYMoFdEAHinjgPzv7Js5eSaPjUARhdy4/Y0kO5y95lCLqMJleClzym5pE+E96ZN/FmjAWXU8rr/PUIKUw=="
+      },
+      "expected": {
+        "plaintextText": "{\"status\":\"working\",\"title\":\"add font and timer\",\"machine\":\"Karrix's MacBook\",\"label\":\"api-status\"}"
+      }
+    },
+    {
+      "name": "gcm 1",
+      "input": {
+        "keyHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22",
+        "blobB64": "QkJCQkJCQkJCQkJCeZaYFWvULoMnkOCGEXaSL7MjvlshNfQaWXm4qcFB+KPDYaiuHMu5qFu1BmLIODU2fn1Nj7si4GXP9cmtY9FoXwXQaD0iPHJAQVvfvuLh4csjeEqc6agMhq+bOcbIjNeKwffXgFD7TwPH523tN5+n8WBzj1BW/Tw++WDFoA4fkQJsAxv9RWc9DNsCBg=="
+      },
+      "expected": {
+        "plaintextText": "{\"status\":\"needsAttention\",\"detail\":\"waiting\",\"title\":\"修复登录问题 🎉\",\"machine\":\"开发机\",\"label\":\"api-status\"}"
+      }
+    },
+    {
+      "name": "gcm 2",
+      "input": {
+        "keyHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22",
+        "blobB64": "mZmZmZmZmZmZmZmZLvFj82FnrR+xa8Ei8SW1rHeG4jRGiRPzGaoeCQaPj7U0FDAjQ+f+JmXC0feEzkKRMFrNaG5bdt67MXbDd2Y3/7EZzjrMHjAfQhyExtyyGCz6ZsobQMJozYpnhp6BCl6+o2scn+bm+lxQj7ZOY2DHaiiFcg=="
+      },
+      "expected": {
+        "plaintextText": "{\"status\":\"done\",\"title\":\"审查 PR ✅ 完成\",\"machine\":\"Karrix's MacBook\",\"label\":\"widget-anim\"}"
+      }
+    },
+    {
+      "name": "gcm 3",
+      "input": {
+        "keyHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22",
+        "blobB64": "DA0ODxAREhMUFRYXJMk1+orljO9fI/ExuBAduWc/IXE8PxNYekxlK1ysh2Fss7N5N1nvLRp36tm1VnooihACkC85KKyyJ2wqXUaxvekqn656rrQyOqtTdrHDmJCU+C51tQn7FqrzT0FBG7qj5ocm/6FxHuEIYxHHIKh2PwH1000r7eH4ezwt/juSNYtjzaPVLi4iKnTy85COMwZFkktHXBay1NReRw6DqDUm"
+      },
+      "expected": {
+        "plaintextText": "{\"status\":\"working\",\"detail\":\"running\",\"title\":\"Fix flaky test in CI ⚙️\",\"machine\":\"Karrix's MacBook\",\"label\":\"api-status\",\"agent\":\"codex\"}"
+      }
+    },
+    {
+      "name": "gcm 4",
+      "input": {
+        "keyHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22",
+        "blobB64": "cHFyc3R1dnd4eXp77uIjwLi7QGEbLTzr9OZFqCUch7FuKsj+D+edPnxM4KLfBhWLvM3TMmGHL2Sajyistu9MCfAHk9DdG/HX4uL0wj4CJNnxQ/APbL78VEdXeileib9p1xoozkVJRUg5XqfkgHXcw5x7o3eaXekTO91MiPrKQ3Jme3CzIW1CSG8UGwU6+anrF/V9gsuvuAWGRq+g1U2nqIdDaLnZdDstcOwP8XPuEQmdLHE9sfD+pLuavkx0ecvszqKgFsYCA+aKW1VXzwWAVXDLVsIfFXLcqVXlXwvTBC3Ntbf0ncW7wR5EHKUWG+ny28Wf4G1r0xglFcMcRrrVKMZFBECUcbP0lvJe3qA8XkF2C+YmGH/rSP0OhKSye78fFqb3hQkqcFJBW9F1ZFsUL5yJSGTyI4Zz9yNkG/u7tLcPl1kE+aelxCkYKOzml/sAvnxj6OIBPqwTApXW4rm+DMTnaQFf6YSYFfbp77pIxK1MIqdDdOJRjBnNrFRYD6esQ21Fq6LDc0kKKgIkaVacR9MAmHlrQPYc+mZaOuuy"
+      },
+      "expected": {
+        "plaintextText": "{\"status\":\"decisionPending\",\"detail\":\"waiting\",\"title\":\"Review Codex command\",\"machine\":\"Karrix Mac\",\"label\":\"api-status\",\"agent\":\"codex\",\"turnStartedAt\":1784937600,\"model\":\"gpt-5.6-codex\",\"permissionSummary\":\"bun test --coverage\",\"permissionRequestId\":\"req-codex-vector\",\"at\":1784937605,\"permissionToolName\":\"Bash\",\"permissionDetail\":\"bun test --coverage\",\"permissionDetailOmitted\":42}"
+      }
+    },
+    {
+      "name": "gcm 5",
+      "input": {
+        "keyHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22",
+        "blobB64": "gYGBgYGBgYGBgYGBtaGYsLSXXm7V5x+OiWr1G/9UHTxKBTgolgRC0Rl2P5v3msrnVIZeOr4KRATllKB8Ix4Nx1kQlp5s3QpPIz5WGWbqCVB+p1Qgg+NkQZpyeyMVdy5HretSse3ZKgfNenJyIvYxszq3s+VD5KKmZeD05cBtiDt8v+TAF5pIobdLiloFKIM/iQoMLD5jv3T0utTK09EMoiOl+42aWg/6GBIvKoSM+Q6XxQJXev4CudjGJtu2/Tj3efK9uglGhHaEN4ghzcXk+FJdV2lBa1eRrOIlA65rnKubZOjNXlOVIeIgOvAOJQxDtv9AVbKaoFYRN+YbYMQxRfqdrG6AziPzJMtxkClJp+TuH8VqsP6giqiMw+fKBnXXjlmxDHMoZxFRnxBt5N4eCTdYPh8wVNnEOqyuQLQLKM4obJngInqlCn1ZFh1Ze0t87GyAPOEPJ9lT+W1A/Es46MBkmznTL3HseW8gNWf/TfCCBizBu0HJ0hl7JLStdlqSgmmJEVtX+GYIvYlQqVlUxtl8vfIa8MTuIy2FvQzhW5EUE+5/mZkc6CkjzQ=="
+      },
+      "expected": {
+        "plaintextText": "{\"status\":\"decisionPending\",\"title\":\"Choose scope\",\"machine\":\"Karrix Mac\",\"label\":\"api-status\",\"agent\":\"codex\",\"permissionSummary\":\"How much should I change?\",\"permissionRequestId\":\"req-question-d\",\"at\":1784937610,\"permissionToolName\":\"request_user_input\",\"permissionQuestions\":[{\"q\":\"How much should I change?\",\"h\":\"Scope\",\"o\":[\"Fast\",\"Thorough\"],\"d\":[\"Smallest safe change\",\"Include hardening\"]}]}"
+      }
+    },
+    {
+      "name": "gcm 6",
+      "input": {
+        "keyHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22",
+        "blobB64": "goKCgoKCgoKCgoKC5zIcVjr++8iS2UHVpdqJMu09qhfY0HSLCCtQXa7i/ZY33nkIsD8230VnPzbxze9jY05gPJEM/RrjJN0bBXqZcyqztnncG+AjhzQYDu/zJ7RWjWHbYzUt9zRbthA4c9IeRd5Br6u0GhTNJzLAF1xRsInNamsBtQzvSEmuECo/szyum1mt8rQJAuMr35pdvsSxpQxnif3vkX0+t3MX4NiaUH673tWr79yREbMPR4JGeee0OPiOKiIDW8escGQUB1bsVUYGpUT9YQa5ByIqMSK4X7qwJk89vaF0kfxHJHdbVP58gHIsQWNAz3gm51l9L6YstYbE4wbEhh3wURXa0Di6KB6XzeDcDPvPOAWmiKkF2leu4XGf51pY3eFIu4JmKoi87vFFqcy6N6oPTSssLUxR0ERoccXWX6eH8IIodf0dUbLbsmWlF0xUqJ1ldAO2X2GLENXI5T4ldehmIW3+5luPbjYRkXB3qef6aOSraOoy6+hktAG9yjVddA=="
+      },
+      "expected": {
+        "plaintextText": "{\"status\":\"decisionPending\",\"title\":\"Choose deployment\",\"machine\":\"Karrix Mac\",\"label\":\"api-status\",\"agent\":\"codex\",\"permissionSummary\":\"Where should I deploy?\",\"permissionRequestId\":\"req-question-d-shed\",\"at\":1784937615,\"permissionToolName\":\"request_user_input\",\"permissionQuestions\":[{\"q\":\"Where should I deploy?\",\"h\":\"Target\",\"o\":[\"Staging\",\"Production\"]}]}"
+      }
+    },
+    {
+      "name": "gcm lan request",
+      "input": {
+        "keyHex": "7a682e7a0a1164f46d87f4a5c9e0b57fee0b0a7357e123e7274971a631b5e0ea",
+        "blobB64": "AAECAwQFBgcICQoLKR1cPnK+I+o9tKzsxeY5T2AzB7HZjRHtqWpw+KYRC3/9ZOunaoOCebXb/QU0dQK/1Hfn2M7948xs5DTJLh4lVNE7w6EfJ/G8ywzJJDag3DPnfCvJ7ow+BdzmvMsUJpwfs9ysbjD72MYK9Quki+BXUdrKs78SjqOh"
+      },
+      "expected": {
+        "plaintextText": "{\"v\":1,\"op\":\"command\",\"ts\":1785000000000,\"nonce\":\"AAECAwQFBgcICQoLDA0ODw\",\"payload\":{\"blob\":\"3q2+7w==\"}}"
+      }
+    },
+    {
+      "name": "gcm lan response",
+      "input": {
+        "keyHex": "7a682e7a0a1164f46d87f4a5c9e0b57fee0b0a7357e123e7274971a631b5e0ea",
+        "blobB64": "ERERERERERERERER9ahjZPkqsdJMuAaph0iGcJNkKdk70r7BQ02vTafgkdpXj5dm6mD842k/yG0UxFlZkPr8SJBWp5piexLEQq+cOEHftjVStrtP2zUA9UAJa/4hE37LozSomCcv1H+HCQRwKBHoAg=="
+      },
+      "expected": {
+        "plaintextText": "{\"v\":1,\"reqNonce\":\"AAECAwQFBgcICQoLDA0ODw\",\"ts\":1785000000123,\"payload\":{\"ok\":true}}"
+      }
+    },
+    {
+      "name": "sha256Hex \"\"",
+      "input": {
+        "text": ""
+      },
+      "expected": {
+        "hex": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "name": "sha256Hex \"abc\"",
+      "input": {
+        "text": "abc"
+      },
+      "expected": {
+        "hex": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+      }
+    },
+    {
+      "name": "sha256Hex \"pc-secret-修正 🚀\"",
+      "input": {
+        "text": "pc-secret-修正 🚀"
+      },
+      "expected": {
+        "hex": "d6674312de826f9a582bf5f81dcd19f76c5ca3128db5f9239bf5701e400e9b30"
+      }
+    },
+    {
+      "name": "fromB64url \"-_8\"",
+      "input": {
+        "text": "-_8"
+      },
+      "expected": {
+        "hex": "fbff"
+      }
+    },
+    {
+      "name": "fromB64url \"+/8=\"",
+      "input": {
+        "text": "+/8="
+      },
+      "expected": {
+        "hex": "fbff"
+      }
+    },
+    {
+      "name": "fromB64url \"QQ=\"",
+      "input": {
+        "text": "QQ="
+      },
+      "expected": {
+        "hex": "41"
+      }
+    },
+    {
+      "name": "fromB64url \"QQ\"",
+      "input": {
+        "text": "QQ"
+      },
+      "expected": {
+        "hex": "41"
+      }
+    },
+    {
+      "name": "fromB64url \" Q Q \"",
+      "input": {
+        "text": " Q Q "
+      },
+      "expected": {
+        "hex": null
+      }
+    },
+    {
+      "name": "fromB64url \"QR==\"",
+      "input": {
+        "text": "QR=="
+      },
+      "expected": {
+        "hex": "41"
+      }
+    },
+    {
+      "name": "fromB64url \"Q\"",
+      "input": {
+        "text": "Q"
+      },
+      "expected": {
+        "hex": null
+      }
+    },
+    {
+      "name": "fromB64url \"@@\"",
+      "input": {
+        "text": "@@"
+      },
+      "expected": {
+        "hex": null
+      }
+    },
+    {
+      "name": "fromB64url \"AAECAw\"",
+      "input": {
+        "text": "AAECAw"
+      },
+      "expected": {
+        "hex": "00010203"
+      }
+    },
+    {
+      "name": "fromB64url \"AAECAw==\"",
+      "input": {
+        "text": "AAECAw=="
+      },
+      "expected": {
+        "hex": "00010203"
+      }
+    },
+    {
+      "name": "fromB64url \"AA\\nEC Aw\"",
+      "input": {
+        "text": "AA\nEC Aw"
+      },
+      "expected": {
+        "hex": "00010203"
+      }
+    },
+    {
+      "name": "fromB64url \"QQ===\"",
+      "input": {
+        "text": "QQ==="
+      },
+      "expected": {
+        "hex": null
+      }
+    },
+    {
+      "name": "fromB64url \"\"",
+      "input": {
+        "text": ""
+      },
+      "expected": {
+        "hex": ""
+      }
+    },
+    {
+      "name": "b64url ",
+      "input": {
+        "hex": ""
+      },
+      "expected": {
+        "url": "",
+        "std": ""
+      }
+    },
+    {
+      "name": "b64url fb",
+      "input": {
+        "hex": "fb"
+      },
+      "expected": {
+        "url": "-w",
+        "std": "+w=="
+      }
+    },
+    {
+      "name": "b64url fbff",
+      "input": {
+        "hex": "fbff"
+      },
+      "expected": {
+        "url": "-_8",
+        "std": "+/8="
+      }
+    },
+    {
+      "name": "b64url fbffbf",
+      "input": {
+        "hex": "fbffbf"
+      },
+      "expected": {
+        "url": "-_-_",
+        "std": "+/+/"
+      }
+    },
+    {
+      "name": "b64url 000102030405060708090a0b0c0d0e0f",
+      "input": {
+        "hex": "000102030405060708090a0b0c0d0e0f"
+      },
+      "expected": {
+        "url": "AAECAwQFBgcICQoLDA0ODw",
+        "std": "AAECAwQFBgcICQoLDA0ODw=="
+      }
+    },
+    {
+      "name": "deviceName json string",
+      "input": {
+        "keyHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22",
+        "blob": "AAAAAAAAAAAAAAAAYqtvcVLMKjOCQBKeuosQdE/Ikx/vnbj5Or5fh1MPm1vI"
+      },
+      "expected": {
+        "name": "Karrix's iPhone"
+      }
+    },
+    {
+      "name": "deviceName json string with slash",
+      "input": {
+        "keyHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22",
+        "blob": "AQEBAQEBAQEBAQEBU1BLXObpOG6bS0w9qtJ/g66ZHiWIOAu7iIYsVg=="
+      },
+      "expected": {
+        "name": "a/b 修正"
+      }
+    },
+    {
+      "name": "deviceName raw text trimmed",
+      "input": {
+        "keyHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22",
+        "blob": "AgICAgICAgICAgICwhmRXXFb8HZfkdaugYdCf1hTZAGr8f3aH9xPWg=="
+      },
+      "expected": {
+        "name": "My Phone"
+      }
+    },
+    {
+      "name": "deviceName empty json string keeps its quotes",
+      "input": {
+        "keyHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22",
+        "blob": "AwMDAwMDAwMDAwMDuZnNMfM3yTGyinZW9i4NVX3Q"
+      },
+      "expected": {
+        "name": "\"\""
+      }
+    },
+    {
+      "name": "deviceName blank",
+      "input": {
+        "keyHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22",
+        "blob": "BAQEBAQEBAQEBAQEBpGFRNhplYgdzCZXFAJPidovpw=="
+      },
+      "expected": {
+        "name": "your phone"
+      }
+    },
+    {
+      "name": "deviceName json number",
+      "input": {
+        "keyHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22",
+        "blob": "BQUFBQUFBQUFBQUFYe/I+RngY3jDhLLtlCyE4+cv"
+      },
+      "expected": {
+        "name": "42"
+      }
+    },
+    {
+      "name": "deviceName bom-trimmed raw",
+      "input": {
+        "keyHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22",
+        "blob": "BgYGBgYGBgYGBgYGrokMEgbXN9F/WvPtTYlV08tQtawIbnERXn9I"
+      },
+      "expected": {
+        "name": "Phone"
+      }
+    }
+  ]
+}

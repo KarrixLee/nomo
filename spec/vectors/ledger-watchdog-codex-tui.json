@@ -1,0 +1,811 @@
+{
+  "family": "ledger-watchdog-codex-tui",
+  "source": "src/entries/cc-watchdog.ts (correlateCodexTuiPid, resolveCodexTuiOwner)",
+  "note": "alivePids = the pids the injected liveness probe answers true for. expected null = undefined (no owner).",
+  "rows": [
+    {
+      "name": "correlateCodexTuiPid one live exact-cwd provisional → its pid",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 7999000,
+          "agent": "codex",
+          "transcript": "/tmp/rollout.jsonl",
+          "lastEvent": "needsAttention",
+          "op": "update",
+          "prio": 1,
+          "sentDone": false,
+          "pendingPlanPicker": true,
+          "blob": "PENDING-PLAN",
+          "title": "Implement the plan",
+          "pairingId": "p",
+          "sessionStartedAt": 10000,
+          "origin": {
+            "hook_event_name": "UserPromptSubmit",
+            "cwd": "/Users/me/project",
+            "ppid": 937,
+            "ppid_command": "/Users/me/.codex/packages/standalone/current/codex app-server --listen unix://"
+          }
+        },
+        "candidates": [
+          {
+            "pid": 5150,
+            "machine": "mac",
+            "label": "proj",
+            "ts": 1000000,
+            "agent": "codex",
+            "provisional": true,
+            "tuiCwd": "/Users/me/project",
+            "tuiStartedAt": 10005
+          }
+        ],
+        "alivePids": [
+          5150
+        ]
+      },
+      "expected": 5150
+    },
+    {
+      "name": "correlateCodexTuiPid two qualifying candidates → none",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 7999000,
+          "agent": "codex",
+          "transcript": "/tmp/rollout.jsonl",
+          "lastEvent": "needsAttention",
+          "op": "update",
+          "prio": 1,
+          "sentDone": false,
+          "pendingPlanPicker": true,
+          "blob": "PENDING-PLAN",
+          "title": "Implement the plan",
+          "pairingId": "p",
+          "sessionStartedAt": 10000,
+          "origin": {
+            "hook_event_name": "UserPromptSubmit",
+            "cwd": "/Users/me/project",
+            "ppid": 937,
+            "ppid_command": "/Users/me/.codex/packages/standalone/current/codex app-server --listen unix://"
+          }
+        },
+        "candidates": [
+          {
+            "pid": 5150,
+            "machine": "mac",
+            "label": "proj",
+            "ts": 1000000,
+            "agent": "codex",
+            "provisional": true,
+            "tuiCwd": "/Users/me/project",
+            "tuiStartedAt": 10005
+          },
+          {
+            "pid": 5151,
+            "machine": "mac",
+            "label": "proj",
+            "ts": 1000000,
+            "agent": "codex",
+            "provisional": true,
+            "tuiCwd": "/Users/me/project",
+            "tuiStartedAt": 10005
+          }
+        ],
+        "alivePids": [
+          5150,
+          5151
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "correlateCodexTuiPid other cwd → none",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 7999000,
+          "agent": "codex",
+          "transcript": "/tmp/rollout.jsonl",
+          "lastEvent": "needsAttention",
+          "op": "update",
+          "prio": 1,
+          "sentDone": false,
+          "pendingPlanPicker": true,
+          "blob": "PENDING-PLAN",
+          "title": "Implement the plan",
+          "pairingId": "p",
+          "sessionStartedAt": 10000,
+          "origin": {
+            "hook_event_name": "UserPromptSubmit",
+            "cwd": "/Users/me/project",
+            "ppid": 937,
+            "ppid_command": "/Users/me/.codex/packages/standalone/current/codex app-server --listen unix://"
+          }
+        },
+        "candidates": [
+          {
+            "pid": 5150,
+            "machine": "mac",
+            "label": "proj",
+            "ts": 1000000,
+            "agent": "codex",
+            "provisional": true,
+            "tuiCwd": "/Users/me/other",
+            "tuiStartedAt": 10005
+          }
+        ],
+        "alivePids": [
+          5150
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "correlateCodexTuiPid TUI born skew+1 ms before session → none",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 7999000,
+          "agent": "codex",
+          "transcript": "/tmp/rollout.jsonl",
+          "lastEvent": "needsAttention",
+          "op": "update",
+          "prio": 1,
+          "sentDone": false,
+          "pendingPlanPicker": true,
+          "blob": "PENDING-PLAN",
+          "title": "Implement the plan",
+          "pairingId": "p",
+          "sessionStartedAt": 10000,
+          "origin": {
+            "hook_event_name": "UserPromptSubmit",
+            "cwd": "/Users/me/project",
+            "ppid": 937,
+            "ppid_command": "/Users/me/.codex/packages/standalone/current/codex app-server --listen unix://"
+          }
+        },
+        "candidates": [
+          {
+            "pid": 5150,
+            "machine": "mac",
+            "label": "proj",
+            "ts": 1000000,
+            "agent": "codex",
+            "provisional": true,
+            "tuiCwd": "/Users/me/project",
+            "tuiStartedAt": -20001
+          }
+        ],
+        "alivePids": [
+          5150
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "correlateCodexTuiPid TUI born exactly skew before session → its pid",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 7999000,
+          "agent": "codex",
+          "transcript": "/tmp/rollout.jsonl",
+          "lastEvent": "needsAttention",
+          "op": "update",
+          "prio": 1,
+          "sentDone": false,
+          "pendingPlanPicker": true,
+          "blob": "PENDING-PLAN",
+          "title": "Implement the plan",
+          "pairingId": "p",
+          "sessionStartedAt": 10000,
+          "origin": {
+            "hook_event_name": "UserPromptSubmit",
+            "cwd": "/Users/me/project",
+            "ppid": 937,
+            "ppid_command": "/Users/me/.codex/packages/standalone/current/codex app-server --listen unix://"
+          }
+        },
+        "candidates": [
+          {
+            "pid": 5150,
+            "machine": "mac",
+            "label": "proj",
+            "ts": 1000000,
+            "agent": "codex",
+            "provisional": true,
+            "tuiCwd": "/Users/me/project",
+            "tuiStartedAt": -20000
+          }
+        ],
+        "alivePids": [
+          5150
+        ]
+      },
+      "expected": 5150
+    },
+    {
+      "name": "correlateCodexTuiPid TUI born 2001 ms after session → none",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 7999000,
+          "agent": "codex",
+          "transcript": "/tmp/rollout.jsonl",
+          "lastEvent": "needsAttention",
+          "op": "update",
+          "prio": 1,
+          "sentDone": false,
+          "pendingPlanPicker": true,
+          "blob": "PENDING-PLAN",
+          "title": "Implement the plan",
+          "pairingId": "p",
+          "sessionStartedAt": 10000,
+          "origin": {
+            "hook_event_name": "UserPromptSubmit",
+            "cwd": "/Users/me/project",
+            "ppid": 937,
+            "ppid_command": "/Users/me/.codex/packages/standalone/current/codex app-server --listen unix://"
+          }
+        },
+        "candidates": [
+          {
+            "pid": 5150,
+            "machine": "mac",
+            "label": "proj",
+            "ts": 1000000,
+            "agent": "codex",
+            "provisional": true,
+            "tuiCwd": "/Users/me/project",
+            "tuiStartedAt": 12001
+          }
+        ],
+        "alivePids": [
+          5150
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "correlateCodexTuiPid TUI born 2000 ms after session → its pid",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 7999000,
+          "agent": "codex",
+          "transcript": "/tmp/rollout.jsonl",
+          "lastEvent": "needsAttention",
+          "op": "update",
+          "prio": 1,
+          "sentDone": false,
+          "pendingPlanPicker": true,
+          "blob": "PENDING-PLAN",
+          "title": "Implement the plan",
+          "pairingId": "p",
+          "sessionStartedAt": 10000,
+          "origin": {
+            "hook_event_name": "UserPromptSubmit",
+            "cwd": "/Users/me/project",
+            "ppid": 937,
+            "ppid_command": "/Users/me/.codex/packages/standalone/current/codex app-server --listen unix://"
+          }
+        },
+        "candidates": [
+          {
+            "pid": 5150,
+            "machine": "mac",
+            "label": "proj",
+            "ts": 1000000,
+            "agent": "codex",
+            "provisional": true,
+            "tuiCwd": "/Users/me/project",
+            "tuiStartedAt": 12000
+          }
+        ],
+        "alivePids": [
+          5150
+        ]
+      },
+      "expected": 5150
+    },
+    {
+      "name": "correlateCodexTuiPid dead candidate → none",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 7999000,
+          "agent": "codex",
+          "transcript": "/tmp/rollout.jsonl",
+          "lastEvent": "needsAttention",
+          "op": "update",
+          "prio": 1,
+          "sentDone": false,
+          "pendingPlanPicker": true,
+          "blob": "PENDING-PLAN",
+          "title": "Implement the plan",
+          "pairingId": "p",
+          "sessionStartedAt": 10000,
+          "origin": {
+            "hook_event_name": "UserPromptSubmit",
+            "cwd": "/Users/me/project",
+            "ppid": 937,
+            "ppid_command": "/Users/me/.codex/packages/standalone/current/codex app-server --listen unix://"
+          }
+        },
+        "candidates": [
+          {
+            "pid": 5150,
+            "machine": "mac",
+            "label": "proj",
+            "ts": 1000000,
+            "agent": "codex",
+            "provisional": true,
+            "tuiCwd": "/Users/me/project",
+            "tuiStartedAt": 10005
+          }
+        ],
+        "alivePids": []
+      },
+      "expected": null
+    },
+    {
+      "name": "correlateCodexTuiPid non-standalone app-server parent → none",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 7999000,
+          "agent": "codex",
+          "transcript": "/tmp/rollout.jsonl",
+          "lastEvent": "needsAttention",
+          "op": "update",
+          "prio": 1,
+          "sentDone": false,
+          "pendingPlanPicker": true,
+          "blob": "PENDING-PLAN",
+          "title": "Implement the plan",
+          "pairingId": "p",
+          "sessionStartedAt": 10000,
+          "origin": {
+            "hook_event_name": "UserPromptSubmit",
+            "cwd": "/Users/me/project",
+            "ppid": 937,
+            "ppid_command": "/Applications/ChatGPT.app/codex app-server"
+          }
+        },
+        "candidates": [
+          {
+            "pid": 5150,
+            "machine": "mac",
+            "label": "proj",
+            "ts": 1000000,
+            "agent": "codex",
+            "provisional": true,
+            "tuiCwd": "/Users/me/project",
+            "tuiStartedAt": 10005
+          }
+        ],
+        "alivePids": [
+          5150
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "correlateCodexTuiPid non-provisional candidate → none",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 7999000,
+          "agent": "codex",
+          "transcript": "/tmp/rollout.jsonl",
+          "lastEvent": "needsAttention",
+          "op": "update",
+          "prio": 1,
+          "sentDone": false,
+          "pendingPlanPicker": true,
+          "blob": "PENDING-PLAN",
+          "title": "Implement the plan",
+          "pairingId": "p",
+          "sessionStartedAt": 10000,
+          "origin": {
+            "hook_event_name": "UserPromptSubmit",
+            "cwd": "/Users/me/project",
+            "ppid": 937,
+            "ppid_command": "/Users/me/.codex/packages/standalone/current/codex app-server --listen unix://"
+          }
+        },
+        "candidates": [
+          {
+            "pid": 5150,
+            "machine": "mac",
+            "label": "proj",
+            "ts": 1000000,
+            "agent": "codex",
+            "tuiCwd": "/Users/me/project",
+            "tuiStartedAt": 10005
+          }
+        ],
+        "alivePids": [
+          5150
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "correlateCodexTuiPid provisional record itself → none",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 7999000,
+          "agent": "codex",
+          "transcript": "/tmp/rollout.jsonl",
+          "lastEvent": "needsAttention",
+          "op": "update",
+          "prio": 1,
+          "sentDone": false,
+          "pendingPlanPicker": true,
+          "blob": "PENDING-PLAN",
+          "title": "Implement the plan",
+          "pairingId": "p",
+          "sessionStartedAt": 10000,
+          "origin": {
+            "hook_event_name": "UserPromptSubmit",
+            "cwd": "/Users/me/project",
+            "ppid": 937,
+            "ppid_command": "/Users/me/.codex/packages/standalone/current/codex app-server --listen unix://"
+          },
+          "provisional": true
+        },
+        "candidates": [
+          {
+            "pid": 5150,
+            "machine": "mac",
+            "label": "proj",
+            "ts": 1000000,
+            "agent": "codex",
+            "provisional": true,
+            "tuiCwd": "/Users/me/project",
+            "tuiStartedAt": 10005
+          }
+        ],
+        "alivePids": [
+          5150
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "correlateCodexTuiPid no sessionStartedAt → none",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 7999000,
+          "agent": "codex",
+          "transcript": "/tmp/rollout.jsonl",
+          "lastEvent": "needsAttention",
+          "op": "update",
+          "prio": 1,
+          "sentDone": false,
+          "pendingPlanPicker": true,
+          "blob": "PENDING-PLAN",
+          "title": "Implement the plan",
+          "pairingId": "p",
+          "origin": {
+            "hook_event_name": "UserPromptSubmit",
+            "cwd": "/Users/me/project",
+            "ppid": 937,
+            "ppid_command": "/Users/me/.codex/packages/standalone/current/codex app-server --listen unix://"
+          }
+        },
+        "candidates": [
+          {
+            "pid": 5150,
+            "machine": "mac",
+            "label": "proj",
+            "ts": 1000000,
+            "agent": "codex",
+            "provisional": true,
+            "tuiCwd": "/Users/me/project",
+            "tuiStartedAt": 10005
+          }
+        ],
+        "alivePids": [
+          5150
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "resolveCodexTuiOwner direct codex CLI parent → record pid",
+      "input": {
+        "record": {
+          "pid": 5150,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 7999000,
+          "agent": "codex",
+          "transcript": "/tmp/rollout.jsonl",
+          "lastEvent": "needsAttention",
+          "op": "update",
+          "prio": 1,
+          "sentDone": false,
+          "pendingPlanPicker": true,
+          "blob": "PENDING-PLAN",
+          "title": "Implement the plan",
+          "pairingId": "p",
+          "origin": {
+            "hook_event_name": "Stop",
+            "ppid": 5150,
+            "ppid_command": "codex",
+            "cwd": "/Users/me/project"
+          }
+        },
+        "candidates": [],
+        "alivePids": [
+          5150
+        ]
+      },
+      "expected": 5150
+    },
+    {
+      "name": "resolveCodexTuiOwner codex exec parent → none",
+      "input": {
+        "record": {
+          "pid": 5150,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 7999000,
+          "agent": "codex",
+          "transcript": "/tmp/rollout.jsonl",
+          "lastEvent": "needsAttention",
+          "op": "update",
+          "prio": 1,
+          "sentDone": false,
+          "pendingPlanPicker": true,
+          "blob": "PENDING-PLAN",
+          "title": "Implement the plan",
+          "pairingId": "p",
+          "origin": {
+            "hook_event_name": "Stop",
+            "ppid": 5150,
+            "ppid_command": "codex exec do-it",
+            "cwd": "/Users/me/project"
+          }
+        },
+        "candidates": [],
+        "alivePids": [
+          5150
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "resolveCodexTuiOwner live cached tuiPid wins",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 7999000,
+          "agent": "codex",
+          "transcript": "/tmp/rollout.jsonl",
+          "lastEvent": "needsAttention",
+          "op": "update",
+          "prio": 1,
+          "sentDone": false,
+          "pendingPlanPicker": true,
+          "blob": "PENDING-PLAN",
+          "title": "Implement the plan",
+          "pairingId": "p",
+          "sessionStartedAt": 10000,
+          "origin": {
+            "hook_event_name": "UserPromptSubmit",
+            "cwd": "/Users/me/project",
+            "ppid": 937,
+            "ppid_command": "/Users/me/.codex/packages/standalone/current/codex app-server --listen unix://"
+          },
+          "tuiPid": 5151
+        },
+        "candidates": [],
+        "alivePids": [
+          5151
+        ]
+      },
+      "expected": 5151
+    },
+    {
+      "name": "resolveCodexTuiOwner dead cached tuiPid falls through to correlation",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 7999000,
+          "agent": "codex",
+          "transcript": "/tmp/rollout.jsonl",
+          "lastEvent": "needsAttention",
+          "op": "update",
+          "prio": 1,
+          "sentDone": false,
+          "pendingPlanPicker": true,
+          "blob": "PENDING-PLAN",
+          "title": "Implement the plan",
+          "pairingId": "p",
+          "sessionStartedAt": 10000,
+          "origin": {
+            "hook_event_name": "UserPromptSubmit",
+            "cwd": "/Users/me/project",
+            "ppid": 937,
+            "ppid_command": "/Users/me/.codex/packages/standalone/current/codex app-server --listen unix://"
+          },
+          "tuiPid": 5151
+        },
+        "candidates": [
+          {
+            "pid": 5150,
+            "machine": "mac",
+            "label": "proj",
+            "ts": 1000000,
+            "agent": "codex",
+            "provisional": true,
+            "tuiCwd": "/Users/me/project",
+            "tuiStartedAt": 10005
+          }
+        ],
+        "alivePids": [
+          5150
+        ]
+      },
+      "expected": 5150
+    },
+    {
+      "name": "resolveCodexTuiOwner live provisional owns itself",
+      "input": {
+        "record": {
+          "pid": 6000,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "agent": "codex",
+          "provisional": true
+        },
+        "candidates": [],
+        "alivePids": [
+          6000
+        ]
+      },
+      "expected": 6000
+    },
+    {
+      "name": "resolveCodexTuiOwner unrelated lone TUI (other cwd) → none",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 7999000,
+          "agent": "codex",
+          "transcript": "/tmp/rollout.jsonl",
+          "lastEvent": "needsAttention",
+          "op": "update",
+          "prio": 1,
+          "sentDone": false,
+          "pendingPlanPicker": true,
+          "blob": "PENDING-PLAN",
+          "title": "Implement the plan",
+          "pairingId": "p",
+          "sessionStartedAt": 10000,
+          "origin": {
+            "hook_event_name": "UserPromptSubmit",
+            "cwd": "/Users/me/project",
+            "ppid": 937,
+            "ppid_command": "/Users/me/.codex/packages/standalone/current/codex app-server --listen unix://"
+          }
+        },
+        "candidates": [
+          {
+            "pid": 5150,
+            "machine": "mac",
+            "label": "proj",
+            "ts": 1000000,
+            "agent": "codex",
+            "provisional": true,
+            "tuiCwd": "/Users/me/other",
+            "tuiStartedAt": 10005
+          }
+        ],
+        "alivePids": [
+          4242,
+          5150
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "resolveCodexTuiOwner unique correlation → its pid",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 7999000,
+          "agent": "codex",
+          "transcript": "/tmp/rollout.jsonl",
+          "lastEvent": "needsAttention",
+          "op": "update",
+          "prio": 1,
+          "sentDone": false,
+          "pendingPlanPicker": true,
+          "blob": "PENDING-PLAN",
+          "title": "Implement the plan",
+          "pairingId": "p",
+          "sessionStartedAt": 10000,
+          "origin": {
+            "hook_event_name": "UserPromptSubmit",
+            "cwd": "/Users/me/project",
+            "ppid": 937,
+            "ppid_command": "/Users/me/.codex/packages/standalone/current/codex app-server --listen unix://"
+          }
+        },
+        "candidates": [
+          {
+            "pid": 5150,
+            "machine": "mac",
+            "label": "proj",
+            "ts": 1000000,
+            "agent": "codex",
+            "provisional": true,
+            "tuiCwd": "/Users/me/project",
+            "tuiStartedAt": 10005
+          }
+        ],
+        "alivePids": [
+          4242,
+          5150
+        ]
+      },
+      "expected": 5150
+    },
+    {
+      "name": "resolveCodexTuiOwner non-codex record → none",
+      "input": {
+        "record": {
+          "pid": 4242,
+          "machine": "mac",
+          "label": "proj",
+          "ts": 1000000,
+          "tuiPid": 5151
+        },
+        "candidates": [],
+        "alivePids": [
+          5151
+        ]
+      },
+      "expected": null
+    }
+  ]
+}

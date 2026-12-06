@@ -1,0 +1,1240 @@
+{
+  "family": "m5-devin-approval",
+  "source": "src/core/devin-approval.ts devinPermissionStdin, isNomoLifecycleCommand, isDevinSkillCommand, devinGrantFor/Text/Matches, devinDecision",
+  "note": "kind skill: the plugin root is /Users/me/.nomo/plugin. stdin: null = not ours to hold.",
+  "rows": [
+    {
+      "name": "stdin exec",
+      "input": {
+        "kind": "stdin",
+        "input": {
+          "hook_event_name": "PermissionRequest",
+          "session_id": "brawny-shirt",
+          "tool_name": "exec",
+          "tool_input": {
+            "command": "touch a",
+            "workdir": "/w"
+          }
+        },
+        "cwd": "/tmp/proj"
+      },
+      "expected": "{\"session_id\":\"brawny-shirt\",\"cwd\":\"/tmp/proj\",\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"shell\",\"tool_input\":{\"command\":\"touch a\",\"workdir\":\"/w\"}}"
+    },
+    {
+      "name": "stdin write keeps input order",
+      "input": {
+        "kind": "stdin",
+        "input": {
+          "hook_event_name": "PermissionRequest",
+          "session_id": "s",
+          "tool_name": "write",
+          "tool_input": {
+            "content": "x",
+            "file_path": "/a"
+          }
+        },
+        "cwd": null
+      },
+      "expected": "{\"session_id\":\"s\",\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"Write\",\"tool_input\":{\"content\":\"x\",\"file_path\":\"/a\"}}"
+    },
+    {
+      "name": "stdin unknown tool keeps its name",
+      "input": {
+        "kind": "stdin",
+        "input": {
+          "hook_event_name": "PermissionRequest",
+          "session_id": "s",
+          "tool_name": "mcp_x",
+          "tool_input": [
+            1
+          ]
+        },
+        "cwd": ""
+      },
+      "expected": "{\"session_id\":\"s\",\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"mcp_x\",\"tool_input\":{}}"
+    },
+    {
+      "name": "stdin question",
+      "input": {
+        "kind": "stdin",
+        "input": {
+          "hook_event_name": "PreToolUse",
+          "session_id": "s",
+          "tool_name": "ask_user_question",
+          "tool_input": {
+            "questions": [
+              {
+                "question": "Which?",
+                "header": "Pick",
+                "options": [
+                  {
+                    "label": "A",
+                    "description": "first"
+                  },
+                  {
+                    "label": "B",
+                    "extra": 1
+                  },
+                  "bad",
+                  null
+                ],
+                "multi_select": true
+              },
+              "junk",
+              {
+                "question": 5,
+                "options": "x"
+              }
+            ]
+          }
+        },
+        "cwd": "/w"
+      },
+      "expected": "{\"session_id\":\"s\",\"cwd\":\"/w\",\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":[{\"question\":\"Which?\",\"header\":\"Pick\",\"options\":[{\"label\":\"A\",\"description\":\"first\"},{\"label\":\"B\"}],\"multiSelect\":true},{\"question\":5,\"options\":[],\"multiSelect\":false}]}}"
+    },
+    {
+      "name": "stdin question with no input",
+      "input": {
+        "kind": "stdin",
+        "input": {
+          "hook_event_name": "PreToolUse",
+          "session_id": "s",
+          "tool_name": "ask_user_question"
+        },
+        "cwd": null
+      },
+      "expected": "{\"session_id\":\"s\",\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":[]}}"
+    },
+    {
+      "name": "stdin question on PermissionRequest refused",
+      "input": {
+        "kind": "stdin",
+        "input": {
+          "hook_event_name": "PermissionRequest",
+          "session_id": "s",
+          "tool_name": "ask_user_question"
+        },
+        "cwd": null
+      },
+      "expected": null
+    },
+    {
+      "name": "stdin PreToolUse exec refused",
+      "input": {
+        "kind": "stdin",
+        "input": {
+          "hook_event_name": "PreToolUse",
+          "session_id": "s",
+          "tool_name": "exec"
+        },
+        "cwd": null
+      },
+      "expected": null
+    },
+    {
+      "name": "stdin unsafe id",
+      "input": {
+        "kind": "stdin",
+        "input": {
+          "hook_event_name": "PermissionRequest",
+          "session_id": "../x",
+          "tool_name": "exec"
+        },
+        "cwd": null
+      },
+      "expected": null
+    },
+    {
+      "name": "stdin no tool",
+      "input": {
+        "kind": "stdin",
+        "input": {
+          "hook_event_name": "PermissionRequest",
+          "session_id": "s",
+          "tool_name": ""
+        },
+        "cwd": null
+      },
+      "expected": null
+    },
+    {
+      "name": "stdin edit read webfetch",
+      "input": {
+        "kind": "stdin",
+        "input": {
+          "hook_event_name": "PermissionRequest",
+          "session_id": "s",
+          "tool_name": "webfetch",
+          "tool_input": {
+            "url": "https://x/ "
+          }
+        },
+        "cwd": null
+      },
+      "expected": "{\"session_id\":\"s\",\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"WebFetch\",\"tool_input\":{\"url\":\"https://x/ \"}}"
+    },
+    {
+      "name": "stdin question header not string, description number",
+      "input": {
+        "kind": "stdin",
+        "input": {
+          "hook_event_name": "PreToolUse",
+          "session_id": "s",
+          "tool_name": "ask_user_question",
+          "tool_input": {
+            "questions": [
+              {
+                "header": 3,
+                "options": [
+                  {
+                    "label": 1,
+                    "description": 2
+                  }
+                ],
+                "multi_select": "true"
+              }
+            ]
+          }
+        },
+        "cwd": null
+      },
+      "expected": "{\"session_id\":\"s\",\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":[{\"options\":[{\"label\":1}],\"multiSelect\":false}]}}"
+    },
+    {
+      "name": "stdin index-like keys reorder like a JS object",
+      "input": {
+        "kind": "stdin",
+        "raw": "{\"hook_event_name\":\"PermissionRequest\",\"session_id\":\"s\",\"tool_name\":\"exec\",\"tool_input\":{\"b\":1,\"10\":2,\"1\":3,\"01\":4,\"z\":{\"2\":1,\"x\":0,\"0\":2},\"command\":\"ls\"}}",
+        "cwd": null
+      },
+      "expected": "{\"session_id\":\"s\",\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"shell\",\"tool_input\":{\"1\":3,\"10\":2,\"b\":1,\"01\":4,\"z\":{\"0\":2,\"2\":1,\"x\":0},\"command\":\"ls\"}}"
+    },
+    {
+      "name": "stdin question with index-like keys",
+      "input": {
+        "kind": "stdin",
+        "raw": "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"s\",\"tool_name\":\"ask_user_question\",\"tool_input\":{\"questions\":[{\"question\":{\"10\":\"a\",\"1\":\"b\",\"01\":\"c\"},\"options\":[{\"label\":{\"3\":1,\"01\":2,\"0\":3},\"x\":1}],\"multi_select\":false}]}}",
+        "cwd": null
+      },
+      "expected": "{\"session_id\":\"s\",\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":[{\"question\":{\"1\":\"b\",\"10\":\"a\",\"01\":\"c\"},\"options\":[{\"label\":{\"0\":3,\"3\":1,\"01\":2}}],\"multiSelect\":false}]}}"
+    },
+    {
+      "name": "lifecycle \"nomo pair\"",
+      "input": {
+        "kind": "lifecycle",
+        "command": "nomo pair"
+      },
+      "expected": true
+    },
+    {
+      "name": "lifecycle \"NOMO 'pair'\"",
+      "input": {
+        "kind": "lifecycle",
+        "command": "NOMO 'pair'"
+      },
+      "expected": true
+    },
+    {
+      "name": "lifecycle \"bunx nomo-ai@2.5.4 unpair\"",
+      "input": {
+        "kind": "lifecycle",
+        "command": "bunx nomo-ai@2.5.4 unpair"
+      },
+      "expected": true
+    },
+    {
+      "name": "lifecycle \"nomo-ai --uninstall\"",
+      "input": {
+        "kind": "lifecycle",
+        "command": "nomo-ai --uninstall"
+      },
+      "expected": true
+    },
+    {
+      "name": "lifecycle \"npx nomo-ai reset\"",
+      "input": {
+        "kind": "lifecycle",
+        "command": "npx nomo-ai reset"
+      },
+      "expected": true
+    },
+    {
+      "name": "lifecycle \"nomo   reset --hard\"",
+      "input": {
+        "kind": "lifecycle",
+        "command": "nomo   reset --hard"
+      },
+      "expected": true
+    },
+    {
+      "name": "lifecycle \"nomopair\"",
+      "input": {
+        "kind": "lifecycle",
+        "command": "nomopair"
+      },
+      "expected": false
+    },
+    {
+      "name": "lifecycle \"echo pairing\"",
+      "input": {
+        "kind": "lifecycle",
+        "command": "echo pairing"
+      },
+      "expected": false
+    },
+    {
+      "name": "lifecycle \"devin plugins uninstall nomo\"",
+      "input": {
+        "kind": "lifecycle",
+        "command": "devin plugins uninstall nomo"
+      },
+      "expected": true
+    },
+    {
+      "name": "lifecycle \"disable the Nomo plugin\"",
+      "input": {
+        "kind": "lifecycle",
+        "command": "disable the Nomo plugin"
+      },
+      "expected": true
+    },
+    {
+      "name": "lifecycle \"remove x; nomo\"",
+      "input": {
+        "kind": "lifecycle",
+        "command": "remove x; nomo"
+      },
+      "expected": false
+    },
+    {
+      "name": "lifecycle \"cat ~/.config/cc-status/config.json\"",
+      "input": {
+        "kind": "lifecycle",
+        "command": "cat ~/.config/cc-status/config.json"
+      },
+      "expected": true
+    },
+    {
+      "name": "lifecycle \"ls /Users/me/.nomo/plugin\"",
+      "input": {
+        "kind": "lifecycle",
+        "command": "ls /Users/me/.nomo/plugin"
+      },
+      "expected": true
+    },
+    {
+      "name": "lifecycle \"ls ~/.nomo\"",
+      "input": {
+        "kind": "lifecycle",
+        "command": "ls ~/.nomo"
+      },
+      "expected": true
+    },
+    {
+      "name": "lifecycle \"ls /x/.nomox\"",
+      "input": {
+        "kind": "lifecycle",
+        "command": "ls /x/.nomox"
+      },
+      "expected": false
+    },
+    {
+      "name": "lifecycle \"sh hook-shim.sh  pair\"",
+      "input": {
+        "kind": "lifecycle",
+        "command": "sh hook-shim.sh  pair"
+      },
+      "expected": true
+    },
+    {
+      "name": "lifecycle \"node dist/pair.mjs\"",
+      "input": {
+        "kind": "lifecycle",
+        "command": "node dist/pair.mjs"
+      },
+      "expected": true
+    },
+    {
+      "name": "lifecycle \"node dist/pair.mjsx\"",
+      "input": {
+        "kind": "lifecycle",
+        "command": "node dist/pair.mjsx"
+      },
+      "expected": false
+    },
+    {
+      "name": "lifecycle \"p\\\\air nomo\"",
+      "input": {
+        "kind": "lifecycle",
+        "command": "p\\air nomo"
+      },
+      "expected": false
+    },
+    {
+      "name": "lifecycle \"nomo pair\"",
+      "input": {
+        "kind": "lifecycle",
+        "command": "nomo pair"
+      },
+      "expected": true
+    },
+    {
+      "name": "lifecycle \"touch a\"",
+      "input": {
+        "kind": "lifecycle",
+        "command": "touch a"
+      },
+      "expected": false
+    },
+    {
+      "name": "lifecycle \"rm -rf ~/.Nomo/\"",
+      "input": {
+        "kind": "lifecycle",
+        "command": "rm -rf ~/.Nomo/"
+      },
+      "expected": true
+    },
+    {
+      "name": "lifecycle \"uninstall\\nnomo\"",
+      "input": {
+        "kind": "lifecycle",
+        "command": "uninstall\nnomo"
+      },
+      "expected": false
+    },
+    {
+      "name": "lifecycle \"nomo-ai@latest pair\"",
+      "input": {
+        "kind": "lifecycle",
+        "command": "nomo-ai@latest pair"
+      },
+      "expected": true
+    },
+    {
+      "name": "lifecycle \"x-nomo pair\"",
+      "input": {
+        "kind": "lifecycle",
+        "command": "x-nomo pair"
+      },
+      "expected": true
+    },
+    {
+      "name": "lifecycle \"nomo pairing\"",
+      "input": {
+        "kind": "lifecycle",
+        "command": "nomo pairing"
+      },
+      "expected": false
+    },
+    {
+      "name": "lifecycle \"nomo pair_x\"",
+      "input": {
+        "kind": "lifecycle",
+        "command": "nomo pair_x"
+      },
+      "expected": false
+    },
+    {
+      "name": "lifecycle \"nomo-ai@ pair\"",
+      "input": {
+        "kind": "lifecycle",
+        "command": "nomo-ai@ pair"
+      },
+      "expected": false
+    },
+    {
+      "name": "skill plugin status",
+      "input": {
+        "kind": "skill",
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/status-cmd.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/status-cmd.mjs\" devin; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" status-cmd devin; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": true
+    },
+    {
+      "name": "skill installer status",
+      "input": {
+        "kind": "skill",
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"/Users/me/.nomo/plugin\"; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/status-cmd.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/status-cmd.mjs\" devin; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" status-cmd devin; echo \"Nomo could not find its installed files - re-run: bunx nomo-ai --devin\"; exit 1'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": true
+    },
+    {
+      "name": "skill plugin approvals status",
+      "input": {
+        "kind": "skill",
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/cc-permission.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/cc-permission.mjs\" status; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" cc-permission status; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": true
+    },
+    {
+      "name": "skill plugin approvals on",
+      "input": {
+        "kind": "skill",
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/cc-permission.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/cc-permission.mjs\" on; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" cc-permission on; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": true
+    },
+    {
+      "name": "skill installer approvals on",
+      "input": {
+        "kind": "skill",
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"/Users/me/.nomo/plugin\"; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/cc-permission.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/cc-permission.mjs\" on; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" cc-permission on; echo \"Nomo could not find its installed files - re-run: bunx nomo-ai --devin\"; exit 1'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": true
+    },
+    {
+      "name": "skill installer approvals status",
+      "input": {
+        "kind": "skill",
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"/Users/me/.nomo/plugin\"; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/cc-permission.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/cc-permission.mjs\" status; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" cc-permission status; echo \"Nomo could not find its installed files - re-run: bunx nomo-ai --devin\"; exit 1'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": true
+    },
+    {
+      "name": "skill one trailing newline",
+      "input": {
+        "kind": "skill",
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/status-cmd.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/status-cmd.mjs\" devin; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" status-cmd devin; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'\n",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": true
+    },
+    {
+      "name": "skill two newlines",
+      "input": {
+        "kind": "skill",
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/status-cmd.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/status-cmd.mjs\" devin; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" status-cmd devin; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'\n\n",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "skill CR",
+      "input": {
+        "kind": "skill",
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/status-cmd.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/status-cmd.mjs\" devin; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" status-cmd devin; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'\r",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "skill trailing space",
+      "input": {
+        "kind": "skill",
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/status-cmd.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/status-cmd.mjs\" devin; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" status-cmd devin; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1' ",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "skill chained",
+      "input": {
+        "kind": "skill",
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/status-cmd.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/status-cmd.mjs\" devin; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" status-cmd devin; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1' && rm -rf ~",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "skill approvals off",
+      "input": {
+        "kind": "skill",
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/cc-permission.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/cc-permission.mjs\" off; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" cc-permission off; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "skill pair",
+      "input": {
+        "kind": "skill",
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/pair.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/pair.mjs\"; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" pair; echo \"Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo\"; exit 1'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "skill other root",
+      "input": {
+        "kind": "skill",
+        "command": "/bin/sh -c 'NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; for NOMOR in \"/Users/me/.nomo/plugin/other\"; do [ -x \"$NOMOR/scripts/run.sh\" ] && [ -f \"$NOMOR/dist/status-cmd.mjs\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/status-cmd.mjs\" devin; done; [ -x \"$NOMOS\" ] && exec \"$NOMOS\" status-cmd devin; echo \"Nomo could not find its installed files - re-run: bunx nomo-ai --devin\"; exit 1'",
+        "root": "/Users/me/.nomo/plugin"
+      },
+      "expected": false
+    },
+    {
+      "name": "grant inert name",
+      "input": {
+        "kind": "grant",
+        "tool": "shell",
+        "input": {
+          "command": "touch a b"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "touch"
+        },
+        "text": "cmd:touch"
+      }
+    },
+    {
+      "name": "grant bare inert",
+      "input": {
+        "kind": "grant",
+        "tool": "shell",
+        "input": {
+          "command": "ls"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "ls"
+        },
+        "text": "cmd:ls"
+      }
+    },
+    {
+      "name": "grant not inert",
+      "input": {
+        "kind": "grant",
+        "tool": "shell",
+        "input": {
+          "command": "git status"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "git status"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "grant operator",
+      "input": {
+        "kind": "grant",
+        "tool": "shell",
+        "input": {
+          "command": "touch a && rm b"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "touch a && rm b"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "grant glob",
+      "input": {
+        "kind": "grant",
+        "tool": "shell",
+        "input": {
+          "command": "cat ~/.config/cc-*"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "cat ~/.config/cc-*"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "grant workdir",
+      "input": {
+        "kind": "grant",
+        "tool": "shell",
+        "input": {
+          "command": "touch no-hold",
+          "workdir": "/x"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "touch no-hold"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "grant path to ls",
+      "input": {
+        "kind": "grant",
+        "tool": "shell",
+        "input": {
+          "command": "./ls -la"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "./ls -la"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "grant tab separated",
+      "input": {
+        "kind": "grant",
+        "tool": "shell",
+        "input": {
+          "command": "touch\ta"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "touch\ta"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "grant no command",
+      "input": {
+        "kind": "grant",
+        "tool": "shell",
+        "input": {}
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": ""
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "grant non-shell",
+      "input": {
+        "kind": "grant",
+        "tool": "Write",
+        "input": {
+          "file_path": "/a"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "Write"
+        },
+        "text": "tool:Write"
+      }
+    },
+    {
+      "name": "grant dollar",
+      "input": {
+        "kind": "grant",
+        "tool": "shell",
+        "input": {
+          "command": "echo $HOME"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "echo $HOME"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "grant newline",
+      "input": {
+        "kind": "grant",
+        "tool": "shell",
+        "input": {
+          "command": "echo a\nb"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "echo a\nb"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "grant bracket glob",
+      "input": {
+        "kind": "grant",
+        "tool": "shell",
+        "input": {
+          "command": "ls [ab]"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": "ls [ab]"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "grant leading space",
+      "input": {
+        "kind": "grant",
+        "tool": "shell",
+        "input": {
+          "command": " ls"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "exact": " ls"
+        },
+        "text": "exact"
+      }
+    },
+    {
+      "name": "grant unicode arg",
+      "input": {
+        "kind": "grant",
+        "tool": "shell",
+        "input": {
+          "command": "echo héllo"
+        }
+      },
+      "expected": {
+        "grant": {
+          "tool": "shell",
+          "prefix": "echo"
+        },
+        "text": "cmd:echo"
+      }
+    },
+    {
+      "name": "matches name covers args",
+      "input": {
+        "kind": "matches",
+        "grant": {
+          "tool": "shell",
+          "prefix": "touch"
+        },
+        "tool": "shell",
+        "input": {
+          "command": "touch x"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "matches name word-complete",
+      "input": {
+        "kind": "matches",
+        "grant": {
+          "tool": "shell",
+          "prefix": "touch"
+        },
+        "tool": "shell",
+        "input": {
+          "command": "touchy x"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "matches name exact word",
+      "input": {
+        "kind": "matches",
+        "grant": {
+          "tool": "shell",
+          "prefix": "touch"
+        },
+        "tool": "shell",
+        "input": {
+          "command": "touch"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "matches name never covers operators",
+      "input": {
+        "kind": "matches",
+        "grant": {
+          "tool": "shell",
+          "prefix": "touch"
+        },
+        "tool": "shell",
+        "input": {
+          "command": "touch a && rm -rf ~"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "matches name for a non-inert tool matches nothing",
+      "input": {
+        "kind": "matches",
+        "grant": {
+          "tool": "shell",
+          "prefix": "git"
+        },
+        "tool": "shell",
+        "input": {
+          "command": "git status"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "matches exact",
+      "input": {
+        "kind": "matches",
+        "grant": {
+          "tool": "shell",
+          "exact": "git status"
+        },
+        "tool": "shell",
+        "input": {
+          "command": "git status"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "matches exact differs",
+      "input": {
+        "kind": "matches",
+        "grant": {
+          "tool": "shell",
+          "exact": "git status"
+        },
+        "tool": "shell",
+        "input": {
+          "command": "git status "
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "matches extra key",
+      "input": {
+        "kind": "matches",
+        "grant": {
+          "tool": "shell",
+          "exact": "git status"
+        },
+        "tool": "shell",
+        "input": {
+          "command": "git status",
+          "env": {}
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "matches workdir allowed for exact",
+      "input": {
+        "kind": "matches",
+        "grant": {
+          "tool": "shell",
+          "exact": "git status"
+        },
+        "tool": "shell",
+        "input": {
+          "command": "git status",
+          "workdir": "/w"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "matches workdir blocks a name grant",
+      "input": {
+        "kind": "matches",
+        "grant": {
+          "tool": "shell",
+          "prefix": "ls"
+        },
+        "tool": "shell",
+        "input": {
+          "command": "ls",
+          "workdir": "/w"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "matches whole tool",
+      "input": {
+        "kind": "matches",
+        "grant": {
+          "tool": "Write"
+        },
+        "tool": "Write",
+        "input": {
+          "file_path": "/x"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "matches other tool",
+      "input": {
+        "kind": "matches",
+        "grant": {
+          "tool": "Write"
+        },
+        "tool": "Edit",
+        "input": {
+          "file_path": "/x"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "matches exact empty string",
+      "input": {
+        "kind": "matches",
+        "grant": {
+          "tool": "shell",
+          "exact": ""
+        },
+        "tool": "shell",
+        "input": {}
+      },
+      "expected": true
+    },
+    {
+      "name": "matches prefix and exact: exact wins",
+      "input": {
+        "kind": "matches",
+        "grant": {
+          "tool": "shell",
+          "prefix": "ls",
+          "exact": "pwd"
+        },
+        "tool": "shell",
+        "input": {
+          "command": "ls"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "matches non-string exact falls to prefix",
+      "input": {
+        "kind": "matches",
+        "grant": {
+          "tool": "shell",
+          "exact": 5,
+          "prefix": "ls"
+        },
+        "tool": "shell",
+        "input": {
+          "command": "ls -a"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "decision nothing",
+      "input": {
+        "kind": "decision",
+        "line": null,
+        "isQuestion": false
+      },
+      "expected": ""
+    },
+    {
+      "name": "decision allow",
+      "input": {
+        "kind": "decision",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\"}}}",
+        "isQuestion": false
+      },
+      "expected": "{\"decision\":\"approve\"}"
+    },
+    {
+      "name": "decision allow always",
+      "input": {
+        "kind": "decision",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedPermissions\":[{\"type\":\"addRules\"}]}}}",
+        "isQuestion": false
+      },
+      "expected": "{\"decision\":\"approve\"}"
+    },
+    {
+      "name": "decision deny default",
+      "input": {
+        "kind": "decision",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\"}}}",
+        "isQuestion": false
+      },
+      "expected": "{\"decision\":\"block\",\"reason\":\"Denied from phone\"}"
+    },
+    {
+      "name": "decision deny with message",
+      "input": {
+        "kind": "decision",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\",\"message\":\"No \\\"way\\\"  \"}}}",
+        "isQuestion": false
+      },
+      "expected": "{\"decision\":\"block\",\"reason\":\"No \\\"way\\\"  \"}"
+    },
+    {
+      "name": "decision deny empty message",
+      "input": {
+        "kind": "decision",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\",\"message\":\"\"}}}",
+        "isQuestion": false
+      },
+      "expected": "{\"decision\":\"block\",\"reason\":\"Denied from phone\"}"
+    },
+    {
+      "name": "decision garbage",
+      "input": {
+        "kind": "decision",
+        "line": "{",
+        "isQuestion": false
+      },
+      "expected": ""
+    },
+    {
+      "name": "decision other behavior",
+      "input": {
+        "kind": "decision",
+        "line": "{\"hookSpecificOutput\":{\"decision\":{\"behavior\":\"ask\"}}}",
+        "isQuestion": false
+      },
+      "expected": ""
+    },
+    {
+      "name": "decision question answered",
+      "input": {
+        "kind": "decision",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"questions\":[],\"answers\":{\"Which?\":\"A, B\",\"Why?\":\"typed\"},\"annotations\":{\"Which?\":{\"notes\":\"n1\"},\"Why?\":{\"notes\":\"\"}}}}}}",
+        "isQuestion": true
+      },
+      "expected": "{\"decision\":\"block\",\"reason\":\"The user answered from their phone (Nomo): \\\"Which?\\\" → A, B (note: n1); \\\"Why?\\\" → typed. Use these answers and continue; do not ask the same question again.\"}"
+    },
+    {
+      "name": "decision question array answer",
+      "input": {
+        "kind": "decision",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"answers\":{\"Q\":[\"A\",\"B\"],\"N\":5,\"Z\":null}}}}}",
+        "isQuestion": true
+      },
+      "expected": "{\"decision\":\"block\",\"reason\":\"The user answered from their phone (Nomo): \\\"Q\\\" → A,B; \\\"N\\\" → 5; \\\"Z\\\" → null. Use these answers and continue; do not ask the same question again.\"}"
+    },
+    {
+      "name": "decision question no answers",
+      "input": {
+        "kind": "decision",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"answers\":{}}}}}",
+        "isQuestion": true
+      },
+      "expected": ""
+    },
+    {
+      "name": "decision question bare allow",
+      "input": {
+        "kind": "decision",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\"}}}",
+        "isQuestion": true
+      },
+      "expected": ""
+    },
+    {
+      "name": "decision question too long",
+      "input": {
+        "kind": "decision",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"answers\":{\"Q\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}}}}}",
+        "isQuestion": true
+      },
+      "expected": ""
+    },
+    {
+      "name": "decision question deny default",
+      "input": {
+        "kind": "decision",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\",\"message\":\"Denied from phone\"}}}",
+        "isQuestion": true
+      },
+      "expected": "{\"decision\":\"block\",\"reason\":\"The user chose not to answer from their phone; continue without asking again or ask in chat.\"}"
+    },
+    {
+      "name": "decision question deny note",
+      "input": {
+        "kind": "decision",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\",\"message\":\"Use the red one\"}}}",
+        "isQuestion": true
+      },
+      "expected": "{\"decision\":\"block\",\"reason\":\"Use the red one\"}"
+    },
+    {
+      "name": "decision question deny none",
+      "input": {
+        "kind": "decision",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\"}}}",
+        "isQuestion": true
+      },
+      "expected": "{\"decision\":\"block\",\"reason\":\"The user chose not to answer from their phone; continue without asking again or ask in chat.\"}"
+    },
+    {
+      "name": "decision question deny number",
+      "input": {
+        "kind": "decision",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\",\"message\":5}}}",
+        "isQuestion": true
+      },
+      "expected": "{\"decision\":\"block\",\"reason\":\"The user chose not to answer from their phone; continue without asking again or ask in chat.\"}"
+    },
+    {
+      "name": "decision question answers null",
+      "input": {
+        "kind": "decision",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"answers\":null}}}}",
+        "isQuestion": true
+      },
+      "expected": ""
+    },
+    {
+      "name": "decision question nested object answer",
+      "input": {
+        "kind": "decision",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"answers\":{\"Q\":{\"a\":1}}}}}}",
+        "isQuestion": true
+      },
+      "expected": "{\"decision\":\"block\",\"reason\":\"The user answered from their phone (Nomo): \\\"Q\\\" → [object Object]. Use these answers and continue; do not ask the same question again.\"}"
+    },
+    {
+      "name": "decision question integer-like keys",
+      "input": {
+        "kind": "decision",
+        "line": "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"answers\":{\"2\":\"y\",\"10\":\"x\",\"b\":\"1\"}}}}}",
+        "isQuestion": true
+      },
+      "expected": "{\"decision\":\"block\",\"reason\":\"The user answered from their phone (Nomo): \\\"2\\\" → y; \\\"10\\\" → x; \\\"b\\\" → 1. Use these answers and continue; do not ask the same question again.\"}"
+    },
+    {
+      "name": "decision question index-like and padded keys",
+      "input": {
+        "kind": "decision",
+        "line": "{\"hookSpecificOutput\":{\"decision\":{\"behavior\":\"allow\",\"updatedInput\":{\"answers\":{\"01\":\"p\",\"b\":\"q\",\"10\":\"r\",\"1\":\"s\"},\"annotations\":{\"1\":{\"notes\":\"n1\"},\"01\":{\"notes\":\"n01\"}}}}}}",
+        "isQuestion": true
+      },
+      "expected": "{\"decision\":\"block\",\"reason\":\"The user answered from their phone (Nomo): \\\"1\\\" → s (note: n1); \\\"10\\\" → r; \\\"01\\\" → p (note: n01); \\\"b\\\" → q. Use these answers and continue; do not ask the same question again.\"}"
+    }
+  ]
+}

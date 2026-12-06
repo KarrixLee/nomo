@@ -1,0 +1,67 @@
+// The engine the suite drives, and the command line that starts an entry — exactly as a real hook does:
+//
+//   <plugin>/scripts/run.sh <entry> [args]   (run.sh execs <plugin>/bin/nomo-<platform>, built by tools/dev-bin.sh)
+//
+// The TypeScript engine was deleted in the M13 switch-over (plan §8), so the Rust engine is the only one.
+// `NOMO_ENGINE` may still be set to `rust` (the gate's spelling); any other value is refused.
+//
+// THE M2 CONTRACT (plan §6.2): `nomo --entries` prints the entry names the binary implements, one per line.
+// A case runs only when every entry it uses is listed (see `entriesUsed` in index.ts); otherwise it is
+// skipped and its title says which entry is missing. No binary skips everything with one notice. A case
+// that still reaches an unlisted entry at run time fails loudly (declare it with `{ entries: [...] }`).
+
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+
+export const REPO = resolve(import.meta.dir, "../..");
+export const PLUGIN = join(REPO, "plugin");
+
+const raw = process.env.NOMO_ENGINE;
+if (raw !== undefined && raw !== "" && raw !== "rust") {
+  throw new Error(`NOMO_ENGINE="${raw}": the TypeScript engine is gone since the M13 switch-over; the suite runs the Rust engine only (leave NOMO_ENGINE unset, or "rust")`);
+}
+
+/** The platform binary run.sh will exec (plan §4.1). */
+export function rustBinary(pluginRoot = PLUGIN): string {
+  return process.platform === "darwin" ? join(pluginRoot, "bin", "nomo-darwin") : join(pluginRoot, "bin", `nomo-linux-${process.arch === "arm64" ? "aarch64" : "x86_64"}`);
+}
+
+let readiness: { entries: Set<string> | null; reason?: string } | undefined;
+/** The entries the binary implements, or null with the reason it cannot run. Probed once. */
+export function rustReadiness(): { entries: Set<string> | null; reason?: string } {
+  if (readiness) return readiness;
+  const bin = rustBinary();
+  if (!existsSync(bin)) return (readiness = { entries: null, reason: `${bin} is not built (run tools/dev-bin.sh)` });
+  const out = spawnSync(bin, ["--entries"], { encoding: "utf8", timeout: 5000 });
+  const names = out.status === 0 ? out.stdout.split("\n").map((s) => s.trim()).filter(Boolean) : [];
+  return (readiness = names.length ? { entries: new Set(names) } : { entries: null, reason: `${bin} --entries lists no entries` });
+}
+
+/** Every entry name the engine knows (plan §3.1). */
+export const ENTRIES = [
+  "cc-status", "cc-permission", "codex-status", "codex-permission", "codex-notify", "cursor-status", "cursor-approve",
+  "antigravity-status", "antigravity-approve", "devin-status", "devin-approve", "cc-watchdog",
+  "pair", "unpair", "reset", "status-cmd", "opencode-update", "opencode-bridge",
+] as const;
+
+/** The entries in `used` the binary does not implement. */
+export function missingEntries(used: readonly string[]): string[] {
+  const listed = rustReadiness().entries;
+  return listed ? used.filter((e) => !listed.has(e)) : [...used];
+}
+
+/** Why no case can run (no binary), or undefined when they can. */
+export function engineSkipReason(): string | undefined {
+  return rustReadiness().reason;
+}
+
+/** The argv that starts `entry` through run.sh. */
+export function entryArgv(entry: string, args: string[] = [], pluginRoot = PLUGIN): string[] {
+  const entries = rustReadiness().entries;
+  if (entries && !entries.has(entry)) throw new Error(`the binary does not implement "${entry}" (not in \`nomo --entries\`); declare it in the case's { entries } so it is skipped instead`);
+  return [join(pluginRoot, "scripts", "run.sh"), entry, ...args];
+}
+
+/** The plugin version the engine must report (x-cc-version, pluginVersion, pidfile). */
+export const PLUGIN_VERSION: string = JSON.parse(readFileSync(join(PLUGIN, ".claude-plugin", "plugin.json"), "utf8")).version;

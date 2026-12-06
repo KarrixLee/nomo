@@ -23,5 +23,5 @@
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["src/**/*.ts"]
+  "include": ["src/**/*.ts", "test/**/*.ts", "spec/**/*.ts", "tools/checklist-coverage.ts", "tools/spec-run.ts", "tools/pressure/*.ts"]
 }

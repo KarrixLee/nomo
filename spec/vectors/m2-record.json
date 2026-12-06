@@ -1,0 +1,442 @@
+{
+  "family": "m2-record",
+  "source": "src/core/hook.ts trackSessionAt; src/core/outbox.ts markDoneDeliveredAt, markUpdatePendingAt; src/core/shared.ts stampPermissionDetailFullAt, settleDecisionHoldRecordAt; JSON.parse→JSON.stringify round trips",
+  "note": "Date.now is pinned to 1795960992221 and PLUGIN_VERSION is the unbundled 0.0.0-dev. `text` null = no file. Patch rows start from `before` (written verbatim) and show the file after the TS patch.",
+  "rows": [
+    {
+      "name": "track claude start",
+      "input": {
+        "now": 1795960992221,
+        "pluginVersion": "0.0.0-dev",
+        "sessionId": "s1",
+        "op": "start",
+        "prio": 0,
+        "status": "working",
+        "blob": "QkxPQg==",
+        "machine": "Test Mac",
+        "folder": {
+          "label": "proj",
+          "folderKey": "abc123def456",
+          "cwd": "/Users/x/proj",
+          "gitDir": "/Users/x/proj/.git"
+        },
+        "transcript": "/t/s1.jsonl",
+        "agent": "claude",
+        "pid": 4242,
+        "awaitingPrompt": true
+      },
+      "expected": {
+        "text": "{\"pid\":4242,\"machine\":\"Test Mac\",\"label\":\"proj\",\"folderKey\":\"abc123def456\",\"cwd\":\"/Users/x/proj\",\"gitDir\":\"/Users/x/proj/.git\",\"ts\":1795960992221,\"transcript\":\"/t/s1.jsonl\",\"lastEvent\":\"sessionStart\",\"sentDone\":false,\"op\":\"start\",\"prio\":0,\"blob\":\"QkxPQg==\",\"pluginVersion\":\"0.0.0-dev\",\"awaitingPrompt\":true}",
+        "left": [
+          "json"
+        ]
+      }
+    },
+    {
+      "name": "track codex done with every field",
+      "input": {
+        "now": 1795960992221,
+        "pluginVersion": "0.0.0-dev",
+        "sessionId": "c1",
+        "op": "done",
+        "prio": 0,
+        "status": "done",
+        "blob": "Q09ERVg=",
+        "machine": "Mac 修正",
+        "folder": {
+          "label": "proj",
+          "folderKey": "abc123def456",
+          "cwd": "/Users/x/proj",
+          "gitDir": "/Users/x/proj/.git"
+        },
+        "transcript": "",
+        "agent": "codex",
+        "sessionStartedAt": 1795960000000,
+        "turnStartedAt": 1795960990,
+        "turnId": "t-9",
+        "title": "Fix 🚀 \"quotes\"",
+        "pairingId": "0123456789abcdef0123456789abcdef",
+        "model": "gpt-5-codex",
+        "pendingPlanPicker": true,
+        "pid": 77,
+        "origin": {
+          "hook_event_name": "SessionStart",
+          "source": "startup",
+          "agent_id": "a1",
+          "agent_type": "main",
+          "cwd": "/Users/x/proj",
+          "ppid": 4242,
+          "ppid_command": "claude --resume"
+        },
+        "planPickerVerificationPending": true,
+        "dbg": "0.0.0-dev ev:stop cls:done mk:p dq:na(na) ttl:- by:h",
+        "attentionKind": "userInput",
+        "planFull": "# Plan\n…",
+        "awaitingPrompt": false,
+        "lastEnvTs": 1795960992220
+      },
+      "expected": {
+        "text": "{\"pid\":77,\"machine\":\"Mac 修正\",\"label\":\"proj\",\"folderKey\":\"abc123def456\",\"cwd\":\"/Users/x/proj\",\"gitDir\":\"/Users/x/proj/.git\",\"ts\":1795960992221,\"transcript\":\"\",\"lastEvent\":\"done\",\"sentDone\":true,\"donePending\":true,\"op\":\"done\",\"prio\":0,\"blob\":\"Q09ERVg=\",\"agent\":\"codex\",\"pluginVersion\":\"0.0.0-dev\",\"sessionStartedAt\":1795960000000,\"turnStartedAt\":1795960990,\"turnId\":\"t-9\",\"title\":\"Fix 🚀 \\\"quotes\\\"\",\"model\":\"gpt-5-codex\",\"pairingId\":\"0123456789abcdef0123456789abcdef\",\"pendingPlanPicker\":true,\"planPickerVerificationPending\":true,\"planPickerPendingSince\":1795960992221,\"dbg\":\"0.0.0-dev ev:stop cls:done mk:p dq:na(na) ttl:- by:h\",\"origin\":{\"hook_event_name\":\"SessionStart\",\"source\":\"startup\",\"agent_id\":\"a1\",\"agent_type\":\"main\",\"cwd\":\"/Users/x/proj\",\"ppid\":4242,\"ppid_command\":\"claude --resume\"},\"attentionKind\":\"userInput\",\"planFull\":\"# Plan\\n…\",\"lastEnvTs\":1795960992220}",
+        "left": [
+          "json"
+        ]
+      }
+    },
+    {
+      "name": "track needs attention, bare label folder",
+      "input": {
+        "now": 1795960992221,
+        "pluginVersion": "0.0.0-dev",
+        "sessionId": "s2",
+        "op": "update",
+        "prio": 1,
+        "status": "needsAttention",
+        "blob": null,
+        "machine": "M",
+        "folder": "session",
+        "transcript": "/t",
+        "agent": "cursor",
+        "pid": 1
+      },
+      "expected": {
+        "text": "{\"pid\":1,\"machine\":\"M\",\"label\":\"session\",\"ts\":1795960992221,\"transcript\":\"/t\",\"lastEvent\":\"needsAttention\",\"sentDone\":false,\"op\":\"update\",\"prio\":1,\"agent\":\"cursor\",\"pluginVersion\":\"0.0.0-dev\"}",
+        "left": [
+          "json"
+        ]
+      }
+    },
+    {
+      "name": "track update keeps the record's lastEnvTs",
+      "input": {
+        "now": 1795960992221,
+        "pluginVersion": "0.0.0-dev",
+        "sessionId": "s3",
+        "op": "update",
+        "prio": 0,
+        "status": "working",
+        "blob": "QQ==",
+        "machine": "M",
+        "folder": {
+          "label": "proj",
+          "folderKey": "abc123def456",
+          "cwd": "/Users/x/proj",
+          "gitDir": "/Users/x/proj/.git"
+        },
+        "transcript": "/t",
+        "agent": "devin",
+        "pid": 2,
+        "seedLastEnvTs": 1795960992999
+      },
+      "expected": {
+        "text": "{\"pid\":2,\"machine\":\"M\",\"label\":\"proj\",\"folderKey\":\"abc123def456\",\"cwd\":\"/Users/x/proj\",\"gitDir\":\"/Users/x/proj/.git\",\"ts\":1795960992221,\"transcript\":\"/t\",\"lastEvent\":\"working\",\"sentDone\":false,\"op\":\"update\",\"prio\":0,\"blob\":\"QQ==\",\"agent\":\"devin\",\"pluginVersion\":\"0.0.0-dev\",\"lastEnvTs\":1795960992999}",
+        "left": [
+          "json"
+        ]
+      }
+    },
+    {
+      "name": "track end deletes the record and its siblings",
+      "input": {
+        "now": 1795960992221,
+        "pluginVersion": "0.0.0-dev",
+        "sessionId": "s4",
+        "op": "end",
+        "prio": 0,
+        "status": "done",
+        "blob": "QQ==",
+        "machine": "M",
+        "folder": {
+          "label": "proj",
+          "folderKey": "abc123def456",
+          "cwd": "/Users/x/proj",
+          "gitDir": "/Users/x/proj/.git"
+        },
+        "transcript": "/t",
+        "agent": "claude",
+        "pid": 3
+      },
+      "expected": {
+        "text": null,
+        "left": [
+          "devin-allow"
+        ]
+      }
+    },
+    {
+      "name": "patch markDoneDelivered clears donePending in place",
+      "input": {
+        "before": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":1,\"transcript\":\"\",\"lastEvent\":\"done\",\"sentDone\":true,\"donePending\":true,\"op\":\"done\",\"prio\":0,\"blob\":\"B1\",\"pluginVersion\":\"2.5.3\",\"provisional\":false,\"zz\":{\"n\":[1,2.5]}}",
+        "op": "markDoneDelivered",
+        "args": {
+          "blob": "B1"
+        }
+      },
+      "expected": {
+        "text": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":1,\"transcript\":\"\",\"lastEvent\":\"done\",\"sentDone\":true,\"op\":\"done\",\"prio\":0,\"blob\":\"B1\",\"pluginVersion\":\"2.5.3\",\"provisional\":false,\"zz\":{\"n\":[1,2.5]}}"
+      }
+    },
+    {
+      "name": "patch markDoneDelivered for another blob changes nothing",
+      "input": {
+        "before": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":1,\"transcript\":\"\",\"lastEvent\":\"done\",\"sentDone\":true,\"donePending\":true,\"op\":\"done\",\"prio\":0,\"blob\":\"B1\",\"pluginVersion\":\"2.5.3\",\"provisional\":false,\"zz\":{\"n\":[1,2.5]}}",
+        "op": "markDoneDelivered",
+        "args": {
+          "blob": "other"
+        }
+      },
+      "expected": {
+        "text": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":1,\"transcript\":\"\",\"lastEvent\":\"done\",\"sentDone\":true,\"donePending\":true,\"op\":\"done\",\"prio\":0,\"blob\":\"B1\",\"pluginVersion\":\"2.5.3\",\"provisional\":false,\"zz\":{\"n\":[1,2.5]}}"
+      }
+    },
+    {
+      "name": "patch markDoneDelivered without a blob clears",
+      "input": {
+        "before": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":1,\"transcript\":\"\",\"lastEvent\":\"done\",\"sentDone\":true,\"donePending\":true,\"op\":\"done\",\"prio\":0,\"blob\":\"B1\",\"pluginVersion\":\"2.5.3\",\"provisional\":false,\"zz\":{\"n\":[1,2.5]}}",
+        "op": "markDoneDelivered",
+        "args": {
+          "blob": null
+        }
+      },
+      "expected": {
+        "text": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":1,\"transcript\":\"\",\"lastEvent\":\"done\",\"sentDone\":true,\"op\":\"done\",\"prio\":0,\"blob\":\"B1\",\"pluginVersion\":\"2.5.3\",\"provisional\":false,\"zz\":{\"n\":[1,2.5]}}"
+      }
+    },
+    {
+      "name": "patch markUpdatePending skips a done record",
+      "input": {
+        "before": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":1,\"transcript\":\"\",\"lastEvent\":\"done\",\"sentDone\":true,\"donePending\":true,\"op\":\"done\",\"prio\":0,\"blob\":\"B1\",\"pluginVersion\":\"2.5.3\",\"provisional\":false,\"zz\":{\"n\":[1,2.5]}}",
+        "op": "markUpdatePending",
+        "args": {
+          "blob": "B1"
+        }
+      },
+      "expected": {
+        "text": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":1,\"transcript\":\"\",\"lastEvent\":\"done\",\"sentDone\":true,\"donePending\":true,\"op\":\"done\",\"prio\":0,\"blob\":\"B1\",\"pluginVersion\":\"2.5.3\",\"provisional\":false,\"zz\":{\"n\":[1,2.5]}}"
+      }
+    },
+    {
+      "name": "patch markUpdatePending appends last",
+      "input": {
+        "before": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":100,\"op\":\"update\",\"prio\":1,\"lastEvent\":\"needsAttention\",\"blob\":\"B2\",\"permissionDetailFull\":\"old\"}",
+        "op": "markUpdatePending",
+        "args": {
+          "blob": "B2"
+        }
+      },
+      "expected": {
+        "text": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":100,\"op\":\"update\",\"prio\":1,\"lastEvent\":\"needsAttention\",\"blob\":\"B2\",\"permissionDetailFull\":\"old\",\"updatePending\":true}"
+      }
+    },
+    {
+      "name": "patch stampPermissionDetailFull replaces in its slot",
+      "input": {
+        "before": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":100,\"op\":\"update\",\"prio\":1,\"lastEvent\":\"needsAttention\",\"blob\":\"B2\",\"permissionDetailFull\":\"old\"}",
+        "op": "stampPermissionDetailFull",
+        "args": {
+          "value": "new full"
+        }
+      },
+      "expected": {
+        "text": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":100,\"op\":\"update\",\"prio\":1,\"lastEvent\":\"needsAttention\",\"blob\":\"B2\",\"permissionDetailFull\":\"new full\"}"
+      }
+    },
+    {
+      "name": "patch stampPermissionDetailFull undefined removes",
+      "input": {
+        "before": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":100,\"op\":\"update\",\"prio\":1,\"lastEvent\":\"needsAttention\",\"blob\":\"B2\",\"permissionDetailFull\":\"old\"}",
+        "op": "stampPermissionDetailFull",
+        "args": {
+          "value": null
+        }
+      },
+      "expected": {
+        "text": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":100,\"op\":\"update\",\"prio\":1,\"lastEvent\":\"needsAttention\",\"blob\":\"B2\"}"
+      }
+    },
+    {
+      "name": "patch stampPermissionDetailFull appends when absent",
+      "input": {
+        "before": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":1,\"transcript\":\"\",\"lastEvent\":\"done\",\"sentDone\":true,\"donePending\":true,\"op\":\"done\",\"prio\":0,\"blob\":\"B1\",\"pluginVersion\":\"2.5.3\",\"provisional\":false,\"zz\":{\"n\":[1,2.5]}}",
+        "op": "stampPermissionDetailFull",
+        "args": {
+          "value": "x"
+        }
+      },
+      "expected": {
+        "text": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":1,\"transcript\":\"\",\"lastEvent\":\"done\",\"sentDone\":true,\"donePending\":true,\"op\":\"done\",\"prio\":0,\"blob\":\"B1\",\"pluginVersion\":\"2.5.3\",\"provisional\":false,\"zz\":{\"n\":[1,2.5]},\"permissionDetailFull\":\"x\"}"
+      }
+    },
+    {
+      "name": "patch settle patches a prio-1 update",
+      "input": {
+        "before": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":100,\"op\":\"update\",\"prio\":1,\"lastEvent\":\"needsAttention\",\"blob\":\"B2\",\"permissionDetailFull\":\"old\"}",
+        "op": "settle",
+        "args": {
+          "patch": {
+            "prio": 0,
+            "lastEvent": "working",
+            "blob": "B3",
+            "attentionStalledAt": 5
+          },
+          "heldSince": null
+        }
+      },
+      "expected": {
+        "text": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":100,\"op\":\"update\",\"prio\":0,\"lastEvent\":\"working\",\"blob\":\"B3\",\"permissionDetailFull\":\"old\",\"attentionStalledAt\":5}"
+      }
+    },
+    {
+      "name": "patch settle leaves a done alone",
+      "input": {
+        "before": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":1,\"transcript\":\"\",\"lastEvent\":\"done\",\"sentDone\":true,\"donePending\":true,\"op\":\"done\",\"prio\":0,\"blob\":\"B1\",\"pluginVersion\":\"2.5.3\",\"provisional\":false,\"zz\":{\"n\":[1,2.5]}}",
+        "op": "settle",
+        "args": {
+          "patch": {
+            "prio": 0
+          },
+          "heldSince": null
+        }
+      },
+      "expected": {
+        "text": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":1,\"transcript\":\"\",\"lastEvent\":\"done\",\"sentDone\":true,\"donePending\":true,\"op\":\"done\",\"prio\":0,\"blob\":\"B1\",\"pluginVersion\":\"2.5.3\",\"provisional\":false,\"zz\":{\"n\":[1,2.5]}}"
+      }
+    },
+    {
+      "name": "patch settle with heldSince keeps an untouched prio-0 update ours",
+      "input": {
+        "before": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":100,\"op\":\"update\",\"prio\":0,\"lastEvent\":\"needsAttention\",\"blob\":\"B2\",\"permissionDetailFull\":\"old\"}",
+        "op": "settle",
+        "args": {
+          "patch": {
+            "lastEvent": "working"
+          },
+          "heldSince": 100
+        }
+      },
+      "expected": {
+        "text": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":100,\"op\":\"update\",\"prio\":0,\"lastEvent\":\"working\",\"blob\":\"B2\",\"permissionDetailFull\":\"old\"}"
+      }
+    },
+    {
+      "name": "patch settle with heldSince skips a newer prio-0 update",
+      "input": {
+        "before": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":100,\"op\":\"update\",\"prio\":0,\"lastEvent\":\"needsAttention\",\"blob\":\"B2\",\"permissionDetailFull\":\"old\"}",
+        "op": "settle",
+        "args": {
+          "patch": {
+            "lastEvent": "working"
+          },
+          "heldSince": 99
+        }
+      },
+      "expected": {
+        "text": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":100,\"op\":\"update\",\"prio\":0,\"lastEvent\":\"needsAttention\",\"blob\":\"B2\",\"permissionDetailFull\":\"old\"}"
+      }
+    },
+    {
+      "name": "patch settle with heldSince claims an untouched start",
+      "input": {
+        "before": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":100,\"op\":\"start\",\"prio\":0,\"lastEvent\":\"working\",\"blob\":\"B2\",\"turnId\":\"p1\"}",
+        "op": "settle",
+        "args": {
+          "patch": {
+            "ts": 200,
+            "op": "update",
+            "prio": 0,
+            "lastEvent": "working",
+            "blob": "B3"
+          },
+          "heldSince": 100
+        }
+      },
+      "expected": {
+        "text": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":200,\"op\":\"update\",\"prio\":0,\"lastEvent\":\"working\",\"blob\":\"B3\",\"turnId\":\"p1\"}"
+      }
+    },
+    {
+      "name": "patch settle with heldSince leaves a newer start alone",
+      "input": {
+        "before": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":100,\"op\":\"start\",\"prio\":0,\"lastEvent\":\"working\",\"blob\":\"B2\",\"turnId\":\"p1\"}",
+        "op": "settle",
+        "args": {
+          "patch": {
+            "ts": 200,
+            "op": "update",
+            "prio": 0,
+            "lastEvent": "working",
+            "blob": "B3"
+          },
+          "heldSince": 99
+        }
+      },
+      "expected": {
+        "text": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":100,\"op\":\"start\",\"prio\":0,\"lastEvent\":\"working\",\"blob\":\"B2\",\"turnId\":\"p1\"}"
+      }
+    },
+    {
+      "name": "patch settle without heldSince leaves a start alone",
+      "input": {
+        "before": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":100,\"op\":\"start\",\"prio\":0,\"lastEvent\":\"working\",\"blob\":\"B2\",\"turnId\":\"p1\"}",
+        "op": "settle",
+        "args": {
+          "patch": {
+            "ts": 200,
+            "op": "update",
+            "prio": 0,
+            "lastEvent": "working",
+            "blob": "B3"
+          },
+          "heldSince": null
+        }
+      },
+      "expected": {
+        "text": "{\"pid\":9,\"machine\":\"M\",\"label\":\"p\",\"ts\":100,\"op\":\"start\",\"prio\":0,\"lastEvent\":\"working\",\"blob\":\"B2\",\"turnId\":\"p1\"}"
+      }
+    },
+    {
+      "name": "roundtrip {\"pid\":1,\"a\":[1,2,{\"b\":n",
+      "input": {
+        "text": "{\"pid\":1,\"a\":[1,2,{\"b\":null}],\"t\":\"修正 🚀 a/b\",\"n\":1.5,\"z\":-0,\"big\":12345678901234567890,\"f\":1.0,\"e\":1e21,\"s\":1e-7}"
+      },
+      "expected": {
+        "text": "{\"pid\":1,\"a\":[1,2,{\"b\":null}],\"t\":\"修正 🚀 a/b\",\"n\":1.5,\"z\":0,\"big\":12345678901234567000,\"f\":1,\"e\":1e+21,\"s\":1e-7}"
+      }
+    },
+    {
+      "name": "roundtrip {\"t\":\"\\u00e9\\u2028\\u0007",
+      "input": {
+        "text": "{\"t\":\"\\u00e9\\u2028\\u0007\\/\",\"d\":1,\"d\":2,\"__proto__\":{\"x\":1}}"
+      },
+      "expected": {
+        "text": "{\"t\":\"é \\u0007/\",\"d\":2,\"__proto__\":{\"x\":1}}"
+      }
+    },
+    {
+      "name": "roundtrip { \"spaced\" : [ 1 , 2 ] ,",
+      "input": {
+        "text": "{ \"spaced\" : [ 1 , 2 ] ,\n \"x\":\"y\" }"
+      },
+      "expected": {
+        "text": "{\"spaced\":[1,2],\"x\":\"y\"}"
+      }
+    },
+    {
+      "name": "roundtrip {}",
+      "input": {
+        "text": "{}"
+      },
+      "expected": {
+        "text": "{}"
+      }
+    },
+    {
+      "name": "roundtrip {\"t\":\"a\\ud800b\",\"u\":\"\\ud",
+      "input": {
+        "text": "{\"t\":\"a\\ud800b\",\"u\":\"\\udc00\",\"pair\":\"\\ud83d\\ude80\",\"rev\":\"\\ude80\\ud83d\",\"big\":1e400,\"neg\":-1e999,\"a\":1,\"a\":{\"k\":1,\"k\":2},\"z\":[1e400]}"
+      },
+      "expected": {
+        "text": "{\"t\":\"a\\ud800b\",\"u\":\"\\udc00\",\"pair\":\"🚀\",\"rev\":\"\\ude80\\ud83d\",\"big\":null,\"neg\":null,\"a\":{\"k\":2},\"z\":[null]}"
+      }
+    }
+  ]
+}
