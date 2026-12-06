@@ -7,7 +7,6 @@
 use std::collections::{HashSet, VecDeque};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
-use std::os::unix::fs::MetadataExt as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use indexmap::IndexMap;
@@ -17,6 +16,7 @@ use super::codex::CodexFileState;
 use super::js::{JsObj, JsPrim, js_eq};
 use super::state::{State, push_json_str};
 use super::{Agent, Event, Roots};
+use crate::base::fsx;
 use crate::base::json::{LenientStr, from_object_text, js_number_text};
 use crate::base::jsstr::js_exact_integer;
 
@@ -368,7 +368,7 @@ fn scan_file_capped(
     zst_cap: u64,
 ) -> io::Result<u64> {
     let meta = std::fs::metadata(path)?;
-    let (ino, size) = (js_num(meta.ino()), js_num(meta.len()));
+    let (ino, size) = (js_num(fsx::inode(&meta)?), js_num(meta.len()));
     let same = cursor
         .get(path)
         .is_some_and(|p| js_eq(p.ino, ino) && size >= p.offset);
@@ -484,11 +484,7 @@ fn commit(cursor: &mut Cursor, path: &str, fresh: Option<CursorEntry>) {
 /// Open for reading, through a link (agents' files may be links), but only a regular file: a FIFO or a
 /// device at a transcript's name never blocks the scan.
 fn open_regular_follow(path: &str) -> io::Result<File> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)?;
+    let file = fsx::never_block(std::fs::OpenOptions::new().read(true)).open(path)?;
     if !file.metadata()?.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -737,6 +733,7 @@ pub fn list_files(dir: &str, matches: impl Fn(&str) -> bool) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::base::fsx::testdir::TestDir;
 
     fn lines(text: &[u8]) -> (Vec<String>, u64) {
@@ -772,6 +769,7 @@ mod tests {
         assert!(parse_cursor("{\"x\":5}").is_empty());
     }
 
+    #[cfg(unix)] // Windows: file identity (inode) and links, not built yet
     #[test]
     fn listing_is_breadth_first_never_walks_a_link_and_fails_whole() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -828,6 +826,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)] // Windows: file identity (inode) and links, not built yet
     #[test]
     fn scan_file_reads_appends_and_restarts_on_a_new_inode() {
         let dir = TestDir::new("scanfile");
@@ -859,6 +858,7 @@ mod tests {
 
     /// A zstd frame holding `text` (256..65791 bytes) as one raw block: single segment, a 2-byte content
     /// size (stored as size - 256), no checksum.
+    #[cfg(unix)]
     fn raw_zst(text: &str) -> (String, Vec<u8>) {
         let len = text.len();
         let mut zst = vec![0x28, 0xb5, 0x2f, 0xfd, 0x60];
@@ -869,6 +869,7 @@ mod tests {
         (text.to_owned(), zst)
     }
 
+    #[cfg(unix)] // Windows: file identity (inode) and links, not built yet
     #[test]
     fn a_frame_asking_for_a_window_past_the_cap_feeds_nothing() {
         // D95 (F5b): a frame whose header asks for a window (16 MiB, no single segment) over the 8 MiB cap is
@@ -898,6 +899,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)] // Windows: file identity (inode) and links, not built yet
     #[test]
     fn a_zst_rollout_is_decoded_only_up_to_the_cap() {
         // D95. A zstd frame holding `text` as one raw block: single segment, a 2-byte content size (stored as

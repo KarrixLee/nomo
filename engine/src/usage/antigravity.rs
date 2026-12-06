@@ -57,9 +57,16 @@ pub fn locate(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
         .find(|p| p.is_absolute() && is_executable(p))
 }
 
+#[cfg(unix)]
 fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// Windows: finding `agy` there is NOM-330's, so no file counts as the program yet.
+#[cfg(windows)]
+fn is_executable(_path: &Path) -> bool {
+    false
 }
 
 /// The version `agy --version` printed: the first word that reads as `x.y.z` (a leading `v` allowed).
@@ -488,6 +495,7 @@ mod tests {
         assert!(Version(2, 0, 0) > MIN_VERSION);
     }
 
+    #[cfg(unix)]
     fn fake_agy(dir: &Path, version: &str, usage: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt as _;
         let path = dir.join("agy");
@@ -503,6 +511,7 @@ mod tests {
         path
     }
 
+    #[cfg(unix)]
     fn env_for(bin: &Path) -> impl Fn(&str) -> Option<String> + '_ {
         move |k: &str| match k {
             "NOMO_AGY_BIN" => Some(bin.display().to_string()),
@@ -513,6 +522,7 @@ mod tests {
 
     /// The whole read through a fake agy (`NOMO_AGY_BIN`): the version check runs once per binary, an old
     /// agy is never asked for usage, and auto-update is off for the real call.
+    #[cfg(unix)] // Windows: running agy, not built yet
     #[tokio::test(flavor = "current_thread")]
     async fn a_read_through_a_fake_agy() {
         let dir = crate::base::fsx::testdir::TestDir::new("agy-usage-read");
@@ -551,6 +561,7 @@ mod tests {
     }
 
     /// A hung `agy usage` is killed at the timeout and reaped, reported as an error, not a hang.
+    #[cfg(unix)] // Windows: running agy, not built yet
     #[tokio::test(flavor = "current_thread", start_paused = false)]
     async fn a_hung_agy_is_an_error_after_the_timeout() {
         let dir = crate::base::fsx::testdir::TestDir::new("agy-usage-hang");

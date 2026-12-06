@@ -646,18 +646,14 @@ async fn pair_wait(env: &PairEnv, client: &RelayClient, soft_timeout_ms: Option<
 /// redundant (run.sh installs it on every invocation), but `config.toml` never gets a second chance. Never
 /// overwrites an existing shim (a newer one may be there; run.sh owns that discipline).
 fn ensure_notify_program(root: &str, program: &str) -> bool {
-    use std::os::unix::fs::DirBuilderExt as _;
+    #[cfg(unix)]
     if rustix::fs::access(program, rustix::fs::Access::EXEC_OK).is_ok() {
         return true;
     }
     let program = Path::new(program);
-    let dir_ready = program.parent().is_none_or(|dir| {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
-            .is_ok()
-    });
+    let dir_ready = program
+        .parent()
+        .is_none_or(|dir| fsx::create_dir_all_mode(dir, 0o700).is_ok());
     dir_ready
         && std::fs::read(Path::new(root).join("scripts").join("hook-shim.sh")).is_ok_and(|shim| {
             let text = String::from_utf8_lossy(&shim);
@@ -668,6 +664,7 @@ fn ensure_notify_program(root: &str, program: &str) -> bool {
 /// `wireNotify`: wire (or refresh) the Codex notify backstop. Exit 1 only when an existing notify is a
 /// shape that cannot safely be rewritten (it is never clobbered).
 fn wire_notify(env: &PairEnv, root: &str) -> i32 {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt as _;
     let toml_path = format!("{}/config.toml", env.codex_home);
     let program = nomo_notify_program(&env.home);
@@ -699,7 +696,11 @@ fn wire_notify(env: &PairEnv, root: &str) -> i32 {
     }
     // Keep the file's permission bits (it may hold MCP API keys): the atomic rename would not, and the
     // backup would leak a 0644 duplicate. 0600 for a new file.
+    #[cfg(unix)]
     let mode = std::fs::metadata(&toml_path).map_or(0o600, |m| m.permissions().mode() & 0o777);
+    // No permission bits on Windows: any mode is refused by the write there until NOM-326.
+    #[cfg(windows)]
+    let mode = fsx::MODE_OWNER_ONLY;
     // One-time backup of the pre-change file, never overwritten by later runs.
     if !toml.is_empty() {
         let bak = format!("{toml_path}.bak-nomo");

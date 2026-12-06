@@ -1665,6 +1665,13 @@ impl Actor {
         }
         // Stopped: no held response may outlive the listener.
         self.stopped = true;
+        #[cfg_attr(
+            windows,
+            expect(
+                clippy::drop_non_drop,
+                reason = "Windows has no folder watch to stop yet (NOM-326)"
+            )
+        )]
         drop(watchers);
         self.wake_frames();
         self.wake_states();
@@ -1821,4 +1828,6 @@ impl Actor {
 }
 
 #[cfg(test)]
+// Unix only for now: LAN frames read owner-checked state files and process facts, not built on Windows yet.
+#[cfg(unix)]
 mod tests;

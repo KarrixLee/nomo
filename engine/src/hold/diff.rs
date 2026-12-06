@@ -9,7 +9,6 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::Read;
-use std::os::unix::fs::OpenOptionsExt;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -403,8 +402,10 @@ enum Overwritten {
 /// the cap, `O_NONBLOCK` so a path swapped for a FIFO after the stat still cannot block the hook, re-check
 /// the opened file, then strict UTF-8 with no NUL.
 fn read_overwritten_text(path: &str) -> Overwritten {
-    let gone = |e: &std::io::Error| match e.raw_os_error() {
-        Some(libc::ENOENT | libc::ENOTDIR) => Overwritten::Absent,
+    // ENOENT and ENOTDIR are exactly the errors std calls `NotFound` and `NotADirectory` (on Windows, a
+    // missing file or folder), so the kind says it on every platform.
+    let gone = |e: &std::io::Error| match e.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => Overwritten::Absent,
         _ => Overwritten::Unread,
     };
     let meta = match std::fs::metadata(path) {
@@ -414,14 +415,11 @@ fn read_overwritten_text(path: &str) -> Overwritten {
     if !meta.is_file() || meta.len() > OVERWRITE_DIFF_MAX_BYTES {
         return Overwritten::Unread;
     }
-    let file = match std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)
-    {
-        Ok(f) => f,
-        Err(e) => return gone(&e),
-    };
+    let file =
+        match crate::base::fsx::never_block(std::fs::OpenOptions::new().read(true)).open(path) {
+            Ok(f) => f,
+            Err(e) => return gone(&e),
+        };
     match file.metadata() {
         Ok(m) if m.is_file() && m.len() <= OVERWRITE_DIFF_MAX_BYTES => {}
         _ => return Overwritten::Unread,

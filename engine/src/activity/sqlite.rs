@@ -175,7 +175,6 @@ struct PrivateTempDir(PathBuf);
 
 impl PrivateTempDir {
     fn create(prefix: &str) -> std::io::Result<Self> {
-        use std::os::unix::fs::DirBuilderExt as _;
         const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
         for _ in 0..8 {
             let mut bytes = [0u8; 6];
@@ -187,7 +186,7 @@ impl PrivateTempDir {
                 .map(|b| char::from(*b))
                 .collect();
             let path = std::env::temp_dir().join(format!("{prefix}{suffix}"));
-            match std::fs::DirBuilder::new().mode(0o700).create(&path) {
+            match crate::base::fsx::create_dir_mode(&path, 0o700) {
                 Ok(()) => return Ok(Self(path)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(e) => return Err(e),
@@ -819,6 +818,7 @@ mod tests {
         assert_eq!(std::fs::read(&db).unwrap(), before, "read-only");
     }
 
+    #[cfg(unix)] // Windows: a private 0700 copy folder, not built yet
     #[test]
     fn wal_without_shm_reads_the_copy_and_leaves_the_original() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -932,6 +932,7 @@ mod tests {
     /// `select 1` loads the schema, which reads page 1 under a read lock, so a database the plain read-only
     /// open cannot read fails the check there. Here a writer holds the WAL database in exclusive locking
     /// mode, so every other reader is `SQLITE_BUSY`; only the copy of db + `-wal` can yield the rows.
+    #[cfg(unix)] // Windows: a private 0700 copy folder, not built yet
     #[test]
     fn a_wal_db_the_read_only_open_cannot_read_is_read_through_the_private_copy() {
         let dir = TestDir::new("sqlwalbusy");

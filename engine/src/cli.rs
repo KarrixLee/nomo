@@ -75,6 +75,12 @@ const ENTRIES: &[&str] = &[
     "opencode-bridge",
 ];
 
+/// `setsid(2)`. Windows has no sessions to leave; how the helper outlives its hook there is NOM-328.
+fn leave_hook_session() {
+    #[cfg(unix)]
+    let _ = rustix::process::setsid();
+}
+
 pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
     // THE STATE-FOLDER GUARD (plan D93, D94), before anything reads or writes there (the shim upkeep and
     // the panic hook's trace line included): one check for every entry instead of one per caller.
@@ -93,7 +99,7 @@ pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
         // the TypeScript helper: the hook spawned it as a plain child (a group leader could not call
         // `setsid`), and a terminal or agent closing must never take it down.
         Some("cc-watchdog") => {
-            let _ = rustix::process::setsid();
+            leave_hook_session();
             crate::helper::run::main(args)
         }
         // The OpenCode plugin's engine half (plan 3.9): a long-lived child of the plugin, speaking JSON lines
@@ -432,7 +438,7 @@ fn start_entry_cap(cap_ms: f64, fallback: &'static str) {
 /// between), which the hold sees as a parent-pid change.
 fn devin_approve_entry(args: impl Iterator<Item = OsString>) {
     use crate::agents::devin::approval as devin;
-    let parent_at_start = std::os::unix::process::parent_id();
+    let parent_at_start = crate::base::procs::parent_of_this_process();
     let args: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
     let cap = crate::base::seams::lower_only_ms(
         &process_env,
@@ -454,7 +460,7 @@ fn devin_approve_entry(args: impl Iterator<Item = OsString>) {
     );
     let mut gone = false;
     let mut abandoned = || {
-        gone = gone || std::os::unix::process::parent_id() != parent_at_start;
+        gone = gone || crate::base::procs::parent_of_this_process() != parent_at_start;
         gone
     };
     let line = devin::run_approval(
@@ -473,7 +479,7 @@ fn devin_approve_entry(args: impl Iterator<Item = OsString>) {
 /// the one signal path; Cursor giving up on the hook shows as a parent-pid change (the hook line `exec`s us).
 fn cursor_approve_entry() -> ! {
     use crate::agents::cursor_approval as cursor;
-    let parent_at_start = std::os::unix::process::parent_id();
+    let parent_at_start = crate::base::procs::parent_of_this_process();
     let cap = crate::base::seams::lower_only_ms(
         &process_env,
         "NOMO_APPROVE_ENTRY_CAP_MS",
@@ -490,7 +496,7 @@ fn cursor_approve_entry() -> ! {
     );
     let mut gone = false;
     let mut abandoned = || {
-        gone = gone || std::os::unix::process::parent_id() != parent_at_start;
+        gone = gone || crate::base::procs::parent_of_this_process() != parent_at_start;
         gone
     };
     let line = cursor::run_approval(
@@ -509,7 +515,7 @@ fn cursor_approve_entry() -> ! {
 /// the card.
 fn antigravity_approve_entry() {
     use crate::agents::antigravity::approval as agy;
-    let parent_at_start = std::os::unix::process::parent_id();
+    let parent_at_start = crate::base::procs::parent_of_this_process();
     let cap = crate::base::seams::lower_only_ms(
         &process_env,
         "NOMO_APPROVE_ENTRY_CAP_MS",
@@ -526,7 +532,7 @@ fn antigravity_approve_entry() {
     );
     let mut gone = false;
     let mut abandoned = || {
-        gone = gone || std::os::unix::process::parent_id() != parent_at_start;
+        gone = gone || crate::base::procs::parent_of_this_process() != parent_at_start;
         gone
     };
     let line = agy::run_approval(

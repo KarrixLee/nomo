@@ -139,7 +139,7 @@ impl Zone {
     }
 
     /// The computer's zone (`Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"`): `TZ`, else
-    /// `/etc/localtime`.
+    /// `/etc/localtime`; on Windows, `TZ`, else the zone Windows itself is set to (see [`Zone::system_with`]).
     pub fn system() -> Zone {
         let files = ZoneFiles::from_env(&crate::base::paths::process_env);
         Zone::system_with(&files, std::env::var_os("TZ").is_some(), Timestamp::now())
@@ -155,8 +155,11 @@ impl Zone {
     /// fell back to UTC and was pinned for good, where TypeScript's ICU named it by finding the zoneinfo file
     /// with the same bytes. Now, in that branch only: the byte-identical zoneinfo file, else
     /// `/etc/timezone` when its zone keeps the same offsets, else UTC as before.
+    ///
+    /// Windows has no `/etc/localtime`: jiff asks Windows for the computer's zone and maps its Windows name to
+    /// the IANA one (NOM-319), so there it is always the first branch.
     fn system_with(files: &ZoneFiles, tz_set: bool, now: Timestamp) -> Zone {
-        if tz_set {
+        if tz_set || cfg!(windows) {
             return TimeZone::try_system()
                 .ok()
                 .and_then(Zone::from_named)
@@ -1199,7 +1202,35 @@ impl<'de: 'a, 'a, V: Deserialize<'de>> Deserialize<'de> for Entries<'a, V> {
 #[cfg(test)]
 mod tests {
 
-    /// NOM-262: the computer's zone with `TZ` unset, over stand-in files (the seams' paths).
+    /// NOM-319: on Windows the computer's zone comes from Windows itself, and every zone from the tz database
+    /// bundled into the binary there (no zoneinfo folder), so day buckets match the computer's clock.
+    #[cfg(windows)]
+    mod windows_zone {
+        use super::super::Zone;
+
+        #[test]
+        fn the_computers_zone_has_an_iana_name_the_database_knows() {
+            let zone = Zone::system();
+            assert!(Zone::named(zone.name()).is_some(), "{}", zone.name());
+        }
+
+        #[test]
+        fn days_bucket_in_the_zones_local_day() {
+            // 2026-07-01T22:30:00Z: still July 1 in UTC, already July 2 in Paris (UTC+2 in summer) and Tokyo.
+            let ts = 1_782_945_000_000.0;
+            let day = |name: &str| {
+                let (day, minute) = Zone::named(name).unwrap().local(ts).unwrap();
+                (day.to_string(), minute)
+            };
+            assert_eq!(day("UTC"), ("2026-07-01".to_owned(), 22 * 60 + 30));
+            assert_eq!(day("Europe/Paris"), ("2026-07-02".to_owned(), 30));
+            assert_eq!(day("Asia/Tokyo"), ("2026-07-02".to_owned(), 7 * 60 + 30));
+        }
+    }
+
+    /// NOM-262: the computer's zone with `TZ` unset, over stand-in files (the seams' paths). Unix only: they
+    /// read the system's zoneinfo folder.
+    #[cfg(unix)]
     mod system_zone {
         use super::super::{Zone, ZoneFiles};
         use crate::base::fsx::testdir::TestDir;

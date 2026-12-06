@@ -874,4 +874,6 @@ pub fn nonce_for_tests() -> String {
 }
 
 #[cfg(test)]
+// Unix only for now: the LAN listener reads owner-checked state files, not built on Windows yet.
+#[cfg(unix)]
 mod tests;

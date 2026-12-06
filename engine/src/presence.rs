@@ -603,12 +603,16 @@ impl Presence {
 mod tests {
     use super::*;
     use crate::base::fsx::testdir::TestDir;
+    #[cfg(unix)]
     use crate::base::tier::is_free_mode;
     use crate::crypto::vectors::{rows, str_at};
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
+    #[cfg(unix)]
+    use std::sync::Arc;
+    #[cfg(unix)]
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, mpsc as std_mpsc};
+    use std::sync::mpsc as std_mpsc;
 
     const PAIRING: &str = "0123456789abcdef0123456789abcdef";
 
@@ -802,6 +806,7 @@ mod tests {
             .unwrap()
     }
 
+    #[cfg(unix)] // Windows: owner-checked state files, not built yet
     #[test]
     fn send_presence_headers_body_and_tier() {
         let (url, seen) = fake_relay(|_| (200, r#"{"ok":true,"tier":"free"}"#.into()));
@@ -929,6 +934,7 @@ mod tests {
     }
 
     /// The next request the fake relay saw, waited for off the runtime thread.
+    #[cfg(unix)]
     async fn next_body(
         seen: std_mpsc::Receiver<(Vec<String>, String)>,
     ) -> (String, std_mpsc::Receiver<(Vec<String>, String)>) {
@@ -941,6 +947,7 @@ mod tests {
     }
 
     /// A state dir paired with the fake relay at `url`.
+    #[cfg(unix)]
     fn paired_dir(tag: &str, url: &str) -> (TestDir, StatePaths) {
         let dir = TestDir::new(tag);
         let paths = StatePaths::at(dir.path());
@@ -949,6 +956,7 @@ mod tests {
         (dir, paths)
     }
 
+    #[cfg(unix)] // Windows: owner-checked state files, not built yet
     #[test]
     fn the_loop_pings_at_start_reports_gone_and_clears_on_an_idle_stop() {
         let gone = Arc::new(AtomicBool::new(false));
@@ -1022,6 +1030,7 @@ mod tests {
         });
     }
 
+    #[cfg(unix)] // Windows: owner-checked state files, not built yet
     #[test]
     fn a_stop_that_should_not_clear_sends_nothing() {
         let (url, seen) = fake_relay(|_| (200, r#"{"tier":"pro"}"#.into()));

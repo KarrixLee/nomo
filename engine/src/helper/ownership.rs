@@ -177,11 +177,10 @@ pub fn ensure_helper_with(
     if skip {
         return HelperStatus::default();
     }
-    let my_euid = rustix::process::geteuid().as_raw();
     let pidfile = read_pidfile(pidfile_path);
     let holder = pidfile
         .as_ref()
-        .map_or(Holder::Absent, |p| holder(p, my_euid));
+        .map_or(Holder::Absent, |p| holder(p, my_euid()));
     match ensure_decision(holder, PLUGIN_VERSION, Some(BUILD_STAMP)) {
         EnsureDecision::Confirmed { pid, version } => HelperStatus {
             confirmed: true,
@@ -199,13 +198,23 @@ pub fn ensure_helper_with(
     }
 }
 
+/// This process's effective uid: a live helper must run as the same user.
+#[cfg(unix)]
+fn my_euid() -> u32 {
+    rustix::process::geteuid().as_raw()
+}
+
+/// Windows has no uid. Never compared there: process facts are not built yet (NOM-321), so [`holder`] reads
+/// every pidfile as [`Holder::Absent`] before it would compare; a user identity for helpers is NOM-328's.
+#[cfg(windows)]
+fn my_euid() -> u32 {
+    0
+}
+
 /// Is `pid` still the live helper holding the pidfile (`watchdogHolderIsLive`)? For a caller that already
 /// confirmed a helper and only asks whether that one is still there.
 pub fn holder_is_live(pidfile: &Pidfile) -> bool {
-    matches!(
-        holder(pidfile, rustix::process::geteuid().as_raw()),
-        Holder::Live { .. }
-    )
+    matches!(holder(pidfile, my_euid()), Holder::Live { .. })
 }
 
 /// Start `<this binary> cc-watchdog`, detached like Node's `detached: true`: stdio closed, never waited on
@@ -314,6 +323,8 @@ pub fn release_single_instance(pidfile_path: &Path) {
 }
 
 #[cfg(test)]
+// Unix only for now: helper identity comes from process facts, not built on Windows yet.
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::crypto::vectors::{rows, str_at};

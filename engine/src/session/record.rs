@@ -766,6 +766,8 @@ pub fn settle_decision_hold_record_at(
 }
 
 #[cfg(test)]
+// Unix only for now: session records are owner-checked state files, not built on Windows yet.
+#[cfg(unix)]
 mod tests {
     use super::*;
 

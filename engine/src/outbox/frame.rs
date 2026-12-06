@@ -10,7 +10,6 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io;
-use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -120,12 +119,7 @@ pub fn write_outbox_frame(paths: &StatePaths, frame: &NewFrame<'_>) -> io::Resul
         &dir.join(&name),
         text.as_bytes(),
         Some(MODE_OWNER_ONLY),
-        |parent| {
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(OUTBOX_DIR_MODE)
-                .create(parent)
-        },
+        |parent| fsx::create_dir_all_mode(parent, OUTBOX_DIR_MODE),
     )?;
     Ok(name)
 }
@@ -408,6 +402,7 @@ mod tests {
     }
 
     /// `outbox/` is created on demand, owner-only, and an existing folder is written into as is.
+    #[cfg(unix)] // Windows: the owner-only outbox, not built yet
     #[test]
     fn the_writer_creates_an_owner_only_outbox_when_it_is_missing() {
         use std::os::unix::fs::PermissionsExt as _;

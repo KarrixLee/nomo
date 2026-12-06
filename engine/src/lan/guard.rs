@@ -77,6 +77,15 @@ fn on_attached_subnet(ip: Ipv4Addr, attached: &[(Ipv4Addr, Ipv4Addr)]) -> bool {
 
 /// This computer's IPv4 interfaces as `(address, netmask)`. Called only for a peer outside every fixed
 /// local range, so the common case never lists interfaces.
+#[cfg(windows)]
+pub fn attached_subnets() -> Vec<(Ipv4Addr, Ipv4Addr)> {
+    // Listing interfaces on Windows is the LAN slice's (after 2.5.7): no subnet beyond the fixed local ranges.
+    Vec::new()
+}
+
+/// This computer's IPv4 interfaces as `(address, netmask)`. Called only for a peer outside every fixed
+/// local range, so the common case never lists interfaces.
+#[cfg(unix)]
 pub fn attached_subnets() -> Vec<(Ipv4Addr, Ipv4Addr)> {
     // `getifaddrs(3)` through nix, as the host hint lists interfaces (lan/hint.rs, D90).
     let Ok(entries) = nix::ifaddrs::getifaddrs() else {
@@ -587,6 +596,7 @@ mod tests {
         assert!(!asked);
     }
 
+    #[cfg(unix)] // Windows: listing network interfaces, not built yet
     #[test]
     fn the_real_interface_list_has_netmasks() {
         // Every machine has an IPv4 loopback interface with a /8 mask.

@@ -899,17 +899,33 @@ async fn futures_join<A, B>(a: impl Future<Output = A>, b: impl Future<Output = 
 /// SIGTERM / SIGINT (the entry's `process.on`). A hook that outranks us SIGTERMs us; default handling
 /// would skip the teardown and leave the pidfile claimed by a dead pid.
 struct Signals {
+    #[cfg(unix)]
     streams: Vec<tokio::signal::unix::Signal>,
 }
 
 impl std::fmt::Debug for Signals {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Signals")
-            .field("streams", &self.streams.len())
-            .finish()
+        let mut s = f.debug_struct("Signals");
+        #[cfg(unix)]
+        s.field("streams", &self.streams.len());
+        s.finish()
     }
 }
 
+/// Windows: no console-signal handling yet (Ctrl+C, a closed window, sign-out: NOM-328), so [`Signals::next`]
+/// never resolves, as on Unix when no handler could be installed.
+#[cfg(windows)]
+impl Signals {
+    fn install() -> Self {
+        Self {}
+    }
+
+    async fn next(&mut self) {
+        std::future::pending::<()>().await;
+    }
+}
+
+#[cfg(unix)]
 impl Signals {
     fn install() -> Self {
         use tokio::signal::unix::{SignalKind, signal};
@@ -1026,6 +1042,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)] // Windows: folder identity, not built yet
     #[test]
     fn a_state_folder_swapped_under_the_helper_is_not_kept() {
         let rig = super::test_rig::Rig::new("helper-swap");
@@ -1067,6 +1084,7 @@ mod tests {
 /// but the code under test writes the trace a test reads. The config points at a closed port unless the
 /// test points it at its own fake relay.
 #[cfg(test)]
+#[cfg(unix)] // its users read owner-checked state files: Unix only for now
 pub(crate) mod test_rig {
     use super::{Cycle, HelperEnv, HelperState};
     use crate::base::config::{Config, PairingId, PcSecret};

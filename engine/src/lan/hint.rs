@@ -18,9 +18,12 @@
 //! loop calls [`LanHint::take`] / [`LanHint::settle`] / [`LanHint::due`] synchronously from its POST code,
 //! with no await and no lock.
 
+#[cfg(unix)]
 use std::net::IpAddr;
 
+#[cfg(unix)]
 use nix::ifaddrs::getifaddrs;
+#[cfg(unix)]
 use nix::net::if_::InterfaceFlags;
 use serde::Serialize;
 
@@ -97,6 +100,7 @@ pub fn host_addresses<'a>(entries: impl IntoIterator<Item = HostEntry<'a>>) -> V
 /// not its address (a `lo0` alias like 10.200.10.1 is internal). Entries without an IP address (Linux
 /// `AF_PACKET`, macOS `AF_LINK`) never reach here. D90: an address on a down interface (a CI runner's
 /// docker0) was advertised while TypeScript left it out.
+#[cfg(unix)]
 fn advertisable(entries: impl IntoIterator<Item = (InterfaceFlags, IpAddr)>) -> Vec<String> {
     let listed: Vec<(String, bool, bool)> = entries
         .into_iter()
@@ -118,6 +122,7 @@ fn advertisable(entries: impl IntoIterator<Item = (InterfaceFlags, IpAddr)>) -> 
 
 /// This machine's advertisable addresses (`getifaddrs(3)` via nix). An enumeration failure reads as
 /// "nothing reachable to advertise", as `lanHostAddresses`' catch did.
+#[cfg(unix)]
 pub fn system_host_addresses() -> Vec<String> {
     let Ok(entries) = getifaddrs() else {
         return Vec::new();
@@ -131,6 +136,13 @@ pub fn system_host_addresses() -> Vec<String> {
         };
         Some((e.flags, ip))
     }))
+}
+
+/// Windows: listing interfaces is the LAN slice's (after 2.5.7), so nothing is advertised, as when the
+/// enumeration fails.
+#[cfg(windows)]
+pub fn system_host_addresses() -> Vec<String> {
+    Vec::new()
 }
 
 #[derive(Serialize)]
@@ -412,6 +424,13 @@ mod tests {
     struct Rig {
         tx: watch::Sender<Option<LanAddress>>,
         hosts: Rc<RefCell<Vec<String>>>,
+        #[cfg_attr(
+            windows,
+            expect(
+                dead_code,
+                reason = "kept alive only; its one reader is Unix only for now"
+            )
+        )]
         dir: TestDir,
     }
 
@@ -464,6 +483,7 @@ mod tests {
     }
 
     /// D90: libuv's filter. Only UP and RUNNING interfaces are listed; `internal` is `IFF_LOOPBACK`.
+    #[cfg(unix)]
     #[test]
     fn only_up_and_running_interfaces_are_advertised() {
         use InterfaceFlags as F;
@@ -625,6 +645,7 @@ mod tests {
         assert!(!hint.due(Some(&cfg), t));
     }
 
+    #[cfg(unix)] // Windows: an owner-only trace file, not built yet
     #[test]
     fn the_hint_trace_is_written_on_delivery_only() {
         let cfg = config(P1, 7);

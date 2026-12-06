@@ -8,7 +8,9 @@
 //! also leaves the project folder at start-up (`helper::run::main`).
 
 use std::io;
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 
 use super::paths::EnvLookup;
 
@@ -18,6 +20,7 @@ use super::paths::EnvLookup;
 ///
 /// `ENOENT` when there is none (what `execvp` reports, so a spawn failure reads the same as before), or for a
 /// `name` that is not a bare program name.
+#[cfg(unix)]
 pub fn find_program(name: &str, env: &impl EnvLookup) -> io::Result<PathBuf> {
     let not_found = || io::Error::from_raw_os_error(libc::ENOENT);
     if name.is_empty() || name.contains('/') {
@@ -32,8 +35,23 @@ pub fn find_program(name: &str, env: &impl EnvLookup) -> io::Result<PathBuf> {
         .ok_or_else(not_found)
 }
 
+/// [`find_program`] on Windows, not built yet (NOM-330): `PATH` is `;`-separated there, a program may be a
+/// `.exe`, `.cmd` or `.bat` (`PATHEXT`), and a batch file needs `cmd.exe` and its own quoting rules
+/// (CVE-2024-24576), so no program is run until that lookup is written and reviewed.
+///
+/// # Errors
+///
+/// Always: [`super::fsx::not_on_windows_yet`].
+#[cfg(windows)]
+pub fn find_program(name: &str, _env: &impl EnvLookup) -> io::Result<PathBuf> {
+    Err(super::fsx::not_on_windows_yet(&format!(
+        "finding the program {name:?} (NOM-330)"
+    )))
+}
+
 /// A regular file (after links, as `execve` follows them) that this user may execute (`access(X_OK)`, the
 /// uid-aware answer, as `execvp` checks).
+#[cfg(unix)]
 fn is_executable_file(path: &Path) -> bool {
     // `PATH` came through `process_env` (valid UTF-8) and names are ASCII, so `to_str` never drops one.
     std::fs::metadata(path).is_ok_and(|m| m.is_file())
@@ -43,6 +61,7 @@ fn is_executable_file(path: &Path) -> bool {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::base::fsx::testdir::TestDir;

@@ -826,6 +826,7 @@ mod tests {
     /// (0.8–1.6 s on a cellular + VPN path). The relay here is a listener that is never answered: before
     /// the fix the wake-up's GET connected and hung there, so the store stayed empty; now no connection is
     /// ever made.
+    #[cfg(unix)] // Windows: owner-checked state files, not built yet
     #[tokio::test]
     async fn a_decided_frame_with_its_blob_is_stored_without_a_fetch() {
         let relay = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

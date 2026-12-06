@@ -302,6 +302,8 @@ fn serves(holder: Option<&Pidfile>, alive: &dyn Fn(Pid) -> bool, mine: &str) -> 
 }
 
 #[cfg(test)]
+// Unix only for now: remote answers are owner-checked state files, not built on Windows yet.
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::helper::ownership::parse_pidfile;

@@ -465,6 +465,12 @@ pub fn agy_binary(env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
         .unwrap_or_else(|_| Path::new(&env("HOME").unwrap_or_default()).join(".local/bin/agy"))
 }
 
+/// Windows: never started (`None`, as for a missing binary); Antigravity sessions come to Windows after 2.5.7.
+#[cfg(windows)]
+pub fn spawn_agy_resume(_conv: &ConversationId, _cwd: &str, _text: &str) -> Option<Pid> {
+    None
+}
+
 /// Resume a conversation headless, detached from the helper (`spawnAgyResume`). `--print=` (not
 /// `-p <text>`) so a message that starts with "-" can never read as a flag. The child's pid, or `None`
 /// when it cannot be started (no binary, no workspace).
@@ -473,6 +479,7 @@ pub fn agy_binary(env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
 /// The child is REAPED on a thread of its own: Node's loop reaps its children, and an unreaped exited agy
 /// would stay a zombie that reads alive to `kill(pid, 0)`, so its `.agy-resume` would hold every later
 /// message in the queue and a died-before-first-step resume would never be refused. Holds nothing shared.
+#[cfg(unix)]
 pub fn spawn_agy_resume(conv: &ConversationId, cwd: &str, text: &str) -> Option<Pid> {
     use std::os::unix::process::CommandExt;
     let mut child = std::process::Command::new(agy_binary(&crate::base::paths::process_env))
@@ -743,6 +750,8 @@ pub fn handle_reply_command(
 }
 
 #[cfg(test)]
+// Unix only for now: Antigravity sessions are not on Windows yet, not built on Windows yet.
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::session::marker::{QueuedReply, enqueue_reply, write_nudge};

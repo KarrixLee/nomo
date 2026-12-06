@@ -3,6 +3,9 @@
 //! and the helper leads a new session and group (sid == pgid == pid). Checked with a stand-in that does
 //! exactly what the `cc-watchdog` entry does first, spawned through the same function.
 
+// Unix only: sessions and process groups do not exist on Windows (the helper there is NOM-328).
+#![cfg(unix)]
+
 use std::path::Path;
 use std::time::{Duration, Instant};
 

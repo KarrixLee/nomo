@@ -699,13 +699,7 @@ fn ticket_at(path: &Path) -> Option<f64> {
 /// atomic: it is a one-use stamp). Best effort: no ticket just means the retry gets its own card.
 pub fn remember_allow(dir: &Path, session_id: &SessionId, key: &str, now: UnixMillis) {
     use std::io::Write as _;
-    use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
-    if std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-        .is_err()
-    {
+    if crate::base::fsx::create_dir_all_mode(dir, 0o700).is_err() {
         return;
     }
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -729,13 +723,12 @@ pub fn remember_allow(dir: &Path, session_id: &SessionId, key: &str, now: UnixMi
             }
         }
     }
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(retry_file(dir, session_id, key))
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    let written = crate::base::fsx::new_file_mode(&mut options, 0o600)
+        .and_then(|options| {
+            crate::base::fsx::refuse_links(options).open(retry_file(dir, session_id, key))
+        })
         .and_then(|mut f| f.write_all(now.0.to_string().as_bytes()));
     // Nothing to do on failure: the retry simply gets its own card.
     drop(written);
@@ -917,6 +910,7 @@ mod tests {
         assert_eq!(js_words(" a\u{3000}b "), vec!["", "a", "b", ""]);
     }
 
+    #[cfg(unix)] // Windows: owner-only ticket files, not built yet
     #[test]
     fn retry_tickets_are_one_use_and_expire() {
         use std::os::unix::fs::PermissionsExt as _;

@@ -94,6 +94,8 @@ fn unpair(paths: &StatePaths) -> i32 {
 }
 
 #[cfg(test)]
+// Unix only for now: its one case plants a link.
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::base::fsx::testdir::TestDir;

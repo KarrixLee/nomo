@@ -30,6 +30,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read as _};
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 
@@ -695,27 +696,39 @@ struct Stamp {
 }
 
 impl Stamp {
-    fn of(meta: &fs::Metadata) -> Self {
-        Stamp {
+    #[cfg(unix)]
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "`None` on Windows (below); always a stamp here"
+    )]
+    fn of(meta: &fs::Metadata) -> Option<Self> {
+        Some(Stamp {
             dev: meta.dev(),
             ino: meta.ino(),
             len: meta.len(),
             mtime: meta.mtime(),
             mtime_nsec: meta.mtime_nsec(),
-        }
+        })
+    }
+
+    /// Windows: no stamp (std has no stable file index there), so only the slow re-check runs. Codex hooks are
+    /// not on Windows yet anyway (after 2.5.7).
+    #[cfg(windows)]
+    fn of(_meta: &fs::Metadata) -> Option<Self> {
+        None
     }
 }
 
 impl Signals {
     fn read(codex_home: &Path) -> Self {
         let root = active_plugin_root(codex_home).and_then(|root| {
-            let stamp = Stamp::of(&fs::symlink_metadata(&root).ok()?);
+            let stamp = Stamp::of(&fs::symlink_metadata(&root).ok()?)?;
             Some((root, stamp))
         });
         Signals {
             config: fs::metadata(codex_home.join("config.toml"))
                 .ok()
-                .map(|m| Stamp::of(&m)),
+                .and_then(|m| Stamp::of(&m)),
             root,
         }
     }
@@ -753,6 +766,8 @@ impl TrustWatch {
 }
 
 #[cfg(test)]
+// Unix only for now: Codex hooks are not on Windows yet, not built on Windows yet.
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::base::fsx::testdir::TestDir;
