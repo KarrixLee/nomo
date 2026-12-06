@@ -190,7 +190,8 @@ pub fn ensure_helper_with(
         EnsureDecision::Spawn { evict } => {
             // Windows: no SIGTERM, and `terminate` there is a hard stop for after a grace period, which
             // nothing here waits out. The outranked helper still goes, with its own shutdown: the new one
-            // takes the pidfile over (D91) and the old one leaves at its next iteration (not rightful owner).
+            // takes the pidfile over (D91) and the old one leaves at its next iteration (not rightful owner),
+            // handing the new one its `watchdog.lock` as it exits (`claim_single_instance`).
             #[cfg(unix)]
             if let Some(pid) = evict {
                 // Raced its own exit: spawn anyway.
@@ -329,21 +330,23 @@ fn write_own_pidfile(pidfile_path: &Path) -> std::io::Result<()> {
 }
 
 /// How long a new helper on Windows waits for an outranked incumbent to see its lost claim and leave: the
-/// incumbent checks the pidfile once per iteration (the 5 s poll), and nothing else can make it let go there
-/// (no signal to send yet, NOM-328). Past it the new helper exits; the incumbent still leaves at its next
-/// iteration, and the next hook starts a helper that finds the lock free.
+/// incumbent checks the pidfile once per iteration (the 5 s poll), and the hook sends it no signal there
+/// (`ensure_helper`). Past it the new helper exits; the incumbent still leaves at its next iteration, and the
+/// next hook starts a helper that finds the lock free.
 #[cfg(windows)]
 const WINDOWS_TAKEOVER_WAIT: Duration = Duration::from_secs(15);
 #[cfg(windows)]
 const WINDOWS_LOCK_POLL: Duration = Duration::from_millis(20);
 
-/// [`claim_single_instance`] on Windows, where process facts are not built yet (NOM-321), so a pidfile alone
-/// cannot tell a live helper from a stale file. The single instance is an OS LOCK instead: `watchdog.lock`
-/// beside the pidfile, held exclusively (`File::try_lock`) for the helper's whole life and let go by the OS
-/// when the process ends, crash included. Lock free: no helper runs, so it is ours; write the pidfile. Lock
-/// held: a live helper runs. It keeps the slot when the pidfile says it is this build or newer (exit at
-/// once); an outranked one (or one already handing back its pidfile) is told by our claim in the pidfile,
-/// sees it at its next iteration and leaves, and the lock comes to us, within [`WINDOWS_TAKEOVER_WAIT`].
+/// [`claim_single_instance`] on Windows. ONE TAKEOVER STORY on both platforms: the slot decision is the same
+/// ([`keeps_slot`] on a live pidfile holder, by process facts), and an outranked helper is taken over by our
+/// claim in the pidfile, which it sees at its next iteration and leaves (D91; no signal on Windows). What
+/// Windows adds is EXCLUSION while that happens: an OS lock on `watchdog.lock` beside the pidfile, held
+/// (`File::try_lock`) for the helper's whole life and let go by the OS when the process ends, crash
+/// included. So the new helper does no work until the old one is gone (where Unix lets the two overlap for
+/// a moment, the session locks' case), and two helpers started at once can never both run. Lock free: no
+/// helper runs, so it is ours; write the pidfile. Lock held: a live keeper means exit at once; otherwise
+/// claim and wait for the lock, within [`WINDOWS_TAKEOVER_WAIT`].
 #[cfg(windows)]
 pub async fn claim_single_instance(pidfile_path: &Path) -> Option<InstanceClaim> {
     let lock = open_instance_lock(&pidfile_path.with_extension("lock")).ok()?;
@@ -356,7 +359,7 @@ pub async fn claim_single_instance(pidfile_path: &Path) -> Option<InstanceClaim>
             Err(std::fs::TryLockError::Error(_)) => return None,
         }
         if !claimed {
-            if read_pidfile(pidfile_path).is_some_and(|h| keeps_slot(&h)) {
+            if read_pidfile(pidfile_path).is_some_and(|h| holder_is_live(&h) && keeps_slot(&h)) {
                 return None;
             }
             write_own_pidfile(pidfile_path).ok()?;
@@ -419,7 +422,8 @@ pub fn release_single_instance(pidfile_path: &Path) {
 }
 
 #[cfg(test)]
-// Unix only for now: helper identity comes from process facts, not built on Windows yet.
+// Unix only: Unix programs (`/bin/sleep`, `/bin/sh`) stand in for helpers here. The two-process case at the
+// end runs everywhere.
 #[cfg(unix)]
 mod tests {
     use super::*;
@@ -731,6 +735,11 @@ mod across_processes {
             "no wait for a keeper"
         );
         assert!(!is_rightful_owner(&pidfile));
+        // And a hook finds it healthy from the process facts: confirmed, nothing spawned.
+        let mut spawned = false;
+        let status = ensure_helper_with(&pidfile, false, &mut || spawned = true);
+        assert!(status.confirmed && !spawned, "{status:?}");
+        assert_eq!(status.pid.map(|p| p.0), Some(same.id()));
         drop(same.stdin.take());
         assert!(same.wait().unwrap().success());
         // Once it has gone, the slot is free.
