@@ -136,7 +136,11 @@ fn unsafe_lives_in_exactly_one_audited_place() {
             let line = text.lines().nth(n - 1).unwrap_or("");
             hits.push(format!(
                 "{}:{n}: {}",
-                file.strip_prefix(&root).unwrap().display(),
+                file.strip_prefix(&root)
+                    .unwrap()
+                    .display()
+                    .to_string()
+                    .replace(std::path::MAIN_SEPARATOR, "/"),
                 line.trim()
             ));
         }
@@ -313,7 +317,13 @@ fn build_stamp_ignores_finder_and_editor_files() {
     build_script::collect(&dir, &mut found);
     let mut found: Vec<String> = found
         .iter()
-        .map(|p| p.strip_prefix(&dir).unwrap().display().to_string())
+        .map(|p| {
+            p.strip_prefix(&dir)
+                .unwrap()
+                .display()
+                .to_string()
+                .replace(std::path::MAIN_SEPARATOR, "/")
+        })
         .collect();
     found.sort();
     let _ = std::fs::remove_dir_all(&dir);

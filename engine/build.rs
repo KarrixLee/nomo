@@ -88,9 +88,11 @@ fn main() {
     files.sort();
     let mut hash: u32 = 0x811c_9dc5;
     for file in &files {
-        // The path is hashed too, so moving code between files is a different build.
+        // The path is hashed too, so moving code between files is a different build. Always with `/`, so
+        // a Windows build stamps the same tree as tools/source-stamp.pl and as macOS and Linux do.
         for byte in file
             .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/")
             .bytes()
             .chain(fs::read(file).unwrap_or_default())
         {
