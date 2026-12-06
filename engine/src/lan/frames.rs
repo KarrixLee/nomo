@@ -1669,7 +1669,7 @@ impl Actor {
             windows,
             expect(
                 clippy::drop_non_drop,
-                reason = "Windows has no folder watch to stop yet (NOM-326)"
+                reason = "Windows has no folder watch to stop yet (not built there)"
             )
         )]
         drop(watchers);

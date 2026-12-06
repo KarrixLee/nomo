@@ -119,9 +119,8 @@ impl Seams {
             .unwrap_or_else(|| rustix::process::getuid().as_raw())
     }
 
-    /// [`Seams::state_uid`] on Windows, which has no uid: `NOMO_TEST_UID` or 0, never compared, because every
-    /// owner check refuses there before it would compare (`fsx::secure_own_dir`, `outbox_dir_problem`; an
-    /// owner check by SID is NOM-326).
+    /// [`Seams::state_uid`] on Windows, which has no uid: `NOMO_TEST_UID` or 0, never compared. Privacy there is
+    /// the Windows rule in base/fsx.rs (inside the profile, no reparse point on the way), not an owner check.
     #[cfg(windows)]
     pub fn state_uid(&self) -> u32 {
         self.test_uid.unwrap_or(0)

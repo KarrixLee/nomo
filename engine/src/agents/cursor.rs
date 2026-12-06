@@ -700,7 +700,6 @@ pub(crate) mod tests {
         assert!(resolve_real_path("/").is_some());
     }
 
-    #[cfg(unix)] // Windows: owner-checked state files, not built yet
     #[test]
     fn ignore_markers_suppress_and_prune() {
         let dir = crate::base::fsx::testdir::TestDir::new("cursorign");

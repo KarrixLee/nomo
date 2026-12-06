@@ -53,8 +53,6 @@ impl RecordCache {
 }
 
 #[cfg(test)]
-// Unix only for now: records are owner-checked state files, not built on Windows yet.
-#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::base::fsx::testdir::TestDir;

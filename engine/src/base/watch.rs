@@ -374,7 +374,7 @@ mod imp {
     }
 }
 
-/// Windows: no folder watch until a folder can be checked to be this user's there (NOM-326). Every caller
+/// Windows: no folder watch yet (notify's Windows backend is not linked; not built there). Every caller
 /// already lives without one (the watch is a doorbell; the sweep re-reads each folder on its timer), and
 /// `Watch` has no value, so nothing can pretend a watch is running.
 #[cfg(windows)]
@@ -394,9 +394,7 @@ mod imp {
             _files: Files,
             _ring: R,
         ) -> io::Result<Self> {
-            Err(crate::base::fsx::not_on_windows_yet(
-                "folder watch (NOM-326)",
-            ))
+            Err(crate::base::fsx::not_on_windows_yet("folder watch"))
         }
 
         pub fn is_alive(&self) -> bool {
@@ -405,7 +403,7 @@ mod imp {
     }
 }
 
-// Unix only: the folders under test are checked to be this user's, which Windows refuses until NOM-326.
+// Unix only: Windows has no folder watch yet.
 #[cfg(test)]
 #[cfg(unix)]
 mod tests {

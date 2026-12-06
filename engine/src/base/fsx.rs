@@ -27,10 +27,25 @@ pub fn not_on_windows_yet(what: &str) -> io::Error {
 #[cfg(windows)]
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
-/// What the state folder's privacy (owner-only folders and files, plan D88/D98) needs and Windows does not
-/// have yet: an owner-only access list and an owner check by SID (NOM-326).
+/// `FILE_FLAG_BACKUP_SEMANTICS`: without it Windows refuses to open a folder at all.
 #[cfg(windows)]
-const PRIVATE_STATE_ON_WINDOWS: &str = "owner-only state files (NOM-326)";
+const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+
+/// `FILE_ATTRIBUTE_REPARSE_POINT`: set on every symbolic link, junction and other reparse point.
+#[cfg(windows)]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+
+/// `FILE_READ_ATTRIBUTES`: the one right a look at a file's identity needs (no read of its bytes, so a file
+/// another program opened without sharing reads can still be looked at).
+#[cfg(windows)]
+const FILE_READ_ATTRIBUTES: u32 = 0x80;
+
+// WINDOWS PRIVACY RULE (NOM-326, README "State folder guard"; the counterpart of the uid check and the
+// 0600/0700 modes, which Windows does not have): the state folder must lie inside the user's profile folder,
+// whose access list Windows already limits to the user, SYSTEM and Administrators ([`profile_problem`]); no
+// folder between the profile and the state folder, no state folder and no state file may be a reparse point
+// (symbolic link or junction, [`is_link`]); and the engine changes no access list: everything it creates
+// inherits the profile's. No owner (SID) check: it needs `GetSecurityInfo`, i.e. `unsafe` or another crate.
 
 /// Owner-only, for every credential- or content-bearing file (config, records, markers, traces).
 pub const MODE_OWNER_ONLY: u32 = 0o600;
@@ -53,7 +68,8 @@ static WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 ///
 /// # Errors
 ///
-/// Any I/O error creating the parent, writing the temp or renaming it; the temp is removed first.
+/// Any I/O error creating the parent, writing the temp or renaming it; the temp is removed first, except on
+/// Windows for a target another program still holds open after a short retry (see [`replace`]).
 pub fn atomic_write(path: &Path, data: &[u8], mode: Option<u32>) -> io::Result<()> {
     atomic_write_creating_parent(path, data, mode, create_private_dir_all)
 }
@@ -70,12 +86,13 @@ pub fn create_private_dir_all(path: &Path) -> io::Result<()> {
     create_dir_all_mode(path, 0o700)
 }
 
-/// `mkdir -p` with `mode` on every folder it creates (`DirBuilder::mode`, under the umask). Windows: refused
-/// until folders get an owner-only access list (NOM-326).
+/// `mkdir -p` with `mode` on every folder it creates (`DirBuilder::mode`, under the umask). Windows: a plain
+/// `mkdir -p`, `mode` unused: the folders inherit the access list of the folder they are made in, the user's
+/// private profile (the Windows privacy rule above), and no access list is ever changed.
 ///
 /// # Errors
 ///
-/// The `mkdir` error; on Windows always [`not_on_windows_yet`].
+/// The `mkdir` error.
 pub fn create_dir_all_mode(path: &Path, mode: u32) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -87,19 +104,17 @@ pub fn create_dir_all_mode(path: &Path, mode: u32) -> io::Result<()> {
     }
     #[cfg(windows)]
     {
-        let _ = path;
-        Err(not_on_windows_yet(&format!(
-            "{PRIVATE_STATE_ON_WINDOWS}, folder mode {mode:o}"
-        )))
+        let _ = mode;
+        fs::DirBuilder::new().recursive(true).create(path)
     }
 }
 
-/// `mkdir` of ONE new folder with `mode` (it must not exist yet: `AlreadyExists` otherwise). Windows: refused,
-/// as [`create_dir_all_mode`].
+/// `mkdir` of ONE new folder with `mode` (it must not exist yet: `AlreadyExists` otherwise). Windows: `mode`
+/// unused, as in [`create_dir_all_mode`].
 ///
 /// # Errors
 ///
-/// The `mkdir` error; on Windows always [`not_on_windows_yet`].
+/// The `mkdir` error.
 pub fn create_dir_mode(path: &Path, mode: u32) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -108,19 +123,17 @@ pub fn create_dir_mode(path: &Path, mode: u32) -> io::Result<()> {
     }
     #[cfg(windows)]
     {
-        let _ = path;
-        Err(not_on_windows_yet(&format!(
-            "{PRIVATE_STATE_ON_WINDOWS}, folder mode {mode:o}"
-        )))
+        let _ = mode;
+        fs::DirBuilder::new().create(path)
     }
 }
 
-/// The mode a file created through `options` gets (`OpenOptionsExt::mode`, under the umask). Windows: refused,
-/// a file mode has no meaning there and an owner-only access list comes with NOM-326.
+/// The mode a file created through `options` gets (`OpenOptionsExt::mode`, under the umask). Windows: no
+/// file mode; the file inherits its folder's access list (the Windows privacy rule above).
 ///
 /// # Errors
 ///
-/// On Windows always [`not_on_windows_yet`].
+/// None today; a `Result` so a platform that cannot honour the mode can say so.
 pub fn new_file_mode(options: &mut OpenOptions, mode: u32) -> io::Result<&mut OpenOptions> {
     #[cfg(unix)]
     {
@@ -128,10 +141,8 @@ pub fn new_file_mode(options: &mut OpenOptions, mode: u32) -> io::Result<&mut Op
     }
     #[cfg(windows)]
     {
-        let _ = options;
-        Err(not_on_windows_yet(&format!(
-            "{PRIVATE_STATE_ON_WINDOWS}, mode {mode:o}"
-        )))
+        let _ = mode;
+        Ok(options)
     }
 }
 
@@ -202,12 +213,115 @@ pub fn atomic_write_creating_parent(
         create_parent(parent)?;
         result = write_temp(&tmp, data, mode);
     }
-    let result = result.and_then(|()| fs::rename(&tmp, path));
-    if result.is_err() {
+    if let Err(e) = result {
         // A unique name would otherwise be left behind forever.
         let _ = fs::remove_file(&tmp);
+        return Err(e);
     }
-    result
+    replace(&tmp, path)
+}
+
+/// The rename that makes the write visible; on failure the temp is removed.
+#[cfg(unix)]
+fn replace(tmp: &Path, path: &Path) -> io::Result<()> {
+    fs::rename(tmp, path).inspect_err(|_| {
+        let _ = fs::remove_file(tmp);
+    })
+}
+
+/// The pauses between the tries of a Windows replace: five tries over 250 ms.
+#[cfg(windows)]
+const REPLACE_PAUSES: [std::time::Duration; 4] = [
+    std::time::Duration::from_millis(20),
+    std::time::Duration::from_millis(40),
+    std::time::Duration::from_millis(80),
+    std::time::Duration::from_millis(110),
+];
+
+/// [`replace`] on Windows, where the rename (`MoveFileExW` with `REPLACE_EXISTING`) fails while ANOTHER program
+/// has the target open without `FILE_SHARE_DELETE` (an antivirus scan, the search indexer, an editor; std and
+/// so this engine always share it). That passes in milliseconds, so a sharing, lock or access error is tried
+/// again, five times over 250 ms in all (bounded: a hook must never hang, and the helper's one thread does
+/// this work). Still in use after that: one `atomic-write` trace line and the error to the caller, so the
+/// write is never lost in silence; the temp, which holds the bytes, is left for the sweep (every reader skips
+/// `.tmp`). Any other error removes the temp, as on Unix.
+#[cfg(windows)]
+fn replace(tmp: &Path, path: &Path) -> io::Result<()> {
+    let mut pauses = REPLACE_PAUSES.iter();
+    loop {
+        match fs::rename(tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(e) if is_in_use(&e) => {
+                let Some(pause) = pauses.next() else {
+                    trace_replace_gave_up(path, &e);
+                    return Err(e);
+                };
+                std::thread::sleep(*pause);
+            }
+            Err(e) => {
+                let _ = fs::remove_file(tmp);
+                return Err(e);
+            }
+        }
+    }
+}
+
+/// `ACCESS_DENIED`, `SHARING_VIOLATION` or `LOCK_VIOLATION`: what a rename over a file another program holds
+/// open fails with (`ACCESS_DENIED` when that program opened it for deletion or mapped it).
+#[cfg(windows)]
+fn is_in_use(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(5 | 32 | 33))
+}
+
+/// `{event:"atomic-write",result:"busy",file,code,tries}` in this process's state folder trace, as the panic
+/// hook writes it (the state folder from the process environment). Only the file's NAME: a trace never
+/// carries the home folder (review N2).
+#[cfg(windows)]
+fn trace_replace_gave_up(path: &Path, e: &io::Error) {
+    #[derive(serde::Serialize)]
+    struct ReplaceBusy<'a> {
+        event: &'static str,
+        result: &'static str,
+        file: &'a str,
+        code: Option<&'static str>,
+        tries: usize,
+    }
+    let env = crate::base::paths::process_env;
+    let paths = crate::base::paths::StatePaths::from_env(&env);
+    let now = crate::base::seams::Seams::from_env(&env).clock.now();
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    crate::base::trace::TraceFile::new(paths.session_trace()).write(
+        now,
+        &ReplaceBusy {
+            event: "atomic-write",
+            result: "busy",
+            file: &name,
+            code: win32_error_name(e),
+            tries: REPLACE_PAUSES.len() + 1,
+        },
+    );
+}
+
+/// The name of the Win32 error behind `e` (`ERROR_SHARING_VIOLATION` reads `SHARING_VIOLATION`), for a trace
+/// line: on Windows `raw_os_error` is a Win32 code, not an errno. `None` for a code not listed here.
+#[cfg(windows)]
+pub fn win32_error_name(e: &io::Error) -> Option<&'static str> {
+    Some(match e.raw_os_error()? {
+        1 => "INVALID_FUNCTION",
+        2 => "FILE_NOT_FOUND",
+        3 => "PATH_NOT_FOUND",
+        5 => "ACCESS_DENIED",
+        17 => "NOT_SAME_DEVICE",
+        19 => "WRITE_PROTECT",
+        32 => "SHARING_VIOLATION",
+        33 => "LOCK_VIOLATION",
+        50 => "NOT_SUPPORTED",
+        80 => "FILE_EXISTS",
+        112 => "DISK_FULL",
+        183 => "ALREADY_EXISTS",
+        1142 => "TOO_MANY_LINKS",
+        _ => return None,
+    })
 }
 
 fn temp_path(path: &Path) -> PathBuf {
@@ -260,9 +374,9 @@ pub enum Links {
 /// sealed to their phone); tightening the folder afterwards does not make that file ours, so it is not
 /// read. An agent's or repository's file ([`Links::Follow`]) is read whoever owns it.
 ///
-/// Windows: a link is refused the same way (opened as itself, `FILE_FLAG_OPEN_REPARSE_POINT`, it is not a
-/// regular file) and there are no FIFOs at file paths, but a STATE file has no owner check yet, so it is not
-/// read at all (NOM-326).
+/// Windows: a link or junction is refused the same way (opened as itself, `FILE_FLAG_OPEN_REPARSE_POINT`, then
+/// refused as a reparse point) and there are no FIFOs at file paths. A STATE file has no owner check there:
+/// it is private by the Windows privacy rule above (inside the profile, no reparse point on the way).
 #[cfg(unix)]
 fn open_regular(path: &Path, links: Links) -> io::Result<File> {
     let owner = (links == Links::Refuse).then(|| rustix::process::geteuid().as_raw());
@@ -271,17 +385,53 @@ fn open_regular(path: &Path, links: Links) -> io::Result<File> {
 
 #[cfg(windows)]
 fn open_regular(path: &Path, links: Links) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
     if links == Links::Refuse {
-        return Err(not_on_windows_yet(PRIVATE_STATE_ON_WINDOWS));
+        refuse_links(&mut options);
     }
-    let file = OpenOptions::new().read(true).open(path)?;
-    if !file.metadata()?.is_file() {
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || links == Links::Refuse && is_link(&meta) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "not a regular file",
         ));
     }
     Ok(file)
+}
+
+/// Whether `meta`, from an lstat (`symlink_metadata`) or a no-follow open, is a link: a symbolic link, and on
+/// Windows any reparse point, above all a junction (a folder link any user can make without admin rights).
+/// Everything the engine refuses to walk through where macOS and Linux refuse a symbolic link.
+pub fn is_link(meta: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        meta.file_type().is_symlink()
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        meta.file_type().is_symlink() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+}
+
+/// Open the file or folder at `path` ITSELF, a link or junction included, with only the right to read its
+/// attributes: for a look at what it is and which file it is ([`file_key`]), never at its bytes.
+#[cfg(windows)]
+fn open_itself(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+}
+
+/// (volume serial number, file index) of an open file or folder: which file it is, the Windows `(st_dev,
+/// st_ino)`. A file replaced by an atomic write gets a new index.
+#[cfg(windows)]
+fn file_key(file: &File) -> io::Result<(u64, u64)> {
+    let info = winapi_util::file::information(file)?;
+    Ok((info.volume_serial_number(), info.file_index()))
 }
 
 #[cfg(unix)]
@@ -326,10 +476,16 @@ pub fn open_own_append(path: &Path) -> Option<File> {
     open_append_owned(path, rustix::process::geteuid().as_raw())
 }
 
-/// [`open_own_append`] on Windows: `None` (no log is written) until files have an owner check (NOM-326).
+/// [`open_own_append`] on Windows: created if missing, never through a link or junction (opened as itself and
+/// refused), and only a regular file. No owner check and so no NOM-266 replacement: a file an elevated run
+/// made in the profile still inherits the profile's access list, so it never locks the user out.
 #[cfg(windows)]
-pub fn open_own_append(_path: &Path) -> Option<File> {
-    None
+pub fn open_own_append(path: &Path) -> Option<File> {
+    let file = refuse_links(OpenOptions::new().append(true).create(true))
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    (meta.is_file() && !is_link(&meta)).then_some(file)
 }
 
 /// [`open_own_append`] for the owner `uid` (tests stand in another owner).
@@ -487,6 +643,11 @@ fn read_text(mut file: &File, size: u64, limit: usize) -> Result<String, ReadErr
 /// nanosecond. Any write changes it: an atomic write is a new inode (its temp exists beside the file it
 /// replaces, so the two can never share an inode), and an in-place write moves `ctime`, which no caller
 /// can set back (`mtime` can be, with `utimes`, and that too moves `ctime`).
+///
+/// Windows: the volume serial number and file index stand for (device, inode), and both times are the last
+/// write time (the handle information has no change time). An atomic write is still a new file index; only
+/// an in-place write of the same size whose time is then set back by hand would go unseen, and in the
+/// private state folder only the user can do that.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileIdentity {
     dev: u64,
@@ -497,6 +658,25 @@ pub struct FileIdentity {
 }
 
 impl FileIdentity {
+    /// The identity of an open file.
+    #[cfg(unix)]
+    fn of_file(file: &File) -> io::Result<Self> {
+        Ok(Self::of(&file.metadata()?))
+    }
+
+    #[cfg(windows)]
+    fn of_file(file: &File) -> io::Result<Self> {
+        let info = winapi_util::file::information(file)?;
+        let written = info.last_write_time().map_or((0, 0), filetime_to_unix);
+        Ok(Self {
+            dev: info.volume_serial_number(),
+            ino: info.file_index(),
+            size: info.file_size(),
+            mtime: written,
+            ctime: written,
+        })
+    }
+
     #[cfg(unix)]
     fn of(meta: &fs::Metadata) -> Self {
         use std::os::unix::fs::MetadataExt;
@@ -537,12 +717,28 @@ impl FileIdentity {
             .map(|m| Self::of(&m))
     }
 
-    /// [`FileIdentity::at`] on Windows: always `None` ("not known", which every caller already handles by not
-    /// keeping what it read). std has no stable file index or change time there yet (NOM-326).
+    /// [`FileIdentity::at`] on Windows: the file opened as itself (a link or junction is not followed and is no
+    /// regular file), attributes only.
     #[cfg(windows)]
-    pub fn at(_path: &Path) -> Option<Self> {
-        None
+    pub fn at(path: &Path) -> Option<Self> {
+        let file = open_itself(path).ok()?;
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() || is_link(&meta) {
+            return None;
+        }
+        Self::of_file(&file).ok()
     }
+}
+
+/// A Windows `FILETIME` (100 ns ticks since 1601) as (seconds, nanoseconds) since the Unix epoch.
+#[cfg(windows)]
+fn filetime_to_unix(ticks: u64) -> (i64, i64) {
+    const TICKS_PER_SEC: u64 = 10_000_000;
+    const SECS_1601_TO_1970: i64 = 11_644_473_600;
+    // Both quotients fit an i64 by far (u64::MAX / 10^7 < 2^41).
+    let secs = i64::try_from(ticks / TICKS_PER_SEC).unwrap_or(i64::MAX);
+    let nanos = i64::try_from(ticks % TICKS_PER_SEC * 100).unwrap_or(0);
+    (secs.saturating_sub(SECS_1601_TO_1970), nanos)
 }
 
 /// [`read_limited`] plus the identity of the version read, taken from the open file before and after the
@@ -552,29 +748,15 @@ impl FileIdentity {
 /// # Errors
 ///
 /// As [`read_limited`].
-#[cfg(unix)]
 pub fn read_limited_identified(
     path: &Path,
     limit: usize,
 ) -> Result<(String, Option<FileIdentity>), ReadError> {
     let file = open_regular(path, Links::Refuse)?;
-    let before = FileIdentity::of(&file.metadata()?);
+    let before = FileIdentity::of_file(&file)?;
     let text = read_text(&file, before.size, limit)?;
-    let after = FileIdentity::of(&file.metadata()?);
+    let after = FileIdentity::of_file(&file)?;
     Ok((text, (before == after).then_some(before)))
-}
-
-/// [`read_limited_identified`] on Windows: the text with no identity (see [`FileIdentity::at`]).
-///
-/// # Errors
-///
-/// As [`read_limited`].
-#[cfg(windows)]
-pub fn read_limited_identified(
-    path: &Path,
-    limit: usize,
-) -> Result<(String, Option<FileIdentity>), ReadError> {
-    Ok((read_limited(path, limit)?, None))
 }
 
 /// Why a folder of the state tree must not be used (plan D93).
@@ -591,9 +773,10 @@ pub enum DirProblem {
     /// A relative state root (`NOMO_CC_DIR=rel`): it would name a folder inside whatever project the agent
     /// runs in (security read F6).
     Relative,
-    /// Windows, until the state folder can be checked there (owner by SID, owner-only access list; NOM-326).
+    /// Windows: a state folder outside the user's profile folder, whose access list is what keeps it private
+    /// there (the Windows privacy rule; `NOMO_CC_DIR` set elsewhere).
     #[cfg(windows)]
-    NotOnWindowsYet,
+    OutsideProfile,
 }
 
 impl DirProblem {
@@ -605,7 +788,7 @@ impl DirProblem {
             DirProblem::Unreadable => "unreadable",
             DirProblem::Relative => "relative",
             #[cfg(windows)]
-            DirProblem::NotOnWindowsYet => "not-on-windows-yet",
+            DirProblem::OutsideProfile => "outside-profile",
         }
     }
 }
@@ -622,9 +805,6 @@ pub enum FileProblem {
     Owner,
     /// A regular file root owns: a leftover of an agent once run under `sudo` that kept HOME (NOM-266).
     RootOwned,
-    /// Windows, where no state file is read until files have an owner check (NOM-326).
-    #[cfg(windows)]
-    NotOnWindowsYet,
 }
 
 /// Why the state file at `path` would not be read, `None` when it is a regular file or absent. One
@@ -640,18 +820,18 @@ pub fn state_file_problem(path: &Path) -> Option<FileProblem> {
     )
 }
 
-/// [`state_file_problem`] on Windows: a link or a non-file is named as on Unix; any other file that is there is
-/// refused, because the reads refuse it (NOM-326).
+/// [`state_file_problem`] on Windows: a link, junction or other reparse point, or a non-file, as the reads
+/// refuse them. No owner check there (the Windows privacy rule above).
 #[cfg(windows)]
 pub fn state_file_problem(path: &Path) -> Option<FileProblem> {
-    let kind = fs::symlink_metadata(path).ok()?.file_type();
-    Some(if kind.is_symlink() {
-        FileProblem::Link
-    } else if !kind.is_file() {
-        FileProblem::NotRegular
+    let meta = fs::symlink_metadata(path).ok()?;
+    if is_link(&meta) {
+        Some(FileProblem::Link)
+    } else if !meta.is_file() {
+        Some(FileProblem::NotRegular)
     } else {
-        FileProblem::NotOnWindowsYet
-    })
+        None
+    }
 }
 
 /// [`state_file_problem`]'s verdict on what the lstat saw: a file of type `kind` owned by `owner`, read by `me`.
@@ -737,30 +917,75 @@ pub fn secure_own_dir(path: &Path, uid: u32) -> Result<DirCheck, DirProblem> {
     Ok(DirCheck::Tightened { from: mode })
 }
 
-/// [`secure_own_dir`] on Windows: a missing folder is still [`DirCheck::Absent`] (whoever needs it creates it,
-/// and that is refused too), anything there is refused until it can be checked (NOM-326).
+/// [`secure_own_dir`] on Windows: a REAL folder, never a symbolic link, junction or other reparse point. No
+/// uid and no mode there: the folder is private because it lies inside the user's profile folder, which the
+/// state-folder guard checks first ([`profile_problem`]), and nothing is ever tightened.
 ///
 /// # Errors
 ///
-/// [`DirProblem::NotOnWindowsYet`] for any folder that exists, [`DirProblem::Unreadable`] when it cannot be
-/// looked at.
+/// The [`DirProblem`] that makes the folder unusable.
 #[cfg(windows)]
 pub fn secure_own_dir(path: &Path, _uid: u32) -> Result<DirCheck, DirProblem> {
-    match fs::symlink_metadata(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(DirCheck::Absent),
-        Err(_) => Err(DirProblem::Unreadable),
-        Ok(_) => Err(DirProblem::NotOnWindowsYet),
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(DirCheck::Absent),
+        Err(_) => return Err(DirProblem::Unreadable),
+    };
+    if is_link(&meta) {
+        Err(DirProblem::Link)
+    } else if !meta.is_dir() {
+        Err(DirProblem::NotDir)
+    } else {
+        Ok(DirCheck::Private)
     }
 }
 
-/// The (device, inode) of the real folder at `path` now, `None` when it is missing, a link or not a folder:
-/// a folder re-made or swapped under the same name has another one.
+/// THE WINDOWS PRIVACY CHECK of the state root (the counterpart of the uid check, see the rule at the top):
+/// `root` must lie inside `profile`, the user's profile folder, and no folder from `root` up to the profile
+/// may be a reparse point (a junction there would put the folder outside the profile's access list while its
+/// name stays inside). `None` when it passes. Folders that do not exist yet pass: whoever needs them creates
+/// them inside, inheriting the profile's access list.
 ///
-/// Windows: always `None` (std has no stable file index there yet; NOM-326), which callers read as "not
-/// known", as for a missing folder.
+/// The profile is recognised by WHICH folder it is (volume serial and file index), never by spelling, so an
+/// 8.3 short name (`C:\Users\RUNNER~1`) or another letter case reads as the same folder. Each folder is
+/// opened as itself, so a junction is seen, never followed.
 #[cfg(windows)]
-pub fn dir_id(_path: &Path) -> Option<(u64, u64)> {
-    None
+pub fn profile_problem(root: &Path, profile: &Path) -> Option<DirProblem> {
+    let Ok(profile) = open_itself(profile).and_then(|f| file_key(&f)) else {
+        return Some(DirProblem::OutsideProfile);
+    };
+    for dir in root.ancestors().filter(|d| !d.as_os_str().is_empty()) {
+        let file = match open_itself(dir) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => return Some(DirProblem::Unreadable),
+        };
+        if file_key(&file).is_ok_and(|key| key == profile) {
+            return None;
+        }
+        let Ok(meta) = file.metadata() else {
+            return Some(DirProblem::Unreadable);
+        };
+        if is_link(&meta) {
+            return Some(DirProblem::Link);
+        }
+        if !meta.is_dir() {
+            return Some(DirProblem::NotDir);
+        }
+    }
+    Some(DirProblem::OutsideProfile)
+}
+
+/// The (volume serial number, file index) of the real folder at `path` now, `None` when it is missing, a link
+/// or junction, or not a folder: a folder re-made or swapped under the same name has another one.
+#[cfg(windows)]
+pub fn dir_id(path: &Path) -> Option<(u64, u64)> {
+    let dir = open_itself(path).ok()?;
+    let meta = dir.metadata().ok()?;
+    if !meta.is_dir() || is_link(&meta) {
+        return None;
+    }
+    file_key(&dir).ok()
 }
 
 /// The (device, inode) of the real folder at `path` now, `None` when it is missing, a link or not a folder:
@@ -833,6 +1058,26 @@ pub(crate) mod testdir {
         }
     }
 
+    /// `mklink /J link target`: a junction, the folder link any Windows user can make without admin rights (std
+    /// has no call for one). Through `cmd.exe` by its full path (`ComSpec`).
+    #[cfg(windows)]
+    pub fn junction(link: &Path, target: &Path) {
+        let cmd =
+            std::env::var_os("ComSpec").unwrap_or_else(|| r"C:\Windows\System32\cmd.exe".into());
+        let out = std::process::Command::new(cmd)
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "mklink /J: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
     impl Drop for TestDir {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
@@ -840,8 +1085,7 @@ pub(crate) mod testdir {
     }
 }
 
-// Unix only: every case here is about modes, links, FIFOs and owners, or reads a state file, which Windows
-// refuses until NOM-326.
+// Unix only: every case here is about modes, symbolic links, FIFOs and owners. Windows has its own below.
 #[cfg(test)]
 #[cfg(unix)]
 mod tests {
@@ -1127,5 +1371,249 @@ mod tests {
         assert!(remove_if_present(&path));
         assert!(!flag_exists(&path));
         Ok(())
+    }
+}
+
+/// Windows (NOM-326): the privacy rule, junctions refused wherever Unix refuses a symbolic link (made for real,
+/// `mklink /J`), file identity, and a replace against another process holding the target open.
+#[cfg(test)]
+#[cfg(windows)]
+mod windows_tests {
+    use super::testdir::{TestDir, junction};
+    use super::*;
+    use std::io::{BufRead as _, BufReader};
+    use std::process::{Command, Stdio};
+
+    /// Shares reading only: neither writing nor deleting, so a rename over the file fails while it is open.
+    const FILE_SHARE_READ: u32 = 1;
+
+    fn rerun(test: &str, env: (&str, &Path)) -> Command {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", test, "--nocapture", "--test-threads=1"])
+            .env(env.0, env.1);
+        cmd
+    }
+
+    #[test]
+    fn junctions_are_refused_like_links() -> io::Result<()> {
+        let dir = TestDir::new("fsx-junction");
+        let real = dir.path().join("real");
+        fs::create_dir(&real)?;
+        let config = real.join("config.json");
+        fs::write(&config, b"{}")?;
+        let link = dir.path().join("j");
+        junction(&link, &real);
+        assert_eq!(secure_own_dir(&link, 0), Err(DirProblem::Link));
+        assert_eq!(secure_own_dir(&real, 0), Ok(DirCheck::Private));
+        assert_eq!(secure_own_dir(&config, 0), Err(DirProblem::NotDir));
+        assert_eq!(
+            secure_own_dir(&dir.path().join("absent"), 0),
+            Ok(DirCheck::Absent)
+        );
+        assert_eq!(state_file_problem(&link), Some(FileProblem::Link));
+        assert_eq!(state_file_problem(&config), None);
+        assert_eq!(state_file_problem(&real), Some(FileProblem::NotRegular));
+        assert_eq!(dir_id(&link), None, "a junction has no folder id");
+        assert_eq!(dir_id(&config), None);
+        assert!(dir_id(&real).is_some() && dir_id(&real) != dir_id(dir.path()));
+        assert_eq!(dir_id(&real), dir_id(&real));
+        assert_eq!(
+            read_limited(&config, 100).map_err(|e| io::Error::other(e.to_string()))?,
+            "{}"
+        );
+        assert!(read_limited(&link, 100).is_err());
+        // A symbolic link needs a privilege the account may lack; where it can be made, it is refused too.
+        let file_link = dir.path().join("config-link.json");
+        if std::os::windows::fs::symlink_file(&config, &file_link).is_ok() {
+            assert!(read_limited(&file_link, 100).is_err(), "never followed");
+            assert_eq!(
+                read_limited_following(&file_link, 100)
+                    .map_err(|e| io::Error::other(e.to_string()))?,
+                "{}"
+            );
+            assert_eq!(state_file_problem(&file_link), Some(FileProblem::Link));
+            assert_eq!(FileIdentity::at(&file_link), None);
+            assert!(open_own_append(&file_link).is_none());
+            assert_eq!(fs::read(&config)?, b"{}", "nothing written through it");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_state_root_must_be_inside_the_profile_with_no_junction_on_the_way() -> io::Result<()> {
+        let dir = TestDir::new("fsx-profile");
+        let profile = dir.path().join("me");
+        let other = dir.path().join("other");
+        fs::create_dir(&profile)?;
+        fs::create_dir(&other)?;
+        let root = profile.join(".config").join("cc-status");
+        assert_eq!(profile_problem(&root, &profile), None, "not made yet");
+        fs::create_dir_all(&root)?;
+        assert_eq!(profile_problem(&root, &profile), None);
+        assert_eq!(profile_problem(&profile, &profile), None);
+        assert_eq!(
+            profile_problem(&other.join("cc-status"), &profile),
+            Some(DirProblem::OutsideProfile)
+        );
+        // Inside by name, outside in fact: refused at the junction.
+        junction(&profile.join("away"), &other);
+        assert_eq!(
+            profile_problem(&profile.join("away").join("cc-status"), &profile),
+            Some(DirProblem::Link)
+        );
+        fs::write(profile.join("file"), b"")?;
+        assert_eq!(
+            profile_problem(&profile.join("file").join("cc"), &profile),
+            Some(DirProblem::NotDir)
+        );
+        // The real profile is known by which folder it is, not by spelling: the temp folder (on CI spelled
+        // with an 8.3 short name) lies inside it, so the tests' own state folders pass the guard.
+        let home = std::env::home_dir().unwrap();
+        assert_eq!(profile_problem(dir.path(), &home), None);
+        assert!(
+            crate::base::paths::StatePaths::at(dir.path())
+                .guard(0)
+                .is_ok()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn atomic_writes_identity_and_appends() -> io::Result<()> {
+        let dir = TestDir::new("fsx-win-write");
+        let target = dir.path().join("a").join("b").join("record.json");
+        atomic_write(&target, b"{\"x\":1}", Some(MODE_OWNER_ONLY))?;
+        let first = FileIdentity::at(&target).unwrap();
+        let (text, read) =
+            read_limited_identified(&target, 100).map_err(|e| io::Error::other(e.to_string()))?;
+        assert_eq!((text.as_str(), read), ("{\"x\":1}", Some(first)));
+        let folder = dir_id(&dir.path().join("a").join("b"));
+        atomic_write(&target, b"{}", Some(MODE_OWNER_ONLY))?;
+        assert_eq!(fs::read(&target)?, b"{}");
+        assert_ne!(FileIdentity::at(&target), Some(first), "a new file");
+        assert_eq!(dir_id(&dir.path().join("a").join("b")), folder);
+        assert_eq!(fs::read_dir(dir.path().join("a").join("b"))?.count(), 1);
+        let log = dir.path().join("trace.log");
+        open_own_append(&log).unwrap().write_all(b"a\n")?;
+        open_own_append(&log).unwrap().write_all(b"b\n")?;
+        assert_eq!(fs::read(&log)?, b"a\nb\n");
+        assert!(open_own_append(dir.path()).is_none(), "a folder");
+        Ok(())
+    }
+
+    const HOLD: &str = "NOMO_TEST_HOLD_OPEN";
+    const HELD: &str = "nomo-test-held-open";
+
+    /// Another program (an antivirus scan, an indexer) holds the target open without delete sharing for a
+    /// moment: the replace waits it out and the write lands.
+    #[test]
+    fn a_replace_waits_out_another_process_holding_the_file() -> io::Result<()> {
+        if let Some(target) = std::env::var_os(HOLD) {
+            let file = OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ)
+                .open(target)?;
+            let mut out = io::stdout();
+            out.write_all(format!("\n{HELD}\n").as_bytes())?;
+            out.flush()?;
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            drop(file);
+            return Ok(());
+        }
+        let dir = TestDir::new("fsx-win-hold");
+        let target = dir.path().join("record.json");
+        fs::write(&target, b"old")?;
+        let mut holder = rerun(
+            "base::fsx::windows_tests::a_replace_waits_out_another_process_holding_the_file",
+            (HOLD, &target),
+        )
+        .stdout(Stdio::piped())
+        .spawn()?;
+        let mut lines = BufReader::new(holder.stdout.take().unwrap()).lines();
+        assert!(lines.any(|l| l.is_ok_and(|l| l == HELD)));
+        atomic_write(&target, b"new", Some(MODE_OWNER_ONLY))?;
+        assert_eq!(fs::read(&target)?, b"new");
+        assert!(holder.wait()?.success());
+        assert_eq!(fs::read_dir(dir.path())?.count(), 1, "no temp left");
+        Ok(())
+    }
+
+    const WRITE: &str = "NOMO_TEST_REPLACE_BUSY";
+
+    /// Held for good: the replace gives up after its bounded retry, says so in the trace and to the caller,
+    /// keeps the old file whole and leaves the temp (with the new bytes) for the sweep. The writer is the
+    /// other process here, so its state folder (`NOMO_CC_DIR`, where the trace goes) can be set.
+    #[test]
+    fn a_replace_that_stays_busy_gives_up_traced_and_keeps_the_temp() -> io::Result<()> {
+        if let Some(target) = std::env::var_os(WRITE) {
+            let started = std::time::Instant::now();
+            let result = atomic_write(Path::new(&target), b"new", Some(MODE_OWNER_ONLY));
+            let took = started.elapsed();
+            assert!(
+                result
+                    .as_ref()
+                    .is_err_and(|e| matches!(e.raw_os_error(), Some(5 | 32))),
+                "{result:?}"
+            );
+            assert!(took >= std::time::Duration::from_millis(250), "{took:?}");
+            assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+            return Ok(());
+        }
+        let dir = TestDir::new("fsx-win-busy");
+        let state = dir.path().join("state");
+        fs::create_dir(&state)?;
+        let target = dir.path().join("record.json");
+        fs::write(&target, b"old")?;
+        let held = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&target)?;
+        let out = rerun(
+            "base::fsx::windows_tests::a_replace_that_stays_busy_gives_up_traced_and_keeps_the_temp",
+            (WRITE, &target),
+        )
+        .env("NOMO_CC_DIR", &state)
+        .output()?;
+        drop(held);
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(fs::read(&target)?, b"old", "the old file is whole");
+        let temps: Vec<PathBuf> = fs::read_dir(dir.path())?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "tmp"))
+            .collect();
+        assert_eq!(temps.len(), 1, "{temps:?}");
+        assert_eq!(fs::read(&temps[0])?, b"new", "the bytes are kept");
+        let trace = fs::read_to_string(state.join("session-trace.log"))?;
+        assert!(
+            trace.contains(r#""event":"atomic-write","result":"busy","file":"record.json""#),
+            "{trace}"
+        );
+        assert!(
+            trace.contains(r#""code":"SHARING_VIOLATION""#)
+                || trace.contains(r#""code":"ACCESS_DENIED""#),
+            "{trace}"
+        );
+        assert!(trace.contains(r#""tries":5"#), "{trace}");
+        Ok(())
+    }
+
+    #[test]
+    fn win32_errors_have_names() {
+        let named = |code| win32_error_name(&io::Error::from_raw_os_error(code));
+        assert_eq!(named(32), Some("SHARING_VIOLATION"));
+        assert_eq!(named(5), Some("ACCESS_DENIED"));
+        assert_eq!(named(2), Some("FILE_NOT_FOUND"));
+        assert_eq!(named(3), Some("PATH_NOT_FOUND"));
+        assert_eq!(named(112), Some("DISK_FULL"));
+        assert_eq!(named(33), Some("LOCK_VIOLATION"));
+        assert_eq!(named(183), Some("ALREADY_EXISTS"));
+        assert_eq!(named(9999), None);
+        assert_eq!(win32_error_name(&io::Error::other("x")), None);
     }
 }

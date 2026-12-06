@@ -129,6 +129,10 @@ impl StatePaths {
     /// reads, the trace appends, `O_EXCL` temps, renames over a link), so no read or write the engine makes
     /// here can be steered through a link.
     ///
+    /// Windows (no uid, no modes): the root must first lie inside the user's profile folder with no junction
+    /// or other reparse point on the way ([`fsx::profile_problem`]); then each folder must be a real folder,
+    /// never a link or junction. Nothing is tightened (the Windows privacy rule in base/fsx.rs).
+    ///
     /// # Errors
     ///
     /// The first folder that fails, and why.
@@ -149,6 +153,19 @@ impl StatePaths {
             return Err(StateProblem {
                 folder: "state",
                 problem: fsx::DirProblem::Relative,
+            });
+        }
+        // The profile is the OS's answer: `USERPROFILE`, which `default_state_root` reads too, else the
+        // account's own profile folder.
+        #[cfg(windows)]
+        if let Some(problem) = std::env::home_dir()
+            .map_or(Some(fsx::DirProblem::OutsideProfile), |profile| {
+                fsx::profile_problem(&self.root, &profile)
+            })
+        {
+            return Err(StateProblem {
+                folder: "state",
+                problem,
             });
         }
         check("state", &self.root)?;

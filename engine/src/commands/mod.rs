@@ -48,9 +48,10 @@ pub fn refused_folder_line(root: &Path, folder: &Path, problem: DirProblem, agai
         DirProblem::Unreadable => {
             format!("{folder} cannot be opened. Check that it is yours and readable, then {again}.")
         }
+        // The Windows privacy rule: the profile folder's access list is what keeps the state folder private.
         #[cfg(windows)]
-        DirProblem::NotOnWindowsYet => format!(
-            "{folder} cannot be used yet: Nomo cannot check that a folder is private on Windows yet. Windows support is still being built."
+        DirProblem::OutsideProfile => format!(
+            "{folder} is not inside your user folder (%USERPROFILE%). For your security, Nomo on Windows only uses a state folder inside your user folder, which only you can open. Unset NOMO_CC_DIR or point it inside your user folder, then {again}."
         ),
     }
 }
@@ -72,10 +73,6 @@ pub fn refused_file_line(root: &Path, name: &str, problem: FileProblem, again: &
         ),
         FileProblem::NotRegular => format!(
             "{name} is not a regular file. For your security, Nomo only reads a real file here. Remove it, then {again}."
-        ),
-        #[cfg(windows)]
-        FileProblem::NotOnWindowsYet => format!(
-            "{name} cannot be read yet: Nomo cannot check that a file is private on Windows yet. Windows support is still being built."
         ),
     }
 }
@@ -122,7 +119,6 @@ pub fn terminal_command(paths: &StatePaths, cmd: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
     use crate::base::fsx::testdir::TestDir;
 
     #[test]
@@ -182,7 +178,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)] // Windows: an owner-checked state file, not built yet
     #[test]
     fn the_recorded_short_command_decides() {
         let dir = TestDir::new("shortcmd");

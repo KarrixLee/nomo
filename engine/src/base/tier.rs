@@ -285,8 +285,6 @@ pub fn free_mode_beside(config_path: &Path) -> std::path::PathBuf {
 }
 
 #[cfg(test)]
-// Unix only for now: tier markers are owner-checked state files, not built on Windows yet.
-#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::base::fsx::testdir::TestDir;

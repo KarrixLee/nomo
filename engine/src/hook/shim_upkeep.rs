@@ -209,8 +209,8 @@ fn is_executable(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
-/// Windows: no file is ours until files have an owner check (NOM-326), and no shell shim runs there until
-/// the Claude Code hook path is built (NOM-333), so neither file counts.
+/// Windows: no shell shim runs there until the Claude Code hook path is built (NOM-333), so neither file
+/// counts, and a leftover one is removed.
 #[cfg(windows)]
 fn is_own_file(_path: &Path, _executable: bool) -> bool {
     false

@@ -354,9 +354,10 @@ enum Exit {
 async fn run(env: &HelperEnv) {
     // Installed before anything else, like the entry's `process.on("SIGTERM")`.
     let mut signals = Signals::install();
-    if !ownership::claim_single_instance(&env.paths.watchdog_pid()).await {
+    // Held to the end of `run`: on Windows the claim IS the single-instance lock.
+    let Some(_claim) = ownership::claim_single_instance(&env.paths.watchdog_pid()).await else {
         return; // another live helper owns the beat
-    }
+    };
     // NOM-242: redact raw argv a pre-2.5.4 plugin left in the trace (once per start; no-op when clean).
     crate::base::trace::scrub_command_lines(&env.paths.session_trace());
 
@@ -1084,7 +1085,7 @@ mod tests {
 /// but the code under test writes the trace a test reads. The config points at a closed port unless the
 /// test points it at its own fake relay.
 #[cfg(test)]
-#[cfg(unix)] // its users read owner-checked state files: Unix only for now
+#[cfg(unix)] // its users still assert Unix file modes or use Unix-only helpers
 pub(crate) mod test_rig {
     use super::{Cycle, HelperEnv, HelperState};
     use crate::base::config::{Config, PairingId, PcSecret};

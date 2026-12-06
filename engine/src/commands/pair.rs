@@ -698,7 +698,7 @@ fn wire_notify(env: &PairEnv, root: &str) -> i32 {
     // backup would leak a 0644 duplicate. 0600 for a new file.
     #[cfg(unix)]
     let mode = std::fs::metadata(&toml_path).map_or(0o600, |m| m.permissions().mode() & 0o777);
-    // No permission bits on Windows: any mode is refused by the write there until NOM-326.
+    // No permission bits on Windows: the mode is unused there, and the file inherits its folder's access list.
     #[cfg(windows)]
     let mode = fsx::MODE_OWNER_ONLY;
     // One-time backup of the pre-change file, never overwritten by later runs.
