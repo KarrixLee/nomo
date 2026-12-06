@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { spec, type Sandbox } from "../../harness";
 
 const CONV = "c0ffee00-0000-4000-8000-000000000001";
-const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
+const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence,usage" };
 const inbox = (mid: string) => `sessions/${CONV}.${mid}.agy-inbox`;
 const receipt = (mid: string) => `sessions/${CONV}.${mid}.agy-reply`;
 const DAY = 86_400_000;
@@ -38,7 +38,7 @@ async function sweepWith(sb: Sandbox, commands: Record<string, unknown>[], env: 
 /** A long-running helper with the LAN listener and no sweep for the rest of the case. */
 async function residentHelper(sb: Sandbox, env: Record<string, string> = {}): Promise<void> {
   // Past the first sweep: a case then writes rows only the next sweep (ten minutes away) would act on.
-  await sb.helper.startPastFirstSweep({ env: { NOMO_NO_SERVICES: "bridge,activity,presence", NOMO_POLL_MS: "600000", ...env } });
+  await sb.helper.startPastFirstSweep({ env: { NOMO_NO_SERVICES: "bridge,activity,presence,usage", NOMO_POLL_MS: "600000", ...env } });
   await sb.lanReady();
 }
 /** A send-message over LAN; resolves once its receipt is on disk. */

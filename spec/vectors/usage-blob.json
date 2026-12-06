@@ -1,0 +1,170 @@
+{
+  "family": "usage-blob",
+  "source": "engine/src/usage/blob.rs build (NOM-309 schema v1, posted on the issue 2026-12-07); sealed as blob-seal (fixed IV for vectors only)",
+  "note": "blob = std padded base64 of iv‖AES-256-GCM(plaintextText)‖tag, no AAD, under the pairing key. decodesAsUsage: whether the app's usage decoder must accept the opened text (kind == \"usage\").",
+  "rows": [
+    {
+      "name": "usage ok",
+      "input": {
+        "keyHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22",
+        "ivHex": "000000000000000000000000",
+        "plaintext": {
+          "v": 1,
+          "kind": "usage",
+          "gen": 1765100000000,
+          "mid": "0b6f5c6e-2f4c-4d8e-9a51-2a7f0c3d9e10",
+          "machine": "MacBook Pro",
+          "providers": [
+            {
+              "p": "antigravity",
+              "state": "ok",
+              "src": "agy-usage",
+              "ver": "1.5.22",
+              "at": 1765099995000,
+              "groups": [
+                {
+                  "name": "Gemini Models",
+                  "buckets": [
+                    {
+                      "id": "gemini-weekly",
+                      "window": "weekly",
+                      "left": 1,
+                      "resets": "2026-12-13T19:13:39Z",
+                      "name": "Weekly Limit Remaining"
+                    }
+                  ]
+                }
+              ],
+              "checked": 1765099995000
+            }
+          ]
+        }
+      },
+      "expected": {
+        "blob": "AAAAAAAAAAAAAAAAO8J4IRqUfjaaCRWq8N5cZB5kZ6h50psuDSSbwNRzF82l01NThYRoqZi0F35Sjawm423Nf+Cj2o5/pqxPJHtTWzwcCFpJ42c2VKlyFwW0EQgcTloRxdM5rZgdYi56AxyQoftmftQXrQT9wQJ9xoxU4Dou90T+/0gLkNrrzMdQxLtzZ/MArR1zPtwUa7OqCeyEbnuOX97UUlS27cU83/SyIQbXFM6nNIuJN6XI8whUf7DF+f2e6t7Nx0+rwhPd4ZcmlPhyWDEmS2u8NDAb+SYCEGg1U+iUqE5YyDGzFDyrNTrSlmzRrvv40L2Mz1Iq+By3OKnTVWto/iP5RUVIAnKaH+hv4ix2RYO6uz7JtzGCxTKEBx9XW5QMVKdNSPY/tJm/wpLuocfnL6HaP9GqdbbKZWf7GgZW0uFxKrRI1T7IulMdwr5D7+GJiYwvM3/y1hsdQUdqCNNoqjjIerkE8vscM7jy7vZAzNc8eJJI2tkOwBal9jSKDO7GYJvve2XRKujFkG0jN/STzhTH553XSdXx0exLN0OeZIuuLlDdUg==",
+        "plaintextText": "{\"v\":1,\"kind\":\"usage\",\"gen\":1765100000000,\"mid\":\"0b6f5c6e-2f4c-4d8e-9a51-2a7f0c3d9e10\",\"machine\":\"MacBook Pro\",\"providers\":[{\"p\":\"antigravity\",\"state\":\"ok\",\"src\":\"agy-usage\",\"ver\":\"1.5.22\",\"at\":1765099995000,\"groups\":[{\"name\":\"Gemini Models\",\"buckets\":[{\"id\":\"gemini-weekly\",\"window\":\"weekly\",\"left\":1,\"resets\":\"2026-12-13T19:13:39Z\",\"name\":\"Weekly Limit Remaining\"}]}],\"checked\":1765099995000}]}",
+        "decodesAsUsage": true
+      }
+    },
+    {
+      "name": "usage error keeps the last numbers",
+      "input": {
+        "keyHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22",
+        "ivHex": "010101010101010101010101",
+        "plaintext": {
+          "v": 1,
+          "kind": "usage",
+          "gen": 1765100000000,
+          "mid": "0b6f5c6e-2f4c-4d8e-9a51-2a7f0c3d9e10",
+          "machine": "MacBook Pro",
+          "providers": [
+            {
+              "p": "antigravity",
+              "state": "error",
+              "src": "agy-usage",
+              "ver": "1.5.22",
+              "at": 1765099995000,
+              "groups": [
+                {
+                  "name": "Gemini Models",
+                  "buckets": [
+                    {
+                      "id": "gemini-weekly",
+                      "window": "weekly",
+                      "left": 1,
+                      "resets": "2026-12-13T19:13:39Z",
+                      "name": "Weekly Limit Remaining"
+                    }
+                  ]
+                }
+              ],
+              "checked": 1765100895000,
+              "why": "timeout"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "blob": "AQEBAQEBAQEBAQEBChMSHPw8q+IWj4F7MRtPdYmxFPLpvy3nRoyj1C+NvAmrkx/dS5/mJTZjI9n3LEEKOOkCdPNXw6Bj3Sc3aXbh3Yhc44CK1bPtoH7g+ju6Q7PrBs7h+orrmYDuHd+R9lMdUkyF6S9906XPxSnvAwgSu+Na6sXYkfS7llZIhco69wb0IZE/xlCE/fFe195Uu+bOei4DqiTK+oQLhj/G/f+gT8PdSC3rTAWgQVCiQdOzDyq4iQ1Oczh7tftSnPChRpejrjLAL9CfPG2C1WDUp6jqpwqhLbbKz4T+ERpgiPF9qYkSwmQSomfJMxFcCfRC65Mr9XAr+OPwWsA5j/b3ifmMfcXvyxANAXrU5qLocWnA/AKmeb7QEIEZTkEN4lpd87eOBHMGb8Gy5GbIldCBPts+e3BA2NBAZl0ngU6WWlHXzjHo3WIV7GCtScFmyiqloNnVcKighle/WuYIaL9DLg1s3jlbXAxgTwafVwgnv6bi/ZjiP0WY4E7/Ex8B1FyymYdxFAQ6GGYSH8005GlU91af6NaUd7tEh8xDnT9UNeRF6NreR2p0ri3WsfvWw18JgFY=",
+        "plaintextText": "{\"v\":1,\"kind\":\"usage\",\"gen\":1765100000000,\"mid\":\"0b6f5c6e-2f4c-4d8e-9a51-2a7f0c3d9e10\",\"machine\":\"MacBook Pro\",\"providers\":[{\"p\":\"antigravity\",\"state\":\"error\",\"src\":\"agy-usage\",\"ver\":\"1.5.22\",\"at\":1765099995000,\"groups\":[{\"name\":\"Gemini Models\",\"buckets\":[{\"id\":\"gemini-weekly\",\"window\":\"weekly\",\"left\":1,\"resets\":\"2026-12-13T19:13:39Z\",\"name\":\"Weekly Limit Remaining\"}]}],\"checked\":1765100895000,\"why\":\"timeout\"}]}",
+        "decodesAsUsage": true
+      }
+    },
+    {
+      "name": "usage too-old",
+      "input": {
+        "keyHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22",
+        "ivHex": "020202020202020202020202",
+        "plaintext": {
+          "v": 1,
+          "kind": "usage",
+          "gen": 1765100000000,
+          "mid": "0b6f5c6e-2f4c-4d8e-9a51-2a7f0c3d9e10",
+          "machine": "MacBook Pro",
+          "providers": [
+            {
+              "p": "antigravity",
+              "state": "too-old",
+              "src": "agy-usage",
+              "ver": "1.5.5",
+              "checked": 1765099995000
+            }
+          ]
+        }
+      },
+      "expected": {
+        "blob": "AgICAgICAgICAgICmRuqBms6tDtanZjA8z+8C/t1bYUhYPiCD1d/osm6F8yyVT7xUWhJQD0W7gHEhe29/NXrYDBlpGgJz3G6KF4uu2lI0DDzarw3uBvp4Tn9mAzSJBdNYMqveOeEo+rCJtDpDtsPQdyUT7l+3GlKm1UL6gaPJrGLDwzocDjKleJFp8Zce0EJQY0q08bUkI0TjOqlXcTUXtS/mPydMS+JeFO0pfuK7ZekmngnLdDjYf1c79CvtaGXc1stF89yhQioEvpbbNihOTnhc1BABQNnYa7oBak2gXZ7GddwkmtL7rhGX6idG2wHmlrDobdzXA==",
+        "plaintextText": "{\"v\":1,\"kind\":\"usage\",\"gen\":1765100000000,\"mid\":\"0b6f5c6e-2f4c-4d8e-9a51-2a7f0c3d9e10\",\"machine\":\"MacBook Pro\",\"providers\":[{\"p\":\"antigravity\",\"state\":\"too-old\",\"src\":\"agy-usage\",\"ver\":\"1.5.5\",\"checked\":1765099995000}]}",
+        "decodesAsUsage": true
+      }
+    },
+    {
+      "name": "usage opted out",
+      "input": {
+        "keyHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22",
+        "ivHex": "030303030303030303030303",
+        "plaintext": {
+          "v": 1,
+          "kind": "usage",
+          "gen": 1765100000000,
+          "mid": "0b6f5c6e-2f4c-4d8e-9a51-2a7f0c3d9e10",
+          "machine": "MacBook Pro",
+          "providers": []
+        }
+      },
+      "expected": {
+        "blob": "AwMDAwMDAwMDAwMD4Jl1O4i+0fTMJMQs4GamD7ykeoP4NkA07JSjt3U5Rd3/npBo2Oibi3dChnCCezK43xxN2FocTm49C7C6k2mS7rU691qgY7NKOChPdQFFGkNinWya6aewUiFzOBcckkS48AWu0ZWvBjWfINm8Ku6f+k2syWw5/JI/ejGCyCa9Iwziir8RAw1eRM6n5QTq5A==",
+        "plaintextText": "{\"v\":1,\"kind\":\"usage\",\"gen\":1765100000000,\"mid\":\"0b6f5c6e-2f4c-4d8e-9a51-2a7f0c3d9e10\",\"machine\":\"MacBook Pro\",\"providers\":[]}",
+        "decodesAsUsage": true
+      }
+    },
+    {
+      "name": "activity summary relayed in place of usage (must not decode)",
+      "input": {
+        "keyHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22",
+        "ivHex": "040404040404040404040404",
+        "plaintext": {
+          "v": 1,
+          "gen": 1765100000000,
+          "tz": "Asia/Tokyo",
+          "days": [
+            {
+              "d": "2026-12-07",
+              "a": "antigravity",
+              "s": 1,
+              "t": 2,
+              "b": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+              "u": []
+            }
+          ],
+          "mid": "0b6f5c6e-2f4c-4d8e-9a51-2a7f0c3d9e10"
+        }
+      },
+      "expected": {
+        "blob": "BAQEBAQEBAQEBAQEXbrTC90BxtaUSCtQll5W5NdCzdiVUgRkbtNX6Y4KPD+QbFV++HjZs7dNlTT8MksupCUfYCEjsE2WNsj0fNDwEoYnUpPDF7R/1vsw2zT9H4d6GOV/leHlPdSOZ2HubbhqTZThxJQZlTzfd5TipY8U5tBZkicp1pQZPsvMDFWVDbPIXmoOEXg4nQcqq52tZbizCR39DtkgHk3K/niYD/PHHWavLDfse+8G3x7rd0VLYkvU6oG5b1P38QTfNgQtXDCO/i56DTot/YVLfJQEABdW2n03blOb9Ri2XfHNAhxVhkH2H+Xlr7MnbSiL22iAHEi4S8dG3qTpvxtevNMgsoOZPR1fqBnFMnUpjEv2hjPNR/ZCgCFj0EM2uOX1X/Nl/kuyFK6Dzq+J77wMuWEVfc9iK9zPVt9bgLmBJX1MR5MQSVpG+aoDinSl1d8zwwJIy0r3vOrjOdjttVUVmOg/f2jFaoQCPNY9OCln76HGfeJHGmkULnvwZp5GQlXiXHHuGKyGoInCeEiDnJBB74zrDgXsmbD3t4tHCHJdM+ygmkD5dcV/D+laup/8ZTWgoHikdYQTdGufKdTzSWIyizQFPBqKHlGvwLJgPASa4Z0rsTx1uFDUDighyPrxyn4JIff/rZ+aW6aXfA0QPO0WpUSN5wi9PQcmCwmEhNSz9hByLTC/MMYJUQ==",
+        "plaintextText": "{\"v\":1,\"gen\":1765100000000,\"tz\":\"Asia/Tokyo\",\"days\":[{\"d\":\"2026-12-07\",\"a\":\"antigravity\",\"s\":1,\"t\":2,\"b\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"u\":[]}],\"mid\":\"0b6f5c6e-2f4c-4d8e-9a51-2a7f0c3d9e10\"}",
+        "decodesAsUsage": false
+      }
+    }
+  ]
+}

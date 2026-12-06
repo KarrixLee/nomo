@@ -20,6 +20,8 @@ pub enum Service {
     Presence,
     /// The command socket (NOM-294).
     CmdSocket,
+    /// The usage collector (NOM-307).
+    Usage,
 }
 
 impl Service {
@@ -30,6 +32,7 @@ impl Service {
             "activity" => Service::Activity,
             "presence" => Service::Presence,
             "cmdsocket" => Service::CmdSocket,
+            "usage" => Service::Usage,
             _ => return None,
         })
     }

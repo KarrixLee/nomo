@@ -90,6 +90,7 @@ pub struct Services {
     bridge: BridgeService,
     presence: PresenceService,
     activity: ActivityService,
+    usage: UsageService,
     focus: FocusService,
     /// The command socket (NOM-294). `None` = off (`NOMO_NO_SERVICES=cmdsocket`, or no HTTP client).
     cmd_socket: Option<CmdSocket>,
@@ -150,16 +151,19 @@ impl Services {
             cmd_socket,
             presence: PresenceService::default(),
             activity: ActivityService::default(),
+            usage: UsageService::default(),
             focus: FocusService::start(env),
             relay,
         }
     }
 
     /// The services started after the courier and the Antigravity settle tick: the activity loop (scan
-    /// now, then hourly) and the presence loop (at once on a change, else every 60 s).
+    /// now, then hourly), the usage collector (NOM-307) and the presence loop (at once on a change, else
+    /// every 60 s).
     pub fn start_timers(&mut self, env: ServiceEnv<'_>) {
         let off = |s: Service| env.seams.disabled.contains(&s);
         self.activity = ActivityService::start(env, off(Service::Activity));
+        self.usage = UsageService::start(env, off(Service::Usage), self.relay.as_ref());
         self.presence = PresenceService::start(env, off(Service::Presence), self.relay.as_ref());
     }
 
@@ -252,6 +256,13 @@ impl Services {
         self.lan.store_answer(request_id, answer_blob, now_ms)
     }
 
+    /// The phone's `usage-refresh` (NOM-309): ask the usage collector for a fresh read and upload now.
+    /// `false` when the collector is off (`NOMO_NO_SERVICES=usage`, or no HTTP client). A refresh already
+    /// waiting absorbs this one.
+    pub fn usage_refresh(&self) -> bool {
+        self.usage.refresh()
+    }
+
     /// `focusTerminalForPid(pid, { context })`: raise the window of a located TUI.
     pub async fn focus_terminal(&mut self, pid: Pid, request: &FocusRequest<'_>) -> FocusResult {
         self.focus.focus(pid, request).await
@@ -273,16 +284,19 @@ impl Services {
     /// right before presence's last POST (`idleExit && !successorHoldsPidfile()`): only an idle exit with
     /// no successor clears the server's "coding" copy. Bounded by presence's own 5 s timeout.
     pub async fn stop_timers(&mut self, clear_presence: &dyn Fn() -> bool) {
-        self.activity.stop().await;
+        self.stop_state_writers().await;
         self.presence.stop(clear_presence).await;
     }
 
-    /// Stop the activity loop and wait for the cycle in flight (bounded by [`ACTIVITY_STOP_WAIT`]). Every
-    /// exit calls this BEFORE it hands the pidfile back (NOM-261): the pidfile is what keeps one writer on
-    /// `activity-days.json`, and a cycle still running after the release (a scan, its save) wrote the file
-    /// alongside the successor's own cycle. Idempotent.
-    pub async fn stop_activity(&mut self) {
+    /// Stop the services whose state files only the pidfile guards: the activity loop, waiting for the
+    /// cycle in flight (bounded by [`ACTIVITY_STOP_WAIT`]), and the usage collector, whose read in flight is
+    /// killed with its process group. Every exit calls this BEFORE it hands the pidfile back (NOM-261): the
+    /// pidfile is what keeps one writer on `activity-days.json` and `usage-state.json` (and one usage child
+    /// per computer), and a cycle still running after the release wrote alongside the successor's own.
+    /// Idempotent.
+    pub async fn stop_state_writers(&mut self) {
         self.activity.stop().await;
+        self.usage.stop().await;
     }
 }
 
@@ -636,6 +650,48 @@ struct GateMarker(std::path::PathBuf);
 impl Drop for GateMarker {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// The usage collector (NOM-307, `usage/`): its own local task, sleeping between reads; a read runs one
+/// locked-down child at a time on this runtime (`tokio::process`), never on the sweep's path. `refresh` is
+/// the phone's fresh-read request; dropping it ends the loop. Stopping aborts the task, which drops a read
+/// in flight and so kills its process group (`usage::sandbox`): no read is waited for.
+#[derive(Debug, Default)]
+struct UsageService {
+    task: Option<tokio::task::JoinHandle<()>>,
+    refresh: Option<mpsc::Sender<()>>,
+}
+
+impl UsageService {
+    fn start(env: ServiceEnv<'_>, disabled: bool, relay: Option<&RelayClient>) -> Self {
+        let Some(relay) = relay.filter(|_| !disabled) else {
+            return UsageService::default();
+        };
+        // One slot: a refresh while another waits is the same request.
+        let (refresh, requests) = mpsc::channel(1);
+        // The task owns its copies: it outlives this call (paths and seams are small, the client a handle).
+        let collector =
+            crate::usage::Collector::new(env.paths.clone(), env.seams.clone(), relay.clone());
+        UsageService {
+            task: Some(tokio::task::spawn_local(collector.run(requests))),
+            refresh: Some(refresh),
+        }
+    }
+
+    fn refresh(&self) -> bool {
+        self.refresh.as_ref().is_some_and(|tx| {
+            !matches!(tx.try_send(()), Err(mpsc::error::TrySendError::Closed(())))
+        })
+    }
+
+    async fn stop(&mut self) {
+        self.refresh = None;
+        if let Some(task) = self.task.take() {
+            task.abort();
+            // Returns once the task (and the read it held) has been dropped.
+            let _ = task.await;
+        }
     }
 }
 

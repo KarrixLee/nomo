@@ -673,6 +673,83 @@ fn render_cmd_socket(raw: &str, now: f64) -> Option<String> {
     })
 }
 
+/// The `Usage` row (NOM-307): what the usage collector last read, how, and when it last reached the phone,
+/// from `usage-state.json`. One line per provider, then the upload.
+fn usage_rows(state: &crate::usage::UsageState, opted_out: bool, now: f64) -> Vec<String> {
+    use crate::usage::{Provider, ReadState, backoff_ms};
+    if opted_out {
+        return vec!["off (no-usage file) — usage limits are not read or sent".to_owned()];
+    }
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "epoch ms are far inside f64's exact range"
+    )]
+    let age = |ms: i64| human_age(now - ms as f64);
+    let mut lines = Vec::new();
+    for p in Provider::ALL {
+        let st = state.provider(p);
+        let name = match p {
+            Provider::Antigravity => "Antigravity",
+        };
+        let (Some(checked), Some(read)) = (st.checked, st.state) else {
+            lines.push(format!(
+                "{name}: not read yet (the watchdog runs `agy usage` while it is up)"
+            ));
+            continue;
+        };
+        let ver = st.ver.as_deref().unwrap_or("?");
+        lines.push(match read {
+            ReadState::Ok => format!("{name}: read {} with agy {ver}", age(checked)),
+            ReadState::NotInstalled => format!("{name}: agy not found (checked {})", age(checked)),
+            ReadState::TooOld => format!(
+                "{name}: needs agy {}.{}.{} or newer (found {ver}) — update agy",
+                crate::usage::antigravity::MIN_VERSION.0,
+                crate::usage::antigravity::MIN_VERSION.1,
+                crate::usage::antigravity::MIN_VERSION.2
+            ),
+            ReadState::SignedOut => format!(
+                "{name}: agy is not signed in (checked {}) — run agy once to sign in",
+                age(checked)
+            ),
+            ReadState::Error => {
+                let why = st
+                    .why
+                    .and_then(|w| crate::base::json::to_js_json(&w).ok())
+                    .unwrap_or_default();
+                let kept = st.at.map_or(String::new(), |at| {
+                    format!("; last good reading {}", age(at))
+                });
+                format!(
+                    "{name}: last read failed {} ({}), retrying within {} min{kept}",
+                    age(checked),
+                    why.trim_matches('"'),
+                    backoff_ms(st.fails) / 60_000
+                )
+            }
+        });
+    }
+    let u = &state.upload;
+    let sent = match (u.at, u.tried) {
+        (_, Some(tried)) if u.at != Some(tried) => {
+            let answer = u
+                .status
+                .map_or_else(|| "no answer".to_owned(), |s| format!("HTTP {s}"));
+            let last =
+                u.at.map_or(String::new(), |at| format!(", last sent {}", age(at)));
+            format!(
+                "last send to your phone failed {} ({answer}){last}",
+                age(tried)
+            )
+        }
+        (Some(at), _) => format!("sent to your phone {}", age(at)),
+        (None, _) => "not sent to your phone yet".to_owned(),
+    };
+    if state.antigravity.checked.is_some() || u.tried.is_some() {
+        lines.push(sent);
+    }
+    lines
+}
+
 /// What `--plain` says (`plainStatusLines`'s input).
 #[derive(Debug, Clone, Copy)]
 #[expect(
@@ -1426,6 +1503,12 @@ fn push_paired_rows<E: EnvLookup>(
     }
     if let Some(socket) = render_cmd_socket(&trace, now) {
         out.push(row("Cloud push", &socket));
+    }
+    let usage = crate::usage::UsageState::load(&paths.usage_state());
+    let usage = usage_rows(&usage, fsx::flag_exists(&paths.no_usage()), now);
+    if let Some((first, rest)) = usage.split_first() {
+        out.push(row("Usage", first));
+        out.extend(rest.iter().map(|l| cont(l)));
     }
 
     // The whole answer to "why didn't my phone ask me?". A free pairing never holds, so it outranks the

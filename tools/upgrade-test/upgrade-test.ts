@@ -552,7 +552,9 @@ async function oldFilesAreRead(m: Machine, copy: string) {
     // NOM-292: the Cursor Questions row (the sandbox has no Cursor app data).
     "  Questions   unavailable (Cursor's app data not found)",
   ]);
-  const a = norm(oldOut).filter((l) => !gone.has(l)), b = norm(newOut).filter((l) => !/^Engine\s/.test(l) && !added.has(l));
+  // NOM-307 (2.5.7): the Usage row (the sandbox has no agy, so it says "not read yet").
+  const newRow = /^(Engine|Usage)\s/;
+  const a = norm(oldOut).filter((l) => !gone.has(l)), b = norm(newOut).filter((l) => !newRow.test(l) && !added.has(l));
   const onlyOld = a.filter((l) => !b.includes(l)), onlyNew = b.filter((l) => !a.includes(l));
   const engineRows = norm(newOut).filter((l) => /^Engine\s/.test(l));
   check("6", "status-cmd prints the same lines apart from the new Engine row", onlyOld.length === 0 && onlyNew.length === 0 && engineRows.length > 0,

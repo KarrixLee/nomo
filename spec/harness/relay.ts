@@ -325,8 +325,10 @@ export class FakeRelay {
       case "POST /v1/cc/decision/resolve":
         return typeof b?.requestId === "string" && ID_RE.test(b.requestId) ? undefined : bad("bad resolve", "resolve body must be {requestId}");
       case "POST /v1/cc/full": {
-        const ok = b && b.v === 2 && isSessionId(b.sessionId) && ["plan", "permission-detail", "permission-questions", "activity"].includes(b.what)
-          && !(b.what === "activity" && b.sessionId !== "activity") && typeof b.blob === "string" && b.blob.length > 0 && b.blob.length <= 1_400_000;
+        // `usage` (NOM-309): sessionId must be "usage" and the blob at most 32 KB, as the worker's route.
+        const ok = b && b.v === 2 && isSessionId(b.sessionId) && ["plan", "permission-detail", "permission-questions", "activity", "usage"].includes(b.what)
+          && !(b.what === "activity" && b.sessionId !== "activity") && !(b.what === "usage" && b.sessionId !== "usage")
+          && typeof b.blob === "string" && b.blob.length > 0 && b.blob.length <= (b.what === "usage" ? 32_768 : 1_400_000);
         return ok ? (blobProblem(b.blob, "blob") ? bad("bad full-text", blobProblem(b.blob, "blob")!) : undefined) : bad("bad full-text", "full-text body shape");
       }
       case "POST /v1/cc/presence": {

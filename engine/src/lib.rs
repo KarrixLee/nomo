@@ -22,4 +22,5 @@ pub mod opencode_bridge;
 pub mod outbox;
 pub mod presence;
 pub mod session;
+pub mod usage;
 pub mod wire;

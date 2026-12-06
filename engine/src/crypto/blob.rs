@@ -74,10 +74,14 @@ mod tests {
     }
 
     /// spec/vectors/blob-seal.json: the TypeScript seal with a fixed IV, byte for byte, including the
-    /// JSON text (key order, raw non-ASCII and `/`, integers without `.0`).
+    /// JSON text (key order, raw non-ASCII and `/`, integers without `.0`). The usage blob's shared vectors
+    /// (spec/vectors/usage-blob.json, NOM-309: the app's tests read them too) are the same family.
     #[test]
     fn blob_seal_vectors() {
-        for row in rows("blob-seal.json") {
+        for row in rows("blob-seal.json")
+            .into_iter()
+            .chain(rows("usage-blob.json"))
+        {
             let name = str_at(&row, "/name");
             let key = key_of(&row, "/input/keyHex");
             let iv: [u8; 12] = bytes_at(&row, "/input/ivHex").try_into().unwrap_or([0; 12]);
