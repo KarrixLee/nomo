@@ -481,7 +481,7 @@ fn cmdline_text(raw: &[u8]) -> Option<String> {
 mod tests {
     use super::*;
 
-    #[cfg(unix)] // Windows: process facts, not built yet
+    #[cfg(unix)] // Windows: procs/windows.rs `this_process_and_its_parent`
     #[test]
     fn this_process_and_its_parent() {
         let me = process(Pid::current()).expect("own process readable");
@@ -502,7 +502,7 @@ mod tests {
         assert!(!alive(Pid(0)));
     }
 
-    #[cfg(unix)] // Windows: process facts, not built yet
+    #[cfg(unix)] // Windows: procs/windows.rs `a_parent_chain_then_a_dead_parent` (no open files there)
     #[test]
     fn cwd_and_open_files_from_the_kernel() {
         let dir = crate::base::fsx::testdir::TestDir::new("procs");

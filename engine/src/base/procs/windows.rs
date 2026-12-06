@@ -524,6 +524,10 @@ mod tests {
     /// its own by the engine-windows job, which prints the numbers.
     #[test]
     #[ignore = "timing: the engine-windows CI job runs it alone with --nocapture"]
+    #[expect(
+        clippy::print_stderr,
+        reason = "the measurement is the point: the CI log carries it"
+    )]
     fn hook_lookups_timing() {
         use std::time::Instant;
         let hook_lookups = || {
