@@ -435,10 +435,10 @@ fn start_entry_cap(cap_ms: f64, fallback: &'static str) {
 /// `devin-approve` (`entries/devin-approve.ts`): at most one decision line, and NOTHING (Devin's own
 /// prompt) on every path without a phone answer, its own cap included. No signal handler here: the hold
 /// owns the one signal path (NOM-234). Devin gives up by `SIGKILLing` our parent shell (`; exit 0` keeps one
-/// between), which the hold sees as a parent-pid change.
+/// between), which the hold sees as the parent going away (`ParentAtStart`).
 fn devin_approve_entry(args: impl Iterator<Item = OsString>) {
     use crate::agents::devin::approval as devin;
-    let parent_at_start = crate::base::procs::parent_of_this_process();
+    let parent_at_start = crate::base::procs::ParentAtStart::read();
     let args: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
     let cap = crate::base::seams::lower_only_ms(
         &process_env,
@@ -460,7 +460,7 @@ fn devin_approve_entry(args: impl Iterator<Item = OsString>) {
     );
     let mut gone = false;
     let mut abandoned = || {
-        gone = gone || crate::base::procs::parent_of_this_process() != parent_at_start;
+        gone = gone || parent_at_start.gone();
         gone
     };
     let line = devin::run_approval(
@@ -476,10 +476,10 @@ fn devin_approve_entry(args: impl Iterator<Item = OsString>) {
 
 /// `cursor-approve` (NOM-289, the opt-in phone gate): EXACTLY one answer line, `{"permission":"ask"}` (Cursor's
 /// own prompt) on every path without a phone answer, its own cap included. No signal handler: the hold owns
-/// the one signal path; Cursor giving up on the hook shows as a parent-pid change (the hook line `exec`s us).
+/// the one signal path; Cursor giving up on the hook shows as the parent going away (the hook line `exec`s us).
 fn cursor_approve_entry() -> ! {
     use crate::agents::cursor_approval as cursor;
-    let parent_at_start = crate::base::procs::parent_of_this_process();
+    let parent_at_start = crate::base::procs::ParentAtStart::read();
     let cap = crate::base::seams::lower_only_ms(
         &process_env,
         "NOMO_APPROVE_ENTRY_CAP_MS",
@@ -496,7 +496,7 @@ fn cursor_approve_entry() -> ! {
     );
     let mut gone = false;
     let mut abandoned = || {
-        gone = gone || crate::base::procs::parent_of_this_process() != parent_at_start;
+        gone = gone || parent_at_start.gone();
         gone
     };
     let line = cursor::run_approval(
@@ -515,7 +515,7 @@ fn cursor_approve_entry() -> ! {
 /// the card.
 fn antigravity_approve_entry() {
     use crate::agents::antigravity::approval as agy;
-    let parent_at_start = crate::base::procs::parent_of_this_process();
+    let parent_at_start = crate::base::procs::ParentAtStart::read();
     let cap = crate::base::seams::lower_only_ms(
         &process_env,
         "NOMO_APPROVE_ENTRY_CAP_MS",
@@ -532,7 +532,7 @@ fn antigravity_approve_entry() {
     );
     let mut gone = false;
     let mut abandoned = || {
-        gone = gone || crate::base::procs::parent_of_this_process() != parent_at_start;
+        gone = gone || parent_at_start.gone();
         gone
     };
     let line = agy::run_approval(

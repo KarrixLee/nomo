@@ -1,18 +1,24 @@
-//! Process facts on Windows (NOM-321 part A): alive, start time, owner and command line for one pid, from
-//! `sysinfo`, whose FFI (a Toolhelp snapshot, `OpenProcess`, `GetProcessTimes`, the PEB read of the command
-//! line) stays inside the crate, so ours stays `deny(unsafe_code)`.
+//! Process facts on Windows (NOM-321): alive, start time, owner, command line, parent chain, working folder
+//! and the process list, from `sysinfo`, whose FFI (a Toolhelp snapshot, `OpenProcess`, `GetProcessTimes`,
+//! the PEB reads of the command line and working folder) stays inside the crate, so ours stays
+//! `deny(unsafe_code)`.
 //!
-//! Every call refreshes exactly the pid it asks about (plus this process, see [`refresh`]) with only the
-//! fields it reads: never the whole table's details. The Toolhelp snapshot under it still lists every pid
-//! (that is how Windows answers "does pid N exist"), but opens no other process.
+//! A one-pid call refreshes exactly the pid it asks about with only the fields it reads: never the whole
+//! table's details. The Toolhelp snapshot under it still lists every pid (that is how Windows answers "does
+//! pid N exist, and who is its parent"), but opens no other process. Only the whole-table calls
+//! ([`all_processes`], [`all_command_lines`]) open every process, and no hook makes them.
 //!
 //! "Unknown" is never "dead": a process another user owns, or one running elevated, is in the snapshot
 //! like any other, so it is alive; its unreadable facts come back as `None` (start time, command line).
 //!
-//! Not built yet (part B): the parent chain (`ppid` stays `Pid(0)`, "no parent", until it carries the
-//! parent's start time: Windows leaves a dead parent's pid on the child and hands that pid to the next
-//! process), the process list, the working directory and the open files. Those answer "unknown" in the
-//! shape their contract has for an unreadable process (`None`, an empty list).
+//! Windows leaves a dead parent's pid on its children and hands that pid to the next process, so a parent
+//! pid alone proves nothing. A parent counts only when it started no later than its child ([`ancestors`],
+//! [`verified_parent`]), and "is my parent still there?" compares the parent's pid AND start time
+//! ([`still_running`]).
+//!
+//! No terminal device: [`Proc::tty`] is always `None`, so [`terminal_command_lines`] is empty and
+//! [`tty_name`] never names one (Claude Code's headless rules read the command line only:
+//! `agents/claude.rs`). [`open_files`] is empty: only the Codex rollout reads it (a later milestone).
 
 use std::path::PathBuf;
 
@@ -30,6 +36,10 @@ fn sys_pid(pid: Pid) -> sysinfo::Pid {
     sysinfo::Pid::from_u32(pid.0)
 }
 
+fn our_pid(pid: sysinfo::Pid) -> Pid {
+    Pid(pid.as_u32())
+}
+
 /// One Toolhelp snapshot, with `kind` read for `pid` and for this process. `None` when the snapshot itself
 /// (or sysinfo's set-up) failed: this process is always in a good one, so its absence tells a failed
 /// snapshot ("unknown") from a pid that is not running ("gone"). Pid 0 is the idle pseudo-process, never a
@@ -45,38 +55,52 @@ fn refresh(pid: Pid, kind: ProcessRefreshKind) -> Option<System> {
     (seen > 0).then_some(sys)
 }
 
+/// The start time `GetProcessTimes` gave. 0 = it refused (an elevated or protected process): unknown, never
+/// "started at the epoch", which would make any pid look older than every record and pass for its old
+/// process.
+fn started_at(p: &sysinfo::Process) -> Option<UnixSeconds> {
+    i64::try_from(p.start_time())
+        .ok()
+        .filter(|s| *s > 0)
+        .map(UnixSeconds)
+}
+
+/// The owner as [`Proc::uid`] holds it: [`THIS_USER`] when it is `mine`, else [`OTHER_USER`].
+fn owner(p: &sysinfo::Process, mine: Option<&sysinfo::Uid>) -> u32 {
+    if mine.is_some() && p.user_id() == mine {
+        THIS_USER
+    } else {
+        OTHER_USER
+    }
+}
+
+/// The facts of one process. `ppid` is the parent pid the snapshot names, unchecked: the parent may be
+/// dead and its pid reused ([`ancestors`] and [`verified_parent`] check it).
+fn facts(pid: Pid, p: &sysinfo::Process, mine: Option<&sysinfo::Uid>) -> Proc {
+    let uid = owner(p, mine);
+    Proc {
+        pid,
+        ppid: p.parent().map_or(Pid(0), our_pid),
+        tty: None,
+        started_at: started_at(p),
+        uid,
+        euid: uid,
+        // An exited process whose handle someone still holds stays in the table with no threads; sysinfo
+        // does not report the thread count. It has no command line, so every identity check reads it as
+        // unreadable, and `alive` counts it as alive exactly like `kill(pid, 0)` counts a Unix zombie.
+        zombie: false,
+    }
+}
+
 pub(super) fn process(pid: Pid) -> Option<Proc> {
     let sys = refresh(
         pid,
         ProcessRefreshKind::nothing().with_user(UpdateKind::Always),
     )?;
-    let target = sys.process(sys_pid(pid))?;
     let mine = sys
         .process(sys_pid(Pid::current()))
         .and_then(sysinfo::Process::user_id);
-    let owner = if mine.is_some() && target.user_id() == mine {
-        THIS_USER
-    } else {
-        OTHER_USER
-    };
-    // 0 = `GetProcessTimes` refused (an elevated or protected process): unknown, never "started at the
-    // epoch", which would make any pid look older than every record and pass for its old process.
-    let started_at = i64::try_from(target.start_time())
-        .ok()
-        .filter(|s| *s > 0)
-        .map(UnixSeconds);
-    Some(Proc {
-        pid,
-        ppid: Pid(0),
-        tty: None,
-        started_at,
-        uid: owner,
-        euid: owner,
-        // An exited process whose handle someone still holds stays in the table with no threads; sysinfo
-        // does not report the thread count. It has no command line, so every identity check reads it as
-        // unreadable, and `alive` counts it as alive exactly like `kill(pid, 0)` counts a Unix zombie.
-        zombie: false,
-    })
+    Some(facts(pid, sys.process(sys_pid(pid))?, mine))
 }
 
 /// In the snapshot = alive, whoever owns it (Unix: `EPERM` counts as alive). A failed snapshot is
@@ -89,21 +113,27 @@ pub(super) fn alive(pid: Pid) -> bool {
         .is_none_or(|sys| sys.process(sys_pid(pid)).is_some())
 }
 
-/// The arguments as Windows splits the process's command line (`CommandLineToArgvW`), joined by single
-/// spaces like `ps -o args=` joins argv, so every matcher reads the same shape on every platform. `None`
-/// when gone or unreadable (another user's or an elevated process: its memory cannot be read).
-pub(super) fn command_line(pid: Pid) -> Option<String> {
-    let sys = refresh(
-        pid,
-        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
-    )?;
-    let mut args = sys.process(sys_pid(pid))?.cmd().iter();
+/// The arguments as Windows split the command line (`CommandLineToArgvW`), joined by single spaces like
+/// `ps -o args=` joins argv, so every matcher reads the same shape on every platform. `None` when there
+/// are none (unreadable).
+fn joined(args: &[std::ffi::OsString]) -> Option<String> {
+    let mut args = args.iter();
     let mut line = args.next()?.to_string_lossy().into_owned();
     for arg in args {
         line.push(' ');
         line.push_str(&arg.to_string_lossy());
     }
     Some(line)
+}
+
+/// The command line, joined like `ps -o args=` ([`joined`]). `None` when gone or unreadable (another
+/// user's or an elevated process: its memory cannot be read).
+pub(super) fn command_line(pid: Pid) -> Option<String> {
+    let sys = refresh(
+        pid,
+        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+    )?;
+    joined(sys.process(sys_pid(pid))?.cmd())
 }
 
 /// The hard stop: `sysinfo`'s kill is `taskkill.exe /PID <pid> /F` (Windows has no SIGTERM to catch, and a
@@ -120,26 +150,154 @@ pub(super) fn terminate(pid: Pid) -> bool {
         .unwrap_or(false)
 }
 
+/// One hop of a parent walk: `pid`'s start time and the parent pid its snapshot entry names, from one
+/// snapshot that opens `pid` alone. `sys` is reused across the hops of one walk.
+fn hop(sys: &mut System, pid: Pid) -> Option<(UnixSeconds, Option<Pid>)> {
+    if pid.0 == 0 {
+        return None;
+    }
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[sys_pid(pid)]),
+        false,
+        ProcessRefreshKind::nothing(),
+    );
+    let p = sys.process(sys_pid(pid))?;
+    Some((started_at(p)?, p.parent().map(our_pid)))
+}
+
+/// A parent named by a child that started at `child_started`: its start time and ITS parent pid, when it
+/// is still that parent. Windows keeps a dead parent's pid on the child and gives the pid to the next
+/// process, which starts later than the child; a start time that cannot be read cannot prove anything
+/// either, so both read as "no parent". Whole seconds: a pid reused within the child's own start second
+/// would pass, which needs the parent to die and Windows to recycle its pid within that second.
+fn checked_parent(
+    sys: &mut System,
+    parent: Pid,
+    child_started: UnixSeconds,
+) -> Option<(UnixSeconds, Option<Pid>)> {
+    hop(sys, parent).filter(|(started, _)| started.0 <= child_started.0)
+}
+
+/// [`super::ancestors`] on Windows: the same walk (at most `max_depth` hops, stopping at pid ≤ 1, a cycle
+/// or a process that cannot be read), where a hop also ends the chain when the parent is not the process
+/// that started its child ([`checked_parent`]). One snapshot per hop, each opening only that hop's process.
+pub(super) fn ancestors(pid: Pid, max_depth: usize) -> Vec<Pid> {
+    let mut chain = Vec::new();
+    let Ok(mut sys) = System::new() else {
+        return chain;
+    };
+    let Some((mut child_started, mut parent)) = hop(&mut sys, pid) else {
+        return chain;
+    };
+    for _ in 0..max_depth {
+        let Some(cur) = parent.filter(|p| p.0 > 1 && *p != pid && !chain.contains(p)) else {
+            break;
+        };
+        let Some((started, next)) = checked_parent(&mut sys, cur, child_started) else {
+            break;
+        };
+        chain.push(cur);
+        child_started = started;
+        parent = next;
+    }
+    chain
+}
+
+/// `pid`'s parent and the parent's start time, when that parent is still the process that started `pid`
+/// ([`checked_parent`]); `None` when it has none, it is gone, or either start time cannot be read.
+pub(super) fn verified_parent(pid: Pid) -> Option<(Pid, UnixSeconds)> {
+    let mut sys = System::new().ok()?;
+    let (child_started, parent) = hop(&mut sys, pid)?;
+    let parent = parent.filter(|p| p.0 > 0 && *p != pid)?;
+    let (started, _) = checked_parent(&mut sys, parent, child_started)?;
+    Some((parent, started))
+}
+
+/// `pid` still runs the process that started at `started`. A failed snapshot is "unknown", so true: an
+/// approval hold is never abandoned on a guess.
+pub(super) fn still_running(pid: Pid, started: UnixSeconds) -> bool {
+    refresh(pid, ProcessRefreshKind::nothing()).is_none_or(|sys| {
+        sys.process(sys_pid(pid))
+            .is_some_and(|p| started_at(p) == Some(started))
+    })
+}
+
+/// Every process with its facts (owner included), from one full refresh. A parent pid is kept only when
+/// that parent is in the table and started no later than its child; else `Pid(0)`, "no parent" (see
+/// [`checked_parent`]; a parent whose start time cannot be read is kept, as the table gives no better
+/// answer).
 pub(super) fn all_processes() -> Vec<Proc> {
-    Vec::new()
+    let Ok(mut sys) = System::new() else {
+        return Vec::new();
+    };
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        false,
+        ProcessRefreshKind::nothing().with_user(UpdateKind::Always),
+    );
+    let mine = sys
+        .process(sys_pid(Pid::current()))
+        .and_then(sysinfo::Process::user_id);
+    let table = sys.processes();
+    table
+        .iter()
+        .filter(|(pid, _)| pid.as_u32() != 0)
+        .map(|(pid, p)| {
+            let mut proc = facts(our_pid(*pid), p, mine);
+            let parent = table.get(&sys_pid(proc.ppid));
+            let younger = parent
+                .and_then(started_at)
+                .zip(proc.started_at)
+                .is_some_and(|(parent, child)| parent.0 > child.0);
+            if parent.is_none() || younger {
+                proc.ppid = Pid(0);
+            }
+            proc
+        })
+        .collect()
 }
 
+/// The command line of every process whose memory we can read (see [`command_line`]), from one full
+/// refresh: the helper's whole-table matchers, never a hook.
 pub(super) fn all_command_lines() -> Vec<(Pid, String)> {
-    Vec::new()
+    let Ok(mut sys) = System::new() else {
+        return Vec::new();
+    };
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        false,
+        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+    );
+    sys.processes()
+        .iter()
+        .filter_map(|(pid, p)| Some((our_pid(*pid), joined(p.cmd())?)))
+        .collect()
 }
 
+/// Empty: no Windows process has a controlling terminal ([`Proc::tty`] is always `None`).
 pub(super) fn terminal_command_lines() -> Vec<(Pid, String)> {
     Vec::new()
 }
 
-pub(super) fn cwd(_pid: Pid) -> Option<PathBuf> {
-    None
+/// The working folder from the process's parameters block, without the trailing `\` Windows keeps on it
+/// (`C:\work\` reads `C:\work`, as `/proc/<pid>/cwd` and macOS give it; a drive root stays `C:\`). `None`
+/// when gone or unreadable.
+pub(super) fn cwd(pid: Pid) -> Option<PathBuf> {
+    let sys = refresh(
+        pid,
+        ProcessRefreshKind::nothing().with_cwd(UpdateKind::Always),
+    )?;
+    let raw = sys.process(sys_pid(pid))?.cwd()?;
+    let path: PathBuf = raw.components().collect();
+    (!path.as_os_str().is_empty()).then_some(path)
 }
 
+/// Empty: only the Codex rollout reads open files (a later milestone).
 pub(super) fn open_files(_pid: Pid) -> Vec<PathBuf> {
     Vec::new()
 }
 
+/// `None`: Windows has no terminal devices ([`Proc::tty`] is always `None`).
 pub(super) fn tty_name(_dev: TtyDev) -> Option<String> {
     None
 }
@@ -150,6 +308,7 @@ mod tests {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use super::super::command_line as trimmed_command_line;
+    use super::super::{ANCESTOR_DEPTH, ParentAtStart, parent_of_this_process};
     use super::*;
 
     fn now_secs() -> i64 {
@@ -256,5 +415,143 @@ mod tests {
             assert_eq!(trimmed_command_line(pid), None);
             assert!(!terminate(pid));
         }
+    }
+
+    /// Poll `f` for up to 5 s (a spawn or an exit reaches the process table a moment late).
+    fn eventually<T>(mut f: impl FnMut() -> Option<T>) -> Option<T> {
+        for _ in 0..250 {
+            if let Some(v) = f() {
+                return Some(v);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        None
+    }
+
+    #[test]
+    fn this_process_and_its_parent() {
+        let parent = ParentAtStart::read();
+        let me = process(Pid::current()).unwrap();
+        assert_eq!(parent_of_this_process(), me.ppid, "cargo started us");
+        assert_ne!(me.ppid, Pid(0));
+        assert!(!parent.gone());
+        assert_eq!(
+            ancestors(Pid::current(), ANCESTOR_DEPTH).first(),
+            Some(&me.ppid)
+        );
+        assert_eq!(
+            cwd(Pid::current()).map(|c| c.canonicalize().unwrap()),
+            Some(std::env::current_dir().unwrap().canonicalize().unwrap())
+        );
+        assert!(
+            all_processes()
+                .iter()
+                .any(|p| p.pid == Pid::current() && p.ppid == me.ppid)
+        );
+        let lines = all_command_lines();
+        let mine = lines.iter().find(|(pid, _)| *pid == Pid::current());
+        assert!(
+            mine.is_some_and(|(_, line)| line.contains("deps")),
+            "{mine:?}"
+        );
+        assert!(terminal_command_lines().is_empty(), "no tty on Windows");
+        assert_eq!(cwd(Pid(0)), None);
+    }
+
+    /// A child, then a grandchild: the chain, the parent's identity and the working folder; then the parent
+    /// is killed, and Windows leaves its pid on the grandchild while every check reads it as gone.
+    #[test]
+    fn a_parent_chain_then_a_dead_parent() {
+        let dir = crate::base::fsx::testdir::TestDir::new("procs-chain");
+        // `cmd /c` waits for its command, so `ping` is cmd's child and our grandchild; 38 makes it ours.
+        let mut child = Command::new("cmd")
+            .args(["/d", "/c", "ping -n 38 127.0.0.1"])
+            .current_dir(dir.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let parent = Pid(child.id());
+        let grandchild = eventually(|| {
+            all_processes()
+                .into_iter()
+                .find(|p| p.ppid == parent)
+                .map(|p| p.pid)
+        })
+        .expect("cmd started ping");
+        let line = eventually(|| trimmed_command_line(grandchild)).unwrap();
+        assert!(line.ends_with("-n 38 127.0.0.1"), "{line}");
+
+        let chain = ancestors(grandchild, ANCESTOR_DEPTH);
+        assert_eq!(
+            chain.get(..2),
+            Some(&[parent, Pid::current()][..]),
+            "{chain:?}"
+        );
+        let parent_started = process(parent).unwrap().started_at.unwrap();
+        assert_eq!(verified_parent(grandchild), Some((parent, parent_started)));
+        assert!(still_running(parent, parent_started));
+        assert!(
+            !still_running(parent, UnixSeconds(parent_started.0 - 1)),
+            "another start = another process"
+        );
+        let same_folder =
+            |pid| cwd(pid).and_then(|c| c.canonicalize().ok()) == dir.path().canonicalize().ok();
+        assert!(same_folder(parent), "{:?}", cwd(parent));
+        assert!(same_folder(grandchild), "{:?}", cwd(grandchild));
+
+        child.kill().unwrap();
+        child.wait().unwrap();
+        drop(child); // our handle keeps an exited process in the table
+        eventually(|| (!still_running(parent, parent_started)).then_some(()))
+            .expect("a killed parent reads as gone");
+        // Windows keeps the dead parent's pid on the child; none of the checks follow it.
+        assert_eq!(process(grandchild).map(|p| p.ppid), Some(parent));
+        assert_eq!(verified_parent(grandchild), None);
+        assert_eq!(ancestors(grandchild, ANCESTOR_DEPTH), Vec::<Pid>::new());
+        assert!(
+            all_processes()
+                .iter()
+                .any(|p| p.pid == grandchild && p.ppid == Pid(0))
+        );
+
+        assert!(terminate(grandchild));
+    }
+
+    /// The lookups a hook makes (`HookEnv`: the parent, its command line, its ancestors and theirs), timed
+    /// on this test's real chain (cargo, the CI shell, the runner). Target: under 5 ms (NOM-321). Run on
+    /// its own by the engine-windows job, which prints the numbers.
+    #[test]
+    #[ignore = "timing: the engine-windows CI job runs it alone with --nocapture"]
+    fn hook_lookups_timing() {
+        use std::time::Instant;
+        let hook_lookups = || {
+            let start = Instant::now();
+            let parent = parent_of_this_process();
+            let mut found = usize::from(trimmed_command_line(parent).is_some());
+            for pid in ancestors(parent, ANCESTOR_DEPTH) {
+                found += usize::from(trimmed_command_line(pid).is_some());
+            }
+            (start.elapsed(), found)
+        };
+        hook_lookups(); // warm the loader and the file cache, as a hook's second run is
+        let mut runs: Vec<(Duration, usize)> = (0..30).map(|_| hook_lookups()).collect();
+        runs.sort();
+        let median = runs[runs.len() / 2].0;
+        let snapshot = {
+            let start = Instant::now();
+            for _ in 0..30 {
+                alive(Pid::current());
+            }
+            start.elapsed() / 30
+        };
+        eprintln!(
+            "hook lookups ({} command lines): median {median:?}, min {:?}, max {:?}; one snapshot {snapshot:?}",
+            runs[0].1,
+            runs[0].0,
+            runs[runs.len() - 1].0,
+        );
+        assert!(median < Duration::from_millis(5), "median {median:?}");
     }
 }
