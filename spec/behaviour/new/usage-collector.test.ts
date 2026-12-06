@@ -10,20 +10,21 @@ import { type Sandbox, spec } from "../../harness";
 const RECORDED = readFileSync(join(import.meta.dir, "../../../engine/tests/fixtures/agy-usage-1.5.22.json"), "utf8");
 const env = { NOMO_NO_SERVICES: "lan,bridge,activity,presence", NOMO_POLL_MS: "100", ANTHROPIC_API_KEY: "sk-must-not-reach-agy" };
 
-/** A stand-in agy 1.5.22: `--version`, else the recorded answer, writing the environment and folder it ran in. */
-function fakeAgy(sb: Sandbox): void {
-  sb.fakeBin("agy", `if [ "$1" = --version ]; then echo 1.5.22; exit 0; fi
+/** A stand-in agy 1.5.22: `--version`, else the recorded answer, writing the environment and folder it ran in.
+ *  Returns the helper's env naming it (the harness points `NOMO_AGY_BIN` at a missing file by default). */
+function fakeAgy(sb: Sandbox): Record<string, string> {
+  const bin = sb.fakeBin("agy", `if [ "$1" = --version ]; then echo 1.5.22; exit 0; fi
 env > ${JSON.stringify(sb.path("~/agy-env"))}; pwd > ${JSON.stringify(sb.path("~/agy-pwd"))}
 cat <<'JSON'
 ${RECORDED.trim()}
 JSON`);
+  return { ...env, NOMO_AGY_BIN: bin };
 }
 
 const usageUploads = (sb: Sandbox) => sb.relay.find("POST /v1/cc/full").filter((r) => (r.json as any)?.what === "usage");
 
 spec("BS-NEW-3070", "the helper reads agy usage in a locked-down child and uploads one sealed usage blob", async (sb) => {
-  fakeAgy(sb);
-  await sb.helper.start({ env });
+  await sb.helper.start({ env: fakeAgy(sb) });
   await sb.waitFor(() => usageUploads(sb).length >= 1, { what: "the usage upload" });
   const up = usageUploads(sb)[0]!;
   expect(Object.keys(up.json)).toEqual(["v", "sessionId", "what", "blob"]);
@@ -57,8 +58,7 @@ spec("BS-NEW-3070", "the helper reads agy usage in a locked-down child and uploa
 
 let triggers = 0;
 spec("BS-NEW-3071", "a sealed usage-refresh reads again and uploads even an unchanged reading; a second within a minute is rate-limited", async (sb) => {
-  fakeAgy(sb);
-  await sb.helper.start({ env });
+  await sb.helper.start({ env: fakeAgy(sb) });
   await sb.waitFor(() => usageUploads(sb).length >= 1, { what: "the first usage upload" });
   const refresh = (nonce: string, extra: Record<string, unknown> = {}) => sb.phone.seal({ kind: "usage-refresh", ts: Date.now(), nonce, ...extra });
   sb.relay.queueCommand(await refresh("u1"), "c1");
@@ -79,6 +79,8 @@ spec("BS-NEW-3071", "a sealed usage-refresh reads again and uploads even an unch
   expect(sb.trace("usage-read")[1]).toMatchObject({ forced: true, upload: "sent" });
 });
 
+// Hermetic on a developer's Mac with agy installed: the harness's NOMO_AGY_BIN (a missing file) replaces the
+// search, so /opt/homebrew/bin/agy and /usr/local/bin/agy are never found.
 spec("BS-NEW-3072", "no agy installed: nothing is uploaded; the no-usage file sends one empty list and then nothing", async (sb) => {
   await sb.helper.start({ env });
   const state = () => sb.file("usage-state.json");

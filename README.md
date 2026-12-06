@@ -293,17 +293,22 @@ older agy, or one that is signed out, is reported as just that, and nothing else
 without agy sends nothing).
 It never runs inside a hook, so no agent waits for it, and it runs only while the watchdog does. It reads
 about every 15 minutes while Antigravity was used in the last 2 hours, otherwise every 3 hours, and backs
-off up to 6 hours after a failure. A missing or too-old agy is looked at once a day. **agy reads its own
+off up to 6 hours after a failure (1 hour while agy is signed out, so signing back in shows within the
+hour). It never reads more often than every 5 minutes on its own; only your phone's refresh can ask sooner.
+A missing or too-old agy is looked at once a day. **agy reads its own
 sign-in, inside its own process.** Nomo never reads agy's or the Antigravity app's credentials, and never
 talks to the Antigravity app or its local server. The one child runs at a time, with no environment but
 `HOME`, `PATH`, the user and locale names, and on Linux the `XDG_*` folders and D-Bus address (how agy finds
-your keyring), plus `AGY_CLI_DISABLE_AUTO_UPDATE=true` and `BROWSER=/usr/bin/false`. It gets a private
+your keyring), your proxy and CA settings when set (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` in either
+case, `SSL_CERT_FILE`, `SSL_CERT_DIR`: agy talks only to Google, and behind a proxy it would otherwise just
+time out; their values are never written to a log, since a proxy URL can hold a password), plus
+`AGY_CLI_DISABLE_AUTO_UPDATE=true` and `BROWSER=/usr/bin/false`. It gets a private
 `0700` folder (`~/.config/cc-status/usage-tmp`, emptied before and after each read) as its temp and
-working folder, no stdin, at most 1 MiB of output, a lower CPU priority and 90 seconds, after which its
-whole process group is killed. Its answer is read as untrusted input: limited to 8 groups and 32 limits,
+working folder, no stdin, at most 1 MiB of output, a lower CPU priority and 90 seconds. Its whole process
+group is killed when the read ends, on success too, so nothing agy started outlives the read. Its answer is read as untrusted input: limited to 8 groups and 32 limits,
 each name cut to 64 characters, nothing else kept. Each limit's group, name, window, fraction left and reset
 time, plus the agy version and when it was read, are sealed with the pairing key and uploaded to
-`/v1/cc/full` (`what: "usage"`). That happens when the numbers change, or every 3 hours so the phone can
+`/v1/cc/full` (`what: "usage"`). That happens when the numbers or the computer's name change, or every 3 hours so the phone can
 tell "quiet" from "gone". The relay keeps the blob 7 days and cannot read it. Inside the seal it is marked
 `kind: "usage"`, so the relay can't pass another blob off as usage. No email, account id or plan is sent:
 agy does not report them. Your phone's pull-to-refresh can ask for one fresh reading with a sealed

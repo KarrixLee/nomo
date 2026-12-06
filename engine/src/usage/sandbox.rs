@@ -1,7 +1,8 @@
 //! The usage collector's one child process, locked down (NOM-307; no TypeScript original): a cleared
 //! environment with an allow-list, a private 0700 folder as `TMPDIR` and working folder, stdin closed,
-//! stdout capped, its own process group at a lower priority, and the whole group killed on a timeout or
-//! when the helper drops the read. The child is always reaped.
+//! stdout capped, its own process group at a lower priority, and the whole group killed when the run ends
+//! (success included, so nothing the tool started outlives the read) or when the helper drops the read. The
+//! child is reaped, with a bound so a process stuck in the kernel never stalls the collector.
 
 use std::io;
 use std::path::Path;
@@ -15,11 +16,19 @@ pub const STDOUT_CAP: usize = 1024 * 1024;
 pub const STDERR_CAP: usize = 4096;
 /// The child's nice value: a read never competes with the agent for the CPU.
 const CHILD_NICE: i32 = 10;
+/// How long the pipes may stay open after the leader exited and its group was killed: only a leftover that
+/// left the group (`setsid`) can still hold them, and it must not turn every read into a timeout.
+const DRAIN_GRACE: Duration = Duration::from_secs(2);
+/// How long the reap after a SIGKILL may take. SIGKILL is immediate, so only a process stuck in the kernel
+/// (a hung network mount) outlives this; the collector moves on and tokio's own reaper collects it later.
+const REAP_BOUND: Duration = Duration::from_secs(5);
 
 /// The variables a child inherits, when set. Nothing else from the helper's environment reaches it (no
 /// tokens, no `NOMO_*`, no agent variables). The `XDG_*` / D-Bus names are how a Linux tool finds the
-/// user's keyring; they are addresses, not secrets.
-const ENV_ALLOW: [&str; 13] = [
+/// user's keyring; they are addresses, not secrets. The proxy and CA names are the user's own network
+/// settings: the child is Google's agy talking to Google, and behind a proxy it only times out without
+/// them. A proxy URL can hold a password, so no value is ever traced.
+const ENV_ALLOW: [&str; 21] = [
     "HOME",
     "PATH",
     "USER",
@@ -33,6 +42,14 @@ const ENV_ALLOW: [&str; 13] = [
     "XDG_STATE_HOME",
     "XDG_RUNTIME_DIR",
     "DBUS_SESSION_BUS_ADDRESS",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "NO_PROXY",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
 ];
 
 /// One child to run.
@@ -68,9 +85,24 @@ pub enum RunError {
     Io,
 }
 
-/// Kills the child's whole process group when dropped while armed: on a timeout, on a stdout overflow, and
-/// when the helper drops the read in flight (a stopping helper aborts the collector task). Armed only
-/// until the leader is reaped: until then its pid, which is the group id, cannot be reused.
+/// Something worth a trace line that is not an outcome: the collector writes it (never a value from the
+/// child's environment or output).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Note {
+    /// A leftover outside the child's group still held its pipes after [`DRAIN_GRACE`]; the read used what
+    /// had arrived.
+    PipesHeld,
+    /// The leader was not reaped within [`REAP_BOUND`] of its SIGKILL.
+    ReapStuck,
+}
+
+/// Kills the child's whole process group: when the run ends, and when dropped while armed (the helper
+/// dropping the read in flight: a stopping helper aborts the collector task). The final kill can come after
+/// the leader was reaped, and that is still safe: a process group id is not reused while any member lives
+/// (POSIX), so it reaches only the tool's own leftovers; an empty group's id could name another group only
+/// after the pid space wrapped round to it and a new process made itself leader there, never within the
+/// microseconds between the reap and the kill.
 #[derive(Debug)]
 struct GroupKill(Option<rustix::process::Pid>);
 
@@ -93,17 +125,19 @@ impl Drop for GroupKill {
     }
 }
 
-/// Run `spec` in `tmp` (made fresh and private here) with the environment `env` lets through. Never
-/// panics; every outcome is a value.
+/// Run `spec` in `tmp` (made fresh and private here) with the environment `env` lets through. `note`
+/// receives what the trace should know (see [`Note`]). Never panics; every outcome is a value.
 ///
 /// # Errors
 ///
 /// [`RunError`]: the program could not start, outlived `spec.timeout`, printed more than [`STDOUT_CAP`], or
-/// its pipes failed. In every case the group has been killed and the child reaped.
+/// its pipes failed. In every case, as on success, the group has been killed and the child reaped (or left
+/// to tokio's reaper after [`REAP_BOUND`]).
 pub async fn run_sandboxed(
     spec: &ChildSpec<'_>,
     tmp: &Path,
     env: &dyn Fn(&str) -> Option<String>,
+    note: &dyn Fn(Note),
 ) -> Result<Output, RunError> {
     // A fresh folder every run: nothing a previous run left is visible, and nothing piles up.
     // `remove_dir_all` never follows a link planted there (it removes the link).
@@ -134,50 +168,77 @@ pub async fn run_sandboxed(
         .and_then(|id| i32::try_from(id).ok())
         .and_then(rustix::process::Pid::from_raw);
     let mut group = GroupKill(pid);
-    // Best effort: a child that already exited, or a platform that refuses, simply runs at normal priority.
-    let _ = rustix::process::setpriority_process(pid, CHILD_NICE);
+    // Only with a pid: `setpriority_process(None, …)` would renice the helper itself.
+    if let Some(pid) = pid {
+        // Best effort: a child that already exited, or a platform that refuses, simply runs at normal priority.
+        let _ = rustix::process::setpriority_process(Some(pid), CHILD_NICE);
+    }
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    let (mut out, mut err) = (Vec::new(), Vec::new());
     let work = async {
-        let (out, err) = tokio::try_join!(
-            read_capped(stdout, STDOUT_CAP, true),
-            read_capped(stderr, STDERR_CAP, false),
-        )?;
-        let status = child.wait().await.map_err(|_| RunError::Io)?;
-        Ok::<_, RunError>(Output {
-            code: status.code(),
-            stdout: out,
-            stderr: err,
-        })
+        let mut reads = std::pin::pin!(async {
+            tokio::try_join!(
+                read_capped(stdout, &mut out, STDOUT_CAP, true),
+                read_capped(stderr, &mut err, STDERR_CAP, false),
+            )
+        });
+        let status = tokio::select! {
+            read = &mut reads => {
+                read?;
+                child.wait().await
+            }
+            status = child.wait() => {
+                // The leader is gone: its leftovers die now and so release the pipes; what they hold is
+                // drained, for a moment only.
+                group.kill();
+                match tokio::time::timeout(DRAIN_GRACE, reads).await {
+                    Ok(read) => {
+                        read?;
+                    }
+                    Err(_) => note(Note::PipesHeld),
+                }
+                status
+            }
+        };
+        Ok::<_, RunError>(status.map_err(|_| RunError::Io)?.code())
     };
     let result = match tokio::time::timeout(spec.timeout, work).await {
         Ok(result) => result,
         Err(_) => Err(RunError::Timeout),
     };
+    // Success or not, nothing the tool started outlives the read (nor the folder the next read empties).
+    group.kill();
     if result.is_err() {
-        group.kill();
-        // Reap the leader (the kill makes this immediate); a wait error leaves it to tokio's own reaper.
-        let _ = child.wait().await;
+        // Reap the leader (the kill makes this immediate), but never wait on it for long.
+        match tokio::time::timeout(REAP_BOUND, child.wait()).await {
+            Ok(_) => {}
+            Err(_) => note(Note::ReapStuck),
+        }
     }
     group.disarm();
-    result
+    result.map(|code| Output {
+        code,
+        stdout: out,
+        stderr: err,
+    })
 }
 
-/// Read `pipe` to its end, keeping at most `cap` bytes. `strict`: more than `cap` fails the read at once
-/// (the caller kills the child); otherwise the rest is read and dropped, so the child never blocks on a
-/// full pipe.
+/// Read `pipe` to its end into `kept`, keeping at most `cap` bytes. `strict`: more than `cap` fails the
+/// read at once (the caller kills the child); otherwise the rest is read and dropped, so the child never
+/// blocks on a full pipe.
 async fn read_capped<R: AsyncRead + Unpin>(
     pipe: Option<R>,
+    kept: &mut Vec<u8>,
     cap: usize,
     strict: bool,
-) -> Result<Vec<u8>, RunError> {
+) -> Result<(), RunError> {
     let mut pipe = pipe.ok_or(RunError::Io)?;
-    let mut kept = Vec::new();
     // On the heap: two of these in one future would put 16 KB on the task.
     let mut buf = vec![0_u8; 8192];
     loop {
         let n = pipe.read(&mut buf).await.map_err(|_| RunError::Io)?;
         if n == 0 {
-            return Ok(kept);
+            return Ok(());
         }
         let room = cap.saturating_sub(kept.len());
         if strict && n > room {
@@ -205,9 +266,14 @@ mod tests {
         match name {
             "HOME" => Some("/home/test".to_owned()),
             "PATH" => Some("/usr/bin:/bin".to_owned()),
+            "https_proxy" => Some("http://proxy.test:3128".to_owned()),
+            "SSL_CERT_FILE" => Some("/etc/test-ca.pem".to_owned()),
+            "ANTHROPIC_API_KEY" => Some("sk-must-not-reach".to_owned()),
             _ => None,
         }
     }
+
+    fn no_note(_: Note) {}
 
     fn alive(pid: i32) -> bool {
         rustix::process::Pid::from_raw(pid)
@@ -231,7 +297,7 @@ mod tests {
             env: &[("AGY_CLI_DISABLE_AUTO_UPDATE", "true")],
             timeout: Duration::from_secs(10),
         };
-        let out = run_sandboxed(&spec, &tmp, &env).await.unwrap();
+        let out = run_sandboxed(&spec, &tmp, &env, &no_note).await.unwrap();
         let text = String::from_utf8(out.stdout).unwrap();
         assert_eq!(out.code, Some(0));
         assert!(text.contains("HOME=/home/test"), "{text}");
@@ -242,6 +308,13 @@ mod tests {
         );
         assert!(text.contains("stdin-closed"), "{text}");
         assert!(!text.contains("NOMO_"), "{text}");
+        // The user's proxy and CA settings reach it (agy behind a proxy otherwise only times out).
+        assert!(
+            text.contains("https_proxy=http://proxy.test:3128"),
+            "{text}"
+        );
+        assert!(text.contains("SSL_CERT_FILE=/etc/test-ca.pem"), "{text}");
+        assert!(!text.contains("sk-must-not-reach"), "{text}");
         let pwd = std::fs::canonicalize(&tmp).unwrap();
         assert!(
             text.lines()
@@ -276,7 +349,7 @@ mod tests {
             timeout: Duration::from_secs(2),
         };
         let started = std::time::Instant::now();
-        let result = run_sandboxed(&spec, &dir.path().join("tmp"), &env).await;
+        let result = run_sandboxed(&spec, &dir.path().join("tmp"), &env, &no_note).await;
         assert_eq!(result, Err(RunError::Timeout));
         assert!(started.elapsed() < Duration::from_secs(10));
         let text = std::fs::read_to_string(&pids).unwrap();
@@ -306,7 +379,7 @@ mod tests {
         };
         let tmp = dir.path().join("tmp");
         assert_eq!(
-            run_sandboxed(&spec, &tmp, &env).await,
+            run_sandboxed(&spec, &tmp, &env, &no_note).await,
             Err(RunError::TooLarge)
         );
         let quiet = script(dir.path(), "noisy", "head -c 9000 /dev/zero >&2; echo ok");
@@ -314,7 +387,7 @@ mod tests {
             program: &quiet,
             ..spec
         };
-        let out = run_sandboxed(&spec, &tmp, &env).await.unwrap();
+        let out = run_sandboxed(&spec, &tmp, &env, &no_note).await.unwrap();
         assert_eq!(out.stdout, b"ok\n");
         assert_eq!(out.stderr.len(), STDERR_CAP);
     }
@@ -329,9 +402,83 @@ mod tests {
             timeout: Duration::from_secs(1),
         };
         assert_eq!(
-            run_sandboxed(&spec, &dir.path().join("tmp"), &env).await,
+            run_sandboxed(&spec, &dir.path().join("tmp"), &env, &no_note).await,
             Err(RunError::Spawn(io::ErrorKind::NotFound))
         );
+    }
+
+    /// A leftover the tool started that keeps stdout open neither holds the read to the timeout nor
+    /// outlives it: the group is killed once the leader exits, and on success too.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_leftover_holding_stdout_is_killed_when_the_tool_exits() {
+        let dir = TestDir::new("usage-sandbox-leftover");
+        let pidfile = dir.path().join("pid");
+        let program = script(
+            dir.path(),
+            "leftover",
+            &format!("sleep 60 & echo $! > {}; echo ok", pidfile.display()),
+        );
+        let spec = ChildSpec {
+            program: &program,
+            args: &[],
+            env: &[],
+            timeout: Duration::from_secs(30),
+        };
+        let started = std::time::Instant::now();
+        let out = run_sandboxed(&spec, &dir.path().join("tmp"), &env, &no_note)
+            .await
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_eq!((out.code, out.stdout.as_slice()), (Some(0), &b"ok\n"[..]));
+        let pid: i32 = std::fs::read_to_string(&pidfile)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while alive(pid) && std::time::Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!alive(pid), "the leftover outlived the read");
+    }
+
+    /// A leftover that left the group (out of reach of the group kill) and holds stdout costs the read
+    /// only the drain grace, and says so.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_leftover_outside_the_group_costs_only_the_drain_grace() {
+        let dir = TestDir::new("usage-sandbox-escaped");
+        let pidfile = dir.path().join("pid");
+        let p = pidfile.display();
+        let program = script(
+            dir.path(),
+            "escaped",
+            &format!(
+                "/usr/bin/perl -e 'setpgrp(0, 0); open(F, \">\", shift) or die; print F $$; close F; sleep 60' {p} &\n\
+                 while [ ! -s {p} ]; do sleep 0.05; done; echo ok"
+            ),
+        );
+        let spec = ChildSpec {
+            program: &program,
+            args: &[],
+            env: &[],
+            timeout: Duration::from_secs(30),
+        };
+        let notes = std::cell::RefCell::new(Vec::new());
+        let started = std::time::Instant::now();
+        let out = run_sandboxed(&spec, &dir.path().join("tmp"), &env, &|n| {
+            notes.borrow_mut().push(n);
+        })
+        .await;
+        let pid: Option<i32> = std::fs::read_to_string(&pidfile)
+            .ok()
+            .and_then(|t| t.trim().parse().ok());
+        if let Some(p) = pid.and_then(rustix::process::Pid::from_raw) {
+            let _ = rustix::process::kill_process(p, rustix::process::Signal::KILL);
+        }
+        let out = out.unwrap();
+        assert!(started.elapsed() < DRAIN_GRACE + Duration::from_secs(8));
+        assert_eq!(out.stdout, b"ok\n");
+        assert_eq!(notes.into_inner(), [Note::PipesHeld]);
     }
 
     /// Dropping a read in flight (the helper stopping) kills the group too.
@@ -351,7 +498,7 @@ mod tests {
             timeout: Duration::from_secs(60),
         };
         let tmp = dir.path().join("tmp");
-        let mut read = Box::pin(run_sandboxed(&spec, &tmp, &env));
+        let mut read = Box::pin(run_sandboxed(&spec, &tmp, &env, &no_note));
         let until = std::time::Instant::now() + Duration::from_secs(10);
         while !pidfile.exists() && std::time::Instant::now() < until {
             tokio::select! {

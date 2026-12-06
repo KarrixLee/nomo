@@ -9,9 +9,10 @@
 //!
 //! Cadence (pure functions below, unit-tested): every 15 min while the provider was used in the last 2 h,
 //! else every 3 h, plus once right after a bucket's reset time passes; a missing or too-old tool once a day
-//! (at once when its binary changes); failures back off 15 min → 30 → 1 h … 6 h. An upload goes out when
-//! the reading changed (numbers, state or version, never a timestamp), 3 h after the last one, or on the
-//! phone's refresh. A provider whose tool is not installed is left out of the blob (no card for a tool the
+//! (at once when its binary changes); failures back off 15 min → 30 → 1 h … 6 h (signed out: at most 1 h,
+//! so signing back in shows within the hour). Never two scheduled reads within 5 min (the phone's refresh
+//! has its own once-a-minute limit). An upload goes out when the reading changed (numbers, state, version,
+//! machine name or id, never a timestamp), 3 h after the last one, or on the phone's refresh. A provider whose tool is not installed is left out of the blob (no card for a tool the
 //! user never set up). The `no-usage` file turns it all off (one empty upload says so).
 
 pub mod antigravity;
@@ -43,6 +44,10 @@ pub const ABSENT_EVERY_MS: i64 = 24 * HOUR_MS;
 /// The failure back-off: the first wait, doubled per failure, capped.
 pub const BACKOFF_FIRST_MS: i64 = 15 * MINUTE_MS;
 pub const BACKOFF_MAX_MS: i64 = 6 * HOUR_MS;
+/// Signed out, the back-off stops here: signing back in shows within the hour even without a refresh.
+pub const SIGNED_OUT_BACKOFF_MAX_MS: i64 = HOUR_MS;
+/// Never two scheduled reads closer than this, whatever asks (a reset time, a changed binary).
+pub const MIN_READ_GAP_MS: i64 = 5 * MINUTE_MS;
 /// An unchanged reading is uploaded again after this long, so the phone can tell "quiet" from "gone".
 pub const HEARTBEAT_MS: i64 = 3 * HOUR_MS;
 /// A read right after a reset time passes waits this much longer, so the provider has rolled the window.
@@ -102,9 +107,10 @@ impl Provider {
         cache: &mut VersionCache,
         tmp: &Path,
         env: &dyn Fn(&str) -> Option<String>,
+        note: &dyn Fn(sandbox::Note),
     ) -> Read {
         match self {
-            Provider::Antigravity => antigravity::read(cache, tmp, env).await,
+            Provider::Antigravity => antigravity::read(cache, tmp, env, note).await,
         }
     }
 }
@@ -308,6 +314,8 @@ pub struct UploadState {
     pub status: Option<u16>,
     /// The opted-out (empty) blob is up: nothing more until the `no-usage` file goes.
     pub off: bool,
+    /// The last blob's `gen`, so the next one is later even when the wall clock stepped back.
+    pub generated: Option<i64>,
 }
 
 /// `usage-state.json` (0600): every provider's state and the last upload. Read whole; a missing, damaged or
@@ -362,6 +370,18 @@ pub fn backoff_ms(fails: u32) -> i64 {
         .min(BACKOFF_MAX_MS)
 }
 
+/// The next blob's `gen`: now, but always after the last one (a clock that stepped back must not make the
+/// phone take a new reading for an old one).
+pub fn next_gen(last: Option<i64>, now: i64) -> i64 {
+    last.map_or(now, |g| now.max(g.saturating_add(1)))
+}
+
+/// The earliest a provider may be read again: [`MIN_READ_GAP_MS`] after its last read (a clock that stepped
+/// back behind it counts that read as now).
+fn earliest_read_at(st: &ProviderState, now: i64) -> i64 {
+    st.checked.map_or(now, |c| c.min(now) + MIN_READ_GAP_MS)
+}
+
 /// The earliest bucket reset after `after` (epoch ms), when any reset time parses.
 fn earliest_reset_after(groups: &[Group], after: i64) -> Option<i64> {
     groups
@@ -379,15 +399,17 @@ pub fn next_read_at(st: &ProviderState, used_at: Option<i64>, now: i64) -> i64 {
     let (Some(checked), Some(state)) = (st.checked.map(|c| c.min(now)), st.state) else {
         return now;
     };
-    match state {
+    let due = match state {
         ReadState::NotInstalled | ReadState::TooOld => checked + ABSENT_EVERY_MS,
-        ReadState::Error | ReadState::SignedOut => checked + backoff_ms(st.fails),
+        ReadState::Error => checked + backoff_ms(st.fails),
+        ReadState::SignedOut => checked + backoff_ms(st.fails).min(SIGNED_OUT_BACKOFF_MAX_MS),
         ReadState::Ok => {
             let used = used_at.is_some_and(|u| now - u <= USED_WINDOW_MS);
             let next = checked + if used { ACTIVE_EVERY_MS } else { IDLE_EVERY_MS };
             earliest_reset_after(&st.groups, checked).map_or(next, |r| next.min(r + RESET_GRACE_MS))
         }
-    }
+    };
+    due.max(earliest_read_at(st, now))
 }
 
 /// Whether a reading with `hash` goes up now: forced (the phone's refresh), a new pairing, a changed
@@ -434,6 +456,14 @@ struct ReadLine<'a> {
     upload: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     status: Option<u16>,
+}
+
+/// Something the child did that the trace should know (`sandbox::Note`).
+#[derive(Serialize)]
+struct NoteLine {
+    event: &'static str,
+    provider: &'static str,
+    note: sandbox::Note,
 }
 
 impl Collector {
@@ -503,14 +533,14 @@ impl Collector {
             .map_or(WAKE_MAX_MS, |due| (due - now).clamp(0, WAKE_MAX_MS))
     }
 
-    /// When `p` is due: its cadence, or now when a missing or too-old tool's binary changed (installed,
-    /// updated, removed) since the last read. Other states keep their cadence: the read itself re-checks
-    /// the version of a changed binary.
+    /// When `p` is due: its cadence, or as soon as [`MIN_READ_GAP_MS`] allows when a missing or too-old
+    /// tool's binary changed (installed, updated, removed) since the last read. Other states keep their
+    /// cadence: the read itself re-checks the version of a changed binary.
     fn read_due_at(&self, p: Provider, home: &str, now: i64) -> i64 {
         let st = self.state.provider(p);
         let absent = matches!(st.state, Some(ReadState::NotInstalled | ReadState::TooOld));
         if absent && p.binary(&process_env) != st.cache.bin {
-            return now;
+            return earliest_read_at(st, now);
         }
         next_read_at(st, p.last_used(&self.paths, home), now)
     }
@@ -533,8 +563,19 @@ impl Collector {
                 continue;
             }
             let started = std::time::Instant::now();
+            let (trace, clock) = (&self.trace, &self.seams.clock);
+            let note = |note: sandbox::Note| {
+                trace.write(
+                    clock.now(),
+                    &NoteLine {
+                        event: "usage-child",
+                        provider: p.id(),
+                        note,
+                    },
+                );
+            };
             let st = self.state.provider_mut(p);
-            let read = p.read(&mut st.cache, &tmp, &process_env).await;
+            let read = p.read(&mut st.cache, &tmp, &process_env, &note).await;
             let took = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
             lines.push((p, read.state, read.why, took));
             let now = self.now();
@@ -580,7 +621,8 @@ impl Collector {
         }
         let mid = crate::activity::upload::load_machine_id(&self.paths.machine_id());
         let machine = crate::hook::machine(&self.seams, config.machine_name.as_deref());
-        let Some(built) = blob::build(now, mid.as_deref(), &machine, &entries) else {
+        let generated = next_gen(self.state.upload.generated, now);
+        let Some(built) = blob::build(generated, mid.as_deref(), &machine, &entries) else {
             return (Some("build-failed"), None);
         };
         let told = self.state.upload.hash.as_deref() == Some(built.hash.as_str());
@@ -593,6 +635,7 @@ impl Collector {
         let u = &mut self.state.upload;
         u.tried = Some(now);
         u.status = status;
+        u.generated = Some(generated);
         if status.is_some_and(|s| (200..=299).contains(&s)) {
             u.at = Some(now);
             u.hash = Some(built.hash);
@@ -612,13 +655,15 @@ impl Collector {
         }
         let mid = crate::activity::upload::load_machine_id(&self.paths.machine_id());
         let machine = crate::hook::machine(&self.seams, config.machine_name.as_deref());
-        let Some(built) = blob::build(now, mid.as_deref(), &machine, &[]) else {
+        let generated = next_gen(self.state.upload.generated, now);
+        let Some(built) = blob::build(generated, mid.as_deref(), &machine, &[]) else {
             return;
         };
         let status = blob::upload(&self.relay, config, &built.text).await;
         let u = &mut self.state.upload;
         u.tried = Some(now);
         u.status = status;
+        u.generated = Some(generated);
         if status.is_some_and(|s| (200..=299).contains(&s)) {
             u.off = true;
             u.at = Some(now);
@@ -698,6 +743,12 @@ mod tests {
         let checked = reset - HOUR_MS;
         st.checked = Some(checked);
         assert_eq!(next_read_at(&st, None, checked), reset + RESET_GRACE_MS);
+        // A reset just after a read waits out the minimum gap.
+        st.checked = Some(reset - MINUTE_MS);
+        assert_eq!(
+            next_read_at(&st, None, reset - MINUTE_MS),
+            reset - MINUTE_MS + MIN_READ_GAP_MS
+        );
         // Once read after the reset, that reset no longer pulls anything forward.
         st.checked = Some(reset + RESET_GRACE_MS);
         assert_eq!(
@@ -722,6 +773,11 @@ mod tests {
         );
         let st = read_at(ReadState::SignedOut, NOW, 1);
         assert_eq!(next_read_at(&st, None, NOW), NOW + 15 * MINUTE_MS);
+        // Signed out stops at 1 h, so signing back in shows within the hour; other errors go on to 6 h.
+        let st = read_at(ReadState::SignedOut, NOW, 8);
+        assert_eq!(next_read_at(&st, None, NOW), NOW + HOUR_MS);
+        let st = read_at(ReadState::Error, NOW, 8);
+        assert_eq!(next_read_at(&st, None, NOW), NOW + 6 * HOUR_MS);
 
         let mut st = ProviderState::default();
         st.apply(Read::ok(Vec::new()), NOW);
@@ -749,6 +805,14 @@ mod tests {
         st.apply(Read::ok(Vec::new()), NOW);
         st.apply(Read::failed(ReadState::NotInstalled, None, None), NOW);
         assert_eq!((st.at, st.ver.as_deref()), (None, None));
+    }
+
+    #[test]
+    fn gen_only_goes_up_even_when_the_clock_steps_back() {
+        assert_eq!(next_gen(None, NOW), NOW);
+        assert_eq!(next_gen(Some(NOW - HOUR_MS), NOW), NOW);
+        assert_eq!(next_gen(Some(NOW + HOUR_MS), NOW), NOW + HOUR_MS + 1);
+        assert_eq!(next_gen(Some(NOW), NOW), NOW + 1);
     }
 
     #[test]

@@ -198,6 +198,9 @@ export class Sandbox {
       NOMO_NO_OPEN: "1",
       CLAUDE_CODE_ENTRYPOINT: "cli",
       NOMO_TEST_PROC_TAG: this.procTag,
+      // A missing absolute path: no case ever finds the developer's real agy (in /opt/homebrew/bin or
+      // /usr/local/bin, which the usage collector also searches). A case that wants an agy names its own.
+      NOMO_AGY_BIN: join(this.root, "no-agy"),
       ...(opts.helper ? {} : { NOMO_SKIP_WATCHDOG: "1" }),
       ...opts.env,
     };

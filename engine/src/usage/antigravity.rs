@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-use super::sandbox::{ChildSpec, Output, RunError, run_sandboxed};
+use super::sandbox::{ChildSpec, Note, Output, RunError, run_sandboxed};
 use super::{BinId, Bucket, Group, Read, ReadState, VersionCache, Why, bounded_str};
 use crate::agents::Agent;
 use crate::base::json::{LenientNumber, LenientStr};
@@ -79,6 +79,7 @@ pub async fn read(
     cache: &mut VersionCache,
     tmp: &Path,
     env: &dyn Fn(&str) -> Option<String>,
+    note: &dyn Fn(Note),
 ) -> Read {
     let Some((bin, id)) = locate(env).and_then(|bin| BinId::of(&bin).map(|id| (bin, id))) else {
         *cache = VersionCache::default();
@@ -93,7 +94,7 @@ pub async fn read(
             env: &AGY_ENV,
             timeout: VERSION_TIMEOUT,
         };
-        let printed = match run_sandboxed(&spec, tmp, env).await {
+        let printed = match run_sandboxed(&spec, tmp, env, note).await {
             Ok(out) if out.code == Some(0) => out.stdout,
             Ok(_) => return Read::failed(ReadState::Error, Some(Why::Exit), None),
             Err(e) => return Read::failed(ReadState::Error, Some(run_why(e)), None),
@@ -119,7 +120,7 @@ pub async fn read(
         env: &AGY_ENV,
         timeout: USAGE_TIMEOUT,
     };
-    let mut read = classify(run_sandboxed(&spec, tmp, env).await);
+    let mut read = classify(run_sandboxed(&spec, tmp, env, note).await);
     read.ver = Some(ver);
     read
 }
@@ -520,7 +521,7 @@ mod tests {
         std::fs::write(&recorded, RECORDED).unwrap();
         let bin = fake_agy(dir.path(), "1.5.22", &format!("cat {}", recorded.display()));
         let mut cache = VersionCache::default();
-        let read = read(&mut cache, &tmp, &env_for(&bin)).await;
+        let read = read(&mut cache, &tmp, &env_for(&bin), &|_| {}).await;
         assert_eq!(
             (read.state, read.ver.as_deref()),
             (ReadState::Ok, Some("1.5.22"))
@@ -532,7 +533,7 @@ mod tests {
         std::fs::create_dir_all(&old).unwrap();
         let bin = fake_agy(&old, "1.5.5", "echo should-not-run; exit 3");
         let mut cache = VersionCache::default();
-        let read = super::read(&mut cache, &tmp, &env_for(&bin)).await;
+        let read = super::read(&mut cache, &tmp, &env_for(&bin), &|_| {}).await;
         assert_eq!(
             (read.state, read.ver.as_deref()),
             (ReadState::TooOld, Some("1.5.5"))
@@ -545,7 +546,7 @@ mod tests {
             _ => None,
         };
         // The seam replaces the search: a real agy in a fallback folder is never reached.
-        let read = super::read(&mut cache, &tmp, &none).await;
+        let read = super::read(&mut cache, &tmp, &none, &|_| {}).await;
         assert_eq!(read.state, ReadState::NotInstalled);
     }
 
@@ -561,7 +562,8 @@ mod tests {
             timeout: Duration::from_millis(300),
         };
         let started = std::time::Instant::now();
-        let read = classify(run_sandboxed(&spec, &dir.path().join("tmp"), &env_for(&bin)).await);
+        let read =
+            classify(run_sandboxed(&spec, &dir.path().join("tmp"), &env_for(&bin), &|_| {}).await);
         assert_eq!(
             (read.state, read.why),
             (ReadState::Error, Some(Why::Timeout))
