@@ -256,6 +256,19 @@ impl StatePaths {
     pub fn machine_id(&self) -> PathBuf {
         self.file("machine-id")
     }
+    /// The usage collector's cadence, last reading and last upload (NOM-307).
+    pub fn usage_state(&self) -> PathBuf {
+        self.file("usage-state.json")
+    }
+    /// The usage collector's opt-out (zero-byte flag): while it exists nothing is read or uploaded.
+    pub fn no_usage(&self) -> PathBuf {
+        self.file("no-usage")
+    }
+    /// The private (0700) folder a usage read's child runs in, as its `TMPDIR` and working folder; emptied
+    /// before every read.
+    pub fn usage_tmp(&self) -> PathBuf {
+        self.file("usage-tmp")
+    }
     pub fn cursor_ignored_dir(&self) -> PathBuf {
         self.file("cursor-ignored")
     }

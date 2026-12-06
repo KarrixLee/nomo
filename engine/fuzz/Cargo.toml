@@ -228,3 +228,10 @@ path = "fuzz_targets/command_nonces.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "usage_parsers"
+path = "fuzz_targets/usage_parsers.rs"
+test = false
+doc = false
+bench = false

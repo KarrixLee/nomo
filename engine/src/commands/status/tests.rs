@@ -380,3 +380,69 @@ fn the_cloud_push_row_reads_the_last_socket_line() {
         Some("reconnecting (code 4409), next try 4 s after 2s ago; commands ride the check-ins")
     );
 }
+
+/// NOM-307: the `Usage` row names the last reading, its source, the error state and the last upload.
+#[test]
+fn the_usage_row_says_what_was_read_how_and_when_it_reached_the_phone() {
+    use crate::usage::{Read, ReadState, UsageState, Why};
+    let now = 1_765_100_000_000_i64;
+    #[expect(clippy::cast_precision_loss, reason = "test epoch ms")]
+    let at = |ms: i64| ms as f64;
+    assert_eq!(
+        usage_rows(&UsageState::default(), true, at(now)),
+        ["off (no-usage file) — usage limits are not read or sent"]
+    );
+    assert_eq!(
+        usage_rows(&UsageState::default(), false, at(now)),
+        ["Antigravity: not read yet (the watchdog runs `agy usage` while it is up)"]
+    );
+    let mut state = UsageState::default();
+    state.antigravity.apply(
+        Read {
+            ver: Some("1.5.22".to_owned()),
+            ..Read::ok(Vec::new())
+        },
+        now - 4 * 60_000,
+    );
+    state.upload.at = Some(now - 4 * 60_000);
+    state.upload.tried = state.upload.at;
+    assert_eq!(
+        usage_rows(&state, false, at(now)),
+        [
+            "Antigravity: read 4m ago with agy 1.5.22",
+            "sent to your phone 4m ago"
+        ]
+    );
+    state.antigravity.apply(
+        Read::failed(ReadState::Error, Some(Why::Timeout), None),
+        now - 60_000,
+    );
+    state.upload.tried = Some(now - 60_000);
+    state.upload.status = Some(404);
+    assert_eq!(
+        usage_rows(&state, false, at(now)),
+        [
+            "Antigravity: last read failed 1m ago (timeout), retrying within 15 min; last good reading 4m ago",
+            "last send to your phone failed 1m ago (HTTP 404), last sent 4m ago"
+        ]
+    );
+    state.antigravity.apply(
+        Read::failed(ReadState::TooOld, None, Some("1.5.5".to_owned())),
+        now,
+    );
+    assert_eq!(
+        usage_rows(&state, false, at(now))
+            .first()
+            .map(String::as_str),
+        Some("Antigravity: needs agy 1.5.22 or newer (found 1.5.5) — update agy")
+    );
+    state
+        .antigravity
+        .apply(Read::failed(ReadState::SignedOut, None, None), now);
+    assert_eq!(
+        usage_rows(&state, false, at(now))
+            .first()
+            .map(String::as_str),
+        Some("Antigravity: agy is not signed in (checked 0s ago) — run agy once to sign in")
+    );
+}

@@ -33,7 +33,8 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
   title, machine name, status text, command or answer. The one thing it sees in the clear is the
   presence ping (once a minute, and when it changes): which agents have a turn open, and whether one is
   waiting for approval.
-  A free (not Pro) pairing sends only that ping and the sealed daily activity summary, except that after
+  A free (not Pro) pairing sends only that ping, the sealed daily activity summary and the sealed usage
+  reading, except that after
   a quiet spell the first prompt's requests still go out (end-to-end encrypted, as always) and are refused.
   [What leaves your computer](#what-leaves-your-computer)
 - **The command socket carries nothing new.** Since 2.5.6 the computer keeps one sleeping WebSocket to
@@ -62,7 +63,14 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
   this computer tracks. A reply is handed to the agent as a user message; nothing from the phone is
   ever run as a shell command. [OpenCode 2.x remote control](#opencode-plugin)
   The connection test's `ping` command does nothing but acknowledge: it names no session, and the
-  watchdog only answers it with a sealed receipt (at most 10 a minute).
+  watchdog only answers it with a sealed receipt (at most 10 a minute). The usage `usage-refresh`
+  command (2.5.7) names no session either: it only asks for one fresh usage reading, at most once a minute.
+- **Usage limits come from the tool itself, sealed.** Since 2.5.7 the watchdog (never a hook) runs
+  Antigravity's own `agy usage --json` about every 15 minutes while you use Antigravity, and seals the
+  result for your phone like the activity summary. agy reads its own sign-in inside its own process: Nomo
+  never reads it, nor the Antigravity app's process or token. The child runs locked down: a cleared
+  environment, a private folder, a time limit and a size limit. `touch ~/.config/cc-status/no-usage`
+  turns it off. [Usage limits](#what-leaves-your-computer)
 - **Local files are owner-only.** Pairing keys and session records live in `~/.config/cc-status/`,
   written `0600` in a `0700` folder. Nomo uses that folder only when it is a real folder (never a link)
   owned by the user it runs as, tightens it to `0700` if other users could enter it, and never follows a
@@ -231,7 +239,7 @@ valid. The page is deleted when pairing completes.
 
 | Destination | When | What |
 |---|---|---|
-| Relay Worker (`https://api.nomo.gg`, or `NOMO_WORKER_URL` at pair time) | every session event; approval holds; pairing; unpair; the activity summary; presence about once a minute while an agent session is open, plus one when it changes (at most every ~27 s); the sealed answer to a connection-test ping; one long-lived WebSocket, held while the helper runs and the computer is paired (plugin 2.5.6), that the relay pushes sealed phone commands down | `/v1/cc/event`, `/v1/cc/decision*`, `/v1/cc/full`, `/v1/cc/pair/*`, `/v1/cc/presence`, `/v1/cc/pong`, `GET /v1/cc/commands/ws` |
+| Relay Worker (`https://api.nomo.gg`, or `NOMO_WORKER_URL` at pair time) | every session event; approval holds; pairing; unpair; the activity summary; the sealed usage reading (plugin 2.5.7); presence about once a minute while an agent session is open, plus one when it changes (at most every ~27 s); the sealed answer to a connection-test ping; one long-lived WebSocket, held while the helper runs and the computer is paired (plugin 2.5.6), that the relay pushes sealed phone commands down | `/v1/cc/event`, `/v1/cc/decision*`, `/v1/cc/full`, `/v1/cc/pair/*`, `/v1/cc/presence`, `/v1/cc/pong`, `GET /v1/cc/commands/ws` |
 | Your iPhone, on the same network (only if LAN is turned on in the app) | commands and answers | `POST /v1/lan`, sealed under `K_lan` |
 | `github.com/KarrixLee/nomo` via `git` | `bunx nomo-ai` (OpenCode, Cursor, Antigravity, Devin legs) and `/nomo-update` | clone / fetch / pull of this repo |
 | The npm registry, via your package manager | `bunx nomo-ai`, for the short `nomo` command (skip with `--no-global`) | `bun add -g nomo-ai` or `npm install -g nomo-ai` |
@@ -276,6 +284,32 @@ was sent. The relay cannot read them and deletes them after
 computer twice — a UUID made once and kept in `~/.config/cc-status/machine-id` (owner-only), **never**
 derived from serial, MAC, hostname or user name; delete the file for a new one.
 
+**Usage limits — read by the tool itself, sealed (plugin 2.5.7).** While paired, the watchdog asks
+Antigravity's own command-line tool for your usage limits: `agy usage --json` (agy 1.5.22 or newer; an
+older agy, or one that is signed out, is reported as just that, and nothing else is tried; a computer
+without agy sends nothing).
+It never runs inside a hook, so no agent waits for it, and it runs only while the watchdog does. It reads
+about every 15 minutes while Antigravity was used in the last 2 hours, otherwise every 3 hours, and backs
+off up to 6 hours after a failure. A missing or too-old agy is looked at once a day. **agy reads its own
+sign-in, inside its own process.** Nomo never reads agy's or the Antigravity app's credentials, and never
+talks to the Antigravity app or its local server. The one child runs at a time, with no environment but
+`HOME`, `PATH`, the user and locale names, and on Linux the `XDG_*` folders and D-Bus address (how agy finds
+your keyring), plus `AGY_CLI_DISABLE_AUTO_UPDATE=true` and `BROWSER=/usr/bin/false`. It gets a private
+`0700` folder (`~/.config/cc-status/usage-tmp`, emptied before and after each read) as its temp and
+working folder, no stdin, at most 1 MiB of output, a lower CPU priority and 90 seconds, after which its
+whole process group is killed. Its answer is read as untrusted input: limited to 8 groups and 32 limits,
+each name cut to 64 characters, nothing else kept. Each limit's group, name, window, fraction left and reset
+time, plus the agy version and when it was read, are sealed with the pairing key and uploaded to
+`/v1/cc/full` (`what: "usage"`). That happens when the numbers change, or every 3 hours so the phone can
+tell "quiet" from "gone". The relay keeps the blob 7 days and cannot read it. Inside the seal it is marked
+`kind: "usage"`, so the relay can't pass another blob off as usage. No email, account id or plan is sent:
+agy does not report them. Your phone's pull-to-refresh can ask for one fresh reading with a sealed
+`usage-refresh` command. It is checked like every phone command (your phone's seal, under 2 minutes old,
+never replayed), names no session, does nothing else, and is honored at most once a minute.
+`touch ~/.config/cc-status/no-usage` turns all of this off. One last sealed upload with an empty list then
+tells your phone this computer no longer reports usage. `status` shows the last reading, its source,
+and any error.
+
 **Presence — two fields, every pairing.** About once a minute while the watchdog runs (an agent session
 is open), and as soon as the answer changes (never more than once per ~27 s), the plugin POSTs `/v1/cc/presence` with `{ "coding": [agent ids], "waiting": true|false }` plus one `"agent"` + `"pluginVersion"` pair (each agent's own Nomo integration version, one agent per POST in turn; left off against a relay that does not take them yet):
 which agents (`claude`, `codex`, …) have a turn open, and whether any session is waiting for an
@@ -284,7 +318,7 @@ minutes so the phone can show "Claude is coding"), and the reply tells the plugi
 Pro. One header rides along: `x-cc-codex-hooks: trusted | needs-retrust | untrusted | unknown`, whether
 Codex runs Nomo's hooks or holds them for a re-trust (see [Codex hooks](#codex-hooks)).
 
-**Free pairing (not Pro) — only presence and the activity summary leave the computer.** When the relay
+**Free pairing (not Pro) — only presence, the activity summary and the usage reading leave the computer.** When the relay
 says a pairing is not Pro (the presence reply, or a 403 `{"error":"entitlement suspended"}` on any
 session route — or, from a relay that says so, the claim itself at pairing time), the plugin writes
 `~/.config/cc-status/free-mode` (removed on unpair, re-pair and a revoke teardown) and, while it is fresh (15 minutes,
@@ -315,6 +349,9 @@ computer names from the app's own App Group container. It never leaves the devic
 | `~/.config/cc-status/hook-shim.stamp` (`0600`) | `<shim revision> <plugin folder>`: the copy that last ran, so the shim finds it after an update; rewritten only when either changes | `run.sh`, the engine |
 | `~/.config/cc-status/engine-ok/<plugin folder>/bin/nomo-<platform>` (`0600`) | a marker (`ok`): that copy's engine answered `--version`, so its hook lines may start it directly; a copy whose marker is missing or older than its engine goes through `run.sh`, which asks again, so a corrupt or foreign binary never blocks a hook. Never in the plugin folder (Codex trusts a plugin by its content hash) | `run.sh` |
 | `~/.config/cc-status/activity-days.json`, `machine-id` | activity summary, per-computer id | watchdog |
+| `~/.config/cc-status/usage-state.json` (`0600`) | the usage collector's last reading (limit names, fractions left, reset times), agy's version and path, when it last read and uploaded; a missing or damaged file starts over | watchdog |
+| `~/.config/cc-status/usage-tmp/` (`0700`) | the usage read's private temp and working folder, emptied before and after each read | watchdog |
+| `~/.config/cc-status/no-usage` | opt-out: while it exists, no usage is read or sent (`touch` to turn off, delete to turn back on) | you |
 | `~/.config/cc-status/outbox/*.json` (`0600`, folder `0700`) | one sealed event per file, waiting for the watchdog to upload it (the same envelope the hook used to send; no keys or secrets); deleted once sent, tried, or older than 10 minutes, a malformed one at once, and all of them when the pairing ends; unpair deletes the folder | hooks (written), watchdog (sent) |
 | `~/.config/cc-status/outbox-locks/*.lock` (`0600`) | which watchdog is uploading a session's events right now (pid + random token), so two never send the same one while one hands over to the next; removed after each upload, and swept up if a crashed watchdog left one behind (or a run under `sudo` left one this user cannot open); unpair deletes the folder | watchdog |
 | `~/.config/cc-status/outbox-locks/*.lock.<pid>.<token>.tmp`, `….broken` (`0600`) | a lock being created or taken over, normally gone within milliseconds; one a crashed watchdog left is deleted by the next watchdog after a minute (the only names it deletes there besides stale locks) | watchdog |
@@ -964,7 +1001,7 @@ no real install sets them:
 | `cc-watchdog --sweep-once` | the helper runs one loop iteration, drains the outbox and exits 0 |
 | `NOMO_POLL_MS=<ms>` | the helper's sweep interval (default 5000) |
 | `NOMO_IDLE_GRACE_MS=<ms>` | the helper's idle exit (default 30 minutes) |
-| `NOMO_NO_SERVICES=lan,bridge,activity,presence` | start the helper without the named services |
+| `NOMO_NO_SERVICES=lan,bridge,activity,presence,cmdsocket,usage` | start the helper without the named services |
 | `NOMO_TEST_NOW_MS=<ms>` | the process clock starts at `<ms>` and then advances normally |
 | `NOMO_HOLD_POLL_MS=<ms>` | an approval hold's decision poll (default 3000); its jitter, re-ask delay and POST retry pause scale with it |
 | `NOMO_TIME_SCALE=<0..1>` | multiplies background waits (default 1): presence, activity ticks, the LAN answer echo, TTL, frame grace and hint refresh, the Antigravity settle tick, Codex reconnect back-off and daemon cooldown, the resend back-off cap, the waiting-beat clock, the OpenCode bridge's helper trust window and idle guard, and the OpenCode plugin's window watcher. The full list is in `engine/src/base/seams.rs` |
