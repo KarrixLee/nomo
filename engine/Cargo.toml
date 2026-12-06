@@ -202,6 +202,17 @@ kqueue = { version = "=1.2.1", default-features = false }
 # Windows yet: no folder watch there until the folder owner check exists (NOM-326).
 notify = { version = "=8.2.2", default-features = false }
 
+[target.'cfg(windows)'.dependencies]
+# Process facts on Windows (NOM-321): alive, start time and command line for one pid. Reading another
+# process's command line means `NtQueryInformationProcess` plus a read of its PEB, which is `unsafe` FFI;
+# sysinfo keeps that inside the crate, so ours stays `deny(unsafe_code)` (the alternative, `windows-sys` and
+# our own calls, would need a second owner exception to RUST-STYLE 4). `system` only (process facts; no
+# disks, networks, components or users). base/procs/windows.rs refreshes exactly one pid with only the
+# fields it reads, never the whole process table on a hook. deny.toml's ban on sysinfo stays: its targets
+# are macOS and Linux, where its argv parser reads environment strings as arguments (NOM-227); on Windows
+# the command line is one string the kernel keeps, not an argv block. Pinned EXACTLY: it holds the FFI.
+sysinfo = { version = "=0.40.5", default-features = false, features = ["system"] }
+
 [dev-dependencies]
 # Tests only: paused time (`start_paused`) pins the Codex bridge's 2 s and 15 s deadlines exactly without
 # waiting them out. A feature of the tokio already in the tree; no new crate, and the shipped build never

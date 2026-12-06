@@ -71,13 +71,19 @@ pub struct Proc {
     pub tty: Option<TtyDev>,
     /// Start time, whole seconds since the epoch (replaces parsing `ps -o lstart=` text; plan 3.8).
     pub started_at: Option<UnixSeconds>,
-    /// The real user id (`ps -o ruid=`).
+    /// The real user id (`ps -o ruid=`). Windows has no numeric uid: [`THIS_USER`] or another value.
     pub uid: u32,
-    /// The effective user id: what decides whether the kernel shows us its argv.
+    /// The effective user id: what decides whether the kernel shows us its argv. Windows: as `uid`.
     pub euid: u32,
     /// A zombie: exited, not yet reaped. Still "alive" to `kill(pid, 0)`, but it has no command line.
     pub zombie: bool,
 }
+
+/// [`Proc::uid`] and [`Proc::euid`] on Windows for a process whose owner (its token's SID) is this process's
+/// owner; any other value is another user, or an owner that could not be read. Windows names users by SID,
+/// so "the same user as us?" is the one question the number answers there.
+#[cfg(windows)]
+pub const THIS_USER: u32 = 0;
 
 /// The facts for `pid`, or `None` when no such process exists (or it vanished while being read).
 pub fn process(pid: Pid) -> Option<Proc> {
@@ -106,11 +112,12 @@ pub fn alive(pid: Pid) -> bool {
     }
 }
 
-/// [`alive`] on Windows, not built yet (NOM-321): always `true`. "Unknown" must read as alive, so nothing is
-/// reaped, taken over or replaced on a guess (a live session's record, a held lock, a running helper).
+/// [`alive`] on Windows: the pid is in the kernel's process table, whoever owns it. "Unknown" (the table
+/// could not be read) reads as alive, so nothing is reaped, taken over or replaced on a guess (a live
+/// session's record, a held lock, a running helper).
 #[cfg(windows)]
-pub fn alive(_pid: Pid) -> bool {
-    true
+pub fn alive(pid: Pid) -> bool {
+    platform::alive(pid)
 }
 
 /// This process's parent, as `process.ppid` (Unix: `getppid(2)`).
@@ -119,7 +126,7 @@ pub fn parent_of_this_process() -> Pid {
     Pid(std::os::unix::process::parent_id())
 }
 
-/// [`parent_of_this_process`] on Windows, not built yet (NOM-321): `Pid(0)`, "no parent" in [`Proc::ppid`]'s
+/// [`parent_of_this_process`] on Windows, not built yet (NOM-321 part B): `Pid(0)`, "no parent" in [`Proc::ppid`]'s
 /// terms, so a parent-gone check never fires and a parent walk ends at once.
 #[cfg(windows)]
 pub fn parent_of_this_process() -> Pid {
@@ -179,10 +186,13 @@ pub fn terminate(pid: Pid) -> bool {
     rustix::process::kill_process(target, rustix::process::Signal::TERM).is_ok()
 }
 
-/// [`terminate`] on Windows, not built yet (NOM-328): nothing is sent, so `false`.
+/// [`terminate`] on Windows: a HARD stop (`taskkill /F`), true when it was carried out. Windows has no
+/// SIGTERM, so the process gets no shutdown of its own: a caller that can ask it to stop first does, and
+/// calls this only as the fallback after a grace period (NOM-328 builds the asking for the helper). Never
+/// the idle or System process.
 #[cfg(windows)]
-pub fn terminate(_pid: Pid) -> bool {
-    false
+pub fn terminate(pid: Pid) -> bool {
+    platform::terminate(pid)
 }
 
 /// The redaction mark a redacted command-line token becomes (`REDACTED`).
