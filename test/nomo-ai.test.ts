@@ -934,3 +934,27 @@ export async function resolve(specifier, context, next) {
     }
   });
 });
+
+describe("Windows: the installer and its commands refuse before writing anything (NOM-305)", () => {
+  const WINDOWS_LINE = "Nomo doesn't support Windows yet. It runs on macOS and Linux. Details: https://docs.nomo.gg/setup/install\n";
+  // process.platform as native Windows reports it, set before nomo-ai.mjs loads.
+  const AS_WIN32 = `data:text/javascript,Object.defineProperty(process,"platform",{value:"win32"})`;
+
+  for (const argv of [["--yes", "--claude"], ["--all"], ["pair"], ["status"]]) {
+    test(`nomo-ai ${argv.join(" ")}: the Windows line on stderr, exit 1, nothing written`, async () => {
+      const home = await mkdtemp(join(tmpdir(), "nomo-ai-win-"));
+      homes.push(home);
+      const proc = spawnTestProcess({
+        cmd: ["node", "--import", AS_WIN32, NOMO_AI, ...argv],
+        cwd: home,
+        env: isolatedTestEnv(home, { NO_COLOR: "1" }),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+      expect({ code, out, err }).toEqual({ code: 1, out: "", err: WINDOWS_LINE });
+      expect(existsSync(join(home, ".nomo"))).toBe(false);
+      expect(existsSync(join(home, ".config"))).toBe(false);
+    });
+  }
+});

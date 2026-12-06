@@ -73,7 +73,8 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
 ## Install
 
 **Works on** macOS 12 or newer (one universal engine for Apple silicon and Intel) and Linux on x86_64 and
-arm64 (static builds, no glibc version to match). Windows isn't supported. On macOS 11 or older the hooks
+arm64 (static builds, no glibc version to match). Windows isn't supported: the installer refuses there, and
+under Git Bash the hooks stay silent and every command says `Nomo doesn't support Windows yet.` On macOS 11 or older the hooks
 stay silent and every command says `Nomo needs macOS 12 or newer.` The installer needs bun or
 node ≥ 18; the hooks it sets up need neither ([Runtime and launch](#runtime-and-launch)).
 
