@@ -450,8 +450,10 @@ mod tests {
         );
         let lines = all_command_lines();
         let mine = lines.iter().find(|(pid, _)| *pid == Pid::current());
+        let exe = std::env::current_exe().unwrap();
+        let stem = exe.file_stem().unwrap().to_str().unwrap();
         assert!(
-            mine.is_some_and(|(_, line)| line.contains("deps")),
+            mine.is_some_and(|(_, line)| line.contains(stem)),
             "{mine:?}"
         );
         assert!(terminal_command_lines().is_empty(), "no tty on Windows");
