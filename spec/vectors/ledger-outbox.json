@@ -1,0 +1,224 @@
+{
+  "family": "ledger-outbox",
+  "source": "src/core/outbox.ts (helperCanDrain, parseOutboxFrame, parseOutboxName)",
+  "note": "helperCanDrain: input.version absent = undefined; input.mine is this build's PLUGIN_VERSION (always passed). parseOutboxFrame: input.raw is the file text; null = not sent.",
+  "rows": [
+    {
+      "name": "helperCanDrain 2.5.4",
+      "input": {
+        "version": "2.5.4",
+        "mine": "9.9.9"
+      },
+      "expected": true
+    },
+    {
+      "name": "helperCanDrain 2.6.0",
+      "input": {
+        "version": "2.6.0",
+        "mine": "9.9.9"
+      },
+      "expected": true
+    },
+    {
+      "name": "helperCanDrain 3.0.0+codex.1",
+      "input": {
+        "version": "3.0.0+codex.1",
+        "mine": "9.9.9"
+      },
+      "expected": true
+    },
+    {
+      "name": "helperCanDrain 2.5.4.1 (longer core)",
+      "input": {
+        "version": "2.5.4.1",
+        "mine": "9.9.9"
+      },
+      "expected": true
+    },
+    {
+      "name": "helperCanDrain 2.5.3",
+      "input": {
+        "version": "2.5.3",
+        "mine": "9.9.9"
+      },
+      "expected": false
+    },
+    {
+      "name": "helperCanDrain 2.5 (short core)",
+      "input": {
+        "version": "2.5",
+        "mine": "9.9.9"
+      },
+      "expected": false
+    },
+    {
+      "name": "helperCanDrain dev helper, release build",
+      "input": {
+        "version": "0.0.0-dev",
+        "mine": "2.5.4"
+      },
+      "expected": false
+    },
+    {
+      "name": "helperCanDrain dev helper, dev build",
+      "input": {
+        "version": "0.0.0-dev",
+        "mine": "0.0.0-dev"
+      },
+      "expected": true
+    },
+    {
+      "name": "helperCanDrain own build, below the floor",
+      "input": {
+        "version": "2.5.0",
+        "mine": "2.5.0"
+      },
+      "expected": true
+    },
+    {
+      "name": "helperCanDrain absent",
+      "input": {
+        "mine": "9.9.9"
+      },
+      "expected": false
+    },
+    {
+      "name": "helperCanDrain empty",
+      "input": {
+        "version": "",
+        "mine": "9.9.9"
+      },
+      "expected": false
+    },
+    {
+      "name": "helperCanDrain garbage",
+      "input": {
+        "version": "banana",
+        "mine": "9.9.9"
+      },
+      "expected": false
+    },
+    {
+      "name": "parseOutboxFrame good",
+      "input": {
+        "raw": "{\"v\":1,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":0,\"pairingId\":\"p\",\"agent\":\"claude\",\"event\":\"e\",\"version\":\"2.5.4\",\"writtenAt\":1,\"body\":{\"v\":2,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":0,\"ts\":1800000000000,\"blob\":\"blob-update-0\"}}"
+      },
+      "expected": {
+        "v": 1,
+        "sessionId": "11111111-2222-3333-4444-555555555555",
+        "op": "update",
+        "prio": 0,
+        "pairingId": "p",
+        "agent": "claude",
+        "event": "e",
+        "version": "2.5.4",
+        "writtenAt": 1,
+        "body": {
+          "v": 2,
+          "sessionId": "11111111-2222-3333-4444-555555555555",
+          "op": "update",
+          "prio": 0,
+          "ts": 1800000000000,
+          "blob": "blob-update-0"
+        }
+      }
+    },
+    {
+      "name": "parseOutboxFrame refuses v 2",
+      "input": {
+        "raw": "{\"v\":2,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":0,\"pairingId\":\"p\",\"agent\":\"claude\",\"event\":\"e\",\"version\":\"2.5.4\",\"writtenAt\":1,\"body\":{\"v\":2,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":0,\"ts\":1800000000000,\"blob\":\"blob-update-0\"}}"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseOutboxFrame refuses a bad op",
+      "input": {
+        "raw": "{\"v\":1,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"bogus\",\"prio\":0,\"pairingId\":\"p\",\"agent\":\"claude\",\"event\":\"e\",\"version\":\"2.5.4\",\"writtenAt\":1,\"body\":{\"v\":2,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":0,\"ts\":1800000000000,\"blob\":\"blob-update-0\"}}"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseOutboxFrame refuses body.sessionId mismatch",
+      "input": {
+        "raw": "{\"v\":1,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":0,\"pairingId\":\"p\",\"agent\":\"claude\",\"event\":\"e\",\"version\":\"2.5.4\",\"writtenAt\":1,\"body\":{\"v\":2,\"sessionId\":\"other\",\"op\":\"update\",\"prio\":0,\"ts\":1800000000000,\"blob\":\"blob-update-0\"}}"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseOutboxFrame refuses body.op mismatch",
+      "input": {
+        "raw": "{\"v\":1,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":0,\"pairingId\":\"p\",\"agent\":\"claude\",\"event\":\"e\",\"version\":\"2.5.4\",\"writtenAt\":1,\"body\":{\"v\":2,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"done\",\"prio\":0,\"ts\":1800000000000,\"blob\":\"blob-update-0\"}}"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseOutboxFrame refuses non-number body.ts",
+      "input": {
+        "raw": "{\"v\":1,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":0,\"pairingId\":\"p\",\"agent\":\"claude\",\"event\":\"e\",\"version\":\"2.5.4\",\"writtenAt\":1,\"body\":{\"v\":2,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":0,\"ts\":\"x\",\"blob\":\"blob-update-0\"}}"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseOutboxFrame refuses an extra body key (malformed)",
+      "input": {
+        "raw": "{\"v\":1,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":0,\"pairingId\":\"p\",\"agent\":\"claude\",\"event\":\"e\",\"version\":\"2.5.4\",\"writtenAt\":1,\"body\":{\"v\":2,\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"op\":\"update\",\"prio\":0,\"ts\":1800000000000,\"blob\":\"blob-update-0\",\"pcSecret\":\"x\"}}"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseOutboxFrame refuses torn JSON",
+      "input": {
+        "raw": "{half"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseOutboxName 1800000000000-42-0.json",
+      "input": {
+        "name": "1800000000000-42-0.json"
+      },
+      "expected": {
+        "writtenAt": 1800000000000,
+        "held": false
+      }
+    },
+    {
+      "name": "parseOutboxName 1800000000000-42-3.held.json",
+      "input": {
+        "name": "1800000000000-42-3.held.json"
+      },
+      "expected": {
+        "writtenAt": 1800000000000,
+        "held": true
+      }
+    },
+    {
+      "name": "parseOutboxName 1800000000000-42-0.json.42.tmp",
+      "input": {
+        "name": "1800000000000-42-0.json.42.tmp"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseOutboxName notes.json",
+      "input": {
+        "name": "notes.json"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseOutboxName 180000000000-42-0.json",
+      "input": {
+        "name": "180000000000-42-0.json"
+      },
+      "expected": null
+    },
+    {
+      "name": "parseOutboxName 1800000000000-42.json",
+      "input": {
+        "name": "1800000000000-42.json"
+      },
+      "expected": null
+    }
+  ]
+}

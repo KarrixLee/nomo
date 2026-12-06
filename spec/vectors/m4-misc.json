@@ -1,0 +1,240 @@
+{
+  "family": "m4-misc",
+  "source": "src/core/adapter.ts claudeTailPendingApproval; src/core/decision-poll.ts createPollBudget; src/core/lan-wire.ts parseLanState",
+  "rows": [
+    {
+      "name": "pending pending",
+      "input": {
+        "kind": "pending",
+        "tail": "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"AskUserQuestion\"}]}}"
+      },
+      "expected": true
+    },
+    {
+      "name": "pending answered",
+      "input": {
+        "kind": "pending",
+        "tail": "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"AskUserQuestion\"}]}}\n{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\"}]}}"
+      },
+      "expected": false
+    },
+    {
+      "name": "pending a later bash",
+      "input": {
+        "kind": "pending",
+        "tail": "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"AskUserQuestion\"}]}}\n{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"b1\",\"name\":\"Bash\"}]}}"
+      },
+      "expected": false
+    },
+    {
+      "name": "pending sidechain skipped",
+      "input": {
+        "kind": "pending",
+        "tail": "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"AskUserQuestion\"}]}}\n{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"s1\",\"name\":\"Bash\"}]}}"
+      },
+      "expected": true
+    },
+    {
+      "name": "pending plan pending",
+      "input": {
+        "kind": "pending",
+        "tail": "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"x\"},{\"type\":\"tool_use\",\"id\":\"p1\",\"name\":\"ExitPlanMode\"}]}}"
+      },
+      "expected": true
+    },
+    {
+      "name": "pending sliced line",
+      "input": {
+        "kind": "pending",
+        "tail": "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"AskUserQuestion\"}]}}\n{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_res"
+      },
+      "expected": true
+    },
+    {
+      "name": "pending empty",
+      "input": {
+        "kind": "pending",
+        "tail": ""
+      },
+      "expected": false
+    },
+    {
+      "name": "pending array row",
+      "input": {
+        "kind": "pending",
+        "tail": "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"AskUserQuestion\"}]}}\n[\"tool_result\"]"
+      },
+      "expected": true
+    },
+    {
+      "name": "budget fresh",
+      "input": {
+        "kind": "budget",
+        "observe": [],
+        "seqs": [
+          0,
+          1,
+          2
+        ]
+      },
+      "expected": [
+        4000,
+        4000,
+        2000
+      ]
+    },
+    {
+      "name": "budget slow tunnel",
+      "input": {
+        "kind": "budget",
+        "observe": [
+          3300
+        ],
+        "seqs": [
+          1,
+          2
+        ]
+      },
+      "expected": [
+        8000,
+        8000
+      ]
+    },
+    {
+      "name": "budget median of four (upper)",
+      "input": {
+        "kind": "budget",
+        "observe": [
+          100,
+          100,
+          900,
+          900
+        ],
+        "seqs": [
+          1,
+          2
+        ]
+      },
+      "expected": [
+        4000,
+        2700
+      ]
+    },
+    {
+      "name": "budget window of five",
+      "input": {
+        "kind": "budget",
+        "observe": [
+          9000,
+          1000,
+          1000,
+          1000,
+          1000,
+          1000
+        ],
+        "seqs": [
+          2
+        ]
+      },
+      "expected": [
+        3000
+      ]
+    },
+    {
+      "name": "budget negative ignored",
+      "input": {
+        "kind": "budget",
+        "observe": [
+          -5,
+          500
+        ],
+        "seqs": [
+          2
+        ]
+      },
+      "expected": [
+        2000
+      ]
+    },
+    {
+      "name": "lan.json 0",
+      "input": {
+        "kind": "lan-state",
+        "raw": "{\"port\":4123,\"lid\":\"x\",\"createdAt\":5}"
+      },
+      "expected": 4123
+    },
+    {
+      "name": "lan.json 1",
+      "input": {
+        "kind": "lan-state",
+        "raw": "{\"port\":0,\"lid\":\"x\"}"
+      },
+      "expected": null
+    },
+    {
+      "name": "lan.json 2",
+      "input": {
+        "kind": "lan-state",
+        "raw": "{\"port\":65536,\"lid\":\"x\"}"
+      },
+      "expected": null
+    },
+    {
+      "name": "lan.json 3",
+      "input": {
+        "kind": "lan-state",
+        "raw": "{\"port\":1.5,\"lid\":\"x\"}"
+      },
+      "expected": null
+    },
+    {
+      "name": "lan.json 4",
+      "input": {
+        "kind": "lan-state",
+        "raw": "{\"port\":\"80\",\"lid\":\"x\"}"
+      },
+      "expected": null
+    },
+    {
+      "name": "lan.json 5",
+      "input": {
+        "kind": "lan-state",
+        "raw": "{\"port\":80,\"lid\":\"\"}"
+      },
+      "expected": null
+    },
+    {
+      "name": "lan.json 6",
+      "input": {
+        "kind": "lan-state",
+        "raw": "{\"port\":80,\"lid\":\"lllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll\"}"
+      },
+      "expected": null
+    },
+    {
+      "name": "lan.json 7",
+      "input": {
+        "kind": "lan-state",
+        "raw": "{\"port\":80,\"lid\":\"a\"}"
+      },
+      "expected": 80
+    },
+    {
+      "name": "lan.json 8",
+      "input": {
+        "kind": "lan-state",
+        "raw": "[1]"
+      },
+      "expected": null
+    },
+    {
+      "name": "lan.json 9",
+      "input": {
+        "kind": "lan-state",
+        "raw": "nope"
+      },
+      "expected": null
+    }
+  ]
+}

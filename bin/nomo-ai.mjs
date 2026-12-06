@@ -35,7 +35,9 @@ import { spawnSync } from "node:child_process";
 import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { emitKeypressEvents } from "node:readline";
 import { createInterface } from "node:readline/promises";
-import { homedir } from "node:os";
+// No named `machine`: os.machine() arrived in Node 18.9, and a missing named export fails at link time on
+// 18.0–18.8, before any line runs (NOM-263). package.json says node >=18, so it is looked up at call time.
+import os, { homedir, type as osType } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -59,6 +61,12 @@ const CHECKOUT = join(homedir(), ".nomo");
 //
 // Codex has no update verb whatsoever — `codex plugin` is add/list/marketplace/remove — so its row is
 // GATED on how the marketplace was added and is built in preflight(); see codexMarketplaceSourceType.
+/** Set on Windows (NOM-305): the line the installer and its commands print there instead of running. The
+ *  same words as scripts/run.sh says to a command under Git Bash. */
+const WINDOWS = process.platform === "win32" || process.platform === "cygwin"
+  ? "Nomo doesn't support Windows yet. It runs on macOS and Linux. Details: https://docs.nomo.gg/setup/install"
+  : "";
+
 const CLAUDE_UPDATE = "claude plugin update nomo-cc@nomo";
 /** The plan lines for a host that already has Nomo. A two-space prefix marks a line to TYPE. */
 const CLAUDE_ROW = ["already installed — update it yourself with:", `  ${CLAUDE_UPDATE}`];
@@ -114,6 +122,8 @@ Options:
                           repo instead of its default branch. Claude Code and Codex
                           install through their own marketplaces, which read the
                           default branch and take no ref — --ref cannot pin them.
+      --approvals on|off  Cursor only: send Cursor's shell commands to your phone
+                          (needs Cursor's Run Everything mode), e.g. ${CMD} --cursor --approvals on
   -h, --help              this
   -v, --version           print the version
 
@@ -142,6 +152,10 @@ let DRY = false;
 // "install this version": it is scoped to the one leg that owns its own checkout.
 /** @type {string | null} */
 let REF = null;
+// --approvals on|off: forwarded to cursor-install.mjs, the Cursor leg only (main refuses it anywhere
+// else). null = not given, so the script keeps whatever the user chose before.
+/** @type {"on" | "off" | null} */
+let APPROVALS = null;
 
 /** One colour decision for the whole file, so NO_COLOR turns off the banner and the bold/dim runs
  *  together instead of half of them. NO_COLOR is honoured as the convention defines it — set and
@@ -150,13 +164,13 @@ let REF = null;
 const COLOR =
   !process.env.NO_COLOR &&
   (process.stdout.isTTY || (!!process.env.FORCE_COLOR && process.env.FORCE_COLOR !== "0"));
-const bold = (s) => (COLOR ? `\u001b[1m${s}\u001b[0m` : s);
-const dim = (s) => (COLOR ? `\u001b[2m${s}\u001b[0m` : s);
+const bold = (/** @type {string} */ s) => (COLOR ? `\u001b[1m${s}\u001b[0m` : s);
+const dim = (/** @type {string} */ s) => (COLOR ? `\u001b[2m${s}\u001b[0m` : s);
 const say = (s = "") => console.log(s);
-const err = (s) => console.error(s);
+const err = (/** @type {string} */ s) => console.error(s);
 
 /** Is `name` an executable on PATH? A scan, not a `command -v` fork: no subprocess, and a test can
- *  point PATH at a throwaway directory and get a truthful answer. */
+ *  point PATH at a throwaway directory and get a truthful answer. @param {string} name */
 function onPath(name) {
   for (const dir of (process.env.PATH || "").split(":")) {
     if (!dir) continue;
@@ -168,8 +182,8 @@ function onPath(name) {
   return false;
 }
 
-/** CVE-2026-111497 (brotli decompression) runtime floor — a DELIBERATE TWIN of runtimeFloorWarning in
- *  src/entries/status-cmd.ts (this file ships alone, so it cannot import it). Any bun below 1.4.4, and
+/** CVE-2026-111497 (brotli decompression) runtime floor — a DELIBERATE TWIN of runtime_floor_warning in
+ *  engine/src/commands/status.rs (this file ships alone, so it cannot share it). Any bun below 1.4.4, and
  *  node 22.x below 22.23.4; other node lines have no verified fix version and are not flagged. */
 /** @param {string} name @param {string} version @returns {{ what: string, fix: string } | undefined} */
 function runtimeFloorWarning(name, version) {
@@ -182,8 +196,9 @@ function runtimeFloorWarning(name, version) {
   return undefined;
 }
 
-/** The runtime the plugin's hooks will run on: bun when there is one (run.sh prefers it), else node.
- *  A WARNING only — the install goes ahead either way. */
+/** The JavaScript runtime this computer will use for what is still JavaScript (this installer, the short
+ *  `nomo` command): bun when there is one, else node. Since 2.5.5 the hooks run the engine binary and
+ *  use neither. A WARNING only — the install goes ahead either way. */
 function hookRuntimeFloor() {
   if (process.versions.bun) return runtimeFloorWarning("bun", process.versions.bun);
   if (onPath("bun")) {
@@ -195,7 +210,9 @@ function hookRuntimeFloor() {
 }
 
 /** A step failed if it returns a message. stdio is inherited so the host's own output — which is
- *  usually the real explanation — reaches the user unfiltered. */
+ *  usually the real explanation — reaches the user unfiltered.
+ *  @param {string} cmd @param {string[]} args @param {import("node:child_process").SpawnSyncOptions} [opts]
+ *  @returns {string | null} */
 function run(cmd, args, opts = {}) {
   const line = [cmd, ...args].join(" ");
   if (DRY) {
@@ -211,7 +228,7 @@ function run(cmd, args, opts = {}) {
 
 /** A read-only git query inside CHECKOUT. Empty string on any failure — every caller treats
  *  "could not tell" the same as "not the thing I asked about", which is the safe reading. */
-const git = (...args) =>
+const git = (/** @type {string[]} */ ...args) =>
   (spawnSync("git", ["-C", CHECKOUT, ...args], { encoding: "utf8" }).stdout || "").trim();
 
 /** Does this `git remote get-url origin` output name EXACTLY our repo? Anchored at BOTH ends on a
@@ -219,7 +236,8 @@ const git = (...args) =>
  *  a GitLab-style subgroup path, or `KarrixLee/nomo-evil` must all fail. The three spellings git writes
  *  are accepted (`https://github.com/…`, `ssh://git@github.com/…`, `git@github.com:…`), each with an
  *  optional `.git` and trailing slash, case-insensitively (GitHub names are).
- *  src/core/shared.ts carries the same pattern for opencode-update (a test pins the two together). */
+ *  engine/src/base/paths.rs `remote_is_ours` carries the same rule for opencode-update (test/manifests.test.ts
+ *  pins the two together). */
 const REMOTE_IS_OURS = new RegExp(`^(https://github\\.com/|ssh://git@github\\.com/|git@github\\.com:)${REPO}(\\.git)?/?$`, "i");
 /** @param {string} remote */
 const isOurCheckout = (remote) => REMOTE_IS_OURS.test(remote.trim());
@@ -244,6 +262,8 @@ const UPDATE_OPTS = { cwd: homedir() };
  *  own documented override — the installer honours the same variable). */
 const CURSOR_SCRIPT = join(CHECKOUT, "plugin", "scripts", "cursor-install.mjs");
 const cursorDir = () => process.env.CURSOR_CONFIG_DIR || join(homedir(), ".cursor");
+/** What the Cursor leg passes its installer: `--approvals on|off` when given, else nothing. */
+const cursorArgs = () => (APPROVALS ? ["--approvals", APPROVALS] : []);
 /** Antigravity's installer, and its global customization dir (holds hooks.json). */
 const ANTIGRAVITY_SCRIPT = join(CHECKOUT, "plugin", "scripts", "antigravity-install.mjs");
 const antigravityDir = () => join(homedir(), ".gemini", "config");
@@ -487,7 +507,7 @@ const AGENTS = [
     // number of hooks changes between releases (status-cmd's CODEX_PLUGIN_HOOK_COUNT).
     next: () =>
       STATUS.get("codex")?.installed
-        ? STATUS.get("codex").lines.some((l) => l.startsWith("  "))
+        ? STATUS.get("codex").lines.some((/** @type {string} */ l) => l.startsWith("  "))
           ? ["Run the Codex command above, then restart Codex."]
           : [] // read live from a local marketplace — nothing to run, so nothing to list
         : ["Restart Codex, then type /hooks in it and trust the Nomo entries (Nomo stays off until you do)."],
@@ -571,12 +591,18 @@ const AGENTS = [
     label: "Cursor",
     plan: () =>
       STATUS.get("cursor")?.installed
-        ? [`already installed — updates ${CHECKOUT}, then refreshes hooks.json and the /nomo-* skills`]
+        ? [`already installed — updates ${CHECKOUT}, then refreshes hooks.json and the /nomo-* skills` +
+            (APPROVALS ? ` (phone approvals ${APPROVALS})` : "")]
         : [
             `git clone --depth 1 ${REF ? `--branch ${REF} ` : ""}${CLONE_URL} ${CHECKOUT}`,
-            `node ${CURSOR_SCRIPT}`,
+            `node ${[CURSOR_SCRIPT, ...cursorArgs()].join(" ")}`,
           ],
-    next: () => ["Restart Cursor (and any open cursor-agent) so it re-reads hooks.json."],
+    next: () => [
+      "Restart Cursor (and any open cursor-agent) so it re-reads hooks.json.",
+      ...(APPROVALS === "on"
+        ? ["Phone approvals are on. They need Cursor's Run Everything mode: turn it on in Cursor's settings, or Cursor asks again on this computer after you tap Allow."]
+        : []),
+    ],
     pair: "/nomo-pair in Cursor",
     uninstallScript: CURSOR_SCRIPT,
     detect: () => onPath("cursor-agent") || onPath("cursor") || existsSync(cursorDir()),
@@ -605,12 +631,12 @@ const AGENTS = [
         };
       }
       // process.execPath, not `node`: whatever is running this script can run that one.
-      const fail = run(process.execPath, [CURSOR_SCRIPT]);
+      const fail = run(process.execPath, [CURSOR_SCRIPT, ...cursorArgs()]);
       return fail
         ? {
             error: fail,
             hint: "The script's own line above says what it refused and why. Fix that and re-run;\n" +
-              `    ${process.execPath} ${CURSOR_SCRIPT}`,
+              `    ${[process.execPath, CURSOR_SCRIPT, ...cursorArgs()].join(" ")}`,
           }
         : null;
     },
@@ -758,6 +784,7 @@ function preflight(selected, explicit) {
 
 // ── argv ─────────────────────────────────────────────────────────────────────────────────────────
 
+/** @param {string[]} argv */
 function parseArgs(argv) {
   const picked = new Set();
   /** The agents spelled out by flag — as opposed to swept in by --all. */
@@ -785,6 +812,10 @@ function parseArgs(argv) {
       // A missing value would otherwise swallow the next flag and pin the checkout to "--opencode".
       REF = a === "--ref" ? argv[++i] : a.slice("--ref=".length);
       if (!REF || REF.startsWith("-")) return { needsValue: "--ref" };
+    } else if (a === "--approvals" || a.startsWith("--approvals=")) {
+      const v = a === "--approvals" ? argv[++i] : a.slice("--approvals=".length);
+      if (v !== "on" && v !== "off") return { badApprovals: true };
+      APPROVALS = v;
     } else if (a.startsWith("--") && AGENTS.some((ag) => ag.id === a.slice(2))) {
       picked.add(a.slice(2));
       named.add(a.slice(2));
@@ -794,7 +825,8 @@ function parseArgs(argv) {
 }
 
 /** --ref reaches exactly one leg. Saying so out loud is the whole point: a flag that reads as
- *  "install this version" while two of three legs quietly ignore it is worse than no flag. */
+ *  "install this version" while two of three legs quietly ignore it is worse than no flag.
+ *  @param {Set<string>} selected */
 function refCaveat(selected) {
   /** The two that install from ~/.nomo. @param {{id: string}} a */
   const pinned = (a) => a.id === "opencode" || a.id === "cursor" || a.id === "antigravity" || a.id === "devin";
@@ -811,6 +843,7 @@ function refCaveat(selected) {
 
 // ── the prompt ───────────────────────────────────────────────────────────────────────────────────
 
+/** @param {Set<string>} selected */
 function render(selected) {
   say();
   AGENTS.forEach((a, i) => {
@@ -1013,7 +1046,8 @@ function chooseArrows(selected) {
 
 /** @param {Set<string>} selected @returns {Promise<"install"|"quit"|"interrupt">} */
 async function choose(selected) {
-  if (interactive() && typeof process.stdin.setRawMode === "function") {
+  // NOMO_TEST_NUMBERED_PROMPT=1 (test seam, README "Tests"): the numbered prompt, as if raw mode threw.
+  if (interactive() && process.env.NOMO_TEST_NUMBERED_PROMPT !== "1" && typeof process.stdin.setRawMode === "function") {
     const result = await chooseArrows(selected);
     if (result !== "fallback") return result;
   }
@@ -1121,13 +1155,14 @@ function banner() {
  *  installer writes to: $XDG_CONFIG_HOME/opencode, else ~/.config/opencode. @returns {string | null} */
 function uninstallOpencode() {
   const dir = join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode");
-  const mine = (path, proof) => { try { return proof.test(readFileSync(path, "utf8")); } catch { return false; } };
+  const mine = (/** @type {string} */ path, /** @type {RegExp} */ proof) => { try { return proof.test(readFileSync(path, "utf8")); } catch { return false; } };
   const targets = [];
   // plugins/ is today's stub; plugin/ is the pre-631f3f2 one the installer migrates away.
   for (const sub of ["plugins", "plugin"]) {
     const stub = join(dir, sub, "nomo.js");
     if (mine(stub, /nomo-opencode-install|dist\/opencode\.js/)) targets.push(stub);
   }
+  /** @type {string[]} */
   let commands = [];
   try { commands = readdirSync(join(dir, "commands")).filter((n) => /^nomo-.*\.md$/.test(n)); } catch { /* none */ }
   for (const name of commands) {
@@ -1140,7 +1175,7 @@ function uninstallOpencode() {
   }
   for (const file of targets) {
     if (DRY) { say(`  ${dim("would remove:")} ${file}`); continue; }
-    try { unlinkSync(file); } catch (e) { return `could not remove ${file}: ${e.message}`; }
+    try { unlinkSync(file); } catch (e) { return `could not remove ${file}: ${/** @type {Error} */ (e).message}`; }
     say(`  ${dim("removed")} ${file}`);
   }
   if (!DRY) try { rmdirSync(join(dir, "plugin")); } catch { /* not empty, or never there */ }
@@ -1170,7 +1205,8 @@ function uninstall(selected) {
     }
     if (!agent.uninstallScript) {
       say(`  ${dim("not covered by nomo-ai — remove it with:")}`);
-      say(`    ${bold(agent.manualUninstall)}`);
+      // Every agent without an uninstall script (Claude Code, Codex) names its host command.
+      say(`    ${bold(/** @type {string} */ (agent.manualUninstall))}`);
       say();
       continue;
     }
@@ -1274,12 +1310,37 @@ function installedEntry(entry) {
   return best ? [join(best, "scripts", "run.sh"), [join(best, "dist", `${entry}.mjs`)]] : undefined;
 }
 
+/** The engine binary a plugin copy runs on this machine (plan 4.1): `bin/nomo-darwin`, or
+ *  `bin/nomo-linux-<uname -m>`. Why it cannot run, or undefined when it can. A copy without bin/ is a
+ *  2.5.4-or-older TypeScript copy, which runs on bun/node and has nothing to report. Hooks never say this
+ *  themselves (a hook stays silent whatever happens), so the installer is where a user hears it.
+ *  @param {string} root @returns {string | undefined} */
+function engineProblem(root) {
+  if (!existsSync(join(root, "bin"))) return undefined;
+  const arch = /** @type {Record<string, string>} */ ({ x64: "x86_64", arm64: "aarch64" })[process.arch] ?? process.arch;
+  const name = process.platform === "darwin" ? "nomo-darwin" : process.platform === "linux" ? `nomo-linux-${arch}` : "";
+  const file = join(root, "bin", name);
+  if (!name || !existsSync(file)) {
+    return `Nomo has no engine for this system (${osType()} ${os.machine?.() ?? process.arch}), so its hooks stay silent on this computer.`;
+  }
+  try {
+    accessSync(file, constants.X_OK);
+  } catch {
+    return `the Nomo engine cannot run: ${file}\n  Reinstall, or make it executable: chmod +x '${file}'`;
+  }
+  return undefined;
+}
+
 /** Run one command's entry with the terminal attached; its output and exit status are the command's.
  *  @param {string} name @param {string[]} rest */
 function runCommand(name, rest) {
   if (rest.includes("-h") || rest.includes("--help")) {
     say(USAGE);
     return 0;
+  }
+  if (WINDOWS) {
+    err(WINDOWS);
+    return 1;
   }
   const [entry, args] = COMMANDS[name](rest);
   const how = installedEntry(entry);
@@ -1417,7 +1478,7 @@ function installShortCommand(noGlobal) {
 // server start and no-ops for that whole server if it was unpaired then. So the question comes before
 // the restart steps, and when pairing is left for later the pair step leads the list.
 
-/** Is this computer already paired? A DELIBERATE TWIN of parseConfig in src/core/shared.ts (this file
+/** Is this computer already paired? A DELIBERATE TWIN of parse_config in engine/src/base/config.rs (this file
  *  ships alone): a completed config.json carries url, pairingId, pcSecret and e2eKeyB64. A pending one
  *  (QR shown, never scanned) has no e2eKeyB64 and reads as not paired — re-pairing replaces it. */
 function isPaired() {
@@ -1446,6 +1507,30 @@ async function offerPair(yes) {
   } finally {
     rl.close();
   }
+}
+
+/** Ask once whether to turn on Cursor phone approvals (NOM-289), so the opt-in is found without reading
+ *  the docs. Asked right before the Cursor leg, and only on a FIRST Cursor install (no Nomo entry in
+ *  hooks.json yet): an update keeps what the user chose before. Never asked when --approvals already
+ *  answered it, nor under --yes, --dry-run, CI, or without a terminal on both ends (approvals stay off).
+ *  Enter, Ctrl-D or anything but y/yes is no. A yes sets APPROVALS = "on", so the leg runs
+ *  cursor-install.mjs once with `--approvals on` (that script never asks) and What's left names Run
+ *  Everything, exactly as if the flag had been typed. @param {boolean} yes */
+async function offerApprovals(yes) {
+  if (APPROVALS || yes || DRY || inCI() || !interactive() || STATUS.get("cursor")?.installed) return;
+  const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: false });
+  /** @type {string | null} */
+  let answer;
+  try {
+    say(bold("Send Cursor's shell commands to your phone for Allow / Deny?"));
+    say(`It needs Cursor's "Run Everything" mode. Details: https://docs.nomo.gg/sessions/cursor#phone-approvals`);
+    answer = await ask(rl, `${bold("Turn on?")} [y/N] `);
+  } finally {
+    rl.close();
+  }
+  if (answer !== null && /^y(es)?$/i.test(answer.trim())) APPROVALS = "on";
+  else say(`Phone approvals stay off. To turn them on later: ${CMD} --cursor --approvals on`);
+  say();
 }
 
 /** Exactly what `nomo pair` runs (runCommand: the installed pair entry, start then wait). Ctrl-C while
@@ -1515,6 +1600,10 @@ async function main() {
     err(USAGE);
     return 2;
   }
+  if (args.badApprovals) {
+    err(`nomo-ai: --approvals takes on or off, e.g. ${CMD} --cursor --approvals on`);
+    return 2;
+  }
   if (args.help) {
     say(USAGE);
     return 0;
@@ -1523,10 +1612,31 @@ async function main() {
     say(VERSION);
     return 0;
   }
+  // Every return above is a parse without agents; from here on the agent set is always there.
+  const picked = /** @type {Set<string>} */ (args.picked);
+
+  // --approvals is cursor-install.mjs's switch, so it goes only where that script runs: an install of
+  // Cursor alone. Refused before anything is printed, pulled or written.
+  if (APPROVALS && args.uninstall) {
+    err("nomo-ai: --approvals cannot be combined with uninstall. `uninstall --cursor` already removes the approvals entry;" +
+      ` to keep Nomo and only turn approvals off: ${CMD} --cursor --approvals off`);
+    return 2;
+  }
+  if (APPROVALS && (picked.size !== 1 || !picked.has("cursor"))) {
+    err(`nomo-ai: --approvals is for Cursor only. Use it with --cursor and no other agent: ${CMD} --cursor --approvals ${APPROVALS}`);
+    return 2;
+  }
+
+  // Windows (NOM-305): no engine is built for it, so an install would leave every hook silent. Refused
+  // before anything is pulled or written. Uninstall still runs: it only removes what Nomo wrote.
+  if (WINDOWS && !args.uninstall) {
+    err(WINDOWS);
+    return 1;
+  }
 
   banner();
 
-  if (args.uninstall) return uninstall(args.picked);
+  if (args.uninstall) return uninstall(picked);
 
   const floor = hookRuntimeFloor();
   if (floor) {
@@ -1535,12 +1645,12 @@ async function main() {
     say();
   }
 
-  const explicit = args.picked.size > 0;
+  const explicit = picked.size > 0;
   const found = AGENTS.filter((a) => a.detect()).map((a) => a.id);
   // The prompt opens with every DETECTED agent ticked, so the common case is one Enter — the same
   // set --yes installs without asking. Undetected agents stay unticked. Agent flags are a caller who
   // already said what they want, so they replace the detected set.
-  const selected = explicit ? args.picked : new Set(found);
+  const selected = explicit ? picked : new Set(found);
 
   if (!explicit && found.length === 0) {
     err("\nnomo-ai: found no Claude Code, Codex, OpenCode, Cursor, Antigravity or Devin install on this machine.");
@@ -1592,8 +1702,10 @@ async function main() {
 
   if (DRY) say(dim("dry run — nothing will be written\n"));
 
+  /** @type {Array<{ agent: (typeof AGENTS)[number], error: string, hint: string }>} */
   const failures = [];
   for (const agent of AGENTS.filter((a) => selected.has(a.id))) {
+    if (agent.id === "cursor") await offerApprovals(!!args.yes);
     say(bold(agent.label));
     const fail = agent.install();
     if (fail) {
@@ -1613,11 +1725,20 @@ async function main() {
   }
 
   const done = AGENTS.filter((a) => selected.has(a.id) && !failures.some((f) => f.agent === a));
+  // An install that worked but whose engine cannot run here would leave every hook silent: say so once,
+  // for the checkout (Cursor, Devin, Antigravity, OpenCode) and the copy the commands run.
+  if (done.length > 0 && !DRY) {
+    const roots = new Set([join(CHECKOUT, "plugin"), installedEntry("pair")?.[0].replace(/\/scripts\/run\.sh$/, "")].filter(Boolean));
+    for (const problem of new Set([...roots].map((r) => engineProblem(/** @type {string} */ (r))).filter(Boolean))) {
+      say(`${bold("Warning:")} ${problem}`);
+      say();
+    }
+  }
   // The short command: only once Nomo is actually here (a leg succeeded, or it already was).
   const nomoHere = done.length > 0 || AGENTS.some((a) => STATUS.get(a.id)?.installed);
   const short = nomoHere ? installShortCommand(!!args.noGlobal) : false;
   // Recorded for the plugin's own output (status, reset), which names `nomo …` or `bunx nomo-ai …` from
-  // this file instead of probing PATH. See terminalCommand in src/core/terminal-command.ts.
+  // this file instead of probing PATH. The engine reads it in engine/src/commands/mod.rs.
   if (nomoHere && !DRY) {
     try {
       mkdirSync(ccDir(), { recursive: true });

@@ -5,7 +5,7 @@ description: Show Nomo pairing, watchdog, and event-delivery health for this com
 Run this exact command and show its output verbatim to the user:
 
 ```
-NOMOR="__NOMO_ROOT__"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/status-cmd.mjs" opencode; [ -x "$NOMOS" ] && exec "$NOMOS" status-cmd opencode; echo "Nomo could not find its installed files - re-run plugin/scripts/opencode-install.sh."; exit 1
+NOMOR="__NOMO_ROOT__"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/status-cmd.mjs" opencode; [ -x "$NOMOS" ] && [ -O "$NOMOS" ] && exec "$NOMOS" status-cmd opencode; echo "Nomo could not find its installed files - re-run plugin/scripts/opencode-install.sh."; exit 1
 ```
 
 The trailing `opencode` tells the readout who is asking, so it leads with **OpenCode**. It prints the

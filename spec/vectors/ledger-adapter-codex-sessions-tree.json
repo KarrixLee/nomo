@@ -1,0 +1,140 @@
+{
+  "family": "ledger-adapter-codex-sessions-tree",
+  "source": "src/core/adapter.ts codexNewestRolloutForCwd(cwd, home), codexRolloutExistsForSession(sessionId, home)",
+  "note": "input.files: CODEX_HOME-relative path → { text, mtimeMs }. Paths in expected are rewritten to <root> (= CODEX_HOME). home \"<missing>\" = a CODEX_HOME that does not exist. Null = undefined.",
+  "rows": [
+    {
+      "name": "codexNewestRolloutForCwd newest mtime in one day dir beats a later filename",
+      "input": {
+        "files": {
+          "sessions/2026/07/10/rollout-2026-07-10T01-00-00-aaa.jsonl": {
+            "text": "{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"x\",\"cwd\":\"/x/proj\"}}\n",
+            "mtimeMs": 1000
+          },
+          "sessions/2026/07/10/rollout-2026-07-10T02-00-00-bbb.jsonl": {
+            "text": "{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"x\",\"cwd\":\"/elsewhere\"}}\n",
+            "mtimeMs": 3000
+          },
+          "sessions/2026/07/10/rollout-2026-07-10T03-00-00-ccc.jsonl": {
+            "text": "{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"x\",\"cwd\":\"/x/proj\"}}\n",
+            "mtimeMs": 2000
+          }
+        },
+        "cwd": "/x/proj"
+      },
+      "expected": {
+        "path": "<root>/sessions/2026/07/10/rollout-2026-07-10T03-00-00-ccc.jsonl"
+      }
+    },
+    {
+      "name": "codexNewestRolloutForCwd no rollout in that cwd",
+      "input": {
+        "files": {
+          "sessions/2026/07/10/rollout-2026-07-10T01-00-00-aaa.jsonl": {
+            "text": "{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"x\",\"cwd\":\"/x/proj\"}}\n",
+            "mtimeMs": 1000
+          },
+          "sessions/2026/07/10/rollout-2026-07-10T02-00-00-bbb.jsonl": {
+            "text": "{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"x\",\"cwd\":\"/elsewhere\"}}\n",
+            "mtimeMs": 3000
+          },
+          "sessions/2026/07/10/rollout-2026-07-10T03-00-00-ccc.jsonl": {
+            "text": "{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"x\",\"cwd\":\"/x/proj\"}}\n",
+            "mtimeMs": 2000
+          }
+        },
+        "cwd": "/never/seen"
+      },
+      "expected": {
+        "path": null
+      }
+    },
+    {
+      "name": "codexRolloutExistsForSession a rollout filename carrying the id",
+      "input": {
+        "files": {
+          "sessions/2026/07/10/rollout-2026-07-10T01-00-00-019f4a6a-1111-7ed3-8f0a-abcabcabcabc.jsonl": {
+            "text": "",
+            "mtimeMs": 1000
+          },
+          "sessions/2026/07/10/notes-019f4a6a-2222.txt": {
+            "text": "",
+            "mtimeMs": 1000
+          }
+        },
+        "sessionId": "019f4a6a-1111-7ed3-8f0a-abcabcabcabc"
+      },
+      "expected": {
+        "exists": true
+      }
+    },
+    {
+      "name": "codexRolloutExistsForSession an id no rollout carries",
+      "input": {
+        "files": {
+          "sessions/2026/07/10/rollout-2026-07-10T01-00-00-019f4a6a-1111-7ed3-8f0a-abcabcabcabc.jsonl": {
+            "text": "",
+            "mtimeMs": 1000
+          },
+          "sessions/2026/07/10/notes-019f4a6a-2222.txt": {
+            "text": "",
+            "mtimeMs": 1000
+          }
+        },
+        "sessionId": "019f4a6a-88ad-7ed3-8f0a-cdfcc32ff98f"
+      },
+      "expected": {
+        "exists": false
+      }
+    },
+    {
+      "name": "codexRolloutExistsForSession a non-rollout file carrying the id does not count",
+      "input": {
+        "files": {
+          "sessions/2026/07/10/rollout-2026-07-10T01-00-00-019f4a6a-1111-7ed3-8f0a-abcabcabcabc.jsonl": {
+            "text": "",
+            "mtimeMs": 1000
+          },
+          "sessions/2026/07/10/notes-019f4a6a-2222.txt": {
+            "text": "",
+            "mtimeMs": 1000
+          }
+        },
+        "sessionId": "019f4a6a-2222"
+      },
+      "expected": {
+        "exists": false
+      }
+    },
+    {
+      "name": "codexRolloutExistsForSession an empty id never matches",
+      "input": {
+        "files": {
+          "sessions/2026/07/10/rollout-2026-07-10T01-00-00-019f4a6a-1111-7ed3-8f0a-abcabcabcabc.jsonl": {
+            "text": "",
+            "mtimeMs": 1000
+          },
+          "sessions/2026/07/10/notes-019f4a6a-2222.txt": {
+            "text": "",
+            "mtimeMs": 1000
+          }
+        },
+        "sessionId": ""
+      },
+      "expected": {
+        "exists": false
+      }
+    },
+    {
+      "name": "codexRolloutExistsForSession a missing sessions tree is false",
+      "input": {
+        "files": {},
+        "sessionId": "x",
+        "home": "<missing>"
+      },
+      "expected": {
+        "exists": false
+      }
+    }
+  ]
+}

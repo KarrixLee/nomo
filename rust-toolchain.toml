@@ -1,0 +1,7 @@
+# Pinned so every builder and CI compile with the same rustc (docs/rust-engine-plan.md, M0).
+# Bump deliberately, in its own commit, and re-run the M0 bench.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
+profile = "minimal"

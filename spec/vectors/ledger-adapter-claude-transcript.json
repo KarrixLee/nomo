@@ -1,0 +1,159 @@
+{
+  "family": "ledger-adapter-claude-transcript",
+  "source": "src/core/adapter.ts claudeTailPendingApproval(tail), hasInterruptMarker(line), claudeAdapter.detectInterrupt(tail)",
+  "rows": [
+    {
+      "name": "claudeTailPendingApproval a new question after an answered one is pending",
+      "input": {
+        "tail": "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"AskUserQuestion\",\"input\":{}}]}}\n{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_1\",\"content\":\"ok\"}]}}\n{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_2\",\"name\":\"AskUserQuestion\",\"input\":{}}]}}"
+      },
+      "expected": {
+        "pending": true
+      }
+    },
+    {
+      "name": "claudeTailPendingApproval empty tail",
+      "input": {
+        "tail": ""
+      },
+      "expected": {
+        "pending": false
+      }
+    },
+    {
+      "name": "claudeTailPendingApproval non-JSON tail",
+      "input": {
+        "tail": "not json at all"
+      },
+      "expected": {
+        "pending": false
+      }
+    },
+    {
+      "name": "claudeTailPendingApproval byte-sliced leading fragment skipped, trailing question counts",
+      "input": {
+        "tail": "{\"type\":\"assist\n{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_9\",\"name\":\"AskUserQuestion\",\"input\":{}}]}}"
+      },
+      "expected": {
+        "pending": true
+      }
+    },
+    {
+      "name": "claudeTailPendingApproval an unanswered ExitPlanMode is pending",
+      "input": {
+        "tail": "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_p\",\"name\":\"ExitPlanMode\",\"input\":{}}]}}"
+      },
+      "expected": {
+        "pending": true
+      }
+    },
+    {
+      "name": "claudeTailPendingApproval text beside the AskUserQuestion tool_use in one turn is still pending",
+      "input": {
+        "tail": "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"which?\"},{\"type\":\"tool_use\",\"id\":\"toolu_2\",\"name\":\"AskUserQuestion\",\"input\":{}}]}}"
+      },
+      "expected": {
+        "pending": true
+      }
+    },
+    {
+      "name": "hasInterruptMarker assistant text block opening with the phrase",
+      "input": {
+        "line": "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"[Request interrupted by user] is the marker Claude Code writes.\"}]}}"
+      },
+      "expected": {
+        "marker": false
+      }
+    },
+    {
+      "name": "hasInterruptMarker assistant string content equal to the phrase",
+      "input": {
+        "line": "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":\"[Request interrupted by user]\"}}"
+      },
+      "expected": {
+        "marker": false
+      }
+    },
+    {
+      "name": "hasInterruptMarker row with no type",
+      "input": {
+        "line": "{\"message\":{\"content\":\"[Request interrupted by user]\"}}"
+      },
+      "expected": {
+        "marker": false
+      }
+    },
+    {
+      "name": "hasInterruptMarker assistant tool-use spelling",
+      "input": {
+        "line": "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"[Request interrupted by user for tool use]\"}]}}"
+      },
+      "expected": {
+        "marker": false
+      }
+    },
+    {
+      "name": "hasInterruptMarker assistant prose mentioning the phrase mid-text",
+      "input": {
+        "line": "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"The turn was interrupted by user action earlier.\"}]}}"
+      },
+      "expected": {
+        "marker": false
+      }
+    },
+    {
+      "name": "hasInterruptMarker user prose quoting the phrase mid-text",
+      "input": {
+        "line": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"why does it say [Request interrupted by user]?\"}}"
+      },
+      "expected": {
+        "marker": false
+      }
+    },
+    {
+      "name": "hasInterruptMarker unparseable line",
+      "input": {
+        "line": "{\"type\":\"user\",\"message\":\"[Request interrupted by user"
+      },
+      "expected": {
+        "marker": false
+      }
+    },
+    {
+      "name": "hasInterruptMarker empty line",
+      "input": {
+        "line": ""
+      },
+      "expected": {
+        "marker": false
+      }
+    },
+    {
+      "name": "claudeAdapter.detectInterrupt bare-string user message equal to the marker",
+      "input": {
+        "tail": "{\"type\":\"user\",\"message\":\"[Request interrupted by user]\"}"
+      },
+      "expected": {
+        "interrupted": true
+      }
+    },
+    {
+      "name": "claudeAdapter.detectInterrupt bare-string assistant message",
+      "input": {
+        "tail": "{\"type\":\"assistant\",\"message\":\"all done\"}"
+      },
+      "expected": {
+        "interrupted": false
+      }
+    },
+    {
+      "name": "claudeAdapter.detectInterrupt empty tail",
+      "input": {
+        "tail": ""
+      },
+      "expected": {
+        "interrupted": false
+      }
+    }
+  ]
+}

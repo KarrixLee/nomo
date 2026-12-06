@@ -1,0 +1,663 @@
+{
+  "family": "ledger-adapter-codex-rollout",
+  "source": "src/core/adapter.ts codexTurnActiveFromTail, codexPidPlanPickerState (codexPlanPickerTailAnalysis), codexPlanPickerStateFromTail, rolloutMetaCwd, codexTailPendingApproval, codexTailPendingAttentionKind, codexTailPendingUserInputDetail, requestUserInputDetail, codexAdapter.tailPendingAttentionKind/Detail, codexDesktopOriginator",
+  "note": "codexTurnActiveFromTail: idle threshold CODEX_ROLLOUT_IDLE_SILENCE_MS = 30000. codexPidPlanPickerState rows run with a live pid and a located rollout whose tail is input.tail (state = the tail analysis, with \"incomplete\" when the exact wrapper has no task_complete yet); input.readError = the tail read throws that error. The 0.146 rows' tail is src/core/fixtures/codex-0.146-plan-picker-5s-flush-tail.jsonl (trimmed), \"before task_complete\" = without its last line. Null = undefined.",
+  "rows": [
+    {
+      "name": "codexTurnActiveFromTail task_started stays working however long silent",
+      "input": {
+        "tail": "{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}",
+        "silentForMs": 300000
+      },
+      "expected": {
+        "active": true
+      }
+    },
+    {
+      "name": "codexTurnActiveFromTail task_complete last boundary is idle when fresh",
+      "input": {
+        "tail": "{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\"}}\n{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}\n{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\"}}",
+        "silentForMs": 0
+      },
+      "expected": {
+        "active": false
+      }
+    },
+    {
+      "name": "codexTurnActiveFromTail task_complete last boundary is idle when long silent",
+      "input": {
+        "tail": "{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\"}}\n{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}\n{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\"}}",
+        "silentForMs": 300000
+      },
+      "expected": {
+        "active": false
+      }
+    },
+    {
+      "name": "codexTurnActiveFromTail turn_aborted last boundary is idle when fresh",
+      "input": {
+        "tail": "{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\"}}\n{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"turn_aborted\"}}\n{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\"}}",
+        "silentForMs": 0
+      },
+      "expected": {
+        "active": false
+      }
+    },
+    {
+      "name": "codexTurnActiveFromTail turn_aborted last boundary is idle when long silent",
+      "input": {
+        "tail": "{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\"}}\n{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"turn_aborted\"}}\n{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\"}}",
+        "silentForMs": 300000
+      },
+      "expected": {
+        "active": false
+      }
+    },
+    {
+      "name": "codexTurnActiveFromTail session_meta only is idle",
+      "input": {
+        "tail": "{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"s\"}}",
+        "silentForMs": 0
+      },
+      "expected": {
+        "active": false
+      }
+    },
+    {
+      "name": "codexTurnActiveFromTail empty tail is idle",
+      "input": {
+        "tail": "",
+        "silentForMs": 0
+      },
+      "expected": {
+        "active": false
+      }
+    },
+    {
+      "name": "codexTurnActiveFromTail no boundary with recent traffic is working",
+      "input": {
+        "tail": "{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"reasoning\"}}\n{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"agent_message\"}}\n{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\"}}",
+        "silentForMs": 29999
+      },
+      "expected": {
+        "active": true
+      }
+    },
+    {
+      "name": "codexTurnActiveFromTail no boundary silent at the threshold is idle",
+      "input": {
+        "tail": "{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"reasoning\"}}\n{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"agent_message\"}}",
+        "silentForMs": 30000
+      },
+      "expected": {
+        "active": false
+      }
+    },
+    {
+      "name": "codexTurnActiveFromTail byte-sliced first line is skipped",
+      "input": {
+        "tail": "d\",\"payload\":{\"type\":\"task_started\"}}\n{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}",
+        "silentForMs": 0
+      },
+      "expected": {
+        "active": false
+      }
+    },
+    {
+      "name": "codexPlanPickerTailAnalysis ordinary final is none",
+      "input": {
+        "tail": "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"phase\":\"final_answer\",\"content\":[{\"type\":\"output_text\",\"text\":\"Done.\"}]}}"
+      },
+      "expected": {
+        "state": "none"
+      }
+    },
+    {
+      "name": "codexPlanPickerTailAnalysis unclosed wrapper is none",
+      "input": {
+        "tail": "{\"timestamp\":\"2026-07-29T07:27:21Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"phase\":\"final_answer\",\"content\":[{\"type\":\"output_text\",\"text\":\"<proposed_plan>\\nx\\n\"}]}}"
+      },
+      "expected": {
+        "state": "none"
+      }
+    },
+    {
+      "name": "codexPlanPickerTailAnalysis exact wrapper without task_complete is incomplete",
+      "input": {
+        "tail": "{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n{\"timestamp\":\"2026-07-29T07:27:21Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"phase\":\"final_answer\",\"content\":[{\"type\":\"output_text\",\"text\":\"<proposed_plan>\\nShip the narrow fix.\\n</proposed_plan>\"}]}}"
+      },
+      "expected": {
+        "state": "incomplete"
+      }
+    },
+    {
+      "name": "codexPlanPickerTailAnalysis exact wrapper then task_complete is pending",
+      "input": {
+        "tail": "{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n{\"timestamp\":\"2026-07-29T07:27:21Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"phase\":\"final_answer\",\"content\":[{\"type\":\"output_text\",\"text\":\"<proposed_plan>\\nShip the narrow fix.\\n</proposed_plan>\"}]}}\n{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}"
+      },
+      "expected": {
+        "state": "pending"
+      }
+    },
+    {
+      "name": "codexPlanPickerTailAnalysis 0.146 fixture before task_complete",
+      "input": {
+        "tail": "{\"timestamp\":\"2026-07-30T07:47:08.784Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"thread_id\":\"019fb1fc-SANITIZED\",\"turn_id\":\"019fb1fc-turn-SANITIZED\",\"completed_at_ms\":1785397628784,\"item\":{\"type\":\"Plan\"}}}\n{\"timestamp\":\"2026-07-30T07:47:08.784Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"phase\":\"final_answer\",\"content\":[{\"type\":\"output_text\",\"text\":\"<proposed_plan>\\n# Sanitized live validation plan\\n\\nValidate the requested behavior.\\n</proposed_plan>\"}]}}\n{\"timestamp\":\"2026-07-30T07:47:08.805Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\"}}"
+      },
+      "expected": {
+        "state": "incomplete"
+      }
+    },
+    {
+      "name": "codexPlanPickerTailAnalysis 0.146 fixture with task_complete",
+      "input": {
+        "tail": "{\"timestamp\":\"2026-07-30T07:47:08.784Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"thread_id\":\"019fb1fc-SANITIZED\",\"turn_id\":\"019fb1fc-turn-SANITIZED\",\"completed_at_ms\":1785397628784,\"item\":{\"type\":\"Plan\"}}}\n{\"timestamp\":\"2026-07-30T07:47:08.784Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"phase\":\"final_answer\",\"content\":[{\"type\":\"output_text\",\"text\":\"<proposed_plan>\\n# Sanitized live validation plan\\n\\nValidate the requested behavior.\\n</proposed_plan>\"}]}}\n{\"timestamp\":\"2026-07-30T07:47:08.805Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\"}}\n{\"timestamp\":\"2026-07-30T07:47:13.919Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"019fb1fc-turn-SANITIZED\",\"started_at\":1785397533,\"completed_at\":1785397633,\"duration_ms\":100063,\"time_to_first_token_ms\":8862,\"last_agent_message\":null}}"
+      },
+      "expected": {
+        "state": "pending"
+      }
+    },
+    {
+      "name": "codexPlanPickerTailAnalysis unreadable rollout is unknown",
+      "input": {
+        "readError": "ENOENT"
+      },
+      "expected": {
+        "state": "unknown"
+      }
+    },
+    {
+      "name": "codexPlanPickerStateFromTail 0.146 fixture before task_complete is none",
+      "input": {
+        "tail": "{\"timestamp\":\"2026-07-30T07:47:08.784Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"thread_id\":\"019fb1fc-SANITIZED\",\"turn_id\":\"019fb1fc-turn-SANITIZED\",\"completed_at_ms\":1785397628784,\"item\":{\"type\":\"Plan\"}}}\n{\"timestamp\":\"2026-07-30T07:47:08.784Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"phase\":\"final_answer\",\"content\":[{\"type\":\"output_text\",\"text\":\"<proposed_plan>\\n# Sanitized live validation plan\\n\\nValidate the requested behavior.\\n</proposed_plan>\"}]}}\n{\"timestamp\":\"2026-07-30T07:47:08.805Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\"}}"
+      },
+      "expected": {
+        "state": "none"
+      }
+    },
+    {
+      "name": "codexPlanPickerStateFromTail 0.146 fixture with task_complete is pending",
+      "input": {
+        "tail": "{\"timestamp\":\"2026-07-30T07:47:08.784Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"thread_id\":\"019fb1fc-SANITIZED\",\"turn_id\":\"019fb1fc-turn-SANITIZED\",\"completed_at_ms\":1785397628784,\"item\":{\"type\":\"Plan\"}}}\n{\"timestamp\":\"2026-07-30T07:47:08.784Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"phase\":\"final_answer\",\"content\":[{\"type\":\"output_text\",\"text\":\"<proposed_plan>\\n# Sanitized live validation plan\\n\\nValidate the requested behavior.\\n</proposed_plan>\"}]}}\n{\"timestamp\":\"2026-07-30T07:47:08.805Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\"}}\n{\"timestamp\":\"2026-07-30T07:47:13.919Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"019fb1fc-turn-SANITIZED\",\"started_at\":1785397533,\"completed_at\":1785397633,\"duration_ms\":100063,\"time_to_first_token_ms\":8862,\"last_agent_message\":null}}"
+      },
+      "expected": {
+        "state": "pending"
+      }
+    },
+    {
+      "name": "codexPlanPickerStateFromTail pending then a later task_started is resolved",
+      "input": {
+        "tail": "{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n{\"timestamp\":\"2026-07-29T07:27:21Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"phase\":\"final_answer\",\"content\":[{\"type\":\"output_text\",\"text\":\"<proposed_plan>\\nShip the narrow fix.\\n</proposed_plan>\"}]}}\n{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}\n{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}"
+      },
+      "expected": {
+        "state": "resolved"
+      }
+    },
+    {
+      "name": "codexPlanPickerStateFromTail pending then a later user_message is resolved",
+      "input": {
+        "tail": "{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n{\"timestamp\":\"2026-07-29T07:27:21Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"phase\":\"final_answer\",\"content\":[{\"type\":\"output_text\",\"text\":\"<proposed_plan>\\nShip the narrow fix.\\n</proposed_plan>\"}]}}\n{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}\n{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\"}}"
+      },
+      "expected": {
+        "state": "resolved"
+      }
+    },
+    {
+      "name": "rolloutMetaCwd empty",
+      "input": {
+        "head": ""
+      },
+      "expected": {
+        "cwd": null
+      }
+    },
+    {
+      "name": "rolloutMetaCwd other type",
+      "input": {
+        "head": "{\"timestamp\":\"2026-07-10T02:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}"
+      },
+      "expected": {
+        "cwd": null
+      }
+    },
+    {
+      "name": "rolloutMetaCwd byte-sliced",
+      "input": {
+        "head": "{\"type\":\"session_meta\",\"payload\":{\"cwd\":"
+      },
+      "expected": {
+        "cwd": null
+      }
+    },
+    {
+      "name": "codexTailPendingApproval trailing exec request after a shell call is pending",
+      "input": {
+        "tail": "{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n{\"timestamp\":\"t\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"shell\"}}\n{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"exec_approval_request\",\"call_id\":\"c1\",\"command\":[\"rm\",\"-rf\",\"x\"]}}"
+      },
+      "expected": {
+        "pending": true,
+        "attentionKind": null,
+        "userInputDetail": null
+      }
+    },
+    {
+      "name": "codexTailPendingApproval trailing apply_patch request is pending",
+      "input": {
+        "tail": "{\"timestamp\":\"t\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"apply_patch\"}}\n{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"apply_patch_approval_request\",\"call_id\":\"c2\"}}"
+      },
+      "expected": {
+        "pending": true,
+        "attentionKind": null,
+        "userInputDetail": null
+      }
+    },
+    {
+      "name": "codexTailPendingApproval token_count and agent_message after the request are noise, still pending",
+      "input": {
+        "tail": "{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"exec_approval_request\",\"call_id\":\"c1\"}}\n{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\"}}\n{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"agent_message\",\"message\":\"thinking\"}}"
+      },
+      "expected": {
+        "pending": true,
+        "attentionKind": null,
+        "userInputDetail": null
+      }
+    },
+    {
+      "name": "codexTailPendingApproval request_user_input call is pending",
+      "input": {
+        "tail": "{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n{\"timestamp\":\"t\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"request_user_input\",\"call_id\":\"q1\",\"arguments\":\"{\\\"questions\\\":[{\\\"id\\\":\\\"scope\\\",\\\"header\\\":\\\"Scope\\\",\\\"question\\\":\\\"Which API should we keep?\\\"}]}\"}}"
+      },
+      "expected": {
+        "pending": true,
+        "attentionKind": "userInput",
+        "userInputDetail": "Scope: Which API should we keep?"
+      }
+    },
+    {
+      "name": "codexTailPendingApproval request_user_input resolved by its function_call_output",
+      "input": {
+        "tail": "{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n{\"timestamp\":\"t\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"request_user_input\",\"call_id\":\"q1\",\"arguments\":\"{\\\"questions\\\":[{\\\"id\\\":\\\"scope\\\",\\\"header\\\":\\\"Scope\\\",\\\"question\\\":\\\"Which API should we keep?\\\"}]}\"}}\n{\"timestamp\":\"t\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\",\"call_id\":\"q1\",\"output\":\"{\\\"answers\\\":{}}\"}}"
+      },
+      "expected": {
+        "pending": false,
+        "attentionKind": null,
+        "userInputDetail": null
+      }
+    },
+    {
+      "name": "codexTailPendingApproval request_user_input then its output, no task_started",
+      "input": {
+        "tail": "{\"timestamp\":\"t\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"request_user_input\",\"call_id\":\"q1\",\"arguments\":\"{\\\"questions\\\":[{\\\"id\\\":\\\"scope\\\",\\\"header\\\":\\\"Scope\\\",\\\"question\\\":\\\"Which API should we keep?\\\"}]}\"}}\n{\"timestamp\":\"t\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\",\"call_id\":\"q1\",\"output\":\"{\\\"answers\\\":{}}\"}}"
+      },
+      "expected": {
+        "pending": false,
+        "attentionKind": null,
+        "userInputDetail": null
+      }
+    },
+    {
+      "name": "codexTailPendingApproval ordinary shell call is not pending",
+      "input": {
+        "tail": "{\"timestamp\":\"t\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"shell\",\"call_id\":\"c1\"}}"
+      },
+      "expected": {
+        "pending": false,
+        "attentionKind": null,
+        "userInputDetail": null
+      }
+    },
+    {
+      "name": "codexTailPendingApproval ordinary apply_patch call is not pending",
+      "input": {
+        "tail": "{\"timestamp\":\"t\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"apply_patch\",\"call_id\":\"c2\"}}"
+      },
+      "expected": {
+        "pending": false,
+        "attentionKind": null,
+        "userInputDetail": null
+      }
+    },
+    {
+      "name": "codexTailPendingApproval exec approval request has no attention kind",
+      "input": {
+        "tail": "{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"exec_approval_request\",\"call_id\":\"c1\"}}"
+      },
+      "expected": {
+        "pending": true,
+        "attentionKind": null,
+        "userInputDetail": null
+      }
+    },
+    {
+      "name": "codexTailPendingApproval resolved by function_call_output",
+      "input": {
+        "tail": "{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"exec_approval_request\",\"call_id\":\"c1\"}}\n{\"timestamp\":\"t\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\",\"call_id\":\"c1\"}}"
+      },
+      "expected": {
+        "pending": false,
+        "attentionKind": null,
+        "userInputDetail": null
+      }
+    },
+    {
+      "name": "codexTailPendingApproval resolved by custom_tool_call_output",
+      "input": {
+        "tail": "{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"exec_approval_request\"}}\n{\"timestamp\":\"t\",\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call_output\"}}"
+      },
+      "expected": {
+        "pending": false,
+        "attentionKind": null,
+        "userInputDetail": null
+      }
+    },
+    {
+      "name": "codexTailPendingApproval resolved by exec_command_end",
+      "input": {
+        "tail": "{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"exec_approval_request\"}}\n{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"exec_command_end\",\"call_id\":\"c1\"}}"
+      },
+      "expected": {
+        "pending": false,
+        "attentionKind": null,
+        "userInputDetail": null
+      }
+    },
+    {
+      "name": "codexTailPendingApproval resolved by patch_apply_end",
+      "input": {
+        "tail": "{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"apply_patch_approval_request\"}}\n{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"patch_apply_end\"}}"
+      },
+      "expected": {
+        "pending": false,
+        "attentionKind": null,
+        "userInputDetail": null
+      }
+    },
+    {
+      "name": "codexTailPendingApproval resolved by task_complete",
+      "input": {
+        "tail": "{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"exec_approval_request\"}}\n{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}"
+      },
+      "expected": {
+        "pending": false,
+        "attentionKind": null,
+        "userInputDetail": null
+      }
+    },
+    {
+      "name": "codexTailPendingApproval resolved by turn_aborted",
+      "input": {
+        "tail": "{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"exec_approval_request\"}}\n{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"turn_aborted\"}}"
+      },
+      "expected": {
+        "pending": false,
+        "attentionKind": null,
+        "userInputDetail": null
+      }
+    },
+    {
+      "name": "codexTailPendingApproval resolved by task_started",
+      "input": {
+        "tail": "{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"exec_approval_request\"}}\n{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}"
+      },
+      "expected": {
+        "pending": false,
+        "attentionKind": null,
+        "userInputDetail": null
+      }
+    },
+    {
+      "name": "codexTailPendingApproval resolved by user_message",
+      "input": {
+        "tail": "{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"exec_approval_request\"}}\n{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"go on\"}}"
+      },
+      "expected": {
+        "pending": false,
+        "attentionKind": null,
+        "userInputDetail": null
+      }
+    },
+    {
+      "name": "codexTailPendingApproval second request after a resolved one is pending",
+      "input": {
+        "tail": "{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"exec_approval_request\",\"call_id\":\"c1\"}}\n{\"timestamp\":\"t\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\",\"call_id\":\"c1\"}}\n{\"timestamp\":\"t\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"shell\"}}\n{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"exec_approval_request\",\"call_id\":\"c2\"}}"
+      },
+      "expected": {
+        "pending": true,
+        "attentionKind": null,
+        "userInputDetail": null
+      }
+    },
+    {
+      "name": "codexTailPendingApproval no approval events",
+      "input": {
+        "tail": "{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n{\"timestamp\":\"t\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"shell\"}}\n{\"timestamp\":\"t\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\",\"call_id\":\"c1\"}}\n{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}"
+      },
+      "expected": {
+        "pending": false,
+        "attentionKind": null,
+        "userInputDetail": null
+      }
+    },
+    {
+      "name": "codexTailPendingApproval empty tail",
+      "input": {
+        "tail": ""
+      },
+      "expected": {
+        "pending": false,
+        "attentionKind": null,
+        "userInputDetail": null
+      }
+    },
+    {
+      "name": "codexTailPendingApproval non-JSON tail",
+      "input": {
+        "tail": "not json at all"
+      },
+      "expected": {
+        "pending": false,
+        "attentionKind": null,
+        "userInputDetail": null
+      }
+    },
+    {
+      "name": "codexTailPendingApproval leading byte-sliced fragment skipped, trailing request counts",
+      "input": {
+        "tail": "pe\":\"exec_approval_re\n{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"exec_approval_request\"}}"
+      },
+      "expected": {
+        "pending": true,
+        "attentionKind": null,
+        "userInputDetail": null
+      }
+    },
+    {
+      "name": "codexTailPendingApproval trailing byte-sliced fragment skipped, resolution beneath counts",
+      "input": {
+        "tail": "{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"exec_approval_request\"}}\n{\"timestamp\":\"t\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\"}}\n{\"type\":\"event_"
+      },
+      "expected": {
+        "pending": false,
+        "attentionKind": null,
+        "userInputDetail": null
+      }
+    },
+    {
+      "name": "requestUserInputDetail padded header and question are whitespace-cleaned",
+      "input": {
+        "toolInput": {
+          "questions": [
+            {
+              "header": "  Scope ",
+              "question": " Keep   the API? "
+            }
+          ]
+        }
+      },
+      "expected": {
+        "detail": "Scope: Keep the API?"
+      }
+    },
+    {
+      "name": "requestUserInputDetail JSON-string arguments with an empty header",
+      "input": {
+        "toolInput": "{\"questions\":[{\"header\":\"\",\"question\":\"Use SQLite?\"}]}"
+      },
+      "expected": {
+        "detail": "Use SQLite?"
+      }
+    },
+    {
+      "name": "requestUserInputDetail a question already opening with its header is not doubled",
+      "input": {
+        "toolInput": {
+          "questions": [
+            {
+              "header": "Scope",
+              "question": "Scope: Keep it?"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "detail": "Scope: Keep it?"
+      }
+    },
+    {
+      "name": "requestUserInputDetail not JSON",
+      "input": {
+        "toolInput": "not-json"
+      },
+      "expected": {
+        "detail": null
+      }
+    },
+    {
+      "name": "requestUserInputDetail no questions",
+      "input": {
+        "toolInput": {
+          "questions": []
+        }
+      },
+      "expected": {
+        "detail": null
+      }
+    },
+    {
+      "name": "codexAdapter tail seams exec request",
+      "input": {
+        "tail": "{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"exec_approval_request\"}}"
+      },
+      "expected": {
+        "pending": true,
+        "attentionKind": null,
+        "detail": null
+      }
+    },
+    {
+      "name": "codexAdapter tail seams task_complete",
+      "input": {
+        "tail": "{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}"
+      },
+      "expected": {
+        "pending": false,
+        "attentionKind": null,
+        "detail": null
+      }
+    },
+    {
+      "name": "codexAdapter tail seams request_user_input with JSON arguments",
+      "input": {
+        "tail": "{\"timestamp\":\"t\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"request_user_input\",\"arguments\":\"{\\\"questions\\\":[{\\\"header\\\":\\\"Mode\\\",\\\"question\\\":\\\"Fast or safe?\\\"}]}\"}}"
+      },
+      "expected": {
+        "pending": true,
+        "attentionKind": "userInput",
+        "detail": "Mode: Fast or safe?"
+      }
+    },
+    {
+      "name": "codexAdapter tail seams request_user_input with malformed arguments keeps the userInput kind",
+      "input": {
+        "tail": "{\"timestamp\":\"t\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"request_user_input\",\"arguments\":\"not-json\"}}"
+      },
+      "expected": {
+        "pending": true,
+        "attentionKind": "userInput",
+        "detail": null
+      }
+    },
+    {
+      "name": "codexDesktopOriginator originator \"Codex Desktop\"",
+      "input": {
+        "head": "{\"type\":\"session_meta\",\"payload\":{\"originator\":\"Codex Desktop\",\"cwd\":\"/Users/karrix/Documents/Codex/x\"}}"
+      },
+      "expected": {
+        "desktop": true
+      }
+    },
+    {
+      "name": "codexDesktopOriginator originator \"codex_work_desktop\"",
+      "input": {
+        "head": "{\"type\":\"session_meta\",\"payload\":{\"originator\":\"codex_work_desktop\",\"cwd\":\"/Users/karrix/Documents/Codex/x\"}}"
+      },
+      "expected": {
+        "desktop": true
+      }
+    },
+    {
+      "name": "codexDesktopOriginator originator \"codex-tui\"",
+      "input": {
+        "head": "{\"type\":\"session_meta\",\"payload\":{\"originator\":\"codex-tui\",\"cwd\":\"/Users/karrix/Documents/Codex/x\"}}"
+      },
+      "expected": {
+        "desktop": false
+      }
+    },
+    {
+      "name": "codexDesktopOriginator originator \"codex_exec\"",
+      "input": {
+        "head": "{\"type\":\"session_meta\",\"payload\":{\"originator\":\"codex_exec\",\"cwd\":\"/Users/karrix/Documents/Codex/x\"}}"
+      },
+      "expected": {
+        "desktop": false
+      }
+    },
+    {
+      "name": "codexDesktopOriginator originator \"Claude Code\"",
+      "input": {
+        "head": "{\"type\":\"session_meta\",\"payload\":{\"originator\":\"Claude Code\",\"cwd\":\"/Users/karrix/Documents/Codex/x\"}}"
+      },
+      "expected": {
+        "desktop": false
+      }
+    },
+    {
+      "name": "codexDesktopOriginator originator \"nomo\"",
+      "input": {
+        "head": "{\"type\":\"session_meta\",\"payload\":{\"originator\":\"nomo\",\"cwd\":\"/Users/karrix/Documents/Codex/x\"}}"
+      },
+      "expected": {
+        "desktop": false
+      }
+    },
+    {
+      "name": "codexDesktopOriginator originator \"\"",
+      "input": {
+        "head": "{\"type\":\"session_meta\",\"payload\":{\"originator\":\"\",\"cwd\":\"/Users/karrix/Documents/Codex/x\"}}"
+      },
+      "expected": {
+        "desktop": false
+      }
+    },
+    {
+      "name": "codexDesktopOriginator non-JSON head",
+      "input": {
+        "head": "not json at all"
+      },
+      "expected": {
+        "desktop": false
+      }
+    }
+  ]
+}

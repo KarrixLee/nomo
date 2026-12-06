@@ -42,3 +42,75 @@ watchdog happens to be running, and never on one per-computer number.
   on GET presence `pluginVersions[agent]`, else on the legacy `pluginVersion`.
 - Server (api-status PR #132): stores `versions[agent]` from presence; GET adds
   `pluginVersions: {agent: version}`. The legacy `pluginVersion` (last `x-cc-version`) is unchanged.
+
+## Codex hook trust (plugin 2.5.5, NOM-290)
+
+Codex pauses Nomo's hooks after every update until the user re-trusts them in `/hooks`. The plugin
+decides that exactly as Codex does (`engine/src/agents/codex/trust.rs`) and tells the phone.
+
+- **Plugin → server:** every `POST /v1/cc/presence` carries the header
+  `x-cc-codex-hooks: trusted | needs-retrust | untrusted | unknown` (after `x-cc-version`). A header, not
+  a body key, so a worker that predates it ignores it. The clear-on-stop presence (the helper exiting)
+  carries no header: it says nothing about Codex.
+  - `needs-retrust`: Nomo's Codex hooks were trusted before and Codex now holds them for review.
+  - `untrusted`: Nomo's Codex hooks are installed and enabled but were never trusted.
+  - `trusted`: Codex runs every Nomo hook.
+  - `unknown`: Nomo cannot tell exactly (no Codex, the Nomo Codex plugin off or not installed, a config
+    or hash format it does not read). Never shown.
+- **Freshness:** the helper re-reads the verdict every 5 s (a few `stat`s; the plugin folder is
+  re-hashed only when `config.toml` or the active plugin folder changed, or every 10 min). A change goes
+  out on the next presence at least 27 s after the previous one; otherwise presence repeats it every
+  60 s. So the server sees a flip within about 30 s, both ways, while the helper runs (any agent session
+  open, plus 30 min; Codex's `notify` backstop starts it after a Codex turn even while the hooks are paused).
+- **Server (to build):** take the header only on presence, only those four literals (anything else or
+  absent: no change, the same posture as `x-cc-approvals`). Store it on the pairing record on change only.
+  Echo `codexHooks: "needs-retrust" | "untrusted"` per computer in `GET /v1/cc/sessions` and
+  `GET /v1/cc/presence`; omit the key for `trusted`, `unknown`, or never reported. A stored value is kept
+  when presence stops (the state does not heal by itself; the next helper run reports the truth).
+- **App:** show the banner while `codexHooks == "needs-retrust"` ("Codex paused Nomo after an update ·
+  Re-trust in Codex"); `untrusted` may get its own "Trust Nomo in Codex" wording. Key absent → nothing.
+
+## Cursor questions (plugin 2.5.5, NOM-292)
+
+Cursor's Questions panel fires no hook, so the helper reads Cursor's own `state.vscdb` read-only while a
+Cursor session is live (`engine/src/agents/cursor_question.rs`). No new wire key:
+
+- **Open question:** the ordinary `POST /v1/cc/event` `op:update prio:1`, blob `status:"needsAttention"`,
+  `agent:"cursor"`, `detail:"Answer on your computer"`. No `attentionKind`, no
+  permission keys, never the question text. LAN frames read the same record (rank `needsAttention`).
+- **Answered or closed:** a plain `working` update (no `detail`).
+- **Async questions** (`params.runAsync: true`, the agent keeps working): no hand.
+- **Purple wins:** nothing is raised or cleared while a `.hold` exists for the session.
+- **App:** nothing to change. A needsAttention row already prints the blob's free-text `detail`
+  ("Needs attention · Answer on your computer" on the row, "NEED HELP · Answer on your computer" in
+  the island), and Cursor offers no controls.
+
+## Connection test ping (plugin 2.5.5, NOM-293)
+
+The phone times the real phone → computer delivery through the cloud with a sealed command the helper only
+acknowledges (`engine/src/helper/commands.rs`). No new server route: it reuses the command queue and the
+existing `/v1/cc/pong` mailbox (`server/src/pong.ts`).
+
+- **Phone → computer:** `POST /v1/cc/command` `{blob}` (app auth, as every command), the blob sealing
+  EXACTLY `{"kind":"ping","ts":<epoch ms, the send time>,"nonce":"<1-64 chars, fresh per ping>"}`. No
+  `sessionId`, no other key: anything else is refused as malformed. The same blob may also go over the LAN
+  `command` op; the shared nonce means only the first copy is answered.
+- **Checks:** the tag, `ts` inside [now − 120 s, now + 30 s], at most 10 answered pings per 60 s, the nonce
+  never seen. A refused ping gets no answer.
+- **Computer → phone:** `POST /v1/cc/pong` `{"blob": seal({"nonce", "recvAt", "via"})}` (PC auth), sent
+  when the helper takes the ping: on the worker leg that is the helper's next event POST (a heartbeat or
+  any session change), on the LAN at once. `recvAt` is the helper's epoch ms, `via` is `"relay"` or
+  `"lan"`. The phone polls `GET /v1/cc/pong` (app auth) → `{blob}`, or 404 until there is one; the worker
+  keeps only the latest pong, for 120 s.
+- **Measure on the phone's clock only:** delivery = the moment the phone first sees the pong carrying its
+  nonce − the moment it sent the ping. Never subtract `recvAt` from a phone time (two clocks; skew of
+  seconds is normal). To split it, compare round trips the phone times itself: the `POST /v1/cc/command`
+  round trip and a `GET /v1/cc/pong` round trip approximate the cloud legs; the rest is the wait for the
+  computer's next contact. For the cloud number send the ping on the worker leg only: a LAN copy wins the
+  race and the pong then says `via:"lan"`.
+- **Which plugins answer:** 2.5.5 and later. An older helper refuses the kind (`bad-kind`, traced only) and
+  never answers. Offer the test when the computer's legacy `pluginVersion` (or any `pluginVersions[agent]`)
+  from `GET /v1/cc/presence` / the sessions response is 2.5.5 or later, else show "Update the plugin". The
+  helper that answers may be an older copy still running, so treat no pong within 120 s as "no answer from
+  the computer", not as a delivery time.
+- **Free pairings:** no answer. A free pairing's helper sends no session events, so no command reaches it.

@@ -1,0 +1,393 @@
+{
+  "family": "m2-version",
+  "source": "src/core/shared.ts versionCore, watchdogVersionOutranks, watchdogBuildDiffers, watchdogBuildStamp",
+  "note": "buildStamp rows: the FNV-1a stamp of a file holding contentHex (or contentSpec {byteFrom0To255Times}).",
+  "rows": [
+    {
+      "name": "versionCore \"2.5.4\"",
+      "input": {
+        "version": "2.5.4"
+      },
+      "expected": {
+        "core": [
+          2,
+          5,
+          4
+        ]
+      }
+    },
+    {
+      "name": "versionCore \"2.5.4+codex.1\"",
+      "input": {
+        "version": "2.5.4+codex.1"
+      },
+      "expected": {
+        "core": [
+          2,
+          5,
+          4
+        ]
+      }
+    },
+    {
+      "name": "versionCore \"0.0.0-dev\"",
+      "input": {
+        "version": "0.0.0-dev"
+      },
+      "expected": {
+        "core": [
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "name": "versionCore \" 2.10.0 \"",
+      "input": {
+        "version": " 2.10.0 "
+      },
+      "expected": {
+        "core": [
+          2,
+          10,
+          0
+        ]
+      }
+    },
+    {
+      "name": "versionCore \"2.5\"",
+      "input": {
+        "version": "2.5"
+      },
+      "expected": {
+        "core": [
+          2,
+          5
+        ]
+      }
+    },
+    {
+      "name": "versionCore \"v2.5\"",
+      "input": {
+        "version": "v2.5"
+      },
+      "expected": {
+        "core": null
+      }
+    },
+    {
+      "name": "versionCore \"2..5\"",
+      "input": {
+        "version": "2..5"
+      },
+      "expected": {
+        "core": null
+      }
+    },
+    {
+      "name": "versionCore \"\"",
+      "input": {
+        "version": ""
+      },
+      "expected": {
+        "core": null
+      }
+    },
+    {
+      "name": "versionCore \"2.5.4-rc.1+x\"",
+      "input": {
+        "version": "2.5.4-rc.1+x"
+      },
+      "expected": {
+        "core": [
+          2,
+          5,
+          4
+        ]
+      }
+    },
+    {
+      "name": "versionCore \"02.5\"",
+      "input": {
+        "version": "02.5"
+      },
+      "expected": {
+        "core": [
+          2,
+          5
+        ]
+      }
+    },
+    {
+      "name": "versionCore \"2.5.\"",
+      "input": {
+        "version": "2.5."
+      },
+      "expected": {
+        "core": null
+      }
+    },
+    {
+      "name": "versionCore \"1\"",
+      "input": {
+        "version": "1"
+      },
+      "expected": {
+        "core": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "versionCore \"2.5.4\\n\"",
+      "input": {
+        "version": "2.5.4\n"
+      },
+      "expected": {
+        "core": [
+          2,
+          5,
+          4
+        ]
+      }
+    },
+    {
+      "name": "versionCore \"9007199254740993.1\"",
+      "input": {
+        "version": "9007199254740993.1"
+      },
+      "expected": {
+        "core": [
+          9007199254740992,
+          1
+        ]
+      }
+    },
+    {
+      "name": "outranks 2.5.4 over 2.5.3",
+      "input": {
+        "mine": "2.5.4",
+        "incumbent": "2.5.3"
+      },
+      "expected": {
+        "outranks": true
+      }
+    },
+    {
+      "name": "outranks 2.5.3 over 2.5.4",
+      "input": {
+        "mine": "2.5.3",
+        "incumbent": "2.5.4"
+      },
+      "expected": {
+        "outranks": false
+      }
+    },
+    {
+      "name": "outranks 2.10.0 over 2.9.0",
+      "input": {
+        "mine": "2.10.0",
+        "incumbent": "2.9.0"
+      },
+      "expected": {
+        "outranks": true
+      }
+    },
+    {
+      "name": "outranks 2.1.1 over 2.0.2",
+      "input": {
+        "mine": "2.1.1",
+        "incumbent": "2.0.2"
+      },
+      "expected": {
+        "outranks": true
+      }
+    },
+    {
+      "name": "outranks 2.5.4 over 2.5.4",
+      "input": {
+        "mine": "2.5.4",
+        "incumbent": "2.5.4"
+      },
+      "expected": {
+        "outranks": false
+      }
+    },
+    {
+      "name": "outranks 2.5.4 over null",
+      "input": {
+        "mine": "2.5.4",
+        "incumbent": null
+      },
+      "expected": {
+        "outranks": true
+      }
+    },
+    {
+      "name": "outranks 2.5.4 over garbage",
+      "input": {
+        "mine": "2.5.4",
+        "incumbent": "garbage"
+      },
+      "expected": {
+        "outranks": false
+      }
+    },
+    {
+      "name": "outranks garbage over 2.5.4",
+      "input": {
+        "mine": "garbage",
+        "incumbent": "2.5.4"
+      },
+      "expected": {
+        "outranks": false
+      }
+    },
+    {
+      "name": "outranks 0.0.0-dev over 2.5.3",
+      "input": {
+        "mine": "0.0.0-dev",
+        "incumbent": "2.5.3"
+      },
+      "expected": {
+        "outranks": false
+      }
+    },
+    {
+      "name": "outranks 2.5.4+rust.1 over 2.5.4",
+      "input": {
+        "mine": "2.5.4+rust.1",
+        "incumbent": "2.5.4"
+      },
+      "expected": {
+        "outranks": false
+      }
+    },
+    {
+      "name": "outranks 2.5 over 2.5.0",
+      "input": {
+        "mine": "2.5",
+        "incumbent": "2.5.0"
+      },
+      "expected": {
+        "outranks": false
+      }
+    },
+    {
+      "name": "outranks 2.5.0.1 over 2.5",
+      "input": {
+        "mine": "2.5.0.1",
+        "incumbent": "2.5"
+      },
+      "expected": {
+        "outranks": true
+      }
+    },
+    {
+      "name": "outranks 3 over 2.99.99",
+      "input": {
+        "mine": "3",
+        "incumbent": "2.99.99"
+      },
+      "expected": {
+        "outranks": true
+      }
+    },
+    {
+      "name": "buildDiffers null x",
+      "input": {
+        "incumbent": null,
+        "current": "x"
+      },
+      "expected": {
+        "differs": false
+      }
+    },
+    {
+      "name": "buildDiffers x null",
+      "input": {
+        "incumbent": "x",
+        "current": null
+      },
+      "expected": {
+        "differs": false
+      }
+    },
+    {
+      "name": "buildDiffers x x",
+      "input": {
+        "incumbent": "x",
+        "current": "x"
+      },
+      "expected": {
+        "differs": false
+      }
+    },
+    {
+      "name": "buildDiffers x y",
+      "input": {
+        "incumbent": "x",
+        "current": "y"
+      },
+      "expected": {
+        "differs": true
+      }
+    },
+    {
+      "name": "buildDiffers null null",
+      "input": {
+        "incumbent": null,
+        "current": null
+      },
+      "expected": {
+        "differs": false
+      }
+    },
+    {
+      "name": "buildStamp empty",
+      "input": {
+        "contentHex": ""
+      },
+      "expected": {
+        "stamp": "ztntfp"
+      }
+    },
+    {
+      "name": "buildStamp a",
+      "input": {
+        "contentHex": "61"
+      },
+      "expected": {
+        "stamp": "1r9wi7g"
+      }
+    },
+    {
+      "name": "buildStamp utf8",
+      "input": {
+        "contentHex": "e4bfaee6ada320f09f9a800a"
+      },
+      "expected": {
+        "stamp": "1o76om3"
+      }
+    },
+    {
+      "name": "buildStamp every byte",
+      "input": {
+        "contentHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
+      },
+      "expected": {
+        "stamp": "144sds5"
+      }
+    },
+    {
+      "name": "buildStamp unreadable",
+      "input": {
+        "contentHex": null
+      },
+      "expected": {
+        "stamp": null
+      }
+    }
+  ]
+}

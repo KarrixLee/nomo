@@ -1,0 +1,1107 @@
+{
+  "family": "m5-agy-hook",
+  "source": "src/core/antigravity.ts antigravityEventKind, antigravitySessionId, antigravityCwd, antigravityOwnerPid, antigravityHookParent, planAntigravity, ANTIGRAVITY_TERMINATE; src/core/antigravity-inbox.ts antigravitySurface, ANTIGRAVITY_REPLY_NUDGE; src/core/adapter.ts antigravityModel",
+  "note": "kind lines: the exact stdout answer lines (inject = JSON.stringify({injectSteps:[{userMessage}]}), continue = the Stop nudge). kind parent: alive = the pids that are alive.",
+  "rows": [
+    {
+      "name": "lines",
+      "input": {
+        "kind": "lines",
+        "texts": [
+          [
+            "one"
+          ],
+          [
+            "a \"quoted\"\nline",
+            "two x",
+            "日本 🚀",
+            "back\\slash",
+            "ctl\u0001"
+          ]
+        ]
+      },
+      "expected": {
+        "terminate": "{\"terminationBehavior\":\"terminate\"}",
+        "continue": "{\"decision\":\"continue\",\"reason\":\"The user just sent a new message from their phone. It follows as the next user message.\"}",
+        "inject": [
+          "{\"injectSteps\":[{\"userMessage\":\"one\"}]}",
+          "{\"injectSteps\":[{\"userMessage\":\"a \\\"quoted\\\"\\nline\"},{\"userMessage\":\"two x\"},{\"userMessage\":\"日本 🚀\"},{\"userMessage\":\"back\\\\slash\"},{\"userMessage\":\"ctl\\u0001\"}]}"
+        ],
+        "fallback": "{\"decision\":\"allow\"}",
+        "stopDeny": "{\"decision\":\"deny\",\"reason\":\"Stopped from phone\"}"
+      }
+    },
+    {
+      "name": "kind argv PreInvocation",
+      "input": {
+        "kind": "kind",
+        "arg": "PreInvocation",
+        "input": {
+          "terminationReason": 1
+        }
+      },
+      "expected": "turn"
+    },
+    {
+      "name": "kind argv PostToolUse",
+      "input": {
+        "kind": "kind",
+        "arg": "PostToolUse",
+        "input": {}
+      },
+      "expected": "beat"
+    },
+    {
+      "name": "kind argv unknown",
+      "input": {
+        "kind": "kind",
+        "arg": "PreToolUse",
+        "input": {
+          "toolCall": {}
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "kind argv empty falls to shape",
+      "input": {
+        "kind": "kind",
+        "arg": "",
+        "input": {
+          "fullyIdle": false
+        }
+      },
+      "expected": "stop"
+    },
+    {
+      "name": "kind shape stop",
+      "input": {
+        "kind": "kind",
+        "arg": null,
+        "input": {
+          "executionNum": 1,
+          "toolCall": {}
+        }
+      },
+      "expected": "stop"
+    },
+    {
+      "name": "kind shape beat",
+      "input": {
+        "kind": "kind",
+        "arg": null,
+        "input": {
+          "invocationNum": 2
+        }
+      },
+      "expected": "beat"
+    },
+    {
+      "name": "kind shape null-valued key counts",
+      "input": {
+        "kind": "kind",
+        "arg": null,
+        "input": {
+          "toolCall": null
+        }
+      },
+      "expected": "beat"
+    },
+    {
+      "name": "kind none",
+      "input": {
+        "kind": "kind",
+        "arg": null,
+        "input": {
+          "conversationId": "x"
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "kind argv SessionStart",
+      "input": {
+        "kind": "kind",
+        "arg": "SessionStart",
+        "input": {}
+      },
+      "expected": "start"
+    },
+    {
+      "name": "kind argv Stop",
+      "input": {
+        "kind": "kind",
+        "arg": "Stop",
+        "input": {}
+      },
+      "expected": "stop"
+    },
+    {
+      "name": "kind argv PostInvocation",
+      "input": {
+        "kind": "kind",
+        "arg": "PostInvocation",
+        "input": {}
+      },
+      "expected": "beat"
+    },
+    {
+      "name": "kind argv toString",
+      "input": {
+        "kind": "kind",
+        "arg": "toString",
+        "input": {}
+      },
+      "expected": null
+    },
+    {
+      "name": "id \"c0ffee00-0000-4000-8000-000000000001\"",
+      "input": {
+        "kind": "id",
+        "input": {
+          "conversationId": "c0ffee00-0000-4000-8000-000000000001"
+        }
+      },
+      "expected": "c0ffee00-0000-4000-8000-000000000001"
+    },
+    {
+      "name": "id \"../x\"",
+      "input": {
+        "kind": "id",
+        "input": {
+          "conversationId": "../x"
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "id \".a\"",
+      "input": {
+        "kind": "id",
+        "input": {
+          "conversationId": ".a"
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "id \"a.b\"",
+      "input": {
+        "kind": "id",
+        "input": {
+          "conversationId": "a.b"
+        }
+      },
+      "expected": "a.b"
+    },
+    {
+      "name": "id 5",
+      "input": {
+        "kind": "id",
+        "input": {
+          "conversationId": 5
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "id \"\"",
+      "input": {
+        "kind": "id",
+        "input": {
+          "conversationId": ""
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "id \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "input": {
+        "kind": "id",
+        "input": {
+          "conversationId": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      },
+      "expected": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    {
+      "name": "id \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "input": {
+        "kind": "id",
+        "input": {
+          "conversationId": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "cwd [\"/w/proj\"]",
+      "input": {
+        "kind": "cwd",
+        "input": {
+          "workspacePaths": [
+            "/w/proj"
+          ]
+        }
+      },
+      "expected": "/w/proj"
+    },
+    {
+      "name": "cwd [\"file:///Users/me/My%20Proj\"]",
+      "input": {
+        "kind": "cwd",
+        "input": {
+          "workspacePaths": [
+            "file:///Users/me/My%20Proj"
+          ]
+        }
+      },
+      "expected": "/Users/me/My Proj"
+    },
+    {
+      "name": "cwd [\"file://localhost/a/b\"]",
+      "input": {
+        "kind": "cwd",
+        "input": {
+          "workspacePaths": [
+            "file://localhost/a/b"
+          ]
+        }
+      },
+      "expected": "/a/b"
+    },
+    {
+      "name": "cwd [\"file:///a/../b/./c\"]",
+      "input": {
+        "kind": "cwd",
+        "input": {
+          "workspacePaths": [
+            "file:///a/../b/./c"
+          ]
+        }
+      },
+      "expected": "/b/c"
+    },
+    {
+      "name": "cwd [\"file:///a%2Fb\"]",
+      "input": {
+        "kind": "cwd",
+        "input": {
+          "workspacePaths": [
+            "file:///a%2Fb"
+          ]
+        }
+      },
+      "expected": "/a/b"
+    },
+    {
+      "name": "cwd [\"file:///bad%zz\"]",
+      "input": {
+        "kind": "cwd",
+        "input": {
+          "workspacePaths": [
+            "file:///bad%zz"
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "cwd [\"file:///a?q=1#f\"]",
+      "input": {
+        "kind": "cwd",
+        "input": {
+          "workspacePaths": [
+            "file:///a?q=1#f"
+          ]
+        }
+      },
+      "expected": "/a"
+    },
+    {
+      "name": "cwd [\"relative/x\"]",
+      "input": {
+        "kind": "cwd",
+        "input": {
+          "workspacePaths": [
+            "relative/x"
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "cwd [\"\"]",
+      "input": {
+        "kind": "cwd",
+        "input": {
+          "workspacePaths": [
+            ""
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "cwd [5]",
+      "input": {
+        "kind": "cwd",
+        "input": {
+          "workspacePaths": [
+            5
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "cwd \"notarray\"",
+      "input": {
+        "kind": "cwd",
+        "input": {
+          "workspacePaths": "notarray"
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "cwd [\"file:///%E6%97%A5\"]",
+      "input": {
+        "kind": "cwd",
+        "input": {
+          "workspacePaths": [
+            "file:///%E6%97%A5"
+          ]
+        }
+      },
+      "expected": "/日"
+    },
+    {
+      "name": "cwd [\"file:///%ff\"]",
+      "input": {
+        "kind": "cwd",
+        "input": {
+          "workspacePaths": [
+            "file:///%ff"
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "cwd [\"file:///a b\"]",
+      "input": {
+        "kind": "cwd",
+        "input": {
+          "workspacePaths": [
+            "file:///a b"
+          ]
+        }
+      },
+      "expected": "/a b"
+    },
+    {
+      "name": "cwd [\"file:///a%2e%2e/x\"]",
+      "input": {
+        "kind": "cwd",
+        "input": {
+          "workspacePaths": [
+            "file:///a%2e%2e/x"
+          ]
+        }
+      },
+      "expected": "/a../x"
+    },
+    {
+      "name": "cwd [\"file:///a/%2e%2e/x\"]",
+      "input": {
+        "kind": "cwd",
+        "input": {
+          "workspacePaths": [
+            "file:///a/%2e%2e/x"
+          ]
+        }
+      },
+      "expected": "/x"
+    },
+    {
+      "name": "cwd [\"file://host/x\"]",
+      "input": {
+        "kind": "cwd",
+        "input": {
+          "workspacePaths": [
+            "file://host/x"
+          ]
+        }
+      },
+      "expected": "/x"
+    },
+    {
+      "name": "cwd [\"file:/x/y\"]",
+      "input": {
+        "kind": "cwd",
+        "input": {
+          "workspacePaths": [
+            "file:/x/y"
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "cwd [\"file:///C:/x\"]",
+      "input": {
+        "kind": "cwd",
+        "input": {
+          "workspacePaths": [
+            "file:///C:/x"
+          ]
+        }
+      },
+      "expected": "/C:/x"
+    },
+    {
+      "name": "cwd [\"file:///a\\\\b\"]",
+      "input": {
+        "kind": "cwd",
+        "input": {
+          "workspacePaths": [
+            "file:///a\\b"
+          ]
+        }
+      },
+      "expected": "/a/b"
+    },
+    {
+      "name": "cwd [\"file:///\\ta\\nb\"]",
+      "input": {
+        "kind": "cwd",
+        "input": {
+          "workspacePaths": [
+            "file:///\ta\nb"
+          ]
+        }
+      },
+      "expected": "/ab"
+    },
+    {
+      "name": "cwd [\"FILE:///x\"]",
+      "input": {
+        "kind": "cwd",
+        "input": {
+          "workspacePaths": [
+            "FILE:///x"
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "cwd [\"file:///a#b%zz\"]",
+      "input": {
+        "kind": "cwd",
+        "input": {
+          "workspacePaths": [
+            "file:///a#b%zz"
+          ]
+        }
+      },
+      "expected": "/a"
+    },
+    {
+      "name": "cwd [\" file:///x\"]",
+      "input": {
+        "kind": "cwd",
+        "input": {
+          "workspacePaths": [
+            " file:///x"
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "cwd [\"file:///a/./\"]",
+      "input": {
+        "kind": "cwd",
+        "input": {
+          "workspacePaths": [
+            "file:///a/./"
+          ]
+        }
+      },
+      "expected": "/a/"
+    },
+    {
+      "name": "cwd [\"file://[::1]/x\"]",
+      "input": {
+        "kind": "cwd",
+        "input": {
+          "workspacePaths": [
+            "file://[::1]/x"
+          ]
+        }
+      },
+      "expected": "/x"
+    },
+    {
+      "name": "cwd [\"file://a b/x\"]",
+      "input": {
+        "kind": "cwd",
+        "input": {
+          "workspacePaths": [
+            "file://a b/x"
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "cwd [\"file:///..\"]",
+      "input": {
+        "kind": "cwd",
+        "input": {
+          "workspacePaths": [
+            "file:///.."
+          ]
+        }
+      },
+      "expected": "/"
+    },
+    {
+      "name": "cwd [\"file:///a/.%2E/b\"]",
+      "input": {
+        "kind": "cwd",
+        "input": {
+          "workspacePaths": [
+            "file:///a/.%2E/b"
+          ]
+        }
+      },
+      "expected": "/b"
+    },
+    {
+      "name": "owner nearest agy",
+      "input": {
+        "kind": "owner",
+        "chain": [
+          {
+            "pid": 1,
+            "command": "/bin/sh x"
+          },
+          {
+            "pid": 2,
+            "command": "/Users/me/.local/bin/agy --x"
+          },
+          {
+            "pid": 3,
+            "command": "agy"
+          }
+        ]
+      },
+      "expected": 2
+    },
+    {
+      "name": "owner outermost app",
+      "input": {
+        "kind": "owner",
+        "chain": [
+          {
+            "pid": 4,
+            "command": "/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper.app/x"
+          },
+          {
+            "pid": 5,
+            "command": "/Applications/Antigravity.app/Contents/MacOS/Antigravity"
+          },
+          {
+            "pid": 6,
+            "command": "/Applications/Antigravity.app/Contents/MacOS/Antigravity --y"
+          }
+        ]
+      },
+      "expected": 6
+    },
+    {
+      "name": "owner linux basename",
+      "input": {
+        "kind": "owner",
+        "chain": [
+          {
+            "pid": 7,
+            "command": "/opt/antigravity/antigravity"
+          }
+        ]
+      },
+      "expected": 7
+    },
+    {
+      "name": "owner capital linux basename is not",
+      "input": {
+        "kind": "owner",
+        "chain": [
+          {
+            "pid": 8,
+            "command": "/opt/Antigravity/Antigravity"
+          }
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "owner argument",
+      "input": {
+        "kind": "owner",
+        "chain": [
+          {
+            "pid": 9,
+            "command": "vim /x/agy"
+          }
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "owner spaces in app path",
+      "input": {
+        "kind": "owner",
+        "chain": [
+          {
+            "pid": 10,
+            "command": "/Users/A B/Antigravity.app/Contents/MacOS/Antigravity"
+          }
+        ]
+      },
+      "expected": 10
+    },
+    {
+      "name": "owner none",
+      "input": {
+        "kind": "owner",
+        "chain": [
+          {
+            "pid": 11,
+            "command": null
+          }
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "parent alive",
+      "input": {
+        "kind": "parent",
+        "env": {
+          "NOMO_HOOK_PPID": "4242"
+        },
+        "alive": [
+          4242
+        ]
+      },
+      "expected": 4242
+    },
+    {
+      "name": "parent dead",
+      "input": {
+        "kind": "parent",
+        "env": {
+          "NOMO_HOOK_PPID": "4242"
+        },
+        "alive": []
+      },
+      "expected": null
+    },
+    {
+      "name": "parent one",
+      "input": {
+        "kind": "parent",
+        "env": {
+          "NOMO_HOOK_PPID": "1"
+        },
+        "alive": [
+          1
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "parent zero",
+      "input": {
+        "kind": "parent",
+        "env": {
+          "NOMO_HOOK_PPID": "0"
+        },
+        "alive": [
+          0
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "parent junk",
+      "input": {
+        "kind": "parent",
+        "env": {
+          "NOMO_HOOK_PPID": "12a"
+        },
+        "alive": [
+          12
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "parent absent",
+      "input": {
+        "kind": "parent",
+        "env": {},
+        "alive": []
+      },
+      "expected": null
+    },
+    {
+      "name": "parent empty",
+      "input": {
+        "kind": "parent",
+        "env": {
+          "NOMO_HOOK_PPID": ""
+        },
+        "alive": []
+      },
+      "expected": null
+    },
+    {
+      "name": "parent too long",
+      "input": {
+        "kind": "parent",
+        "env": {
+          "NOMO_HOOK_PPID": "12345678901"
+        },
+        "alive": [
+          1
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "parent leading zero",
+      "input": {
+        "kind": "parent",
+        "env": {
+          "NOMO_HOOK_PPID": "0042"
+        },
+        "alive": [
+          42
+        ]
+      },
+      "expected": 42
+    },
+    {
+      "name": "parent space",
+      "input": {
+        "kind": "parent",
+        "env": {
+          "NOMO_HOOK_PPID": " 42"
+        },
+        "alive": [
+          42
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "plan turn creates",
+      "input": {
+        "kind": "plan",
+        "event": "turn",
+        "record": null,
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "start",
+        "prio": 0,
+        "status": "working",
+        "turnStartedAt": 1795960992
+      }
+    },
+    {
+      "name": "plan beat without row",
+      "input": {
+        "kind": "plan",
+        "event": "beat",
+        "record": null,
+        "now": 1795960992221
+      },
+      "expected": null
+    },
+    {
+      "name": "plan stop without row",
+      "input": {
+        "kind": "plan",
+        "event": "stop",
+        "record": null,
+        "now": 1795960992221
+      },
+      "expected": null
+    },
+    {
+      "name": "plan turn on done re-anchors",
+      "input": {
+        "kind": "plan",
+        "event": "turn",
+        "record": {
+          "agent": "antigravity",
+          "op": "done",
+          "lastEvent": "working",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working",
+        "turnStartedAt": 1795960992
+      }
+    },
+    {
+      "name": "plan beat on done",
+      "input": {
+        "kind": "plan",
+        "event": "beat",
+        "record": {
+          "agent": "antigravity",
+          "op": "update",
+          "lastEvent": "done",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": null
+    },
+    {
+      "name": "plan beat keep-alive",
+      "input": {
+        "kind": "plan",
+        "event": "beat",
+        "record": {
+          "agent": "antigravity",
+          "op": "update",
+          "lastEvent": "working",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working",
+        "turnStartedAt": 1795960000
+      }
+    },
+    {
+      "name": "plan turn throttled",
+      "input": {
+        "kind": "plan",
+        "event": "turn",
+        "record": {
+          "agent": "antigravity",
+          "op": "update",
+          "lastEvent": "working",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960992121
+        },
+        "now": 1795960992221
+      },
+      "expected": null
+    },
+    {
+      "name": "plan stop",
+      "input": {
+        "kind": "plan",
+        "event": "stop",
+        "record": {
+          "agent": "antigravity",
+          "op": "update",
+          "lastEvent": "working",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done",
+        "turnStartedAt": 1795960000
+      }
+    },
+    {
+      "name": "plan second stop",
+      "input": {
+        "kind": "plan",
+        "event": "stop",
+        "record": {
+          "agent": "antigravity",
+          "op": "done",
+          "lastEvent": "working",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": null
+    },
+    {
+      "name": "plan second stop pending",
+      "input": {
+        "kind": "plan",
+        "event": "stop",
+        "record": {
+          "agent": "antigravity",
+          "op": "done",
+          "lastEvent": "working",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221,
+          "donePending": true
+        },
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "done",
+        "prio": 0,
+        "status": "done",
+        "turnStartedAt": 1795960000
+      }
+    },
+    {
+      "name": "plan start",
+      "input": {
+        "kind": "plan",
+        "event": "start",
+        "record": {
+          "agent": "antigravity",
+          "op": "update",
+          "lastEvent": "working",
+          "turnStartedAt": 1795960000,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": null
+    },
+    {
+      "name": "plan non-finite turn",
+      "input": {
+        "kind": "plan",
+        "event": "beat",
+        "record": {
+          "agent": "antigravity",
+          "op": "update",
+          "lastEvent": "working",
+          "turnStartedAt": null,
+          "ts": 1795960972221
+        },
+        "now": 1795960992221
+      },
+      "expected": {
+        "op": "update",
+        "prio": 0,
+        "status": "working"
+      }
+    },
+    {
+      "name": "model \" gemini-3-pro \"",
+      "input": {
+        "kind": "model",
+        "input": {
+          "modelName": " gemini-3-pro "
+        }
+      },
+      "expected": "gemini-3-pro"
+    },
+    {
+      "name": "model \"\"",
+      "input": {
+        "kind": "model",
+        "input": {
+          "modelName": ""
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "model \"   \"",
+      "input": {
+        "kind": "model",
+        "input": {
+          "modelName": "   "
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "model 3",
+      "input": {
+        "kind": "model",
+        "input": {
+          "modelName": 3
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "model \"mmmmmmmmmmmmmmmmmmm",
+      "input": {
+        "kind": "model",
+        "input": {
+          "modelName": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm"
+        }
+      },
+      "expected": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm"
+    },
+    {
+      "name": "surface \"/Users/me/.gemini/antigravity-cli/brain/x/t.jsonl\"",
+      "input": {
+        "kind": "surface",
+        "path": "/Users/me/.gemini/antigravity-cli/brain/x/t.jsonl"
+      },
+      "expected": "cli"
+    },
+    {
+      "name": "surface \"/Users/me/.gemini/antigravity/brain/x\"",
+      "input": {
+        "kind": "surface",
+        "path": "/Users/me/.gemini/antigravity/brain/x"
+      },
+      "expected": "app"
+    },
+    {
+      "name": "surface \"/x/.gemini/antigravity-cli/brainx\"",
+      "input": {
+        "kind": "surface",
+        "path": "/x/.gemini/antigravity-cli/brainx"
+      },
+      "expected": null
+    },
+    {
+      "name": "surface 5",
+      "input": {
+        "kind": "surface",
+        "path": 5
+      },
+      "expected": null
+    },
+    {
+      "name": "surface null",
+      "input": {
+        "kind": "surface",
+        "path": null
+      },
+      "expected": null
+    }
+  ]
+}

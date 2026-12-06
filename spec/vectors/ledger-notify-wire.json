@@ -1,0 +1,437 @@
+{
+  "family": "ledger-notify-wire",
+  "source": "src/core/notify-wire.ts (unwrapNotify, wireNotifyArray, parseNotifyFromToml, tomlMayNeedNotifyRepair)",
+  "note": "program = nomoNotifyProgram(\"/Users/karrix\") = \"/Users/karrix/.config/cc-status/hook-shim.sh\". wireNotifyArray existing null = undefined. JSON-embedded --previous-notify strings must match JSON.stringify byte for byte.",
+  "rows": [
+    {
+      "name": "unwrapNotify/empty → null",
+      "input": [],
+      "expected": null
+    },
+    {
+      "name": "unwrapNotify/non-nomo passes through",
+      "input": [
+        "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+        "turn-ended"
+      ],
+      "expected": [
+        "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+        "turn-ended"
+      ]
+    },
+    {
+      "name": "unwrapNotify/nomo-only legacy chain → null",
+      "input": [
+        "/Users/karrix/api-status/nomo/plugin/scripts/notify-chain.sh",
+        "/Users/karrix/api-status/nomo/plugin/dist/codex-notify.mjs"
+      ],
+      "expected": null
+    },
+    {
+      "name": "unwrapNotify/nomo-only stable chain → null",
+      "input": [
+        "/Users/karrix/.config/cc-status/hook-shim.sh",
+        "codex-notify"
+      ],
+      "expected": null
+    },
+    {
+      "name": "unwrapNotify/single legacy wrap → original",
+      "input": [
+        "/Users/karrix/api-status/nomo/plugin/scripts/notify-chain.sh",
+        "/Users/karrix/api-status/nomo/plugin/dist/codex-notify.mjs",
+        "--",
+        "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+        "turn-ended"
+      ],
+      "expected": [
+        "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+        "turn-ended"
+      ]
+    },
+    {
+      "name": "unwrapNotify/single stable wrap → original",
+      "input": [
+        "/Users/karrix/.config/cc-status/hook-shim.sh",
+        "codex-notify",
+        "--",
+        "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+        "turn-ended"
+      ],
+      "expected": [
+        "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+        "turn-ended"
+      ]
+    },
+    {
+      "name": "unwrapNotify/hook-shim without codex-notify is not nomo's",
+      "input": [
+        "/Users/karrix/.config/cc-status/hook-shim.sh",
+        "other",
+        "--",
+        "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient"
+      ],
+      "expected": [
+        "/Users/karrix/.config/cc-status/hook-shim.sh",
+        "other",
+        "--",
+        "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient"
+      ]
+    },
+    {
+      "name": "unwrapNotify/nomo-in-nomo double wrap → original",
+      "input": [
+        "/Users/karrix/api-status/nomo/plugin/scripts/notify-chain.sh",
+        "/Users/karrix/api-status/nomo/plugin/dist/codex-notify.mjs",
+        "--",
+        "/Users/karrix/api-status/nomo/plugin/scripts/notify-chain.sh",
+        "/Users/karrix/api-status/nomo/plugin/dist/codex-notify.mjs",
+        "--",
+        "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+        "turn-ended"
+      ],
+      "expected": [
+        "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+        "turn-ended"
+      ]
+    },
+    {
+      "name": "unwrapNotify/host --previous-notify re-embedding nomo drops the re-entry",
+      "input": [
+        "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+        "turn-ended",
+        "--previous-notify",
+        "[\"/Users/karrix/api-status/nomo/plugin/scripts/notify-chain.sh\",\"/Users/karrix/api-status/nomo/plugin/dist/codex-notify.mjs\",\"--\",\"/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient\",\"turn-ended\"]"
+      ],
+      "expected": [
+        "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+        "turn-ended"
+      ]
+    },
+    {
+      "name": "unwrapNotify/--previous-notify unwrapping to a different command is kept, unwrapped",
+      "input": [
+        "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+        "turn-ended",
+        "--previous-notify",
+        "[\"/Users/karrix/api-status/nomo/plugin/scripts/notify-chain.sh\",\"/Users/karrix/api-status/nomo/plugin/dist/codex-notify.mjs\",\"--\",\"/usr/local/bin/other-notify\",\"arg\"]"
+      ],
+      "expected": [
+        "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+        "turn-ended",
+        "--previous-notify",
+        "[\"/usr/local/bin/other-notify\",\"arg\"]"
+      ]
+    },
+    {
+      "name": "unwrapNotify/non-nomo --previous-notify left alone",
+      "input": [
+        "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+        "turn-ended",
+        "--previous-notify",
+        "[\"/usr/bin/say\",\"done\"]"
+      ],
+      "expected": [
+        "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+        "turn-ended",
+        "--previous-notify",
+        "[\"/usr/bin/say\",\"done\"]"
+      ]
+    },
+    {
+      "name": "unwrapNotify/unparseable nomo-referencing --previous-notify dropped",
+      "input": [
+        "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+        "turn-ended",
+        "--previous-notify",
+        "[notify-chain.sh oops"
+      ],
+      "expected": [
+        "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+        "turn-ended"
+      ]
+    },
+    {
+      "name": "unwrapNotify/nomo-only --previous-notify embed dropped",
+      "input": [
+        "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+        "turn-ended",
+        "--previous-notify",
+        "[\"/Users/karrix/api-status/nomo/plugin/scripts/notify-chain.sh\",\"/Users/karrix/api-status/nomo/plugin/dist/codex-notify.mjs\"]"
+      ],
+      "expected": [
+        "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+        "turn-ended"
+      ]
+    },
+    {
+      "name": "unwrapNotify/observed triple nest → host command",
+      "input": [
+        "/Users/karrix/api-status/nomo/plugin/scripts/notify-chain.sh",
+        "/Users/karrix/api-status/nomo/plugin/dist/codex-notify.mjs",
+        "--",
+        "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+        "turn-ended",
+        "--previous-notify",
+        "[\"/Users/karrix/api-status/nomo/plugin/scripts/notify-chain.sh\",\"/Users/karrix/api-status/nomo/plugin/dist/codex-notify.mjs\",\"--\",\"/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient\",\"turn-ended\",\"--previous-notify\",\"[\\\"/Users/karrix/.codex/.tmp/marketplaces/nomo/plugin/scripts/notify-chain.sh\\\",\\\"/Users/karrix/.codex/.tmp/marketplaces/nomo/plugin/dist/codex-notify.mjs\\\",\\\"--\\\",\\\"/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient\\\",\\\"turn-ended\\\"]\"]"
+      ],
+      "expected": [
+        "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+        "turn-ended"
+      ]
+    },
+    {
+      "name": "wireNotifyArray/no existing → nomo-only",
+      "input": {
+        "existing": null,
+        "program": "/Users/karrix/.config/cc-status/hook-shim.sh"
+      },
+      "expected": [
+        "/Users/karrix/.config/cc-status/hook-shim.sh",
+        "codex-notify"
+      ]
+    },
+    {
+      "name": "wireNotifyArray/empty existing → nomo-only",
+      "input": {
+        "existing": [],
+        "program": "/Users/karrix/.config/cc-status/hook-shim.sh"
+      },
+      "expected": [
+        "/Users/karrix/.config/cc-status/hook-shim.sh",
+        "codex-notify"
+      ]
+    },
+    {
+      "name": "wireNotifyArray/wraps a plain original",
+      "input": {
+        "existing": [
+          "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+          "turn-ended"
+        ],
+        "program": "/Users/karrix/.config/cc-status/hook-shim.sh"
+      },
+      "expected": [
+        "/Users/karrix/.config/cc-status/hook-shim.sh",
+        "codex-notify",
+        "--",
+        "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+        "turn-ended"
+      ]
+    },
+    {
+      "name": "wireNotifyArray/own output is a fixed point",
+      "input": {
+        "existing": [
+          "/Users/karrix/.config/cc-status/hook-shim.sh",
+          "codex-notify",
+          "--",
+          "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+          "turn-ended"
+        ],
+        "program": "/Users/karrix/.config/cc-status/hook-shim.sh"
+      },
+      "expected": [
+        "/Users/karrix/.config/cc-status/hook-shim.sh",
+        "codex-notify",
+        "--",
+        "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+        "turn-ended"
+      ]
+    },
+    {
+      "name": "wireNotifyArray/legacy wrap re-pointed",
+      "input": {
+        "existing": [
+          "/Users/karrix/api-status/nomo/plugin/scripts/notify-chain.sh",
+          "/Users/karrix/api-status/nomo/plugin/dist/codex-notify.mjs",
+          "--",
+          "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+          "turn-ended"
+        ],
+        "program": "/Users/karrix/.config/cc-status/hook-shim.sh"
+      },
+      "expected": [
+        "/Users/karrix/.config/cc-status/hook-shim.sh",
+        "codex-notify",
+        "--",
+        "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+        "turn-ended"
+      ]
+    },
+    {
+      "name": "wireNotifyArray/legacy nomo-only → stable nomo-only",
+      "input": {
+        "existing": [
+          "/Users/karrix/api-status/nomo/plugin/scripts/notify-chain.sh",
+          "/Users/karrix/api-status/nomo/plugin/dist/codex-notify.mjs"
+        ],
+        "program": "/Users/karrix/.config/cc-status/hook-shim.sh"
+      },
+      "expected": [
+        "/Users/karrix/.config/cc-status/hook-shim.sh",
+        "codex-notify"
+      ]
+    },
+    {
+      "name": "wireNotifyArray/other HOME's shim re-pointed in place",
+      "input": {
+        "existing": [
+          "/Users/someone-else/.config/cc-status/hook-shim.sh",
+          "codex-notify",
+          "--",
+          "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+          "turn-ended"
+        ],
+        "program": "/Users/karrix/.config/cc-status/hook-shim.sh"
+      },
+      "expected": [
+        "/Users/karrix/.config/cc-status/hook-shim.sh",
+        "codex-notify",
+        "--",
+        "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+        "turn-ended"
+      ]
+    },
+    {
+      "name": "wireNotifyArray/observed triple nest → one clean wrap",
+      "input": {
+        "existing": [
+          "/Users/karrix/api-status/nomo/plugin/scripts/notify-chain.sh",
+          "/Users/karrix/api-status/nomo/plugin/dist/codex-notify.mjs",
+          "--",
+          "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+          "turn-ended",
+          "--previous-notify",
+          "[\"/Users/karrix/api-status/nomo/plugin/scripts/notify-chain.sh\",\"/Users/karrix/api-status/nomo/plugin/dist/codex-notify.mjs\",\"--\",\"/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient\",\"turn-ended\",\"--previous-notify\",\"[\\\"/Users/karrix/.codex/.tmp/marketplaces/nomo/plugin/scripts/notify-chain.sh\\\",\\\"/Users/karrix/.codex/.tmp/marketplaces/nomo/plugin/dist/codex-notify.mjs\\\",\\\"--\\\",\\\"/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient\\\",\\\"turn-ended\\\"]\"]"
+        ],
+        "program": "/Users/karrix/.config/cc-status/hook-shim.sh"
+      },
+      "expected": [
+        "/Users/karrix/.config/cc-status/hook-shim.sh",
+        "codex-notify",
+        "--",
+        "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+        "turn-ended"
+      ]
+    },
+    {
+      "name": "wireNotifyArray/stable chain re-embedded under a host still unwraps",
+      "input": {
+        "existing": [
+          "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+          "turn-ended",
+          "--previous-notify",
+          "[\"/Users/karrix/.config/cc-status/hook-shim.sh\",\"codex-notify\",\"--\",\"/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient\",\"turn-ended\"]"
+        ],
+        "program": "/Users/karrix/.config/cc-status/hook-shim.sh"
+      },
+      "expected": [
+        "/Users/karrix/.config/cc-status/hook-shim.sh",
+        "codex-notify",
+        "--",
+        "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+        "turn-ended"
+      ]
+    },
+    {
+      "name": "parseNotifyFromToml/absent",
+      "input": "model = \"gpt\"\n\n[table]\nx = 1\n",
+      "expected": {
+        "present": false,
+        "value": null
+      }
+    },
+    {
+      "name": "parseNotifyFromToml/top-level single-line array",
+      "input": "model = \"gpt\"\nnotify = [\"/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient\", \"turn-ended\"]\n\n[table]\n",
+      "expected": {
+        "present": true,
+        "value": [
+          "/Users/karrix/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+          "turn-ended"
+        ]
+      }
+    },
+    {
+      "name": "parseNotifyFromToml/notify inside a table is not top-level",
+      "input": "[desktop]\nnotify = [\"x\"]\n",
+      "expected": {
+        "present": false,
+        "value": null
+      }
+    },
+    {
+      "name": "parseNotifyFromToml/notify after a table header is not top-level",
+      "input": "model = \"gpt\"\n  [desktop]\nnotify = [\"x\"]\n",
+      "expected": {
+        "present": false,
+        "value": null
+      }
+    },
+    {
+      "name": "parseNotifyFromToml/multi-line array → present, unparseable",
+      "input": "notify = [\n  \"multi\",\n  \"line\",\n]\n",
+      "expected": {
+        "present": true,
+        "value": null
+      }
+    },
+    {
+      "name": "parseNotifyFromToml/inline table → present, unparseable",
+      "input": "notify = { a = 1 }\n",
+      "expected": {
+        "present": true,
+        "value": null
+      }
+    },
+    {
+      "name": "tomlMayNeedNotifyRepair/empty file",
+      "input": {
+        "toml": "",
+        "program": "/Users/karrix/.config/cc-status/hook-shim.sh"
+      },
+      "expected": false
+    },
+    {
+      "name": "tomlMayNeedNotifyRepair/foreign notify",
+      "input": {
+        "toml": "model = \"gpt\"\nnotify = [\"/usr/bin/say\", \"hi\"]\n",
+        "program": "/Users/karrix/.config/cc-status/hook-shim.sh"
+      },
+      "expected": false
+    },
+    {
+      "name": "tomlMayNeedNotifyRepair/legacy chain",
+      "input": {
+        "toml": "notify = [\"/Users/karrix/api-status/nomo/plugin/scripts/notify-chain.sh\"]",
+        "program": "/Users/karrix/.config/cc-status/hook-shim.sh"
+      },
+      "expected": true
+    },
+    {
+      "name": "tomlMayNeedNotifyRepair/current shim",
+      "input": {
+        "toml": "notify = [\"/Users/karrix/.config/cc-status/hook-shim.sh\",\"codex-notify\"]",
+        "program": "/Users/karrix/.config/cc-status/hook-shim.sh"
+      },
+      "expected": false
+    },
+    {
+      "name": "tomlMayNeedNotifyRepair/other HOME's shim",
+      "input": {
+        "toml": "notify = [\"/other/home/.config/cc-status/hook-shim.sh\",\"codex-notify\"]",
+        "program": "/Users/karrix/.config/cc-status/hook-shim.sh"
+      },
+      "expected": true
+    },
+    {
+      "name": "tomlMayNeedNotifyRepair/slash-escaped stable nomo re-embedded by a host",
+      "input": {
+        "toml": "notify = [\"/opt/host\", \"turn-ended\", \"--previous-notify\", \"[\\\"\\\\/Users\\\\/karrix\\\\/.config\\\\/cc-status\\\\/hook-shim.sh\\\",\\\"codex-notify\\\"]\"]",
+        "program": "/Users/karrix/.config/cc-status/hook-shim.sh"
+      },
+      "expected": false
+    }
+  ]
+}

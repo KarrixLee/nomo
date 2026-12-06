@@ -8,7 +8,7 @@ triggers:
 Run this exact command with the exec tool and show its output verbatim to the user:
 
 ```
-/bin/sh -c 'NOMOS="$HOME/.config/cc-status/hook-shim.sh"; for NOMOR in "$HOME"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x "$NOMOR/scripts/run.sh" ] && [ -f "$NOMOR/dist/reset.mjs" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/reset.mjs"; done; [ -x "$NOMOS" ] && exec "$NOMOS" reset; echo "Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo"; exit 1'
+/bin/sh -c 'NOMOS="$HOME/.config/cc-status/hook-shim.sh"; for NOMOR in "$HOME"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin; do [ -x "$NOMOR/scripts/run.sh" ] && [ -f "$NOMOR/dist/reset.mjs" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/reset.mjs"; done; [ -x "$NOMOS" ] && [ -O "$NOMOS" ] && exec "$NOMOS" reset; echo "Nomo could not find its installed files - reinstall: devin plugins install KarrixLee/nomo"; exit 1'
 ```
 
 What it does (relay the printed summary):

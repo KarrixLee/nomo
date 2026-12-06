@@ -1,0 +1,154 @@
+{
+  "family": "ledger-agent-tails",
+  "source": "src/core/adapter.ts (lastTurnLine, codexLastTurnEvent, claudeTailPendingApproval), src/entries/cc-watchdog.ts tailShowsInterrupt",
+  "note": "input.tail is the raw tail text (lines joined by \\n). expected null = no line / no boundary.",
+  "rows": [
+    {
+      "name": "lastTurnLine truncated first line skipped",
+      "input": {
+        "tail": "_id\":\"abc\",\"type\":\"assistant\",\"message\":{\"content\":\"tail\"}}\n{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"the real last turn\"}]}}"
+      },
+      "expected": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"the real last turn\"}]}}"
+    },
+    {
+      "name": "lastTurnLine truncated trailing partial write skipped",
+      "input": {
+        "tail": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"done turn\"}]}}\n{\"type\":\"assist"
+      },
+      "expected": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"done turn\"}]}}"
+    },
+    {
+      "name": "lastTurnLine system-only line → null",
+      "input": {
+        "tail": "{\"type\":\"system\",\"x\":1}"
+      },
+      "expected": null
+    },
+    {
+      "name": "lastTurnLine empty → null",
+      "input": {
+        "tail": ""
+      },
+      "expected": null
+    },
+    {
+      "name": "lastTurnLine non-JSON → null",
+      "input": {
+        "tail": "not json at all"
+      },
+      "expected": null
+    },
+    {
+      "name": "lastTurnLine JSON scalar and array lines skipped",
+      "input": {
+        "tail": "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"x\"}]}}\n42\n[1,2]\nnull"
+      },
+      "expected": "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"x\"}]}}"
+    },
+    {
+      "name": "codexLastTurnEvent agent_message only → null",
+      "input": {
+        "tail": "{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"agent_message\",\"message\":\"x\"}}"
+      },
+      "expected": null
+    },
+    {
+      "name": "codexLastTurnEvent empty → null",
+      "input": {
+        "tail": ""
+      },
+      "expected": null
+    },
+    {
+      "name": "codexLastTurnEvent non-JSON → null",
+      "input": {
+        "tail": "not json at all"
+      },
+      "expected": null
+    },
+    {
+      "name": "codexLastTurnEvent event_msg substring in a non-event row → null",
+      "input": {
+        "tail": "{\"type\":\"response_item\",\"note\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}"
+      },
+      "expected": null
+    },
+    {
+      "name": "codexLastTurnEvent last boundary wins over trailing noise",
+      "input": {
+        "tail": "{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"agent_message\"}}\n{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"turn_aborted\"}}\n{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\"}}"
+      },
+      "expected": "turn_aborted"
+    },
+    {
+      "name": "tailShowsInterrupt codex turn_aborted → interrupt",
+      "input": {
+        "tail": "{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"turn_aborted\"}}",
+        "agent": "codex"
+      },
+      "expected": true
+    },
+    {
+      "name": "tailShowsInterrupt codex task_complete → not",
+      "input": {
+        "tail": "{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}",
+        "agent": "codex"
+      },
+      "expected": false
+    },
+    {
+      "name": "tailShowsInterrupt codex abort then task_started → not",
+      "input": {
+        "tail": "{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"turn_aborted\"}}\n{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}",
+        "agent": "codex"
+      },
+      "expected": false
+    },
+    {
+      "name": "tailShowsInterrupt claude interrupt marker → interrupt",
+      "input": {
+        "tail": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Request interrupted by user]\"}]}}",
+        "agent": "claude"
+      },
+      "expected": true
+    },
+    {
+      "name": "tailShowsInterrupt claude ordinary assistant turn → not",
+      "input": {
+        "tail": "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"still working\"}]}}",
+        "agent": "claude"
+      },
+      "expected": false
+    },
+    {
+      "name": "tailShowsInterrupt codex turn_aborted read for a claude row → not",
+      "input": {
+        "tail": "{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"turn_aborted\"}}",
+        "agent": "claude"
+      },
+      "expected": false
+    },
+    {
+      "name": "tailShowsInterrupt unknown agent → not",
+      "input": {
+        "tail": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Request interrupted by user]\"}]}}",
+        "agent": "some-future-agent"
+      },
+      "expected": false
+    },
+    {
+      "name": "claudeTailPendingApproval old assistant text + cmux metadata rows → not pending",
+      "input": {
+        "tail": "{\"type\":\"assistant\",\"isSidechain\":false,\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"All done — the fix is in.\"}]}}\n{\"type\":\"attachment\"}\n{\"type\":\"system\",\"subtype\":\"resume\"}\n{\"type\":\"ai-title\",\"title\":\"Investigate x\"}\n{\"type\":\"last-prompt\"}\n{\"type\":\"mode\"}\n{\"type\":\"permission-mode\",\"mode\":\"auto\"}"
+      },
+      "expected": false
+    },
+    {
+      "name": "claudeTailPendingApproval unanswered AskUserQuestion + permission-mode row → pending",
+      "input": {
+        "tail": "{\"type\":\"assistant\",\"isSidechain\":false,\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_ask1\",\"name\":\"AskUserQuestion\",\"input\":{}}]}}\n{\"type\":\"permission-mode\",\"mode\":\"auto\"}"
+      },
+      "expected": true
+    }
+  ]
+}

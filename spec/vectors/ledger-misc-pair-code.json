@@ -1,0 +1,18 @@
+{
+  "family": "ledger-misc-pair-code",
+  "source": "src/core/wordlist.ts (BIP39_WORDLIST)",
+  "note": "sha256 is over the words joined by \"\\n\" plus one trailing \"\\n\". index564 is the word pair-code.test.ts's uniformIndex example lands on.",
+  "rows": [
+    {
+      "name": "wordlist/BIP39 English: count, ends, sha256 of one word per line",
+      "input": null,
+      "expected": {
+        "count": 2048,
+        "first": "abandon",
+        "last": "zoo",
+        "index564": "educate",
+        "sha256": "2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda"
+      }
+    }
+  ]
+}

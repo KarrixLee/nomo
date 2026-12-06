@@ -1,0 +1,68 @@
+{
+  "family": "blob-seal",
+  "source": "src/core/crypto.ts encryptBlob (fixed IV via encryptBlobWithIVForVectors), decryptBlob",
+  "note": "blob = std padded base64 of iv‖AES-256-GCM(JSON text)‖tag, no AAD. plaintextText is the exact sealed UTF-8.",
+  "rows": [
+    {
+      "name": "ascii",
+      "input": {
+        "keyHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22",
+        "ivHex": "000102030405060708090a0b",
+        "plaintext": {
+          "status": "working",
+          "title": "Fix the parser",
+          "machine": "Test Mac",
+          "label": "p"
+        }
+      },
+      "expected": {
+        "blob": "AAECAwQFBgcICQoLch1QtWnCLYcaDRuU8aJWm9Di2nz9VwYZqUrEiEldTeNGnUqSjtOsvP8bXRMd1CLV/IA/NM6B09o95x4Sa1S0n0inuq0tyuCVXmBNXRcjwRLB0dqoc9YUCsFeGNltFQ==",
+        "plaintextText": "{\"status\":\"working\",\"title\":\"Fix the parser\",\"machine\":\"Test Mac\",\"label\":\"p\"}"
+      }
+    },
+    {
+      "name": "non-ascii and slash stay raw",
+      "input": {
+        "keyHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22",
+        "ivHex": "0b0a09080706050403020100",
+        "plaintext": {
+          "title": "修正 /parser 🚀",
+          "detail": "a/b \"q\""
+        }
+      },
+      "expected": {
+        "blob": "CwoJCAcGBQQDAgEAXAfhOHH85jT0O3G0Y5L9SBXabj/A5FyuU7utBGP1aafPRoGiuiZ02pRz5q+D70w0ObYAPW41aHmP+WsHiTZ7ldYJYdU=",
+        "plaintextText": "{\"title\":\"修正 /parser 🚀\",\"detail\":\"a/b \\\"q\\\"\"}"
+      }
+    },
+    {
+      "name": "integers stay integers",
+      "input": {
+        "keyHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22",
+        "ivHex": "ffffffffffffffffffffffff",
+        "plaintext": {
+          "at": 1795960992,
+          "prio": 0,
+          "n": -1,
+          "f": 1.5
+        }
+      },
+      "expected": {
+        "blob": "////////////////Q3PP4H7ZJspKCRgsTCrhpwdpWOVuzPshnjy2aQPTB7rqQiC3oF6F5bHF3SlrT/XFPn2zFEOBuUTi",
+        "plaintextText": "{\"at\":1795960992,\"prio\":0,\"n\":-1,\"f\":1.5}"
+      }
+    },
+    {
+      "name": "empty object",
+      "input": {
+        "keyHex": "256a40ccc3cbb4c7338d5fe2bfbf7ae2f021d46a71a99c0d9a935f48e9a6fe22",
+        "ivHex": "aaaaaaaaaaaaaaaaaaaaaaaa",
+        "plaintext": {}
+      },
+      "expected": {
+        "blob": "qqqqqqqqqqqqqqqqIPFFG1DezD6r3iiVMsqW/qM7",
+        "plaintextText": "{}"
+      }
+    }
+  ]
+}

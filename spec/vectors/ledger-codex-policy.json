@@ -1,0 +1,251 @@
+{
+  "family": "ledger-codex-policy",
+  "source": "src/core/permission.ts codexTurnPolicyFromRollout, codexRolloutSessionId, codexPassThroughReason, codexPromptUserRuleMatches",
+  "note": "codexPromptUserRuleMatches input.requirementsToml is the file's text (null = no file at that path). codexPassThroughReason expected null = hold for the phone.",
+  "rows": [
+    {
+      "name": "codexTurnPolicyFromRollout the last matching turn_context wins over an earlier one and a newer unrelated turn",
+      "input": {
+        "rollout": "{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"wanted\",\"approval_policy\":\"on-request\",\"approvals_reviewer\":\"user\"}}\n{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"wanted\",\"approval_policy\":\"on-request\",\"approvals_reviewer\":\"auto_review\"}}\n{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"other\",\"approval_policy\":\"on-request\",\"approvals_reviewer\":\"user\"}}",
+        "turnId": "wanted"
+      },
+      "expected": {
+        "approvalPolicy": "on-request",
+        "approvalsReviewer": "auto_review"
+      }
+    },
+    {
+      "name": "codexTurnPolicyFromRollout skips a malformed row and extracts the Full Access signals",
+      "input": {
+        "rollout": "{sliced\n{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"full\",\"approval_policy\":\"never\",\"sandbox_policy\":{\"type\":\"danger-full-access\"},\"permission_profile\":{\"type\":\"disabled\"}}}",
+        "turnId": "full"
+      },
+      "expected": {
+        "approvalPolicy": "never",
+        "sandboxType": "danger-full-access",
+        "permissionProfileType": "disabled"
+      }
+    },
+    {
+      "name": "codexTurnPolicyFromRollout an unknown turn is null",
+      "input": {
+        "rollout": "{sliced\n{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"full\",\"approval_policy\":\"never\"}}",
+        "turnId": "missing"
+      },
+      "expected": null
+    },
+    {
+      "name": "codexTurnPolicyFromRollout an object approval_policy rides through",
+      "input": {
+        "rollout": "{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"g\",\"approval_policy\":{\"granular\":{\"sandbox_approval\":true}},\"approvals_reviewer\":\"guardian_subagent\"}}",
+        "turnId": "g"
+      },
+      "expected": {
+        "approvalPolicy": {
+          "granular": {
+            "sandbox_approval": true
+          }
+        },
+        "approvalsReviewer": "guardian_subagent"
+      }
+    },
+    {
+      "name": "codexTurnPolicyFromRollout an empty turn id is null",
+      "input": {
+        "rollout": "{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"\",\"approval_policy\":\"never\"}}",
+        "turnId": ""
+      },
+      "expected": null
+    },
+    {
+      "name": "codexRolloutSessionId only a session_meta row supplies the id",
+      "input": {
+        "rollout": "{\"type\":\"event_msg\",\"payload\":{\"id\":\"wrong\"}}\n{\"type\":\"session_meta\",\"payload\":{\"id\":\"sess-right\"}}"
+      },
+      "expected": "sess-right"
+    },
+    {
+      "name": "codexRolloutSessionId the first session_meta wins",
+      "input": {
+        "rollout": "{\"type\":\"session_meta\",\"payload\":{\"id\":\"first\"}}\n{\"type\":\"session_meta\",\"payload\":{\"id\":\"second\"}}"
+      },
+      "expected": "first"
+    },
+    {
+      "name": "codexRolloutSessionId an empty id is none",
+      "input": {
+        "rollout": "{\"type\":\"session_meta\",\"payload\":{\"id\":\"\"}}"
+      },
+      "expected": null
+    },
+    {
+      "name": "codexRolloutSessionId no session_meta is none",
+      "input": {
+        "rollout": "{\"type\":\"event_msg\",\"payload\":{\"id\":\"wrong\"}}"
+      },
+      "expected": null
+    },
+    {
+      "name": "codexPassThroughReason no policy",
+      "input": {
+        "policy": null
+      },
+      "expected": "codex-context-unknown"
+    },
+    {
+      "name": "codexPassThroughReason approval_policy never",
+      "input": {
+        "policy": {
+          "approvalPolicy": "never"
+        }
+      },
+      "expected": "codex-full-access"
+    },
+    {
+      "name": "codexPassThroughReason auto_review on on-request",
+      "input": {
+        "policy": {
+          "approvalPolicy": "on-request",
+          "approvalsReviewer": "auto_review"
+        }
+      },
+      "expected": "codex-auto-review"
+    },
+    {
+      "name": "codexPassThroughReason guardian_subagent on granular",
+      "input": {
+        "policy": {
+          "approvalPolicy": "granular",
+          "approvalsReviewer": "guardian_subagent"
+        }
+      },
+      "expected": "codex-auto-review"
+    },
+    {
+      "name": "codexPassThroughReason auto_review on an object policy",
+      "input": {
+        "policy": {
+          "approvalPolicy": {
+            "granular": {}
+          },
+          "approvalsReviewer": "auto_review"
+        }
+      },
+      "expected": "codex-auto-review"
+    },
+    {
+      "name": "codexPassThroughReason untrusted policy with auto reviewer holds",
+      "input": {
+        "policy": {
+          "approvalPolicy": "untrusted",
+          "approvalsReviewer": "auto_review"
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "codexPassThroughReason danger-full-access with manual untrusted/user holds",
+      "input": {
+        "policy": {
+          "approvalPolicy": "untrusted",
+          "approvalsReviewer": "user",
+          "sandboxType": "danger-full-access",
+          "permissionProfileType": "disabled"
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "codexPassThroughReason user reviewer on on-request holds",
+      "input": {
+        "policy": {
+          "approvalPolicy": "on-request",
+          "approvalsReviewer": "user"
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "codexPassThroughReason on-request with no reviewer is unknown",
+      "input": {
+        "policy": {
+          "approvalPolicy": "on-request"
+        }
+      },
+      "expected": "codex-context-unknown"
+    },
+    {
+      "name": "codexPassThroughReason danger-full-access alone is unknown",
+      "input": {
+        "policy": {
+          "sandboxType": "danger-full-access"
+        }
+      },
+      "expected": "codex-context-unknown"
+    },
+    {
+      "name": "codexPromptUserRuleMatches fixture rule matches its token",
+      "input": {
+        "requirementsToml": "[[rules.prefix_rules]]\npattern = [{ token = \"echo\" }]\ndecision = \"prompt-user\"\njustification = \"A person must approve this command.\"",
+        "command": "echo checkpoint-ok"
+      },
+      "expected": true
+    },
+    {
+      "name": "codexPromptUserRuleMatches fixture rule matches a basename at a later offset",
+      "input": {
+        "requirementsToml": "[[rules.prefix_rules]]\npattern = [{ token = \"echo\" }]\ndecision = \"prompt-user\"\njustification = \"A person must approve this command.\"",
+        "command": "cd x && /bin/echo hi"
+      },
+      "expected": true
+    },
+    {
+      "name": "codexPromptUserRuleMatches fixture rule does not match another command",
+      "input": {
+        "requirementsToml": "[[rules.prefix_rules]]\npattern = [{ token = \"echo\" }]\ndecision = \"prompt-user\"\njustification = \"A person must approve this command.\"",
+        "command": "ls -la"
+      },
+      "expected": false
+    },
+    {
+      "name": "codexPromptUserRuleMatches token + any_of matches",
+      "input": {
+        "requirementsToml": "[[rules.prefix_rules]]\npattern = [\n  { token = \"git\" },\n  { any_of = [\"push\", \"reset\"] },\n]\ndecision = \"prompt-user\"\n",
+        "command": "git push origin"
+      },
+      "expected": true
+    },
+    {
+      "name": "codexPromptUserRuleMatches token + any_of needs an any_of word",
+      "input": {
+        "requirementsToml": "[[rules.prefix_rules]]\npattern = [\n  { token = \"git\" },\n  { any_of = [\"push\", \"reset\"] },\n]\ndecision = \"prompt-user\"\n",
+        "command": "git status"
+      },
+      "expected": false
+    },
+    {
+      "name": "codexPromptUserRuleMatches a non prompt-user decision never matches",
+      "input": {
+        "requirementsToml": "[[rules.prefix_rules]]\npattern = [{ token = \"echo\" }]\ndecision = \"forbidden\"\njustification = \"A person must approve this command.\"",
+        "command": "echo hi"
+      },
+      "expected": false
+    },
+    {
+      "name": "codexPromptUserRuleMatches a junk file never matches",
+      "input": {
+        "requirementsToml": "not toml [[[",
+        "command": "echo hi"
+      },
+      "expected": false
+    },
+    {
+      "name": "codexPromptUserRuleMatches an absent file never matches",
+      "input": {
+        "requirementsToml": null,
+        "command": "echo hi"
+      },
+      "expected": false
+    }
+  ]
+}

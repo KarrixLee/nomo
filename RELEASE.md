@@ -1,4 +1,9 @@
-# Releasing `nomo-ai` to npm
+# Releasing
+
+Two parts: the npm package `nomo-ai` (sections 1–5) and, from 2.5.5, the engine binaries
+([Engine binaries](#engine-binaries)).
+
+## Releasing `nomo-ai` to npm
 
 Plan, not pipeline. Nothing here has been built yet. Written on branch `feat/nomo-ai-release`;
 verified against the tree at `bbeecf6`, npm 11.19.0 / bun 1.3.14 / node 26.7.0.
@@ -211,7 +216,7 @@ git log --oneline origin/main -1          # contains this release
 
 # 2. Manifests agree and dist/ is reproducible from source
 bun build.ts                              # refuses on manifest disagreement
-git diff --exit-code plugin/dist          # empty: committed bundle == freshly built
+git diff --exit-code plugin/dist          # empty: committed dist/ == freshly built
 bun test
 
 # 3. Tarball: exactly 4 files, nothing else
@@ -280,3 +285,235 @@ page. Hand that to whoever owns that repo; do not write it from here.
    failure blocks a PR rather than a release.
 3. **Who owns the npm account** and whether a second maintainer needs publish rights. Relevant now
    rather than later: adding an owner later is easy, recovering a solo account is not.
+
+## Engine binaries
+
+From 2.5.5, hooks run the compiled engine in `plugin/bin/` (plan `docs/rust-engine-plan.md` section 4).
+`plugin/bin/` is git-ignored, and CI fails any branch other than `release/*` and `main` that adds a file
+there. The binaries reach users only through the release workflow, `.github/workflows/release.yml`.
+Nobody builds a release binary on a laptop.
+
+**`main` must never ship without them.** Every Claude Code and Codex user auto-updates from `main`. A hook
+that finds no runnable binary exits 0 in silence, so a `main` without the binaries is Nomo dead for every
+agent, with no error anywhere. CI's `shipped-binaries` job guards it (NOM-249, NOM-266): on every push to
+`main` and every pull request into `main` it runs `tools/check-shipped-binaries.sh` on Linux x86_64, Linux
+aarch64 and macOS. It fails unless:
+
+- the three binaries are committed with mode 755, and `plugin/bin` holds nothing else but `SHA256SUMS`;
+- `SHA256SUMS` lists exactly them and matches;
+- `engine/`, `rust-toolchain.toml` and `plugin.json` are unchanged since the commit that last touched
+  `SHA256SUMS`, so the binaries are the build of the source beside them (any change there needs the release
+  workflow again);
+- each runner's own binary prints `plugin.json`'s version and is not a developer's build;
+- on macOS, `nomo-darwin` passes `codesign --verify --strict`, is signed by the release team, and has the
+  hardened runtime (both read from `codesign -dv --verbose=4`). The team is **H79Y35YW74**, from the
+  certificate `Developer ID Application: Pok Man Li (H79Y35YW74)`; the repository variable `NOMO_TEAM_ID`
+  overrides it if the certificate ever moves to another team. A laptop build fails here.
+
+`SHA256SUMS` sits next to the files it lists, so it catches a corrupted file, not a tampered tree: whoever can
+change a binary in a commit can change its line too. The protection is the ruleset and the `release`
+environment below, and on macOS the signature.
+
+The ruleset in step 3 below makes these three jobs required on `main`.
+
+### One-time setup (owner)
+
+Do these once, **in this order**, on the `KarrixLee/nomo` repository, and finish steps 1 to 3 **before you
+add any secret**. A secret added first sits in a repository where an unprotected `main` and an environment
+without a reviewer would let a run reach it unapproved. Nobody else can apply these: they need the owner's
+account. Until they are done, the safeguards this file describes are requirements, not facts.
+
+1. **Create the `release` environment.** Settings → Environments → **New environment** → name it
+   `release` → **Configure environment**. On that page:
+   - **Required reviewers:** tick it, type `KarrixLee` in the box, pick yourself. Leave **Prevent
+     self-review** unticked: you are the only reviewer, and with it ticked nobody could approve your own
+     run.
+   - **Allow administrators to bypass configured protection rules:** untick it, so no run skips the
+     approval, yours included.
+   - **Deployment branches and tags:** choose **Selected branches and tags** → **Add deployment branch or
+     tag rule** → Ref type **Branch**, name pattern `release/*` → **Add rule**.
+   - Click **Save protection rules**.
+2. **Turn off pull-request powers for Actions.** Settings → Actions → General → **Workflow permissions**:
+   - Choose **Read repository contents and packages permissions**.
+   - Untick **Allow GitHub Actions to create and approve pull requests**.
+   - Click **Save**.
+3. **Protect `main` with a branch ruleset.**
+   - Settings → Rules → Rulesets → **Add branch ruleset**, named `protect-main`.
+   - **Enforcement status:** Active.
+   - **Bypass list:** leave it empty.
+   - **Target branches:** **Add target** → **Include default branch**.
+   - Tick these rules:
+     - **Restrict deletions**.
+     - **Block force pushes**.
+     - **Require a pull request before merging**, with **Required approvals** set to 0 (you are the only
+       maintainer).
+     - **Require status checks to pass**, with the one check named exactly `shipped-binaries`. It is green
+       only when all three platform legs (`shipped-binaries leg (…)`) passed, so adding a platform never
+       needs a ruleset change.
+   - Leave these rules off:
+     - **Require linear history**: release merges use merge commits.
+     - **Require signed commits**: the release workflow's binary commit is not signed.
+   - Click **Create**.
+4. **Add the secrets to the environment.** Settings → Environments → `release` → **Environment
+   secrets** → **Add environment secret**, once for each row below. Never add them as repository secrets.
+   All six come from your Apple Developer account. Never paste their values anywhere else.
+
+   | Secret | What it is | Where it comes from |
+   | -- | -- | -- |
+   | `MACOS_CERT_P12_BASE64` | your "Developer ID Application" certificate with its private key, as a `.p12`, base64-encoded (`base64 -i cert.p12 \| pbcopy`) | developer.apple.com → Certificates → + → Developer ID Application; then Keychain Access → export the certificate with its key as `.p12` |
+   | `MACOS_CERT_PASSWORD` | the password you set when exporting that `.p12` | you chose it |
+   | `NOMO_SIGN_IDENTITY` | the identity string, exactly `Developer ID Application: <Name> (<TEAMID>)` | `security find-identity -v -p codesigning` |
+   | `NOTARY_KEY_P8_BASE64` | the App Store Connect API key file `AuthKey_<KEYID>.p8`, base64-encoded | App Store Connect → Users and Access → Integrations → Team Keys → + (role "Developer"); the file downloads once |
+   | `NOTARY_KEY_ID` | that key's Key ID | same page |
+   | `NOTARY_ISSUER_ID` | the Issuer ID shown above the keys list | same page |
+
+   The Team ID is the part in brackets in `NOMO_SIGN_IDENTITY`: `H79Y35YW74`, the team the macOS
+   `shipped-binaries` check expects. If you ever sign with a certificate of another team, set that team as
+   the repository variable `NOMO_TEAM_ID` (Settings → Secrets and variables → Actions → **Variables**; a Team
+   ID is printed in every signature, so it is not a secret). No other secret is needed: the commit job pushes
+   with the workflow's own token.
+
+To check it later: Settings → Environments → `release` should show "1 reviewer" and "release/*";
+Settings → Actions → General should show the PR box unticked; Settings → Rules → Rulesets should show
+`protect-main` as Active with no bypass.
+
+### Each release
+
+1. Finish the release branch as usual (manifests agree, `bun build.ts`, tests green). Push it as
+   `release/<version>`.
+2. Start the release workflow by pushing a commit whose message has `[release-build]` on a line of its own
+   (the second `-m` makes it its own paragraph):
+
+   ```
+   git commit --allow-empty -m "release: build engine binaries" -m "[release-build]" && git push
+   ```
+
+   A message that only mentions the marker inside another line starts nothing, so a commit that talks about
+   it (like this paragraph would) can never start a signing run by accident.
+
+   A manual run (Actions → **release** → Run workflow) only works once `release.yml` is on `main`, which
+   happens with the first release PR, so the push trigger is the way in. Either way it refuses any branch
+   but `release/*`.
+3. When the build jobs are green, the run stops at **sign** with "Waiting for review". Open the run,
+   click **Review deployments**, tick `release`, **Approve and deploy**.
+
+   **Your approval is the only barrier in front of the signing keys**, and GitHub's approval screen does not
+   show the workflow file the run uses (a push runs the pushed branch's own copy). Before you approve, check
+   all three, and reject the run if any one fails:
+   - the run is on the `release/<version>` branch you just pushed;
+   - its head commit is the one you expect (the run page shows the commit; compare it with
+     `git rev-parse --short HEAD` on your machine);
+   - `.github/workflows/` is unchanged from the reviewed branch:
+     `git diff <reviewed-commit> <run-commit> -- .github/workflows/` prints nothing, where the reviewed
+     commit is the last one the release review read.
+4. Pull the branch. Check the files: `cd plugin/bin && shasum -a 256 -c SHA256SUMS`, and
+   `codesign --verify --strict --verbose=2 nomo-darwin`. `tools/check-shipped-binaries.sh` runs the same
+   check as CI.
+   The binary commit is pushed with the workflow's own token, and GitHub starts no workflow for such a
+   push, so the pull request shows no checks on it yet. Push one commit of your own on top (any change
+   outside `engine/`, `rust-toolchain.toml` and `plugin.json`, or an empty commit) and the pull request's
+   checks, `shipped-binaries` included, run on the signed files.
+5. Then tag. **Tag after the binary commit**, so the tag holds the files.
+6. Merge release → main. The pull request's `shipped-binaries` checks are red until step 2's commit is on
+   the branch: never merge it red.
+7. Merge main → dev with the script, never a plain `git merge main` (NOM-251):
+
+   ```
+   git checkout dev && git pull
+   tools/merge-main-into-dev.sh        # merges origin/main; `tools/merge-main-into-dev.sh main` for a local main
+   git push
+   ```
+
+   Why: `main` tracks the binaries (the release workflow `git add -f`s them), and `.gitignore` never
+   untracks a file that arrives by merge. A plain merge would track them on `dev`. Then `plugin-bin-guard`
+   fails on `dev`, `tools/dev-bin.sh` overwrites tracked files on `dev` and every branch cut from it, and a
+   developer's build can be committed by accident. The script makes the merge commit without them
+   (`git rm --cached`, so the files stay on disk, ignored) and runs the guard. From the second release on,
+   the merge also brings a modify/delete conflict on those files (`dev` deleted them, `main` changed them);
+   the script settles it the same way. Any other conflict stops it with the merge in progress: resolve it,
+   then `git rm -q --cached -r --ignore-unmatch plugin/bin && git commit --no-edit`.
+
+   A `release/<next>` branch cut from `dev` therefore has no binaries until its own release workflow run.
+   If it reached `main` without that run, the merge would delete them from `main`: that is exactly what
+   `shipped-binaries` turns red.
+
+The jobs (review F2: building and signing never share a job, NOM-231):
+
+```
+gate ──> build (release-build.yml: linux x86_64, linux aarch64, macos) ──> sign [release] ──> commit
+```
+
+- **gate:** `cargo deny`, `cargo audit`, fmt, clippy and the tests.
+- **build** (`.github/workflows/release-build.yml`, called without secrets):
+  - **linux** (x86_64 and aarch64, each on its own runner): a static musl build through
+    `engine/build-release.sh` with cargo-zigbuild, the builder-path check, `--version` equals
+    `plugin.json`, and `--dev-build` must say "release".
+  - **macos:** `tools/sign-macos.sh build` builds both architectures, unsigned, with the same checks on
+    each (the x86_64 file runs under Rosetta).
+  - Each uploads its files with a `.sha256` beside them.
+- **sign:** checks the macOS files' SHA-256, then `tools/sign-macos.sh sign` joins them with `lipo`, runs
+  the path check, signs with hardened runtime and notarises. Then `codesign --verify`, `--version` and
+  `--dev-build` on the signed file.
+- **commit:** checks every file's SHA-256, writes `plugin/bin/SHA256SUMS`, then `git add -f` the three
+  files and the sums, commits `release: engine binaries for <version>` to the branch and pushes. A push
+  made with the workflow's token starts no other workflow.
+
+What each job can reach:
+
+| Job | Runs | Secrets | Token | Environment |
+| -- | -- | -- | -- | -- |
+| gate | cargo (deny, audit, fmt, clippy, test) | none | read, not left on disk | none |
+| build: linux ×2, macos | cargo, cargo-zigbuild, zig, every dependency build script | none (no `secrets:` passed) | read, not left on disk | none |
+| sign | `shasum`, `lipo`, `codesign`, `security`, `notarytool`, the two `tools/` scripts; no cargo, no package manager | the six above, in one step's `env:` only | read, not left on disk | `release` (owner approval, `release/*` only) |
+| commit | `sha256sum`, the path check, `git` | none | `contents: write` (the only one) | none |
+
+How sign handles the secrets:
+
+- The `.p12` and `.p8` are decoded into `$RUNNER_TEMP` with mode 0600 and removed when the step ends.
+- The keychain is created right before `codesign` and deleted right after it. An `if: always()` step
+  deletes the keychain and both files again, even when signing failed or the run was cancelled.
+- No password is ever an argument: `tools/sign-macos.sh` feeds the `.p12` password and the throwaway
+  keychain password to `security` on stdin (`security -i`). The private key is imported non-exportable
+  (`-x`).
+- The one place a tool takes credentials as arguments: `notarytool --key-id --issuer`. Those name the key
+  and are not secret; the key itself is the 0600 file.
+- `ci.yml`'s `release-guard` job fails any push where a job that builds can reach a secret or an
+  environment.
+
+Downloaded tools are pinned (review I3): actions by commit; cargo-deny, cargo-audit and cargo-zigbuild by
+exact version with `--locked` (crates.io checks every crate's checksum); zig as the `ziglang` PyPI wheel,
+installed with `pip install --require-hashes` against the SHA-256 of each Linux runner's wheel. To bump
+zig, change the version and both hashes in `release-build.yml` together, from the wheel list on
+`pypi.org/project/ziglang/<version>/#files` (the `manylinux` x86_64 and aarch64 files).
+
+### A dry run without the secrets
+
+On a scratch branch that is never pushed:
+
+- `tools/sign-macos.sh --unsigned` runs every macOS step up to the signature.
+- The two CI halves on their own: `tools/sign-macos.sh build <dir>`, then
+  `tools/sign-macos.sh sign <dir>/nomo-darwin-arm64 <dir>/nomo-darwin-x86_64 <out> --unsigned`.
+- `NOMO_CARGO_BUILD=zigbuild engine/build-release.sh --locked --target <arch>-unknown-linux-musl` builds a
+  Linux file. It needs `cargo install --locked cargo-zigbuild@0.24.1`, zig 0.17.1 on `PATH` (the
+  `ziglang` wheel in a venv, as `release-build.yml` installs it), and
+  `rustup target add <arch>-unknown-linux-musl`.
+- `tools/check-release-binary.sh plugin/bin/nomo-*` checks for builder paths.
+
+Never commit a binary from a dry run.
+
+### Codex users on a `git` marketplace
+
+A plain `codex plugin marketplace add KarrixLee/nomo` clones the whole history, every binary of every
+release included, on add and on every upgrade. Document the sparse form instead:
+
+```
+codex plugin marketplace add KarrixLee/nomo --sparse .agents --sparse plugin
+codex plugin add nomo@nomo
+codex plugin marketplace upgrade nomo
+```
+
+- It makes a blobless clone (`--filter=blob:none`): old binaries are never fetched.
+- `plugin/` (with `plugin/bin/`) is checked out in full, so `codex plugin add` installs the complete
+  plugin with every file mode kept. Verified on codex-cli 0.172.0.
+- `marketplace upgrade` makes a fresh blobless sparse clone each time, so it downloads the current
+  binaries again, about 5–6 MB, but never the old ones.
