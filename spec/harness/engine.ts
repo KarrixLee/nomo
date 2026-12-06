@@ -65,3 +65,7 @@ export function entryArgv(entry: string, args: string[] = [], pluginRoot = PLUGI
 
 /** The plugin version the engine must report (x-cc-version, pluginVersion, pidfile). */
 export const PLUGIN_VERSION: string = JSON.parse(readFileSync(join(PLUGIN, ".claude-plugin", "plugin.json"), "utf8")).version;
+/** The `x-cc-os` tag the engine must send (NOM-318): Rust's `std::env::consts` OS-ARCH for this machine. */
+const RUST_OS: Record<string, string> = { darwin: "macos", win32: "windows" };
+const RUST_ARCH: Record<string, string> = { arm64: "aarch64", x64: "x86_64" };
+export const OS_TAG = `${RUST_OS[process.platform] ?? process.platform}-${RUST_ARCH[process.arch] ?? process.arch}`;

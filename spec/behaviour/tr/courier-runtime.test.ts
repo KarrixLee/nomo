@@ -5,7 +5,7 @@
 import { expect } from "bun:test";
 import { chmodSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
-import { PLUGIN_VERSION, spec, TEST_PAIRING, type Sandbox } from "../../harness";
+import { OS_TAG, PLUGIN_VERSION, spec, TEST_PAIRING, type Sandbox } from "../../harness";
 
 const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
 const MIN = 60_000;
@@ -50,7 +50,7 @@ spec("BS-TR-14", "the helper uploads what a previous helper left, byte for byte 
     expect(post.text).toBe(JSON.stringify(JSON.parse(text).body));
     expect(post.headers["content-type"]).toBe("application/json");
     expect(Object.fromEntries(Object.entries(post.headers).filter(([k]) => k.startsWith("x-cc-")))).toEqual({
-      "x-cc-pairing": TEST_PAIRING.pairingId, "x-cc-auth": TEST_PAIRING.pcSecret, "x-cc-version": version, "x-cc-approvals": "on",
+      "x-cc-pairing": TEST_PAIRING.pairingId, "x-cc-auth": TEST_PAIRING.pcSecret, "x-cc-version": version, "x-cc-os": OS_TAG, "x-cc-approvals": "on",
     });
   }
 

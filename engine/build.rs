@@ -8,6 +8,9 @@
 //!   hook hashed the helper bundle on every event to notice "same version, rebuilt" (D5); the stamp is
 //!   the same fact baked in once, so the hook reads nothing. Content-derived on purpose (not a clock),
 //!   so two checkouts of one commit agree and do not evict each other's helper.
+//! - `NOMO_OS_ARCH`: the target's OS and CPU as `std::env::consts` names them (`macos-aarch64`,
+//!   `linux-x86_64`, `windows-x86_64`, ...), the plaintext `x-cc-os` header (NOM-318). Read here so the
+//!   header is one compile-time constant: `std::env::consts` values can't be joined in a `const`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -50,6 +53,14 @@ fn main() {
         );
     }
     println!("cargo:rustc-env=NOMO_PLUGIN_VERSION={version}");
+
+    // Cargo always sets both for a build script; an empty value would only make a tag the worker ignores.
+    let target = |key| std::env::var(key).unwrap_or_default();
+    println!(
+        "cargo:rustc-env=NOMO_OS_ARCH={}-{}",
+        target("CARGO_CFG_TARGET_OS"),
+        target("CARGO_CFG_TARGET_ARCH")
+    );
 
     // `NOMO_DEV_BUILD=1` marks a developer's build (tools/dev-bin.sh sets it; build-release.sh and the
     // release workflow never do). A dev build never rewrites the user's real hook shim when it is run by

@@ -247,7 +247,10 @@ valid. The page is deleted when pairing completes.
 Nothing else: no analytics, no crash reporting, no reads of agent credentials.
 
 **In the clear to the relay** (needed to route and authenticate): the pairing id and the computer's
-pairing secret (headers), the plugin version, whether remote approvals are on, and per event the
+pairing secret (headers), the plugin version, the computer's OS and CPU type (since 2.5.7, the
+`x-cc-os` header beside the version, for example `macos-aarch64`: the relay stores it on the pairing so
+we can count computers by OS, and keeps only a fixed list of values), whether remote approvals are on,
+and per event the
 session id, the op (`start` / `update` / `done` / `end`), a priority, timestamps, and — for a Codex
 `request_user_input` question only — `attentionKind: "userInput"`. **Sealed**: everything else —
 title, machine name, folder, status, model, tool name, command, file path, plan text, questions,

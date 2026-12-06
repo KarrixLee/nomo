@@ -5,7 +5,8 @@
 //! Rules a port most easily breaks (plan 5.2), each made a type here:
 //! - hook frames NEVER send `x-cc-role`; only the helper's own posts send `x-cc-role: watchdog` ([`Role`]);
 //! - `x-cc-approvals` is exactly `on` or `off` ([`Approvals`]);
-//! - `x-cc-version` is the version stored with the frame, plain dotted numbers;
+//! - `x-cc-version` is the version stored with the frame, plain dotted numbers, and `x-cc-os` follows it
+//!   on every route that sends it (this computer's [`OS_ARCH`], NOM-318);
 //! - 404 and 410 are "gone" strikes, nothing else is; a 200 with `dropped` is a success ([`Outcome`]).
 //!
 //! TLS is rustls (aws-lc-rs provider, post-quantum X25519MLKEM768 key exchange first: NOM-300) with bundled
@@ -23,7 +24,7 @@ use serde::Deserialize;
 use crate::base::config::{PairingId, PcSecret};
 use crate::base::json::{LenientStr, from_object_text};
 use crate::base::tier::Approvals;
-use crate::base::version::PluginVersion;
+use crate::base::version::{OS_ARCH, PluginVersion};
 
 /// A direct hook POST gives up after 2 s: a dead network must never stall a session.
 pub const HOOK_POST_TIMEOUT: Duration = Duration::from_millis(2000);
@@ -131,6 +132,7 @@ pub fn event_request(
     let mut headers = vec![("content-type", plain("application/json"))];
     headers.extend(auth_headers(auth));
     headers.push(("x-cc-version", plain(version.as_str())));
+    headers.push(("x-cc-os", plain(OS_ARCH)));
     headers.push(("x-cc-approvals", plain(approvals.header_value())));
     if role == Role::Watchdog {
         headers.push(("x-cc-role", plain("watchdog")));
@@ -154,6 +156,7 @@ pub fn full_text_request(
     let mut headers = vec![("content-type", plain("application/json"))];
     headers.extend(auth_headers(auth));
     headers.push(("x-cc-version", plain(version.as_str())));
+    headers.push(("x-cc-os", plain(OS_ARCH)));
     Request {
         method: Method::Post,
         url: format!("{base_url}/v1/cc/full"),
@@ -175,6 +178,7 @@ pub fn decision_request(
     let mut headers = vec![("content-type", plain("application/json"))];
     headers.extend(auth_headers(auth));
     headers.push(("x-cc-version", plain(version.as_str())));
+    headers.push(("x-cc-os", plain(OS_ARCH)));
     Request {
         method: Method::Post,
         url: format!("{base_url}/v1/cc/decision"),
@@ -195,6 +199,7 @@ pub fn decision_poll_request(
 ) -> Request {
     let mut headers: Vec<_> = auth_headers(auth).into();
     headers.push(("x-cc-version", plain(version.as_str())));
+    headers.push(("x-cc-os", plain(OS_ARCH)));
     Request {
         method: Method::Get,
         url: format!("{base_url}/v1/cc/decision/{request_id}"),
@@ -215,6 +220,7 @@ pub fn decision_resolve_request(
 ) -> Request {
     let mut headers: Vec<_> = auth_headers(auth).into();
     headers.push(("x-cc-version", plain(version.as_str())));
+    headers.push(("x-cc-os", plain(OS_ARCH)));
     headers.push(("content-type", plain("application/json")));
     Request {
         method: Method::Post,
@@ -236,6 +242,7 @@ pub fn pong_request(
 ) -> Request {
     let mut headers: Vec<_> = auth_headers(auth).into();
     headers.push(("x-cc-version", plain(version.as_str())));
+    headers.push(("x-cc-os", plain(OS_ARCH)));
     headers.push(("content-type", plain("application/json")));
     Request {
         method: Method::Post,
@@ -257,6 +264,7 @@ pub fn commands_socket_request(
 ) -> Request {
     let mut headers: Vec<_> = auth_headers(auth).into();
     headers.push(("x-cc-version", plain(version.as_str())));
+    headers.push(("x-cc-os", plain(OS_ARCH)));
     Request {
         method: Method::Get,
         url: format!("{base_url}/v1/cc/commands/ws"),
@@ -290,6 +298,7 @@ pub fn presence_request(
     let mut headers = vec![("content-type", plain("application/json"))];
     headers.extend(auth_headers(auth));
     headers.push(("x-cc-version", plain(version.as_str())));
+    headers.push(("x-cc-os", plain(OS_ARCH)));
     if let Some(verdict) = codex_hooks {
         headers.push(("x-cc-codex-hooks", plain(verdict)));
     }
@@ -326,6 +335,7 @@ pub fn pair_ack_request(
 ) -> Request {
     let mut headers: Vec<_> = auth_headers(auth).into();
     headers.push(("x-cc-version", plain(version.as_str())));
+    headers.push(("x-cc-os", plain(OS_ARCH)));
     Request {
         method: Method::Post,
         url: format!("{base_url}/v1/cc/pair/ack"),
@@ -693,6 +703,7 @@ mod tests {
                 "x-cc-pairing: 0123abcd0123abcd0123abcd0123abcd",
                 "x-cc-auth: pc-secret",
                 "x-cc-version: 2.5.4",
+                &format!("x-cc-os: {OS_ARCH}"),
                 "x-cc-approvals: off"
             ]
         );
@@ -723,7 +734,13 @@ mod tests {
         assert_eq!(names(&wd).last(), Some(&"x-cc-role"));
         assert_eq!(
             names(&full_text_request("u", auth, &v("2.5.4"), String::new())),
-            ["content-type", "x-cc-pairing", "x-cc-auth", "x-cc-version"]
+            [
+                "content-type",
+                "x-cc-pairing",
+                "x-cc-auth",
+                "x-cc-version",
+                "x-cc-os"
+            ]
         );
         let status = pair_status_request("https://r", auth, PAIR_POLL_TIMEOUT);
         assert_eq!(
@@ -735,7 +752,7 @@ mod tests {
         );
         assert_eq!(
             names(&pair_ack_request("u", auth, &v("2.5.4"), PAIR_POLL_TIMEOUT)),
-            ["x-cc-pairing", "x-cc-auth", "x-cc-version"]
+            ["x-cc-pairing", "x-cc-auth", "x-cc-version", "x-cc-os"]
         );
     }
 
