@@ -61,6 +61,12 @@ const CHECKOUT = join(homedir(), ".nomo");
 //
 // Codex has no update verb whatsoever — `codex plugin` is add/list/marketplace/remove — so its row is
 // GATED on how the marketplace was added and is built in preflight(); see codexMarketplaceSourceType.
+/** Set on Windows (NOM-305): the line the installer and its commands print there instead of running. The
+ *  same words as scripts/run.sh says to a command under Git Bash. */
+const WINDOWS = process.platform === "win32" || process.platform === "cygwin"
+  ? "Nomo doesn't support Windows yet. It runs on macOS and Linux. Details: https://docs.nomo.gg/setup/install"
+  : "";
+
 const CLAUDE_UPDATE = "claude plugin update nomo-cc@nomo";
 /** The plan lines for a host that already has Nomo. A two-space prefix marks a line to TYPE. */
 const CLAUDE_ROW = ["already installed — update it yourself with:", `  ${CLAUDE_UPDATE}`];
@@ -1332,6 +1338,10 @@ function runCommand(name, rest) {
     say(USAGE);
     return 0;
   }
+  if (WINDOWS) {
+    err(WINDOWS);
+    return 1;
+  }
   const [entry, args] = COMMANDS[name](rest);
   const how = installedEntry(entry);
   if (!how) {
@@ -1615,6 +1625,13 @@ async function main() {
   if (APPROVALS && (picked.size !== 1 || !picked.has("cursor"))) {
     err(`nomo-ai: --approvals is for Cursor only. Use it with --cursor and no other agent: ${CMD} --cursor --approvals ${APPROVALS}`);
     return 2;
+  }
+
+  // Windows (NOM-305): no engine is built for it, so an install would leave every hook silent. Refused
+  // before anything is pulled or written. Uninstall still runs: it only removes what Nomo wrote.
+  if (WINDOWS && !args.uninstall) {
+    err(WINDOWS);
+    return 1;
   }
 
   banner();

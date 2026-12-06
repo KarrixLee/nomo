@@ -217,8 +217,13 @@ nomo_no_engine() {
   esac
   # macOS 11 or older (Darwin 20 and below): the engine is built for macOS 12 (plan 4.3, owner decision
   # NOM-264), so it cannot start there whatever its state. One fork, on this failure path only.
+  # Windows (NOM-305): Git Bash, MSYS2 and Cygwin run this file and land on a Linux build that can never
+  # start there, so the generic lines below would send the user to reinstall or chmod it. Every way in on
+  # Windows ends here: no engine-ok stamp is ever written there, so hook lines and the shim come through
+  # this file. Plain ASCII: a Windows console may not print UTF-8.
   case "$(uname -sr 2>/dev/null)" in
     'Darwin '[0-9].*|'Darwin '1[0-9].*|'Darwin '20.*) printf 'Nomo needs macOS 12 or newer.\n'; exit 1 ;;
+    MINGW*|MSYS*|CYGWIN*) printf "Nomo doesn't support Windows yet. It runs on macOS and Linux. Details: https://docs.nomo.gg/setup/install\n"; exit 1 ;;
   esac
   if [ -x "$nomo_bin" ]; then
     # Executable, yet it did not start (the probe below): corrupt, or another machine's build.
