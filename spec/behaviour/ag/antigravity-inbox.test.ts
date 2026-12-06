@@ -29,7 +29,7 @@ async function idleCliRecord(sb: Sandbox): Promise<string> {
 
 let triggers = 0;
 /** Deliver phone commands on one helper sweep: a dead row's end POST carries them back. */
-async function sweepWith(sb: Sandbox, commands: Record<string, unknown>[], env: Record<string, string> = {}): Promise<void> {
+async function sweepWith(sb: Sandbox, commands: Record<string, unknown>[], env: Record<string, string | undefined> = {}): Promise<void> {
   sb.record(`trigger-${++triggers}`, { pid: await sb.deadPid() });
   for (const c of commands) sb.relay.queueCommand(await sb.phone.command({ kind: "send-message", sessionId: CONV, ...c }));
   const r = await sb.helper.sweepOnce({ env: { ...quiet, ...env } });
@@ -297,12 +297,12 @@ spec("BS-AG-217", "without NOMO_AGY_BIN the resume uses the first absolute PATH 
   const base = `${sb.binDir}:/usr/bin:/bin`;
   try {
     // The helper runs in HOME, where the relative entry `rel` would resolve to rel/agy.
-    await sweepWith(sb, [{ mid: "mid-aaaaaaaa", text: "one" }], { PATH: `rel:${absDir}:${base}` });
+    await sweepWith(sb, [{ mid: "mid-aaaaaaaa", text: "one" }], { PATH: `rel:${absDir}:${base}`, NOMO_AGY_BIN: undefined });
     await sb.waitFor(() => abs.runs().length === 1, { what: "the absolute PATH agy" });
     abs.stop();
     await sb.waitFor(() => abs.runs().every((r) => !alive(r.pid)), { what: "it exited" });
 
-    await sweepWith(sb, [{ mid: "mid-bbbbbbbb", text: "two" }], { PATH: `rel:${base}` });
+    await sweepWith(sb, [{ mid: "mid-bbbbbbbb", text: "two" }], { PATH: `rel:${base}`, NOMO_AGY_BIN: undefined });
     await sb.waitFor(() => home.runs().length === 1, { what: "~/.local/bin/agy" });
     expect(rel.runs()).toEqual([]);
   } finally {

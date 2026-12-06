@@ -75,8 +75,9 @@ struct Plain<'a> {
     providers: &'a [Entry<'a>],
 }
 
-/// The plaintext and the hash of what it says (state, version, numbers and reason; never a timestamp), so
-/// an unchanged reading is not uploaded again before the heartbeat.
+/// The plaintext and the hash of what it says (machine name and id, state, version, numbers and reason;
+/// never a timestamp), so an unchanged reading is not uploaded again before the heartbeat, and a renamed
+/// computer or a new machine id reaches the phone on the next read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Built {
     pub text: String,
@@ -120,7 +121,7 @@ pub fn build(
         .iter()
         .map(|e| (e.p, e.state, e.ver, e.groups, e.why))
         .collect();
-    let hash = crate::crypto::kdf::sha256_hex(&to_js_json(&said).ok()?);
+    let hash = crate::crypto::kdf::sha256_hex(&to_js_json(&(mid, machine, said)).ok()?);
     Some(Built { text, hash })
 }
 
@@ -308,6 +309,15 @@ mod tests {
         };
         assert_eq!(hash(&a, 1), hash(&b, 2), "timestamps and gen do not count");
         assert_ne!(hash(&a, 1), hash(&c, 1));
+        let e = [Entry::of(Provider::Antigravity, &a).unwrap()];
+        let with = |mid: Option<&str>, machine: &str| build(1, mid, machine, &e).unwrap().hash;
+        assert_eq!(with(None, "m"), hash(&a, 1));
+        assert_ne!(with(None, "m"), with(None, "renamed"), "a rename counts");
+        assert_ne!(
+            with(None, "m"),
+            with(Some("id"), "m"),
+            "a new machine id counts"
+        );
     }
 
     #[test]
