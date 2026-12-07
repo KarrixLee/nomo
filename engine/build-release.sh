@@ -29,6 +29,15 @@ NOMO_VERSION=$(sed -n '1p' "$here/VERSION" | tr -d '[:space:]')
 export NOMO_VERSION
 cargo_home=${CARGO_HOME:-$HOME/.cargo}
 rustup_home=${RUSTUP_HOME:-$HOME/.rustup}
-export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$cargo_home=cargo --remap-path-prefix=$rustup_home=rustup --remap-path-prefix=$repo=nomo"
+extra=
+case "$(uname -s)" in
+  MINGW* | MSYS* | CYGWIN*)
+    # Windows under Git Bash (NOM-320): rustc sees C:\... paths, so the prefixes are remapped in that
+    # spelling. The C runtime is linked in (crt-static): the exe needs no Visual C++ Redistributable.
+    cargo_home=$(cygpath -w "$cargo_home") rustup_home=$(cygpath -w "$rustup_home") repo=$(cygpath -w "$repo")
+    extra="-C target-feature=+crt-static"
+    ;;
+esac
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$cargo_home=cargo --remap-path-prefix=$rustup_home=rustup --remap-path-prefix=$repo=nomo $extra"
 cd "$here"
 cargo "${NOMO_CARGO_BUILD:-build}" --release "$@"

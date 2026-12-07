@@ -1,6 +1,7 @@
-# The release (plan 4.3-4.5, RELEASE.md "Engine binaries"): builds the three engine files from the release
-# commit, checks them, signs and notarises the macOS file, writes SHA256SUMS and commits all four to the
-# same release/<version> branch with `git add -f` (plugin/bin/ is ignored everywhere else).
+# The release (plan 4.3-4.5, RELEASE.md "Engine binaries"): builds the four engine files from the release
+# commit, checks them, signs and notarises the macOS file, writes SHA256SUMS and commits all five to the
+# same release/<version> branch with `git add -f` (plugin/bin/ is ignored everywhere else). The Windows exe
+# (NOM-320) ships unsigned until NOM-324 (see the TODO(NOM-324) before the commit job).
 #
 #   gate ──> build (release-build.yml) ──> sign [environment: release] ──> commit [contents: write]
 #
@@ -87,7 +88,7 @@ jobs:
         working-directory: .
       - run: cargo test --locked
 
-  # All four files, unsigned. No `secrets:` is passed, so the called workflow has none.
+  # All five files (Windows included, NOM-320), unsigned. No `secrets:` is passed, so the called workflow has none.
   build:
     needs: gate
     if: ${{ startsWith(github.ref, 'refs/heads/release/') }}
@@ -167,7 +168,13 @@ jobs:
           path: out/
           if-no-files-found: error
 
-  # The one job with a write token: the three files and SHA256SUMS, committed to this release branch.
+  # TODO(NOM-324): Authenticode-sign nomo-windows-x86_64.exe HERE, in its own job shaped like `sign` above:
+  # needs: build, environment: release, on a Windows runner, no cargo and no build tool; download the
+  # nomo-windows-x86_64.exe artifact, check its .sha256, sign with signtool (OV certificate + timestamp),
+  # `signtool verify /pa`, write a new .sha256 and upload it as nomo-windows-x86_64.exe-signed. Then add it to
+  # commit's `needs` and take the signed artifact below. Until then the exe ships unsigned.
+
+  # The one job with a write token: the four files and SHA256SUMS, committed to this release branch.
   # A push made with GITHUB_TOKEN starts no workflow, so this never re-triggers anything. Runs no cargo.
   commit:
     needs: [build, sign]
@@ -192,15 +199,15 @@ jobs:
             fi
           done
           [ -d artifacts/nomo-darwin ] || { echo "no sign leg produced a signed nomo-darwin" >&2; exit 1; }
-          for n in nomo-darwin nomo-linux-x86_64 nomo-linux-aarch64; do
+          for n in nomo-darwin nomo-linux-x86_64 nomo-linux-aarch64 nomo-windows-x86_64.exe; do
             (cd "artifacts/$n" && sha256sum -c "$n.sha256")
             cp "artifacts/$n/$n" "plugin/bin/$n"
             chmod 755 "plugin/bin/$n"   # +x only: the macOS signature covers the bytes, not the mode
           done
           tools/check-release-binary.sh plugin/bin/nomo-*
-          (cd plugin/bin && sha256sum nomo-darwin nomo-linux-aarch64 nomo-linux-x86_64 >SHA256SUMS && cat SHA256SUMS)
+          (cd plugin/bin && sha256sum nomo-darwin nomo-linux-aarch64 nomo-linux-x86_64 nomo-windows-x86_64.exe >SHA256SUMS && cat SHA256SUMS)
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f plugin/bin/nomo-darwin plugin/bin/nomo-linux-x86_64 plugin/bin/nomo-linux-aarch64 plugin/bin/SHA256SUMS
+          git add -f plugin/bin/nomo-darwin plugin/bin/nomo-linux-x86_64 plugin/bin/nomo-linux-aarch64 plugin/bin/nomo-windows-x86_64.exe plugin/bin/SHA256SUMS
           git commit -m "release: engine binaries for ${GITHUB_REF_NAME#release/} ($(git rev-parse --short HEAD))"
           git push origin "HEAD:${GITHUB_REF_NAME}"

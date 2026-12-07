@@ -1,5 +1,6 @@
 # The release BUILD (RELEASE.md "Engine binaries"; review F2, NOM-231): every cargo run of a release, and
-# nothing else. Called only by release.yml (workflow_call: it cannot be started on its own).
+# nothing else. Called by release.yml, and dry by ci.yml on `[spec-gate]` commits (workflow_call: it cannot be
+# started on its own).
 #
 # THIS FILE MUST NEVER SEE A SECRET. Every dependency build script and proc-macro (ring and libsqlite3-sys
 # compile C, serde_derive, thiserror-impl, ...) runs here, so: no `secrets.*`, no `environment:`, a
@@ -69,6 +70,59 @@ jobs:
           name: nomo-linux-${{ matrix.arch }}
           path: out/
           if-no-files-found: error
+
+  # Windows x86_64 (NOM-320), on the runner's own MSVC host, through engine/build-release.sh like the others
+  # (builder paths remapped in their C:\ spelling, the C runtime linked in so no Visual C++ Redistributable is
+  # needed). UNSIGNED: Authenticode signing is NOM-324 and happens after this file, in release.yml (see the
+  # TODO(NOM-324) there), never in this secret-free workflow.
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain && rustup target add x86_64-pc-windows-msvc
+      - name: build
+        run: |
+          env -u NOMO_DEV_BUILD engine/build-release.sh --locked --target x86_64-pc-windows-msvc
+          mkdir -p out && cp engine/target/x86_64-pc-windows-msvc/release/nomo.exe out/nomo-windows-x86_64.exe
+      - name: check
+        run: |
+          f=out/nomo-windows-x86_64.exe
+          tools/check-release-binary.sh "$f"
+          want=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([0-9.]*\)".*/\1/p' plugin/.claude-plugin/plugin.json | head -n 1)
+          test "$("$f" --version)" = "$want"
+          if "$f" --dev-build; then echo "a developer's build" >&2; exit 1; fi
+          # No Visual C++ runtime DLL to find on the user's machine (crt-static).
+          if LC_ALL=C grep -a -i -q -E 'vcruntime[0-9]+\.dll|msvcp[0-9]+\.dll' "$f"; then echo "$f needs the Visual C++ runtime" >&2; exit 1; fi
+          (cd out && sha256sum nomo-windows-x86_64.exe >nomo-windows-x86_64.exe.sha256 && cat nomo-windows-x86_64.exe.sha256)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nomo-windows-x86_64.exe
+          path: out/
+          if-no-files-found: error
+
+  # The Windows size budget (NOM-320): the exe may be at most the Linux x86_64 file plus 1 MB (1048576 bytes).
+  # Both sizes go to the log and the run summary either way.
+  size-budget:
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: artifacts
+      - run: |
+          (cd artifacts/nomo-linux-x86_64 && sha256sum -c nomo-linux-x86_64.sha256)
+          (cd artifacts/nomo-windows-x86_64.exe && sha256sum -c nomo-windows-x86_64.exe.sha256)
+          linux=$(stat -c %s artifacts/nomo-linux-x86_64/nomo-linux-x86_64)
+          windows=$(stat -c %s artifacts/nomo-windows-x86_64.exe/nomo-windows-x86_64.exe)
+          budget=$((linux + 1048576))
+          line="nomo-windows-x86_64.exe $windows bytes; nomo-linux-x86_64 $linux bytes; budget $budget bytes (Linux + 1 MB); difference $((windows - linux)) bytes"
+          echo "$line" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$windows" -le "$budget" || { echo "the Windows exe is over its size budget" >&2; exit 1; }
 
   # Both macOS architectures, unsigned, on one runner (tools/sign-macos.sh build). lipo and the signature
   # happen in release.yml's sign job.

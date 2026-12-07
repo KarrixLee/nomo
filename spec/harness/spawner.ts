@@ -11,6 +11,7 @@
 // pid and the pids above it ("<pid> <parent pids, outermost first>") land in `pidfile` as soon as it is forked, its wait status in `status` ("exit N" / "signal N") when
 // it ends. stdout/stderr go to files (read once the process exits); stdin is a file, a fifo, or /dev/null.
 
+import { type Subprocess } from "bun";
 import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import { constants } from "node:os";
@@ -38,7 +39,13 @@ export interface WaitStatus { exitCode: number | null; signal: string | null }
 
 const SIGNAL_NAMES = Object.fromEntries(Object.entries(constants.signals).map(([name, n]) => [n, name]));
 
-export class Spawner {
+/** The sandbox's spawner for this platform: the perl `spec-sandbox` (POSIX), or direct children (Windows). */
+export type Spawner = PosixSpawner | WindowsSpawner;
+export function newSpawner(dir: string): Spawner {
+  return process.platform === "win32" ? new WindowsSpawner(dir) : new PosixSpawner(dir);
+}
+
+class PosixSpawner {
   readonly pid: number;
   private fd: number;
   private stopped = false;
@@ -94,6 +101,65 @@ export class Spawner {
     try { process.kill(this.pid, "SIGTERM"); } catch { /* gone */ }
     for (let i = 0; i < 100 && this.alive(); i++) await Bun.sleep(10);
     try { closeSync(this.fd); } catch { /* closed */ }
+  }
+}
+
+/** Windows (NOM-320): no fork, no `$0` rewrite and no fifo, so no `spec-sandbox` process. Every process is
+ *  the test runner's own child, started directly, and its pid stands for the sandbox's parent (`sb.parentPid`,
+ *  the tag). What only the POSIX spawner can do — a parent chain (`parentArgv`, `parents`), a stdin kept open,
+ *  a closed stdout — throws here, so a case needing it fails and must be listed in spec/windows-skip.txt. */
+class WindowsSpawner {
+  readonly pid = process.pid;
+  private children = new Map<number, Subprocess>();
+  private stopped = false;
+
+  constructor(_dir: string) {}
+
+  spawn(req: SpawnRequest, _requestFile: string): { pid: number; ppid: number; parents: number[] } {
+    if (this.stopped) throw new Error("spawner: the sandbox is closed");
+    const unsupported = req.parents.length ? "a parent chain (parentArgv / parents)" : req.stdinFifo ? "a stdin kept open (keepStdinOpen)"
+      : req.stdout === "closed" ? "a closed stdout" : undefined;
+    if (unsupported) throw new Error(`spawner: ${unsupported} needs the POSIX spawner (fork, $0, fifos); not on Windows (spec/windows-skip.txt)`);
+    const fds = [req.stdin ? openSync(req.stdin, "r") : undefined, openSync(req.stdout, "w"), openSync(req.stderr, "w")];
+    let child: Subprocess;
+    try {
+      child = Bun.spawn(req.argv, { env: req.env, cwd: req.cwd, stdin: fds[0] ?? "ignore", stdout: fds[1]!, stderr: fds[2]!, windowsHide: true });
+    } finally {
+      for (const fd of fds) if (fd !== undefined) closeSync(fd);
+    }
+    const pid = child.pid;
+    this.children.set(pid, child);
+    void child.exited.then(() => {
+      const sig = child.signalCode;
+      writeFileSync(req.status, sig ? `signal ${constants.signals[sig] ?? 9}` : `exit ${child.exitCode ?? 0}`);
+      this.children.delete(pid);
+    });
+    writeFileSync(req.pidfile, `${pid} ${this.pid}`);
+    return { pid, ppid: this.pid, parents: [] };
+  }
+
+  async waitStatus(status: string): Promise<WaitStatus> {
+    for (;;) {
+      if (existsSync(status)) {
+        const [kind, n] = readFileSync(status, "utf8").trim().split(" ");
+        return kind === "exit" ? { exitCode: Number(n), signal: null } : { exitCode: null, signal: SIGNAL_NAMES[Number(n)] ?? `SIG${n}` };
+      }
+      if (this.stopped && !this.children.size) return { exitCode: null, signal: "SIGKILL" };
+      await Bun.sleep(5);
+    }
+  }
+
+  alive(): boolean {
+    return !this.stopped;
+  }
+
+  /** Kill every child still running (Windows: TerminateProcess) and wait for them, at most ~1 s. */
+  async stop(): Promise<void> {
+    if (this.stopped) return;
+    this.stopped = true;
+    const left = [...this.children.values()];
+    for (const c of left) c.kill();
+    await Promise.race([Promise.all(left.map((c) => c.exited)), Bun.sleep(1000)]);
   }
 }
 
