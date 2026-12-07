@@ -38,7 +38,10 @@ case "$(uname -s)" in
     # -ffile-prefix-map: /d1trimfile cuts the registry prefix off every __FILE__, in both the long and
     # the 8.3 spelling (cl sees both on the runner).
     src="$cargo_home/registry/src"
-    CFLAGS_x86_64_pc_windows_msvc="${CFLAGS_x86_64_pc_windows_msvc:-} /d1trimfile:$(cygpath -w "$src")\\ /d1trimfile:$(cygpath -d "$src")\\"
+    trim="/d1trimfile:$(cygpath -w "$src")\\"
+    # The 8.3 spelling only where the volume makes short names (cygpath -d fails where it does not).
+    if short=$(cygpath -d "$src" 2>/dev/null); then trim="$trim /d1trimfile:$short\\"; fi
+    CFLAGS_x86_64_pc_windows_msvc="${CFLAGS_x86_64_pc_windows_msvc:-} $trim"
     export CFLAGS_x86_64_pc_windows_msvc
     cargo_home=$(cygpath -w "$cargo_home") rustup_home=$(cygpath -w "$rustup_home") repo=$(cygpath -w "$repo")
     extra="-C target-feature=+crt-static"
