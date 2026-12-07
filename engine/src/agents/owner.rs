@@ -63,12 +63,10 @@ pub fn is_app_main_binary(command: &str, bundle: &str) -> bool {
 /// The hook's ancestor chain, nearest first: the process that ran the hook, then up to 12 of its
 /// ancestors, each with its command line (`[process.ppid, ...pidAncestors(process.ppid)]`, `pidCommand`).
 pub fn ancestor_chain(env: &crate::hook::HookEnv) -> Vec<Ancestor> {
-    std::iter::once(env.hook_pid)
-        .chain(env.ancestors(env.hook_pid))
-        .map(|pid| Ancestor {
-            pid,
-            command: env.pid_command(pid),
-        })
+    let hook = (env.hook_pid, env.pid_command(env.hook_pid));
+    std::iter::once(hook)
+        .chain(env.ancestor_commands(env.hook_pid))
+        .map(|(pid, command)| Ancestor { pid, command })
         .collect()
 }
 

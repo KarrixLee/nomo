@@ -495,8 +495,73 @@ fn is_uuid(s: &str) -> bool {
             .all(|(g, n)| g.len() == n && g.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
+/// Shells Claude Code may run a hook through on Windows (Git Bash, which is `bin\bash.exe` starting
+/// `usr\bin\bash.exe`; PowerShell when Git for Windows is missing), plus `cmd` and `sh` for a hook line
+/// that starts one itself.
+#[cfg(any(windows, test))]
+const WINDOWS_SHELLS: [&str; 5] = ["bash", "sh", "pwsh", "powershell", "cmd"];
+
+/// The program of a Windows command line as `procs` joins it (argv by single spaces, so a path with
+/// spaces arrives split): the text up to the first `.exe` that ends a token (any case), else the first
+/// token; then its file name without `.exe`. `C:\Program Files\Git\usr\bin\bash.exe -c …` is `bash`.
+#[cfg(any(windows, test))]
+fn windows_program(command: &str) -> &str {
+    let command = js_trim(command);
+    let exe_end = command.char_indices().find_map(|(at, _)| {
+        let end = at + ".exe".len();
+        let ext = command.get(at..end)?;
+        let rest = command.get(end..)?;
+        (ext.eq_ignore_ascii_case(".exe") && rest.chars().next().is_none_or(is_js_whitespace))
+            .then_some(end)
+    });
+    let end = exe_end.unwrap_or_else(|| command.find(is_js_whitespace).unwrap_or(command.len()));
+    let path = command.get(..end).unwrap_or(command);
+    let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    match name.len().checked_sub(".exe".len()) {
+        Some(stem)
+            if name
+                .get(stem..)
+                .is_some_and(|e| e.eq_ignore_ascii_case(".exe")) =>
+        {
+            name.get(..stem).unwrap_or(name)
+        }
+        _ => name,
+    }
+}
+
+/// The Windows invoker whose tokens decide headless: the nearest command line in the chain (the hook's
+/// parent first, then its ancestors) whose program is not one of [`WINDOWS_SHELLS`]. Windows has no `exec`:
+/// a shell Claude Code runs the hook through stays our parent, where on Unix it replaced itself with us.
+/// An unreadable command line ends the search with no invoker: it may not be a shell, so nothing past it
+/// is read as ours.
+#[cfg(any(windows, test))]
+fn windows_invoker<'a>(
+    self_args: Option<&'a str>,
+    ancestor_args: &[Option<&'a str>],
+) -> Option<&'a str> {
+    for args in std::iter::once(self_args).chain(ancestor_args.iter().copied()) {
+        let args = args.filter(|s| !s.is_empty())?;
+        let program = windows_program(args);
+        if !WINDOWS_SHELLS
+            .iter()
+            .any(|shell| program.eq_ignore_ascii_case(shell))
+        {
+            return Some(args);
+        }
+    }
+    None
+}
+
 /// `claudeHeadlessInvocation`: is the invoking `claude` (or an ancestor) a non-interactive or
 /// daemon-spawned run whose session must NOT become a phone row?
+///
+/// No terminal device is consulted, so the rules hold on Windows, which has none. On Windows (NOM-321)
+/// two things differ, both only where a path is read: the invoker the headless tokens are read from is
+/// [`windows_invoker`] (past the Git Bash or PowerShell Claude Code ran the hook through), and the ring's
+/// owner is `claude` by [`windows_program`] (`claude.exe`, any folder). The headless tokens are the same
+/// (`-p`, `--print`, `--output-format`; the Agent SDK always passes `--output-format stream-json`), and so
+/// are the ring and launcher markers. The desktop fallback's bundled path is the Mac app's, so on Windows
+/// only `CLAUDE_CODE_ENTRYPOINT=claude-desktop` names the desktop app.
 ///
 /// Order matters: the binary's own detached ring first and unconditionally (rescued only when its
 /// outermost marker hangs directly off an interactive `claude` — since Claude Code 2.1.296 a session's
@@ -518,14 +583,22 @@ pub fn headless_invocation(
         let owner: Vec<&str> = chain
             .get(ring_top + 1)
             .map_or_else(Vec::new, |a| js_tokens(a).collect());
-        let owner_exe = owner.first().copied().unwrap_or("");
-        if crate::base::paths::node::basename(owner_exe) != "claude"
-            || owner.iter().any(|t| is_headless_token(t))
-        {
+        #[cfg(windows)]
+        let owner_is_claude = chain
+            .get(ring_top + 1)
+            .is_some_and(|a| windows_program(a).eq_ignore_ascii_case("claude"));
+        #[cfg(not(windows))]
+        let owner_is_claude =
+            crate::base::paths::node::basename(owner.first().copied().unwrap_or("")) == "claude";
+        if !owner_is_claude || owner.iter().any(|t| is_headless_token(t)) {
             return true;
         }
     }
-    let tokens: Vec<&str> = self_args.map_or_else(Vec::new, |s| js_tokens(s).collect());
+    #[cfg(windows)]
+    let invoker = windows_invoker(self_args, ancestor_args);
+    #[cfg(not(windows))]
+    let invoker = self_args;
+    let tokens: Vec<&str> = invoker.map_or_else(Vec::new, |s| js_tokens(s).collect());
     if tokens.contains(&"--fork-session") && tokens.contains(&"--reply-on-resume") {
         return true;
     }
@@ -647,6 +720,131 @@ mod tests {
             &none,
             Some("claude-desktop")
         ));
+    }
+
+    /// Windows command lines in the shape `procs` gives them there (argv joined by single spaces, quotes
+    /// gone): Claude Code from the native installer and from npm, the Agent SDK, and the Git Bash and
+    /// PowerShell hosts Claude Code runs a shell-form hook through (NOM-321, NOM-333).
+    mod windows_lines {
+        pub const GIT_BASH_INNER: &str = r#"C:\Program Files\Git\usr\bin\bash.exe -c R="${CLAUDE_PLUGIN_ROOT}"; mkdir -p "$HOME/.config"; exec "$R/plugin/bin/nomo-windows-x86_64.exe" cc-status"#;
+        pub const GIT_BASH_LAUNCHER: &str = r#"C:\Program Files\Git\bin\bash.exe -c R="${CLAUDE_PLUGIN_ROOT}"; mkdir -p "$HOME/.config"; exec "$R/plugin/bin/nomo-windows-x86_64.exe" cc-status"#;
+        pub const PWSH: &str = r"C:\Program Files\PowerShell\7\pwsh.exe -NoProfile -Command & ${env:CLAUDE_PLUGIN_ROOT}/plugin/bin/nomo-windows-x86_64.exe cc-status -p";
+        pub const WINDOWS_POWERSHELL: &str =
+            r"C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -Command x";
+        pub const CMD: &str = r"C:\WINDOWS\system32\cmd.exe /d /s /c claude.cmd -p hi";
+        pub const NATIVE: &str = r"C:\Users\Dev User\.local\bin\claude.exe";
+        pub const NATIVE_RESUME: &str =
+            r"C:\Users\Dev User\.local\bin\claude.exe --resume 1b0c2d3e";
+        pub const NATIVE_PRINT: &str =
+            r"C:\Users\Dev User\.local\bin\claude.exe -p fix the failing test";
+        pub const NPM_PRINT: &str = r"C:\Program Files\nodejs\node.exe C:\Users\dev\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\cli.js --print hello";
+        pub const NPM_INTERACTIVE: &str = r"C:\Program Files\nodejs\node.exe C:\Users\dev\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\cli.js";
+        pub const SDK_TS: &str = r"C:\Program Files\nodejs\node.exe C:\work\app\node_modules\@anthropic-ai\claude-agent-sdk\cli.js --output-format stream-json --verbose --input-format stream-json";
+        pub const SDK_PY: &str = r"C:\Users\dev\.local\bin\claude.exe --output-format stream-json --verbose --input-format stream-json --permission-mode default";
+        pub const TERMINAL: &str = r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal_1.21.3231.0_x64__8wekyb3d8bbwe\WindowsTerminal.exe";
+        pub const USER_SHELL: &str = r"C:\Program Files\PowerShell\7\pwsh.exe";
+    }
+
+    #[test]
+    fn windows_program_names() {
+        use windows_lines::*;
+        for (line, program) in [
+            (GIT_BASH_INNER, "bash"),
+            (GIT_BASH_LAUNCHER, "bash"),
+            (PWSH, "pwsh"),
+            (WINDOWS_POWERSHELL, "powershell"),
+            (CMD, "cmd"),
+            (NATIVE, "claude"),
+            (NATIVE_PRINT, "claude"),
+            (NATIVE_RESUME, "claude"),
+            (SDK_PY, "claude"),
+            (NPM_PRINT, "node"),
+            (NPM_INTERACTIVE, "node"),
+            (SDK_TS, "node"),
+            (TERMINAL, "WindowsTerminal"),
+            (r"C:\Windows\system32\PING.EXE -n 3 127.0.0.1", "PING"),
+            ("node C:\\x\\cli.js", "node"),
+            ("/usr/local/bin/claude --bg-spare", "claude"),
+            ("  claude  ", "claude"),
+            ("", ""),
+        ] {
+            assert_eq!(windows_program(line), program, "{line}");
+        }
+    }
+
+    #[test]
+    fn windows_invoker_skips_hook_shells() {
+        use windows_lines::*;
+        // Exec form: no shell, Claude Code is our parent.
+        assert_eq!(
+            windows_invoker(Some(NATIVE), &[Some(TERMINAL)]),
+            Some(NATIVE)
+        );
+        // Git Bash (launcher + inner bash) or PowerShell between Claude Code and the hook.
+        let via_bash = [
+            Some(GIT_BASH_LAUNCHER),
+            Some(NATIVE_PRINT),
+            Some(USER_SHELL),
+        ];
+        assert_eq!(
+            windows_invoker(Some(GIT_BASH_INNER), &via_bash),
+            Some(NATIVE_PRINT)
+        );
+        assert_eq!(
+            windows_invoker(Some(PWSH), &[Some(NPM_PRINT)]),
+            Some(NPM_PRINT)
+        );
+        assert_eq!(
+            windows_invoker(Some(WINDOWS_POWERSHELL), &[Some(CMD), Some(SDK_TS)]),
+            Some(SDK_TS)
+        );
+        // An unreadable line may not be a shell: nothing past it is read as the invoker.
+        assert_eq!(
+            windows_invoker(Some(GIT_BASH_INNER), &[None, Some(NATIVE_PRINT)]),
+            None
+        );
+        assert_eq!(windows_invoker(None, &[Some(NATIVE_PRINT)]), None);
+        assert_eq!(windows_invoker(Some(PWSH), &[]), None);
+    }
+
+    /// The headless rules on Windows chains (wired only there): the tokens are read off the invoker past
+    /// the hook's shell, never off the shell's own `-c` text.
+    #[cfg(windows)]
+    #[test]
+    fn headless_on_windows_command_lines() {
+        use windows_lines::*;
+        let headless = |self_args: &str, ancestors: &[&str]| {
+            let ancestors: Vec<Option<&str>> = ancestors.iter().map(|a| Some(*a)).collect();
+            headless_invocation(Some(self_args), &ancestors, None)
+        };
+        // Interactive sessions, hooks run with no shell, through Git Bash or through PowerShell.
+        assert!(!headless(NATIVE, &[USER_SHELL, TERMINAL]));
+        assert!(!headless(NATIVE_RESUME, &[USER_SHELL]));
+        assert!(!headless(
+            GIT_BASH_INNER,
+            &[GIT_BASH_LAUNCHER, NATIVE, USER_SHELL]
+        ));
+        assert!(!headless(PWSH, &[NPM_INTERACTIVE, USER_SHELL]));
+        // `-p` in a shell's own text (`mkdir -p`, a hook argument) is not Claude Code's.
+        assert!(!headless(PWSH, &[NATIVE]));
+        // `-p` / `--print`, and the Agent SDK's `--output-format`.
+        assert!(headless(NATIVE_PRINT, &[USER_SHELL]));
+        assert!(headless(GIT_BASH_INNER, &[GIT_BASH_LAUNCHER, NATIVE_PRINT]));
+        assert!(headless(PWSH, &[NPM_PRINT]));
+        assert!(headless(GIT_BASH_INNER, &[GIT_BASH_LAUNCHER, SDK_TS]));
+        assert!(headless(SDK_PY, &[]));
+        // The desktop app says so in its environment; its argv is headless-shaped.
+        let ancestors = [Some(GIT_BASH_LAUNCHER), Some(SDK_PY)];
+        assert!(!headless_invocation(
+            Some(GIT_BASH_INNER),
+            &ancestors,
+            Some("claude-desktop")
+        ));
+        // The detached ring is rescued only under an interactive `claude.exe`.
+        let ring = r"C:\Users\dev\.local\bin\claude.exe --bg-spare";
+        assert!(!headless(ring, &[NATIVE]));
+        assert!(headless(ring, &[NPM_INTERACTIVE]));
+        assert!(headless(ring, &[NATIVE_PRINT]));
     }
 
     #[test]

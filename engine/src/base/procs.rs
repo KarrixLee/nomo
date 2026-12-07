@@ -65,7 +65,9 @@ pub struct TtyDev(pub i64);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proc {
     pub pid: Pid,
-    /// The parent; `Pid(0)` when there is none (launchd/init), as `ps -o ppid=` prints it.
+    /// The parent; `Pid(0)` when there is none (launchd/init), as `ps -o ppid=` prints it. Windows: the pid
+    /// the kernel names, which a dead parent leaves behind and Windows reuses; [`ancestors`] and
+    /// [`ParentAtStart`] check it against start times.
     pub ppid: Pid,
     /// The controlling terminal, `None` when there is none (`ps` prints `??` on macOS, `?` on Linux).
     pub tty: Option<TtyDev>,
@@ -126,11 +128,63 @@ pub fn parent_of_this_process() -> Pid {
     Pid(std::os::unix::process::parent_id())
 }
 
-/// [`parent_of_this_process`] on Windows, not built yet (NOM-321 part B): `Pid(0)`, "no parent" in [`Proc::ppid`]'s
-/// terms, so a parent-gone check never fires and a parent walk ends at once.
+/// [`parent_of_this_process`] on Windows: the parent pid the kernel names, from one snapshot. Unchecked
+/// against start times (that costs a second snapshot on every hook): a hook's parent is the agent waiting
+/// for it to exit, so it is alive and its pid not reused. A check that outlives that moment pins the
+/// parent with [`ParentAtStart`].
 #[cfg(windows)]
 pub fn parent_of_this_process() -> Pid {
-    Pid(0)
+    platform::parent_pid(Pid::current()).unwrap_or(Pid(0))
+}
+
+/// This process's parent as it was first read, for "has the process that started us gone away?" (an
+/// approval hold whose agent gives up by killing our parent, or by ending the hook it `exec`ed).
+///
+/// Unix: an orphan is re-parented (to init or a subreaper), so the parent pid changes. Windows leaves the
+/// dead parent's pid on the child and hands that pid to the next process, so the parent is pinned by its
+/// pid AND its start time: gone once that pid no longer runs a process that started then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParentAtStart {
+    pid: Pid,
+    /// Windows: the parent's start time; `None` when there was no parent that could be pinned (gone
+    /// before we read it, or its start time unreadable), which never reads as gone, as an orphan's
+    /// re-parented pid never changes again on Unix.
+    #[cfg(windows)]
+    started_at: Option<UnixSeconds>,
+}
+
+impl ParentAtStart {
+    /// Read the parent now.
+    #[cfg(unix)]
+    pub fn read() -> Self {
+        Self {
+            pid: parent_of_this_process(),
+        }
+    }
+
+    /// Read the parent now: the snapshot's parent pid, kept only when it started no later than we did.
+    #[cfg(windows)]
+    pub fn read() -> Self {
+        let parent = platform::verified_parent(Pid::current());
+        Self {
+            pid: parent.map_or(Pid(0), |(pid, _)| pid),
+            started_at: parent.map(|(_, started)| started),
+        }
+    }
+
+    /// The parent has gone away since [`ParentAtStart::read`].
+    #[cfg(unix)]
+    pub fn gone(&self) -> bool {
+        parent_of_this_process() != self.pid
+    }
+
+    /// The parent has gone away since [`ParentAtStart::read`]: its pid no longer runs a process that
+    /// started when it did. A failed snapshot is "unknown", never gone.
+    #[cfg(windows)]
+    pub fn gone(&self) -> bool {
+        self.started_at
+            .is_some_and(|started| !platform::still_running(self.pid, started))
+    }
 }
 
 /// The command line exactly as `ps -o args= -p <pid>` prints it, trimmed (`pidCommand`): argv joined by
@@ -303,7 +357,16 @@ pub fn redact_command_line(command: &str) -> String {
 pub const ANCESTOR_DEPTH: usize = 12;
 
 /// The ancestor chain of `pid` (parent, grandparent, …), at most `max_depth` hops, stopping at pid ≤ 1,
+/// at a cycle or at a process that cannot be read (`pidAncestors`). Windows also stops at a parent that
+/// started after its child: a dead parent's pid that Windows gave to another process.
+#[cfg(windows)]
+pub fn ancestors(pid: Pid, max_depth: usize) -> Vec<Pid> {
+    platform::ancestors(pid, max_depth)
+}
+
+/// The ancestor chain of `pid` (parent, grandparent, …), at most `max_depth` hops, stopping at pid ≤ 1,
 /// at a cycle or at a process that cannot be read (`pidAncestors`).
+#[cfg(unix)]
 pub fn ancestors(pid: Pid, max_depth: usize) -> Vec<Pid> {
     let mut chain = Vec::new();
     let mut cur = pid;
@@ -317,6 +380,31 @@ pub fn ancestors(pid: Pid, max_depth: usize) -> Vec<Pid> {
         cur = parent;
     }
     chain
+}
+
+/// [`ancestors`] of `pid`, each with its [`command_line`] (`pidAncestors` + `pidCommand`): who invoked a
+/// hook. One call so Windows can read it in two snapshots in all instead of two per hop.
+#[cfg(windows)]
+pub fn ancestor_commands(pid: Pid, max_depth: usize) -> Vec<(Pid, Option<String>)> {
+    platform::ancestor_commands(pid, max_depth)
+        .into_iter()
+        .map(|(p, line)| {
+            let line = line
+                .map(|s| js_trim(&s).to_owned())
+                .filter(|s| !s.is_empty());
+            (p, line)
+        })
+        .collect()
+}
+
+/// [`ancestors`] of `pid`, each with its [`command_line`] (`pidAncestors` + `pidCommand`): who invoked a
+/// hook. One call so Windows can read it in two snapshots in all instead of two per hop.
+#[cfg(unix)]
+pub fn ancestor_commands(pid: Pid, max_depth: usize) -> Vec<(Pid, Option<String>)> {
+    ancestors(pid, max_depth)
+        .into_iter()
+        .map(|p| (p, command_line(p)))
+        .collect()
 }
 
 /// A REAL controlling terminal name: non-empty and not one of the "no tty" spellings `ps` uses
@@ -420,7 +508,7 @@ fn cmdline_text(raw: &[u8]) -> Option<String> {
 mod tests {
     use super::*;
 
-    #[cfg(unix)] // Windows: process facts, not built yet
+    #[cfg(unix)] // Windows: procs/windows.rs `this_process_and_its_parent`
     #[test]
     fn this_process_and_its_parent() {
         let me = process(Pid::current()).expect("own process readable");
@@ -441,7 +529,7 @@ mod tests {
         assert!(!alive(Pid(0)));
     }
 
-    #[cfg(unix)] // Windows: process facts, not built yet
+    #[cfg(unix)] // Windows: procs/windows.rs `a_parent_chain_then_a_dead_parent` (no open files there)
     #[test]
     fn cwd_and_open_files_from_the_kernel() {
         let dir = crate::base::fsx::testdir::TestDir::new("procs");

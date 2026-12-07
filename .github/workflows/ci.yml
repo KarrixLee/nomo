@@ -160,6 +160,9 @@ jobs:
       - run: cargo test --locked
         env:
           NOMO_SKIP_CROSS_ENGINE: '1'
+      # A hook's own process lookups (parent, ancestors, their command lines) on this runner's real chain:
+      # median under 5 ms, numbers printed in the log (NOM-321).
+      - run: cargo test --locked --lib hook_lookups_timing -- --ignored --nocapture
 
   # Licences, advisories, banned and duplicate crates; RustSec advisories. On every push (RUST-STYLE 6).
   supply-chain:

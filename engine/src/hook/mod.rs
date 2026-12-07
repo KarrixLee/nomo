@@ -89,7 +89,19 @@ impl HookEnv {
 
     /// `pidCommand`: a process's command line, without the suite's `NOMO_TEST_PROC_TAG` prefix.
     pub fn pid_command(&self, pid: Pid) -> Option<String> {
-        let command = procs::command_line(pid)?;
+        self.untagged(procs::command_line(pid)?)
+    }
+
+    /// `pidAncestors(pid, 12)`, each with its `pidCommand` ([`procs::ancestor_commands`]).
+    pub fn ancestor_commands(&self, pid: Pid) -> Vec<(Pid, Option<String>)> {
+        procs::ancestor_commands(pid, procs::ANCESTOR_DEPTH)
+            .into_iter()
+            .map(|(p, command)| (p, command.and_then(|c| self.untagged(c))))
+            .collect()
+    }
+
+    /// A command line without the suite's `NOMO_TEST_PROC_TAG` prefix; `None` when nothing is left.
+    fn untagged(&self, command: String) -> Option<String> {
         match &self.seams.proc_tag {
             Some(tag) => match command
                 .strip_prefix(tag.as_str())
