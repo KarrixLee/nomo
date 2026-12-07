@@ -194,7 +194,7 @@ BS-WDA-71  needs a pty (expect / script)
 BS-WDB-46  needs a pty (expect / script)
 BS-WDB-61  needs a pty (expect / script)
 
-# ── Needs a POSIX-only tool or file (19)
+# ── Needs a POSIX-only tool or file (20)
 # The sqlite3 CLI, /bin/ls, /bin/mkdir, ps, /proc or /usr/share/zoneinfo, which the Windows runner lacks.
 BS-AD-420  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
 BS-AG-35  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
@@ -206,6 +206,7 @@ BS-AG-711  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zonein
 BS-HK-47  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
 BS-HK-56  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
 BS-HK-84  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
+BS-NEW-08  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
 BS-NEW-104  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
 BS-WDA-36  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
 BS-WDA-37  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
@@ -229,7 +230,7 @@ BS-NEW-280  needs process.getuid (no uid on Windows)
 BS-NEW-2895  needs process.getuid (no uid on Windows)
 BS-TR-67  needs process.getuid (no uid on Windows)
 
-# ── Asserts Unix permission bits (31)
+# ── Asserts Unix permission bits (32)
 # 0600 / 0700 modes. Windows files have no mode bits: privacy there is the profile folder's access list (NOM-326).
 BS-HD-02  asserts Unix mode bits
 BS-HD-38  asserts Unix mode bits
@@ -239,6 +240,7 @@ BS-HK-11  asserts Unix mode bits
 BS-HK-12  asserts Unix mode bits
 BS-HK-45  asserts Unix mode bits
 BS-HK-48  asserts Unix mode bits
+BS-HK-52  asserts Unix mode bits
 BS-HK-58  asserts Unix mode bits
 BS-HK-59  asserts Unix mode bits
 BS-HK-71  asserts Unix mode bits
@@ -344,11 +346,12 @@ BS-NEW-126  activity scan (NOM-330)
 BS-NEW-3070  usage collector (NOM-330)
 BS-NEW-3071  usage collector (NOM-330)
 
-# ── Launcher / forwarding files / shim (5)
+# ── Launcher / forwarding files / shim (6)
 # run.sh, the dist/ forwarding files and the hook shim have no Windows binary pick yet (a later issue; NOM-320 leaves the launcher alone), and the engine removes the shim on Windows (NOM-333).
 BS-NEW-06  launcher / shim has no Windows pick yet
 BS-NEW-07  launcher / shim has no Windows pick yet
 BS-NEW-105  launcher / shim has no Windows pick yet
+BS-NEW-106  launcher / shim has no Windows pick yet
 BS-NEW-108  launcher / shim has no Windows pick yet
 BS-NEW-287  launcher / shim has no Windows pick yet
 
@@ -488,7 +491,7 @@ BS-WDA-61  Codex is deferred on Windows
 BS-WDB-38  Codex is deferred on Windows
 BS-WDB-51  Codex is deferred on Windows
 
-# ── OpenCode (a later P-NOM-10 slice) (61)
+# ── OpenCode (a later P-NOM-10 slice) (62)
 # OpenCode on Windows comes after Claude Code. Seen: opencode-update hints print a \\?\ verbatim path with mixed slashes; fix with that slice.
 BS-AG-285  OpenCode is a later Windows slice
 BS-AG-287  OpenCode is a later Windows slice
@@ -549,6 +552,7 @@ BS-AG-707  OpenCode is a later Windows slice
 BS-AG-720  OpenCode is a later Windows slice
 BS-AG-721  OpenCode is a later Windows slice
 BS-AG-722  OpenCode is a later Windows slice
+BS-NEW-27  OpenCode is a later Windows slice
 BS-NEW-2644  OpenCode is a later Windows slice
 BS-NEW-2982  OpenCode is a later Windows slice
 

@@ -403,7 +403,8 @@ pub fn remote_is_ours(url: &str) -> bool {
 /// WINDOWS (NOM-320): a hook's `cwd` there is `C:\Users\me\proj`, so `\` is a separator too and a drive
 /// root (`C:\`, `C:/`) is a root like `/`; results are written with `/`, which Windows accepts, so a POSIX
 /// path gives the same answer on both. Without this the label was the whole cwd and the git walk never
-/// left it. A UNC path (`\\server\share`) is not treated specially: its leading `\\` collapses.
+/// left it. A verbatim `\\?\` prefix is dropped; a UNC path (`\\server\share`) is not treated specially: its
+/// leading `\\` collapses.
 pub mod node {
     /// Which separators and roots a path string uses.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -427,6 +428,11 @@ pub mod node {
     /// The root `p` starts with and the rest: `("/", …)`, on Windows also `("C:\", …)` and `("\", …)`;
     /// `("", p)` for a relative path.
     fn split_root(style: Style, p: &str) -> (&str, &str) {
+        // A verbatim path (`\\?\D:\x`, what `canonicalize` returns) is its plain form.
+        let p = match style {
+            Style::Windows => p.strip_prefix(r"\\?\").unwrap_or(p),
+            Style::Posix => p,
+        };
         let mut chars = p.chars();
         match (chars.next(), chars.next(), chars.next()) {
             (Some(c), ..) if is_sep(style, c) => p.split_at(1),
@@ -857,6 +863,11 @@ mod tests {
         assert_eq!(node::resolve_in(Windows, r"C:\r", r"C:\other\"), "C:/other");
         assert_eq!(node::normalize_in(Windows, r"C:\..\x"), "C:/x");
         assert_eq!(node::normalize_in(Windows, r"C:\"), "C:/");
+        assert_eq!(
+            node::join_in(Windows, r"\\?\D:\a\plugin", "scripts/x.sh"),
+            "D:/a/plugin/scripts/x.sh"
+        );
+        assert_eq!(node::basename_in(Windows, r"\\?\D:\a\plugin"), "plugin");
         for p in ["/a/b/", "a//b", "/a/./c/..", "/", ".", "a/../../b", "./"] {
             assert_eq!(
                 node::normalize_in(Windows, p),

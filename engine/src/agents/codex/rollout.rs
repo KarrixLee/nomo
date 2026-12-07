@@ -618,7 +618,12 @@ mod tests {
             let got = match name.split(' ').next() {
                 Some("codexNewestRolloutForCwd") => {
                     let path = newest_rollout_for_cwd(str_at(a, "/cwd"), home)
-                        .map(|p| p.to_str().unwrap().replace(home, "<root>"));
+                        // `node::join` writes `/` on Windows too (NOM-320): compare against the same spelling.
+                        .map(|p| {
+                            p.to_str()
+                                .unwrap()
+                                .replace(&node::normalize(home), "<root>")
+                        });
                     serde_json::json!({ "path": path })
                 }
                 Some("codexRolloutExistsForSession") => serde_json::json!({

@@ -34,6 +34,12 @@ case "$(uname -s)" in
   MINGW* | MSYS* | CYGWIN*)
     # Windows under Git Bash (NOM-320): rustc sees C:\... paths, so the prefixes are remapped in that
     # spelling. The C runtime is linked in (crt-static): the exe needs no Visual C++ Redistributable.
+    # C code (aws-lc) is compiled by cl.exe, which --remap-path-prefix never reaches and which has no
+    # -ffile-prefix-map: /d1trimfile cuts the registry prefix off every __FILE__, in both the long and
+    # the 8.3 spelling (cl sees both on the runner).
+    src="$cargo_home/registry/src"
+    CFLAGS_x86_64_pc_windows_msvc="${CFLAGS_x86_64_pc_windows_msvc:-} /d1trimfile:$(cygpath -w "$src")\\ /d1trimfile:$(cygpath -d "$src")\\"
+    export CFLAGS_x86_64_pc_windows_msvc
     cargo_home=$(cygpath -w "$cargo_home") rustup_home=$(cygpath -w "$rustup_home") repo=$(cygpath -w "$repo")
     extra="-C target-feature=+crt-static"
     ;;
