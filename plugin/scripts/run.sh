@@ -87,7 +87,9 @@ nomo_atomic_copy() {
 # --version (its stamp in engine-ok/ newer than the binary, see ASK BEFORE EXEC); else through run.sh.
 # rev 8 (v2.5.5, D98): the shim reads only a stamp it owns and runs only a root whose scripts/run.sh is a
 # regular file it owns.
-NOMO_SHIM_REV=8
+# rev 9 (v2.5.7, NOM-337): `usage` joins the entry whitelist, so /nomo-cc:usage still resolves when the root
+# baked into the command file has gone stale (a rev-8 shim exits 0 on that name: "did nothing").
+NOMO_SHIM_REV=9
 
 # Numeric semver compare: true when $1 sorts strictly AFTER $2. A DELIBERATE TWIN of the function in
 # hook-shim.sh — run.sh has to stay a standalone file that works when nothing else on disk does, so it
@@ -211,7 +213,7 @@ nomo_bin="${nomo_root:-${0%/*}/..}/bin/$nomo_plat"
 # No engine to run: a hook stays silent; a command says why (and how to fix it) and exits 1.
 nomo_no_engine() {
   case "$nomo_entry" in
-    pair|unpair|reset|status-cmd|opencode-update) ;;
+    pair|unpair|reset|status-cmd|opencode-update|usage) ;;
     cc-permission|codex-permission) case "$1" in on|off|status) ;; *) exit 0 ;; esac ;;
     *) exit 0 ;;
   esac

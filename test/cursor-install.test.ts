@@ -23,7 +23,7 @@ const EVENTS = [
   "sessionStart", "beforeSubmitPrompt", "postToolUse", "postToolUseFailure",
   "afterShellExecution", "afterFileEdit", "stop", "sessionEnd",
 ];
-const SKILLS = ["nomo-approvals", "nomo-pair", "nomo-reset", "nomo-status", "nomo-unpair"]; // nomo-approvals: NOM-289
+const SKILLS = ["nomo-approvals", "nomo-pair", "nomo-reset", "nomo-status", "nomo-unpair", "nomo-usage"]; // nomo-approvals: NOM-289, nomo-usage: NOM-337
 
 /** What another tool left in hooks.json: its own entry on an event we also use, an entry with extra
  *  keys on another, an event we never touch, an empty array, and a top-level key we know nothing about. */

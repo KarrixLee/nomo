@@ -74,7 +74,7 @@ impl Rig {
             .env("NOMO_IDLE_GRACE_MS", IDLE_GRACE_MS.to_string())
             .env(
                 "NOMO_NO_SERVICES",
-                "lan,bridge,activity,presence,cmdsocket,usage",
+                "lan,bridge,activity,presence,cmdsocket,usage,icon",
             )
             .stdin(Stdio::null())
             .stdout(Stdio::null())

@@ -11,8 +11,8 @@ const commands = Object.fromEntries(readdirSync(join(PLUGIN, "devin-skills")).ma
 ]));
 
 spec("BS-AG-282", "the /nomo:status skill runs the plugin cache's run.sh, else the hook shim, else prints how to reinstall", { installShim: false }, async (sb) => {
-  expect(Object.keys(commands).sort()).toEqual(["approvals", "pair", "reset", "status", "unpair"]);
-  expect(Object.values(commands).flat()).toHaveLength(9);
+  expect(Object.keys(commands).sort()).toEqual(["approvals", "pair", "reset", "status", "unpair", "usage"]);
+  expect(Object.values(commands).flat()).toHaveLength(12);
   const [status] = commands.status!;
   const log = join(sb.root, "calls.log");
   const recorder = `#!/bin/sh\nprintf '%s\\n' "$0 $*" >> '${log}'\n`;

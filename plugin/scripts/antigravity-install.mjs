@@ -68,7 +68,7 @@ const detail = (line) => { if (VERBOSE) console.log(`antigravity-install: ${line
 const CONFIG_DIR = join(homedir(), ".gemini", "config");
 const HOOKS = join(CONFIG_DIR, "hooks.json");
 
-// ── the "nomo" plugin: /nomo-pair, /nomo-status, /nomo-approvals, /nomo-reset, /nomo-unpair ─────────
+// ── the "nomo" plugin: /nomo-pair, /nomo-status, /nomo-approvals, /nomo-usage, /nomo-reset, /nomo-unpair
 //
 // Antigravity's global plugin folder, read by the app, the IDE and the CLI. The plugin carries SKILLS
 // only: plugin-packaged hooks are CLI-only, so the hooks stay in hooks.json (the desktop app needs
@@ -214,7 +214,7 @@ try {
     writePlugin();
     detail(`hooks -> ${HOOKS}${changed ? "" : " (already up to date)"}`);
     detail(`         block "${BLOCK}": ${[...FLAT_EVENTS, ...TOOL_EVENTS].join(", ")}, PreToolUse (phone approvals: shell commands + file writes)`);
-    detail(`plugin -> ${PLUGIN_DEST} (/nomo-pair /nomo-status /nomo-approvals /nomo-reset /nomo-unpair)`);
+    detail(`plugin -> ${PLUGIN_DEST} (/nomo-pair /nomo-status /nomo-approvals /nomo-usage /nomo-reset /nomo-unpair)`);
     console.log(paired()
       ? "✅ Antigravity is connected to Nomo. Restart Antigravity, then type /nomo-status to check."
       : "✅ Antigravity is connected to Nomo. Restart Antigravity, then type /nomo-pair.");

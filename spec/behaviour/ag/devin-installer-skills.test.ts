@@ -16,7 +16,7 @@ function checkout(sb: Sandbox): { root: string; install: (...args: string[]) => 
   return { root, install: (...args) => sb.exec([join(sb.binDir, "node"), join(root, "scripts/devin-install.mjs"), ...args]) };
 }
 const SKILLS = "~/.config/devin/skills";
-const NAMES = ["approvals", "pair", "reset", "status", "unpair"];
+const NAMES = ["approvals", "pair", "reset", "status", "unpair", "usage"];
 
 spec("BS-AG-277", "install writes the five /nomo-* skills for this checkout, skips the user's own, and uninstall removes only Nomo's", async (sb) => {
   const { root, install } = checkout(sb);
@@ -39,7 +39,7 @@ spec("BS-AG-277", "install writes the five /nomo-* skills for this checkout, ski
   expect(sb.file(`${SKILLS}/nomo-reset/SKILL.md`).text).toBe("mine\n");
 
   const u = await install("--uninstall");
-  expect(u.stdout).toContain("devin-install: removed the /nomo-approvals /nomo-pair /nomo-status /nomo-unpair skills\n");
+  expect(u.stdout).toContain("devin-install: removed the /nomo-approvals /nomo-pair /nomo-status /nomo-unpair /nomo-usage skills\n");
   expect(sb.ls(SKILLS)).toEqual(["nomo-reset"]);
   expect(sb.file(`${SKILLS}/nomo-reset/SKILL.md`).text).toBe("mine\n");
 });
