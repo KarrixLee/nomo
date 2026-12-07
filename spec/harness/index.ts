@@ -6,6 +6,7 @@
 import { expect, test } from "bun:test";
 import { engineSkipReason, ENTRIES, missingEntries } from "./engine";
 import { Sandbox, type SandboxOptions } from "./sandbox";
+import { RUN_LISTED, windowsSkipReason } from "./windows-skip";
 
 export { entryArgv, OS_TAG, PLUGIN, PLUGIN_VERSION, REPO, rustBinary } from "./engine";
 export { jsonl, Sandbox, TEST_PAIRING } from "./sandbox";
@@ -64,6 +65,14 @@ export function spec(id: string, title: string, a: CaseOptions | CaseFn, b?: Cas
   const missing = skip || otherOs ? [] : missingEntries(used);
   const label = otherOs ? `${id} — ${title} [${opts.platforms!.join(", ")} only]`
     : missing.length ? `${id} — ${title} [engine lacks: ${missing.join(", ")}]` : `${id} — ${title}`;
+  // Windows (NOM-320): only spec/windows-skip.txt skips a case; any other skip fails, naming why.
+  if (process.platform === "win32") {
+    const listed = windowsSkipReason(id);
+    if (listed !== undefined && !RUN_LISTED) return void test.skip(`${id} — ${title} [windows: ${listed}]`, () => {});
+    if (listed === undefined && (skip || otherOs || missing.length)) {
+      return void test(label, () => { throw new Error(`${id} would be skipped on Windows (${skip ?? label}) but spec/windows-skip.txt does not list it`); });
+    }
+  }
   (skip || otherOs || missing.length ? test.skip : test)(label, async () => {
     const sb = await Sandbox.create(opts);
     const limit = opts.timeoutMs ?? 30_000;

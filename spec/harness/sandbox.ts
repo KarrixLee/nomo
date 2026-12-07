@@ -6,14 +6,17 @@
 // to every process is built from scratch, not inherited.
 
 import { spawnSync } from "node:child_process";
-import { chmodSync, closeSync, existsSync, watch, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, cpSync, existsSync, linkSync, watch, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { b64url, fromHex } from "./crypto";
 import { entryArgv, PLUGIN, PLUGIN_VERSION, REPO, rustBinary } from "./engine";
 import { FakePhone } from "./phone";
 import { helpersOf, killHelpersOf, registerSandbox } from "./helpers";
 import { FakeRelay } from "./relay";
-import { Spawner } from "./spawner";
+import { newSpawner, type Spawner } from "./spawner";
+
+const WINDOWS = process.platform === "win32";
 
 /** The fake Codex app-server's script (spec/harness/fake-codex.ts). */
 export interface CodexScript {
@@ -154,7 +157,9 @@ export class Sandbox {
   private constructor(readonly opts: SandboxOptions) {
     // Under /tmp, not $TMPDIR (/var/folders/…/T on macOS): unix socket paths are capped at 104 bytes, and
     // Codex's control socket under $CODEX_HOME must fit (plain /tmp keeps it at ~80).
-    this.root = mkdtempSync("/tmp/nomo-spec-");
+    // Windows (NOM-320): the user's temp folder, which lies inside the profile, as the state folder must
+    // (README "State folder guard"); no unix socket path to keep short there.
+    this.root = mkdtempSync(WINDOWS ? join(tmpdir(), "nomo-spec-") : "/tmp/nomo-spec-");
     registerSandbox(this.root);
     this.home = join(this.root, "home");
     this.ccDir = join(this.home, ".config", "cc-status");
@@ -163,7 +168,7 @@ export class Sandbox {
     this.procDir = join(this.root, "procs");
     for (const d of [join(this.ccDir, "sessions"), this.binDir, join(this.root, "tmp"), this.procDir]) mkdirSync(d, { recursive: true });
     chmodSync(this.ccDir, 0o700);
-    this.spawner = new Spawner(this.procDir);
+    this.spawner = newSpawner(this.procDir);
     this.relay = new FakeRelay();
     const key = fromHex(TEST_PAIRING.e2eKeyHex);
     this.pairing = {
@@ -175,9 +180,17 @@ export class Sandbox {
     // Runtimes the launcher may pick, and fakes for tools the engine must never run for real here:
     // `codex` (the helper starts `codex app-server daemon`), `osascript` (focus-terminal), and a `git` that
     // runs the real one for local work but refuses anything that would reach a remote.
-    symlinkSync(process.execPath, join(this.binDir, "bun"));
+    // (Windows: a hard link, else a copy, named `.exe`; a symbolic link needs a privilege there.)
     const node = Bun.which("node");
-    if (node) symlinkSync(node, join(this.binDir, "node"));
+    if (WINDOWS) {
+      for (const [from, name] of [[process.execPath, "bun.exe"], [node, "node.exe"]] as const) {
+        if (!from) continue;
+        try { linkSync(from, join(this.binDir, name)); } catch { copyFileSync(from, join(this.binDir, name)); }
+      }
+    } else {
+      symlinkSync(process.execPath, join(this.binDir, "bun"));
+      if (node) symlinkSync(node, join(this.binDir, "node"));
+    }
     this.fakeBin("codex", "exit 1");
     this.fakeBin("osascript");
     this.fakeBin("git", GIT_GUARD);
@@ -185,7 +198,8 @@ export class Sandbox {
     this.baseEnv = {
       HOME: this.home,
       USER: process.env.USER,
-      PATH: `${this.binDir}:/usr/bin:/bin:/usr/sbin:/sbin`,
+      PATH: WINDOWS ? windowsPath(this.binDir) : `${this.binDir}:/usr/bin:/bin:/usr/sbin:/sbin`,
+      ...(WINDOWS ? windowsEnv(this.root, this.home) : {}),
       SHELL: "/bin/sh",
       TMPDIR: join(this.root, "tmp"),
       LANG: "en_US.UTF-8",
@@ -210,7 +224,9 @@ export class Sandbox {
     const sb = new Sandbox(opts);
     await sb.relay.addPairing(TEST_PAIRING.pairingId, TEST_PAIRING.pcSecret);
     if (opts.paired !== false) sb.write("config.json", sb.pairing);
-    if (opts.installShim !== false) {
+    // Windows: no shell shim exists there until the Claude Code hook path does (NOM-333); the engine removes a
+    // leftover one (hook/shim_upkeep.rs), so none is pre-installed.
+    if (opts.installShim !== false && !WINDOWS) {
       const rev = /^NOMO_SHIM_REV=(\d+)$/m.exec(readFileSync(join(PLUGIN, "scripts", "run.sh"), "utf8"))![1];
       sb.write("hook-shim.sh", readFileSync(join(PLUGIN, "scripts", "hook-shim.sh")), { mode: 0o700 });
       sb.write("hook-shim.stamp", `${rev} ${PLUGIN}\n`);
@@ -256,7 +272,7 @@ export class Sandbox {
     const f = join(this.procDir, String(++this.seq));
     let stdin: string | null = null;
     let stdinFd: number | undefined;
-    if (opts.keepStdinOpen) {
+    if (opts.keepStdinOpen && !WINDOWS) { // Windows: the spawner refuses a stdin kept open
       const mk = spawnSync("/usr/bin/mkfifo", [(stdin = `${f}.in`)]);
       if (mk.status !== 0) throw new Error(`mkfifo ${stdin}: ${mk.stderr}`);
       stdinFd = openSync(stdin, "r+"); // read-write: opens at once; the child sees EOF once this closes
@@ -306,7 +322,8 @@ export class Sandbox {
    *  stand-in helper); `ps` itself shows it behind the sandbox's tag (see procTag). `parents`: the
    *  command lines above it, outermost first (default none: its parent is `spec-sandbox`). */
   liveProcess(argv?: string, opts: { parents?: string[]; cwd?: string } = {}): LiveProcess {
-    const cmd = argv === undefined ? ["/bin/sleep", "3600"] : ["/usr/bin/env", "-i", "/usr/bin/perl", "-e", "$0 = shift; sleep 3600", `${this.procTag} ${argv}`];
+    if (WINDOWS && argv !== undefined) throw new Error(`liveProcess("${argv}"): a stand-in's command line needs perl's $0 rewrite; not on Windows (spec/windows-skip.txt)`);
+    const cmd = argv === undefined ? (WINDOWS ? [join(process.env.SystemRoot ?? "C:\\Windows", "System32", "PING.EXE"), "-n", "3601", "127.0.0.1"] : ["/bin/sleep", "3600"]) : ["/usr/bin/env", "-i", "/usr/bin/perl", "-e", "$0 = shift; sleep 3600", `${this.procTag} ${argv}`];
     if (opts.cwd) mkdirSync(opts.cwd, { recursive: true });
     const p = this.spawn(argv ?? "sleep", cmd, { parentArgv: opts.parents, cwd: opts.cwd, timeoutMs: 3_600_000 });
     return { pid: p.pid, kill: async (signal = "SIGKILL") => { p.kill(signal); await p.done; } };
@@ -349,7 +366,7 @@ export class Sandbox {
 
   /** A pid that has exited and been reaped. */
   async deadPid(): Promise<number> {
-    const p = Bun.spawn(["/usr/bin/true"]);
+    const p = Bun.spawn(WINDOWS ? [join(process.env.SystemRoot ?? "C:\\Windows", "System32", "cmd.exe"), "/d", "/c", "exit"] : ["/usr/bin/true"]);
     await p.exited;
     return p.pid;
   }
@@ -574,8 +591,11 @@ export class Sandbox {
   pluginCopy(version = PLUGIN_VERSION, host = "cache"): string {
     const dest = join(this.root, "plugins", host, "nomo", version);
     mkdirSync(dirname(dest), { recursive: true });
-    const r = spawnSync("/bin/cp", ["-R", PLUGIN, dest]);
-    if (r.status !== 0) throw new Error(`pluginCopy: cp failed: ${r.stderr}`);
+    if (WINDOWS) cpSync(PLUGIN, dest, { recursive: true });
+    else {
+      const r = spawnSync("/bin/cp", ["-R", PLUGIN, dest]);
+      if (r.status !== 0) throw new Error(`pluginCopy: cp failed: ${r.stderr}`);
+    }
     return dest;
   }
 
@@ -584,6 +604,7 @@ export class Sandbox {
    *  timestamp resolution. Hook lines and the shim then exec the binary directly; without it they go
    *  through run.sh, which asks first. */
   proveEngine(root: string, bin = rustBinary(root)): void {
+    if (WINDOWS) return; // run.sh's stamp: the suite starts the binary directly on Windows (engine.ts entryArgv)
     const stamp = join(this.home, ".config", "cc-status", `engine-ok${root}`, "bin", bin.slice(dirname(bin).length + 1));
     mkdirSync(dirname(stamp), { recursive: true, mode: 0o700 });
     writeFileSync(stamp, "ok\n", { mode: 0o600 });
@@ -742,6 +763,27 @@ function fakeCallRecords(root: string): string[][] {
   const log = join(root, "fake-calls.log");
   if (!existsSync(log)) return [];
   return readFileSync(log, "utf8").split("\x1e").filter(Boolean).map((r) => r.split("\x1f"));
+}
+
+/** Windows PATH (`;`): the sandbox bin (bun.exe, node.exe), then the system folders. */
+function windowsPath(binDir: string): string {
+  const sys = process.env.SystemRoot ?? "C:\\Windows";
+  return [binDir, join(sys, "System32"), sys, join(sys, "System32", "Wbem")].join(";");
+}
+
+/** What a Windows process needs beyond the POSIX names (Winsock and TLS read SystemRoot), with the profile
+ *  and temp folders pointed into the sandbox: the engine's profile (USERPROFILE) holds the state folder, as
+ *  its privacy rule wants (README "State folder guard", NOM-326). */
+function windowsEnv(root: string, home: string): Env {
+  const keep = ["SystemRoot", "windir", "ComSpec", "PATHEXT", "SystemDrive", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "USERNAME", "COMPUTERNAME", "OS"];
+  return {
+    ...Object.fromEntries(keep.map((k) => [k, process.env[k]])),
+    USERPROFILE: home,
+    APPDATA: join(home, "AppData", "Roaming"),
+    LOCALAPPDATA: join(home, "AppData", "Local"),
+    TEMP: join(root, "tmp"),
+    TMP: join(root, "tmp"),
+  };
 }
 
 const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;

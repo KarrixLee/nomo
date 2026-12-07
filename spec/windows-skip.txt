@@ -1,0 +1,655 @@
+# spec/windows-skip.txt (NOM-320): the behaviour cases that do not run on Windows yet, each with its reason.
+# Format: <case id or harness:<name>> <reason>. On Windows a listed case is skipped with the reason in its title;
+# any other skip fails there, so nothing is skipped in silence. NOMO_SPEC_WINDOWS_ALL=1 runs the listed cases too,
+# to find lines that no longer apply. spec/harness/windows-skip.test.ts checks every id is a real case, listed once.
+# A group headed TODO(NOM-xxx) is a real Windows gap in the engine with no issue yet.
+
+harness:isolation  isolation.test.ts drives the POSIX sandbox (script(1) pty, perl spawner); not on Windows
+
+# ── macOS only (16)
+# Focus / Open on Mac (AppleScript, app bundles, terminal ttys). Skipped on Linux too.
+BS-AD-23  macOS-only (focus / Open on Mac)
+BS-AD-25  macOS-only (focus / Open on Mac)
+BS-AD-26  macOS-only (focus / Open on Mac)
+BS-AD-27  macOS-only (focus / Open on Mac)
+BS-AD-28  macOS-only (focus / Open on Mac)
+BS-AD-29  macOS-only (focus / Open on Mac)
+BS-AD-58  macOS-only (focus / Open on Mac)
+BS-AD-60  macOS-only (focus / Open on Mac)
+BS-AD-64  macOS-only (focus / Open on Mac)
+BS-AD-66  macOS-only (focus / Open on Mac)
+BS-AD-85  macOS-only (focus / Open on Mac)
+BS-AD-86  macOS-only (focus / Open on Mac)
+BS-WDA-44  macOS-only (focus / Open on Mac)
+BS-WDA-54  macOS-only (focus / Open on Mac)
+BS-WDA-65  macOS-only (focus / Open on Mac)
+BS-WDA-66  macOS-only (focus / Open on Mac)
+
+# ── Needs the POSIX spawner (60)
+# A fake parent chain (fork + $0 rewrite), a stdin kept open on a fifo, or a closed stdout. The Windows spawner (spec/harness/spawner.ts) starts processes directly and has none of these.
+BS-AD-12  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AD-13  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AD-14  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AD-17  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AD-18  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AD-19  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AD-20  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AD-24  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AD-52  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AD-59  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AD-63  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AD-65  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AG-36  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AG-37  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AG-131  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AG-132  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AG-135  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AG-136  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AG-183  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AG-247  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AG-323  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AG-338  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AG-341  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AG-342  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AG-351  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AG-352  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AG-368  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AG-703  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AG-704  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AG-705  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AG-706  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AG-708  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AG-709  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-AG-723  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-HD-07  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-HK-17  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-HK-21  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-HK-24  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-HK-26  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-HK-51  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-HK-57  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-HK-70  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-HK-77  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-HK-90  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-HK-125  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-NEW-282  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-NEW-2821  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-TR-03  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-TR-04  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-TR-05  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-TR-06  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-TR-08  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-TR-10  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-TR-24  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-TR-56  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-TR-66  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-TR-99  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-TR-100  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-TR-132  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+BS-WDB-26  needs the POSIX spawner (parent chain / stdin fifo / closed stdout)
+
+# ── Runs a #!/bin/sh script directly (75)
+# A stand-in program, run.sh or the hook shim, exec'd as a file. Windows cannot exec a script, and run.sh has no Windows binary pick yet (the launcher is a later issue).
+BS-AG-09  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-10  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-11  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-12  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-13  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-14  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-15  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-16  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-17  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-18  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-19  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-20  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-21  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-22  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-23  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-24  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-25  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-26  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-27  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-28  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-29  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-30  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-32  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-33  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-40  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-170  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-171  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-172  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-173  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-174  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-175  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-176  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-177  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-187  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-199  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-200  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-201  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-202  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-242  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-264  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-282  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-330  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-331  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-339  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-344  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-800  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-801  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-802  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-803  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-804  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-AG-805  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-HD-47  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-NEW-02  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-NEW-03  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-NEW-04  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-NEW-05  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-NEW-09  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-NEW-11  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-NEW-23  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-NEW-24  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-NEW-25  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-NEW-26  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-NEW-100  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-NEW-101  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-NEW-102  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-NEW-103  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-NEW-107  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-NEW-284  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-NEW-285  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-NEW-286  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-NEW-288  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-NEW-2646  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-TR-500  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-TR-600  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+BS-TR-2433  execs a #!/bin/sh script (stand-in program, run.sh or shim)
+
+# ── Needs a pseudo-terminal (25)
+# expect(1) or script(1). Neither exists on the Windows runner.
+BS-AD-21  needs a pty (expect / script)
+BS-AD-22  needs a pty (expect / script)
+BS-AD-62  needs a pty (expect / script)
+BS-AD-84  needs a pty (expect / script)
+BS-AG-55  needs a pty (expect / script)
+BS-AG-56  needs a pty (expect / script)
+BS-AG-67  needs a pty (expect / script)
+BS-AG-68  needs a pty (expect / script)
+BS-AG-69  needs a pty (expect / script)
+BS-AG-70  needs a pty (expect / script)
+BS-AG-71  needs a pty (expect / script)
+BS-AG-72  needs a pty (expect / script)
+BS-AG-73  needs a pty (expect / script)
+BS-AG-105  needs a pty (expect / script)
+BS-AG-106  needs a pty (expect / script)
+BS-AG-107  needs a pty (expect / script)
+BS-AG-108  needs a pty (expect / script)
+BS-AG-109  needs a pty (expect / script)
+BS-NEW-2903  needs a pty (expect / script)
+BS-NEW-2904  needs a pty (expect / script)
+BS-WDA-33  needs a pty (expect / script)
+BS-WDA-48  needs a pty (expect / script)
+BS-WDA-71  needs a pty (expect / script)
+BS-WDB-46  needs a pty (expect / script)
+BS-WDB-61  needs a pty (expect / script)
+
+# ── Needs a POSIX-only tool or file (20)
+# The sqlite3 CLI, /bin/ls, /bin/mkdir, ps, /proc or /usr/share/zoneinfo, which the Windows runner lacks.
+BS-AD-420  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
+BS-AG-35  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
+BS-AG-144  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
+BS-AG-328  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
+BS-AG-367  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
+BS-AG-710  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
+BS-AG-711  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
+BS-HK-47  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
+BS-HK-56  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
+BS-HK-84  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
+BS-NEW-08  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
+BS-NEW-104  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
+BS-WDA-36  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
+BS-WDA-37  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
+BS-WDA-39  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
+BS-WDA-46  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
+BS-WDA-47  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
+BS-WDB-33  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
+BS-WDB-58  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
+BS-WDB-413  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
+
+# ── Needs a FIFO (3)
+# Plants a FIFO with /usr/bin/mkfifo. Windows has no FIFOs.
+BS-HD-43  plants a FIFO (no FIFOs on Windows)
+BS-TR-68  plants a FIFO (no FIFOs on Windows)
+BS-TR-2653  plants a FIFO (no FIFOs on Windows)
+
+# ── Needs a uid (4)
+# process.getuid (file owners). Windows has no uid; the engine compares no owner there (NOM-326).
+BS-NEW-124  needs process.getuid (no uid on Windows)
+BS-NEW-280  needs process.getuid (no uid on Windows)
+BS-NEW-2895  needs process.getuid (no uid on Windows)
+BS-TR-67  needs process.getuid (no uid on Windows)
+
+# ── Asserts Unix permission bits (32)
+# 0600 / 0700 modes. Windows files have no mode bits: privacy there is the profile folder's access list (NOM-326).
+BS-HD-02  asserts Unix mode bits
+BS-HD-38  asserts Unix mode bits
+BS-HD-46  asserts Unix mode bits
+BS-HK-01  asserts Unix mode bits
+BS-HK-11  asserts Unix mode bits
+BS-HK-12  asserts Unix mode bits
+BS-HK-45  asserts Unix mode bits
+BS-HK-48  asserts Unix mode bits
+BS-HK-52  asserts Unix mode bits
+BS-HK-58  asserts Unix mode bits
+BS-HK-59  asserts Unix mode bits
+BS-HK-71  asserts Unix mode bits
+BS-HK-2651  asserts Unix mode bits
+BS-NEW-123  asserts Unix mode bits
+BS-NEW-125  asserts Unix mode bits
+BS-NEW-134  asserts Unix mode bits
+BS-NEW-135  asserts Unix mode bits
+BS-TR-01  asserts Unix mode bits
+BS-TR-22  asserts Unix mode bits
+BS-TR-43  asserts Unix mode bits
+BS-TR-48  asserts Unix mode bits
+BS-TR-50  asserts Unix mode bits
+BS-TR-54  asserts Unix mode bits
+BS-TR-55  asserts Unix mode bits
+BS-TR-64  asserts Unix mode bits
+BS-TR-83  asserts Unix mode bits
+BS-TR-2431  asserts Unix mode bits
+BS-TR-2432  asserts Unix mode bits
+BS-WDA-12  asserts Unix mode bits
+BS-WDA-56  asserts Unix mode bits
+BS-WDB-01  asserts Unix mode bits
+BS-WDB-15  asserts Unix mode bits
+
+# ── The case's premise is a chmod (5)
+# chmod 0000 / 0500 takes no access away on Windows (it only sets the read-only attribute), so the unreadable or unwritable file or folder the case builds is readable and writable there.
+BS-NEW-2824  chmod premise (chmod takes no access away on Windows)
+BS-TR-27  chmod premise (chmod takes no access away on Windows)
+BS-TR-2651  chmod premise (chmod takes no access away on Windows)
+BS-WDA-24  chmod premise (chmod takes no access away on Windows)
+BS-WDB-53  chmod premise (chmod takes no access away on Windows)
+
+# ── Signals: NOM-328 (16)
+# Sends SIGTERM / SIGHUP / SIGINT. On Windows Bun's kill() is TerminateProcess: the process exits 1 at once and no handler runs (no withdraw, no last write). Console-control handling is NOM-328.
+BS-HD-45  signal; Windows kill is TerminateProcess (NOM-328)
+BS-HD-59  signal; Windows kill is TerminateProcess (NOM-328)
+BS-HD-61  signal; Windows kill is TerminateProcess (NOM-328)
+BS-HD-65  signal; Windows kill is TerminateProcess (NOM-328)
+BS-HD-87  signal; Windows kill is TerminateProcess (NOM-328)
+BS-HD-88  signal; Windows kill is TerminateProcess (NOM-328)
+BS-HD-103  signal; Windows kill is TerminateProcess (NOM-328)
+BS-HD-400  signal; Windows kill is TerminateProcess (NOM-328)
+BS-HD-401  signal; Windows kill is TerminateProcess (NOM-328)
+BS-NEW-127  signal; Windows kill is TerminateProcess (NOM-328)
+BS-TR-09  signal; Windows kill is TerminateProcess (NOM-328)
+BS-WDB-02  signal; Windows kill is TerminateProcess (NOM-328)
+BS-WDB-27  signal; Windows kill is TerminateProcess (NOM-328)
+BS-WDB-32  signal; Windows kill is TerminateProcess (NOM-328)
+BS-WDB-422  signal; Windows kill is TerminateProcess (NOM-328)
+BS-WDB-423  signal; Windows kill is TerminateProcess (NOM-328)
+
+# ── Two helpers at once (3)
+# On Windows the helper's single-instance rule is watchdog.lock (File::try_lock, NOM-326): a second helper waits for the first to exit, so two couriers never overlap there. By design.
+BS-TR-25  two helpers at once (Windows forbids it by design)
+BS-TR-28  two helpers at once (Windows forbids it by design)
+BS-TR-402  two helpers at once (Windows forbids it by design)
+
+# ── TODO(NOM-xxx): no folder watch on Windows (5)
+# The courier's doorbell is a folder watch (base/watch.rs), not built on Windows yet (not_on_windows_yet). Frames wait for the helper's 5 s sweep, so the case's timing fails. Real Windows gap: hook updates reach the phone up to 5 s late.
+BS-TR-14  TODO(NOM-xxx): no folder watch, frames wait for the 5 s sweep
+BS-TR-134  TODO(NOM-xxx): no folder watch, frames wait for the 5 s sweep
+BS-TR-135  TODO(NOM-xxx): no folder watch, frames wait for the 5 s sweep
+BS-TR-403  TODO(NOM-xxx): no folder watch, frames wait for the 5 s sweep
+BS-TR-410  TODO(NOM-xxx): no folder watch, frames wait for the 5 s sweep
+
+# ── LAN (deferred in P-NOM-10: firewall prompt) (9)
+# The LAN listener, frames feed and host hint. LAN on Windows is deferred; its held polls are also woken by the missing folder watch.
+BS-TR-38  LAN is deferred on Windows
+BS-TR-44  LAN is deferred on Windows
+BS-TR-45  LAN is deferred on Windows
+BS-TR-104  LAN is deferred on Windows
+BS-TR-105  LAN is deferred on Windows
+BS-TR-137  LAN is deferred on Windows
+BS-TR-142  LAN is deferred on Windows
+BS-WDA-42  LAN is deferred on Windows
+BS-WDA-69  LAN is deferred on Windows
+
+# ── Activity scan: NOM-330 (20)
+# The activity scan needs a file identity Windows does not give yet (fsx::inode), so `reset` finds no activity and no POST /v1/cc/full is sent.
+BS-AD-34  activity scan (NOM-330)
+BS-AD-35  activity scan (NOM-330)
+BS-AD-36  activity scan (NOM-330)
+BS-AD-37  activity scan (NOM-330)
+BS-AD-39  activity scan (NOM-330)
+BS-AD-40  activity scan (NOM-330)
+BS-AD-44  activity scan (NOM-330)
+BS-AD-57  activity scan (NOM-330)
+BS-AD-68  activity scan (NOM-330)
+BS-AD-69  activity scan (NOM-330)
+BS-AD-70  activity scan (NOM-330)
+BS-AD-71  activity scan (NOM-330)
+BS-AD-73  activity scan (NOM-330)
+BS-AD-74  activity scan (NOM-330)
+BS-AD-75  activity scan (NOM-330)
+BS-AD-77  activity scan (NOM-330)
+BS-AD-400  activity scan (NOM-330)
+BS-AD-401  activity scan (NOM-330)
+BS-NEW-13  activity scan (NOM-330)
+BS-NEW-126  activity scan (NOM-330)
+
+# ── Usage collector: NOM-330 (2)
+# The usage collector's sandbox and program lookup come to Windows with NOM-330.
+BS-NEW-3070  usage collector (NOM-330)
+BS-NEW-3071  usage collector (NOM-330)
+
+# ── Launcher / forwarding files / shim (6)
+# run.sh, the dist/ forwarding files and the hook shim have no Windows binary pick yet (a later issue; NOM-320 leaves the launcher alone), and the engine removes the shim on Windows (NOM-333).
+BS-NEW-06  launcher / shim has no Windows pick yet
+BS-NEW-07  launcher / shim has no Windows pick yet
+BS-NEW-105  launcher / shim has no Windows pick yet
+BS-NEW-106  launcher / shim has no Windows pick yet
+BS-NEW-108  launcher / shim has no Windows pick yet
+BS-NEW-287  launcher / shim has no Windows pick yet
+
+# ── nomo-ai installer (49)
+# The installer says Windows is not supported yet; the npx install on Windows is its own P-NOM-10 slice.
+BS-AG-44  nomo-ai installer on Windows is its own slice
+BS-AG-47  nomo-ai installer on Windows is its own slice
+BS-AG-48  nomo-ai installer on Windows is its own slice
+BS-AG-49  nomo-ai installer on Windows is its own slice
+BS-AG-50  nomo-ai installer on Windows is its own slice
+BS-AG-51  nomo-ai installer on Windows is its own slice
+BS-AG-52  nomo-ai installer on Windows is its own slice
+BS-AG-53  nomo-ai installer on Windows is its own slice
+BS-AG-54  nomo-ai installer on Windows is its own slice
+BS-AG-58  nomo-ai installer on Windows is its own slice
+BS-AG-59  nomo-ai installer on Windows is its own slice
+BS-AG-60  nomo-ai installer on Windows is its own slice
+BS-AG-61  nomo-ai installer on Windows is its own slice
+BS-AG-62  nomo-ai installer on Windows is its own slice
+BS-AG-63  nomo-ai installer on Windows is its own slice
+BS-AG-64  nomo-ai installer on Windows is its own slice
+BS-AG-65  nomo-ai installer on Windows is its own slice
+BS-AG-66  nomo-ai installer on Windows is its own slice
+BS-AG-74  nomo-ai installer on Windows is its own slice
+BS-AG-75  nomo-ai installer on Windows is its own slice
+BS-AG-76  nomo-ai installer on Windows is its own slice
+BS-AG-77  nomo-ai installer on Windows is its own slice
+BS-AG-78  nomo-ai installer on Windows is its own slice
+BS-AG-79  nomo-ai installer on Windows is its own slice
+BS-AG-80  nomo-ai installer on Windows is its own slice
+BS-AG-81  nomo-ai installer on Windows is its own slice
+BS-AG-82  nomo-ai installer on Windows is its own slice
+BS-AG-86  nomo-ai installer on Windows is its own slice
+BS-AG-88  nomo-ai installer on Windows is its own slice
+BS-AG-89  nomo-ai installer on Windows is its own slice
+BS-AG-90  nomo-ai installer on Windows is its own slice
+BS-AG-91  nomo-ai installer on Windows is its own slice
+BS-AG-92  nomo-ai installer on Windows is its own slice
+BS-AG-93  nomo-ai installer on Windows is its own slice
+BS-AG-94  nomo-ai installer on Windows is its own slice
+BS-AG-95  nomo-ai installer on Windows is its own slice
+BS-AG-96  nomo-ai installer on Windows is its own slice
+BS-AG-97  nomo-ai installer on Windows is its own slice
+BS-AG-98  nomo-ai installer on Windows is its own slice
+BS-AG-99  nomo-ai installer on Windows is its own slice
+BS-AG-100  nomo-ai installer on Windows is its own slice
+BS-AG-101  nomo-ai installer on Windows is its own slice
+BS-AG-102  nomo-ai installer on Windows is its own slice
+BS-AG-103  nomo-ai installer on Windows is its own slice
+BS-AG-104  nomo-ai installer on Windows is its own slice
+BS-NEW-2900  nomo-ai installer on Windows is its own slice
+BS-NEW-2901  nomo-ai installer on Windows is its own slice
+BS-NEW-2905  nomo-ai installer on Windows is its own slice
+BS-NEW-2906  nomo-ai installer on Windows is its own slice
+
+# ── Cursor installer refuses Windows paths (3)
+# cursor-install refuses a plugin path containing a backslash (it cannot be written safely into a hook command). Cursor is deferred in P-NOM-10.
+BS-AG-806  cursor-install refuses a path with \ (Cursor deferred)
+BS-NEW-133  cursor-install refuses a path with \ (Cursor deferred)
+BS-NEW-250  cursor-install refuses a path with \ (Cursor deferred)
+
+# ── Codex bridge (unix socket) (46)
+# The Codex app-server control socket is a unix socket. Codex is deferred in P-NOM-10.
+BS-HD-48  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-49  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-50  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-51  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-52  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-53  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-54  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-55  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-56  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-57  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-58  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-64  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-94  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-95  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-96  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-130  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-131  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-132  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-133  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-134  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-135  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-136  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-137  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-138  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-139  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-140  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-141  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-142  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-143  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-144  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-145  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-146  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-147  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-148  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-149  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-150  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-151  Codex bridge is unix-socket only (Codex deferred)
+BS-HD-152  Codex bridge is unix-socket only (Codex deferred)
+BS-NEW-2948  Codex bridge is unix-socket only (Codex deferred)
+BS-TR-74  Codex bridge is unix-socket only (Codex deferred)
+BS-WDA-45  Codex bridge is unix-socket only (Codex deferred)
+BS-WDA-51  Codex bridge is unix-socket only (Codex deferred)
+BS-WDA-60  Codex bridge is unix-socket only (Codex deferred)
+BS-WDB-52  Codex bridge is unix-socket only (Codex deferred)
+BS-WDB-64  Codex bridge is unix-socket only (Codex deferred)
+BS-WDB-65  Codex bridge is unix-socket only (Codex deferred)
+
+# ── Codex (deferred in P-NOM-10) (26)
+# Codex hook context reads codex-context-unknown, the daemon start finds no program (NOM-330), trust reads paused. Also hook/run.rs restamps only a transcript under "/.codex/", never \.codex\: fix with the Codex slice.
+BS-AG-34  Codex is deferred on Windows
+BS-HD-13  Codex is deferred on Windows
+BS-HD-14  Codex is deferred on Windows
+BS-HD-19  Codex is deferred on Windows
+BS-HD-21  Codex is deferred on Windows
+BS-HD-22  Codex is deferred on Windows
+BS-HD-23  Codex is deferred on Windows
+BS-HD-24  Codex is deferred on Windows
+BS-HD-44  Codex is deferred on Windows
+BS-HD-67  Codex is deferred on Windows
+BS-HD-79  Codex is deferred on Windows
+BS-HD-83  Codex is deferred on Windows
+BS-HK-09  Codex is deferred on Windows
+BS-HK-82  Codex is deferred on Windows
+BS-HK-85  Codex is deferred on Windows
+BS-HK-86  Codex is deferred on Windows
+BS-NEW-121  Codex is deferred on Windows
+BS-NEW-2910  Codex is deferred on Windows
+BS-NEW-2911  Codex is deferred on Windows
+BS-NEW-2912  Codex is deferred on Windows
+BS-NEW-2913  Codex is deferred on Windows
+BS-NEW-2914  Codex is deferred on Windows
+BS-NEW-2915  Codex is deferred on Windows
+BS-WDA-61  Codex is deferred on Windows
+BS-WDB-38  Codex is deferred on Windows
+BS-WDB-51  Codex is deferred on Windows
+
+# ── OpenCode (a later P-NOM-10 slice) (62)
+# OpenCode on Windows comes after Claude Code. Seen: opencode-update hints print a \\?\ verbatim path with mixed slashes; fix with that slice.
+BS-AG-285  OpenCode is a later Windows slice
+BS-AG-287  OpenCode is a later Windows slice
+BS-AG-288  OpenCode is a later Windows slice
+BS-AG-289  OpenCode is a later Windows slice
+BS-AG-290  OpenCode is a later Windows slice
+BS-AG-291  OpenCode is a later Windows slice
+BS-AG-292  OpenCode is a later Windows slice
+BS-AG-293  OpenCode is a later Windows slice
+BS-AG-294  OpenCode is a later Windows slice
+BS-AG-295  OpenCode is a later Windows slice
+BS-AG-296  OpenCode is a later Windows slice
+BS-AG-297  OpenCode is a later Windows slice
+BS-AG-298  OpenCode is a later Windows slice
+BS-AG-299  OpenCode is a later Windows slice
+BS-AG-300  OpenCode is a later Windows slice
+BS-AG-301  OpenCode is a later Windows slice
+BS-AG-302  OpenCode is a later Windows slice
+BS-AG-303  OpenCode is a later Windows slice
+BS-AG-304  OpenCode is a later Windows slice
+BS-AG-305  OpenCode is a later Windows slice
+BS-AG-306  OpenCode is a later Windows slice
+BS-AG-307  OpenCode is a later Windows slice
+BS-AG-308  OpenCode is a later Windows slice
+BS-AG-309  OpenCode is a later Windows slice
+BS-AG-310  OpenCode is a later Windows slice
+BS-AG-311  OpenCode is a later Windows slice
+BS-AG-312  OpenCode is a later Windows slice
+BS-AG-313  OpenCode is a later Windows slice
+BS-AG-314  OpenCode is a later Windows slice
+BS-AG-315  OpenCode is a later Windows slice
+BS-AG-316  OpenCode is a later Windows slice
+BS-AG-317  OpenCode is a later Windows slice
+BS-AG-318  OpenCode is a later Windows slice
+BS-AG-319  OpenCode is a later Windows slice
+BS-AG-320  OpenCode is a later Windows slice
+BS-AG-321  OpenCode is a later Windows slice
+BS-AG-322  OpenCode is a later Windows slice
+BS-AG-324  OpenCode is a later Windows slice
+BS-AG-325  OpenCode is a later Windows slice
+BS-AG-326  OpenCode is a later Windows slice
+BS-AG-327  OpenCode is a later Windows slice
+BS-AG-329  OpenCode is a later Windows slice
+BS-AG-333  OpenCode is a later Windows slice
+BS-AG-334  OpenCode is a later Windows slice
+BS-AG-335  OpenCode is a later Windows slice
+BS-AG-336  OpenCode is a later Windows slice
+BS-AG-360  OpenCode is a later Windows slice
+BS-AG-361  OpenCode is a later Windows slice
+BS-AG-362  OpenCode is a later Windows slice
+BS-AG-369  OpenCode is a later Windows slice
+BS-AG-370  OpenCode is a later Windows slice
+BS-AG-371  OpenCode is a later Windows slice
+BS-AG-372  OpenCode is a later Windows slice
+BS-AG-700  OpenCode is a later Windows slice
+BS-AG-701  OpenCode is a later Windows slice
+BS-AG-707  OpenCode is a later Windows slice
+BS-AG-720  OpenCode is a later Windows slice
+BS-AG-721  OpenCode is a later Windows slice
+BS-AG-722  OpenCode is a later Windows slice
+BS-NEW-27  OpenCode is a later Windows slice
+BS-NEW-2644  OpenCode is a later Windows slice
+BS-NEW-2982  OpenCode is a later Windows slice
+
+# ── Cursor (deferred in P-NOM-10) (29)
+# Not a Windows slice yet. Seen: titles from state.vscdb and pid-1 owner cases (Windows has no pid 1).
+BS-AD-30  Cursor is deferred on Windows
+BS-AG-114  Cursor is deferred on Windows
+BS-AG-125  Cursor is deferred on Windows
+BS-AG-126  Cursor is deferred on Windows
+BS-AG-130  Cursor is deferred on Windows
+BS-AG-139  Cursor is deferred on Windows
+BS-AG-140  Cursor is deferred on Windows
+BS-AG-141  Cursor is deferred on Windows
+BS-AG-142  Cursor is deferred on Windows
+BS-AG-143  Cursor is deferred on Windows
+BS-AG-147  Cursor is deferred on Windows
+BS-AG-148  Cursor is deferred on Windows
+BS-AG-149  Cursor is deferred on Windows
+BS-AG-150  Cursor is deferred on Windows
+BS-AG-152  Cursor is deferred on Windows
+BS-AG-153  Cursor is deferred on Windows
+BS-AG-154  Cursor is deferred on Windows
+BS-AG-155  Cursor is deferred on Windows
+BS-AG-353  Cursor is deferred on Windows
+BS-AG-354  Cursor is deferred on Windows
+BS-AG-356  Cursor is deferred on Windows
+BS-AG-357  Cursor is deferred on Windows
+BS-AG-358  Cursor is deferred on Windows
+BS-AG-359  Cursor is deferred on Windows
+BS-NEW-2891  Cursor is deferred on Windows
+BS-NEW-2897  Cursor is deferred on Windows
+BS-NEW-2898  Cursor is deferred on Windows
+BS-NEW-2899  Cursor is deferred on Windows
+BS-NEW-2907  Cursor is deferred on Windows
+
+# ── Antigravity (deferred in P-NOM-10) (33)
+# Not a Windows slice yet. Seen: a CLI row is ended as a desktop-app row, summaries DB title/IDLE not read, inbox resume never spawned.
+BS-AD-31  Antigravity is deferred on Windows
+BS-AD-79  Antigravity is deferred on Windows
+BS-AG-182  Antigravity is deferred on Windows
+BS-AG-196  Antigravity is deferred on Windows
+BS-AG-197  Antigravity is deferred on Windows
+BS-AG-198  Antigravity is deferred on Windows
+BS-AG-205  Antigravity is deferred on Windows
+BS-AG-208  Antigravity is deferred on Windows
+BS-AG-209  Antigravity is deferred on Windows
+BS-AG-210  Antigravity is deferred on Windows
+BS-AG-211  Antigravity is deferred on Windows
+BS-AG-212  Antigravity is deferred on Windows
+BS-AG-217  Antigravity is deferred on Windows
+BS-AG-218  Antigravity is deferred on Windows
+BS-AG-219  Antigravity is deferred on Windows
+BS-AG-220  Antigravity is deferred on Windows
+BS-AG-221  Antigravity is deferred on Windows
+BS-AG-222  Antigravity is deferred on Windows
+BS-AG-223  Antigravity is deferred on Windows
+BS-AG-224  Antigravity is deferred on Windows
+BS-AG-225  Antigravity is deferred on Windows
+BS-AG-227  Antigravity is deferred on Windows
+BS-AG-343  Antigravity is deferred on Windows
+BS-AG-345  Antigravity is deferred on Windows
+BS-AG-347  Antigravity is deferred on Windows
+BS-AG-348  Antigravity is deferred on Windows
+BS-AG-349  Antigravity is deferred on Windows
+BS-WDA-07  Antigravity is deferred on Windows
+BS-WDA-59  Antigravity is deferred on Windows
+BS-WDB-34  Antigravity is deferred on Windows
+BS-WDB-410  Antigravity is deferred on Windows
+BS-WDB-411  Antigravity is deferred on Windows
+BS-WDB-412  Antigravity is deferred on Windows
+
+# ── Devin (deferred in P-NOM-10) (15)
+# Not a Windows slice yet (undocumented shell).
+BS-AG-228  Devin is deferred on Windows
+BS-AG-240  Devin is deferred on Windows
+BS-AG-241  Devin is deferred on Windows
+BS-AG-253  Devin is deferred on Windows
+BS-AG-258  Devin is deferred on Windows
+BS-AG-265  Devin is deferred on Windows
+BS-AG-269  Devin is deferred on Windows
+BS-AG-270  Devin is deferred on Windows
+BS-AG-271  Devin is deferred on Windows
+BS-AG-272  Devin is deferred on Windows
+BS-AG-273  Devin is deferred on Windows
+BS-AG-274  Devin is deferred on Windows
+BS-AG-275  Devin is deferred on Windows
+BS-AG-277  Devin is deferred on Windows
+BS-AG-280  Devin is deferred on Windows
+
+# ── TODO(NOM-xxx): a refused loopback connect takes ~2 s on Windows (1)
+# Windows retries a refused TCP connect, so a down relay costs the hook its full 2 s budget and the failure is traced error:timeout, not network.
+BS-TR-16  TODO(NOM-xxx): refused connect takes 2 s, traced timeout
+
+# ── Windows cannot rename an open folder (1)
+# The case renames the state folder under a running helper, whose working folder it is (D86). Windows refuses (EBUSY); the swap the case guards against cannot happen there.
+BS-NEW-128  renames a folder a running helper has open (EBUSY)
+
+# ── Developer tooling (1)
+# plugin/build.ts runs on the developer's Mac/Linux machine, never on a user's Windows PC.
+BS-AG-38  developer build tooling, not run on Windows

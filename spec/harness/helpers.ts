@@ -17,7 +17,8 @@ const REPO_PATHS = [...new Set([REPO, realpathSync(REPO)])];
 /** Every sandbox root this test process created, each with its real path (/tmp is /private/tmp on macOS). */
 export const sandboxRoots = new Map<string, string[]>();
 export function registerSandbox(root: string): void {
-  sandboxRoots.set(root, [...new Set([root, realpathSync(root)])]);
+  // Windows: the native call also spells out an 8.3 short name (C:\Users\RUNNER~1 on CI) the way process paths read.
+  sandboxRoots.set(root, [...new Set([root, realpathSync(root), ...(process.platform === "win32" ? [realpathSync.native(root)] : [])])]);
 }
 
 export interface HelperProcess { pid: number; args: string; cwd?: string }
@@ -26,6 +27,7 @@ export interface HelperProcess { pid: number; args: string; cwd?: string }
 export function helpersOf(roots: Iterable<string>): HelperProcess[] {
   const dirs = [...roots].flatMap((r) => sandboxRoots.get(r) ?? [r]);
   if (!dirs.length) return [];
+  if (process.platform === "win32") return windowsHelpers(dirs);
   const under = (p: string | undefined, bases: string[]) => !!p && bases.some((b) => p === b || p.startsWith(`${b}/`));
   // pgrep first narrows the table to command lines that mention cc-watchdog (both engines' helpers do): a
   // full `ps -ax` takes ~50 ms on a busy Mac and runs twice per case. The filter below still decides, on
@@ -55,6 +57,20 @@ export async function killHelpersOf(roots: Iterable<string>): Promise<HelperProc
     await Bun.sleep(25);
   }
   return helpersOf(list);
+}
+
+/** Windows (NOM-320): helpers whose executable lies in this checkout's plugin or a sandbox copy. No process's
+ *  working folder can be read without native calls, so a helper is not tied to ONE sandbox the way the POSIX
+ *  filter ties it.
+ *  ponytail: one suite run at a time on a Windows machine (CI runs it sequentially); tie by cwd if that changes. */
+function windowsHelpers(dirs: string[]): HelperProcess[] {
+  const bases = [...REPO_PATHS, ...dirs].map((b) => `${b.toLowerCase()}\\`);
+  const query = `Get-CimInstance Win32_Process -Filter "CommandLine LIKE '%cc-watchdog%'" | ForEach-Object { "$($_.ProcessId)\`t$($_.ExecutablePath)\`t$($_.CommandLine)" }`;
+  const out = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", query], { encoding: "utf8" }).stdout ?? "";
+  return out.split(/\r?\n/).map((l) => l.split("\t")).filter((f) => f.length >= 3 && /^\d+$/.test(f[0]!))
+    .filter(([, exe]) => bases.some((b) => exe!.toLowerCase().startsWith(b)))
+    // The raw command line quotes its program (`"C:\…\nomo-….exe" cc-watchdog`); ps shows argv unquoted.
+    .map(([pid, , ...args]) => ({ pid: Number(pid), args: args.join("\t").replace(/"/g, "") }));
 }
 
 /** A process's working directory as the kernel reports it, or undefined. */

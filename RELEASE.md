@@ -299,7 +299,9 @@ agent, with no error anywhere. CI's `shipped-binaries` job guards it (NOM-249, N
 `main` and every pull request into `main` it runs `tools/check-shipped-binaries.sh` on Linux x86_64, Linux
 aarch64 and macOS. It fails unless:
 
-- the three binaries are committed with mode 755, and `plugin/bin` holds nothing else but `SHA256SUMS`;
+- the four binaries (`nomo-darwin`, `nomo-linux-x86_64`, `nomo-linux-aarch64`, and since 2.5.7
+  `nomo-windows-x86_64.exe`, NOM-320) are committed with mode 755, and `plugin/bin` holds nothing else but
+  `SHA256SUMS`;
 - `SHA256SUMS` lists exactly them and matches;
 - `engine/`, `rust-toolchain.toml` and `plugin.json` are unchanged since the commit that last touched
   `SHA256SUMS`, so the binaries are the build of the source beside them (any change there needs the release
@@ -440,7 +442,7 @@ Settings → Actions → General should show the PR box unticked; Settings → R
 The jobs (review F2: building and signing never share a job, NOM-231):
 
 ```
-gate ──> build (release-build.yml: linux x86_64, linux aarch64, macos) ──> sign [release] ──> commit
+gate ──> build (release-build.yml: linux x86_64, linux aarch64, macos, windows, size-budget) ──> sign [release] ──> commit
 ```
 
 - **gate:** `cargo deny`, `cargo audit`, fmt, clippy and the tests.
@@ -450,11 +452,19 @@ gate ──> build (release-build.yml: linux x86_64, linux aarch64, macos) ─�
     `plugin.json`, and `--dev-build` must say "release".
   - **macos:** `tools/sign-macos.sh build` builds both architectures, unsigned, with the same checks on
     each (the x86_64 file runs under Rosetta).
+  - **windows** (NOM-320): `engine/build-release.sh --target x86_64-pc-windows-msvc` on `windows-latest`
+    (Git Bash; the C runtime linked in, so no Visual C++ Redistributable), the same checks, and no
+    `vcruntime`/`msvcp` DLL named in the file. **Unsigned** until NOM-324 (Authenticode, OV certificate):
+    release.yml marks where that signing job goes (`TODO(NOM-324)`).
+  - **size-budget:** the Windows exe may be at most the Linux x86_64 file plus 1 MB; both sizes go to the
+    run summary.
   - Each uploads its files with a `.sha256` beside them.
+  - ci.yml also calls this workflow on every `[spec-gate]` commit (`release-build-dry-run`), so a release
+    branch learns about a broken build or budget before its `[release-build]` commit.
 - **sign:** checks the macOS files' SHA-256, then `tools/sign-macos.sh sign` joins them with `lipo`, runs
   the path check, signs with hardened runtime and notarises. Then `codesign --verify`, `--version` and
   `--dev-build` on the signed file.
-- **commit:** checks every file's SHA-256, writes `plugin/bin/SHA256SUMS`, then `git add -f` the three
+- **commit:** checks every file's SHA-256, writes `plugin/bin/SHA256SUMS`, then `git add -f` the four
   files and the sums, commits `release: engine binaries for <version>` to the branch and pushes. A push
   made with the workflow's token starts no other workflow.
 
@@ -463,7 +473,7 @@ What each job can reach:
 | Job | Runs | Secrets | Token | Environment |
 | -- | -- | -- | -- | -- |
 | gate | cargo (deny, audit, fmt, clippy, test) | none | read, not left on disk | none |
-| build: linux ×2, macos | cargo, cargo-zigbuild, zig, every dependency build script | none (no `secrets:` passed) | read, not left on disk | none |
+| build: linux ×2, macos, windows | cargo, cargo-zigbuild, zig, every dependency build script | none (no `secrets:` passed) | read, not left on disk | none |
 | sign | `shasum`, `lipo`, `codesign`, `security`, `notarytool`, the two `tools/` scripts; no cargo, no package manager | the six above, in one step's `env:` only | read, not left on disk | `release` (owner approval, `release/*` only) |
 | commit | `sha256sum`, the path check, `git` | none | `contents: write` (the only one) | none |
 

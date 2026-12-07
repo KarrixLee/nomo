@@ -3,12 +3,15 @@
 // finds to the real relay), while this sandbox's helper discovers it.
 import { expect, test } from "bun:test";
 import { missingEntries } from "./engine";
+import { RUN_LISTED, windowsSkipReason } from "./windows-skip";
 import { Sandbox } from "./index";
 
 const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
 
 // Not a spec() case, so the rust entry gate is applied by hand: it needs the helper.
-(missingEntries(["cc-watchdog"]).length ? test.skip : test)("a fake codex TUI is discovered by its sandbox's helper and ignored by an untagged (real) one", async () => {
+// Windows: listed in spec/windows-skip.txt (as `harness:isolation`) like any case.
+const windows = process.platform === "win32" && !RUN_LISTED ? windowsSkipReason("harness:isolation") : undefined;
+(missingEntries(["cc-watchdog"]).length || windows !== undefined ? test.skip : test)("a fake codex TUI is discovered by its sandbox's helper and ignored by an untagged (real) one", async () => {
   const sb = await Sandbox.create();
   try {
     const tui = await sb.tty("/opt/bin/codex", { cwd: sb.path("~/w/proj") });

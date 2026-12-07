@@ -488,6 +488,33 @@ pub fn open_own_append(path: &Path) -> Option<File> {
     (meta.is_file() && !is_link(&meta)).then_some(file)
 }
 
+/// Empty `file`, which [`open_own_append`] opened at `path`: the append handle truncates it.
+///
+/// # Errors
+///
+/// When the file cannot be truncated (Windows: also when `path` now names another file).
+#[cfg(unix)]
+pub fn empty_appended(file: &File, _path: &Path) -> io::Result<()> {
+    file.set_len(0)
+}
+
+/// [`empty_appended`] on Windows: an append handle has no `FILE_WRITE_DATA`, so it may not set the end of
+/// the file. A second handle on `path` (opened as itself, never through a link) empties it, and only when
+/// it is the very file `file` is; a file swapped in between is left alone. Lines then appended through
+/// `file` land at the new end, offset 0.
+///
+/// # Errors
+///
+/// When `path` cannot be opened for writing, names another file now, or cannot be truncated.
+#[cfg(windows)]
+pub fn empty_appended(file: &File, path: &Path) -> io::Result<()> {
+    let writer = refuse_links(OpenOptions::new().write(true)).open(path)?;
+    if file_key(&writer)? != file_key(file)? {
+        return Err(io::Error::other("the file at the path was replaced"));
+    }
+    writer.set_len(0)
+}
+
 /// [`open_own_append`] for the owner `uid` (tests stand in another owner).
 #[cfg(unix)]
 fn open_append_owned(path: &Path, uid: u32) -> Option<File> {

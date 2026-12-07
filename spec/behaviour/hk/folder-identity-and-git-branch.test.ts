@@ -6,6 +6,8 @@ import { type Sandbox, spec } from "../../harness";
 
 const opts = { env: { NOMO_OUTBOX: "0" } };
 const sha12 = (s: string) => createHash("sha256").update(s, "utf8").digest("hex").slice(0, 12);
+/** A stored path as the engine writes it: with `/` on Windows too (`node` path rules, NOM-320). */
+const stored = (p: string) => (process.platform === "win32" ? p.replaceAll("\\", "/") : p);
 
 /** One event for `id` in `cwd`; returns the blob it sealed. */
 async function blobAt(sb: Sandbox, id: string, cwd: string) {
@@ -23,7 +25,7 @@ spec("BS-HK-33", "label/folderKey pin to the first cwd; branch follows HEAD (det
   const first = await blobAt(sb, "s1", server);
   expect(first).toMatchObject({ label: "server", folderKey: sha12(server), branch: "feat/x" });
   expect(Object.keys(first).indexOf("branch")).toBe(Object.keys(first).indexOf("folderKey") + 1);
-  expect(sb.file("sessions/s1.json").json()).toMatchObject({ label: "server", folderKey: sha12(server), cwd: server, gitDir: `${repo}/.git` });
+  expect(sb.file("sessions/s1.json").json()).toMatchObject({ label: "server", folderKey: sha12(server), cwd: server, gitDir: stored(`${repo}/.git`) });
 
   // A `cd` never moves the row; a checkout shows up on the next event.
   sb.write(head, "ref: refs/heads/main\n");

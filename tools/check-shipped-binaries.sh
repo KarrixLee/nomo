@@ -5,9 +5,9 @@
 # and every pull request into main, on Linux x86_64, Linux aarch64 and macOS.
 #
 # It passes only when:
-#   - nomo-darwin, nomo-linux-x86_64 and nomo-linux-aarch64 are committed under plugin/bin/, mode 100755, and
-#     nothing else is (NOM-266: plugin/bin is exactly those three and SHA256SUMS);
-#   - plugin/bin/SHA256SUMS is committed, lists exactly those three, and every sum matches;
+#   - nomo-darwin, nomo-linux-x86_64, nomo-linux-aarch64 and nomo-windows-x86_64.exe (NOM-320) are committed
+#     under plugin/bin/, mode 100755, and nothing else is (NOM-266: plugin/bin is exactly those four and SHA256SUMS);
+#   - plugin/bin/SHA256SUMS is committed, lists exactly those four, and every sum matches;
 #   - engine/, rust-toolchain.toml and plugin/.claude-plugin/plugin.json are unchanged since the commit that
 #     last touched SHA256SUMS (NOM-266): this catches a stale build (binaries made from a source that changed
 #     after them). It does not prove who built a binary: the binary prints its own stamp, so a hand-made one
@@ -32,7 +32,7 @@ set -eu
 cd "${1:-.}"
 status=0
 fail() { echo "check-shipped-binaries: $*" >&2; status=1; }
-names="nomo-darwin nomo-linux-aarch64 nomo-linux-x86_64"
+names="nomo-darwin nomo-linux-aarch64 nomo-linux-x86_64 nomo-windows-x86_64.exe"
 os=${NOMO_CHECK_OS:-$(uname -s)}
 
 for n in $names SHA256SUMS; do
@@ -42,10 +42,10 @@ for n in $names SHA256SUMS; do
   fi
 done
 files=$(git ls-files plugin/bin | LC_ALL=C sort | tr '\n' ' ')
-want="plugin/bin/SHA256SUMS plugin/bin/nomo-darwin plugin/bin/nomo-linux-aarch64 plugin/bin/nomo-linux-x86_64 "
+want="plugin/bin/SHA256SUMS plugin/bin/nomo-darwin plugin/bin/nomo-linux-aarch64 plugin/bin/nomo-linux-x86_64 plugin/bin/nomo-windows-x86_64.exe "
 [ "$files" = "$want" ] || fail "plugin/bin holds '$files', not exactly '$want'"
 [ "$status" = 0 ] || exit 1
-echo "check-shipped-binaries: the three binaries and SHA256SUMS are committed, the binaries 100755, nothing else"
+echo "check-shipped-binaries: the four binaries and SHA256SUMS are committed, the binaries 100755, nothing else"
 
 if [ "$(git rev-parse --is-shallow-repository)" != false ]; then
   fail "the checkout is shallow, so the binary commit cannot be found (check out with fetch-depth: 0)"
@@ -58,7 +58,7 @@ short=$(printf %.12s "$built")
 touched=$(git diff-tree --root --no-commit-id --name-only -r "$built")
 outside=$(printf '%s\n' "$touched" | grep -v '^plugin/bin/' || true)
 [ -z "$outside" ] || fail "the binary commit $short also changes $(echo $outside): the release workflow's commit changes plugin/bin/ only"
-printf '%s\n' "$touched" | grep -Eqx 'plugin/bin/nomo-(darwin|linux-aarch64|linux-x86_64)' ||
+printf '%s\n' "$touched" | grep -Eqx 'plugin/bin/nomo-(darwin|linux-aarch64|linux-x86_64|windows-x86_64\.exe)' ||
   fail "the binary commit $short changes plugin/bin/SHA256SUMS but no binary: the release workflow's commit changes both"
 [ "$status" = 0 ] || exit 1
 # engine/tests is left out: integration tests are never compiled into the binary (tools/source-stamp.pl, which

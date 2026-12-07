@@ -29,6 +29,22 @@ NOMO_VERSION=$(sed -n '1p' "$here/VERSION" | tr -d '[:space:]')
 export NOMO_VERSION
 cargo_home=${CARGO_HOME:-$HOME/.cargo}
 rustup_home=${RUSTUP_HOME:-$HOME/.rustup}
-export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$cargo_home=cargo --remap-path-prefix=$rustup_home=rustup --remap-path-prefix=$repo=nomo"
+extra=
+case "$(uname -s)" in
+  MINGW* | MSYS* | CYGWIN*)
+    # Windows under Git Bash (NOM-320): rustc sees C:\... paths, so the prefixes are remapped in that
+    # spelling. The C runtime is linked in (crt-static): the exe needs no Visual C++ Redistributable.
+    # C code (aws-lc) is compiled by cl.exe, which --remap-path-prefix never reaches and which has no
+    # -ffile-prefix-map: /d1trimfile cuts the registry prefix off every __FILE__. cl also sees the 8.3
+    # spelling (C:\Users\RUNNER~1\CARGO~1\...), which one long prefix cannot match, so release-build.yml
+    # sets CARGO_HOME to D:\cargo: every part of that prefix is already 8.3, so both spellings match it.
+    trim="/d1trimfile:$(cygpath -w "$cargo_home/registry/src")\\"
+    CFLAGS_x86_64_pc_windows_msvc="${CFLAGS_x86_64_pc_windows_msvc:-} $trim"
+    export CFLAGS_x86_64_pc_windows_msvc
+    cargo_home=$(cygpath -w "$cargo_home") rustup_home=$(cygpath -w "$rustup_home") repo=$(cygpath -w "$repo")
+    extra="-C target-feature=+crt-static"
+    ;;
+esac
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$cargo_home=cargo --remap-path-prefix=$rustup_home=rustup --remap-path-prefix=$repo=nomo $extra"
 cd "$here"
 cargo "${NOMO_CARGO_BUILD:-build}" --release "$@"

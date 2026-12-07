@@ -399,22 +399,85 @@ pub fn remote_is_ours(url: &str) -> bool {
 
 /// Node's POSIX `path` functions, for path strings that are stored (a record's `gitDir`) and must be
 /// byte-identical to what TypeScript stored. File access itself uses `std::path`.
+///
+/// WINDOWS (NOM-320): a hook's `cwd` there is `C:\Users\me\proj`, so `\` is a separator too and a drive
+/// root (`C:\`, `C:/`) is a root like `/`; results are written with `/`, which Windows accepts, so a POSIX
+/// path gives the same answer on both. Without this the label was the whole cwd and the git walk never
+/// left it. A verbatim `\\?\` prefix is dropped; a UNC path (`\\server\share`) is not treated specially: its
+/// leading `\\` collapses.
 pub mod node {
+    /// Which separators and roots a path string uses.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum Style {
+        /// `/` only (Node's `path.posix`), the stored TypeScript form.
+        Posix,
+        /// `/` and `\`, and a drive root.
+        Windows,
+    }
+
+    const NATIVE: Style = if cfg!(windows) {
+        Style::Windows
+    } else {
+        Style::Posix
+    };
+
+    fn is_sep(style: Style, c: char) -> bool {
+        c == '/' || (style == Style::Windows && c == '\\')
+    }
+
+    /// The root `p` starts with and the rest: `("/", …)`, on Windows also `("C:\", …)` and `("\", …)`;
+    /// `("", p)` for a relative path.
+    fn split_root(style: Style, p: &str) -> (&str, &str) {
+        // A verbatim path (`\\?\D:\x`, what `canonicalize` returns) is its plain form.
+        let p = match style {
+            Style::Windows => p.strip_prefix(r"\\?\").unwrap_or(p),
+            Style::Posix => p,
+        };
+        let mut chars = p.chars();
+        match (chars.next(), chars.next(), chars.next()) {
+            (Some(c), ..) if is_sep(style, c) => p.split_at(1),
+            (Some(d), Some(':'), Some(c))
+                if style == Style::Windows && d.is_ascii_alphabetic() && is_sep(style, c) =>
+            {
+                p.split_at(3)
+            }
+            _ => ("", p),
+        }
+    }
+
+    /// `root` written with `/`: `"/"`, or `"C:/"`.
+    fn root_out(root: &str) -> String {
+        match root.len() {
+            0 => String::new(),
+            1 => "/".to_owned(),
+            _ => format!("{}/", root.get(..2).unwrap_or("")),
+        }
+    }
+
     /// `path.isAbsolute`.
     pub fn is_absolute(p: &str) -> bool {
-        p.starts_with('/')
+        is_absolute_in(NATIVE, p)
+    }
+
+    pub(super) fn is_absolute_in(style: Style, p: &str) -> bool {
+        !split_root(style, p).0.is_empty()
     }
 
     /// `path.normalize` (POSIX): resolves `.` and `..`, collapses repeated `/`, keeps one trailing `/`
     /// when the input had one, and `"."` for an empty relative result.
     pub fn normalize(p: &str) -> String {
+        normalize_in(NATIVE, p)
+    }
+
+    pub(super) fn normalize_in(style: Style, p: &str) -> String {
         if p.is_empty() {
             return ".".to_owned();
         }
-        let absolute = is_absolute(p);
-        let trailing = p.ends_with('/');
+        let (root, rest) = split_root(style, p);
+        let absolute = !root.is_empty();
+        let trailing = p.ends_with(|c| is_sep(style, c));
         let mut parts: Vec<&str> = Vec::new();
-        for segment in p.split('/') {
+        for segment in rest.split(|c| is_sep(style, c)) {
             match segment {
                 "" | "." => {}
                 ".." => {
@@ -429,52 +492,65 @@ pub mod node {
         }
         let out = parts.join("/");
         if out.is_empty() {
-            return (if absolute {
-                "/"
+            return if absolute {
+                root_out(root)
             } else if trailing {
-                "./"
+                "./".to_owned()
             } else {
-                "."
-            })
-            .to_owned();
+                ".".to_owned()
+            };
         }
         let out = if trailing { format!("{out}/") } else { out };
-        if absolute { format!("/{out}") } else { out }
+        format!("{}{out}", root_out(root))
     }
 
     /// `path.join(a, b)`: non-empty segments joined with `/`, then normalised.
     pub fn join(a: &str, b: &str) -> String {
+        join_in(NATIVE, a, b)
+    }
+
+    pub(super) fn join_in(style: Style, a: &str, b: &str) -> String {
         let joined = match (a.is_empty(), b.is_empty()) {
             (true, true) => return ".".to_owned(),
             (true, false) => b.to_owned(),
             (false, true) => a.to_owned(),
             (false, false) => format!("{a}/{b}"),
         };
-        normalize(&joined)
+        normalize_in(style, &joined)
     }
 
     /// `path.dirname` (POSIX): trailing slashes ignored, `"/"` for the root, `"."` for a bare name.
     pub fn dirname(p: &str) -> String {
+        dirname_in(NATIVE, p)
+    }
+
+    pub(super) fn dirname_in(style: Style, p: &str) -> String {
         if p.is_empty() {
             return ".".to_owned();
         }
-        let absolute = is_absolute(p);
-        let trimmed = p.trim_end_matches('/');
+        let (root, rest) = split_root(style, p);
+        let or_root = || {
+            if root.is_empty() {
+                ".".to_owned()
+            } else {
+                root.to_owned()
+            }
+        };
+        let trimmed = rest.trim_end_matches(|c| is_sep(style, c));
         if trimmed.is_empty() {
-            return "/".to_owned();
+            return or_root();
         }
-        match trimmed.rfind('/') {
-            None => ".".to_owned(),
+        match trimmed.rfind(|c| is_sep(style, c)) {
+            None => or_root(),
             Some(index) => {
-                let head = trimmed.get(..index).unwrap_or("").trim_end_matches('/');
+                let head = trimmed
+                    .get(..index)
+                    .unwrap_or("")
+                    .trim_end_matches(|c| is_sep(style, c));
                 if head.is_empty() {
-                    if absolute {
-                        "/".to_owned()
-                    } else {
-                        ".".to_owned()
-                    }
+                    or_root()
                 } else {
-                    head.to_owned()
+                    format!("{root}{head}")
                 }
             }
         }
@@ -482,8 +558,13 @@ pub mod node {
 
     /// `path.basename` (POSIX): the last segment, trailing slashes ignored, `""` for the root.
     pub fn basename(p: &str) -> &str {
-        let trimmed = p.trim_end_matches('/');
-        match trimmed.rfind('/') {
+        basename_in(NATIVE, p)
+    }
+
+    pub(super) fn basename_in(style: Style, p: &str) -> &str {
+        let rest = split_root(style, p).1;
+        let trimmed = rest.trim_end_matches(|c| is_sep(style, c));
+        match trimmed.rfind(|c| is_sep(style, c)) {
             Some(index) => trimmed.get(index + 1..).unwrap_or(""),
             None => trimmed,
         }
@@ -492,17 +573,22 @@ pub mod node {
     /// `path.resolve(base, rel)` for a relative `rel`: joined onto `base` (itself made absolute against
     /// the process's working directory, as Node does), normalised, trailing slash dropped.
     pub fn resolve(base: &str, rel: &str) -> String {
-        let start = if is_absolute(rel) {
+        resolve_in(NATIVE, base, rel)
+    }
+
+    pub(super) fn resolve_in(style: Style, base: &str, rel: &str) -> String {
+        let start = if is_absolute_in(style, rel) {
             rel.to_owned()
-        } else if is_absolute(base) {
+        } else if is_absolute_in(style, base) {
             format!("{base}/{rel}")
         } else {
             let cwd = std::env::current_dir()
                 .map_or_else(|_| "/".to_owned(), |d| d.to_string_lossy().into_owned());
             format!("{cwd}/{base}/{rel}")
         };
-        let normalized = normalize(&start);
-        if normalized.len() > 1 {
+        let normalized = normalize_in(style, &start);
+        let root = split_root(style, &normalized).0.len();
+        if normalized.len() > root.max(1) {
             normalized.trim_end_matches('/').to_owned()
         } else {
             normalized
@@ -748,6 +834,57 @@ mod tests {
         assert_eq!(node::normalize("a/../../b"), "../b");
         assert_eq!(node::normalize("./"), "./");
         assert_eq!(node::normalize("a/"), "a/");
+    }
+
+    /// The Windows rules (NOM-320), checked on every platform; POSIX paths give the POSIX answers there.
+    #[test]
+    fn node_path_rules_on_windows() {
+        use node::Style::{Posix, Windows};
+        let cwd = r"C:\Users\me\wt";
+        assert_eq!(node::basename_in(Windows, cwd), "wt");
+        assert_eq!(node::basename_in(Windows, r"C:\Users\me\wt\"), "wt");
+        assert_eq!(node::basename_in(Posix, cwd), cwd, "one segment on POSIX");
+        assert_eq!(node::dirname_in(Windows, cwd), r"C:\Users\me");
+        assert_eq!(node::dirname_in(Windows, r"C:\Users"), r"C:\");
+        assert_eq!(
+            node::dirname_in(Windows, r"C:\"),
+            r"C:\",
+            "the walk stops at the drive root"
+        );
+        assert!(node::is_absolute_in(Windows, cwd));
+        assert!(node::is_absolute_in(Windows, "C:/x"));
+        assert!(!node::is_absolute_in(Windows, "C:x"));
+        assert!(!node::is_absolute_in(Posix, cwd));
+        assert_eq!(node::join_in(Windows, cwd, ".git"), "C:/Users/me/wt/.git");
+        assert_eq!(
+            node::resolve_in(Windows, r"C:\r\sub", "../.git/modules/x"),
+            "C:/r/.git/modules/x"
+        );
+        assert_eq!(node::resolve_in(Windows, r"C:\r", r"C:\other\"), "C:/other");
+        assert_eq!(node::normalize_in(Windows, r"C:\..\x"), "C:/x");
+        assert_eq!(node::normalize_in(Windows, r"C:\"), "C:/");
+        assert_eq!(
+            node::join_in(Windows, r"\\?\D:\a\plugin", "scripts/x.sh"),
+            "D:/a/plugin/scripts/x.sh"
+        );
+        assert_eq!(node::basename_in(Windows, r"\\?\D:\a\plugin"), "plugin");
+        for p in ["/a/b/", "a//b", "/a/./c/..", "/", ".", "a/../../b", "./"] {
+            assert_eq!(
+                node::normalize_in(Windows, p),
+                node::normalize_in(Posix, p),
+                "{p}"
+            );
+            assert_eq!(
+                node::dirname_in(Windows, p),
+                node::dirname_in(Posix, p),
+                "{p}"
+            );
+            assert_eq!(
+                node::basename_in(Windows, p),
+                node::basename_in(Posix, p),
+                "{p}"
+            );
+        }
     }
 
     /// `spec/vectors/ledger-misc-opencode-update.json`: `REMOTE_IS_OURS.test(url)` per origin URL.

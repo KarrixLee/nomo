@@ -30,13 +30,17 @@ pub fn main(args: &[String]) -> i32 {
 
 /// `rm(path, { recursive: true, force: true })`: a folder goes with everything in it, anything else (a
 /// file, a link) is unlinked. Never follows a link: a linked folder loses the link, its target survives.
+/// On Windows a link to a folder (a directory symlink or a junction) is a folder entry that `remove_file`
+/// refuses; `remove_dir` takes the link itself, never what it points at (as `outbox::locks` does).
 fn remove_tree(path: &Path) {
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => {
             let _ = std::fs::remove_dir_all(path);
         }
         Ok(_) => {
-            let _ = std::fs::remove_file(path);
+            if std::fs::remove_file(path).is_err() {
+                let _ = std::fs::remove_dir(path);
+            }
         }
         Err(_) => {}
     }
@@ -94,8 +98,6 @@ fn unpair(paths: &StatePaths) -> i32 {
 }
 
 #[cfg(test)]
-// Unix only for now: its one case plants a link.
-#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::base::fsx::testdir::TestDir;
@@ -107,7 +109,11 @@ mod tests {
         std::fs::create_dir_all(&target).unwrap();
         std::fs::write(target.join("keep.json"), "{}").unwrap();
         let link = dir.path().join("outbox");
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&target, &link).unwrap();
+        // Windows: a junction, the folder link any user can make (NOM-320).
+        #[cfg(windows)]
+        crate::base::fsx::testdir::junction(&link, &target);
         remove_tree(&link);
         assert!(std::fs::symlink_metadata(&link).is_err());
         assert!(target.join("keep.json").exists());

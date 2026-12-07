@@ -15,7 +15,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 
 const REPO = join(import.meta.dir, "..");
-const NAMES = ["nomo-darwin", "nomo-linux-aarch64", "nomo-linux-x86_64"];
+const NAMES = ["nomo-darwin", "nomo-linux-aarch64", "nomo-linux-x86_64", "nomo-windows-x86_64.exe"];
 const VERSION = (JSON.parse(await readFile(join(REPO, "plugin", ".claude-plugin", "plugin.json"), "utf8")) as { version: string }).version;
 
 const dirs: string[] = [];
@@ -76,7 +76,7 @@ async function repo(): Promise<string> {
  *  engine/tests/supply_chain.rs holds equal to build.rs). */
 const sourceStamp = (d: string) => sh(d, ["perl", join(d, "tools", "source-stamp.pl"), join(d, "engine")]).out.trim();
 
-/** What release.yml's commit job does on the checked-out release branch: three binaries, mode 755, the sums,
+/** What release.yml's commit job does on the checked-out release branch: four binaries, mode 755, the sums,
  *  `git add -f`. `tag` makes each release's bytes differ. Each binary reports the stamp of the source it was
  *  built from (`stamp` stands in for another source). `alsoCommit` slips a file into the same commit. */
 async function releaseCommit(d: string, opts: { version?: string; mode?: number; dev?: boolean; tag?: string; badSum?: boolean; stamp?: string; alsoCommit?: [string, string] } = {}): Promise<void> {
@@ -214,7 +214,7 @@ describe("NOM-266: the binaries belong to the source beside them, and nothing el
     expect(check(old).out).toContain("was built from source stamped ''");
   });
 
-  test("any file in plugin/bin beyond the three binaries and SHA256SUMS fails", async () => {
+  test("any file in plugin/bin beyond the four binaries and SHA256SUMS fails", async () => {
     const d = await repo();
     await releaseCommit(d);
     await writeFile(join(d, "plugin", "bin", "helper.dylib"), "x");

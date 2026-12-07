@@ -22,8 +22,10 @@ if (raw !== undefined && raw !== "" && raw !== "rust") {
   throw new Error(`NOMO_ENGINE="${raw}": the TypeScript engine is gone since the M13 switch-over; the suite runs the Rust engine only (leave NOMO_ENGINE unset, or "rust")`);
 }
 
-/** The platform binary run.sh will exec (plan §4.1). */
+/** The platform binary run.sh will exec (plan §4.1). Windows: the file the release builds (NOM-320); run.sh has
+ *  no Windows pick yet, so the suite starts it directly there (see entryArgv). */
 export function rustBinary(pluginRoot = PLUGIN): string {
+  if (process.platform === "win32") return join(pluginRoot, "bin", "nomo-windows-x86_64.exe");
   return process.platform === "darwin" ? join(pluginRoot, "bin", "nomo-darwin") : join(pluginRoot, "bin", `nomo-linux-${process.arch === "arm64" ? "aarch64" : "x86_64"}`);
 }
 
@@ -56,10 +58,12 @@ export function engineSkipReason(): string | undefined {
   return rustReadiness().reason;
 }
 
-/** The argv that starts `entry` through run.sh. */
+/** The argv that starts `entry` through run.sh. On Windows the binary itself: the plugin launcher picks no
+ *  Windows binary yet (a later slice), so a case that is about run.sh is listed in spec/windows-skip.txt. */
 export function entryArgv(entry: string, args: string[] = [], pluginRoot = PLUGIN): string[] {
   const entries = rustReadiness().entries;
   if (entries && !entries.has(entry)) throw new Error(`the binary does not implement "${entry}" (not in \`nomo --entries\`); declare it in the case's { entries } so it is skipped instead`);
+  if (process.platform === "win32") return [rustBinary(pluginRoot), entry, ...args];
   return [join(pluginRoot, "scripts", "run.sh"), entry, ...args];
 }
 

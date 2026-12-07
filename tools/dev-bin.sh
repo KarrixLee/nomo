@@ -26,12 +26,15 @@ if [ "$profile" = release ]; then
 else
   (cd "$repo/engine" && cargo build)
 fi
-target_dir=$(cd "$repo/engine" && cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
+# (Windows: JSON writes the path's backslashes doubled; Git Bash takes forward slashes.)
+target_dir=$(cd "$repo/engine" && cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p' | sed 's|\\\\|/|g')
+exe=
 case "$(uname -s)" in
   Darwin) name=nomo-darwin ;;
+  MINGW* | MSYS* | CYGWIN*) name=nomo-windows-x86_64.exe exe=.exe ;; # Git Bash on Windows (NOM-320)
   *) name="nomo-linux-$(uname -m)" ;;
 esac
 mkdir -p "$repo/plugin/bin"
-cp "$target_dir/$profile/nomo" "$repo/plugin/bin/$name.tmp"
+cp "$target_dir/$profile/nomo$exe" "$repo/plugin/bin/$name.tmp"
 mv "$repo/plugin/bin/$name.tmp" "$repo/plugin/bin/$name"
 echo "dev-bin: plugin/bin/$name ($profile, $version)"
