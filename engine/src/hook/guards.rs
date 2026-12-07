@@ -68,10 +68,13 @@ pub fn read_provisionals(sessions_dir: &Path) -> Vec<Provisional> {
 /// instead of writing over its card (the worker clears its decision overlay on any prio-0 frame, and the
 /// answerable card is then gone for good). Turn ends are NOT here: a turn cannot end while its own
 /// permission prompt is genuinely open, so a turn end under a "live" hold means the hold is an orphan.
+/// `SessionStart(compact)` is the last of an auto compaction's three events and mid-turn like the other
+/// two (`planOp` makes it `op:start prio:0`); any other `SessionStart` under a live hold still lands.
 pub fn yields_to_live_hold(input: &HookInput<'_>) -> bool {
     match input.event() {
         "PostToolUseFailure" | "PreCompact" | "PostCompact" | "Elicitation"
         | "ElicitationResult" => true,
+        "SessionStart" => input.source.get() == Some("compact"),
         "Stop" => has_running_background_agent(input),
         "Notification" => !is_permission_notification(input),
         _ => false,
@@ -165,6 +168,15 @@ mod tests {
             yields_to_live_hold(&HookInput::parse(t, Box::leak(Box::new(None))).unwrap())
         };
         assert!(yields(r#"{"hook_event_name":"PreCompact"}"#));
+        // 2026-12-07: an auto compaction during an AskUserQuestion hold ends with SessionStart(compact).
+        // Landing it as op:start prio:0 released the card on the worker AND the LAN feed, leaving the
+        // worker's live heldRequestId beside a blob with no question: Deny and More, no picker.
+        assert!(yields(
+            r#"{"hook_event_name":"SessionStart","source":"compact"}"#
+        ));
+        assert!(!yields(
+            r#"{"hook_event_name":"SessionStart","source":"resume"}"#
+        ));
         assert!(yields(
             r#"{"hook_event_name":"Notification","notification_type":"agent_needs_input"}"#
         ));
