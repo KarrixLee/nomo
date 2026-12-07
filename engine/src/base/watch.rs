@@ -8,7 +8,8 @@
 //! the helper runs. A folder whose files may be rewritten IN PLACE (CC's own session files, a record an
 //! older writer or a test fixture rewrote) also gets one watch per matching file ([`Files::AlsoWritesTo`]), bounded at [`MAX_FILE_WATCHES`].
 //!
-//! Everything else: `notify` (inotify), as before.
+//! Everything else: `notify` (inotify on Linux, `ReadDirectoryChangesW` on Windows, NOM-343). On Windows the
+//! parent folder is watched too, only to see the folder itself go.
 //!
 //! Hostile input (RUST-STYLE 6, plan D36): the folder is opened by this module with `O_NOFOLLOW` and
 //! checked to be a real directory owned by this user, so a link or a foreign folder is never watched; a
@@ -281,46 +282,41 @@ mod imp {
     }
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(not(target_os = "macos"))]
 mod imp {
     use std::io;
-    use std::os::unix::fs::MetadataExt as _;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use notify::Watcher as _;
 
     use super::Files;
+    use crate::base::fsx;
 
     #[derive(Debug)]
     pub struct Watch {
         _watcher: notify::RecommendedWatcher,
-        /// Set by the watcher's thread when the watch ended: an inotify error, or the folder itself deleted
-        /// or moved away (`IN_DELETE_SELF`/`IN_MOVE_SELF`, after which inotify drops the watch with
-        /// `IN_IGNORED` and goes quiet).
+        /// Set by the watcher's thread when the watch ended: an error, or the folder itself deleted or moved
+        /// away (Linux: `IN_DELETE_SELF`/`IN_MOVE_SELF`, after which inotify drops the watch with `IN_IGNORED`
+        /// and goes quiet; Windows: the parent folder's watch sees the entry go).
         dead: Arc<AtomicBool>,
-        /// The folder and its `(dev, ino)` at start: a backstop for a self event lost to a queue overflow.
-        /// Not enough alone: Linux file systems hand a re-made folder the freed inode number at once, so a
-        /// deleted-and-re-made folder can show the same `(dev, ino)` (seen on ext4 in CI).
-        dir: std::path::PathBuf,
+        /// The folder and its identity at start ([`fsx::dir_id`]): a backstop for a self event lost to a queue
+        /// overflow. Not enough alone: Linux file systems hand a re-made folder the freed inode number at
+        /// once, so a deleted-and-re-made folder can show the same `(dev, ino)` (seen on ext4 in CI).
+        dir: PathBuf,
         id: (u64, u64),
     }
 
     impl Watch {
-        /// inotify reports writes inside a non-recursive folder watch, so `files` needs nothing more here.
+        /// inotify and `ReadDirectoryChangesW` both report writes inside a non-recursive folder watch, so
+        /// `files` needs nothing more here.
         pub fn start(
             dir: &Path,
             _files: Files,
             ring: impl Fn() + Send + 'static,
         ) -> io::Result<Self> {
-            let meta = std::fs::symlink_metadata(dir)?;
-            if !meta.is_dir() || meta.uid() != rustix::process::geteuid().as_raw() {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "not a directory of ours",
-                ));
-            }
+            let id = folder_of_ours(dir)?;
             let dead = Arc::new(AtomicBool::new(false));
             let flag = Arc::clone(&dead);
             // The path notify reports for the folder's own events (it makes a relative path absolute this
@@ -330,12 +326,17 @@ mod imp {
             } else {
                 std::env::current_dir()?.join(dir)
             };
+            #[cfg(windows)]
+            let parent = root.parent().map(Path::to_path_buf);
             let mut watcher =
                 notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
                     match event {
                         // Opening or reading a file (our own scans) is no change: ignoring it keeps a scan
                         // from ringing for the next one (inotify reports opens).
                         Ok(e) if e.kind.is_access() => return,
+                        // Windows: the parent folder's watch (below) reports every entry beside ours too.
+                        #[cfg(windows)]
+                        Ok(e) if about_a_sibling(&e, &root) => return,
                         // The folder itself was deleted (`Remove`) or moved away (`Modify(Name)`): the watch
                         // is over, as kqueue's NOTE_DELETE/NOTE_RENAME end it on macOS.
                         Ok(e) if ends_the_watch(&e, &root) => flag.store(true, Ordering::Relaxed),
@@ -348,23 +349,51 @@ mod imp {
             watcher
                 .watch(dir, notify::RecursiveMode::NonRecursive)
                 .map_err(io::Error::other)?;
+            // Windows: `ReadDirectoryChangesW` says nothing about the watched folder ITSELF, and notify drops
+            // the watch of a deleted folder in silence. The parent's watch sees the folder's entry removed or
+            // renamed, so the watch ends and rings at once, as inotify's self events do on Linux, instead of
+            // waiting for the sweep to notice.
+            #[cfg(windows)]
+            if let Some(parent) = &parent {
+                watcher
+                    .watch(parent, notify::RecursiveMode::NonRecursive)
+                    .map_err(io::Error::other)?;
+            }
             Ok(Self {
                 _watcher: watcher,
                 dead,
                 dir: dir.to_path_buf(),
-                id: (meta.dev(), meta.ino()),
+                id,
             })
         }
 
         pub fn is_alive(&self) -> bool {
-            !self.dead.load(Ordering::Relaxed)
-                && std::fs::symlink_metadata(&self.dir)
-                    .is_ok_and(|m| m.is_dir() && (m.dev(), m.ino()) == self.id)
+            !self.dead.load(Ordering::Relaxed) && fsx::dir_id(&self.dir) == Some(self.id)
         }
     }
 
+    /// The folder's identity when it is a real folder (not a link or junction) of ours: on Unix owned by this
+    /// user (plan D36); Windows has no owner check (the state folder's privacy is the profile's access list,
+    /// NOM-326).
+    fn folder_of_ours(dir: &Path) -> io::Result<(u64, u64)> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            let meta = std::fs::symlink_metadata(dir)?;
+            if meta.uid() != rustix::process::geteuid().as_raw() {
+                return Err(not_ours());
+            }
+        }
+        fsx::dir_id(dir).ok_or_else(not_ours)
+    }
+
+    fn not_ours() -> io::Error {
+        io::Error::new(io::ErrorKind::PermissionDenied, "not a directory of ours")
+    }
+
     /// An event about the watched folder ITSELF going away: removed, or renamed (inotify's `IN_MOVE_SELF`
-    /// arrives as a rename "from" on the folder's own path).
+    /// arrives as a rename "from" on the folder's own path; on Windows the parent's watch reports a rename
+    /// of the entry, either way, and a folder renamed OVER the name is a new folder too).
     fn ends_the_watch(event: &notify::Event, root: &Path) -> bool {
         use notify::event::{EventKind, ModifyKind};
         matches!(
@@ -372,40 +401,19 @@ mod imp {
             EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
         ) && event.paths.iter().any(|p| p == root)
     }
-}
 
-/// Windows: no folder watch yet (notify's Windows backend is not linked; not built there). Every caller
-/// already lives without one (the watch is a doorbell; the sweep re-reads each folder on its timer), and
-/// `Watch` has no value, so nothing can pretend a watch is running.
-#[cfg(windows)]
-mod imp {
-    use std::convert::Infallible;
-    use std::io;
-    use std::path::Path;
-
-    use super::Files;
-
-    #[derive(Debug)]
-    pub struct Watch(Infallible);
-
-    impl Watch {
-        pub fn start<R: Fn() + Send + 'static>(
-            _dir: &Path,
-            _files: Files,
-            _ring: R,
-        ) -> io::Result<Self> {
-            Err(crate::base::fsx::not_on_windows_yet("folder watch"))
-        }
-
-        pub fn is_alive(&self) -> bool {
-            match self.0 {}
-        }
+    /// An event of the parent's watch about another entry of the parent folder.
+    #[cfg(windows)]
+    fn about_a_sibling(event: &notify::Event, root: &Path) -> bool {
+        !event.paths.is_empty()
+            && event
+                .paths
+                .iter()
+                .all(|p| p != root && p.parent() == root.parent())
     }
 }
 
-// Unix only: Windows has no folder watch yet.
 #[cfg(test)]
-#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::base::fsx::testdir::TestDir;
@@ -464,13 +472,38 @@ mod tests {
         assert!(again.is_alive());
     }
 
+    /// Entries changing BESIDE the watched folder never ring (on Windows the parent folder is watched too, to
+    /// see the folder itself go: its other entries, such as the state folder's trace log, are not ours).
+    #[test]
+    fn changes_beside_the_folder_do_not_ring() {
+        let dir = TestDir::new("watch-sibling");
+        let folder = dir.path().join("outbox");
+        std::fs::create_dir(&folder).unwrap();
+        let (rings, ring) = counter();
+        let watch = FolderWatch::new(&folder, Files::FolderOnly, ring).unwrap();
+        std::fs::write(dir.path().join("trace.log"), "x").unwrap();
+        std::fs::write(dir.path().join("trace.log"), "xy").unwrap();
+        std::fs::create_dir(dir.path().join("other")).unwrap();
+        std::fs::remove_file(dir.path().join("trace.log")).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(rings.load(Ordering::SeqCst), 0);
+        assert!(watch.is_alive());
+        // And the folder's own entries still ring.
+        std::fs::write(folder.join("a.json"), "x").unwrap();
+        assert!(eventually(|| rings.load(Ordering::SeqCst) > 0));
+    }
+
     #[test]
     fn links_files_and_missing_folders_are_refused() {
         let dir = TestDir::new("watch-refuse");
         let real = dir.path().join("real");
         std::fs::create_dir(&real).unwrap();
         let link = dir.path().join("link");
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&real, &link).unwrap();
+        // A junction: the folder link any Windows user can make (a symbolic link needs a privilege).
+        #[cfg(windows)]
+        crate::base::fsx::testdir::junction(&link, &real);
         std::fs::write(dir.path().join("file"), "x").unwrap();
         for path in [link, dir.path().join("file"), dir.path().join("missing")] {
             assert!(
@@ -480,7 +513,7 @@ mod tests {
         }
     }
 
-    /// CC rewrites its session files in place: a matching file's write rings, a planted FIFO is never
+    /// CC rewrites its session files in place: a matching file's write rings, a planted FIFO (Unix) is never
     /// opened in a way that blocks, and a file created after the watch started is picked up.
     #[test]
     fn in_place_writes_to_matching_files_ring() {
@@ -488,6 +521,7 @@ mod tests {
         let dir = TestDir::new("watch-files");
         let existing = dir.path().join("1.json");
         std::fs::write(&existing, "{}").unwrap();
+        #[cfg(unix)]
         make_fifo(&dir.path().join("2.json"));
         let (rings, ring) = counter();
         let _watch = FolderWatch::new(
@@ -517,6 +551,7 @@ mod tests {
     }
 
     /// A FIFO for the test, made by `mkfifo(1)` (the engine has no `mkfifo` call of its own).
+    #[cfg(unix)]
     fn make_fifo(path: &Path) {
         let status = std::process::Command::new("mkfifo")
             .arg(path)

@@ -195,11 +195,13 @@ libproc = { version = "0.15", default-features = false }
 # Its one dependency, `kqueue-sys`, is the FFI declarations; `libc` and `bitflags` are already in the tree.
 kqueue = { version = "=1.2.1", default-features = false }
 
-[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-# The folder doorbell everywhere but macOS (base/watch.rs): inotify, which is safe to use and reports file
-# writes inside a watched folder (no feature: always on there). notify, notify-types and walkdir/same-file;
-# log is already in the tree. Never built for macOS, so it cannot bring CoreFoundation back there. Not on
-# Windows yet: the folder watch there is not built.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+# The folder doorbell everywhere but macOS (base/watch.rs): inotify on Linux, which is safe to use and reports
+# file writes inside a watched folder (no feature: always on there). notify, notify-types and walkdir/same-file;
+# log is already in the tree. Never built for macOS, so it cannot bring CoreFoundation back there.
+# On Windows (NOM-343) its `ReadDirectoryChangesW` backend, whose overlapped-I/O FFI stays inside the crate
+# (ours stays `deny(unsafe_code)`); it links only the windows-sys 0.61 tokio/mio already link there, so the
+# Windows build gains notify, notify-types and walkdir/same-file (same-file and winapi-util are already in).
 notify = { version = "=8.2.2", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
