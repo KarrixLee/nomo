@@ -12,6 +12,13 @@ build = "build.rs"
 name = "nomo"
 path = "src/main.rs"
 
+# Nomo Desktop, the companion program (NOM-338): keeps the helper running while paired, and carries the menu
+# bar / tray icon (NOM-337). Its own binary so that `nomo`, which every hook starts, never links a UI
+# framework (tests/startup_libraries.rs); fat LTO keeps only what each binary calls.
+[[bin]]
+name = "nomo-desktop"
+path = "src/bin/nomo-desktop.rs"
+
 # Every dependency is justified here (RUST-STYLE.md section 6, plan section 3.4). Default features are
 # off wherever a crate has them, so nothing is compiled in that the engine does not call. A new crate
 # needs its reason written next to it and in its PR.

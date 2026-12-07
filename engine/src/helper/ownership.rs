@@ -297,21 +297,62 @@ pub async fn claim_single_instance(pidfile_path: &Path) -> Option<InstanceClaim>
         tokio::time::sleep(TAKEOVER_POLL).await;
     }
     write_own_pidfile(pidfile_path).ok()?;
-    Some(InstanceClaim {})
+    Some(InstanceClaim {
+        _lock: hold_instance_lock(&instance_lock_path(pidfile_path)),
+    })
 }
 
-/// What a won [`claim_single_instance`] holds for the helper's whole life (keep it until the helper ends). On
-/// Windows the OS lock on `watchdog.lock`, which the OS lets go however the process ends; on Unix nothing:
-/// the pidfile and the kernel's process facts are the whole guarantee there.
+/// What a won [`claim_single_instance`] holds for the helper's whole life (keep it until the helper ends): the
+/// OS lock on `watchdog.lock`, which the OS lets go however the process ends, crash included. Nomo Desktop
+/// waits on it to learn that the helper is gone ([`crate::desktop::keeper`], NOM-338). On Windows it is also
+/// the single-instance exclusion; on Unix the pidfile and the kernel's process facts stay the whole
+/// guarantee, and the lock is only that signal (`None` while an outranked incumbent still holds it, see
+/// [`hold_instance_lock`]).
 #[derive(Debug)]
 pub struct InstanceClaim {
     #[cfg(windows)]
     _lock: std::fs::File,
+    #[cfg(unix)]
+    _lock: Option<std::fs::File>,
+}
+
+/// `watchdog.lock`, beside the pidfile.
+pub fn instance_lock_path(pidfile_path: &Path) -> std::path::PathBuf {
+    pidfile_path.with_extension("lock")
+}
+
+/// The helper's lock on Unix, taken WITHOUT changing the takeover (D91): free (the normal case: an outranked
+/// 2.5.7+ incumbent lets go as it exits, an older one never held it) → held here; still held by an outranked
+/// incumbent that has not exited yet → one thread blocks on it and keeps it for the rest of the process's life
+/// (no polling: the OS wakes it when the incumbent exits), so this helper's start never waits on its
+/// predecessor's shutdown. Any other failure: no lock, and Nomo Desktop's wait on it treats this helper as
+/// gone and confirms it by process facts (`ensure_helper`), as a hook would.
+#[cfg(unix)]
+fn hold_instance_lock(path: &Path) -> Option<std::fs::File> {
+    let file = open_lock_file(path, true).ok()?;
+    match file.try_lock() {
+        Ok(()) => Some(file),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            let _ = std::thread::Builder::new()
+                .name("nomo-instance-lock".to_owned())
+                .spawn(move || {
+                    if file.lock().is_ok() {
+                        // Held by this parked thread until the process ends; `park` can wake spuriously.
+                        loop {
+                            std::thread::park();
+                        }
+                    }
+                });
+            None
+        }
+        Err(std::fs::TryLockError::Error(_)) => None,
+    }
 }
 
 /// Does the live helper this pidfile names keep the slot from this build? Same version and build, or a NEWER
 /// version: a live newer helper is never overthrown (2.5.3), highest version wins, as in [`ensure_helper`].
-fn keeps_slot(holder: &Pidfile) -> bool {
+/// Nomo Desktop's own takeover follows the same rule ([`crate::desktop::claim_companion`]).
+pub(crate) fn keeps_slot(holder: &Pidfile) -> bool {
     holder.version.as_deref() == Some(PLUGIN_VERSION)
         && !build_differs(holder.build.as_deref(), Some(BUILD_STAMP))
         || holder
@@ -349,7 +390,7 @@ const WINDOWS_LOCK_POLL: Duration = Duration::from_millis(20);
 /// claim and wait for the lock, within [`WINDOWS_TAKEOVER_WAIT`].
 #[cfg(windows)]
 pub async fn claim_single_instance(pidfile_path: &Path) -> Option<InstanceClaim> {
-    let lock = open_instance_lock(&pidfile_path.with_extension("lock")).ok()?;
+    let lock = open_lock_file(&instance_lock_path(pidfile_path), true).ok()?;
     let deadline = tokio::time::Instant::now() + WINDOWS_TAKEOVER_WAIT;
     let mut claimed = false;
     loop {
@@ -374,22 +415,35 @@ pub async fn claim_single_instance(pidfile_path: &Path) -> Option<InstanceClaim>
     Some(InstanceClaim { _lock: lock })
 }
 
-/// The lock file, made if missing, never through a link or junction, and only a regular file. Shared for
-/// reading and writing but NOT for deletion: while a helper holds it nobody can delete or rename it away,
-/// which would let a second helper lock a fresh file of the same name.
-#[cfg(windows)]
-fn open_instance_lock(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::windows::fs::OpenOptionsExt as _;
-    const FILE_SHARE_READ: u32 = 1;
-    const FILE_SHARE_WRITE: u32 = 2;
+/// A lock file (the helper's `watchdog.lock`, Nomo Desktop's `companion.lock`): made if missing when `create`
+/// (0600 on Unix), never opened through a link or junction, a FIFO cannot hang the open, and only a regular
+/// file. On Windows shared for reading and writing but NOT for deletion: while a process holds it nobody can
+/// delete or rename it away, which would let a second process lock a fresh file of the same name. (On Unix a
+/// lock follows the open file, not the name; the state folder is 0700, so only this user could do that.)
+///
+/// # Errors
+///
+/// The open's I/O error, or `InvalidInput` for anything but a regular file.
+pub fn open_lock_file(path: &Path, create: bool) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options
         .read(true)
         .write(true)
-        .create(true)
-        .truncate(false)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
-    let file = fsx::refuse_links(&mut options).open(path)?;
+        .create(create)
+        .truncate(false);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_SHARE_READ: u32 = 1;
+        const FILE_SHARE_WRITE: u32 = 2;
+        options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(fsx::MODE_OWNER_ONLY);
+    }
+    let file = fsx::refuse_links_and_fifos(&mut options).open(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() || fsx::is_link(&meta) {
         return Err(std::io::Error::new(

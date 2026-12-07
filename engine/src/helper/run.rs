@@ -20,7 +20,7 @@
 //!   9. paired: drain phone commands buffered on this cycle's responses
 //!  10. gone-strike gate (sweep revoke or presence gone) → teardown at the limit
 //!  11. unpaired: pending-pairing self-heal, else exit
-//!  12. idle exit after `NOMO_IDLE_GRACE_MS` (30 min) with no session and an empty outbox
+//!  12. idle exit after `NOMO_IDLE_GRACE_MS` (30 min) with no session, an empty outbox and no Nomo Desktop
 //!  13. wait for the next iteration, serving the settle tick and LAN commands meanwhile
 //!
 //! `--sweep-once` (plan 6.3) runs ONE iteration, drains the courier, and exits through the same teardown.
@@ -605,11 +605,18 @@ impl Lane {
             return self.unpaired(env, state, services, courier).await;
         }
         // 12. A live session or an undelivered frame resets the idle clock: never exit with outbox work.
+        // Nor while Nomo Desktop runs (NOM-338): paired (step 11 is behind us) and a live companion holds its
+        // lock, so the usage collector and the activity summary keep running. Asked only once the grace is
+        // up, so an idle helper with a companion probes one lock every `idle_grace_ms`, not every cycle.
         let now = env.now();
         let outbox_pending = courier.pending();
-        if remaining > 0 || outbox_pending > 0 {
+        let grace_up = f64_of(now.0 - self.last_active.0) >= env.seams.idle_grace_ms;
+        if remaining > 0
+            || outbox_pending > 0
+            || grace_up && crate::desktop::companion_alive(&env.paths)
+        {
             self.last_active = now;
-        } else if f64_of(now.0 - self.last_active.0) >= env.seams.idle_grace_ms {
+        } else if grace_up {
             // Hand the pidfile back FIRST, then read the outbox one last time: a hook that confirmed us
             // re-checks the pidfile after writing its frame, so every frame is either on disk before this
             // read or written by a hook that finds the pidfile gone and spawns a successor (which drains

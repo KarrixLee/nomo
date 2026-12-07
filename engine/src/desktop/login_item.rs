@@ -1,0 +1,166 @@
+//! Start at login for Nomo Desktop: the ONE rule both operating systems follow (NOM-338). The OS calls are
+//! not here: `SMAppService` inside the Mac app (NOM-341) and the `Run` key on Windows (NOM-328) each implement
+//! [`LoginItemOs`] in the companion's binary, which is the only program that registers or removes the item.
+//!
+//! The rule:
+//! - while paired and not opted out, the item is on: Nomo adds it once;
+//! - the opt-out (`no-login-item`) is the user's choice, kept in the state folder, so it survives updates;
+//! - an item the OS or the user turned off after Nomo added it is never added again (Ollama and Docker were
+//!   rightly criticised for that); only the user turning it back on in Nomo clears that;
+//! - unpaired, the companion removes the item at its next start.
+//!
+//! What Nomo remembers is `login-item`: present = Nomo added the item, and its word is what the OS said at
+//! the companion's last look, which `status` reports (the `nomo` binary never asks the OS itself: that would
+//! link the OS framework into every hook start).
+
+use crate::base::fsx;
+use crate::base::paths::StatePaths;
+
+/// What the OS says about Nomo Desktop's login item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OsState {
+    /// Registered and allowed to start.
+    On,
+    /// Not registered, or registered and switched off (System Settings > Login Items, Task Manager's
+    /// Startup tab: `StartupApproved\Run`).
+    Off,
+    /// Registered, waiting for the user to allow it (macOS "Requires approval").
+    NeedsApproval,
+    /// No login item on this system or in this build (Linux; a companion outside the app bundle).
+    Unsupported,
+}
+
+/// The OS side, one implementation per OS in the companion's binary, plus the tests' fake.
+pub trait LoginItemOs {
+    fn state(&self) -> OsState;
+    /// # Errors
+    ///
+    /// The OS refused.
+    fn register(&mut self) -> std::io::Result<()>;
+    /// # Errors
+    ///
+    /// The OS refused.
+    fn unregister(&mut self) -> std::io::Result<()>;
+}
+
+/// No login item in this build: the OS calls arrive with NOM-341 (Mac) and NOM-328 (Windows). Never
+/// registers anything.
+#[derive(Debug, Clone, Copy)]
+pub struct Unsupported;
+
+impl LoginItemOs for Unsupported {
+    fn state(&self) -> OsState {
+        OsState::Unsupported
+    }
+    fn register(&mut self) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    fn unregister(&mut self) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// What the companion does about the item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Register,
+    Unregister,
+    Nothing,
+}
+
+/// THE RULE. `added` = Nomo added the item and has not removed it since (`login-item` exists).
+pub fn decide(paired: bool, opted_out: bool, added: bool, os: OsState) -> Action {
+    let wanted = paired && !opted_out;
+    match os {
+        OsState::On | OsState::NeedsApproval if !wanted => Action::Unregister,
+        OsState::Off if wanted && !added => Action::Register,
+        OsState::On | OsState::NeedsApproval | OsState::Off | OsState::Unsupported => {
+            Action::Nothing
+        }
+    }
+}
+
+/// What `status` says about start at login (from Nomo's state; the companion keeps it current).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Report {
+    /// The user turned it off in Nomo.
+    OptedOut,
+    On,
+    NeedsApproval,
+    /// Nomo added it; the OS or the user turned it off since.
+    TurnedOffInOs,
+    /// Nothing known: no companion has added an item (not installed, unpaired, or an OS without one).
+    Unknown,
+}
+
+/// The state words of `login-item`.
+const ON: &str = "on";
+const NEEDS_APPROVAL: &str = "needs-approval";
+const TURNED_OFF: &str = "turned-off";
+
+/// Read what Nomo knows, for `status`.
+pub fn report(paths: &StatePaths) -> Report {
+    if fsx::flag_exists(&paths.no_login_item()) {
+        return Report::OptedOut;
+    }
+    match fsx::read_limited(&paths.login_item(), 64)
+        .as_deref()
+        .map(str::trim)
+    {
+        Ok(ON) => Report::On,
+        Ok(NEEDS_APPROVAL) => Report::NeedsApproval,
+        Ok(TURNED_OFF) => Report::TurnedOffInOs,
+        _ => Report::Unknown,
+    }
+}
+
+/// Apply the rule once: ask the OS, act, and record what the OS says now. Called by the companion at start
+/// and whenever pairing changes. Best-effort: a refused OS call changes nothing Nomo remembers.
+pub fn sync(paths: &StatePaths, paired: bool, os: &mut dyn LoginItemOs) {
+    let opted_out = fsx::flag_exists(&paths.no_login_item());
+    let added = paths.login_item().exists();
+    let before = os.state();
+    match decide(paired, opted_out, added, before) {
+        Action::Nothing => {}
+        Action::Register => {
+            if os.register().is_err() {
+                return;
+            }
+        }
+        Action::Unregister => {
+            if os.unregister().is_ok() {
+                fsx::remove_if_present(&paths.login_item());
+            }
+            return;
+        }
+    }
+    let word = match os.state() {
+        OsState::On => ON,
+        OsState::NeedsApproval => NEEDS_APPROVAL,
+        // Off after Nomo added it (now or earlier): the OS or the user turned it off. Never added = no record.
+        OsState::Off if added || before != OsState::Off => TURNED_OFF,
+        OsState::Off | OsState::Unsupported => return,
+    };
+    let _ = fsx::atomic_write(
+        &paths.login_item(),
+        word.as_bytes(),
+        Some(fsx::MODE_OWNER_ONLY),
+    );
+}
+
+/// The user's switch (the menu's "Start at login", NOM-337/NOM-341): off writes the opt-out; on clears it and
+/// forgets that the OS turned the item off, so the next [`sync`] adds it again. The companion runs [`sync`]
+/// right after.
+///
+/// # Errors
+///
+/// Writing the opt-out failed.
+pub fn set_wanted(paths: &StatePaths, on: bool) -> std::io::Result<()> {
+    if on {
+        fsx::remove_if_present(&paths.no_login_item());
+        fsx::remove_if_present(&paths.login_item());
+        Ok(())
+    } else {
+        fsx::atomic_write(&paths.no_login_item(), b"", Some(fsx::MODE_OWNER_ONLY))
+    }
+}
