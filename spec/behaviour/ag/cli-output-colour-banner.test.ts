@@ -1,14 +1,12 @@
-// AG: Output, colour, banner, runner naming (bin/nomo-ai.mjs). Engine-independent: the installer stays JS.
+// AG: Output, colour, banner, runner naming (`nomo setup`, engine/src/setup/style.rs + flow.rs).
 import { expect } from "bun:test";
-import { symlinkSync } from "node:fs";
-import { join } from "node:path";
 import { spec } from "../../harness";
-import { INSTALLER, INSTALLER_VERSION, installer, NOMO_AI, plain } from "./cli-kit";
+import { INSTALLER, INSTALLER_VERSION, installer, plain } from "./cli-kit";
 
 const ONE_LINE = `nomo-ai ${INSTALLER_VERSION} — Nomo plugin installer\n`;
 const BOLD_NAME = "\x1b[1mnomo-ai\x1b[0m";
 
-spec("BS-AG-56", "installer (engine-independent): colour and the gradient banner only on a wide enough terminal; NO_COLOR and FORCE_COLOR are honoured", INSTALLER, async (sb) => {
+spec("BS-AG-56", "installer: colour and the gradient banner only on a wide enough terminal; NO_COLOR and FORCE_COLOR are honoured", INSTALLER, async (sb) => {
   const cli = installer(sb);
   sb.fakeBin("claude");
   const args = ["--dry-run", "--claude", "--no-global"];
@@ -40,7 +38,7 @@ spec("BS-AG-56", "installer (engine-independent): colour and the gradient banner
 
 const NO_SUGGESTION = /(bunx|npx) nomo (pair|status|reset|unpair|uninstall)/;
 
-spec("BS-AG-57", "installer (engine-independent): help names the runner it came through, and never suggests `bunx nomo` / `npx nomo`", INSTALLER, async (sb) => {
+spec("BS-AG-57", "installer: help names the runner it came through, and never suggests `bunx nomo` / `npx nomo`", INSTALLER, async (sb) => {
   const cli = installer(sb);
   const bunx = await cli.run(["--help"]);
   expect(bunx.stdout).toContain("\n  bunx nomo-ai pair ");
@@ -55,11 +53,9 @@ spec("BS-AG-57", "installer (engine-independent): help names the runner it came 
   expect(npx.stdout).not.toMatch(NO_SUGGESTION);
 });
 
-spec("BS-AG-58", "installer (engine-independent): run as `nomo`, the help says `nomo` and drops the short-form paragraph", INSTALLER, async (sb) => {
+spec("BS-AG-58", "installer: run as `nomo`, the help says `nomo` and drops the short-form paragraph", INSTALLER, async (sb) => {
   const cli = installer(sb);
-  const nomo = join(sb.home, "nomo");
-  symlinkSync(NOMO_AI, nomo);
-  const r = await cli.run(["--help"], { argv0: nomo });
+  const r = await cli.run(["--help"], { argv0: "nomo" }); // the bootstrap says which name it was run by
 
   expect(r.exitCode).toBe(0);
   expect(r.stdout.startsWith(`nomo ${INSTALLER_VERSION} —`)).toBe(true);

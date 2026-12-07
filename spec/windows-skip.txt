@@ -355,7 +355,7 @@ BS-NEW-106  launcher / shim has no Windows pick yet
 BS-NEW-108  launcher / shim has no Windows pick yet
 BS-NEW-287  launcher / shim has no Windows pick yet
 
-# ── nomo-ai installer (49)
+# ── nomo-ai installer (55)
 # The installer says Windows is not supported yet; the npx install on Windows is its own P-NOM-10 slice.
 BS-AG-44  nomo-ai installer on Windows is its own slice
 BS-AG-47  nomo-ai installer on Windows is its own slice
@@ -406,6 +406,12 @@ BS-NEW-2900  nomo-ai installer on Windows is its own slice
 BS-NEW-2901  nomo-ai installer on Windows is its own slice
 BS-NEW-2905  nomo-ai installer on Windows is its own slice
 BS-NEW-2906  nomo-ai installer on Windows is its own slice
+BS-AG-373  needs a pty (expect / script)
+BS-AG-374  nomo-ai installer on Windows is its own slice
+BS-AG-375  needs a pty (expect / script)
+BS-AG-376  nomo-ai installer on Windows is its own slice
+BS-AG-377  nomo-ai installer on Windows is its own slice
+BS-AG-378  nomo-ai installer on Windows is its own slice
 
 # ── Cursor installer refuses Windows paths (3)
 # cursor-install refuses a plugin path containing a backslash (it cannot be written safely into a hook command). Cursor is deferred in P-NOM-10.

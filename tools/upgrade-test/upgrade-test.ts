@@ -457,7 +457,7 @@ async function mainFlow(t: Trees) {
     //   2. install 2.5.4 (its installers then add one line each).
     // Re-running 2.5.4's installers without step 1 doubles the lines: the raw path (rawDowngradeFlow). ──
     const rustHelper = m.pidfile();
-    const un = spawnSync("node", [join(REPO, "bin", "nomo-ai.mjs"), "uninstall", "--cursor", "--devin"], { env: m.envFor(), encoding: "utf8", timeout: 60_000 });
+    const un = spawnSync(t.bin, ["setup", "uninstall", "--cursor", "--devin"], { env: m.envFor(), encoding: "utf8", timeout: 60_000 }); // `nomo setup` (NOM-340), what `nomo-ai uninstall` runs since 2.5.7
     const left = { cursor: Object.values(sb.file("~/.cursor/hooks.json").json().hooks ?? {}).flat().length, devin: m.devinLines("PermissionRequest").length + m.devinLines("UserPromptSubmit").length };
     check("8", "rollback step 1: 2.5.5's `nomo-ai uninstall --cursor --devin` leaves no Nomo line in either config", un.status === 0 && left.cursor === 0 && left.devin === 0,
       { exit: un.status, nomoLinesLeft: left, out: `${un.stdout}${un.stderr}`.split("\n").filter((l) => /removed|nothing|FAILED|no Nomo/i.test(l)).slice(0, 6) });

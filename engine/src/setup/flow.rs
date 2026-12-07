@@ -531,7 +531,9 @@ impl Ctx {
                 .split_once(' ')
                 .map(|(name, version)| (name.to_owned(), version.to_owned())),
             None if Ctx::on_path("bun") => probe_version("bun").map(|v| ("bun".to_owned(), v)),
-            None => probe_version("node").map(|v| ("node".to_owned(), v)),
+            // `node --version` says v22.…; the bootstrap (process.versions.node) and the JS installer did not.
+            None => probe_version("node")
+                .map(|v| ("node".to_owned(), v.trim_start_matches('v').to_owned())),
         };
         let Some((name, version)) = found else {
             return;
@@ -908,6 +910,30 @@ mod tests {
             runtime_floor_warning("bun", "1.2.0").map(|w| w.0),
             Some("bun 1.2.0 is affected by CVE-2026-111497 (brotli decompression)".to_owned())
         );
+    }
+
+    /// The help (test/nomo-ai.test.ts until 2.5.7): every uninstall line under the runner's name, the long form
+    /// of a leg's uninstall, the hosts' own uninstalls, and the 2.5.7 switches.
+    #[test]
+    fn the_help_lists_the_uninstall_lines_and_the_app_switches() {
+        let mut ctx = Ctx::new(Out::default());
+        ctx.cmd = "bunx nomo-ai".to_owned();
+        let help = ctx.usage();
+        for line in [
+            "  bunx nomo-ai uninstall --cursor        Nomo's entries in ~/.cursor/hooks.json + /nomo-* skills",
+            "  bunx nomo-ai uninstall --antigravity   the \"nomo\" block in ~/.gemini/config/hooks.json + plugin",
+            "  bunx nomo-ai uninstall --devin         Nomo's hooks in ~/.config/devin/config.json + /nomo-* skills",
+            "  (the same as: nomo setup <agent>-install --uninstall)",
+            "  bunx nomo-ai uninstall --opencode      the plugin stub ~/.config/opencode/plugins/nomo.js + /nomo-* commands",
+            "  Claude Code   claude plugin uninstall nomo-cc@nomo",
+            "  --devin                 Devin (CLI + Devin Desktop's Devin Local)",
+            "      --from <folder>     fill ~/.nomo from this plugin folder (the Nomo app's own copy)",
+            "      --json              for the Nomo app and installers: no prompts, never pairs; one",
+        ] {
+            assert!(help.lines().any(|l| l == line), "missing: {line}\n{help}");
+        }
+        assert!(help.contains("\n  bunx nomo-ai unpair "));
+        assert!(!help.contains("delete ~/.config/opencode"));
     }
 
     #[test]

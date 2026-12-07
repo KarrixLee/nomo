@@ -1,4 +1,4 @@
-// AG: Commands: pair / status / reset / unpair (bin/nomo-ai.mjs). Engine-independent: the installer stays JS and
+// AG: Commands: pair / status / reset / unpair (`nomo setup`, engine/src/setup/commands.rs). The installer
 // only runs an installed copy's `run.sh <entry>`; every copy here is a fake whose run.sh logs `<entry> <args>`.
 import { expect } from "bun:test";
 import { rmSync } from "node:fs";
@@ -15,7 +15,7 @@ const wipe = (sb: Sandbox) => {
   rmSync(sb.path("hook-shim.stamp"), { force: true });
 };
 
-spec("BS-AG-90", "installer (engine-independent): a command runs the installed copy's entry; stdout, args and exit code pass straight through", INSTALLER, async (sb) => {
+spec("BS-AG-90", "installer: a command runs the installed copy's entry; stdout, args and exit code pass straight through", INSTALLER, async (sb) => {
   const cli = installer(sb);
   const copy = fakeCopy(sb, sb.path("~/.nomo/plugin"), { body: "exit 3" });
   const status = await cli.run(["status", "--plain", "claude"]);
@@ -26,7 +26,7 @@ spec("BS-AG-90", "installer (engine-independent): a command runs the installed c
   expect(copy.calls()).toBe("status-cmd --plain claude\nunpair --check\n");
 });
 
-spec("BS-AG-91", "installer (engine-independent): `pair` is start then wait, `pair code` the typeable form; a failed start, --check and --help never wait", INSTALLER, async (sb) => {
+spec("BS-AG-91", "installer: `pair` is start then wait, `pair code` the typeable form; a failed start, --check and --help never wait", INSTALLER, async (sb) => {
   const cli = installer(sb);
   let copy = fakeCopy(sb, sb.path("~/.nomo/plugin"));
   await cli.run(["pair"]);
@@ -51,7 +51,7 @@ spec("BS-AG-91", "installer (engine-independent): `pair` is start then wait, `pa
   expect(copy.calls()).toBe("");
 });
 
-spec("BS-AG-92", "installer (engine-independent): the copy hooks last ran (the shim stamp, a path with a space) wins over ~/.nomo at the same version", INSTALLER, async (sb) => {
+spec("BS-AG-92", "installer: the copy hooks last ran (the shim stamp, a path with a space) wins over ~/.nomo at the same version", INSTALLER, async (sb) => {
   const cli = installer(sb);
   const nomo = fakeCopy(sb, sb.path("~/.nomo/plugin"), { version: "2.4.2" });
   const stamped = fakeCopy(sb, sb.path("~/cache copy/2.4.2"), { version: "2.4.2" });
@@ -62,7 +62,7 @@ spec("BS-AG-92", "installer (engine-independent): the copy hooks last ran (the s
   expect(nomo.calls()).toBe("");
 });
 
-spec("BS-AG-93", "installer (engine-independent): the highest plugin version runs (numeric, release over prerelease); the stamp only breaks ties", INSTALLER, async (sb) => {
+spec("BS-AG-93", "installer: the highest plugin version runs (numeric, release over prerelease); the stamp only breaks ties", INSTALLER, async (sb) => {
   const cli = installer(sb);
   const codexCache = (v: string) => sb.path(`~/.codex/plugins/cache/nomo/nomo/${v}`);
   const claudeCache = (v: string) => sb.path(`~/.claude/plugins/cache/nomo/nomo-cc/${v}`);
@@ -84,7 +84,7 @@ spec("BS-AG-93", "installer (engine-independent): the highest plugin version run
   }
 });
 
-spec("BS-AG-94", "installer (engine-independent): a malformed stamp (one field, or a relative root) can never mean the current folder", INSTALLER, async (sb) => {
+spec("BS-AG-94", "installer: a malformed stamp (one field, or a relative root) can never mean the current folder", INSTALLER, async (sb) => {
   const cli = installer(sb);
   const evil = [fakeCopy(sb, sb.path("~/4")), fakeCopy(sb, sb.path("~/relative/plugin"))];
   for (const text of ["4\n", "4 relative/plugin\n"]) {
@@ -95,7 +95,7 @@ spec("BS-AG-94", "installer (engine-independent): a malformed stamp (one field, 
   expect(evil.map((c) => c.calls())).toEqual(["", ""]);
 });
 
-spec("BS-AG-95", "installer (engine-independent): a superseded (.orphaned_at) cache copy never runs, nor a copy missing the entry", INSTALLER, async (sb) => {
+spec("BS-AG-95", "installer: a superseded (.orphaned_at) cache copy never runs, nor a copy missing the entry", INSTALLER, async (sb) => {
   const cli = installer(sb);
   const orphan = fakeCopy(sb, sb.path("~/.codex/plugins/cache/nomo/nomo/2.9.0"));
   sb.write(join(orphan.root, ".orphaned_at"), "1700000000000");
@@ -110,7 +110,7 @@ spec("BS-AG-95", "installer (engine-independent): a superseded (.orphaned_at) ca
   expect([partial.calls(), nomo.calls()]).toEqual(["", "reset \n"]);
 });
 
-spec("BS-AG-96", "installer (engine-independent): with nothing installed every command says so in one line naming the runner, exit 1", INSTALLER, async (sb) => {
+spec("BS-AG-96", "installer: with nothing installed every command says so in one line naming the runner, exit 1", INSTALLER, async (sb) => {
   const cli = installer(sb);
   for (const command of ["pair", "status", "reset", "unpair"]) {
     const r = await cli.run([command]);
@@ -120,7 +120,7 @@ spec("BS-AG-96", "installer (engine-independent): with nothing installed every c
   expect(npx.stderr).toBe(NOT_INSTALLED("npx nomo-ai"));
 });
 
-spec("BS-AG-97", "installer (engine-independent): with Codex installed `pair` also wires Codex's notify backstop; a failure there is one quiet line", INSTALLER, async (sb) => {
+spec("BS-AG-97", "installer: with Codex installed `pair` also wires Codex's notify backstop; a failure there is one quiet line", INSTALLER, async (sb) => {
   const cli = installer(sb);
   let copy = fakeCopy(sb, sb.path("~/.nomo/plugin"));
   await cli.run(["pair"]);

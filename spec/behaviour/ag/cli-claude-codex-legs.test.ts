@@ -1,11 +1,11 @@
-// AG: Claude Code and Codex legs (bin/nomo-ai.mjs). Engine-independent: the installer stays JS. The Claude leg's
+// AG: Claude Code and Codex legs (`nomo setup`, engine/src/setup/agents.rs). The Claude leg's
 // fresh install, missing CLI and update row are BS-AG-44, -53 and -64; "What's left" is BS-AG-75.
 import { expect } from "bun:test";
 import { rmSync } from "node:fs";
 import { spec } from "../../harness";
 import { INSTALLER, installer } from "./cli-kit";
 
-spec("BS-AG-74", "installer (engine-independent): a fresh Codex install adds the marketplace then the plugin; without `codex` it names the CLI version needed", INSTALLER, async (sb) => {
+spec("BS-AG-74", "installer: a fresh Codex install adds the marketplace then the plugin; without `codex` it names the CLI version needed", INSTALLER, async (sb) => {
   const cli = installer(sb);
   sb.write("~/.codex/.keep", "");
   sb.fakeBin("codex");

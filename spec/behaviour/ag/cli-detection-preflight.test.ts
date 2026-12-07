@@ -1,9 +1,9 @@
-// AG: Detection and installed state (preflight) in bin/nomo-ai.mjs. Engine-independent: the installer stays JS.
+// AG: Detection and installed state (preflight) in `nomo setup` (engine/src/setup/agents.rs).
 import { expect } from "bun:test";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { type Sandbox, spec } from "../../harness";
-import { INSTALLER, installer } from "./cli-kit";
+import { fakeEngine, INSTALLER, installer } from "./cli-kit";
 
 const DECOY = `[marketplaces.openai-bundled]\nsource_type = "git"\nsource = "/x"\n\n`;
 /** Nomo installed for Codex from marketplace `acme-mp`, whose config.toml section says `sourceType`. */
@@ -12,7 +12,7 @@ function codexInstalled(sb: Sandbox, section: string | undefined, sourceType = "
   if (section) sb.write("~/.codex/config.toml", `${DECOY}${section}\nlast_updated = "2026-08-17T12:55:41Z"\nsource_type = "${sourceType}"\nsource = "/somewhere"\n`);
 }
 
-spec("BS-AG-60", "installer (engine-independent): Codex already installed from a git marketplace gets the upgrade line for THAT marketplace and is never re-added", INSTALLER, async (sb) => {
+spec("BS-AG-60", "installer: Codex already installed from a git marketplace gets the upgrade line for THAT marketplace and is never re-added", INSTALLER, async (sb) => {
   const cli = installer(sb);
   codexInstalled(sb, "[marketplaces.acme-mp]");
   sb.fakeBin("codex");
@@ -27,7 +27,7 @@ spec("BS-AG-60", "installer (engine-independent): Codex already installed from a
   expect(sb.fakeCalls("codex")).toEqual([]);
 });
 
-spec("BS-AG-61", "installer (engine-independent): Cursor counts as installed when its hooks.json (CURSOR_CONFIG_DIR honoured) runs cursor-status.mjs", INSTALLER, async (sb) => {
+spec("BS-AG-61", "installer: Cursor counts as installed when its hooks.json (CURSOR_CONFIG_DIR honoured) runs cursor-status.mjs", INSTALLER, async (sb) => {
   const cli = installer(sb);
   const dir = join(sb.root, "cursor");
   sb.write(join(dir, "hooks.json"), { version: 1, hooks: { stop: [{ command: "/x/.nomo/plugin/scripts/run.sh /x/.nomo/plugin/dist/cursor-status.mjs" }] } });
@@ -36,7 +36,7 @@ spec("BS-AG-61", "installer (engine-independent): Cursor counts as installed whe
   expect(r.stdout).toContain(`already installed — updates ${sb.home}/.nomo, then refreshes hooks.json and the /nomo-* skills\n`);
 });
 
-spec("BS-AG-62", "installer (engine-independent): Antigravity counts as installed when ~/.gemini/config/hooks.json runs antigravity-hook.sh", INSTALLER, async (sb) => {
+spec("BS-AG-62", "installer: Antigravity counts as installed when ~/.gemini/config/hooks.json runs antigravity-hook.sh", INSTALLER, async (sb) => {
   const cli = installer(sb);
   sb.write("~/.gemini/config/hooks.json", { nomo: { PreInvocation: [{ command: "/x/antigravity-hook.sh" }] } });
   const r = await cli.run(["--dry-run", "--antigravity"]);
@@ -44,7 +44,7 @@ spec("BS-AG-62", "installer (engine-independent): Antigravity counts as installe
   expect(r.stdout).toContain(`already installed — updates ${sb.home}/.nomo, then refreshes hooks.json\n`);
 });
 
-spec("BS-AG-63", "installer (engine-independent): Devin installed as a native plugin needs nothing here; installed by the installer it refreshes config.json", INSTALLER, async (sb) => {
+spec("BS-AG-63", "installer: Devin installed as a native plugin needs nothing here; installed by the installer it refreshes config.json", INSTALLER, async (sb) => {
   const cli = installer(sb);
   sb.write("~/.local/share/devin/cli/plugins/lock.json", { resolved: [{ name: "nomo" }] });
   const plan = await cli.run(["--dry-run", "--devin"]);
@@ -64,7 +64,7 @@ spec("BS-AG-63", "installer (engine-independent): Devin installed as a native pl
   expect(viaConfig.stdout).toContain(`already installed — updates ${sb.home}/.nomo, then refreshes config.json\n`);
 });
 
-spec("BS-AG-64", "installer (engine-independent): Claude Code already installed shows the update command, runs nothing, and the list says to run it", INSTALLER, async (sb) => {
+spec("BS-AG-64", "installer: Claude Code already installed shows the update command, runs nothing, and the list says to run it", INSTALLER, async (sb) => {
   const cli = installer(sb);
   sb.write("~/.claude/plugins/cache/anyname/nomo-cc/.keep", "");
   sb.fakeBin("claude");
@@ -77,7 +77,7 @@ spec("BS-AG-64", "installer (engine-independent): Claude Code already installed 
   expect(sb.fakeCalls("claude")).toEqual([]);
 });
 
-spec("BS-AG-65", "installer (engine-independent): Codex from a local marketplace (bare or quoted section) has nothing to run; no config.toml says only `already installed`", INSTALLER, async (sb) => {
+spec("BS-AG-65", "installer: Codex from a local marketplace (bare or quoted section) has nothing to run; no config.toml says only `already installed`", INSTALLER, async (sb) => {
   const cli = installer(sb);
   sb.fakeBin("codex");
   const plan = async () => (await cli.run(["--dry-run", "--codex"])).stdout;
@@ -98,31 +98,29 @@ spec("BS-AG-65", "installer (engine-independent): Codex from a local marketplace
   expect(unknown).not.toContain("marketplace upgrade");
 });
 
-spec("BS-AG-66", "installer (engine-independent): an installed OpenCode is checked read-only for updates in the plan, then updated with --global from $HOME", INSTALLER, async (sb) => {
+spec("BS-AG-66", "installer: an installed OpenCode is checked read-only for updates in the plan, then updated with --global from $HOME", INSTALLER, async (sb) => {
   const cli = installer(sb);
-  const log = join(sb.root, "updater.log");
-  const updater = (says: string) => sb.write("~/.nomo/plugin/dist/opencode-update.mjs",
-    `import { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd() }) + "\\n");\n${says}\n`);
-  const calls = () => sb.file(log).text.split("\n").filter(Boolean).map((l) => JSON.parse(l));
-  updater(`console.log("behind: 2.5.3 → 2.5.4");`);
+  // The checkout's engine is the updater (`<engine> opencode-update`); only a git checkout is asked.
+  const updater = (says: string) => fakeEngine(sb, sb.path("~/.nomo/plugin"), says);
+  const { calls } = updater(`echo "behind: 2.5.3 → 2.5.4"`);
+  sb.write("~/.nomo/.git/HEAD", "ref: refs/heads/main\n");
   sb.write("~/.config/opencode/.keep", "");
   const home = realpathSync(sb.home);
 
   const plan = await cli.run(["--dry-run", "--opencode"], { cwd: sb.root });
   expect(plan.stdout).toContain(`  checking ${sb.home}/.nomo for updates…\n`);
   expect(plan.stdout).toContain("         behind: 2.5.3 → 2.5.4\n");
-  expect(calls()).toEqual([{ argv: ["--global", "--dry-run"], cwd: home }]);
+  expect(calls()).toEqual([{ argv: ["opencode-update", "--global", "--dry-run"], cwd: home }]);
 
   const real = await cli.run(["--opencode", "-y", "--no-global"], { cwd: sb.root });
   expect(real.exitCode).toBe(0);
-  expect(calls().slice(1)).toEqual([{ argv: ["--global", "--dry-run"], cwd: home }, { argv: ["--global"], cwd: home }]);
+  expect(calls().slice(1)).toEqual([{ argv: ["opencode-update", "--global", "--dry-run"], cwd: home }, { argv: ["opencode-update", "--global"], cwd: home }]);
 
   const before = calls().length;
   sb.fakeBin("claude");
   await cli.run(["--dry-run", "--claude"]); // named agents without --opencode: no network check
   expect(calls()).toHaveLength(before);
 
-  sb.write("~/.nomo/.git/HEAD", "ref: refs/heads/main\n");
   sb.fakeBin("git", `case "$3" in remote) echo https://github.com/KarrixLee/nomo.git ;; symbolic-ref) echo main ;; esac`);
   const pinned = await cli.run(["--dry-run", "--opencode", "--ref", "v1"]);
   expect(calls()).toHaveLength(before); // --ref takes the checkout path, not the updater

@@ -53,25 +53,24 @@ impl Ctx {
                 ));
                 Ok(())
             }
+            // Before anything else that is not the app's copy, as the JS installer did: no git, no checkout.
+            _ if !Self::on_path("git") => Err(Failure::new(
+                "`git` is not on PATH",
+                format!("{label} installs from a checkout; install git and re-run."),
+            )),
             Checkout::Other => Err(Failure::new(
                 format!("{co} exists but is not a git checkout"),
                 format!(
                     "Move it aside and re-run, or run the installer from a checkout you already have:\n    {own}"
                 ),
             )),
-            Checkout::Git => self.update_git(label, &own),
-            Checkout::Missing => self.clone_fresh(label),
+            Checkout::Git => self.update_git(&own),
+            Checkout::Missing => self.clone_fresh(),
         }
     }
 
-    fn update_git(&self, label: &str, own: &str) -> Result<(), Failure> {
+    fn update_git(&self, own: &str) -> Result<(), Failure> {
         let co = &self.checkout;
-        if !Self::on_path("git") {
-            return Err(Failure::new(
-                "`git` is not on PATH",
-                format!("{label} installs from a checkout; install git and re-run."),
-            ));
-        }
         // Somebody else's ~/.nomo would get a `git pull` aimed at it. Prove it is ours first.
         let remote = self.git(&["remote", "get-url", "origin"]);
         if !remote_is_ours(remote.trim()) {
@@ -148,14 +147,8 @@ impl Ctx {
         Ok(())
     }
 
-    fn clone_fresh(&self, label: &str) -> Result<(), Failure> {
+    fn clone_fresh(&self) -> Result<(), Failure> {
         let co = &self.checkout;
-        if !Self::on_path("git") {
-            return Err(Failure::new(
-                "`git` is not on PATH",
-                format!("{label} installs from a checkout; install git and re-run."),
-            ));
-        }
         // `--branch` takes a tag as happily as a branch. The detach afterwards is load-bearing: DETACHED IS HOW A
         // PIN IS RECOGNISED on a later run (a branch clone stays attached and would be fast-forwarded later).
         let mut args = vec!["clone".to_owned(), "--depth".to_owned(), "1".to_owned()];

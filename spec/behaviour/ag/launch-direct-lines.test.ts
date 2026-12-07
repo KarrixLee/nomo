@@ -4,7 +4,7 @@
 import { expect } from "bun:test";
 import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { PLUGIN, PLUGIN_VERSION, REPO, type Sandbox, spec } from "../../harness";
+import { PLUGIN, PLUGIN_VERSION, rustBinary, type Sandbox, spec } from "../../harness";
 import { shell, SHIM_REV } from "./launch-kit";
 
 type Manifest = { hooks: Record<string, { hooks: { command: string }[] }[]> };
@@ -160,7 +160,7 @@ spec("BS-AG-806", "the rollback recipe's step 1: `nomo-ai uninstall --cursor --d
     expect([f, cs.some((c) => c.startsWith("if [ -d ")), cs.some((c) => c.startsWith(`'${real}/scripts/run.sh' `))]).toEqual([f, true, true]);
   }
 
-  const r = await sb.exec(["node", join(REPO, "bin", "nomo-ai.mjs"), "uninstall", "--cursor", "--devin"]);
+  const r = await sb.exec([rustBinary(), "setup", "uninstall", "--cursor", "--devin"]); // `nomo-ai uninstall` since 2.5.7 (NOM-340)
   expect(r.exitCode).toBe(0);
   expect(JSON.parse(readFileSync(sb.path("~/.cursor/hooks.json"), "utf8"))).toEqual(cursorSeed);
   expect(JSON.parse(readFileSync(sb.path("~/.config/devin/config.json"), "utf8"))).toEqual(devinSeed);

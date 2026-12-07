@@ -1,5 +1,6 @@
-// Shared setup for the installer cases (bin/nomo-ai.mjs, engine-independent: the installer stays JS
-// after the rewrite but is part of the release gate). Not a test file; imported by cli-*.test.ts.
+// Shared setup for the installer cases: `nomo setup` (engine/src/setup/, NOM-340; bin/nomo-ai.mjs until 2.5.7,
+// now only a bootstrap that downloads the engine and runs `nomo setup "$@"`). Black box: the cases run this
+// checkout's engine as `<plugin>/bin/nomo-<platform> setup <args>`. Not a test file; imported by cli-*.test.ts.
 //
 //   spec("BS-AG-41", "…", INSTALLER, async (sb) => {
 //     const cli = installer(sb);              // once, first: clears the sandbox bin (see bareBin)
@@ -7,18 +8,20 @@
 //     const r = await cli.run(["--claude"]);  // NO_COLOR=1, PATH = sandbox bin + /usr/bin:/bin, stdin /dev/null
 //     const t = await cli.pty(["--dry-run"], [["enter install", "\r"]]);   // a real terminal (sb.pty)
 //   });
+//
+// The engine finds its plugin folder from its own path, so a ~/.nomo checkout whose legs must really run holds a
+// copy of it (pluginCopy / pluginCopySh); fakeEngine stands in where the real one would reach github.com.
 
-import { readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
-import { type PtyResult, type PtyStep, REPO, type RunOptions, type RunResult, type Sandbox } from "../../harness";
+import { copyFileSync, cpSync, mkdirSync, rmSync } from "node:fs";
+import { basename, join } from "node:path";
+import { PLUGIN, PLUGIN_VERSION, type PtyResult, type PtyStep, type RunOptions, type RunResult, rustBinary, type Sandbox } from "../../harness";
 
 export type { PtyStep } from "../../harness";
 
-export const NOMO_AI = join(REPO, "bin", "nomo-ai.mjs");
-/** The installer's own version (package.json), what `--version` prints and the banner shows. */
-export const INSTALLER_VERSION: string = JSON.parse(readFileSync(join(REPO, "package.json"), "utf8")).version;
-/** The installer runs on node (how `npx nomo-ai` runs it); `process.execPath` launches its .mjs legs. */
-export const NODE = Bun.which("node") ?? "/usr/bin/env";
+/** The version `--version` prints and the banner shows: the engine's own (the plugin's). */
+export const INSTALLER_VERSION: string = PLUGIN_VERSION;
+/** The engine file's name on this computer (`nomo-darwin`, `nomo-linux-…`). */
+export const ENGINE = basename(rustBinary());
 
 /** Sandbox options for an installer case: nothing paired, no shim stamp (the stamp would point the
  *  installer's commands at this checkout's real plugin). */
@@ -35,13 +38,58 @@ export function installer(sb: Sandbox) {
   bareBin(sb);
   const env = (extra?: RunOptions["env"]) => ({ NO_COLOR: "1", PATH: `${sb.binDir}:/usr/bin:/bin`, ...extra });
   return {
-    /** `node bin/nomo-ai.mjs <args>`, not a terminal (stdin /dev/null unless given, stdout piped). */
-    run: (args: string[], opts: RunOptions & { argv0?: string } = {}): Promise<RunResult> =>
-      sb.exec([NODE, opts.argv0 ?? NOMO_AI, ...args], { ...opts, env: env(opts.env) }),
+    /** `nomo setup <args>`, not a terminal (stdin /dev/null unless given, stdout piped). `argv0`: the name the
+     *  npm bootstrap was run by (`nomo` or `nomo-ai`), which it hands on as NOMO_AI_INVOKED. */
+    run: (args: string[], opts: RunOptions & { argv0?: "nomo" | "nomo-ai" } = {}): Promise<RunResult> => {
+      const { argv0, ...rest } = opts;
+      return sb.exec([rustBinary(), "setup", ...args], { ...rest, env: env({ ...(argv0 ? { NOMO_AI_INVOKED: argv0 } : {}), ...opts.env }) });
+    },
     /** The installer on a real terminal (`sb.pty`), driven by `steps`. */
     pty: (args: string[], steps: PtyStep[] = [], opts: { env?: RunOptions["env"]; cols?: number; rows?: number; waitS?: number } = {}): Promise<PtyResult> =>
-      sb.pty([NODE, NOMO_AI, ...args], steps, { ...opts, env: env(opts.env) }),
+      sb.pty([rustBinary(), "setup", ...args], steps, { ...opts, env: env(opts.env) }),
   };
+}
+
+/** The command line a checkout leg runs: `~/.nomo/plugin/bin/<engine> setup <leg>` (`<agent>-install.mjs` on
+ *  node, or `opencode-install.sh`, before 2.5.7). */
+export const legLine = (sb: Sandbox, leg: string): string => `${sb.home}/.nomo/plugin/bin/${ENGINE} setup ${leg}`;
+
+/** A real plugin folder at `root` (absolute, e.g. `~/.nomo/plugin`): this checkout's plugin/ with this build's
+ *  engine as `bin/<engine>`, what a ~/.nomo checkout must hold for its legs to run (`<engine> setup
+ *  <agent>-install`, whose engine must list `setup` in `--entries`). Returns `root`. */
+export function pluginCopy(root: string): string {
+  cpSync(PLUGIN, root, { recursive: true, filter: (src) => src !== join(PLUGIN, "bin") });
+  mkdirSync(join(root, "bin"), { recursive: true });
+  copyFileSync(rustBinary(), join(root, "bin", ENGINE));
+  return root;
+}
+
+/** The shell lines that do what pluginCopy does, into `<dir>/plugin` (`dir` a shell word, e.g. `"$d"`): for a
+ *  fake `git clone` that leaves a real checkout behind. */
+export const pluginCopySh = (dir: string): string =>
+  `mkdir -p ${dir}/plugin/bin && for f in '${PLUGIN}'/* '${PLUGIN}'/.claude-plugin; do [ "$f" = '${join(PLUGIN, "bin")}' ] || cp -R "$f" ${dir}/plugin/; done && cp '${rustBinary()}' ${dir}/plugin/bin/${ENGINE}`;
+
+/** A stand-in engine at `<root>/bin/<engine>` (`root` absolute): `--entries` lists `setup` and `opencode-update`;
+ *  any other call appends its argv and (resolved) cwd to `<root>/engine.log`, then runs `body` (default exit 0). */
+export function fakeEngine(sb: Sandbox, root: string, body = "exit 0"): { calls: () => { argv: string[]; cwd: string }[] } {
+  const log = join(root, "engine.log");
+  sb.write(join(root, "bin", ENGINE),
+    `#!/bin/sh\n[ "$1" = --entries ] && { echo setup; echo opencode-update; exit 0; }\nprintf '%s|%s\\n' "$*" "$(pwd -P)" >> '${log}'\n${body}\n`, { mode: 0o755 });
+  return {
+    calls: () => sb.file(log).text.split("\n").filter(Boolean).map((l) => {
+      const [args = "", cwd = ""] = l.split("|");
+      return { argv: args.split(" ").filter(Boolean), cwd };
+    }),
+  };
+}
+
+/** The npm package `nomo-ai` (this run's version unless given) installed at `<sb.root>/pkg-<version>`: its bin
+ *  `bin/nomo-ai.mjs` beside a package.json named nomo-ai, the file a global `nomo` resolves to. Returns the bin. */
+export function npmPackage(sb: Sandbox, version = INSTALLER_VERSION): string {
+  const dir = join(sb.root, `pkg-${version}`);
+  sb.write(join(dir, "package.json"), { name: "nomo-ai", version });
+  sb.write(join(dir, "bin", "nomo-ai.mjs"), "#!/usr/bin/env node\n", { mode: 0o755 });
+  return join(dir, "bin", "nomo-ai.mjs");
 }
 
 /** A fake installed plugin copy at `root` (absolute): `dist/<entry>.mjs` for each entry and a run.sh that

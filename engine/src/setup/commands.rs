@@ -445,4 +445,48 @@ mod tests {
         );
         assert_eq!(command_entry("bogus", &[]), None);
     }
+
+    /// After an install, a copy whose engine cannot run here is named (plan 4.1; test/nomo-ai.test.ts until
+    /// 2.5.7): no engine for this system, or one that is not executable. A 2.5.4 copy (no bin/) and an
+    /// executable engine say nothing.
+    #[cfg(unix)]
+    #[test]
+    fn an_engine_that_cannot_run_here_is_named() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = crate::base::fsx::testdir::TestDir::new("engine-problem");
+        let root = dir.path().to_string_lossy().into_owned();
+        let Some(name) = super::super::ctx::engine_name() else {
+            return; // a system Nomo builds no engine for: every copy is "no engine"
+        };
+        assert_eq!(
+            Ctx::engine_problem(&root),
+            None,
+            "no bin/ at all: a 2.5.4 copy"
+        );
+
+        let _ = std::fs::create_dir_all(format!("{root}/bin"));
+        let _ = std::fs::write(format!("{root}/bin/nomo-other"), "");
+        let none = Ctx::engine_problem(&root).unwrap_or_default();
+        assert!(
+            none.starts_with("Nomo has no engine for this system ("),
+            "{none}"
+        );
+        assert!(
+            none.ends_with("), so its hooks stay silent on this computer."),
+            "{none}"
+        );
+
+        let file = format!("{root}/bin/{name}");
+        let _ = std::fs::write(&file, "");
+        let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644));
+        assert_eq!(
+            Ctx::engine_problem(&root),
+            Some(format!(
+                "the Nomo engine cannot run: {file}\n  Reinstall, or make it executable: chmod +x '{file}'"
+            ))
+        );
+
+        let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755));
+        assert_eq!(Ctx::engine_problem(&root), None);
+    }
 }
