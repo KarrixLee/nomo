@@ -42,9 +42,10 @@ const git = (cwd: string, ...args: string[]) => {
 };
 const tracked = (cwd: string) => git(cwd, "ls-files", "plugin/bin");
 
-/** A stand-in engine: answers --version, --dev-build and --build-stamp the way the release check asks. */
-const engine = (version: string, dev = false, tag = "", stamp = "") =>
-  `#!/bin/sh\n# ${tag}\ncase "$1" in --version) echo ${version} ;; --dev-build) exit ${dev ? 0 : 1} ;; --build-stamp) echo ${stamp} ;; esac\n`;
+/** A stand-in engine: answers --version, --dev-build, --build-stamp and --entries the way the release check asks
+ *  (`setup` listed unless `noSetup`: an engine from before NOM-340). */
+const engine = (version: string, dev = false, tag = "", stamp = "", noSetup = false) =>
+  `#!/bin/sh\n# ${tag}\ncase "$1" in --version) echo ${version} ;; --dev-build) exit ${dev ? 0 : 1} ;; --build-stamp) echo ${stamp} ;; --entries) printf 'cc-status\\n${noSetup ? "" : "setup\\n"}' ;; esac\n`;
 
 /** The repository on main: what the release flow needs of the real one (its .gitignore line, plugin.json,
  *  and the scripts under test). */
@@ -79,11 +80,11 @@ const sourceStamp = (d: string) => sh(d, ["perl", join(d, "tools", "source-stamp
 /** What release.yml's commit job does on the checked-out release branch: four binaries, mode 755, the sums,
  *  `git add -f`. `tag` makes each release's bytes differ. Each binary reports the stamp of the source it was
  *  built from (`stamp` stands in for another source). `alsoCommit` slips a file into the same commit. */
-async function releaseCommit(d: string, opts: { version?: string; mode?: number; dev?: boolean; tag?: string; badSum?: boolean; stamp?: string; alsoCommit?: [string, string] } = {}): Promise<void> {
+async function releaseCommit(d: string, opts: { version?: string; mode?: number; dev?: boolean; tag?: string; badSum?: boolean; stamp?: string; noSetup?: boolean; alsoCommit?: [string, string] } = {}): Promise<void> {
   await mkdir(join(d, "plugin", "bin"), { recursive: true });
   const stamp = opts.stamp ?? sourceStamp(d);
   for (const n of NAMES) {
-    await writeFile(join(d, "plugin", "bin", n), engine(opts.version ?? VERSION, opts.dev, `${n} ${opts.tag ?? ""}`, stamp));
+    await writeFile(join(d, "plugin", "bin", n), engine(opts.version ?? VERSION, opts.dev, `${n} ${opts.tag ?? ""}`, stamp, opts.noSetup));
     await chmod(join(d, "plugin", "bin", n), opts.mode ?? 0o755);
   }
   const sums = sh(join(d, "plugin", "bin"), ["/bin/sh", "-c", `(command -v sha256sum >/dev/null && sha256sum ${NAMES.join(" ")}) || shasum -a 256 ${NAMES.join(" ")}`]).out;
@@ -128,15 +129,16 @@ describe("NOM-249: main never ships without the engine binaries (tools/check-shi
     const d = await repo();
     await releaseCommit(d);
     const r = check(d);
-    expect([r.code, r.out]).toEqual([0, expect.stringContaining(`reports ${VERSION}, is a release build, and was built from this engine/ (${sourceStamp(d)})`)]);
+    expect([r.code, r.out]).toEqual([0, expect.stringContaining(`reports ${VERSION}, is a release build, lists setup, and was built from this engine/ (${sourceStamp(d)})`)]);
   });
 
-  test("each broken release fails: mode 644, a wrong sum, another version, a developer's build", async () => {
+  test("each broken release fails: mode 644, a wrong sum, another version, a developer's build, no `nomo setup`", async () => {
     const broken: [string, Parameters<typeof releaseCommit>[1], string][] = [
       ["mode 644", { mode: 0o644 }, "is committed as mode 100644, not 100755"],
       ["a wrong sum", { badSum: true }, "does not match plugin/bin/SHA256SUMS"],
       ["another version", { version: "9.9.9" }, `--version says '9.9.9', plugin.json says '${VERSION}'`],
       ["a developer's build", { dev: true }, "is a developer's build"],
+      ["no `nomo setup`", { noSetup: true }, "--entries does not list setup"],
     ];
     for (const [what, opts, says] of broken) {
       const d = await repo();

@@ -17,7 +17,8 @@
 #     sums, so a later commit that only rewrites SHA256SUMS, or slips source in beside the binaries, cannot
 #     pose as "the binary commit";
 #   - this machine's binary prints the version in plugin/.claude-plugin/plugin.json, is no developer's
-#     build (`--dev-build` exits 1), and its `--build-stamp` (the source hash engine/build.rs baked in) equals
+#     build (`--dev-build` exits 1), lists `setup` in `--entries` (NOM-340: `bunx nomo-ai` and the old
+#     installer paths run `<engine> setup`, and an engine without it exits 0 in silence), and its `--build-stamp` (the source hash engine/build.rs baked in) equals
 #     the stamp tools/source-stamp.pl computes from the checked-out engine/ (NOM-266, needs perl);
 #   - on macOS (NOM-266), it passes `codesign --verify --strict`, is signed by the expected team and has the
 #     hardened runtime (both read from `codesign -dv --verbose=4`): a laptop build, ad-hoc or signed by anyone
@@ -81,11 +82,12 @@ if [ "$os" = Darwin ]; then bin=plugin/bin/nomo-darwin; else bin=plugin/bin/nomo
 got=$("$bin" --version 2>&1) || got="(exit $?) $got"
 [ "$got" = "$want" ] || fail "$bin --version says '$got', plugin.json says '$want'"
 if "$bin" --dev-build >/dev/null 2>&1; then fail "$bin is a developer's build"; fi
+"$bin" --entries 2>/dev/null | grep -qx setup || fail "$bin --entries does not list setup: bunx nomo-ai and the installer paths would run nothing"
 stamp=$("$bin" --build-stamp 2>&1) || stamp="(exit $?) $stamp"
 source=$(perl tools/source-stamp.pl engine 2>&1) || source="(tools/source-stamp.pl failed) $source"
 [ "$stamp" = "$source" ] || fail "$bin was built from source stamped '$stamp', the checked-out engine/ stamps '$source'"
 [ "$status" = 0 ] || exit 1
-echo "check-shipped-binaries: $bin reports $want, is a release build, and was built from this engine/ ($stamp)"
+echo "check-shipped-binaries: $bin reports $want, is a release build, lists setup, and was built from this engine/ ($stamp)"
 
 [ "$os" = Darwin ] || exit 0
 codesign=${NOMO_CODESIGN:-codesign}

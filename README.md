@@ -383,7 +383,7 @@ computer names from the app's own App Group container. It never leaves the devic
 | `~/.gemini/config/hooks.json` (`"nomo"` block), `~/.gemini/config/plugins/nomo/` | Antigravity hooks + plugin | `nomo setup antigravity-install` |
 | `~/.config/devin/config.json` (`"hooks"` key, merged), `~/.config/devin/skills/nomo-*/` | Devin hooks + skills | `nomo setup devin-install` |
 | `~/.nomo/` | the plugin folder OpenCode, Cursor, Antigravity and Devin run from: a git checkout of this repo, or the Nomo app's copy of `plugin/` (then `~/.nomo/.nomo-app` says so) | `bunx nomo-ai`, the Nomo app (`nomo setup --from`) |
-| `~/.cache/nomo-ai/<sha256>/<engine>` (`$XDG_CACHE_HOME`; `%LOCALAPPDATA%\nomo-ai\cache` on Windows) | the checked installer program `bunx nomo-ai` runs; folder `0700`, re-checked against `SHA256SUMS` on every run | `bunx nomo-ai` |
+| `~/.cache/nomo-ai/<sha256>/<engine>` (`$XDG_CACHE_HOME`) | the checked installer program `bunx nomo-ai` runs; re-checked against `SHA256SUMS` on every run. `nomo-ai` and `<sha256>` are made `0700`; a symbolic link, a folder of another user or one others can write to is refused, never used. Older `<sha256>` folders are removed after a new download | `bunx nomo-ai` |
 
 Every folder Nomo creates for these files (`~/.config/cc-status` and the folders inside it) is created
 owner-only (`0700`).
@@ -980,8 +980,10 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
   and the Windows installer all run. The npm package ships only `bin/nomo-ai.mjs` and `plugin/bin/SHA256SUMS`:
   the script picks the engine for this computer, takes its SHA-256 from that file, uses the cached copy
   only if it matches, otherwise downloads it from the release tag of the package's own version and refuses
-  to run it unless it matches. Two channels must both be tampered with to run something else: the npm
-  registry (the sums) and GitHub (the file). It then runs `<engine> setup <your arguments>`; nothing else in
+  to run it unless it matches (`curl` fetches it when `HTTPS_PROXY` or `ALL_PROXY` is set). The check
+  catches a file changed on GitHub or on the way, and a corrupted cache; it cannot catch a compromised npm
+  package, which carries the script and the sums: as with any npm CLI, the npm package is what you trust.
+  An engine without `nomo setup` is refused. It then runs `<engine> setup <your arguments>`; nothing else in
   JavaScript.
 - A **bootstrapper, not a package manager**: it drives each host's own install path and never writes
   into `~/.claude` or `~/.codex` itself — a second writer racing `claude plugin update` is how two
