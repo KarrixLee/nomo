@@ -144,6 +144,17 @@ impl Decoder {
         }
     }
 
+    /// A decoder for a connection whose upgrade an HTTP client already accepted (the relay's command
+    /// socket, `helper/cmd_socket.rs`: reqwest checked the 101 and the accept key): frames only.
+    pub fn after_upgrade() -> Self {
+        Self {
+            buf: Vec::new(),
+            upgraded: true,
+            accept: String::new(),
+            fragments: None,
+        }
+    }
+
     pub fn upgraded(&self) -> bool {
         self.upgraded
     }

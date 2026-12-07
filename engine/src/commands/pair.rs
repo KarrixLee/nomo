@@ -31,6 +31,7 @@ use crate::base::jsstr::js_parse_int;
 use crate::base::paths::{StatePaths, codex_home, process_env};
 use crate::base::seams::Seams;
 use crate::base::tier;
+use crate::crypto::kem::KemKeyPair;
 use crate::crypto::pairing::EphemeralKeyPair;
 use crate::crypto::{self, b64, kdf};
 use crate::helper::ownership::ensure_helper;
@@ -153,9 +154,12 @@ struct StartBody<'a> {
     pairing_id: &'a str,
     pc_auth_hash: &'a str,
     pc_eph_pub: &'a str,
+    /// The ML-KEM-768 encapsulation key for the hybrid ratchet (pairing v4). Old workers ignore it.
+    pc_kem_ek: &'a str,
 }
 
-/// The pending `config.json`: `url, pairingId, pcSecret, qrSecretB64, pcEphPrivB64, codeIkmB64?, createdAt`.
+/// The pending `config.json`: `url, pairingId, pcSecret, qrSecretB64, pcEphPrivB64, pcKemDkB64, codeIkmB64?,
+/// createdAt`.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PendingOut<'a> {
@@ -164,6 +168,7 @@ struct PendingOut<'a> {
     pc_secret: &'a str,
     qr_secret_b64: &'a str,
     pc_eph_priv_b64: &'a str,
+    pc_kem_dk_b64: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     code_ikm_b64: Option<&'a str>,
     created_at: i64,
@@ -175,6 +180,7 @@ struct Minted {
     pc_secret: Zeroizing<String>,
     qr_secret: Zeroizing<[u8; 16]>,
     eph: EphemeralKeyPair,
+    kem: KemKeyPair,
 }
 
 fn mint() -> Result<Minted, crypto::CryptoError> {
@@ -188,6 +194,9 @@ fn mint() -> Result<Minted, crypto::CryptoError> {
         // The private half is persisted 0600 (wait / the helper finish the ratchet); the public half is in
         // the `/pair/start` body and the QR `e=`: a public key, safe for the blind worker to relay.
         eph: EphemeralKeyPair::generate()?,
+        // The same split for the ML-KEM-768 half of the hybrid ratchet (NOM-243): the decapsulation key is
+        // persisted 0600, the encapsulation key goes to the worker (too big for the QR; the phone fetches it).
+        kem: KemKeyPair::generate()?,
     })
 }
 
@@ -264,6 +273,7 @@ async fn register(env: &PairEnv, client: &RelayClient, m: &Minted) -> Result<Str
         pairing_id: &m.pairing_id,
         pc_auth_hash: &kdf::sha256_hex(&m.pc_secret),
         pc_eph_pub: &b64::encode_url(&m.eph.public_sec1),
+        pc_kem_ek: &b64::encode_url(&m.kem.ek),
     })
     .map_err(|_| fail("could not encode the pairing request"))?;
     let start = Request {
@@ -310,6 +320,7 @@ fn write_pending(
 ) -> Result<(), &'static str> {
     let qr_b64 = Zeroizing::new(b64::encode_url(m.qr_secret.as_ref()));
     let priv_b64 = Zeroizing::new(b64::encode_url(&m.eph.private_pkcs8));
+    let kem_b64 = Zeroizing::new(b64::encode_url(&m.kem.dk));
     let ikm_b64 = code_ikm.map(|ikm| Zeroizing::new(b64::encode_url(ikm.expose())));
     let pending = PendingOut {
         url: &env.worker_url,
@@ -317,6 +328,7 @@ fn write_pending(
         pc_secret: &m.pc_secret,
         qr_secret_b64: &qr_b64,
         pc_eph_priv_b64: &priv_b64,
+        pc_kem_dk_b64: &kem_b64,
         code_ikm_b64: ikm_b64.as_ref().map(|s| s.as_str()),
         // Bounds the helper's self-heal to the QR's 10-minute lifetime.
         created_at: env.now_ms(),

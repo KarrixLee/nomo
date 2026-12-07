@@ -30,13 +30,13 @@ confidence-threshold = 0.93
 multiple-versions = "deny"
 wildcards = "deny"
 # Never in the engine: an OpenSSL to link, a heavy process crate the plan rules out (and whose argv
-# parser drops empty arguments), an alternative TLS backend.
+# parser drops empty arguments), a second TLS crypto provider.
 deny = [
     { crate = "openssl", reason = "rustls only (plan 3.4)" },
     { crate = "openssl-sys", reason = "rustls only (plan 3.4)" },
     { crate = "native-tls", reason = "rustls only (plan 3.4)" },
     { crate = "sysinfo", reason = "heavy; its argv parser reads environment strings as arguments (NOM-227)" },
-    { crate = "aws-lc-rs", reason = "ring is the TLS provider (plan 3.4)" },
+    { crate = "ring", reason = "aws-lc-rs is the TLS provider: ring has no ML-KEM (NOM-300)" },
 ]
 skip = [
     # reqwest 0.12 links base64 0.22 while its own hyper-util links 0.23 (ours is 0.23); goes away when

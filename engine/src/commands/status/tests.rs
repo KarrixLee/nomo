@@ -339,3 +339,44 @@ fn a_trace_value_nested_to_the_depth_limit_is_written_on_a_small_stack() {
     let lid = deep::on_small_stack(|| js_string(&deep::value(&deep::arrays(MAX_DEPTH - 1))));
     assert_eq!(lid, "1");
 }
+
+#[test]
+fn the_cloud_push_row_reads_the_last_socket_line() {
+    let t = 10_000_000.0;
+    let at = |ago: f64, rest: &str| {
+        format!(
+            r#"{{"ts":{},"pid":1,"event":"cmd-socket",{rest}}}"#,
+            t - ago
+        )
+    };
+    assert_eq!(render_cmd_socket("", t), None);
+    let open = [
+        at(90_000.0, r#""result":"backoff","why":"network","ms":1000"#),
+        at(60_000.0, r#""result":"open""#),
+    ]
+    .join("\n");
+    assert_eq!(
+        render_cmd_socket(&open, t).as_deref(),
+        Some("open since 1m ago — phone commands arrive at once")
+    );
+    let refused = [
+        open,
+        at(5_000.0, r#""result":"refused","status":403"#),
+        "{torn".to_owned(),
+    ]
+    .join("\n");
+    assert_eq!(
+        render_cmd_socket(&refused, t).as_deref(),
+        Some(
+            "refused 5s ago (HTTP 403) — not retried until re-paired; commands ride the check-ins"
+        )
+    );
+    assert_eq!(
+        render_cmd_socket(
+            &at(2_000.0, r#""result":"backoff","code":4409,"ms":4000"#),
+            t
+        )
+        .as_deref(),
+        Some("reconnecting (code 4409), next try 4 s after 2s ago; commands ride the check-ins")
+    );
+}

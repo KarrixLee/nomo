@@ -205,7 +205,17 @@ fn no_program_is_spawned_by_bare_name() {
 #[test]
 fn crypto_crates_are_pinned_exactly() {
     let manifest = engine_file("Cargo.toml");
-    for krate in ["aes-gcm", "hkdf", "hmac", "sha2", "pbkdf2", "p256"] {
+    for krate in [
+        "aes-gcm",
+        "hkdf",
+        "hmac",
+        "sha2",
+        "pbkdf2",
+        "p256",
+        "rustls",
+        "aws-lc-rs",
+        "reqwest",
+    ] {
         let line = manifest
             .lines()
             .find(|l| l.starts_with(&format!("{krate} = ")))
@@ -218,7 +228,8 @@ fn crypto_crates_are_pinned_exactly() {
 }
 
 /// The supply-chain policy exists and keeps its teeth: advisories and yanked crates fail, duplicate
-/// versions fail, OpenSSL and sysinfo are banned (`cargo deny check` enforces it in CI).
+/// versions fail, OpenSSL, sysinfo and ring (a second TLS provider, NOM-300) are banned (`cargo deny
+/// check` enforces it in CI).
 #[test]
 fn cargo_deny_policy_is_in_place() {
     let policy = engine_file("deny.toml");
@@ -229,6 +240,7 @@ fn cargo_deny_policy_is_in_place() {
         "unknown-git = \"deny\"",
         "crate = \"openssl\"",
         "crate = \"sysinfo\"",
+        "crate = \"ring\"",
     ] {
         assert!(policy.contains(rule), "deny.toml lost: {rule}");
     }

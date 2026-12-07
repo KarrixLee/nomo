@@ -36,6 +36,17 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
   A free (not Pro) pairing sends only that ping and the sealed daily activity summary, except that after
   a quiet spell the first prompt's requests still go out (end-to-end encrypted, as always) and are refused.
   [What leaves your computer](#what-leaves-your-computer)
+- **The command socket carries nothing new.** Since 2.5.6 the computer keeps one sleeping WebSocket to
+  the relay (`/v1/cc/commands/ws`, the computer's pairing auth), so phone commands and Allow/Deny answers
+  arrive at once. Down it come only the same sealed commands the event replies already carried, checked
+  exactly as before (your phone's seal, a fresh timestamp, a never-seen nonce), and a "decided" frame when
+  an approval is answered. That frame carries the answer still sealed by your phone, the same bytes the
+  waiting approval would read from the relay, and it is opened and checked the same way. The relay still
+  sees nothing readable. Up it go only command ids, the sealed connection-test answer and a keepalive. A
+  free pairing opens no socket. Bad auth, unpair or a lapsed plan close it, and it is not retried until
+  the pairing changes or the helper restarts.
+- **Post-quantum TLS to the relay.** Since 2.5.6 the engine's HTTPS uses the hybrid post-quantum key
+  exchange `X25519MLKEM768`. [Encryption](#encryption)
 - **No telemetry, no credentials.** The plugin's only network peer is that relay (`https://api.nomo.gg`
   by default). It never reads your agents' API keys or logins, and has no analytics. The installer and
   `/nomo-update` also run `git` against `github.com/KarrixLee/nomo`. [Network](#network)
@@ -187,11 +198,28 @@ valid. The page is deleted when pairing completes.
   keys are discarded after pairing. A code leaked **after** pairing cannot decrypt anything, and mixing
   it into the handshake means a relay that swaps the public keys (man-in-the-middle) makes pairing
   fail rather than succeed under its key. Only public keys transit the relay in the clear.
+- **Hybrid post-quantum pairing (plugin 2.5.6 and later, iPhone on iOS 26 and later).** Pairing adds
+  **ML-KEM-768** (NIST FIPS 203) next to the P-256 exchange. The computer makes an ML-KEM key, the phone
+  encapsulates a secret to it, and both secrets go into one key derivation together with the QR secret or
+  code. To rebuild your key later, an attacker would have to break P-256 **and** ML-KEM **and** learn the
+  QR secret or code. A relay that strips the post-quantum part makes pairing fail; it cannot quietly fall
+  back to the older pairing. The ML-KEM private key stays on your computer (`0600`) and is deleted when
+  pairing completes.
+- **Older iPhones and existing pairings keep the current pairing.** iPhones before iOS 26, older app
+  versions and older plugins pair exactly as before. That pairing is still protected by the QR secret or
+  the six-word code, even if P-256 were broken. What it misses is only the extra forward secrecy.
+  Pairings you already have are not changed. To upgrade one, re-pair from an iPhone on iOS 26 or later.
 - **Each sealed update names its own session.** The session id travels in the clear for routing, so
   the sealed blob repeats it (`sid`). The app treats a blob whose sealed `sid` differs from the session
   it is listed under as unreadable, so a relay cannot relabel one session's update as another's and
   steer an approval or interrupt onto the wrong session. (Plugins older than this send no `sid`; their
   updates are still shown.)
+- **Post-quantum TLS to the relay (2.5.6).** The engine's HTTPS (rustls with the aws-lc-rs provider)
+  offers the hybrid key exchange `X25519MLKEM768` first, and the relay's Cloudflare edge accepts it in
+  one round trip. It protects what TLS alone carries: the pairing auth headers and the routing metadata
+  listed under [Network](#network). Someone who records that traffic today cannot read it later, even
+  if a quantum computer breaks X25519. Message contents never depended on TLS: they are sealed end to
+  end. A server without the hybrid exchange still gets classical X25519.
 - **LAN fast path has its own seal.** Local-network traffic is sealed under `K_lan` =
   HKDF-SHA256(pairing key, info `nomo-lan-v1|<pairing id>`), so nobody on the Wi-Fi can read even the
   metadata, and a relay ciphertext will not open on the LAN channel (or vice versa).
@@ -203,7 +231,7 @@ valid. The page is deleted when pairing completes.
 
 | Destination | When | What |
 |---|---|---|
-| Relay Worker (`https://api.nomo.gg`, or `NOMO_WORKER_URL` at pair time) | every session event; approval holds; pairing; unpair; the activity summary; presence about once a minute while an agent session is open, plus one when it changes (at most every ~27 s); the sealed answer to a connection-test ping | `/v1/cc/event`, `/v1/cc/decision*`, `/v1/cc/full`, `/v1/cc/pair/*`, `/v1/cc/presence`, `/v1/cc/pong` |
+| Relay Worker (`https://api.nomo.gg`, or `NOMO_WORKER_URL` at pair time) | every session event; approval holds; pairing; unpair; the activity summary; presence about once a minute while an agent session is open, plus one when it changes (at most every ~27 s); the sealed answer to a connection-test ping; one long-lived WebSocket, held while the helper runs and the computer is paired (plugin 2.5.6), that the relay pushes sealed phone commands down | `/v1/cc/event`, `/v1/cc/decision*`, `/v1/cc/full`, `/v1/cc/pair/*`, `/v1/cc/presence`, `/v1/cc/pong`, `GET /v1/cc/commands/ws` |
 | Your iPhone, on the same network (only if LAN is turned on in the app) | commands and answers | `POST /v1/lan`, sealed under `K_lan` |
 | `github.com/KarrixLee/nomo` via `git` | `bunx nomo-ai` (OpenCode, Cursor, Antigravity, Devin legs) and `/nomo-update` | clone / fetch / pull of this repo |
 | The npm registry, via your package manager | `bunx nomo-ai`, for the short `nomo` command (skip with `--no-global`) | `bun add -g nomo-ai` or `npm install -g nomo-ai` |

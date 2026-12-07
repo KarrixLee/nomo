@@ -7,6 +7,7 @@
 pub mod b64;
 pub mod blob;
 pub mod kdf;
+pub mod kem;
 pub mod pairing;
 
 use std::fmt;
@@ -31,6 +32,10 @@ pub enum CryptoError {
     Seal,
     #[error("crypto: malformed key")]
     Key,
+    /// A phone that says it supports the post-quantum ratchet (its nonce's capability byte) sent a claim
+    /// without the ciphertext the computer asked for: the relay stripped it. Refused, never paired on v1.
+    #[error("crypto: a v2-capable claim without its post-quantum half")]
+    Downgrade,
 }
 
 /// A 32-byte symmetric key: the pairing's durable `e2eKey` (K1), the bootstrap K0, the LAN key, a
@@ -119,6 +124,18 @@ pub(crate) mod vectors {
         let p = path(name);
         let text = std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
         serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+    }
+
+    /// One entry of the cross-platform vectors the phone also asserts (`spec/fixtures/cc-e2e-test-vectors.json`).
+    pub fn cross_platform(key: &str) -> serde_json::Value {
+        let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../spec/fixtures/cc-e2e-test-vectors.json");
+        let text = std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+        let all: serde_json::Value =
+            serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+        all.get(key)
+            .cloned()
+            .unwrap_or_else(|| panic!("no {key} in {}", p.display()))
     }
 
     /// The `rows` array of a `{family, rows:[{name,input,expected}]}` file, never empty.

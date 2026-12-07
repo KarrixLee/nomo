@@ -135,6 +135,8 @@ struct StatusBody<'a> {
     path: LenientStr<'a>,
     #[serde(borrow, default, rename = "phoneEphPub")]
     phone_eph_pub: LenientStr<'a>,
+    #[serde(borrow, default, rename = "phoneKemCt")]
+    phone_kem_ct: LenientStr<'a>,
     #[serde(default)]
     suspended: crate::base::json::LenientTrue,
 }
@@ -155,6 +157,8 @@ pub enum StatusReply<'a> {
         device_name_enc: Cow<'a, str>,
         path: ClaimPath,
         suspended: bool,
+        /// The phone's ML-KEM ciphertext on a hybrid (pairing v4) claim.
+        phone_kem_ct: Option<Cow<'a, str>>,
     },
 }
 
@@ -186,6 +190,7 @@ pub fn read_status_reply<'a>(
         device_name_enc: name_enc,
         path: ClaimPath::from_wire(body.path.get()),
         suspended: body.suspended.0,
+        phone_kem_ct: body.phone_kem_ct.0,
     })
 }
 
@@ -224,7 +229,7 @@ pub async fn complete_pending_pairing(
     }
     let text = response.body_text();
     let mut scratch = None;
-    let (phone_nonce, phone_eph_pub, device_name_enc, path, suspended) =
+    let (phone_nonce, phone_eph_pub, device_name_enc, path, suspended, phone_kem_ct) =
         match read_status_reply(&text, &mut scratch)? {
             StatusReply::AlreadyCompleted => return Some(PairPoll::AlreadyCompleted),
             StatusReply::Pending => return Some(PairPoll::Pending),
@@ -235,13 +240,22 @@ pub async fn complete_pending_pairing(
                 device_name_enc,
                 path,
                 suspended,
-            } => (phone_nonce, phone_eph_pub, device_name_enc, path, suspended),
+                phone_kem_ct,
+            } => (
+                phone_nonce,
+                phone_eph_pub,
+                device_name_enc,
+                path,
+                suspended,
+                phone_kem_ct,
+            ),
         };
     let claim = PhoneClaim {
         phone_nonce: &phone_nonce,
         phone_eph_pub: &phone_eph_pub,
         device_name_enc: &device_name_enc,
         path,
+        phone_kem_ct: phone_kem_ct.as_deref(),
     };
     let Ok(completion) = config::complete_claim(pending, &claim) else {
         return Some(PairPoll::Tampered);
