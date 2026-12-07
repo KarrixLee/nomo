@@ -17,9 +17,11 @@
 use std::collections::BTreeSet;
 use std::process::Command;
 
+mod support;
+
 /// The images dyld loads to start `program args`, as dyld itself reports them, without its own path.
-fn loaded_images(program: &str, args: &[&str]) -> BTreeSet<String> {
-    let out = Command::new(program)
+fn loaded_images(mut cmd: Command, program: &str, args: &[&str]) -> BTreeSet<String> {
+    let out = cmd
         .args(args)
         .env("DYLD_PRINT_LIBRARIES", "1")
         .output()
@@ -41,7 +43,8 @@ fn loaded_images(program: &str, args: &[&str]) -> BTreeSet<String> {
 #[test]
 fn the_binary_links_no_apple_framework() {
     let out = Command::new("otool")
-        .args(["-L", env!("CARGO_BIN_EXE_nomo")])
+        .arg("-L")
+        .arg(support::nomo_file())
         .output()
         .expect("otool (Xcode command line tools) must be installed");
     assert!(out.status.success(), "otool -L failed: {out:?}");
@@ -61,9 +64,14 @@ fn the_binary_links_no_apple_framework() {
 
 #[test]
 fn a_start_loads_nothing_a_plain_rust_program_does_not() {
-    let nomo = loaded_images(env!("CARGO_BIN_EXE_nomo"), &["--version"]);
+    let sandbox = support::Sandbox::new("startup-libraries");
+    let nomo = loaded_images(
+        sandbox.nomo(),
+        &support::nomo_file().to_string_lossy(),
+        &["--version"],
+    );
     let me = std::env::current_exe().expect("this test's executable");
-    let plain = loaded_images(&me.to_string_lossy(), &["--list"]);
+    let plain = loaded_images(Command::new(&me), &me.to_string_lossy(), &["--list"]);
     let allowed =
         |path: &str| path.ends_with("/libiconv.2.dylib") || path.ends_with("/libcharset.1.dylib");
     let extra: Vec<&String> = nomo
