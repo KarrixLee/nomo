@@ -195,7 +195,7 @@ spec("BS-TR-600", "a pairing started by one engine is completed by the other eng
   r = await sb.run("pair");
   expect(r.exitCode).toBe(0);
   expect(r.stdout).toContain(`Revoking the previous pairing (pairing ${sb.phone.pairingId.slice(0, 8)}…) before starting fresh.`);
-  expect(Object.keys(sb.file("config.json").json())).toEqual(["url", "pairingId", "pcSecret", "qrSecretB64", "pcEphPrivB64", "codeIkmB64", "createdAt"]);
+  expect(Object.keys(sb.file("config.json").json())).toEqual(["url", "pairingId", "pcSecret", "qrSecretB64", "pcEphPrivB64", "pcKemDkB64", "codeIkmB64", "createdAt"]);
   await sb.phone.claim({ deviceName: "Phone B" });
   r = await old.run("pair", { args: ["wait"], timeoutMs: 30_000 });
   expect([r.exitCode, lines(r.stdout)]).toEqual([0, [WAITING, "Paired with Phone B ✓"]]);
@@ -222,4 +222,65 @@ spec("BS-TR-2652", "a stale pair wait never deletes a newer pending pairing's co
   await sb.phone.claim();
   expect((await wait(sb)).exitCode).toBe(0);
   expect(sb.file("config.json").json().pairingId).toBe(JSON.parse(newer).pairingId);
+});
+
+// ── Pairing v4: the hybrid post-quantum ratchet (NOM-243; api-status docs/superpowers/specs/
+// 2026-12-04-pairing-v4-hybrid-mlkem-design.md). The fake phone does ML-KEM-768 with Bun's WebCrypto.
+
+/** The completed config holds exactly the phone's K1 and no pairing secret, `acks` acks went out, the page is gone. */
+async function pairedWith(sb: Sandbox, acks = 1): Promise<void> {
+  const config = sb.file("config.json");
+  expect(config.mode).toBe("0600");
+  expect(Object.keys(config.json())).toEqual(["url", "pairingId", "pcSecret", "e2eKeyB64"]);
+  expect(config.json().e2eKeyB64).toBe(crypto.b64url(sb.phone.key));
+  expect(sb.relay.find("POST /v1/cc/pair/ack")).toHaveLength(acks);
+  expect(sb.file("pair.html").exists).toBe(false);
+}
+
+spec("BS-TR-2431", "an iOS 26 phone pairs on the hybrid ML-KEM key; a shipped app still pairs on v1 with the same engine", { paired: false }, async (sb) => {
+  expect((await sb.run("pair")).exitCode).toBe(0);
+  await sb.phone.claim({ deviceName: "PQ iPhone", pq: true });
+  const claim = sb.relay.pairings.get(sb.phone.pairingId)!.claim as Record<string, string>;
+  expect(crypto.fromB64url(claim.phoneKemCt!)).toHaveLength(1088);
+  expect(crypto.fromB64url(claim.phoneNonce!)).toHaveLength(17);
+  let r = await wait(sb);
+  expect([r.exitCode, lines(r.stdout)]).toEqual([0, [WAITING, "Paired with PQ iPhone ✓"]]);
+  await pairedWith(sb);
+
+  // The same engine, a phone without ML-KEM (16-byte nonce, no ciphertext): v1, as today.
+  r = await sb.run("pair");
+  expect(r.exitCode).toBe(0);
+  await sb.phone.claim({ deviceName: "Old iPhone" });
+  r = await wait(sb);
+  expect([r.exitCode, lines(r.stdout)]).toEqual([0, [WAITING, "Paired with Old iPhone ✓"]]);
+  await pairedWith(sb, 2);
+});
+
+spec("BS-TR-2432", "a relay cannot force v1 (stripped offer or ciphertext) and a tampered ciphertext fails key confirmation: nothing is written or acked", { paired: false, timeoutMs: 60_000 }, async (sb) => {
+  expect((await sb.run("pair")).exitCode).toBe(0);
+  const pendingText = sb.file("config.json").text;
+  for (const relayDoes of [{ stripOffer: true }, { stripCiphertext: true }, { tamperCiphertext: true }]) {
+    await sb.phone.claim({ pq: true, ...relayDoes });
+    const r = await wait(sb);
+    expect([JSON.stringify(relayDoes), r.exitCode, lines(r.stdout)]).toEqual([JSON.stringify(relayDoes), 1, [WAITING, TAMPERED]]);
+    expect(sb.file("config.json").text).toBe(pendingText);
+    expect(sb.relay.find("POST /v1/cc/pair/ack")).toEqual([]);
+  }
+  // The untouched claim on the same pending pairing still completes.
+  await sb.phone.claim({ deviceName: "PQ iPhone", pq: true });
+  const r = await wait(sb);
+  expect([r.exitCode, lines(r.stdout)]).toEqual([0, [WAITING, "Paired with PQ iPhone ✓"]]);
+  await pairedWith(sb);
+});
+
+spec("BS-TR-2433", "an iOS 26 phone still pairs (v1) with a released engine that offers no ML-KEM key", { entries: ["pair"], paired: false, timeoutMs: 60_000 }, async (sb) => {
+  const old = sb.legacy("2.5.3");
+  expect((await old.run("pair")).exitCode).toBe(0);
+  expect(sb.relay.find("POST /v1/cc/pair/start").at(-1)!.json).not.toHaveProperty("pcKemEk");
+  await sb.phone.claim({ deviceName: "PQ iPhone", pq: true });
+  // No offer, so no ciphertext; the 17-byte nonce (capability byte) is just a longer K0 salt to it.
+  expect(sb.relay.pairings.get(sb.phone.pairingId)!.claim).not.toHaveProperty("phoneKemCt");
+  const r = await old.run("pair", { args: ["wait"], timeoutMs: 30_000 });
+  expect([r.exitCode, lines(r.stdout)]).toEqual([0, [WAITING, "Paired with PQ iPhone ✓"]]);
+  await pairedWith(sb);
 });

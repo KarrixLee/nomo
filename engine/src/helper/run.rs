@@ -58,7 +58,8 @@ use crate::session::SessionId;
 use crate::session::record::Record;
 use crate::wire::relay::RelayClient;
 
-use super::commands::{self, CommandState};
+use super::cmd_socket::SOCKET_COMMAND_QUEUE_MAX;
+use super::commands::{self, CommandState, SealedCommand};
 use super::nets::pending_update::ResendBackoff;
 use super::nets::snapshot::persisted_done_attempts;
 use super::record_cache::RecordCache;
@@ -169,6 +170,8 @@ pub struct HelperState {
     pub commands: CommandState,
     /// The LAN listener's command queue (bounded at [`LAN_COMMAND_QUEUE_MAX`]); `None` outside `run`.
     pub lan_commands: Option<mpsc::Receiver<LanCommand>>,
+    /// The command socket's queue (bounded at [`SOCKET_COMMAND_QUEUE_MAX`]); `None` outside `run`.
+    pub socket_commands: Option<mpsc::Receiver<SealedCommand>>,
     /// The parsed session records, each reused only while its file is the same version (reconcile, the
     /// sweep and the settle tick). BOUND: pruned to the latest sweep's listing (`record_cache.rs`).
     pub records: RecordCache,
@@ -190,6 +193,7 @@ impl HelperState {
             agy_runs: RunStateCache::default(),
             commands: CommandState::new(),
             lan_commands: None,
+            socket_commands: None,
             records: RecordCache::default(),
             cursor_questions: nets::cursor_question::CursorQuestions::new(),
         }
@@ -357,6 +361,7 @@ async fn run(env: &HelperEnv) {
     crate::base::trace::scrub_command_lines(&env.paths.session_trace());
 
     let (lan_tx, lan_rx) = mpsc::channel(LAN_COMMAND_QUEUE_MAX);
+    let (socket_tx, socket_rx) = mpsc::channel(SOCKET_COMMAND_QUEUE_MAX);
     let service_env = ServiceEnv {
         paths: &env.paths,
         seams: &env.seams,
@@ -365,6 +370,7 @@ async fn run(env: &HelperEnv) {
         service_env,
         ServiceSinks {
             lan_commands: lan_tx,
+            socket_commands: socket_tx,
         },
     );
     let mut state = HelperState::new();
@@ -381,6 +387,7 @@ async fn run(env: &HelperEnv) {
     }
     state.commands.seen_nonces = nonces;
     state.lan_commands = Some(lan_rx);
+    state.socket_commands = Some(socket_rx);
     let mut courier = Courier::start(CourierEnv::new(env), Rc::clone(&state.resend)).await;
     services.start_timers(service_env);
 
@@ -526,6 +533,9 @@ impl Lane {
         state.codex_bridge_down = services.bridge_daemon_down();
         let lan_open = !tier::lan_blocked_by_free_mode(&env.paths);
         services.lan_sync(self.tick_config.as_ref().filter(|_| lan_open));
+        // The command socket follows the LAN's free-tier rule: a free pairing receives no commands, and a
+        // marker clearing (Pro again) changes nothing else, so it reopens here at once.
+        services.cmd_socket_sync(self.tick_config.as_ref().filter(|_| lan_open));
 
         let result = match &self.tick_config {
             Some(config) => {
@@ -699,57 +709,86 @@ impl Lane {
             if questions {
                 wake = wake.min(next_question);
             }
-            let Some(rx) = state.lan_commands.as_mut() else {
-                self.phase.set(Phase::Waiting);
-                tokio::time::sleep_until(wake).await;
-                self.phase.set(Phase::Working);
-                continue;
-            };
             self.phase.set(Phase::Waiting);
-            let received = tokio::time::timeout_at(wake, rx.recv()).await;
+            let pushed =
+                next_pushed_command(&mut state.lan_commands, &mut state.socket_commands, wake)
+                    .await;
             self.phase.set(Phase::Working);
-            match received {
-                Ok(Some(command)) => {
-                    state.commands.accept_lan(command);
-                    // More may be queued behind it: they ride the same drain.
-                    while let Ok(more) = rx.try_recv() {
-                        state.commands.accept_lan(more);
-                    }
-                    if let Some(config) = &self.tick_config {
-                        let mut cx = Cycle {
-                            env,
-                            config,
-                            state: &mut *state,
-                            services: &mut *services,
-                            courier: &*courier,
-                        };
-                        commands::drain(&mut cx).await;
-                    }
-                }
-                // The sender lives in `Services` for the whole run; a closed channel only means the LAN
-                // service holds no sender. Sleep out the pause instead of spinning on it.
-                Ok(None) => tokio::time::sleep_until(wake).await,
-                Err(_elapsed) => {}
+            match pushed {
+                Some(Pushed::Lan(command)) => state.commands.accept_lan(command),
+                Some(Pushed::Socket(command)) => state.commands.buffer(vec![command]),
+                None => continue,
+            }
+            take_pushed(state);
+            if let Some(config) = &self.tick_config {
+                let mut cx = Cycle {
+                    env,
+                    config,
+                    state: &mut *state,
+                    services: &mut *services,
+                    courier: &*courier,
+                };
+                // It and anything queued behind it, on either channel, ride one drain.
+                commands::drain(&mut cx).await;
             }
         }
     }
 }
 
-/// `acceptLanCommand`'s immediate drain: take every LAN command queued so far into the buffer and drain
-/// it at once. The TypeScript sink drains concurrently with the sweep; here the sweep calls this between
-/// records and the pause calls it the moment a command arrives, so a LAN tap waits at most for the record
-/// in hand, never for a whole sweep.
-pub async fn serve_lan_commands(cx: &mut Cycle<'_>) {
+/// A command the LAN listener or the command socket handed the loop.
+#[derive(Debug)]
+enum Pushed {
+    Lan(LanCommand),
+    Socket(SealedCommand),
+}
+
+/// The pause: wait until `wake` or the first pushed command. A closed channel only means that service
+/// holds no sender: `select!` switches its branch off instead of spinning on it.
+async fn next_pushed_command(
+    lan: &mut Option<mpsc::Receiver<LanCommand>>,
+    socket: &mut Option<mpsc::Receiver<SealedCommand>>,
+    wake: tokio::time::Instant,
+) -> Option<Pushed> {
+    tokio::select! {
+        Some(command) = recv_from(lan) => Some(Pushed::Lan(command)),
+        Some(command) = recv_from(socket) => Some(Pushed::Socket(command)),
+        () = tokio::time::sleep_until(wake) => None,
+    }
+}
+
+async fn recv_from<T>(rx: &mut Option<mpsc::Receiver<T>>) -> Option<T> {
+    match rx {
+        Some(rx) => rx.recv().await,
+        None => None,
+    }
+}
+
+/// Move every command queued on either channel into the buffer; `true` when there was one.
+fn take_pushed(state: &mut HelperState) -> bool {
     let mut taken = false;
-    while let Some(rx) = cx.state.lan_commands.as_mut()
+    while let Some(rx) = state.lan_commands.as_mut()
         && let Ok(command) = rx.try_recv()
     {
-        cx.state.commands.accept_lan(command);
+        state.commands.accept_lan(command);
         taken = true;
     }
-    // Only a LAN arrival drains here (it takes the whole buffer, as TypeScript's splice does); commands the
-    // worker piggybacked wait for the loop's own drain after the sweep.
-    if taken {
+    while let Some(rx) = state.socket_commands.as_mut()
+        && let Ok(command) = rx.try_recv()
+    {
+        state.commands.buffer(vec![command]);
+        taken = true;
+    }
+    taken
+}
+
+/// `acceptLanCommand`'s immediate drain, for the command socket too (NOM-294): take every command queued
+/// so far on either channel into the buffer and drain it at once. The TypeScript sink drains concurrently
+/// with the sweep; here the sweep calls this between records and the pause calls it the moment a command
+/// arrives, so a pushed tap waits at most for the record in hand, never for a whole sweep.
+pub async fn serve_pushed_commands(cx: &mut Cycle<'_>) {
+    // Only a pushed arrival drains here (it takes the whole buffer, as TypeScript's splice does); commands
+    // the worker piggybacked wait for the loop's own drain after the sweep.
+    if take_pushed(cx.state) {
         commands::drain(cx).await;
     }
 }
@@ -1115,7 +1154,14 @@ pub(crate) mod test_rig {
                     paths: &self.env.paths,
                     seams: &self.env.seams,
                 };
-                let mut services = Services::start(service_env, ServiceSinks { lan_commands: tx });
+                let (socket_tx, _socket_rx) = tokio::sync::mpsc::channel(1);
+                let mut services = Services::start(
+                    service_env,
+                    ServiceSinks {
+                        lan_commands: tx,
+                        socket_commands: socket_tx,
+                    },
+                );
                 let courier = Courier::start(
                     CourierEnv::new(&self.env),
                     std::rc::Rc::clone(&state.resend),

@@ -100,7 +100,9 @@ spec("BS-NEW-15", "the status hook's outbox path opens no socket: it queues the 
   // been stopped mid-sweep, and that sweep then finds the record the hook just wrote. The courier's POST is
   // the role-less one, and it carries the hook's frame body byte for byte.
   helper.kill("SIGCONT");
-  const post = await sb.waitFor(() => sb.relay.find("POST /v1/cc/event").slice(before).find((q) => q.json.sessionId === "s1" && q.headers["x-cc-role"] === undefined), { what: "the courier's POST of s1" });
+  // `before` counts every request, so slice that list (not the event-only one: any other request before
+  // it, the 2.5.6 command socket's GET included, would shift the index).
+  const post = await sb.waitFor(() => sb.relay.requests.slice(before).find((q) => q.route === "POST /v1/cc/event" && q.json.sessionId === "s1" && q.headers["x-cc-role"] === undefined), { what: "the courier's POST of s1" });
   expect(post.text).toBe(JSON.stringify(frame.body));
 });
 

@@ -2,6 +2,18 @@
 // (api-status server/src: cc.ts, decision.ts, presence.ts, fulltext.ts, pairing.ts), records every
 // request, and can be scripted per route.
 //
+// The command socket (NOM-294, server/src/pairing-window.ts): `commandSocket = "on"` serves GET
+// /v1/cc/commands/ws like the worker (PC auth, suspended → 403, one push of everything queued on open, one
+// push per queueCommand, `{"t":"ack","ids"}` drops rows, `{"t":"ping"}` → `{"t":"pong"}`, at most 2
+// sockets, the oldest closed 4409). Off (the default) it answers 404 like a worker deployed before the
+// route, which parks the helper's socket, so cases about other things see the piggyback as before.
+// `socketPong = true` models the worker that also parks socket pongs: `{"t":"hello","pong":1}` first on every
+// socket, and `{"t":"pong","blob"}` frames land in `socketPongs` (the worker stores them as POST /v1/cc/pong does).
+// `socketDecided` models the worker that wakes a waiting hold: `answer()` also sends a decided frame down
+// every open socket. "blob" (NOM-297, the current worker) is `{"t":"decided","requestId","blob"}`, the
+// phone's still-sealed answer; "id" is the worker before it, `{"t":"decided","requestId"}` (no answer
+// content), which the helper follows with one decision GET.
+//
 // Contract checks: a request the real worker would refuse as malformed (bad envelope, null blob, extra
 // presence key, missing auth, url-safe blob, junk telemetry header) is answered as the worker would
 // (400/401) AND written to `violations`. `spec()` fails a case that leaves violations behind, so every
@@ -51,6 +63,9 @@ const isSessionId = (v: unknown): v is string => typeof v === "string" && v.leng
 const PC_ROUTES = /^\/v1\/cc\/(event|decision|full|presence|pair\/status|pair\/ack|pair\/revoke|debug|pong|commands)/;
 const PENDING_OK = /^\/v1\/cc\/pair\/(status|ack|revoke)$/;
 
+/** The worker's answer "accept this command socket" (see `handle`). */
+const UPGRADE: Reply = Object.freeze({ status: 101 });
+
 function routeRegex(pattern: string): RegExp {
   const [method, path] = pattern.split(" ");
   const body = path!.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\/:[^/]+/g, "/[^/]+").replace(/\*/g, ".*");
@@ -69,13 +84,56 @@ export class FakeRelay {
   /** Channel returned by /pair/start (absent → no one-time code, which skips the 600k-round PBKDF2). */
   channel: number | undefined;
   private commandQueue: { id: string; blob: string }[] = [];
+  /** Serve the command socket ("on") or answer 404 like a worker without it ("off", the default). */
+  commandSocket: "on" | "off" = "off";
+  /** Every frame on the command sockets, both ways, in order. */
+  readonly socketFrames: { dir: "in" | "out"; text: string; at: number }[] = [];
+  /** Sockets accepted so far. */
+  socketOpens = 0;
+  /** Say hello with `pong:1` and accept `{"t":"pong","blob"}` frames (a worker with the socket pong). */
+  socketPong = false;
+  /** On `answer()`, send `{"t":"decided","requestId","blob"}` ("blob") or `{"t":"decided","requestId"}`
+   *  ("id", a worker before NOM-297's blob) on every open socket. */
+  socketDecided: "off" | "id" | "blob" = "off";
+  /** Blobs of the `{"t":"pong"}` frames received, in order. */
+  readonly socketPongs: { blob: string; at: number }[] = [];
+  private sockets: import("bun").ServerWebSocket<unknown>[] = [];
   private scripts: { re: RegExp; route: string; replies: Responder[] }[] = [];
   private hung = new Set<() => void>();
   private server: ReturnType<typeof Bun.serve>;
   private stopped = false;
 
   constructor() {
-    this.server = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 0, fetch: (req) => this.handle(req) });
+    this.server = Bun.serve({
+      hostname: "127.0.0.1", port: 0, idleTimeout: 0,
+      fetch: (req, server) => this.handle(req, server),
+      websocket: {
+        open: (ws) => {
+          this.socketOpens++;
+          const open = this.sockets.filter((s) => s.readyState === 1);
+          for (const old of open.slice(0, Math.max(0, open.length - 1))) old.close(4409, "replaced");
+          this.sockets = [...open.slice(-1), ws];
+          if (this.socketPong) this.send(ws, '{"t":"hello","pong":1}');
+          this.push(ws, this.commandQueue);
+        },
+        message: (ws, msg) => {
+          const text = String(msg);
+          this.socketFrames.push({ dir: "in", text, at: Date.now() });
+          if (text === '{"t":"ping"}') { this.send(ws, '{"t":"pong"}'); return; }
+          let frame: any;
+          try { frame = JSON.parse(text); } catch { return; }
+          if (this.socketPong && frame?.t === "pong" && typeof frame.blob === "string" && frame.blob.length > 0 && frame.blob.length <= 1024) {
+            this.socketPongs.push({ blob: frame.blob, at: Date.now() });
+            return;
+          }
+          if (frame?.t === "ack" && Array.isArray(frame.ids)) {
+            const ids = new Set(frame.ids);
+            this.commandQueue = this.commandQueue.filter((c) => !ids.has(c.id));
+          }
+        },
+        close: (ws) => { this.sockets = this.sockets.filter((s) => s !== ws); },
+      },
+    });
   }
 
   get url(): string { return `http://127.0.0.1:${this.server.port}`; }
@@ -98,9 +156,30 @@ export class FakeRelay {
   answer(requestId: string, answerBlob: string): void {
     const d = this.decisions.get(requestId) ?? { sessionId: "", status: "pending" as const };
     this.decisions.set(requestId, { ...d, status: "answered", answerBlob });
+    if (this.socketDecided === "off") return;
+    const frame = JSON.stringify(this.socketDecided === "blob" ? { t: "decided", requestId, blob: answerBlob } : { t: "decided", requestId });
+    for (const ws of this.sockets) this.send(ws, frame);
   }
   /** A phone command for the helper: delivered once, on the next `x-cc-role: watchdog` event POST. */
-  queueCommand(blob: string, id = `c${this.commandQueue.length + 1}`): void { this.commandQueue.push({ id, blob }); }
+  queueCommand(blob: string, id = `c${this.commandQueue.length + 1}`): void {
+    const row = { id, blob };
+    this.commandQueue.push(row);
+    for (const ws of this.sockets) this.push(ws, [row]);
+  }
+  /** Commands still queued (not yet acked over a socket nor taken by a piggyback). */
+  get queuedCommands(): readonly { id: string; blob: string }[] { return this.commandQueue; }
+  /** The worker closes every open socket (4410 revoke, 4403 suspend, or a plain 1000). */
+  closeSockets(code = 1000, reason = "closed"): void { for (const ws of this.sockets) ws.close(code, reason); this.sockets = []; }
+  /** Frames the relay sent, parsed. */
+  pushes(): any[] { return this.socketFrames.filter((f) => f.dir === "out").map((f) => JSON.parse(f.text)); }
+
+  private push(ws: import("bun").ServerWebSocket<unknown>, rows: { id: string; blob: string }[]): void {
+    if (rows.length) this.send(ws, JSON.stringify({ t: "cmds", commands: rows.slice(-8).map(({ id, blob }) => ({ id, blob })) }));
+  }
+  private send(ws: import("bun").ServerWebSocket<unknown>, text: string): void {
+    this.socketFrames.push({ dir: "out", text, at: Date.now() });
+    ws.send(text);
+  }
 
   // ── reading ──────────────────────────────────────────────────────────────────────────────────
   /** Requests matching a route pattern, in arrival order. */
@@ -144,11 +223,12 @@ export class FakeRelay {
     this.stopped = true;
     for (const release of this.hung) release();
     this.hung.clear();
+    this.closeSockets(1001, "relay stopped");
     await this.server.stop(true);
   }
 
   // ── the server ───────────────────────────────────────────────────────────────────────────────
-  private async handle(req: Request): Promise<Response> {
+  private async handle(req: Request, server: import("bun").Server<undefined>): Promise<Response | undefined> {
     const url = new URL(req.url);
     const text = await req.text().catch(() => "");
     let json: any;
@@ -188,6 +268,11 @@ export class FakeRelay {
       // A body that fails before its first byte: bun resets the connection and sends nothing. (bun logs the
       // error; it cannot be silenced, so it says what it is.)
       return new Response(new ReadableStream({ type: "direct", pull() { throw new Error(`fake relay: ${r.route} #${r.n} dropped on purpose ({ drop: true })`); } } as any));
+    }
+    if (r.route === "GET /v1/cc/commands/ws" && reply === UPGRADE) {
+      r.status = 101;
+      r.answeredAt = Date.now();
+      return server.upgrade(req) ? undefined : new Response("upgrade failed", { status: 400 });
     }
     r.status = reply.status ?? 200;
     r.reply = reply.json ?? reply.text;
@@ -256,10 +341,19 @@ export class FakeRelay {
         return ok ? (blobProblem(b.blob, "blob") ? bad("bad pong", blobProblem(b.blob, "blob")!) : undefined) : bad("bad pong", "pong body must be {blob} (1..1024 chars)");
       }
       case "POST /v1/cc/pair/start": {
+        // pcKemEk (pairing v4, NOM-243): optional, exactly 1184 bytes as 1579 base64url characters.
         const ok = b && /^[0-9a-f]{32}$/.test(b.pairingId) && /^[0-9a-f]{64}$/.test(b.pcAuthHash)
-          && typeof b.pcEphPub === "string" && Buffer.from(b.pcEphPub, "base64url").length === 65;
+          && typeof b.pcEphPub === "string" && Buffer.from(b.pcEphPub, "base64url").length === 65
+          && (b.pcKemEk === undefined || (typeof b.pcKemEk === "string" && /^[A-Za-z0-9_-]{1579}$/.test(b.pcKemEk)));
         return ok ? undefined : bad("bad body", "pair/start body shape");
       }
+    }
+    if (r.route === "GET /v1/cc/commands/ws") {
+      // The worker's order (command.ts handleCCCommandsSocket): auth above, suspended, Upgrade header.
+      if (this.commandSocket === "off") return { reply: { status: 404, json: { error: "not found" } } };
+      if (this.pairings.get(r.headers["x-cc-pairing"]!)?.suspended) return { reply: { status: 403, json: { error: "entitlement suspended" } } };
+      if (r.headers["upgrade"]?.toLowerCase() !== "websocket") return bad("upgrade required", "command socket GET without Upgrade: websocket", 426);
+      return undefined;
     }
     if (r.route.startsWith("GET /v1/cc/decision/") || ["GET /v1/cc/pair/status", "POST /v1/cc/pair/ack", "POST /v1/cc/pair/revoke"].includes(r.route)) return undefined;
     return { reply: { status: 404, json: { error: "not found" } }, violation: "no such route on the worker" };
@@ -289,6 +383,7 @@ export class FakeRelay {
     }
     if (r.route === "POST /v1/cc/full") { this.full.set(`${b.sessionId}:${b.what}`, b.blob); return { json: { ok: true } }; }
     if (r.route === "POST /v1/cc/pong") return { json: { ok: true } };
+    if (r.route === "GET /v1/cc/commands/ws") return UPGRADE;
     if (r.route === "POST /v1/cc/presence") {
       const p = this.pairings.get(r.headers["x-cc-pairing"]!);
       return { json: { ok: true, tier: p?.suspended ? "free" : "pro" } };
@@ -301,8 +396,9 @@ export class FakeRelay {
     const p = this.pairings.get(id)!;
     if (r.route === "GET /v1/cc/pair/status") {
       if (!p.claim) return { json: { state: "pending" } };
-      const { phoneNonce, deviceNameEnc, ...rest } = p.claim;
-      return { json: { state: "claimed", ...(p.acked ? {} : { phoneNonce, deviceNameEnc }), ...rest, suspended: p.suspended } };
+      // The worker drops the nonce, the name blob and the ML-KEM ciphertext at ack.
+      const { phoneNonce, deviceNameEnc, phoneKemCt, ...rest } = p.claim;
+      return { json: { state: "claimed", ...(p.acked ? {} : { phoneNonce, deviceNameEnc, ...(phoneKemCt ? { phoneKemCt } : {}) }), ...rest, suspended: p.suspended } };
     }
     if (r.route === "POST /v1/cc/pair/ack") { p.acked = true; return { json: { ok: true } }; }
     if (r.route === "POST /v1/cc/pair/revoke") { this.pairings.delete(id); return { json: { ok: true } }; }

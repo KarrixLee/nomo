@@ -85,6 +85,9 @@ pub struct PendingConfig {
     pub code_ikm: Option<SymmetricKey>,
     /// Our ephemeral P-256 private key, WebCrypto PKCS#8 DER (absent or corrupt → `None`).
     pub pc_eph_priv: Option<Zeroizing<Vec<u8>>>,
+    /// Our ML-KEM-768 decapsulation key (2400 bytes) when this pairing offered the hybrid ratchet
+    /// (`pcKemDkB64`, written by 2.5.6+). Absent: a pairing an older engine started, v1 only.
+    pub pc_kem_dk: Option<Zeroizing<Vec<u8>>>,
     pub machine_name: Option<String>,
     /// Epoch ms the pairing was started (bounds the self-heal to the QR's 10-minute window).
     pub created_at: Option<UnixMillis>,
@@ -125,6 +128,8 @@ struct RawConfig<'a> {
     code_ikm_b64: LenientStr<'a>,
     #[serde(borrow, default)]
     pc_eph_priv_b64: LenientStr<'a>,
+    #[serde(borrow, default)]
+    pc_kem_dk_b64: LenientStr<'a>,
     #[serde(default)]
     created_at: LenientNumber,
 }
@@ -187,6 +192,12 @@ pub fn parse_pending_config(raw: &str) -> Option<PendingConfig> {
         .pc_eph_priv_b64
         .get()
         .and_then(|v| b64::decode_url(v).ok());
+    // Present but not decodable is still "offered" (an empty key): a claim then fails the tamper gate
+    // instead of quietly completing on v1, which a downgrade would want.
+    let pc_kem_dk = c
+        .pc_kem_dk_b64
+        .get()
+        .map(|v| b64::decode_url(v).unwrap_or_default());
     Some(PendingConfig {
         url: strip_one_slash(url),
         pairing_id: PairingId::parse(pairing_id)?,
@@ -194,6 +205,7 @@ pub fn parse_pending_config(raw: &str) -> Option<PendingConfig> {
         qr_secret: QrSecret(Zeroizing::new(qr_secret)),
         code_ikm,
         pc_eph_priv,
+        pc_kem_dk,
         machine_name: c.machine_name.non_empty().map(str::to_owned),
         created_at: c.created_at.0.and_then(UnixMillis::from_js),
     })
@@ -232,6 +244,8 @@ pub struct PhoneClaim<'a> {
     pub phone_eph_pub: &'a str,
     pub device_name_enc: &'a str,
     pub path: ClaimPath,
+    /// The phone's ML-KEM-768 ciphertext (`phoneKemCt`), present on a hybrid (v2) claim.
+    pub phone_kem_ct: Option<&'a str>,
 }
 
 /// A completed claim: the durable key to persist and the phone's name.
@@ -246,11 +260,19 @@ pub struct Completion {
 /// phone's public key, and the device-name tamper gate. A missing secret or key, or a gate that does
 /// not open, is [`crate::crypto::CryptoError`]: the caller reports "tampered" and persists nothing.
 ///
+/// Which ratchet (pairing v4, NOM-243; the table in the spec): a claim with an ML-KEM ciphertext takes
+/// the hybrid one, which needs our stored ML-KEM key. A claim without one takes v1, UNLESS we offered
+/// ML-KEM and the phone's nonce says it supports it: then the relay stripped the post-quantum half and
+/// the claim is refused ([`phone_supports_v2`]). The device name is the key confirmation either way:
+/// ML-KEM never fails loudly, so a tampered ciphertext only shows there.
+///
 /// # Errors
 ///
-/// [`crate::crypto::CryptoError::Key`] when the path's secret or the ephemeral key is missing or
-/// malformed, [`crate::crypto::CryptoError::Base64`] for a malformed nonce, and
-/// [`crate::crypto::CryptoError::Open`] when the device name does not open under the derived key.
+/// [`crate::crypto::CryptoError::Key`] when the path's secret, the ephemeral key or (for a hybrid claim)
+/// the ML-KEM key is missing or malformed, [`crate::crypto::CryptoError::Base64`] for a malformed nonce
+/// or ciphertext, [`crate::crypto::CryptoError::Downgrade`] for a v2-capable phone's claim without a
+/// ciphertext when we offered one, and [`crate::crypto::CryptoError::Open`] when the device name does not
+/// open under the derived key.
 pub fn complete_claim(
     pending: &PendingConfig,
     claim: &PhoneClaim<'_>,
@@ -260,15 +282,33 @@ pub fn complete_claim(
         ClaimPath::Code => pending.code_ikm.as_ref().ok_or(CryptoError::Key)?.expose(),
         ClaimPath::Qr => pending.qr_secret.expose(),
     };
-    let k0 = kdf::derive_e2e_key(ikm, &b64::decode_url(claim.phone_nonce)?)?;
+    let nonce = b64::decode_url(claim.phone_nonce)?;
+    let k0 = kdf::derive_e2e_key(ikm, &nonce)?;
     let own = pending.pc_eph_priv.as_ref().ok_or(CryptoError::Key)?;
     let phone_pub = b64::decode_url(claim.phone_eph_pub)?;
-    let e2e_key = pairing::derive_ratchet_key(own, &phone_pub, &k0, pending.pairing_id.as_str())?;
+    let id = pending.pairing_id.as_str();
+    let e2e_key = match (claim.phone_kem_ct, pending.pc_kem_dk.as_ref()) {
+        (Some(ct), Some(dk)) => {
+            pairing::derive_ratchet_key_v2(own, &phone_pub, dk, &b64::decode_url(ct)?, &k0, id)?
+        }
+        // A ciphertext for a key we never offered.
+        (Some(_), None) => return Err(CryptoError::Key),
+        (None, Some(_)) if phone_supports_v2(&nonce) => return Err(CryptoError::Downgrade),
+        (None, _) => pairing::derive_ratchet_key(own, &phone_pub, &k0, id)?,
+    };
     let device_name = pairing::decrypt_device_name(&e2e_key, claim.device_name_enc)?;
     Ok(Completion {
         e2e_key,
         device_name,
     })
+}
+
+/// The phone's capability byte (pairing v4): a phone that supports the hybrid ratchet sends a 17-byte
+/// nonce, 16 random bytes and then the highest ratchet version it supports (2 today), on every claim. The
+/// nonce is K0's HKDF salt, so a relay cannot strip or change the byte without breaking the key. Shipped
+/// apps send 16 bytes.
+pub fn phone_supports_v2(nonce: &[u8]) -> bool {
+    nonce.len() == 17 && nonce.last().is_some_and(|version| *version >= 2)
 }
 
 /// The most bytes [`completed_config_json`] can write for these fields: every string byte escaped at
@@ -592,6 +632,7 @@ mod tests {
             phone_eph_pub: "AAAA",
             device_name_enc: "AAAA",
             path,
+            phone_kem_ct: None,
         };
         assert_eq!(
             complete_claim(&pending, &claim(ClaimPath::Code))
@@ -609,6 +650,228 @@ mod tests {
         );
         assert_eq!(ClaimPath::from_wire(Some("code")), ClaimPath::Code);
         assert_eq!(ClaimPath::from_wire(None), ClaimPath::Qr);
+    }
+
+    /// Pairing v4 (NOM-243): a fake phone and a pending config for the decision table in
+    /// `complete_claim`'s doc and the spec.
+    mod hybrid {
+        use super::*;
+        use crate::crypto::pairing::{EphemeralKeyPair, derive_ratchet_key, phone_side_v2};
+        use crate::crypto::{CryptoError, blob, kdf, kem};
+
+        const ID: &str = "00112233445566778899aabbccddeeff";
+
+        struct Computer {
+            pending: PendingConfig,
+            eph: EphemeralKeyPair,
+            ek: Option<[u8; kem::EK_LEN]>,
+        }
+
+        /// A pending config as `pair` writes it; `kem: false` is one an older engine wrote.
+        fn computer(kem: bool) -> Computer {
+            let eph = EphemeralKeyPair::generate().unwrap();
+            let pair = kem.then(|| kem::KemKeyPair::generate().unwrap());
+            let mut raw = serde_json::json!({ "url": "u", "pairingId": ID, "pcSecret": "s", "qrSecretB64": "AQEBAQEBAQEBAQEBAQEBAQ", "pcEphPrivB64": b64::encode_url(&eph.private_pkcs8) });
+            if let Some(p) = &pair {
+                raw["pcKemDkB64"] = b64::encode_url(&p.dk).into();
+            }
+            Computer {
+                pending: parse_pending_config(&raw.to_string()).unwrap(),
+                eph,
+                ek: pair.map(|p| p.ek),
+            }
+        }
+
+        /// What a phone posts. `capable`: iOS 26+ (17-byte nonce ending 0x02). `ek`: the key it got, if
+        /// any (it encapsulates when it has one).
+        struct Claim {
+            nonce: String,
+            phone_pub: String,
+            device_name_enc: String,
+            ct: Option<String>,
+            k1: SymmetricKey,
+        }
+
+        fn phone(pc: &Computer, capable: bool, ek: Option<&[u8]>) -> Claim {
+            let mut nonce = vec![9u8; 16];
+            if capable {
+                nonce.push(2);
+            }
+            let k0 = kdf::derive_e2e_key(&[1; 16], &nonce).unwrap();
+            let me = EphemeralKeyPair::generate().unwrap();
+            let (ct, k1) = match ek {
+                Some(ek) => {
+                    let (ct, k1) =
+                        phone_side_v2(&me.private_pkcs8, &pc.eph.public_sec1, ek, &k0, ID);
+                    (Some(b64::encode_url(&ct)), k1)
+                }
+                None => (
+                    None,
+                    derive_ratchet_key(&me.private_pkcs8, &pc.eph.public_sec1, &k0, ID).unwrap(),
+                ),
+            };
+            Claim {
+                nonce: b64::encode_url(&nonce),
+                phone_pub: b64::encode_url(&me.public_sec1),
+                device_name_enc: blob::seal(&k1, br#""Test iPhone""#).unwrap(),
+                ct,
+                k1,
+            }
+        }
+
+        fn complete(pc: &Computer, c: &Claim, ct: Option<&str>) -> Result<Completion, CryptoError> {
+            complete_claim(
+                &pc.pending,
+                &PhoneClaim {
+                    phone_nonce: &c.nonce,
+                    phone_eph_pub: &c.phone_pub,
+                    device_name_enc: &c.device_name_enc,
+                    path: ClaimPath::Qr,
+                    phone_kem_ct: ct,
+                },
+            )
+        }
+
+        #[test]
+        fn the_cross_platform_vector_completes() {
+            let v = crate::crypto::vectors::cross_platform("ratchetV2");
+            let s = |k: &str| v[k].as_str().unwrap();
+            let hex_b64 = |k: &str| b64::encode_url(&crate::crypto::from_hex(s(k)).unwrap());
+            let raw = serde_json::json!({ "url": "u", "pairingId": s("pairingId"), "pcSecret": "s", "qrSecretB64": hex_b64("qrSecretHex"), "pcEphPrivB64": b64::encode_url(&b64::decode_forgiving(s("dPC_pkcs8")).unwrap()), "pcKemDkB64": hex_b64("mlkemDkExpandedHex") });
+            let pending = parse_pending_config(&raw.to_string()).unwrap();
+            let done = complete_claim(
+                &pending,
+                &PhoneClaim {
+                    phone_nonce: &hex_b64("phoneNonceHex"),
+                    phone_eph_pub: &hex_b64("qphHex"),
+                    device_name_enc: s("deviceNameEnc"),
+                    path: ClaimPath::Qr,
+                    phone_kem_ct: Some(&hex_b64("mlkemCtHex")),
+                },
+            )
+            .unwrap();
+            assert_eq!(hex(done.e2e_key.expose()), s("k1Hex"));
+            assert_eq!(done.device_name, "Test iPhone");
+        }
+
+        #[test]
+        fn a_v2_phone_and_a_v2_computer_pair_on_the_hybrid_key() {
+            let pc = computer(true);
+            let c = phone(&pc, true, pc.ek.as_ref().map(|k| &k[..]));
+            let done = complete(&pc, &c, c.ct.as_deref()).unwrap();
+            assert_eq!(done.e2e_key.expose(), c.k1.expose());
+            assert_eq!(done.device_name, "Test iPhone");
+        }
+
+        #[test]
+        fn old_phones_and_old_computers_still_pair_on_v1() {
+            // A shipped app (16-byte nonce, no ML-KEM) and a 2.5.6 computer that offered ML-KEM.
+            let pc = computer(true);
+            let c = phone(&pc, false, None);
+            assert_eq!(
+                complete(&pc, &c, None).unwrap().e2e_key.expose(),
+                c.k1.expose()
+            );
+            // A new phone and a pairing an older engine started (no ML-KEM key, so no ek reached the phone):
+            // v1, and the 17-byte nonce is just a longer salt.
+            let pc = computer(false);
+            let c = phone(&pc, true, None);
+            assert_eq!(
+                complete(&pc, &c, None).unwrap().e2e_key.expose(),
+                c.k1.expose()
+            );
+        }
+
+        /// The relay hid `ek` from the phone, so the phone made a v1 claim, but its nonce says it can do v2
+        /// and we offered v2: refused, never paired on v1.
+        #[test]
+        fn a_relay_that_strips_the_offer_cannot_force_v1() {
+            let pc = computer(true);
+            let c = phone(&pc, true, None);
+            assert_eq!(
+                complete(&pc, &c, None).map(|_| ()).unwrap_err(),
+                CryptoError::Downgrade
+            );
+        }
+
+        /// The relay dropped `phoneKemCt` from a hybrid claim: refused (and the name would not open on v1).
+        #[test]
+        fn a_relay_that_strips_the_ciphertext_cannot_force_v1() {
+            let pc = computer(true);
+            let c = phone(&pc, true, pc.ek.as_ref().map(|k| &k[..]));
+            assert!(c.ct.is_some());
+            assert_eq!(
+                complete(&pc, &c, None).map(|_| ()).unwrap_err(),
+                CryptoError::Downgrade
+            );
+        }
+
+        /// ML-KEM decapsulates a tampered ciphertext without an error (implicit rejection); the device name
+        /// sealed under the phone's K1 is the key confirmation that catches it.
+        #[test]
+        fn a_tampered_ciphertext_fails_key_confirmation() {
+            let pc = computer(true);
+            let c = phone(&pc, true, pc.ek.as_ref().map(|k| &k[..]));
+            let mut ct = b64::decode_url(c.ct.as_deref().unwrap()).unwrap();
+            ct[100] ^= 0x40;
+            let tampered = b64::encode_url(&ct);
+            assert_eq!(
+                complete(&pc, &c, Some(&tampered)).map(|_| ()).unwrap_err(),
+                CryptoError::Open
+            );
+            // A swapped ek (the relay encapsulated to its own key) fails the same way.
+            let theirs = kem::KemKeyPair::generate().unwrap();
+            let c = phone(&pc, true, Some(&theirs.ek));
+            assert_eq!(
+                complete(&pc, &c, c.ct.as_deref()).map(|_| ()).unwrap_err(),
+                CryptoError::Open
+            );
+        }
+
+        #[test]
+        fn a_ciphertext_we_never_asked_for_or_of_the_wrong_size_is_refused() {
+            let old = computer(false);
+            let other = kem::KemKeyPair::generate().unwrap();
+            let c = phone(&old, true, Some(&other.ek));
+            assert_eq!(
+                complete(&old, &c, c.ct.as_deref()).map(|_| ()).unwrap_err(),
+                CryptoError::Key
+            );
+            let pc = computer(true);
+            let c = phone(&pc, true, pc.ek.as_ref().map(|k| &k[..]));
+            assert_eq!(
+                complete(&pc, &c, Some("AAAA")).map(|_| ()).unwrap_err(),
+                CryptoError::Key
+            );
+        }
+
+        #[test]
+        fn the_capability_byte() {
+            assert!(phone_supports_v2(&[[0; 16].as_slice(), &[2]].concat()));
+            assert!(
+                phone_supports_v2(&[[0; 16].as_slice(), &[3]].concat()),
+                "a later version can still do v2"
+            );
+            assert!(!phone_supports_v2(&[0; 16]));
+            assert!(!phone_supports_v2(&[[0; 16].as_slice(), &[1]].concat()));
+            assert!(!phone_supports_v2(&[[0; 17].as_slice(), &[2]].concat()));
+        }
+
+        #[test]
+        fn the_ml_kem_key_is_read_and_never_shown() {
+            let pc = computer(true);
+            assert_eq!(
+                pc.pending.pc_kem_dk.as_ref().map(|k| k.len()),
+                Some(kem::DK_LEN)
+            );
+            let shown = format!("{:?}", pc.pending);
+            let dk = pc.pending.pc_kem_dk.as_ref().unwrap();
+            assert!(
+                !shown.contains(&format!("{}, {}, {}, {}", dk[0], dk[1], dk[2], dk[3])),
+                "{shown}"
+            );
+            assert!(computer(false).pending.pc_kem_dk.is_none());
+        }
     }
 
     #[test]

@@ -251,9 +251,9 @@ fn kernel_argv_matches_ps_for_every_same_uid_process() {
                     ));
                 }
             }
-        } else if procs::alive(Pid(pid)) {
+        } else if let Some(state) = still_running(pid) {
             mismatches.push(format!(
-                "pid {pid}: same uid, live, but no kernel argv (ps: {ps_args:?})"
+                "pid {pid}: same uid, running ({state}), but no kernel argv (ps: {ps_args:?})"
             ));
         } else {
             gone += 1;
@@ -264,6 +264,22 @@ fn kernel_argv_matches_ps_for_every_same_uid_process() {
     );
     assert!(same > 10);
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+/// `ps`'s state letters for `pid` right now, or `None` when it has exited since the snapshot: gone,
+/// a zombie (`Z`), or tearing down (`E`, "trying to exit"). The kernel refuses argv in all three (XNU's
+/// `sysctl_procargsx` answers EINVAL once the task's map is gone), yet `kill(pid, 0)` still calls the last
+/// two alive, so `procs::alive` cannot tell them from a real refusal. That is how an on-demand XPC service
+/// that idle-exits mid-scan failed CI (macos-26, `BackgroundShortcutRunner`). A process still running
+/// normally here is a real gap and still fails.
+#[cfg(target_os = "macos")]
+fn still_running(pid: u32) -> Option<String> {
+    let out = Command::new("/bin/ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .expect("ps runs");
+    let stat = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (!stat.is_empty() && !stat.contains(['Z', 'E'])).then_some(stat)
 }
 
 /// NOM-246: the terminal-only table is exactly the whole table restricted to processes with a controlling

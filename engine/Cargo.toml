@@ -1,6 +1,6 @@
 [package]
 name = "nomo"
-version = "2.5.5"
+version = "2.5.6"
 edition = "2024"
 publish = false
 description = "The Nomo plugin engine: every hook, the helper and the commands, in one binary."
@@ -51,7 +51,7 @@ sha1 = { version = "=0.11.0", default-features = false }
 pbkdf2 = { version = "=0.13.0", default-features = false, features = ["hmac"] }
 p256 = { version = "=0.14.0", default-features = false, features = ["ecdh", "pkcs8", "alloc"] }
 # OS randomness for IVs, pairing secrets and key generation, as `crypto.getRandomValues` today. The 0.2
-# line on purpose: it is the one ring (under rustls) already links, so the tree holds a single copy.
+# line: the one ring linked until NOM-300 moved TLS to aws-lc-rs (which brings its own randomness).
 getrandom = { version = "0.2", default-features = false }
 # Explicit base64 engines per field: standard padded for sealed blobs, URL-safe unpadded for config and
 # the QR. The JS `atob` leniency is written on top of it in crypto/b64.rs. reqwest's own
@@ -66,12 +66,30 @@ zeroize = { version = "1", default-features = false, features = ["alloc"] }
 # listener's echo credentials. Already in the tree under aes-gcm and p256 (their tag and scalar compares);
 # named directly, it adds no new crate.
 subtle = { version = "2.6", default-features = false }
-# The one HTTP client (plan 3.4): rustls with the ring provider and bundled Mozilla roots (what Bun's
-# fetch trusts today; certificate verification always on), HTTP/1.1 keep-alive for the courier's warm
-# connection. No `http2` (about 265 KB of binary for a few small POSTs per minute over one warm
-# HTTP/1.1 connection; owner decision, NOM-227) and no `json` feature (request bodies are the exact
-# JSON text the engine built, never re-serialised).
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots"] }
+# The one HTTP client (plan 3.4): rustls with bundled Mozilla roots (what Bun's fetch trusts today;
+# certificate verification always on), HTTP/1.1 keep-alive for the courier's warm connection. No `http2`
+# (about 265 KB of binary for a few small POSTs per minute over one warm HTTP/1.1 connection; owner
+# decision, NOM-227) and no `json` feature (request bodies are the exact JSON text the engine built, never
+# re-serialised). `-no-provider`: the crypto provider is rustls's aws-lc-rs one below, installed by
+# wire/relay.rs before any client is built. Stays on 0.12: 0.13 drops the webpki-roots features and builds
+# rustls without `prefer-post-quantum` (NOM-300).
+reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls-webpki-roots-no-provider"] }
+# Post-quantum TLS to the relay (NOM-300): the aws-lc-rs provider has the hybrid X25519MLKEM768 key
+# exchange (`ring` has no ML-KEM), and `prefer-post-quantum` offers it FIRST with its own key share, so
+# Cloudflare's edge never answers with a HelloRetryRequest (one extra round trip on every hook upload).
+# The pairing headers and the metadata ride under TLS alone (message contents are sealed end to end), so
+# a recording made today stays unreadable later. Pinned EXACTLY like the other crypto crates; >= 0.23.46
+# for GHSA-w44r-93j7-qv28 (a forged ServerHello could downgrade later handshakes to classical).
+rustls = { version = "=0.23.47", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"] }
+# Named only to pin the provider rustls's `aws_lc_rs` feature links (as `hmac` above): the ML-KEM, X25519
+# and AES-GCM under the relay's TLS change only in a reviewed commit. No features: rustls turns on what it
+# needs (`aws-lc-sys`, `prebuilt-nasm` for Windows builds).
+# The engine also calls its `kem` module directly: ML-KEM-768 (FIPS 203) for the hybrid post-quantum
+# pairing ratchet (NOM-243, pairing v4). `pair` makes a key pair at `/pair/start`, and `pair wait` or the
+# helper decapsulates the phone's ciphertext later, maybe in another process. aws-lc-rs rather than RustCrypto
+# `ml-kem` (pre-1.0, unaudited, no constant-time claim): AWS-LC's ML-KEM is the formally verified
+# mlkem-native code, constant time, and `DecapsulationKey::key_bytes` / `new` persist and restore the key.
+aws-lc-rs = { version = "=1.19.0", default-features = false }
 # The request body type reqwest takes: shared immutable bytes, so a retried frame is never copied.
 # Already in the tree under reqwest; no new crate.
 bytes = { version = "1", default-features = false, features = ["std"] }
@@ -257,7 +275,10 @@ opt-level = "s"
 # (RUST-STYLE 6); left exactly as before.
 [profile.release.package.rustls]
 opt-level = "s"
-[profile.release.package.ring]
+[profile.release.package.aws-lc-rs]
+opt-level = "s"
+# aws-lc-rs's C library (ML-KEM, X25519, AES-GCM, certificate signatures): its cc build follows this level.
+[profile.release.package.aws-lc-sys]
 opt-level = "s"
 [profile.release.package.aes-gcm]
 opt-level = "s"

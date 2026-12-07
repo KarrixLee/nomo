@@ -8,7 +8,8 @@
 //! - `x-cc-version` is the version stored with the frame, plain dotted numbers;
 //! - 404 and 410 are "gone" strikes, nothing else is; a 200 with `dropped` is a success ([`Outcome`]).
 //!
-//! TLS is rustls with bundled Mozilla roots and verification always on. Redirects are NOT followed: the
+//! TLS is rustls (aws-lc-rs provider, post-quantum X25519MLKEM768 key exchange first: NOM-300) with bundled
+//! Mozilla roots and verification always on. Redirects are NOT followed: the
 //! relay never redirects, and following one would carry `x-cc-auth` (the pairing secret) to whatever host
 //! the redirect names; Bun's fetch did follow them (proposed to the owner as a
 //! deliberate difference for plan 5.6 in the NOM-227 report).
@@ -245,6 +246,35 @@ pub fn pong_request(
     }
 }
 
+/// `GET <url>/v1/cc/commands/ws` (plugin 2.5.6, NOM-294): the computer's command socket. `x-cc-pairing,
+/// x-cc-auth, x-cc-version`; the WebSocket headers are added per attempt by [`RelayClient::open_websocket`]
+/// (each attempt needs a fresh key). `timeout` bounds the handshake only.
+pub fn commands_socket_request(
+    base_url: &str,
+    auth: Auth<'_>,
+    version: &PluginVersion,
+    timeout: Duration,
+) -> Request {
+    let mut headers: Vec<_> = auth_headers(auth).into();
+    headers.push(("x-cc-version", plain(version.as_str())));
+    Request {
+        method: Method::Get,
+        url: format!("{base_url}/v1/cc/commands/ws"),
+        headers,
+        body: None,
+        timeout,
+    }
+}
+
+/// What a WebSocket upgrade came back with.
+#[derive(Debug)]
+pub enum Upgrade {
+    /// 101 with the right accept key: the raw connection, frames from here on.
+    Open(reqwest::Upgraded),
+    /// Any other status (the body is not read).
+    Refused(u16),
+}
+
 /// The presence ping's budget (`AbortSignal.timeout(5000)`).
 pub const PRESENCE_POST_TIMEOUT: Duration = Duration::from_millis(5000);
 
@@ -381,7 +411,22 @@ pub struct RelayClient {
     direct: Arc<OnceLock<reqwest::Client>>,
 }
 
+/// Make rustls's aws-lc-rs provider the process default (NOM-300): post-quantum X25519MLKEM768 offered
+/// first (Cargo.toml says why). reqwest 0.12 without its ring feature reads the default when a client is
+/// built and PANICS ("No provider set") without one, so every engine client goes through [`builder`],
+/// which calls this first.
+fn install_tls_provider() {
+    if rustls::crypto::CryptoProvider::get_default().is_some() {
+        return;
+    }
+    // `Err` only when another thread installed one between the check and here. aws-lc-rs is the only
+    // provider compiled in (nothing in the tree enables rustls's `ring`), so it is this same provider and
+    // there is nothing to do.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 fn builder() -> reqwest::ClientBuilder {
+    install_tls_provider();
     reqwest::Client::builder()
         .use_rustls_tls()
         .https_only(false) // a local relay (tests, NOMO_WORKER_URL) is plain http, as today
@@ -465,6 +510,57 @@ impl RelayClient {
                 body.extend_from_slice(&chunk);
             }
             Ok(Response { status, body })
+        };
+        tokio::time::timeout(request.timeout, exchange)
+            .await
+            .map_err(|_| RelayError::Timeout)?
+    }
+}
+
+impl RelayClient {
+    /// Upgrade `request` (a GET) to a WebSocket over the same HTTP/1.1 client, TLS and proxy rules as every
+    /// other relay call (reqwest's own upgrade: no second network stack). The key is fresh per call and
+    /// the server's `Sec-WebSocket-Accept` must match it (RFC 6455). `request.timeout` bounds the handshake.
+    ///
+    /// # Errors
+    ///
+    /// [`RelayError::Timeout`], [`RelayError::Setup`] (no randomness, a bad header) or
+    /// [`RelayError::Transport`] (connection, TLS, a 101 with the wrong accept key).
+    pub async fn open_websocket(&self, request: &Request) -> Result<Upgrade, RelayError> {
+        let key = crate::crypto::random_bytes::<16>().map_err(|_| RelayError::Setup)?;
+        let key = crate::crypto::b64::encode_std(&key);
+        let accept = crate::codex_bridge::transport::websocket_accept(&key);
+        let mut builder = self
+            .client_for(&request.url)?
+            .get(&request.url)
+            .header("connection", "Upgrade")
+            .header("upgrade", "websocket")
+            .header("sec-websocket-version", "13")
+            .header("sec-websocket-key", key);
+        for (name, value) in &request.headers {
+            let Some(value) = value.to_reqwest() else {
+                return Err(RelayError::Setup);
+            };
+            builder = builder.header(*name, value);
+        }
+        let exchange = async {
+            let response = builder.send().await.map_err(|_| RelayError::Transport)?;
+            let status = response.status().as_u16();
+            if status != 101 {
+                return Ok(Upgrade::Refused(status));
+            }
+            let accepted = response
+                .headers()
+                .get("sec-websocket-accept")
+                .is_some_and(|v| v.as_bytes() == accept.as_bytes());
+            if !accepted {
+                return Err(RelayError::Transport);
+            }
+            response
+                .upgrade()
+                .await
+                .map(Upgrade::Open)
+                .map_err(|_| RelayError::Transport)
         };
         tokio::time::timeout(request.timeout, exchange)
             .await
@@ -830,7 +926,8 @@ mod tests {
         let started = std::time::Instant::now();
         let result = send_blocking_with(
             || {
-                let client = reqwest::Client::builder()
+                // Through `builder()`: a bare reqwest builder has no TLS provider and panics.
+                let client = builder()
                     .dns_resolver(Arc::new(BlackHoledDns))
                     .build()
                     .map_err(|_| RelayError::Setup)?;
