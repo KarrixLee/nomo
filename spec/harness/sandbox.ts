@@ -224,7 +224,9 @@ export class Sandbox {
     const sb = new Sandbox(opts);
     await sb.relay.addPairing(TEST_PAIRING.pairingId, TEST_PAIRING.pcSecret);
     if (opts.paired !== false) sb.write("config.json", sb.pairing);
-    if (opts.installShim !== false) {
+    // Windows: no shell shim exists there until the Claude Code hook path does (NOM-333); the engine removes a
+    // leftover one (hook/shim_upkeep.rs), so none is pre-installed.
+    if (opts.installShim !== false && !WINDOWS) {
       const rev = /^NOMO_SHIM_REV=(\d+)$/m.exec(readFileSync(join(PLUGIN, "scripts", "run.sh"), "utf8"))![1];
       sb.write("hook-shim.sh", readFileSync(join(PLUGIN, "scripts", "hook-shim.sh")), { mode: 0o700 });
       sb.write("hook-shim.stamp", `${rev} ${PLUGIN}\n`);
