@@ -517,7 +517,6 @@ mod tests {
     /// opened in a way that blocks, and a file created after the watch started is picked up.
     #[test]
     fn in_place_writes_to_matching_files_ring() {
-        use std::io::Write as _;
         let dir = TestDir::new("watch-files");
         let existing = dir.path().join("1.json");
         std::fs::write(&existing, "{}").unwrap();
@@ -530,11 +529,9 @@ mod tests {
             ring,
         )
         .unwrap();
-        let mut f = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&existing)
-            .unwrap();
-        f.write_all(b" ").unwrap();
+        // Written and closed, as CC writes its files (`writeFileSync`): Windows reports an in-place write to
+        // a file still open only when its handle closes (or the cache is flushed), not at the write.
+        append_one_byte(&existing);
         assert!(eventually(|| rings.load(Ordering::SeqCst) > 0));
         // A file created later: its creation rings, then an in-place write to it rings again.
         let later = dir.path().join("3.json");
@@ -542,12 +539,15 @@ mod tests {
         assert!(eventually(|| rings.load(Ordering::SeqCst) > 1));
         std::thread::sleep(Duration::from_millis(50));
         let before = rings.load(Ordering::SeqCst);
-        let mut f = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&later)
-            .unwrap();
-        f.write_all(b" ").unwrap();
+        append_one_byte(&later);
         assert!(eventually(|| rings.load(Ordering::SeqCst) > before));
+    }
+
+    /// Open `path`, append one byte, close it.
+    fn append_one_byte(path: &Path) {
+        use std::io::Write as _;
+        let mut f = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        f.write_all(b" ").unwrap();
     }
 
     /// A FIFO for the test, made by `mkfifo(1)` (the engine has no `mkfifo` call of its own).
