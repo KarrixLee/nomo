@@ -138,7 +138,9 @@ pub enum RunError {
 #[serde(rename_all = "kebab-case")]
 pub enum Note {
     /// A leftover out of the kill's reach still held its pipes after [`DRAIN_GRACE`]; the read used what
-    /// had arrived.
+    /// had arrived. Windows: tokio reads a pipe on a blocking thread, which stays parked until that leftover
+    /// exits (and so would the helper's exit, which waits for blocking threads). ponytail: rare once the tree
+    /// kill ran; NOM-343's job object leaves no process out of reach.
     PipesHeld,
     /// The leader was not reaped within [`REAP_BOUND`] of its kill.
     ReapStuck,
@@ -677,12 +679,19 @@ mod windows_tests {
             .collect()
     }
 
-    async fn all_gone(pids: &[Pid]) -> bool {
+    /// The `pids` still alive after up to 5 s, each then stopped here, so a failing case reports instead of
+    /// hanging: tokio reads a Windows pipe on a blocking thread, and a leftover holding the pipe would keep the
+    /// test runtime's shutdown waiting for it.
+    async fn survivors(pids: &[Pid]) -> Vec<Pid> {
         let until = std::time::Instant::now() + Duration::from_secs(5);
         while pids.iter().any(|p| procs::alive(*p)) && std::time::Instant::now() < until {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        pids.iter().all(|p| !procs::alive(*p))
+        let alive: Vec<Pid> = pids.iter().copied().filter(|p| procs::alive(*p)).collect();
+        for pid in &alive {
+            procs::terminate(*pid);
+        }
+        alive
     }
 
     /// Run `spec`, recording every marked process seen while it runs.
@@ -755,12 +764,14 @@ mod windows_tests {
         };
         let started = std::time::Instant::now();
         let (result, seen) = run_watching(&spec, &dir.path().join("tmp"), n).await;
+        let elapsed = started.elapsed();
+        // Before any assertion: a failing one must not leave the pings holding the pipes.
+        let left = [survivors(&seen).await, survivors(&marked(n)).await].concat();
         assert_eq!(result, Err(RunError::Timeout));
-        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(elapsed < Duration::from_secs(10));
         // The shell and both pings were running.
         assert_eq!(seen.len(), 3, "{seen:?}");
-        assert!(all_gone(&seen).await, "{seen:?} still alive");
-        assert_eq!(marked(n), Vec::<Pid>::new());
+        assert_eq!(left, Vec::<Pid>::new(), "still alive");
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -826,9 +837,11 @@ mod windows_tests {
         let out = run_sandboxed(&spec, &dir.path().join("tmp"), &env, &|n| {
             notes.borrow_mut().push(n);
         })
-        .await
-        .unwrap();
-        assert!(started.elapsed() < Duration::from_secs(10));
+        .await;
+        let elapsed = started.elapsed();
+        let left = survivors(&marked(n)).await;
+        let out = out.unwrap();
+        assert!(elapsed < Duration::from_secs(10));
         let text = String::from_utf8_lossy(&out.stdout);
         assert_eq!(out.code, Some(0));
         assert!(
@@ -840,11 +853,7 @@ mod windows_tests {
             Vec::<Note>::new(),
             "nothing held the pipes"
         );
-        assert_eq!(
-            marked(n),
-            Vec::<Pid>::new(),
-            "the leftover outlived the read"
-        );
+        assert_eq!(left, Vec::<Pid>::new(), "the leftover outlived the read");
     }
 
     /// Dropping a read in flight (the helper stopping) kills the tree too.
@@ -870,7 +879,8 @@ mod windows_tests {
             }
         }
         drop(read);
+        let left = survivors(&seen).await;
         assert_eq!(seen.len(), 2, "the shell and its ping: {seen:?}");
-        assert!(all_gone(&seen).await, "{seen:?} still alive");
+        assert_eq!(left, Vec::<Pid>::new(), "still alive");
     }
 }
