@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+mod support;
+
 /// build.rs compiled as a module, so its file walk is tested as written, not as re-typed here.
 #[path = "../build.rs"]
 #[allow(dead_code, reason = "only collect() is used here")]
@@ -283,7 +285,9 @@ fn the_release_check_recomputes_the_baked_stamp() {
         assert!(out.status.success(), "{cmd:?}: {out:?}");
         String::from_utf8_lossy(&out.stdout).trim().to_owned()
     };
-    let baked = run(std::process::Command::new(env!("CARGO_BIN_EXE_nomo")).arg("--build-stamp"));
+    let baked = run(support::Sandbox::new("build-stamp")
+        .nomo()
+        .arg("--build-stamp"));
     let recomputed = run(std::process::Command::new("perl")
         .arg(root.join("../tools/source-stamp.pl"))
         .arg(&root));
