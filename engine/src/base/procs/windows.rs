@@ -228,9 +228,15 @@ pub(super) fn terminate_tree(root: Pid, root_started: UnixSeconds) -> usize {
                 let (Some(parent), Some(started)) = (p.parent().map(our_pid), started_at(p)) else {
                     continue;
                 };
-                let parent_in_tree = tree
-                    .iter()
-                    .any(|(t, t_started)| *t == parent && t_started.0 <= started.0);
+                // A tree member's pid now held by a different process (killed, then reused) is not it.
+                let reused = sys
+                    .process(sys_pid(parent))
+                    .and_then(started_at)
+                    .is_some_and(|now| tree.iter().all(|(t, s)| *t != parent || *s != now));
+                let parent_in_tree = !reused
+                    && tree
+                        .iter()
+                        .any(|(t, t_started)| *t == parent && t_started.0 <= started.0);
                 if parent_in_tree && pid.0 > 4 && !tree.iter().any(|(t, _)| *t == pid) {
                     tree.push((pid, started));
                 }
