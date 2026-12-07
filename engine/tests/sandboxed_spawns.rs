@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 // Spelled in two halves so that this file does not match itself.
 const BIN_PATH_MACRO: &str = concat!("CARGO_BIN_", "EXE_");
 const RUN: &str = concat!("Command::", "new(");
-const INSPECT_PATH: &str = concat!("nomo_", "file");
+const INSPECT_PATHS: [&str; 2] = [concat!("nomo_", "file"), concat!("nomo_desktop_", "file")];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let entries = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display()));
@@ -39,7 +39,8 @@ fn only_the_sandbox_starts_the_built_binaries() {
             .unwrap_or_else(|e| panic!("read {}: {e}", file.display()));
         for (n, line) in text.lines().enumerate() {
             let raw_path = line.contains(BIN_PATH_MACRO);
-            let runs_inspect_path = line.contains(RUN) && line.contains(INSPECT_PATH);
+            let runs_inspect_path =
+                line.contains(RUN) && INSPECT_PATHS.iter().any(|p| line.contains(p));
             if raw_path || runs_inspect_path {
                 offenders.push(format!("{}:{}: {}", file.display(), n + 1, line.trim()));
             }

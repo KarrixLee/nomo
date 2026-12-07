@@ -8,14 +8,14 @@
 #![cfg(unix)]
 
 use std::fs::TryLockError;
-use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use nomo::base::config::{PairingId, PcSecret, completed_config_json};
 use nomo::base::paths::StatePaths;
 use nomo::crypto::SymmetricKey;
+mod support;
+
 use nomo::helper::ownership::{
     ensure_helper_with, instance_lock_path, open_lock_file, read_pidfile,
 };
@@ -29,33 +29,20 @@ const PAST_RESTART: Duration = Duration::from_secs(5);
 /// The bound for anything that should happen "soon" (a spawn, an exit, a restart after the 1 s pause).
 const SOON: Duration = Duration::from_secs(15);
 
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-
 struct Rig {
-    dir: PathBuf,
-    home: PathBuf,
     paths: StatePaths,
     children: Vec<Child>,
+    /// Last, so its folder is removed after `Drop` has stopped everything that ran in it.
+    sandbox: support::Sandbox,
 }
 
 impl Rig {
     fn new(tag: &str) -> Self {
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("nomo-companion-{tag}-{}-{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let home = dir.join("home");
-        let root = home.join(".config").join("cc-status");
-        std::fs::create_dir_all(&root).unwrap();
-        for p in [&dir, &home, &root] {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
+        let sandbox = support::Sandbox::new(&format!("companion-{tag}"));
         Rig {
-            dir,
-            home,
-            paths: StatePaths::at(root),
+            paths: StatePaths::at(sandbox.cc().to_path_buf()),
             children: Vec::new(),
+            sandbox,
         }
     }
 
@@ -81,14 +68,9 @@ impl Rig {
         std::fs::remove_file(self.paths.config()).unwrap();
     }
 
-    /// A program run with nothing of the real user's environment: this rig's HOME and state folder only.
-    fn command(&self, program: &str) -> Command {
-        let mut cmd = Command::new(program);
-        cmd.env_clear()
-            .env("HOME", &self.home)
-            .env("PATH", "/usr/bin:/bin")
-            .env("NOMO_CC_DIR", self.paths.root())
-            .env("NOMO_POLL_MS", "100")
+    /// A sandboxed program (nothing of the real user's environment) with the fast seams, silent.
+    fn command(mut cmd: Command) -> Command {
+        cmd.env("NOMO_POLL_MS", "100")
             .env("NOMO_IDLE_GRACE_MS", IDLE_GRACE_MS.to_string())
             .env(
                 "NOMO_NO_SERVICES",
@@ -101,18 +83,14 @@ impl Rig {
     }
 
     fn start_companion(&mut self) -> usize {
-        let child = self
-            .command(env!("CARGO_BIN_EXE_nomo-desktop"))
-            .spawn()
-            .unwrap();
+        let child = Rig::command(self.sandbox.nomo_desktop()).spawn().unwrap();
         self.children.push(child);
         self.children.len() - 1
     }
 
     /// `nomo <args>` run to the end; its stdout.
     fn run(&self, args: &[&str]) -> String {
-        let out = self
-            .command(env!("CARGO_BIN_EXE_nomo"))
+        let out = Rig::command(self.sandbox.nomo())
             .args(args)
             .stdout(Stdio::piped())
             .output()
@@ -122,8 +100,7 @@ impl Rig {
     }
 
     fn start_helper(&mut self) -> usize {
-        let child = self
-            .command(env!("CARGO_BIN_EXE_nomo"))
+        let child = Rig::command(self.sandbox.nomo())
             .arg("cc-watchdog")
             .spawn()
             .unwrap();
@@ -161,7 +138,6 @@ impl Drop for Rig {
         if let Some(pid) = self.helper() {
             Rig::signal(pid, rustix::process::Signal::KILL);
         }
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -302,10 +278,9 @@ fn a_companion_killed_hard_lets_the_helper_idle_out() {
 
 #[test]
 fn the_companion_finds_the_engine_beside_itself() {
-    let companion = Path::new(env!("CARGO_BIN_EXE_nomo-desktop"));
     assert_eq!(
-        nomo::desktop::engine_beside(companion).as_deref(),
-        Some(Path::new(env!("CARGO_BIN_EXE_nomo")))
+        nomo::desktop::engine_beside(support::nomo_desktop_file()).as_deref(),
+        Some(support::nomo_file())
     );
 }
 
@@ -323,8 +298,7 @@ fn reset_and_the_companion_take_turns() {
     // Reset waits for the lock: while this test holds it, a reset neither runs nor stops the helper.
     let held = open_lock_file(&rig.paths.reset_lock(), true).unwrap();
     held.lock().unwrap();
-    let mut reset = rig
-        .command(env!("CARGO_BIN_EXE_nomo"))
+    let mut reset = Rig::command(rig.sandbox.nomo())
         .arg("reset")
         .stdout(Stdio::piped())
         .spawn()
@@ -422,8 +396,9 @@ fn a_newer_helper_wins_and_the_companion_does_not_fight_it() {
         open(my $p, '>', "$ARGV[1].tmp") or die; print $p "$$ 9.9.9 newer"; close $p;
         rename("$ARGV[1].tmp", $ARGV[1]) or die; sleep 60;"#;
     Rig::signal(first, rustix::process::Signal::TERM);
-    let newer = rig
-        .command("/usr/bin/perl")
+    let mut perl = Command::new("/usr/bin/perl");
+    perl.env_clear();
+    let newer = Rig::command(perl)
         .args(["-e", script])
         .arg(&lock)
         .arg(&pidfile)
