@@ -10,6 +10,7 @@ use std::io::BufRead as _;
 
 use super::agents::{ALL, AgentId};
 use super::ctx::Ctx;
+#[cfg(unix)]
 use super::style::fit;
 use crate::base::paths::process_env;
 
@@ -118,7 +119,8 @@ impl Ctx {
     }
 
     /// The frame as lines. `cursor` `None` is the settled frame left on screen after the prompt ends: same
-    /// list, no marker, no key hints.
+    /// list, no marker, no key hints. Unix only: the arrow picker is termios (the numbered prompt elsewhere).
+    #[cfg(unix)]
     fn frame(&self, selected: &[AgentId], detected: &[bool], cursor: Option<usize>) -> Vec<String> {
         let mut rows = vec![String::new()];
         for (i, a) in ALL.into_iter().enumerate() {
