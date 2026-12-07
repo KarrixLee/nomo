@@ -103,8 +103,13 @@ writeFileSync(join(cc, "config.json"), JSON.stringify({
   url: `http://127.0.0.1:${server.port}`, pairingId: "p", pcSecret: "s", e2eKeyB64: Buffer.from(key).toString("base64url"),
 }), { mode: 0o600 });
 
-const { devinHooks } = await import(join(PLUGIN, "scripts", "devin-install.mjs") as string) as { devinHooks(root: string): Record<string, unknown[]> };
-const hooks = devinHooks(PLUGIN);
+// Nomo's Devin hooks for this checkout, exactly as `nomo setup devin-install` writes them (NOM-340), taken
+// from a run against a throwaway HOME.
+const setupHome = join(T, "setup-home");
+mkdirSync(setupHome, { recursive: true });
+const ENGINE = join(PLUGIN, "bin", process.platform === "darwin" ? "nomo-darwin" : `nomo-linux-${process.arch === "arm64" ? "aarch64" : "x86_64"}`);
+execFileSync(ENGINE, ["setup", "devin-install"], { env: { PATH: process.env.PATH, HOME: setupHome }, stdio: "ignore" });
+const hooks = (JSON.parse(readFileSync(join(setupHome, ".config", "devin", "config.json"), "utf8")) as { hooks: Record<string, unknown[]> }).hooks;
 const claude = (bundle: string, timeout: number) => ({ hooks: [{ type: "command", command: `'${PLUGIN}/scripts/run.sh' '${PLUGIN}/dist/${bundle}'`, timeout }] });
 for (const ev of ["UserPromptSubmit", "PostToolUse", "Stop", "SessionEnd"]) (hooks[ev] ??= []).push(claude("cc-status.mjs", 10));
 hooks.PermissionRequest!.push(claude("cc-permission.mjs", 60));

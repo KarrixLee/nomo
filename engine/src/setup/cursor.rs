@@ -483,11 +483,8 @@ impl Leg {
                 if removed.is_empty() {
                     "none found".to_owned()
                 } else {
-                    removed
-                        .iter()
-                        .map(|n| format!("/{n}"))
-                        .collect::<Vec<_>>()
-                        .join(" ")
+                    let names: Vec<String> = removed.iter().map(|n| format!("/{n}")).collect();
+                    format!("removed {}", names.join(" "))
                 }
             ));
             self.say("pairing is untouched (it is shared with your other agents) — run /nomo-unpair there to drop it.");
@@ -548,5 +545,136 @@ impl Leg {
             );
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn leg(root: &str) -> Leg {
+        Leg {
+            out: Out::default(),
+            root: root.to_owned(),
+            dir: String::new(),
+            hooks: String::new(),
+            command: cursor_command(root, "cursor-status"),
+            approve_command: cursor_command(root, "cursor-approve"),
+        }
+    }
+    /// Today's entry for `root`.
+    fn ours(root: &str) -> Value {
+        json!({ "command": cursor_command(root, "cursor-status"), "timeout": TIMEOUT })
+    }
+    /// 2.5.4's line: still ours (NOM-245).
+    fn old(root: &str) -> String {
+        format!("'{root}/scripts/run.sh' '{root}/dist/cursor-status.mjs'")
+    }
+    /// Today's line as 2.5.5 builds wrote it before NOM-250 (no stamp test): still ours.
+    fn unstamped(root: &str) -> String {
+        cursor_command(root, "cursor-status").replacen(
+            &format!(" [ \"$HOME/.config/cc-status/engine-ok\"'{root}/bin/'\"$NOMOB\" -nt '{root}/bin/'\"$NOMOB\" ] &&"),
+            "",
+            1,
+        )
+    }
+
+    /// Look-alikes are not ours and survive install AND uninstall in place; the genuine article from another
+    /// checkout, in any of its shapes, is replaced (ported from cursor-install.test.ts with the installer).
+    #[test]
+    fn look_alike_entries_survive_and_our_older_lines_are_replaced() {
+        let r = "/n/plugin";
+        let elsewhere = ours("/elsewhere/plugin");
+        let mixed_roots = cursor_command("/a/plugin", "cursor-status").replacen(
+            "'/a/plugin/scripts",
+            "'/b/plugin/scripts",
+            1,
+        );
+        let other_stamp = cursor_command("/a/plugin", "cursor-status").replacen(
+            "engine-ok\"'/a/plugin/",
+            "engine-ok\"'/b/plugin/",
+            1,
+        );
+        assert!(!unstamped("/old/plugin").contains("engine-ok"));
+        let lookalikes = json!({
+            // Our bundle name, but the two paths do not share a root.
+            "stop": [{ "command": "'/a/scripts/run.sh' '/b/dist/cursor-status.mjs'", "timeout": 10 }],
+            // Our exact shape plus keys of somebody's own.
+            "postToolUse": [{ "command": elsewhere["command"], "timeout": 10, "matcher": "Shell", "failClosed": true }],
+            // Our exact shape on an event we never register.
+            "preCompact": [elsewhere],
+            // The genuine article from another checkout: replaced.
+            "sessionEnd": [ours("/old/plugin"), { "command": "./theirs.sh" }],
+            // 2.5.4's genuine article: replaced too, never doubled.
+            "sessionStart": [{ "command": old("/old/plugin"), "timeout": 10 }],
+            // The new shape with mixed roots: not ours.
+            "afterFileEdit": [{ "command": mixed_roots, "timeout": 10 }],
+            // A 2.5.5 build's line from before NOM-250: genuine, replaced.
+            "beforeSubmitPrompt": [{ "command": unstamped("/old/plugin"), "timeout": 10 }],
+            // The stamp test naming another root than the binary: not ours.
+            "postToolUseFailure": [{ "command": other_stamp, "timeout": 10 }],
+        });
+        let mut doc = json!({ "version": 1, "hooks": lookalikes });
+        assert!(leg(r).merge_install(&mut doc, Approvals::Keep).is_ok());
+        let h = &doc["hooks"];
+        let me = ours(r);
+        assert_eq!(h["stop"], json!([lookalikes["stop"][0], me]));
+        assert_eq!(h["postToolUse"], json!([lookalikes["postToolUse"][0], me]));
+        assert_eq!(h["preCompact"], lookalikes["preCompact"]);
+        assert_eq!(h["sessionEnd"], json!([{ "command": "./theirs.sh" }, me]));
+        assert_eq!(h["sessionStart"], json!([me]));
+        assert_eq!(
+            h["afterFileEdit"],
+            json!([lookalikes["afterFileEdit"][0], me])
+        );
+        assert_eq!(h["beforeSubmitPrompt"], json!([me]));
+        assert_eq!(
+            h["postToolUseFailure"],
+            json!([lookalikes["postToolUseFailure"][0], me])
+        );
+        let keys = |v: &Value| -> Vec<String> {
+            v.as_object()
+                .map_or_else(Vec::new, |o| o.keys().cloned().collect())
+        };
+        let mut have = keys(h);
+        have.truncate(8);
+        assert_eq!(have, keys(&lookalikes), "nothing re-ordered");
+
+        Leg::merge_uninstall(&mut doc);
+        assert_eq!(
+            doc["hooks"],
+            json!({
+                "stop": lookalikes["stop"], "postToolUse": lookalikes["postToolUse"], "preCompact": lookalikes["preCompact"],
+                "sessionEnd": [{ "command": "./theirs.sh" }], "afterFileEdit": lookalikes["afterFileEdit"],
+                "postToolUseFailure": lookalikes["postToolUseFailure"],
+            })
+        );
+    }
+
+    /// NOM-247: 2.5.4's line beside today's, today's twice (the first one tuned), 2.5.4's twice: the first of
+    /// today's stays where it was, every other Nomo line goes, an event left with only 2.5.4's gets today's.
+    #[test]
+    fn a_doubled_install_keeps_exactly_one_line_per_event() {
+        let r = "/n/plugin";
+        let me = ours(r);
+        let tuned = json!({ "command": cursor_command(r, "cursor-status"), "timeout": 30 });
+        let older = json!({ "command": old(r), "timeout": 10 });
+        let theirs = json!({ "command": "./theirs.sh" });
+        let shapes = [
+            json!([me, theirs, older]),
+            json!([tuned, me]),
+            json!([older, theirs, older]),
+        ];
+        let want = [json!([me, theirs]), json!([tuned]), json!([theirs, me])];
+        let hooks: Map<String, Value> = EVENTS
+            .iter()
+            .zip(shapes.iter().cycle())
+            .map(|(e, list)| ((*e).to_owned(), list.clone()))
+            .collect();
+        let mut doc = json!({ "version": 1, "hooks": hooks });
+        assert!(leg(r).merge_install(&mut doc, Approvals::Keep).is_ok());
+        for (event, list) in EVENTS.iter().zip(want.iter().cycle()) {
+            assert_eq!(&doc["hooks"][*event], list, "{event}");
+        }
     }
 }

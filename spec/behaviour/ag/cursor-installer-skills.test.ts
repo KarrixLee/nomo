@@ -1,22 +1,20 @@
-// AG: Installer: skills and main flow (plugin/scripts/cursor-install.mjs).
+// AG: Installer: skills and main flow (`nomo setup cursor-install`, engine/src/setup/cursor.rs).
 import { expect } from "bun:test";
-import { copyFileSync, cpSync, existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { PLUGIN, spec, type Sandbox } from "../../harness";
+import { PLUGIN, setupArgv, spec, type Sandbox } from "../../harness";
 
 function pluginRoot(sb: Sandbox, name = "plugin"): string {
   const root = join(sb.root, name);
   mkdirSync(join(root, "scripts"), { recursive: true });
   mkdirSync(join(root, "dist"), { recursive: true });
-  copyFileSync(join(PLUGIN, "scripts", "cursor-install.mjs"), join(root, "scripts", "cursor-install.mjs"));
   cpSync(join(PLUGIN, "cursor-skills"), join(root, "cursor-skills"), { recursive: true });
   writeFileSync(join(root, "dist", "cursor-status.mjs"), "// stub bundle\n");
   writeFileSync(join(root, "scripts", "run.sh"), '#!/bin/sh\necho "$@"\n', { mode: 0o755 });
   return realpathSync(root);
 }
-const node = (sb: Sandbox) => (existsSync(join(sb.binDir, "node")) ? join(sb.binDir, "node") : join(sb.binDir, "bun"));
 const runInstaller = (sb: Sandbox, root: string, args: string[] = [], env: Record<string, string> = {}) =>
-  sb.exec([node(sb), join(root, "scripts", "cursor-install.mjs"), ...args], { env: { CURSOR_CONFIG_DIR: env.CURSOR_CONFIG_DIR ?? sb.path("~/.cursor"), ...env } });
+  sb.exec(setupArgv(root, "cursor-install", args), { env: { CURSOR_CONFIG_DIR: env.CURSOR_CONFIG_DIR ?? sb.path("~/.cursor"), ...env } });
 
 spec("BS-AG-147", "a same-named skill we did not write is refused before hooks.json is touched; --force overwrites it", async (sb) => {
   const root = pluginRoot(sb);

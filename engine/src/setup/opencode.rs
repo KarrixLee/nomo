@@ -1,7 +1,7 @@
 //! `nomo setup opencode-install`: the OpenCode side of Nomo, the plugin stub + the /nomo-* slash commands.
 //! The port of plugin/scripts/opencode-install.sh (NOM-340), same flags, files and messages. Moved to Rust
 //! because OpenCode is one of the Windows agents (NOM-331), where no bash can be assumed. The old path stays
-//! as a two-line forwarder: a 2.5.5/2.5.6 engine's `/nomo-update` runs `<root>/scripts/opencode-install.sh`
+//! as a short forwarder to the binary beside it: a 2.5.5/2.5.6 engine's `/nomo-update` runs `<root>/scripts/opencode-install.sh`
 //! after it pulls.
 //!
 //! OpenCode has no marketplace: it auto-discovers `{plugin,plugins}/*.{ts,js}` inside its config folders and
@@ -134,15 +134,7 @@ fn run(leg: &Leg, root: &str, project: bool) -> Result<(), i32> {
         ));
     }
     let config_dir = if project {
-        let cwd = process_env("PWD")
-            .filter(|p| !p.is_empty())
-            .or_else(|| {
-                std::env::current_dir()
-                    .ok()
-                    .map(|p| p.to_string_lossy().into_owned())
-            })
-            .unwrap_or_default();
-        format!("{cwd}/.opencode")
+        format!("{}/.opencode", working_folder())
     } else {
         // xdg-basedir, exactly as OpenCode resolves Global.Path.config.
         let base = process_env("XDG_CONFIG_HOME")
@@ -153,6 +145,22 @@ fn run(leg: &Leg, root: &str, project: bool) -> Result<(), i32> {
 
     let stub = write_stub(leg, root, &bundle, &config_dir)?;
     install_commands(leg, root, &templates, &bundle, &stub, &config_dir, project)
+}
+
+/// The folder this runs in, as the old script's `$PWD`: the shell keeps an inherited `PWD` (its symlinks
+/// spelled as the user typed them) only while it names the real working folder, else it takes the real one.
+/// A parent that changed folder before starting us (`/nomo-update` for a project install) leaves its own
+/// `PWD` behind, which must not win.
+fn working_folder() -> String {
+    let here = std::env::current_dir().ok();
+    let same = |p: &str| {
+        here.as_ref()
+            .is_some_and(|h| fs::canonicalize(p).ok() == fs::canonicalize(h).ok())
+    };
+    match process_env("PWD") {
+        Some(pwd) if !pwd.is_empty() && same(&pwd) => pwd,
+        _ => here.map_or_else(String::new, |h| h.to_string_lossy().into_owned()),
+    }
 }
 
 /// The stub, verified by reading it back, and the superseded `plugin/nomo.js` gone.

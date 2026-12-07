@@ -524,4 +524,24 @@ mod tests {
             json!({"hooks": {"Stop": [{"hooks": [{"command": devin_status(r)}]}, {"hooks": []}]}});
         assert!(!duplicated(Installer::Devin, &empty_group.to_string()));
     }
+
+    /// The builders write exactly the spelled-out lines above, and what the installers write is what the
+    /// recognisers (so a re-install, `status-cmd` and the Devin plugin's stand-down) take as Nomo's: the
+    /// installer and its engine twins are one code since NOM-340 (devin-install.test.ts › the engine's twins).
+    #[test]
+    fn the_lines_the_installers_write_are_ours() {
+        let (r, slash) = ("/h/.nomo/plugin", "/h/.nomo/plugin/");
+        assert_eq!(cursor_command(r, "cursor-status"), cursor_new(slash));
+        assert_eq!(cursor_command(r, "cursor-approve"), cursor_approve(slash));
+        assert_eq!(devin_status_command(r), devin_status(slash));
+        assert_eq!(devin_approve_command(r), devin_approve(slash));
+        let status = json!({"command": cursor_command(r, "cursor-status"), "timeout": 10});
+        assert_eq!(cursor_entry(&status), Some(Line::Status));
+        let approve = json!({"command": cursor_command(r, "cursor-approve"), "timeout": 86400, "failClosed": true});
+        assert_eq!(cursor_entry(&approve), Some(Line::Approve));
+        for command in [devin_status_command(r), devin_approve_command(r)] {
+            let entry = json!({"hooks": [{"type": "command", "command": command, "timeout": 10}]});
+            assert!(devin_entry(&entry), "{command}");
+        }
+    }
 }

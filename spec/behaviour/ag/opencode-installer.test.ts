@@ -1,17 +1,18 @@
-// AG: OpenCode installer (plugin/scripts/opencode-install.sh), run from a copy of plugin/ so the baked root is a
-// sandbox path. Config lands under the sandbox's XDG_CONFIG_HOME (or $PWD/.opencode with --project).
+// AG: OpenCode installer (`nomo setup opencode-install`, engine/src/setup/opencode.rs, and the
+// plugin/scripts/opencode-install.sh forwarder a 2.5.5/2.5.6 /nomo-update runs), run from a copy of plugin/ so
+// the baked root is a sandbox path. Config lands under the sandbox's XDG_CONFIG_HOME (or $PWD/.opencode with --project).
 import { expect } from "bun:test";
 import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { spec } from "../../harness";
+import { setupArgv, spec } from "../../harness";
 
 const MARK = "\n\n<!-- nomo-opencode-install -->\n";
 
 spec("BS-AG-330", "the installer writes the stub and six commands with the root baked in, idempotently, and refuses what it cannot own", async (sb) => {
   const copy = sb.pluginCopy("inst");
   const root = realpathSync(copy); // pwd -P
-  const install = (args: string[] = [], opts: { cwd?: string; from?: string } = {}) =>
-    sb.exec([join(opts.from ?? copy, "scripts", "opencode-install.sh"), ...args], { cwd: opts.cwd });
+  const install = (args: string[] = [], opts: { cwd?: string; from?: string; env?: Record<string, string> } = {}) =>
+    sb.exec(setupArgv(opts.from ?? copy, "opencode-install", args), { cwd: opts.cwd, env: opts.env });
   const cfg = sb.path("~/.config/opencode");
   const stub = join(cfg, "plugins", "nomo.js");
   const stubBytes = `// nomo-opencode-install — regenerate with ${root}/scripts/opencode-install.sh\nexport { default } from "${root}/dist/opencode.js";\n`;
@@ -50,6 +51,23 @@ spec("BS-AG-330", "the installer writes the stub and six commands with the root 
   expect(r.exitCode).toBe(0);
   expect(readFileSync(join(project, ".opencode", "plugins", "nomo.js"), "utf8")).toBe(stubBytes);
   expect(readdirSync(join(project, ".opencode", "commands")).sort()).toEqual(templates);
+  // A PWD left behind by a parent that changed folder before starting it (/nomo-update) names another
+  // folder: the real working folder wins, as the old script's shell did.
+  rmSync(join(project, ".opencode"), { recursive: true });
+  r = await install(["--project"], { cwd: project, env: { PWD: sb.home } });
+  expect(r.exitCode).toBe(0);
+  expect(readFileSync(join(project, ".opencode", "plugins", "nomo.js"), "utf8")).toBe(stubBytes);
+  expect(existsSync(join(sb.home, ".opencode"))).toBe(false);
+
+  // The old path forwards to the copy's own engine, arguments and all; without an engine it says so.
+  rmSync(join(project, ".opencode"), { recursive: true });
+  r = await sb.exec([join(copy, "scripts", "opencode-install.sh"), "--project"], { cwd: project });
+  expect([r.exitCode, r.stderr]).toEqual([0, ""]);
+  expect(readFileSync(join(project, ".opencode", "plugins", "nomo.js"), "utf8")).toBe(stubBytes);
+  const nobin = sb.pluginCopy("nobin");
+  rmSync(join(nobin, "bin"), { recursive: true });
+  r = await sb.exec([join(nobin, "scripts", "opencode-install.sh")]);
+  expect([r.exitCode, r.stdout, r.stderr]).toEqual([1, "", expect.stringMatching(/^opencode-install: .*\/bin\/nomo-[^ ]+ is missing — [^\n]*\n$/)]);
 
   // Refusals: a root that cannot be quoted, no built bundle, a template that lost its placeholder.
   rmSync(cfg, { recursive: true });

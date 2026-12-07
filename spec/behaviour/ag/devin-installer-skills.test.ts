@@ -1,19 +1,18 @@
-// AG: Devin installer: skills (plugin/scripts/devin-install.mjs) — the /nomo-* user skills, generated from
+// AG: Devin installer: skills (`nomo setup devin-install`, engine/src/setup/devin.rs) — the /nomo-* user skills, generated from
 // the plugin's own skills, never over a skill of the user's.
 import { expect } from "bun:test";
 import { cpSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import { PLUGIN, spec } from "../../harness";
+import { PLUGIN, setupArgv, spec } from "../../harness";
 import type { Sandbox } from "../../harness";
 
 function checkout(sb: Sandbox): { root: string; install: (...args: string[]) => Promise<{ exitCode: number | null; stdout: string }> } {
   const at = join(sb.root, "nomo/plugin");
-  cpSync(join(PLUGIN, "scripts/devin-install.mjs"), join(at, "scripts/devin-install.mjs"));
   cpSync(join(PLUGIN, "devin-skills"), join(at, "devin-skills"), { recursive: true });
   sb.write(join(at, "scripts/run.sh"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   for (const b of ["devin-status", "devin-approve"]) sb.write(join(at, `dist/${b}.mjs`), "", { mode: 0o644 });
-  const root = realpathSync(at); // node reports the script's resolved path (TMPDIR /var is a symlink on macOS)
-  return { root, install: (...args) => sb.exec([join(sb.binDir, "node"), join(root, "scripts/devin-install.mjs"), ...args]) };
+  const root = realpathSync(at); // the engine reports its own resolved path (TMPDIR /var is a symlink on macOS)
+  return { root, install: (...args) => sb.exec(setupArgv(root, "devin-install", args)) };
 }
 const SKILLS = "~/.config/devin/skills";
 const NAMES = ["approvals", "pair", "reset", "status", "unpair"];
