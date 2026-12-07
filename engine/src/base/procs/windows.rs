@@ -627,5 +627,13 @@ mod tests {
         );
         eprintln!("one snapshot {snapshot:?}; the whole table ({processes} processes) {whole:?}");
         assert!(every < Duration::from_millis(5), "every hook: {every:?}");
+        // The chain's floor with sysinfo is two snapshots plus opening every process once for its start
+        // time (CI: ~9.5 ms with 155 processes, debug build). A regression guard, not the target: under
+        // 5 ms needs the one `NtQuerySystemInformation` call that returns every parent and start time
+        // without opening a process, which is FFI our code does not do (RUST-STYLE 4).
+        assert!(
+            first < Duration::from_millis(15),
+            "with the chain: {first:?}"
+        );
     }
 }
