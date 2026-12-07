@@ -24,7 +24,7 @@ pub fn process_env(name: &str) -> Option<String> {
 /// Copied, not fixed (plan rule 7): it is what every TypeScript path did, so a Rust engine that "fixed"
 /// it would look for the pairing somewhere else than the hook that wrote it. Candidate for plan 5.6.
 #[cfg(unix)]
-fn home_text(env: &impl EnvLookup) -> String {
+pub fn home_text(env: &impl EnvLookup) -> String {
     env("HOME").unwrap_or_else(|| "undefined".to_owned())
 }
 
@@ -33,7 +33,7 @@ fn home_text(env: &impl EnvLookup) -> String {
 /// (NOM-319); Git Bash's own `$HOME` is that same profile folder, so its `~/.config/cc-status` is ours too.
 /// Unset or empty: the literal `undefined`, as on Unix.
 #[cfg(windows)]
-fn home_text(env: &impl EnvLookup) -> String {
+pub fn home_text(env: &impl EnvLookup) -> String {
     non_empty(env, "USERPROFILE").unwrap_or_else(|| "undefined".to_owned())
 }
 

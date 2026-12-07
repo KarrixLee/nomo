@@ -590,6 +590,59 @@ const SAFE_SKILL_COMMANDS: [(&str, &str); 4] = [
     ("cc-permission.mjs", "on"),
 ];
 
+/// key → [script in dist/, its arguments]: every `{{nomo-command <key>}}` the skill templates
+/// (plugin/antigravity-plugin/skills/*/SKILL.md) name. THE one template (NOM-340: it was
+/// antigravity-skill-command.mjs): `nomo setup antigravity-install` expands the skills with it, and the
+/// approval hook rebuilds the safe ones above with [`skill_command`] to know Nomo's own commands.
+pub const SKILL_COMMANDS: [(&str, &str, &str); 10] = [
+    ("status", "status-cmd.mjs", "antigravity --plain"),
+    ("status-verbose", "status-cmd.mjs", "antigravity"),
+    ("approvals-status", "cc-permission.mjs", "status"),
+    ("approvals-on", "cc-permission.mjs", "on"),
+    ("approvals-off", "cc-permission.mjs", "off"),
+    ("reset", "reset.mjs", ""),
+    ("unpair", "unpair.mjs", ""),
+    ("pair", "pair.mjs", ""),
+    ("pair-code", "pair.mjs", "--show-code"),
+    ("pair-wait", "pair.mjs", "wait --timeout 60"),
+];
+
+/// A SKILL.md template with every `{{nomo-command <key>}}` (`[a-z-]+`) replaced by its command for `root`.
+///
+/// # Errors
+///
+/// A key [`SKILL_COMMANDS`] does not have (`unknown Nomo skill command: <key>`).
+pub fn expand_skill_template(text: &str, root: &str) -> Result<String, String> {
+    const OPEN: &str = "{{nomo-command ";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(OPEN) {
+        let (before, from) = rest.split_at(at);
+        out.push_str(before);
+        let after = from.get(OPEN.len()..).unwrap_or_default();
+        let key_len = after
+            .find(|c: char| !(c.is_ascii_lowercase() || c == '-'))
+            .unwrap_or(after.len());
+        let (key, tail) = after.split_at(key_len);
+        match tail.strip_prefix("}}") {
+            Some(tail) if !key.is_empty() => {
+                let (_, script, args) = SKILL_COMMANDS
+                    .iter()
+                    .find(|(k, _, _)| *k == key)
+                    .ok_or_else(|| format!("unknown Nomo skill command: {key}"))?;
+                out.push_str(&skill_command(root, script, args));
+                rest = tail;
+            }
+            _ => {
+                out.push_str(OPEN);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
 /// `skillCommand(root, key)`: `'<root>/scripts/run.sh' '<root>/dist/<script>'[ <args>]`.
 fn skill_command(root: &str, script: &str, args: &str) -> String {
     if args.is_empty() {

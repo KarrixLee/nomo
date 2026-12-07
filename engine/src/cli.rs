@@ -50,6 +50,7 @@ const IMPLEMENTED: &[&str] = &[
     "opencode-update",
     "opencode-bridge",
     "cc-watchdog",
+    "setup",
 ];
 
 /// Every entry name (plan section 3.1): a start of any of them keeps the hook shim current, as a start
@@ -81,6 +82,10 @@ fn leave_hook_session() {
     let _ = rustix::process::setsid();
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the entry table: one short arm per entry, read top to bottom"
+)]
 pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
     // THE STATE-FOLDER GUARD (plan D93, D94), before anything reads or writes there (the shim upkeep and
     // the panic hook's trace line included): one check for every entry instead of one per caller.
@@ -105,6 +110,7 @@ pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
         // The OpenCode plugin's engine half (plan 3.9): a long-lived child of the plugin, speaking JSON lines
         // on stdin/stdout until stdin ends.
         Some("opencode-bridge") => crate::opencode_bridge::main(),
+        Some("setup") => crate::setup::main(args), // the installer (NOM-340), never an ENTRIES entry
         Some("--entries") => {
             write_lines(IMPLEMENTED.iter().copied());
             0

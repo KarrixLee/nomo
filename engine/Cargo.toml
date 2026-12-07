@@ -161,7 +161,11 @@ jiff = { version = "1.0.3", default-features = false, features = ["std", "tz-sys
 # layer; only `process`, no `std` default. Its libc backend on macOS reuses `libc`/`errno`/`bitflags`.
 # `fs` (M9, no extra crate): `access(2)` with `X_OK` for `pair wire-notify`'s shim check, exactly as
 # TypeScript's `fs.access(program, X_OK)` (the uid-aware answer, not a guess from the mode bits).
-rustix = { version = "=1.1.6", default-features = false, features = ["process", "fs"] }
+# `termios` + `event` + `system` (NOM-340, no extra crate): `nomo setup`'s arrow-key picker puts the terminal in raw
+# mode and reads the window width (`tcgetattr`/`tcsetattr`/`tcgetwinsize`, what Node's `setRawMode` and
+# `stdout.columns` did), waits at most 50 ms for the rest of an escape sequence (`poll`), and names the system
+# (`uname`, what `os.type()`/`os.machine()` printed) when a copy has no engine for it.
+rustix = { version = "=1.1.6", default-features = false, features = ["process", "fs", "termios", "event", "system"] }
 # The LAN host hint lists this computer's interface addresses (`os.networkInterfaces()` today):
 # `getifaddrs(3)` needs `unsafe`, which the engine allows nowhere but base/procs/macos_argv.rs. nix-rust's
 # safe wrapper, because it is the one that hands back each entry's `ifa_flags`: libuv (and Bun's node:os)
