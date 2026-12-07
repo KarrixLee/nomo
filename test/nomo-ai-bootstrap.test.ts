@@ -127,6 +127,12 @@ describe.skipIf(process.platform === "win32")("nomo-ai bootstrap", () => {
     expect(r.out).toContain("ran: setup pair | invoked=nomo ");
   });
 
+  test("`nomo setup <args>` is `nomo <args>`: the engine is not handed `setup` twice", async () => {
+    const b = await box();
+    const r = await run(b, ["setup", "cursor-install", "--uninstall"]);
+    expect(r.out).toContain("ran: setup cursor-install --uninstall |");
+  });
+
   test("no SHA256SUMS in the package: nothing is downloaded or run", async () => {
     const b = await box();
     await rm(join(b.pkg, "plugin", "bin", "SHA256SUMS"));

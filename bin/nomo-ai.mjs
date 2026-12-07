@@ -112,9 +112,12 @@ async function engine() {
 }
 
 const bin = await engine();
+// `nomo setup …` (the short command) and `nomo …` are the same thing: the engine adds `setup` itself.
+const args = process.argv.slice(2);
+if (args[0] === "setup") args.shift();
 // Ctrl-C reaches the engine too (same terminal) and it decides what Ctrl-C means; this process only waits.
 process.on("SIGINT", () => {});
-const r = spawnSync(bin, ["setup", ...process.argv.slice(2)], {
+const r = spawnSync(bin, ["setup", ...args], {
   stdio: "inherit",
   env: {
     ...process.env,
