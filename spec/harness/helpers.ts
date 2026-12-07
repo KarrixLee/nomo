@@ -69,7 +69,8 @@ function windowsHelpers(dirs: string[]): HelperProcess[] {
   const out = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", query], { encoding: "utf8" }).stdout ?? "";
   return out.split(/\r?\n/).map((l) => l.split("\t")).filter((f) => f.length >= 3 && /^\d+$/.test(f[0]!))
     .filter(([, exe]) => bases.some((b) => exe!.toLowerCase().startsWith(b)))
-    .map(([pid, , ...args]) => ({ pid: Number(pid), args: args.join("\t") }));
+    // The raw command line quotes its program (`"C:\…\nomo-….exe" cc-watchdog`); ps shows argv unquoted.
+    .map(([pid, , ...args]) => ({ pid: Number(pid), args: args.join("\t").replace(/"/g, "") }));
 }
 
 /** A process's working directory as the kernel reports it, or undefined. */

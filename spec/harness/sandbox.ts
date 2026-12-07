@@ -6,7 +6,7 @@
 // to every process is built from scratch, not inherited.
 
 import { spawnSync } from "node:child_process";
-import { chmodSync, closeSync, cpSync, existsSync, watch, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, cpSync, existsSync, linkSync, watch, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { b64url, fromHex } from "./crypto";
@@ -180,10 +180,15 @@ export class Sandbox {
     // Runtimes the launcher may pick, and fakes for tools the engine must never run for real here:
     // `codex` (the helper starts `codex app-server daemon`), `osascript` (focus-terminal), and a `git` that
     // runs the real one for local work but refuses anything that would reach a remote.
-    // (Windows: bun's own folder goes on PATH instead; a symbolic link needs a privilege there.)
-    if (!WINDOWS) {
+    // (Windows: a hard link, else a copy, named `.exe`; a symbolic link needs a privilege there.)
+    const node = Bun.which("node");
+    if (WINDOWS) {
+      for (const [from, name] of [[process.execPath, "bun.exe"], [node, "node.exe"]] as const) {
+        if (!from) continue;
+        try { linkSync(from, join(this.binDir, name)); } catch { copyFileSync(from, join(this.binDir, name)); }
+      }
+    } else {
       symlinkSync(process.execPath, join(this.binDir, "bun"));
-      const node = Bun.which("node");
       if (node) symlinkSync(node, join(this.binDir, "node"));
     }
     this.fakeBin("codex", "exit 1");
@@ -758,10 +763,10 @@ function fakeCallRecords(root: string): string[][] {
   return readFileSync(log, "utf8").split("\x1e").filter(Boolean).map((r) => r.split("\x1f"));
 }
 
-/** Windows PATH (`;`): the sandbox bin, bun's own folder, then the system folders. */
+/** Windows PATH (`;`): the sandbox bin (bun.exe, node.exe), then the system folders. */
 function windowsPath(binDir: string): string {
   const sys = process.env.SystemRoot ?? "C:\\Windows";
-  return [binDir, dirname(process.execPath), join(sys, "System32"), sys, join(sys, "System32", "Wbem")].join(";");
+  return [binDir, join(sys, "System32"), sys, join(sys, "System32", "Wbem")].join(";");
 }
 
 /** What a Windows process needs beyond the POSIX names (Winsock and TLS read SystemRoot), with the profile
