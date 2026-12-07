@@ -74,61 +74,114 @@ pub struct CompanionClaim {
     _lock: File,
 }
 
-/// How long a newer companion waits for the older one it asked to stop (SIGTERM) to let go of the lock.
-#[cfg(unix)]
+/// How long a starting companion waits for the lock while another process holds it: an older companion it
+/// asked to stop (SIGTERM), or one whose pidfile does not name a live companion (still starting, or a stale
+/// file), and how often it tries in that window. Only at start, and bounded. Not a blocked thread: one that
+/// outlived a failed wait would take the lock later, in a process that has given up on it.
 const TAKEOVER_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
-#[cfg(unix)]
 const TAKEOVER_POLL: std::time::Duration = std::time::Duration::from_millis(20);
 
-/// Become THE companion: take `companion.lock` and write `companion.pid`. `None` = another companion keeps
-/// the slot, exit quietly.
+/// Why a companion did not start, for its one trace line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoClaim {
+    /// A live companion of this build or a newer version runs (the normal case of a second start).
+    Kept,
+    /// The lock file could not be opened or locked.
+    LockFailed,
+    /// The lock stayed held past [`TAKEOVER_WAIT`].
+    StillHeld,
+    /// `companion.pid` could not be written.
+    PidfileFailed,
+}
+
+impl NoClaim {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NoClaim::Kept => "kept",
+            NoClaim::LockFailed => "lock-failed",
+            NoClaim::StillHeld => "still-held",
+            NoClaim::PidfileFailed => "pidfile-failed",
+        }
+    }
+}
+
+/// Become THE companion: take `companion.lock` and write `companion.pid`.
 ///
 /// The slot rule is the helper's ([`ownership::keeps_slot`]): a live companion of this build or a newer
 /// version keeps it. An older one (the app was updated in place while it ran) is asked to stop with SIGTERM,
-/// only when its command line names Nomo Desktop (a recycled pid is never signalled), and the lock is taken
-/// once it lets go, within [`TAKEOVER_WAIT`]. On Windows the older one is left alone (`terminate` there is a
-/// hard kill, and the installer stops the companion before an upgrade, NOM-341).
-pub fn claim_companion(paths: &StatePaths) -> Option<CompanionClaim> {
-    let lock = ownership::open_lock_file(&paths.companion_lock(), true).ok()?;
-    match lock.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::Error(_)) => return None,
-        Err(TryLockError::WouldBlock) => take_over(paths, &lock)?,
-    }
+/// only when its executable is named `nomo-desktop` (a recycled pid is never signalled). Whenever the lock is
+/// held and no live companion keeps the slot, the lock is waited for, within [`TAKEOVER_WAIT`]. On Windows an
+/// older one is never signalled (`terminate` there is a hard kill, and the installer stops the companion
+/// before an upgrade, NOM-341).
+///
+/// # Errors
+///
+/// Why this process is not the companion ([`NoClaim`]); it exits then.
+pub fn claim_companion(paths: &StatePaths) -> Result<CompanionClaim, NoClaim> {
+    let lock = ownership::open_lock_file(&paths.companion_lock(), true)
+        .map_err(|_| NoClaim::LockFailed)?;
+    let lock = match lock.try_lock() {
+        Ok(()) => lock,
+        Err(TryLockError::Error(_)) => return Err(NoClaim::LockFailed),
+        Err(TryLockError::WouldBlock) => {
+            if let Some(holder) = ownership::read_pidfile(&paths.companion_pid())
+                .filter(|h| h.pid != Pid::current() && is_live_companion(h.pid))
+            {
+                if ownership::keeps_slot(&holder, false) {
+                    return Err(NoClaim::Kept);
+                }
+                ask_to_stop(holder.pid);
+            }
+            wait_for_lock(&lock)?;
+            lock
+        }
+    };
     fsx::atomic_write(
         &paths.companion_pid(),
         ownership::format_pidfile(Pid::current(), PLUGIN_VERSION, Some(BUILD_STAMP)).as_bytes(),
         Some(fsx::MODE_OWNER_ONLY),
     )
-    .ok()?;
-    Some(CompanionClaim { _lock: lock })
+    .map_err(|_| NoClaim::PidfileFailed)?;
+    Ok(CompanionClaim { _lock: lock })
+}
+
+/// Is `pid` a running Nomo Desktop? Its command line is its executable's path alone (the companion takes no
+/// arguments, and the app's path has spaces, `…/Nomo Desktop.app/Contents/MacOS/nomo-desktop`), whose file
+/// name must be exactly `nomo-desktop`: never a process that merely mentions the name.
+pub fn is_live_companion(pid: Pid) -> bool {
+    crate::base::procs::command_line(pid).is_some_and(|cmd| names_nomo_desktop(&cmd))
+}
+
+/// The command line's executable file name is the companion's (`nomo-desktop`, `nomo-desktop.exe`).
+fn names_nomo_desktop(cmd: &str) -> bool {
+    Path::new(cmd)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n == format!("{}{}", ids::BINARY_NAME, std::env::consts::EXE_SUFFIX))
 }
 
 #[cfg(unix)]
-fn take_over(paths: &StatePaths, lock: &File) -> Option<()> {
-    let holder = ownership::read_pidfile(&paths.companion_pid())?;
-    if ownership::keeps_slot(&holder)
-        || !crate::base::procs::command_line(holder.pid)
-            .is_some_and(|cmd| cmd.contains(ids::BINARY_NAME))
-    {
-        return None;
-    }
-    crate::base::procs::terminate(holder.pid);
-    let deadline = std::time::Instant::now() + TAKEOVER_WAIT;
-    loop {
-        match lock.try_lock() {
-            Ok(()) => return Some(()),
-            Err(TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(TAKEOVER_POLL);
-            }
-            Err(_) => return None,
-        }
-    }
+fn ask_to_stop(pid: Pid) {
+    // A process that already exited cannot be signalled; the lock wait below decides either way.
+    let _ = crate::base::procs::terminate(pid);
 }
 
 #[cfg(windows)]
-fn take_over(_paths: &StatePaths, _lock: &File) -> Option<()> {
-    None
+fn ask_to_stop(_pid: Pid) {}
+
+/// Take the lock once its holder lets go, within [`TAKEOVER_WAIT`].
+fn wait_for_lock(lock: &File) -> Result<(), NoClaim> {
+    let deadline = std::time::Instant::now() + TAKEOVER_WAIT;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(TAKEOVER_POLL);
+            }
+            Err(TryLockError::WouldBlock) => return Err(NoClaim::StillHeld),
+            Err(TryLockError::Error(_)) => return Err(NoClaim::LockFailed),
+        }
+    }
 }
 
 #[cfg(test)]

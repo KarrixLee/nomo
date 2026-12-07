@@ -28,8 +28,6 @@ const AGY_ENV: [(&str, &str); 2] = [
     ("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
     ("BROWSER", "/usr/bin/false"),
 ];
-/// Where agy installs when it is not on the helper's `PATH` (the installer's default first).
-const FALLBACK_DIRS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
 /// At most this many groups, buckets per group and buckets in all (the blob's bounds).
 pub const GROUPS_MAX: usize = 8;
 pub const BUCKETS_PER_GROUP_MAX: usize = 16;
@@ -41,20 +39,13 @@ const USED_SCAN_MAX: usize = 4096;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version(pub u32, pub u32, pub u32);
 
-/// The agy to run: an absolute `PATH` entry, then `~/.local/bin/agy` (the reply feature's order,
-/// `inbox::agy_binary`), then the Homebrew and `/usr/local` folders. `NOMO_AGY_BIN` (test seam, absolute
-/// only) replaces the whole search, so a test never reaches a real agy. `None` when none is an executable
-/// file.
+/// The agy to run: [`find_program`](crate::base::program::find_program)'s search (absolute `PATH` entries, then
+/// `~/.local/bin`, where agy's installer puts it, and the other install folders), as the reply feature runs it
+/// (`inbox::agy_binary`). `NOMO_AGY_BIN` (test seam, absolute only) replaces the whole search, so a test never
+/// reaches a real agy. `None` when none is an executable file.
 pub fn locate(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    let first = crate::agents::antigravity::inbox::agy_binary(env);
-    let fallbacks: &[&str] = if env("NOMO_AGY_BIN").is_none_or(|b| b.is_empty()) {
-        &FALLBACK_DIRS
-    } else {
-        &[]
-    };
-    std::iter::once(first)
-        .chain(fallbacks.iter().map(|dir| Path::new(dir).join("agy")))
-        .find(|p| p.is_absolute() && is_executable(p))
+    Some(crate::agents::antigravity::inbox::agy_binary(env))
+        .filter(|p| p.is_absolute() && is_executable(p))
 }
 
 #[cfg(unix)]

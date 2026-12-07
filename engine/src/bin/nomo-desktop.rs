@@ -7,14 +7,16 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+use nomo::base::clock::Clock;
 use nomo::base::paths::{StatePaths, process_env};
 use nomo::base::seams::Seams;
+use nomo::base::trace::TraceFile;
 use nomo::desktop::{self, login_item};
 
 fn main() {
     let paths = StatePaths::from_env(&process_env).anchored();
     // The state-folder guard every `nomo` entry passes first (plan D93, D94): never a linked, foreign or
-    // world-writable folder.
+    // world-writable folder. Nothing is written there then, not even a trace line.
     if paths
         .guard(Seams::from_env(&process_env).state_uid())
         .is_err()
@@ -25,16 +27,36 @@ fn main() {
     // helper does, so the helper it starts inherits that too.
     let _ = nomo::base::fsx::create_private_dir_all(paths.root());
     let _ = std::env::set_current_dir(paths.root());
-    let Some(_claim) = desktop::claim_companion(&paths) else {
-        return; // another Nomo Desktop keeps the slot
+    let trace = TraceFile::new(paths.session_trace());
+    let _claim = match desktop::claim_companion(&paths) {
+        Ok(claim) => claim,
+        Err(why) => return note(&trace, "not-started", why.as_str()),
     };
     let Some(engine) = std::env::current_exe()
         .ok()
         .as_deref()
         .and_then(desktop::engine_beside)
     else {
-        return;
+        return note(&trace, "not-started", "no-engine-path");
     };
     // The OS login-item calls come with the Mac app (NOM-341) and the Windows Run key (NOM-328).
     desktop::keeper::keep_helper_running(&paths, &engine, &mut login_item::Unsupported);
+}
+
+/// `{event:"desktop",result,why}`: why this Nomo Desktop exits at start.
+fn note(trace: &TraceFile, result: &str, why: &str) {
+    #[derive(serde::Serialize)]
+    struct Line<'a> {
+        event: &'static str,
+        result: &'a str,
+        why: &'a str,
+    }
+    trace.write(
+        Clock::real().now(),
+        &Line {
+            event: "desktop",
+            result,
+            why,
+        },
+    );
 }

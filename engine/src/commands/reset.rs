@@ -50,6 +50,13 @@ pub fn main(args: &[String]) -> i32 {
     )
 }
 
+/// `reset.lock`, held exclusively until dropped; `None` when it cannot be opened or locked.
+fn take_reset_lock(paths: &StatePaths) -> Option<std::fs::File> {
+    let lock = crate::helper::ownership::open_lock_file(&paths.reset_lock(), true).ok()?;
+    lock.lock().ok()?;
+    Some(lock)
+}
+
 /// What stopping the helper found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stopped {
@@ -168,8 +175,18 @@ fn plural(n: usize) -> &'static str {
 
 /// `reset()`. Always 0.
 fn reset(paths: &StatePaths, seams: &Seams) -> i32 {
+    // 0. `reset.lock`, held to the end (NOM-338): Nomo Desktop starts the helper again as soon as it stops, so
+    // it waits for this lock first; without it a new helper's courier would replay the frames being cleared
+    // below and two activity scans would write the same files (NOM-261). Blocks at most while Nomo Desktop
+    // is starting a helper (`desktop::keeper`'s START_WAIT). A lock that cannot be taken changes nothing but
+    // that wait: reset then runs as it did before 2.5.7 (a hook could always start a helper meanwhile).
+    let _gate = take_reset_lock(paths);
+    let desktop = crate::desktop::companion_alive(paths);
     // 1. The helper.
     print(match stop_helper(paths) {
+        Stopped::Killed if desktop => {
+            "Stopped the watchdog (Nomo Desktop starts it again when this reset is done)."
+        }
         Stopped::Killed => "Stopped the watchdog (it restarts automatically on your next session).",
         Stopped::StalePidfile => "Removed a stale watchdog pidfile (no watchdog was running).",
         Stopped::None => "No watchdog running.",

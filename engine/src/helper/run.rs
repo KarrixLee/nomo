@@ -98,6 +98,9 @@ pub struct HelperEnv {
     pub trace: TraceFile,
     /// `--sweep-once`.
     pub sweep_once: bool,
+    /// `--from-desktop`: Nomo Desktop started this helper (NOM-338), so its pidfile says so and the first hook
+    /// replaces it once with a helper in the hook's environment (`ownership::ensure_decision`).
+    pub from_desktop: bool,
     /// The state folder this helper started in ([`fsx::dir_id`]): see [`HelperEnv::state_folder_kept`].
     pub state_folder: Option<(u64, u64)>,
 }
@@ -307,7 +310,9 @@ pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
     if std::env::set_current_dir(paths.root()).is_err() {
         let _ = std::env::set_current_dir("/");
     }
-    let sweep_once = args.into_iter().any(|a| a == "--sweep-once");
+    let args: Vec<OsString> = args.into_iter().collect();
+    let sweep_once = args.iter().any(|a| a == "--sweep-once");
+    let from_desktop = args.iter().any(|a| a == "--from-desktop");
     let seams = Seams::from_env(&process_env);
     let Ok(relay) = RelayClient::new() else {
         return 0;
@@ -320,6 +325,7 @@ pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
         relay,
         trace,
         sweep_once,
+        from_desktop,
     };
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -330,6 +336,15 @@ pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
     let local = tokio::task::LocalSet::new();
     local.block_on(&runtime, run(&env));
     0
+}
+
+/// `{event:"instance-lock",result:"none",why}`: this helper runs without `watchdog.lock` (NOM-338). One helper
+/// still runs (the pidfile); Nomo Desktop only learns of its end later, from the state folder's doorbell.
+#[derive(serde::Serialize)]
+struct InstanceLockTrace<'a> {
+    event: &'static str,
+    result: &'static str,
+    why: &'a str,
 }
 
 /// `{event:"command-nonces",result:"empty",why}`: the replay set started empty (D85).
@@ -355,9 +370,21 @@ async fn run(env: &HelperEnv) {
     // Installed before anything else, like the entry's `process.on("SIGTERM")`.
     let mut signals = Signals::install();
     // Held to the end of `run`: on Windows the claim IS the single-instance lock.
-    let Some(_claim) = ownership::claim_single_instance(&env.paths.watchdog_pid()).await else {
+    let Some(claim) =
+        ownership::claim_single_instance(&env.paths.watchdog_pid(), env.from_desktop).await
+    else {
         return; // another live helper owns the beat
     };
+    if let Some(why) = &claim.lock_problem {
+        env.trace.write(
+            env.now(),
+            &InstanceLockTrace {
+                event: "instance-lock",
+                result: "none",
+                why,
+            },
+        );
+    }
     // NOM-242: redact raw argv a pre-2.5.4 plugin left in the trace (once per start; no-op when clean).
     crate::base::trace::scrub_command_lines(&env.paths.session_trace());
 
@@ -1132,6 +1159,7 @@ pub(crate) mod test_rig {
                 }),
                 relay: RelayClient::new().unwrap(),
                 sweep_once: true,
+                from_desktop: false,
                 state_folder: crate::base::fsx::dir_id(dir.path()),
             };
             let config = Config {

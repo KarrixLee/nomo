@@ -363,6 +363,7 @@ computer names from the app's own App Group container. It never leaves the devic
 | `~/.config/cc-status/usage-tmp/` (`0700`) | the usage read's private temp and working folder, emptied before and after each read | watchdog |
 | `~/.config/cc-status/companion.lock`, `companion.pid` (`0600`) | Nomo Desktop's lock, held while it runs (the watchdog skips its idle exit while it is held), and which Nomo Desktop holds it (`<pid> <version> <build>`) | Nomo Desktop |
 | `~/.config/cc-status/watchdog.lock` (`0600`) | held by the running watchdog; Nomo Desktop waits on it to learn that the watchdog stopped | watchdog |
+| `~/.config/cc-status/reset.lock` (`0600`) | held while `reset` runs; Nomo Desktop starts no watchdog until it is let go | reset, Nomo Desktop |
 | `~/.config/cc-status/no-login-item` | opt-out: while it exists, Nomo Desktop never adds itself to start at login | you, Nomo Desktop |
 | `~/.config/cc-status/login-item` (`0600`) | Nomo Desktop added its login item, and what the OS said about it last (`on`, `needs-approval`, `turned-off`); an item you turned off in the OS is never added again | Nomo Desktop |
 | `~/.config/cc-status/no-usage` | opt-out: while it exists, no usage is read or sent (`touch` to turn off, delete to turn back on) | you |
@@ -614,7 +615,9 @@ real installs never set it, and anything that can set your agent's environment c
   unclaimed messages are deleted after a day. The only process Nomo ever starts for a reply is
   `agy --conversation <id> --print=<message>` (message as one argument, never shell-parsed), for a
   tracked `agy` CLI conversation whose `agy` has exited, in that conversation's folder. `agy` is found
-  via `NOMO_AGY_BIN`, else the first **absolute** `PATH` entry holding one, else `~/.local/bin/agy`.
+  via `NOMO_AGY_BIN`, else the first **absolute** `PATH` entry holding one, else the usual install
+  folders (`~/.local/bin`, `~/.bun/bin`, `~/.npm-global/bin`, `/opt/homebrew/bin`, `/usr/local/bin`), the
+  same lookup every program Nomo starts goes through.
   Nomo never signals the `agy` process.
 - **The approval hook can only defer, approve what you approved, or deny what you denied or
   interrupted.** One `PreToolUse` entry, matched only to `run_command`, `write_file`, `write_to_file`,
@@ -850,8 +853,12 @@ the job (`nomo cc-status`, `nomo pair`, …); OpenCode loads one resident `.js` 
   companion program next to `nomo`, `nomo-desktop`), a paired watchdog does not idle-exit, and Nomo Desktop
   starts it again if it stops. It learns that from OS file locks only: Nomo Desktop holds `companion.lock`
   for as long as it runs, the watchdog holds `watchdog.lock`, and the OS releases either one however the
-  process ends. No timer, socket or network call is involved. Quitting Nomo Desktop never stops, signals or unpairs the watchdog: it
-  goes back to stopping when idle. Unpaired, Nomo Desktop starts nothing.
+  process ends. No polling timer, socket or network call is involved: it sleeps on those locks and on the
+  state folder's change notifications. Quitting Nomo Desktop never stops, signals or unpairs the watchdog: it
+  goes back to stopping when idle. Unpaired, Nomo Desktop starts nothing. A watchdog Nomo Desktop started
+  runs in the login session's environment (its `watchdog.pid` ends in `desktop`), so the next hook replaces
+  it once with one started in the hook's own environment; no environment is copied or written to disk.
+  `reset` holds `reset.lock` while it runs, and Nomo Desktop starts no watchdog until it is let go.
 - <a id="lan-fast-path"></a>**LAN fast path.** When the phone is on the same network, the watchdog hosts
   a small HTTP listener so commands and answers arrive in <200 ms instead of riding the next relay
   response (~5–12 s). It is strictly additive: the relay leg runs in parallel and stays canonical, so

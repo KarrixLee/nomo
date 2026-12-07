@@ -471,7 +471,7 @@ fn the_desktop_row() {
     );
     std::fs::write(paths.no_login_item(), "").unwrap();
     let claim = crate::desktop::claim_companion(&paths);
-    assert!(claim.is_some());
+    assert!(claim.is_ok());
     assert_eq!(
         desktop_row(&paths),
         Some(format!(

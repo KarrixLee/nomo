@@ -39,7 +39,7 @@ fn companion_alive_follows_the_holding_process() {
     if let Some(root) = std::env::var_os(HOLDER) {
         let paths = StatePaths::at(PathBuf::from(root));
         let claim = claim_companion(&paths);
-        assert!(claim.is_some(), "the holder's claim");
+        assert!(claim.is_ok(), "the holder's claim");
         let mut out = std::io::stdout();
         out.write_all(format!("\n{HELD}\n").as_bytes()).unwrap();
         out.flush().unwrap();
@@ -60,9 +60,12 @@ fn companion_alive_follows_the_holding_process() {
     assert!(companion_alive(&paths));
     let pid = running(&paths).flatten().map(|p| p.pid.0);
     assert_eq!(pid, Some(holder.id()));
-    assert!(
-        claim_companion(&paths).is_none(),
-        "a live companion of this build keeps the slot"
+    // This holder is the test binary, so not a live `nomo-desktop` by its name: the lock is waited for, at the
+    // bound (the real companion's "kept" and takeover cases run the built binaries, tests/companion.rs).
+    assert_eq!(
+        claim_companion(&paths).err(),
+        Some(NoClaim::StillHeld),
+        "the lock stays held: no second companion"
     );
     // Gone: it quit.
     drop(holder.stdin.take());
@@ -82,7 +85,7 @@ fn companion_alive_follows_the_holding_process() {
 
     // And now the slot is free for us.
     let claim = claim_companion(&paths);
-    assert!(claim.is_some());
+    assert!(claim.is_ok());
     assert_eq!(
         running(&paths).flatten().map(|p| p.pid),
         Some(Pid::current())
@@ -99,13 +102,27 @@ fn a_takeover_never_signals_a_process_that_is_not_nomo_desktop() {
     let mut holder = start_holder(dir.path());
     // The holder is this test binary, not `nomo-desktop`, but claims to be an older companion.
     std::fs::write(paths.companion_pid(), format!("{} 0.0.1", holder.id())).unwrap();
-    assert!(claim_companion(&paths).is_none());
+    assert_eq!(claim_companion(&paths).err(), Some(NoClaim::StillHeld));
     assert!(
         holder.try_wait().unwrap().is_none(),
         "not signalled: its argv does not name nomo-desktop"
     );
     drop(holder.stdin.take());
     assert!(holder.wait().unwrap().success());
+}
+
+/// Only an executable named exactly `nomo-desktop` is a companion; a process that merely mentions the name
+/// (an editor with the file open, `grep nomo-desktop`) never is.
+#[test]
+fn a_companion_is_known_by_its_executable_name() {
+    let exe = format!("nomo-desktop{}", std::env::consts::EXE_SUFFIX);
+    assert!(names_nomo_desktop(&format!(
+        "/Applications/Nomo Desktop.app/Contents/MacOS/{exe}"
+    )));
+    assert!(names_nomo_desktop(&format!("/tmp/x/{exe}")));
+    assert!(!names_nomo_desktop("/usr/bin/vim /src/bin/nomo-desktop.rs"));
+    assert!(!names_nomo_desktop("grep nomo-desktop"));
+    assert!(!names_nomo_desktop("/tmp/nomo-desktop-old"));
 }
 
 #[test]

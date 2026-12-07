@@ -1,138 +1,331 @@
 //! What Nomo Desktop does all day (NOM-338): while the computer is paired, keep the helper running, and start
-//! it again when it stops. With no timer: it sleeps in the OS until something happens.
+//! it again when it stops. With no polling timer: it sleeps in the OS until something happens.
 //!
-//! - Paired: make sure a helper runs (`ownership::ensure_helper`, the same call a hook makes, so "newest wins"
-//!   holds: an older helper is replaced, a newer one is left alone), then block on a SHARED lock of the
-//!   helper's `watchdog.lock`, which the helper holds exclusively for its whole life. The OS returns that
-//!   lock only when the helper is gone, crash included. Zero wake-ups while it runs.
-//! - Unpaired: no helper (an unpaired helper exits at once). Wait on the state folder's doorbell
-//!   (`base/watch.rs`) until a pairing appears.
-//! - A helper that stops young is started again after a growing pause (1 s doubling to 5 min), so a helper
-//!   that cannot run never turns the companion into a spawn loop.
+//! - Paired: make sure a helper runs (`ownership::ensure_helper_with`, the call a hook makes, so "newest wins"
+//!   holds: an older helper is replaced, a newer one is left alone). The helper takes its `watchdog.lock`
+//!   BEFORE it writes its pidfile, so the pidfile's rename, which rings the state folder's doorbell
+//!   (`base/watch.rs`), means the lock is held. Then block on a SHARED lock of `watchdog.lock`: the OS returns
+//!   it only when the helper is gone, crash included. Zero wake-ups while it runs.
+//! - Unpaired: no helper (an unpaired helper exits at once). Wait on the doorbell until a pairing appears.
+//! - A helper that ended is followed for [`HANDOVER_GRACE`]: a successor that shows up (a hook replacing it,
+//!   a plugin update) is a handover, kept as it is. With none, a new one is started, after a growing pause
+//!   (1 s doubling to 5 min) when the one before stopped young, so a helper that cannot run never turns
+//!   the companion into a spawn loop.
+//! - `reset` holds `reset.lock` while it runs; a start waits for it (shared), so no helper starts in the
+//!   middle of a reset.
+//!
+//! The timers that remain, each a bound and never a poll: the restart pause (one wake per young death), the
+//! handover grace (one per helper end), [`START_WAIT`] (how long a start may keep a `reset` waiting), and,
+//! only where the state folder cannot be watched (Windows until its watch lands, NOM-343), a recheck every
+//! [`NO_WATCH_RECHECK`].
+//!
+//! The helpers it starts carry `--from-desktop` (their pidfile says so): they run in the login session's
+//! environment, so the first hook replaces such a helper once with one in its own environment
+//! (`ownership::ensure_decision`), and this loop keeps that one.
 //!
 //! Quitting the companion stops none of this from the helper's side: the helper is never signalled, and only
 //! goes back to stopping when idle (`helper/run.rs` step 12).
 
 use std::fs::{File, TryLockError};
-use std::path::Path;
-use std::sync::mpsc;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
+use serde::Serialize;
+
 use super::login_item::{self, LoginItemOs};
+use crate::base::clock::Clock;
 use crate::base::config;
 use crate::base::fsx;
 use crate::base::paths::StatePaths;
+use crate::base::trace::TraceFile;
 use crate::base::watch::{Files, FolderWatch};
 use crate::helper::ownership;
 
-/// How long a helper may take from its spawn to holding its lock: a Windows helper waits up to 15 s for an
-/// outranked one to leave (`WINDOWS_TAKEOVER_WAIT`).
+/// How long a start may hold `reset.lock` (shared) before the new helper holds its own lock. A Unix helper
+/// waits up to 1 s for an outranked one's pidfile and 2 s for its lock, a Windows one up to 15 s for the lock
+/// (`WINDOWS_TAKEOVER_WAIT`). Past it a `reset` may run; the loop goes on following the helper.
 const START_WAIT: Duration = Duration::from_secs(20);
-/// How often the start window checks for the new helper's lock. Only right after a spawn or a takeover,
-/// never while a helper runs or while unpaired.
-const START_POLL: Duration = Duration::from_millis(50);
-/// A helper that ran at least this long was healthy: the next restart is immediate.
+/// How long after a helper ended a successor may take to show up before it counts as gone. A hook's
+/// replacement writes its pidfile within milliseconds of the old one's exit (its lock wait ends there).
+const HANDOVER_GRACE: Duration = Duration::from_secs(2);
+/// A helper that held its lock at least this long was healthy: the next restart is immediate.
 const HEALTHY_LIFE: Duration = Duration::from_secs(60);
 const FIRST_PAUSE: Duration = Duration::from_secs(1);
 const MAX_PAUSE: Duration = Duration::from_secs(300);
 /// With no folder watch (Windows until its watch lands, NOM-343, or a state folder that cannot be watched),
-/// how often an unpaired companion looks for a pairing.
-const NO_WATCH_RETRY: Duration = Duration::from_secs(60);
+/// how often a wait rechecks. The helper's own loop wakes as often.
+const NO_WATCH_RECHECK: Duration = Duration::from_secs(5);
 
 /// Run forever: keep the helper running while paired, and keep the login item in line with the rule
 /// ([`login_item::sync`]) whenever pairing changes. `engine` is the `nomo` beside the companion.
 pub fn keep_helper_running(paths: &StatePaths, engine: &Path, login: &mut dyn LoginItemOs) -> ! {
-    let pidfile = paths.watchdog_pid();
-    let lock_path = ownership::instance_lock_path(&pidfile);
+    let keeper = Keeper {
+        paths,
+        engine,
+        pidfile: paths.watchdog_pid(),
+        lock_path: ownership::instance_lock_path(&paths.watchdog_pid()),
+        trace: TraceFile::new(paths.session_trace()),
+    };
+    let mut bell = Doorbell::new(paths);
     let mut pause = Pause::default();
     let mut was_paired = None;
     loop {
-        let paired = is_paired(paths);
+        let paired = keeper.is_paired();
         if was_paired != Some(paired) {
             login_item::sync(paths, paired, login);
             was_paired = Some(paired);
         }
         if !paired {
-            wait_until_paired(paths);
+            bell.wait_until(None, || keeper.is_paired());
             continue;
         }
         if let Some(wait) = pause.next {
             std::thread::sleep(wait);
-        }
-        ownership::ensure_helper_with(&pidfile, false, &mut || spawn_helper(engine));
-        let started = Instant::now();
-        match wait_until_helper_holds(&lock_path) {
-            Some(lock) => {
-                // THE WAIT: returns when the helper is gone, however it ended. An error is a lock we cannot
-                // wait on; the pause keeps that from spinning.
-                let _ = lock.lock_shared();
-                drop(lock);
-                pause.after(started.elapsed());
+            if !keeper.is_paired() {
+                continue;
             }
-            None => pause.after(Duration::ZERO),
+        }
+        match keeper.start(&mut bell) {
+            Start::Held(lock) => {
+                let held_at = Instant::now();
+                // THE WAIT: returns when the helper is gone, however it ended. An error is a lock we cannot
+                // wait on; the grace and the pause keep that from spinning.
+                if let Err(e) = lock.lock_shared() {
+                    keeper.note("lock-wait-failed", &e.kind().to_string());
+                }
+                drop(lock);
+                let grace = Instant::now() + HANDOVER_GRACE;
+                if !bell.wait_until(Some(grace), || keeper.live_helper()) {
+                    pause.after(held_at.elapsed());
+                }
+            }
+            // A live helper that never took its lock (no `flock` on this filesystem, or an engine from before
+            // 2.5.7): follow it on the doorbell until it holds one or is gone.
+            Start::Unlocked => {
+                bell.wait_until(None, || {
+                    keeper.held_lock().is_some() || !keeper.live_helper()
+                });
+            }
+            Start::Failed => pause.after(Duration::ZERO),
         }
     }
 }
 
-fn is_paired(paths: &StatePaths) -> bool {
-    config::load_config(paths).is_some()
+/// How a start ended.
+#[derive(Debug)]
+enum Start {
+    /// A live helper holds its lock (opened here, so the blocking wait can follow).
+    Held(File),
+    /// A live helper runs without its lock.
+    Unlocked,
+    /// No helper runs: the one started exited without taking the slot, or could not be spawned.
+    Failed,
 }
 
-/// `<engine> cc-watchdog`, detached as a hook starts it, and reaped by a thread that sleeps in `wait` (the
-/// companion outlives its helpers; an unreaped one would linger as a zombie).
-fn spawn_helper(engine: &Path) {
-    if let Ok(mut child) = ownership::spawn_detached(engine, &["cc-watchdog"]) {
-        let _ = std::thread::Builder::new()
+/// What the loop reads and starts.
+struct Keeper<'a> {
+    paths: &'a StatePaths,
+    engine: &'a Path,
+    pidfile: PathBuf,
+    lock_path: PathBuf,
+    trace: TraceFile,
+}
+
+impl Keeper<'_> {
+    fn is_paired(&self) -> bool {
+        config::load_config(self.paths).is_some()
+    }
+
+    /// Does the pidfile name a live helper (any build, any starter)?
+    fn live_helper(&self) -> bool {
+        ownership::read_pidfile(&self.pidfile).is_some_and(|h| ownership::holder_is_live(&h))
+    }
+
+    /// `watchdog.lock` when a helper holds it.
+    fn held_lock(&self) -> Option<File> {
+        let lock = ownership::open_lock_file(&self.lock_path, true).ok()?;
+        match lock.try_lock_shared() {
+            Err(TryLockError::WouldBlock) => Some(lock),
+            // Free (dropping the file lets go of our shared lock at once), or not lockable here.
+            Ok(()) | Err(TryLockError::Error(_)) => None,
+        }
+    }
+
+    /// Make sure a helper runs, behind `reset.lock`, and wait until it holds its lock (or [`START_WAIT`]).
+    fn start(&self, bell: &mut Doorbell) -> Start {
+        let _gate = self.reset_gate();
+        let mut starting = None;
+        let doorbell = bell.sender();
+        ownership::ensure_helper_with(&self.pidfile, false, true, &mut || {
+            starting = self.spawn_helper(&doorbell);
+        });
+        let deadline = Instant::now() + START_WAIT;
+        loop {
+            bell.ensure_watch();
+            if let Some(lock) = self.held_lock() {
+                return Start::Held(lock);
+            }
+            let live = self.live_helper();
+            if starting.is_none() && !live {
+                return Start::Failed;
+            }
+            match bell.next(Some(deadline)) {
+                Some(Event::ChildExited(pid)) if starting == Some(pid) => starting = None,
+                None if Instant::now() >= deadline => {
+                    return if live { Start::Unlocked } else { Start::Failed };
+                }
+                // A ring, another child's exit, or the no-watch recheck: look again.
+                _ => {}
+            }
+        }
+    }
+
+    /// `reset.lock`, shared: blocks while a `reset` runs.
+    fn reset_gate(&self) -> Option<File> {
+        let gate = ownership::open_lock_file(&self.paths.reset_lock(), true)
+            .and_then(|gate| gate.lock_shared().map(|()| gate));
+        match gate {
+            Ok(gate) => Some(gate),
+            Err(e) => {
+                // Safe to go on: a reset then races this start as it races a hook's.
+                self.note("no-reset-lock", &e.kind().to_string());
+                None
+            }
+        }
+    }
+
+    /// `<engine> cc-watchdog --from-desktop`, detached as a hook starts it, and reaped by a thread that sleeps
+    /// in `wait` (the companion outlives its helpers; an unreaped one would linger as a zombie) and then rings
+    /// the loop. The child's pid, or `None` when it could not be spawned.
+    fn spawn_helper(&self, doorbell: &Sender<Event>) -> Option<u32> {
+        let mut child =
+            match ownership::spawn_detached(self.engine, &["cc-watchdog", "--from-desktop"]) {
+                Ok(child) => child,
+                Err(e) => {
+                    self.note("spawn-failed", &e.kind().to_string());
+                    return None;
+                }
+            };
+        let pid = child.id();
+        let doorbell = doorbell.clone();
+        let reaper = std::thread::Builder::new()
             .name("nomo-helper-reaper".to_owned())
             .spawn(move || {
                 let _ = child.wait();
+                let _ = doorbell.send(Event::ChildExited(pid));
             });
+        if let Err(e) = reaper {
+            // The start window then ends at START_WAIT instead of at the child's exit; the zombie is the cost.
+            self.note("no-reaper", &e.kind().to_string());
+        }
+        Some(pid)
+    }
+
+    fn note(&self, result: &str, why: &str) {
+        note(&self.trace, result, why);
     }
 }
 
-/// The helper's lock once a live helper holds it (opened by us, so the blocking wait can follow), or `None`
-/// when none takes it within [`START_WAIT`].
-fn wait_until_helper_holds(lock_path: &Path) -> Option<File> {
-    let deadline = Instant::now() + START_WAIT;
-    loop {
-        if let Ok(lock) = ownership::open_lock_file(lock_path, true) {
-            match lock.try_lock_shared() {
-                Err(TryLockError::WouldBlock) => return Some(lock),
-                // Free: no helper holds it yet. Dropping the file lets go of our shared lock at once.
-                Ok(()) | Err(TryLockError::Error(_)) => drop(lock),
-            }
-        }
-        if Instant::now() >= deadline {
-            return None;
-        }
-        std::thread::sleep(START_POLL);
-    }
+/// One `{event:"desktop-keeper",result,why}` line: something the loop could not do, and went on without.
+fn note(trace: &TraceFile, result: &str, why: &str) {
+    trace.write(
+        Clock::real().now(),
+        &KeeperTrace {
+            event: "desktop-keeper",
+            result,
+            why,
+        },
+    );
 }
 
-/// Block until the computer is paired. The watch is set up BEFORE the check, so a pairing written between
-/// the two still rings.
-fn wait_until_paired(paths: &StatePaths) {
-    loop {
-        let _ = fsx::create_private_dir_all(paths.root());
-        let (doorbell, rang) = mpsc::channel::<()>();
-        let watch = FolderWatch::new(paths.root(), Files::FolderOnly, move || {
-            let _ = doorbell.send(());
-        });
-        if is_paired(paths) {
+#[derive(Serialize)]
+struct KeeperTrace<'a> {
+    event: &'static str,
+    result: &'a str,
+    why: &'a str,
+}
+
+/// What wakes the loop.
+#[derive(Debug)]
+enum Event {
+    /// Something in the state folder was created, removed or renamed.
+    Ring,
+    /// A helper this companion started has exited.
+    ChildExited(u32),
+}
+
+/// The state folder's doorbell plus the helpers' exits, on one channel. The watch lives as long as the loop
+/// (made again if the folder is replaced), so a ring between a check and the wait after it is never lost.
+struct Doorbell {
+    root: PathBuf,
+    trace: TraceFile,
+    tx: Sender<Event>,
+    rx: Receiver<Event>,
+    watch: Option<FolderWatch>,
+    noted: bool,
+}
+
+impl Doorbell {
+    fn new(paths: &StatePaths) -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self {
+            root: paths.root().to_owned(),
+            trace: TraceFile::new(paths.session_trace()),
+            tx,
+            rx,
+            watch: None,
+            noted: false,
+        }
+    }
+
+    fn sender(&self) -> Sender<Event> {
+        self.tx.clone()
+    }
+
+    /// A live watch on the state folder, made (again) when there is none.
+    fn ensure_watch(&mut self) {
+        if self.watch.as_ref().is_some_and(FolderWatch::is_alive) {
             return;
         }
-        let Some(watch) = watch else {
-            std::thread::sleep(NO_WATCH_RETRY);
-            continue;
-        };
-        // The sender lives in the watch, so `recv` ends only with a ring.
-        while rang.recv().is_ok() {
-            if is_paired(paths) {
-                return;
+        let _ = fsx::create_private_dir_all(&self.root);
+        let ring = self.tx.clone();
+        self.watch = FolderWatch::new(&self.root, Files::FolderOnly, move || {
+            let _ = ring.send(Event::Ring);
+        });
+        if self.watch.is_none() && !self.noted {
+            self.noted = true;
+            note(&self.trace, "no-watch", "rechecks every 5 s instead");
+        }
+    }
+
+    /// The next event, or `None` at `deadline` (or at the next recheck when there is no watch).
+    fn next(&mut self, deadline: Option<Instant>) -> Option<Event> {
+        let recheck = self
+            .watch
+            .is_none()
+            .then(|| Instant::now() + NO_WATCH_RECHECK);
+        match [deadline, recheck].into_iter().flatten().min() {
+            // This struct holds a sender, so the wait ends only with an event.
+            None => self.rx.recv().ok(),
+            Some(until) => self
+                .rx
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+                .ok(),
+        }
+    }
+
+    /// Wait until `cond` holds (true) or `deadline` passes (false), checking at each event.
+    fn wait_until(&mut self, deadline: Option<Instant>, mut cond: impl FnMut() -> bool) -> bool {
+        loop {
+            self.ensure_watch();
+            if cond() {
+                return true;
             }
-            if !watch.is_alive() {
-                break; // the folder was replaced: watch the new one
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                return false;
             }
+            self.next(deadline);
         }
     }
 }

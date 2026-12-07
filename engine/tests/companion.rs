@@ -16,11 +16,16 @@ use std::time::{Duration, Instant};
 use nomo::base::config::{PairingId, PcSecret, completed_config_json};
 use nomo::base::paths::StatePaths;
 use nomo::crypto::SymmetricKey;
-use nomo::helper::ownership::{instance_lock_path, open_lock_file, read_pidfile};
+use nomo::helper::ownership::{
+    ensure_helper_with, instance_lock_path, open_lock_file, read_pidfile,
+};
 
 const IDLE_GRACE_MS: u64 = 600;
 /// Comfortably past the grace plus a few cycles: an idle helper with no companion is gone well before.
 const PAST_GRACE: Duration = Duration::from_millis(2_500);
+/// Past the companion's restart of a helper that stopped young: its 2 s handover grace plus the first 1 s
+/// pause, with room.
+const PAST_RESTART: Duration = Duration::from_secs(5);
 /// The bound for anything that should happen "soon" (a spawn, an exit, a restart after the 1 s pause).
 const SOON: Duration = Duration::from_secs(15);
 
@@ -55,8 +60,12 @@ impl Rig {
     }
 
     fn pair(&self) {
+        self.pair_with("http://127.0.0.1:9");
+    }
+
+    fn pair_with(&self, url: &str) {
         let text = completed_config_json(
-            "http://127.0.0.1:9",
+            url,
             &PairingId::parse("0123456789abcdef0123456789abcdef").unwrap(),
             &PcSecret::new("secret"),
             &SymmetricKey::from_slice(&[7; 32]).unwrap(),
@@ -98,6 +107,18 @@ impl Rig {
             .unwrap();
         self.children.push(child);
         self.children.len() - 1
+    }
+
+    /// `nomo <args>` run to the end; its stdout.
+    fn run(&self, args: &[&str]) -> String {
+        let out = self
+            .command(env!("CARGO_BIN_EXE_nomo"))
+            .args(args)
+            .stdout(Stdio::piped())
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
     }
 
     fn start_helper(&mut self) -> usize {
@@ -241,7 +262,7 @@ fn the_helper_idles_out_only_without_a_companion() {
     let mut rig = Rig::new("rule");
     rig.pair();
     let claim = nomo::desktop::claim_companion(&rig.paths);
-    assert!(claim.is_some());
+    assert!(claim.is_ok());
     let child = rig.start_helper();
     assert!(eventually(SOON, || rig.helper().is_some()));
     let helper = rig.helper().unwrap();
@@ -286,4 +307,177 @@ fn the_companion_finds_the_engine_beside_itself() {
         nomo::desktop::engine_beside(companion).as_deref(),
         Some(Path::new(env!("CARGO_BIN_EXE_nomo")))
     );
+}
+
+/// The companion waits for `reset` (bug 1 of the PR #84 review). Reset holds `reset.lock` from before it stops
+/// the helper until it returns, and the companion takes that lock (shared) before it starts one, so no courier
+/// replays the frames reset is clearing and no second activity scan writes beside reset's.
+#[test]
+fn reset_and_the_companion_take_turns() {
+    let mut rig = Rig::new("reset");
+    rig.pair();
+    rig.start_companion();
+    assert!(eventually(SOON, || rig.helper().is_some()));
+    let first = rig.helper().unwrap();
+
+    // Reset waits for the lock: while this test holds it, a reset neither runs nor stops the helper.
+    let held = open_lock_file(&rig.paths.reset_lock(), true).unwrap();
+    held.lock().unwrap();
+    let mut reset = rig
+        .command(env!("CARGO_BIN_EXE_nomo"))
+        .arg("reset")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(PAST_GRACE);
+    assert!(
+        reset.try_wait().unwrap().is_none(),
+        "reset ran without the lock"
+    );
+    assert_eq!(rig.helper(), Some(first));
+
+    // The companion waits for it too: a helper that stops while a reset holds the lock is not started again,
+    // even past the companion's handover grace and restart pause.
+    Rig::signal(first, rustix::process::Signal::TERM);
+    assert!(eventually(SOON, || gone(first)));
+    std::thread::sleep(PAST_RESTART);
+    assert_eq!(rig.helper(), None, "a helper started during a reset");
+
+    // Lock let go: the reset runs (nothing left to stop), then the companion starts the helper again.
+    drop(held);
+    let out = reset.wait_with_output().unwrap();
+    let out = String::from_utf8(out.stdout).unwrap();
+    assert!(out.starts_with("No watchdog running."), "{out}");
+    assert!(
+        eventually(SOON, || rig.helper().is_some()),
+        "no helper after reset"
+    );
+
+    // With a helper to stop, reset says Nomo Desktop starts it again.
+    let out = rig.run(&["reset"]);
+    assert!(
+        out.starts_with(
+            "Stopped the watchdog (Nomo Desktop starts it again when this reset is done)."
+        ),
+        "{out}"
+    );
+    assert!(eventually(SOON, || rig.helper().is_some()));
+}
+
+/// A helper the companion started runs in the login session's environment (bug 2 of the review); the first
+/// hook replaces it ONCE with a helper in its own, and the companion keeps that one: no fight.
+#[test]
+fn a_hook_replaces_a_helper_the_companion_started_once() {
+    let mut rig = Rig::new("handover");
+    rig.pair();
+    rig.start_companion();
+    assert!(eventually(SOON, || rig.helper().is_some()));
+    let first = rig.helper().unwrap();
+    let pidfile = rig.paths.watchdog_pid();
+    assert!(read_pidfile(&pidfile).unwrap().from_desktop);
+
+    // The hook's own call (`ensure_helper`), here with the hook's spawn done by the rig.
+    let mut spawn = false;
+    let status = ensure_helper_with(&pidfile, false, false, &mut || spawn = true);
+    assert!(
+        !status.confirmed && spawn,
+        "a hook kept the Desktop-started helper"
+    );
+    let hook = rig.start_helper();
+    let hook_pid = rig.children[hook].id();
+    assert!(
+        eventually(SOON, || rig.helper() == Some(hook_pid)),
+        "the hook's helper never took over"
+    );
+    assert!(eventually(SOON, || gone(first)));
+    assert!(!read_pidfile(&pidfile).unwrap().from_desktop);
+
+    // Past the companion's handover grace: it kept the hook's helper, and the next hook keeps it too.
+    std::thread::sleep(PAST_GRACE);
+    assert_eq!(
+        rig.helper(),
+        Some(hook_pid),
+        "the companion fought the hook"
+    );
+    assert!(!rig.exited(hook));
+    let mut spawn = false;
+    let status = ensure_helper_with(&pidfile, false, false, &mut || spawn = true);
+    assert!(status.confirmed && !spawn, "replaced twice: {status:?}");
+}
+
+/// A plugin update while the companion runs: a NEWER helper takes the slot and the companion leaves it alone
+/// (newest wins, no fight); once it is gone, the companion starts its own build again. The newer helper is a
+/// stand-in that does what one does: wait for the lock, then write its pidfile.
+#[test]
+fn a_newer_helper_wins_and_the_companion_does_not_fight_it() {
+    let mut rig = Rig::new("update");
+    rig.pair();
+    rig.start_companion();
+    assert!(eventually(SOON, || rig.helper().is_some()));
+    let first = rig.helper().unwrap();
+    let pidfile = rig.paths.watchdog_pid();
+    let lock = instance_lock_path(&pidfile);
+    // The update's hook: SIGTERM to the outranked helper, a newer one started in the same breath.
+    let script = r#"use Fcntl ':flock'; open(my $l, '>>', $ARGV[0]) or die; flock($l, LOCK_EX) or die;
+        open(my $p, '>', "$ARGV[1].tmp") or die; print $p "$$ 9.9.9 newer"; close $p;
+        rename("$ARGV[1].tmp", $ARGV[1]) or die; sleep 60;"#;
+    Rig::signal(first, rustix::process::Signal::TERM);
+    let newer = rig
+        .command("/usr/bin/perl")
+        .args(["-e", script])
+        .arg(&lock)
+        .arg(&pidfile)
+        .arg("cc-watchdog")
+        .spawn()
+        .unwrap();
+    let newer_pid = newer.id();
+    rig.children.push(newer);
+    let newer = rig.children.len() - 1;
+    assert!(
+        eventually(SOON, || rig.helper() == Some(newer_pid)),
+        "the newer helper never took the slot"
+    );
+    std::thread::sleep(PAST_GRACE);
+    assert!(!rig.exited(newer), "the companion stopped the newer helper");
+    assert_eq!(rig.helper(), Some(newer_pid), "the companion fought it");
+
+    rig.children[newer].kill().unwrap();
+    rig.children[newer].wait().unwrap();
+    assert!(
+        eventually(SOON, || rig.helper().is_some_and(|p| p != newer_pid)),
+        "the companion did not start its own once the newer one was gone"
+    );
+}
+
+/// A newer Nomo Desktop (the app updated in place) takes over from the running older one: SIGTERM to it, then
+/// the lock once it let go. The helper is left running throughout.
+#[test]
+fn a_newer_companion_takes_over_from_an_older_one() {
+    let mut rig = Rig::new("takeover");
+    rig.pair();
+    let old = rig.start_companion();
+    let old_pid = rig.children[old].id();
+    assert!(eventually(SOON, || rig.helper().is_some()));
+    let helper = rig.helper().unwrap();
+    assert_eq!(
+        read_pidfile(&rig.paths.companion_pid()).map(|p| p.pid.0),
+        Some(old_pid)
+    );
+    // The running one is now an older build (a bare pid reads as older than any version).
+    std::fs::write(rig.paths.companion_pid(), old_pid.to_string()).unwrap();
+
+    let new = rig.start_companion();
+    let new_pid = rig.children[new].id();
+    assert!(
+        eventually(SOON, || rig.exited(old)),
+        "the older companion was not asked to stop"
+    );
+    assert!(
+        eventually(SOON, || read_pidfile(&rig.paths.companion_pid())
+            .is_some_and(|p| p.pid.0 == new_pid)),
+        "the newer companion did not take the slot"
+    );
+    assert!(nomo::desktop::companion_alive(&rig.paths));
+    assert!(!rig.exited(new));
+    assert_eq!(rig.helper(), Some(helper), "the helper was touched");
 }

@@ -317,6 +317,11 @@ impl StatePaths {
     pub fn companion_pid(&self) -> PathBuf {
         self.file("companion.pid")
     }
+    /// Held exclusively by `reset` while it runs (NOM-338): Nomo Desktop takes it shared before it starts a
+    /// helper, so it never starts one in the middle of a reset that is clearing what that helper would send.
+    pub fn reset_lock(&self) -> PathBuf {
+        self.file("reset.lock")
+    }
     /// The start-at-login opt-out (zero-byte flag), the user's choice: while it exists Nomo Desktop never
     /// adds its login item. In the state folder, so it survives every update.
     pub fn no_login_item(&self) -> PathBuf {
