@@ -230,8 +230,9 @@ BS-NEW-280  needs process.getuid (no uid on Windows)
 BS-NEW-2895  needs process.getuid (no uid on Windows)
 BS-TR-67  needs process.getuid (no uid on Windows)
 
-# ── Asserts Unix permission bits (32)
+# ── Asserts Unix permission bits (33)
 # 0600 / 0700 modes. Windows files have no mode bits: privacy there is the profile folder's access list (NOM-326).
+BS-AD-34  asserts Unix mode bits
 BS-HD-02  asserts Unix mode bits
 BS-HD-38  asserts Unix mode bits
 BS-HD-46  asserts Unix mode bits
@@ -318,8 +319,13 @@ BS-TR-142  LAN is deferred on Windows
 BS-WDA-42  LAN is deferred on Windows
 BS-WDA-69  LAN is deferred on Windows
 
-# ── Claude Desktop's Windows folder is unverified (1)
-# The activity scan reads Claude Desktop's agent-mode transcripts from its Mac folder (~/Library/Application Support/Claude) only; its Windows folder is not verified, so it is not guessed (NOM-330).
+# ── Activity folders unverified on Windows (6)
+# On Windows the activity scan reads only the agents whose Windows folders are known (Claude Code, Codex, Antigravity). OpenCode's and Devin's databases and Claude Desktop's agent-mode transcripts are not read there until their Windows folders are verified on a real PC: skipped, never guessed from the Unix layout (NOM-330).
+BS-AD-42  OpenCode activity folder unverified on Windows (NOM-330)
+BS-AD-72  OpenCode activity folder unverified on Windows (NOM-330)
+BS-AD-43  Devin activity folder unverified on Windows (NOM-330)
+BS-AD-76  Devin activity folder unverified on Windows (NOM-330)
+BS-AD-78  Devin activity folder unverified on Windows (NOM-330)
 BS-AD-57  Claude Desktop agent-mode folder unverified on Windows (NOM-330)
 
 # ── Usage collector: the stand-in agy is a #!/bin/sh script (2)
