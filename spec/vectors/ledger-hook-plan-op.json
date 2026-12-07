@@ -1024,6 +1024,26 @@
       "expected": false
     },
     {
+      "name": "yieldsToLiveHold SessionStart {\"source\":\"compact\"}",
+      "input": {
+        "hookName": "SessionStart",
+        "input": {
+          "source": "compact"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "yieldsToLiveHold SessionStart {\"source\":\"resume\"}",
+      "input": {
+        "hookName": "SessionStart",
+        "input": {
+          "source": "resume"
+        }
+      },
+      "expected": false
+    },
+    {
       "name": "yieldsToLiveHold UserPromptSubmit",
       "input": {
         "hookName": "UserPromptSubmit",
