@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 use nomo::helper::ownership::spawn_detached;
 
+mod support;
+
 #[test]
 fn a_spawned_helper_leads_its_own_session() {
     let mut child = spawn_detached(
@@ -39,12 +41,12 @@ fn a_spawned_helper_leads_its_own_session() {
     assert_eq!(group, pid, "and it leads its own process group");
 }
 
+/// In a throwaway, unpaired HOME: on a paired Mac the inherited environment made this a real helper on the
+/// real state folder (it took over the live pairing, 2026-12-08), and `output()` waited on it.
 #[test]
 fn the_helper_entry_exits_zero_in_silence() {
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_nomo"))
-        .arg("cc-watchdog")
-        .output()
-        .expect("run");
+    let sandbox = support::Sandbox::new("helper-silence");
+    let out = sandbox.nomo().arg("cc-watchdog").output().expect("run");
     assert_eq!(
         (out.status.code(), out.stdout.len(), out.stderr.len()),
         (Some(0), 0, 0)
