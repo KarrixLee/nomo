@@ -446,17 +446,19 @@ fn builder() -> reqwest::ClientBuilder {
 
 /// How long a connect to THIS machine may take (NOM-343). The kernel answers a loopback SYN itself, at once:
 /// with a connection when something listens (no program has to run), with a refusal when nothing does. But
-/// Windows does not take a refusal for an answer: it sends the SYN again twice, about 0.5 s apart, so a
-/// connect to a closed local port failed only after ~2 s there (Mac and Linux: under a millisecond), and a
-/// hook uploading to a local relay that was down spent its whole 2 s budget and traced a timeout instead of
-/// a network error. Cut at 200 ms, below Windows' first retry, whatever an attempt's own timeout. It never
-/// cuts a connect that would succeed: the timer only wins when the connect is not finished when both are
-/// polled (tokio polls the connect first), and a listening loopback port finishes it in microseconds (the
-/// one exception, a Linux listener whose accept queue is full and drops the SYN, is a wedged local
-/// listener, which every caller already treats as down: the hold's LAN poll allows 250 ms in all). With
-/// `localhost` naming both `::1` and `127.0.0.1`, each address gets half (hyper-util's rule), still far
-/// over a real loopback connect and under the retry.
-const LOOPBACK_CONNECT_TIMEOUT: Duration = Duration::from_millis(200);
+/// Windows does not take a refusal for an answer: it sends the SYN again, twice, so a connect to a closed
+/// local port failed only after ~2 s there (Mac and Linux: under a millisecond), and a hook uploading to a
+/// local relay that was down spent its whole 2 s budget and traced a timeout instead of a network error.
+///
+/// 500 ms, for the whole connect (reqwest's timeout covers every address): `localhost` names `::1` first,
+/// and against a listener on 127.0.0.1 only Windows retries that refusal too, so the second address must
+/// still get its turn when hyper-util's happy-eyeballs fallback starts it at 300 ms (seen on the Windows
+/// runner with a 200 ms cut). It never cuts a connect that would succeed: the timer only wins when the
+/// connect is not finished when both are polled (tokio polls the connect first), and a listening loopback
+/// port finishes it in microseconds (the one exception, a Linux listener whose accept queue is full and
+/// drops the SYN, is a wedged local listener, which every caller already treats as down: the hold's LAN
+/// poll allows 250 ms in all).
+const LOOPBACK_CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Is `url`'s host this machine: `localhost`, 127.0.0.0/8 or `::1` (an IPv4-mapped one included)?
 fn is_loopback_url(url: &str) -> bool {
