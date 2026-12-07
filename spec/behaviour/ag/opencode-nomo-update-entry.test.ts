@@ -16,7 +16,7 @@ function checkout(sb: Sandbox, version = "2.1.22"): { root: string; target: stri
   const installs = join(sb.root, "tmp", "installs.log");
   sb.write(join(root, "plugin", "dist", "opencode.js"), "export default {};\n");
   sb.write(join(root, "plugin", ".claude-plugin", "plugin.json"), { name: "nomo", version });
-  sb.write(join(root, "plugin", "bin", ENGINE), `#!/bin/sh\necho "$*|$(pwd -P)" >> ${shq(installs)}\nexit \${INSTALL_EXIT:-0}\n`, { mode: 0o755 });
+  sb.write(join(root, "plugin", "bin", ENGINE), `#!/bin/sh\n[ "$1" = --entries ] && { echo opencode-update; [ -n "$NO_SETUP" ] || echo setup; exit 0; }\necho "$*|$(pwd -P)" >> ${shq(installs)}\nexit \${INSTALL_EXIT:-0}\n`, { mode: 0o755 });
   return { root, target: join(root, "plugin", "dist", "opencode.js"), installs };
 }
 const stubText = (target: string) => `// nomo-opencode-install — regenerate with x\nexport { default } from "${target}";\n`;
@@ -121,6 +121,14 @@ spec("BS-AG-327", "a behind checkout is fast-forwarded and its installer re-run 
   expect([r.exitCode, r.stdout]).toEqual([0, `OpenCode plugin: ${root}\nUpdate available: 2.1.22 → 2.1.23.\nUpdated to 2.1.23.\n${restart}\n`]);
   expect(sb.fakeCalls("git").filter((a) => a.includes("merge") && a.includes("--ff-only"))).toEqual([["-C", root, "merge", "--ff-only", "origin/main"]]);
   expect(log()).toEqual([`setup opencode-install|${realpathSync(root)}`]);
+
+  // A pulled checkout older than 2.5.7 (its engine has no `setup`): its own opencode-install.sh is the installer.
+  rmSync(installs);
+  sb.write(join(root, "plugin", "scripts", "opencode-install.sh"), `#!/bin/sh\necho "sh $*|$(pwd -P)" >> ${shq(installs)}\n`, { mode: 0o755 });
+  r = await sb.run("opencode-update", { env: { NO_SETUP: "1" } });
+  expect(r.exitCode).toBe(0);
+  expect(log()).toEqual([`sh |${realpathSync(root)}`]);
+  rmSync(join(root, "plugin", "scripts"), { recursive: true });
 
   r = await sb.run("opencode-update", { env: { INSTALL_EXIT: "1" } });
   expect(r.exitCode).toBe(1);
