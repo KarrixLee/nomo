@@ -453,11 +453,13 @@ fn builder() -> reqwest::ClientBuilder {
 /// 500 ms, for the whole connect (reqwest's timeout covers every address): `localhost` names `::1` first,
 /// and against a listener on 127.0.0.1 only Windows retries that refusal too, so the second address must
 /// still get its turn when hyper-util's happy-eyeballs fallback starts it at 300 ms (seen on the Windows
-/// runner with a 200 ms cut). It never cuts a connect that would succeed: the timer only wins when the
-/// connect is not finished when both are polled (tokio polls the connect first), and a listening loopback
-/// port finishes it in microseconds (the one exception, a Linux listener whose accept queue is full and
-/// drops the SYN, is a wedged local listener, which every caller already treats as down: the hold's LAN
-/// poll allows 250 ms in all).
+/// runner with a 200 ms cut). A connect to a listening loopback address finishes in microseconds, and
+/// tokio polls the connect before the timer, so the cut lands only on a port that refuses, or on a Linux
+/// listener whose accept queue is full and drops the SYN: a wedged local listener, which every caller
+/// already treats as down (the hold's LAN poll allows 250 ms in all). The one connect that can succeed
+/// late is a `localhost` dev relay on a loaded Windows machine, where the IPv4 fallback starts at ~300 ms
+/// and can pass 500 ms. The helper's LAN peers and the test relays use 127.0.0.1, so only a hand-set
+/// `NOMO_WORKER_URL=http://localhost:…` can hit it.
 const LOOPBACK_CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Is `url`'s host this machine: `localhost`, 127.0.0.0/8 or `::1` (an IPv4-mapped one included)?

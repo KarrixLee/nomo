@@ -12,8 +12,9 @@
 //! parent folder is watched too, only to see the folder itself go.
 //!
 //! Hostile input (RUST-STYLE 6, plan D36): the folder is opened by this module with `O_NOFOLLOW` and
-//! checked to be a real directory owned by this user, so a link or a foreign folder is never watched; a
-//! watched file is opened `O_NOFOLLOW|O_NONBLOCK` (a FIFO planted there can neither block nor be watched)
+//! checked to be a real directory (never a link or junction) and, on Unix, owned by this user, so a
+//! foreign folder is never watched there. Windows has no owner check: the state folder's privacy is the
+//! profile's access list (NOM-326). A watched file is opened `O_NOFOLLOW|O_NONBLOCK` (a FIFO planted there can neither block nor be watched)
 //! and kept only if it is a regular file. Nothing here reads a byte of any file.
 
 use std::path::Path;
@@ -39,7 +40,7 @@ pub struct FolderWatch(imp::Watch);
 
 impl FolderWatch {
     /// Watch `dir` and call `ring` (from another thread) on every change. `None` when the folder is
-    /// missing, is a link, is not a directory or is not this user's, or the watch could not be set up.
+    /// missing, is a link or junction, is not a directory or (on Unix) is not this user's, or the watch could not be set up.
     pub fn new(dir: &Path, files: Files, ring: impl Fn() + Send + 'static) -> Option<Self> {
         imp::Watch::start(dir, files, ring).ok().map(Self)
     }
