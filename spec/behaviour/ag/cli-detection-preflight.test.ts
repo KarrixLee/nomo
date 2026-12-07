@@ -34,6 +34,14 @@ spec("BS-AG-61", "installer: Cursor counts as installed when its hooks.json (CUR
   const r = await cli.run(["--dry-run", "--cursor"], { env: { CURSOR_CONFIG_DIR: dir } });
 
   expect(r.stdout).toContain(`already installed — updates ${sb.home}/.nomo, then refreshes hooks.json and the /nomo-* skills\n`);
+
+  // Today's line (installer_lines.rs: the engine first, run.sh behind it) counts too.
+  const root = "/somewhere/plugin";
+  const today = `if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; ` +
+    `[ -x '${root}/bin/'"$NOMOB" ] && [ "$HOME/.config/cc-status/engine-ok"'${root}/bin/'"$NOMOB" -nt '${root}/bin/'"$NOMOB" ] && exec '${root}/bin/'"$NOMOB" cursor-status; '${root}/scripts/run.sh' '${root}/dist/cursor-status.mjs'`;
+  sb.write(join(dir, "hooks.json"), { version: 1, hooks: { stop: [{ command: today }] } });
+  const direct = await cli.run(["--dry-run", "--cursor"], { env: { CURSOR_CONFIG_DIR: dir } });
+  expect(direct.stdout).toContain("         already installed — updates ");
 });
 
 spec("BS-AG-62", "installer: Antigravity counts as installed when ~/.gemini/config/hooks.json runs antigravity-hook.sh", INSTALLER, async (sb) => {

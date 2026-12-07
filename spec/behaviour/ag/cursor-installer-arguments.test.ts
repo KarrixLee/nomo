@@ -1,8 +1,8 @@
-// AG: Installer: arguments, paths, preflight (plugin/scripts/cursor-install.mjs). Kept JS, run with node.
+// AG: Installer: arguments, paths, preflight (`nomo setup cursor-install`, engine/src/setup/cursor.rs).
 import { expect } from "bun:test";
-import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { PLUGIN, spec, type Sandbox } from "../../harness";
+import { PLUGIN, setupArgv, spec, type Sandbox } from "../../harness";
 
 const EVENTS = ["sessionStart", "beforeSubmitPrompt", "postToolUse", "postToolUseFailure", "afterShellExecution", "afterFileEdit", "stop", "sessionEnd"];
 const SKILLS = ["nomo-approvals", "nomo-pair", "nomo-reset", "nomo-status", "nomo-unpair"];
@@ -13,21 +13,19 @@ function pluginRoot(sb: Sandbox, name = "plugin"): string {
   const root = join(sb.root, name);
   mkdirSync(join(root, "scripts"), { recursive: true });
   mkdirSync(join(root, "dist"), { recursive: true });
-  copyFileSync(join(PLUGIN, "scripts", "cursor-install.mjs"), join(root, "scripts", "cursor-install.mjs"));
   cpSync(join(PLUGIN, "cursor-skills"), join(root, "cursor-skills"), { recursive: true });
   writeFileSync(join(root, "dist", "cursor-status.mjs"), "// stub bundle\n");
   writeFileSync(join(root, "scripts", "run.sh"), '#!/bin/sh\necho "$@"\n', { mode: 0o755 });
   return realpathSync(root);
 }
-const node = (sb: Sandbox) => (existsSync(join(sb.binDir, "node")) ? join(sb.binDir, "node") : join(sb.binDir, "bun"));
 const install = (sb: Sandbox, root: string, args: string[] = [], env: Record<string, string> = {}) =>
-  sb.exec([node(sb), join(root, "scripts", "cursor-install.mjs"), ...args], { env: { CURSOR_CONFIG_DIR: sb.path("~/.cursor"), ...env } });
+  sb.exec(setupArgv(root, "cursor-install", args), { env: { CURSOR_CONFIG_DIR: sb.path("~/.cursor"), ...env } });
 
 spec("BS-AG-151", "--help prints the usage and writes nothing; an unknown argument is named on stderr, exit 1", async (sb) => {
   const root = pluginRoot(sb);
   mkdirSync(sb.path("~/.cursor"));
   const help = await install(sb, root, ["--help"]);
-  expect([help.exitCode, help.stdout, help.stderr]).toEqual([0, "usage: cursor-install.mjs [--uninstall] [--force] [--approvals on|off]\n", ""]);
+  expect([help.exitCode, help.stdout, help.stderr]).toEqual([0, "usage: nomo setup cursor-install [--uninstall] [--force] [--approvals on|off]\n", ""]);
   const bogus = await install(sb, root, ["--bogus"]);
   expect([bogus.exitCode, bogus.stdout, bogus.stderr]).toEqual([1, "", "cursor-install: unknown argument: --bogus\n"]);
   expect(sb.ls("~/.cursor")).toEqual([]);

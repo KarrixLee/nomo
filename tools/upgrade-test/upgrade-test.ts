@@ -195,11 +195,16 @@ class Machine {
 
   // Installer-written lines (Cursor, Devin, Antigravity), read back from the agents' own config files.
   installers(): { cursor: number | null; devin: number | null; agy: number | null; out: string } {
-    const run = (s: string) => spawnSync("node", [join(this.cloneRoot, "scripts", s)], { env: this.envFor(), encoding: "utf8", timeout: 60_000 });
-    const c = run("cursor-install.mjs"), d = run("devin-install.mjs"), a = run("antigravity-install.mjs");
+    // 2.5.4's tree has the JavaScript installers; since NOM-340 (2.5.7) they are the engine's `nomo setup <leg>`.
+    const run = (leg: string) => {
+      const script = join(this.cloneRoot, "scripts", `${leg}.mjs`);
+      const [cmd, ...args] = existsSync(script) ? ["node", script] : [join(this.cloneRoot, "bin", BIN_NAME), "setup", leg];
+      return spawnSync(cmd!, args, { env: this.envFor(), encoding: "utf8", timeout: 60_000 });
+    };
+    const c = run("cursor-install"), d = run("devin-install"), a = run("antigravity-install");
     return { cursor: c.status, devin: d.status, agy: a.status, out: [c, d, a].map((r) => `${r.stdout}${r.stderr}`.trim()).join("\n---\n") };
   }
-  /** The sandbox env for a process run outside the spawner (the installers: plain node, no hooks). */
+  /** The sandbox env for a process run outside the spawner (the installers: no hooks). */
   envFor(): Record<string, string> {
     return { PATH: `${this.sb.binDir}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: this.sb.home, NOMO_CC_DIR: this.sb.ccDir, CODEX_HOME: this.sb.codexHome, TZ: "UTC", LANG: "en_US.UTF-8", NOMO_NO_OPEN: "1" };
   }

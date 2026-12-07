@@ -1114,4 +1114,34 @@ mod tests {
             assert_eq!(got, r["expected"], "{name}");
         }
     }
+
+    /// The skill template (antigravity-skill-command.mjs until NOM-340): every key expands to its exact
+    /// run.sh line, a spelling outside `[a-z-]+` or an unclosed one is left as text, an unknown key is an
+    /// error; the safe set is drawn from the template and recognised as Nomo's own.
+    #[test]
+    fn skill_templates_expand_every_key_and_refuse_an_unknown_one() {
+        let r = "/h/p";
+        assert_eq!(
+            expand_skill_template("a {{nomo-command pair-wait}} b {{nomo-command reset}}\n", r)
+                .as_deref(),
+            Ok(
+                "a '/h/p/scripts/run.sh' '/h/p/dist/pair.mjs' wait --timeout 60 b '/h/p/scripts/run.sh' '/h/p/dist/reset.mjs'\n"
+            )
+        );
+        let left = "{{nomo-command Pair}} {{nomo-command }} {{nomo-command pair";
+        assert_eq!(expand_skill_template(left, r).as_deref(), Ok(left));
+        assert_eq!(
+            expand_skill_template("{{nomo-command nope}}", r),
+            Err("unknown Nomo skill command: nope".to_owned())
+        );
+        for (script, args) in SAFE_SKILL_COMMANDS {
+            assert!(
+                SKILL_COMMANDS
+                    .iter()
+                    .any(|(_, s, a)| *s == script && *a == args),
+                "{script} {args}"
+            );
+            assert!(is_nomo_skill_command(&skill_command(r, script, args), r));
+        }
+    }
 }

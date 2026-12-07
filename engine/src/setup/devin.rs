@@ -518,4 +518,166 @@ mod tests {
         let mut bad = json!({ "hooks": { "Stop": {} } });
         assert!(merge_hooks(&mut bad, "/n").is_err());
     }
+
+    /// `devinHooks(root)` as the `{ event: [entry] }` object a fresh install writes under `hooks`.
+    fn want(root: &str) -> Value {
+        Value::Object(
+            devin_hooks(root)
+                .into_iter()
+                .map(|(event, entry)| (event.to_owned(), json!([entry])))
+                .collect(),
+        )
+    }
+    fn group(command: &str, timeout: u32) -> Value {
+        json!({ "hooks": [{ "type": "command", "command": command, "timeout": timeout }] })
+    }
+    fn line(hooks: &Value, event: &str) -> String {
+        hooks[event][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    /// An older install's question entry ran the STATUS command: a re-run swaps it for the approval command,
+    /// in place (ported from devin-install.test.ts with the installer, NOM-340).
+    #[test]
+    fn an_older_question_entry_becomes_the_approval_command_in_place() {
+        let mut old = json!({ "hooks": { "PreToolUse": [{ "matcher": "^ask_user_question$", "hooks": [
+            { "type": "command", "command": "'/r/scripts/run.sh' '/r/dist/devin-status.mjs'", "timeout": 10 },
+        ] }] } });
+        assert!(merge_hooks(&mut old, "/r").is_ok());
+        assert_eq!(old["hooks"]["PreToolUse"], want("/r")["PreToolUse"]);
+    }
+
+    /// 2.5.4's run.sh lines (NOM-245) and a 2.5.5 build's lines from before NOM-250 (no stamp test) are ours
+    /// and replaced in place; a stamp test naming another root than the binary's is not ours.
+    #[test]
+    fn older_shapes_of_our_lines_are_replaced_in_place() {
+        let now = want("/r");
+        let stamp =
+            r#"[ "$HOME/.config/cc-status/engine-ok"'/r/bin/'"$NOMOB" -nt '/r/bin/'"$NOMOB" ] && "#;
+        let unstamped = |event: &str| line(&now, event).replacen(stamp, "", 1);
+        assert!(!unstamped("Stop").contains("engine-ok"));
+        let shapes = [
+            (
+                "'/r/scripts/run.sh' '/r/dist/devin-status.mjs'".to_owned(),
+                "'/r/scripts/run.sh' '/r/dist/devin-approve.mjs'; exit 0".to_owned(),
+            ),
+            (unstamped("Stop"), unstamped("PermissionRequest")),
+        ];
+        for (stop, approve) in shapes {
+            assert!(devin_entry(&group(&stop, 10)) && devin_entry(&group(&approve, 86400)));
+            let mut old = json!({ "hooks": { "Stop": [group(&stop, 10)], "PermissionRequest": [group(&approve, 86400)] } });
+            assert!(merge_hooks(&mut old, "/r").is_ok());
+            assert_eq!(old["hooks"]["Stop"], now["Stop"], "{stop}");
+            assert_eq!(
+                old["hooks"]["PermissionRequest"], now["PermissionRequest"],
+                "{approve}"
+            );
+        }
+        for (event, entry) in devin_hooks("/r") {
+            assert!(devin_entry(&entry), "{event}");
+        }
+        let elsewhere = line(&now, "Stop").replacen("engine-ok\"'/r/", "engine-ok\"'/x/", 1);
+        assert!(!devin_entry(&group(&elsewhere, 10)));
+    }
+
+    /// NOM-247: 2.5.4's entry beside today's, today's twice, 2.5.4's twice: one Nomo entry per event stays,
+    /// the user's own where it was; the first 2.5.4 entry becomes today's.
+    #[test]
+    fn a_doubled_install_keeps_one_entry_per_event() {
+        let today = want("/r");
+        let old = group("'/r/scripts/run.sh' '/r/dist/devin-status.mjs'", 10);
+        let mine = json!({ "hooks": [{ "type": "command", "command": "./mine.sh" }] });
+        let (stop, approve, post) = (
+            &today["Stop"][0],
+            &today["PermissionRequest"][0],
+            &today["PostToolUse"][0],
+        );
+        let mut doubled = json!({ "hooks": {
+            "Stop": [stop, mine, old],
+            "PermissionRequest": [approve, approve],
+            "PostToolUse": [old, mine, old],
+        } });
+        assert!(merge_hooks(&mut doubled, "/r").is_ok());
+        assert_eq!(doubled["hooks"]["Stop"], json!([stop, mine]));
+        assert_eq!(
+            doubled["hooks"]["PermissionRequest"],
+            today["PermissionRequest"]
+        );
+        assert_eq!(doubled["hooks"]["PostToolUse"], json!([post, mine]));
+    }
+
+    /// Uninstall removes only ours, and drops an event (or the `hooks` key) only when removing ours emptied it.
+    #[test]
+    fn uninstall_drops_an_event_or_hooks_only_when_ours_emptied_it() {
+        let mut fresh = json!({ "version": 1 });
+        assert!(merge_hooks(&mut fresh, "/r").is_ok());
+        remove_hooks(&mut fresh);
+        assert_eq!(fresh, json!({ "version": 1 }));
+        // An event the user left EMPTY themselves is not ours to delete.
+        let mut theirs_empty = json!({ "hooks": { "Stop": [], "Notification": [] } });
+        assert!(merge_hooks(&mut theirs_empty, "/r").is_ok());
+        remove_hooks(&mut theirs_empty);
+        assert_eq!(theirs_empty, json!({ "hooks": { "Notification": [] } }));
+        // An entry mixing our command with someone else's is not ours.
+        let mixed = json!({ "hooks": { "Stop": [{ "hooks": [
+            { "type": "command", "command": "'/r/scripts/run.sh' '/r/dist/devin-status.mjs'" },
+            { "type": "command", "command": "./x.sh" },
+        ] }] } });
+        let mut after = mixed.clone();
+        remove_hooks(&mut after);
+        assert_eq!(after, mixed);
+    }
+
+    /// An event we write that is not a list is the user's data: refused, nothing changed; an event we never
+    /// write keeps its odd value.
+    #[test]
+    fn an_event_of_ours_that_is_not_a_list_is_refused() {
+        let mut bad = json!({ "hooks": { "PermissionRequest": { "mine": true } } });
+        let before = bad.clone();
+        assert!(
+            merge_hooks(&mut bad, "/r").is_err_and(|e| e.contains("\"hooks.PermissionRequest\""))
+        );
+        assert_eq!(bad, before);
+        let mut custom = json!({ "hooks": { "Custom": { "mine": true } } });
+        assert!(merge_hooks(&mut custom, "/r").is_ok());
+        assert_eq!(custom["hooks"]["Custom"], json!({ "mine": true }));
+    }
+
+    /// Every plugin skill carries exactly the plugin-cache search `user_skill` swaps for the checkout, and its
+    /// own name (devin-install.test.ts › native Devin plugin › manifest).
+    #[test]
+    fn every_plugin_skill_has_the_search_user_skill_swaps() {
+        let skills = [
+            (
+                "approvals",
+                include_str!("../../../plugin/devin-skills/approvals/SKILL.md"),
+            ),
+            (
+                "pair",
+                include_str!("../../../plugin/devin-skills/pair/SKILL.md"),
+            ),
+            (
+                "reset",
+                include_str!("../../../plugin/devin-skills/reset/SKILL.md"),
+            ),
+            (
+                "status",
+                include_str!("../../../plugin/devin-skills/status/SKILL.md"),
+            ),
+            (
+                "unpair",
+                include_str!("../../../plugin/devin-skills/unpair/SKILL.md"),
+            ),
+        ];
+        for (name, text) in skills {
+            assert!(text.contains(PLUGIN_CACHE_GLOB), "{name}");
+            assert!(text.contains(&format!("name: {name}")), "{name}");
+            assert!(!text.contains("__NOMO_ROOT__"), "{name}");
+            let skill = user_skill(text, "/h/p").unwrap_or_default();
+            assert!(skill.contains("for NOMOR in \"/h/p\"; do"), "{name}");
+            assert!(!skill.contains("plugins/cache"), "{name}");
+        }
+    }
 }

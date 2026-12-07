@@ -4,7 +4,7 @@
 import { expect } from "bun:test";
 import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { PLUGIN, PLUGIN_VERSION, rustBinary, type Sandbox, spec } from "../../harness";
+import { PLUGIN, PLUGIN_VERSION, rustBinary, type Sandbox, setupArgv, spec } from "../../harness";
 import { shell, SHIM_REV } from "./launch-kit";
 
 type Manifest = { hooks: Record<string, { hooks: { command: string }[] }[]> };
@@ -78,7 +78,7 @@ spec("BS-AG-802", "the native Devin plugin's new lines: the binary first, the ol
   expect(sb.relay.events()).toHaveLength(2);
 });
 
-spec("BS-AG-803", "the Cursor line the installer writes now reaches cursor-status through the engine, and the 2.5.4 line still does", { env: quiet, entries: ["cursor-status"] }, async (sb) => {
+spec("BS-AG-803", "the Cursor line the installer writes now reaches cursor-status through the engine, and the 2.5.4 line still does", { env: quiet, entries: ["cursor-status", "setup"] }, async (sb) => {
   const root = copyAt(sb, "~/.nomo/plugin");
   const prompt = (id: string) => ({ cursor_version: "2026.08.11", hook_event_name: "beforeSubmitPrompt", conversation_id: id, generation_id: "G1", prompt: "Fix the flaky retry test", workspace_roots: ["/tmp/x/api"] });
   // The 2.5.4 line, as an install that was never re-run still holds it.
@@ -87,7 +87,7 @@ spec("BS-AG-803", "the Cursor line the installer writes now reaches cursor-statu
 
   // The real installer writes today's line into ~/.cursor/hooks.json, replacing nothing else.
   mkdirSync(sb.path("~/.cursor"), { recursive: true }); // Cursor has run once
-  const install = await sb.exec(["node", join(root, "scripts", "cursor-install.mjs")]);
+  const install = await sb.exec(setupArgv(root, "cursor-install"));
   expect(install.exitCode).toBe(0);
   const written = (JSON.parse(readFileSync(sb.path("~/.cursor/hooks.json"), "utf8")) as { hooks: Record<string, { command: string }[]> }).hooks.beforeSubmitPrompt!;
   expect(written).toHaveLength(1);
@@ -138,8 +138,8 @@ spec("BS-AG-806", "the rollback recipe's step 1: `nomo-ai uninstall --cursor --d
   const devinSeed = { theme_mode: "dark", hooks: { PreToolUse: [{ matcher: "^exec$", hooks: [{ type: "command", command: "./guard.sh" }] }], Stop: [{ hooks: [{ type: "command", command: "./x.sh" }] }] } };
   sb.write("~/.cursor/hooks.json", `${JSON.stringify(cursorSeed, null, 2)}\n`);
   sb.write("~/.config/devin/config.json", `${JSON.stringify(devinSeed, null, 2)}\n`);
-  expect((await sb.exec(["node", join(root, "scripts", "cursor-install.mjs")])).exitCode).toBe(0);
-  expect((await sb.exec(["node", join(root, "scripts", "devin-install.mjs")])).exitCode).toBe(0);
+  expect((await sb.exec(setupArgv(root, "cursor-install"))).exitCode).toBe(0);
+  expect((await sb.exec(setupArgv(root, "devin-install"))).exitCode).toBe(0);
   const cursor = JSON.parse(readFileSync(sb.path("~/.cursor/hooks.json"), "utf8"));
   for (const ev of Object.keys(cursor.hooks)) {
     if (cursor.hooks[ev].some((h: { command: string }) => h.command.includes("cursor-status"))) cursor.hooks[ev].push({ command: `'${real}/scripts/run.sh' '${real}/dist/cursor-status.mjs'`, timeout: 10 });

@@ -1,8 +1,8 @@
-// AG: Installer: hooks.json merge (plugin/scripts/cursor-install.mjs) — shared file, foreign entries untouched.
+// AG: Installer: hooks.json merge (`nomo setup cursor-install`, engine/src/setup/cursor.rs) — shared file, foreign entries untouched.
 import { expect } from "bun:test";
-import { chmodSync, copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { PLUGIN, spec, type Sandbox } from "../../harness";
+import { PLUGIN, setupArgv, spec, type Sandbox } from "../../harness";
 
 const EVENTS = ["sessionStart", "beforeSubmitPrompt", "postToolUse", "postToolUseFailure", "afterShellExecution", "afterFileEdit", "stop", "sessionEnd"];
 
@@ -10,15 +10,13 @@ function pluginRoot(sb: Sandbox, name = "plugin"): string {
   const root = join(sb.root, name);
   mkdirSync(join(root, "scripts"), { recursive: true });
   mkdirSync(join(root, "dist"), { recursive: true });
-  copyFileSync(join(PLUGIN, "scripts", "cursor-install.mjs"), join(root, "scripts", "cursor-install.mjs"));
   cpSync(join(PLUGIN, "cursor-skills"), join(root, "cursor-skills"), { recursive: true });
   writeFileSync(join(root, "dist", "cursor-status.mjs"), "// stub bundle\n");
   writeFileSync(join(root, "scripts", "run.sh"), '#!/bin/sh\necho "$@"\n', { mode: 0o755 });
   return realpathSync(root);
 }
-const node = (sb: Sandbox) => (existsSync(join(sb.binDir, "node")) ? join(sb.binDir, "node") : join(sb.binDir, "bun"));
 const runInstaller = (sb: Sandbox, root: string, args: string[] = [], env: Record<string, string> = {}) =>
-  sb.exec([node(sb), join(root, "scripts", "cursor-install.mjs"), ...args], { env: { CURSOR_CONFIG_DIR: sb.path("~/.cursor"), ...env } });
+  sb.exec(setupArgv(root, "cursor-install", args), { env: { CURSOR_CONFIG_DIR: sb.path("~/.cursor"), ...env } });
 /** 2.5.4's entry: still ours, so a re-install replaces it (NOM-245). */
 const oursOld = (root: string) => ({ command: `'${root}/scripts/run.sh' '${root}/dist/cursor-status.mjs'`, timeout: 10 });
 /** Today's entry: the engine binary first (a fork-free platform pick) once run.sh has seen it answer
@@ -103,9 +101,12 @@ spec("BS-AG-142", "a symlinked hooks.json is written through; a dangling one is 
   const gone = sb.path("~/dotfiles/gone.json");
   rmSync(hooks);
   symlinkSync(gone, hooks);
+  const listed = sb.ls("~/.cursor");
   const r = await runInstaller(sb, root);
   expect([r.exitCode, r.stderr]).toEqual([1, expect.stringContaining("symlink whose target does not exist")]);
+  expect(r.stderr).toContain("nothing was changed");
   expect(readlinkSync(hooks)).toBe(gone);
+  expect(sb.ls("~/.cursor")).toEqual(listed); // nothing written beside it
   expect(existsSync(gone)).toBe(false);
 });
 
@@ -125,6 +126,7 @@ spec("BS-AG-143", "the file's mode survives install and uninstall; a hard-linked
   const before = sb.file(hooks).text;
   const r = await runInstaller(sb, root);
   expect([r.exitCode, r.stderr]).toEqual([1, expect.stringContaining("hard link")]);
+  expect(r.stderr).toContain("nothing was changed");
   expect(statSync(hooks).ino).toBe(statSync(other).ino);
   expect(sb.file(hooks).text).toBe(before);
   expect(sb.ls("~/.cursor")).toEqual(["hooks.json"]); // no skills

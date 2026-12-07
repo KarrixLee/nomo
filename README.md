@@ -50,7 +50,9 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
   exchange `X25519MLKEM768`. [Encryption](#encryption)
 - **No telemetry, no credentials.** The plugin's only network peer is that relay (`https://api.nomo.gg`
   by default). It never reads your agents' API keys or logins, and has no analytics. The installer and
-  `/nomo-update` also run `git` against `github.com/KarrixLee/nomo`. [Network](#network)
+  `/nomo-update` also run `git` against `github.com/KarrixLee/nomo`, and `bunx nomo-ai` downloads the
+  installer program from there, run only when its SHA-256 matches the one shipped in the npm package.
+  [Network](#network)
 - **Hooks can only do what you answered.** A phone Allow, Deny or answer is acted on only when it is
   sealed by your paired phone for that exact request. Every failure — unpaired, offline, timeout,
   crash — **fails open** to the agent's own prompt (the one exception: Cursor's opt-in shell gate blocks
@@ -96,8 +98,9 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
 **Works on** macOS 12 or newer (one universal engine for Apple silicon and Intel) and Linux on x86_64 and
 arm64 (static builds, no glibc version to match). Windows isn't supported: the installer refuses there, and
 under Git Bash the hooks stay silent and every command says `Nomo doesn't support Windows yet.` On macOS 11 or older the hooks
-stay silent and every command says `Nomo needs macOS 12 or newer.` The installer needs bun or
-node ≥ 18; the hooks it sets up need neither ([Runtime and launch](#runtime-and-launch)).
+stay silent and every command says `Nomo needs macOS 12 or newer.` The installer is the engine's own
+`nomo setup`; `bunx nomo-ai` needs bun or node ≥ 18 only to fetch and check it, and the hooks it sets up
+need neither ([Runtime and launch](#runtime-and-launch), [Installer](#installer-nomo-setup)).
 
 ```sh
 bunx nomo-ai     # or: npx nomo-ai
@@ -118,8 +121,8 @@ and OpenCode needs it that way round: it reads the pairing once, at start. Devin
 can instead use the plugin: `devin plugins install KarrixLee/nomo`. The three agent config files it
 merges into directly are undone with `nomo uninstall --cursor`, `nomo uninstall --antigravity` and
 `nomo uninstall --devin` (also spelled `--uninstall`; the same as
-`node ~/.nomo/plugin/scripts/<agent>-install.mjs --uninstall`). `nomo uninstall --opencode` deletes the
-plugin stub and the `/nomo-*` command files `opencode-install.sh` wrote (only files carrying its marker;
+`nomo setup <agent>-install --uninstall`). `nomo uninstall --opencode` deletes the
+plugin stub and the `/nomo-*` command files `nomo setup opencode-install` wrote (only files carrying its marker;
 your other plugins, commands and `opencode.json` are untouched), then asks you to restart OpenCode
 (`opencode service restart` for the 2.x background service). `--dry-run` lists what it would remove. An
 agent flag is required. For Claude Code and Codex, uninstall only prints the host's own removal command.
@@ -243,7 +246,8 @@ valid. The page is deleted when pairing completes.
 |---|---|---|
 | Relay Worker (`https://api.nomo.gg`, or `NOMO_WORKER_URL` at pair time) | every session event; approval holds; pairing; unpair; the activity summary; the sealed usage reading (plugin 2.5.7); presence about once a minute while an agent session is open, plus one when it changes (at most every ~27 s); the sealed answer to a connection-test ping; one long-lived WebSocket, held while the helper runs and the computer is paired (plugin 2.5.6), that the relay pushes sealed phone commands down | `/v1/cc/event`, `/v1/cc/decision*`, `/v1/cc/full`, `/v1/cc/pair/*`, `/v1/cc/presence`, `/v1/cc/pong`, `GET /v1/cc/commands/ws` |
 | Your iPhone, on the same network (only if LAN is turned on in the app) | commands and answers | `POST /v1/lan`, sealed under `K_lan` |
-| `github.com/KarrixLee/nomo` via `git` | `bunx nomo-ai` (OpenCode, Cursor, Antigravity, Devin legs) and `/nomo-update` | clone / fetch / pull of this repo |
+| `github.com/KarrixLee/nomo` via `git` | `bunx nomo-ai` (OpenCode, Cursor, Antigravity, Devin legs) and `/nomo-update`; never when `~/.nomo` is the Nomo app's copy | clone / fetch / pull of this repo |
+| `raw.githubusercontent.com/KarrixLee/nomo` | `bunx nomo-ai`, when the installer program for this computer is not cached yet | `GET /v<version>/plugin/bin/<engine>` of the release the npm package came from; run only if its SHA-256 matches the package's `SHA256SUMS` |
 | The npm registry, via your package manager | `bunx nomo-ai`, for the short `nomo` command (skip with `--no-global`) | `bun add -g nomo-ai` or `npm install -g nomo-ai` |
 
 Nothing else: no analytics, no crash reporting, no reads of agent credentials.
@@ -374,11 +378,12 @@ computer names from the app's own App Group container. It never leaves the devic
 | `~/.config/cc-status/command-nonces.json` (`0600`) | the phone commands already run (a hash of each command's one-time nonce and when it expires, at most 512, gone after 150 seconds), so a replayed command is refused even after the watchdog restarts; a missing or damaged file starts empty | watchdog |
 | `~/.config/cc-status/*-trace.log` (`0600`) | local diagnostics; never uploaded; never a full process command line (the watchdog redacts any an older version wrote); emptied whenever it passes 256 KB | hooks, watchdog |
 | `~/.codex/config.toml` | Codex `notify` backstop (your existing `notify` is chained, mode kept, one-time `config.toml.bak-nomo`; a symbolic link, such as a dotfile manager's, is written through to its file and stays a link); refuses an unparseable `notify` line or a link to nothing | Codex pair; `nomo pair` (and the installer's pair question) when Codex has Nomo |
-| `~/.config/opencode/plugins/nomo.js`, `commands/nomo-*.md` | OpenCode stub + commands | `opencode-install.sh` |
-| `~/.cursor/hooks.json` (merged), `~/.cursor/skills/nomo-*/` | Cursor hooks + skills (`$CURSOR_CONFIG_DIR` if set) | `cursor-install.mjs` |
-| `~/.gemini/config/hooks.json` (`"nomo"` block), `~/.gemini/config/plugins/nomo/` | Antigravity hooks + plugin | `antigravity-install.mjs` |
-| `~/.config/devin/config.json` (`"hooks"` key, merged), `~/.config/devin/skills/nomo-*/` | Devin hooks + skills | `devin-install.mjs` |
-| `~/.nomo/` | git checkout of this repo (OpenCode, Cursor, Antigravity, Devin installer) | `bunx nomo-ai` |
+| `~/.config/opencode/plugins/nomo.js`, `commands/nomo-*.md` | OpenCode stub + commands | `nomo setup opencode-install` |
+| `~/.cursor/hooks.json` (merged), `~/.cursor/skills/nomo-*/` | Cursor hooks + skills (`$CURSOR_CONFIG_DIR` if set) | `nomo setup cursor-install` |
+| `~/.gemini/config/hooks.json` (`"nomo"` block), `~/.gemini/config/plugins/nomo/` | Antigravity hooks + plugin | `nomo setup antigravity-install` |
+| `~/.config/devin/config.json` (`"hooks"` key, merged), `~/.config/devin/skills/nomo-*/` | Devin hooks + skills | `nomo setup devin-install` |
+| `~/.nomo/` | the plugin folder OpenCode, Cursor, Antigravity and Devin run from: a git checkout of this repo, or the Nomo app's copy of `plugin/` (then `~/.nomo/.nomo-app` says so) | `bunx nomo-ai`, the Nomo app (`nomo setup --from`) |
+| `~/.cache/nomo-ai/<sha256>/<engine>` (`$XDG_CACHE_HOME`; `%LOCALAPPDATA%\nomo-ai\cache` on Windows) | the checked installer program `bunx nomo-ai` runs; folder `0700`, re-checked against `SHA256SUMS` on every run | `bunx nomo-ai` |
 
 Every folder Nomo creates for these files (`~/.config/cc-status` and the folders inside it) is created
 owner-only (`0700`).
@@ -543,7 +548,7 @@ real installs never set it, and anything that can set your agent's environment c
   (`https://`, `ssh://` or `git@github.com:`), or it refuses before running anything there.
   `bunx nomo-ai` updates global scope only, from your home directory, so the folder you run it in can
   never pick the checkout.
-- `opencode-install.sh` refuses to overwrite a same-named file it did not write (`--force` overrides).
+- `nomo setup opencode-install` refuses to overwrite a same-named file it did not write (`--force` overrides).
 
 ### Cursor hooks
 
@@ -552,7 +557,7 @@ real installs never set it, and anything that can set your agent's environment c
   awaited by Cursor, so a prompt can be **delayed** by one HTTPS request — at most ~2 s when the relay is
   unreachable.
 - **Phone approvals are opt-in and off by default.** `bunx nomo-ai --cursor --approvals on` (it runs
-  `cursor-install.mjs --approvals on` in `~/.nomo`) adds one more entry, `cursor-approve` on
+  `nomo setup cursor-install --approvals on` from `~/.nomo`) adds one more entry, `cursor-approve` on
   `beforeShellExecution` (timeout 86400 s, `failClosed: true`); `bunx nomo-ai --cursor --approvals off`
   removes only that entry (where Nomo is not set up yet, either one is a full install), and a plain
   re-install keeps whichever you chose (the installer asks once on first install, in a terminal; Enter
@@ -733,7 +738,7 @@ real installs never set it, and anything that can set your agent's environment c
   installed copy in the Claude Code / Codex plugin cache — never code from a marketplace you added but
   did not install. The engine keeps the shim and its stamp current on each start, writing only when
   something changed. A developer's build never touches them.
-- **Runtime floor.** The `nomo-ai` installer and OpenCode still run on bun or node. bun before 1.4.4 and
+- **Runtime floor.** The `nomo-ai` bootstrap and OpenCode still run on bun or node. bun before 1.4.4 and
   Node.js 22 before 22.23.4 are affected by CVE-2026-111497 (brotli decompression), and the installer prints
   a warning naming the runtime and how to upgrade.
 - **How the engine is built and checked.**
@@ -871,7 +876,7 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
 ### OpenCode integration
 
 - No marketplace, no hooks: OpenCode auto-discovers `{plugin,plugins}/*.{ts,js}`, so
-  `opencode-install.sh` writes `~/.config/opencode/plugins/nomo.js` — a one-line stub **re-exporting**
+  `nomo setup opencode-install` writes `~/.config/opencode/plugins/nomo.js` — a one-line stub **re-exporting**
   `<checkout>/plugin/dist/opencode.js` (so the bundle finds its own checkout's `scripts/run.sh`) — and
   the six `commands/nomo-*.md` with the plugin path baked in. `--project` targets `./.opencode/`.
 - The plugin runs inside OpenCode's process and carries **no engine**: no pairing key, no sealing, no
@@ -924,7 +929,7 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
   desktop app's state database; until then, and for `cursor-agent` chats, the first prompt.
 - A turn with no `stop` is marked done after 30 quiet minutes; a finished row retires after a little
   over an hour and returns to working on new activity.
-- Updating is a `git pull --ff-only` of `~/.nomo` plus a re-run of `cursor-install.mjs`.
+- Updating is a `git pull --ff-only` of `~/.nomo` plus a re-run of `nomo setup cursor-install` (the app's copy: an app update refreshes it).
 
 ### Antigravity integration
 
@@ -969,11 +974,27 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
   Claude Code's terminal). In Desktop's default Code mode Devin asks only for commands, web fetches and
   writes outside the project.
 
-### Installer (`nomo-ai`)
+### Installer (`nomo setup`)
 
+- **One installer, in the engine.** `nomo setup` (Rust, since 2.5.7) is what `bunx nomo-ai`, the Nomo app
+  and the Windows installer all run. The npm package ships only `bin/nomo-ai.mjs` and `plugin/bin/SHA256SUMS`:
+  the script picks the engine for this computer, takes its SHA-256 from that file, uses the cached copy
+  only if it matches, otherwise downloads it from the release tag of the package's own version and refuses
+  to run it unless it matches. Two channels must both be tampered with to run something else: the npm
+  registry (the sums) and GitHub (the file). It then runs `<engine> setup <your arguments>`; nothing else in
+  JavaScript.
 - A **bootstrapper, not a package manager**: it drives each host's own install path and never writes
   into `~/.claude` or `~/.codex` itself — a second writer racing `claude plugin update` is how two
-  versions end up fighting over one watchdog. The npm package ships only `bin/`, not the plugin bundle.
+  versions end up fighting over one watchdog.
+- **`~/.nomo` has one owner.** With the Nomo app installed, the app fills `~/.nomo` from its own copy of
+  `plugin/` (`nomo setup --from <its plugin folder>`, no git) and refreshes it on each app update. The copy
+  is built beside `~/.nomo` and swapped in by rename, so hook paths never change and a crash leaves no half
+  folder. A git checkout of this repo (origin read from `.git/config`, without running git) is replaced
+  once; any other folder there is refused. A plain run then leaves the app's copy alone, and `--ref`
+  refuses it. Without the app, `~/.nomo` stays a git checkout.
+- **`--json`** (the app, the Windows installer): never asks, never pairs, installs no short command; one
+  JSON result per agent on stdout (`installed`, `updated`, `already-installed`, `skipped`, `unsupported`,
+  `failed` with the error and the hand-run hint), every human line on stderr.
 - With no flags and no terminal it refuses rather than guessing; every failure names the step, exit code
   and the command to run by hand, and the exit status is non-zero if any agent failed.
 - Updates: OpenCode, Cursor, Antigravity and Devin legs update `~/.nomo` themselves (the checkout is the
@@ -1001,8 +1022,8 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
 
 The engine is Rust, in `engine/` (crate layout and rules: `docs/rust-engine-plan.md`, `engine/RUST-STYLE.md`).
 What is still JavaScript ships unbuilt or bundled from here: `src/opencode/` (the OpenCode plugin, bundled
-to `plugin/dist/opencode.js`), `bin/nomo-ai.mjs` (the npm installer) and `plugin/scripts/` (installers and
-shell wrappers). They run unmodified under **bun and node ≥ 18**, with no npm dependencies.
+to `plugin/dist/opencode.js`), `bin/nomo-ai.mjs` (the npm bootstrap of `nomo setup`) and `plugin/scripts/`
+(shell wrappers). They run unmodified under **bun and node ≥ 18**, with no npm dependencies.
 
 ### Tests
 
@@ -1076,7 +1097,7 @@ Writes `plugin/dist/`, which holds only what must stay JavaScript:
   `hook-shim.sh` row.
 
 The OpenCode commands are templates: `plugin/opencode-commands/*.md` (filename = command name) carry a
-`__NOMO_ROOT__` placeholder that `opencode-install.sh` replaces with the plugin path — OpenCode offers no
+`__NOMO_ROOT__` placeholder that `nomo setup opencode-install` replaces with the plugin path — OpenCode offers no
 `${CLAUDE_PLUGIN_ROOT}` equivalent. A new `.md` there is picked up with no code change.
 
 `plugin/dist/` **is committed.** Marketplace installs are a plain `git clone` with no build step, so the

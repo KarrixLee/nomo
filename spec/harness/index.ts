@@ -8,7 +8,7 @@ import { engineSkipReason, ENTRIES, missingEntries } from "./engine";
 import { Sandbox, type SandboxOptions } from "./sandbox";
 import { RUN_LISTED, windowsSkipReason } from "./windows-skip";
 
-export { entryArgv, OS_TAG, PLUGIN, PLUGIN_VERSION, REPO, rustBinary } from "./engine";
+export { entryArgv, OS_TAG, PLUGIN, PLUGIN_VERSION, REPO, rustBinary, setupArgv } from "./engine";
 export { jsonl, Sandbox, TEST_PAIRING } from "./sandbox";
 export { rebuildPluginCopy } from "./rebuild";
 export type { Env, FileView, LiveProcess, Proc, PtyResult, PtyStep, RunOptions, RunResult, SandboxOptions } from "./sandbox";
@@ -39,6 +39,7 @@ export function entriesUsed(fn: Function, declared?: string[]): string[] {
   if (/\bhelper\.(start|startPastFirstSweep|sweepOnce)\b/.test(src)) used.add("cc-watchdog");
   // The OpenCode plugin talks to the engine through `opencode-bridge` (plan 3.9), started by the plugin.
   if (/\.opencode\(/.test(src)) used.add("opencode-bridge");
+  if (/\bsetupArgv\(/.test(src)) used.add("setup");
   return [...used];
 }
 type CaseFn = (sb: Sandbox) => Promise<void>;

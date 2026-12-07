@@ -3,7 +3,7 @@
 import { expect } from "bun:test";
 import { readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { spec } from "../../harness";
+import { setupArgv, spec } from "../../harness";
 
 /** <file> → every `NOMOR=…` shell line in it, with the approvals placeholder filled in as the agent would. */
 function shellLines(dir: string): [string, string][] {
@@ -14,7 +14,7 @@ function shellLines(dir: string): [string, string][] {
 spec("BS-AG-331", "each installed command runs run.sh with its bundle, else the version-stable shim, else says it cannot find its files", async (sb) => {
   const copy = sb.pluginCopy("cmds");
   const root = realpathSync(copy);
-  expect((await sb.exec([join(copy, "scripts", "opencode-install.sh")])).exitCode).toBe(0);
+  expect((await sb.exec(setupArgv(copy, "opencode-install"))).exitCode).toBe(0);
   const lines = shellLines(sb.path("~/.config/opencode/commands"));
   const calls = join(sb.root, "tmp", "calls.log");
   const recorder = `#!/bin/sh\nprintf '%s\\n' "$*" >> '${calls}'\n`;

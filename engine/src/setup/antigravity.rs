@@ -148,7 +148,7 @@ impl Leg {
         if let Some(parent) = Path::new(dest).parent() {
             fs::create_dir_all(parent)?;
         }
-        copy_tree(Path::new(&self.plugin_src()), Path::new(tmp))?;
+        super::copy_tree(Path::new(&self.plugin_src()), Path::new(tmp))?;
         if let Ok(skills) = fs::read_dir(format!("{tmp}/skills")) {
             for entry in skills.filter_map(Result::ok) {
                 let f = entry.path().join("SKILL.md");
@@ -227,27 +227,6 @@ impl Leg {
             .and_then(|t| crate::base::json::parse_object(&t))
             .is_some_and(|c| c.get("e2eKeyB64").is_some_and(Value::is_string))
     }
-}
-
-/// `cpSync(src, dest, { recursive: true })`: files and folders; a symbolic link is copied as a link.
-fn copy_tree(src: &Path, dest: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(dest)?;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
-        let kind = entry.file_type()?;
-        let to = dest.join(entry.file_name());
-        if kind.is_dir() {
-            copy_tree(&entry.path(), &to)?;
-        } else if kind.is_symlink() {
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(fs::read_link(entry.path())?, &to)?;
-            #[cfg(windows)]
-            fs::copy(entry.path(), &to).map(|_| ())?;
-        } else {
-            fs::copy(entry.path(), &to)?;
-        }
-    }
-    Ok(())
 }
 
 /// `nomo setup antigravity-install <args>` for the plugin folder `root`.
