@@ -11,8 +11,15 @@
 //! Not an `ENTRIES` entry (cli.rs): it never runs the state-folder guard or the hook-shim upkeep, because the
 //! copy `npx` runs is a temporary download whose location must never be recorded as a plugin root.
 
+pub mod agents;
+pub mod checkout;
+pub mod commands;
+pub mod ctx;
+pub mod flow;
 pub mod jsonfile;
 pub mod out;
+pub mod picker;
+pub mod style;
 
 pub mod antigravity;
 pub mod cursor;
@@ -36,6 +43,47 @@ pub fn dir_names(dir: &str) -> Vec<String> {
     names
 }
 
+/// May this user execute `path` (a regular file, `access(X_OK)`)?
+pub fn executable(path: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::fs::metadata(path).is_ok_and(|m| m.is_file())
+            && path
+                .to_str()
+                .is_some_and(|p| rustix::fs::access(p, rustix::fs::Access::EXEC_OK).is_ok())
+    }
+    #[cfg(windows)]
+    {
+        std::fs::metadata(path).is_ok_and(|m| m.is_file())
+    }
+}
+
+/// `cp -R src dest` (`cpSync(src, dest, { recursive: true })`): files keep their mode, folders are created, a
+/// symbolic link is copied as a link.
+///
+/// # Errors
+///
+/// The first I/O error.
+pub fn copy_tree(src: &std::path::Path, dest: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dest)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let to = dest.join(entry.file_name());
+        if kind.is_dir() {
+            copy_tree(&entry.path(), &to)?;
+        } else if kind.is_symlink() {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(std::fs::read_link(entry.path())?, &to)?;
+            #[cfg(windows)]
+            std::fs::copy(entry.path(), &to).map(|_| ())?;
+        } else {
+            std::fs::copy(entry.path(), &to)?;
+        }
+    }
+    Ok(())
+}
+
 /// The text of `path` (invalid UTF-8 replaced, as Node's `readFileSync(…, "utf8")`), or `None`.
 pub fn read_text(path: &str) -> Option<String> {
     std::fs::read(path)
@@ -53,9 +101,6 @@ pub fn main(args: impl Iterator<Item = std::ffi::OsString>) -> i32 {
         Some((leg, rest)) if leg == "devin-install" => devin::main(out, &root, rest),
         Some((leg, rest)) if leg == "antigravity-install" => antigravity::main(out, &root, rest),
         Some((leg, rest)) if leg == "opencode-install" => opencode::main(out, &root, rest),
-        _ => {
-            out.err("nomo setup: the installer flow is not built yet");
-            2
-        }
+        _ => flow::main(&args),
     }
 }
