@@ -453,6 +453,17 @@ mod tests {
         let v: Value = serde_json::from_str(&json).unwrap_or_default();
         assert_eq!(v["a"], "x//y,}");
         assert_eq!(v["b"], serde_json::json!([1, 2]));
+        // (cursor/devin-install.test.ts, NOM-340) URLs and comment look-alikes inside strings stay; nested
+        // trailing commas go.
+        let (json, changed) = strip_jsonc(
+            "{\"u\": \"http://x//y /* no */\", \"a\": [1, 2,], // c\n \"b\": {\"c\": \"q\\\"//\",},}",
+        );
+        assert!(changed);
+        let v: Value = serde_json::from_str(&json).unwrap_or_default();
+        assert_eq!(
+            v,
+            serde_json::json!({ "u": "http://x//y /* no */", "a": [1, 2], "b": { "c": "q\"//" } })
+        );
         let (same, changed) = strip_jsonc("{\"a\": \"\\\"//\"}");
         assert!(!changed);
         assert_eq!(same, "{\"a\": \"\\\"//\"}");

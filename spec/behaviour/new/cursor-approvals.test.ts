@@ -1,11 +1,11 @@
-// NEW (NOM-289): Cursor phone approvals, the opt-in "phone is the gate" mode. `cursor-install.mjs --approvals on`
+// NEW (NOM-289): Cursor phone approvals, the opt-in "phone is the gate" mode. `nomo setup cursor-install --approvals on`
 // appends ONE `beforeShellExecution` entry (`cursor-approve`, timeout 86400, failClosed). A phone Allow prints
 // `{"permission":"allow"}` (Cursor ignores it: the command runs only in Run Everything), a Deny blocks with a
 // message, and EVERY path without a phone answer prints `{"permission":"ask"}`, Cursor's own prompt.
 import { expect } from "bun:test";
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { PLUGIN, PLUGIN_VERSION, type Sandbox, spec } from "../../harness";
+import { PLUGIN, PLUGIN_VERSION, type Sandbox, setupArgv, spec } from "../../harness";
 import { INSTALLER, installer, NODE, plain } from "../ag/cli-kit";
 import { shell } from "../ag/launch-kit";
 
@@ -20,20 +20,18 @@ const shellEvent = (command: string, extra: Record<string, unknown> = {}) => ({
 });
 const cursorRow = (sb: Sandbox) => sb.record(C, { agent: "cursor", pid: 1, op: "update", prio: 0, lastEvent: "working", ts: Date.now() - 60_000, title: "Fix the flaky retry test" });
 
-/** A temp plugin root with the installer, the skills, stub bundles and run.sh (the installer needs no engine). */
+/** A temp plugin root with the skills, stub bundles and run.sh; `install` copies the engine into its bin/. */
 function installerRoot(sb: Sandbox, name = "plugin"): string {
   const root = join(sb.root, name);
   mkdirSync(join(root, "scripts"), { recursive: true });
   mkdirSync(join(root, "dist"), { recursive: true });
-  copyFileSync(join(PLUGIN, "scripts", "cursor-install.mjs"), join(root, "scripts", "cursor-install.mjs"));
   cpSync(join(PLUGIN, "cursor-skills"), join(root, "cursor-skills"), { recursive: true });
   writeFileSync(join(root, "dist", "cursor-status.mjs"), "// stub bundle\n");
   writeFileSync(join(root, "scripts", "run.sh"), '#!/bin/sh\necho "$@"\n', { mode: 0o755 });
   return realpathSync(root);
 }
-const node = (sb: Sandbox) => (existsSync(join(sb.binDir, "node")) ? join(sb.binDir, "node") : join(sb.binDir, "bun"));
 const install = (sb: Sandbox, root: string, args: string[] = []) =>
-  sb.exec([node(sb), join(root, "scripts", "cursor-install.mjs"), ...args], { env: { CURSOR_CONFIG_DIR: sb.path("~/.cursor") } });
+  sb.exec(setupArgv(root, "cursor-install", args), { env: { CURSOR_CONFIG_DIR: sb.path("~/.cursor") } });
 const line = (root: string, entry: string) =>
   `if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; [ -x '${root}/bin/'"$NOMOB" ] && [ "$HOME/.config/cc-status/engine-ok"'${root}/bin/'"$NOMOB" -nt '${root}/bin/'"$NOMOB" ] && exec '${root}/bin/'"$NOMOB" ${entry}; '${root}/scripts/run.sh' '${root}/dist/${entry}.mjs'`;
 type Hooks = { version?: number; hooks: Record<string, Record<string, unknown>[]>; [k: string]: unknown };
@@ -218,12 +216,12 @@ spec("BS-NEW-2897", "--approvals on appends one failClosed entry beside foreign 
   }
 });
 
-spec("BS-NEW-2898", "the installed approval line reaches cursor-approve through the engine (and through run.sh before the engine is proven)", { ...S0, entries: ["cursor-approve"] }, async (sb) => {
+spec("BS-NEW-2898", "the installed approval line reaches cursor-approve through the engine (and through run.sh before the engine is proven)", { ...S0, entries: ["cursor-approve", "setup"] }, async (sb) => {
   const to = sb.path("~/.nomo/plugin");
   mkdirSync(dirname(to), { recursive: true });
   renameSync(sb.pluginCopy(PLUGIN_VERSION, "tmp-nomo"), to);
   mkdirSync(sb.path("~/.cursor"), { recursive: true });
-  expect((await sb.exec(["node", join(to, "scripts", "cursor-install.mjs"), "--approvals", "on"])).exitCode).toBe(0);
+  expect((await sb.exec(setupArgv(to, "cursor-install", ["--approvals", "on"]))).exitCode).toBe(0);
   const entry = (JSON.parse(readFileSync(sb.path("~/.cursor/hooks.json"), "utf8")) as Hooks).hooks.beforeShellExecution![0]!;
   const real = realpathSync(to);
   expect(entry).toEqual({ command: line(real, "cursor-approve"), timeout: 86400, failClosed: true });
@@ -237,10 +235,10 @@ spec("BS-NEW-2898", "the installed approval line reaches cursor-approve through 
   expect([direct.exitCode, direct.stdout]).toEqual([0, ASK]);
 });
 
-spec("BS-NEW-2899", "Cursor's /nomo-approvals skill pauses and resumes the shared switch the approval hook reads", { ...S0, entries: ["cc-permission", "cursor-approve"] }, async (sb) => {
+spec("BS-NEW-2899", "Cursor's /nomo-approvals skill pauses and resumes the shared switch the approval hook reads", { ...S0, entries: ["cc-permission", "cursor-approve", "setup"] }, async (sb) => {
   const root = sb.pluginCopy();
   mkdirSync(sb.path("~/.cursor"), { recursive: true });
-  expect((await sb.exec(["node", join(root, "scripts", "cursor-install.mjs")])).exitCode).toBe(0);
+  expect((await sb.exec(setupArgv(root, "cursor-install"))).exitCode).toBe(0);
   const skill = sb.file("~/.cursor/skills/nomo-approvals/SKILL.md").text;
   const [on, off, status] = skill.split("\n").filter((l) => l.startsWith("NOMOR="));
   expect([on, off, status].map((l) => l!.match(/cc-permission\.mjs" (\w+);/)![1])).toEqual(["on", "off", "status"]);
@@ -424,7 +422,7 @@ spec("BS-NEW-2906", "a first Cursor install never asks without a terminal, under
   await quiet("--approvals off", cli.pty(["--cursor", "--approvals", "off", "--no-global"], [], { waitS: 8 }), [guard]);
 });
 
-spec("BS-NEW-2907", "cursor-install.mjs --approvals off|on on a Cursor without Nomo is a full install (eight events, skills) with approvals off|on; a wired Cursor's off stays the hooks-only edit", S0, async (sb) => {
+spec("BS-NEW-2907", "nomo setup cursor-install --approvals off|on on a Cursor without Nomo is a full install (eight events, skills) with approvals off|on; a wired Cursor's off stays the hooks-only edit", S0, async (sb) => {
   const root = installerRoot(sb);
   mkdirSync(sb.path("~/.cursor"));
   const guard = { command: "./guard.sh", matcher: "rm" };

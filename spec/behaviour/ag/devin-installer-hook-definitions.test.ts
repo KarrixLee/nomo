@@ -1,20 +1,19 @@
-// AG: Devin installer: hook definitions (plugin/scripts/devin-install.mjs) — exactly what lands in
+// AG: Devin installer: hook definitions (`nomo setup devin-install`, engine/src/setup/devin.rs) — exactly what lands in
 // ~/.config/devin/config.json, and the native plugin's repo-root hooks.json.
 import { expect } from "bun:test";
 import { cpSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import { PLUGIN, PLUGIN_VERSION, REPO, spec } from "../../harness";
+import { PLUGIN, setupArgv, PLUGIN_VERSION, REPO, spec } from "../../harness";
 import type { Sandbox } from "../../harness";
 
 /** A plugin checkout the installer can run from: the real script and skills, stub bundles. */
 function checkout(sb: Sandbox, dir = "nomo/plugin"): { root: string; install: (...args: string[]) => ReturnType<Sandbox["exec"]> } {
   const at = join(sb.root, dir);
-  cpSync(join(PLUGIN, "scripts/devin-install.mjs"), join(at, "scripts/devin-install.mjs"));
   cpSync(join(PLUGIN, "devin-skills"), join(at, "devin-skills"), { recursive: true });
   sb.write(join(at, "scripts/run.sh"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   for (const b of ["devin-status", "devin-approve"]) sb.write(join(at, `dist/${b}.mjs`), "", { mode: 0o644 });
-  const root = realpathSync(at); // node reports the script's resolved path (TMPDIR /var is a symlink on macOS)
-  return { root, install: (...args) => sb.exec([join(sb.binDir, "node"), join(root, "scripts/devin-install.mjs"), ...args]) };
+  const root = realpathSync(at); // the engine reports its own resolved path (TMPDIR /var is a symlink on macOS)
+  return { root, install: (...args) => sb.exec(setupArgv(root, "devin-install", args)) };
 }
 /** The platform pick every hook line starts with (plan 4.1, NOM-245). */
 const PICK = "if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; ";
