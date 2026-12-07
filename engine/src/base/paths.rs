@@ -570,6 +570,23 @@ pub mod node {
         }
     }
 
+    /// Does `p` go through a folder called `name`: `<sep><name><sep>` inside it, where a separator is `/`
+    /// and on Windows `\` too? TypeScript's `p.includes("/.codex/")`, which on Windows never saw a native
+    /// `C:\Users\me\.codex\sessions\…` path (NOM-343).
+    pub fn goes_through(p: &str, name: &str) -> bool {
+        goes_through_in(NATIVE, p, name)
+    }
+
+    pub(super) fn goes_through_in(style: Style, p: &str, name: &str) -> bool {
+        p.match_indices(name).any(|(at, _)| {
+            let before = p.get(..at).and_then(|head| head.chars().next_back());
+            let after = p
+                .get(at + name.len()..)
+                .and_then(|tail| tail.chars().next());
+            before.is_some_and(|c| is_sep(style, c)) && after.is_some_and(|c| is_sep(style, c))
+        })
+    }
+
     /// `path.resolve(base, rel)` for a relative `rel`: joined onto `base` (itself made absolute against
     /// the process's working directory, as Node does), normalised, trailing slash dropped.
     pub fn resolve(base: &str, rel: &str) -> String {
@@ -868,6 +885,36 @@ mod tests {
             "D:/a/plugin/scripts/x.sh"
         );
         assert_eq!(node::basename_in(Windows, r"\\?\D:\a\plugin"), "plugin");
+        // A transcript under the Codex folder, either way it is spelled (NOM-343).
+        let rollout = r"C:\Users\me\.codex\sessions\2026\12\07\rollout-s1.jsonl";
+        assert!(node::goes_through_in(Windows, rollout, ".codex"));
+        assert!(node::goes_through_in(
+            Windows,
+            "C:/Users/me/.codex/sessions/r.jsonl",
+            ".codex"
+        ));
+        assert!(node::goes_through_in(
+            Windows,
+            r"\\?\C:\Users\me\.codex/sessions\r",
+            ".codex"
+        ));
+        assert!(
+            !node::goes_through_in(Posix, rollout, ".codex"),
+            "one segment on POSIX"
+        );
+        for (p, through) in [
+            ("/h/.codex/sessions/r.jsonl", true),
+            ("/h/x.codex/sessions/r.jsonl", false),
+            ("/h/.codexes/r.jsonl", false),
+            ("/h/.codex", false),
+            (".codex/sessions/r.jsonl", false),
+            ("/h/.claude/projects/.codex.jsonl", false),
+            ("/a/.codex.codex/.codex/r", true),
+        ] {
+            assert_eq!(node::goes_through_in(Windows, p, ".codex"), through, "{p}");
+            assert_eq!(node::goes_through_in(Posix, p, ".codex"), through, "{p}");
+            assert_eq!(p.contains("/.codex/"), through, "the TypeScript rule: {p}");
+        }
         for p in ["/a/b/", "a//b", "/a/./c/..", "/", ".", "a/../../b", "./"] {
             assert_eq!(
                 node::normalize_in(Windows, p),
