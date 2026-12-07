@@ -249,6 +249,14 @@ pub fn terminate(pid: Pid) -> bool {
     platform::terminate(pid)
 }
 
+/// Windows: hard-stop `root` and every process it started, and theirs (Unix callers kill a process group
+/// instead). `root_started` is `root`'s start time, read when it was spawned, so a reused pid is never taken
+/// for it. The count of processes found in the tree. Never the idle or System process.
+#[cfg(windows)]
+pub fn terminate_tree(root: Pid, root_started: UnixSeconds) -> usize {
+    platform::terminate_tree(root, root_started)
+}
+
 /// The redaction mark a redacted command-line token becomes (`REDACTED`).
 pub const REDACTED: &str = "‹…›";
 /// The cap on a redacted command line, UTF-16 units (`REDACTED_COMMAND_MAX_CHARS`).

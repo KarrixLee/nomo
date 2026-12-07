@@ -200,6 +200,70 @@ fn walk(sys: &System, pid: Pid, max_depth: usize) -> Vec<Pid> {
     chain
 }
 
+/// [`super::terminate_tree`] on Windows: hard-stop `root` (when it is still the process that started at
+/// `root_started`) and every process it started, and theirs, by [`terminate`]'s `taskkill /F`, root first so
+/// it starts no more. Who started whom comes from one [`table`] per round: a process belongs to the tree
+/// when its parent pid is in the tree and it started no earlier than that parent (Windows leaves a dead
+/// parent's pid on its children and reuses it, so an older process naming the pid belongs to an earlier
+/// owner). The killed stay in the tree, so a second round finds a child one of them started between the
+/// snapshot and its kill. Returns how many processes the tree held.
+///
+/// ponytail: two rounds of snapshots, so a process started after the second one escapes, and start times
+/// are whole seconds. A job object (NOM-343) closes both; it replaces this body, not the callers.
+pub(super) fn terminate_tree(root: Pid, root_started: UnixSeconds) -> usize {
+    if root.0 <= 4 {
+        return 0;
+    }
+    let mut tree = vec![(root, root_started)];
+    let mut killed: Vec<Pid> = Vec::new();
+    for _ in 0..2 {
+        let Some(sys) = table() else {
+            break;
+        };
+        // Grow the tree to a fixed point: each pass adds the children of what is already in it.
+        loop {
+            let before = tree.len();
+            for (pid, p) in sys.processes() {
+                let pid = our_pid(*pid);
+                let (Some(parent), Some(started)) = (p.parent().map(our_pid), started_at(p)) else {
+                    continue;
+                };
+                let parent_in_tree = tree
+                    .iter()
+                    .any(|(t, t_started)| *t == parent && t_started.0 <= started.0);
+                if parent_in_tree && pid.0 > 4 && !tree.iter().any(|(t, _)| *t == pid) {
+                    tree.push((pid, started));
+                }
+            }
+            if tree.len() == before {
+                break;
+            }
+        }
+        let mut stopped_any = false;
+        for (pid, started) in &tree {
+            if killed.contains(pid) {
+                continue;
+            }
+            // Still the process the tree means (the root may be gone and its pid reused).
+            let same = sys
+                .process(sys_pid(*pid))
+                .is_some_and(|p| started_at(p) == Some(*started));
+            if same
+                && sys
+                    .process(sys_pid(*pid))
+                    .is_some_and(sysinfo::Process::kill)
+            {
+                stopped_any = true;
+            }
+            killed.push(*pid);
+        }
+        if !stopped_any {
+            break;
+        }
+    }
+    killed.len()
+}
+
 /// [`super::ancestors`] on Windows: [`walk`] over one [`table`].
 pub(super) fn ancestors(pid: Pid, max_depth: usize) -> Vec<Pid> {
     table().map_or_else(Vec::new, |sys| walk(&sys, pid, max_depth))

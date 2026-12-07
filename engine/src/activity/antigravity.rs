@@ -16,6 +16,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::path::Path;
 
 use super::js::js_eq;
 use super::scan::{Cursor, CursorEntry, Scan};
@@ -446,8 +447,7 @@ fn read_one(path: &str, uuid: &str, cursor: &mut Cursor, scan: &mut Scan<'_>) {
     let Ok(st) = std::fs::metadata(path) else {
         return;
     };
-    // Windows: no inode for the cursor yet (NOM-330), so no db is read there.
-    let Ok(ino) = fsx::inode(&st) else {
+    let Ok(ino) = fsx::inode(Path::new(path), &st) else {
         return;
     };
     let (size, mtime) = stat_numbers(&st);

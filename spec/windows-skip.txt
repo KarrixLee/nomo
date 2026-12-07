@@ -318,33 +318,14 @@ BS-TR-142  LAN is deferred on Windows
 BS-WDA-42  LAN is deferred on Windows
 BS-WDA-69  LAN is deferred on Windows
 
-# ── Activity scan: NOM-330 (20)
-# The activity scan needs a file identity Windows does not give yet (fsx::inode), so `reset` finds no activity and no POST /v1/cc/full is sent.
-BS-AD-34  activity scan (NOM-330)
-BS-AD-35  activity scan (NOM-330)
-BS-AD-36  activity scan (NOM-330)
-BS-AD-37  activity scan (NOM-330)
-BS-AD-39  activity scan (NOM-330)
-BS-AD-40  activity scan (NOM-330)
-BS-AD-44  activity scan (NOM-330)
-BS-AD-57  activity scan (NOM-330)
-BS-AD-68  activity scan (NOM-330)
-BS-AD-69  activity scan (NOM-330)
-BS-AD-70  activity scan (NOM-330)
-BS-AD-71  activity scan (NOM-330)
-BS-AD-73  activity scan (NOM-330)
-BS-AD-74  activity scan (NOM-330)
-BS-AD-75  activity scan (NOM-330)
-BS-AD-77  activity scan (NOM-330)
-BS-AD-400  activity scan (NOM-330)
-BS-AD-401  activity scan (NOM-330)
-BS-NEW-13  activity scan (NOM-330)
-BS-NEW-126  activity scan (NOM-330)
+# ── Claude Desktop's Windows folder is unverified (1)
+# The activity scan reads Claude Desktop's agent-mode transcripts from its Mac folder (~/Library/Application Support/Claude) only; its Windows folder is not verified, so it is not guessed (NOM-330).
+BS-AD-57  Claude Desktop agent-mode folder unverified on Windows (NOM-330)
 
-# ── Usage collector: NOM-330 (2)
-# The usage collector's sandbox and program lookup come to Windows with NOM-330.
-BS-NEW-3070  usage collector (NOM-330)
-BS-NEW-3071  usage collector (NOM-330)
+# ── Usage collector: the stand-in agy is a #!/bin/sh script (2)
+# The fake agy these cases run is a /bin/sh script, which Windows cannot exec. On Windows the sandbox (no console window, cleared environment, private TEMP, tree kill at the timeout) and the agy.exe lookup are covered by the engine's Windows unit tests (usage::sandbox::windows_tests, base::program::windows_tests, usage::antigravity) and on the owner's PC (NOM-330).
+BS-NEW-3070  stand-in agy is a sh script (NOM-330)
+BS-NEW-3071  stand-in agy is a sh script (NOM-330)
 
 # ── Launcher / forwarding files / shim (6)
 # run.sh, the dist/ forwarding files and the hook shim have no Windows binary pick yet (a later issue; NOM-320 leaves the launcher alone), and the engine removes the shim on Windows (NOM-333).

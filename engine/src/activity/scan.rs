@@ -7,6 +7,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use indexmap::IndexMap;
@@ -277,7 +278,9 @@ pub fn scan_all(
     let codex_since = since(&scan, Agent::Codex);
     super::codex::read_codex(&roots.codex, cursor, &mut scan, codex_since);
     let opencode_since = since(&scan, Agent::Opencode);
-    super::opencode::read_opencode(&roots.opencode, &mut scan, opencode_since);
+    if let Some(opencode) = &roots.opencode {
+        super::opencode::read_opencode(opencode, &mut scan, opencode_since);
+    }
     if let Some(devin) = &roots.devin {
         let devin_since = since(&scan, Agent::Devin);
         super::devin::read_devin(devin, &mut scan, devin_since);
@@ -368,7 +371,10 @@ fn scan_file_capped(
     zst_cap: u64,
 ) -> io::Result<u64> {
     let meta = std::fs::metadata(path)?;
-    let (ino, size) = (js_num(fsx::inode(&meta)?), js_num(meta.len()));
+    let (ino, size) = (
+        js_num(fsx::inode(Path::new(path), &meta)?),
+        js_num(meta.len()),
+    );
     let same = cursor
         .get(path)
         .is_some_and(|p| js_eq(p.ino, ino) && size >= p.offset);
@@ -733,7 +739,6 @@ pub fn list_files(dir: &str, matches: impl Fn(&str) -> bool) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
     use crate::base::fsx::testdir::TestDir;
 
     fn lines(text: &[u8]) -> (Vec<String>, u64) {
@@ -826,7 +831,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)] // Windows: file identity (inode) and links, not built yet
     #[test]
     fn scan_file_reads_appends_and_restarts_on_a_new_inode() {
         let dir = TestDir::new("scanfile");
@@ -856,9 +860,34 @@ mod tests {
         assert_eq!(cursor[&path].offset, 2.0);
     }
 
+    /// A file replaced by a LONGER one (a new file renamed over the name: an atomic write) is read from the
+    /// start: the file identity tells it from an append, which only the size could not (Windows reads it as
+    /// the file index, NOM-330).
+    #[test]
+    fn a_file_replaced_by_a_longer_one_is_read_from_the_start() {
+        let dir = TestDir::new("scanreplace");
+        let path = dir.path().join("s.jsonl").to_string_lossy().into_owned();
+        let mut cursor = Cursor::new();
+        let mut seen = Vec::new();
+        let mut bufs = Buffers::default();
+        std::fs::write(&path, "a\n").unwrap();
+        scan_file(&path, &mut cursor, &mut bufs, &mut |l, _| {
+            seen.push(l.to_owned());
+        })
+        .unwrap();
+        let tmp = dir.path().join("s.tmp");
+        std::fs::write(&tmp, "b\nc\n").unwrap();
+        std::fs::rename(&tmp, &path).unwrap();
+        scan_file(&path, &mut cursor, &mut bufs, &mut |l, _| {
+            seen.push(l.to_owned());
+        })
+        .unwrap();
+        assert_eq!(seen, ["a", "b", "c"]);
+        assert_eq!(cursor[&path].offset, 4.0);
+    }
+
     /// A zstd frame holding `text` (256..65791 bytes) as one raw block: single segment, a 2-byte content
     /// size (stored as size - 256), no checksum.
-    #[cfg(unix)]
     fn raw_zst(text: &str) -> (String, Vec<u8>) {
         let len = text.len();
         let mut zst = vec![0x28, 0xb5, 0x2f, 0xfd, 0x60];
@@ -869,7 +898,6 @@ mod tests {
         (text.to_owned(), zst)
     }
 
-    #[cfg(unix)] // Windows: file identity (inode) and links, not built yet
     #[test]
     fn a_frame_asking_for_a_window_past_the_cap_feeds_nothing() {
         // D95 (F5b): a frame whose header asks for a window (16 MiB, no single segment) over the 8 MiB cap is
@@ -899,7 +927,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)] // Windows: file identity (inode) and links, not built yet
     #[test]
     fn a_zst_rollout_is_decoded_only_up_to_the_cap() {
         // D95. A zstd frame holding `text` as one raw block: single segment, a 2-byte content size (stored as
