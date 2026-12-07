@@ -26,7 +26,7 @@ bun tools/pressure/run.ts         # the pressure test (tools/pressure/README.md)
   (`ci.yml` `spec-gate`), in parallel through `bun tools/spec-run.ts -j 4`. The sequential run,
   `bun test spec/`, runs once when a commit message says `[spec-gate]`: on the release's `[release-build]`
   commit, and to chase a suspected flake (or use the `spec-pick` workflow to repeat one case).
-- **Windows (NOM-320)** runs the suite sequentially under Git Bash on `windows-latest` (`ci.yml`
+- **Windows (NOM-320)** runs the suite under Git Bash on four `windows-latest` machines (`ci.yml`
   `spec-windows`), only on a commit marked `[spec-gate]` or `[release-build]`. The harness starts the engine
   directly there (`bin/nomo-windows-x86_64.exe`: run.sh picks no Windows binary yet) and has no `spec-sandbox`
   process: each process is the test runner's own child, so `parentArgv`, `parents`, stand-in command lines,

@@ -80,7 +80,7 @@ impl TraceFile {
         let mut file = super::fsx::open_own_append(&self.path)?;
         let meta = file.metadata().ok()?;
         if meta.len() > TRACE_MAX_BYTES {
-            file.set_len(0).ok()?;
+            super::fsx::empty_appended(&file, &self.path).ok()?;
         }
         file.write_all(text.as_bytes()).ok()
     }
@@ -125,6 +125,25 @@ pub fn scrub_command_lines(path: &std::path::Path) {
     let next = out.join("\n");
     if next != text {
         let _ = super::fsx::atomic_write(path, next.as_bytes(), Some(MODE_OWNER_ONLY));
+    }
+}
+
+/// Every platform: Windows empties through a second handle (`fsx::empty_appended`, NOM-320).
+#[cfg(test)]
+mod emptying_tests {
+    use super::*;
+    use crate::base::fsx::testdir::TestDir;
+
+    #[test]
+    fn an_oversized_trace_is_emptied_then_holds_only_the_new_line() {
+        let dir = TestDir::new("trace-empty");
+        let path = dir.path().join("session-trace.log");
+        let old = vec![b'x'; usize::try_from(TRACE_MAX_BYTES).unwrap() + 10];
+        std::fs::write(&path, old).unwrap();
+        TraceFile::new(path.clone()).write(UnixMillis(1), &serde_json::json!({ "event": "new" }));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("{\"ts\":1,"), "{text}");
+        assert_eq!(text.lines().count(), 1, "{text}");
     }
 }
 
