@@ -882,7 +882,7 @@ mod tests {
     /// 30 s; `PLAN_PICKER_RECENT_DONE_MS = 1_800_000`: the old-build done backstop reaches a done exactly
     /// 30 min old and not one millisecond older. (`PLAN_PICKER_PENDING_MAX_MS` and its retire horizon are
     /// pinned by `plan_picker_gate_vectors` and the retire net's tests.)
-    #[cfg(unix)] // Windows: owner-checked state files, not built yet
+    #[cfg(unix)] // Windows: uses the helper test rig, Unix only (helper/run.rs)
     #[test]
     fn the_verification_cap_and_the_recent_done_window() {
         use crate::helper::run::HelperState;

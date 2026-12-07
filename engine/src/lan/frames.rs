@@ -1669,7 +1669,7 @@ impl Actor {
             windows,
             expect(
                 clippy::drop_non_drop,
-                reason = "Windows has no folder watch to stop yet (NOM-326)"
+                reason = "Windows has no folder watch to stop yet (not built there)"
             )
         )]
         drop(watchers);
@@ -1828,6 +1828,6 @@ impl Actor {
 }
 
 #[cfg(test)]
-// Unix only for now: LAN frames read owner-checked state files and process facts, not built on Windows yet.
+// Unix only for now: LAN frames read process facts, not built on Windows yet (NOM-321).
 #[cfg(unix)]
 mod tests;

@@ -402,7 +402,7 @@ mod tests {
     }
 
     /// `outbox/` is created on demand, owner-only, and an existing folder is written into as is.
-    #[cfg(unix)] // Windows: the owner-only outbox, not built yet
+    #[cfg(unix)] // Windows: asserts Unix file modes
     #[test]
     fn the_writer_creates_an_owner_only_outbox_when_it_is_missing() {
         use std::os::unix::fs::PermissionsExt as _;

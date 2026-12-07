@@ -536,8 +536,6 @@ fn ensure_drainer_after_write(env: &SendEnv<'_>, helper: Option<&HelperStatus>) 
 }
 
 #[cfg(test)]
-// Unix only for now: delivery bookkeeping reads owner-checked state files, not built on Windows yet.
-#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::base::config::parse_config;

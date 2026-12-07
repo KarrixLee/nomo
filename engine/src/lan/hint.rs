@@ -424,13 +424,6 @@ mod tests {
     struct Rig {
         tx: watch::Sender<Option<LanAddress>>,
         hosts: Rc<RefCell<Vec<String>>>,
-        #[cfg_attr(
-            windows,
-            expect(
-                dead_code,
-                reason = "kept alive only; its one reader is Unix only for now"
-            )
-        )]
         dir: TestDir,
     }
 
@@ -645,7 +638,6 @@ mod tests {
         assert!(!hint.due(Some(&cfg), t));
     }
 
-    #[cfg(unix)] // Windows: an owner-only trace file, not built yet
     #[test]
     fn the_hint_trace_is_written_on_delivery_only() {
         let cfg = config(P1, 7);

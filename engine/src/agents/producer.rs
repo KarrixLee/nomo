@@ -230,8 +230,6 @@ pub fn emit(
 }
 
 #[cfg(test)]
-// Unix only for now: session records are owner-checked state files, not built on Windows yet.
-#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::base::config::{PairingId, PcSecret};

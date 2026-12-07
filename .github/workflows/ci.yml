@@ -137,8 +137,9 @@ jobs:
   # The engine on Windows (NOM-320): fmt, clippy (-D warnings) and the unit and integration tests for
   # x86_64-pc-windows-msvc, the runner's own host, on every push (public repository: Windows runners are free).
   # Windows paths that are not built yet refuse with "not supported on Windows yet" (NOM-319); the tests that
-  # need them are Unix-only until their slice lands (NOM-321, NOM-326, NOM-328, NOM-330). The behaviour suite
-  # does not run here yet.
+  # need them are Unix-only until their slice lands (NOM-321, NOM-328, NOM-330). The state folder's privacy rule,
+  # junctions (made for real with `mklink /J`), atomic replace and the cross-process locks are tested here
+  # (NOM-326). The behaviour suite does not run here yet.
   engine-windows:
     runs-on: windows-latest
     defaults:

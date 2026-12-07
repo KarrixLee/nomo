@@ -176,7 +176,7 @@ fn is_key(key: &str) -> bool {
 }
 
 #[cfg(test)]
-// Unix only for now: the nonce file is an owner-only state file, not built on Windows yet.
+// Unix only for now: these tests assert Unix file modes.
 #[cfg(unix)]
 mod tests {
     use super::*;

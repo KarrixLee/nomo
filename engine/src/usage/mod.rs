@@ -862,7 +862,7 @@ mod tests {
         assert!(!off_upload_due(&u, NOW + HOUR_MS));
     }
 
-    #[cfg(unix)] // Windows: an owner-only state file, not built yet
+    #[cfg(unix)] // Windows: asserts Unix file modes
     #[test]
     fn the_state_file_round_trips_and_a_damaged_one_starts_over() {
         let mut state = UsageState::default();

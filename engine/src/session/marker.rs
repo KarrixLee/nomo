@@ -452,8 +452,6 @@ pub fn write_resume(sessions_dir: &Path, conv: &ConversationId, pid: Pid) -> io:
 }
 
 #[cfg(test)]
-// Unix only for now: markers are owner-checked state files, not built on Windows yet.
-#[cfg(unix)]
 mod tests {
     use super::*;
 

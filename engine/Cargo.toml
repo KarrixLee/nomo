@@ -199,7 +199,7 @@ kqueue = { version = "=1.2.1", default-features = false }
 # The folder doorbell everywhere but macOS (base/watch.rs): inotify, which is safe to use and reports file
 # writes inside a watched folder (no feature: always on there). notify, notify-types and walkdir/same-file;
 # log is already in the tree. Never built for macOS, so it cannot bring CoreFoundation back there. Not on
-# Windows yet: no folder watch there until the folder owner check exists (NOM-326).
+# Windows yet: the folder watch there is not built.
 notify = { version = "=8.2.2", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
@@ -212,6 +212,14 @@ notify = { version = "=8.2.2", default-features = false }
 # are macOS and Linux, where its argv parser reads environment strings as arguments (NOM-227); on Windows
 # the command line is one string the kernel keeps, not an argv block. Pinned EXACTLY: it holds the FFI.
 sysinfo = { version = "=0.40.5", default-features = false, features = ["system"] }
+# Windows-only file facts (NOM-326), without `unsafe` in our code: the volume serial number and file index of
+# an open file or folder (`GetFileInformationByHandle`), the Windows counterpart of (st_dev, st_ino) for
+# `fsx::dir_id`, `fsx::FileIdentity` and the profile check of the state folder. std has them only behind the
+# unstable `windows_by_handle` feature, and `same-file` compares two files without handing the numbers out.
+# BurntSushi's crate (MIT or Unlicense), already in Cargo.lock under same-file/walkdir; its one dependency is
+# the windows-sys 0.61 that tokio/mio already link on Windows, so the Windows build gains this one small crate
+# and macOS and Linux link nothing new.
+winapi-util = { version = "0.1.11", default-features = false }
 
 [dev-dependencies]
 # Tests only: paused time (`start_paused`) pins the Codex bridge's 2 s and 15 s deadlines exactly without

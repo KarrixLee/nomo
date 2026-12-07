@@ -522,7 +522,7 @@ mod tests {
         }
     }
 
-    #[cfg(unix)] // Windows: an owner-only config file, not built yet
+    #[cfg(unix)] // Windows: asserts Unix file modes
     #[test]
     fn writing_over_a_planted_link_never_touches_its_target() {
         use std::os::unix::fs::PermissionsExt;
@@ -876,7 +876,7 @@ mod tests {
         }
     }
 
-    #[cfg(unix)] // Windows: an owner-only config file, not built yet
+    #[cfg(unix)] // Windows: asserts Unix file modes
     #[test]
     fn write_and_load_round_trip_with_owner_only_mode() {
         use std::os::unix::fs::PermissionsExt;

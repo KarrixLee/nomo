@@ -74,8 +74,10 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
 - **Local files are owner-only.** Pairing keys and session records live in `~/.config/cc-status/`,
   written `0600` in a `0700` folder. Nomo uses that folder only when it is a real folder (never a link)
   owned by the user it runs as, tightens it to `0700` if other users could enter it, and never follows a
-  link inside it. Every file Nomo writes into an agent's config is listed below, and the installers
-  merge rather than overwrite. [Files on your computer](#files-on-your-computer)
+  link inside it. On Windows the folder stays inside your user folder, whose access list keeps it yours, and
+  junctions are refused like links ([State folder guard](#files-on-your-computer)). Every file Nomo writes
+  into an agent's config is listed below, and the installers merge rather than overwrite.
+  [Files on your computer](#files-on-your-computer)
 - **Unpair revokes the pairing on the server** and deletes the local keys (even when the server is
   unreachable); uninstall removes only Nomo's own entries. Steps: [docs.nomo.gg/sessions/commands](https://docs.nomo.gg/sessions/commands).
 - **A signed, checkable engine.** Hooks run one compiled program, `plugin/bin/nomo-<platform>`, built by CI
@@ -404,6 +406,19 @@ file, and the launcher reads only its own `hook-shim.stamp` and runs only a plug
 `scripts/run.sh` is your own file. `run.sh` likewise
 never writes into, or changes the mode of, a state folder that is a link, a relative one, or one spelled
 with a trailing `/`, and never creates its own small records there through a link at any level.
+
+**On Windows.** Windows has no `0600`/`0700` modes and no uid, so the owner check above has this
+counterpart there. The state folder is `%USERPROFILE%\.config\cc-status`, inside your user folder, whose
+access list Windows already limits to your account, SYSTEM and the Administrators group. Nomo changes no
+access list: every folder and file it creates there inherits your user folder's. Instead, Nomo uses the state
+folder only when it lies inside your user folder (a `NOMO_CC_DIR` elsewhere is refused, so no key is ever
+written where other users could read it), and only when no folder on the way from your user folder to it is a
+symbolic link or a junction (a folder link any user can make without administrator rights) or any other
+reparse point. The state folder, `sessions/`, `cursor-ignored/`, `outbox/` and `outbox-locks/` must each be a
+real folder, and every file in them is opened as itself, never through a link or junction: Nomo refuses
+junctions on Windows everywhere it refuses symbolic links on macOS and Linux. Nomo does not check who owns (by SID) the folder
+or its files: that needs Windows calls Rust reaches only through `unsafe` code or another library, and inside
+your user folder only you, SYSTEM and administrators can create files anyway.
 
 A hook never takes over another agent's session: if a session id already belongs to a different agent's
 row, the hook changes nothing and sends nothing.

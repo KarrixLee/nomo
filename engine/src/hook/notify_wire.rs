@@ -263,7 +263,7 @@ pub fn repair_notify_wiring(home: Option<&str>, codex_home: &str) -> NotifyRepai
     // Keep the file's own permission bits (it may hold MCP API keys): the atomic rename would not.
     #[cfg(unix)]
     let mode = std::fs::metadata(&toml_path).map_or(0o600, |m| m.permissions().mode() & 0o777);
-    // No permission bits on Windows: any mode is refused by the write there until NOM-326.
+    // No permission bits on Windows: the mode is unused there, and the file inherits its folder's access list.
     #[cfg(windows)]
     let mode = fsx::MODE_OWNER_ONLY;
     // One-time backup under the pair flow's name, never overwritten: the first version nomo ever changed.

@@ -190,7 +190,8 @@ pub fn ensure_helper_with(
         EnsureDecision::Spawn { evict } => {
             // Windows: no SIGTERM, and `terminate` there is a hard stop for after a grace period, which
             // nothing here waits out. The outranked helper still goes, with its own shutdown: the new one
-            // takes the pidfile over (D91) and the old one leaves at its next iteration (not rightful owner).
+            // takes the pidfile over (D91) and the old one leaves at its next iteration (not rightful owner),
+            // handing the new one its `watchdog.lock` as it exits (`claim_single_instance`).
             #[cfg(unix)]
             if let Some(pid) = evict {
                 // Raced its own exit: spawn anyway.
@@ -264,14 +265,16 @@ pub fn spawn_detached(program: &Path, args: &[&str]) -> std::io::Result<std::pro
 /// looks. The hook SIGTERMs the incumbent in the same breath as it spawns us, and every released helper's
 /// signal handler releases first thing, so the wait is normally a few milliseconds; an incumbent that never
 /// lets go is taken over at the bound, as before (it notices the lost claim at its next cycle).
+#[cfg(unix)]
 const TAKEOVER_WAIT: Duration = Duration::from_secs(1);
+#[cfg(unix)]
 const TAKEOVER_POLL: Duration = Duration::from_millis(5);
 
 /// `claimSingleInstance`: write our pidfile unless another LIVE helper on the same build, or on a NEWER
 /// version, already holds it. A recycled pid reads as stale (the identity check), and a live incumbent on
 /// a different build of the same version or an older version is taken over: the hook that spawned us
 /// SIGTERMs it in the same breath, and backing off would leave the old code running. Written with the
-/// umask's mode, atomically, as today. `false` = exit at once.
+/// umask's mode, atomically, as today. `None` = exit at once.
 ///
 /// D91: the takeover waits until the outranked incumbent has released the pidfile (or died), bounded by
 /// [`TAKEOVER_WAIT`]. Every release (`releaseSingleInstance` in every shipped version, frozen in 2.5.3)
@@ -279,32 +282,122 @@ const TAKEOVER_POLL: Duration = Duration::from_millis(5);
 /// millisecond, so its claim landed between the incumbent's read and its unlink, the claim was unlinked,
 /// and the new helper left as ownerless at its first iteration: no helper at all (BS-NEW-03, 1 in 6 on
 /// Linux CI). TypeScript never hit it only because Node takes tens of milliseconds to start.
-pub async fn claim_single_instance(pidfile_path: &Path) -> bool {
+#[cfg(unix)]
+pub async fn claim_single_instance(pidfile_path: &Path) -> Option<InstanceClaim> {
     let me = Pid::current();
     let deadline = tokio::time::Instant::now() + TAKEOVER_WAIT;
     while let Some(holder) = read_pidfile(pidfile_path).filter(|h| h.pid != me && holder_is_live(h))
     {
-        let keeps_slot = holder.version.as_deref() == Some(PLUGIN_VERSION)
-            && !build_differs(holder.build.as_deref(), Some(BUILD_STAMP))
-            // A live NEWER helper is never overthrown (2.5.3): highest version wins, as in ensure_helper.
-            || holder
-                .version
-                .as_deref()
-                .is_some_and(|v| version_outranks(v, Some(PLUGIN_VERSION)));
-        if keeps_slot {
-            return false;
+        if keeps_slot(&holder) {
+            return None;
         }
         if tokio::time::Instant::now() >= deadline {
             break;
         }
         tokio::time::sleep(TAKEOVER_POLL).await;
     }
+    write_own_pidfile(pidfile_path).ok()?;
+    Some(InstanceClaim {})
+}
+
+/// What a won [`claim_single_instance`] holds for the helper's whole life (keep it until the helper ends). On
+/// Windows the OS lock on `watchdog.lock`, which the OS lets go however the process ends; on Unix nothing:
+/// the pidfile and the kernel's process facts are the whole guarantee there.
+#[derive(Debug)]
+pub struct InstanceClaim {
+    #[cfg(windows)]
+    _lock: std::fs::File,
+}
+
+/// Does the live helper this pidfile names keep the slot from this build? Same version and build, or a NEWER
+/// version: a live newer helper is never overthrown (2.5.3), highest version wins, as in [`ensure_helper`].
+fn keeps_slot(holder: &Pidfile) -> bool {
+    holder.version.as_deref() == Some(PLUGIN_VERSION)
+        && !build_differs(holder.build.as_deref(), Some(BUILD_STAMP))
+        || holder
+            .version
+            .as_deref()
+            .is_some_and(|v| version_outranks(v, Some(PLUGIN_VERSION)))
+}
+
+/// Our pidfile, written with the umask's mode, atomically, as today.
+fn write_own_pidfile(pidfile_path: &Path) -> std::io::Result<()> {
     fsx::atomic_write(
         pidfile_path,
-        format_pidfile(me, PLUGIN_VERSION, Some(BUILD_STAMP)).as_bytes(),
+        format_pidfile(Pid::current(), PLUGIN_VERSION, Some(BUILD_STAMP)).as_bytes(),
         None,
     )
-    .is_ok()
+}
+
+/// How long a new helper on Windows waits for an outranked incumbent to see its lost claim and leave: the
+/// incumbent checks the pidfile once per iteration (the 5 s poll), and the hook sends it no signal there
+/// (`ensure_helper`). Past it the new helper exits; the incumbent still leaves at its next iteration, and the
+/// next hook starts a helper that finds the lock free.
+#[cfg(windows)]
+const WINDOWS_TAKEOVER_WAIT: Duration = Duration::from_secs(15);
+#[cfg(windows)]
+const WINDOWS_LOCK_POLL: Duration = Duration::from_millis(20);
+
+/// [`claim_single_instance`] on Windows. ONE TAKEOVER STORY on both platforms: the slot decision is the same
+/// ([`keeps_slot`] on a live pidfile holder, by process facts), and an outranked helper is taken over by our
+/// claim in the pidfile, which it sees at its next iteration and leaves (D91; no signal on Windows). What
+/// Windows adds is EXCLUSION while that happens: an OS lock on `watchdog.lock` beside the pidfile, held
+/// (`File::try_lock`) for the helper's whole life and let go by the OS when the process ends, crash
+/// included. So the new helper does no work until the old one is gone (where Unix lets the two overlap for
+/// a moment, the session locks' case), and two helpers started at once can never both run. Lock free: no
+/// helper runs, so it is ours; write the pidfile. Lock held: a live keeper means exit at once; otherwise
+/// claim and wait for the lock, within [`WINDOWS_TAKEOVER_WAIT`].
+#[cfg(windows)]
+pub async fn claim_single_instance(pidfile_path: &Path) -> Option<InstanceClaim> {
+    let lock = open_instance_lock(&pidfile_path.with_extension("lock")).ok()?;
+    let deadline = tokio::time::Instant::now() + WINDOWS_TAKEOVER_WAIT;
+    let mut claimed = false;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            Err(std::fs::TryLockError::Error(_)) => return None,
+        }
+        if !claimed {
+            if read_pidfile(pidfile_path).is_some_and(|h| holder_is_live(&h) && keeps_slot(&h)) {
+                return None;
+            }
+            write_own_pidfile(pidfile_path).ok()?;
+            claimed = true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return None;
+        }
+        tokio::time::sleep(WINDOWS_LOCK_POLL).await;
+    }
+    write_own_pidfile(pidfile_path).ok()?;
+    Some(InstanceClaim { _lock: lock })
+}
+
+/// The lock file, made if missing, never through a link or junction, and only a regular file. Shared for
+/// reading and writing but NOT for deletion: while a helper holds it nobody can delete or rename it away,
+/// which would let a second helper lock a fresh file of the same name.
+#[cfg(windows)]
+fn open_instance_lock(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const FILE_SHARE_READ: u32 = 1;
+    const FILE_SHARE_WRITE: u32 = 2;
+    let mut options = std::fs::OpenOptions::new();
+    options
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+    let file = fsx::refuse_links(&mut options).open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || fsx::is_link(&meta) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    Ok(file)
 }
 
 /// `isRightfulWatchdogOwner`: does the pidfile still name THIS process and version? Missing or unreadable
@@ -329,7 +422,8 @@ pub fn release_single_instance(pidfile_path: &Path) {
 }
 
 #[cfg(test)]
-// Unix only for now: helper identity comes from process facts, not built on Windows yet.
+// Unix only: Unix programs (`/bin/sleep`, `/bin/sh`) stand in for helpers here. The two-process case at the
+// end runs everywhere.
 #[cfg(unix)]
 mod tests {
     use super::*;
@@ -495,7 +589,7 @@ mod tests {
             })
         };
         let t0 = std::time::Instant::now();
-        assert!(claim_single_instance(&pidfile).await);
+        assert!(claim_single_instance(&pidfile).await.is_some());
         release.join().unwrap();
         assert!(
             t0.elapsed() >= Duration::from_millis(200),
@@ -515,7 +609,7 @@ mod tests {
         let dir = crate::base::fsx::testdir::TestDir::new("claim-bound");
         let (mut old, pidfile) = outranked_incumbent(dir.path());
         let t0 = std::time::Instant::now();
-        assert!(claim_single_instance(&pidfile).await);
+        assert!(claim_single_instance(&pidfile).await.is_some());
         assert!(t0.elapsed() >= TAKEOVER_WAIT);
         assert!(is_rightful_owner(&pidfile));
         old.kill().unwrap();
@@ -558,5 +652,106 @@ mod tests {
         let _ = child.wait();
         assert!(live, "another live cc-watchdog");
         assert!(!holds(pid), "the same pid once it is dead");
+    }
+}
+
+/// The helper's single instance across two PROCESSES (NOM-326), on every platform: on Unix the pidfile and
+/// the kernel's process facts, on Windows the OS lock. The other process is this test binary run again; its
+/// argv carries `cc-watchdog` (an extra test-name filter that matches nothing), so on Unix it reads as a helper.
+#[cfg(test)]
+mod across_processes {
+    use super::*;
+    use crate::base::fsx::testdir::TestDir;
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    use std::process::{Child, Command, Stdio};
+
+    const INCUMBENT: &str = "NOMO_TEST_HELPER_INCUMBENT";
+    const CLAIMED: &str = "nomo-test-helper-claimed";
+    const TEST: &str = "helper::ownership::across_processes::one_helper_across_processes";
+
+    /// The other process: claim the slot, say so, then hold it. `same` keeps the slot until stdin closes; `old`
+    /// first rewrites the pidfile as a bare pid (an older helper) and leaves once a successor's claim replaced it.
+    async fn incumbent(pidfile: &Path, kind: &str) {
+        let claim = claim_single_instance(pidfile).await;
+        assert!(claim.is_some(), "the incumbent's claim");
+        if kind == "old" {
+            std::fs::write(pidfile, Pid::current().0.to_string()).unwrap();
+        }
+        let mut out = std::io::stdout();
+        out.write_all(format!("\n{CLAIMED}\n").as_bytes()).unwrap();
+        out.flush().unwrap();
+        if kind == "old" {
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while read_pidfile(pidfile).is_some_and(|h| h.pid == Pid::current()) {
+                assert!(std::time::Instant::now() < deadline, "never taken over");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        } else {
+            let _ = std::io::stdin().read_to_end(&mut Vec::new());
+            release_single_instance(pidfile);
+        }
+        // The claim (on Windows the lock) is let go here, as the process ends.
+    }
+
+    fn start_incumbent(pidfile: &Path, kind: &str) -> Child {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                TEST,
+                "cc-watchdog",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(INCUMBENT, format!("{kind}:{}", pidfile.display()))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        assert!(
+            lines.any(|l| l.is_ok_and(|l| l == CLAIMED)),
+            "the incumbent never claimed"
+        );
+        // Keep reading what it prints after (the test harness's lines): a closed pipe would fail its writes.
+        std::thread::spawn(move || lines.for_each(drop));
+        child
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn one_helper_across_processes() {
+        if let Ok(spec) = std::env::var(INCUMBENT) {
+            let (kind, pidfile) = spec.split_once(':').unwrap();
+            incumbent(Path::new(pidfile), kind).await;
+            return;
+        }
+        let dir = TestDir::new("instance-procs");
+        let pidfile = dir.path().join("watchdog.pid");
+        // A live helper of this very build keeps the slot: the second one exits at once.
+        let mut same = start_incumbent(&pidfile, "same");
+        let t0 = std::time::Instant::now();
+        assert!(claim_single_instance(&pidfile).await.is_none());
+        assert!(
+            t0.elapsed() < Duration::from_secs(5),
+            "no wait for a keeper"
+        );
+        assert!(!is_rightful_owner(&pidfile));
+        // And a hook finds it healthy from the process facts: confirmed, nothing spawned.
+        let mut spawned = false;
+        let status = ensure_helper_with(&pidfile, false, &mut || spawned = true);
+        assert!(status.confirmed && !spawned, "{status:?}");
+        assert_eq!(status.pid.map(|p| p.0), Some(same.id()));
+        drop(same.stdin.take());
+        assert!(same.wait().unwrap().success());
+        // Once it has gone, the slot is free.
+        {
+            let claim = claim_single_instance(&pidfile).await;
+            assert!(claim.is_some() && is_rightful_owner(&pidfile));
+        }
+        release_single_instance(&pidfile);
+        // An outranked live helper is taken over: it sees our claim and leaves, and the slot comes to us.
+        let mut old = start_incumbent(&pidfile, "old");
+        let claim = claim_single_instance(&pidfile).await;
+        assert!(claim.is_some() && is_rightful_owner(&pidfile));
+        assert!(old.wait().unwrap().success());
     }
 }

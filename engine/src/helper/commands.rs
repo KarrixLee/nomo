@@ -1102,7 +1102,7 @@ fn resolve_on_relay(cx: &Cycle<'_>, request_id: &str) {
 }
 
 #[cfg(test)]
-// Unix only for now: commands read owner-checked state files, not built on Windows yet.
+// Unix only for now: these tests set and assert Unix file modes.
 #[cfg(unix)]
 mod tests {
     use super::*;

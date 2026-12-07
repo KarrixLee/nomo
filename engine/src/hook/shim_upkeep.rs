@@ -209,8 +209,8 @@ fn is_executable(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
-/// Windows: no file is ours until files have an owner check (NOM-326), and no shell shim runs there until
-/// the Claude Code hook path is built (NOM-333), so neither file counts.
+/// Windows: no shell shim runs there until the Claude Code hook path is built (NOM-333), so neither file
+/// counts, and a leftover one is removed.
 #[cfg(windows)]
 fn is_own_file(_path: &Path, _executable: bool) -> bool {
     false
@@ -244,7 +244,7 @@ fn install(dir: &Path, shim: &Path, stamp: &Path, source: &Path, root: &str) {
 }
 
 #[cfg(test)]
-// Unix only for now: the shell shim is an owner-checked executable file, not built on Windows yet.
+// Unix only for now: no shell shim runs on Windows until the Claude Code hook path is built (NOM-333).
 #[cfg(unix)]
 mod tests {
     use super::*;

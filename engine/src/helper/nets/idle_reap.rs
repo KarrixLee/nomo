@@ -502,7 +502,7 @@ mod tests {
     /// WDA-95: `CLAUDE_IDLE_REAP_MAX_ATTEMPTS = 5` bounds the reap's retries. Below the cap a failing POST
     /// goes out and the persisted count is bumped; AT the cap no POST goes out and the record is pinned done
     /// LOCALLY (lastEvent/op done, sentDone, the count cleared) so RETIRE can fire offline.
-    #[cfg(unix)] // Windows: owner-checked state files, not built yet
+    #[cfg(unix)] // Windows: uses the helper test rig, Unix only (helper/run.rs)
     #[test]
     fn the_idle_reap_retry_is_bounded_at_five_attempts() {
         use std::sync::atomic::Ordering;
@@ -545,7 +545,7 @@ mod tests {
     /// WDB-05: one reap per session at a time. A session already in flight (the sweep and the Antigravity
     /// settle tick reaching it together) is `Uncorrected` with no POST and no write; a normal call takes
     /// the session out of the in-flight set when it returns.
-    #[cfg(unix)] // Windows: owner-checked state files, not built yet
+    #[cfg(unix)] // Windows: uses the helper test rig, Unix only (helper/run.rs)
     #[test]
     fn a_session_already_being_reaped_is_left_alone() {
         use std::sync::atomic::Ordering;

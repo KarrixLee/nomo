@@ -824,7 +824,7 @@ mod tests {
         }
     }
 
-    #[cfg(unix)] // Windows: an owner-only grant file, not built yet
+    #[cfg(unix)] // Windows: asserts Unix file modes
     #[test]
     fn grants_are_stored_once_and_keep_foreign_entries() {
         use std::os::unix::fs::PermissionsExt as _;

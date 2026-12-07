@@ -146,7 +146,7 @@ mod tests {
 
     /// WDA-08: `readRecordAt` is the nets' default re-read seam: the record straight from disk, `None` when
     /// the file is absent, unreadable, oversized, corrupt JSON or not an object.
-    #[cfg(unix)] // Windows: owner-checked state files, not built yet
+    #[cfg(unix)] // Windows: asserts Unix file modes
     #[test]
     fn read_record_at_is_none_unless_the_file_is_a_readable_object() {
         use crate::base::fsx::testdir::TestDir;
