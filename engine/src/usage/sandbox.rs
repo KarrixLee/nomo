@@ -6,8 +6,9 @@
 //!
 //! Unix: its own process group at nice 10, the group killed (SIGKILL), `TMPDIR` = the private 0700 folder.
 //! Windows (NOM-330): no console window and below-normal priority (creation flags), its process tree hard-
-//! stopped ([`crate::base::procs::terminate_tree`]), `TEMP`/`TMP` = the private folder. The kill lives in
-//! ONE guard, [`GroupKill`], so a job object (NOM-343) replaces its body and nothing else.
+//! stopped as far as parent links reach ([`crate::base::procs::terminate_tree`]), `TEMP`/`TMP` = the private
+//! folder (whose access list is the profile's: NOM-326). The kill lives in ONE guard, [`GroupKill`], so a
+//! job object (NOM-343) replaces its body and nothing else.
 
 use std::io;
 use std::path::Path;
@@ -156,16 +157,16 @@ pub enum Note {
 /// the reap and the kill.
 ///
 /// Windows: the leader's process tree, by parent pid and start time
-/// ([`crate::base::procs::terminate_tree`]). The guard is dropped before the `Child` it watches (declared
-/// after it), and a held process handle keeps Windows from reusing the pid, so the root is never another
-/// process. A job object (NOM-343) replaces this body.
+/// ([`crate::base::procs::terminate_tree`]). tokio closes the child's handle once `wait` returns, so the
+/// guard holds its own ([`crate::base::procs::Pinned`]) from arming to disarming: the leader's pid is never
+/// reused while a kill can still name it. A job object (NOM-343) replaces this body.
 #[derive(Debug)]
 struct GroupKill(Option<Target>);
 
 #[cfg(unix)]
 type Target = rustix::process::Pid;
 #[cfg(windows)]
-type Target = (crate::base::procs::Pid, crate::base::clock::UnixSeconds);
+type Target = crate::base::procs::Pinned;
 
 impl GroupKill {
     /// Armed for `child`'s group or tree. Unarmed (a no-op) when its pid or start time is unknown.
@@ -178,7 +179,7 @@ impl GroupKill {
         #[cfg(windows)]
         let target = pid
             .map(crate::base::procs::Pid)
-            .and_then(|pid| Some((pid, crate::base::procs::process(pid)?.started_at?)));
+            .and_then(crate::base::procs::pin);
         GroupKill(target)
     }
 
@@ -189,9 +190,32 @@ impl GroupKill {
             let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
         }
         #[cfg(windows)]
-        if let Some((root, started)) = self.0 {
+        if let Some(root) = &self.0 {
             // Each stop is best effort: a process already gone is the outcome we want anyway.
-            let _ = crate::base::procs::terminate_tree(root, started);
+            crate::base::procs::terminate_tree(root);
+        }
+    }
+
+    /// [`Self::kill`] for the read's own path. Windows: the tree kill is blocking work (process snapshots,
+    /// `taskkill.exe` runs), so it runs on tokio's blocking pool and the helper's one thread keeps serving
+    /// the relay, holds and LAN meanwhile; the guard holds the pin again afterwards. Dropped mid-kill (the
+    /// helper dropping the read), the blocking task still finishes it. Unix: one syscall, done in place.
+    #[cfg_attr(
+        unix,
+        expect(clippy::unused_async, reason = "async for Windows' blocking-pool kill")
+    )]
+    async fn kill_now(&mut self) {
+        #[cfg(unix)]
+        self.kill();
+        #[cfg(windows)]
+        if let Some(root) = self.0.take() {
+            let kill = tokio::task::spawn_blocking(move || {
+                crate::base::procs::terminate_tree(&root);
+                root
+            });
+            if let Ok(root) = kill.await {
+                self.0 = Some(root);
+            }
         }
     }
 
@@ -291,7 +315,7 @@ pub async fn run_sandboxed(
             status = child.wait() => {
                 // The leader is gone: its leftovers die now and so release the pipes; what they hold is
                 // drained, for a moment only.
-                group.kill();
+                group.kill_now().await;
                 match tokio::time::timeout(DRAIN_GRACE, reads).await {
                     Ok(read) => {
                         read?;
@@ -308,8 +332,11 @@ pub async fn run_sandboxed(
         Err(_) => Err(RunError::Timeout),
     };
     // Success or not, nothing the tool started outlives the read (nor the folder the next read empties).
-    group.kill();
+    group.kill_now().await;
     if result.is_err() {
+        // The leader by its own handle too: an unarmed guard (pid or start time unreadable) killed nothing,
+        // and a hung leader must still die at the timeout. An exited one refuses, which is fine.
+        let _ = child.start_kill();
         // Reap the leader (the kill makes this immediate), but never wait on it for long.
         match tokio::time::timeout(REAP_BOUND, child.wait()).await {
             Ok(_) => {}
@@ -625,8 +652,10 @@ mod tests {
 
 /// The Unix cases on Windows (NOM-330), same assertions: the stand-in tool is `cmd.exe` and the leftovers
 /// it starts are `PING.EXE -n <count> 127.0.0.1` (one ping a second), told apart from every other process by
-/// a count unique to the case and this test run. No case for a leftover that left the group: a Windows
-/// process tree has no `setsid`, the kill follows every process the tool started.
+/// a count unique to the case and this test run. No case for a leftover that left the group: Windows has
+/// no `setsid`, and the tree kill reaches what is still linked to the tool by parent. Its known gap, a
+/// grandchild whose parent already exited, is `procs::grow_tree`'s unit test (NOM-343's job object closes
+/// it).
 #[cfg(test)]
 #[cfg(windows)]
 mod windows_tests {

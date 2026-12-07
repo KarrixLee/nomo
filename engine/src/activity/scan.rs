@@ -370,11 +370,8 @@ fn scan_file_capped(
     on_line: &mut dyn FnMut(&str, &mut CursorEntry),
     zst_cap: u64,
 ) -> io::Result<u64> {
-    let meta = std::fs::metadata(path)?;
-    let (ino, size) = (
-        js_num(fsx::inode(Path::new(path), &meta)?),
-        js_num(meta.len()),
-    );
+    let (meta, ino) = fsx::metadata_and_inode(Path::new(path))?;
+    let (ino, size) = (js_num(ino), js_num(meta.len()));
     let same = cursor
         .get(path)
         .is_some_and(|p| js_eq(p.ino, ino) && size >= p.offset);
@@ -884,6 +881,39 @@ mod tests {
         .unwrap();
         assert_eq!(seen, ["a", "b", "c"]);
         assert_eq!(cursor[&path].offset, 4.0);
+    }
+
+    /// A home whose path is not ASCII (a Korean user name, as `C:\\Users\\사용자` on Windows) is found from
+    /// the environment and its transcripts read: the roots, the file open and the file index all take it.
+    #[test]
+    fn a_home_with_a_non_ascii_name_is_scanned() {
+        let dir = TestDir::new("scan-korean-home");
+        let home = dir.path().join("사용자").to_string_lossy().into_owned();
+        let projects = format!("{home}/.claude/projects/p");
+        std::fs::create_dir_all(&projects).unwrap();
+        let at = "2026-01-01T00:00:00.000Z";
+        std::fs::write(
+            format!("{projects}/s.jsonl"),
+            format!(
+                "{{\"type\":\"user\",\"userType\":\"external\",\"sessionId\":\"s\",\"uuid\":\"u1\",\"timestamp\":\"{at}\",\"message\":{{\"role\":\"user\",\"content\":\"hi\"}}}}\n"
+            ),
+        )
+        .unwrap();
+        let env = |name: &str| (name == "HOME" || name == "USERPROFILE").then(|| home.clone());
+        let roots = Roots::from_env(&env);
+        let mut state =
+            super::super::state::State::empty(super::super::state::Zone::named("UTC").unwrap());
+        let mut cursor = Cursor::new();
+        scan_all(
+            &mut state,
+            &mut cursor,
+            &roots,
+            0.0,
+            &AtomicBool::new(false),
+            &mut |_, _| {},
+        );
+        assert!(state.has_agent(Agent::Claude));
+        assert_eq!(cursor.len(), 1, "{cursor:?}");
     }
 
     /// A zstd frame holding `text` (256..65791 bytes) as one raw block: single segment, a 2-byte content

@@ -444,10 +444,7 @@ pub fn read_antigravity(gemini: &str, cursor: &mut Cursor, scan: &mut Scan<'_>) 
 }
 
 fn read_one(path: &str, uuid: &str, cursor: &mut Cursor, scan: &mut Scan<'_>) {
-    let Ok(st) = std::fs::metadata(path) else {
-        return;
-    };
-    let Ok(ino) = fsx::inode(Path::new(path), &st) else {
+    let Ok((st, ino)) = fsx::metadata_and_inode(Path::new(path)) else {
         return;
     };
     let (size, mtime) = stat_numbers(&st);

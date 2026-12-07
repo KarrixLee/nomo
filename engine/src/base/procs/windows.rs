@@ -200,74 +200,67 @@ fn walk(sys: &System, pid: Pid, max_depth: usize) -> Vec<Pid> {
     chain
 }
 
-/// [`super::terminate_tree`] on Windows: hard-stop `root` (when it is still the process that started at
-/// `root_started`) and every process it started, and theirs, by [`terminate`]'s `taskkill /F`, root first so
-/// it starts no more. Who started whom comes from one [`table`] per round: a process belongs to the tree
-/// when its parent pid is in the tree and it started no earlier than that parent (Windows leaves a dead
-/// parent's pid on its children and reuses it, so an older process naming the pid belongs to an earlier
-/// owner). The killed stay in the tree, so a second round finds a child one of them started between the
-/// snapshot and its kill. Returns how many processes the tree held.
+/// A spawned child's pid, held: a read of `pid` whose open process handle (sysinfo keeps one per process it
+/// read) stops Windows from giving the pid to another process while this lives, even after the child exits
+/// and tokio's `wait` closes its own handle. [`terminate_tree`] can then name the root by pid at any time.
+#[derive(Debug)]
+pub struct Pinned {
+    #[expect(
+        dead_code,
+        reason = "held, never read: its open process handle is the pin"
+    )]
+    sys: System,
+    pid: Pid,
+    started: UnixSeconds,
+}
+
+/// [`super::pin`] on Windows. `None` when `pid` is gone or its start time cannot be read.
+pub(super) fn pin(pid: Pid) -> Option<Pinned> {
+    let sys = refresh(pid, ProcessRefreshKind::nothing())?;
+    let started = started_at(sys.process(sys_pid(pid))?)?;
+    Some(Pinned { sys, pid, started })
+}
+
+/// [`super::terminate_tree`] on Windows: hard-stop the pinned root and what [`super::grow_tree`] finds under
+/// it by [`terminate`]'s `taskkill /F`, root first so it starts no more. One [`table`] per round; the killed
+/// stay in the tree, so a second round finds a child one of them started between the snapshot and its kill.
+/// Blocking work (snapshots, `taskkill.exe` runs): an async caller runs it on the blocking pool.
 ///
-/// ponytail: two rounds of snapshots, so a process started after the second one escapes, and start times
-/// are whole seconds. A job object (NOM-343) closes both; it replaces this body, not the callers.
-pub(super) fn terminate_tree(root: Pid, root_started: UnixSeconds) -> usize {
-    if root.0 <= 4 {
-        return 0;
-    }
-    let mut tree = vec![(root, root_started)];
+/// ponytail: two rounds of snapshots, so a process started after the second escapes; a process whose parent
+/// exited before the first snapshot has no link left to follow (agy → C → G with C gone: G is never found);
+/// start times are whole seconds. A job object (NOM-343) closes all three; it replaces this body, not the
+/// callers.
+pub(super) fn terminate_tree(root: &Pinned) {
+    let mut tree = vec![(root.pid, root.started)];
     let mut killed: Vec<Pid> = Vec::new();
     for _ in 0..2 {
         let Some(sys) = table() else {
             break;
         };
-        // Grow the tree to a fixed point: each pass adds the children of what is already in it.
-        loop {
-            let before = tree.len();
-            for (pid, p) in sys.processes() {
-                let pid = our_pid(*pid);
-                let (Some(parent), Some(started)) = (p.parent().map(our_pid), started_at(p)) else {
-                    continue;
-                };
-                // A tree member's pid now held by a different process (killed, then reused) is not it.
-                let reused = sys
-                    .process(sys_pid(parent))
-                    .and_then(started_at)
-                    .is_some_and(|now| tree.iter().all(|(t, s)| *t != parent || *s != now));
-                let parent_in_tree = !reused
-                    && tree
-                        .iter()
-                        .any(|(t, t_started)| *t == parent && t_started.0 <= started.0);
-                if parent_in_tree && pid.0 > 4 && !tree.iter().any(|(t, _)| *t == pid) {
-                    tree.push((pid, started));
-                }
-            }
-            if tree.len() == before {
-                break;
-            }
-        }
+        let rows: Vec<super::TreeRow> = sys
+            .processes()
+            .iter()
+            .filter_map(|(pid, p)| Some((our_pid(*pid), p.parent().map(our_pid), started_at(p)?)))
+            .collect();
+        super::grow_tree(&rows, &mut tree);
         let mut stopped_any = false;
         for (pid, started) in &tree {
             if killed.contains(pid) {
                 continue;
             }
-            // Still the process the tree means (the root may be gone and its pid reused).
-            let same = sys
+            killed.push(*pid);
+            // Still the process the tree means (a member killed in an earlier round may have its pid reused).
+            if sys
                 .process(sys_pid(*pid))
-                .is_some_and(|p| started_at(p) == Some(*started));
-            if same
-                && sys
-                    .process(sys_pid(*pid))
-                    .is_some_and(sysinfo::Process::kill)
+                .is_some_and(|p| started_at(p) == Some(*started) && p.kill())
             {
                 stopped_any = true;
             }
-            killed.push(*pid);
         }
         if !stopped_any {
             break;
         }
     }
-    killed.len()
 }
 
 /// [`super::ancestors`] on Windows: [`walk`] over one [`table`].
