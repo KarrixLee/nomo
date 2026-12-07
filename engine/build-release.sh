@@ -35,12 +35,10 @@ case "$(uname -s)" in
     # Windows under Git Bash (NOM-320): rustc sees C:\... paths, so the prefixes are remapped in that
     # spelling. The C runtime is linked in (crt-static): the exe needs no Visual C++ Redistributable.
     # C code (aws-lc) is compiled by cl.exe, which --remap-path-prefix never reaches and which has no
-    # -ffile-prefix-map: /d1trimfile cuts the registry prefix off every __FILE__, in both the long and
-    # the 8.3 spelling (cl sees both on the runner).
-    src="$cargo_home/registry/src"
-    trim="/d1trimfile:$(cygpath -w "$src")\\"
-    # The 8.3 spelling only where the volume makes short names (cygpath -d fails where it does not).
-    if short=$(cygpath -d "$src" 2>/dev/null); then trim="$trim /d1trimfile:$short\\"; fi
+    # -ffile-prefix-map: /d1trimfile cuts the registry prefix off every __FILE__. cl also sees the 8.3
+    # spelling (C:\Users\RUNNER~1\CARGO~1\...), which one long prefix cannot match, so release-build.yml
+    # sets CARGO_HOME to D:\cargo: every part of that prefix is already 8.3, so both spellings match it.
+    trim="/d1trimfile:$(cygpath -w "$cargo_home/registry/src")\\"
     CFLAGS_x86_64_pc_windows_msvc="${CFLAGS_x86_64_pc_windows_msvc:-} $trim"
     export CFLAGS_x86_64_pc_windows_msvc
     cargo_home=$(cygpath -w "$cargo_home") rustup_home=$(cygpath -w "$rustup_home") repo=$(cygpath -w "$repo")

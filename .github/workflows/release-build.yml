@@ -77,6 +77,10 @@ jobs:
   # TODO(NOM-324) there), never in this secret-free workflow.
   windows:
     runs-on: windows-latest
+    env:
+      # A cargo home whose path is all 8.3 names, so cl.exe's /d1trimfile (engine/build-release.sh) trims
+      # aws-lc's __FILE__ paths in the long and the short (C:\Users\RUNNER~1\...) spelling alike.
+      CARGO_HOME: 'D:\cargo'
     defaults:
       run:
         shell: bash
