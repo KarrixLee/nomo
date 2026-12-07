@@ -75,8 +75,7 @@ fn policy() -> Policy {
                 "{path}: \"hooks\" is not an object — nothing was changed"
             )),
         },
-        pause_env: Some("NOMO_DEVIN_INSTALL_TEST_PAUSE_MS"),
-        gate_env: None,
+        gate_env: Some("NOMO_DEVIN_INSTALL_TEST_GATE"),
     }
 }
 
@@ -106,23 +105,18 @@ pub fn merge_hooks(config: &mut Value, root: &str) -> Result<(), String> {
             ));
         }
     }
-    let mut emptied = Vec::new();
-    for (event, list) in hooks.iter_mut() {
+    // `retain` keeps the order of the events that stay (preserve_order).
+    hooks.retain(|event, list| {
         if want.iter().any(|(w, _)| w == event) {
-            continue;
+            return true;
         }
         let Some(items) = list.as_array_mut() else {
-            continue;
+            return true;
         };
         let had = items.len();
         items.retain(|e| !devin_entry(e));
-        if items.len() != had && items.is_empty() {
-            emptied.push(event.clone());
-        }
-    }
-    for event in emptied {
-        remove_key(hooks, &event);
-    }
+        items.len() == had || !items.is_empty()
+    });
     for (event, entry) in want {
         let list = hooks
             .entry(event.to_owned())
@@ -157,24 +151,18 @@ pub fn remove_hooks(config: &mut Value) {
         return;
     };
     let mut removed = false;
-    let mut emptied = Vec::new();
-    for (event, list) in hooks.iter_mut() {
+    hooks.retain(|_, list| {
         let Some(items) = list.as_array_mut() else {
-            continue;
+            return true;
         };
         let had = items.len();
         items.retain(|e| !devin_entry(e));
         if items.len() == had {
-            continue;
+            return true;
         }
         removed = true;
-        if items.is_empty() {
-            emptied.push(event.clone());
-        }
-    }
-    for event in emptied {
-        remove_key(hooks, &event);
-    }
+        !items.is_empty()
+    });
     if removed && hooks.is_empty() {
         remove_key(obj, "hooks");
     }
@@ -197,11 +185,14 @@ pub fn user_skill(text: &str, root: &str) -> Result<String, String> {
         if i > 0 {
             body.push('\n');
         }
-        match line.strip_prefix("name: ") {
+        // A CRLF file keeps its `\r`: matched without it, written back with it.
+        let (bare, cr) = line.strip_suffix('\r').map_or((line, ""), |l| (l, "\r"));
+        match bare.strip_prefix("name: ") {
             Some(name) if !renamed && !name.is_empty() && !name.contains(char::is_whitespace) => {
                 renamed = true;
                 body.push_str("name: nomo-");
                 body.push_str(name);
+                body.push_str(cr);
             }
             _ => body.push_str(line),
         }
@@ -467,6 +458,15 @@ mod tests {
             want.insert(event.to_owned(), Value::Array(vec![entry]));
         }
         assert_eq!(plugin, Value::Object(want));
+    }
+
+    #[test]
+    fn a_crlf_skill_is_renamed_and_keeps_its_line_ends() {
+        let text = "---\r\nname: pair\r\ndescription: x\r\n---\r\nbody\r\n";
+        let Ok(out) = user_skill(text, "/r/plugin") else {
+            panic!("a plain skill is accepted");
+        };
+        assert!(out.contains("name: nomo-pair\r\n"), "{out:?}");
     }
 
     #[test]

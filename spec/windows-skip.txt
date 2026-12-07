@@ -412,6 +412,10 @@ BS-AG-375  needs a pty (expect / script)
 BS-AG-376  nomo-ai installer on Windows is its own slice
 BS-AG-377  nomo-ai installer on Windows is its own slice
 BS-AG-378  nomo-ai installer on Windows is its own slice
+BS-AG-381  nomo-ai installer on Windows is its own slice
+BS-AG-382  nomo-ai installer on Windows is its own slice
+BS-AG-383  nomo-ai installer on Windows is its own slice
+BS-AG-384  nomo-ai installer on Windows is its own slice
 
 # ── Cursor installer refuses Windows paths (3)
 # cursor-install refuses a plugin path containing a backslash (it cannot be written safely into a hook command). Cursor is deferred in P-NOM-10.

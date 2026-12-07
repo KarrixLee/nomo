@@ -2,8 +2,8 @@
 // fake that answers like git would; the real one would reach github.com. A clone that must leave a working
 // checkout copies this plugin folder and engine (pluginCopySh): the checkout's own engine runs its leg.
 import { expect } from "bun:test";
-import { rmSync } from "node:fs";
-import { type Sandbox, spec } from "../../harness";
+import { existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { PLUGIN_VERSION, type Sandbox, spec } from "../../harness";
 import { ENGINE, INSTALLER, installer, legLine, pluginCopy, pluginCopySh } from "./cli-kit";
 
 const OURS = "https://github.com/KarrixLee/nomo.git";
@@ -22,6 +22,8 @@ function fakeGit(sb: Sandbox, s: GitScript = {}): void {
 esac`);
 }
 const gitArgs = (sb: Sandbox) => sb.fakeCalls("git").map((a) => a.join(" "));
+const OLDER_HINT = `The published Nomo on GitHub is older than this installer (${PLUGIN_VERSION}). Try again later, or\n  pin this version:\n      bunx nomo-ai --ref v${PLUGIN_VERSION}\n`;
+const backups = (sb: Sandbox) => readdirSync(sb.home).filter((n) => n.startsWith(".nomo.git-backup-"));
 
 spec("BS-AG-76", "installer: a fresh OpenCode install clones ~/.nomo and runs its engine's opencode-install with no args; a checkout without an engine fails", INSTALLER, async (sb) => {
   const cli = installer(sb);
@@ -38,7 +40,9 @@ spec("BS-AG-76", "installer: a fresh OpenCode install clones ~/.nomo and runs it
   fakeGit(sb); // a checkout that does not ship the engine
   const bare = await cli.run(["--opencode", "-y", "--no-global"]);
   expect(bare.exitCode).toBe(1);
-  expect(bare.stderr).toContain(`  ${sb.home}/.nomo/plugin/bin/${ENGINE} is missing from the checkout\n  Delete ${sb.home}/.nomo and re-run.\n`);
+  // Never "delete ~/.nomo": a fresh clone of the default branch would be just as old.
+  expect(bare.stderr).toContain(`  ${sb.home}/.nomo/plugin/bin/${ENGINE} is missing from the checkout\n  ${OLDER_HINT}`);
+  expect(bare.stderr).not.toContain("Delete");
 });
 
 spec("BS-AG-77", "installer: an existing ~/.nomo is pulled only when its origin is exactly KarrixLee/nomo on github.com", INSTALLER, async (sb) => {
@@ -161,8 +165,12 @@ spec("BS-AG-377", "installer: --ref is refused on an app-held ~/.nomo; --from re
   sb.write("~/.nomo/plugin/old.txt", "from git");
   const replaced = await cli.run(["--devin", "-y", "--no-global", "--from", app]);
   expect(replaced.exitCode).toBe(0);
-  expect(replaced.stdout).toContain(`  replaced the git checkout in ${sb.home}/.nomo with the Nomo app's copy\n`);
+  // Never deleted: the checkout moves to ~/.nomo.git-backup-<time>, whole.
+  const [backup] = backups(sb);
+  expect(backup).toMatch(/^\.nomo\.git-backup-\d{8}-\d{6}$/);
+  expect(replaced.stdout).toContain(`  replaced the git checkout in ${sb.home}/.nomo with the Nomo app's copy; the checkout is kept in ${sb.home}/${backup}\n`);
   expect([sb.file("~/.nomo/.git").exists, sb.file("~/.nomo/plugin/old.txt").exists, sb.file("~/.nomo/.nomo-app").exists]).toEqual([false, false, true]);
+  expect(sb.file(`~/${backup}/plugin/old.txt`).text).toBe("from git");
   const refreshed = await cli.run(["--devin", "-y", "--no-global", "--from", app]);
   expect(refreshed.stdout).toContain(`  refreshed ${sb.home}/.nomo from the Nomo app\n`);
   expect(gitArgs(sb)).toEqual([]);
@@ -186,4 +194,86 @@ spec("BS-AG-377", "installer: --ref is refused on an app-held ~/.nomo; --from re
   expect(foreign.stderr).toContain(`  ${sb.home}/.nomo exists but is neither a git checkout of Nomo nor the Nomo app's copy\n`);
   expect(sb.ls("~/.nomo")).toEqual(["notes.txt"]);
   expect(gitArgs(sb)).toEqual([]);
+});
+
+spec("BS-AG-381", "installer: --from keeps a dirty or pinned git checkout whole as ~/.nomo.git-backup-<time>, refuses a symbolic-link ~/.nomo, and a copy that fails leaves ~/.nomo as it was", INSTALLER, async (sb) => {
+  const cli = installer(sb);
+  const app = pluginCopy(sb.path("~/App/plugin"));
+  sb.write("~/.config/devin/.keep", "");
+
+  // Local work in a detached (pinned) checkout: uncommitted file, a stash-like ref. All of it survives.
+  sb.write("~/.nomo/.git/config", `[remote "origin"]\n\turl = ${OURS}\n`);
+  sb.write("~/.nomo/.git/HEAD", "0123456789abcdef0123456789abcdef01234567\n");
+  sb.write("~/.nomo/.git/refs/stash", "fedcba9876543210fedcba9876543210fedcba98\n");
+  sb.write("~/.nomo/plugin/WIP.md", "my uncommitted notes");
+  const r = await cli.run(["--devin", "-y", "--no-global", "--from", app]);
+  expect(r.exitCode).toBe(0);
+  const [backup] = backups(sb);
+  expect([sb.file(`~/${backup}/plugin/WIP.md`).text, sb.file(`~/${backup}/.git/refs/stash`).exists]).toEqual(["my uncommitted notes", true]);
+  expect(r.stdout).toContain(`the checkout is kept in ${sb.home}/${backup}\n`);
+  expect(gitArgs(sb)).toEqual([]);
+
+  // A symbolic link: refused, the link and the folder it names left exactly as they were.
+  rmSync(sb.path("~/.nomo"), { recursive: true });
+  sb.write("~/elsewhere/.git/config", `[remote "origin"]\n\turl = ${OURS}\n`);
+  symlinkSync(sb.path("~/elsewhere"), sb.path("~/.nomo"));
+  const linked = await cli.run(["--devin", "-y", "--no-global", "--from", app]);
+  expect(linked.exitCode).toBe(1);
+  expect(linked.stderr).toContain(`  ${sb.home}/.nomo is a symbolic link, so the Nomo app will not replace it\n`);
+  expect([sb.ls("~/elsewhere"), backups(sb).length]).toEqual([[".git"], 1]);
+
+  // The copy fails (an unreadable file in the app's folder): ~/.nomo untouched, no temporary folder left.
+  rmSync(sb.path("~/.nomo"));
+  sb.write("~/.nomo/.nomo-app", "app copy\n");
+  sb.write("~/.nomo/plugin/marker", "previous");
+  sb.write(`${app}/locked`, "x", { mode: 0o000 });
+  const failed = await cli.run(["--devin", "-y", "--no-global", "--from", app]);
+  rmSync(`${app}/locked`);
+  expect(failed.exitCode).toBe(1);
+  expect(failed.stderr).toContain(`  ${sb.home}/.nomo was not changed. Check free disk space, then open the Nomo app again.\n`);
+  expect(sb.file("~/.nomo/plugin/marker").text).toBe("previous");
+  expect(readdirSync(sb.home).filter((n) => /^\.nomo\.\d+\.tmp$/.test(n))).toEqual([]);
+});
+
+spec("BS-AG-382", "installer: what a killed --from left beside ~/.nomo is finished by the next run: an orphaned git checkout becomes a backup, a half-built copy is removed", INSTALLER, async (sb) => {
+  const cli = installer(sb);
+  const app = pluginCopy(sb.path("~/App/plugin"));
+  sb.write("~/.config/devin/.keep", "");
+  sb.write("~/.nomo/.nomo-app", "app copy\n");
+  // pid 999999 is past every kernel's default pid range: no such process.
+  sb.write("~/.nomo.999999.tmp/.git/config", `[remote "origin"]\n\turl = ${OURS}\n`);
+  sb.write("~/.nomo.999999.tmp/plugin/WIP.md", "kept");
+  sb.write("~/.nomo.999998.tmp/plugin/half", "x");
+  const r = await cli.run(["--devin", "-y", "--no-global", "--from", app]);
+  expect(r.exitCode).toBe(0);
+  const [backup] = backups(sb);
+  expect(r.stdout).toContain(`  an earlier run was interrupted: its git checkout ${sb.home}/.nomo.999999.tmp is now ${sb.home}/${backup}\n`);
+  expect(r.stdout).toContain(`  removed ${sb.home}/.nomo.999998.tmp, left by an interrupted run\n`);
+  expect(sb.file(`~/${backup}/plugin/WIP.md`).text).toBe("kept");
+  expect(readdirSync(sb.home).filter((n) => /^\.nomo\.\d+\.tmp$/.test(n))).toEqual([]);
+  expect(sb.file("~/.nomo/.nomo-app").text).toContain("Copied from");
+});
+
+spec("BS-AG-383", "installer: a checkout whose engine has no `nomo setup` (older than 2.5.7) fails clearly, never a silent success, and never says to delete ~/.nomo", INSTALLER, async (sb) => {
+  const cli = installer(sb);
+  fakeGit(sb, { branch: "main" });
+  sb.write("~/.cursor/.keep", "");
+  sb.write("~/.nomo/.git/HEAD", "ref: refs/heads/main\n");
+  sb.write(`~/.nomo/plugin/bin/${ENGINE}`, "#!/bin/sh\n[ \"$1\" = --entries ] && { echo pair; echo status-cmd; exit 0; }\necho ran >> \"$0.log\"\nexit 0\n", { mode: 0o755 });
+  const r = await cli.run(["--cursor", "-y", "--no-global"]);
+  expect(r.exitCode).toBe(1);
+  expect(r.stderr).toContain(`  ${sb.home}/.nomo/plugin/bin/${ENGINE} has no \`nomo setup\` (the checkout is older than 2.5.7)\n  ${OLDER_HINT}`);
+  expect(sb.file(`~/.nomo/plugin/bin/${ENGINE}.log`).exists).toBe(false); // the leg was never run
+  expect(sb.file("~/.cursor/hooks.json").exists).toBe(false);
+});
+
+spec("BS-AG-384", "installer: with HOME unset nothing is written anywhere and it says why", INSTALLER, async (sb) => {
+  const cli = installer(sb);
+  const cwd = sb.path("~/work");
+  mkdirSync(cwd, { recursive: true });
+  for (const args of [["--cursor", "-y", "--no-global"], ["cursor-install"]]) {
+    const r = await cli.run(args, { cwd, env: { HOME: undefined } });
+    expect([args, r.exitCode, r.stderr]).toEqual([args, 1, "nomo setup: HOME is not set, so there is no home folder to install into.\n"]);
+  }
+  expect([existsSync(`${cwd}/undefined`), sb.ls("~/work")]).toEqual([false, []]);
 });

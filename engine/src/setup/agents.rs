@@ -685,11 +685,19 @@ impl Ctx {
             return Ok(());
         }
         let engine = self.engine();
-        let missing_hint = |what: &str| match &self.git_ref {
-            Some(r) => format!(
+        // Never "delete ~/.nomo": the fresh clone of the default branch would be just as old (npm publishes
+        // before main moves), and the hooks it held would be gone.
+        let missing_hint = |what: &str| match (&self.git_ref, self.checkout_kind()) {
+            (Some(r), _) => format!(
                 "Does `{r}` have {label} support? Refs before 2.5.7 have no `nomo setup`{what}."
             ),
-            None => format!("Delete {} and re-run.", self.checkout),
+            (None, super::ctx::Checkout::App) => {
+                "Reinstall the Nomo app, then open it again.".to_owned()
+            }
+            (None, _) => format!(
+                "The published Nomo on GitHub is older than this installer ({}). Try again later, or\npin this version:\n    {} --ref v{}",
+                self.version, self.cmd, self.version
+            ),
         };
         if super::ctx::engine_name().is_none() {
             return Err(Failure::new(
@@ -705,17 +713,7 @@ impl Ctx {
         }
         // A 2.5.5/2.5.6 engine has no `setup`, and an unknown entry exits 0 in silence: that would read as an
         // install. Ask it first.
-        let lists_setup = std::process::Command::new(&engine)
-            .arg("--entries")
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .is_ok_and(|o| {
-                String::from_utf8_lossy(&o.stdout)
-                    .lines()
-                    .any(|l| l.trim() == "setup")
-            });
-        if !lists_setup {
+        if !super::engine_has_setup(Path::new(&engine)) {
             return Err(Failure::new(
                 format!("{engine} has no `nomo setup` (the checkout is older than 2.5.7)"),
                 missing_hint(" yet"),

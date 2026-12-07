@@ -116,7 +116,8 @@ fn command_line(installer: Installer, value: &str) -> Option<(&str, Line)> {
 /// 2.5.5 builds before it wrote none, and both are ours), then `exec '<root>bin/'"$NOMOB" <agent>-status; `
 /// or (Devin only) `{ '<root>bin/'"$NOMOB" devin-approve; exit 0; }; `, then the old command for the SAME
 /// root and entry (status without, approve with its `; exit 0`). Cursor's phone gate (NOM-289) is the status
-/// shape with `cursor-approve`, in this shape only (no 2.5.4 line ever named it).
+/// shape with `cursor-approve`, in this shape only and always with the stamp test (no 2.5.4 line ever named
+/// it, and it shipped after NOM-250).
 fn direct_command_root(installer: Installer, value: &str) -> Option<(&str, Line)> {
     let test = value.strip_prefix(DIRECT_PICK)?.strip_prefix("[ -x ")?;
     // The root holds no quote (the installer refuses such a path), so it ends at the first `bin/'`.
@@ -129,7 +130,9 @@ fn direct_command_root(installer: Installer, value: &str) -> Option<(&str, Line)
     let rest = test.strip_prefix(bin.as_str())?.strip_prefix(" ] && ")?;
     let stamp =
         format!("[ \"$HOME/.config/cc-status/engine-ok\"'{root}bin/'\"$NOMOB\" -nt {bin} ] && ");
-    let rest = rest.strip_prefix(stamp.as_str()).unwrap_or(rest);
+    let (rest, stamped) = rest
+        .strip_prefix(stamp.as_str())
+        .map_or((rest, false), |r| (r, true));
     let prefix = installer.entry_prefix();
     let (rest, wanted_tail, line) =
         if let Some(r) = rest.strip_prefix(format!("exec {bin} {prefix}status; ").as_str()) {
@@ -138,6 +141,10 @@ fn direct_command_root(installer: Installer, value: &str) -> Option<(&str, Line)
             let r = rest.strip_prefix(format!("{{ {bin} devin-approve; exit 0; }}; ").as_str())?;
             (r, "approve.mjs'; exit 0", Line::Approve)
         } else {
+            // The gate arrived (2.5.6) after the stamp test (2.5.5): an unstamped one was never written by us.
+            if !stamped {
+                return None;
+            }
             let r = rest.strip_prefix(format!("exec {bin} cursor-approve; ").as_str())?;
             let old = format!("'{root}scripts/run.sh' '{root}dist/cursor-approve.mjs'");
             return (r == old).then_some((root, Line::Approve));
@@ -426,6 +433,12 @@ mod tests {
             cursor_old(r).replace("cursor-status", "cursor-approve"),
             approve.replacen("dist/cursor-approve", "dist/cursor-status", 1),
             format!("{approve}; exit 0"),
+            // Without the engine-ok stamp test: never a line of ours (the gate shipped after NOM-250).
+            approve.replacen(
+                &format!("[ \"$HOME/.config/cc-status/engine-ok\"'{r}bin/'\"$NOMOB\" -nt '{r}bin/'\"$NOMOB\" ] && "),
+                "",
+                1,
+            ),
         ] {
             assert_eq!(command_root(Installer::Cursor, &bad), None, "{bad}");
         }

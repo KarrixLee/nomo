@@ -84,7 +84,6 @@ fn policy() -> Policy {
         create_parent: false,
         attempts: 1,
         validate: |_, _| Ok(()),
-        pause_env: None,
         gate_env: None,
     }
 }
@@ -138,47 +137,41 @@ impl Leg {
         let dest = self.plugin_dest();
         let pid = std::process::id();
         let tmp = format!("{dest}.{pid}.tmp");
-        let _ = fs::remove_dir_all(&tmp);
-        let result = self.build_and_swap(&dest, &tmp, pid);
-        let _ = fs::remove_dir_all(&tmp);
+        super::remove_tree(&tmp)?; // this process's own name: a leftover of a killed run with a reused pid
+        let result = self.build_and_swap(&dest, &tmp);
+        // After a swap `tmp` holds the previous plugin; after a failure, the half-built one.
+        if let Err(e) = super::remove_tree(&tmp) {
+            self.out.say(&format!("⚠️ could not remove {tmp}: {e}"));
+        }
         result
     }
 
-    fn build_and_swap(&self, dest: &str, tmp: &str, pid: u32) -> Result<(), Failure> {
+    fn build_and_swap(&self, dest: &str, tmp: &str) -> Result<(), Failure> {
         if let Some(parent) = Path::new(dest).parent() {
             fs::create_dir_all(parent)?;
         }
         super::copy_tree(Path::new(&self.plugin_src()), Path::new(tmp))?;
-        if let Ok(skills) = fs::read_dir(format!("{tmp}/skills")) {
-            for entry in skills.filter_map(Result::ok) {
-                let f = entry.path().join("SKILL.md");
-                let Ok(text) = fs::read_to_string(&f) else {
-                    continue;
-                };
-                fs::write(
-                    &f,
-                    expand_skill_template(&text, &self.root).map_err(Failure::Unexpected)?,
-                )?;
-            }
+        // Every skill folder of the plugin, every one expanded: a skipped one would ship its raw
+        // `{{nomo-command …}}` placeholders to Antigravity.
+        for entry in fs::read_dir(format!("{tmp}/skills"))? {
+            let f = entry?.path().join("SKILL.md");
+            let text = fs::read_to_string(&f)?;
+            fs::write(
+                &f,
+                expand_skill_template(&text, &self.root).map_err(Failure::Unexpected)?,
+            )?;
         }
         fs::write(
             format!("{tmp}/{PLUGIN_MARK}"),
             "Installed by Nomo (nomo setup antigravity-install). Remove with --uninstall.\n",
         )?;
-        // Swap: the old folder steps aside, the new one moves in, then the old one is deleted. At no moment is
-        // there no plugin, and a failed move-in puts the old one back.
-        let old = format!("{dest}.{pid}.old");
-        let had_old = Path::new(dest).exists();
-        if had_old {
-            fs::rename(dest, &old)?;
+        // One atomic exchange with the old folder (or a plain rename into place): at no moment is there no
+        // plugin. `tmp` then holds the old one, which the caller removes.
+        if Path::new(dest).exists() {
+            super::exchange(tmp, dest)?;
+        } else {
+            fs::rename(tmp, dest)?;
         }
-        if let Err(e) = fs::rename(tmp, dest) {
-            if had_old {
-                let _ = fs::rename(&old, dest);
-            }
-            return Err(e.into());
-        }
-        let _ = fs::remove_dir_all(&old);
         Ok(())
     }
 

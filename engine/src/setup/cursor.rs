@@ -121,7 +121,6 @@ fn policy() -> Policy {
                 "{path}: \"hooks\" is not an object — nothing was changed"
             )),
         },
-        pause_env: Some("NOMO_CURSOR_INSTALL_TEST_PAUSE_MS"),
         gate_env: Some("NOMO_CURSOR_INSTALL_TEST_GATE"),
     }
 }
@@ -244,21 +243,16 @@ impl Leg {
         else {
             return;
         };
-        let mut emptied = Vec::new();
-        for (event, list) in hooks.iter_mut() {
+        // `retain` keeps the order of the events that stay (preserve_order).
+        hooks.retain(|event, list| {
             let Some(items) = list.as_array_mut() else {
-                continue;
+                return true;
             };
             let had = items.len();
             items.retain(|e| !Self::is_ours(event, e) && !Self::is_our_approve(event, e));
             // Nothing of ours here: not even an empty array is touched. Removing OURS emptied it: it goes.
-            if items.len() != had && items.is_empty() {
-                emptied.push(event.clone());
-            }
-        }
-        for event in emptied {
-            crate::base::json::remove_key(hooks, &event);
-        }
+            items.len() == had || !items.is_empty()
+        });
     }
 
     /// Is Nomo already wired into hooks.json (a status entry of ours, any checkout)? A file that cannot be

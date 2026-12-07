@@ -60,8 +60,6 @@ pub struct Policy {
     pub attempts: u32,
     /// Shape checks past "is an object", as refusals (`hooks` must be an object, …).
     pub validate: fn(&str, &JsonObject) -> Result<(), String>,
-    /// TEST SEAM: milliseconds attempt 0 waits between writing the temp file and its re-read.
-    pub pause_env: Option<&'static str>,
     /// TEST SEAM (`<dir>`): attempt n writes `<dir>/attempt-<n>`, then waits for `<dir>/go-<n>`, at most 10 s.
     pub gate_env: Option<&'static str>,
 }
@@ -147,6 +145,12 @@ fn current_text(path: &Path) -> Option<String> {
         .map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
+/// [`current_text`] for the first read, where a failure is the answer (permission denied, a folder),
+/// never "not valid JSON".
+fn read_text_or_say(path: &Path) -> std::io::Result<String> {
+    fs::read(path).map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
 /// `JSON.parse` that must give an object, with the refusal's words: `not valid JSON (<why>)` or `not a JSON
 /// object`.
 fn parse(text: &str, jsonc: bool) -> Result<(JsonObject, bool), ParseError> {
@@ -202,7 +206,8 @@ fn read(path: &str, policy: &Policy) -> Result<Read, Failure> {
             "{path} is not a regular file — nothing was changed"
         )));
     }
-    let before = current_text(Path::new(&target)).unwrap_or_default();
+    let before = read_text_or_say(Path::new(&target))
+        .map_err(|e| refused(format!("could not read {path}: {e} — nothing was changed")))?;
     let (mode, links) = mode_and_links(&info);
     let blank = policy.blank_is_empty && before.trim().is_empty();
     let (doc, jsonc) = if blank {
@@ -277,6 +282,8 @@ pub fn update(
         let text = to_js_json_pretty(&read.doc).map_err(|e| Failure::Unexpected(e.to_string()))?;
         let tmp = format!("{}.{}.tmp", read.target, std::process::id());
         let result = write_attempt(policy, &read, &tmp, &text, attempt, path);
+        // Gone after a successful rename (NotFound); after a failure the attempt's own error is the one to
+        // report, and a stray `<file>.<pid>.tmp` beside it is harmless.
         let _ = fs::remove_file(&tmp);
         if let Some(outcome) = result? {
             return Ok(outcome);
@@ -313,15 +320,6 @@ fn write_attempt(
         // Exactly the original's bits, whatever the umask.
         fs::set_permissions(tmp, fs::Permissions::from_mode(m))?;
     }
-    if attempt == 0
-        && let Some(ms) = policy
-            .pause_env
-            .and_then(process_env)
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .filter(|ms| *ms > 0)
-    {
-        std::thread::sleep(Duration::from_millis(ms));
-    }
     if let Some(dir) = policy
         .gate_env
         .and_then(process_env)
@@ -354,6 +352,7 @@ fn write_attempt(
 
 /// See [`Policy::gate_env`].
 fn test_gate(dir: &Path, attempt: u32) {
+    // A test seam: a marker that cannot be written only makes the test's own wait fail.
     let _ = fs::write(dir.join(format!("attempt-{attempt}")), "");
     let go = dir.join(format!("go-{attempt}"));
     let until = Instant::now() + Duration::from_secs(10);
@@ -444,6 +443,43 @@ fn scan(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file that cannot be read says so (the OS reason), never "not valid JSON".
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_file_is_named_as_unreadable() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = crate::base::fsx::testdir::TestDir::new("jsonfile-unreadable");
+        let file = dir.path().join("hooks.json");
+        assert!(fs::write(&file, "{}").is_ok());
+        assert!(fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).is_ok());
+        let policy = Policy {
+            missing: || Value::Object(JsonObject::new()),
+            dangling: "nothing was changed",
+            hard_links: None,
+            check_writable: false,
+            blank_is_empty: false,
+            jsonc: false,
+            new_file_mode: None,
+            create_parent: false,
+            attempts: 1,
+            validate: |_, _| Ok(()),
+            gate_env: None,
+        };
+        let path = file.to_string_lossy().into_owned();
+        let got = update(&path, &policy, |_| Ok(()));
+        let _ = fs::set_permissions(&file, fs::Permissions::from_mode(0o600));
+        match got {
+            Err(Failure::Refused(why)) => {
+                assert!(
+                    why.starts_with(&format!("could not read {path}: ")),
+                    "{why}"
+                );
+                assert!(!why.contains("not valid JSON"), "{why}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
 
     #[test]
     fn jsonc_comments_and_trailing_commas_go_but_never_inside_strings() {

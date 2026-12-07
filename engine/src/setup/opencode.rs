@@ -194,11 +194,18 @@ fn write_stub(leg: &Leg, root: &str, bundle: &str, config_dir: &str) -> Result<S
     if Path::new(&legacy).is_file()
         && super::read_text(&legacy).is_some_and(|t| t.contains(STUB_PROOF))
     {
-        let _ = fs::remove_file(&legacy);
-        let _ = fs::remove_dir(format!("{config_dir}/plugin")); // only if it held nothing else
-        leg.say(&format!(
-            "removed the superseded stub at {legacy} (it would have loaded a second copy)"
-        ));
+        match fs::remove_file(&legacy) {
+            Ok(()) => {
+                // Only if it held nothing else: a folder with the user's own plugins stays, by design.
+                let _ = fs::remove_dir(format!("{config_dir}/plugin"));
+                leg.say(&format!(
+                    "removed the superseded stub at {legacy} (it would have loaded a second copy)"
+                ));
+            }
+            Err(e) => leg.say(&format!(
+                "could not remove the superseded stub at {legacy}: {e} — remove it by hand, or OpenCode loads Nomo twice"
+            )),
+        }
     }
     Ok(stub)
 }

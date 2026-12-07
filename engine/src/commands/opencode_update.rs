@@ -234,6 +234,14 @@ fn resolve_checkout(env: &UpdateEnv<'_>, git: &Git<'_>) -> Result<(String, bool)
     // <plugin-root>/dist/opencode.js → <plugin-root> → the repository it lives in, asked of git (a checkout
     // is not obliged to keep the plugin folder one level down).
     let plugin_root = node::dirname(&node::dirname(&target));
+    // The Nomo app's copy (`nomo setup --from`, marked beside `plugin/`) is the app's to update.
+    let app_mark = node::join(&node::dirname(&plugin_root), crate::setup::ctx::APP_MARK);
+    if std::path::Path::new(&app_mark).exists() {
+        return Err(blocked(
+            format!("{plugin_root} is kept by the Nomo app."),
+            "the Nomo app updates it: update the app, then restart OpenCode.".to_owned(),
+        ));
+    }
     let top = git(&plugin_root, &["rev-parse", "--show-toplevel"]);
     if top.status != 0 || top.stdout.is_empty() {
         return Err(blocked(
@@ -436,10 +444,17 @@ fn opencode_update(env: &UpdateEnv<'_>, git: &Git<'_>) -> i32 {
     // on the branches a checkout follows), so the files match the version just pulled. Inherited stdio, so
     // its lines land between ours.
     let plugin = node::join(&root, "plugin");
-    let mut command = Command::new(node::join(&plugin, &format!("bin/{ENGINE_FILE}")));
-    command
-        .args(["setup", "opencode-install"])
-        .current_dir(if project { env.cwd } else { root.as_str() });
+    let engine = node::join(&plugin, &format!("bin/{ENGINE_FILE}"));
+    // A checkout pulled to a version before 2.5.7 has no `nomo setup` (and an unknown entry exits 0 in
+    // silence): its own opencode-install.sh is then the installer that matches it.
+    let mut command = if crate::setup::engine_has_setup(std::path::Path::new(&engine)) {
+        let mut c = Command::new(&engine);
+        c.args(["setup", "opencode-install"]);
+        c
+    } else {
+        Command::new(node::join(&plugin, "scripts/opencode-install.sh"))
+    };
+    command.current_dir(if project { env.cwd } else { root.as_str() });
     if project {
         command.arg("--project");
     }

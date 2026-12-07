@@ -1,7 +1,7 @@
 // AG: Devin installer: config merge (`nomo setup devin-install`, engine/src/setup/devin.rs) — idempotent, moves with the checkout,
 // JSONC-aware, refuses what it cannot safely edit, writes through symlinks, re-merges a concurrent write.
 import { expect } from "bun:test";
-import { chmodSync, cpSync, linkSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PLUGIN, setupArgv, spec } from "../../harness";
 import type { Sandbox } from "../../harness";
@@ -131,9 +131,15 @@ spec("BS-AG-280", "a config rewritten by another tool mid-install is re-read and
   const { root } = checkout(sb);
   sb.write(CONFIG, JSON.stringify({ version: 1 }));
   const dir = sb.path("~/.config/devin");
-  const run = sb.exec(setupArgv(root, "devin-install"), { env: { NOMO_DEVIN_INSTALL_TEST_PAUSE_MS: "500" } });
-  await sb.waitFor(() => sb.ls(dir).some((f) => f.endsWith(".tmp")), { what: "the installer's temp file (its pause)" });
+  // The gate (no timed pause): attempt 1 waits with its temp file written until the other tool has written.
+  const gate = join(sb.root, "gate");
+  mkdirSync(gate);
+  const run = sb.exec(setupArgv(root, "devin-install"), { env: { NOMO_DEVIN_INSTALL_TEST_GATE: gate } });
+  await sb.waitFor(() => existsSync(join(gate, "attempt-0")), { what: "the installer in its gap" });
+  expect(sb.ls(dir).some((f) => f.endsWith(".tmp"))).toBe(true);
   sb.write(CONFIG, JSON.stringify({ version: 1, other: "tool" }));
+  writeFileSync(join(gate, "go-0"), "");
+  writeFileSync(join(gate, "go-1"), "");
   const r = await run;
 
   expect(r.exitCode).toBe(0);

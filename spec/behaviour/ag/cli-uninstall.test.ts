@@ -37,7 +37,7 @@ spec("BS-AG-85", "installer: --uninstall --antigravity runs the antigravity leg'
 
   expect(r.exitCode).toBe(0);
   expect(r.stdout).toContain("Antigravity\n  $ nomo setup antigravity-install --uninstall\n");
-  expect(sb.file("~/.gemini/config/hooks.json").json()).toEqual({ theirs: { PreInvocation: [{ command: "/mine.sh" }] } });
+  expect(sb.file("~/.gemini/config/hooks.json").json() as unknown).toEqual({ theirs: { PreInvocation: [{ command: "/mine.sh" }] } });
   expect(sb.file("~/.nomo").exists).toBe(false);
 });
 

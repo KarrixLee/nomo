@@ -88,18 +88,18 @@ impl Ctx {
         }
         // A branch checkout fast-forwards; a --ref checkout is deliberately DETACHED and cannot.
         let branch = self.git(&["symbolic-ref", "--short", "-q", "HEAD"]);
-        let at = if branch.is_empty() {
+        let at: std::borrow::Cow<'_, str> = if branch.is_empty() {
             let described = self.git(&["describe", "--tags", "--always"]);
-            format!(
+            std::borrow::Cow::Owned(format!(
                 "detached at {}",
                 if described.is_empty() {
                     "?"
                 } else {
                     described.as_str()
                 }
-            )
+            ))
         } else {
-            branch.clone()
+            std::borrow::Cow::Borrowed(branch.as_str())
         };
         let git = |args: &[&str]| {
             let mut all = vec!["-C".to_owned(), co.clone()];
@@ -189,9 +189,101 @@ impl Ctx {
         }
     }
 
-    /// Fill `~/.nomo` from the app's plugin folder `from`: built beside it, then swapped in, so a crash never
-    /// leaves half a folder and the hook paths (`~/.nomo/plugin/…`) never change. No git is run.
+    /// Fill `~/.nomo` from the app's plugin folder `from`: built beside it, then EXCHANGED with the old one in
+    /// one atomic rename, so `~/.nomo/plugin/…` (every hook line) exists at every instant, even if this run is
+    /// killed. A git checkout it replaces is never deleted: it is moved to `~/.nomo.git-backup-<time>` (a
+    /// checkout can hold local work, and the owner's own is one). No git is run.
     fn copy_from_app(&self, from: &str) -> Result<(), Failure> {
+        let co = &self.checkout;
+        let kind = self.fillable(from)?;
+        if self.dry {
+            self.say(&format!(
+                "  {} copy {from} to {}",
+                self.dim("would run:"),
+                self.plugin()
+            ));
+            if kind == Checkout::Git {
+                self.say(&format!(
+                    "  {} move the git checkout {co} to {}",
+                    self.dim("would run:"),
+                    backup_name(co)
+                ));
+            }
+            return Ok(());
+        }
+        self.finish_interrupted();
+        let tmp = format!("{co}.{}.tmp", std::process::id());
+        let built = super::copy_tree(Path::new(from), Path::new(&format!("{tmp}/plugin")))
+            .and_then(|()| fs::write(format!("{tmp}/{APP_MARK}"), app_mark_text(from)));
+        if let Err(e) = built {
+            let left = fs::remove_dir_all(&tmp)
+                .err()
+                .map_or_else(String::new, |r| {
+                    format!(" (and {tmp} could not be removed: {r})")
+                });
+            return Err(Failure::new(
+                format!("could not copy {from} to {tmp}: {e}{left}"),
+                format!(
+                    "{co} was not changed. Check free disk space, then open the Nomo app again."
+                ),
+            ));
+        }
+        // Ctrl-C between the swap and the backup move would strand the old checkout under a temporary name.
+        let hold = self.sigint.hold();
+        let swapped = if kind == Checkout::Missing {
+            fs::rename(&tmp, co)
+        } else {
+            super::exchange(&tmp, co)
+        };
+        if let Err(e) = swapped {
+            drop(hold);
+            let left = fs::remove_dir_all(&tmp)
+                .err()
+                .map_or_else(String::new, |r| {
+                    format!(" ({tmp} could not be removed: {r})")
+                });
+            return Err(Failure::new(
+                format!("could not replace {co}: {e}{left}"),
+                format!(
+                    "{co} was not changed. Check that the folder is yours, then open the Nomo app again."
+                ),
+            ));
+        }
+        // `tmp` now holds what `~/.nomo` was.
+        let what = match kind {
+            Checkout::Git => {
+                let backup = backup_name(co);
+                let moved = fs::rename(&tmp, &backup);
+                drop(hold);
+                match moved {
+                    Ok(()) => format!(
+                        "replaced the git checkout in {co} with the Nomo app's copy; the checkout is kept in {backup}"
+                    ),
+                    Err(e) => format!(
+                        "replaced the git checkout in {co} with the Nomo app's copy; the checkout is kept in {tmp} (it could not be renamed to {backup}: {e})"
+                    ),
+                }
+            }
+            Checkout::App => {
+                drop(hold);
+                match fs::remove_dir_all(&tmp) {
+                    Ok(()) => format!("refreshed {co} from the Nomo app"),
+                    Err(e) => format!(
+                        "refreshed {co} from the Nomo app (the previous copy, {tmp}, could not be removed: {e})"
+                    ),
+                }
+            }
+            Checkout::Missing | Checkout::Other => {
+                drop(hold);
+                format!("copied the Nomo app's plugin into {co}")
+            }
+        };
+        self.say(&format!("  {}", self.dim(&what)));
+        Ok(())
+    }
+
+    /// What `~/.nomo` is, if the app's copy at `from` may replace it.
+    fn fillable(&self, from: &str) -> Result<Checkout, Failure> {
         let co = &self.checkout;
         let engine = engine_name().unwrap_or("nomo");
         if !Path::new(&format!("{from}/bin/{engine}")).is_file()
@@ -202,6 +294,14 @@ impl Ctx {
                     "{from} does not look like a Nomo plugin folder (no bin/{engine} or scripts/run.sh)"
                 ),
                 "Reinstall the Nomo app, then open it again.",
+            ));
+        }
+        // A link would be swapped away as a link (its target left alone), and the folder it named would stop
+        // being the one the hooks use: someone set that up on purpose, so it is theirs to move.
+        if fs::symlink_metadata(co).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(Failure::new(
+                format!("{co} is a symbolic link, so the Nomo app will not replace it"),
+                "Move the link aside (the folder it points to is not touched), then open the Nomo app again.",
             ));
         }
         let kind = self.checkout_kind();
@@ -224,51 +324,89 @@ impl Ctx {
             }
             _ => {}
         }
-        if self.dry {
-            self.say(&format!(
-                "  {} copy {from} to {}",
-                self.dim("would run:"),
-                self.plugin()
-            ));
-            return Ok(());
-        }
-        let pid = std::process::id();
-        let tmp = format!("{co}.{pid}.tmp");
-        let old = format!("{co}.{pid}.old");
-        let _ = fs::remove_dir_all(&tmp);
-        let built = super::copy_tree(Path::new(from), Path::new(&format!("{tmp}/plugin")))
-            .and_then(|()| fs::write(format!("{tmp}/{APP_MARK}"), app_mark_text(from)));
-        if let Err(e) = built {
-            let _ = fs::remove_dir_all(&tmp);
-            return Err(Failure::new(
-                format!("could not copy {from} to {tmp}: {e}"),
-                "Check free disk space, then open the Nomo app again.",
-            ));
-        }
-        let had = kind != Checkout::Missing;
-        let swapped = (if had { fs::rename(co, &old) } else { Ok(()) }).and_then(|()| {
-            fs::rename(&tmp, co).inspect_err(|_| {
-                if had {
-                    let _ = fs::rename(&old, co);
-                }
-            })
-        });
-        let _ = fs::remove_dir_all(&tmp);
-        if let Err(e) = swapped {
-            return Err(Failure::new(
-                format!("could not replace {co}: {e}"),
-                "Nothing was changed. Check that the folder is yours, then open the Nomo app again.",
-            ));
-        }
-        let _ = fs::remove_dir_all(&old);
-        let what = match kind {
-            Checkout::Git => format!("replaced the git checkout in {co} with the Nomo app's copy"),
-            Checkout::App => format!("refreshed {co} from the Nomo app"),
-            _ => format!("copied the Nomo app's plugin into {co}"),
-        };
-        self.say(&format!("  {}", self.dim(&what)));
-        Ok(())
+        Ok(kind)
     }
+
+    /// What a killed `--from` left beside `~/.nomo` (`~/.nomo.<pid>.tmp` of a process that is gone): a git
+    /// checkout there is the replaced one the run did not get to rename, so it is renamed now; anything else is
+    /// a half-built or previous app copy, and goes. A live process's folder is its own business.
+    fn finish_interrupted(&self) {
+        let Some(name) = Path::new(&self.checkout)
+            .file_name()
+            .and_then(|n| n.to_str())
+        else {
+            return;
+        };
+        let prefix = format!("{name}.");
+        for entry in super::dir_names(&self.home) {
+            let Some(pid) = entry
+                .strip_prefix(&prefix)
+                .and_then(|r| r.strip_suffix(".tmp"))
+                .and_then(|p| p.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            if pid == std::process::id() || crate::base::procs::alive(crate::base::procs::Pid(pid))
+            {
+                continue;
+            }
+            let path = format!("{}/{entry}", self.home);
+            let note = if Path::new(&format!("{path}/.git")).exists() {
+                let backup = backup_name(&self.checkout);
+                match fs::rename(&path, &backup) {
+                    Ok(()) => format!(
+                        "an earlier run was interrupted: its git checkout {path} is now {backup}"
+                    ),
+                    Err(e) => format!(
+                        "an earlier run was interrupted and left the git checkout {path} (could not rename it to {backup}: {e})"
+                    ),
+                }
+            } else {
+                match fs::remove_dir_all(&path) {
+                    Ok(()) => format!("removed {path}, left by an interrupted run"),
+                    Err(e) => format!("could not remove {path}, left by an interrupted run: {e}"),
+                }
+            };
+            self.say(&format!("  {}", self.dim(&note)));
+        }
+    }
+}
+
+/// `~/.nomo.git-backup-<UTC yyyymmdd-hhmmss>`, with `-<n>` when that exists already.
+fn backup_name(co: &str) -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let base = format!("{co}.git-backup-{}", utc_stamp(secs));
+    let free = |p: &str| fs::symlink_metadata(p).is_err();
+    if free(&base) {
+        return base;
+    }
+    (2..=999)
+        .map(|n| format!("{base}-{n}"))
+        .find(|p| free(p))
+        .unwrap_or_else(|| format!("{base}-{}", std::process::id()))
+}
+
+/// `yyyymmdd-hhmmss` for a Unix time (UTC; Howard Hinnant's days-from-civil, inverted).
+fn utc_stamp(secs: u64) -> String {
+    let days = secs / 86_400;
+    let rem = secs % 86_400;
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + u64::from(month <= 2);
+    format!(
+        "{year:04}{month:02}{day:02}-{:02}{:02}{:02}",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }
 
 /// The marker's text: where the copy came from and its version (for a person reading the folder).
@@ -304,6 +442,13 @@ fn git_origin_is_ours(co: &str) -> bool {
 mod tests {
     use super::*;
     use crate::base::fsx::testdir::TestDir;
+
+    #[test]
+    fn utc_stamps_are_calendar_dates() {
+        assert_eq!(utc_stamp(0), "19700101-000000");
+        assert_eq!(utc_stamp(951_782_400), "20000229-000000");
+        assert_eq!(utc_stamp(1_796_699_045), "20261208-030405");
+    }
 
     #[test]
     fn the_origin_is_read_from_git_config_text() {

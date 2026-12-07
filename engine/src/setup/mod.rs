@@ -84,6 +84,67 @@ pub fn copy_tree(src: &std::path::Path, dest: &std::path::Path) -> std::io::Resu
     Ok(())
 }
 
+/// Swap two folders in one step: `renameatx_np(RENAME_SWAP)` on macOS, `renameat2(RENAME_EXCHANGE)` on Linux
+/// (rustix, no `unsafe`). A filesystem that cannot exchange (EINVAL/ENOTSUP/ENOSYS) gets the two-rename swap.
+///
+/// # Errors
+///
+/// The rename's own error; both folders are as they were.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn exchange(a: &str, b: &str) -> std::io::Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    use rustix::io::Errno;
+    match renameat_with(CWD, a, CWD, b, RenameFlags::EXCHANGE) {
+        Ok(()) => Ok(()),
+        Err(e) if e == Errno::INVAL || e == Errno::NOTSUP || e == Errno::NOSYS => two_renames(a, b),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// # Errors
+///
+/// See [`two_renames`].
+///
+/// Elsewhere (Windows: no folder exchange; NOM-341 decides the Windows app's copy) the two-rename swap.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn exchange(a: &str, b: &str) -> std::io::Result<()> {
+    two_renames(a, b)
+}
+
+/// `b` → `b.swap`, `a` → `b`, `b.swap` → `a`, rolled back on a failure.
+///
+/// # Errors
+///
+/// The failed rename (and a failed roll-back, naming where `b` is).
+/// Not atomic: a kill between the first
+/// two leaves no `b` for an instant, which `Ctx::finish_interrupted` (checkout.rs) cannot repair (the old copy sits at
+/// `b.swap`); only used where the kernel offers no exchange.
+pub fn two_renames(a: &str, b: &str) -> std::io::Result<()> {
+    let parked = format!("{b}.swap");
+    std::fs::rename(b, &parked)?;
+    if let Err(e) = std::fs::rename(a, b) {
+        return Err(match std::fs::rename(&parked, b) {
+            Ok(()) => e,
+            Err(r) => std::io::Error::other(format!(
+                "{e}; and putting {b} back failed: {r} (it is at {parked})"
+            )),
+        });
+    }
+    std::fs::rename(&parked, a)
+}
+
+/// `rm -rf path`, where a missing `path` is no error (a leftover of a killed run, or nothing).
+///
+/// # Errors
+///
+/// Any other failure to remove it.
+pub fn remove_tree(path: &str) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
 /// The text of `path` (invalid UTF-8 replaced, as Node's `readFileSync(…, "utf8")`), or `None`.
 pub fn read_text(path: &str) -> Option<String> {
     std::fs::read(path)
@@ -91,10 +152,49 @@ pub fn read_text(path: &str) -> Option<String> {
         .map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
+/// Does the engine at `engine` have `nomo setup`? A 2.5.5/2.5.6 engine does not, and an unknown entry exits 0
+/// in silence, which would read as an install: so it is asked (`--entries`) before anything runs it.
+pub fn engine_has_setup(engine: &std::path::Path) -> bool {
+    std::process::Command::new(engine)
+        .arg("--entries")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|o| {
+            o.status.success()
+                && String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .any(|l| l.trim() == "setup")
+        })
+}
+
+/// The home folder every leg writes under, or why there is none. The rest of the engine keeps the
+/// TypeScript-era `undefined` for an unset HOME (base/paths.rs `home_text`: the state folder must stay where
+/// the old hooks put it); an installer must never create `./undefined/.cursor`, so `nomo setup` refuses.
+fn home_problem() -> Option<&'static str> {
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let home = crate::base::paths::process_env(var).unwrap_or_default();
+    if home.is_empty() {
+        Some(if cfg!(windows) {
+            "nomo setup: USERPROFILE is not set, so there is no home folder to install into."
+        } else {
+            "nomo setup: HOME is not set, so there is no home folder to install into."
+        })
+    } else if !std::path::Path::new(&home).is_absolute() {
+        Some("nomo setup: the home folder (HOME) is not an absolute path, so nothing was written.")
+    } else {
+        None
+    }
+}
+
 /// `nomo setup <args>`.
 pub fn main(args: impl Iterator<Item = std::ffi::OsString>) -> i32 {
     let args: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
     let out = Out::default();
+    if let Some(problem) = home_problem() {
+        out.err(problem);
+        return 1;
+    }
     let root = crate::cli::plugin_root();
     match args.split_first() {
         Some((leg, rest)) if leg == "cursor-install" => cursor::main(out, &root, rest),

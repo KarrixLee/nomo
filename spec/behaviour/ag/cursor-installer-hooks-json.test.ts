@@ -218,10 +218,17 @@ spec("BS-AG-148", "an unwritable Cursor dir or skills dir: one named failure, no
 spec("BS-AG-152", "another tool's write between our read and our rename is merged, not overwritten", async (sb) => {
   const root = pluginRoot(sb);
   const { dir, hooks } = cursorDir(sb, FOREIGN);
-  const running = runInstaller(sb, root, [], { NOMO_CURSOR_INSTALL_TEST_PAUSE_MS: "1500" });
-  await sb.waitFor(() => tmpFiles(sb).length > 0, { what: "the installer's temp file", timeoutMs: 10_000 });
+  // The gate (no timed pause): attempt 1 waits in its gap with its temp file written; the other tool writes;
+  // then attempts 1 and 2 are let go (the second one re-merges what landed).
+  const gate = join(sb.root, "gate");
+  mkdirSync(gate);
+  const running = runInstaller(sb, root, [], { NOMO_CURSOR_INSTALL_TEST_GATE: gate });
+  await sb.waitFor(() => existsSync(join(gate, "attempt-0")), { what: "the installer in its gap", timeoutMs: 10_000 });
+  expect(tmpFiles(sb).length).toBeGreaterThan(0);
   const gap = { command: "./landed-in-the-gap.sh" };
   writeFileSync(hooks, pretty({ ...FOREIGN, hooks: { ...FOREIGN.hooks, stop: [gap] } }));
+  writeFileSync(join(gate, "go-0"), "");
+  writeFileSync(join(gate, "go-1"), "");
 
   const r = await running;
   expect(r.exitCode).toBe(0);

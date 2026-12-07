@@ -9,7 +9,9 @@
 //! short command. Every human line goes to stderr; stdout carries one JSON object per agent:
 //! `{"agent":"cursor","ok":true,"action":"installed"}`, where action is installed | updated |
 //! already-installed (with `update`, the host command to run, when there is one) | skipped (with `reason`) |
-//! unsupported | failed (with `error` and `hint`). The exit status is 1 when any agent failed.
+//! unsupported (with `error`) | failed (with `error` and `hint`). `uninstall --json` answers removed |
+//! manual (Claude Code, Codex: `update` is the host's own removal command) | failed. The exit status is 1
+//! when any agent failed or none was found, 2 for a refused command line.
 
 use serde::Serialize;
 
@@ -525,23 +527,30 @@ impl Ctx {
     /// The CVE-2026-111497 runtime floor for what is still JavaScript (the bootstrap, the short command): a
     /// WARNING only, the install goes ahead.
     fn runtime_floor(&self) {
-        // The bootstrap's own runtime; else bun when there is one (even one that does not answer), else node.
-        let found = match process_env("NOMO_AI_RUNTIME") {
-            Some(r) => r
-                .split_once(' ')
-                .map(|(name, version)| (name.to_owned(), version.to_owned())),
-            None if Ctx::on_path("bun") => probe_version("bun").map(|v| ("bun".to_owned(), v)),
-            // `node --version` says v22.…; the bootstrap (process.versions.node) and the JS installer did not.
-            None => probe_version("node")
-                .map(|v| ("node".to_owned(), v.trim_start_matches('v').to_owned())),
-        };
-        let Some((name, version)) = found else {
-            return;
-        };
-        if let Some((what, fix)) = runtime_floor_warning(&name, &version) {
-            self.say(&format!("{} {what}.", self.bold("Warning:")));
-            self.say(&format!("  Nomo still installs and runs; {fix}"));
-            self.say("");
+        // The bootstrap's own runtime, and a bun on PATH as well (what `bunx nomo-ai` and OpenCode would run
+        // on); with neither known, node. `node --version` says v22.…; the bootstrap and the JS installer did not.
+        let from_bootstrap = process_env("NOMO_AI_RUNTIME").and_then(|r| {
+            r.split_once(' ')
+                .map(|(name, version)| (name.to_owned(), version.to_owned()))
+        });
+        let mut found: Vec<(String, String)> = from_bootstrap.into_iter().collect();
+        if !found.iter().any(|(name, _)| name == "bun")
+            && Ctx::on_path("bun")
+            && let Some(v) = probe_version("bun")
+        {
+            found.push(("bun".to_owned(), v));
+        }
+        if found.is_empty()
+            && let Some(v) = probe_version("node")
+        {
+            found.push(("node".to_owned(), v.trim_start_matches('v').to_owned()));
+        }
+        for (name, version) in found {
+            if let Some((what, fix)) = runtime_floor_warning(&name, &version) {
+                self.say(&format!("{} {what}.", self.bold("Warning:")));
+                self.say(&format!("  Nomo still installs and runs; {fix}"));
+                self.say("");
+            }
         }
     }
 }
@@ -728,6 +737,22 @@ fn run(ctx: &mut Ctx, words: &[String]) -> i32 {
     // Windows: refused before anything is pulled or written while no agent is supported there (NOM-331 turns
     // on Claude Code and OpenCode). Uninstall still runs: it only removes what Nomo wrote.
     if cfg!(windows) && !args.uninstall && !ALL.into_iter().any(AgentId::on_windows) {
+        let named = if picked.is_empty() {
+            ALL.to_vec()
+        } else {
+            picked
+        };
+        for a in named {
+            ctx.result(&Report {
+                agent: a.id(),
+                ok: false,
+                action: "unsupported",
+                update: None,
+                reason: None,
+                error: Some(WINDOWS_LINE),
+                hint: None,
+            });
+        }
         ctx.err(WINDOWS_LINE);
         return 1;
     }
@@ -753,6 +778,17 @@ fn install(ctx: &mut Ctx, args: &Args, mut picked: Vec<AgentId>, explicit: bool)
         picked.clone_from(&found);
     }
     if !explicit && found.is_empty() {
+        for a in ALL {
+            ctx.result(&Report {
+                agent: a.id(),
+                ok: true,
+                action: "skipped",
+                update: None,
+                reason: Some("not found on this machine"),
+                error: None,
+                hint: None,
+            });
+        }
         ctx.err("\nnomo-ai: found no Claude Code, Codex, OpenCode, Cursor, Antigravity or Devin install on this machine.");
         ctx.err("  Looked for `claude`, `codex`, `opencode`, `cursor-agent`, `agy` on PATH and ~/.claude, ~/.codex, ~/.config/opencode, ~/.cursor, ~/.gemini/config.");
         ctx.err("  Name one anyway with --claude / --codex / --opencode / --cursor / --antigravity / --devin, or --all.");
@@ -873,11 +909,19 @@ fn finish(ctx: &Ctx, args: &Args, done: &[AgentId], failures: &[(AgentId, Failur
     // Recorded for the plugin's own output (status, reset), which names `nomo …` or `bunx nomo-ai …` from it.
     if nomo_here && !ctx.dry {
         let dir = ctx.cc_dir();
-        let _ = crate::base::fsx::create_private_dir_all(std::path::Path::new(&dir));
-        let _ = std::fs::write(
-            format!("{dir}/short-command"),
-            if short { "1\n" } else { "0\n" },
-        );
+        let recorded = crate::base::fsx::create_private_dir_all(std::path::Path::new(&dir))
+            .and_then(|()| {
+                std::fs::write(
+                    format!("{dir}/short-command"),
+                    if short { "1\n" } else { "0\n" },
+                )
+            });
+        // Not fatal: without the record, status and reset name both forms.
+        if let Err(e) = recorded {
+            ctx.err(&format!(
+                "nomo-ai: could not record {dir}/short-command: {e}"
+            ));
+        }
     }
     let cli = if short {
         "nomo".to_owned()
