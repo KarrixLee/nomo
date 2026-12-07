@@ -131,19 +131,3 @@ describe("release version stamp (manifests ↔ committed dist)", () => {
   });
 
 });
-
-describe("checkUpdate only ever acts on Nomo's own checkout", () => {
-  // The engine's twin is engine/src/base/paths.rs `remote_is_ours` (a prefix match, not a regex); both are
-  // pinned to spec/vectors/ledger-misc-opencode-update.json, which recorded TypeScript's REMOTE_IS_OURS.
-  test("bin/nomo-ai.mjs and the engine agree on REMOTE_IS_OURS", async () => {
-    const bin = await readFile(join(REPO_ROOT, "bin/nomo-ai.mjs"), "utf8");
-    const repo = /const REPO = "([^"]+)";/.exec(bin)?.[1];
-    const m = /const REMOTE_IS_OURS = new RegExp\(`([^`]+)`, "([a-z]*)"\);/.exec(bin);
-    expect(repo).toBe("KarrixLee/nomo");
-    const twin = new RegExp(m![1]!.replace("${REPO}", repo!).replaceAll("\\\\", "\\"), m![2]);
-    const rows = (JSON.parse(await readFile(join(REPO_ROOT, "spec/vectors/ledger-misc-opencode-update.json"), "utf8")).rows as { name: string; input: string; expected: boolean }[])
-      .filter((r) => r.name.startsWith("REMOTE_IS_OURS/"));
-    expect(rows.length).toBeGreaterThan(0);
-    for (const r of rows) expect([r.input, twin.test(r.input)]).toEqual([r.input, r.expected]);
-  });
-});

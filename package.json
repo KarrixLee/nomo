@@ -8,7 +8,8 @@
     "nomo": "bin/nomo-ai.mjs"
   },
   "files": [
-    "bin/"
+    "bin/",
+    "plugin/bin/SHA256SUMS"
   ],
   "engines": {
     "node": ">=18"
