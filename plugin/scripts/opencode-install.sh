@@ -10,4 +10,6 @@ else
   plat=nomo-linux-$arch
 fi
 [ -x "$root/bin/$plat" ] || { echo "opencode-install: $root/bin/$plat is missing — this copy of Nomo has no engine for this computer" >&2; exit 1; }
+# An engine older than 2.5.7 has no `setup` and exits 0 in silence on a name it does not know.
+"$root/bin/$plat" --entries 2>/dev/null | grep -qx setup || { echo "opencode-install: $root/bin/$plat has no \`nomo setup\` (older than 2.5.7), so nothing was changed — update Nomo (bunx nomo-ai@latest) and try again" >&2; exit 1; }
 exec "$root/bin/$plat" setup opencode-install "$@"

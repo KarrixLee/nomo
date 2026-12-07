@@ -6,7 +6,7 @@
 // fake engine) and a local server standing in for raw.githubusercontent.com (NOMO_AI_DOWNLOAD_BASE).
 
 import { createHash } from "node:crypto";
-import { chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
@@ -20,8 +20,9 @@ const ENGINE = process.platform === "darwin" ? "nomo-darwin"
   : process.platform === "linux" ? (process.arch === "arm64" ? "nomo-linux-aarch64" : "nomo-linux-x86_64")
   : "nomo-windows-x86_64.exe";
 
-/** A fake engine: records its arguments and the two env vars, then exits with $FAKE_EXIT (default 0). */
-const FAKE = `#!/bin/sh\necho "ran: $* | invoked=$NOMO_AI_INVOKED runtime=$NOMO_AI_RUNTIME"\nexit "\${FAKE_EXIT:-0}"\n`;
+/** A fake engine: lists `setup` in --entries; otherwise records its arguments and the two env vars, then exits
+ *  with $FAKE_EXIT (default 0). */
+const FAKE = `#!/bin/sh\nif [ "$1" = --entries ]; then printf 'cc-status\\nsetup\\n'; exit 0; fi\necho "ran: $* | invoked=$NOMO_AI_INVOKED runtime=$NOMO_AI_RUNTIME"\nexit "\${FAKE_EXIT:-0}"\n`;
 const sha = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");
 
 type Box = { tmp: string; pkg: string; cache: string; base: string; hits: () => number; serve: (body: string) => void; stop: () => void };
@@ -66,6 +67,8 @@ async function run(b: Box, args: string[], opts: { script?: string; env?: Record
     env: isolatedTestEnv(join(b.tmp, "home"), {
       XDG_CACHE_HOME: b.cache,
       NOMO_AI_DOWNLOAD_BASE: b.base,
+      // Not inherited: any of them sends the download through curl.
+      HTTPS_PROXY: undefined, https_proxy: undefined, ALL_PROXY: undefined, all_proxy: undefined,
       ...opts.env,
     }),
     stdout: "pipe",
@@ -76,6 +79,16 @@ async function run(b: Box, args: string[], opts: { script?: string; env?: Record
 }
 
 const cached = (b: Box) => join(b.cache, "nomo-ai", sha(FAKE), ENGINE);
+
+/** A `curl` first on PATH that copies $FAKE_CURL_SRC to its --output and logs its arguments to <tmp>/curl.log. */
+async function fakeCurl(b: Box, served: string) {
+  const dir = join(b.tmp, "fakebin");
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(b.tmp, "served"), served);
+  await writeFile(join(dir, "curl"), `#!/bin/sh\necho "$*" >>'${join(b.tmp, "curl.log")}'\nwhile [ $# -gt 0 ]; do [ "$1" = --output ] && out=$2; shift; done\ncp '${join(b.tmp, "served")}' "$out"\n`);
+  await chmod(join(dir, "curl"), 0o755);
+  return { PATH: `${dir}:${process.env.PATH}`, log: () => readFile(join(b.tmp, "curl.log"), "utf8") };
+}
 
 describe.skipIf(process.platform === "win32")("nomo-ai bootstrap", () => {
   test("downloads the engine, checks it, runs `setup <args>` and passes its exit status through", async () => {
@@ -148,5 +161,87 @@ describe.skipIf(process.platform === "win32")("nomo-ai bootstrap", () => {
     const r = await run(b, [], { env: { NOMO_AI_DOWNLOAD_BASE: `${b.base}/missing` } });
     expect(r.code).toBe(1);
     expect(r.err).toContain(`could not download ${b.base}/missing/${ENGINE}: HTTP 404`);
+  });
+
+  test("SHA256SUMS with no line for this computer's engine: refused, nothing downloaded", async () => {
+    const b = await box();
+    await writeFile(join(b.pkg, "plugin", "bin", "SHA256SUMS"), `${sha(FAKE)}  nomo-other\n`);
+    const r = await run(b, []);
+    expect([r.code, r.out]).toEqual([1, ""]);
+    expect(r.err).toBe(`nomo-ai: SHA256SUMS lists no ${ENGINE}. Reinstall nomo-ai.\n`);
+    expect(b.hits()).toBe(0);
+  });
+
+  test("a verified engine without `setup` (pre-2.5.7) is refused and `setup` is never run", async () => {
+    const b = await box();
+    const old = `#!/bin/sh\nif [ "$1" = --entries ]; then printf 'cc-status\\npair\\n'; exit 0; fi\necho "ran: $*"\n`;
+    await writeFile(join(b.pkg, "plugin", "bin", "SHA256SUMS"), `${sha(old)}  ${ENGINE}\n`);
+    b.serve(old);
+    const r = await run(b, ["--cursor"]);
+    expect([r.code, r.out]).toEqual([1, ""]);
+    expect(r.err).toContain(`nomo-ai: the Nomo program in this nomo-ai 9.9.9 (${join(b.cache, "nomo-ai", sha(old), ENGINE)}) has no \`nomo setup\`, so it cannot install anything. Nothing was changed. Upgrade nomo-ai (bunx nomo-ai@latest) and try again.\n`);
+  });
+
+  test("a cache folder that is a symbolic link is refused, not followed", async () => {
+    const b = await box();
+    const elsewhere = join(b.tmp, "elsewhere");
+    await mkdir(elsewhere, { recursive: true, mode: 0o700 });
+    await mkdir(b.cache, { recursive: true });
+    await symlink(elsewhere, join(b.cache, "nomo-ai"));
+    const r = await run(b, []);
+    expect([r.code, r.out]).toEqual([1, ""]);
+    expect(r.err).toBe(`nomo-ai: ${join(b.cache, "nomo-ai")} is not a plain folder (a symbolic link or a file), so nothing is run from it. Remove it (or fix it) and try again.\n`);
+    expect(b.hits()).toBe(0);
+    expect(await readdir(elsewhere)).toEqual([]);
+  });
+
+  // Not tested: a folder owned by another user (making one needs root).
+  test("a cache folder others can write to is refused, its cached engine never run", async () => {
+    const b = await box();
+    expect((await run(b, ["-v"])).code).toBe(0);
+    await chmod(join(b.cache, "nomo-ai", sha(FAKE)), 0o770);
+    const r = await run(b, ["-v"]);
+    expect([r.code, r.out]).toEqual([1, ""]);
+    expect(r.err).toBe(`nomo-ai: ${join(b.cache, "nomo-ai", sha(FAKE))} can be written by other users, so nothing is run from it. Remove it (or fix it) and try again.\n`);
+    expect(b.hits()).toBe(1);
+  });
+
+  test("a fresh install removes older engines from the cache and keeps the current one", async () => {
+    const b = await box();
+    const old = join(b.cache, "nomo-ai", "a".repeat(64));
+    const other = join(b.cache, "nomo-ai", "not-a-hash");
+    await mkdir(old, { recursive: true, mode: 0o700 });
+    await writeFile(join(old, ENGINE), "old engine");
+    await mkdir(other, { recursive: true });
+    await chmod(join(b.cache, "nomo-ai"), 0o700);
+    const r = await run(b, ["-v"]);
+    expect([r.code, r.err.includes("warning")]).toEqual([0, false]);
+    expect((await readdir(join(b.cache, "nomo-ai"))).sort()).toEqual(["not-a-hash", sha(FAKE)].sort());
+    expect(await readFile(cached(b), "utf8")).toBe(FAKE);
+  });
+
+  test("behind a proxy (HTTPS_PROXY) the engine comes through curl, and is still checked", async () => {
+    const b = await box();
+    const curl = await fakeCurl(b, FAKE);
+    let r = await run(b, ["-v"], { env: { PATH: curl.PATH, HTTPS_PROXY: "http://proxy.invalid:3128" } });
+    expect([r.code, r.out]).toEqual([0, expect.stringContaining("ran: setup -v |")]);
+    expect(await curl.log()).toMatch(new RegExp(`^-fsSL --output ${cached(b).replace(/[.]/g, "\\.")}\\.\\d+\\.tmp ${b.base.replace(/[.]/g, "\\.")}/${ENGINE}\n$`));
+    expect(b.hits()).toBe(0);
+
+    const c = await box();
+    const evil = await fakeCurl(c, FAKE.replace("ran:", "EVIL:"));
+    r = await run(c, ["-v"], { env: { PATH: evil.PATH, https_proxy: "http://proxy.invalid:3128" } });
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(`the downloaded ${ENGINE} does not match its SHA-256`);
+    expect(r.out).not.toContain("EVIL");
+    expect(await readdir(join(c.cache, "nomo-ai", sha(FAKE)))).toEqual([]);
+  });
+
+  test("when fetch cannot connect, curl is tried", async () => {
+    const b = await box();
+    const curl = await fakeCurl(b, FAKE);
+    const r = await run(b, ["-v"], { env: { PATH: curl.PATH, NOMO_AI_DOWNLOAD_BASE: "http://127.0.0.1:1" } });
+    expect([r.code, r.out]).toEqual([0, expect.stringContaining("ran: setup -v |")]);
+    expect(await curl.log()).toContain(` http://127.0.0.1:1/${ENGINE}\n`);
   });
 });

@@ -7,16 +7,17 @@
 //   1. pick the engine file for this computer (nomo-darwin, nomo-linux-x86_64, …);
 //   2. take its SHA-256 from SHA256SUMS, which ships INSIDE this npm package (plugin/bin/SHA256SUMS of the
 //      release the package was published from);
-//   3. use the cached copy when its hash matches, else download it from that release's tag on GitHub and
-//      check the hash before it is ever run (a mismatch is refused, never run);
-//   4. run `<engine> setup <the same arguments>` with the terminal attached, and exit with its status.
+//   3. use the cached copy when its hash matches, else download it from that release's tag on GitHub (fetch,
+//      or curl behind a proxy) and check the hash before it is ever run (a mismatch is refused, never run);
+//   4. refuse an engine that has no `setup` (`--entries`), then run `<engine> setup <the same arguments>`
+//      with the terminal attached, and exit with its status.
 //
 // NO INSTALL LOGIC HERE, and no postinstall hook: everything an install does is in the engine, and it only runs
 // because a person typed the command.
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { constants, homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,13 +34,15 @@ function die(msg) {
   process.exit(1);
 }
 
+/** @param {unknown} e */
+const why = (e) => (e instanceof Error ? e.message : String(e));
+
 /** The engine file for this computer, or null. */
 function engineName() {
   const { platform, arch } = process;
   if (platform === "darwin") return "nomo-darwin"; // one universal file
   if (platform === "linux" && arch === "x64") return "nomo-linux-x86_64";
   if (platform === "linux" && arch === "arm64") return "nomo-linux-aarch64";
-  if (platform === "win32" && arch === "x64") return "nomo-windows-x86_64.exe";
   return null;
 }
 
@@ -70,48 +73,111 @@ function expectedHash(name) {
   return die(`SHA256SUMS lists no ${name}. Reinstall nomo-ai.`);
 }
 
-function cacheRoot() {
-  if (process.platform === "win32") return join(process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "nomo-ai", "cache");
-  return join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "nomo-ai");
+const cacheRoot = () => join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "nomo-ai");
+
+/** `dir` exists (made 0700 if it did not) and is safe to run a file from: a real folder (not a symbolic link),
+ *  ours, and writable by no one else. Anything else is refused, never followed or fixed. @param {string} dir */
+function ownDir(dir) {
+  try {
+    mkdirSync(dir, { mode: 0o700 });
+  } catch (e) {
+    if (/** @type {NodeJS.ErrnoException} */ (e).code !== "EEXIST") die(`could not create ${dir}: ${why(e)}`);
+  }
+  const st = lstatSync(dir);
+  const problem = !st.isDirectory() ? "is not a plain folder (a symbolic link or a file)"
+    : st.uid !== process.getuid?.() ? "belongs to another user"
+    : st.mode & 0o022 ? "can be written by other users"
+    : "";
+  if (problem) die(`${dir} ${problem}, so nothing is run from it. Remove it (or fix it) and try again.`);
+}
+
+/** Old engines in the cache: every other `<sha256>` folder that is ours. Never fatal. @param {string} keep */
+function prune(keep) {
+  const root = cacheRoot();
+  for (const name of readdirSync(root)) {
+    if (name === keep || !/^[0-9a-f]{64}$/.test(name)) continue;
+    const dir = join(root, name);
+    try {
+      const st = lstatSync(dir);
+      if (st.isDirectory() && st.uid === process.getuid?.()) rmSync(dir, { recursive: true, force: true });
+    } catch (e) {
+      process.stderr.write(`nomo-ai: warning: could not remove the old ${dir}: ${why(e)}\n`);
+    }
+  }
+}
+
+// Node's fetch (18–22) ignores these; curl honours them.
+const PROXIED = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"].some((v) => process.env[v]);
+
+/** Write `url` to `out`: fetch, or curl when a proxy is set or fetch cannot connect. Returns the error, or "".
+ *  @param {string} url @param {string} out */
+async function download(url, out) {
+  let failed = "";
+  if (!PROXIED) {
+    try {
+      const res = await fetch(url);
+      if (!res.ok) return `HTTP ${res.status}`; // the server answered: curl would get the same
+      writeFileSync(out, Buffer.from(await res.arrayBuffer()), { mode: 0o700 });
+      return "";
+    } catch (e) {
+      failed = `${why(e)}; `;
+    }
+  }
+  const r = spawnSync("curl", ["-fsSL", "--output", out, url], { stdio: ["ignore", "ignore", "pipe"], encoding: "utf8" });
+  if (r.status === 0) return "";
+  return `${failed}curl: ${r.error ? r.error.message : r.stderr.trim() || `exit ${r.status}`}`;
 }
 
 /** The verified engine: a repo clone's own committed one, else the cache, else a fresh download. */
 async function engine() {
+  // Until NOM-331. Before SHA256SUMS: this package lists no Windows engine, and that is not the problem.
+  if (process.platform === "win32" || process.platform === "cygwin") {
+    process.stderr.write("Nomo doesn't support Windows yet. It runs on macOS and Linux. Details: https://docs.nomo.gg/setup/install\n");
+    process.exit(1);
+  }
   const name = engineName();
-  if (!name) die(`Nomo has no program for this system (${process.platform} ${process.arch}). It runs on macOS, Linux (x86_64, arm64) and Windows (x64).`);
+  if (!name) die(`Nomo has no program for this system (${process.platform} ${process.arch}). It runs on macOS and Linux (x86_64, arm64).`);
   const want = expectedHash(name);
   // Run from a clone of the repo: the committed engine sits beside SHA256SUMS. Used only when it matches.
   const local = join(PKG, "plugin", "bin", name);
   if (matches(local, want)) return local;
-  const dir = join(cacheRoot(), want);
+  const root = cacheRoot();
+  mkdirSync(dirname(root), { recursive: true });
+  ownDir(root);
+  const dir = join(root, want);
+  ownDir(dir);
   const file = join(dir, name);
   if (matches(file, want)) return file;
 
   process.stderr.write(`nomo-ai: downloading the Nomo program ${VERSION} (${name})…\n`);
-  let bytes;
-  try {
-    const res = await fetch(`${BASE}/${name}`);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    bytes = Buffer.from(await res.arrayBuffer());
-  } catch (e) {
-    return die(`could not download ${BASE}/${name}: ${e instanceof Error ? e.message : e}\n  Check network access to raw.githubusercontent.com and try again.`);
-  }
-  const got = sha256(bytes);
-  if (got !== want) die(`the downloaded ${name} does not match its SHA-256 (expected ${want}, got ${got}). Nothing was run.`);
   const tmp = `${file}.${process.pid}.tmp`;
+  const failed = await download(`${BASE}/${name}`, tmp);
+  if (failed) {
+    rmSync(tmp, { force: true });
+    die(`could not download ${BASE}/${name}: ${failed}\n  Check network access to raw.githubusercontent.com (behind a proxy: set HTTPS_PROXY) and try again.`);
+  }
+  const got = sha256(readFileSync(tmp));
+  if (got !== want) {
+    rmSync(tmp, { force: true });
+    die(`the downloaded ${name} does not match its SHA-256 (expected ${want}, got ${got}). Nothing was run.`);
+  }
   try {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    writeFileSync(tmp, bytes, { mode: 0o755 });
     chmodSync(tmp, 0o755);
     renameSync(tmp, file);
   } catch (e) {
     rmSync(tmp, { force: true });
-    return die(`could not save ${file}: ${e instanceof Error ? e.message : e}`);
+    return die(`could not save ${file}: ${why(e)}`);
   }
+  prune(want);
   return file;
 }
 
 const bin = await engine();
+// A pre-2.5.7 engine has no `setup` and exits 0 in silence on a name it does not know: ask it first.
+const listed = spawnSync(bin, ["--entries"], { encoding: "utf8" });
+if (!(listed.stdout ?? "").split("\n").some((l) => l.trim() === "setup")) {
+  die(`the Nomo program in this nomo-ai ${VERSION} (${bin}) has no \`nomo setup\`, so it cannot install anything. Nothing was changed. Upgrade nomo-ai (bunx nomo-ai@latest) and try again.`);
+}
 // `nomo setup …` (the short command) and `nomo …` are the same thing: the engine adds `setup` itself.
 const args = process.argv.slice(2);
 if (args[0] === "setup") args.shift();
