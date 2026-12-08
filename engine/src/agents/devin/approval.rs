@@ -210,11 +210,14 @@ pub fn permission_stdin<'a>(
 const PLUGIN_CACHE_GLOB: &str = "\"$HOME\"/.local/share/devin/cli/plugins/cache/*nomo*/*/plugin";
 
 /// [entry, args] of the SAFE skill commands: they only read state or restore the default. NOT here (they
-/// still ask the phone): pausing approvals, pairing and pair wait, reset, unpairing, the typed pairing code.
-const SAFE_SKILL_COMMANDS: [(&str, &str); 3] = [
+/// still ask the phone): pausing approvals, turning usage off, pairing and pair wait, reset, unpairing, the
+/// typed pairing code.
+const SAFE_SKILL_COMMANDS: [(&str, &str); 5] = [
     ("status-cmd", "devin"),
     ("cc-permission", "status"),
     ("cc-permission", "on"),
+    ("usage", "status"),
+    ("usage", "on"),
 ];
 
 /// The shim fallback's test: 2.5.5's skills exec the shim only when it is this user's own file (D98).
@@ -897,5 +900,27 @@ mod tests {
             };
             assert_eq!(got, r["expected"], "{name}");
         }
+    }
+
+    /// NOM-337: the plugin's own /nomo:usage lines, as shipped. `status` and `on` only read state or restore
+    /// the default, so they run with no phone card; `off` still asks.
+    #[test]
+    fn the_usage_skill_status_and_on_lines_are_nomos_own() {
+        let skill = include_str!("../../../../plugin/devin-skills/usage/SKILL.md");
+        let lines: Vec<&str> = skill
+            .lines()
+            .filter(|l| l.starts_with("/bin/sh -c '"))
+            .collect();
+        assert_eq!(lines.len(), 3, "on, off, status");
+        let safe = |arg: &str| {
+            let line = lines
+                .iter()
+                .find(|l| l.contains(&format!("usage.mjs\" {arg};")))
+                .copied()
+                .unwrap_or_default();
+            is_skill_command(line, "/unused")
+        };
+        assert!(safe("status") && safe("on"));
+        assert!(!safe("off"), "turning usage off still asks the phone");
     }
 }

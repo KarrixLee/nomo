@@ -467,6 +467,11 @@ async fn run(env: &HelperEnv) {
     }
 }
 
+/// Did the usage switch change since the cycle before? The first look only records it.
+fn usage_switch_flipped(seen: &mut Option<bool>, off: bool) -> bool {
+    seen.replace(off).is_some_and(|was| was != off)
+}
+
 /// How [`run`]'s loop ended: on its own, or by a signal (the deadline its exit waits for).
 #[derive(Debug, Clone, Copy)]
 enum Ended {
@@ -486,6 +491,8 @@ struct Lane {
     settle_every: Duration,
     /// Where the loop is, shared with the signal path (D92).
     phase: Rc<Cell<Phase>>,
+    /// The usage switch (`no-usage`) as the last cycle saw it (step 9b).
+    usage_off: Option<bool>,
 }
 
 impl std::fmt::Debug for Lane {
@@ -515,6 +522,7 @@ impl Lane {
             next_settle: tokio::time::Instant::now() + settle_every,
             settle_every,
             phase,
+            usage_off: None,
         }
     }
 
@@ -595,6 +603,11 @@ impl Lane {
             }
             None => sweep::sweep_unpaired(env, state).await,
         };
+        // 9b. The usage switch (`nomo usage on|off`, the Nomo Desktop menu, NOM-337): a flip reaches the phone
+        // now, not at the collector's next wake (up to 15 min). The collector reads the switch itself.
+        if usage_switch_flipped(&mut self.usage_off, fsx::flag_exists(&env.paths.no_usage())) {
+            services.usage_refresh();
+        }
         // 10. The presence answer is taken every cycle (`presenceGoneFor = null`), whatever the sweep did.
         // `--sweep-once` has no next cycle to carry presence's first answer to: wait for it here (bounded by
         // its 5 s timeout), so a one-shot run sees what TypeScript's slower iteration sees by the time it
@@ -996,6 +1009,17 @@ mod tests {
 
     fn rec(json: &str) -> Record {
         Record::parse(json).unwrap()
+    }
+
+    /// Step 9b: only a CHANGE of the usage switch asks for an upload; the first cycle only looks.
+    #[test]
+    fn only_a_flip_of_the_usage_switch_asks_for_an_upload() {
+        let mut seen = None;
+        assert!(!usage_switch_flipped(&mut seen, false), "the first look");
+        assert!(!usage_switch_flipped(&mut seen, false));
+        assert!(usage_switch_flipped(&mut seen, true), "turned off");
+        assert!(!usage_switch_flipped(&mut seen, true));
+        assert!(usage_switch_flipped(&mut seen, false), "turned on");
     }
 
     #[test]

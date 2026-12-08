@@ -13,6 +13,9 @@ use nomo::base::seams::Seams;
 use nomo::base::trace::TraceFile;
 use nomo::desktop::{self, login_item};
 
+#[cfg(target_os = "macos")]
+mod tray;
+
 fn main() {
     let paths = StatePaths::from_env(&process_env).anchored();
     // The state-folder guard every `nomo` entry passes first (plan D93, D94): never a linked, foreign or
@@ -39,8 +42,35 @@ fn main() {
     else {
         return note(&trace, "not-started", "no-engine-path");
     };
-    // The OS login-item calls come with the Mac app (NOM-341) and the Windows Run key (NOM-328).
-    desktop::keeper::keep_helper_running(&paths, &engine, &mut login_item::Unsupported);
+    #[cfg(target_os = "macos")]
+    if !Seams::from_env(&process_env)
+        .disabled
+        .contains(&nomo::base::seams::Service::Icon)
+    {
+        // The keeper blocks in the OS; the main thread belongs to the icon (AppKit's run loop).
+        let keeper = {
+            let (paths, engine) = (paths.clone(), engine.clone());
+            std::thread::Builder::new()
+                .name("nomo-keeper".to_owned())
+                .spawn(move || keep(&paths, &engine))
+        };
+        match keeper {
+            // Returns only when the icon could not be shown (traced): the keeper thread goes on alone.
+            Ok(keeper) => {
+                tray::run(paths, engine);
+                let _ = keeper.join();
+                return;
+            }
+            Err(e) => note(&trace, "no-icon", &e.kind().to_string()),
+        }
+    }
+    keep(&paths, &engine);
+}
+
+/// Keep the helper running, forever. The OS login-item calls come with the Mac app (NOM-341) and the Windows
+/// Run key (NOM-328).
+fn keep(paths: &StatePaths, engine: &std::path::Path) -> ! {
+    desktop::keeper::keep_helper_running(paths, engine, &mut login_item::Unsupported)
 }
 
 /// `{event:"desktop",result,why}`: why this Nomo Desktop exits at start.

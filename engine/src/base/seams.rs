@@ -22,6 +22,8 @@ pub enum Service {
     CmdSocket,
     /// The usage collector (NOM-307).
     Usage,
+    /// Nomo Desktop's menu bar icon (NOM-337): off, the companion only keeps the helper running.
+    Icon,
 }
 
 impl Service {
@@ -33,6 +35,7 @@ impl Service {
             "presence" => Service::Presence,
             "cmdsocket" => Service::CmdSocket,
             "usage" => Service::Usage,
+            "icon" => Service::Icon,
             _ => return None,
         })
     }

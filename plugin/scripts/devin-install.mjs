@@ -28,7 +28,7 @@
 // ON PURPOSE: Devin SIGKILLs the hook's direct child when it gives up, so a shell must stay between
 // Devin and the bundle for the bundle to notice (its parent pid changes) and withdraw the phone card.
 //
-// The /nomo-* skills (/nomo-pair, /nomo-status, /nomo-approvals, /nomo-reset, /nomo-unpair) go to
+// The /nomo-* skills (/nomo-pair, /nomo-status, /nomo-approvals, /nomo-usage, /nomo-reset, /nomo-unpair) go to
 // Devin's user-level skills folder, ~/.config/devin/skills/<name>/SKILL.md. They are GENERATED from
 // the native plugin's own skills (plugin/devin-skills, which Devin shows as /nomo:*) with this
 // checkout's path in place of the plugin-cache search, so the two never drift. Each carries MARK; a

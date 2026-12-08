@@ -1,5 +1,5 @@
 //! Nomo Desktop, the companion program (NOM-338): its names, its lock, and the facts the helper and `status`
-//! read about it. The program itself is `src/bin/nomo-desktop.rs`; what it does all day is [`keeper`].
+//! read about it. The program itself is `src/bin/nomo-desktop/main.rs` (its menu bar icon: `tray.rs` beside it); what it does all day is [`keeper`].
 //!
 //! Why a second program, not code in `nomo`: every hook starts `nomo`, and a menu bar icon needs `AppKit`, which
 //! measured 2.2 → 3.45 ms per start just by being linked (NOM-244, `tests/startup_libraries.rs`). Nothing in
@@ -12,6 +12,7 @@
 
 pub mod keeper;
 pub mod login_item;
+pub mod menu;
 
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};

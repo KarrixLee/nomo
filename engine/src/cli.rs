@@ -50,6 +50,7 @@ const IMPLEMENTED: &[&str] = &[
     "opencode-update",
     "opencode-bridge",
     "cc-watchdog",
+    "usage",
 ];
 
 /// Every entry name (plan section 3.1): a start of any of them keeps the hook shim current, as a start
@@ -73,7 +74,20 @@ const ENTRIES: &[&str] = &[
     "status-cmd",
     "opencode-update",
     "opencode-bridge",
+    "usage",
 ];
+
+/// One of the user commands, by its entry name.
+fn user_command(name: &str, args: &[String]) -> i32 {
+    match name {
+        "pair" => crate::commands::pair::main(args),
+        "unpair" => crate::commands::unpair::main(args),
+        "reset" => crate::commands::reset::main(args),
+        "status-cmd" => crate::commands::status::main(args),
+        "usage" => crate::commands::usage::main(args),
+        _ => crate::commands::opencode_update::main(args),
+    }
+}
 
 /// `setsid(2)`. Windows has no sessions to leave; how the helper outlives its hook there is NOM-328.
 fn leave_hook_session() {
@@ -181,15 +195,13 @@ pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
             0
         }
         // The user commands (M9): interactive, they never read stdin and set their own exit code.
-        Some(name @ ("pair" | "unpair" | "reset" | "status-cmd" | "opencode-update")) => {
-            let args: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
-            match name {
-                "pair" => crate::commands::pair::main(&args),
-                "unpair" => crate::commands::unpair::main(&args),
-                "reset" => crate::commands::reset::main(&args),
-                "status-cmd" => crate::commands::status::main(&args),
-                _ => crate::commands::opencode_update::main(&args),
-            }
+        Some(name @ ("pair" | "unpair" | "reset" | "status-cmd" | "opencode-update" | "usage")) => {
+            user_command(
+                name,
+                &args
+                    .map(|a| a.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>(),
+            )
         }
         Some(name) if STDIN_ENTRIES.contains(&name) => {
             // Errors are swallowed: a hook exits 0 whatever happens (the hook contract).
@@ -233,7 +245,7 @@ fn refuse(
     mut args: impl Iterator<Item = OsString>,
 ) -> i32 {
     let command = match entry {
-        "pair" | "unpair" | "reset" | "status-cmd" | "opencode-update" => true,
+        "pair" | "unpair" | "reset" | "status-cmd" | "opencode-update" | "usage" => true,
         "cc-permission" | "codex-permission" => args
             .next()
             .is_some_and(|a| crate::hold::approvals::Switch::parse(a.to_str()).is_some()),

@@ -322,7 +322,7 @@ describe("devin-install.mjs", () => {
     expect(existsSync(join(b.home, ".config", "devin", "skills"))).toBe(false); // the plugin gives /nomo:*
   });
 
-  const SKILLS = ["approvals", "pair", "reset", "status", "unpair"];
+  const SKILLS = ["approvals", "pair", "reset", "status", "unpair", "usage"];
   const skillPath = (b: Box, name: string) => join(b.home, ".config", "devin", "skills", name, "SKILL.md");
 
   test("install writes the user-level /nomo-* skills from the plugin's, pointed at this checkout", async () => {
@@ -352,7 +352,7 @@ describe("devin-install.mjs", () => {
     expect(await readFile(skillPath(b, "nomo-reset"), "utf8")).toBe("mine\n");
     expect(existsSync(skillPath(b, "nomo-status"))).toBe(true);
     const u = await run(b, ["--uninstall"]);
-    expect(u.out).toContain("removed the /nomo-approvals /nomo-pair /nomo-status /nomo-unpair skills");
+    expect(u.out).toContain("removed the /nomo-approvals /nomo-pair /nomo-status /nomo-unpair /nomo-usage skills");
     expect(await readFile(skillPath(b, "nomo-reset"), "utf8")).toBe("mine\n");
     for (const name of ["approvals", "pair", "status", "unpair"]) expect(existsSync(join(b.home, ".config", "devin", "skills", `nomo-${name}`))).toBe(false);
   });
