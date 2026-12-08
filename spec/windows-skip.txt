@@ -385,7 +385,7 @@ BS-AG-80  nomo-ai installer on Windows is its own slice
 BS-AG-81  nomo-ai installer on Windows is its own slice
 BS-AG-82  nomo-ai installer on Windows is its own slice
 BS-AG-86  nomo-ai installer on Windows is its own slice
-BS-AG-87  nomo-ai installer on Windows is its own slice
+BS-AG-87  OpenCode on Windows is NOM-334 (the installer's Windows legs: NOM-331)
 BS-AG-88  nomo-ai installer on Windows is its own slice
 BS-AG-89  nomo-ai installer on Windows is its own slice
 BS-AG-90  nomo-ai installer on Windows is its own slice
