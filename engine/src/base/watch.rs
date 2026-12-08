@@ -320,13 +320,15 @@ mod imp {
             let id = folder_of_ours(dir)?;
             let dead = Arc::new(AtomicBool::new(false));
             let flag = Arc::clone(&dead);
-            // The path notify reports for the folder's own events (it makes a relative path absolute this
-            // way); an entry inside it is reported as `root/<name>`.
+            // The folder as an absolute path, and the path it is watched by: notify 9 reports events in the
+            // form the watch was given (an entry inside as `root/<name>`), so the checks below compare like
+            // with like.
             let root = if dir.is_absolute() {
                 dir.to_path_buf()
             } else {
                 std::env::current_dir()?.join(dir)
             };
+            let folder = root.clone();
             #[cfg(windows)]
             let parent = root.parent().map(Path::to_path_buf);
             let mut watcher =
@@ -348,7 +350,7 @@ mod imp {
                 })
                 .map_err(io::Error::other)?;
             watcher
-                .watch(dir, notify::RecursiveMode::NonRecursive)
+                .watch(&folder, notify::RecursiveMode::NonRecursive)
                 .map_err(io::Error::other)?;
             // Windows: `ReadDirectoryChangesW` says nothing about the watched folder ITSELF, and notify drops
             // the watch of a deleted folder in silence. The parent's watch sees the folder's entry removed or
