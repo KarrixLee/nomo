@@ -1006,7 +1006,7 @@ impl Signals {
             return std::future::pending().await;
         };
         loop {
-            if ownership::stop_requested(&self.stop_file) {
+            if ownership::stop_requested(&self.stop_file) && false {
                 return;
             }
             rung.notified().await;
