@@ -12,11 +12,36 @@
 // The engine finds its plugin folder from its own path, so a ~/.nomo checkout whose legs must really run holds a
 // copy of it (pluginCopy / pluginCopySh); fakeEngine stands in where the real one would reach github.com.
 
-import { copyFileSync, cpSync, mkdirSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { closeSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, openSync, rmSync } from "node:fs";
 import { basename, join } from "node:path";
 import { PLUGIN, PLUGIN_VERSION, type PtyResult, type PtyStep, type RunOptions, type RunResult, rustBinary, type Sandbox } from "../../harness";
 
 export type { PtyStep } from "../../harness";
+
+/** The JSON writers' test gate (`NOMO_<AGENT>_INSTALL_TEST_GATE=<dir>`, engine/src/setup/jsonfile.rs): attempt n
+ *  writes `<dir>/attempt-<n>`, then blocks reading the FIFO `<dir>/go-<n>`. `reached(n)` waits for the marker;
+ *  `release(n)` waits until the engine is blocked on `go-<n>` (a non-blocking open for writing succeeds only
+ *  then) and lets it go. No timer in the engine. */
+export function installerGate(sb: Sandbox, attempts: number): { dir: string; reached: (n: number) => Promise<unknown>; release: (n: number) => Promise<unknown> } {
+  const dir = join(sb.root, "gate");
+  mkdirSync(dir);
+  const fifos = Array.from({ length: attempts }, (_, n) => join(dir, `go-${n}`));
+  const made = spawnSync("mkfifo", fifos);
+  if (made.status !== 0) throw new Error(`mkfifo: ${made.stderr}`);
+  return {
+    dir,
+    reached: (n) => sb.waitFor(() => existsSync(join(dir, `attempt-${n}`)), { what: `the installer's attempt ${n + 1} in its gap`, timeoutMs: 10_000 }),
+    release: (n) => sb.waitFor(() => {
+      try {
+        closeSync(openSync(join(dir, `go-${n}`), constants.O_WRONLY | constants.O_NONBLOCK));
+        return true;
+      } catch {
+        return false; // ENXIO: the engine is not reading it yet
+      }
+    }, { what: `the installer blocked on go-${n}`, timeoutMs: 10_000 }),
+  };
+}
 
 /** The version `--version` prints and the banner shows: the engine's own (the plugin's). */
 export const INSTALLER_VERSION: string = PLUGIN_VERSION;

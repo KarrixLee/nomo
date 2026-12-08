@@ -355,7 +355,7 @@ BS-NEW-106  launcher / shim has no Windows pick yet
 BS-NEW-108  launcher / shim has no Windows pick yet
 BS-NEW-287  launcher / shim has no Windows pick yet
 
-# ── nomo-ai installer (60)
+# ── nomo-ai installer (59)
 # The installer says Windows is not supported yet; the npx install on Windows is its own P-NOM-10 slice.
 BS-AG-44  nomo-ai installer on Windows is its own slice
 BS-AG-47  nomo-ai installer on Windows is its own slice
@@ -385,7 +385,6 @@ BS-AG-80  nomo-ai installer on Windows is its own slice
 BS-AG-81  nomo-ai installer on Windows is its own slice
 BS-AG-82  nomo-ai installer on Windows is its own slice
 BS-AG-86  nomo-ai installer on Windows is its own slice
-BS-AG-87  OpenCode on Windows is NOM-334 (the installer's Windows legs: NOM-331)
 BS-AG-88  nomo-ai installer on Windows is its own slice
 BS-AG-89  nomo-ai installer on Windows is its own slice
 BS-AG-90  nomo-ai installer on Windows is its own slice

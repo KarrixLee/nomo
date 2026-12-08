@@ -5,6 +5,7 @@ import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFile
 import { join } from "node:path";
 import { PLUGIN, setupArgv, spec } from "../../harness";
 import type { Sandbox } from "../../harness";
+import { installerGate } from "./cli-kit";
 
 function checkout(sb: Sandbox, dir = "nomo/plugin"): { root: string; install: (...args: string[]) => Promise<{ exitCode: number | null; stdout: string; stderr: string }> } {
   const at = join(sb.root, dir);
@@ -132,14 +133,13 @@ spec("BS-AG-280", "a config rewritten by another tool mid-install is re-read and
   sb.write(CONFIG, JSON.stringify({ version: 1 }));
   const dir = sb.path("~/.config/devin");
   // The gate (no timed pause): attempt 1 waits with its temp file written until the other tool has written.
-  const gate = join(sb.root, "gate");
-  mkdirSync(gate);
-  const run = sb.exec(setupArgv(root, "devin-install"), { env: { NOMO_DEVIN_INSTALL_TEST_GATE: gate } });
-  await sb.waitFor(() => existsSync(join(gate, "attempt-0")), { what: "the installer in its gap" });
+  const gate = installerGate(sb, 2);
+  const run = sb.exec(setupArgv(root, "devin-install"), { env: { NOMO_DEVIN_INSTALL_TEST_GATE: gate.dir } });
+  await gate.reached(0);
   expect(sb.ls(dir).some((f) => f.endsWith(".tmp"))).toBe(true);
   sb.write(CONFIG, JSON.stringify({ version: 1, other: "tool" }));
-  writeFileSync(join(gate, "go-0"), "");
-  writeFileSync(join(gate, "go-1"), "");
+  await gate.release(0);
+  await gate.release(1);
   const r = await run;
 
   expect(r.exitCode).toBe(0);

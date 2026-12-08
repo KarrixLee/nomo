@@ -165,10 +165,10 @@ impl Ctx {
     }
 
     /// `$XDG_CONFIG_HOME` or `~/.config`.
-    pub fn config_home(&self) -> String {
+    pub fn config_home(&self) -> std::path::PathBuf {
         process_env("XDG_CONFIG_HOME")
             .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| format!("{}/.config", self.home))
+            .map_or_else(|| Path::new(&self.home).join(".config"), Into::into)
     }
 
     /// The state folder (`NOMO_CC_DIR`, else `~/.config/cc-status`).
@@ -325,6 +325,12 @@ impl Sigint {
         SigintHold(self)
     }
 
+    /// Like [`Self::hold`], for a step that must not be cut in half (the `~/.nomo` swap): a Ctrl-C during it
+    /// is acted on once it is done, when the guard drops (exit 130, as the default action would have).
+    pub fn defer(&self) -> SigintDefer<'_> {
+        SigintDefer(self.hold())
+    }
+
     /// Did a SIGINT arrive since [`Self::hold`]?
     pub fn seen(&self) -> bool {
         self.seen.load(std::sync::atomic::Ordering::Relaxed)
@@ -340,6 +346,18 @@ impl Drop for SigintHold<'_> {
         self.0
             .exits
             .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// See [`Sigint::defer`].
+#[derive(Debug)]
+pub struct SigintDefer<'a>(SigintHold<'a>);
+
+impl Drop for SigintDefer<'_> {
+    fn drop(&mut self) {
+        if self.0.0.seen() {
+            std::process::exit(130);
+        }
     }
 }
 

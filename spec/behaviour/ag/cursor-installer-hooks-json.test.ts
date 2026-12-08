@@ -3,6 +3,7 @@ import { expect } from "bun:test";
 import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PLUGIN, setupArgv, spec, type Sandbox } from "../../harness";
+import { installerGate } from "./cli-kit";
 
 const EVENTS = ["sessionStart", "beforeSubmitPrompt", "postToolUse", "postToolUseFailure", "afterShellExecution", "afterFileEdit", "stop", "sessionEnd"];
 
@@ -220,15 +221,14 @@ spec("BS-AG-152", "another tool's write between our read and our rename is merge
   const { dir, hooks } = cursorDir(sb, FOREIGN);
   // The gate (no timed pause): attempt 1 waits in its gap with its temp file written; the other tool writes;
   // then attempts 1 and 2 are let go (the second one re-merges what landed).
-  const gate = join(sb.root, "gate");
-  mkdirSync(gate);
-  const running = runInstaller(sb, root, [], { NOMO_CURSOR_INSTALL_TEST_GATE: gate });
-  await sb.waitFor(() => existsSync(join(gate, "attempt-0")), { what: "the installer in its gap", timeoutMs: 10_000 });
+  const gate = installerGate(sb, 2);
+  const running = runInstaller(sb, root, [], { NOMO_CURSOR_INSTALL_TEST_GATE: gate.dir });
+  await gate.reached(0);
   expect(tmpFiles(sb).length).toBeGreaterThan(0);
   const gap = { command: "./landed-in-the-gap.sh" };
   writeFileSync(hooks, pretty({ ...FOREIGN, hooks: { ...FOREIGN.hooks, stop: [gap] } }));
-  writeFileSync(join(gate, "go-0"), "");
-  writeFileSync(join(gate, "go-1"), "");
+  await gate.release(0);
+  await gate.release(1);
 
   const r = await running;
   expect(r.exitCode).toBe(0);
@@ -241,18 +241,17 @@ spec("BS-AG-153", "a hooks.json that keeps changing under the installer is refus
   const { hooks } = cursorDir(sb, { version: 1, hooks: {} });
   // NOMO_CURSOR_INSTALL_TEST_GATE: each attempt, with its temp file written and before its re-read, waits for
   // our go. "Another tool" rewrites hooks.json (new content every time) inside every one of the five gaps.
-  const gate = join(sb.root, "gate");
-  mkdirSync(gate);
-  const running = runInstaller(sb, root, [], { NOMO_CURSOR_INSTALL_TEST_GATE: gate });
+  const gate = installerGate(sb, 5);
+  const running = runInstaller(sb, root, [], { NOMO_CURSOR_INSTALL_TEST_GATE: gate.dir });
   for (let n = 0; n < 5; n++) {
-    await sb.waitFor(() => existsSync(join(gate, `attempt-${n}`)), { what: `the installer's attempt ${n + 1} in its gap`, timeoutMs: 10_000 });
+    await gate.reached(n);
     writeFileSync(hooks, pretty({ version: 1, hooks: {}, n }));
-    writeFileSync(join(gate, `go-${n}`), "");
+    await gate.release(n);
   }
   const r = await running;
   expect(r.exitCode).toBe(1);
   expect(r.stderr).toContain("kept changing while it was being updated");
-  expect(existsSync(join(gate, "attempt-5"))).toBe(false); // five attempts, not six
+  expect(existsSync(join(gate.dir, "attempt-5"))).toBe(false); // five attempts, not six
   expect(tmpFiles(sb)).toEqual([]);
 });
 

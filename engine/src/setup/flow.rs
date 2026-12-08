@@ -329,26 +329,31 @@ impl Ctx {
     /// and no checkout needed. Removes ONLY files carrying the installer's ownership proof (the stub must
     /// re-export a Nomo `dist/opencode.js` or carry the marker; a command file must carry the marker).
     fn uninstall_opencode(&self) -> Option<String> {
-        let dir = format!("{}/opencode", self.config_home());
-        let mine = |path: &str, proofs: &[&str]| {
-            super::read_text(path).is_some_and(|t| proofs.iter().any(|p| t.contains(p)))
+        // Joined, never formatted with `/`: the printed paths are the platform's own (Windows: `\`).
+        let dir = self.config_home().join("opencode");
+        let mine = |path: &std::path::Path, proofs: &[&str]| {
+            std::fs::read(path).is_ok_and(|b| {
+                let t = String::from_utf8_lossy(&b);
+                proofs.iter().any(|p| t.contains(p))
+            })
         };
         let mut targets = Vec::new();
         // plugins/ is today's stub; plugin/ the one the installer migrates away.
         for sub in ["plugins", "plugin"] {
-            let stub = format!("{dir}/{sub}/nomo.js");
+            let stub = dir.join(sub).join("nomo.js");
             if mine(&stub, &["nomo-opencode-install", "dist/opencode.js"]) {
                 targets.push(stub);
             }
         }
-        for name in super::dir_names(&format!("{dir}/commands")) {
+        let commands = dir.join("commands");
+        for name in super::dir_names(&commands.to_string_lossy()) {
             let md = std::path::Path::new(&name)
                 .extension()
                 .is_some_and(|e| e == "md");
             if !(name.starts_with("nomo-") && md) {
                 continue;
             }
-            let file = format!("{dir}/commands/{name}");
+            let file = commands.join(&name);
             if mine(&file, &["nomo-opencode-install"]) {
                 targets.push(file);
             }
@@ -356,22 +361,24 @@ impl Ctx {
         if targets.is_empty() {
             self.say(&format!(
                 "  {}",
-                self.dim(&format!("nothing of Nomo's in {dir}"))
+                self.dim(&format!("nothing of Nomo's in {}", dir.display()))
             ));
             return None;
         }
         for file in &targets {
+            let shown = file.display();
             if self.dry {
-                self.say(&format!("  {} {file}", self.dim("would remove:")));
+                self.say(&format!("  {} {shown}", self.dim("would remove:")));
                 continue;
             }
             if let Err(e) = std::fs::remove_file(file) {
-                return Some(format!("could not remove {file}: {e}"));
+                return Some(format!("could not remove {shown}: {e}"));
             }
-            self.say(&format!("  {} {file}", self.dim("removed")));
+            self.say(&format!("  {} {shown}", self.dim("removed")));
         }
         if !self.dry {
-            let _ = std::fs::remove_dir(format!("{dir}/plugin")); // not empty, or never there
+            // Only if empty: a folder holding the user's own plugins stays (an error here is that case, or none).
+            let _ = std::fs::remove_dir(dir.join("plugin"));
         }
         self.say(&format!(
             "  Restart OpenCode to unload it. {}",
@@ -683,7 +690,7 @@ fn run(ctx: &mut Ctx, words: &[String]) -> i32 {
             return 2;
         }
     }
-    let args = match ctx.parse_args(&line) {
+    let mut args = match ctx.parse_args(&line) {
         Parsed::Run(a) => a,
         Parsed::Help => {
             ctx.say(&ctx.usage());
@@ -711,7 +718,7 @@ fn run(ctx: &mut Ctx, words: &[String]) -> i32 {
             return 2;
         }
     };
-    let picked = args.picked.clone();
+    let picked = std::mem::take(&mut args.picked);
 
     // --approvals is the Cursor leg's switch, so only an install of Cursor alone takes it.
     if let Some(a) = ctx.approvals {

@@ -220,8 +220,7 @@ impl Ctx {
             AgentId::Claude => Self::on_path("claude") || Self::exists(&format!("{home}/.claude")),
             AgentId::Codex => Self::on_path("codex") || Self::exists(&format!("{home}/.codex")),
             AgentId::OpenCode => {
-                Self::on_path("opencode")
-                    || Self::exists(&format!("{}/opencode", self.config_home()))
+                Self::on_path("opencode") || self.config_home().join("opencode").exists()
             }
             AgentId::Cursor => {
                 Self::on_path("cursor-agent")
@@ -316,18 +315,18 @@ impl Ctx {
     }
 
     /// The plan lines for `agent`. A two-space prefix marks a line to TYPE.
-    pub fn plan(&self, agent: AgentId) -> Vec<String> {
+    pub fn plan(&self, agent: AgentId) -> std::borrow::Cow<'_, [String]> {
         let status = self.status(agent);
         if let Some(lines) = &status.lines {
-            return lines.clone();
+            return std::borrow::Cow::Borrowed(lines);
         }
-        let fresh = |leg_args: Vec<String>, leg: &str| {
+        let fresh = |leg_args: Vec<String>, leg: &str| -> Vec<String> {
             self.checkout_step()
                 .into_iter()
                 .chain(std::iter::once(self.leg_line(leg, &leg_args)))
                 .collect()
         };
-        match agent {
+        let lines = match agent {
             AgentId::Claude => vec![
                 format!("claude plugin marketplace add {REPO}"),
                 "claude plugin install nomo-cc@nomo -y".to_owned(),
@@ -357,7 +356,8 @@ impl Ctx {
                 self.refresh_words()
             )],
             AgentId::Devin => fresh(Vec::new(), "devin-install"),
-        }
+        };
+        std::borrow::Cow::Owned(lines)
     }
 
     /// What is left AFTER the install, as whole sentences for the numbered "What's left" list. No pairing step
@@ -573,8 +573,8 @@ impl Ctx {
     fn install_codex(&self) -> Result<Done, Failure> {
         let status = self.status(AgentId::Codex);
         if status.installed.yes() {
-            let lines = status.lines.clone().unwrap_or_default();
-            self.show_update(&lines);
+            let lines = status.lines.as_deref().unwrap_or_default();
+            self.show_update(lines);
             let update = lines
                 .iter()
                 .find(|l| l.starts_with("  "))

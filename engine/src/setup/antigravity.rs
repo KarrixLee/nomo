@@ -139,14 +139,23 @@ impl Leg {
         let tmp = format!("{dest}.{pid}.tmp");
         super::remove_tree(&tmp)?; // this process's own name: a leftover of a killed run with a reused pid
         let result = self.build_and_swap(&dest, &tmp);
-        // After a swap `tmp` holds the previous plugin; after a failure, the half-built one.
-        if let Err(e) = super::remove_tree(&tmp) {
-            self.out.say(&format!("⚠️ could not remove {tmp}: {e}"));
+        // After a swap `tmp` (or where the two-rename swap left it) holds the previous plugin; after a failure,
+        // the half-built one.
+        let old = match &result {
+            Ok(Some(at)) => vec![tmp.as_str(), at.as_str()],
+            _ => vec![tmp.as_str()],
+        };
+        for leftover in old {
+            if let Err(e) = super::remove_tree(leftover) {
+                self.out
+                    .say(&format!("⚠️ could not remove {leftover}: {e}"));
+            }
         }
-        result
+        result.map(|_| ())
     }
 
-    fn build_and_swap(&self, dest: &str, tmp: &str) -> Result<(), Failure> {
+    /// `Some(path)`: the previous plugin is at `path`, not at `tmp`.
+    fn build_and_swap(&self, dest: &str, tmp: &str) -> Result<Option<String>, Failure> {
         if let Some(parent) = Path::new(dest).parent() {
             fs::create_dir_all(parent)?;
         }
@@ -167,12 +176,14 @@ impl Leg {
         )?;
         // One atomic exchange with the old folder (or a plain rename into place): at no moment is there no
         // plugin. `tmp` then holds the old one, which the caller removes.
-        if Path::new(dest).exists() {
-            super::exchange(tmp, dest)?;
-        } else {
+        if !Path::new(dest).exists() {
             fs::rename(tmp, dest)?;
+            return Ok(None);
         }
-        Ok(())
+        match super::exchange(tmp, dest).map_err(std::io::Error::from)? {
+            super::Swapped::Done => Ok(None),
+            super::Swapped::OldAt(at) => Ok(Some(at)),
+        }
     }
 
     fn remove_plugin(&self) -> std::io::Result<bool> {

@@ -57,8 +57,8 @@ impl Ctx {
                 self.bold(a.label())
             ));
             if on {
-                for line in self.plan(a) {
-                    self.say(&format!("         {}", self.dim(&line)));
+                for line in self.plan(a).iter() {
+                    self.say(&format!("         {}", self.dim(line)));
                 }
             }
         }
@@ -143,8 +143,8 @@ impl Ctx {
             ));
             // The plan follows the CURSOR as well as the tick.
             if on || here {
-                for line in self.plan(a) {
-                    rows.push(format!("         {}", self.dim(&line)));
+                for line in self.plan(a).iter() {
+                    rows.push(format!("         {}", self.dim(line)));
                 }
             }
         }

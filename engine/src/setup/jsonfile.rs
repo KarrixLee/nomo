@@ -22,7 +22,6 @@
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::Path;
-use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -60,7 +59,8 @@ pub struct Policy {
     pub attempts: u32,
     /// Shape checks past "is an object", as refusals (`hooks` must be an object, …).
     pub validate: fn(&str, &JsonObject) -> Result<(), String>,
-    /// TEST SEAM (`<dir>`): attempt n writes `<dir>/attempt-<n>`, then waits for `<dir>/go-<n>`, at most 10 s.
+    /// TEST SEAM (`<dir>`): attempt n writes `<dir>/attempt-<n>`, then blocks reading the FIFO `<dir>/go-<n>`
+    /// until the test writes it.
     pub gate_env: Option<&'static str>,
 }
 
@@ -354,11 +354,9 @@ fn write_attempt(
 fn test_gate(dir: &Path, attempt: u32) {
     // A test seam: a marker that cannot be written only makes the test's own wait fail.
     let _ = fs::write(dir.join(format!("attempt-{attempt}")), "");
-    let go = dir.join(format!("go-{attempt}"));
-    let until = Instant::now() + Duration::from_secs(10);
-    while !go.exists() && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    // `go-<n>` is a FIFO the test made: opening it for reading blocks until the test opens it to write (no
+    // timer, no polling). No FIFO there, no wait. Its content and any error are the test's business.
+    let _ = fs::read(dir.join(format!("go-{attempt}")));
 }
 
 /// JSONC → JSON (`stripJsonc`): drops `//` and `/* */` comments, then trailing commas, never inside strings.

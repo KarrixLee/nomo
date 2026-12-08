@@ -6,8 +6,9 @@
 //! - a git checkout of KarrixLee/nomo (`npx nomo-ai`, developers, `--ref`): cloned, pulled, pinned;
 //! - the Nomo app's own copy (`--from <the app's plugin folder>`, NOM-340): download users may have no git, and
 //!   a git command on a fresh Mac opens the Xcode tools prompt. The app runs `nomo setup --from …` on first
-//!   launch and after each update; an existing git checkout of ours is replaced ONCE (one-way, not kept as a
-//!   second path). An app-held `~/.nomo` is left alone by a plain run and refused to `--ref`.
+//!   launch and after each update; an existing git checkout of ours is moved to `~/.nomo.git-backup-<time>`
+//!   ONCE (one-way, not kept as a second path). An app-held `~/.nomo` is left alone by a plain run and refused
+//!   to `--ref`.
 
 use std::fs;
 use std::path::Path;
@@ -24,6 +25,9 @@ impl Ctx {
     ///
     /// What stopped it (not ours, detached, no git, a failed command), and what to do by hand.
     pub fn ensure_checkout(&self, label: &str, leg: &str) -> Result<(), Failure> {
+        // The app's launch run and its after-update run can overlap: one `~/.nomo` changer at a time, and what
+        // `~/.nomo` IS (checkout_kind) is read under the lock.
+        let _lock = self.setup_lock()?;
         if let Some(from) = &self.from {
             if self.filled.get() {
                 return Ok(());
@@ -127,7 +131,7 @@ impl Ctx {
             return Err(Failure::new(
                 format!("{co} is {at} — pinned by an earlier --ref run"),
                 format!(
-                    "`git pull --ff-only` cannot update a detached HEAD. Re-run with --ref <branch-or-tag>\nto move the pin, or delete {co} to go back to the default branch."
+                    "`git pull --ff-only` cannot update a detached HEAD. Re-run with --ref <branch-or-tag>\nto move the pin, or go back to the default branch with `git -C {co} checkout main`, then re-run."
                 ),
             ));
         } else {
@@ -213,9 +217,20 @@ impl Ctx {
         }
         self.finish_interrupted();
         let tmp = format!("{co}.{}.tmp", std::process::id());
-        let built = super::copy_tree(Path::new(from), Path::new(&format!("{tmp}/plugin")))
+        // `create_dir`, never `create_dir_all`: a leftover under this name (one finish_interrupted could not
+        // clear) is refused, never merged into.
+        let built = fs::create_dir(&tmp)
+            .and_then(|()| super::copy_tree(Path::new(from), Path::new(&format!("{tmp}/plugin"))))
             .and_then(|()| fs::write(format!("{tmp}/{APP_MARK}"), app_mark_text(from)));
         if let Err(e) = built {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                return Err(Failure::new(
+                    format!("{tmp} already exists, left by an earlier run"),
+                    format!(
+                        "{co} was not changed. Move {tmp} aside (it may hold work), then open the Nomo app again."
+                    ),
+                ));
+            }
             let left = fs::remove_dir_all(&tmp)
                 .err()
                 .map_or_else(String::new, |r| {
@@ -228,58 +243,81 @@ impl Ctx {
                 ),
             ));
         }
-        // Ctrl-C between the swap and the backup move would strand the old checkout under a temporary name.
-        let hold = self.sigint.hold();
-        let swapped = if kind == Checkout::Missing {
-            fs::rename(&tmp, co)
-        } else {
-            super::exchange(&tmp, co)
-        };
-        if let Err(e) = swapped {
-            drop(hold);
-            let left = fs::remove_dir_all(&tmp)
-                .err()
-                .map_or_else(String::new, |r| {
-                    format!(" ({tmp} could not be removed: {r})")
-                });
-            return Err(Failure::new(
-                format!("could not replace {co}: {e}{left}"),
-                format!(
-                    "{co} was not changed. Check that the folder is yours, then open the Nomo app again."
-                ),
-            ));
-        }
-        // `tmp` now holds what `~/.nomo` was.
+        // Ctrl-C between the swap and the backup move would strand the old checkout under a temporary name: it
+        // is acted on (exit 130) once the swap and the move are done.
+        let defer = self.sigint.defer();
+        let old = self.swap_in(kind, tmp)?;
         let what = match kind {
             Checkout::Git => {
                 let backup = backup_name(co);
-                let moved = fs::rename(&tmp, &backup);
-                drop(hold);
-                match moved {
+                match fs::rename(&old, &backup) {
                     Ok(()) => format!(
                         "replaced the git checkout in {co} with the Nomo app's copy; the checkout is kept in {backup}"
                     ),
                     Err(e) => format!(
-                        "replaced the git checkout in {co} with the Nomo app's copy; the checkout is kept in {tmp} (it could not be renamed to {backup}: {e})"
+                        "replaced the git checkout in {co} with the Nomo app's copy; the checkout is kept in {old} (it could not be renamed to {backup}: {e})"
                     ),
                 }
             }
-            Checkout::App => {
-                drop(hold);
-                match fs::remove_dir_all(&tmp) {
-                    Ok(()) => format!("refreshed {co} from the Nomo app"),
-                    Err(e) => format!(
-                        "refreshed {co} from the Nomo app (the previous copy, {tmp}, could not be removed: {e})"
-                    ),
-                }
-            }
+            Checkout::App => match fs::remove_dir_all(&old) {
+                Ok(()) => format!("refreshed {co} from the Nomo app"),
+                Err(e) => format!(
+                    "refreshed {co} from the Nomo app (the previous copy, {old}, could not be removed: {e})"
+                ),
+            },
             Checkout::Missing | Checkout::Other => {
-                drop(hold);
                 format!("copied the Nomo app's plugin into {co}")
             }
         };
         self.say(&format!("  {}", self.dim(&what)));
+        drop(defer);
         Ok(())
+    }
+
+    /// Put the copy built in `tmp` in place of `~/.nomo` (`kind`), and say where what `~/.nomo` was now is.
+    fn swap_in(&self, kind: Checkout, tmp: String) -> Result<String, Failure> {
+        let co = &self.checkout;
+        let swapped = if kind == Checkout::Missing {
+            fs::rename(&tmp, co)
+                .map(|()| super::Swapped::Done)
+                .map_err(super::SwapFailed::Unchanged)
+        } else {
+            super::exchange(&tmp, co)
+        };
+        // Where what `~/.nomo` was now is.
+        Ok(match swapped {
+            Ok(super::Swapped::Done) => tmp,
+            Ok(super::Swapped::OldAt(at)) => {
+                if let Err(e) = fs::remove_dir_all(&tmp) {
+                    self.say(&format!(
+                        "  {}",
+                        self.dim(&format!("could not remove {tmp}: {e}"))
+                    ));
+                }
+                at
+            }
+            Err(super::SwapFailed::Unchanged(e)) => {
+                let left = fs::remove_dir_all(&tmp)
+                    .err()
+                    .map_or_else(String::new, |r| {
+                        format!(" ({tmp} could not be removed: {r})")
+                    });
+                return Err(Failure::new(
+                    format!("could not replace {co}: {e}{left}"),
+                    format!(
+                        "{co} was not changed. Check that the folder is yours, then open the Nomo app again."
+                    ),
+                ));
+            }
+            Err(super::SwapFailed::Stranded { old, error }) => {
+                return Err(Failure::new(
+                    format!("could not replace {co}: {error}"),
+                    format!(
+                        "{co} is missing now: what it held is in {old}, the Nomo app's copy in {tmp}.\nRe-run (it puts {old} back first), or rename {old} to {co} yourself."
+                    ),
+                ));
+            }
+        })
     }
 
     /// What `~/.nomo` is, if the app's copy at `from` may replace it.
@@ -327,32 +365,47 @@ impl Ctx {
         Ok(kind)
     }
 
-    /// What a killed `--from` left beside `~/.nomo` (`~/.nomo.<pid>.tmp` of a process that is gone): a git
-    /// checkout there is the replaced one the run did not get to rename, so it is renamed now; anything else is
-    /// a half-built or previous app copy, and goes. A live process's folder is its own business.
+    /// What a killed `--from` left beside `~/.nomo`, from a process that is gone (this one included: under the
+    /// setup lock nothing of ours exists yet, so a folder under our own pid is a dead run's that had it first):
+    /// - `~/.nomo.<pid>.swap`, the two-rename swap's parking name: what `~/.nomo` was. With `~/.nomo` missing
+    ///   (killed between the renames) it is put back; otherwise it is handled like a `.tmp`.
+    /// - `~/.nomo.<pid>.tmp`: a git checkout there is a replaced one the run did not get to rename, so it is
+    ///   renamed to a backup now; anything else is a half-built or previous app copy, and goes.
     fn finish_interrupted(&self) {
-        let Some(name) = Path::new(&self.checkout)
-            .file_name()
-            .and_then(|n| n.to_str())
-        else {
+        let co = &self.checkout;
+        let Some(name) = Path::new(co).file_name().and_then(|n| n.to_str()) else {
             return;
         };
         let prefix = format!("{name}.");
-        for entry in super::dir_names(&self.home) {
-            let Some(pid) = entry
-                .strip_prefix(&prefix)
-                .and_then(|r| r.strip_suffix(".tmp"))
-                .and_then(|p| p.parse::<u32>().ok())
-            else {
-                continue;
-            };
-            if pid == std::process::id() || crate::base::procs::alive(crate::base::procs::Pid(pid))
-            {
-                continue;
-            }
-            let path = format!("{}/{entry}", self.home);
-            let note = if Path::new(&format!("{path}/.git")).exists() {
-                let backup = backup_name(&self.checkout);
+        let me = std::process::id();
+        let mut left: Vec<(bool, String)> = super::dir_names(&self.home)
+            .into_iter()
+            .filter_map(|entry| {
+                let rest = entry.strip_prefix(&prefix)?;
+                let (pid, swap) = match (rest.strip_suffix(".swap"), rest.strip_suffix(".tmp")) {
+                    (Some(p), _) => (p, true),
+                    (None, Some(p)) => (p, false),
+                    (None, None) => return None,
+                };
+                let pid = pid.parse::<u32>().ok()?;
+                (pid == me || !crate::base::procs::alive(crate::base::procs::Pid(pid)))
+                    .then(|| (swap, format!("{}/{entry}", self.home)))
+            })
+            .collect();
+        // A `.swap` first: it may be the only copy of what `~/.nomo` was.
+        left.sort_by_key(|(swap, _)| !*swap);
+        for (swap, path) in left {
+            let note = if swap && fs::symlink_metadata(co).is_err() {
+                match fs::rename(&path, co) {
+                    Ok(()) => format!(
+                        "an earlier run was interrupted with {co} moved aside: put {path} back"
+                    ),
+                    Err(e) => format!(
+                        "an earlier run was interrupted with {co} moved aside; it is in {path} (could not put it back: {e})"
+                    ),
+                }
+            } else if Path::new(&format!("{path}/.git")).exists() {
+                let backup = backup_name(co);
                 match fs::rename(&path, &backup) {
                     Ok(()) => format!(
                         "an earlier run was interrupted: its git checkout {path} is now {backup}"
@@ -370,6 +423,52 @@ impl Ctx {
             self.say(&format!("  {}", self.dim(&note)));
         }
     }
+
+    /// The setup lock (`<state folder>/setup.lock`, a blocking OS file lock, released when the file closes,
+    /// even on a kill): a second run waits for the first, with no timer.
+    fn setup_lock(&self) -> Result<Option<fs::File>, Failure> {
+        if self.dry {
+            return Ok(None);
+        }
+        self.acquire_lock(&self.cc_dir()).map(Some)
+    }
+
+    /// `<dir>/setup.lock`, locked (see [`Self::setup_lock`]).
+    fn acquire_lock(&self, dir: &str) -> Result<fs::File, Failure> {
+        let path = format!("{dir}/setup.lock");
+        let opened = crate::base::fsx::create_private_dir_all(Path::new(dir)).and_then(|()| {
+            let mut options = fs::OpenOptions::new();
+            options.create(true).truncate(false).write(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            options.open(&path)
+        });
+        let file = opened.map_err(|e| {
+            Failure::new(
+                format!("could not open {path}: {e}"),
+                format!("Check that {dir} is yours, then re-run."),
+            )
+        })?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => {
+                self.say(&format!(
+                    "  {}",
+                    self.dim("another nomo setup is changing ~/.nomo — waiting for it to finish")
+                ));
+                file.lock().map_err(|e| lock_failed(&path, &e))?;
+            }
+            Err(fs::TryLockError::Error(e)) => return Err(lock_failed(&path, &e)),
+        }
+        Ok(file)
+    }
+}
+
+fn lock_failed(path: &str, e: &std::io::Error) -> Failure {
+    Failure::new(
+        format!("could not lock {path}: {e}"),
+        "Re-run; if it keeps failing, check the folder's file system.",
+    )
 }
 
 /// `~/.nomo.git-backup-<UTC yyyymmdd-hhmmss>`, with `-<n>` when that exists already.
@@ -442,6 +541,89 @@ fn git_origin_is_ours(co: &str) -> bool {
 mod tests {
     use super::*;
     use crate::base::fsx::testdir::TestDir;
+
+    /// A Ctx whose home is `home` (nothing of the real one is read or written).
+    fn ctx_at(home: &str) -> Ctx {
+        let mut ctx = Ctx::new(crate::setup::out::Out::new(true));
+        home.clone_into(&mut ctx.home);
+        ctx.checkout = format!("{home}/.nomo");
+        ctx
+    }
+
+    fn names(home: &str) -> Vec<String> {
+        crate::setup::dir_names(home)
+    }
+
+    /// A reused pid: what a dead run left under THIS run's pid is finished like any other leftover (a git
+    /// checkout becomes a backup, whole), never skipped and then merged into.
+    #[test]
+    fn a_leftover_under_this_runs_own_pid_is_finished_not_merged_into() {
+        let dir = TestDir::new("own-pid-leftover");
+        let home = dir.path().to_string_lossy().into_owned();
+        let mine = format!("{home}/.nomo.{}.tmp", std::process::id());
+        assert!(fs::create_dir_all(format!("{mine}/.git")).is_ok());
+        assert!(fs::create_dir_all(format!("{mine}/plugin")).is_ok());
+        assert!(fs::write(format!("{mine}/plugin/WIP.md"), "uncommitted").is_ok());
+        ctx_at(&home).finish_interrupted();
+        let all = names(&home);
+        let backups: Vec<&String> = all
+            .iter()
+            .filter(|n| n.starts_with(".nomo.git-backup-"))
+            .collect();
+        assert_eq!(backups.len(), 1, "{all:?}");
+        assert!(!Path::new(&mine).exists(), "{all:?}");
+        let kept = backups.first().map(|b| format!("{home}/{b}/plugin/WIP.md"));
+        assert_eq!(
+            kept.and_then(|p| fs::read_to_string(p).ok()).as_deref(),
+            Some("uncommitted")
+        );
+    }
+
+    /// The two-rename swap killed between its renames: `~/.nomo` is missing and its content sits at
+    /// `~/.nomo.<pid>.swap`. The next run puts it back (before it drops the half-built `.tmp`).
+    #[test]
+    fn a_swap_killed_half_way_is_put_back() {
+        let dir = TestDir::new("swap-put-back");
+        let home = dir.path().to_string_lossy().into_owned();
+        // pid 999999 is past every kernel's default pid range: no such process.
+        assert!(fs::create_dir_all(format!("{home}/.nomo.999999.swap/plugin")).is_ok());
+        assert!(fs::write(format!("{home}/.nomo.999999.swap/.nomo-app"), "old").is_ok());
+        assert!(fs::create_dir_all(format!("{home}/.nomo.999999.tmp/plugin")).is_ok());
+        ctx_at(&home).finish_interrupted();
+        assert_eq!(names(&home), vec![".nomo".to_owned()]);
+        assert_eq!(
+            fs::read_to_string(format!("{home}/.nomo/.nomo-app"))
+                .ok()
+                .as_deref(),
+            Some("old")
+        );
+    }
+
+    /// Two setup runs take turns: the second blocks on the lock (no timer) until the first lets go.
+    #[test]
+    fn a_second_setup_run_waits_for_the_lock() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let dir = TestDir::new("setup-lock");
+        let state = dir.path().to_string_lossy().into_owned();
+        let Ok(first) = ctx_at(&state).acquire_lock(&state) else {
+            panic!("the first run takes the lock");
+        };
+        let (tx, rx) = mpsc::channel();
+        let home = state;
+        let second = std::thread::spawn(move || {
+            let got = ctx_at(&home).acquire_lock(&home).is_ok();
+            let _ = tx.send(got);
+        });
+        assert_eq!(
+            rx.recv_timeout(Duration::from_millis(500)),
+            Err(mpsc::RecvTimeoutError::Timeout),
+            "the second run must wait while the first holds the lock"
+        );
+        drop(first);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(true));
+        assert!(second.join().is_ok());
+    }
 
     #[test]
     fn utc_stamps_are_calendar_dates() {

@@ -84,53 +84,84 @@ pub fn copy_tree(src: &std::path::Path, dest: &std::path::Path) -> std::io::Resu
     Ok(())
 }
 
+/// A swap that happened. `OldAt(p)`: `b` holds what `a` held, but `b`'s previous content could not be moved to
+/// `a` and is at `p` (the two-rename swap's parking name) instead.
+#[derive(Debug)]
+pub enum Swapped {
+    Done,
+    OldAt(String),
+}
+
+/// A swap that did not happen (`Unchanged`: both folders as they were), or stopped half way (`Stranded`: `b` is
+/// gone, its previous content is at `old`, `a` is untouched).
+#[derive(Debug)]
+pub enum SwapFailed {
+    Unchanged(std::io::Error),
+    Stranded { old: String, error: std::io::Error },
+}
+
+impl From<SwapFailed> for std::io::Error {
+    fn from(f: SwapFailed) -> Self {
+        match f {
+            SwapFailed::Unchanged(e) => e,
+            SwapFailed::Stranded { old, error } => {
+                Self::other(format!("{error}; the previous folder is at {old}"))
+            }
+        }
+    }
+}
+
 /// Swap two folders in one step: `renameatx_np(RENAME_SWAP)` on macOS, `renameat2(RENAME_EXCHANGE)` on Linux
 /// (rustix, no `unsafe`). A filesystem that cannot exchange (EINVAL/ENOTSUP/ENOSYS) gets the two-rename swap.
 ///
 /// # Errors
 ///
-/// The rename's own error; both folders are as they were.
+/// What did not happen, and where things are (see [`SwapFailed`]).
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-pub fn exchange(a: &str, b: &str) -> std::io::Result<()> {
+pub fn exchange(a: &str, b: &str) -> Result<Swapped, SwapFailed> {
     use rustix::fs::{CWD, RenameFlags, renameat_with};
     use rustix::io::Errno;
     match renameat_with(CWD, a, CWD, b, RenameFlags::EXCHANGE) {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(Swapped::Done),
         Err(e) if e == Errno::INVAL || e == Errno::NOTSUP || e == Errno::NOSYS => two_renames(a, b),
-        Err(e) => Err(e.into()),
+        Err(e) => Err(SwapFailed::Unchanged(e.into())),
     }
 }
 
+/// Elsewhere (Windows: no folder exchange; NOM-341 decides the Windows app's copy) the two-rename swap.
+///
 /// # Errors
 ///
 /// See [`two_renames`].
-///
-/// Elsewhere (Windows: no folder exchange; NOM-341 decides the Windows app's copy) the two-rename swap.
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub fn exchange(a: &str, b: &str) -> std::io::Result<()> {
+pub fn exchange(a: &str, b: &str) -> Result<Swapped, SwapFailed> {
     two_renames(a, b)
 }
 
-/// `b` → `b.swap`, `a` → `b`, `b.swap` → `a`, rolled back on a failure.
+/// `b` → `b.<pid>.swap`, `a` → `b`, `b.<pid>.swap` → `a`, the first rolled back when the second fails. Not
+/// atomic: a kill between the first two leaves no `b`; the parking name follows the `<name>.<pid>.<what>`
+/// pattern of every leftover, so the next run finds it (checkout.rs `finish_interrupted`) and it never blocks a
+/// later swap.
 ///
 /// # Errors
 ///
-/// The failed rename (and a failed roll-back, naming where `b` is).
-/// Not atomic: a kill between the first
-/// two leaves no `b` for an instant, which `Ctx::finish_interrupted` (checkout.rs) cannot repair (the old copy sits at
-/// `b.swap`); only used where the kernel offers no exchange.
-pub fn two_renames(a: &str, b: &str) -> std::io::Result<()> {
-    let parked = format!("{b}.swap");
-    std::fs::rename(b, &parked)?;
+/// See [`SwapFailed`].
+pub fn two_renames(a: &str, b: &str) -> Result<Swapped, SwapFailed> {
+    let parked = format!("{b}.{}.swap", std::process::id());
+    std::fs::rename(b, &parked).map_err(SwapFailed::Unchanged)?;
     if let Err(e) = std::fs::rename(a, b) {
         return Err(match std::fs::rename(&parked, b) {
-            Ok(()) => e,
-            Err(r) => std::io::Error::other(format!(
-                "{e}; and putting {b} back failed: {r} (it is at {parked})"
-            )),
+            Ok(()) => SwapFailed::Unchanged(e),
+            Err(r) => SwapFailed::Stranded {
+                old: parked,
+                error: std::io::Error::other(format!("{e}; and putting {b} back failed: {r}")),
+            },
         });
     }
-    std::fs::rename(&parked, a)
+    Ok(match std::fs::rename(&parked, a) {
+        Ok(()) => Swapped::Done,
+        Err(_) => Swapped::OldAt(parked), // `b` is in place; the caller deals with the old one where it is
+    })
 }
 
 /// `rm -rf path`, where a missing `path` is no error (a leftover of a killed run, or nothing).
@@ -202,5 +233,36 @@ pub fn main(args: impl Iterator<Item = std::ffi::OsString>) -> i32 {
         Some((leg, rest)) if leg == "antigravity-install" => antigravity::main(out, &root, rest),
         Some((leg, rest)) if leg == "opencode-install" => opencode::main(out, &root, rest),
         _ => flow::main(&args),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::base::fsx::testdir::TestDir;
+
+    /// The two-rename swap parks under a per-run name: a `<b>.swap` some earlier run left (the old fixed name)
+    /// never blocks it, and nothing is left parked after a clean swap.
+    #[test]
+    fn the_two_rename_swap_parks_under_its_own_name() {
+        let dir = TestDir::new("two-renames");
+        let root = dir.path().to_string_lossy().into_owned();
+        let (a, b) = (format!("{root}/a"), format!("{root}/b"));
+        for (d, f) in [(&a, "new"), (&b, "old"), (&format!("{b}.swap"), "stale")] {
+            assert!(std::fs::create_dir_all(d).is_ok());
+            assert!(std::fs::write(format!("{d}/which"), f).is_ok());
+        }
+        assert!(matches!(
+            super::two_renames(&a, &b),
+            Ok(super::Swapped::Done)
+        ));
+        let read = |d: &str| std::fs::read_to_string(format!("{d}/which")).ok();
+        assert_eq!(
+            (read(&a).as_deref(), read(&b).as_deref()),
+            (Some("old"), Some("new"))
+        );
+        assert_eq!(
+            super::dir_names(&root),
+            vec!["a".to_owned(), "b".to_owned(), "b.swap".to_owned()]
+        );
     }
 }
