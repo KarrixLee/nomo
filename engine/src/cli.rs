@@ -50,6 +50,7 @@ const IMPLEMENTED: &[&str] = &[
     "opencode-update",
     "opencode-bridge",
     "cc-watchdog",
+    "setup",
     "usage",
 ];
 
@@ -119,6 +120,7 @@ pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
         // The OpenCode plugin's engine half (plan 3.9): a long-lived child of the plugin, speaking JSON lines
         // on stdin/stdout until stdin ends.
         Some("opencode-bridge") => crate::opencode_bridge::main(),
+        Some("setup") => crate::setup::main(args), // the installer (NOM-340), never an ENTRIES entry
         Some("--entries") => {
             write_lines(IMPLEMENTED.iter().copied());
             0

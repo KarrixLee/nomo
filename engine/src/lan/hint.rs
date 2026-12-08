@@ -138,7 +138,7 @@ pub fn system_host_addresses() -> Vec<String> {
     }))
 }
 
-/// Windows: listing interfaces is the LAN slice's (after 2.5.7), so nothing is advertised, as when the
+/// Windows: listing interfaces is the LAN slice's (after 2.5.8), so nothing is advertised, as when the
 /// enumeration fails.
 #[cfg(windows)]
 pub fn system_host_addresses() -> Vec<String> {

@@ -299,7 +299,7 @@ agent, with no error anywhere. CI's `shipped-binaries` job guards it (NOM-249, N
 `main` and every pull request into `main` it runs `tools/check-shipped-binaries.sh` on Linux x86_64, Linux
 aarch64 and macOS. It fails unless:
 
-- the four binaries (`nomo-darwin`, `nomo-linux-x86_64`, `nomo-linux-aarch64`, and since 2.5.7
+- the four binaries (`nomo-darwin`, `nomo-linux-x86_64`, `nomo-linux-aarch64`, and since 2.5.8
   `nomo-windows-x86_64.exe`, NOM-320) are committed with mode 755, and `plugin/bin` holds nothing else but
   `SHA256SUMS`;
 - `SHA256SUMS` lists exactly them and matches;

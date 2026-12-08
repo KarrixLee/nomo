@@ -1,0 +1,778 @@
+//! The six agents `nomo setup` knows, and what each one's row says and does.
+//!
+//! A BOOTSTRAPPER, NOT A PACKAGE MANAGER. Claude Code and Codex own install AND update through their own
+//! marketplaces, in version-pinned caches they evict on upgrade, so their legs drive the host's own command and
+//! nothing here writes into ~/.claude or ~/.codex. OpenCode, Cursor, Antigravity and Devin install from
+//! `~/.nomo` (a git checkout, or the Nomo app's copy): the checkout's own engine runs its own
+//! `nomo setup <agent>-install` leg, so the code that writes the hook lines is always the code those lines run.
+//!
+//! IT UPDATES TOO, BUT ONLY ONE LEG DOES IT FOR YOU. For an agent that already has Nomo the row is an update:
+//! OpenCode's runs the checkout's own `opencode-update` (the SAME code `/nomo-update` runs); Claude Code and
+//! Codex print their own update command and run nothing (re-adding a marketplace someone repointed at a local
+//! checkout would silently send their next update somewhere else).
+//!
+//! `detect` is "is this agent on this machine at all" (binary or config folder); `install` checks its own
+//! prerequisite loudly rather than assuming detect implied it.
+
+use std::path::Path;
+
+use super::ctx::{CLONE_URL, Checkout, Ctx, OnOff, REPO, RunOpts};
+use crate::base::paths::{cursor_home, process_env};
+
+const CLAUDE_UPDATE: &str = "claude plugin update nomo-cc@nomo";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentId {
+    Claude,
+    Codex,
+    OpenCode,
+    Cursor,
+    Antigravity,
+    Devin,
+}
+
+/// Every agent, in the order the picker and the run show them.
+pub const ALL: [AgentId; 6] = [
+    AgentId::Claude,
+    AgentId::Codex,
+    AgentId::OpenCode,
+    AgentId::Cursor,
+    AgentId::Antigravity,
+    AgentId::Devin,
+];
+
+/// Is Nomo already installed for an agent?
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Installed {
+    #[default]
+    No,
+    Yes,
+    /// Claude Code / Codex: found in the host's plugin cache, under this marketplace NAME (user-chosen; Codex's
+    /// update command names it).
+    Marketplace(String),
+    /// Devin: the native Devin plugin owns it (its own skills, /nomo:*).
+    DevinPlugin,
+}
+
+impl Installed {
+    pub fn yes(&self) -> bool {
+        *self != Installed::No
+    }
+}
+
+/// What preflight learned about one agent. Read by the plan on EVERY picker keypress, so nothing here may fork
+/// or touch the network (that is why it is a cache and not a function).
+#[derive(Debug, Clone, Default)]
+pub struct Status {
+    pub installed: Installed,
+    pub lines: Option<Vec<String>>,
+}
+
+pub static NO_STATUS: Status = Status {
+    installed: Installed::No,
+    lines: None,
+};
+
+/// A failed leg: what went wrong, and what to run by hand.
+#[derive(Debug)]
+pub struct Failure {
+    pub error: String,
+    pub hint: String,
+}
+
+impl Failure {
+    pub fn new(error: impl Into<String>, hint: impl Into<String>) -> Self {
+        Self {
+            error: error.into(),
+            hint: hint.into(),
+        }
+    }
+}
+
+/// What a leg that worked did (the `--json` result).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Done {
+    Installed,
+    Updated,
+    /// Nothing run: the host owns its updates (`update`: the command it prints, if any).
+    AlreadyInstalled {
+        update: Option<String>,
+    },
+}
+
+impl AgentId {
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+    pub const fn id(self) -> &'static str {
+        match self {
+            AgentId::Claude => "claude",
+            AgentId::Codex => "codex",
+            AgentId::OpenCode => "opencode",
+            AgentId::Cursor => "cursor",
+            AgentId::Antigravity => "antigravity",
+            AgentId::Devin => "devin",
+        }
+    }
+    pub const fn label(self) -> &'static str {
+        match self {
+            AgentId::Claude => "Claude Code",
+            AgentId::Codex => "OpenAI Codex",
+            AgentId::OpenCode => "OpenCode",
+            AgentId::Cursor => "Cursor",
+            AgentId::Antigravity => "Antigravity",
+            AgentId::Devin => "Devin",
+        }
+    }
+    pub fn from_id(id: &str) -> Option<Self> {
+        ALL.into_iter().find(|a| a.id() == id)
+    }
+    /// The agents whose installer NEEDS the host's own folder (it merges into a file there): under `--all` on a
+    /// machine without them they are skipped rather than failed. Naming one still tries, and fails clearly.
+    pub const fn skip_undetected_under_all(self) -> bool {
+        matches!(
+            self,
+            AgentId::Cursor | AgentId::Antigravity | AgentId::Devin
+        )
+    }
+    /// Installs from `~/.nomo` (what `--ref` pins).
+    pub const fn from_checkout(self) -> bool {
+        !matches!(self, AgentId::Claude | AgentId::Codex)
+    }
+    /// Supported on Windows by `nomo setup`. NOM-331 turns on Claude Code and OpenCode (the 2.5.8 Windows
+    /// agents); the rest (Antigravity hooks, Cursor, Codex, Devin) are refused there with a plain line.
+    pub const fn on_windows(self) -> bool {
+        false
+    }
+    /// The checkout leg (`nomo setup <this>`).
+    pub const fn leg(self) -> Option<&'static str> {
+        match self {
+            AgentId::OpenCode => Some("opencode-install"),
+            AgentId::Cursor => Some("cursor-install"),
+            AgentId::Antigravity => Some("antigravity-install"),
+            AgentId::Devin => Some("devin-install"),
+            AgentId::Claude | AgentId::Codex => None,
+        }
+    }
+    /// The host's own uninstall, for the agents whose install belongs to their host.
+    pub const fn manual_uninstall(self) -> Option<&'static str> {
+        match self {
+            AgentId::Claude => Some("claude plugin uninstall nomo-cc@nomo"),
+            AgentId::Codex => Some("codex plugin remove nomo@nomo"),
+            _ => None,
+        }
+    }
+}
+
+/// Is Nomo in this host's plugin cache (`<cache>/<marketplace>/<plugin>/`)? The marketplace folder name is
+/// the user's, so it is scanned; the plugin folder name is ours. DELIBERATELY BIASED TOWARDS "yes": a cache
+/// folder can outlive an uninstall, and the cost of that mistake is a printed update command the user can
+/// ignore, while the opposite runs `marketplace add` over a source they repointed. No version is reported:
+/// the cache keeps every version a host ever fetched.
+fn host_has_nomo(cache: &str, plugin: &str) -> Option<String> {
+    super::dir_names(cache)
+        .into_iter()
+        .find(|mp| Path::new(&format!("{cache}/{mp}/{plugin}")).exists())
+}
+
+/// `source_type` of one Codex marketplace in ~/.codex/config.toml: "git" (Codex holds a snapshot that
+/// `codex plugin marketplace upgrade` refreshes) or "local" (read live; nothing to run). A five-line scan, not
+/// a TOML parser; both spellings Codex writes are accepted (`[marketplaces.nomo]`, `[marketplaces."my nomo"]`).
+fn codex_marketplace_source_type(home: &str, name: &str) -> Option<String> {
+    let text = super::read_text(&format!("{home}/.codex/config.toml"))?;
+    let bare = format!("[marketplaces.{name}]");
+    let quoted = format!("[marketplaces.\"{name}\"]");
+    let mut in_section = false;
+    for raw in text.split('\n') {
+        let line = raw.trim();
+        if line.starts_with('[') {
+            in_section = line == bare || line == quoted;
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        // `/^source_type\s*=\s*"([^"]*)"/`
+        let Some(rest) = line.strip_prefix("source_type") else {
+            continue;
+        };
+        let Some(rest) = rest.trim_start().strip_prefix('=') else {
+            continue;
+        };
+        let Some(value) = rest.trim_start().strip_prefix('"') else {
+            continue;
+        };
+        if let Some(end) = value.find('"') {
+            return value.get(..end).map(str::to_owned);
+        }
+    }
+    None
+}
+
+fn file_contains(path: &str, needle: &str) -> bool {
+    super::read_text(path).is_some_and(|t| t.contains(needle))
+}
+
+impl Ctx {
+    pub fn detect(&self, agent: AgentId) -> bool {
+        let home = &self.home;
+        match agent {
+            AgentId::Claude => Self::on_path("claude") || Self::exists(&format!("{home}/.claude")),
+            AgentId::Codex => Self::on_path("codex") || Self::exists(&format!("{home}/.codex")),
+            AgentId::OpenCode => {
+                Self::on_path("opencode") || self.config_home().join("opencode").exists()
+            }
+            AgentId::Cursor => {
+                Self::on_path("cursor-agent")
+                    || Self::on_path("cursor")
+                    || Self::exists(&cursor_home(&process_env))
+            }
+            AgentId::Antigravity => {
+                Self::on_path("agy") || Self::exists(&format!("{home}/.gemini/config"))
+            }
+            AgentId::Devin => {
+                Self::on_path("devin") || Self::exists(&format!("{home}/.config/devin"))
+            }
+        }
+    }
+
+    pub fn installed(&self, agent: AgentId) -> Installed {
+        let home = &self.home;
+        let yes = |b: bool| if b { Installed::Yes } else { Installed::No };
+        match agent {
+            AgentId::Claude => host_has_nomo(&format!("{home}/.claude/plugins/cache"), "nomo-cc")
+                .map_or(Installed::No, Installed::Marketplace),
+            AgentId::Codex => host_has_nomo(&format!("{home}/.codex/plugins/cache"), "nomo")
+                .map_or(Installed::No, Installed::Marketplace),
+            // Updatable: the checkout has its engine, whose `opencode-update` knows how. An older ~/.nomo takes
+            // the install path, which pulls and thereby brings one.
+            AgentId::OpenCode => yes(Self::exists(&self.engine())),
+            // Our own bundle name in the agent's own file: one only Nomo ships.
+            AgentId::Cursor => yes(file_contains(
+                &format!("{}/hooks.json", cursor_home(&process_env)),
+                "cursor-status.mjs",
+            )),
+            AgentId::Antigravity => yes(file_contains(
+                &format!("{home}/.gemini/config/hooks.json"),
+                "antigravity-hook.sh",
+            )),
+            AgentId::Devin => {
+                let lock =
+                    super::read_text(&format!("{home}/.local/share/devin/cli/plugins/lock.json"))
+                        .unwrap_or_default();
+                if crate::agents::devin::hook::plugin_installed(&lock) {
+                    Installed::DevinPlugin
+                } else {
+                    yes(file_contains(
+                        &format!("{home}/.config/devin/config.json"),
+                        "devin-status.mjs",
+                    ))
+                }
+            }
+        }
+    }
+
+    /// The first plan line of a checkout leg that is not installed yet: where `~/.nomo` comes from.
+    fn checkout_step(&self) -> Option<String> {
+        if let Some(from) = &self.from {
+            return Some(format!("copy {from} to {}", self.plugin()));
+        }
+        if self.checkout_kind() == Checkout::App {
+            return None;
+        }
+        let branch = self
+            .git_ref
+            .as_ref()
+            .map_or_else(String::new, |r| format!("--branch {r} "));
+        Some(format!(
+            "git clone --depth 1 {branch}{CLONE_URL} {}",
+            self.checkout
+        ))
+    }
+
+    /// `~/.nomo/plugin/bin/<engine> setup <leg>[ args]`.
+    fn leg_line(&self, leg: &str, args: &[String]) -> String {
+        let mut line = format!("{} setup {leg}", self.engine());
+        for a in args {
+            line.push(' ');
+            line.push_str(a);
+        }
+        line
+    }
+
+    fn cursor_args(&self) -> Vec<String> {
+        self.approvals
+            .map_or_default(|a| vec!["--approvals".to_owned(), a.word().to_owned()])
+    }
+
+    /// "updates ~/.nomo, then" for a git checkout; the app's copy is the app's to update.
+    fn refresh_words(&self) -> String {
+        if self.from.is_none() && self.checkout_kind() == Checkout::App {
+            String::new()
+        } else {
+            format!("updates {}, then ", self.checkout)
+        }
+    }
+
+    /// The plan lines for `agent`. A two-space prefix marks a line to TYPE.
+    pub fn plan(&self, agent: AgentId) -> std::borrow::Cow<'_, [String]> {
+        let status = self.status(agent);
+        if let Some(lines) = &status.lines {
+            return std::borrow::Cow::Borrowed(lines);
+        }
+        let fresh = |leg_args: Vec<String>, leg: &str| -> Vec<String> {
+            self.checkout_step()
+                .into_iter()
+                .chain(std::iter::once(self.leg_line(leg, &leg_args)))
+                .collect()
+        };
+        let lines = match agent {
+            AgentId::Claude => vec![
+                format!("claude plugin marketplace add {REPO}"),
+                "claude plugin install nomo-cc@nomo -y".to_owned(),
+            ],
+            AgentId::Codex => vec![
+                format!("codex plugin marketplace add {REPO}"),
+                "codex plugin add nomo@nomo".to_owned(),
+            ],
+            AgentId::OpenCode => fresh(Vec::new(), "opencode-install"),
+            AgentId::Cursor if status.installed.yes() => vec![format!(
+                "already installed — {}refreshes hooks.json and the /nomo-* skills{}",
+                self.refresh_words(),
+                self.approvals
+                    .map_or_else(String::new, |a| format!(" (phone approvals {})", a.word()))
+            )],
+            AgentId::Cursor => fresh(self.cursor_args(), "cursor-install"),
+            AgentId::Antigravity if status.installed.yes() => vec![format!(
+                "already installed — {}refreshes hooks.json",
+                self.refresh_words()
+            )],
+            AgentId::Antigravity => fresh(Vec::new(), "antigravity-install"),
+            AgentId::Devin if status.installed == Installed::DevinPlugin => {
+                vec![DEVIN_PLUGIN_ROW.to_owned()]
+            }
+            AgentId::Devin if status.installed.yes() => vec![format!(
+                "already installed — {}refreshes config.json",
+                self.refresh_words()
+            )],
+            AgentId::Devin => fresh(Vec::new(), "devin-install"),
+        };
+        std::borrow::Cow::Owned(lines)
+    }
+
+    /// What is left AFTER the install, as whole sentences for the numbered "What's left" list. No pairing step
+    /// in any of them: one pairing covers every agent.
+    pub fn next(&self, agent: AgentId) -> Vec<String> {
+        let status = self.status(agent);
+        match agent {
+            AgentId::Claude if status.installed.yes() => {
+                vec![format!("Run `{CLAUDE_UPDATE}`, then restart Claude Code.")]
+            }
+            AgentId::Claude => vec!["Restart Claude Code so Nomo's hooks load.".to_owned()],
+            // The /hooks step is Codex's own safety gate; nothing here can pre-approve it.
+            AgentId::Codex if status.installed.yes() => {
+                if status
+                    .lines
+                    .as_ref()
+                    .is_some_and(|l| l.iter().any(|x| x.starts_with("  ")))
+                {
+                    vec!["Run the Codex command above, then restart Codex.".to_owned()]
+                } else {
+                    Vec::new() // read live from a local marketplace: nothing to run
+                }
+            }
+            AgentId::Codex => vec!["Restart Codex, then type /hooks in it and trust the Nomo entries (Nomo stays off until you do).".to_owned()],
+            // Plugins load once at server start, and so does the pairing.
+            AgentId::OpenCode => {
+                vec!["Restart OpenCode (it loads Nomo only when it starts).".to_owned()]
+            }
+            AgentId::Cursor => {
+                let mut steps = vec![
+                    "Restart Cursor (and any open cursor-agent) so it re-reads hooks.json."
+                        .to_owned(),
+                ];
+                if self.approvals == Some(OnOff::On) {
+                    steps.push("Phone approvals are on. They need Cursor's Run Everything mode: turn it on in Cursor's settings, or Cursor asks again on this computer after you tap Allow.".to_owned());
+                }
+                steps
+            }
+            AgentId::Antigravity => vec!["Restart Antigravity (and any open agy).".to_owned()],
+            AgentId::Devin if status.installed == Installed::DevinPlugin => Vec::new(),
+            AgentId::Devin => vec!["Restart devin (and Devin Desktop).".to_owned()],
+        }
+    }
+
+    /// The in-agent pair command, printed only when no installed copy can run `nomo pair`.
+    pub fn pair_hint(&self, agent: AgentId) -> &'static str {
+        match agent {
+            AgentId::Claude => "/nomo-cc:pair in Claude Code",
+            AgentId::Codex => "$nomo-pair in Codex",
+            AgentId::OpenCode => "/nomo-pair in OpenCode",
+            AgentId::Cursor => "/nomo-pair in Cursor",
+            AgentId::Antigravity => "/nomo-pair in Antigravity",
+            AgentId::Devin if self.status(agent).installed == Installed::DevinPlugin => {
+                "/nomo:pair in devin"
+            }
+            AgentId::Devin => "/nomo-pair in devin",
+        }
+    }
+
+    /// Fill the status cache ONCE, before anything is rendered: the picker repaints the plan on every keypress.
+    /// Only OpenCode costs a round-trip, and only when it already has an updater to ask (read-only, so even
+    /// `--dry-run` asks: showing what the real run would do is the dry run's whole point).
+    pub fn preflight(&mut self, selected: &[AgentId], explicit: bool) {
+        for agent in ALL {
+            let installed = self.installed(agent);
+            if let Some(s) = self.status.get_mut(agent.index()) {
+                *s = Status {
+                    installed,
+                    lines: None,
+                };
+            }
+        }
+        if self.status(AgentId::Claude).installed.yes() {
+            self.set_lines(
+                AgentId::Claude,
+                vec![
+                    "already installed — update it yourself with:".to_owned(),
+                    format!("  {CLAUDE_UPDATE}"),
+                ],
+            );
+        }
+        // THE CODEX GATE: the marketplace's source_type says whether an update is a command at all. Three
+        // answers, not two: an UNKNOWN type must not borrow local's explanation.
+        if let Installed::Marketplace(name) = &self.status(AgentId::Codex).installed {
+            let lines = match codex_marketplace_source_type(&self.home, name).as_deref() {
+                Some("git") => vec![
+                    "already installed — update it yourself with:".to_owned(),
+                    format!("  codex plugin marketplace upgrade {name}"),
+                ],
+                Some("local") => vec![
+                    "already installed — Codex reads this one live from a local marketplace, so pulling that".to_owned(),
+                    "checkout is the whole update and there is no Codex command to run".to_owned(),
+                ],
+                _ => vec!["already installed".to_owned()],
+            };
+            self.set_lines(AgentId::Codex, lines);
+        }
+        // A caller who named their agents never sees the OpenCode row and owes nobody a network call. The app's
+        // copy has no git to ask.
+        let oc_installed = self.status(AgentId::OpenCode).installed.yes();
+        if !oc_installed
+            || self.git_ref.is_some()
+            || self.from.is_some()
+            || self.checkout_kind() != Checkout::Git
+            || (explicit && !selected.contains(&AgentId::OpenCode))
+        {
+            return;
+        }
+        self.say(&self.dim(&format!("  checking {} for updates…", self.checkout)));
+        // The updater's READ-ONLY half (--dry-run): its own words are the row, so the plan preview and
+        // /nomo-update never describe the same state in two sentences.
+        let out = std::process::Command::new(self.engine())
+            .args(["opencode-update", "--global", "--dry-run"])
+            .current_dir(&self.home)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_or_default(|o| {
+                format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                )
+                .trim()
+                .to_owned()
+            });
+        let lines = if out.is_empty() {
+            vec![format!("could not check {} for updates", self.checkout)]
+        } else {
+            out.split('\n').map(str::to_owned).collect()
+        };
+        self.set_lines(AgentId::OpenCode, lines);
+    }
+
+    fn set_lines(&mut self, agent: AgentId, lines: Vec<String>) {
+        if let Some(s) = self.status.get_mut(agent.index()) {
+            s.lines = Some(lines);
+        }
+    }
+
+    /// An agent that owns its own updates: say what the plan row said, run nothing.
+    fn show_update(&self, lines: &[String]) {
+        for l in lines {
+            if l.starts_with("  ") {
+                self.say(&format!("    {}", self.bold(l.trim())));
+            } else {
+                self.say(&format!("  {}", self.dim(l)));
+            }
+        }
+    }
+
+    /// Install (or update) one agent.
+    ///
+    /// # Errors
+    ///
+    /// The step that failed, and what to run by hand.
+    pub fn install(&self, agent: AgentId) -> Result<Done, Failure> {
+        match agent {
+            AgentId::Claude => self.install_claude(),
+            AgentId::Codex => self.install_codex(),
+            AgentId::OpenCode => self.install_opencode(),
+            AgentId::Cursor => self.install_leg(agent, "Cursor", &self.cursor_args()),
+            AgentId::Antigravity => self.install_leg(agent, "Antigravity", &[]),
+            AgentId::Devin => {
+                if self.status(agent).installed == Installed::DevinPlugin {
+                    self.show_update(&[DEVIN_PLUGIN_ROW.to_owned()]);
+                    return Ok(Done::AlreadyInstalled { update: None });
+                }
+                self.install_leg(agent, "Devin", &[])
+            }
+        }
+    }
+
+    fn install_claude(&self) -> Result<Done, Failure> {
+        if self.status(AgentId::Claude).installed.yes() {
+            if let Some(lines) = &self.status(AgentId::Claude).lines {
+                self.show_update(lines);
+            }
+            return Ok(Done::AlreadyInstalled {
+                update: Some(CLAUDE_UPDATE.to_owned()),
+            });
+        }
+        let by_hand =
+            format!("    /plugin marketplace add {REPO}\n    /plugin install nomo-cc@nomo");
+        if !Self::on_path("claude") {
+            return Err(Failure::new(
+                "`claude` is not on PATH",
+                format!("Install the Claude Code CLI, or from inside Claude Code run:\n{by_hand}"),
+            ));
+        }
+        // -y on install: REQUIRED whenever stdin/stdout is not a TTY, which is exactly the CI shape.
+        let fail = self
+            .run(
+                "claude",
+                &strings(&["plugin", "marketplace", "add", REPO]),
+                RunOpts::default(),
+            )
+            .or_else(|| {
+                self.run(
+                    "claude",
+                    &strings(&["plugin", "install", "nomo-cc@nomo", "-y"]),
+                    RunOpts::default(),
+                )
+            });
+        match fail {
+            Some(error) => Err(Failure::new(
+                error,
+                format!("Run that command by hand, or from inside Claude Code:\n{by_hand}"),
+            )),
+            None => Ok(Done::Installed),
+        }
+    }
+
+    fn install_codex(&self) -> Result<Done, Failure> {
+        let status = self.status(AgentId::Codex);
+        if status.installed.yes() {
+            let lines = status.lines.as_deref().unwrap_or_default();
+            self.show_update(lines);
+            let update = lines
+                .iter()
+                .find(|l| l.starts_with("  "))
+                .map(|l| l.trim().to_owned());
+            return Ok(Done::AlreadyInstalled { update });
+        }
+        if !Self::on_path("codex") {
+            return Err(Failure::new(
+                "`codex` is not on PATH",
+                format!(
+                    "Install the Codex CLI (>= 0.142), then run:\n    codex plugin marketplace add {REPO}\n    codex plugin add nomo@nomo"
+                ),
+            ));
+        }
+        let fail = self
+            .run(
+                "codex",
+                &strings(&["plugin", "marketplace", "add", REPO]),
+                RunOpts::default(),
+            )
+            .or_else(|| {
+                self.run(
+                    "codex",
+                    &strings(&["plugin", "add", "nomo@nomo"]),
+                    RunOpts::default(),
+                )
+            });
+        match fail {
+            Some(error) => Err(Failure::new(
+                error,
+                "Run that command by hand. Codex >= 0.142 is required for `codex plugin`.",
+            )),
+            None => Ok(Done::Installed),
+        }
+    }
+
+    fn install_opencode(&self) -> Result<Done, Failure> {
+        let installed = self.status(AgentId::OpenCode).installed.yes();
+        // --ref is a re-PIN (install-time behaviour: it detaches deliberately, and the update path refuses a
+        // detached checkout precisely so it can never undo one), so it keeps the clone/pin leg. A git checkout
+        // without a ref hands off to the checkout's own updater.
+        if self.git_ref.is_none()
+            && self.from.is_none()
+            && installed
+            && self.checkout_kind() == Checkout::Git
+        {
+            let fail = self.run(
+                &self.engine(),
+                &strings(&["opencode-update", "--global"]),
+                RunOpts {
+                    cwd: Some(&self.home),
+                    quiet: false,
+                },
+            );
+            return match fail {
+                Some(error) => Err(Failure::new(
+                    error,
+                    format!(
+                        "The updater prints what it refused to do and the command to run by hand.\n    git -C {} status",
+                        self.checkout
+                    ),
+                )),
+                None => Ok(Done::Updated),
+            };
+        }
+        let leg_cmd = self.leg_line("opencode-install", &[]);
+        self.prepare_checkout("OpenCode", "opencode-install")?;
+        let fail = self.run(
+            &self.engine(),
+            &strings(&["setup", "opencode-install"]),
+            RunOpts::default(),
+        );
+        match fail {
+            Some(error) => Err(Failure::new(
+                error,
+                format!(
+                    "The installer prints what it refused to do. A same-named file it did not write?\n    {leg_cmd} --force"
+                ),
+            )),
+            None if installed => Ok(Done::Updated),
+            None => Ok(Done::Installed),
+        }
+    }
+
+    /// Cursor, Antigravity, Devin: the checkout, then its own leg.
+    fn install_leg(&self, agent: AgentId, label: &str, args: &[String]) -> Result<Done, Failure> {
+        let leg = agent.leg().unwrap_or_default();
+        self.prepare_checkout(label, leg)?;
+        let mut full = strings(&["setup", leg]);
+        full.extend_from_slice(args);
+        match self.run(&self.engine(), &full, RunOpts::default()) {
+            Some(error) => Err(Failure::new(
+                error,
+                format!(
+                    "The installer's own line above says what it refused and why. Fix that and re-run;\n    {}",
+                    self.leg_line(leg, args)
+                ),
+            )),
+            None if self.status(agent).installed.yes() => Ok(Done::Updated),
+            None => Ok(Done::Installed),
+        }
+    }
+
+    /// `~/.nomo` ready, and its engine able to run `nomo setup`.
+    fn prepare_checkout(&self, label: &str, leg: &str) -> Result<(), Failure> {
+        self.ensure_checkout(label, leg)?;
+        if self.dry {
+            return Ok(());
+        }
+        let engine = self.engine();
+        // Never "delete ~/.nomo": the fresh clone of the default branch would be just as old (npm publishes
+        // before main moves), and the hooks it held would be gone.
+        let missing_hint = |what: &str| match (&self.git_ref, self.checkout_kind()) {
+            (Some(r), _) => format!(
+                "Does `{r}` have {label} support? Refs before 2.5.8 have no `nomo setup`{what}."
+            ),
+            (None, super::ctx::Checkout::App) => {
+                "Reinstall the Nomo app, then open it again.".to_owned()
+            }
+            (None, _) => format!(
+                "The published Nomo on GitHub is older than this installer ({}). Try again later, or\npin this version:\n    {} --ref v{}",
+                self.version, self.cmd, self.version
+            ),
+        };
+        if super::ctx::engine_name().is_none() {
+            return Err(Failure::new(
+                super::commands::no_engine_line(),
+                "Nomo runs on macOS (Apple silicon and Intel) and Linux (x86_64, arm64).",
+            ));
+        }
+        if !Path::new(&engine).exists() {
+            return Err(Failure::new(
+                format!("{engine} is missing from the checkout"),
+                missing_hint(""),
+            ));
+        }
+        // A 2.5.5/2.5.6 engine has no `setup`, and an unknown entry exits 0 in silence: that would read as an
+        // install. Ask it first.
+        if !super::engine_has_setup(Path::new(&engine)) {
+            return Err(Failure::new(
+                format!("{engine} has no `nomo setup` (the checkout is older than 2.5.8)"),
+                missing_hint(" yet"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The uninstall of a checkout agent, IN-PROCESS: removal needs no checkout (each leg removes what it wrote,
+    /// for any checkout), so it works even after `~/.nomo` is gone. Returns a failure line, or `None`.
+    pub fn uninstall_leg(&self, agent: AgentId) -> Option<String> {
+        let leg = agent.leg()?;
+        let line = format!("nomo setup {leg} --uninstall");
+        if self.dry {
+            self.say(&format!("  {} {line}", self.dim("would run:")));
+            return None;
+        }
+        self.say(&format!("  {} {line}", self.dim("$")));
+        let args = ["--uninstall".to_owned()];
+        let code = match agent {
+            AgentId::Cursor => super::cursor::main(self.out, "", &args),
+            AgentId::Antigravity => super::antigravity::main(self.out, "", &args),
+            AgentId::Devin => super::devin::main(self.out, "", &args),
+            _ => 0,
+        };
+        (code != 0).then(|| format!("{line}\n  exited {code}"))
+    }
+}
+
+const DEVIN_PLUGIN_ROW: &str =
+    "already installed as a Devin plugin (devin plugins) — nothing to install here";
+
+pub fn strings(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| (*s).to_owned()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::base::fsx::testdir::TestDir;
+    use std::fs;
+
+    #[test]
+    fn codex_source_type_reads_both_spellings_and_only_its_section() {
+        let dir = TestDir::new("codex-src");
+        let home = dir.path().to_string_lossy().into_owned();
+        let _ = fs::create_dir_all(format!("{home}/.codex"));
+        let _ = fs::write(
+            format!("{home}/.codex/config.toml"),
+            "[marketplaces.other]\nsource_type = \"git\"\n[marketplaces.\"my nomo\"]\nsource_type  =  \"local\"\n[marketplaces.nomo]\nx = 1\nsource_type=\"git\" # c\n",
+        );
+        assert_eq!(
+            codex_marketplace_source_type(&home, "my nomo").as_deref(),
+            Some("local")
+        );
+        assert_eq!(
+            codex_marketplace_source_type(&home, "nomo").as_deref(),
+            Some("git")
+        );
+        assert_eq!(codex_marketplace_source_type(&home, "none"), None);
+    }
+}

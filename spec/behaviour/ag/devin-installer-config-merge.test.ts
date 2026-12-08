@@ -1,19 +1,19 @@
-// AG: Devin installer: config merge (plugin/scripts/devin-install.mjs) — idempotent, moves with the checkout,
+// AG: Devin installer: config merge (`nomo setup devin-install`, engine/src/setup/devin.rs) — idempotent, moves with the checkout,
 // JSONC-aware, refuses what it cannot safely edit, writes through symlinks, re-merges a concurrent write.
 import { expect } from "bun:test";
-import { chmodSync, cpSync, linkSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { PLUGIN, spec } from "../../harness";
+import { PLUGIN, setupArgv, spec } from "../../harness";
 import type { Sandbox } from "../../harness";
+import { installerGate } from "./cli-kit";
 
 function checkout(sb: Sandbox, dir = "nomo/plugin"): { root: string; install: (...args: string[]) => Promise<{ exitCode: number | null; stdout: string; stderr: string }> } {
   const at = join(sb.root, dir);
-  cpSync(join(PLUGIN, "scripts/devin-install.mjs"), join(at, "scripts/devin-install.mjs"));
   cpSync(join(PLUGIN, "devin-skills"), join(at, "devin-skills"), { recursive: true });
   sb.write(join(at, "scripts/run.sh"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   for (const b of ["devin-status", "devin-approve"]) sb.write(join(at, `dist/${b}.mjs`), "", { mode: 0o644 });
-  const root = realpathSync(at); // node reports the script's resolved path (TMPDIR /var is a symlink on macOS)
-  return { root, install: (...args) => sb.exec([join(sb.binDir, "node"), join(root, "scripts/devin-install.mjs"), ...args]) };
+  const root = realpathSync(at); // the engine reports its own resolved path (TMPDIR /var is a symlink on macOS)
+  return { root, install: (...args) => sb.exec(setupArgv(root, "devin-install", args)) };
 }
 const CONFIG = "~/.config/devin/config.json";
 const seed = { version: 1, devin: { org_id: "org_1" }, hooks: { PreToolUse: [{ matcher: "^exec$", hooks: [{ type: "command", command: "./guard.sh" }] }] }, theme_mode: "dark" };
@@ -132,9 +132,14 @@ spec("BS-AG-280", "a config rewritten by another tool mid-install is re-read and
   const { root } = checkout(sb);
   sb.write(CONFIG, JSON.stringify({ version: 1 }));
   const dir = sb.path("~/.config/devin");
-  const run = sb.exec([join(sb.binDir, "node"), join(root, "scripts/devin-install.mjs")], { env: { NOMO_DEVIN_INSTALL_TEST_PAUSE_MS: "500" } });
-  await sb.waitFor(() => sb.ls(dir).some((f) => f.endsWith(".tmp")), { what: "the installer's temp file (its pause)" });
+  // The gate (no timed pause): attempt 1 waits with its temp file written until the other tool has written.
+  const gate = installerGate(sb, 2);
+  const run = sb.exec(setupArgv(root, "devin-install"), { env: { NOMO_DEVIN_INSTALL_TEST_GATE: gate.dir } });
+  await gate.reached(0);
+  expect(sb.ls(dir).some((f) => f.endsWith(".tmp"))).toBe(true);
   sb.write(CONFIG, JSON.stringify({ version: 1, other: "tool" }));
+  await gate.release(0);
+  await gate.release(1);
   const r = await run;
 
   expect(r.exitCode).toBe(0);

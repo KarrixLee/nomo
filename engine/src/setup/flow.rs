@@ -1,0 +1,999 @@
+//! The installer flow (`nomo setup [options]`, `bin/nomo-ai.mjs` until 2.5.8): parse, detect, pick, run each
+//! agent's leg, the short command, the pair question, "What's left".
+//!
+//! LOUD ON FAILURE, unlike the plugin's hooks: the user typed it on purpose, so every failure names the step,
+//! the command, and what to run by hand. NO POSTINSTALL: it only ever runs because a person (or the Nomo app,
+//! or the Windows installer, with `--json`) asked.
+//!
+//! `--json` (the Nomo app's first launch, the Windows installer): never asks, never pairs, never installs the
+//! short command. Every human line goes to stderr; stdout carries one JSON object per agent:
+//! `{"agent":"cursor","ok":true,"action":"installed"}`, where action is installed | updated |
+//! already-installed (with `update`, the host command to run, when there is one) | skipped (with `reason`) |
+//! unsupported (with `error`) | failed (with `error` and `hint`). `uninstall --json` answers removed |
+//! manual (Claude Code, Codex: `update` is the host's own removal command) | failed. The exit status is 1
+//! when any agent failed or none was found, 2 for a refused command line.
+
+use serde::Serialize;
+
+use super::agents::{ALL, AgentId, Done, Failure};
+use super::commands::short_command_state;
+use super::ctx::{Ctx, OnOff, REPO, Sigint, WINDOWS_LINE};
+use super::out::Out;
+use super::picker::{Choice, ask, interactive};
+use crate::base::paths::process_env;
+
+/// What the command line asked for.
+#[derive(Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one field per command-line switch, read once"
+)]
+struct Args {
+    picked: Vec<AgentId>,
+    /// The agents spelled out by flag, as opposed to swept in by --all.
+    named: Vec<AgentId>,
+    all: bool,
+    yes: bool,
+    uninstall: bool,
+    no_global: bool,
+}
+
+#[derive(Debug)]
+enum Parsed {
+    Run(Args),
+    Help,
+    Version,
+    NeedsValue(&'static str, &'static str),
+    BadApprovals,
+    Bad(String),
+}
+
+/// One agent's machine-readable result (`--json`).
+#[derive(Serialize)]
+struct Report<'a> {
+    agent: &'a str,
+    ok: bool,
+    action: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    update: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hint: Option<&'a str>,
+}
+
+impl Ctx {
+    fn result(&self, r: &Report<'_>) {
+        if let Ok(line) = crate::base::json::to_js_json(r) {
+            self.out.result(&line);
+        }
+    }
+
+    /// One help row: the command, padded so the descriptions line up whichever name is shown.
+    fn row(&self, c: &str, what: &str) -> String {
+        let width = self.cmd.len() + 12;
+        format!("  {:<width$} {what}", format!("{}{c}", self.cmd))
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the help text, top to bottom as it prints"
+    )]
+    pub fn usage(&self) -> String {
+        let cmd = &self.cmd;
+        let width = cmd.len() + 12;
+        let mut u = vec![
+            format!(
+                "{} {} — install (or update) the Nomo plugin for your coding agents.",
+                self.invoked, self.version
+            ),
+            String::new(),
+            self.row(
+                "",
+                "detect agents (ticked), press Enter, install, then pair",
+            ),
+        ];
+        if cmd == "bunx nomo-ai" {
+            u.push(format!("  {:<width$} same, without bun", "npx nomo-ai"));
+        }
+        u.push(String::new());
+        u.push(
+            "Commands (from any folder; they run your installed Nomo, shared by every agent here):"
+                .to_owned(),
+        );
+        u.push(self.row(
+            " pair",
+            "pair this computer with your phone (opens the QR page, then waits",
+        ));
+        u.push(
+            self.row(
+                "",
+                "for the scan); `pair code` prints the typeable code instead",
+            )
+            .replacen(cmd.as_str(), &" ".repeat(cmd.len()), 1),
+        );
+        u.push(self.row(
+            " status",
+            "is this computer paired, and is each agent set up",
+        ));
+        u.push(self.row(
+            " reset",
+            "clear stuck sessions and send your activity summary now",
+        ));
+        u.push(self.row(
+            " unpair",
+            "disconnect this computer from your phone (every agent here)",
+        ));
+        u.push(self.row(
+            " uninstall",
+            "remove Nomo from the agents you name (see below)",
+        ));
+        u.push(String::new());
+        u.extend(
+            [
+                "An agent that already has Nomo shows an update instead of an install. OpenCode's is",
+                "done for you — it has no marketplace, so its checkout is its version. Claude Code and",
+                "Codex own their own updates, so their command is printed for you to run.",
+                "",
+                "Agents (naming any one of these skips the picker):",
+                "  --claude                Claude Code",
+                "  --codex                 OpenAI Codex",
+                "  --opencode              OpenCode",
+                "  --cursor                Cursor (desktop app + cursor-agent CLI)",
+                "  --antigravity           Google Antigravity (desktop app + agy CLI)",
+                "  --devin                 Devin (CLI + Devin Desktop's Devin Local)",
+                "  --all                   all of them (Cursor/Antigravity/Devin only if on this machine)",
+                "",
+                "Options:",
+                "  -y, --yes               no prompts; install every agent detected on this machine",
+            ]
+            .map(str::to_owned),
+        );
+        u.push(format!(
+            "                          (never pairs — run `{cmd} pair` after)"
+        ));
+        u.extend(
+            [
+                "      --uninstall         same as the `uninstall` command",
+                "  -n, --dry-run           print the commands that would run, run nothing",
+                "      --no-global         do not install the short `nomo` command (installed by default",
+                "                          once an agent is set up, so `nomo pair` works from any folder)",
+                "      --ref <branch|tag>  OpenCode, Cursor, Antigravity and Devin only: install from this ref of the",
+                "                          repo instead of its default branch. Claude Code and Codex",
+                "                          install through their own marketplaces, which read the",
+                "                          default branch and take no ref — --ref cannot pin them.",
+                "      --approvals on|off  Cursor only: send Cursor's shell commands to your phone",
+            ]
+            .map(str::to_owned),
+        );
+        u.push(format!(
+            "                          (needs Cursor's Run Everything mode), e.g. {cmd} --cursor --approvals on"
+        ));
+        u.extend(
+            [
+                "      --from <folder>     fill ~/.nomo from this plugin folder (the Nomo app's own copy)",
+                "                          instead of git; replaces a git checkout of Nomo once",
+                "      --json              for the Nomo app and installers: no prompts, never pairs; one",
+                "                          JSON result per agent on stdout (needs agents or --yes)",
+                "  -h, --help              this",
+                "  -v, --version           print the version",
+                "",
+                "In a terminal, the install ends with one question: \"Pair your phone now? [Y/n]\" (Enter",
+                "is yes; skipped when this computer is already paired). It never pairs without that",
+                "answer — --yes, --dry-run, CI and piped runs never ask and never pair. Pair any time",
+            ]
+            .map(str::to_owned),
+        );
+        u.push(format!(
+            "with `{cmd} pair`, or from inside the agent (/nomo-cc:pair, $nomo-pair, /nomo-pair)."
+        ));
+        if cmd != "nomo" {
+            u.push(String::new());
+            u.push("Short form: the installer also adds the `nomo` command, so `nomo pair`, `nomo status`, …".to_owned());
+            u.push(
+                "work too. Never `bunx nomo` / `npx nomo`: that package is not ours.".to_owned(),
+            );
+        }
+        u.push(String::new());
+        u.push("Uninstall (removes only what Nomo wrote; your phone stays paired for your other agents):".to_owned());
+        u.push(format!(
+            "  {cmd} uninstall --cursor        Nomo's entries in ~/.cursor/hooks.json + /nomo-* skills"
+        ));
+        u.push(format!(
+            "  {cmd} uninstall --antigravity   the \"nomo\" block in ~/.gemini/config/hooks.json + plugin"
+        ));
+        u.push(format!(
+            "  {cmd} uninstall --devin         Nomo's hooks in ~/.config/devin/config.json + /nomo-* skills"
+        ));
+        u.push("  (the same as: nomo setup <agent>-install --uninstall)".to_owned());
+        u.push(format!(
+            "  {cmd} uninstall --opencode      the plugin stub ~/.config/opencode/plugins/nomo.js + /nomo-* commands"
+        ));
+        u.extend(
+            [
+                "Not covered — each host removes its own install:",
+                "  Claude Code   claude plugin uninstall nomo-cc@nomo",
+                "  Codex         codex plugin remove nomo@nomo",
+                "  Devin plugin  devin plugins remove nomo",
+            ]
+            .map(str::to_owned),
+        );
+        u.join("\n")
+    }
+
+    fn parse_args(&mut self, argv: &[String]) -> Parsed {
+        let mut a = Args::default();
+        let mut it = argv.iter();
+        while let Some(arg) = it.next() {
+            match arg.as_str() {
+                "-h" | "--help" => return Parsed::Help,
+                "-v" | "--version" => return Parsed::Version,
+                "-y" | "--yes" => a.yes = true,
+                "-n" | "--dry-run" => self.dry = true,
+                "--uninstall" => a.uninstall = true,
+                // --global: the opt-in when the short command was asked about; the default now, still
+                // accepted. --json: read before parsing (it picks where the output goes).
+                "--global" | "--json" => {}
+                "--no-global" => a.no_global = true,
+                "--all" => {
+                    a.all = true;
+                    for ag in ALL {
+                        if !a.picked.contains(&ag) {
+                            a.picked.push(ag);
+                        }
+                    }
+                }
+                other => {
+                    if let Some((flag, inline)) = value_flag(other, "--ref") {
+                        // A missing value would otherwise swallow the next flag and pin to "--opencode".
+                        let v = inline.or_else(|| it.next().cloned());
+                        match v {
+                            Some(v) if !v.is_empty() && !v.starts_with('-') => {
+                                self.git_ref = Some(v);
+                            }
+                            _ => return Parsed::NeedsValue(flag, "a branch or tag name"),
+                        }
+                    } else if let Some((flag, inline)) = value_flag(other, "--from") {
+                        let v = inline.or_else(|| it.next().cloned());
+                        match v {
+                            Some(v) if !v.is_empty() && !v.starts_with('-') => self.from = Some(v),
+                            _ => return Parsed::NeedsValue(flag, "the plugin folder to copy"),
+                        }
+                    } else if let Some((_, inline)) = value_flag(other, "--approvals") {
+                        let v = inline.or_else(|| it.next().cloned());
+                        self.approvals = match v.as_deref() {
+                            Some("on") => Some(OnOff::On),
+                            Some("off") => Some(OnOff::Off),
+                            _ => return Parsed::BadApprovals,
+                        };
+                    } else if let Some(ag) = other.strip_prefix("--").and_then(AgentId::from_id) {
+                        if !a.picked.contains(&ag) {
+                            a.picked.push(ag);
+                        }
+                        if !a.named.contains(&ag) {
+                            a.named.push(ag);
+                        }
+                    } else {
+                        return Parsed::Bad(other.to_owned());
+                    }
+                }
+            }
+        }
+        Parsed::Run(a)
+    }
+
+    /// --ref reaches only the checkout agents. Saying so out loud is the point.
+    fn ref_caveat(&self, selected: &[AgentId]) {
+        let r = self.git_ref.as_deref().unwrap_or_default();
+        let ignoring: Vec<&str> = ALL
+            .into_iter()
+            .filter(|a| !a.from_checkout() && selected.contains(a))
+            .map(AgentId::label)
+            .collect();
+        self.say(&format!(
+            "{} --ref {r} pins the {} checkout (OpenCode, Cursor, Antigravity, Devin) only.",
+            self.bold("Note:"),
+            self.checkout
+        ));
+        if !ignoring.is_empty() {
+            self.say(&self.dim(&format!(
+                "  {} install through their own marketplace, which takes an",
+                ignoring.join(" and ")
+            )));
+            self.say(&self.dim(&format!(
+                "  owner/repo and reads {REPO}'s default branch. There is no ref to pass it, so"
+            )));
+            self.say(&self.dim(&format!(
+                "  {} will install from the default branch regardless.",
+                if ignoring.len() > 1 {
+                    "those legs"
+                } else {
+                    "that leg"
+                }
+            )));
+        }
+        if !ALL
+            .into_iter()
+            .any(|a| a.from_checkout() && selected.contains(&a))
+        {
+            self.say(
+                &self.dim("  None of them is selected, so --ref changes nothing in this run."),
+            );
+        }
+        self.say("");
+    }
+
+    /// OpenCode's install is files `nomo setup opencode-install` generated: nothing to hand back to a host CLI
+    /// and no checkout needed. Removes ONLY files carrying the installer's ownership proof (the stub must
+    /// re-export a Nomo `dist/opencode.js` or carry the marker; a command file must carry the marker).
+    fn uninstall_opencode(&self) -> Option<String> {
+        // Joined, never formatted with `/`: the printed paths are the platform's own (Windows: `\`).
+        let dir = self.config_home().join("opencode");
+        let mine = |path: &std::path::Path, proofs: &[&str]| {
+            std::fs::read(path).is_ok_and(|b| {
+                let t = String::from_utf8_lossy(&b);
+                proofs.iter().any(|p| t.contains(p))
+            })
+        };
+        let mut targets = Vec::new();
+        // plugins/ is today's stub; plugin/ the one the installer migrates away.
+        for sub in ["plugins", "plugin"] {
+            let stub = dir.join(sub).join("nomo.js");
+            if mine(&stub, &["nomo-opencode-install", "dist/opencode.js"]) {
+                targets.push(stub);
+            }
+        }
+        let commands = dir.join("commands");
+        for name in super::dir_names(&commands.to_string_lossy()) {
+            let md = std::path::Path::new(&name)
+                .extension()
+                .is_some_and(|e| e == "md");
+            if !(name.starts_with("nomo-") && md) {
+                continue;
+            }
+            let file = commands.join(&name);
+            if mine(&file, &["nomo-opencode-install"]) {
+                targets.push(file);
+            }
+        }
+        if targets.is_empty() {
+            self.say(&format!(
+                "  {}",
+                self.dim(&format!("nothing of Nomo's in {}", dir.display()))
+            ));
+            return None;
+        }
+        for file in &targets {
+            let shown = file.display();
+            if self.dry {
+                self.say(&format!("  {} {shown}", self.dim("would remove:")));
+                continue;
+            }
+            if let Err(e) = std::fs::remove_file(file) {
+                return Some(format!("could not remove {shown}: {e}"));
+            }
+            self.say(&format!("  {} {shown}", self.dim("removed")));
+        }
+        if !self.dry {
+            // Only if empty: a folder holding the user's own plugins stays (an error here is that case, or none).
+            let _ = std::fs::remove_dir(dir.join("plugin"));
+        }
+        self.say(&format!(
+            "  Restart OpenCode to unload it. {}",
+            self.dim("OpenCode 2.x background service: opencode service restart")
+        ));
+        None
+    }
+
+    /// An agent flag is REQUIRED: removing is the one action a stray Enter must never do.
+    fn uninstall(&self, selected: &[AgentId]) -> i32 {
+        if selected.is_empty() {
+            self.err("nomo-ai: --uninstall needs to know which agent — name it, e.g.:");
+            self.err(&format!(
+                "  {} uninstall --devin   (or --cursor, --antigravity, --opencode)",
+                self.cmd
+            ));
+            return 2;
+        }
+        if self.dry {
+            self.say(&self.dim("dry run — nothing will be removed\n"));
+        }
+        let mut failed = 0;
+        for agent in ALL.into_iter().filter(|a| selected.contains(a)) {
+            self.say(&self.bold(agent.label()));
+            let fail = if agent == AgentId::OpenCode {
+                self.uninstall_opencode()
+            } else if let Some(manual) = agent.manual_uninstall() {
+                self.say(&format!(
+                    "  {}",
+                    self.dim("not covered by nomo-ai — remove it with:")
+                ));
+                self.say(&format!("    {}", self.bold(manual)));
+                self.result(&Report {
+                    agent: agent.id(),
+                    ok: true,
+                    action: "manual",
+                    update: Some(manual),
+                    reason: None,
+                    error: None,
+                    hint: None,
+                });
+                self.say("");
+                continue;
+            } else {
+                self.uninstall_leg(agent)
+            };
+            if let Some(f) = &fail {
+                failed += 1;
+                self.err(&format!("  {}: {f}", self.bold("FAILED")));
+            }
+            self.result(&Report {
+                agent: agent.id(),
+                ok: fail.is_none(),
+                action: if fail.is_none() { "removed" } else { "failed" },
+                update: None,
+                reason: None,
+                error: fail.as_deref(),
+                hint: None,
+            });
+            self.say("");
+        }
+        // Not removed here: every agent's terminal commands use it.
+        if short_command_state(self).usable() {
+            self.say(&self.dim(&format!(
+                "The short `nomo` command stays. To remove it too: {}",
+                Self::global_install_cmd(true).join(" ")
+            )));
+        }
+        i32::from(failed > 0)
+    }
+
+    /// Ask once whether to turn on Cursor phone approvals (NOM-289), only on a FIRST Cursor install with a
+    /// person at a terminal; a yes runs the leg with `--approvals on`.
+    fn offer_approvals(&mut self, yes: bool) {
+        if self.approvals.is_some()
+            || yes
+            || self.dry
+            || self.out.json()
+            || in_ci()
+            || !interactive()
+            || self.status(AgentId::Cursor).installed.yes()
+        {
+            return;
+        }
+        self.say(&self.bold("Send Cursor's shell commands to your phone for Allow / Deny?"));
+        self.say("It needs Cursor's \"Run Everything\" mode. Details: https://docs.nomo.gg/sessions/cursor#phone-approvals");
+        let answer = ask(self, &format!("{} [y/N] ", self.bold("Turn on?")));
+        if answer.is_some_and(|a| matches!(a.trim().to_ascii_lowercase().as_str(), "y" | "yes")) {
+            self.approvals = Some(OnOff::On);
+        } else {
+            self.say(&format!(
+                "Phone approvals stay off. To turn them on later: {} --cursor --approvals on",
+                self.cmd
+            ));
+        }
+        self.say("");
+    }
+
+    /// `Pair your phone now? [Y/n]`, or nothing. Never under --yes, --dry-run, --json, CI, without a terminal on
+    /// both ends, nor when no installed copy can run the pair entry. Enter is yes; Ctrl-D is no.
+    fn offer_pair(&self, yes: bool) -> bool {
+        if yes
+            || self.dry
+            || self.out.json()
+            || in_ci()
+            || !interactive()
+            || self.installed_entry("pair").is_none()
+        {
+            return false;
+        }
+        let answer = ask(
+            self,
+            &format!("{} [Y/n] ", self.bold("Pair your phone now?")),
+        );
+        self.say("");
+        answer.is_some_and(|a| matches!(a.trim().to_ascii_lowercase().as_str(), "" | "y" | "yes"))
+    }
+
+    /// Exactly what `nomo pair` runs. Ctrl-C while it waits stops the pairing, not the installer.
+    fn run_pair(&self) {
+        let hold = self.sigint.hold();
+        self.run_command("pair", &[]);
+        drop(hold);
+        self.say("");
+    }
+
+    /// One numbered list of what is left. The pair step leads it when this computer is still unpaired (OpenCode
+    /// reads the pairing once at server start, so pairing comes before the restarts).
+    fn summary(&self, done: &[AgentId], cli: &str, was_paired: bool) {
+        let mut steps: Vec<String> = done.iter().flat_map(|a| self.next(*a)).collect();
+        if !self.is_paired() {
+            let how = if self.installed_entry("pair").is_some() {
+                format!("run `{cli} pair` from any folder")
+            } else {
+                format!("type {}", done.first().map_or("", |a| self.pair_hint(*a)))
+            };
+            steps.insert(0, format!("Pair your phone: {how}, then scan the QR code with the Nomo app. One pairing covers every agent."));
+        } else if was_paired {
+            self.say(&self.dim("This computer is already paired with your phone."));
+        }
+        if steps.is_empty() {
+            self.say(&self.bold("All set — nothing left to do."));
+        } else {
+            self.say(&self.bold("What's left:"));
+            for (i, s) in steps.iter().enumerate() {
+                self.say(&format!("  {}. {s}", i + 1));
+            }
+        }
+        self.say("");
+        self.say(&self.dim("Docs: https://docs.nomo.gg"));
+    }
+
+    /// The CVE-2026-111497 runtime floor for what is still JavaScript (the bootstrap, the short command): a
+    /// WARNING only, the install goes ahead.
+    fn runtime_floor(&self) {
+        // The bootstrap's own runtime, and a bun on PATH as well (what `bunx nomo-ai` and OpenCode would run
+        // on); with neither known, node. `node --version` says v22.…; the bootstrap and the JS installer did not.
+        let from_bootstrap = process_env("NOMO_AI_RUNTIME").and_then(|r| {
+            r.split_once(' ')
+                .map(|(name, version)| (name.to_owned(), version.to_owned()))
+        });
+        let mut found: Vec<(String, String)> = from_bootstrap.into_iter().collect();
+        if !found.iter().any(|(name, _)| name == "bun")
+            && Ctx::on_path("bun")
+            && let Some(v) = probe_version("bun")
+        {
+            found.push(("bun".to_owned(), v));
+        }
+        if found.is_empty()
+            && let Some(v) = probe_version("node")
+        {
+            found.push(("node".to_owned(), v.trim_start_matches('v').to_owned()));
+        }
+        for (name, version) in found {
+            if let Some((what, fix)) = runtime_floor_warning(&name, &version) {
+                self.say(&format!("{} {what}.", self.bold("Warning:")));
+                self.say(&format!("  Nomo still installs and runs; {fix}"));
+                self.say("");
+            }
+        }
+    }
+}
+
+impl Ctx {
+    /// One agent's leg, its "ok" / "FAILED" line and its `--json` result.
+    fn run_one(&self, agent: AgentId) -> std::result::Result<(), Failure> {
+        self.say(&self.bold(agent.label()));
+        let outcome = if cfg!(windows) && !agent.on_windows() {
+            Err(Failure::new(
+                format!("{} isn't supported on Windows yet", agent.label()),
+                "Nomo on Windows works with Claude Code and OpenCode. Details: https://docs.nomo.gg/setup/install",
+            ))
+        } else {
+            self.install(agent)
+        };
+        match outcome {
+            Ok(d) => {
+                self.say(&format!(
+                    "  {}",
+                    if self.dry { "ok (dry run)" } else { "ok" }
+                ));
+                let (action, update) = match &d {
+                    Done::Installed => ("installed", None),
+                    Done::Updated => ("updated", None),
+                    Done::AlreadyInstalled { update } => ("already-installed", update.as_deref()),
+                };
+                self.result(&Report {
+                    agent: agent.id(),
+                    ok: true,
+                    action,
+                    update,
+                    reason: None,
+                    error: None,
+                    hint: None,
+                });
+            }
+            Err(f) => {
+                self.say(&format!("  {}", self.bold("FAILED")));
+                let unsupported = cfg!(windows) && !agent.on_windows();
+                self.result(&Report {
+                    agent: agent.id(),
+                    ok: false,
+                    action: if unsupported { "unsupported" } else { "failed" },
+                    update: None,
+                    reason: None,
+                    error: Some(&f.error),
+                    hint: Some(&f.hint),
+                });
+                return Err(f);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `--flag value` or `--flag=value`: the flag's name and the inline value, if any.
+fn value_flag(arg: &str, flag: &'static str) -> Option<(&'static str, Option<String>)> {
+    if arg == flag {
+        return Some((flag, None));
+    }
+    arg.strip_prefix(flag)?
+        .strip_prefix('=')
+        .map(|v| (flag, Some(v.to_owned())))
+}
+
+/// `CI` set to anything but empty/0/false.
+fn in_ci() -> bool {
+    process_env("CI").is_some_and(|v| !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false"))
+}
+
+/// `<program> --version`, trimmed, when it is on PATH and answers within reason.
+fn probe_version(program: &str) -> Option<String> {
+    let path = crate::base::program::find_on_path(program, &process_env).ok()?;
+    let out = std::process::Command::new(path)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let v = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (!v.is_empty()).then_some(v)
+}
+
+/// CVE-2026-111497 (brotli decompression): any bun below 1.4.4, and node 22.x below 22.23.4. A twin of
+/// `runtime_floor_warning` in commands/status.rs, which words it for status.
+pub fn runtime_floor_warning(name: &str, version: &str) -> Option<(String, &'static str)> {
+    let v: Vec<u64> = version
+        .trim_start_matches('v')
+        .split(['.', '+', '-'])
+        .take(3)
+        .map(|n| n.parse::<u64>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    let [a, b, c] = v.as_slice() else {
+        return None;
+    };
+    let below = |f: [u64; 3]| (*a, *b, *c) < (f[0], f[1], f[2]);
+    let what = format!("{name} {version} is affected by CVE-2026-111497 (brotli decompression)");
+    match name {
+        "bun" if below([1, 4, 4]) => Some((what, "upgrade to bun 1.4.4 or newer: bun upgrade")),
+        "node" if *a == 22 && below([22, 23, 4]) => {
+            Some((what, "upgrade Node.js to 22.23.4 or newer"))
+        }
+        _ => None,
+    }
+}
+
+/// `nomo setup [options]` (and its commands).
+pub fn main(argv: &[String]) -> i32 {
+    let json = argv.iter().any(|a| a == "--json");
+    let mut ctx = Ctx::new(Out::new(json));
+    ctx.sigint = Sigint::install();
+    run(&mut ctx, argv)
+}
+
+fn run(ctx: &mut Ctx, words: &[String]) -> i32 {
+    let mut line = words.to_vec();
+    // A first word that is not a flag is a command. An unknown one fails here, never an install.
+    if let Some(first) = line.first().filter(|a| !a.starts_with('-')).cloned() {
+        let rest: Vec<String> = line.iter().skip(1).cloned().collect();
+        if first == "uninstall" {
+            line = std::iter::once("--uninstall".to_owned())
+                .chain(rest)
+                .collect();
+        } else if super::commands::command_entry(&first, &rest).is_some() {
+            return ctx.run_command(&first, &rest);
+        } else {
+            ctx.err(&format!("nomo-ai: unknown command: {first}\n"));
+            ctx.err(&ctx.usage());
+            return 2;
+        }
+    }
+    let mut args = match ctx.parse_args(&line) {
+        Parsed::Run(a) => a,
+        Parsed::Help => {
+            ctx.say(&ctx.usage());
+            return 0;
+        }
+        Parsed::Version => {
+            ctx.say(ctx.version);
+            return 0;
+        }
+        Parsed::NeedsValue(flag, what) => {
+            ctx.err(&format!("nomo-ai: {flag} needs {what}\n"));
+            ctx.err(&ctx.usage());
+            return 2;
+        }
+        Parsed::Bad(arg) => {
+            ctx.err(&format!("nomo-ai: unknown argument: {arg}\n"));
+            ctx.err(&ctx.usage());
+            return 2;
+        }
+        Parsed::BadApprovals => {
+            ctx.err(&format!(
+                "nomo-ai: --approvals takes on or off, e.g. {} --cursor --approvals on",
+                ctx.cmd
+            ));
+            return 2;
+        }
+    };
+    let picked = std::mem::take(&mut args.picked);
+
+    // --approvals is the Cursor leg's switch, so only an install of Cursor alone takes it.
+    if let Some(a) = ctx.approvals {
+        if args.uninstall {
+            ctx.err(&format!("nomo-ai: --approvals cannot be combined with uninstall. `uninstall --cursor` already removes the approvals entry; to keep Nomo and only turn approvals off: {} --cursor --approvals off", ctx.cmd));
+            return 2;
+        }
+        if picked != [AgentId::Cursor] {
+            ctx.err(&format!(
+                "nomo-ai: --approvals is for Cursor only. Use it with --cursor and no other agent: {} --cursor --approvals {}",
+                ctx.cmd,
+                a.word()
+            ));
+            return 2;
+        }
+    }
+    let explicit = !picked.is_empty();
+    if ctx.out.json() && !explicit && !args.yes && !args.uninstall {
+        ctx.err("nomo-ai: --json never asks, so name the agents (--claude, --opencode, … or --all) or pass --yes.");
+        return 2;
+    }
+
+    // Windows: refused before anything is pulled or written while no agent is supported there (NOM-331 turns
+    // on Claude Code and OpenCode). Uninstall still runs: it only removes what Nomo wrote.
+    if cfg!(windows) && !args.uninstall && !ALL.into_iter().any(AgentId::on_windows) {
+        let named = if picked.is_empty() {
+            ALL.to_vec()
+        } else {
+            picked
+        };
+        for a in named {
+            ctx.result(&Report {
+                agent: a.id(),
+                ok: false,
+                action: "unsupported",
+                update: None,
+                reason: None,
+                error: Some(WINDOWS_LINE),
+                hint: None,
+            });
+        }
+        ctx.err(WINDOWS_LINE);
+        return 1;
+    }
+
+    for line in super::style::banner(ctx.style, ctx.version) {
+        ctx.say(&line);
+    }
+
+    if args.uninstall {
+        return ctx.uninstall(&picked);
+    }
+
+    install(ctx, &args, picked, explicit)
+}
+
+/// Detect, pick, run each agent's leg, then [`finish`].
+fn install(ctx: &mut Ctx, args: &Args, mut picked: Vec<AgentId>, explicit: bool) -> i32 {
+    ctx.runtime_floor();
+
+    let found: Vec<AgentId> = ALL.into_iter().filter(|a| ctx.detect(*a)).collect();
+    // The prompt opens with every DETECTED agent ticked (the set --yes installs). Agent flags replace it.
+    if !explicit {
+        picked.clone_from(&found);
+    }
+    if !explicit && found.is_empty() {
+        for a in ALL {
+            ctx.result(&Report {
+                agent: a.id(),
+                ok: true,
+                action: "skipped",
+                update: None,
+                reason: Some("not found on this machine"),
+                error: None,
+                hint: None,
+            });
+        }
+        ctx.err("\nnomo-ai: found no Claude Code, Codex, OpenCode, Cursor, Antigravity or Devin install on this machine.");
+        ctx.err("  Looked for `claude`, `codex`, `opencode`, `cursor-agent`, `agy` on PATH and ~/.claude, ~/.codex, ~/.config/opencode, ~/.cursor, ~/.gemini/config.");
+        ctx.err("  Name one anyway with --claude / --codex / --opencode / --cursor / --antigravity / --devin, or --all.");
+        return 1;
+    }
+    // --all leaves out an agent that cannot install without its host and is not here, unless also named.
+    let skipped: Vec<AgentId> = if args.all {
+        ALL.into_iter()
+            .filter(|a| a.skip_undetected_under_all() && !args.named.contains(a) && !ctx.detect(*a))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    picked.retain(|a| !skipped.contains(a));
+
+    ctx.preflight(&picked, explicit);
+
+    // An agent flag IS the non-interactive signal. Otherwise prompt unless told not to, and refuse to guess
+    // when there is no terminal to ask.
+    if !explicit && !args.yes {
+        if !interactive() {
+            ctx.err("\nnomo-ai: not a terminal, so there is nobody to ask.");
+            ctx.err("  Pass --yes to install everything detected, or name agents: --claude --codex --opencode --cursor --antigravity --devin / --all.");
+            return 2;
+        }
+        match ctx.choose(&mut picked) {
+            // 128 + SIGINT, what the shell itself would report.
+            Choice::Interrupt => {
+                ctx.say("");
+                return 130;
+            }
+            Choice::Quit => {
+                ctx.say("\nnomo-ai: nothing selected — no changes made.");
+                return 0;
+            }
+            Choice::Install => {}
+        }
+    } else {
+        ctx.render(&picked);
+    }
+
+    for a in &skipped {
+        ctx.say(&format!(
+            "{} was not found on this machine — skipped. Name it with --{} to install it anyway.\n",
+            a.label(),
+            a.id()
+        ));
+        ctx.result(&Report {
+            agent: a.id(),
+            ok: true,
+            action: "skipped",
+            update: None,
+            reason: Some("not found on this machine"),
+            error: None,
+            hint: None,
+        });
+    }
+    if ctx.git_ref.is_some() {
+        ctx.ref_caveat(&picked);
+    }
+    if ctx.dry {
+        ctx.say(&ctx.dim("dry run — nothing will be written\n"));
+    }
+
+    let mut failures: Vec<(AgentId, Failure)> = Vec::new();
+    let mut done = Vec::new();
+    for agent in ALL.into_iter().filter(|a| picked.contains(a)) {
+        if agent == AgentId::Cursor {
+            ctx.offer_approvals(args.yes);
+        }
+        match ctx.run_one(agent) {
+            Ok(()) => done.push(agent),
+            Err(f) => failures.push((agent, f)),
+        }
+        ctx.say("");
+    }
+
+    finish(ctx, args, &done, &failures)
+}
+
+/// The failures again (at the end, where they are read), the engine check, the short command, the pair
+/// question and "What's left".
+fn finish(ctx: &Ctx, args: &Args, done: &[AgentId], failures: &[(AgentId, Failure)]) -> i32 {
+    for (agent, f) in failures {
+        ctx.err(&format!("nomo-ai: {} — FAILED", agent.label()));
+        ctx.err(&format!(
+            "  {}",
+            f.error.split('\n').collect::<Vec<_>>().join("\n  ")
+        ));
+        ctx.err(&format!(
+            "  {}",
+            f.hint.split('\n').collect::<Vec<_>>().join("\n  ")
+        ));
+        ctx.err("");
+    }
+
+    // An install that worked but whose engine cannot run here leaves every hook silent: say so once.
+    if !done.is_empty() && !ctx.dry {
+        let mut roots = vec![ctx.plugin()];
+        if let Some(r) = ctx.installed_entry("pair")
+            && !roots.contains(&r)
+        {
+            roots.push(r);
+        }
+        let mut said: Vec<String> = Vec::new();
+        for problem in roots.iter().filter_map(|r| Ctx::engine_problem(r)) {
+            if said.contains(&problem) {
+                continue;
+            }
+            ctx.say(&format!("{} {problem}", ctx.bold("Warning:")));
+            ctx.say("");
+            said.push(problem);
+        }
+    }
+    // The short command: only once Nomo is here (a leg succeeded, or it already was). Never under --json.
+    let nomo_here = !done.is_empty() || ALL.into_iter().any(|a| ctx.status(a).installed.yes());
+    let short = nomo_here && ctx.install_short_command(args.no_global || ctx.out.json());
+    // Recorded for the plugin's own output (status, reset), which names `nomo …` or `bunx nomo-ai …` from it.
+    if nomo_here && !ctx.dry {
+        let dir = ctx.cc_dir();
+        let recorded = crate::base::fsx::create_private_dir_all(std::path::Path::new(&dir))
+            .and_then(|()| {
+                std::fs::write(
+                    format!("{dir}/short-command"),
+                    if short { "1\n" } else { "0\n" },
+                )
+            });
+        // Not fatal: without the record, status and reset name both forms.
+        if let Err(e) = recorded {
+            ctx.err(&format!(
+                "nomo-ai: could not record {dir}/short-command: {e}"
+            ));
+        }
+    }
+    let cli = if short {
+        "nomo".to_owned()
+    } else {
+        ctx.runner.to_owned()
+    };
+    if !done.is_empty() && !ctx.dry && !ctx.out.json() {
+        let was_paired = ctx.is_paired();
+        if !was_paired && ctx.offer_pair(args.yes) {
+            ctx.run_pair();
+        }
+        ctx.summary(done, &cli, was_paired);
+    }
+    i32::from(!failures.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_runtime_floor_flags_old_bun_and_old_node_22_only() {
+        assert!(runtime_floor_warning("bun", "1.4.3").is_some());
+        assert!(runtime_floor_warning("bun", "1.4.4").is_none());
+        assert!(runtime_floor_warning("node", "v22.23.3").is_some());
+        assert!(runtime_floor_warning("node", "v22.23.4").is_none());
+        assert!(runtime_floor_warning("node", "v20.1.0").is_none());
+        assert!(runtime_floor_warning("bun", "1.4").is_none());
+        assert_eq!(
+            runtime_floor_warning("bun", "1.2.0").map(|w| w.0),
+            Some("bun 1.2.0 is affected by CVE-2026-111497 (brotli decompression)".to_owned())
+        );
+    }
+
+    /// The help (test/nomo-ai.test.ts until 2.5.8): every uninstall line under the runner's name, the long form
+    /// of a leg's uninstall, the hosts' own uninstalls, and the 2.5.8 switches.
+    #[test]
+    fn the_help_lists_the_uninstall_lines_and_the_app_switches() {
+        let mut ctx = Ctx::new(Out::default());
+        ctx.cmd = "bunx nomo-ai".to_owned();
+        let help = ctx.usage();
+        for line in [
+            "  bunx nomo-ai uninstall --cursor        Nomo's entries in ~/.cursor/hooks.json + /nomo-* skills",
+            "  bunx nomo-ai uninstall --antigravity   the \"nomo\" block in ~/.gemini/config/hooks.json + plugin",
+            "  bunx nomo-ai uninstall --devin         Nomo's hooks in ~/.config/devin/config.json + /nomo-* skills",
+            "  (the same as: nomo setup <agent>-install --uninstall)",
+            "  bunx nomo-ai uninstall --opencode      the plugin stub ~/.config/opencode/plugins/nomo.js + /nomo-* commands",
+            "  Claude Code   claude plugin uninstall nomo-cc@nomo",
+            "  --devin                 Devin (CLI + Devin Desktop's Devin Local)",
+            "      --from <folder>     fill ~/.nomo from this plugin folder (the Nomo app's own copy)",
+            "      --json              for the Nomo app and installers: no prompts, never pairs; one",
+        ] {
+            assert!(help.lines().any(|l| l == line), "missing: {line}\n{help}");
+        }
+        assert!(help.contains("\n  bunx nomo-ai unpair "));
+        assert!(!help.contains("delete ~/.config/opencode"));
+    }
+
+    #[test]
+    fn value_flags_take_both_spellings() {
+        assert_eq!(value_flag("--ref", "--ref"), Some(("--ref", None)));
+        assert_eq!(
+            value_flag("--ref=v1", "--ref"),
+            Some(("--ref", Some("v1".to_owned())))
+        );
+        assert_eq!(value_flag("--refx", "--ref"), None);
+    }
+}

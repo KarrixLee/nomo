@@ -1,13 +1,13 @@
-// AG: CLI dispatch, argv and exit codes (bin/nomo-ai.mjs). Engine-independent: the installer stays JS.
+// AG: CLI dispatch, argv and exit codes (`nomo setup`, engine/src/setup/flow.rs).
 import { expect } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { spec } from "../../harness";
-import { INSTALLER, INSTALLER_VERSION, installer } from "./cli-kit";
+import { INSTALLER, INSTALLER_VERSION, installer, legLine } from "./cli-kit";
 
 const USAGE_HEAD = `nomo-ai ${INSTALLER_VERSION} — install (or update) the Nomo plugin for your coding agents.`;
 
-spec("BS-AG-41", "installer (engine-independent): an unknown command word fails with usage and installs nothing", INSTALLER, async (sb) => {
+spec("BS-AG-41", "installer: an unknown command word fails with usage and installs nothing", INSTALLER, async (sb) => {
   const cli = installer(sb);
   sb.fakeBin("claude");
   const r = await cli.run(["instal", "--claude"]);
@@ -19,7 +19,7 @@ spec("BS-AG-41", "installer (engine-independent): an unknown command word fails 
   expect(sb.fakeCalls("claude")).toEqual([]);
 });
 
-spec("BS-AG-42", "installer (engine-independent): `uninstall` is the --uninstall flag", INSTALLER, async (sb) => {
+spec("BS-AG-42", "installer: `uninstall` is the --uninstall flag", INSTALLER, async (sb) => {
   const cli = installer(sb);
   const bare = await cli.run(["uninstall"]);
   expect(bare.exitCode).toBe(2);
@@ -30,7 +30,7 @@ spec("BS-AG-42", "installer (engine-independent): `uninstall` is the --uninstall
   expect(claude.stdout).toContain("claude plugin uninstall nomo-cc@nomo");
 });
 
-spec("BS-AG-43", "installer (engine-independent): --help prints usage on stdout without a banner; an unknown flag exits 2", INSTALLER, async (sb) => {
+spec("BS-AG-43", "installer: --help prints usage on stdout without a banner; an unknown flag exits 2", INSTALLER, async (sb) => {
   const cli = installer(sb);
   const help = await cli.run(["--help"]);
   expect(help.exitCode).toBe(0);
@@ -45,7 +45,7 @@ spec("BS-AG-43", "installer (engine-independent): --help prints usage on stdout 
   expect(bad.stdout).toBe("");
 });
 
-spec("BS-AG-44", "installer (engine-independent): --global is a legacy no-op and --claude -y runs the two marketplace commands", INSTALLER, async (sb) => {
+spec("BS-AG-44", "installer: --global is a legacy no-op and --claude -y runs the two marketplace commands", INSTALLER, async (sb) => {
   const cli = installer(sb);
   sb.fakeBin("claude");
   sb.fakeBin("npm");
@@ -59,7 +59,7 @@ spec("BS-AG-44", "installer (engine-independent): --global is a legacy no-op and
   ]);
 });
 
-spec("BS-AG-45", "installer (engine-independent): --ref without a value (or swallowing a flag) is a usage error", INSTALLER, async (sb) => {
+spec("BS-AG-45", "installer: --ref without a value (or swallowing a flag) is a usage error", INSTALLER, async (sb) => {
   const cli = installer(sb);
   for (const args of [["--ref"], ["--ref", "--opencode"], ["--ref="]]) {
     const r = await cli.run(args);
@@ -70,7 +70,7 @@ spec("BS-AG-45", "installer (engine-independent): --ref without a value (or swal
   expect(sb.fakeCalls("git")).toEqual([]);
 });
 
-spec("BS-AG-46", "installer (engine-independent): --version prints exactly the package version, and wins over later junk", INSTALLER, async (sb) => {
+spec("BS-AG-46", "installer: --version prints exactly the package version, and wins over later junk", INSTALLER, async (sb) => {
   const cli = installer(sb);
   for (const args of [["--version"], ["-v", "--bogus"]]) {
     const r = await cli.run(args);
@@ -78,7 +78,7 @@ spec("BS-AG-46", "installer (engine-independent): --version prints exactly the p
   }
 });
 
-spec("BS-AG-47", "installer (engine-independent): -y on a machine with no agent at all exits 1 naming every agent", INSTALLER, async (sb) => {
+spec("BS-AG-47", "installer: -y on a machine with no agent at all exits 1 naming every agent", INSTALLER, async (sb) => {
   const cli = installer(sb);
   const r = await cli.run(["-y"]);
 
@@ -87,7 +87,7 @@ spec("BS-AG-47", "installer (engine-independent): -y on a machine with no agent 
   expect(r.stderr.trimEnd().split("\n")).toHaveLength(4); // the blank line + three fixed lines
 });
 
-spec("BS-AG-48", "installer (engine-independent): no agent flag and no --yes off a terminal refuses to guess", INSTALLER, async (sb) => {
+spec("BS-AG-48", "installer: no agent flag and no --yes off a terminal refuses to guess", INSTALLER, async (sb) => {
   const cli = installer(sb);
   sb.fakeBin("claude");
   sb.write("~/.claude/.keep", "");
@@ -98,7 +98,7 @@ spec("BS-AG-48", "installer (engine-independent): no agent flag and no --yes off
   expect(sb.fakeCalls("claude")).toEqual([]);
 });
 
-spec("BS-AG-49", "installer (engine-independent): --all skips Cursor, Antigravity and Devin when they are not on this machine", INSTALLER, async (sb) => {
+spec("BS-AG-49", "installer: --all skips Cursor, Antigravity and Devin when they are not on this machine", INSTALLER, async (sb) => {
   const cli = installer(sb);
   sb.fakeBin("claude");
   sb.fakeBin("codex");
@@ -108,33 +108,33 @@ spec("BS-AG-49", "installer (engine-independent): --all skips Cursor, Antigravit
   for (const label of ["Cursor", "Antigravity", "Devin"]) {
     expect(r.stdout).toContain(`${label} was not found on this machine — skipped. Name it with --${label.toLowerCase()} to install it anyway.\n`);
   }
-  for (const script of ["cursor-install.mjs", "antigravity-install.mjs", "devin-install.mjs"]) expect(r.stdout).not.toContain(script);
+  for (const leg of ["cursor-install", "antigravity-install", "devin-install"]) expect(r.stdout).not.toContain(leg);
   expect(r.stdout).toContain("claude plugin install nomo-cc@nomo");
-  expect(r.stdout).toContain("opencode-install.sh");
+  expect(r.stdout).toContain(legLine(sb, "opencode-install"));
 });
 
-spec("BS-AG-50", "installer (engine-independent): an agent found by binary or by config dir, or named alongside --all, is never skipped", INSTALLER, async (sb) => {
+spec("BS-AG-50", "installer: an agent found by binary or by config dir, or named alongside --all, is never skipped", INSTALLER, async (sb) => {
   const cli = installer(sb);
   sb.fakeBin("claude");
   sb.fakeBin("codex");
 
   sb.fakeBin("devin");
   const byBinary = await cli.run(["--dry-run", "--all"]);
-  expect(byBinary.stdout).toContain(`node ${sb.home}/.nomo/plugin/scripts/devin-install.mjs`);
+  expect(byBinary.stdout).toContain(legLine(sb, "devin-install"));
   expect(byBinary.stdout).not.toContain("Devin was not found");
   rmSync(join(sb.binDir, "devin"));
 
   sb.write("~/.config/devin/.keep", "");
   const byDir = await cli.run(["--dry-run", "--all"]);
-  expect(byDir.stdout).toContain(`node ${sb.home}/.nomo/plugin/scripts/devin-install.mjs`);
+  expect(byDir.stdout).toContain(legLine(sb, "devin-install"));
 
   const named = await cli.run(["--dry-run", "--all", "--cursor"]);
   expect(named.exitCode).toBe(0);
-  expect(named.stdout).toContain(`node ${sb.home}/.nomo/plugin/scripts/cursor-install.mjs`);
+  expect(named.stdout).toContain(legLine(sb, "cursor-install"));
   expect(named.stdout).not.toContain("Cursor was not found");
 });
 
-spec("BS-AG-51", "installer (engine-independent): a failed leg prints FAILED, the next agent still installs, and the failure is reported at the end", INSTALLER, async (sb) => {
+spec("BS-AG-51", "installer: a failed leg prints FAILED, the next agent still installs, and the failure is reported at the end", INSTALLER, async (sb) => {
   const cli = installer(sb);
   sb.fakeBin("claude", `[ "$2" = marketplace ] && exit 3; exit 0`);
   sb.fakeBin("codex");
@@ -154,7 +154,7 @@ spec("BS-AG-51", "installer (engine-independent): a failed leg prints FAILED, th
   expect(sb.fakeCalls("codex")).toHaveLength(2);
 });
 
-spec("BS-AG-52", "installer (engine-independent): --dry-run prints the plan and every command it would run, and runs and writes nothing", INSTALLER, async (sb) => {
+spec("BS-AG-52", "installer: --dry-run prints the plan and every command it would run, and runs and writes nothing", INSTALLER, async (sb) => {
   const cli = installer(sb);
   sb.write("~/.claude/.keep", "");
   sb.fakeBin("claude");
@@ -170,7 +170,7 @@ spec("BS-AG-52", "installer (engine-independent): --dry-run prints the plan and 
   expect(r.stdout).toContain("dry run — nothing will be written\n\n");
   expect(r.stdout).toContain("  would run: claude plugin marketplace add KarrixLee/nomo\n");
   expect(r.stdout).toContain(`  would run: git clone --depth 1 https://github.com/KarrixLee/nomo.git ${sb.home}/.nomo\n`);
-  expect(r.stdout).toContain(`  would run: ${sb.home}/.nomo/plugin/scripts/opencode-install.sh\n`);
+  expect(r.stdout).toContain(`  would run: ${legLine(sb, "opencode-install")}\n`);
   expect(r.stdout).toContain("  would run: npm install -g nomo-ai\n");
   expect(r.stdout).toContain("  ok (dry run)\n");
   expect(r.stdout).not.toContain("Pair your phone");
@@ -180,7 +180,7 @@ spec("BS-AG-52", "installer (engine-independent): --dry-run prints the plan and 
   expect(sb.file("~/.nomo").exists).toBe(false);
 });
 
-spec("BS-AG-53", "installer (engine-independent): Claude Code detected by its folder but `claude` not on PATH fails with the in-app commands", INSTALLER, async (sb) => {
+spec("BS-AG-53", "installer: Claude Code detected by its folder but `claude` not on PATH fails with the in-app commands", INSTALLER, async (sb) => {
   const cli = installer(sb);
   sb.write("~/.claude/.keep", "");
   const r = await cli.run(["--claude", "--no-global"]);
@@ -190,7 +190,7 @@ spec("BS-AG-53", "installer (engine-independent): Claude Code detected by its fo
   expect(r.stderr).toContain("      /plugin marketplace add KarrixLee/nomo\n");
 });
 
-spec("BS-AG-54", "installer (engine-independent): --ref says which agents it pins, and when it changes nothing", INSTALLER, async (sb) => {
+spec("BS-AG-54", "installer: --ref says which agents it pins, and when it changes nothing", INSTALLER, async (sb) => {
   const cli = installer(sb);
   sb.fakeBin("claude");
   const claude = await cli.run(["--dry-run", "--claude", "--ref", "dev"]);

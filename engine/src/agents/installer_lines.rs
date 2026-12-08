@@ -1,8 +1,9 @@
-//! Nomo's own hook lines as `nomo-ai --cursor` and `nomo-ai --devin` write them, in both shapes, and how
-//! many sit on one event of the agent's config. The rules are the installers' (`OWNED_RE` and `isOurs` in
-//! plugin/scripts/cursor-install.mjs, `OWNED` / `OWNED_DIRECT` and `isOurs` in devin-install.mjs), so what
-//! `status` calls a duplicate is exactly what a re-install removes (NOM-247: re-running 2.5.4's installer
-//! after 2.5.5 adds its own line beside 2.5.5's, because 2.5.4 only knows its own shape).
+//! Nomo's own hook lines for Cursor and Devin: how `nomo setup` writes them (`setup/cursor.rs`,
+//! `setup/devin.rs`), which lines are Nomo's in either shape, and how many sit on one event of the agent's
+//! config. THE ONE PLACE for these rules (NOM-340; they were `lineFor`/`OWNED_RE`/`isOurs` in
+//! cursor-install.mjs and `devinHooks`/`OWNED`/`OWNED_DIRECT`/`isOurs` in devin-install.mjs), so what `status`
+//! calls a duplicate is exactly what a re-install removes (NOM-247: re-running 2.5.4's installer after 2.5.5
+//! adds its own line beside 2.5.5's, because 2.5.4 only knows its own shape).
 
 use std::collections::BTreeMap;
 
@@ -27,8 +28,59 @@ impl Installer {
     }
 }
 
-/// The platform pick every hook line starts with (plan 4.1): `PICK` in the installers.
-const DIRECT_PICK: &str = "if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; ";
+/// The platform pick every hook line starts with (plan 4.1, NOM-245): shell built-ins only, no fork. macOS
+/// takes the universal nomo-darwin; Linux reads `uname -m`'s answer from /proc/sys/kernel/arch (6.1+); on an
+/// older kernel the name stays `nomo-linux-`, which never exists, and the line takes its run.sh clause.
+pub const PICK: &str = "if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; ";
+const DIRECT_PICK: &str = PICK;
+
+// ── writing them ─────────────────────────────────────────────────────────────────────────────────
+//
+// `root` is the plugin folder WITHOUT a trailing slash (`~/.nomo/plugin`). It is written inside single quotes,
+// so the installers refuse a root holding a quote (and `$`, `\`, a backtick, which the skills' double quotes
+// would expand).
+
+/// `'<root>/bin/'"$NOMOB"`: the engine file for this machine, picked by [`PICK`].
+fn engine_file(root: &str) -> String {
+    format!("'{root}/bin/'\"$NOMOB\"")
+}
+
+/// The engine binary directly (NOM-245) once run.sh has seen it answer --version: its stamp in the state
+/// folder is newer than the binary (NOM-250: a corrupt or foreign binary must never meet `exec`).
+fn engine_guard(root: &str) -> String {
+    let bin = engine_file(root);
+    format!(
+        "[ -x {bin} ] && [ \"$HOME/.config/cc-status/engine-ok\"'{root}/bin/'\"$NOMOB\" -nt {bin} ] && "
+    )
+}
+
+/// A Cursor line (`lineFor`): the engine directly, else the 2.5.4 command byte for byte, whose run.sh asks
+/// first. `entry` is `cursor-status` or the opt-in `cursor-approve` (NOM-289).
+pub fn cursor_command(root: &str, entry: &str) -> String {
+    let bin = engine_file(root);
+    let guard = engine_guard(root);
+    format!("{PICK}{guard}exec {bin} {entry}; '{root}/scripts/run.sh' '{root}/dist/{entry}.mjs'")
+}
+
+/// Devin's status line (`devinHooks` S).
+pub fn devin_status_command(root: &str) -> String {
+    let bin = engine_file(root);
+    let guard = engine_guard(root);
+    format!(
+        "{PICK}{guard}exec {bin} devin-status; '{root}/scripts/run.sh' '{root}/dist/devin-status.mjs'"
+    )
+}
+
+/// Devin's approval line (`devinHooks` A). No `exec`, and `; exit 0` at the end ON PURPOSE: Devin SIGKILLs the
+/// hook's direct child when it gives up, so a shell must stay between Devin and the hold for the hold to
+/// notice (its parent pid changes) and withdraw the phone card.
+pub fn devin_approve_command(root: &str) -> String {
+    let bin = engine_file(root);
+    let guard = engine_guard(root);
+    format!(
+        "{PICK}{guard}{{ {bin} devin-approve; exit 0; }}; '{root}/scripts/run.sh' '{root}/dist/devin-approve.mjs'; exit 0"
+    )
+}
 
 /// One of Nomo's commands as the installer writes it, in either shape: the checkout root (with its trailing
 /// slash) when it matches.
@@ -38,7 +90,7 @@ pub fn command_root(installer: Installer, value: &str) -> Option<&str> {
 
 /// Which of Nomo's lines a command is: a status line (either shape) or an approval line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Line {
+pub enum Line {
     Status,
     /// Devin's `devin-approve`, or Cursor's opt-in `cursor-approve` (NOM-289), which the installer writes
     /// with `failClosed: true`.
@@ -64,7 +116,8 @@ fn command_line(installer: Installer, value: &str) -> Option<(&str, Line)> {
 /// 2.5.5 builds before it wrote none, and both are ours), then `exec '<root>bin/'"$NOMOB" <agent>-status; `
 /// or (Devin only) `{ '<root>bin/'"$NOMOB" devin-approve; exit 0; }; `, then the old command for the SAME
 /// root and entry (status without, approve with its `; exit 0`). Cursor's phone gate (NOM-289) is the status
-/// shape with `cursor-approve`, in this shape only (no 2.5.4 line ever named it).
+/// shape with `cursor-approve`, in this shape only and always with the stamp test (no 2.5.4 line ever named
+/// it, and it shipped after NOM-250).
 fn direct_command_root(installer: Installer, value: &str) -> Option<(&str, Line)> {
     let test = value.strip_prefix(DIRECT_PICK)?.strip_prefix("[ -x ")?;
     // The root holds no quote (the installer refuses such a path), so it ends at the first `bin/'`.
@@ -77,7 +130,9 @@ fn direct_command_root(installer: Installer, value: &str) -> Option<(&str, Line)
     let rest = test.strip_prefix(bin.as_str())?.strip_prefix(" ] && ")?;
     let stamp =
         format!("[ \"$HOME/.config/cc-status/engine-ok\"'{root}bin/'\"$NOMOB\" -nt {bin} ] && ");
-    let rest = rest.strip_prefix(stamp.as_str()).unwrap_or(rest);
+    let (rest, stamped) = rest
+        .strip_prefix(stamp.as_str())
+        .map_or((rest, false), |r| (r, true));
     let prefix = installer.entry_prefix();
     let (rest, wanted_tail, line) =
         if let Some(r) = rest.strip_prefix(format!("exec {bin} {prefix}status; ").as_str()) {
@@ -86,6 +141,10 @@ fn direct_command_root(installer: Installer, value: &str) -> Option<(&str, Line)
             let r = rest.strip_prefix(format!("{{ {bin} devin-approve; exit 0; }}; ").as_str())?;
             (r, "approve.mjs'; exit 0", Line::Approve)
         } else {
+            // The gate arrived (2.5.6) after the stamp test (2.5.5): an unstamped one was never written by us.
+            if !stamped {
+                return None;
+            }
             let r = rest.strip_prefix(format!("exec {bin} cursor-approve; ").as_str())?;
             let old = format!("'{root}scripts/run.sh' '{root}dist/cursor-approve.mjs'");
             return (r == old).then_some((root, Line::Approve));
@@ -211,6 +270,22 @@ where
         EventList::List(entries) => entries.iter().filter(|e| is_ours(e)).count() > 1,
         EventList::Other(_) => false,
     })
+}
+
+/// Which of Nomo's lines this Cursor `hooks.json` entry is, if it is Nomo's at all (`isOurs`,
+/// `isOurApprove` without their event test): an object whose `command` is one of ours and with no key but
+/// `command` and `timeout` (plus `failClosed` on the approval line). `serde_json::Value` because the installer
+/// edits the user's own file, whose every other key must survive untouched.
+pub fn cursor_entry(entry: &serde_json::Value) -> Option<Line> {
+    CursorEntry::deserialize(entry)
+        .ok()
+        .and_then(|e| cursor_entry_line(&e))
+}
+
+/// Is this Devin `config.json` hooks entry Nomo's (`isOurs`): every command in its non-empty `hooks` list
+/// is one of ours?
+pub fn devin_entry(entry: &serde_json::Value) -> bool {
+    DevinEntry::deserialize(entry).is_ok_and(|e| devin_entry_is_ours(&e))
 }
 
 /// Is Cursor's opt-in phone gate on (NOM-289): does this `hooks.json` text hold Nomo's approval line on
@@ -358,6 +433,12 @@ mod tests {
             cursor_old(r).replace("cursor-status", "cursor-approve"),
             approve.replacen("dist/cursor-approve", "dist/cursor-status", 1),
             format!("{approve}; exit 0"),
+            // Without the engine-ok stamp test: never a line of ours (the gate shipped after NOM-250).
+            approve.replacen(
+                &format!("[ \"$HOME/.config/cc-status/engine-ok\"'{r}bin/'\"$NOMOB\" -nt '{r}bin/'\"$NOMOB\" ] && "),
+                "",
+                1,
+            ),
         ] {
             assert_eq!(command_root(Installer::Cursor, &bad), None, "{bad}");
         }
@@ -455,5 +536,25 @@ mod tests {
         let empty_group =
             json!({"hooks": {"Stop": [{"hooks": [{"command": devin_status(r)}]}, {"hooks": []}]}});
         assert!(!duplicated(Installer::Devin, &empty_group.to_string()));
+    }
+
+    /// The builders write exactly the spelled-out lines above, and what the installers write is what the
+    /// recognisers (so a re-install, `status-cmd` and the Devin plugin's stand-down) take as Nomo's: the
+    /// installer and its engine twins are one code since NOM-340 (devin-install.test.ts › the engine's twins).
+    #[test]
+    fn the_lines_the_installers_write_are_ours() {
+        let (r, slash) = ("/h/.nomo/plugin", "/h/.nomo/plugin/");
+        assert_eq!(cursor_command(r, "cursor-status"), cursor_new(slash));
+        assert_eq!(cursor_command(r, "cursor-approve"), cursor_approve(slash));
+        assert_eq!(devin_status_command(r), devin_status(slash));
+        assert_eq!(devin_approve_command(r), devin_approve(slash));
+        let status = json!({"command": cursor_command(r, "cursor-status"), "timeout": 10});
+        assert_eq!(cursor_entry(&status), Some(Line::Status));
+        let approve = json!({"command": cursor_command(r, "cursor-approve"), "timeout": 86400, "failClosed": true});
+        assert_eq!(cursor_entry(&approve), Some(Line::Approve));
+        for command in [devin_status_command(r), devin_approve_command(r)] {
+            let entry = json!({"hooks": [{"type": "command", "command": command, "timeout": 10}]});
+            assert!(devin_entry(&entry), "{command}");
+        }
     }
 }

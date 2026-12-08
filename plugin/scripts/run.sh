@@ -87,7 +87,7 @@ nomo_atomic_copy() {
 # --version (its stamp in engine-ok/ newer than the binary, see ASK BEFORE EXEC); else through run.sh.
 # rev 8 (v2.5.5, D98): the shim reads only a stamp it owns and runs only a root whose scripts/run.sh is a
 # regular file it owns.
-# rev 9 (v2.5.7, NOM-337): `usage` joins the entry whitelist, so /nomo-cc:usage still resolves when the root
+# rev 9 (v2.5.8, NOM-337): `usage` joins the entry whitelist, so /nomo-cc:usage still resolves when the root
 # baked into the command file has gone stale (a rev-8 shim exits 0 on that name: "did nothing").
 NOMO_SHIM_REV=9
 

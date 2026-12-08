@@ -155,7 +155,7 @@ struct TraceResult {
 
 /// Where the helper's listener binds. `0.0.0.0` (every IPv4 interface: that is the entire point of LAN).
 ///
-/// Windows: `127.0.0.1` until the LAN slice (after 2.5.7, NOM-347). LAN is deferred there: the host hint
+/// Windows: `127.0.0.1` until the LAN slice (after 2.5.8, NOM-347). LAN is deferred there: the host hint
 /// advertises no address ([`super::hint::system_host_addresses`]), so no phone ever connects, while a
 /// socket on every interface makes Windows Defender Firewall ask the user (an admin prompt) the first
 /// time the helper starts. The loopback half still serves the hold's `answer-poll` (`hold/loopback.rs`),

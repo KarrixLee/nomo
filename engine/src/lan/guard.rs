@@ -79,7 +79,7 @@ fn on_attached_subnet(ip: Ipv4Addr, attached: &[(Ipv4Addr, Ipv4Addr)]) -> bool {
 /// local range, so the common case never lists interfaces.
 #[cfg(windows)]
 pub fn attached_subnets() -> Vec<(Ipv4Addr, Ipv4Addr)> {
-    // Listing interfaces on Windows is the LAN slice's (after 2.5.7): no subnet beyond the fixed local ranges.
+    // Listing interfaces on Windows is the LAN slice's (after 2.5.8): no subnet beyond the fixed local ranges.
     Vec::new()
 }
 

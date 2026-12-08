@@ -11,8 +11,8 @@
 // that still reaches an unlisted entry at run time fails loudly (declare it with `{ entries: [...] }`).
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { chmodSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
 
 export const REPO = resolve(import.meta.dir, "../..");
 export const PLUGIN = join(REPO, "plugin");
@@ -44,7 +44,7 @@ export function rustReadiness(): { entries: Set<string> | null; reason?: string 
 export const ENTRIES = [
   "cc-status", "cc-permission", "codex-status", "codex-permission", "codex-notify", "cursor-status", "cursor-approve",
   "antigravity-status", "antigravity-approve", "devin-status", "devin-approve", "cc-watchdog",
-  "pair", "unpair", "reset", "status-cmd", "opencode-update", "opencode-bridge", "usage",
+  "pair", "unpair", "reset", "status-cmd", "opencode-update", "opencode-bridge", "setup", "usage",
 ] as const;
 
 /** The entries in `used` the binary does not implement. */
@@ -65,6 +65,22 @@ export function entryArgv(entry: string, args: string[] = [], pluginRoot = PLUGI
   if (entries && !entries.has(entry)) throw new Error(`the binary does not implement "${entry}" (not in \`nomo --entries\`); declare it in the case's { entries } so it is skipped instead`);
   if (process.platform === "win32") return [rustBinary(pluginRoot), entry, ...args];
   return [join(pluginRoot, "scripts", "run.sh"), entry, ...args];
+}
+
+/** The argv of `nomo setup <leg> [args]` for the plugin folder `pluginRoot` (NOM-340). The engine takes its plugin
+ *  root from its own canonical location (`<root>/bin/<binary>`), so the developer's build is COPIED (a symlink
+ *  would resolve back to plugin/) into `<pluginRoot>/bin/` under its own name, unless a same-size one is there. */
+export function setupArgv(pluginRoot: string, leg: string, args: string[] = []): string[] {
+  const entries = rustReadiness().entries;
+  if (entries && !entries.has("setup")) throw new Error(`the binary does not implement "setup" (not in \`nomo --entries\`)`);
+  const src = rustBinary();
+  const dest = join(pluginRoot, "bin", basename(src));
+  if (resolve(dest) !== resolve(src) && !(existsSync(dest) && statSync(dest).size === statSync(src).size)) {
+    mkdirSync(join(pluginRoot, "bin"), { recursive: true });
+    copyFileSync(src, dest, constants.COPYFILE_FICLONE); // a clone where the file system has them
+    chmodSync(dest, 0o755);
+  }
+  return [dest, "setup", leg, ...args];
 }
 
 /** The plugin version the engine must report (x-cc-version, pluginVersion, pidfile). */

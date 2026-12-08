@@ -64,6 +64,8 @@ jobs:
           want=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([0-9.]*\)".*/\1/p' plugin/.claude-plugin/plugin.json | head -n 1)
           test "$("$f" --version)" = "$want"
           if "$f" --dev-build; then echo "a developer's build" >&2; exit 1; fi
+          # NOM-340: bunx nomo-ai and the old installer paths run `<engine> setup`; without it they would run nothing.
+          "$f" --entries | grep -qx setup || { echo "$f --entries does not list setup" >&2; exit 1; }
           (cd out && sha256sum nomo-linux-${{ matrix.arch }} >nomo-linux-${{ matrix.arch }}.sha256 && cat nomo-linux-${{ matrix.arch }}.sha256)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -101,6 +103,7 @@ jobs:
           want=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([0-9.]*\)".*/\1/p' plugin/.claude-plugin/plugin.json | head -n 1)
           test "$("$f" --version)" = "$want"
           if "$f" --dev-build; then echo "a developer's build" >&2; exit 1; fi
+          "$f" --entries | tr -d '\r' | grep -qx setup || { echo "$f --entries does not list setup (NOM-340)" >&2; exit 1; }
           # No Visual C++ runtime DLL to find on the user's machine (crt-static).
           if LC_ALL=C grep -a -i -q -E 'vcruntime[0-9]+\.dll|msvcp[0-9]+\.dll' "$f"; then echo "$f needs the Visual C++ runtime" >&2; exit 1; fi
           # Every hook starts this file: the DLLs it imports are an exact allowlist, read from its import table.
@@ -157,6 +160,7 @@ jobs:
           for f in $runnable; do
             test "$("$f" --version)" = "$want"
             if "$f" --dev-build; then echo "$f: a developer's build" >&2; exit 1; fi
+            "$f" --entries | grep -qx setup || { echo "$f --entries does not list setup (NOM-340)" >&2; exit 1; }
           done
           # Every hook starts this file: it links no framework at all (AppKit cost 2.2 -> 3.45 ms a start,
           # CoreFoundation 1.25 ms; NOM-244, NOM-338). The menu bar icon lives in nomo-desktop, never here.

@@ -35,16 +35,40 @@ const HOME_INSTALL_DIRS: [&str; 3] = [".local/bin", ".bun/bin", ".npm-global/bin
 /// `name` that is not a bare program name.
 #[cfg(unix)]
 pub fn find_program(name: &str, env: &impl EnvLookup) -> io::Result<PathBuf> {
+    search(name, env, true)
+}
+
+/// [`find_program`] through `PATH` alone, as the user's shell resolves `name`: for `nomo setup`, which runs
+/// from that shell, so it detects and runs exactly the `git`, `npm` or agent the user would (the install
+/// folders are for a helper started with launchd's `PATH`, which setup never is).
+///
+/// # Errors
+///
+/// As [`find_program`].
+#[cfg(unix)]
+pub fn find_on_path(name: &str, env: &impl EnvLookup) -> io::Result<PathBuf> {
+    search(name, env, false)
+}
+
+#[cfg(unix)]
+fn search(name: &str, env: &impl EnvLookup, install_dirs: bool) -> io::Result<PathBuf> {
     let not_found = || io::Error::from_raw_os_error(libc::ENOENT);
     if name.is_empty() || name.contains('/') {
         return Err(not_found());
     }
     let path = env("PATH").unwrap_or_default();
-    let home = env("HOME").map(PathBuf::from).filter(|h| h.is_absolute());
+    let home = env("HOME")
+        .map(PathBuf::from)
+        .filter(|h| install_dirs && h.is_absolute());
     let installs = home
         .iter()
         .flat_map(|h| HOME_INSTALL_DIRS.iter().map(move |d| h.join(d)))
-        .chain(INSTALL_DIRS.iter().map(PathBuf::from));
+        .chain(
+            INSTALL_DIRS
+                .iter()
+                .filter(|_| install_dirs)
+                .map(PathBuf::from),
+        );
     path.split(':')
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
@@ -78,6 +102,16 @@ pub fn find_program(name: &str, env: &impl EnvLookup) -> io::Result<PathBuf> {
         .flat_map(|dir| exts.iter().map(move |ext| dir.join(format!("{name}{ext}"))))
         .find(|candidate| is_executable_file(candidate))
         .ok_or_else(not_found)
+}
+
+/// [`find_program`]: Windows searches no install folders, so `PATH` alone either way.
+///
+/// # Errors
+///
+/// As [`find_program`].
+#[cfg(windows)]
+pub fn find_on_path(name: &str, env: &impl EnvLookup) -> io::Result<PathBuf> {
+    find_program(name, env)
 }
 
 /// The extensions `CreateProcess` starts directly, without `cmd.exe`.
@@ -236,6 +270,9 @@ mod tests {
         assert_eq!(find_program(PROG, &with_path).unwrap(), first);
         // A relative HOME names no folder.
         assert!(find_program(PROG, &launchd("home".to_owned())).is_err());
+        // `nomo setup`'s lookup is the shell's: PATH only, never the install folders.
+        assert!(find_on_path(PROG, &env).is_err());
+        assert_eq!(find_on_path(PROG, &with_path).unwrap(), first);
     }
 }
 
