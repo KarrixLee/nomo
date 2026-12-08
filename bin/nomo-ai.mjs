@@ -18,7 +18,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { constants, homedir } from "node:os";
+import { constants, homedir, userInfo } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -81,21 +81,58 @@ function cacheBase() {
 }
 const cacheRoot = () => join(cacheBase(), "nomo-ai");
 
-/** `dir` exists (made 0700, with its missing parents when `parents`, if it did not) and is safe to run a file
- *  from: a real folder (not a symbolic link), ours, and writable by no one else. Anything else is refused,
- *  never followed or fixed. @param {string} dir @param {boolean} [parents] */
-function ownDir(dir, parents = false) {
+/** `dir`, made 0700 (with its missing parents when `parents`) if it did not exist. @param {string} dir
+ *  @param {boolean} parents */
+function makeDir(dir, parents) {
   try {
     mkdirSync(dir, { mode: 0o700, recursive: parents });
   } catch (e) {
     if (/** @type {NodeJS.ErrnoException} */ (e).code !== "EEXIST") die(`could not create ${dir}: ${why(e)}`);
   }
-  const st = lstatSync(dir);
+  return lstatSync(dir);
+}
+
+/** @param {string} dir @param {string} problem @returns {never} */
+const refuse = (dir, problem) => die(`${dir} ${problem}, so nothing is run from it. Remove it (or fix it) and try again.`);
+
+/** Our own folders (`nomo-ai/`, `<sha256>/`): a real folder (not a symbolic link), ours, writable by no one
+ *  else. Anything else is refused, never followed or fixed. @param {string} dir */
+function ownDir(dir) {
+  const st = makeDir(dir, false);
   const problem = !st.isDirectory() ? "is not a plain folder (a symbolic link or a file)"
     : st.uid !== process.getuid?.() ? "belongs to another user"
     : st.mode & 0o022 ? "can be written by other users"
     : "";
-  if (problem) die(`${dir} ${problem}, so nothing is run from it. Remove it (or fix it) and try again.`);
+  if (problem) refuse(dir, problem);
+}
+
+/** Is `gid` this user's own private group (Fedora/RHEL: umask 002, a group per user)? Its primary group,
+ *  named after the user, with no other member. macOS's shared `staff` is not (and macOS has no getent: no).
+ *  @param {number} gid */
+function ownPrivateGroup(gid) {
+  if (gid !== process.getgid?.()) return false;
+  const r = spawnSync("getent", ["group", String(gid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  if (r.status !== 0) return false;
+  const [name, , id, members = ""] = (r.stdout ?? "").trim().split(":");
+  const me = userInfo().username;
+  return Number(id) === gid && name === me && members.split(",").every((m) => m === "" || m === me);
+}
+
+/** The cache base (~/.cache, $XDG_CACHE_HOME): not ours alone the way our folders are, so the bar is
+ *  "nobody else can swap `nomo-ai/` out": a real folder, owned by us or root (a ~/.cache a sudo left); writable
+ *  by others only with the sticky bit (/tmp), by its group only when that is our private group.
+ *  @param {string} dir */
+function baseDir(dir) {
+  const st = makeDir(dir, true);
+  const me = process.getuid?.();
+  const sticky = (st.mode & 0o1000) !== 0;
+  const problem = !st.isDirectory() ? "is not a plain folder (a symbolic link or a file)"
+    : st.uid !== me && st.uid !== 0 ? "belongs to another user"
+    : sticky ? ""
+    : st.mode & 0o002 ? "can be written by other users"
+    : st.mode & 0o020 && !ownPrivateGroup(st.gid) ? "can be written by a group other than your own"
+    : "";
+  if (problem) refuse(dir, problem);
 }
 
 /** Old engines in the cache: every other `<sha256>` folder that is ours. Never fatal. @param {string} keep */
@@ -149,7 +186,7 @@ async function engine() {
   const local = join(PKG, "plugin", "bin", name);
   if (matches(local, want)) return local;
   // The base too: whoever can write there can swap our folder for theirs.
-  ownDir(cacheBase(), true);
+  baseDir(cacheBase());
   const root = cacheRoot();
   ownDir(root);
   const dir = join(root, want);

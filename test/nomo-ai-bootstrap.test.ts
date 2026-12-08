@@ -7,7 +7,8 @@
 
 import { createHash } from "node:crypto";
 import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { existsSync, realpathSync } from "node:fs";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 import { createProcessHygiene, isolatedTestEnv } from "../src/test/process-hygiene";
@@ -79,6 +80,15 @@ async function run(b: Box, args: string[], opts: { script?: string; env?: Record
 }
 
 const cached = (b: Box) => join(b.cache, "nomo-ai", sha(FAKE), ENGINE);
+
+/** A `getent` first on PATH that answers `group <gid>` with `line` (e.g. `karrix:x:1000:`). */
+async function fakeGetent(b: Box, line: string) {
+  const dir = join(b.tmp, "getentbin");
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, "getent"), `#!/bin/sh\n[ "$1" = group ] && [ "$2" = "${process.getgid?.()}" ] && { echo '${line}'; exit 0; }\nexit 2\n`);
+  await chmod(join(dir, "getent"), 0o755);
+  return { PATH: `${dir}:${process.env.PATH}` };
+}
 
 /** A `curl` first on PATH that copies $FAKE_CURL_SRC to its --output and logs its arguments to <tmp>/curl.log. */
 async function fakeCurl(b: Box, served: string) {
@@ -213,6 +223,53 @@ describe.skipIf(process.platform === "win32")("nomo-ai bootstrap", () => {
     const r = await run(b, ["-v"]);
     expect([r.code, r.out]).toEqual([1, ""]);
     expect(r.err).toBe(`nomo-ai: ${b.cache} can be written by other users, so nothing is run from it. Remove it (or fix it) and try again.\n`);
+  });
+
+  // Fedora/RHEL: umask 002 and a group per user leave ~/.cache at 0775. That group is the user's alone.
+  test("a group-writable cache base is fine when the group is your own private group (0775, umask 002)", async () => {
+    const b = await box();
+    const me = userInfo().username;
+    const env = await fakeGetent(b, `${me}:x:${process.getgid?.()}:`);
+    await mkdir(b.cache, { recursive: true });
+    await chmod(b.cache, 0o775);
+    const r = await run(b, ["-v"], { env });
+    expect([r.code, r.err]).toEqual([0, `nomo-ai: downloading the Nomo program 9.9.9 (${ENGINE})…\n`]);
+  });
+
+  test("a group-writable cache base is refused when the group is shared (macOS staff, or other members)", async () => {
+    const b = await box();
+    const me = userInfo().username;
+    await mkdir(b.cache, { recursive: true });
+    await chmod(b.cache, 0o775);
+    for (const line of [`staff:x:${process.getgid?.()}:`, `${me}:x:${process.getgid?.()}:alice`]) {
+      const r = await run(b, ["-v"], { env: await fakeGetent(b, line) });
+      expect([line, r.code, r.err]).toEqual([line, 1, `nomo-ai: ${b.cache} can be written by a group other than your own, so nothing is run from it. Remove it (or fix it) and try again.\n`]);
+    }
+    expect(b.hits()).toBe(0);
+  });
+
+  test("a sticky world-writable cache base is fine (XDG_CACHE_HOME=/tmp style); our own folders in it stay strict", async () => {
+    const b = await box();
+    await mkdir(b.cache, { recursive: true });
+    await chmod(b.cache, 0o1777);
+    expect((await run(b, ["-v"])).code).toBe(0);
+    await chmod(join(b.cache, "nomo-ai"), 0o1777);
+    const r = await run(b, ["-v"]);
+    expect([r.code, r.err]).toEqual([1, `nomo-ai: ${join(b.cache, "nomo-ai")} can be written by other users, so nothing is run from it. Remove it (or fix it) and try again.\n`]);
+  });
+
+  test("a root-owned cache base (the system /tmp: root, sticky) is fine", async () => {
+    const b = await box();
+    const tmp = realpathSync("/tmp"); // macOS: /private/tmp
+    const had = existsSync(join(tmp, "nomo-ai"));
+    try {
+      const r = await run(b, ["-v"], { env: { XDG_CACHE_HOME: tmp } });
+      expect([r.code, r.err]).toEqual([0, `nomo-ai: downloading the Nomo program 9.9.9 (${ENGINE})…\n`]);
+      expect(r.out).toContain("ran: setup -v");
+    } finally {
+      await rm(join(tmp, "nomo-ai", sha(FAKE)), { recursive: true, force: true });
+      if (!had) await rm(join(tmp, "nomo-ai"), { recursive: true, force: true });
+    }
   });
 
   test("a relative XDG_CACHE_HOME is ignored (the XDG spec): the cache is ~/.cache, nothing under the current folder", async () => {
