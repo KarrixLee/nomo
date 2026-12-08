@@ -5,15 +5,17 @@
 //! with a bound so a process stuck in the kernel never stalls the collector.
 //!
 //! Unix: its own process group at nice 10, the group killed (SIGKILL), `TMPDIR` = the private 0700 folder.
-//! Windows (NOM-330): no console window and below-normal priority (creation flags), its process tree hard-
-//! stopped as far as parent links reach ([`crate::base::procs::terminate_tree`]), `TEMP`/`TMP` = the private
-//! folder (whose access list is the profile's: NOM-326). The kill lives in ONE guard, [`GroupKill`], so a
-//! job object (NOM-343) replaces its body and nothing else.
+//! Windows (NOM-330, NOM-343): no console window and below-normal priority (creation flags), started
+//! suspended inside its own job object (kill-on-close) and only then resumed, the job terminated as a whole,
+//! `TEMP`/`TMP` = the private folder (whose access list is the profile's: NOM-326). The kill lives in ONE
+//! guard, [`GroupKill`].
 
 use std::io;
 use std::path::Path;
 use std::time::Duration;
 
+#[cfg(windows)]
+use process_wrap::tokio::ChildWrapper as _;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 
 /// The most stdout kept: more is a broken tool, and the read fails as [`RunError::TooLarge`].
@@ -139,9 +141,8 @@ pub enum RunError {
 #[serde(rename_all = "kebab-case")]
 pub enum Note {
     /// A leftover out of the kill's reach still held its pipes after [`DRAIN_GRACE`]; the read used what
-    /// had arrived. Windows: tokio reads a pipe on a blocking thread, which stays parked until that leftover
-    /// exits (and so would the helper's exit, which waits for blocking threads). ponytail: rare once the tree
-    /// kill ran; NOM-343's job object leaves no process out of reach.
+    /// had arrived. Windows: nothing the child starts can leave its job (no breakaway allowed), so only a
+    /// process stuck in the kernel; tokio reads a pipe on a blocking thread, which stays parked until it exits.
     PipesHeld,
     /// The leader was not reaped within [`REAP_BOUND`] of its kill.
     ReapStuck,
@@ -156,31 +157,31 @@ pub enum Note {
 /// wrapped round to it and a new process made itself leader there, never within the microseconds between
 /// the reap and the kill.
 ///
-/// Windows: the leader's process tree, by parent pid and start time
-/// ([`crate::base::procs::terminate_tree`]). tokio closes the child's handle once `wait` returns, so the
-/// guard holds its own ([`crate::base::procs::Pinned`]) from arming to disarming: the leader's pid is never
-/// reused while a kill can still name it. A job object (NOM-343) replaces this body.
+/// Windows: the child's job object (NOM-343), which holds every process the child ever started: it joined
+/// the job before its first instruction ([`spawn_guarded`]), and so did everything it started, an orphan
+/// whose parent already exited included. Breakaway is not allowed, and a job the tool makes for its own
+/// children nests inside this one (Windows 8+), so it still dies with it. The kill is ONE
+/// `TerminateJobObject`, which does not wait for the exits: like the Unix group kill, cheap enough for the
+/// helper's thread. The guard's own handle keeps the job (never a pid) nameable from arming to disarming,
+/// and the job is kill-on-close: if the helper itself dies, Windows closes its handles and ends the tree.
 #[derive(Debug)]
 struct GroupKill(Option<Target>);
 
 #[cfg(unix)]
 type Target = rustix::process::Pid;
 #[cfg(windows)]
-type Target = crate::base::procs::Pinned;
+type Target = process_wrap::tokio::JobObjectHandle;
 
 impl GroupKill {
-    /// Armed for `child`'s group or tree. Unarmed (a no-op) when its pid or start time is unknown.
+    /// Unix: armed for `child`'s process group. Unarmed (a no-op) when its pid is unknown.
+    #[cfg(unix)]
     fn arm(child: &tokio::process::Child) -> Self {
-        let pid = child.id();
-        #[cfg(unix)]
-        let target = pid
-            .and_then(|id| i32::try_from(id).ok())
-            .and_then(rustix::process::Pid::from_raw);
-        #[cfg(windows)]
-        let target = pid
-            .map(crate::base::procs::Pid)
-            .and_then(crate::base::procs::pin);
-        GroupKill(target)
+        GroupKill(
+            child
+                .id()
+                .and_then(|id| i32::try_from(id).ok())
+                .and_then(rustix::process::Pid::from_raw),
+        )
     }
 
     fn kill(&self) {
@@ -190,32 +191,9 @@ impl GroupKill {
             let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
         }
         #[cfg(windows)]
-        if let Some(root) = &self.0 {
-            // Each stop is best effort: a process already gone is the outcome we want anyway.
-            crate::base::procs::terminate_tree(root);
-        }
-    }
-
-    /// [`Self::kill`] for the read's own path. Windows: the tree kill is blocking work (process snapshots,
-    /// `taskkill.exe` runs), so it runs on tokio's blocking pool and the helper's one thread keeps serving
-    /// the relay, holds and LAN meanwhile; the guard holds the pin again afterwards. Dropped mid-kill (the
-    /// helper dropping the read), the blocking task still finishes it. Unix: one syscall, done in place.
-    #[cfg_attr(
-        unix,
-        expect(clippy::unused_async, reason = "async for Windows' blocking-pool kill")
-    )]
-    async fn kill_now(&mut self) {
-        #[cfg(unix)]
-        self.kill();
-        #[cfg(windows)]
-        if let Some(root) = self.0.take() {
-            let kill = tokio::task::spawn_blocking(move || {
-                crate::base::procs::terminate_tree(&root);
-                root
-            });
-            if let Ok(root) = kill.await {
-                self.0 = Some(root);
-            }
+        if let Some(job) = &self.0 {
+            // An empty job terminates as a no-op; a refusal leaves the kill-on-close as the backstop.
+            let _ = job.terminate(1);
         }
     }
 
@@ -230,18 +208,25 @@ impl Drop for GroupKill {
     }
 }
 
-/// The platform half of the lock-down: Unix, its own process group; Windows, no console window and a lower
-/// priority class.
-fn isolate(command: &mut tokio::process::Command) {
-    #[cfg(unix)]
-    command.process_group(0);
-    #[cfg(windows)]
-    command.creation_flags(CREATION_FLAGS);
-}
-
-/// Unix: renice the child (Windows sets the priority class at creation, [`isolate`]).
+/// The spawned leader. Windows: process-wrap's job-object child, of which only the tokio child inside is
+/// ever waited on ([`wait_leader`]).
 #[cfg(unix)]
-fn lower_priority(child: &tokio::process::Child) {
+type Leader = tokio::process::Child;
+#[cfg(windows)]
+type Leader = process_wrap::tokio::JobObjectChild;
+
+/// Start `command` with its kill guard armed. Unix: its own process group, reniced. Windows: through
+/// process-wrap, which adds `CREATE_SUSPENDED` to our flags (no console window, below-normal priority), puts
+/// the child in a new kill-on-close job and only then resumes it; a failed join or resume kills the child
+/// and is a spawn error. ponytail: the resume finds the child's thread through a snapshot of every thread on
+/// the computer (std and tokio never hand out the thread handle): ~10 ms per spawn on a CI runner with ~1,400
+/// threads, on the helper's thread, once per read (the job itself costs nothing measurable). Our own resume
+/// by thread handle would drop it, at the price of `unsafe` (RUST-STYLE 4).
+#[cfg(unix)]
+fn spawn_guarded(mut command: tokio::process::Command) -> io::Result<(Leader, GroupKill)> {
+    command.process_group(0);
+    let child = command.spawn()?;
+    let group = GroupKill::arm(&child);
     // Only with a pid: `setpriority_process(None, …)` would renice the helper itself.
     if let Some(pid) = child
         .id()
@@ -251,10 +236,43 @@ fn lower_priority(child: &tokio::process::Child) {
         // Best effort: a child that already exited, or a platform that refuses, simply runs at normal priority.
         let _ = rustix::process::setpriority_process(Some(pid), CHILD_NICE);
     }
+    Ok((child, group))
 }
 
 #[cfg(windows)]
-fn lower_priority(_child: &tokio::process::Child) {}
+fn spawn_guarded(command: tokio::process::Command) -> io::Result<(Leader, GroupKill)> {
+    use process_wrap::tokio::{CommandWrap, CreationFlags, JobObject, JobObjectChild, KillOnDrop};
+    let child: Box<dyn std::any::Any + Send + Sync> = CommandWrap::from(command)
+        .wrap(CreationFlags(CREATION_FLAGS))
+        .wrap(JobObject)
+        .wrap(KillOnDrop)
+        .spawn()?;
+    // The job wrapper is the outermost (the other two wrap no child), so this always holds; were it ever
+    // not, dropping the box still closes the job and so kills the child.
+    let child = child
+        .downcast::<JobObjectChild>()
+        .map_err(|_| io::Error::from(io::ErrorKind::Unsupported))?;
+    // The guard's own handle to the same job (a shared kernel handle, not a second job).
+    let group = GroupKill(Some(child.job_handle().clone()));
+    Ok((*child, group))
+}
+
+/// Wait for the leader alone: what it left is the guard's. Windows: the tokio child's own wait (a kernel
+/// wait on its handle), never `JobObjectChild::wait`, which waits for the whole job by re-checking it every
+/// 100 ms on a blocking thread (a polling timer the helper must not run).
+#[cfg(unix)]
+fn wait_leader(
+    child: &mut Leader,
+) -> impl std::future::Future<Output = io::Result<std::process::ExitStatus>> + '_ {
+    child.wait()
+}
+
+#[cfg(windows)]
+fn wait_leader(
+    child: &mut Leader,
+) -> impl std::future::Future<Output = io::Result<std::process::ExitStatus>> + '_ {
+    child.inner_mut().wait()
+}
 
 /// Run `spec` in `tmp` (made fresh and private here) with the environment `env` lets through. `note`
 /// receives what the trace should know (see [`Note`]). Never panics; every outcome is a value.
@@ -283,7 +301,6 @@ pub async fn run_sandboxed(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    isolate(&mut command);
     for name in ENV_ALLOW {
         if let Some(value) = env(name) {
             command.env(name, value);
@@ -295,10 +312,11 @@ pub async fn run_sandboxed(
     for (name, value) in spec.env {
         command.env(name, value);
     }
-    let mut child = command.spawn().map_err(|e| RunError::Spawn(e.kind()))?;
-    let mut group = GroupKill::arm(&child);
-    lower_priority(&child);
+    let (mut child, mut group) = spawn_guarded(command).map_err(|e| RunError::Spawn(e.kind()))?;
+    #[cfg(unix)]
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    #[cfg(windows)]
+    let (stdout, stderr) = (child.stdout().take(), child.stderr().take());
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let work = async {
         let mut reads = std::pin::pin!(async {
@@ -310,12 +328,12 @@ pub async fn run_sandboxed(
         let status = tokio::select! {
             read = &mut reads => {
                 read?;
-                child.wait().await
+                wait_leader(&mut child).await
             }
-            status = child.wait() => {
+            status = wait_leader(&mut child) => {
                 // The leader is gone: its leftovers die now and so release the pipes; what they hold is
                 // drained, for a moment only.
-                group.kill_now().await;
+                group.kill();
                 match tokio::time::timeout(DRAIN_GRACE, reads).await {
                     Ok(read) => {
                         read?;
@@ -332,13 +350,13 @@ pub async fn run_sandboxed(
         Err(_) => Err(RunError::Timeout),
     };
     // Success or not, nothing the tool started outlives the read (nor the folder the next read empties).
-    group.kill_now().await;
+    group.kill();
     if result.is_err() {
-        // The leader by its own handle too: an unarmed guard (pid or start time unreadable) killed nothing,
-        // and a hung leader must still die at the timeout. An exited one refuses, which is fine.
+        // The leader by its own handle too: an unarmed guard (Unix, pid unreadable) killed nothing, and a hung
+        // leader must still die at the timeout. An exited one refuses, which is fine. Windows: the job again.
         let _ = child.start_kill();
         // Reap the leader (the kill makes this immediate), but never wait on it for long.
-        match tokio::time::timeout(REAP_BOUND, child.wait()).await {
+        match tokio::time::timeout(REAP_BOUND, wait_leader(&mut child)).await {
             Ok(_) => {}
             Err(_) => note(Note::ReapStuck),
         }
@@ -652,10 +670,10 @@ mod tests {
 
 /// The Unix cases on Windows (NOM-330), same assertions: the stand-in tool is `cmd.exe` and the leftovers
 /// it starts are `PING.EXE -n <count> 127.0.0.1` (one ping a second), told apart from every other process by
-/// a count unique to the case and this test run. No case for a leftover that left the group: Windows has
-/// no `setsid`, and the tree kill reaches what is still linked to the tool by parent. Its known gap, a
-/// grandchild whose parent already exited, is `procs::grow_tree`'s unit test (NOM-343's job object closes
-/// it).
+/// a count unique to the case and this test run. No case for a leftover that left the group: nothing leaves
+/// the job. Instead, the job's point (NOM-343): an orphan chain, the tool → a shell C → PING G with C gone
+/// at once, so no parent link leads from the tool to G any more, still dies on every path (the tool exiting,
+/// the timeout, the read dropped).
 #[cfg(test)]
 #[cfg(windows)]
 mod windows_tests {
@@ -698,14 +716,41 @@ mod windows_tests {
         40_000 + (std::process::id() % 2_000) * 10 + case
     }
 
-    /// The processes whose command line carries `-n <count> `.
-    fn marked(count: u32) -> Vec<Pid> {
-        let marker = format!("-n {count} ");
+    /// The processes whose command line carries `-n <count> ` for any of `counts`.
+    fn marked(counts: &[u32]) -> Vec<Pid> {
+        let markers: Vec<String> = counts.iter().map(|c| format!("-n {c} ")).collect();
         procs::all_command_lines()
             .into_iter()
-            .filter(|(_, line)| line.contains(&marker))
+            .filter(|(_, line)| markers.iter().any(|m| line.contains(m)))
             .map(|(pid, _)| pid)
             .collect()
+    }
+
+    /// The start of an orphan chain, before `then` (what the tool does next): a shell C that starts PING G
+    /// (count `g`) and exits at once. No quotes inside: Rust's argument quoting and cmd's do not agree.
+    fn orphan_chain(g: u32, then: &str) -> String {
+        format!(
+            "start /b cmd /d /c start /b {} -n {g} 127.0.0.1 >nul & {then}",
+            ping()
+        )
+    }
+
+    /// G (count `g`) is alive and C, the shell that started it, is gone: G is an orphan. The tool's own line
+    /// names `-n g` too but always holds `&`; C's line never does (its redirection is the tool's).
+    fn orphaned(g: u32) -> bool {
+        let marker = format!("-n {g} ");
+        let (mut g_alive, mut c_alive) = (false, false);
+        for (_, line) in procs::all_command_lines() {
+            if !line.contains(&marker) {
+                continue;
+            }
+            if !line.to_ascii_lowercase().contains("cmd") {
+                g_alive = true;
+            } else if !line.contains('&') {
+                c_alive = true;
+            }
+        }
+        g_alive && !c_alive
     }
 
     /// The `pids` still alive after up to 5 s, each then stopped here, so a failing case reports instead of
@@ -723,23 +768,26 @@ mod windows_tests {
         alive
     }
 
-    /// Run `spec`, recording every marked process seen while it runs.
+    /// Run `spec`, recording every process marked with one of `counts` seen while it runs, and whether the
+    /// orphan chain of the first count ([`orphaned`]) was seen.
     async fn run_watching(
         spec: &ChildSpec<'_>,
         tmp: &Path,
-        count: u32,
-    ) -> (Result<Output, RunError>, Vec<Pid>) {
-        let mut seen: Vec<Pid> = Vec::new();
-        let mut run = std::pin::pin!(run_sandboxed(spec, tmp, &env, &no_note));
+        counts: &[u32],
+        note: &dyn Fn(Note),
+    ) -> (Result<Output, RunError>, Vec<Pid>, bool) {
+        let (mut seen, mut orphan) = (Vec::new(), false);
+        let mut run = std::pin::pin!(run_sandboxed(spec, tmp, &env, note));
         loop {
             tokio::select! {
-                result = &mut run => return (result, seen),
+                result = &mut run => return (result, seen, orphan),
                 () = tokio::time::sleep(Duration::from_millis(50)) => {
-                    for pid in marked(count) {
+                    for pid in marked(counts) {
                         if !seen.contains(&pid) {
                             seen.push(pid);
                         }
                     }
+                    orphan = orphan || counts.first().is_some_and(|g| orphaned(*g));
                 }
             }
         }
@@ -777,30 +825,65 @@ mod windows_tests {
         assert!(!tmp.join("leftover").exists(), "the folder starts empty");
     }
 
-    /// A hung tool and the leftovers it started are killed together at the timeout and reaped.
+    /// A hung tool, the ping it waits on and an orphaned grandchild are killed together at the timeout.
     #[tokio::test(flavor = "current_thread")]
-    async fn a_hung_child_and_its_grandchild_are_killed_at_the_timeout() {
+    async fn a_hung_child_and_its_orphaned_grandchild_are_killed_at_the_timeout() {
         let dir = TestDir::new("usage-sandbox-hang");
-        let (n, ping) = (count(1), ping());
-        let script =
-            format!("start /b {ping} -n {n} 127.0.0.1 >nul & {ping} -n {n} 127.0.0.1 >nul");
+        let (g, l) = (count(1), count(4));
+        let script = orphan_chain(g, &format!("{} -n {l} 127.0.0.1 >nul", ping()));
         let spec = ChildSpec {
             program: &cmd(),
             args: &["/d", "/c", &script],
             env: &[],
-            // Long enough for a loaded machine to start the shell and both pings.
-            timeout: Duration::from_secs(2),
+            // Long enough for a loaded machine to start the shells and both pings.
+            timeout: Duration::from_secs(3),
         };
         let started = std::time::Instant::now();
-        let (result, seen) = run_watching(&spec, &dir.path().join("tmp"), n).await;
+        let (result, seen, orphan) =
+            run_watching(&spec, &dir.path().join("tmp"), &[g, l], &no_note).await;
         let elapsed = started.elapsed();
         // Before any assertion: a failing one must not leave the pings holding the pipes.
-        let left = [survivors(&seen).await, survivors(&marked(n)).await].concat();
+        let left = [survivors(&seen).await, survivors(&marked(&[g, l])).await].concat();
         assert_eq!(result, Err(RunError::Timeout));
         assert!(elapsed < Duration::from_secs(10));
-        // The shell and both pings were running.
-        assert_eq!(seen.len(), 3, "{seen:?}");
+        assert!(orphan, "G outlived C while the tool ran: {seen:?}");
+        // At least the tool, G and the tool's own ping (C may come and go between two looks).
+        assert!(seen.len() >= 3, "{seen:?}");
         assert_eq!(left, Vec::<Pid>::new(), "still alive");
+    }
+
+    /// The tool exits normally after its child shell left an orphan holding stderr: the orphan dies with
+    /// the run, which neither waits for it nor notes held pipes.
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_orphaned_grandchild_is_killed_when_the_tool_exits() {
+        let dir = TestDir::new("usage-sandbox-orphan-exit");
+        let g = count(5);
+        // Three pings, two seconds: time for C to exit and leave G an orphan before the tool does.
+        let script = orphan_chain(g, &format!("{} -n 3 127.0.0.1 >nul & echo ok", ping()));
+        let spec = ChildSpec {
+            program: &cmd(),
+            args: &["/d", "/c", &script],
+            env: &[],
+            timeout: Duration::from_secs(30),
+        };
+        let notes = std::cell::RefCell::new(Vec::new());
+        let started = std::time::Instant::now();
+        let (out, seen, orphan) = run_watching(&spec, &dir.path().join("tmp"), &[g], &|n| {
+            notes.borrow_mut().push(n);
+        })
+        .await;
+        let elapsed = started.elapsed();
+        let left = [survivors(&seen).await, survivors(&marked(&[g])).await].concat();
+        let out = out.unwrap();
+        assert!(elapsed < Duration::from_secs(10));
+        assert_eq!((out.code, out.stdout.as_slice()), (Some(0), &b"ok\r\n"[..]));
+        assert!(orphan, "G outlived C while the tool ran: {seen:?}");
+        assert_eq!(
+            notes.into_inner(),
+            Vec::<Note>::new(),
+            "nothing held the pipes"
+        );
+        assert_eq!(left, Vec::<Pid>::new(), "the orphan outlived the read");
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -868,7 +951,7 @@ mod windows_tests {
         })
         .await;
         let elapsed = started.elapsed();
-        let left = survivors(&marked(n)).await;
+        let left = survivors(&marked(&[n])).await;
         let out = out.unwrap();
         assert!(elapsed < Duration::from_secs(10));
         let text = String::from_utf8_lossy(&out.stdout);
@@ -885,12 +968,13 @@ mod windows_tests {
         assert_eq!(left, Vec::<Pid>::new(), "the leftover outlived the read");
     }
 
-    /// Dropping a read in flight (the helper stopping) kills the tree too.
+    /// Dropping a read in flight (the helper stopping: the guard drops) kills the whole tree too, the
+    /// orphan included.
     #[tokio::test(flavor = "current_thread")]
-    async fn dropping_the_read_kills_the_child() {
+    async fn dropping_the_read_kills_the_child_and_its_orphan() {
         let dir = TestDir::new("usage-sandbox-drop");
-        let (n, ping) = (count(3), ping());
-        let script = format!("{ping} -n {n} 127.0.0.1 >nul");
+        let (g, l) = (count(3), count(6));
+        let script = orphan_chain(g, &format!("{} -n {l} 127.0.0.1 >nul", ping()));
         let spec = ChildSpec {
             program: &cmd(),
             args: &["/d", "/c", &script],
@@ -900,16 +984,26 @@ mod windows_tests {
         let tmp = dir.path().join("tmp");
         let mut read = Box::pin(run_sandboxed(&spec, &tmp, &env, &no_note));
         let until = std::time::Instant::now() + Duration::from_secs(10);
-        let mut seen = Vec::new();
-        while seen.len() < 2 && std::time::Instant::now() < until {
+        let (mut seen, mut ready): (Vec<Pid>, bool) = (Vec::new(), false);
+        while !ready && std::time::Instant::now() < until {
             tokio::select! {
                 _ = &mut read => panic!("the read ended on its own"),
-                () = tokio::time::sleep(Duration::from_millis(50)) => seen = marked(n),
+                () = tokio::time::sleep(Duration::from_millis(50)) => {
+                    for pid in marked(&[g, l]) {
+                        if !seen.contains(&pid) {
+                            seen.push(pid);
+                        }
+                    }
+                    ready = orphaned(g) && !marked(&[l]).is_empty();
+                }
             }
         }
         drop(read);
-        let left = survivors(&seen).await;
-        assert_eq!(seen.len(), 2, "the shell and its ping: {seen:?}");
+        let left = [survivors(&seen).await, survivors(&marked(&[g, l])).await].concat();
+        assert!(
+            ready,
+            "the tool, its ping and an orphaned G never all ran: {seen:?}"
+        );
         assert_eq!(left, Vec::<Pid>::new(), "still alive");
     }
 }

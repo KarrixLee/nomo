@@ -316,9 +316,10 @@ counterpart of the list above: `SystemRoot`, `SystemDrive`, `windir`, `ComSpec`,
 user folders (`USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE`, `HOMEPATH`), `ProgramData`,
 `ProgramFiles`, `USERNAME`, `USERDOMAIN`, the same proxy and CA settings, and
 `AGY_CLI_DISABLE_AUTO_UPDATE=true`. `TEMP` and `TMP` point to the private folder. It starts with no console
-window, at below-normal priority, and when the read ends, agy and the processes it started that are still
-linked to it by parent (checked by start time) are stopped. A process whose own parent already exited has
-no such link and is not reached yet. Its answer is read as untrusted input: limited to 8 groups and 32 limits,
+window, at below-normal priority, inside its own Windows job object: it joins the job before it runs its
+first instruction, so does everything it starts, and nothing can leave it. When the read ends the whole job
+is stopped, a process whose own parent already exited included, and if the helper itself dies Windows
+closes the job and stops them too. Its answer is read as untrusted input: limited to 8 groups and 32 limits,
 each name cut to 64 characters, nothing else kept. Each limit's group, name, window, fraction left and reset
 time, plus the agy version and when it was read, are sealed with the pairing key and uploaded to
 `/v1/cc/full` (`what: "usage"`). That happens when the numbers or the computer's name change, or every 3 hours so the phone can
