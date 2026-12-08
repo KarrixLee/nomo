@@ -15,11 +15,22 @@ async function startLan(sb: Sandbox, poll = 100, scale?: number): Promise<void> 
 }
 
 let tmpN = 0;
-/** Write a file atomically (temp + rename), so no store pass ever reads it half-written. */
+/** Write a file atomically (temp + rename), so no store pass ever reads it half-written. Windows refuses a
+ *  rename over a file another process has open at that instant (EPERM), and the helper re-reads records on
+ *  every change and sweep: the replace is tried again for about a second, as the engine's own writer does
+ *  (`fsx.rs` `replace`, NOM-358). */
 function atomic(sb: Sandbox, rel: string, content: unknown): void {
   const tmp = sb.write(join(sb.root, "tmp", `atomic-${tmpN++}`), content);
   mkdirSync(dirname(sb.path(rel)), { recursive: true });
-  renameSync(tmp, sb.path(rel));
+  for (let pause = 10; ; pause *= 2) {
+    try {
+      return renameSync(tmp, sb.path(rel));
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code ?? "";
+      if (process.platform !== "win32" || pause > 640 || !["EPERM", "EBUSY", "EACCES"].includes(code)) throw e;
+      Bun.sleepSync(pause);
+    }
+  }
 }
 /** `sessions/<id>.json`: a live, paired, working Claude record (as `sb.record`), written atomically. */
 function put(sb: Sandbox, id: string, fields: Record<string, unknown> = {}): void {
@@ -200,6 +211,8 @@ spec("BS-TR-139", "state seq is a change counter and a cursor: identical passes 
   // A held poll is answered by the next change, and a change whose ts did not advance still lands, unbumped.
   t0 = Date.now();
   const held = state(sb, first.seq, 5_000);
+  // Should the case fail before `await held`, the teardown's reset of this poll is not reported in its place.
+  held.catch(() => {});
   await Bun.sleep(150);
   const wrote = Date.now();
   put(sb, "s1", { ts: T, blob, prio: 1, lastEvent: "needsAttention" });
