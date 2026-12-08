@@ -92,8 +92,9 @@ function makeDir(dir, parents) {
   return lstatSync(dir);
 }
 
-/** @param {string} dir @param {string} problem @returns {never} */
-const refuse = (dir, problem) => die(`${dir} ${problem}, so nothing is run from it. Remove it (or fix it) and try again.`);
+/** @param {string} dir @param {string} problem @param {string} [advice] @returns {never} */
+const refuse = (dir, problem, advice = "Remove it (or fix it) and try again.") =>
+  die(`${dir} ${problem}, so nothing is run from it. ${advice}`);
 
 /** Our own folders (`nomo-ai/`, `<sha256>/`): a real folder (not a symbolic link), ours, writable by no one
  *  else. Anything else is refused, never followed or fixed. @param {string} dir */
@@ -132,7 +133,10 @@ function baseDir(dir) {
     : st.mode & 0o002 ? "can be written by other users"
     : st.mode & 0o020 && !ownPrivateGroup(st.gid) ? "can be written by a group other than your own"
     : "";
-  if (problem) refuse(dir, problem);
+  // Never "remove it": the base holds every app's cache. Write access is fixable in place; the rest is not.
+  if (problem) refuse(dir, problem, problem.startsWith("can be written")
+    ? `Run \`chmod go-w ${dir}\` (or set XDG_CACHE_HOME to a folder only you can write), then try again.`
+    : "Set XDG_CACHE_HOME to a folder only you can write, then try again.");
 }
 
 /** Old engines in the cache: every other `<sha256>` folder that is ours. Never fatal. @param {string} keep */

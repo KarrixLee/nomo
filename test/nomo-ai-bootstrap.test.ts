@@ -222,7 +222,18 @@ describe.skipIf(process.platform === "win32")("nomo-ai bootstrap", () => {
     await chmod(b.cache, 0o777);
     const r = await run(b, ["-v"]);
     expect([r.code, r.out]).toEqual([1, ""]);
-    expect(r.err).toBe(`nomo-ai: ${b.cache} can be written by other users, so nothing is run from it. Remove it (or fix it) and try again.\n`);
+    expect(r.err).toBe(`nomo-ai: ${b.cache} can be written by other users, so nothing is run from it. Run \`chmod go-w ${b.cache}\` (or set XDG_CACHE_HOME to a folder only you can write), then try again.\n`);
+  });
+
+  // The base holds every app's cache: its advice never says to remove it.
+  test("a cache base that is a symbolic link is refused with advice to point XDG_CACHE_HOME elsewhere", async () => {
+    const b = await box();
+    const real = join(b.tmp, "real-cache");
+    await mkdir(real);
+    await symlink(real, b.cache);
+    const r = await run(b, ["-v"]);
+    expect([r.code, r.out, r.err]).toEqual([1, "", `nomo-ai: ${b.cache} is not a plain folder (a symbolic link or a file), so nothing is run from it. Set XDG_CACHE_HOME to a folder only you can write, then try again.\n`]);
+    expect([b.hits(), await readdir(real)]).toEqual([0, []]);
   });
 
   // Fedora/RHEL: umask 002 and a group per user leave ~/.cache at 0775. That group is the user's alone.
@@ -243,7 +254,7 @@ describe.skipIf(process.platform === "win32")("nomo-ai bootstrap", () => {
     await chmod(b.cache, 0o775);
     for (const line of [`staff:x:${process.getgid?.()}:`, `${me}:x:${process.getgid?.()}:alice`]) {
       const r = await run(b, ["-v"], { env: await fakeGetent(b, line) });
-      expect([line, r.code, r.err]).toEqual([line, 1, `nomo-ai: ${b.cache} can be written by a group other than your own, so nothing is run from it. Remove it (or fix it) and try again.\n`]);
+      expect([line, r.code, r.err]).toEqual([line, 1, `nomo-ai: ${b.cache} can be written by a group other than your own, so nothing is run from it. Run \`chmod go-w ${b.cache}\` (or set XDG_CACHE_HOME to a folder only you can write), then try again.\n`]);
     }
     expect(b.hits()).toBe(0);
   });
