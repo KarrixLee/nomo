@@ -259,7 +259,8 @@ async fn pair_start(env: &PairEnv, client: &RelayClient, show_code: bool) -> i32
         && let Some(installed) =
             crate::desktop::install::installed(&crate::base::paths::process_env)
     {
-        // Best-effort: without it the helper still runs until it idles out, and `nomo setup` starts it too.
+        // Best-effort: without it the helper still runs until it idles out, and nothing else restarts it
+        // until the next pairing (or sign-in, once the companion added its Run value).
         let _ = crate::desktop::install::start_companion(&installed.companion);
     }
 

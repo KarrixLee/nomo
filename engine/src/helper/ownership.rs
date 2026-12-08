@@ -267,12 +267,19 @@ pub fn spawn_helper_child() -> std::io::Result<std::process::Child> {
 /// The program a helper is started from: this binary. On Windows the installed copy when there is one
 /// (NOM-328): a helper runs for days, and Windows cannot replace a running `.exe`, so a helper started from
 /// the plugin's own file would make the next plugin update fail (`desktop::install`).
+///
+/// Only a copy of this very build: the installed copy lags a plugin update until `nomo setup` runs again, and
+/// an older one started by a newer caller would find no reason to run (the slot is the newer build's), exit
+/// at once, and the newer build would never run. Otherwise this binary, as on Unix.
 fn helper_program() -> std::io::Result<std::path::PathBuf> {
+    let me = std::env::current_exe()?;
     #[cfg(windows)]
-    if let Some(installed) = crate::desktop::install::installed(&crate::base::paths::process_env) {
+    if let Some(installed) = crate::desktop::install::installed(&crate::base::paths::process_env)
+        && crate::desktop::install::same_bytes(&me, &installed.engine).unwrap_or(false)
+    {
         return Ok(installed.engine);
     }
-    std::env::current_exe()
+    Ok(me)
 }
 
 /// Spawn `program args…` with stdio closed and in THIS process's group: `setsid()` refuses a process-group
@@ -387,15 +394,17 @@ pub fn instance_lock_path(pidfile_path: &Path) -> std::path::PathBuf {
     pidfile_path.with_extension("lock")
 }
 
-// ---- asking a Windows helper to stop (NOM-328) ----------------------------------------------------------
+// ---- asking a Windows process to stop (NOM-328) ---------------------------------------------------------
 // A detached Windows process has no signal to catch (a console control event needs a shared console and
-// `unsafe`), and `procs::terminate` there is a hard stop that skips the helper's teardown. So a stop is ASKED
-// for with `watchdog.stop`, beside the pidfile, holding the pid it is meant for: the helper watches its state
-// folder (`helper::run`'s `Signals`), stops through the same path a SIGTERM takes on Unix, and removes the file
-// on its way out. A file naming another pid (a stale one, a successor's) is never obeyed. Callers stop it hard
-// only after [`STOP_GRACE`].
+// `unsafe`), and `procs::terminate` there is a hard stop (`taskkill /F`) that skips the teardown. So a stop is
+// ASKED for with a file: `watchdog.stop` for the helper, `companion.stop` for Nomo Desktop. It names its
+// target by pid AND start time, because Windows reuses pids quickly and a request left behind (a crash, a hard
+// stop) must never stop a later process. The target watches the state folder, stops through its normal path
+// and removes the request; the requester removes it too once the target is gone. Callers stop hard only after
+// [`STOP_GRACE`], and only a process that still is what they meant to stop.
 
-/// How long a helper asked to stop gets before it is stopped hard: its stop takes 250 ms plus the teardown.
+/// How long a process asked to stop gets before it is stopped hard: a helper's stop takes 250 ms plus the
+/// teardown.
 #[cfg(windows)]
 pub const STOP_GRACE: Duration = Duration::from_secs(5);
 
@@ -404,46 +413,69 @@ pub fn stop_request_path(pidfile_path: &Path) -> std::path::PathBuf {
     pidfile_path.with_extension("stop")
 }
 
-/// Ask the helper `pid` to stop (Windows; nothing reads the file on Unix).
+/// The text of a request for `pid`: `"<pid> <start time in seconds>"` (0 when the start time cannot be read).
+/// A process reads its own once at start and obeys only that exact text.
+pub fn stop_request_text(pid: Pid) -> String {
+    let started = procs::process(pid)
+        .and_then(|p| p.started_at)
+        .map_or(0, |s| s.0);
+    format!("{} {started}", pid.0)
+}
+
+/// Ask `pid` to stop by writing `stop_file`. Returns the text written, so the requester can remove its own
+/// request once the target is gone ([`clear_stop_request`]).
 ///
 /// # Errors
 ///
 /// The write's I/O error (the caller then stops it hard after the grace anyway).
-#[cfg(windows)]
-pub fn request_stop(pidfile_path: &Path, pid: Pid) -> std::io::Result<()> {
-    fsx::atomic_write(
-        &stop_request_path(pidfile_path),
-        pid.0.to_string().as_bytes(),
-        Some(fsx::MODE_OWNER_ONLY),
-    )
+pub fn request_stop_at(stop_file: &Path, pid: Pid) -> std::io::Result<String> {
+    let text = stop_request_text(pid);
+    fsx::atomic_write(stop_file, text.as_bytes(), Some(fsx::MODE_OWNER_ONLY))?;
+    Ok(text)
 }
 
-/// Does `stop_file` ask THIS process to stop?
-pub fn stop_requested(stop_file: &Path) -> bool {
-    fsx::read_limited(stop_file, 64)
-        .ok()
-        .and_then(|t| t.trim().parse::<u32>().ok())
-        == Some(Pid::current().0)
+/// Does `stop_file` hold exactly the request `own`?
+pub fn stop_requested(stop_file: &Path, own: &str) -> bool {
+    fsx::read_limited(stop_file, 64).is_ok_and(|t| t.trim() == own)
 }
 
-/// Ask the helper `pid` to stop, wait up to [`STOP_GRACE`] for it to exit, then stop it hard. True when it is
-/// gone (or was never there). For a caller that may wait (`reset`); never a hook.
+/// Remove `stop_file` while it still holds `text` (never a newer request for another process).
+pub fn clear_stop_request(stop_file: &Path, text: &str) {
+    if stop_requested(stop_file, text) {
+        fsx::remove_if_present(stop_file);
+    }
+}
+
+/// Ask the helper `pid` to stop, wait up to [`STOP_GRACE`] for it to let go of `watchdog.lock` (held for its
+/// whole life; the OS lets go however it ends), then stop it hard if it still is the helper. True when it is
+/// gone. For a caller that may wait (`reset`); never a hook.
 #[cfg(windows)]
 pub fn stop_helper_and_wait(pidfile_path: &Path, pid: Pid) -> bool {
+    let stop_file = stop_request_path(pidfile_path);
     // A failed write leaves only the hard stop below.
-    let _ = request_stop(pidfile_path, pid);
-    let exited_within = |grace: Duration| {
-        let until = std::time::Instant::now() + grace;
-        // ponytail: 50 ms checks of a bounded wait, as `reset` always did; a process handle wait needs `unsafe`.
-        while procs::alive(pid) {
-            if std::time::Instant::now() >= until {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        true
-    };
-    exited_within(STOP_GRACE) || procs::terminate(pid) && exited_within(Duration::from_secs(2))
+    let request = request_stop_at(&stop_file, pid).ok();
+    let (tell, gone) = std::sync::mpsc::channel();
+    // One thread blocked in the OS, no polling. After a failed wait it lives on only until the hard stop ends
+    // the helper, or this short-lived command exits.
+    let waiting = open_lock_file(&instance_lock_path(pidfile_path), false).and_then(|lock| {
+        std::thread::Builder::new()
+            .name("nomo-stop-wait".to_owned())
+            .spawn(move || {
+                if lock.lock_shared().is_ok() {
+                    let _ = tell.send(());
+                }
+            })
+    });
+    let exited = |grace: Duration| waiting.is_ok() && gone.recv_timeout(grace).is_ok();
+    let stopped = exited(STOP_GRACE)
+        // Still that helper (not a recycled pid): stop it hard.
+        || procs::command_line(pid).is_some_and(|cmd| is_helper_command(&cmd))
+            && procs::terminate(pid)
+            && exited(Duration::from_secs(2));
+    if let Some(text) = &request {
+        clear_stop_request(&stop_file, text);
+    }
+    stopped
 }
 
 /// How long a new helper on Unix waits for an outranked incumbent to let go of `watchdog.lock` as it exits
@@ -557,7 +589,7 @@ const WINDOWS_LOCK_POLL: Duration = Duration::from_millis(20);
 /// helper runs, so it is ours; write the pidfile. Lock held: a live keeper means exit at once; otherwise
 /// claim and wait for the lock, within [`WINDOWS_TAKEOVER_WAIT`].
 ///
-/// NOM-328: the outranked helper is also ASKED to stop ([`request_stop`]), so it leaves within moments instead
+/// NOM-328: the outranked helper is also ASKED to stop ([`request_stop_at`]), so it leaves within moments instead
 /// of at its next iteration, and is stopped hard only if it is still there after [`STOP_GRACE`].
 #[cfg(windows)]
 pub async fn claim_single_instance(
@@ -568,11 +600,22 @@ pub async fn claim_single_instance(
     let start = tokio::time::Instant::now();
     let mut claimed = false;
     let mut outranked = None;
+    let stop_file = stop_request_path(pidfile_path);
+    let mut request = None;
+    // Our request goes once the outranked helper is gone, or once we gave up.
+    let clear = |request: &Option<String>| {
+        if let Some(text) = request {
+            clear_stop_request(&stop_file, text);
+        }
+    };
     loop {
         match lock.try_lock() {
             Ok(()) => break,
             Err(std::fs::TryLockError::WouldBlock) => {}
-            Err(std::fs::TryLockError::Error(_)) => return None,
+            Err(std::fs::TryLockError::Error(_)) => {
+                clear(&request);
+                return None;
+            }
         }
         // Asked on every turn of the wait, not only before our claim: two helpers started at once can both
         // find no pidfile, and the one holding the lock may write its pidfile AFTER ours. It keeps the slot
@@ -580,6 +623,7 @@ pub async fn claim_single_instance(
         let holder =
             read_pidfile(pidfile_path).filter(|h| h.pid != Pid::current() && holder_is_live(h));
         if holder.as_ref().is_some_and(|h| keeps_slot(h, from_desktop)) {
+            clear(&request);
             return None;
         }
         if !claimed {
@@ -587,7 +631,7 @@ pub async fn claim_single_instance(
             claimed = true;
             if let Some(holder) = holder {
                 // A failed write leaves the hard stop after the grace.
-                let _ = request_stop(pidfile_path, holder.pid);
+                request = request_stop_at(&stop_file, holder.pid).ok();
                 outranked = Some(holder.pid);
             }
         }
@@ -599,10 +643,12 @@ pub async fn claim_single_instance(
             let _ = procs::terminate(pid);
         }
         if start.elapsed() >= WINDOWS_TAKEOVER_WAIT {
+            clear(&request);
             return None;
         }
         tokio::time::sleep(WINDOWS_LOCK_POLL).await;
     }
+    clear(&request);
     write_own_pidfile(pidfile_path, from_desktop).ok()?;
     Some(InstanceClaim {
         _lock: lock,

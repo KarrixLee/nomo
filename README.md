@@ -382,7 +382,7 @@ computer names from the app's own App Group container. It never leaves the devic
 | `~/.config/cc-status/usage-tmp/` (`0700`) | the usage read's private temp and working folder, emptied before and after each read | watchdog |
 | `~/.config/cc-status/companion.lock`, `companion.pid` (`0600`) | Nomo Desktop's lock, held while it runs (the watchdog skips its idle exit while it is held), and which Nomo Desktop holds it (`<pid> <version> <build>`) | Nomo Desktop |
 | `~/.config/cc-status/watchdog.lock` (`0600`) | held by the running watchdog; Nomo Desktop waits on it to learn that the watchdog stopped | watchdog |
-| `~/.config/cc-status/watchdog.stop` (`0600`, Windows) | asks the watchdog whose pid it holds to stop (Windows has no signal to ask with); that watchdog removes it as it exits, and any other ignores it | reset, a newer watchdog |
+| `~/.config/cc-status/watchdog.stop`, `companion.stop` (`0600`, Windows) | asks the watchdog, or Nomo Desktop, named by pid and start time to stop (Windows has no signal to ask with); that process removes it as it exits, any other ignores it, and the asker removes it once its target is gone | reset, a newer watchdog, a newer Nomo Desktop |
 | `~/.config/cc-status/reset.lock` (`0600`) | held while `reset` runs; Nomo Desktop starts no watchdog until it is let go | reset, Nomo Desktop |
 | `~/.config/cc-status/no-login-item` | opt-out: while it exists, Nomo Desktop never adds itself to start at login | you, Nomo Desktop |
 | `~/.config/cc-status/login-item` (`0600`) | Nomo Desktop added its login item, and what the OS said about it last (`on`, `needs-approval`, `turned-off`); an item you turned off in the OS is never added again | Nomo Desktop |
@@ -893,7 +893,8 @@ the job (`nomo cc-status`, `nomo pair`, …); OpenCode loads one resident `.js` 
   `nomo.exe` directly, never through `cmd.exe` or PowerShell.
   If you turn it off in Task Manager or in Settings > Apps > Startup, it is never added again. Once unpaired,
   Nomo Desktop removes the value. Both programs start with no console window. A watchdog is asked to stop
-  through `watchdog.stop` and stopped hard only if it is still running 5 s later.
+  through `watchdog.stop`, an older Nomo Desktop through `companion.stop`, and either is stopped hard only
+  if it is still running 5 s later.
   On macOS, Nomo Desktop shows a menu bar icon (no Dock icon, no window, no web view): the link status,
   usage and approvals switches, pair and unpair, reset, start at login and help. Every item is also a
   command (`pair`, `unpair`, `reset`, `usage`, your agent's approvals command), and the menu writes the

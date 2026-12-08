@@ -309,9 +309,15 @@ pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
     // helper keeps (`state_folder`, D93) name the folder it will really use.
     let _ = fsx::create_private_dir_all(paths.root());
     if std::env::set_current_dir(paths.root()).is_err() {
-        // Windows: the profile folder (NOM-328); `/` there is the root of whatever drive it started on.
+        // Windows: the profile folder (NOM-328); `/` there is the root of whatever drive it started on. Only
+        // an absolute one: an unset USERPROFILE reads as the text `undefined`, a relative name.
         #[cfg(windows)]
-        let _ = std::env::set_current_dir(crate::base::paths::home_text(&process_env));
+        {
+            let profile = std::path::PathBuf::from(crate::base::paths::home_text(&process_env));
+            if profile.is_absolute() {
+                let _ = std::env::set_current_dir(profile);
+            }
+        }
         #[cfg(unix)]
         let _ = std::env::set_current_dir("/");
     }
@@ -455,6 +461,9 @@ async fn run(env: &HelperEnv) {
             services.shutdown();
             services.stop_state_writers().await; // before the release (NOM-261)
             ownership::release_single_instance(&env.paths.watchdog_pid());
+            // Windows: a stop request naming this helper goes with it, however the loop ended.
+            #[cfg(windows)]
+            signals.clear_own_request();
             let ((), ()) = futures_join(services.stop_timers(&clear), courier.stop()).await;
         }
         Ended::Signal(exit_at) => {
@@ -467,7 +476,7 @@ async fn run(env: &HelperEnv) {
             services.shutdown();
             services.stop_state_writers().await;
             ownership::release_single_instance(&env.paths.watchdog_pid());
-            // Windows: the stop request this helper obeyed goes with it (never a successor's).
+            // Windows: the stop request this helper obeyed goes with it (never another process's).
             #[cfg(windows)]
             signals.clear_own_request();
             let ((), ()) = futures_join(courier.stop(), tokio::time::sleep_until(exit_at)).await;
@@ -955,7 +964,7 @@ async fn futures_join<A, B>(a: impl Future<Output = A>, b: impl Future<Output = 
 /// SIGTERM / SIGINT (the entry's `process.on`). A hook that outranks us SIGTERMs us; default handling
 /// would skip the teardown and leave the pidfile claimed by a dead pid.
 ///
-/// Windows (NOM-328): a stop request, `watchdog.stop` naming this process (`ownership::request_stop`), seen
+/// Windows (NOM-328): a stop request, `watchdog.stop` naming this process (`ownership::request_stop_at`), seen
 /// through the state folder's doorbell (`base/watch.rs`). Sign-out and shutdown end the helper without a word
 /// (it has no window to hear them); every state file is written atomically, so nothing is left half-written.
 struct Signals {
@@ -963,6 +972,9 @@ struct Signals {
     streams: Vec<tokio::signal::unix::Signal>,
     #[cfg(windows)]
     stop_file: std::path::PathBuf,
+    /// The request that names this process (`ownership::stop_request_text`): pid and start time.
+    #[cfg(windows)]
+    own: String,
     /// Rung by the watch thread. `Arc<Notify>`: the one value shared with that thread, holding at most one
     /// stored wake-up however many rings come.
     #[cfg(windows)]
@@ -995,6 +1007,7 @@ impl Signals {
         let watch = FolderWatch::new(paths.root(), Files::FolderOnly, move || bell.notify_one());
         Self {
             stop_file: ownership::stop_request_path(&paths.watchdog_pid()),
+            own: ownership::stop_request_text(crate::base::procs::Pid::current()),
             rung: watch.is_some().then_some(rung),
             _watch: watch,
         }
@@ -1006,7 +1019,7 @@ impl Signals {
             return std::future::pending().await;
         };
         loop {
-            if ownership::stop_requested(&self.stop_file) {
+            if ownership::stop_requested(&self.stop_file, &self.own) {
                 return;
             }
             rung.notified().await;
@@ -1014,9 +1027,7 @@ impl Signals {
     }
 
     fn clear_own_request(&self) {
-        if ownership::stop_requested(&self.stop_file) {
-            fsx::remove_if_present(&self.stop_file);
-        }
+        ownership::clear_stop_request(&self.stop_file, &self.own);
     }
 }
 

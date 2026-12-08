@@ -37,6 +37,9 @@ fn main() {
         Ok(claim) => claim,
         Err(why) => return note(&trace, "not-started", why.as_str()),
     };
+    // Windows: a newer companion asks this one to quit with `companion.stop` (Unix: SIGTERM).
+    #[cfg(windows)]
+    let _stop_watch = desktop::exit_when_asked_to_stop(&paths);
     let Some(engine) = std::env::current_exe()
         .ok()
         .as_deref()

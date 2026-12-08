@@ -25,6 +25,9 @@ const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Star
 
 #[derive(Debug)]
 pub struct RunKey {
+    /// The keys under HKCU: [`RUN`] and [`APPROVED`]; the tests' own keys elsewhere.
+    run: &'static str,
+    approved: &'static str,
     value: String,
     exe: PathBuf,
 }
@@ -33,17 +36,54 @@ impl RunKey {
     /// The Run key for THIS companion, only when it runs from the install folder: a copy anywhere else (the
     /// plugin's folder, a build folder) is deleted or moved by the next update, and the item would point at
     /// nothing.
+    ///
+    /// Our value pointing at another path (an install folder that moved) is pointed at this one, unless the
+    /// user switched the item off: it is still the item Nomo added, and left alone it starts nothing.
     pub fn for_installed_companion() -> Option<Self> {
         let exe = std::env::current_exe().ok()?;
         let dir = install::windows_install_dir(&process_env)?;
-        same_folder(exe.parent()?, &dir).then(|| Self::new(exe, ids::WINDOWS_RUN_VALUE))
+        if !same_path(exe.parent()?, &dir) {
+            return None;
+        }
+        let mut key = Self::new(exe, ids::WINDOWS_RUN_VALUE, RUN, APPROVED);
+        key.repair_stale_path();
+        Some(key)
     }
 
-    fn new(exe: PathBuf, value: &str) -> Self {
+    fn new(exe: PathBuf, value: &str, run: &'static str, approved: &'static str) -> Self {
         RunKey {
+            run,
+            approved,
             value: value.to_owned(),
             exe,
         }
+    }
+
+    /// Our value exists, the user's switch is on, and it names another path: write ours.
+    fn repair_stale_path(&mut self) {
+        let stale = matches!(self.read(self.run), Ok(Some(_)))
+            && !self.names_this_exe()
+            && self.user_switch_on();
+        if stale {
+            // Best-effort: the rule then sees it as off and leaves it.
+            let _ = self.register();
+        }
+    }
+
+    /// The Run value names this companion (its data is the quoted path, however spelled).
+    fn names_this_exe(&self) -> bool {
+        let data: io::Result<OsString> = RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey_with_flags(self.run, KEY_QUERY_VALUE)
+            .and_then(|k| k.get_value(&self.value));
+        data.is_ok_and(|d| {
+            let text = d.to_string_lossy();
+            same_path(Path::new(text.trim().trim_matches('"')), &self.exe)
+        })
+    }
+
+    /// Task Manager's switch for our value is on (or was never touched).
+    fn user_switch_on(&self) -> bool {
+        !matches!(self.read(self.approved), Ok(Some(switch)) if !login_item::startup_approved(Some(&switch)))
     }
 
     /// Our value's raw bytes under `key`: `Ok(None)` when the key or the value does not exist.
@@ -60,15 +100,15 @@ impl RunKey {
 }
 
 impl LoginItemOs for RunKey {
+    /// On only when our value names THIS companion and the user's switch is on: a value naming another path
+    /// starts something else (or nothing).
     fn state(&self) -> OsState {
-        match self.read(RUN) {
+        match self.read(self.run) {
             // The registry could not be read: nothing is known, so nothing is done.
             Err(_) => OsState::Unsupported,
-            Ok(None) => OsState::Off,
-            Ok(Some(_)) => match self.read(APPROVED) {
-                Ok(switch) if !login_item::startup_approved(switch.as_deref()) => OsState::Off,
-                _ => OsState::On,
-            },
+            // `names_this_exe` reads the value: a missing one names nothing.
+            Ok(_) if self.names_this_exe() && self.user_switch_on() => OsState::On,
+            Ok(_) => OsState::Off,
         }
     }
 
@@ -78,19 +118,20 @@ impl LoginItemOs for RunKey {
         let mut data = OsString::from("\"");
         data.push(&self.exe);
         data.push("\"");
-        let (run, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(RUN)?;
+        let (run, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(self.run)?;
         run.set_value(&self.value, &data)
     }
 
     fn unregister(&mut self) -> io::Result<()> {
         RegKey::predef(HKEY_CURRENT_USER)
-            .open_subkey_with_flags(RUN, KEY_SET_VALUE)?
+            .open_subkey_with_flags(self.run, KEY_SET_VALUE)?
             .delete_value(&self.value)
     }
 }
 
-/// The same folder on disk, however each path is spelled (case, short names, `\\?\`).
-fn same_folder(a: &Path, b: &Path) -> bool {
+/// The same file or folder on disk, however each path is spelled (case, short names, `\\?\`). A path that
+/// does not exist is never the same.
+fn same_path(a: &Path, b: &Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
@@ -103,17 +144,33 @@ mod tests {
     use winreg::RegValue;
     use winreg::enums::RegType;
 
-    /// The real registry of this user, under a value name of the test's own (never `Nomo Desktop`, so a run
-    /// on a developer's PC leaves their item alone), removed at the end.
+    /// The tests' keys: never the real `Run` (a write there is what behaviour engines watch for), removed
+    /// with everything under them when the test ends, panic or not.
+    const TEST_ROOT: &str = r"Software\Nomo\test";
+    const TEST_RUN: &str = r"Software\Nomo\test\Run";
+    const TEST_APPROVED: &str = r"Software\Nomo\test\StartupApproved\Run";
+
+    struct RemoveTestKeys;
+
+    impl Drop for RemoveTestKeys {
+        fn drop(&mut self) {
+            let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(TEST_ROOT);
+        }
+    }
+
     #[test]
     fn the_run_key_round_trip_and_the_users_switch() {
-        let name = format!("Nomo Desktop test {}", std::process::id());
-        let path = r"C:\Users\테스트 user\AppData\Local\Programs\Nomo Desktop\nomo-desktop.exe";
-        let mut key = RunKey::new(PathBuf::from(path), &name);
+        let _cleanup = RemoveTestKeys;
+        // A real file, so "names this companion" can be checked on disk; a Korean name with spaces.
+        let dir = std::env::temp_dir().join(format!("nomo-runkey 테스트 {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("nomo-desktop.exe");
+        std::fs::write(&exe, b"").unwrap();
+        let name = "Nomo Desktop";
+        let mut key = RunKey::new(exe.clone(), name, TEST_RUN, TEST_APPROVED);
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-        // Task Manager's switch for this value: `Some(first byte)` writes it, `None` removes it.
         let set_switch = |first: Option<u8>| {
-            let (approved, _) = hkcu.create_subkey(APPROVED).unwrap();
+            let (approved, _) = hkcu.create_subkey(TEST_APPROVED).unwrap();
             match first {
                 Some(b) => {
                     let mut bytes = vec![0u8; 12];
@@ -122,22 +179,20 @@ mod tests {
                         bytes: bytes.into(),
                         vtype: RegType::REG_BINARY,
                     };
-                    approved.set_raw_value(&name, &value).unwrap();
+                    approved.set_raw_value(name, &value).unwrap();
                 }
-                None => approved.delete_value(&name).unwrap(),
+                None => approved.delete_value(name).unwrap(),
             }
         };
-        let _ = key.unregister();
         assert_eq!(key.state(), OsState::Off);
 
         key.register().unwrap();
         assert_eq!(key.state(), OsState::On);
-        let data: OsString = hkcu.open_subkey(RUN).unwrap().get_value(&name).unwrap();
-        assert_eq!(
-            data,
-            OsString::from(format!("\"{path}\"")),
-            "the value is the quoted path and nothing else"
-        );
+        let data: OsString = hkcu.open_subkey(TEST_RUN).unwrap().get_value(name).unwrap();
+        let mut want = OsString::from("\"");
+        want.push(&exe);
+        want.push("\"");
+        assert_eq!(data, want, "the value is the quoted path and nothing else");
 
         // Switched off in Task Manager: off, though the value is there.
         set_switch(Some(3));
@@ -146,19 +201,37 @@ mod tests {
         assert_eq!(key.state(), OsState::On);
         set_switch(None);
 
+        // Our value naming another path is not on, and is pointed back at us (the switch is on)...
+        let elsewhere = r#""C:\Nowhere\nomo-desktop.exe""#;
+        let run = hkcu
+            .open_subkey_with_flags(TEST_RUN, KEY_SET_VALUE)
+            .unwrap();
+        run.set_value(name, &elsewhere).unwrap();
+        assert_eq!(key.state(), OsState::Off);
+        key.repair_stale_path();
+        assert_eq!(key.state(), OsState::On);
+        // ... but never against the user's switch.
+        run.set_value(name, &elsewhere).unwrap();
+        set_switch(Some(3));
+        key.repair_stale_path();
+        let data: String = hkcu.open_subkey(TEST_RUN).unwrap().get_value(name).unwrap();
+        assert_eq!(data, elsewhere);
+        set_switch(None);
+
         key.unregister().unwrap();
         assert_eq!(key.state(), OsState::Off);
         assert!(key.unregister().is_err(), "nothing left to delete");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn only_the_install_folder_counts() {
+    fn only_the_same_path_counts() {
         let dir = std::env::temp_dir().join(format!("nomo-runkey-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let upper = PathBuf::from(dir.to_string_lossy().to_uppercase());
-        assert!(same_folder(&dir, &upper), "case does not matter on Windows");
-        assert!(!same_folder(&dir, &std::env::temp_dir()));
-        assert!(!same_folder(&dir.join("missing"), &dir.join("missing")));
+        assert!(same_path(&dir, &upper), "case does not matter on Windows");
+        assert!(!same_path(&dir, &std::env::temp_dir()));
+        assert!(!same_path(&dir.join("missing"), &dir.join("missing")));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

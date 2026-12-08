@@ -2,7 +2,7 @@
 //! and state folder, against a closed relay port. What `tests/companion.rs` proves on Unix with signals, here
 //! with what Windows has: a hard stop (`taskkill /F`) and the `watchdog.stop` request.
 //!
-//! The Run key itself is tested in `src/bin/nomo-desktop/run_key.rs` (under a value name of its own); these
+//! The Run key itself is tested in `src/bin/nomo-desktop/run_key.rs` (under a test key of its own); these
 //! companions run outside the install folder, so they never touch it.
 
 #![cfg(windows)]
@@ -16,7 +16,8 @@ use nomo::base::paths::StatePaths;
 use nomo::base::procs::{self, Pid};
 use nomo::crypto::SymmetricKey;
 use nomo::helper::ownership::{
-    STOP_GRACE, instance_lock_path, open_lock_file, read_pidfile, request_stop, stop_request_path,
+    STOP_GRACE, instance_lock_path, open_lock_file, read_pidfile, request_stop_at,
+    stop_request_path,
 };
 mod support;
 
@@ -69,11 +70,12 @@ impl Rig {
         cmd
     }
 
-    fn start_companion(&mut self) {
+    fn start_companion(&mut self) -> usize {
         let child = Rig::command(self.sandbox.nomo_desktop(), 100)
             .spawn()
             .unwrap();
         self.children.push(child);
+        self.children.len() - 1
     }
 
     fn start_helper(&mut self, poll_ms: u64) -> usize {
@@ -156,11 +158,14 @@ fn the_companion_keeps_the_helper_running_while_paired() {
 fn two_helpers_started_at_once_leave_one() {
     let mut rig = Rig::new("twins");
     rig.pair();
+    let started = Instant::now();
     let (a, b) = (rig.start_helper(100), rig.start_helper(100));
+    // The loser leaves at once (it sees the slot is kept), never only after a takeover wait.
     assert!(
-        eventually(SOON, || rig.exited(a) || rig.exited(b)),
+        eventually(STOP_GRACE, || rig.exited(a) || rig.exited(b)),
         "both kept running"
     );
+    assert!(started.elapsed() < STOP_GRACE, "{:?}", started.elapsed());
     let survivor = if rig.exited(a) { b } else { a };
     let pid = rig.children[survivor].id();
     assert!(
@@ -171,7 +176,8 @@ fn two_helpers_started_at_once_leave_one() {
 }
 
 /// `watchdog.stop` naming the helper ends it through its own teardown, within moments; one naming any other
-/// process is ignored. The request goes with the helper.
+/// process, or the helper's pid with another start time (a request left for an earlier process that had the
+/// same pid), is ignored. The request goes with the helper.
 #[test]
 fn a_stop_request_stops_the_helper_it_names() {
     let mut rig = Rig::new("stop");
@@ -181,15 +187,19 @@ fn a_stop_request_stops_the_helper_it_names() {
     assert!(eventually(SOON, || rig.helper() == Some(pid)));
     let pidfile = rig.paths.watchdog_pid();
 
-    request_stop(&pidfile, Pid(std::process::id())).unwrap();
+    let stop_file = stop_request_path(&pidfile);
+    request_stop_at(&stop_file, Pid(std::process::id())).unwrap();
     std::thread::sleep(Duration::from_secs(1));
     assert!(
         !rig.exited(child),
         "stopped by a request for another process"
     );
+    std::fs::write(&stop_file, format!("{pid} 1")).unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!rig.exited(child), "stopped by a stale request for its pid");
 
     let asked = Instant::now();
-    request_stop(&pidfile, Pid(pid)).unwrap();
+    request_stop_at(&stop_file, Pid(pid)).unwrap();
     assert!(
         eventually(ASKED, || rig.exited(child)),
         "the helper did not stop when asked"
@@ -234,6 +244,45 @@ fn a_newer_helper_asks_the_outranked_one_to_stop() {
     );
 }
 
+/// A newer Nomo Desktop asks the outranked one to quit with `companion.stop` (an update): it quits on its own
+/// (exit 0; `taskkill /F` exits 1) well inside the grace, and the request goes with it.
+#[test]
+fn a_newer_companion_asks_the_outranked_one_to_quit() {
+    let mut rig = Rig::new("companion-update");
+    let old = rig.start_companion();
+    let old_pid = rig.children[old].id();
+    let pidfile = rig.paths.companion_pid();
+    assert!(eventually(SOON, || {
+        read_pidfile(&pidfile).is_some_and(|p| p.pid.0 == old_pid)
+    }));
+    // A bare pid reads as older than any version: the running companion is now outranked.
+    std::fs::write(&pidfile, old_pid.to_string()).unwrap();
+
+    let started = Instant::now();
+    let new = rig.start_companion();
+    let new_pid = rig.children[new].id();
+    assert!(
+        eventually(ASKED, || rig.exited(old)),
+        "the old companion did not quit when asked"
+    );
+    assert!(started.elapsed() < STOP_GRACE, "{:?}", started.elapsed());
+    assert!(
+        rig.children[old].wait().unwrap().success(),
+        "the old companion was stopped hard, not asked"
+    );
+    assert!(
+        eventually(SOON, || {
+            read_pidfile(&pidfile).is_some_and(|p| p.pid.0 == new_pid)
+        }),
+        "the newer companion did not take over"
+    );
+    assert!(!rig.exited(new));
+    assert!(
+        !rig.paths.companion_stop().exists(),
+        "the request outlived the old companion"
+    );
+}
+
 /// `reset` on Windows asks the helper to stop and it does, through its own teardown (exit 0; a hard stop
 /// exits 1).
 #[test]
@@ -253,5 +302,9 @@ fn reset_asks_the_helper_to_stop() {
     assert!(
         rig.children[child].wait().unwrap().success(),
         "stopped hard, not asked"
+    );
+    assert!(
+        !stop_request_path(&rig.paths.watchdog_pid()).exists(),
+        "the request outlived the helper"
     );
 }

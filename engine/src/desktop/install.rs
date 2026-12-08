@@ -86,6 +86,8 @@ pub fn start_companion(companion: &Path) -> io::Result<()> {
 
 /// The rename-aside suffix: `<name>.old-<pid>-<nanos>`, unique across processes and calls.
 const OLD_MARK: &str = ".old-";
+/// The copy being written: `<name>.new`, renamed into place once whole.
+const NEW_MARK: &str = ".new";
 
 /// Put `src` at `dest`: copy to `<dest>.new`, rename the current `dest` aside, rename the copy in.
 fn place(src: &Path, dest: &Path) -> io::Result<()> {
@@ -93,9 +95,13 @@ fn place(src: &Path, dest: &Path) -> io::Result<()> {
         return Ok(());
     }
     let mut new = dest.as_os_str().to_owned();
-    new.push(".new");
+    new.push(NEW_MARK);
     let new = PathBuf::from(new);
-    std::fs::copy(src, &new)?;
+    if let Err(e) = std::fs::copy(src, &new) {
+        // A copy that failed part way (a full disk) leaves no half file behind.
+        let _ = std::fs::remove_file(&new);
+        return Err(e);
+    }
     let aside = dest.exists().then(|| {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -111,11 +117,17 @@ fn place(src: &Path, dest: &Path) -> io::Result<()> {
         return Err(e);
     }
     if let Err(e) = std::fs::rename(&new, dest) {
-        // Never leave the folder without this file: the old one goes back.
-        if let Some(aside) = &aside {
-            let _ = std::fs::rename(aside, dest);
-        }
         let _ = std::fs::remove_file(&new);
+        // Never leave the folder without this file: the old one goes back. When even that fails the error
+        // says so, for the caller's trace: the folder then lacks `dest` until the next install.
+        if let Some(aside) = &aside
+            && let Err(restore) = std::fs::rename(aside, dest)
+        {
+            return Err(io::Error::new(
+                e.kind(),
+                format!("{e}; the old copy could not be put back either: {restore}"),
+            ));
+        }
         return Err(e);
     }
     Ok(())
@@ -123,7 +135,7 @@ fn place(src: &Path, dest: &Path) -> io::Result<()> {
 
 /// Are `a` and `b` the same bytes? A missing `b` is not. Whole files in memory: two engines of ~10 MB, once
 /// per `nomo setup`, and only when their sizes match.
-fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
+pub(crate) fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
     let Ok(b_meta) = std::fs::metadata(b) else {
         return Ok(false);
     };
@@ -142,7 +154,10 @@ fn prune_old_copies(dir: &Path) {
         return;
     };
     for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().contains(OLD_MARK) {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        // Old copies, and a `.new` an install that was cut off left behind.
+        if name.contains(OLD_MARK) || name.ends_with(NEW_MARK) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -219,8 +234,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let stale = dir.join(format!("nomo{}.old-1-2", std::env::consts::EXE_SUFFIX));
         write(&stale, "old");
+        let half = dir.join(format!("nomo-desktop{}.new", std::env::consts::EXE_SUFFIX));
+        write(&half, "cut off");
         install(&dir, &src, &src).unwrap();
         assert!(!stale.exists());
+        assert!(
+            !half.exists(),
+            "a half copy from a cut-off install is pruned too"
+        );
     }
 
     /// The point of it all: an engine that RUNS is replaced anyway (Windows cannot overwrite it, only rename

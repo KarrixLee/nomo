@@ -113,7 +113,7 @@ impl NoClaim {
 /// version keeps it. An older one (the app was updated in place while it ran) is asked to stop with SIGTERM,
 /// only when its executable is named `nomo-desktop` (a recycled pid is never signalled). Whenever the lock is
 /// held and no live companion keeps the slot, the lock is waited for, within [`TAKEOVER_WAIT`]. On Windows an
-/// older one is stopped hard ([`ask_to_stop`]).
+/// older one is asked with `companion.stop` and stopped hard only after a grace ([`take_over`]).
 ///
 /// # Errors
 ///
@@ -125,15 +125,15 @@ pub fn claim_companion(paths: &StatePaths) -> Result<CompanionClaim, NoClaim> {
         Ok(()) => lock,
         Err(TryLockError::Error(_)) => return Err(NoClaim::LockFailed),
         Err(TryLockError::WouldBlock) => {
-            if let Some(holder) = ownership::read_pidfile(&paths.companion_pid())
-                .filter(|h| h.pid != Pid::current() && is_live_companion(h.pid))
+            let holder = ownership::read_pidfile(&paths.companion_pid())
+                .filter(|h| h.pid != Pid::current() && is_live_companion(h.pid));
+            if holder
+                .as_ref()
+                .is_some_and(|h| ownership::keeps_slot(h, false))
             {
-                if ownership::keeps_slot(&holder, false) {
-                    return Err(NoClaim::Kept);
-                }
-                ask_to_stop(holder.pid);
+                return Err(NoClaim::Kept);
             }
-            wait_for_lock(&lock)?;
+            take_over(paths, &lock, holder.map(|h| h.pid))?;
             lock
         }
     };
@@ -161,17 +161,68 @@ fn names_nomo_desktop(cmd: &str) -> bool {
         .is_some_and(|n| n == format!("{}{}", ids::BINARY_NAME, std::env::consts::EXE_SUFFIX))
 }
 
-/// Unix: SIGTERM. Windows: a hard stop (there is no signal to ask with), which is safe for a companion: it
-/// holds a lock and nothing else (no file it writes is left half-done, its helper runs on), and the OS lets go
-/// of the lock as it ends. That is how a new install takes over at once (NOM-328, `install::start_companion`).
-fn ask_to_stop(pid: Pid) {
-    // A process that already exited cannot be stopped; the lock wait below decides either way.
-    let _ = crate::base::procs::terminate(pid);
+/// Wait for the lock, after asking the older companion `older` (when one runs) to quit: SIGTERM on Unix.
+#[cfg(unix)]
+fn take_over(_paths: &StatePaths, lock: &File, older: Option<Pid>) -> Result<(), NoClaim> {
+    if let Some(pid) = older {
+        // A process that already exited cannot be signalled; the lock wait decides either way.
+        let _ = crate::base::procs::terminate(pid);
+    }
+    wait_for_lock(lock, TAKEOVER_WAIT)
 }
 
-/// Take the lock once its holder lets go, within [`TAKEOVER_WAIT`].
-fn wait_for_lock(lock: &File) -> Result<(), NoClaim> {
-    let deadline = std::time::Instant::now() + TAKEOVER_WAIT;
+/// Windows (NOM-328): ask with `companion.stop` (the companion quits when it sees it,
+/// [`exit_when_asked_to_stop`]); stop hard (`taskkill /F`) only a companion still running after
+/// [`ownership::STOP_GRACE`]. Safe even then: a companion holds a lock and nothing else.
+#[cfg(windows)]
+fn take_over(paths: &StatePaths, lock: &File, older: Option<Pid>) -> Result<(), NoClaim> {
+    let Some(pid) = older else {
+        return wait_for_lock(lock, TAKEOVER_WAIT);
+    };
+    let stop_file = paths.companion_stop();
+    // A failed write leaves the hard stop after the grace.
+    let request = ownership::request_stop_at(&stop_file, pid).ok();
+    let mut taken = wait_for_lock(lock, ownership::STOP_GRACE);
+    if taken == Err(NoClaim::StillHeld) && is_live_companion(pid) {
+        let _ = crate::base::procs::terminate(pid);
+        taken = wait_for_lock(lock, TAKEOVER_WAIT);
+    }
+    if let Some(text) = &request {
+        ownership::clear_stop_request(&stop_file, text);
+    }
+    taken
+}
+
+/// Windows (NOM-328): quit this companion as soon as `companion.stop` names it (a newer one taking over),
+/// seen through the state folder's doorbell. Quitting at once is its whole teardown: it holds a lock and
+/// nothing else, and its helper runs on. Keep the watch for the companion's life; `None` when the folder
+/// cannot be watched (a newer companion then stops it hard after the grace).
+#[cfg(windows)]
+pub fn exit_when_asked_to_stop(paths: &StatePaths) -> Option<crate::base::watch::FolderWatch> {
+    use crate::base::watch::{Files, FolderWatch};
+    fn quit_if_asked(stop_file: &Path, own: &str) {
+        if ownership::stop_requested(stop_file, own) {
+            ownership::clear_stop_request(stop_file, own);
+            std::process::exit(0);
+        }
+    }
+    let stop_file = paths.companion_stop();
+    let own = ownership::stop_request_text(Pid::current());
+    let watch = {
+        // The watch thread owns its copy; this thread keeps one for the first look below.
+        let (stop_file, own) = (stop_file.clone(), own.clone());
+        FolderWatch::new(paths.root(), Files::FolderOnly, move || {
+            quit_if_asked(&stop_file, &own);
+        })
+    };
+    // A request written before the watch began.
+    quit_if_asked(&stop_file, &own);
+    watch
+}
+
+/// Take the lock once its holder lets go, within `wait`.
+fn wait_for_lock(lock: &File, wait: std::time::Duration) -> Result<(), NoClaim> {
+    let deadline = std::time::Instant::now() + wait;
     loop {
         match lock.try_lock() {
             Ok(()) => return Ok(()),
