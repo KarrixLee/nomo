@@ -502,6 +502,7 @@ impl Bridge {
         let status = crate::helper::ownership::ensure_helper_with(
             &self.paths.watchdog_pid(),
             self.seams.skip_helper,
+            false,
             &mut || {
                 if let Ok(child) = crate::helper::ownership::spawn_helper_child() {
                     started.push(child);

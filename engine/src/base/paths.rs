@@ -307,6 +307,31 @@ impl StatePaths {
     pub fn usage_tmp(&self) -> PathBuf {
         self.file("usage-tmp")
     }
+    /// Nomo Desktop's lock (NOM-338): held exclusively for the companion's whole life and let go by the OS
+    /// however it ends, so "a companion is running" is one `try_lock_shared` away, crash included.
+    pub fn companion_lock(&self) -> PathBuf {
+        self.file("companion.lock")
+    }
+    /// Nomo Desktop's pidfile, in the helper's frozen format (`<pid> <version> <build>`): which companion
+    /// holds the lock, for `status` and for a newer companion's takeover.
+    pub fn companion_pid(&self) -> PathBuf {
+        self.file("companion.pid")
+    }
+    /// Held exclusively by `reset` while it runs (NOM-338): Nomo Desktop takes it shared before it starts a
+    /// helper, so it never starts one in the middle of a reset that is clearing what that helper would send.
+    pub fn reset_lock(&self) -> PathBuf {
+        self.file("reset.lock")
+    }
+    /// The start-at-login opt-out (zero-byte flag), the user's choice: while it exists Nomo Desktop never
+    /// adds its login item. In the state folder, so it survives every update.
+    pub fn no_login_item(&self) -> PathBuf {
+        self.file("no-login-item")
+    }
+    /// The login item Nomo Desktop added, and what the OS said about it at the companion's last look
+    /// (`on`, `needs-approval` or `turned-off`). Absent: Nomo has not added one (or removed it itself).
+    pub fn login_item(&self) -> PathBuf {
+        self.file("login-item")
+    }
     pub fn cursor_ignored_dir(&self) -> PathBuf {
         self.file("cursor-ignored")
     }

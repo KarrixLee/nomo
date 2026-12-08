@@ -2,9 +2,11 @@
 //! `parseWatchdogPidfile`, `isWatchdogCommand`, `watchdogHolderIsLive`, the decision half of
 //! `ensureWatchdogStatus`).
 //!
-//! FORMAT, frozen across versions: `"<pid> <version>[ <build>]"`, single spaces, no newline. It is
+//! FORMAT, frozen across versions: `"<pid> <version>[ <build>[ desktop]]"`, single spaces, no newline. It is
 //! `parseInt`-compatible on purpose: every old reader does `parseInt(raw.trim(), 10)` and still gets the
-//! pid, and a bare-pid file from an old build reads here as "version unknown", i.e. older.
+//! pid, and a bare-pid file from an old build reads here as "version unknown", i.e. older. The fourth word
+//! (2.5.7, NOM-338) marks a helper Nomo Desktop started: every older reader (TypeScript's three-name
+//! destructuring included) ignores it.
 //!
 //! The parse, the identity test and the eviction DECISION are pure functions; [`ensure_helper`] acts on
 //! them for a hook (signal an outranked incumbent once, spawn `nomo cc-watchdog`).
@@ -28,7 +30,13 @@ pub struct Pidfile {
     pub version: Option<String>,
     /// The incumbent's build stamp; absent when it predates stamps or could not compute one.
     pub build: Option<String>,
+    /// Nomo Desktop started it (the fourth word `desktop`), so it runs in the login session's environment,
+    /// not an agent's: the first hook replaces it once with a helper in its own ([`ensure_decision`]).
+    pub from_desktop: bool,
 }
+
+/// The fourth pidfile word of a helper Nomo Desktop started.
+const FROM_DESKTOP: &str = "desktop";
 
 /// The pidfile text for this process. An empty or absent build is omitted, byte for byte the two-field
 /// form older builds wrote.
@@ -51,6 +59,7 @@ pub fn parse_pidfile(raw: &str) -> Option<Pidfile> {
         pid,
         version: fields.next().map(str::to_owned),
         build: fields.next().map(str::to_owned),
+        from_desktop: fields.next() == Some(FROM_DESKTOP),
     })
 }
 
@@ -86,6 +95,8 @@ pub enum Holder<'a> {
         pid: Pid,
         version: Option<&'a str>,
         build: Option<&'a str>,
+        /// Nomo Desktop started it ([`Pidfile::from_desktop`]).
+        from_desktop: bool,
     },
 }
 
@@ -111,6 +122,7 @@ pub fn holder(pidfile: &Pidfile, my_euid: u32) -> Holder<'_> {
         pid: pidfile.pid,
         version: pidfile.version.as_deref(),
         build: pidfile.build.as_deref(),
+        from_desktop: pidfile.from_desktop,
     }
 }
 
@@ -118,10 +130,17 @@ pub fn holder(pidfile: &Pidfile, my_euid: u32) -> Holder<'_> {
 /// - same version and builds not both-known-and-different → confirmed;
 /// - a different version this build does not outrank (newer, or unparseable) → confirmed, left alone;
 /// - otherwise evict it once and spawn.
+///
+/// One exception to "same build → confirmed": a helper Nomo Desktop started (`from_desktop`) runs in the login
+/// session's environment (a login item's PATH is `/usr/bin:/bin:/usr/sbin:/sbin`, with no `CODEX_HOME`,
+/// `CLAUDE_CONFIG_DIR` or proxy), so a caller that is NOT Nomo Desktop (`me_desktop` false: a hook, the
+/// OpenCode bridge) replaces it once with a helper in its own environment. Nomo Desktop then keeps that one
+/// (it confirms any same-build helper), so this happens once per Desktop-started helper, never back and forth.
 pub fn ensure_decision(
     holder: Holder<'_>,
     my_version: &str,
     my_build: Option<&str>,
+    me_desktop: bool,
 ) -> EnsureDecision {
     match holder {
         Holder::Absent => EnsureDecision::Spawn { evict: None },
@@ -129,9 +148,11 @@ pub fn ensure_decision(
             pid,
             version,
             build,
+            from_desktop,
         } => {
             let same_version = version == Some(my_version);
-            if same_version && !build_differs(build, my_build)
+            let same_build = same_version && !build_differs(build, my_build);
+            if same_build && !gives_way(from_desktop, me_desktop)
                 || !same_version && !version_outranks(my_version, version)
             {
                 EnsureDecision::Confirmed {
@@ -163,15 +184,17 @@ pub struct HelperStatus {
 /// The check itself is kernel queries only (no child process). SPAWNS a detached `nomo cc-watchdog`
 /// when needed.
 pub fn ensure_helper(pidfile_path: &Path, skip: bool) -> HelperStatus {
-    ensure_helper_with(pidfile_path, skip, &mut spawn_helper)
+    ensure_helper_with(pidfile_path, skip, false, &mut spawn_helper)
 }
 
 /// [`ensure_helper`] with the spawn left to the caller: a LONG-LIVED caller (the OpenCode bridge) must reap
 /// the helper it starts, or each replacement stays a zombie under it for the rest of its life. `spawn` is
-/// called at most once, exactly where [`ensure_helper`] would start `<this binary> cc-watchdog`.
+/// called at most once, exactly where [`ensure_helper`] would start `<this binary> cc-watchdog`. `me_desktop`:
+/// the caller is Nomo Desktop, which keeps a same-build helper whoever started it ([`ensure_decision`]).
 pub fn ensure_helper_with(
     pidfile_path: &Path,
     skip: bool,
+    me_desktop: bool,
     spawn: &mut dyn FnMut(),
 ) -> HelperStatus {
     if skip {
@@ -181,7 +204,7 @@ pub fn ensure_helper_with(
     let holder = pidfile
         .as_ref()
         .map_or(Holder::Absent, |p| holder(p, my_euid()));
-    match ensure_decision(holder, PLUGIN_VERSION, Some(BUILD_STAMP)) {
+    match ensure_decision(holder, PLUGIN_VERSION, Some(BUILD_STAMP), me_desktop) {
         EnsureDecision::Confirmed { pid, version } => HelperStatus {
             confirmed: true,
             version,
@@ -283,12 +306,15 @@ const TAKEOVER_POLL: Duration = Duration::from_millis(5);
 /// and the new helper left as ownerless at its first iteration: no helper at all (BS-NEW-03, 1 in 6 on
 /// Linux CI). TypeScript never hit it only because Node takes tens of milliseconds to start.
 #[cfg(unix)]
-pub async fn claim_single_instance(pidfile_path: &Path) -> Option<InstanceClaim> {
+pub async fn claim_single_instance(
+    pidfile_path: &Path,
+    from_desktop: bool,
+) -> Option<InstanceClaim> {
     let me = Pid::current();
     let deadline = tokio::time::Instant::now() + TAKEOVER_WAIT;
     while let Some(holder) = read_pidfile(pidfile_path).filter(|h| h.pid != me && holder_is_live(h))
     {
-        if keeps_slot(&holder) {
+        if keeps_slot(&holder, from_desktop) {
             return None;
         }
         if tokio::time::Instant::now() >= deadline {
@@ -296,37 +322,138 @@ pub async fn claim_single_instance(pidfile_path: &Path) -> Option<InstanceClaim>
         }
         tokio::time::sleep(TAKEOVER_POLL).await;
     }
-    write_own_pidfile(pidfile_path).ok()?;
-    Some(InstanceClaim {})
+    // The lock BEFORE the pidfile (NOM-338): a pidfile that names a live helper means that helper holds its
+    // lock, so Nomo Desktop, woken by the pidfile's rename, can block on the lock at once (`desktop::keeper`).
+    let lock = take_instance_lock(&instance_lock_path(pidfile_path)).await;
+    // Two helpers started at once: the one that got the lock first claimed meanwhile. Same slot rule.
+    if read_pidfile(pidfile_path)
+        .is_some_and(|h| h.pid != me && holder_is_live(&h) && keeps_slot(&h, from_desktop))
+    {
+        return None;
+    }
+    write_own_pidfile(pidfile_path, from_desktop).ok()?;
+    let (lock, lock_problem) = match lock {
+        Ok(lock) => (lock, None),
+        Err(problem) => (None, Some(problem)),
+    };
+    Some(InstanceClaim {
+        _lock: lock,
+        lock_problem,
+    })
 }
 
-/// What a won [`claim_single_instance`] holds for the helper's whole life (keep it until the helper ends). On
-/// Windows the OS lock on `watchdog.lock`, which the OS lets go however the process ends; on Unix nothing:
-/// the pidfile and the kernel's process facts are the whole guarantee there.
+/// What a won [`claim_single_instance`] holds for the helper's whole life (keep it until the helper ends): the
+/// OS lock on `watchdog.lock`, which the OS lets go however the process ends, crash included. Nomo Desktop
+/// waits on it to learn that the helper is gone ([`crate::desktop::keeper`], NOM-338). On Windows it is also
+/// the single-instance exclusion; on Unix the pidfile and the kernel's process facts stay the whole
+/// guarantee, and the lock is only that signal (`None` when a thread holds it, see [`take_instance_lock`]).
 #[derive(Debug)]
 pub struct InstanceClaim {
     #[cfg(windows)]
     _lock: std::fs::File,
+    #[cfg(unix)]
+    _lock: Option<std::fs::File>,
+    /// Unix: why this helper runs without the lock (the caller traces it). Safe to run on: the pidfile still
+    /// keeps one helper; only Nomo Desktop's wait loses its signal, and it then wakes on the state folder's
+    /// doorbell instead of the lock.
+    pub lock_problem: Option<String>,
+}
+
+/// `watchdog.lock`, beside the pidfile.
+pub fn instance_lock_path(pidfile_path: &Path) -> std::path::PathBuf {
+    pidfile_path.with_extension("lock")
+}
+
+/// How long a new helper on Unix waits for an outranked incumbent to let go of `watchdog.lock` as it exits
+/// (its signal handler runs work in flight on to the pause, at most 250 ms). A bound, not a poll: the wait is
+/// one blocked thread the OS wakes.
+#[cfg(unix)]
+const INSTANCE_LOCK_WAIT: Duration = Duration::from_secs(2);
+
+/// The helper's lock on Unix, taken WITHOUT changing the takeover (D91): free (the normal case: an outranked
+/// 2.5.7+ incumbent let go as it exited, an older one never held it) → `Ok(Some)`. Still held by an incumbent
+/// that has not exited yet → one thread blocks on it ([`lock_in_thread`]) and this waits up to
+/// [`INSTANCE_LOCK_WAIT`] for it (`Ok(None)`: the thread holds it, or will once the incumbent is gone).
+///
+/// # Errors
+///
+/// Why the lock could not be opened or taken (no `flock` on this filesystem, an unopenable file).
+#[cfg(unix)]
+async fn take_instance_lock(path: &Path) -> Result<Option<std::fs::File>, String> {
+    let file = open_lock_file(path, true).map_err(|e| format!("open: {}", e.kind()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            let (tell, held) = tokio::sync::oneshot::channel();
+            lock_in_thread(file, move || {
+                let _ = tell.send(());
+            })
+            .map_err(|e| format!("thread: {}", e.kind()))?;
+            match tokio::time::timeout(INSTANCE_LOCK_WAIT, held).await {
+                Ok(Ok(())) => Ok(None),
+                Ok(Err(_)) => Err("lock failed".to_owned()),
+                Err(_) => Err("still held by the helper before".to_owned()),
+            }
+        }
+        Err(std::fs::TryLockError::Error(e)) => Err(format!("lock: {}", e.kind())),
+    }
+}
+
+/// Block on `file`'s exclusive lock in a thread of its own, which keeps it for the rest of the process's life
+/// (no polling: the OS wakes it when the holder lets go), and call `held` once it is ours. `held` is never
+/// called when the lock call fails. Unix and Windows alike (`flock`, `LockFileEx`).
+///
+/// # Errors
+///
+/// The thread could not be started.
+pub fn lock_in_thread(
+    file: std::fs::File,
+    held: impl FnOnce() + Send + 'static,
+) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("nomo-lock-holder".to_owned())
+        .spawn(move || {
+            if file.lock().is_ok() {
+                held();
+                // Held by this parked thread until the process ends; `park` can wake spuriously.
+                loop {
+                    std::thread::park();
+                }
+            }
+        })?;
+    Ok(())
+}
+
+/// A same-build helper Nomo Desktop started gives way once to one started by anyone else (NOM-338): it runs in
+/// the login session's environment, a hook's in the user's shell environment.
+fn gives_way(holder_from_desktop: bool, me_desktop: bool) -> bool {
+    holder_from_desktop && !me_desktop
 }
 
 /// Does the live helper this pidfile names keep the slot from this build? Same version and build, or a NEWER
 /// version: a live newer helper is never overthrown (2.5.3), highest version wins, as in [`ensure_helper`].
-fn keeps_slot(holder: &Pidfile) -> bool {
+/// But a same-build helper Nomo Desktop started gives way to one that Desktop did not (`me_desktop` false), as
+/// [`ensure_decision`] says. Nomo Desktop's own takeover follows the same rule
+/// ([`crate::desktop::claim_companion`]; its pidfile never carries the Desktop word).
+pub(crate) fn keeps_slot(holder: &Pidfile, me_desktop: bool) -> bool {
     holder.version.as_deref() == Some(PLUGIN_VERSION)
         && !build_differs(holder.build.as_deref(), Some(BUILD_STAMP))
+        && !gives_way(holder.from_desktop, me_desktop)
         || holder
             .version
             .as_deref()
             .is_some_and(|v| version_outranks(v, Some(PLUGIN_VERSION)))
 }
 
-/// Our pidfile, written with the umask's mode, atomically, as today.
-fn write_own_pidfile(pidfile_path: &Path) -> std::io::Result<()> {
-    fsx::atomic_write(
-        pidfile_path,
-        format_pidfile(Pid::current(), PLUGIN_VERSION, Some(BUILD_STAMP)).as_bytes(),
-        None,
-    )
+/// Our pidfile, written with the umask's mode, atomically, as today; with the fourth word when Nomo Desktop
+/// started us (a build stamp always comes first, so the word can never be read as one).
+fn write_own_pidfile(pidfile_path: &Path, from_desktop: bool) -> std::io::Result<()> {
+    let mut text = format_pidfile(Pid::current(), PLUGIN_VERSION, Some(BUILD_STAMP));
+    if from_desktop && !BUILD_STAMP.is_empty() {
+        text.push(' ');
+        text.push_str(FROM_DESKTOP);
+    }
+    fsx::atomic_write(pidfile_path, text.as_bytes(), None)
 }
 
 /// How long a new helper on Windows waits for an outranked incumbent to see its lost claim and leave: the
@@ -348,8 +475,11 @@ const WINDOWS_LOCK_POLL: Duration = Duration::from_millis(20);
 /// helper runs, so it is ours; write the pidfile. Lock held: a live keeper means exit at once; otherwise
 /// claim and wait for the lock, within [`WINDOWS_TAKEOVER_WAIT`].
 #[cfg(windows)]
-pub async fn claim_single_instance(pidfile_path: &Path) -> Option<InstanceClaim> {
-    let lock = open_instance_lock(&pidfile_path.with_extension("lock")).ok()?;
+pub async fn claim_single_instance(
+    pidfile_path: &Path,
+    from_desktop: bool,
+) -> Option<InstanceClaim> {
+    let lock = open_lock_file(&instance_lock_path(pidfile_path), true).ok()?;
     let deadline = tokio::time::Instant::now() + WINDOWS_TAKEOVER_WAIT;
     let mut claimed = false;
     loop {
@@ -359,10 +489,12 @@ pub async fn claim_single_instance(pidfile_path: &Path) -> Option<InstanceClaim>
             Err(std::fs::TryLockError::Error(_)) => return None,
         }
         if !claimed {
-            if read_pidfile(pidfile_path).is_some_and(|h| holder_is_live(&h) && keeps_slot(&h)) {
+            if read_pidfile(pidfile_path)
+                .is_some_and(|h| holder_is_live(&h) && keeps_slot(&h, from_desktop))
+            {
                 return None;
             }
-            write_own_pidfile(pidfile_path).ok()?;
+            write_own_pidfile(pidfile_path, from_desktop).ok()?;
             claimed = true;
         }
         if tokio::time::Instant::now() >= deadline {
@@ -370,26 +502,42 @@ pub async fn claim_single_instance(pidfile_path: &Path) -> Option<InstanceClaim>
         }
         tokio::time::sleep(WINDOWS_LOCK_POLL).await;
     }
-    write_own_pidfile(pidfile_path).ok()?;
-    Some(InstanceClaim { _lock: lock })
+    write_own_pidfile(pidfile_path, from_desktop).ok()?;
+    Some(InstanceClaim {
+        _lock: lock,
+        lock_problem: None,
+    })
 }
 
-/// The lock file, made if missing, never through a link or junction, and only a regular file. Shared for
-/// reading and writing but NOT for deletion: while a helper holds it nobody can delete or rename it away,
-/// which would let a second helper lock a fresh file of the same name.
-#[cfg(windows)]
-fn open_instance_lock(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::windows::fs::OpenOptionsExt as _;
-    const FILE_SHARE_READ: u32 = 1;
-    const FILE_SHARE_WRITE: u32 = 2;
+/// A lock file (the helper's `watchdog.lock`, Nomo Desktop's `companion.lock`): made if missing when `create`
+/// (0600 on Unix), never opened through a link or junction, a FIFO cannot hang the open, and only a regular
+/// file. On Windows shared for reading and writing but NOT for deletion: while a process holds it nobody can
+/// delete or rename it away, which would let a second process lock a fresh file of the same name. (On Unix a
+/// lock follows the open file, not the name; the state folder is 0700, so only this user could do that.)
+///
+/// # Errors
+///
+/// The open's I/O error, or `InvalidInput` for anything but a regular file.
+pub fn open_lock_file(path: &Path, create: bool) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options
         .read(true)
         .write(true)
-        .create(true)
-        .truncate(false)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
-    let file = fsx::refuse_links(&mut options).open(path)?;
+        .create(create)
+        .truncate(false);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_SHARE_READ: u32 = 1;
+        const FILE_SHARE_WRITE: u32 = 2;
+        options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(fsx::MODE_OWNER_ONLY);
+    }
+    let file = fsx::refuse_links_and_fifos(&mut options).open(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() || fsx::is_link(&meta) {
         return Err(std::io::Error::new(
@@ -467,6 +615,7 @@ mod tests {
             pid: Pid(9),
             version,
             build,
+            from_desktop: false,
         };
         let confirmed = |v: Option<&str>| EnsureDecision::Confirmed {
             pid: Pid(9),
@@ -476,47 +625,75 @@ mod tests {
             evict: Some(Pid(9)),
         };
         assert_eq!(
-            ensure_decision(Holder::Absent, "2.5.4", Some("b")),
+            ensure_decision(Holder::Absent, "2.5.4", Some("b"), false),
             EnsureDecision::Spawn { evict: None }
         );
         assert_eq!(
-            ensure_decision(live(Some("2.5.4"), Some("b")), "2.5.4", Some("b")),
+            ensure_decision(live(Some("2.5.4"), Some("b")), "2.5.4", Some("b"), false),
             confirmed(Some("2.5.4"))
         );
         assert_eq!(
-            ensure_decision(live(Some("2.5.4"), None), "2.5.4", Some("b")),
+            ensure_decision(live(Some("2.5.4"), None), "2.5.4", Some("b"), false),
             confirmed(Some("2.5.4")),
             "unknown build: version rule only"
         );
         assert_eq!(
-            ensure_decision(live(Some("2.5.4"), Some("a")), "2.5.4", Some("b")),
+            ensure_decision(live(Some("2.5.4"), Some("a")), "2.5.4", Some("b"), false),
             evict,
             "same version, rebuilt"
         );
         assert_eq!(
-            ensure_decision(live(Some("2.5.3"), Some("a")), "2.5.4", Some("b")),
+            ensure_decision(live(Some("2.5.3"), Some("a")), "2.5.4", Some("b"), false),
             evict,
             "older TypeScript helper is replaced"
         );
         assert_eq!(
-            ensure_decision(live(Some("2.5.5"), Some("a")), "2.5.4", Some("b")),
+            ensure_decision(live(Some("2.5.5"), Some("a")), "2.5.4", Some("b"), false),
             confirmed(Some("2.5.5")),
             "a newer helper is left alone"
         );
         assert_eq!(
-            ensure_decision(live(Some("junk"), None), "2.5.4", None),
+            ensure_decision(live(Some("junk"), None), "2.5.4", None, false),
             confirmed(Some("junk")),
             "unparseable: never evict"
         );
         assert_eq!(
-            ensure_decision(live(None, None), "2.5.4", None),
+            ensure_decision(live(None, None), "2.5.4", None, false),
             evict,
             "bare pid = older"
         );
         assert_eq!(
-            ensure_decision(live(Some("2.5.4"), None), "0.0.0-dev", None),
+            ensure_decision(live(Some("2.5.4"), None), "0.0.0-dev", None, false),
             confirmed(Some("2.5.4")),
             "a dev build never evicts a release"
+        );
+        // NOM-338: a same-build helper Nomo Desktop started gives way ONCE to a hook's, never the reverse, and
+        // never across versions: an older one is evicted anyway, a newer one is still left alone.
+        let desktop = |version, build| Holder::Live {
+            pid: Pid(9),
+            version,
+            build,
+            from_desktop: true,
+        };
+        assert_eq!(
+            ensure_decision(desktop(Some("2.5.4"), Some("b")), "2.5.4", Some("b"), false),
+            evict,
+            "a hook replaces a same-build helper Nomo Desktop started"
+        );
+        assert_eq!(
+            ensure_decision(desktop(Some("2.5.4"), Some("b")), "2.5.4", Some("b"), true),
+            confirmed(Some("2.5.4")),
+            "Nomo Desktop keeps its own"
+        );
+        assert_eq!(
+            ensure_decision(live(Some("2.5.4"), Some("b")), "2.5.4", Some("b"), true),
+            confirmed(Some("2.5.4")),
+            "and keeps a hook's: no back and forth"
+        );
+        assert_eq!(
+            ensure_decision(desktop(Some("2.5.5"), Some("a")), "2.5.4", Some("b"), false),
+            confirmed(Some("2.5.5")),
+            "a newer one is left alone, whoever started it"
         );
     }
 
@@ -527,6 +704,7 @@ mod tests {
             pid: Pid(pid),
             version: Some("2.5.4".into()),
             build: None,
+            from_desktop: false,
         };
         // Another user's process (launchd, root) is absent: its argv cannot be read, so it is not ours.
         assert_eq!(holder(&file(1), me), Holder::Absent);
@@ -548,7 +726,8 @@ mod tests {
             Holder::Live {
                 pid: Pid(pid),
                 version: Some("2.5.4"),
-                build: None
+                build: None,
+                from_desktop: false,
             }
         );
         assert_eq!(
@@ -589,7 +768,7 @@ mod tests {
             })
         };
         let t0 = std::time::Instant::now();
-        assert!(claim_single_instance(&pidfile).await.is_some());
+        assert!(claim_single_instance(&pidfile, false).await.is_some());
         release.join().unwrap();
         assert!(
             t0.elapsed() >= Duration::from_millis(200),
@@ -609,11 +788,120 @@ mod tests {
         let dir = crate::base::fsx::testdir::TestDir::new("claim-bound");
         let (mut old, pidfile) = outranked_incumbent(dir.path());
         let t0 = std::time::Instant::now();
-        assert!(claim_single_instance(&pidfile).await.is_some());
+        assert!(claim_single_instance(&pidfile, false).await.is_some());
         assert!(t0.elapsed() >= TAKEOVER_WAIT);
         assert!(is_rightful_owner(&pidfile));
         old.kill().unwrap();
         old.wait().unwrap();
+    }
+
+    /// The fourth word marks a Desktop-started helper; every older reader's three words are untouched, and a
+    /// word in the build's place is never read as the mark.
+    #[test]
+    fn the_desktop_word_in_the_pidfile() {
+        let parsed = parse_pidfile("42 2.5.7 abc123 desktop").unwrap();
+        assert_eq!(
+            (
+                parsed.version.as_deref(),
+                parsed.build.as_deref(),
+                parsed.from_desktop
+            ),
+            (Some("2.5.7"), Some("abc123"), true)
+        );
+        assert!(!parse_pidfile("42 2.5.7 abc123").unwrap().from_desktop);
+        assert!(!parse_pidfile("42 2.5.7 desktop").unwrap().from_desktop);
+        assert!(!parse_pidfile("42 2.5.7 abc123 other").unwrap().from_desktop);
+        let dir = crate::base::fsx::testdir::TestDir::new("pidfile-desktop");
+        let pidfile = dir.path().join("watchdog.pid");
+        write_own_pidfile(&pidfile, true).unwrap();
+        let mine = read_pidfile(&pidfile).unwrap();
+        assert!(mine.from_desktop && mine.pid == Pid::current());
+        assert!(keeps_slot(&mine, true), "Desktop keeps its own");
+        assert!(!keeps_slot(&mine, false), "a hook's helper takes it over");
+        write_own_pidfile(&pidfile, false).unwrap();
+        let hooks = read_pidfile(&pidfile).unwrap();
+        assert!(!hooks.from_desktop);
+        assert!(keeps_slot(&hooks, true) && keeps_slot(&hooks, false));
+    }
+
+    /// The lock an exiting incumbent still holds (NOM-338): the new helper's thread blocks on it and keeps it
+    /// once the incumbent lets go, with no polling; the claim waits for that within its bound.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_lock_is_handed_over_when_the_incumbent_lets_go() {
+        let dir = crate::base::fsx::testdir::TestDir::new("lock-handover");
+        let path = dir.path().join("watchdog.lock");
+        let incumbent = open_lock_file(&path, true).unwrap();
+        incumbent.lock().unwrap();
+        let held_elsewhere = || {
+            matches!(
+                open_lock_file(&path, false).unwrap().try_lock_shared(),
+                Err(std::fs::TryLockError::WouldBlock)
+            )
+        };
+        // Still held at the bound: the claim goes on without it, and the thread waits on.
+        let (tell, heard) = std::sync::mpsc::channel();
+        lock_in_thread(open_lock_file(&path, true).unwrap(), move || {
+            let _ = tell.send(());
+        })
+        .unwrap();
+        assert!(
+            heard.try_recv().is_err(),
+            "taken while the incumbent held it"
+        );
+        drop(incumbent);
+        heard.recv().unwrap();
+        assert!(
+            held_elsewhere(),
+            "the thread keeps the lock after taking it"
+        );
+
+        // The claim's own wait: the incumbent exits inside the bound, the lock is ours.
+        let path2 = dir.path().join("second.lock");
+        let incumbent = open_lock_file(&path2, true).unwrap();
+        incumbent.lock().unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(incumbent);
+        });
+        assert!(
+            matches!(take_instance_lock(&path2).await, Ok(None)),
+            "taken by the thread"
+        );
+        release.join().unwrap();
+        assert!(matches!(
+            open_lock_file(&path2, false).unwrap().try_lock_shared(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        // Free from the start: held by the claim itself.
+        let path3 = dir.path().join("third.lock");
+        assert!(matches!(take_instance_lock(&path3).await, Ok(Some(_))));
+    }
+
+    /// Lock first, pidfile second (NOM-338): Nomo Desktop wakes on the pidfile's rename and then waits on the
+    /// lock, so the pidfile must never appear before the lock is held.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_pidfile_appears_only_once_the_lock_is_held() {
+        let dir = crate::base::fsx::testdir::TestDir::new("lock-then-pidfile");
+        let pidfile = dir.path().join("watchdog.pid");
+        let lock = instance_lock_path(&pidfile);
+        let watcher = {
+            let (pidfile, lock) = (pidfile.clone(), lock.clone());
+            std::thread::spawn(move || {
+                while !pidfile.exists() {
+                    std::thread::yield_now();
+                }
+                matches!(
+                    open_lock_file(&lock, true).unwrap().try_lock_shared(),
+                    Err(std::fs::TryLockError::WouldBlock)
+                )
+            })
+        };
+        let claim = claim_single_instance(&pidfile, false).await;
+        assert!(claim.is_some());
+        assert!(
+            watcher.join().unwrap(),
+            "the pidfile showed before the lock"
+        );
     }
 
     #[test]
@@ -672,7 +960,7 @@ mod across_processes {
     /// The other process: claim the slot, say so, then hold it. `same` keeps the slot until stdin closes; `old`
     /// first rewrites the pidfile as a bare pid (an older helper) and leaves once a successor's claim replaced it.
     async fn incumbent(pidfile: &Path, kind: &str) {
-        let claim = claim_single_instance(pidfile).await;
+        let claim = claim_single_instance(pidfile, false).await;
         assert!(claim.is_some(), "the incumbent's claim");
         if kind == "old" {
             std::fs::write(pidfile, Pid::current().0.to_string()).unwrap();
@@ -729,7 +1017,7 @@ mod across_processes {
         // A live helper of this very build keeps the slot: the second one exits at once.
         let mut same = start_incumbent(&pidfile, "same");
         let t0 = std::time::Instant::now();
-        assert!(claim_single_instance(&pidfile).await.is_none());
+        assert!(claim_single_instance(&pidfile, false).await.is_none());
         assert!(
             t0.elapsed() < Duration::from_secs(5),
             "no wait for a keeper"
@@ -737,20 +1025,20 @@ mod across_processes {
         assert!(!is_rightful_owner(&pidfile));
         // And a hook finds it healthy from the process facts: confirmed, nothing spawned.
         let mut spawned = false;
-        let status = ensure_helper_with(&pidfile, false, &mut || spawned = true);
+        let status = ensure_helper_with(&pidfile, false, false, &mut || spawned = true);
         assert!(status.confirmed && !spawned, "{status:?}");
         assert_eq!(status.pid.map(|p| p.0), Some(same.id()));
         drop(same.stdin.take());
         assert!(same.wait().unwrap().success());
         // Once it has gone, the slot is free.
         {
-            let claim = claim_single_instance(&pidfile).await;
+            let claim = claim_single_instance(&pidfile, false).await;
             assert!(claim.is_some() && is_rightful_owner(&pidfile));
         }
         release_single_instance(&pidfile);
         // An outranked live helper is taken over: it sees our claim and leaves, and the slot comes to us.
         let mut old = start_incumbent(&pidfile, "old");
-        let claim = claim_single_instance(&pidfile).await;
+        let claim = claim_single_instance(&pidfile, false).await;
         assert!(claim.is_some() && is_rightful_owner(&pidfile));
         assert!(old.wait().unwrap().success());
     }
