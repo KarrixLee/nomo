@@ -334,6 +334,14 @@ describe.skipIf(process.platform === "win32")("nomo-ai bootstrap", () => {
 // Windows (NOM-331): the bootstrap runs the real Windows engine (a shell script is no program there), so these
 // cases need this checkout's build (tools/dev-bin.sh) and run in CI's spec-windows job. The profile folder has
 // a space and Korean letters, as a real one can (C:\Users\김 철수).
+// Field finding (NOM-331): Bitdefender flagged nomo.exe started at the end of powershell → cmd.exe. The bootstrap
+// starts only the verified engine and curl, by name, with no shell, on every system.
+test("the bootstrap never starts a shell (no powershell, no cmd.exe, no `shell:` option)", async () => {
+  const code = (await readFile(BOOTSTRAP, "utf8")).split("\n").filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join("\n");
+  expect(code).not.toMatch(/powershell|cmd\.exe|["']cmd["']|shell:/i);
+  expect([...code.matchAll(/spawnSync\((\w+|"[^"]*")/g)].map((m) => m[1])).toEqual(['"getent"', '"curl"', "bin", "bin"]);
+});
+
 describe.skipIf(process.platform !== "win32")("nomo-ai bootstrap on Windows", () => {
   const REAL = join(import.meta.dir, "../plugin/bin/nomo-windows-x86_64.exe");
   const COMPANION = "nomo-desktop-windows-x86_64.exe";

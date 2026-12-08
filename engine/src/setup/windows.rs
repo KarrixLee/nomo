@@ -4,6 +4,11 @@
 //! (NOM-328), and pairs. The helper then sends usage limits (Antigravity's through `agy`) and the activity
 //! summary. The flow itself is `flow.rs`'s `install_windows`; this file holds its Windows facts.
 //!
+//! NO SHELL, EVER: nothing here or in the bootstrap starts `powershell.exe` or `cmd.exe` (downloads, copies,
+//! the companion's start, the pairing page). Field finding on the owner's PC: Bitdefender's behaviour engine
+//! flagged `nomo.exe` as malware when it ran at the end of `powershell -EncodedCommand → cmd.exe`, while the
+//! same file started directly ran fine. Programs are started by their absolute path, work is done in-process.
+//!
 //! Compiled on every system so the flow and its tests build everywhere; only the process flags are Windows'.
 
 use std::path::{Path, PathBuf};
@@ -152,6 +157,36 @@ impl Ctx {
 mod tests {
     use super::*;
     use crate::base::fsx::testdir::TestDir;
+
+    /// The Windows legs never start a shell (see the module comment): no `powershell` or `cmd.exe` in their
+    /// sources.
+    #[test]
+    fn the_windows_legs_never_name_a_shell() {
+        // Spelled so this test's own source does not match them.
+        let quote = '"';
+        let shells = [
+            "power".to_owned() + "shell",
+            "cm".to_owned() + "d.exe",
+            format!("{quote}c{}{quote}", "md"),
+        ];
+        for (file, src) in [
+            ("setup/windows.rs", include_str!("windows.rs")),
+            ("setup/flow.rs", include_str!("flow.rs")),
+            ("setup/commands.rs", include_str!("commands.rs")),
+            ("commands/pair.rs", include_str!("../commands/pair.rs")),
+        ] {
+            let code: String = src
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("//"))
+                .collect();
+            for shell in &shells {
+                assert!(
+                    !code.to_lowercase().contains(shell.as_str()),
+                    "{file} names {shell}"
+                );
+            }
+        }
+    }
 
     /// Every agent gets one plain line; Antigravity's says what does work (its usage limits).
     #[test]
