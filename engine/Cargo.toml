@@ -230,7 +230,9 @@ winapi-util = { version = "0.1.11", default-features = false }
 # our own calls (a second owner exception to RUST-STYLE 4). Its `windows` is the 0.62.2 sysinfo already
 # links; new on Windows: process-wrap, futures and its executor/io/macro parts (process-wrap's tokio wrapper
 # names `futures::try_join3`), all MIT OR Apache-2.0. No thread or timer of its own: we never call
-# `JobObjectChild::wait`, which re-checks the job every 100 ms (usage/sandbox.rs `wait_leader`). Features:
+# `JobObjectChild::wait`, which re-checks the job every 100 ms (banned in clippy.toml; usage/sandbox.rs
+# `wait_leader` waits on the tokio child). Its resume (a whole-system thread snapshot, ~10 ms) runs on
+# tokio's blocking pool, never the helper's thread. Features:
 # the tokio wrapper, the job, our creation flags kept beside CREATE_SUSPENDED, and kill-on-close. Pinned
 # EXACTLY: it holds the FFI. macOS and Linux link nothing new.
 process-wrap = { version = "=11.0.0", default-features = false, features = ["tokio1", "job-object", "creation-flags", "kill-on-drop"] }

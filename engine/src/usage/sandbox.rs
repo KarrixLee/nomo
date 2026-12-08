@@ -218,10 +218,12 @@ type Leader = process_wrap::tokio::JobObjectChild;
 /// Start `command` with its kill guard armed. Unix: its own process group, reniced. Windows: through
 /// process-wrap, which adds `CREATE_SUSPENDED` to our flags (no console window, below-normal priority), puts
 /// the child in a new kill-on-close job and only then resumes it; a failed join or resume kills the child
-/// and is a spawn error. ponytail: the resume finds the child's thread through a snapshot of every thread on
-/// the computer (std and tokio never hand out the thread handle): ~10 ms per spawn on a CI runner with ~1,400
-/// threads, on the helper's thread, once per read (the job itself costs nothing measurable). Our own resume
-/// by thread handle would drop it, at the price of `unsafe` (RUST-STYLE 4).
+/// and is a spawn error. Blocking on Windows: [`run_sandboxed`] calls it on tokio's blocking pool. ponytail:
+/// the resume finds the child's thread through a snapshot of every thread on the computer (std and tokio
+/// never hand out the thread handle): ~10 ms per spawn on a CI runner with ~1,400 threads, once per read,
+/// off the helper's thread (approvals and the courier share that runtime); the job itself costs nothing
+/// measurable. Upgrade path: our own `ResumeThread` on the thread handle, if that `unsafe` is ever accepted
+/// (RUST-STYLE 4).
 #[cfg(unix)]
 fn spawn_guarded(mut command: tokio::process::Command) -> io::Result<(Leader, GroupKill)> {
     command.process_group(0);
@@ -268,6 +270,10 @@ fn wait_leader(
 }
 
 #[cfg(windows)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the one audited ChildWrapper::wait: `inner_mut()` is the tokio child, whose wait is a kernel wait; never the job child's polling wait (clippy.toml)"
+)]
 fn wait_leader(
     child: &mut Leader,
 ) -> impl std::future::Future<Output = io::Result<std::process::ExitStatus>> + '_ {
@@ -312,7 +318,15 @@ pub async fn run_sandboxed(
     for (name, value) in spec.env {
         command.env(name, value);
     }
-    let (mut child, mut group) = spawn_guarded(command).map_err(|e| RunError::Spawn(e.kind()))?;
+    #[cfg(unix)]
+    let spawned = spawn_guarded(command);
+    // Off the helper's thread (see `spawn_guarded`). Dropped while it runs, the finished spawn's guard and
+    // child are dropped with the task's output: the job is terminated and closed, so the child still dies.
+    #[cfg(windows)]
+    let spawned = tokio::task::spawn_blocking(move || spawn_guarded(command))
+        .await
+        .unwrap_or_else(|_| Err(io::ErrorKind::Other.into()));
+    let (mut child, mut group) = spawned.map_err(|e| RunError::Spawn(e.kind()))?;
     #[cfg(unix)]
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     #[cfg(windows)]
