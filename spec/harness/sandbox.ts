@@ -6,7 +6,7 @@
 // to every process is built from scratch, not inherited.
 
 import { spawnSync } from "node:child_process";
-import { chmodSync, closeSync, copyFileSync, cpSync, existsSync, linkSync, watch, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, cpSync, existsSync, linkSync, watch, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { b64url, fromHex } from "./crypto";
@@ -14,7 +14,7 @@ import { entryArgv, PLUGIN, PLUGIN_VERSION, REPO, rustBinary } from "./engine";
 import { FakePhone } from "./phone";
 import { helpersOf, killHelpersOf, registerSandbox } from "./helpers";
 import { FakeRelay } from "./relay";
-import { newSpawner, type Spawner } from "./spawner";
+import { newSpawner, type Spawner, writeStdinFrame } from "./spawner";
 
 const WINDOWS = process.platform === "win32";
 
@@ -56,6 +56,9 @@ export interface RunOptions {
   stdin?: unknown;
   /** Leave stdin open after writing (`proc.stdin` stays writable). */
   keepStdinOpen?: boolean;
+  /** The harness's own test only (spec/harness/stdin-fifo.test.ts): with keepStdinOpen, the process that
+   *  feeds the fifo to the child starts this much later, to prove nothing written before then is lost. */
+  feedDelayMs?: number;
   args?: string[];
   env?: Env;
   cwd?: string;
@@ -275,17 +278,19 @@ export class Sandbox {
     if (opts.keepStdinOpen && !WINDOWS) { // Windows: the spawner refuses a stdin kept open
       const mk = spawnSync("/usr/bin/mkfifo", [(stdin = `${f}.in`)]);
       if (mk.status !== 0) throw new Error(`mkfifo ${stdin}: ${mk.stderr}`);
-      stdinFd = openSync(stdin, "r+"); // read-write: opens at once; the child sees EOF once this closes
-      if (stdinText !== undefined) writeSync(stdinFd, stdinText);
+      stdinFd = openSync(stdin, "r+"); // read-write: opens at once, and holds what is written until the feeder reads it
+      if (stdinText !== undefined) writeStdinFrame(stdinFd, stdinText);
     } else if (stdinText !== undefined) {
       writeFileSync((stdin = `${f}.in`), stdinText);
     }
     const t0 = performance.now();
     const { pid, ppid, parents: parentPids } = this.spawner.spawn({
-      argv, env, cwd: opts.cwd ?? this.home, stdin, stdinFifo: !!opts.keepStdinOpen, stdout: opts.stdout === "closed" ? "closed" : `${f}.out`, stderr: `${f}.err`,
+      argv, env, cwd: opts.cwd ?? this.home, stdin, stdinFifo: !!opts.keepStdinOpen, feedDelayMs: opts.feedDelayMs, stdout: opts.stdout === "closed" ? "closed" : `${f}.out`, stderr: `${f}.err`,
       parents: opts.parentArgv === undefined ? [] : [opts.parentArgv].flat(), pidfile: `${f}.pid`, status: `${f}.status`,
     }, `${f}.json`);
     const closeStdin = () => { if (stdinFd !== undefined) try { closeSync(stdinFd); } catch { /* closed */ } stdinFd = undefined; };
+    // The child sees EOF on the end frame, not on the fifo's close (NOM-344: macOS can lose that wakeup).
+    const endStdin = () => { if (stdinFd !== undefined) writeStdinFrame(stdinFd, null); closeStdin(); };
     this.running.set(pid, { label, argv });
     let timedOut = false;
     const kill = (sig: NodeJS.Signals | number = "SIGTERM") => { try { process.kill(pid, sig); } catch { /* gone */ } };
@@ -309,7 +314,7 @@ export class Sandbox {
     void done.then(() => this.procs.delete(tracked));
     return {
       pid, ppid, parentPids, done, kill,
-      ...(opts.keepStdinOpen ? { stdin: { write: (s: string) => { writeSync(stdinFd!, s); }, end: closeStdin } } : {}),
+      ...(opts.keepStdinOpen ? { stdin: { write: (s: string) => { writeStdinFrame(stdinFd!, s); }, end: endStdin } } : {}),
     };
   }
 

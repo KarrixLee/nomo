@@ -5,6 +5,7 @@
 # A group headed TODO(NOM-xxx) is a real Windows gap in the engine with no issue yet.
 
 harness:isolation  isolation.test.ts drives the POSIX sandbox (script(1) pty, perl spawner); not on Windows
+harness:stdin-fifo  stdin-fifo.test.ts tests the POSIX spawner's stdin kept open on a fifo; the Windows spawner has none
 
 # ── macOS only (16)
 # Focus / Open on Mac (AppleScript, app bundles, terminal ttys). Skipped on Linux too.

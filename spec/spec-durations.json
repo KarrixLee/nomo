@@ -211,6 +211,7 @@
  "spec/behaviour/wdb/undelivered-done-net.test.ts": 14.7,
  "spec/behaviour/wdb/undelivered-update-net.test.ts": 9.2,
  "spec/harness/isolation.test.ts": 0.5,
+ "spec/harness/stdin-fifo.test.ts": 0.8,
  "spec/vectors/ledger-vectors.test.ts": 0.4,
  "spec/vectors/m2-vectors.test.ts": 0.1,
  "spec/vectors/m4-vectors.test.ts": 0,
