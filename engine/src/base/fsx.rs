@@ -1026,25 +1026,32 @@ pub fn dir_id(path: &Path) -> Option<(u64, u64)> {
         .map(|m| (m.dev(), m.ino()))
 }
 
-/// The file's inode number (`st_ino`, Node's `stat.ino`): the activity cursor tells a replaced file from an
-/// appended one by it.
+/// `path`'s metadata (after links) and its inode number (`st_ino`, Node's `stat.ino`): the activity cursor
+/// tells a replaced file from an appended one by it.
+///
+/// Windows: std has no stable file index (`windows_by_handle`), so `path` is opened once (read-attributes
+/// only, sharing everything, so no writer is ever blocked) and both come from that handle. The cursor keeps
+/// the number as a JavaScript double, exact only to 2^53, and NTFS puts a sequence number in the top 16
+/// bits: the low 53 bits are kept, so the record number (48 bits) stays exact, rather than rounding away the
+/// low bits that tell a rewritten file in a nearby record from the old one.
 ///
 /// # Errors
 ///
-/// None on Unix. On Windows always [`not_on_windows_yet`]: std has no stable file index there yet, and the
-/// activity scan comes to Windows with NOM-330.
-pub fn inode(meta: &fs::Metadata) -> io::Result<u64> {
+/// The stat's, or on Windows the open's or the query's (the file went away).
+pub fn metadata_and_inode(path: &Path) -> io::Result<(fs::Metadata, u64)> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
-        Ok(meta.ino())
+        let meta = fs::metadata(path)?;
+        let ino = meta.ino();
+        Ok((meta, ino))
     }
     #[cfg(windows)]
     {
-        let _ = meta;
-        Err(not_on_windows_yet(
-            "file identity for the activity scan (NOM-330)",
-        ))
+        let file = OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .open(path)?;
+        Ok((file.metadata()?, file_key(&file)?.1 & ((1 << 53) - 1)))
     }
 }
 

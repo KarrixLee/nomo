@@ -249,6 +249,61 @@ pub fn terminate(pid: Pid) -> bool {
     platform::terminate(pid)
 }
 
+#[cfg(windows)]
+pub use platform::Pinned;
+
+/// Windows: hold `pid` (a child just spawned) so its pid is never reused while the [`Pinned`] lives, for
+/// [`terminate_tree`]. `None` when it is gone or its start time cannot be read.
+#[cfg(windows)]
+pub fn pin(pid: Pid) -> Option<Pinned> {
+    platform::pin(pid)
+}
+
+/// Windows: hard-stop the pinned `root` and the processes it started that are still linked to it by parent
+/// ([`grow_tree`]), and theirs (Unix callers kill a process group instead). Never the idle or System
+/// process. Blocking: a snapshot of every process and a `taskkill.exe` run per member.
+#[cfg(windows)]
+pub fn terminate_tree(root: &Pinned) {
+    platform::terminate_tree(root);
+}
+
+/// One process as the tree kill reads it from a snapshot: pid, the parent pid the snapshot names
+/// (unchecked), start time. A process whose start time cannot be read is left out: it proves nothing.
+#[cfg(any(windows, test))]
+type TreeRow = (Pid, Option<Pid>, UnixSeconds);
+
+/// Grow `tree` ((pid, start time) pairs, seeded with the root) to a fixed point over one snapshot's `rows`.
+/// A process joins when its parent pid is a member's and it started no earlier than that member: Windows
+/// leaves a dead parent's pid on its children and hands the pid to later processes, so an older process
+/// naming it belongs to an earlier owner. A member whose pid is now held by a process with another start
+/// time was killed and its pid reused: what names that pid is the new owner's. Members stay when they exit
+/// (a later round still finds what they started), but a process whose parent was gone before the first
+/// snapshot has no link left and is never found. Never the idle (0) or System (4) process.
+#[cfg(any(windows, test))]
+fn grow_tree(rows: &[TreeRow], tree: &mut Vec<(Pid, UnixSeconds)>) {
+    loop {
+        let before = tree.len();
+        for &(pid, parent, started) in rows {
+            let Some(parent) = parent else {
+                continue;
+            };
+            if pid.0 <= 4 || tree.iter().any(|(t, _)| *t == pid) {
+                continue;
+            }
+            let holder = rows.iter().find(|r| r.0 == parent).map(|r| r.2);
+            let joins = tree.iter().any(|&(t, t_started)| {
+                t == parent && t_started.0 <= started.0 && holder.is_none_or(|now| now == t_started)
+            });
+            if joins {
+                tree.push((pid, started));
+            }
+        }
+        if tree.len() == before {
+            break;
+        }
+    }
+}
+
 /// The redaction mark a redacted command-line token becomes (`REDACTED`).
 pub const REDACTED: &str = "‹…›";
 /// The cap on a redacted command line, UTF-16 units (`REDACTED_COMMAND_MAX_CHARS`).
@@ -507,6 +562,68 @@ fn cmdline_text(raw: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`grow_tree`] from a root (pid 100, started at 10) over `rows`, sorted pids.
+    fn tree_over(rows: &[TreeRow]) -> Vec<u32> {
+        let mut tree = vec![(Pid(100), UnixSeconds(10))];
+        grow_tree(rows, &mut tree);
+        let mut pids: Vec<u32> = tree.iter().map(|(p, _)| p.0).collect();
+        pids.sort_unstable();
+        pids
+    }
+
+    fn row(pid: u32, parent: u32, started: i64) -> TreeRow {
+        (Pid(pid), Some(Pid(parent)), UnixSeconds(started))
+    }
+
+    #[test]
+    fn the_tree_follows_children_and_theirs_in_any_snapshot_order() {
+        let rows = [
+            row(300, 200, 12),
+            row(100, 1, 10),
+            row(200, 100, 11),
+            row(400, 1, 5),
+        ];
+        assert_eq!(tree_over(&rows), [100, 200, 300]);
+    }
+
+    #[test]
+    fn an_older_process_naming_the_root_pid_belongs_to_an_earlier_owner() {
+        // 300 started at 5, before the root took pid 100: its parent was another process with that pid.
+        assert_eq!(tree_over(&[row(100, 1, 10), row(300, 100, 5)]), [100]);
+    }
+
+    #[test]
+    fn a_member_pid_reused_by_a_new_process_does_not_adopt_its_children() {
+        // Child 200 (started 11) was killed in an earlier round; pid 200 now belongs to a process started at
+        // 20, whose child 300 is not ours.
+        let mut tree = vec![(Pid(100), UnixSeconds(10)), (Pid(200), UnixSeconds(11))];
+        grow_tree(
+            &[row(100, 1, 10), row(200, 1, 20), row(300, 200, 21)],
+            &mut tree,
+        );
+        assert_eq!(tree.len(), 2, "{tree:?}");
+    }
+
+    #[test]
+    fn a_member_that_exited_still_leads_to_what_it_started() {
+        // 200 was in the tree and is gone now; 300, which it started before dying, is still found.
+        let mut tree = vec![(Pid(100), UnixSeconds(10)), (Pid(200), UnixSeconds(11))];
+        grow_tree(&[row(100, 1, 10), row(300, 200, 12)], &mut tree);
+        assert!(tree.contains(&(Pid(300), UnixSeconds(12))), "{tree:?}");
+    }
+
+    #[test]
+    fn an_orphan_whose_parent_exited_before_the_snapshot_is_out_of_reach() {
+        // The known limit (NOM-343's job object closes it): 200 started 300 and exited before the first
+        // snapshot, so nothing links 300 to the root.
+        assert_eq!(tree_over(&[row(100, 1, 10), row(300, 200, 12)]), [100]);
+    }
+
+    #[test]
+    fn the_idle_and_system_processes_never_join() {
+        assert_eq!(tree_over(&[row(100, 1, 10), row(4, 100, 11)]), [100]);
+    }
 
     #[cfg(unix)] // Windows: procs/windows.rs `this_process_and_its_parent`
     #[test]

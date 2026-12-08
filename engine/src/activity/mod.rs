@@ -105,7 +105,7 @@ pub struct Roots {
     /// `CODEX_HOME`.
     pub codex: String,
     /// OpenCode's `opencode.db`.
-    pub opencode: String,
+    pub opencode: Option<String>,
     /// Devin's `sessions.db`.
     pub devin: Option<String>,
     /// `~/.gemini`.
@@ -113,17 +113,22 @@ pub struct Roots {
 }
 
 impl Roots {
-    /// `defaultRoots`: the real places, from the environment.
+    /// `defaultRoots`: the real places, from the environment. Home is `$HOME`, on Windows `%USERPROFILE%`
+    /// ([`crate::base::paths::home_text`]).
+    ///
+    /// Windows (NOM-330): only the places checked on a real Windows PC are read; an agent whose Windows
+    /// location is unverified (OpenCode, Devin) is skipped, never guessed at from its Unix layout.
     pub fn from_env(env: &impl crate::base::paths::EnvLookup) -> Self {
-        let home = env("HOME").unwrap_or_else(|| "undefined".to_owned());
+        let home = crate::base::paths::home_text(env);
         let data = env("XDG_DATA_HOME")
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| format!("{home}/.local/share"));
+        let unix = cfg!(unix);
         Roots {
             claude: claude::claude_roots(env),
             codex: crate::base::paths::codex_home(env),
-            opencode: format!("{data}/opencode/opencode.db"),
-            devin: Some(format!("{data}/devin/cli/sessions.db")),
+            opencode: unix.then(|| format!("{data}/opencode/opencode.db")),
+            devin: unix.then(|| format!("{data}/devin/cli/sessions.db")),
             antigravity: Some(format!("{home}/.gemini")),
         }
     }
