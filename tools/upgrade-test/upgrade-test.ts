@@ -195,7 +195,7 @@ class Machine {
 
   // Installer-written lines (Cursor, Devin, Antigravity), read back from the agents' own config files.
   installers(): { cursor: number | null; devin: number | null; agy: number | null; out: string } {
-    // 2.5.4's tree has the JavaScript installers; since NOM-340 (2.5.7) they are the engine's `nomo setup <leg>`.
+    // 2.5.4's tree has the JavaScript installers; since NOM-340 (2.5.8) they are the engine's `nomo setup <leg>`.
     const run = (leg: string) => {
       const script = join(this.cloneRoot, "scripts", `${leg}.mjs`);
       const [cmd, ...args] = existsSync(script) ? ["node", script] : [join(this.cloneRoot, "bin", BIN_NAME), "setup", leg];
@@ -462,7 +462,7 @@ async function mainFlow(t: Trees) {
     //   2. install 2.5.4 (its installers then add one line each).
     // Re-running 2.5.4's installers without step 1 doubles the lines: the raw path (rawDowngradeFlow). ──
     const rustHelper = m.pidfile();
-    const un = spawnSync(t.bin, ["setup", "uninstall", "--cursor", "--devin"], { env: m.envFor(), encoding: "utf8", timeout: 60_000 }); // `nomo setup` (NOM-340), what `nomo-ai uninstall` runs since 2.5.7
+    const un = spawnSync(t.bin, ["setup", "uninstall", "--cursor", "--devin"], { env: m.envFor(), encoding: "utf8", timeout: 60_000 }); // `nomo setup` (NOM-340), what `nomo-ai uninstall` runs since 2.5.8
     const left = { cursor: Object.values(sb.file("~/.cursor/hooks.json").json().hooks ?? {}).flat().length, devin: m.devinLines("PermissionRequest").length + m.devinLines("UserPromptSubmit").length };
     check("8", "rollback step 1: 2.5.5's `nomo-ai uninstall --cursor --devin` leaves no Nomo line in either config", un.status === 0 && left.cursor === 0 && left.devin === 0,
       { exit: un.status, nomoLinesLeft: left, out: `${un.stdout}${un.stderr}`.split("\n").filter((l) => /removed|nothing|FAILED|no Nomo/i.test(l)).slice(0, 6) });
@@ -557,7 +557,7 @@ async function oldFilesAreRead(m: Machine, copy: string) {
     // NOM-292: the Cursor Questions row (the sandbox has no Cursor app data).
     "  Questions   unavailable (Cursor's app data not found)",
   ]);
-  // NOM-307 (2.5.7): the Usage row (the sandbox has no agy, so it says "not read yet").
+  // NOM-307 (2.5.8): the Usage row (the sandbox has no agy, so it says "not read yet").
   const newRow = /^(Engine|Usage)\s/;
   const a = norm(oldOut).filter((l) => !gone.has(l)), b = norm(newOut).filter((l) => !newRow.test(l) && !added.has(l));
   const onlyOld = a.filter((l) => !b.includes(l)), onlyNew = b.filter((l) => !a.includes(l));

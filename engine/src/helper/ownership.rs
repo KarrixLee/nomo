@@ -5,7 +5,7 @@
 //! FORMAT, frozen across versions: `"<pid> <version>[ <build>[ desktop]]"`, single spaces, no newline. It is
 //! `parseInt`-compatible on purpose: every old reader does `parseInt(raw.trim(), 10)` and still gets the
 //! pid, and a bare-pid file from an old build reads here as "version unknown", i.e. older. The fourth word
-//! (2.5.7, NOM-338) marks a helper Nomo Desktop started: every older reader (TypeScript's three-name
+//! (2.5.8, NOM-338) marks a helper Nomo Desktop started: every older reader (TypeScript's three-name
 //! destructuring included) ignores it.
 //!
 //! The parse, the identity test and the eviction DECISION are pure functions; [`ensure_helper`] acts on
@@ -371,7 +371,7 @@ pub fn instance_lock_path(pidfile_path: &Path) -> std::path::PathBuf {
 const INSTANCE_LOCK_WAIT: Duration = Duration::from_secs(2);
 
 /// The helper's lock on Unix, taken WITHOUT changing the takeover (D91): free (the normal case: an outranked
-/// 2.5.7+ incumbent let go as it exited, an older one never held it) → `Ok(Some)`. Still held by an incumbent
+/// 2.5.8+ incumbent let go as it exited, an older one never held it) → `Ok(Some)`. Still held by an incumbent
 /// that has not exited yet → one thread blocks on it ([`lock_in_thread`]) and this waits up to
 /// [`INSTANCE_LOCK_WAIT`] for it (`Ok(None)`: the thread holds it, or will once the incumbent is gone).
 ///
@@ -799,18 +799,18 @@ mod tests {
     /// word in the build's place is never read as the mark.
     #[test]
     fn the_desktop_word_in_the_pidfile() {
-        let parsed = parse_pidfile("42 2.5.7 abc123 desktop").unwrap();
+        let parsed = parse_pidfile("42 2.5.8 abc123 desktop").unwrap();
         assert_eq!(
             (
                 parsed.version.as_deref(),
                 parsed.build.as_deref(),
                 parsed.from_desktop
             ),
-            (Some("2.5.7"), Some("abc123"), true)
+            (Some("2.5.8"), Some("abc123"), true)
         );
-        assert!(!parse_pidfile("42 2.5.7 abc123").unwrap().from_desktop);
-        assert!(!parse_pidfile("42 2.5.7 desktop").unwrap().from_desktop);
-        assert!(!parse_pidfile("42 2.5.7 abc123 other").unwrap().from_desktop);
+        assert!(!parse_pidfile("42 2.5.8 abc123").unwrap().from_desktop);
+        assert!(!parse_pidfile("42 2.5.8 desktop").unwrap().from_desktop);
+        assert!(!parse_pidfile("42 2.5.8 abc123 other").unwrap().from_desktop);
         let dir = crate::base::fsx::testdir::TestDir::new("pidfile-desktop");
         let pidfile = dir.path().join("watchdog.pid");
         write_own_pidfile(&pidfile, true).unwrap();

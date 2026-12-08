@@ -1,6 +1,6 @@
 // The shared half of cursor-install.mjs, devin-install.mjs and antigravity-install.mjs: forwards to this copy's
-// own engine, `<root>/bin/<engine> setup <leg> <args>`, which replaced those scripts in 2.5.7 (NOM-340).
-// Installers from before 2.5.7 (a 2.5.6 global `nomo`, a cached `npx`/`bunx nomo-ai@2.5.6`, the old docs'
+// own engine, `<root>/bin/<engine> setup <leg> <args>`, which replaced those scripts in 2.5.8 (NOM-340).
+// Installers from before 2.5.8 (a 2.5.6 global `nomo`, a cached `npx`/`bunx nomo-ai@2.5.6`, the old docs'
 // `node ~/.nomo/plugin/scripts/<agent>-install.mjs --uninstall`) still run those paths after they pull ~/.nomo.
 // No install logic here. Node ≥ 18 or bun, no dependencies. Remove in 2.6.0, with the three scripts.
 
@@ -31,10 +31,10 @@ export function forward(leg) {
   if (!name) die(`Nomo has no engine for this system (${process.platform} ${process.arch})`);
   const bin = join(dirname(dirname(fileURLToPath(import.meta.url))), "bin", name);
   if (!existsSync(bin)) die(`${bin} is missing — this copy of Nomo has no engine for this computer`);
-  // An engine older than 2.5.7 has no `setup` and exits 0 in silence on a name it does not know.
+  // An engine older than 2.5.8 has no `setup` and exits 0 in silence on a name it does not know.
   const listed = spawnSync(bin, ["--entries"], { encoding: "utf8" });
   if (!(listed.stdout ?? "").split("\n").some((l) => l.trim() === "setup")) {
-    die(`${bin} has no \`nomo setup\` (older than 2.5.7), so nothing was changed — update Nomo (bunx nomo-ai@latest) and try again`);
+    die(`${bin} has no \`nomo setup\` (older than 2.5.8), so nothing was changed — update Nomo (bunx nomo-ai@latest) and try again`);
   }
   process.on("SIGINT", () => {}); // Ctrl-C reaches the engine too (same terminal); it decides what it means
   const r = spawnSync(bin, ["setup", leg, ...process.argv.slice(2)], { stdio: "inherit" });

@@ -1,8 +1,8 @@
-//! `nomo setup`: the agent setup that `npx nomo-ai` ran in JavaScript until 2.5.7 (NOM-340), now in the
+//! `nomo setup`: the agent setup that `npx nomo-ai` ran in JavaScript until 2.5.8 (NOM-340), now in the
 //! engine so the Mac app's first launch, the Windows installer and `npx nomo-ai` (a thin bootstrap that
 //! fetches this binary and runs `nomo setup "$@"`) all run the same code, with no Node needed.
 //!
-//!   nomo setup [options]                        the installer (`bin/nomo-ai.mjs` before 2.5.7): flow.rs
+//!   nomo setup [options]                        the installer (`bin/nomo-ai.mjs` before 2.5.8): flow.rs
 //!   nomo setup cursor-install [flags]           one agent's leg, for the plugin folder this binary sits in
 //!   nomo setup devin-install [flags]              (`<root>/bin/nomo-<platform>` → `<root>`), as the old
 //!   nomo setup antigravity-install [flags]        `<root>/scripts/<agent>-install.mjs|.sh` used their own

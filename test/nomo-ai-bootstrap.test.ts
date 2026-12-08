@@ -182,7 +182,7 @@ describe.skipIf(process.platform === "win32")("nomo-ai bootstrap", () => {
     expect(b.hits()).toBe(0);
   });
 
-  test("a verified engine without `setup` (pre-2.5.7) is refused and `setup` is never run", async () => {
+  test("a verified engine without `setup` (pre-2.5.8) is refused and `setup` is never run", async () => {
     const b = await box();
     const old = `#!/bin/sh\nif [ "$1" = --entries ]; then printf 'cc-status\\npair\\n'; exit 0; fi\necho "ran: $*"\n`;
     await writeFile(join(b.pkg, "plugin", "bin", "SHA256SUMS"), `${sha(old)}  ${ENGINE}\n`);

@@ -924,7 +924,7 @@ pub async fn open_codex_proxy() -> Result<Link, TransportError> {
     connect(stdout, stdin, stderr, exit, terminate).await
 }
 
-/// [`open_codex_proxy`] on Windows: the Codex bridge is not built there (Codex on Windows comes after 2.5.7),
+/// [`open_codex_proxy`] on Windows: the Codex bridge is not built there (Codex on Windows comes after 2.5.8),
 /// so the connect fails like a missing program, said plainly.
 ///
 /// # Errors

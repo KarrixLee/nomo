@@ -139,7 +139,7 @@ impl AgentId {
     pub const fn from_checkout(self) -> bool {
         !matches!(self, AgentId::Claude | AgentId::Codex)
     }
-    /// Supported on Windows by `nomo setup`. NOM-331 turns on Claude Code and OpenCode (the 2.5.7 Windows
+    /// Supported on Windows by `nomo setup`. NOM-331 turns on Claude Code and OpenCode (the 2.5.8 Windows
     /// agents); the rest (Antigravity hooks, Cursor, Codex, Devin) are refused there with a plain line.
     pub const fn on_windows(self) -> bool {
         false
@@ -689,7 +689,7 @@ impl Ctx {
         // before main moves), and the hooks it held would be gone.
         let missing_hint = |what: &str| match (&self.git_ref, self.checkout_kind()) {
             (Some(r), _) => format!(
-                "Does `{r}` have {label} support? Refs before 2.5.7 have no `nomo setup`{what}."
+                "Does `{r}` have {label} support? Refs before 2.5.8 have no `nomo setup`{what}."
             ),
             (None, super::ctx::Checkout::App) => {
                 "Reinstall the Nomo app, then open it again.".to_owned()
@@ -715,7 +715,7 @@ impl Ctx {
         // install. Ask it first.
         if !super::engine_has_setup(Path::new(&engine)) {
             return Err(Failure::new(
-                format!("{engine} has no `nomo setup` (the checkout is older than 2.5.7)"),
+                format!("{engine} has no `nomo setup` (the checkout is older than 2.5.8)"),
                 missing_hint(" yet"),
             ));
         }

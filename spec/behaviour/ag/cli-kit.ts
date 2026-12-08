@@ -1,4 +1,4 @@
-// Shared setup for the installer cases: `nomo setup` (engine/src/setup/, NOM-340; bin/nomo-ai.mjs until 2.5.7,
+// Shared setup for the installer cases: `nomo setup` (engine/src/setup/, NOM-340; bin/nomo-ai.mjs until 2.5.8,
 // now only a bootstrap that downloads the engine and runs `nomo setup "$@"`). Black box: the cases run this
 // checkout's engine as `<plugin>/bin/nomo-<platform> setup <args>`. Not a test file; imported by cli-*.test.ts.
 //
@@ -76,7 +76,7 @@ export function installer(sb: Sandbox) {
 }
 
 /** The command line a checkout leg runs: `~/.nomo/plugin/bin/<engine> setup <leg>` (`<agent>-install.mjs` on
- *  node, or `opencode-install.sh`, before 2.5.7). */
+ *  node, or `opencode-install.sh`, before 2.5.8). */
 export const legLine = (sb: Sandbox, leg: string): string => `${sb.home}/.nomo/plugin/bin/${ENGINE} setup ${leg}`;
 
 /** A real plugin folder at `root` (absolute, e.g. `~/.nomo/plugin`): this checkout's plugin/ with this build's

@@ -122,7 +122,7 @@ spec("BS-AG-327", "a behind checkout is fast-forwarded and its installer re-run 
   expect(sb.fakeCalls("git").filter((a) => a.includes("merge") && a.includes("--ff-only"))).toEqual([["-C", root, "merge", "--ff-only", "origin/main"]]);
   expect(log()).toEqual([`setup opencode-install|${realpathSync(root)}`]);
 
-  // A pulled checkout older than 2.5.7 (its engine has no `setup`): its own opencode-install.sh is the installer.
+  // A pulled checkout older than 2.5.8 (its engine has no `setup`): its own opencode-install.sh is the installer.
   rmSync(installs);
   sb.write(join(root, "plugin", "scripts", "opencode-install.sh"), `#!/bin/sh\necho "sh $*|$(pwd -P)" >> ${shq(installs)}\n`, { mode: 0o755 });
   r = await sb.run("opencode-update", { env: { NO_SETUP: "1" } });

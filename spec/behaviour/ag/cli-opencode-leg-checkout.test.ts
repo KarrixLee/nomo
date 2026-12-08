@@ -254,7 +254,7 @@ spec("BS-AG-382", "installer: what a killed --from left beside ~/.nomo is finish
   expect(sb.file("~/.nomo/.nomo-app").text).toContain("Copied from");
 });
 
-spec("BS-AG-383", "installer: a checkout whose engine has no `nomo setup` (older than 2.5.7) fails clearly, never a silent success, and never says to delete ~/.nomo", INSTALLER, async (sb) => {
+spec("BS-AG-383", "installer: a checkout whose engine has no `nomo setup` (older than 2.5.8) fails clearly, never a silent success, and never says to delete ~/.nomo", INSTALLER, async (sb) => {
   const cli = installer(sb);
   fakeGit(sb, { branch: "main" });
   sb.write("~/.cursor/.keep", "");
@@ -262,7 +262,7 @@ spec("BS-AG-383", "installer: a checkout whose engine has no `nomo setup` (older
   sb.write(`~/.nomo/plugin/bin/${ENGINE}`, "#!/bin/sh\n[ \"$1\" = --entries ] && { echo pair; echo status-cmd; exit 0; }\necho ran >> \"$0.log\"\nexit 0\n", { mode: 0o755 });
   const r = await cli.run(["--cursor", "-y", "--no-global"]);
   expect(r.exitCode).toBe(1);
-  expect(r.stderr).toContain(`  ${sb.home}/.nomo/plugin/bin/${ENGINE} has no \`nomo setup\` (the checkout is older than 2.5.7)\n  ${OLDER_HINT}`);
+  expect(r.stderr).toContain(`  ${sb.home}/.nomo/plugin/bin/${ENGINE} has no \`nomo setup\` (the checkout is older than 2.5.8)\n  ${OLDER_HINT}`);
   expect(sb.file(`~/.nomo/plugin/bin/${ENGINE}.log`).exists).toBe(false); // the leg was never run
   expect(sb.file("~/.cursor/hooks.json").exists).toBe(false);
 });

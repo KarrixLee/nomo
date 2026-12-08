@@ -1,4 +1,4 @@
-//! The installer flow (`nomo setup [options]`, `bin/nomo-ai.mjs` until 2.5.7): parse, detect, pick, run each
+//! The installer flow (`nomo setup [options]`, `bin/nomo-ai.mjs` until 2.5.8): parse, detect, pick, run each
 //! agent's leg, the short command, the pair question, "What's left".
 //!
 //! LOUD ON FAILURE, unlike the plugin's hooks: the user typed it on purpose, so every failure names the step,
@@ -963,8 +963,8 @@ mod tests {
         );
     }
 
-    /// The help (test/nomo-ai.test.ts until 2.5.7): every uninstall line under the runner's name, the long form
-    /// of a leg's uninstall, the hosts' own uninstalls, and the 2.5.7 switches.
+    /// The help (test/nomo-ai.test.ts until 2.5.8): every uninstall line under the runner's name, the long form
+    /// of a leg's uninstall, the hosts' own uninstalls, and the 2.5.8 switches.
     #[test]
     fn the_help_lists_the_uninstall_lines_and_the_app_switches() {
         let mut ctx = Ctx::new(Out::default());

@@ -164,7 +164,7 @@ pub async fn socket_accepts(path: &std::path::Path) -> bool {
 }
 
 /// [`socket_accepts`] on Windows: the Codex app-server control socket is a Unix socket, and the Codex bridge
-/// is not built for Windows (Codex on Windows comes after 2.5.7), so it never accepts.
+/// is not built for Windows (Codex on Windows comes after 2.5.8), so it never accepts.
 #[cfg(windows)]
 #[expect(
     clippy::unused_async,
