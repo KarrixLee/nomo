@@ -19,7 +19,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { constants, homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO = "KarrixLee/nomo";
@@ -73,13 +73,20 @@ function expectedHash(name) {
   return die(`SHA256SUMS lists no ${name}. Reinstall nomo-ai.`);
 }
 
-const cacheRoot = () => join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "nomo-ai");
+/** The cache base: XDG_CACHE_HOME when it is absolute (the XDG spec: a relative one is invalid, ignored),
+ *  else ~/.cache. */
+function cacheBase() {
+  const xdg = process.env.XDG_CACHE_HOME;
+  return xdg && isAbsolute(xdg) ? xdg : join(homedir(), ".cache");
+}
+const cacheRoot = () => join(cacheBase(), "nomo-ai");
 
-/** `dir` exists (made 0700 if it did not) and is safe to run a file from: a real folder (not a symbolic link),
- *  ours, and writable by no one else. Anything else is refused, never followed or fixed. @param {string} dir */
-function ownDir(dir) {
+/** `dir` exists (made 0700, with its missing parents when `parents`, if it did not) and is safe to run a file
+ *  from: a real folder (not a symbolic link), ours, and writable by no one else. Anything else is refused,
+ *  never followed or fixed. @param {string} dir @param {boolean} [parents] */
+function ownDir(dir, parents = false) {
   try {
-    mkdirSync(dir, { mode: 0o700 });
+    mkdirSync(dir, { mode: 0o700, recursive: parents });
   } catch (e) {
     if (/** @type {NodeJS.ErrnoException} */ (e).code !== "EEXIST") die(`could not create ${dir}: ${why(e)}`);
   }
@@ -141,8 +148,9 @@ async function engine() {
   // Run from a clone of the repo: the committed engine sits beside SHA256SUMS. Used only when it matches.
   const local = join(PKG, "plugin", "bin", name);
   if (matches(local, want)) return local;
+  // The base too: whoever can write there can swap our folder for theirs.
+  ownDir(cacheBase(), true);
   const root = cacheRoot();
-  mkdirSync(dirname(root), { recursive: true });
   ownDir(root);
   const dir = join(root, want);
   ownDir(dir);

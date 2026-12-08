@@ -206,6 +206,23 @@ describe.skipIf(process.platform === "win32")("nomo-ai bootstrap", () => {
     expect(b.hits()).toBe(1);
   });
 
+  test("the cache base (XDG_CACHE_HOME) others can write to is refused too", async () => {
+    const b = await box();
+    expect((await run(b, ["-v"])).code).toBe(0);
+    await chmod(b.cache, 0o777);
+    const r = await run(b, ["-v"]);
+    expect([r.code, r.out]).toEqual([1, ""]);
+    expect(r.err).toBe(`nomo-ai: ${b.cache} can be written by other users, so nothing is run from it. Remove it (or fix it) and try again.\n`);
+  });
+
+  test("a relative XDG_CACHE_HOME is ignored (the XDG spec): the cache is ~/.cache, nothing under the current folder", async () => {
+    const b = await box();
+    const r = await run(b, ["-v"], { env: { XDG_CACHE_HOME: "rel/cache" } });
+    expect(r.code).toBe(0);
+    expect(await Bun.file(join(b.tmp, "home", ".cache", "nomo-ai", sha(FAKE), ENGINE)).exists()).toBe(true);
+    expect(await readdir(b.tmp)).not.toContain("rel");
+  });
+
   test("a fresh install removes older engines from the cache and keeps the current one", async () => {
     const b = await box();
     const old = join(b.cache, "nomo-ai", "a".repeat(64));
