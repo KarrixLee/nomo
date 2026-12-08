@@ -24,7 +24,7 @@ pub fn process_env(name: &str) -> Option<String> {
 /// Copied, not fixed (plan rule 7): it is what every TypeScript path did, so a Rust engine that "fixed"
 /// it would look for the pairing somewhere else than the hook that wrote it. Candidate for plan 5.6.
 #[cfg(unix)]
-fn home_text(env: &impl EnvLookup) -> String {
+pub fn home_text(env: &impl EnvLookup) -> String {
     env("HOME").unwrap_or_else(|| "undefined".to_owned())
 }
 
@@ -33,7 +33,7 @@ fn home_text(env: &impl EnvLookup) -> String {
 /// (NOM-319); Git Bash's own `$HOME` is that same profile folder, so its `~/.config/cc-status` is ours too.
 /// Unset or empty: the literal `undefined`, as on Unix.
 #[cfg(windows)]
-fn home_text(env: &impl EnvLookup) -> String {
+pub fn home_text(env: &impl EnvLookup) -> String {
     non_empty(env, "USERPROFILE").unwrap_or_else(|| "undefined".to_owned())
 }
 
@@ -307,6 +307,31 @@ impl StatePaths {
     pub fn usage_tmp(&self) -> PathBuf {
         self.file("usage-tmp")
     }
+    /// Nomo Desktop's lock (NOM-338): held exclusively for the companion's whole life and let go by the OS
+    /// however it ends, so "a companion is running" is one `try_lock_shared` away, crash included.
+    pub fn companion_lock(&self) -> PathBuf {
+        self.file("companion.lock")
+    }
+    /// Nomo Desktop's pidfile, in the helper's frozen format (`<pid> <version> <build>`): which companion
+    /// holds the lock, for `status` and for a newer companion's takeover.
+    pub fn companion_pid(&self) -> PathBuf {
+        self.file("companion.pid")
+    }
+    /// Held exclusively by `reset` while it runs (NOM-338): Nomo Desktop takes it shared before it starts a
+    /// helper, so it never starts one in the middle of a reset that is clearing what that helper would send.
+    pub fn reset_lock(&self) -> PathBuf {
+        self.file("reset.lock")
+    }
+    /// The start-at-login opt-out (zero-byte flag), the user's choice: while it exists Nomo Desktop never
+    /// adds its login item. In the state folder, so it survives every update.
+    pub fn no_login_item(&self) -> PathBuf {
+        self.file("no-login-item")
+    }
+    /// The login item Nomo Desktop added, and what the OS said about it at the companion's last look
+    /// (`on`, `needs-approval` or `turned-off`). Absent: Nomo has not added one (or removed it itself).
+    pub fn login_item(&self) -> PathBuf {
+        self.file("login-item")
+    }
     pub fn cursor_ignored_dir(&self) -> PathBuf {
         self.file("cursor-ignored")
     }
@@ -568,6 +593,23 @@ pub mod node {
             Some(index) => trimmed.get(index + 1..).unwrap_or(""),
             None => trimmed,
         }
+    }
+
+    /// Does `p` go through a folder called `name`: `<sep><name><sep>` inside it, where a separator is `/`
+    /// and on Windows `\` too? TypeScript's `p.includes("/.codex/")`, which on Windows never saw a native
+    /// `C:\Users\me\.codex\sessions\…` path (NOM-343).
+    pub fn goes_through(p: &str, name: &str) -> bool {
+        goes_through_in(NATIVE, p, name)
+    }
+
+    pub(super) fn goes_through_in(style: Style, p: &str, name: &str) -> bool {
+        p.match_indices(name).any(|(at, _)| {
+            let before = p.get(..at).and_then(|head| head.chars().next_back());
+            let after = p
+                .get(at + name.len()..)
+                .and_then(|tail| tail.chars().next());
+            before.is_some_and(|c| is_sep(style, c)) && after.is_some_and(|c| is_sep(style, c))
+        })
     }
 
     /// `path.resolve(base, rel)` for a relative `rel`: joined onto `base` (itself made absolute against
@@ -868,6 +910,36 @@ mod tests {
             "D:/a/plugin/scripts/x.sh"
         );
         assert_eq!(node::basename_in(Windows, r"\\?\D:\a\plugin"), "plugin");
+        // A transcript under the Codex folder, either way it is spelled (NOM-343).
+        let rollout = r"C:\Users\me\.codex\sessions\2026\12\07\rollout-s1.jsonl";
+        assert!(node::goes_through_in(Windows, rollout, ".codex"));
+        assert!(node::goes_through_in(
+            Windows,
+            "C:/Users/me/.codex/sessions/r.jsonl",
+            ".codex"
+        ));
+        assert!(node::goes_through_in(
+            Windows,
+            r"\\?\C:\Users\me\.codex/sessions\r",
+            ".codex"
+        ));
+        assert!(
+            !node::goes_through_in(Posix, rollout, ".codex"),
+            "one segment on POSIX"
+        );
+        for (p, through) in [
+            ("/h/.codex/sessions/r.jsonl", true),
+            ("/h/x.codex/sessions/r.jsonl", false),
+            ("/h/.codexes/r.jsonl", false),
+            ("/h/.codex", false),
+            (".codex/sessions/r.jsonl", false),
+            ("/h/.claude/projects/.codex.jsonl", false),
+            ("/a/.codex.codex/.codex/r", true),
+        ] {
+            assert_eq!(node::goes_through_in(Windows, p, ".codex"), through, "{p}");
+            assert_eq!(node::goes_through_in(Posix, p, ".codex"), through, "{p}");
+            assert_eq!(p.contains("/.codex/"), through, "the TypeScript rule: {p}");
+        }
         for p in ["/a/b/", "a//b", "/a/./c/..", "/", ".", "a/../../b", "./"] {
             assert_eq!(
                 node::normalize_in(Windows, p),

@@ -20,7 +20,7 @@
 //!   9. paired: drain phone commands buffered on this cycle's responses
 //!  10. gone-strike gate (sweep revoke or presence gone) → teardown at the limit
 //!  11. unpaired: pending-pairing self-heal, else exit
-//!  12. idle exit after `NOMO_IDLE_GRACE_MS` (30 min) with no session and an empty outbox
+//!  12. idle exit after `NOMO_IDLE_GRACE_MS` (30 min) with no session, an empty outbox and no Nomo Desktop
 //!  13. wait for the next iteration, serving the settle tick and LAN commands meanwhile
 //!
 //! `--sweep-once` (plan 6.3) runs ONE iteration, drains the courier, and exits through the same teardown.
@@ -98,6 +98,9 @@ pub struct HelperEnv {
     pub trace: TraceFile,
     /// `--sweep-once`.
     pub sweep_once: bool,
+    /// `--from-desktop`: Nomo Desktop started this helper (NOM-338), so its pidfile says so and the first hook
+    /// replaces it once with a helper in the hook's environment (`ownership::ensure_decision`).
+    pub from_desktop: bool,
     /// The state folder this helper started in ([`fsx::dir_id`]): see [`HelperEnv::state_folder_kept`].
     pub state_folder: Option<(u64, u64)>,
 }
@@ -307,7 +310,9 @@ pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
     if std::env::set_current_dir(paths.root()).is_err() {
         let _ = std::env::set_current_dir("/");
     }
-    let sweep_once = args.into_iter().any(|a| a == "--sweep-once");
+    let args: Vec<OsString> = args.into_iter().collect();
+    let sweep_once = args.iter().any(|a| a == "--sweep-once");
+    let from_desktop = args.iter().any(|a| a == "--from-desktop");
     let seams = Seams::from_env(&process_env);
     let Ok(relay) = RelayClient::new() else {
         return 0;
@@ -320,6 +325,7 @@ pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
         relay,
         trace,
         sweep_once,
+        from_desktop,
     };
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -330,6 +336,15 @@ pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
     let local = tokio::task::LocalSet::new();
     local.block_on(&runtime, run(&env));
     0
+}
+
+/// `{event:"instance-lock",result:"none",why}`: this helper runs without `watchdog.lock` (NOM-338). One helper
+/// still runs (the pidfile); Nomo Desktop only learns of its end later, from the state folder's doorbell.
+#[derive(serde::Serialize)]
+struct InstanceLockTrace<'a> {
+    event: &'static str,
+    result: &'static str,
+    why: &'a str,
 }
 
 /// `{event:"command-nonces",result:"empty",why}`: the replay set started empty (D85).
@@ -355,9 +370,21 @@ async fn run(env: &HelperEnv) {
     // Installed before anything else, like the entry's `process.on("SIGTERM")`.
     let mut signals = Signals::install();
     // Held to the end of `run`: on Windows the claim IS the single-instance lock.
-    let Some(_claim) = ownership::claim_single_instance(&env.paths.watchdog_pid()).await else {
+    let Some(claim) =
+        ownership::claim_single_instance(&env.paths.watchdog_pid(), env.from_desktop).await
+    else {
         return; // another live helper owns the beat
     };
+    if let Some(why) = &claim.lock_problem {
+        env.trace.write(
+            env.now(),
+            &InstanceLockTrace {
+                event: "instance-lock",
+                result: "none",
+                why,
+            },
+        );
+    }
     // NOM-242: redact raw argv a pre-2.5.4 plugin left in the trace (once per start; no-op when clean).
     crate::base::trace::scrub_command_lines(&env.paths.session_trace());
 
@@ -605,11 +632,18 @@ impl Lane {
             return self.unpaired(env, state, services, courier).await;
         }
         // 12. A live session or an undelivered frame resets the idle clock: never exit with outbox work.
+        // Nor while Nomo Desktop runs (NOM-338): paired (step 11 is behind us) and a live companion holds its
+        // lock, so the usage collector and the activity summary keep running. Asked only once the grace is
+        // up, so an idle helper with a companion probes one lock every `idle_grace_ms`, not every cycle.
         let now = env.now();
         let outbox_pending = courier.pending();
-        if remaining > 0 || outbox_pending > 0 {
+        let grace_up = f64_of(now.0 - self.last_active.0) >= env.seams.idle_grace_ms;
+        if remaining > 0
+            || outbox_pending > 0
+            || grace_up && crate::desktop::companion_alive(&env.paths)
+        {
             self.last_active = now;
-        } else if f64_of(now.0 - self.last_active.0) >= env.seams.idle_grace_ms {
+        } else if grace_up {
             // Hand the pidfile back FIRST, then read the outbox one last time: a hook that confirmed us
             // re-checks the pidfile after writing its frame, so every frame is either on disk before this
             // read or written by a hook that finds the pidfile gone and spawns a successor (which drains
@@ -1125,6 +1159,7 @@ pub(crate) mod test_rig {
                 }),
                 relay: RelayClient::new().unwrap(),
                 sweep_once: true,
+                from_desktop: false,
                 state_folder: crate::base::fsx::dir_id(dir.path()),
             };
             let config = Config {

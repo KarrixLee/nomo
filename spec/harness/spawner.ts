@@ -23,9 +23,12 @@ export interface SpawnRequest {
   cwd: string;
   /** A file to read stdin from; null = /dev/null. */
   stdin: string | null;
-  /** `stdin` is a fifo the harness holds open: the child reads it through a plain pipe (fed by a `cat`
-   *  the spawner runs beside it), because bun's async stdin misses EOF on a fifo. */
+  /** `stdin` is a fifo the harness holds open: the child reads it through a plain pipe (fed by a feeder
+   *  process the spawner runs beside it), because bun's async stdin misses EOF on a fifo. The harness
+   *  writes frames to it, never raw bytes: see `writeStdinFrame`. */
   stdinFifo: boolean;
+  /** The harness's own test only: the feeder waits this long before it starts (see RunOptions.feedDelayMs). */
+  feedDelayMs?: number;
   /** A file, or "closed" for a pipe whose reader is gone. */
   stdout: string;
   stderr: string;
@@ -36,6 +39,16 @@ export interface SpawnRequest {
 }
 
 export interface WaitStatus { exitCode: number | null; signal: string | null }
+
+/** Write `text` to a `stdinFifo` fifo as one frame (`<byte count>\n<bytes>`); `null` writes the end frame
+ *  (`0\n`), after which the feeder closes the child's stdin. The fifo's own EOF is not trusted (NOM-344, see
+ *  `feed` in the spawner). Empty text writes nothing (an empty frame would be the end). */
+export function writeStdinFrame(fd: number, text: string | null): void {
+  const body = Buffer.from(text ?? "");
+  if (text !== null && body.length === 0) return;
+  const frame = Buffer.concat([Buffer.from(`${body.length}\n`), body]);
+  for (let off = 0; off < frame.length;) off += writeSync(fd, frame, off);
+}
 
 const SIGNAL_NAMES = Object.fromEntries(Object.entries(constants.signals).map(([name, n]) => [n, name]));
 
@@ -212,16 +225,64 @@ sub child {
   POSIX::_exit(127);
 }
 
+# The stdin feeder (keepStdinOpen): copies the harness's frames ("<byte count>\n" then the bytes) from the
+# fifo to the child's pipe, and closes the pipe on the empty frame "0\n". EOF travels IN BAND because the
+# fifo's own EOF is not reliable: now and then macOS never wakes a reader blocked in read() on a fifo once
+# its last writer closes (NOM-344: about 1 in 5000 under load, reproduced with perl and /bin/cat alone; it
+# left BS-AG-723's bridge waiting for an EOF that never came). A fifo EOF (the harness died) still ends it.
+sub put_all {
+  my ($fh, $s) = @_;
+  while (length $s) {
+    my $k = syswrite($fh, $s);
+    unless (defined $k) { next if $! == POSIX::EINTR(); return 0 }
+    substr($s, 0, $k, '');
+  }
+  return 1;
+}
+
+sub feed {
+  my ($in, $out) = @_;
+  my ($buf, $want) = ('', undef);
+  for (;;) {
+    if (defined $want && length $buf) {
+      my $chunk = substr($buf, 0, $want, '');
+      put_all($out, $chunk) or POSIX::_exit(0);
+      $want -= length $chunk;
+      $want = undef unless $want;
+      next;
+    }
+    if (!defined $want && $buf =~ s/^(\d+)\n//) {
+      POSIX::_exit(0) unless $1;
+      $want = $1;
+      next;
+    }
+    my $n = sysread($in, $buf, 65536, length $buf);
+    next if !defined($n) && $! == POSIX::EINTR();
+    POSIX::_exit(0) unless $n;
+  }
+}
+
 sub spawn_one {
   my $path = shift;
   my $r = eval { open(my $f, '<', $path) or die "$!"; local $/; JSON::PP::decode_json(<$f>) };
   unless ($r) { print STDERR "spawner: bad request $path: $@\n"; return }
   my $stdin;
   if ($r->{stdinFifo}) {
+    # The fifo is opened HERE, before the pid is reported (NOM-344). The harness may write a short line and
+    # close it the moment it has the pid. A fifo whose ends are all closed drops what it held, and a feeder
+    # that opened it only then waited forever for a writer, holding the child's stdin open: the child never
+    # saw EOF. The harness holds the fifo open read-write until the pid arrives, so this open never blocks.
+    open(my $fifo, '<', $r->{stdin}) or do { print STDERR "spawner: open $r->{stdin}: $!\n"; return };
     pipe($stdin, my $feed) or do { print STDERR "spawner: pipe: $!\n"; return };
-    my $cat = fork() // do { print STDERR "spawner: fork: $!\n"; return };
-    if ($cat == 0) { close($req); close($stdin); open(STDIN, '<', $r->{stdin}) or POSIX::_exit(127); open(STDOUT, '>&', $feed) or POSIX::_exit(127); exec('/bin/cat'); POSIX::_exit(127) }
-    close($feed);
+    my $feeder = fork() // do { print STDERR "spawner: fork: $!\n"; return };
+    if ($feeder == 0) {
+      close($req); close($stdin);
+      $SIG{TERM} = "DEFAULT"; $SIG{CHLD} = "DEFAULT";
+      $0 = "spec-sandbox stdin";
+      select(undef, undef, undef, $r->{feedDelayMs} / 1000) if $r->{feedDelayMs};
+      feed($fifo, $feed);
+    }
+    close($feed); close($fifo);
   }
   my $pid = fork();
   unless (defined $pid) { print STDERR "spawner: fork: $!\n"; return }

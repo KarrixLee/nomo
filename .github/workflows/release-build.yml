@@ -102,6 +102,18 @@ jobs:
           if "$f" --dev-build; then echo "a developer's build" >&2; exit 1; fi
           # No Visual C++ runtime DLL to find on the user's machine (crt-static).
           if LC_ALL=C grep -a -i -q -E 'vcruntime[0-9]+\.dll|msvcp[0-9]+\.dll' "$f"; then echo "$f needs the Visual C++ runtime" >&2; exit 1; fi
+          # Every hook starts this file, so the DLL names it carries are an exact allowlist: a new one fails the
+          # build (the tray icon's user32/gdi32/comctl32/uxtheme/dwmapi belong to nomo-desktop.exe, NOM-338/339).
+          # shell32.dll is on it only because sysinfo (NOM-321) imports CommandLineToArgvW to split another
+          # process's command line; as a static import it loads, with user32 and gdi32, at every hook start.
+          # It must leave this list once nomo delay-loads it (NOM-343); this check then reads the static
+          # imports (llvm-readobj --coff-imports) instead of every DLL name in the file.
+          allowed="advapi32.dll api-ms-win-core-synch-l1-2-0.dll bcrypt.dll bcryptprimitives.dll dbghelp.dll kernel32.dll ntdll.dll oleaut32.dll pdh.dll powrprof.dll psapi.dll shell32.dll userenv.dll ws2_32.dll"
+          got=$(LC_ALL=C grep -a -o -i -E '[a-z0-9_-]+\.dll' "$f" | tr 'A-Z' 'a-z' | sort -u)
+          echo $got
+          for dll in $got; do
+            case " $allowed " in *" $dll "*) ;; *) echo "$f names $dll, which is not on the allowlist" >&2; exit 1 ;; esac
+          done
           (cd out && sha256sum nomo-windows-x86_64.exe >nomo-windows-x86_64.exe.sha256 && cat nomo-windows-x86_64.exe.sha256)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -154,6 +166,12 @@ jobs:
           for f in $runnable; do
             test "$("$f" --version)" = "$want"
             if "$f" --dev-build; then echo "$f: a developer's build" >&2; exit 1; fi
+          done
+          # Every hook starts this file: it links no framework at all (AppKit cost 2.2 -> 3.45 ms a start,
+          # CoreFoundation 1.25 ms; NOM-244, NOM-338). The menu bar icon lives in nomo-desktop, never here.
+          # tests/startup_libraries.rs checks the debug build on every push; this checks the shipped files.
+          for f in out/nomo-darwin-arm64 out/nomo-darwin-x86_64; do
+            if otool -L "$f" | tail -n +2 | grep '\.framework/'; then echo "$f links a framework" >&2; exit 1; fi
           done
           (cd out && shasum -a 256 nomo-darwin-arm64 nomo-darwin-x86_64 >nomo-darwin-unsigned.sha256 && cat nomo-darwin-unsigned.sha256)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

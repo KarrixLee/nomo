@@ -1,0 +1,287 @@
+//! The companion lock across processes, the login-item rule, and the companion's names.
+
+use super::login_item::{self, Action, LoginItemOs, OsState, Report, decide};
+use super::*;
+use crate::base::fsx::testdir::TestDir;
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::process::{Child, Command, Stdio};
+
+// ---- the companion lock ---------------------------------------------------------------------------------
+
+const HOLDER: &str = "NOMO_TEST_COMPANION_HOLDER";
+const HELD: &str = "nomo-test-companion-held";
+const HOLDER_TEST: &str = "desktop::tests::companion_alive_follows_the_holding_process";
+
+/// Another process (this test binary run again) that claims the companion slot, says so, and holds it until
+/// its stdin closes or it is killed.
+fn start_holder(root: &Path) -> Child {
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", HOLDER_TEST, "--nocapture", "--test-threads=1"])
+        .env(HOLDER, root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    assert!(
+        lines.any(|l| l.is_ok_and(|l| l == HELD)),
+        "the holder never claimed"
+    );
+    // Keep reading what it prints after (the test harness's lines): a closed pipe would fail its writes.
+    std::thread::spawn(move || lines.for_each(drop));
+    child
+}
+
+/// Companion alive, companion gone (quit), companion killed hard: `companion_alive` answers from the OS lock
+/// alone, and a second companion is refused while one runs.
+#[test]
+fn companion_alive_follows_the_holding_process() {
+    if let Some(root) = std::env::var_os(HOLDER) {
+        let paths = StatePaths::at(PathBuf::from(root));
+        let claim = claim_companion(&paths);
+        assert!(claim.is_ok(), "the holder's claim");
+        let mut out = std::io::stdout();
+        out.write_all(format!("\n{HELD}\n").as_bytes()).unwrap();
+        out.flush().unwrap();
+        let _ = std::io::stdin().read_to_end(&mut Vec::new());
+        return;
+    }
+    let dir = TestDir::new("companion-lock");
+    let paths = StatePaths::at(dir.path());
+    assert!(!companion_alive(&paths), "no lock file: none runs");
+    assert!(
+        !paths.companion_lock().exists(),
+        "asking never creates the file"
+    );
+    assert_eq!(running(&paths), None);
+
+    // Alive: another process holds it. It wrote its pidfile; a second companion (this build) is refused.
+    let mut holder = start_holder(dir.path());
+    assert!(companion_alive(&paths));
+    let pid = running(&paths).flatten().map(|p| p.pid.0);
+    assert_eq!(pid, Some(holder.id()));
+    // This holder is the test binary, so not a live `nomo-desktop` by its name: the lock is waited for, at the
+    // bound (the real companion's "kept" and takeover cases run the built binaries, tests/companion.rs).
+    assert_eq!(
+        claim_companion(&paths).err(),
+        Some(NoClaim::StillHeld),
+        "the lock stays held: no second companion"
+    );
+    // Gone: it quit.
+    drop(holder.stdin.take());
+    assert!(holder.wait().unwrap().success());
+    assert!(!companion_alive(&paths), "quit: the OS let go of the lock");
+    assert_eq!(running(&paths), None, "a stale pidfile is not a companion");
+
+    // Killed hard (SIGKILL / TerminateProcess): no code of its own ran, the OS still lets go.
+    let mut holder = start_holder(dir.path());
+    assert!(companion_alive(&paths));
+    holder.kill().unwrap();
+    holder.wait().unwrap();
+    assert!(
+        !companion_alive(&paths),
+        "killed hard: the lock went with it"
+    );
+
+    // And now the slot is free for us.
+    let claim = claim_companion(&paths);
+    assert!(claim.is_ok());
+    assert_eq!(
+        running(&paths).flatten().map(|p| p.pid),
+        Some(Pid::current())
+    );
+}
+
+/// A live companion whose pidfile names an OLDER version is not ours to keep out: the takeover asks it to stop
+/// only when its command line names Nomo Desktop, so a stranger's pid is never signalled.
+#[cfg(unix)]
+#[test]
+fn a_takeover_never_signals_a_process_that_is_not_nomo_desktop() {
+    let dir = TestDir::new("companion-takeover");
+    let paths = StatePaths::at(dir.path());
+    let mut holder = start_holder(dir.path());
+    // The holder is this test binary, not `nomo-desktop`, but claims to be an older companion.
+    std::fs::write(paths.companion_pid(), format!("{} 0.0.1", holder.id())).unwrap();
+    assert_eq!(claim_companion(&paths).err(), Some(NoClaim::StillHeld));
+    assert!(
+        holder.try_wait().unwrap().is_none(),
+        "not signalled: its argv does not name nomo-desktop"
+    );
+    drop(holder.stdin.take());
+    assert!(holder.wait().unwrap().success());
+}
+
+/// Only an executable named exactly `nomo-desktop` is a companion; a process that merely mentions the name
+/// (an editor with the file open, `grep nomo-desktop`) never is.
+#[test]
+fn a_companion_is_known_by_its_executable_name() {
+    let exe = format!("nomo-desktop{}", std::env::consts::EXE_SUFFIX);
+    assert!(names_nomo_desktop(&format!(
+        "/Applications/Nomo Desktop.app/Contents/MacOS/{exe}"
+    )));
+    assert!(names_nomo_desktop(&format!("/tmp/x/{exe}")));
+    assert!(!names_nomo_desktop("/usr/bin/vim /src/bin/nomo-desktop.rs"));
+    assert!(!names_nomo_desktop("grep nomo-desktop"));
+    assert!(!names_nomo_desktop("/tmp/nomo-desktop-old"));
+}
+
+#[test]
+fn the_engine_is_found_beside_the_companion() {
+    let exe = Path::new("/Applications/Nomo Desktop.app/Contents/MacOS/nomo-desktop");
+    assert_eq!(
+        engine_beside(exe),
+        Some(PathBuf::from(format!(
+            "/Applications/Nomo Desktop.app/Contents/MacOS/nomo{}",
+            std::env::consts::EXE_SUFFIX
+        )))
+    );
+}
+
+#[test]
+fn the_companion_names() {
+    assert_eq!(ids::APP_NAME, "Nomo Desktop");
+    assert_eq!(ids::BINARY_NAME, "nomo-desktop");
+    assert!(!ids::BINARY_NAME.contains(' '));
+    assert_eq!(ids::MACOS_APP_BUNDLE, format!("{}.app", ids::APP_NAME));
+    assert_eq!(
+        ids::WINDOWS_INSTALL_DIR,
+        format!(r"Programs\{}", ids::APP_NAME)
+    );
+    assert_eq!(ids::WINDOWS_RUN_VALUE, ids::APP_NAME);
+    // Its own identity: not the iOS app's, not the engine's signing identifier.
+    assert_eq!(ids::BUNDLE_ID, "gg.nomo.desktop");
+    let signing = include_str!("../../../tools/sign-macos.sh");
+    assert!(signing.contains("BUNDLE_ID=\"gg.nomo.engine\""));
+    assert_ne!(ids::BUNDLE_ID, "gg.nomo.engine");
+    assert_ne!(ids::BUNDLE_ID, "karrix.api-status");
+}
+
+// ---- the login-item rule ------------------------------------------------------------------------------
+
+#[test]
+fn the_login_item_rule() {
+    use Action::{Nothing, Register, Unregister};
+    use OsState::{NeedsApproval, Off, On, Unsupported};
+    // (paired, opted_out, added, os) → action
+    let cases = [
+        // Paired, wanted: added once.
+        ((true, false, false, Off), Register),
+        ((true, false, false, On), Nothing),
+        ((true, false, true, On), Nothing),
+        ((true, false, true, NeedsApproval), Nothing),
+        // Nomo added it, the OS or the user turned it off: never re-added.
+        ((true, false, true, Off), Nothing),
+        // Opted out: removed, never added.
+        ((true, true, false, On), Unregister),
+        ((true, true, true, NeedsApproval), Unregister),
+        ((true, true, false, Off), Nothing),
+        // Unpaired: removed at the next start.
+        ((false, false, true, On), Unregister),
+        ((false, false, false, Off), Nothing),
+        // No login item on this system: nothing, ever.
+        ((true, false, false, Unsupported), Nothing),
+        ((false, false, true, Unsupported), Nothing),
+    ];
+    for ((paired, opted_out, added, os), want) in cases {
+        assert_eq!(
+            decide(paired, opted_out, added, os),
+            want,
+            "{paired} {opted_out} {added} {os:?}"
+        );
+    }
+}
+
+/// The OS, faked: `allow` decides what a registered item reports.
+#[derive(Debug)]
+struct FakeOs {
+    state: OsState,
+    allow: OsState,
+    calls: Vec<&'static str>,
+}
+
+impl LoginItemOs for FakeOs {
+    fn state(&self) -> OsState {
+        self.state
+    }
+    fn register(&mut self) -> std::io::Result<()> {
+        self.calls.push("register");
+        self.state = self.allow;
+        Ok(())
+    }
+    fn unregister(&mut self) -> std::io::Result<()> {
+        self.calls.push("unregister");
+        self.state = OsState::Off;
+        Ok(())
+    }
+}
+
+#[test]
+fn sync_follows_the_rule_and_survives_what_the_user_did() {
+    let dir = TestDir::new("login-item");
+    let paths = StatePaths::at(dir.path());
+    let mut os = FakeOs {
+        state: OsState::Off,
+        allow: OsState::On,
+        calls: Vec::new(),
+    };
+    assert_eq!(login_item::report(&paths), Report::Unknown);
+    // Paired: added once, and remembered.
+    login_item::sync(&paths, true, &mut os);
+    assert_eq!(os.calls, ["register"]);
+    assert_eq!(login_item::report(&paths), Report::On);
+    login_item::sync(&paths, true, &mut os);
+    assert_eq!(os.calls, ["register"], "already on: nothing");
+    // The user turns it off in System Settings: never re-added, and status says where it was turned off.
+    os.state = OsState::Off;
+    login_item::sync(&paths, true, &mut os);
+    login_item::sync(&paths, true, &mut os);
+    assert_eq!(os.calls, ["register"]);
+    assert_eq!(login_item::report(&paths), Report::TurnedOffInOs);
+    // ... until they turn it on in Nomo.
+    login_item::set_wanted(&paths, true).unwrap();
+    login_item::sync(&paths, true, &mut os);
+    assert_eq!(os.calls, ["register", "register"]);
+    assert_eq!(login_item::report(&paths), Report::On);
+    // The opt-out: removed, and it sticks (the file lives in the state folder, not in the app).
+    login_item::set_wanted(&paths, false).unwrap();
+    login_item::sync(&paths, true, &mut os);
+    login_item::sync(&paths, true, &mut os);
+    assert_eq!(os.calls, ["register", "register", "unregister"]);
+    assert_eq!(login_item::report(&paths), Report::OptedOut);
+    // Unpaired: the next start removes it, and a new pairing adds it again.
+    login_item::set_wanted(&paths, true).unwrap();
+    login_item::sync(&paths, true, &mut os);
+    login_item::sync(&paths, false, &mut os);
+    assert_eq!(
+        os.calls,
+        [
+            "register",
+            "register",
+            "unregister",
+            "register",
+            "unregister"
+        ]
+    );
+    assert_eq!(login_item::report(&paths), Report::Unknown);
+    login_item::sync(&paths, true, &mut os);
+    assert_eq!(os.calls.last(), Some(&"register"));
+    // "Requires approval" is remembered as such.
+    let mut waiting = FakeOs {
+        state: OsState::Off,
+        allow: OsState::NeedsApproval,
+        calls: Vec::new(),
+    };
+    let dir = TestDir::new("login-item-approval");
+    let paths = StatePaths::at(dir.path());
+    login_item::sync(&paths, true, &mut waiting);
+    assert_eq!(login_item::report(&paths), Report::NeedsApproval);
+}
+
+#[test]
+fn an_os_without_login_items_records_nothing() {
+    let dir = TestDir::new("login-item-none");
+    let paths = StatePaths::at(dir.path());
+    login_item::sync(&paths, true, &mut login_item::Unsupported);
+    assert!(!paths.login_item().exists());
+    assert_eq!(login_item::report(&paths), Report::Unknown);
+}

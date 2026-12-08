@@ -58,7 +58,12 @@ impl Sandbox {
 
     /// `nomo`, ready for `.arg(..)`; add variables with `.env(..)` after this.
     pub fn nomo(&self) -> Command {
-        self.command(Path::new(env!("CARGO_BIN_EXE_nomo")))
+        self.command(nomo_file())
+    }
+
+    /// Nomo Desktop (NOM-338), the same way.
+    pub fn nomo_desktop(&self) -> Command {
+        self.command(nomo_desktop_file())
     }
 
     fn command(&self, program: &Path) -> Command {
@@ -114,4 +119,9 @@ impl Drop for Sandbox {
 /// [`Sandbox::nomo`] (`tests/sandboxed_spawns.rs` fails a `Command::new` given this).
 pub fn nomo_file() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_nomo"))
+}
+
+/// The built `nomo-desktop`'s file, to inspect only, like [`nomo_file`].
+pub fn nomo_desktop_file() -> &'static Path {
+    Path::new(env!("CARGO_BIN_EXE_nomo-desktop"))
 }

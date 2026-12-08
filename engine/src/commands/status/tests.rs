@@ -446,3 +446,37 @@ fn the_usage_row_says_what_was_read_how_and_when_it_reached_the_phone() {
         Some("Antigravity: agy is not signed in (checked 0s ago) — run agy once to sign in")
     );
 }
+
+/// NOM-338: the Desktop row exists only on a computer that runs (or ran) Nomo Desktop, and says whether it
+/// runs and what start at login is.
+#[test]
+fn the_desktop_row() {
+    let dir = crate::base::fsx::testdir::TestDir::new("status-desktop");
+    let paths = StatePaths::at(dir.path());
+    assert_eq!(desktop_row(&paths), None, "never ran: no row");
+    std::fs::write(paths.login_item(), "turned-off").unwrap();
+    let settings = if cfg!(windows) {
+        "Windows Settings"
+    } else {
+        "System Settings"
+    };
+    assert_eq!(
+        desktop_row(&paths).as_deref(),
+        Some(
+            format!(
+                "Nomo Desktop not running — the helper stops when idle · start at login turned off in {settings}"
+            )
+            .as_str()
+        )
+    );
+    std::fs::write(paths.no_login_item(), "").unwrap();
+    let claim = crate::desktop::claim_companion(&paths);
+    assert!(claim.is_ok());
+    assert_eq!(
+        desktop_row(&paths),
+        Some(format!(
+            "Nomo Desktop running (pid {}) — keeps the helper running while paired · start at login off",
+            std::process::id()
+        ))
+    );
+}

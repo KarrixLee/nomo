@@ -305,9 +305,20 @@ your keyring), your proxy and CA settings when set (`HTTPS_PROXY`, `HTTP_PROXY`,
 case, `SSL_CERT_FILE`, `SSL_CERT_DIR`: agy talks only to Google, and behind a proxy it would otherwise just
 time out; their values are never written to a log, since a proxy URL can hold a password), plus
 `AGY_CLI_DISABLE_AUTO_UPDATE=true` and `BROWSER=/usr/bin/false`. It gets a private
-`0700` folder (`~/.config/cc-status/usage-tmp`, emptied before and after each read) as its temp and
+folder (`~/.config/cc-status/usage-tmp`, `0700` on macOS and Linux, on Windows the profile folder's own
+access list; emptied before and after each read) as its temp and
 working folder, no stdin, at most 1 MiB of output, a lower CPU priority and 90 seconds. Its whole process
-group is killed when the read ends, on success too, so nothing agy started outlives the read. Its answer is read as untrusted input: limited to 8 groups and 32 limits,
+group is killed when the read ends, on success too, so nothing agy started outlives the read. On Windows
+the same read runs `agy.exe`, found only on absolute `PATH` folders or in `%LOCALAPPDATA%\agy\bin` (where
+Google's installer puts it), and only as an `.exe` or `.com` file: a `.cmd` or `.bat` file named agy is never
+run (batch files go through `cmd.exe` and its own quoting rules). Its environment is the Windows
+counterpart of the list above: `SystemRoot`, `SystemDrive`, `windir`, `ComSpec`, `PATHEXT`, `PATH`, your
+user folders (`USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE`, `HOMEPATH`), `ProgramData`,
+`ProgramFiles`, `USERNAME`, `USERDOMAIN`, the same proxy and CA settings, and
+`AGY_CLI_DISABLE_AUTO_UPDATE=true`. `TEMP` and `TMP` point to the private folder. It starts with no console
+window, at below-normal priority, and when the read ends, agy and the processes it started that are still
+linked to it by parent (checked by start time) are stopped. A process whose own parent already exited has
+no such link and is not reached yet. Its answer is read as untrusted input: limited to 8 groups and 32 limits,
 each name cut to 64 characters, nothing else kept. Each limit's group, name, window, fraction left and reset
 time, plus the agy version and when it was read, are sealed with the pairing key and uploaded to
 `/v1/cc/full` (`what: "usage"`). That happens when the numbers or the computer's name change, or every 3 hours so the phone can
@@ -361,6 +372,11 @@ computer names from the app's own App Group container. It never leaves the devic
 | `~/.config/cc-status/activity-days.json`, `machine-id` | activity summary, per-computer id | watchdog |
 | `~/.config/cc-status/usage-state.json` (`0600`) | the usage collector's last reading (limit names, fractions left, reset times), agy's version and path, when it last read and uploaded; a missing or damaged file starts over | watchdog |
 | `~/.config/cc-status/usage-tmp/` (`0700`) | the usage read's private temp and working folder, emptied before and after each read | watchdog |
+| `~/.config/cc-status/companion.lock`, `companion.pid` (`0600`) | Nomo Desktop's lock, held while it runs (the watchdog skips its idle exit while it is held), and which Nomo Desktop holds it (`<pid> <version> <build>`) | Nomo Desktop |
+| `~/.config/cc-status/watchdog.lock` (`0600`) | held by the running watchdog; Nomo Desktop waits on it to learn that the watchdog stopped | watchdog |
+| `~/.config/cc-status/reset.lock` (`0600`) | held while `reset` runs; Nomo Desktop starts no watchdog until it is let go | reset, Nomo Desktop |
+| `~/.config/cc-status/no-login-item` | opt-out: while it exists, Nomo Desktop never adds itself to start at login | you, Nomo Desktop |
+| `~/.config/cc-status/login-item` (`0600`) | Nomo Desktop added its login item, and what the OS said about it last (`on`, `needs-approval`, `turned-off`); an item you turned off in the OS is never added again | Nomo Desktop |
 | `~/.config/cc-status/no-usage` | opt-out: while it exists, no usage is read or sent (`touch` to turn off, delete to turn back on) | you |
 | `~/.config/cc-status/outbox/*.json` (`0600`, folder `0700`) | one sealed event per file, waiting for the watchdog to upload it (the same envelope the hook used to send; no keys or secrets); deleted once sent, tried, or older than 10 minutes, a malformed one at once, and all of them when the pairing ends; unpair deletes the folder | hooks (written), watchdog (sent) |
 | `~/.config/cc-status/outbox-locks/*.lock` (`0600`) | which watchdog is uploading a session's events right now (pid + random token), so two never send the same one while one hands over to the next; removed after each upload, and swept up if a crashed watchdog left one behind (or a run under `sudo` left one this user cannot open); unpair deletes the folder | watchdog |
@@ -418,7 +434,10 @@ reparse point. The state folder, `sessions/`, `cursor-ignored/`, `outbox/` and `
 real folder, and every file in them is opened as itself, never through a link or junction: Nomo refuses
 junctions on Windows everywhere it refuses symbolic links on macOS and Linux. Nomo does not check who owns (by SID) the folder
 or its files: that needs Windows calls Rust reaches only through `unsafe` code or another library, and inside
-your user folder only you, SYSTEM and administrators can create files anyway.
+your user folder only you, SYSTEM and administrators can create files anyway. The activity summary on
+Windows reads only the agents whose Windows folders are known (Claude Code's `%USERPROFILE%\.claude`, Codex's
+`%USERPROFILE%\.codex` or `CODEX_HOME`, Antigravity's `%USERPROFILE%\.gemini`); OpenCode, Devin and Claude
+Desktop are not read there until their Windows folders are verified.
 
 A hook never takes over another agent's session: if a session id already belongs to a different agent's
 row, the hook changes nothing and sends nothing.
@@ -610,7 +629,9 @@ real installs never set it, and anything that can set your agent's environment c
   unclaimed messages are deleted after a day. The only process Nomo ever starts for a reply is
   `agy --conversation <id> --print=<message>` (message as one argument, never shell-parsed), for a
   tracked `agy` CLI conversation whose `agy` has exited, in that conversation's folder. `agy` is found
-  via `NOMO_AGY_BIN`, else the first **absolute** `PATH` entry holding one, else `~/.local/bin/agy`.
+  via `NOMO_AGY_BIN`, else the first **absolute** `PATH` entry holding one, else the usual install
+  folders (`~/.local/bin`, `~/.bun/bin`, `~/.npm-global/bin`, `/opt/homebrew/bin`, `/usr/local/bin`), the
+  same lookup every program Nomo starts goes through.
   Nomo never signals the `agy` process.
 - **The approval hook can only defer, approve what you approved, or deny what you denied or
   interrupted.** One `PreToolUse` entry, matched only to `run_command`, `write_file`, `write_to_file`,
@@ -842,7 +863,16 @@ the job (`nomo cc-status`, `nomo pair`, …); OpenCode loads one resident `.js` 
   already waiting, and a "needs you", start, finish or end is never skipped. The uploads carry the
   hook's own headers, never the watchdog's. It re-sends `updatePending` records with a 5 s timeout, backing off 5 s → 60 s after a failure and holding
   back while an approval hold is live. With no sessions it lingers, while paired, up to 30 min
-  (`IDLE_GRACE_MS`), and the next hook re-spawns it.
+  (`IDLE_GRACE_MS`), and the next hook re-spawns it. While **Nomo Desktop** runs (plugin 2.5.7; the
+  companion program next to `nomo`, `nomo-desktop`), a paired watchdog does not idle-exit, and Nomo Desktop
+  starts it again if it stops. It learns that from OS file locks only: Nomo Desktop holds `companion.lock`
+  for as long as it runs, the watchdog holds `watchdog.lock`, and the OS releases either one however the
+  process ends. No polling timer, socket or network call is involved: it sleeps on those locks and on the
+  state folder's change notifications. Quitting Nomo Desktop never stops, signals or unpairs the watchdog: it
+  goes back to stopping when idle. Unpaired, Nomo Desktop starts nothing. A watchdog Nomo Desktop started
+  runs in the login session's environment (its `watchdog.pid` ends in `desktop`), so the next hook replaces
+  it once with one started in the hook's own environment; no environment is copied or written to disk.
+  `reset` holds `reset.lock` while it runs, and Nomo Desktop starts no watchdog until it is let go.
 - <a id="lan-fast-path"></a>**LAN fast path.** When the phone is on the same network, the watchdog hosts
   a small HTTP listener so commands and answers arrive in <200 ms instead of riding the next relay
   response (~5–12 s). It is strictly additive: the relay leg runs in parallel and stays canonical, so

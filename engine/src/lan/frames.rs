@@ -1665,13 +1665,6 @@ impl Actor {
         }
         // Stopped: no held response may outlive the listener.
         self.stopped = true;
-        #[cfg_attr(
-            windows,
-            expect(
-                clippy::drop_non_drop,
-                reason = "Windows has no folder watch to stop yet (not built there)"
-            )
-        )]
         drop(watchers);
         self.wake_frames();
         self.wake_states();

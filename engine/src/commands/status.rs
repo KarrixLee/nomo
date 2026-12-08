@@ -1162,6 +1162,9 @@ fn status_lines<E: EnvLookup>(
     }
 
     out.push(row("Engine", &engine_row()));
+    if let Some(desktop) = desktop_row(paths) {
+        out.push(row("Desktop", &desktop));
+    }
 
     if paired {
         push_paired_rows(i, audience, reader_ui, &mut out);
@@ -1436,6 +1439,45 @@ fn duplicate_hooks_problem(installer: Installer, config_text: &str) -> Option<Pr
         what: what.to_owned(),
         fix: Some(fix.to_owned()),
     })
+}
+
+/// Nomo Desktop (NOM-338): whether it runs, and start at login as the companion last saw it (this binary never
+/// asks the OS: that would link the OS framework into every hook start). No row on a computer that has never
+/// run it, so nothing changes for people who don't use it.
+fn desktop_row(paths: &StatePaths) -> Option<String> {
+    use crate::desktop::{ids, login_item::Report};
+    let running = crate::desktop::running(paths);
+    let login = crate::desktop::login_item::report(paths);
+    if running.is_none() && login == Report::Unknown {
+        return None;
+    }
+    let settings = if cfg!(windows) {
+        "Windows Settings"
+    } else {
+        "System Settings"
+    };
+    let mut parts = vec![match running {
+        Some(Some(p)) => format!(
+            "{} running (pid {}) — keeps the helper running while paired",
+            ids::APP_NAME,
+            p.pid.0
+        ),
+        Some(None) => format!(
+            "{} running — keeps the helper running while paired",
+            ids::APP_NAME
+        ),
+        None => format!("{} not running — the helper stops when idle", ids::APP_NAME),
+    }];
+    match login {
+        Report::On => parts.push("starts at login".to_owned()),
+        Report::OptedOut => parts.push("start at login off".to_owned()),
+        Report::NeedsApproval => parts.push(format!(
+            "start at login waits for your approval in {settings}"
+        )),
+        Report::TurnedOffInOs => parts.push(format!("start at login turned off in {settings}")),
+        Report::Unknown => {}
+    }
+    Some(parts.join(" · "))
 }
 
 /// The paired-only machine rows: Delivery, Outbox, LAN, Approvals.
