@@ -97,9 +97,9 @@ impl Ino {
     }
 }
 
-/// The `ino` number older engines wrote for a file id, and that this one keeps writing for them: the id
-/// as a JavaScript double. On Windows the low 53 bits (the 2.5.7 builds before NOM-353 kept those, so the
-/// record number stayed exact); no older Windows reader exists outside them.
+/// The `ino` number older engines (2.5.6 and earlier) wrote for a file id, and that this one keeps writing
+/// for them: the id as a JavaScript double. On Windows the low 53 bits, as the 2.5.8 test builds before
+/// NOM-353 kept them (the record number stayed exact); no older Windows reader exists outside them.
 #[expect(
     clippy::cast_precision_loss,
     reason = "deliberate: the number older readers compare, rounded as they rounded it"
@@ -999,8 +999,8 @@ mod tests {
         );
         let text = serialize_cursor(&cursor);
         let (_, id) = fsx::metadata_and_inode(Path::new(&path)).unwrap();
-        // 2.5.6's own spelling of the id (`js_num(meta.ino())`; the 2.5.7 Windows builds before NOM-353
-        // masked it to 53 bits, as `legacy_ino` does there).
+        // 2.5.6's own spelling of the id (`js_num(meta.ino())`; the 2.5.8 Windows test builds before
+        // NOM-353 masked it to 53 bits, as `legacy_ino` does there).
         assert!(v256::same_file(&text, &path, legacy_ino(id), 2.0), "{text}");
         assert!(
             v256::same_file(&text, "/big.jsonl", legacy_ino(BIG_ID), 9.0),
