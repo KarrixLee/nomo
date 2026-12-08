@@ -238,8 +238,8 @@ fn crypto_crates_are_pinned_exactly() {
 }
 
 /// The supply-chain policy exists and keeps its teeth: advisories and yanked crates fail, duplicate
-/// versions fail, OpenSSL, sysinfo and ring (a second TLS provider, NOM-300) are banned (`cargo deny
-/// check` enforces it in CI).
+/// versions fail, OpenSSL and ring (a second TLS provider, NOM-300) are banned, sysinfo is allowed only as
+/// our own direct dependency, and the Windows graph is checked too (`cargo deny check` enforces it in CI).
 #[test]
 fn cargo_deny_policy_is_in_place() {
     let policy = engine_file("deny.toml");
@@ -249,11 +249,30 @@ fn cargo_deny_policy_is_in_place() {
         "wildcards = \"deny\"",
         "unknown-git = \"deny\"",
         "crate = \"openssl\"",
-        "crate = \"sysinfo\"",
+        "crate = \"sysinfo\", wrappers = [\"nomo\"]",
         "crate = \"ring\"",
+        "\"x86_64-pc-windows-msvc\"",
     ] {
         assert!(policy.contains(rule), "deny.toml lost: {rule}");
     }
+}
+
+/// The other half of deny.toml's sysinfo exception, which cargo-deny cannot scope to a target: sysinfo is
+/// a dependency on Windows only (NOM-359). On macOS and Linux its argv parser reads environment strings as
+/// arguments (NOM-227).
+#[test]
+fn sysinfo_is_a_windows_only_dependency() {
+    let manifest = engine_file("Cargo.toml");
+    let mut section = "";
+    let mut seen = Vec::new();
+    for line in manifest.lines() {
+        if line.starts_with('[') {
+            section = line;
+        } else if line.starts_with("sysinfo ") || line.starts_with("sysinfo=") {
+            seen.push(section);
+        }
+    }
+    assert_eq!(seen, ["[target.'cfg(windows)'.dependencies]"]);
 }
 
 /// The build stamp covers everything that decides what the binary does (review N1): every file under

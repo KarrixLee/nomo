@@ -801,7 +801,7 @@ pub enum DirProblem {
     /// runs in (security read F6).
     Relative,
     /// Windows: a state folder outside the user's profile folder, whose access list is what keeps it private
-    /// there (the Windows privacy rule; `NOMO_CC_DIR` set elsewhere).
+    /// there (the Windows privacy rule; `NOMO_CC_DIR` set elsewhere, or spelled with a `.` or `..` name).
     #[cfg(windows)]
     OutsideProfile,
 }
@@ -976,8 +976,14 @@ pub fn secure_own_dir(path: &Path, _uid: u32) -> Result<DirCheck, DirProblem> {
 /// The profile is recognised by WHICH folder it is (volume serial and file index), never by spelling, so an
 /// 8.3 short name (`C:\Users\RUNNER~1`) or another letter case reads as the same folder. Each folder is
 /// opened as itself, so a junction is seen, never followed.
+///
+/// The walk is lexical, so a root with a `.` or `..` name in it ([`dot_segment`]) is refused before it:
+/// `C:\Users\me\..\Public\cc` names the profile on the way up yet opens a folder outside it (NOM-359).
 #[cfg(windows)]
 pub fn profile_problem(root: &Path, profile: &Path) -> Option<DirProblem> {
+    if dot_segment(root) {
+        return Some(DirProblem::OutsideProfile);
+    }
     let Ok(profile) = open_itself(profile).and_then(|f| file_key(&f)) else {
         return Some(DirProblem::OutsideProfile);
     };
@@ -1001,6 +1007,17 @@ pub fn profile_problem(root: &Path, profile: &Path) -> Option<DirProblem> {
         }
     }
     Some(DirProblem::OutsideProfile)
+}
+
+/// Whether `path` has a `.` or `..` name, or any name made only of dots and spaces: Windows trims trailing
+/// dots and spaces from names, so rather than copy its exact rules every such name is refused. Read from the
+/// raw text, because `Path::components` drops an inner `.`. Pure text, so the unit test runs on every OS.
+#[cfg(any(windows, test))]
+fn dot_segment(path: &Path) -> bool {
+    path.as_os_str()
+        .as_encoded_bytes()
+        .split(|&b| b == b'\\' || b == b'/')
+        .any(|name| !name.is_empty() && name.iter().all(|&b| b == b'.' || b == b' '))
 }
 
 /// The (volume serial number, file index) of the real folder at `path` now, `None` when it is missing, a link
@@ -1114,6 +1131,38 @@ pub(crate) mod testdir {
     impl Drop for TestDir {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+// Every OS: pure text.
+#[cfg(test)]
+mod text_tests {
+    use super::*;
+
+    /// The Windows state-root walk is lexical, so a `.`/`..` name (or one Windows trims to it) must never
+    /// reach it (NOM-359).
+    #[test]
+    fn dot_names_are_seen_wherever_they_sit() {
+        for bad in [
+            r"C:\Users\me\..\Public\cc",
+            r"C:\Users\me\.\cc",
+            r"C:\Users\me\.. \Public",
+            r"C:\Users\me\...\cc",
+            r"C:\Users\me\cc\..",
+            "C:/Users/me/../Public/cc",
+            r"\\.\C:\Users\me\cc",
+        ] {
+            assert!(dot_segment(Path::new(bad)), "{bad}");
+        }
+        for good in [
+            r"C:\Users\me\.config\cc-status",
+            r"C:\Users\me\cc.",
+            r"C:\Users\me\..cc\x",
+            r"\\?\C:\Users\me\cc",
+            r"C:\Users\me\cc\",
+        ] {
+            assert!(!dot_segment(Path::new(good)), "{good}");
         }
     }
 }
@@ -1486,6 +1535,18 @@ mod windows_tests {
         assert_eq!(profile_problem(&profile, &profile), None);
         assert_eq!(
             profile_problem(&other.join("cc-status"), &profile),
+            Some(DirProblem::OutsideProfile)
+        );
+        // The walk up passes the profile, the open lands in `other` (NOM-359).
+        assert_eq!(
+            profile_problem(
+                &profile.join("..").join("other").join("cc-status"),
+                &profile
+            ),
+            Some(DirProblem::OutsideProfile)
+        );
+        assert_eq!(
+            profile_problem(&profile.join(".").join("cc-status"), &profile),
             Some(DirProblem::OutsideProfile)
         );
         // Inside by name, outside in fact: refused at the junction.

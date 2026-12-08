@@ -115,10 +115,10 @@ fn run(leg: &Leg, root: &str, project: bool) -> Result<(), i32> {
         return leg.fail("could not resolve the plugin root from this program's location");
     }
     // The stub is a JS string literal and the commands are baked shell: a path holding a quote or a backslash
-    // would produce a file that parses as something else, so refuse rather than generate it.
-    if root.contains(['"', '\\', '$', '`']) {
+    // (or a line break) would produce a file that parses as something else, so refuse rather than generate it.
+    if root.contains(['"', '\\', '$', '`', '\r', '\n']) {
         return leg.fail(&format!(
-            "the plugin path contains a character that cannot be quoted safely: {root}"
+            "the plugin path contains a character or line break that cannot be quoted safely: {root}"
         ));
     }
     let bundle = format!("{root}/dist/opencode.js");

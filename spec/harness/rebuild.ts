@@ -71,7 +71,9 @@ function build(key: string, done: string): string {
 
   const target = join(CACHE, "target");
   const r = spawnSync("cargo", ["build", "--quiet", "--manifest-path", join(pkg, "Cargo.toml"), "--target-dir", target], {
-    cwd: work, encoding: "utf8", timeout: 600_000, env: { ...process.env },
+    // A developer's build, as tools/dev-bin.sh makes the original: only such a build honours the sandbox's
+    // NOMO_AGY_BIN, so the rebuilt helper never reaches a real agy either (NOM-359).
+    cwd: work, encoding: "utf8", timeout: 600_000, env: { ...process.env, NOMO_DEV_BUILD: "1" },
   });
   if (r.status !== 0) throw new Error(`rebuildPluginCopy: cargo build of the second binary failed:\n${r.stderr ?? r.error}`);
   const tmp = `${done}.tmp`;

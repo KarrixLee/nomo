@@ -325,7 +325,8 @@ first instruction, so does everything it starts, and nothing can leave it. When 
 is stopped, a process whose own parent already exited included, and if the helper itself dies Windows
 closes the job and stops them too. Its answer is read as untrusted input: limited to 8 groups and 32 limits,
 each name cut to 64 characters, nothing else kept. Each limit's group, name, window, fraction left and reset
-time, plus the agy version and when it was read, are sealed with the pairing key and uploaded to
+time, plus the agy version, when it was read, your computer's name (`machine`) and its random per-computer
+id (`mid`, the same one the activity summary carries), are sealed with the pairing key and uploaded to
 `/v1/cc/full` (`what: "usage"`). That happens when the numbers or the computer's name change, or every 3 hours so the phone can
 tell "quiet" from "gone". The relay keeps the blob 7 days and cannot read it. Inside the seal it is marked
 `kind: "usage"`, so the relay can't pass another blob off as usage. No email, account id or plan is sent:
@@ -434,11 +435,12 @@ never writes into, or changes the mode of, a state folder that is a link, a rela
 with a trailing `/`, and never creates its own small records there through a link at any level.
 
 **On Windows.** Windows has no `0600`/`0700` modes and no uid, so the owner check above has this
-counterpart there. The state folder is `%USERPROFILE%\.config\cc-status`, inside your user folder, whose
+counterpart there. The state folder is `%USERPROFILE%\.config\cc-status`, inside your user folder (the one
+`USERPROFILE` names; Windows sets it when you sign in), whose
 access list Windows already limits to your account, SYSTEM and the Administrators group. Nomo changes no
 access list: every folder and file it creates there inherits your user folder's. Instead, Nomo uses the state
-folder only when it lies inside your user folder (a `NOMO_CC_DIR` elsewhere is refused, so no key is ever
-written where other users could read it), and only when no folder on the way from your user folder to it is a
+folder only when it lies inside your user folder (a `NOMO_CC_DIR` elsewhere, or one spelled with a `.` or
+`..` folder name, is refused, so no key is ever written where other users could read it), and only when no folder on the way from your user folder to it is a
 symbolic link or a junction (a folder link any user can make without administrator rights) or any other
 reparse point. The state folder, `sessions/`, `cursor-ignored/`, `outbox/` and `outbox-locks/` must each be a
 real folder, and every file in them is opened as itself, never through a link or junction: Nomo refuses
@@ -639,7 +641,7 @@ real installs never set it, and anything that can set your agent's environment c
   unclaimed messages are deleted after a day. The only process Nomo ever starts for a reply is
   `agy --conversation <id> --print=<message>` (message as one argument, never shell-parsed), for a
   tracked `agy` CLI conversation whose `agy` has exited, in that conversation's folder. `agy` is found
-  via `NOMO_AGY_BIN`, else the first **absolute** `PATH` entry holding one, else the usual install
+  via `NOMO_AGY_BIN` (a developer's build only; a release build ignores it), else the first **absolute** `PATH` entry holding one, else the usual install
   folders (`~/.local/bin`, `~/.bun/bin`, `~/.npm-global/bin`, `/opt/homebrew/bin`, `/usr/local/bin`), the
   same lookup every program Nomo starts goes through.
   Nomo never signals the `agy` process.
@@ -1134,7 +1136,8 @@ cd engine && cargo fmt --check && cargo clippy --all-targets -- -D warnings && c
 Run cargo from `engine/` so `engine/.cargo/config.toml` applies (the bundled SQLite's options, the macOS 12
 floor). `plugin/bin/` is git-ignored: binaries are committed only on `release/*`, by the release workflow,
 and CI fails a branch that adds one. `tools/dev-bin.sh` makes a **developer's build** (`NOMO_DEV_BUILD=1`).
-Such a build never rewrites your real hook shim when you run it by hand from a checkout;
+Such a build never rewrites your real hook shim when you run it by hand from a checkout, and only such a
+build honours the test seam `NOMO_AGY_BIN` (which `agy` to run);
 `NOMO_DEV_UPKEEP=1` turns its shim upkeep back on, for sandboxes only. Release builds go through
 `engine/build-release.sh`, which strips builder paths from the binary and stamps the plugin version from
 `plugin.json`.

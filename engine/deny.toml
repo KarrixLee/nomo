@@ -2,8 +2,8 @@
 # from engine/; CI runs it with `cargo audit`. A change here needs a reason in its PR.
 
 [graph]
-# The targets the engine ships for (plan 4.3); Windows-only crates in the lock file are not linked.
-targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+# The targets the engine ships for (plan 4.3), Windows included (NOM-359): its graph is checked like the others.
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
 
 [advisories]
 # Every RustSec advisory fails the check unless listed here with a reason (none today).
@@ -29,19 +29,26 @@ confidence-threshold = 0.93
 [bans]
 multiple-versions = "deny"
 wildcards = "deny"
-# Never in the engine: an OpenSSL to link, a heavy process crate the plan rules out (and whose argv
-# parser drops empty arguments), a second TLS crypto provider.
+# Never in the engine: an OpenSSL to link, a second TLS crypto provider. sysinfo only as the engine's own
+# direct dependency, and only on Windows (Cargo.toml's `[target.'cfg(windows)'.dependencies]`, which
+# tests/supply_chain.rs holds it to; cargo-deny cannot scope a ban to a target).
 deny = [
     { crate = "openssl", reason = "rustls only (plan 3.4)" },
     { crate = "openssl-sys", reason = "rustls only (plan 3.4)" },
     { crate = "native-tls", reason = "rustls only (plan 3.4)" },
-    { crate = "sysinfo", reason = "heavy; its argv parser reads environment strings as arguments (NOM-227)" },
+    { crate = "sysinfo", wrappers = ["nomo"], reason = "macOS and Linux: heavy, and its argv parser reads environment strings as arguments (NOM-227). Windows only (NOM-321): the command line is one string the kernel keeps, not an argv block, and reading another process's needs unsafe FFI that sysinfo keeps out of our code" },
     { crate = "ring", reason = "aws-lc-rs is the TLS provider: ring has no ML-KEM (NOM-300)" },
 ]
 skip = [
     # reqwest 0.12 links base64 0.22 while its own hyper-util links 0.23 (ours is 0.23); goes away when
     # reqwest moves. Not a second implementation of anything the engine calls directly.
     { crate = "base64@0.22.1", reason = "reqwest 0.12 vs hyper-util; ours matches hyper-util" },
+    # Windows only, and build-time only: cc's jobserver (aws-lc-sys and libsqlite3-sys build scripts) takes
+    # getrandom 0.4 on Windows; the binary links ours, 0.2 (Cargo.toml). Nothing of 0.4 ships.
+    { crate = "getrandom@0.4.3", reason = "Windows build scripts only (cc -> jobserver); never linked" },
+    # Windows only, and compile-time only: the windows crate's proc macros (windows-implement,
+    # windows-interface; under process-wrap and sysinfo) are still on syn 2; everything else is on 3.
+    { crate = "syn@2.0.119", reason = "Windows proc macros (windows-implement/-interface) only; never linked" },
 ]
 
 [sources]

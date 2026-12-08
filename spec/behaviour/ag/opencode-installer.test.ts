@@ -73,6 +73,11 @@ spec("BS-AG-330", "the installer writes the stub and seven commands with the roo
   rmSync(cfg, { recursive: true });
   const dollar = sb.pluginCopy("a$b");
   expect((await install([], { from: dollar })).exitCode).toBe(1);
+  for (const name of ["a\nb", "a\rb"]) { // a line break would split the baked shell line (NOM-359)
+    const r = await install([], { from: sb.pluginCopy(name) });
+    expect([JSON.stringify(name), r.exitCode, r.stderr]).toEqual([JSON.stringify(name), 1, expect.stringContaining("cannot be quoted safely")]);
+  }
+  expect(existsSync(cfg)).toBe(false);
   const nobundle = sb.pluginCopy("nobundle");
   rmSync(join(nobundle, "dist", "opencode.js"));
   expect((await install([], { from: nobundle })).exitCode).toBe(1);
