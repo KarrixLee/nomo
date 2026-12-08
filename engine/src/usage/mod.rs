@@ -27,7 +27,7 @@ use tokio::sync::mpsc;
 use crate::base::config::{Config, load_config};
 use crate::base::fsx::{MODE_OWNER_ONLY, atomic_write, flag_exists, read_limited};
 use crate::base::json::to_js_json;
-use crate::base::paths::{StatePaths, process_env};
+use crate::base::paths::{StatePaths, home_text, process_env};
 use crate::base::seams::{Seams, scaled};
 use crate::base::trace::TraceFile;
 use crate::wire::relay::RelayClient;
@@ -525,7 +525,7 @@ impl Collector {
                 WAKE_MAX_MS
             };
         }
-        let home = process_env("HOME").unwrap_or_default();
+        let home = home_text(&process_env);
         Provider::ALL
             .iter()
             .map(|p| self.read_due_at(*p, &home, now))
@@ -554,7 +554,7 @@ impl Collector {
             self.send_off(&config).await;
             return;
         }
-        let home = process_env("HOME").unwrap_or_default();
+        let home = home_text(&process_env);
         let tmp = self.paths.usage_tmp();
         let mut lines = Vec::new();
         for p in Provider::ALL {
