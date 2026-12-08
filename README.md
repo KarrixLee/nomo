@@ -383,7 +383,7 @@ computer names from the app's own App Group container. It never leaves the devic
 | `~/.gemini/config/hooks.json` (`"nomo"` block), `~/.gemini/config/plugins/nomo/` | Antigravity hooks + plugin | `nomo setup antigravity-install` |
 | `~/.config/devin/config.json` (`"hooks"` key, merged), `~/.config/devin/skills/nomo-*/` | Devin hooks + skills | `nomo setup devin-install` |
 | `~/.nomo/` | the plugin folder OpenCode, Cursor, Antigravity and Devin run from: a git checkout of this repo, or the Nomo app's copy of `plugin/` (then `~/.nomo/.nomo-app` says so) | `bunx nomo-ai`, the Nomo app (`nomo setup --from`) |
-| `~/.cache/nomo-ai/<sha256>/<engine>` (`$XDG_CACHE_HOME`) | the checked installer program `bunx nomo-ai` runs; re-checked against `SHA256SUMS` on every run. `nomo-ai` and `<sha256>` are made `0700`; a symbolic link, a folder of another user or one others can write to is refused, never used. Older `<sha256>` folders are removed after a new download | `bunx nomo-ai` |
+| `~/.cache/nomo-ai/<sha256>/<engine>` (`$XDG_CACHE_HOME`) | the checked installer program `bunx nomo-ai` runs; re-checked against `SHA256SUMS` on every run. `nomo-ai` and `<sha256>` (and the cache folder itself) are made `0700` when Nomo creates them; any of the three that is a symbolic link, belongs to another user or can be written by others is refused, never used. A relative `$XDG_CACHE_HOME` is ignored. Older `<sha256>` folders are removed after a new download | `bunx nomo-ai` |
 
 Every folder Nomo creates for these files (`~/.config/cc-status` and the folders inside it) is created
 owner-only (`0700`).
@@ -990,9 +990,12 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
   versions end up fighting over one watchdog.
 - **`~/.nomo` has one owner.** With the Nomo app installed, the app fills `~/.nomo` from its own copy of
   `plugin/` (`nomo setup --from <its plugin folder>`, no git) and refreshes it on each app update. The copy
-  is built beside `~/.nomo` and swapped in by rename, so hook paths never change and a crash leaves no half
-  folder. A git checkout of this repo (origin read from `.git/config`, without running git) is replaced
-  once; any other folder there is refused. A plain run then leaves the app's copy alone, and `--ref`
+  is built beside `~/.nomo` and swapped in, so hook paths never change. On macOS and Linux the swap is one
+  atomic folder exchange and a crash leaves no half folder; where the kernel cannot exchange folders
+  (Windows) it is two renames, and the next run puts back what a crash between them left. A git checkout
+  of this repo (origin read from `.git/config`, without running git) is never deleted: it is moved to
+  `~/.nomo.git-backup-<time>`, once, and the run says where. Any other folder there is refused, and two
+  runs at once take turns (a lock in `~/.config/cc-status`). A plain run then leaves the app's copy alone, and `--ref`
   refuses it. Without the app, `~/.nomo` stays a git checkout.
 - **`--json`** (the app, the Windows installer): never asks, never pairs, installs no short command; one
   JSON result per agent on stdout (`installed`, `updated`, `already-installed`, `skipped`, `unsupported`,
