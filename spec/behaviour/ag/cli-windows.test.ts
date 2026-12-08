@@ -27,7 +27,7 @@ function profile(sb: Sandbox, opts: { companion?: boolean; cache?: string } = {}
   copyFileSync(rustBinary(), engine);
   if (opts.companion !== false) writeFileSync(join(cache, "nomo-desktop-windows-x86_64.exe"), DESKTOP);
   const env = { USERPROFILE: home, LOCALAPPDATA: local, NOMO_CC_DIR: join(home, ".config", "cc-status"), NO_COLOR: "1" };
-  // TODO(NOM-328): the install folder and engine name come from NOM-328's install function.
+  // NOM-328's install folder (desktop/install.rs): nomo.exe and nomo-desktop.exe in it.
   const installed = join(local, "Programs", "Nomo Desktop");
   return { home, local, engine, env, installed };
 }

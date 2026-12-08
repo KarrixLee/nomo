@@ -9,13 +9,13 @@
 //! flagged `nomo.exe` as malware when it ran at the end of `powershell -EncodedCommand → cmd.exe`, while the
 //! same file started directly ran fine. Programs are started by their absolute path, work is done in-process.
 //!
-//! Compiled on every system so the flow and its tests build everywhere; only the process flags are Windows'.
+//! Compiled on every system so the flow and its tests build everywhere; the install folder is Windows' alone.
 
 use std::path::{Path, PathBuf};
 
 use super::agents::AgentId;
 use super::ctx::Ctx;
-use crate::desktop::ids;
+use crate::desktop::{ids, install};
 
 /// Nomo Desktop as the release publishes it (`plugin/bin/`, SHA256SUMS) and the npx bootstrap saves it,
 /// beside the engine.
@@ -43,70 +43,21 @@ pub fn companion_beside(engine: &Path) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Start the installed Nomo Desktop for good: a GUI program, so no console window; outside the job object a
-/// terminal or Node may put its children in (closing that job would end it with us), when the job allows a
-/// breakaway, else as a plain child. Started in its own folder, never the user's (it moves into the state
-/// folder at once, RUST-STYLE 6).
-///
-/// # Errors
-///
-/// The spawn's I/O error.
-pub fn start_companion(exe: &Path) -> std::io::Result<()> {
-    let mut command = std::process::Command::new(exe);
-    command
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    if let Some(dir) = exe.parent() {
-        command.current_dir(dir);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt as _;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-        const ERROR_ACCESS_DENIED: i32 = 5;
-        match command
-            .creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB)
-            .spawn()
-        {
-            Ok(child) => {
-                drop(child);
-                return Ok(());
-            }
-            // The job forbids leaving it: the companion's sign-in start takes over once this session ends.
-            Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED) => {}
-            Err(e) => return Err(e),
-        }
-        command.creation_flags(CREATE_NEW_PROCESS_GROUP);
-    }
-    command.spawn().map(drop)
-}
-
-// TODO(NOM-328): replace with NOM-328's install-folder function and install call before the PR.
+/// The install folder (NOM-328's `desktop::install`): `%LOCALAPPDATA%\Programs\Nomo Desktop`. Never asked off
+/// Windows, where `install_windows` does not run.
 fn install_dir() -> Option<PathBuf> {
-    crate::base::paths::process_env("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .map(|p| p.join(ids::WINDOWS_INSTALL_DIR))
-}
-
-// TODO(NOM-328): see above.
-fn install_files(_engine: &Path, _companion: &Path) -> std::io::Result<PathBuf> {
-    Err(std::io::ErrorKind::Unsupported.into())
+    #[cfg(windows)]
+    return crate::desktop::install::windows_install_dir(&crate::base::paths::process_env);
+    #[cfg(not(windows))]
+    None
 }
 
 /// The installed engine, which runs `nomo setup pair|status|reset|unpair` on Windows; `None` before setup.
 pub fn installed_engine() -> Option<PathBuf> {
-    install_dir()
-        .map(|d| {
-            d.join(format!(
-                "{}{}",
-                ids::ENGINE_BINARY,
-                std::env::consts::EXE_SUFFIX
-            ))
-        })
-        .filter(|p| p.is_file())
+    #[cfg(windows)]
+    return crate::desktop::install::installed(&crate::base::paths::process_env).map(|i| i.engine);
+    #[cfg(not(windows))]
+    None
 }
 
 impl Ctx {
@@ -139,14 +90,15 @@ impl Ctx {
             return Ok(());
         }
         self.say(&format!("  {} copy {shown}", self.dim("$")));
-        let installed = install_files(&engine, &companion)
+        let installed = install::install(&dir, &engine, &companion)
             .map_err(|e| format!("could not install Nomo into {}: {e}", dir.display()))?;
         if crate::base::seams::Seams::from_env(&crate::base::paths::process_env).skip_helper {
             self.say(&self.dim("  not starting Nomo Desktop (NOMO_SKIP_WATCHDOG=1)"));
             return Ok(());
         }
-        start_companion(&installed)
-            .map_err(|e| format!("could not start {}: {e}", installed.display()))?;
+        // By its absolute path, no shell; a running older one hands over to it (`claim_companion`).
+        install::start_companion(&installed.companion)
+            .map_err(|e| format!("could not start {}: {e}", installed.companion.display()))?;
         self.say("  Nomo Desktop started: it keeps Nomo running while this computer is paired, and starts");
         self.say("  again when you sign in to Windows.");
         Ok(())
