@@ -2,6 +2,7 @@
 // 5 quiet minutes (per session), every 5 s while waiting on the user (one clock for the whole pairing), and
 // once per pairing per helper run (the greet), never more than one per session per sweep.
 import { expect } from "bun:test";
+import { utimesSync } from "node:fs";
 import { expectJson, PLUGIN_VERSION, type Sandbox, spec, TEST_PAIRING } from "../../harness";
 
 const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
@@ -75,6 +76,24 @@ spec("BS-WDB-21", "the first session a helper sees gets one greet beat, retried 
   const posts = await Promise.all(postsFor(sb, "s1").map((r) => sb.relay.answered(r)));
   expect(posts.map((r) => r.status)).toEqual([500, 500, 200]);
   for (const p of posts) expectJson(p.json, { v: 2, sessionId: "s1", op: "update", prio: 0, ts: expect.any(Number), blob });
+});
+
+spec("BS-WDB-424", "a session held off in the sweep that claims the greet (its record still inside the hook's send window) is greeted once the window passes; then neither is greeted again (NOM-346)", async (sb) => {
+  const blob = await sealed(sb);
+  // `held` was just written, so the 4 s send window holds its greet off; `ready` was written long ago, so
+  // its greet lands in the first sweep and claims the pairing.
+  sb.record("held", { lastEvent: "working", op: "update", prio: 0, ts: Date.now(), blob });
+  const ready = sb.record("ready", { lastEvent: "working", op: "update", prio: 0, ts: Date.now(), blob });
+  const longAgo = new Date(Date.now() - 60_000);
+  utimesSync(sb.path(ready), longAgo, longAgo);
+  await sb.helper.start({ env: { ...quiet, NOMO_POLL_MS: "100" } });
+  await sb.waitFor(() => postsFor(sb, "ready").length === 1, { what: "the greet for ready" });
+  expect(postsFor(sb, "held")).toEqual([]);
+  await sb.waitFor(() => postsFor(sb, "held").length === 1, { what: "the greet still owed to held" });
+  await Bun.sleep(500);
+
+  expect(postsFor(sb, "ready", "held").map((r) => r.json.sessionId).sort()).toEqual(["held", "ready"]);
+  for (const r of postsFor(sb, "ready", "held")) expect(r.headers["x-cc-role"]).toBe("watchdog");
 });
 
 spec("BS-WDB-22", "no heartbeat for a session a corrective is retrying, nor for a done one", async (sb) => {

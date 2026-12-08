@@ -156,8 +156,9 @@ pub struct HelperState {
     /// `resendBackoff`: shared with the courier's held-`end` retries (same back-off clock), so it is a
     /// `Copy` value in an `Rc<Cell>`: one thread, no lock, no borrow that can fail.
     pub resend: Rc<Cell<ResendBackoff>>,
-    /// `greetedPairingId`: the pairing this process has delivered its one-shot greet beat for.
-    pub greeted_pairing: Option<PairingId>,
+    /// `greetedPairingId`: the one-shot greet beat, claimed per pairing, owed per held-off session
+    /// ([`sweep::GreetLedger`]). BOUND: its owed set is a subset of the latest sweep's listing.
+    pub greet: sweep::GreetLedger,
     /// `waitingBeatAt`: the last delivered waiting-session beat (one clock for all waiting sessions).
     pub waiting_beat_at: Option<UnixMillis>,
     /// `codexBridgeDown`, published each cycle from the bridge supervisor (step 5).
@@ -187,7 +188,7 @@ impl HelperState {
             done_attempts: HashMap::new(),
             idle_reap_in_flight: HashSet::new(),
             resend: Rc::new(Cell::new(ResendBackoff::default())),
-            greeted_pairing: None,
+            greet: sweep::GreetLedger::default(),
             waiting_beat_at: None,
             codex_bridge_down: false,
             agy_runs: RunStateCache::default(),

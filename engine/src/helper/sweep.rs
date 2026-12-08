@@ -17,6 +17,7 @@ use std::rc::Rc;
 
 use crate::agents::antigravity::hook::Surface;
 use crate::base::clock::UnixMillis;
+use crate::base::config::PairingId;
 use crate::base::procs::{self, Pid};
 use crate::session::SessionId;
 use crate::session::marker::forget_devin_grants;
@@ -202,8 +203,8 @@ pub async fn sweep_paired(cx: &mut Cycle<'_>) -> SweepResult {
     let mut remaining = 0;
     let mut delivered = false;
     // The one-shot greet beat for a pairing this helper has not yet fed. Claimed only on DELIVERY.
-    let pairing_is_new = cx.state.greeted_pairing.as_ref() != Some(&cx.config.pairing_id);
     let mut greet_delivered = false;
+    let mut greet_held_off = HashSet::new();
     let lan_config = post::lan_keyed(cx).then_some(cx.config);
     // Re-armed below by any kept Cursor session: the question tick runs only while one is live.
     cx.state.cursor_questions.live = false;
@@ -244,13 +245,14 @@ pub async fn sweep_paired(cx: &mut Cycle<'_>) -> SweepResult {
             if record.agent_literal() == Some("cursor") {
                 cx.state.cursor_questions.live = true;
             }
+            let greet_due = cx.state.greet.due(&cx.config.pairing_id, id);
             let kept = keep(
                 cx,
                 &entry.path,
                 id,
                 record,
                 now,
-                pairing_is_new,
+                greet_due,
                 lan_config.is_some(),
             )
             .await;
@@ -260,10 +262,14 @@ pub async fn sweep_paired(cx: &mut Cycle<'_>) -> SweepResult {
                 Kept::Counted {
                     delivered: d,
                     greeted,
+                    held_off,
                 } => {
                     remaining += 1;
                     delivered |= d;
                     greet_delivered |= greeted;
+                    if held_off {
+                        greet_held_off.insert(id.clone());
+                    }
                 }
             }
             continue;
@@ -306,11 +312,9 @@ pub async fn sweep_paired(cx: &mut Cycle<'_>) -> SweepResult {
         super::run::serve_pushed_commands(cx).await;
         remove_session(cx.state, &entry);
     }
-    // Claim the greet only once an envelope landed; with no sessions the flag stays unclaimed and the
-    // first session to appear gets the beat.
-    if greet_delivered {
-        cx.state.greeted_pairing = Some(cx.config.pairing_id.clone());
-    }
+    cx.state
+        .greet
+        .settle(&cx.config.pairing_id, greet_delivered, greet_held_off);
     cx.state.prune_to(&listed);
     cx.state.records.retain_listed(&names);
     SweepResult::Done {
@@ -330,7 +334,47 @@ enum Kept {
     Counted {
         delivered: bool,
         greeted: bool,
+        /// The greet was due but held off by a delay ([`GreetLedger`]).
+        held_off: bool,
     },
+}
+
+/// The one-shot greet beat (`greetedPairingId`): after a restart or a re-pair, every session the helper
+/// keeps gets one beat, so the phone hears from this process. Claimed for the pairing on the first sweep
+/// that DELIVERS a greet; with no sessions it stays unclaimed and the first session to appear gets it.
+///
+/// A greet can be due and still held off for a sweep: the hook that just wrote the record may still be
+/// sending its own frame (`record_written_recently`), or the courier still owns the session. Each of those
+/// is judged per record, against the live clock and the live outbox, so in the sweep that claims the
+/// pairing one session can be greeted while another, written a moment later or checked a moment earlier,
+/// is held off. That one stays owed until its greet lands (NOM-346: the claim used to be the whole story,
+/// and the held-off session was never greeted). A session that appears after the claim takes no greet, as
+/// before: its hook sends its own frame.
+#[derive(Debug, Default)]
+pub struct GreetLedger {
+    claimed: Option<PairingId>,
+    /// BOUND: the sessions held off in the latest sweep, a subset of its listing.
+    owed: HashSet<SessionId>,
+}
+
+impl GreetLedger {
+    /// Does `id` still take a greet under `pairing`?
+    pub fn due(&self, pairing: &PairingId, id: &SessionId) -> bool {
+        self.claimed.as_ref() != Some(pairing) || self.owed.contains(id)
+    }
+
+    /// End of a sweep: `delivered` = a greet landed; `held_off` = the sessions whose greet was due but held
+    /// off by a delay. A session greeted, gone or no longer greetable leaves the owed set.
+    pub fn settle(&mut self, pairing: &PairingId, delivered: bool, held_off: HashSet<SessionId>) {
+        if self.claimed.as_ref() == Some(pairing) {
+            self.owed.retain(|id| held_off.contains(id));
+        } else if delivered {
+            self.claimed = Some(pairing.clone());
+            self.owed = held_off;
+        } else {
+            self.owed.clear();
+        }
+    }
 }
 
 /// A kept, paired record through every net, in the fixed order.
@@ -344,7 +388,7 @@ async fn keep(
     id: &SessionId,
     record: &Record,
     now: UnixMillis,
-    pairing_is_new: bool,
+    greet_due: bool,
     lan_keyed: bool,
 ) -> Kept {
     let mut delivered = false;
@@ -357,12 +401,14 @@ async fn keep(
             return Kept::Counted {
                 delivered: true,
                 greeted: false,
+                held_off: false,
             };
         }
         Fix::Pending => {
             return Kept::Counted {
                 delivered: false,
                 greeted: false,
+                held_off: false,
             };
         }
         Fix::Uncorrected => {}
@@ -389,6 +435,7 @@ async fn keep(
         return Kept::Counted {
             delivered,
             greeted: false,
+            held_off: false,
         };
     }
     // Idle-provisional corrective FIRST: a discovery row advertised working whose TUI went idle gets its
@@ -494,10 +541,11 @@ async fn keep(
     let owned = net_owned || resent;
     // D38, refined: nor while the hook that just wrote this record is still on its way to sending its own
     // frame (`record_written_recently`: the gap between the record write and the frame write).
-    let greet = (pairing_is_new || cx.services.lan_hint_due(lan_keyed.then_some(cx.config)))
-        && nets::heartbeat::should_greet_heartbeat(record, now, true, owned)
-        && !nets::heartbeat::record_written_recently(path)
-        && !nets::courier_owns_now(cx, id);
+    let wants_greet = (greet_due || cx.services.lan_hint_due(lan_keyed.then_some(cx.config)))
+        && nets::heartbeat::should_greet_heartbeat(record, now, true, owned);
+    let held_off = wants_greet
+        && (nets::heartbeat::record_written_recently(path) || nets::courier_owns_now(cx, id));
+    let greet = wants_greet && !held_off;
     let kind = nets::heartbeat::heartbeat_kind_with(
         record,
         now,
@@ -520,7 +568,11 @@ async fn keep(
         }
         nets::heartbeat::Beat::NotSent => {}
     }
-    Kept::Counted { delivered, greeted }
+    Kept::Counted {
+        delivered,
+        greeted,
+        held_off: greet_due && held_off,
+    }
 }
 
 /// A live Codex retired-owner marker (`agent === "codex"` with a finite `retiredAt`).
@@ -621,6 +673,43 @@ mod tests {
             ),
             Verdict::Keep
         );
+    }
+
+    /// NOM-346: in the sweep that claims the pairing, s2 is greeted and s1 is held off (its record still
+    /// inside the hook's send window when it was checked, a moment before s2 crossed it). s1 must still be
+    /// greeted later, and a session that appears after the claim must not be.
+    #[test]
+    fn a_greet_held_off_in_the_claiming_sweep_stays_owed_until_it_lands() {
+        let pairing = PairingId::parse("0123456789abcdef0123456789abcdef").unwrap();
+        let other = PairingId::parse("fedcba9876543210fedcba9876543210").unwrap();
+        let [s1, s2, s3] = ["s1", "s2", "s3"].map(|id| SessionId::parse(id).unwrap());
+        let mut greet = GreetLedger::default();
+        assert!(greet.due(&pairing, &s1) && greet.due(&pairing, &s2));
+
+        // No greet landed (both held off): nothing is claimed, everyone is still due.
+        greet.settle(&pairing, false, HashSet::from([s1.clone(), s2.clone()]));
+        assert!(greet.due(&pairing, &s1) && greet.due(&pairing, &s3));
+
+        // The claiming sweep: s2 greeted, s1 held off.
+        greet.settle(&pairing, true, HashSet::from([s1.clone()]));
+        assert!(
+            greet.due(&pairing, &s1),
+            "the held-off session is still owed its greet"
+        );
+        assert!(!greet.due(&pairing, &s2));
+        assert!(
+            !greet.due(&pairing, &s3),
+            "a session that appears after the claim takes no greet"
+        );
+
+        // Held off again: still owed. Then greeted: owed no more.
+        greet.settle(&pairing, false, HashSet::from([s1.clone()]));
+        assert!(greet.due(&pairing, &s1));
+        greet.settle(&pairing, true, HashSet::new());
+        assert!(!greet.due(&pairing, &s1));
+
+        // A re-pair greets every session again.
+        assert!(greet.due(&other, &s1) && greet.due(&other, &s2));
     }
 
     #[test]
