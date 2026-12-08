@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use super::js::js_eq;
-use super::scan::{Cursor, CursorEntry, Scan};
+use super::scan::{Cursor, CursorEntry, Ino, Scan};
 use super::sqlite::{ScanDb, SqlValue};
 use super::{Agent, Event, Kind, Tokens};
 use crate::base::fsx;
@@ -464,15 +464,10 @@ fn read_one(path: &str, uuid: &str, cursor: &mut Cursor, scan: &mut Scan<'_>) {
         return;
     };
     if read_db(&db, uuid, scan).is_ok() {
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "deliberate: the cursor's ino is a JavaScript number"
-        )]
-        let ino = ino as f64;
         cursor.insert(
             path.to_owned(),
             CursorEntry {
-                ino,
+                ino: Ino::Exact(ino),
                 offset: 0.0,
                 cx: None,
                 fp: Some(fp),

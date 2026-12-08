@@ -5,6 +5,7 @@
 //! BEFORE the cursor, so a crash between the two leaves the cursor behind.
 
 use std::collections::{HashSet, VecDeque};
+use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -52,15 +53,61 @@ const MAX_LIST_ENTRIES: usize = 2_000_000;
 
 // ── the cursor ──────────────────────────────────────────────────────────────────────────────────
 
-/// One file's place: `{ino, offset, cx?}`, or an Antigravity db's `{ino, offset: 0, fp}`. `ino` and
-/// `offset` are JavaScript numbers (an inode above 2^53 was already rounded in older files; it is
-/// compared as the same double).
+/// One file's place: `{ino, inoExact?, offset, cx?}`, or an Antigravity db's `{ino, inoExact?, offset: 0,
+/// fp}`. `offset` is a JavaScript number; the file id is [`Ino`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CursorEntry {
-    pub ino: f64,
+    pub ino: Ino,
     pub offset: f64,
     pub cx: Option<CodexFileState>,
     pub fp: Option<String>,
+}
+
+/// Which file a cursor entry describes (the inode, or the Windows file index), which tells a replaced file
+/// from an appended one.
+///
+/// THE FILE HOLDS IT TWICE (NOM-353). `inoExact` is the id as a decimal string, exact to 64 bits: NTFS ids
+/// are often above 2^53 (the sequence number sits in the top 16 bits), where a JavaScript number, as `ino`
+/// was, rounds two nearby files into one. `ino` stays the number older readers compare (the 2.5.6 engine,
+/// the TypeScript one): an engine that rolls back, or auto-updates from an older build, still finds every
+/// file it already read, instead of re-counting everything once. Both ignore `inoExact`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Ino {
+    /// From `inoExact`, or seen this scan: the id itself.
+    Exact(u64),
+    /// Only a numeric `ino` (written by an older engine): the id as [`legacy_ino`] spelled it.
+    Legacy(f64),
+}
+
+impl Default for Ino {
+    /// No id: matches no file (`NaN` equals nothing).
+    fn default() -> Self {
+        Self::Legacy(f64::NAN)
+    }
+}
+
+impl Ino {
+    /// Whether this is the file whose id is `id`. A legacy entry matches when its number is the one an
+    /// older engine would have written for `id`: the format change alone never makes a file look new.
+    pub fn is(self, id: u64) -> bool {
+        match self {
+            Self::Exact(exact) => exact == id,
+            Self::Legacy(n) => js_eq(n, legacy_ino(id)),
+        }
+    }
+}
+
+/// The `ino` number older engines wrote for a file id, and that this one keeps writing for them: the id
+/// as a JavaScript double. On Windows the low 53 bits (the 2.5.7 builds before NOM-353 kept those, so the
+/// record number stayed exact); no older Windows reader exists outside them.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "deliberate: the number older readers compare, rounded as they rounded it"
+)]
+pub fn legacy_ino(id: u64) -> f64 {
+    #[cfg(windows)]
+    let id = id & ((1 << 53) - 1);
+    id as f64
 }
 
 /// `activity-cursor.json`: path → entry, in the file's order (new paths appended).
@@ -70,6 +117,8 @@ pub type Cursor = IndexMap<String, CursorEntry>;
 struct FileEntry<'a> {
     #[serde(borrow, default)]
     ino: JsPrim<'a>,
+    #[serde(borrow, default, rename = "inoExact")]
+    ino_exact: LenientStr<'a>,
     #[serde(borrow, default)]
     offset: JsPrim<'a>,
     #[serde(borrow, default)]
@@ -124,7 +173,11 @@ pub fn parse_cursor(text: &str) -> Cursor {
         cursor.insert(
             path,
             CursorEntry {
-                ino: num(&e.ino),
+                ino: e
+                    .ino_exact
+                    .get()
+                    .and_then(|s| s.parse().ok())
+                    .map_or_else(|| Ino::Legacy(num(&e.ino)), Ino::Exact),
                 offset: num(&e.offset),
                 cx,
                 fp: e.fp.get().map(str::to_owned),
@@ -174,7 +227,16 @@ pub fn serialize_cursor(cursor: &Cursor) -> String {
         }
         push_json_str(&mut out, path);
         out.push_str(":{\"ino\":");
-        out.push_str(&js_number_text(e.ino));
+        match e.ino {
+            Ino::Exact(id) => {
+                let _ = write!(
+                    out,
+                    "{},\"inoExact\":\"{id}\"",
+                    js_number_text(legacy_ino(id))
+                );
+            }
+            Ino::Legacy(n) => out.push_str(&js_number_text(n)),
+        }
         out.push_str(",\"offset\":");
         out.push_str(&js_number_text(e.offset));
         if let Some(cx) = &e.cx {
@@ -335,7 +397,7 @@ pub struct LineBuffers {
 
 #[expect(
     clippy::cast_precision_loss,
-    reason = "deliberate: sizes and inodes are JavaScript numbers in the cursor file, rounded the same way"
+    reason = "deliberate: sizes are JavaScript numbers in the cursor file, rounded the same way"
 )]
 fn js_num(n: u64) -> f64 {
     n as f64
@@ -370,14 +432,18 @@ fn scan_file_capped(
     on_line: &mut dyn FnMut(&str, &mut CursorEntry),
     zst_cap: u64,
 ) -> io::Result<u64> {
-    let (meta, ino) = fsx::metadata_and_inode(Path::new(path))?;
-    let (ino, size) = (js_num(ino), js_num(meta.len()));
-    let same = cursor
-        .get(path)
-        .is_some_and(|p| js_eq(p.ino, ino) && size >= p.offset);
+    let (meta, id) = fsx::metadata_and_inode(Path::new(path))?;
+    let size = js_num(meta.len());
+    let same = match cursor.get_mut(path) {
+        Some(p) if p.ino.is(id) && size >= p.offset => {
+            p.ino = Ino::Exact(id); // a legacy entry that matched is now written with its exact id
+            true
+        }
+        _ => false,
+    };
     let prev_offset = cursor.get(path).filter(|_| same).map_or(0.0, |p| p.offset);
     let mut fresh = (!same).then(|| CursorEntry {
-        ino,
+        ino: Ino::Exact(id),
         offset: 0.0,
         cx: cursor
             .get(path)
@@ -765,10 +831,181 @@ mod tests {
 
     #[test]
     fn the_cursor_round_trips() {
-        let text = r#"{"/a.jsonl":{"ino":5,"offset":10,"cx":{"sid":"s","fork":"p","skip":1,"sub":1,"parent":"q","m":"gpt"}},"/b.db":{"ino":7,"offset":0,"fp":"1:2.5:0:0"}}"#;
-        assert_eq!(serialize_cursor(&parse_cursor(text)), text);
+        let text = r#"{"/a.jsonl":{"ino":5,"offset":10,"cx":{"sid":"s","fork":"p","skip":1,"sub":1,"parent":"q","m":"gpt"}},"/b.db":{"ino":7,"offset":0,"fp":"1:2.5:0:0"},"/c.jsonl":{"ino":42221246507984020,"inoExact":"42221246507984017","offset":3}}"#;
+        let cursor = parse_cursor(text);
+        assert_eq!(cursor["/a.jsonl"].ino, Ino::Legacy(5.0));
+        assert_eq!(cursor["/c.jsonl"].ino, Ino::Exact(42_221_246_507_984_017));
+        #[cfg(not(windows))] // Windows writes the masked number for `ino`
+        assert_eq!(serialize_cursor(&cursor), text);
         assert!(parse_cursor("[]").is_empty());
         assert!(parse_cursor("{\"x\":5}").is_empty());
+        // An `inoExact` that is not a decimal id falls back to `ino`.
+        let odd = parse_cursor(r#"{"/a":{"ino":5,"inoExact":"x5","offset":0}}"#);
+        assert_eq!(odd["/a"].ino, Ino::Legacy(5.0));
+    }
+
+    /// An NTFS id above 2^53 (sequence 150, MFT record 1385617: the one BS-AD-35 met on Windows CI) and
+    /// one that a JavaScript number cannot tell from it.
+    const BIG_ID: u64 = (150 << 48) + 1_385_617;
+    #[cfg(not(windows))]
+    const BIG_ID_TWIN: u64 = BIG_ID + 1; // the same double
+    #[cfg(windows)]
+    const BIG_ID_TWIN: u64 = BIG_ID + (1 << 53); // the same low 53 bits
+
+    /// NOM-353: two files whose ids are the same as `ino` numbers are still two files, through a round
+    /// trip of the cursor file too; only an entry an older engine wrote (no `inoExact`) cannot tell them.
+    #[test]
+    fn ids_that_collide_as_doubles_are_different_files() {
+        assert!(js_eq(legacy_ino(BIG_ID), legacy_ino(BIG_ID_TWIN)));
+        let mut cursor = Cursor::new();
+        cursor.insert(
+            "/s.jsonl".to_owned(),
+            CursorEntry {
+                ino: Ino::Exact(BIG_ID),
+                ..CursorEntry::default()
+            },
+        );
+        let read = parse_cursor(&serialize_cursor(&cursor))["/s.jsonl"].ino;
+        assert!(read.is(BIG_ID));
+        assert!(!read.is(BIG_ID_TWIN), "{read:?}");
+        assert!(Ino::Legacy(legacy_ino(BIG_ID)).is(BIG_ID_TWIN));
+    }
+
+    /// NOM-353: a cursor an older engine wrote (numeric `ino` only) keeps every file it read: the entry
+    /// matches by its number, nothing already read is fed again, and it is written back with `inoExact`.
+    /// A number of another file still means a replaced file, read from the start.
+    #[test]
+    fn an_older_cursor_keeps_its_files_and_gains_the_exact_id() {
+        let dir = TestDir::new("scanlegacy");
+        let path = dir.path().join("s.jsonl").to_string_lossy().into_owned();
+        std::fs::write(&path, "a\n").unwrap();
+        let (_, id) = fsx::metadata_and_inode(Path::new(&path)).unwrap();
+        let old_cursor = |ino: f64| {
+            let mut text = String::new();
+            push_json_str(&mut text, &path);
+            parse_cursor(&format!(
+                "{{{text}:{{\"ino\":{},\"offset\":2}}}}",
+                js_number_text(ino)
+            ))
+        };
+        std::fs::write(&path, "a\nb\n").unwrap(); // same file, appended
+        let mut bufs = Buffers::default();
+        let mut cursor = old_cursor(legacy_ino(id));
+        let mut seen = Vec::new();
+        scan_file(&path, &mut cursor, &mut bufs, &mut |l, _| {
+            seen.push(l.to_owned());
+        })
+        .unwrap();
+        assert_eq!(seen, ["b"], "only the appended line");
+        assert_eq!(cursor[&path].ino, Ino::Exact(id));
+        assert!(serialize_cursor(&cursor).contains(&format!("\"inoExact\":\"{id}\"")));
+
+        let mut cursor = old_cursor(legacy_ino(id) + 1.0);
+        let mut seen = Vec::new();
+        scan_file(&path, &mut cursor, &mut bufs, &mut |l, _| {
+            seen.push(l.to_owned());
+        })
+        .unwrap();
+        assert_eq!(seen, ["a", "b"], "another file's number: read from 0");
+    }
+
+    /// The 2.5.6 engine's cursor parse and its same-file test, copied as shipped: what reads this file
+    /// after a rollback (and the TypeScript engine reads it alike: `JSON.parse`, `prev.ino === st.ino`).
+    mod v256 {
+        use super::super::{FileCx, LenientStr};
+        use crate::activity::js::{JsObj, JsPrim, js_eq};
+        use crate::base::json::from_object_text;
+        use indexmap::IndexMap;
+        use serde::Deserialize;
+
+        #[derive(Deserialize, Default)]
+        struct FileEntry<'a> {
+            #[serde(borrow, default)]
+            ino: JsPrim<'a>,
+            #[serde(borrow, default)]
+            offset: JsPrim<'a>,
+            #[serde(borrow, default)]
+            #[expect(dead_code, reason = "parsed as 2.5.6 parsed it")]
+            cx: JsObj<FileCx<'a>>,
+            #[serde(borrow, default)]
+            #[expect(dead_code, reason = "parsed as 2.5.6 parsed it")]
+            fp: LenientStr<'a>,
+        }
+
+        struct IndexMapEntries<'a>(IndexMap<String, JsObj<FileEntry<'a>>>);
+
+        impl<'de: 'a, 'a> Deserialize<'de> for IndexMapEntries<'a> {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                struct V<'a>(std::marker::PhantomData<&'a ()>);
+                impl<'de: 'a, 'a> serde::de::Visitor<'de> for V<'a> {
+                    type Value = IndexMapEntries<'a>;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("an object")
+                    }
+                    fn visit_map<A: serde::de::MapAccess<'de>>(
+                        self,
+                        mut map: A,
+                    ) -> Result<Self::Value, A::Error> {
+                        let mut out = IndexMap::new();
+                        while let Some((k, v)) =
+                            map.next_entry::<LenientStr<'de>, JsObj<FileEntry<'a>>>()?
+                        {
+                            if let Some(k) = k.0 {
+                                out.insert(k.into_owned(), v);
+                            }
+                        }
+                        Ok(IndexMapEntries(out))
+                    }
+                }
+                d.deserialize_map(V(std::marker::PhantomData))
+            }
+        }
+
+        /// 2.5.6's `scan_file` asking whether `path` (now `ino`, `size` as JavaScript numbers) is the
+        /// file its cursor entry describes.
+        pub fn same_file(text: &str, path: &str, ino: f64, size: f64) -> bool {
+            #[derive(Deserialize)]
+            struct Entries<'a>(#[serde(borrow)] IndexMapEntries<'a>);
+            let mut scratch = None;
+            let Some(Entries(IndexMapEntries(entries))) =
+                from_object_text::<Entries<'_>>(text, &mut scratch)
+            else {
+                return false;
+            };
+            let num = |p: &JsPrim<'_>| p.as_num().unwrap_or(f64::NAN);
+            entries
+                .get(path)
+                .and_then(|e| e.obj.as_ref())
+                .is_some_and(|p| js_eq(num(&p.ino), ino) && size >= num(&p.offset))
+        }
+    }
+
+    /// NOM-353: a cursor this engine wrote, read back by the 2.5.6 engine (a rollback, or an older build
+    /// the plugin auto-updates from): every file is still the file it read, so nothing is counted again.
+    #[test]
+    fn the_older_engine_still_knows_every_file_in_a_new_cursor() {
+        let dir = TestDir::new("scanrollback");
+        let path = dir.path().join("s.jsonl").to_string_lossy().into_owned();
+        std::fs::write(&path, "a\n").unwrap();
+        let mut cursor = Cursor::new();
+        scan_file(&path, &mut cursor, &mut Buffers::default(), &mut |_, _| {}).unwrap();
+        cursor.insert(
+            "/big.jsonl".to_owned(),
+            CursorEntry {
+                ino: Ino::Exact(BIG_ID),
+                offset: 9.0,
+                ..CursorEntry::default()
+            },
+        );
+        let text = serialize_cursor(&cursor);
+        let (_, id) = fsx::metadata_and_inode(Path::new(&path)).unwrap();
+        // 2.5.6's own spelling of the id (`js_num(meta.ino())`; the 2.5.7 Windows builds before NOM-353
+        // masked it to 53 bits, as `legacy_ino` does there).
+        assert!(v256::same_file(&text, &path, legacy_ino(id), 2.0), "{text}");
+        assert!(
+            v256::same_file(&text, "/big.jsonl", legacy_ino(BIG_ID), 9.0),
+            "{text}"
+        );
     }
 
     #[cfg(unix)] // Windows: file identity (inode) and links, not built yet

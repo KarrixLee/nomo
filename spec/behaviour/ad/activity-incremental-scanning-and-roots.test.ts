@@ -2,7 +2,7 @@
 import { Database } from "bun:sqlite";
 import { expect } from "bun:test";
 import { createHash } from "node:crypto";
-import { appendFileSync, mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import * as zlib from "node:zlib";
 import { type Sandbox, spec } from "../../harness";
 
@@ -18,7 +18,7 @@ spec("BS-AD-35", "a re-scan reads only appended lines, a replaced file never cou
     const full = sb.relay.find("POST /v1/cc/full").at(-1)!;
     return (await sb.phone.open(full.json.blob)).days[0].u;
   };
-  const cursorFor = () => Object.entries(sb.file("activity-cursor.json").json<Record<string, { ino: number; offset: number }>>())
+  const cursorFor = () => Object.entries(sb.file("activity-cursor.json").json<Record<string, { ino: number; inoExact: string; offset: number }>>())
     .find(([p]) => p.endsWith("/p/s.jsonl"))![1];
 
   await sb.run("reset");
@@ -29,11 +29,18 @@ spec("BS-AD-35", "a re-scan reads only appended lines, a replaced file never cou
   expect(await tokens()).toEqual([{ m: "claude-test-1", i: 4, o: 17, cw: 0, cr: 0 }]);
 
   // Replaced by a shorter file (new inode) holding a line already counted: read from 0, counted once.
+  // First the same bytes are deleted and written back 40 times: on NTFS each reuses the file's record with a
+  // sequence number one higher, which puts the replacement's id past 2^53, where only an exact id still
+  // matches (NOM-353). Elsewhere it only cycles inodes; the cursor still holds the original one.
+  const counted = readFileSync(path);
+  for (let i = 0; i < 40; i++) { rmSync(path); writeFileSync(path, counted, { mode: 0o600 }); }
   rmSync(path);
   writeFileSync(path, reply("m1", 0, 10), { mode: 0o600 });
   await sb.run("reset");
   expect(await tokens()).toEqual([{ m: "claude-test-1", i: 4, o: 17, cw: 0, cr: 0 }]);
-  expect(cursorFor()).toMatchObject({ ino: statSync(path).ino, offset: statSync(path).size });
+  // The file id exactly (NOM-353: NTFS ids pass 2^53, where a JS number rounds), and `ino` still a number for
+  // the older engines that read only it.
+  expect(cursorFor()).toMatchObject({ ino: expect.any(Number), inoExact: statSync(path, { bigint: true }).ino.toString(), offset: statSync(path).size });
 
   // A line still being written (no newline yet) is not consumed: the offset stays after the last newline.
   const complete = statSync(path).size;
