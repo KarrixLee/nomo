@@ -455,16 +455,16 @@ fn the_desktop_row() {
     let paths = StatePaths::at(dir.path());
     assert_eq!(desktop_row(&paths), None, "never ran: no row");
     std::fs::write(paths.login_item(), "turned-off").unwrap();
-    let settings = if cfg!(windows) {
-        "Windows Settings"
+    let (settings, at) = if cfg!(windows) {
+        ("Windows Settings", "sign-in")
     } else {
-        "System Settings"
+        ("System Settings", "login")
     };
     assert_eq!(
         desktop_row(&paths).as_deref(),
         Some(
             format!(
-                "Nomo Desktop not running — the helper stops when idle · start at login turned off in {settings}"
+                "Nomo Desktop not running — the helper stops when idle · start at {at} turned off in {settings}"
             )
             .as_str()
         )
@@ -475,7 +475,7 @@ fn the_desktop_row() {
     assert_eq!(
         desktop_row(&paths),
         Some(format!(
-            "Nomo Desktop running (pid {}) — keeps the helper running while paired · start at login off",
+            "Nomo Desktop running (pid {}) — keeps the helper running while paired · start at {at} off",
             std::process::id()
         ))
     );

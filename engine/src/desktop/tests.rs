@@ -286,27 +286,16 @@ fn an_os_without_login_items_records_nothing() {
     assert_eq!(login_item::report(&paths), Report::Unknown);
 }
 
-/// Task Manager's Startup switch, as `reg query` prints it (NOM-328): first byte even = on, odd = off; no
-/// value = never touched = on.
+/// Task Manager's Startup switch (NOM-328): first byte even = on, odd = off; no value = never touched = on.
 #[test]
 fn the_startup_approved_switch() {
-    let query = |data: &str| {
-        format!(
-            "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run\r\n    Nomo Desktop    REG_BINARY    {data}\r\n\r\n"
-        )
-    };
-    assert!(login_item::startup_approved(&query(
-        "020000000000000000000000"
-    )));
-    assert!(login_item::startup_approved(&query(
-        "060000000000000000000000"
-    )));
-    assert!(!login_item::startup_approved(&query(
-        "0300000066A1B2C3D4E5F601"
-    )));
-    assert!(!login_item::startup_approved(&query(
-        "070000000000000000000000"
-    )));
-    assert!(login_item::startup_approved(""), "no value: allowed");
-    assert!(login_item::startup_approved(&query("")), "no data: allowed");
+    let on = |bytes: &[u8]| login_item::startup_approved(Some(bytes));
+    assert!(on(&[2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+    assert!(on(&[6, 0, 0, 0]));
+    assert!(!on(&[
+        3, 0, 0, 0, 0x66, 0xa1, 0xb2, 0xc3, 0xd4, 0xe5, 0xf6, 1
+    ]));
+    assert!(!on(&[7, 0, 0, 0]));
+    assert!(on(&[]), "an empty value: allowed");
+    assert!(login_item::startup_approved(None), "no value: allowed");
 }

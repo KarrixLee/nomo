@@ -270,6 +270,15 @@ winapi-util = { version = "0.1.11", default-features = false }
 # EXACTLY: it holds the FFI. macOS and Linux link nothing new.
 process-wrap = { version = "=11.0.0", default-features = false, features = ["tokio1", "job-object", "creation-flags", "kill-on-drop"] }
 
+# Nomo Desktop's start at sign-in (NOM-328, bin/nomo-desktop/run_key.rs): the `Run` value under HKCU, written
+# in-process. Not `reg.exe`: a console child that writes a Run key is exactly what behaviour engines score as
+# persistence (Bitdefender's Advanced Threat Defense blocked a shell -> cmd -> nomo.exe chain on the owner's PC),
+# and the registry calls are `unsafe` FFI that winreg keeps inside the crate, so ours stays `deny(unsafe_code)`.
+# winreg (MIT, one maintainer since 2015, the registry crate most of crates.io uses) accepts windows-sys
+# 0.59-0.61 and resolves to the 0.61 tokio/mio already link: the one new crate on Windows. Only the companion
+# calls it; `nomo` links none of it (LTO). macOS and Linux link nothing new.
+winreg = { version = "=0.56.0", default-features = false }
+
 [dev-dependencies]
 # Tests only: paused time (`start_paused`) pins the Codex bridge's 2 s and 15 s deadlines exactly without
 # waiting them out. A feature of the tokio already in the tree; no new crate, and the shipped build never
