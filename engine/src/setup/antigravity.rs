@@ -137,6 +137,7 @@ impl Leg {
         let dest = self.plugin_dest();
         let pid = std::process::id();
         let tmp = format!("{dest}.{pid}.tmp");
+        self.finish_interrupted(&dest);
         super::remove_tree(&tmp)?; // this process's own name: a leftover of a killed run with a reused pid
         let result = self.build_and_swap(&dest, &tmp);
         // After a swap `tmp` (or where the two-rename swap left it) holds the previous plugin; after a failure,
@@ -152,6 +153,31 @@ impl Leg {
             }
         }
         result.map(|_| ())
+    }
+
+    /// What a killed run left beside the plugin folder `dest` (see `setup::leftovers`): a `.swap` with no
+    /// `dest` is the plugin moved aside between the two renames, so it is put back (Antigravity loads
+    /// `plugins/*`, so it must not linger as a second copy either); everything else is a half-built or
+    /// previous plugin of ours, and goes.
+    fn finish_interrupted(&self, dest: &str) {
+        for (swap, path) in super::leftovers(dest) {
+            let note = if swap && fs::symlink_metadata(dest).is_err() {
+                match fs::rename(&path, dest) {
+                    Ok(()) => format!("an earlier run was interrupted: put {path} back as {dest}"),
+                    Err(e) => format!(
+                        "⚠️ an earlier run left the plugin at {path} (could not put it back as {dest}: {e})"
+                    ),
+                }
+            } else {
+                match super::remove_tree(&path) {
+                    Ok(()) => format!("removed {path}, left by an interrupted run"),
+                    Err(e) => {
+                        format!("⚠️ could not remove {path}, left by an interrupted run: {e}")
+                    }
+                }
+            };
+            self.out.say(&note);
+        }
     }
 
     /// `Some(path)`: the previous plugin is at `path`, not at `tmp`.
@@ -358,5 +384,47 @@ impl Leg {
             self.out.say("⚠️ Antigravity also has the Claude Code version of Nomo (\"nomo-cc\") imported. It would show every session twice — please remove it by running: agy plugin uninstall nomo-cc");
         }
         Ok(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::base::fsx::testdir::TestDir;
+
+    /// A swap killed between its renames left `plugins/nomo.<pid>.swap` and no `plugins/nomo`: the next run
+    /// puts the plugin back, and a half-built `.tmp` goes. Nothing of it lingers for Antigravity to load.
+    #[test]
+    fn a_half_done_plugin_swap_is_put_back() {
+        let dir = TestDir::new("agy-half-swap");
+        let home = dir.path().to_string_lossy().into_owned();
+        let dest = format!("{home}/plugins/nomo");
+        // pids past every kernel's default pid range: no such processes.
+        for (file, text) in [
+            (format!("{dest}.999999.swap/{PLUGIN_MARK}"), "old"),
+            (format!("{dest}.999998.tmp/half"), "x"),
+        ] {
+            if let Some(parent) = Path::new(&file).parent() {
+                assert!(fs::create_dir_all(parent).is_ok());
+            }
+            assert!(fs::write(&file, text).is_ok());
+        }
+        let leg = Leg {
+            out: Out::new(true),
+            root: home.clone(),
+            home: home.clone(),
+            verbose: false,
+        };
+        leg.finish_interrupted(&dest);
+        assert_eq!(
+            super::super::dir_names(&format!("{home}/plugins")),
+            vec!["nomo".to_owned()]
+        );
+        assert_eq!(
+            fs::read_to_string(format!("{dest}/{PLUGIN_MARK}"))
+                .ok()
+                .as_deref(),
+            Some("old")
+        );
     }
 }

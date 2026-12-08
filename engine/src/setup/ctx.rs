@@ -88,6 +88,8 @@ pub struct Ctx {
     pub sigint: Sigint,
     /// `--from` already copied in this run: the next checkout agent uses that copy.
     pub filled: std::cell::Cell<bool>,
+    /// The setup lock's wait ran out in this run: the next checkout agent fails at once, without a second wait.
+    pub lock_lost: std::cell::Cell<bool>,
 }
 
 impl Ctx {
@@ -125,6 +127,7 @@ impl Ctx {
                 .collect(),
             sigint: Sigint::default(),
             filled: std::cell::Cell::new(false),
+            lock_lost: std::cell::Cell::new(false),
         };
         let short = super::commands::short_command_state(&ctx);
         ctx.cmd = if invoked == "nomo" || short.usable() {

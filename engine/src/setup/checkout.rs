@@ -27,7 +27,7 @@ impl Ctx {
     pub fn ensure_checkout(&self, label: &str, leg: &str) -> Result<(), Failure> {
         // The app's launch run and its after-update run can overlap: one `~/.nomo` changer at a time, and what
         // `~/.nomo` IS (checkout_kind) is read under the lock.
-        let _lock = self.setup_lock()?;
+        let _lock = self.setup_lock(LOCK_WAIT)?;
         if let Some(from) = &self.from {
             if self.filled.get() {
                 return Ok(());
@@ -199,6 +199,11 @@ impl Ctx {
     /// checkout can hold local work, and the owner's own is one). No git is run.
     fn copy_from_app(&self, from: &str) -> Result<(), Failure> {
         let co = &self.checkout;
+        // First: a swap killed between its renames left no `~/.nomo`, and what it was must be back before
+        // fillable reads what `~/.nomo` is.
+        if !self.dry {
+            self.finish_interrupted();
+        }
         let kind = self.fillable(from)?;
         if self.dry {
             self.say(&format!(
@@ -215,7 +220,6 @@ impl Ctx {
             }
             return Ok(());
         }
-        self.finish_interrupted();
         let tmp = format!("{co}.{}.tmp", std::process::id());
         // `create_dir`, never `create_dir_all`: a leftover under this name (one finish_interrupted could not
         // clear) is refused, never merged into.
@@ -246,7 +250,16 @@ impl Ctx {
         // Ctrl-C between the swap and the backup move would strand the old checkout under a temporary name: it
         // is acted on (exit 130) once the swap and the move are done.
         let defer = self.sigint.defer();
-        let old = self.swap_in(kind, tmp)?;
+        let old = match self.swap_in(kind, tmp) {
+            Ok(old) => old,
+            Err(f) => {
+                // The guard exits once dropped if Ctrl-C came: where the old folder is must be said first.
+                if self.sigint.seen() {
+                    self.err(&format!("  {}\n  {}", f.error, f.hint));
+                }
+                return Err(f);
+            }
+        };
         let what = match kind {
             Checkout::Git => {
                 let backup = backup_name(co);
@@ -288,7 +301,7 @@ impl Ctx {
         Ok(match swapped {
             Ok(super::Swapped::Done) => tmp,
             Ok(super::Swapped::OldAt(at)) => {
-                if let Err(e) = fs::remove_dir_all(&tmp) {
+                if let Err(e) = super::remove_tree(&tmp) {
                     self.say(&format!(
                         "  {}",
                         self.dim(&format!("could not remove {tmp}: {e}"))
@@ -373,28 +386,7 @@ impl Ctx {
     ///   renamed to a backup now; anything else is a half-built or previous app copy, and goes.
     fn finish_interrupted(&self) {
         let co = &self.checkout;
-        let Some(name) = Path::new(co).file_name().and_then(|n| n.to_str()) else {
-            return;
-        };
-        let prefix = format!("{name}.");
-        let me = std::process::id();
-        let mut left: Vec<(bool, String)> = super::dir_names(&self.home)
-            .into_iter()
-            .filter_map(|entry| {
-                let rest = entry.strip_prefix(&prefix)?;
-                let (pid, swap) = match (rest.strip_suffix(".swap"), rest.strip_suffix(".tmp")) {
-                    (Some(p), _) => (p, true),
-                    (None, Some(p)) => (p, false),
-                    (None, None) => return None,
-                };
-                let pid = pid.parse::<u32>().ok()?;
-                (pid == me || !crate::base::procs::alive(crate::base::procs::Pid(pid)))
-                    .then(|| (swap, format!("{}/{entry}", self.home)))
-            })
-            .collect();
-        // A `.swap` first: it may be the only copy of what `~/.nomo` was.
-        left.sort_by_key(|(swap, _)| !*swap);
-        for (swap, path) in left {
+        for (swap, path) in super::leftovers(co) {
             let note = if swap && fs::symlink_metadata(co).is_err() {
                 match fs::rename(&path, co) {
                     Ok(()) => format!(
@@ -426,15 +418,22 @@ impl Ctx {
 
     /// The setup lock (`<state folder>/setup.lock`, a blocking OS file lock, released when the file closes,
     /// even on a kill): a second run waits for the first, with no timer.
-    fn setup_lock(&self) -> Result<Option<fs::File>, Failure> {
+    fn setup_lock(&self, wait: std::time::Duration) -> Result<Option<fs::File>, Failure> {
         if self.dry {
             return Ok(None);
         }
-        self.acquire_lock(&self.cc_dir()).map(Some)
+        if self.lock_lost.get() {
+            return Err(lock_timed_out(wait));
+        }
+        let got = self.acquire_lock(&self.cc_dir(), wait);
+        if got.is_err() {
+            self.lock_lost.set(true);
+        }
+        got.map(Some)
     }
 
-    /// `<dir>/setup.lock`, locked (see [`Self::setup_lock`]).
-    fn acquire_lock(&self, dir: &str) -> Result<fs::File, Failure> {
+    /// `<dir>/setup.lock`, locked within `wait` (see [`Self::setup_lock`]).
+    fn acquire_lock(&self, dir: &str, wait: std::time::Duration) -> Result<fs::File, Failure> {
         let path = format!("{dir}/setup.lock");
         let opened = crate::base::fsx::create_private_dir_all(Path::new(dir)).and_then(|()| {
             let mut options = fs::OpenOptions::new();
@@ -450,18 +449,42 @@ impl Ctx {
             )
         })?;
         match file.try_lock() {
-            Ok(()) => {}
+            Ok(()) => Ok(file),
             Err(fs::TryLockError::WouldBlock) => {
                 self.say(&format!(
                     "  {}",
                     self.dim("another nomo setup is changing ~/.nomo — waiting for it to finish")
                 ));
-                file.lock().map_err(|e| lock_failed(&path, &e))?;
+                // The other run may sit at a git prompt (an ssh passphrase, a host key) forever: the blocking
+                // lock waits on a helper thread, this one at most `wait`. If the wait runs out, the thread is
+                // left blocked; should it get the lock later, its send fails, the file drops and the lock goes.
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let locked = file.lock().map(|()| file);
+                    let _ = tx.send(locked);
+                });
+                match rx.recv_timeout(wait) {
+                    Ok(Ok(file)) => Ok(file),
+                    Ok(Err(e)) => Err(lock_failed(&path, &e)),
+                    Err(_) => Err(lock_timed_out(wait)),
+                }
             }
-            Err(fs::TryLockError::Error(e)) => return Err(lock_failed(&path, &e)),
+            Err(fs::TryLockError::Error(e)) => Err(lock_failed(&path, &e)),
         }
-        Ok(file)
     }
+}
+
+/// How long a setup run waits for another one's hold on `~/.nomo` (a clone or pull, or the app's copy).
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn lock_timed_out(wait: std::time::Duration) -> Failure {
+    Failure::new(
+        format!(
+            "another nomo setup kept ~/.nomo busy for {} s (it may be waiting at a git or ssh prompt in a terminal)",
+            wait.as_secs()
+        ),
+        "Finish or stop the other run (a terminal running `nomo setup` or `bunx nomo-ai`), then try again.",
+    )
 }
 
 fn lock_failed(path: &str, e: &std::io::Error) -> Failure {
@@ -599,6 +622,64 @@ mod tests {
         );
     }
 
+    /// A run that cannot get the lock within its wait (the other one sits at a git prompt) fails with a
+    /// plain reason, never hangs.
+    #[test]
+    fn a_setup_run_gives_up_waiting_for_the_lock() {
+        use std::time::Duration;
+        let dir = TestDir::new("setup-lock-timeout");
+        let state = dir.path().to_string_lossy().into_owned();
+        let Ok(_first) = ctx_at(&state).acquire_lock(&state, Duration::from_secs(10)) else {
+            panic!("the first run takes the lock");
+        };
+        match ctx_at(&state).acquire_lock(&state, Duration::from_millis(300)) {
+            Err(f) => assert!(f.error.contains("kept ~/.nomo busy for 0 s"), "{}", f.error),
+            Ok(_) => panic!("the second run must not get the lock the first holds"),
+        }
+    }
+
+    /// A swap killed between its renames left no `~/.nomo` and the git checkout at `~/.nomo.<pid>.swap`: the
+    /// next `--from` puts it back BEFORE deciding what `~/.nomo` is, so it is backed up and replaced in one
+    /// run (not refused once with "could not replace").
+    #[test]
+    fn a_from_run_after_a_half_swap_backs_up_the_checkout_first_time() {
+        let dir = TestDir::new("from-after-half-swap");
+        let home = dir.path().to_string_lossy().into_owned();
+        let app = format!("{home}/App/plugin");
+        let engine = engine_name().unwrap_or("nomo");
+        for (file, text) in [
+            (format!("{app}/bin/{engine}"), "engine"),
+            (format!("{app}/scripts/run.sh"), "#!/bin/sh\n"),
+            (
+                format!("{app}/.claude-plugin/plugin.json"),
+                "{\"version\":\"9.9.9\"}",
+            ),
+            (
+                format!("{home}/.nomo.999999.swap/.git/config"),
+                "[remote \"origin\"]\n\turl = https://github.com/KarrixLee/nomo.git\n",
+            ),
+            (format!("{home}/.nomo.999999.swap/plugin/WIP.md"), "mine"),
+        ] {
+            if let Some(parent) = Path::new(&file).parent() {
+                assert!(fs::create_dir_all(parent).is_ok());
+            }
+            assert!(fs::write(&file, text).is_ok());
+        }
+        let ctx = ctx_at(&home);
+        let done = ctx.copy_from_app(&app);
+        assert!(done.is_ok(), "{:?}", done.err().map(|f| f.error));
+        assert!(Path::new(&format!("{home}/.nomo/{APP_MARK}")).exists());
+        let all = names(&home);
+        let backup = all.iter().find(|n| n.starts_with(".nomo.git-backup-"));
+        assert_eq!(
+            backup
+                .and_then(|b| fs::read_to_string(format!("{home}/{b}/plugin/WIP.md")).ok())
+                .as_deref(),
+            Some("mine"),
+            "{all:?}"
+        );
+    }
+
     /// Two setup runs take turns: the second blocks on the lock (no timer) until the first lets go.
     #[test]
     fn a_second_setup_run_waits_for_the_lock() {
@@ -606,13 +687,15 @@ mod tests {
         use std::time::Duration;
         let dir = TestDir::new("setup-lock");
         let state = dir.path().to_string_lossy().into_owned();
-        let Ok(first) = ctx_at(&state).acquire_lock(&state) else {
+        let Ok(first) = ctx_at(&state).acquire_lock(&state, Duration::from_secs(10)) else {
             panic!("the first run takes the lock");
         };
         let (tx, rx) = mpsc::channel();
         let home = state;
         let second = std::thread::spawn(move || {
-            let got = ctx_at(&home).acquire_lock(&home).is_ok();
+            let got = ctx_at(&home)
+                .acquire_lock(&home, Duration::from_secs(10))
+                .is_ok();
             let _ = tx.send(got);
         });
         assert_eq!(

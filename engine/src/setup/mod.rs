@@ -164,6 +164,36 @@ pub fn two_renames(a: &str, b: &str) -> Result<Swapped, SwapFailed> {
     })
 }
 
+/// What killed runs left beside `path` (`<path>.<pid>.swap` / `<path>.<pid>.tmp`, from a process that is gone,
+/// or from this one: under the setup lock nothing of ours exists yet, so a folder under our own pid is a dead
+/// run's that had it first), each as (is a `.swap`, its path), every `.swap` first: it may be the only copy of
+/// what `path` was.
+pub fn leftovers(path: &str) -> Vec<(bool, String)> {
+    let at = std::path::Path::new(path);
+    let (Some(dir), Some(name)) = (at.parent(), at.file_name().and_then(|n| n.to_str())) else {
+        return Vec::new();
+    };
+    let prefix = format!("{name}.");
+    let me = std::process::id();
+    let dir_text = dir.to_string_lossy();
+    let mut left: Vec<(bool, String)> = dir_names(&dir_text)
+        .into_iter()
+        .filter_map(|entry| {
+            let rest = entry.strip_prefix(&prefix)?;
+            let (pid, swap) = match (rest.strip_suffix(".swap"), rest.strip_suffix(".tmp")) {
+                (Some(p), _) => (p, true),
+                (None, Some(p)) => (p, false),
+                (None, None) => return None,
+            };
+            let pid = pid.parse::<u32>().ok()?;
+            (pid == me || !crate::base::procs::alive(crate::base::procs::Pid(pid)))
+                .then(|| (swap, dir.join(&entry).to_string_lossy().into_owned()))
+        })
+        .collect();
+    left.sort_by_key(|(swap, _)| !*swap);
+    left
+}
+
 /// `rm -rf path`, where a missing `path` is no error (a leftover of a killed run, or nothing).
 ///
 /// # Errors
