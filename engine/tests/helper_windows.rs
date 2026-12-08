@@ -224,7 +224,10 @@ fn a_newer_helper_asks_the_outranked_one_to_stop() {
     );
     assert!(started.elapsed() < STOP_GRACE, "{:?}", started.elapsed());
     // The OS lets go of a lock while its process is still exiting: the old one is gone a moment later.
-    assert!(eventually(SOON, || rig.exited(old)), "the old one kept running");
+    assert!(
+        eventually(SOON, || rig.exited(old)),
+        "the old one kept running"
+    );
     assert!(
         rig.children[old].wait().unwrap().success(),
         "the old one was stopped hard, not asked"
