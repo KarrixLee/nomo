@@ -60,6 +60,20 @@ impl LoginItemOs for Unsupported {
     }
 }
 
+/// Windows: is a Run-key item allowed to start, by what `reg query …\Explorer\StartupApproved\Run /v <name>`
+/// printed? Task Manager's Startup tab and Settings > Apps > Startup record the user's switch there as a
+/// `REG_BINARY` whose first byte is even when on (`02`, `06`) and odd when off (`03`, `07`). No such value
+/// (the user never touched the switch): allowed. Platform-neutral text parsing, so every OS tests it.
+pub fn startup_approved(reg_query_output: &str) -> bool {
+    reg_query_output
+        .lines()
+        .find_map(|line| {
+            let (_, data) = line.split_once("REG_BINARY")?;
+            u8::from_str_radix(data.trim().get(..2)?, 16).ok()
+        })
+        .is_none_or(|first| first & 1 == 0)
+}
+
 /// What the companion does about the item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {

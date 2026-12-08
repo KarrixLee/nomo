@@ -1,0 +1,253 @@
+//! The helper on Windows, end to end (NOM-328): the built `nomo-desktop` and `nomo`, in a throwaway profile
+//! and state folder, against a closed relay port. What `tests/companion.rs` proves on Unix with signals, here
+//! with what Windows has: a hard stop (`taskkill /F`) and the `watchdog.stop` request.
+//!
+//! The Run key itself is tested in `src/bin/nomo-desktop/run_key.rs` (under a value name of its own); these
+//! companions run outside the install folder, so they never touch it.
+
+#![cfg(windows)]
+
+use std::fs::TryLockError;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use nomo::base::config::{PairingId, PcSecret, completed_config_json};
+use nomo::base::paths::StatePaths;
+use nomo::base::procs::{self, Pid};
+use nomo::crypto::SymmetricKey;
+use nomo::helper::ownership::{
+    STOP_GRACE, instance_lock_path, open_lock_file, read_pidfile, request_stop, stop_request_path,
+};
+mod support;
+
+/// The bound for anything that should happen "soon" (a spawn, an exit, a restart after the 1 s pause).
+const SOON: Duration = Duration::from_secs(15);
+/// A stop that was ASKED for ends well inside the grace after which it would have been forced.
+const ASKED: Duration = Duration::from_secs(4);
+
+struct Rig {
+    paths: StatePaths,
+    children: Vec<Child>,
+    sandbox: support::Sandbox,
+}
+
+impl Rig {
+    fn new(tag: &str) -> Self {
+        let sandbox = support::Sandbox::new(&format!("helper-win-{tag}"));
+        Rig {
+            paths: StatePaths::at(sandbox.cc().to_path_buf()),
+            children: Vec::new(),
+            sandbox,
+        }
+    }
+
+    fn pair(&self) {
+        let text = completed_config_json(
+            "http://127.0.0.1:9",
+            &PairingId::parse("0123456789abcdef0123456789abcdef").unwrap(),
+            &PcSecret::new("secret"),
+            &SymmetricKey::from_slice(&[7; 32]).unwrap(),
+            None,
+        )
+        .unwrap();
+        let tmp = self.paths.root().join("config.json.tmp");
+        std::fs::write(&tmp, text.as_bytes()).unwrap();
+        std::fs::rename(&tmp, self.paths.config()).unwrap();
+    }
+
+    /// Silent, no services. `poll_ms` is the helper's cycle: a long one keeps a helper in its pause, so only a
+    /// stop request (not its next cycle's checks) can end it quickly.
+    fn command(mut cmd: Command, poll_ms: u64) -> Command {
+        cmd.env("NOMO_POLL_MS", poll_ms.to_string())
+            .env(
+                "NOMO_NO_SERVICES",
+                "lan,bridge,activity,presence,cmdsocket,usage,icon",
+            )
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        cmd
+    }
+
+    fn start_companion(&mut self) {
+        let child = Rig::command(self.sandbox.nomo_desktop(), 100)
+            .spawn()
+            .unwrap();
+        self.children.push(child);
+    }
+
+    fn start_helper(&mut self, poll_ms: u64) -> usize {
+        let child = Rig::command(self.sandbox.nomo(), poll_ms)
+            .arg("cc-watchdog")
+            .spawn()
+            .unwrap();
+        self.children.push(child);
+        self.children.len() - 1
+    }
+
+    fn exited(&mut self, child: usize) -> bool {
+        self.children[child].try_wait().unwrap().is_some()
+    }
+
+    /// The pid of the live helper holding its lock, if one does.
+    fn helper(&self) -> Option<u32> {
+        let pidfile = self.paths.watchdog_pid();
+        let lock = open_lock_file(&instance_lock_path(&pidfile), false).ok()?;
+        if !matches!(lock.try_lock_shared(), Err(TryLockError::WouldBlock)) {
+            return None;
+        }
+        read_pidfile(&pidfile).map(|p| p.pid.0)
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        for child in &mut self.children {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(pid) = self.helper() {
+            procs::terminate(Pid(pid));
+        }
+    }
+}
+
+fn eventually(within: Duration, mut cond: impl FnMut() -> bool) -> bool {
+    let until = Instant::now() + within;
+    while Instant::now() < until {
+        if cond() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    cond()
+}
+
+/// Paired: Nomo Desktop starts a helper (no console: `CREATE_NO_WINDOW`), starts a new one when it is stopped
+/// hard, and once unpaired the helper leaves and nothing starts another.
+#[test]
+fn the_companion_keeps_the_helper_running_while_paired() {
+    let mut rig = Rig::new("keep");
+    rig.pair();
+    rig.start_companion();
+    assert!(
+        eventually(SOON, || rig.helper().is_some()),
+        "no helper started"
+    );
+    let first = rig.helper().unwrap();
+    assert!(procs::terminate(Pid(first)));
+    assert!(
+        eventually(SOON, || rig.helper().is_some_and(|p| p != first)),
+        "a helper stopped hard was not started again"
+    );
+    let second = rig.helper().unwrap();
+
+    std::fs::remove_file(rig.paths.config()).unwrap();
+    assert!(
+        eventually(SOON, || !procs::alive(Pid(second))),
+        "an unpaired helper kept running"
+    );
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(rig.helper(), None, "a helper started while unpaired");
+}
+
+/// Two helpers started at the same moment: one runs, the other leaves.
+#[test]
+fn two_helpers_started_at_once_leave_one() {
+    let mut rig = Rig::new("twins");
+    rig.pair();
+    let (a, b) = (rig.start_helper(100), rig.start_helper(100));
+    assert!(
+        eventually(SOON, || rig.exited(a) || rig.exited(b)),
+        "both kept running"
+    );
+    let survivor = if rig.exited(a) { b } else { a };
+    let pid = rig.children[survivor].id();
+    assert!(
+        eventually(SOON, || rig.helper() == Some(pid)),
+        "the one left does not hold the slot"
+    );
+    assert!(!rig.exited(survivor));
+}
+
+/// `watchdog.stop` naming the helper ends it through its own teardown, within moments; one naming any other
+/// process is ignored. The request goes with the helper.
+#[test]
+fn a_stop_request_stops_the_helper_it_names() {
+    let mut rig = Rig::new("stop");
+    rig.pair();
+    let child = rig.start_helper(60_000);
+    let pid = rig.children[child].id();
+    assert!(eventually(SOON, || rig.helper() == Some(pid)));
+    let pidfile = rig.paths.watchdog_pid();
+
+    request_stop(&pidfile, Pid(std::process::id())).unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(
+        !rig.exited(child),
+        "stopped by a request for another process"
+    );
+
+    let asked = Instant::now();
+    request_stop(&pidfile, Pid(pid)).unwrap();
+    assert!(
+        eventually(ASKED, || rig.exited(child)),
+        "the helper did not stop when asked"
+    );
+    assert!(asked.elapsed() < STOP_GRACE);
+    assert!(rig.children[child].wait().unwrap().success());
+    assert!(!pidfile.exists(), "the pidfile was not released");
+    assert!(
+        !stop_request_path(&pidfile).exists(),
+        "the request outlived the helper"
+    );
+}
+
+/// A newer helper asks the outranked one to stop as it takes over: the old one leaves within moments, long
+/// before the grace after which it would be stopped hard.
+#[test]
+fn a_newer_helper_asks_the_outranked_one_to_stop() {
+    let mut rig = Rig::new("outranked");
+    rig.pair();
+    let old = rig.start_helper(60_000);
+    let old_pid = rig.children[old].id();
+    assert!(eventually(SOON, || rig.helper() == Some(old_pid)));
+    // A bare pid reads as older than any version: the running helper is now outranked.
+    std::fs::write(rig.paths.watchdog_pid(), old_pid.to_string()).unwrap();
+
+    let started = Instant::now();
+    let new = rig.start_helper(60_000);
+    let new_pid = rig.children[new].id();
+    assert!(
+        eventually(ASKED, || rig.helper() == Some(new_pid)),
+        "the newer helper did not take over in time"
+    );
+    assert!(started.elapsed() < STOP_GRACE, "{:?}", started.elapsed());
+    assert!(rig.exited(old));
+    assert!(
+        rig.children[old].wait().unwrap().success(),
+        "the old one was stopped hard, not asked"
+    );
+}
+
+/// `reset` on Windows asks the helper to stop and it does, through its own teardown (exit 0; a hard stop
+/// exits 1).
+#[test]
+fn reset_asks_the_helper_to_stop() {
+    let mut rig = Rig::new("reset");
+    rig.pair();
+    let child = rig.start_helper(60_000);
+    let pid = rig.children[child].id();
+    assert!(eventually(SOON, || rig.helper() == Some(pid)));
+    let out = Rig::command(rig.sandbox.nomo(), 100)
+        .arg("reset")
+        .stdout(Stdio::piped())
+        .output()
+        .unwrap();
+    let out = String::from_utf8(out.stdout).unwrap();
+    assert!(out.starts_with("Stopped the watchdog"), "{out}");
+    assert!(
+        rig.children[child].wait().unwrap().success(),
+        "stopped hard, not asked"
+    );
+}

@@ -10,6 +10,7 @@
 //! exclusively for its whole life, the OS lets go of it however the companion ends (a crash or `kill -9`
 //! included), and the helper asks [`companion_alive`] before an idle exit. No socket, no heartbeat file.
 
+pub mod install;
 pub mod keeper;
 pub mod login_item;
 pub mod menu;
@@ -112,8 +113,7 @@ impl NoClaim {
 /// version keeps it. An older one (the app was updated in place while it ran) is asked to stop with SIGTERM,
 /// only when its executable is named `nomo-desktop` (a recycled pid is never signalled). Whenever the lock is
 /// held and no live companion keeps the slot, the lock is waited for, within [`TAKEOVER_WAIT`]. On Windows an
-/// older one is never signalled (`terminate` there is a hard kill, and the installer stops the companion
-/// before an upgrade, NOM-341).
+/// older one is stopped hard ([`ask_to_stop`]).
 ///
 /// # Errors
 ///
@@ -161,14 +161,13 @@ fn names_nomo_desktop(cmd: &str) -> bool {
         .is_some_and(|n| n == format!("{}{}", ids::BINARY_NAME, std::env::consts::EXE_SUFFIX))
 }
 
-#[cfg(unix)]
+/// Unix: SIGTERM. Windows: a hard stop (there is no signal to ask with), which is safe for a companion: it
+/// holds a lock and nothing else (no file it writes is left half-done, its helper runs on), and the OS lets go
+/// of the lock as it ends. That is how a new install takes over at once (NOM-328, `install::start_companion`).
 fn ask_to_stop(pid: Pid) {
-    // A process that already exited cannot be signalled; the lock wait below decides either way.
+    // A process that already exited cannot be stopped; the lock wait below decides either way.
     let _ = crate::base::procs::terminate(pid);
 }
-
-#[cfg(windows)]
-fn ask_to_stop(_pid: Pid) {}
 
 /// Take the lock once its holder lets go, within [`TAKEOVER_WAIT`].
 fn wait_for_lock(lock: &File) -> Result<(), NoClaim> {

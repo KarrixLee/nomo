@@ -13,6 +13,8 @@ use nomo::base::seams::Seams;
 use nomo::base::trace::TraceFile;
 use nomo::desktop::{self, login_item};
 
+#[cfg(windows)]
+mod run_key;
 #[cfg(target_os = "macos")]
 mod tray;
 
@@ -67,9 +69,13 @@ fn main() {
     keep(&paths, &engine);
 }
 
-/// Keep the helper running, forever. The OS login-item calls come with the Mac app (NOM-341) and the Windows
-/// Run key (NOM-328).
+/// Keep the helper running, forever, and start at login in line with the rule: the Run key on Windows when
+/// this is the installed companion (NOM-328); the Mac app's login item comes with NOM-341.
 fn keep(paths: &StatePaths, engine: &std::path::Path) -> ! {
+    #[cfg(windows)]
+    if let Some(mut run_key) = run_key::RunKey::for_installed_companion() {
+        desktop::keeper::keep_helper_running(paths, engine, &mut run_key)
+    }
     desktop::keeper::keep_helper_running(paths, engine, &mut login_item::Unsupported)
 }
 

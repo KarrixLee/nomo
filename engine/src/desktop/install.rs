@@ -1,0 +1,268 @@
+//! The one install location on Windows (NOM-328): `%LOCALAPPDATA%\Programs\Nomo Desktop` holds `nomo.exe`
+//! and `nomo-desktop.exe`, and the helper only ever runs from there.
+//!
+//! Why a copy and not the plugin's own file: Windows cannot overwrite or delete a running `.exe`, and the
+//! helper runs for days. The plugin folder is replaced on every update (`~/.nomo` by a pull or a download,
+//! Claude Code's cache by a new version folder), which would fail, or delete the file the helper runs from.
+//! The Run key (`bin/nomo-desktop/run_key.rs`) points at the companion here, so its path never changes.
+//!
+//! Update-safe: Windows CAN rename a running `.exe` within its folder (the loader opens it with delete
+//! sharing), so a file in use is renamed aside to `<name>.old-<pid>-<nanos>` and the new copy put in its
+//! place. Old copies are deleted whenever nothing runs them any more: at each install (one in use stays
+//! until the next). The same code runs on Unix only in tests.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use super::ids;
+
+/// What is installed, and where.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Installed {
+    /// `%LOCALAPPDATA%\Programs\Nomo Desktop`.
+    pub dir: PathBuf,
+    /// `<dir>\nomo.exe`: the engine, which the companion finds beside itself ([`super::engine_beside`]).
+    pub engine: PathBuf,
+    /// `<dir>\nomo-desktop.exe`: the companion, the program the Run key starts.
+    pub companion: PathBuf,
+}
+
+impl Installed {
+    /// The two file paths in `dir` (nothing is read or checked).
+    pub fn at(dir: &Path) -> Self {
+        let exe = |name: &str| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        Installed {
+            dir: dir.to_owned(),
+            engine: exe(ids::ENGINE_BINARY),
+            companion: exe(ids::BINARY_NAME),
+        }
+    }
+}
+
+/// `%LOCALAPPDATA%\Programs\Nomo Desktop` ([`ids::WINDOWS_INSTALL_DIR`]). `None` when `LOCALAPPDATA` is unset or
+/// not absolute (a relative value would resolve against whatever folder the caller runs in).
+#[cfg(windows)]
+pub fn windows_install_dir(env: &impl crate::base::paths::EnvLookup) -> Option<PathBuf> {
+    let base = PathBuf::from(env("LOCALAPPDATA").filter(|v| !v.is_empty())?);
+    base.is_absolute()
+        .then(|| base.join(ids::WINDOWS_INSTALL_DIR))
+}
+
+/// The installed copy, when both files are there.
+#[cfg(windows)]
+pub fn installed(env: &impl crate::base::paths::EnvLookup) -> Option<Installed> {
+    let installed = Installed::at(&windows_install_dir(env)?);
+    (installed.engine.is_file() && installed.companion.is_file()).then_some(installed)
+}
+
+/// Install `engine_src` (a `nomo.exe`) and `companion_src` (a `nomo-desktop.exe`) into `dir` under their fixed
+/// names, making `dir` if needed. A file whose bytes are already the same is left alone (a second `nomo setup`
+/// renames nothing); a different one is replaced even while it runs (see the module comment). Then every old
+/// copy nothing runs any more is deleted. Running processes keep running their old copy: the caller starts
+/// the new companion ([`start_companion`]), which takes over from an older one and replaces an older helper.
+///
+/// # Errors
+///
+/// The first copy or rename that failed. A failed replace puts the old file back, so the folder always holds
+/// a complete pair (one may then be the old version).
+pub fn install(dir: &Path, engine_src: &Path, companion_src: &Path) -> io::Result<Installed> {
+    std::fs::create_dir_all(dir)?;
+    let installed = Installed::at(dir);
+    place(engine_src, &installed.engine)?;
+    place(companion_src, &installed.companion)?;
+    prune_old_copies(dir);
+    Ok(installed)
+}
+
+/// Start the companion (a GUI program: no window, no console), detached. A second companion exits at once, and
+/// a newer one takes over from an older one (`claim_companion`), so calling this when one runs is fine.
+///
+/// # Errors
+///
+/// The spawn's I/O error.
+pub fn start_companion(companion: &Path) -> io::Result<()> {
+    crate::helper::ownership::spawn_detached(companion, &[]).map(drop)
+}
+
+/// The rename-aside suffix: `<name>.old-<pid>-<nanos>`, unique across processes and calls.
+const OLD_MARK: &str = ".old-";
+
+/// Put `src` at `dest`: copy to `<dest>.new`, rename the current `dest` aside, rename the copy in.
+fn place(src: &Path, dest: &Path) -> io::Result<()> {
+    if same_bytes(src, dest)? {
+        return Ok(());
+    }
+    let mut new = dest.as_os_str().to_owned();
+    new.push(".new");
+    let new = PathBuf::from(new);
+    std::fs::copy(src, &new)?;
+    let aside = dest.exists().then(|| {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let mut old = dest.as_os_str().to_owned();
+        old.push(format!("{OLD_MARK}{}-{nanos}", std::process::id()));
+        PathBuf::from(old)
+    });
+    if let Some(aside) = &aside
+        && let Err(e) = std::fs::rename(dest, aside)
+    {
+        let _ = std::fs::remove_file(&new);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&new, dest) {
+        // Never leave the folder without this file: the old one goes back.
+        if let Some(aside) = &aside {
+            let _ = std::fs::rename(aside, dest);
+        }
+        let _ = std::fs::remove_file(&new);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Are `a` and `b` the same bytes? A missing `b` is not. Whole files in memory: two engines of ~10 MB, once
+/// per `nomo setup`, and only when their sizes match.
+fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
+    let Ok(b_meta) = std::fs::metadata(b) else {
+        return Ok(false);
+    };
+    if std::fs::metadata(a)?.len() != b_meta.len() {
+        return Ok(false);
+    }
+    Ok(std::fs::read(a)? == std::fs::read(b)?)
+}
+
+/// Delete every renamed-aside copy in `dir`. One that still runs cannot be deleted on Windows and is left
+/// for the next install.
+// ponytail: an old copy in use waits for the next install (a few MB on disk); a prune at companion start is
+// the upgrade if that ever matters.
+fn prune_old_copies(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().contains(OLD_MARK) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::base::fsx::testdir::TestDir;
+
+    fn write(path: &Path, text: &str) {
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn install_places_both_files_and_replaces_only_what_changed() {
+        let tmp = TestDir::new("install");
+        let src = tmp.path().join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        let (engine, companion) = (src.join("e"), src.join("c"));
+        write(&engine, "engine v1");
+        write(&companion, "companion v1");
+        let dir = tmp.path().join("Programs").join("Nomo Desktop");
+
+        let got = install(&dir, &engine, &companion).unwrap();
+        assert_eq!(got, Installed::at(&dir));
+        assert_eq!(std::fs::read_to_string(&got.engine).unwrap(), "engine v1");
+        assert_eq!(
+            std::fs::read_to_string(&got.companion).unwrap(),
+            "companion v1"
+        );
+        let first = names(&dir);
+        assert_eq!(first.len(), 2, "{first:?}");
+
+        // The same bytes again: nothing renamed or rewritten (an old stamp survives), nothing left behind.
+        let old_stamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        let stamp = |path: &Path| std::fs::metadata(path).unwrap().modified().unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&got.engine)
+            .unwrap()
+            .set_modified(old_stamp)
+            .unwrap();
+        install(&dir, &engine, &companion).unwrap();
+        assert_eq!(names(&dir), first);
+        assert_eq!(
+            stamp(&got.engine),
+            old_stamp,
+            "an unchanged file was replaced"
+        );
+
+        // A new engine: replaced; the old copy is pruned (nothing runs it here).
+        write(&engine, "engine v2!");
+        install(&dir, &engine, &companion).unwrap();
+        assert_eq!(std::fs::read_to_string(&got.engine).unwrap(), "engine v2!");
+        assert_eq!(names(&dir), first, "an unused old copy is pruned");
+    }
+
+    #[test]
+    fn an_old_copy_left_by_an_earlier_install_is_pruned() {
+        let tmp = TestDir::new("install-prune");
+        let src = tmp.path().join("e");
+        write(&src, "x");
+        let dir = tmp.path().join("d");
+        std::fs::create_dir_all(&dir).unwrap();
+        let stale = dir.join(format!("nomo{}.old-1-2", std::env::consts::EXE_SUFFIX));
+        write(&stale, "old");
+        install(&dir, &src, &src).unwrap();
+        assert!(!stale.exists());
+    }
+
+    /// The point of it all: an engine that RUNS is replaced anyway (Windows cannot overwrite it, only rename
+    /// it), its old copy stays while it runs and goes at the first install after it exited.
+    #[cfg(windows)]
+    #[test]
+    fn a_running_engine_is_replaced_and_its_copy_pruned_once_it_exited() {
+        let tmp = TestDir::new("install-running");
+        let system = std::env::var_os("SystemRoot").unwrap();
+        let ping = Path::new(&system).join(r"System32\PING.EXE");
+        let other = tmp.path().join("other.exe");
+        write(&other, "a new build");
+        let dir = tmp.path().join("d");
+        let got = install(&dir, &ping, &ping).unwrap();
+        let mut running = std::process::Command::new(&got.engine)
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        assert!(
+            std::fs::copy(&other, &got.engine).is_err(),
+            "Windows let a running exe be overwritten: the test proves nothing"
+        );
+        install(&dir, &other, &ping).unwrap();
+        assert_eq!(std::fs::read_to_string(&got.engine).unwrap(), "a new build");
+        assert_eq!(names(&dir).len(), 3, "the running copy stays aside");
+        running.kill().unwrap();
+        running.wait().unwrap();
+        drop(running);
+        install(&dir, &other, &ping).unwrap();
+        assert_eq!(names(&dir).len(), 2, "pruned once nothing runs it");
+    }
+
+    #[test]
+    fn same_bytes_compares_contents() {
+        let tmp = TestDir::new("install-same");
+        let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+        write(&a, "abc");
+        assert!(!same_bytes(&a, &b).unwrap(), "missing");
+        write(&b, "abd");
+        assert!(!same_bytes(&a, &b).unwrap(), "same length, other bytes");
+        write(&b, "abc");
+        assert!(same_bytes(&a, &b).unwrap());
+    }
+}
