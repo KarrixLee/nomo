@@ -88,7 +88,8 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - run: rustup show active-toolchain && rustup target add x86_64-pc-windows-msvc
+      # llvm-tools: llvm-readobj, which tools/check-windows-imports.sh reads the import table with.
+      - run: rustup show active-toolchain && rustup target add x86_64-pc-windows-msvc && rustup component add llvm-tools
       - name: build
         run: |
           env -u NOMO_DEV_BUILD engine/build-release.sh --locked --target x86_64-pc-windows-msvc
@@ -102,18 +103,8 @@ jobs:
           if "$f" --dev-build; then echo "a developer's build" >&2; exit 1; fi
           # No Visual C++ runtime DLL to find on the user's machine (crt-static).
           if LC_ALL=C grep -a -i -q -E 'vcruntime[0-9]+\.dll|msvcp[0-9]+\.dll' "$f"; then echo "$f needs the Visual C++ runtime" >&2; exit 1; fi
-          # Every hook starts this file, so the DLL names it carries are an exact allowlist: a new one fails the
-          # build (the tray icon's user32/gdi32/comctl32/uxtheme/dwmapi belong to nomo-desktop.exe, NOM-338/339).
-          # shell32.dll is on it only because sysinfo (NOM-321) imports CommandLineToArgvW to split another
-          # process's command line; as a static import it loads, with user32 and gdi32, at every hook start.
-          # It must leave this list once nomo delay-loads it (NOM-343); this check then reads the static
-          # imports (llvm-readobj --coff-imports) instead of every DLL name in the file.
-          allowed="advapi32.dll api-ms-win-core-synch-l1-2-0.dll bcrypt.dll bcryptprimitives.dll dbghelp.dll kernel32.dll ntdll.dll oleaut32.dll pdh.dll powrprof.dll psapi.dll shell32.dll userenv.dll ws2_32.dll"
-          got=$(LC_ALL=C grep -a -o -i -E '[a-z0-9_-]+\.dll' "$f" | tr 'A-Z' 'a-z' | sort -u)
-          echo $got
-          for dll in $got; do
-            case " $allowed " in *" $dll "*) ;; *) echo "$f names $dll, which is not on the allowlist" >&2; exit 1 ;; esac
-          done
+          # Every hook starts this file: the DLLs it imports are an exact allowlist, read from its import table.
+          tools/check-windows-imports.sh "$f"
           (cd out && sha256sum nomo-windows-x86_64.exe >nomo-windows-x86_64.exe.sha256 && cat nomo-windows-x86_64.exe.sha256)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
