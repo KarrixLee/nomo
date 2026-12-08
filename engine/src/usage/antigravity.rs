@@ -34,9 +34,6 @@ const AGY_ENV: [(&str, &str); 2] = [
 /// prints the sign-in line (measured on agy 1.5.25, NOM-330).
 #[cfg(windows)]
 const AGY_ENV: [(&str, &str); 1] = [("AGY_CLI_DISABLE_AUTO_UPDATE", "true")];
-/// Where agy installs when it is not on the helper's `PATH` (the installer's default first).
-#[cfg(unix)]
-const FALLBACK_DIRS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
 /// At most this many groups, buckets per group and buckets in all (the blob's bounds).
 pub const GROUPS_MAX: usize = 8;
 pub const BUCKETS_PER_GROUP_MAX: usize = 16;
@@ -48,38 +45,29 @@ const USED_SCAN_MAX: usize = 4096;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version(pub u32, pub u32, pub u32);
 
-/// The agy to run: an absolute `PATH` entry, then `~/.local/bin/agy` (the reply feature's order,
-/// `inbox::agy_binary`), then the Homebrew and `/usr/local` folders; on Windows `agy.exe` on an absolute
-/// `PATH` entry, then `%LOCALAPPDATA%\agy\bin\agy.exe` (where Google's installer puts it; it adds that folder
-/// to the user's `PATH`, but a helper started before the install has the old one). `NOMO_AGY_BIN` (test seam,
-/// absolute only) replaces the whole search, so a test never reaches a real agy. `None` when none is a
-/// program file ([`is_executable_file`]).
+/// The agy to run: [`find_program`](crate::base::program::find_program)'s search, as the reply feature runs it
+/// (`inbox::agy_binary`). On Unix that is absolute `PATH` entries, then `~/.local/bin` (where agy's installer
+/// puts it) and the other install folders. On Windows it is `agy.exe` on an absolute `PATH` entry, then
+/// `%LOCALAPPDATA%\agy\bin\agy.exe` (where Google's installer puts it; it adds that folder to the user's
+/// `PATH`, but a helper started before the install has the old one). `NOMO_AGY_BIN` (test seam, absolute
+/// only) replaces the whole search, so a test never reaches a real agy. `None` when none is a program file
+/// ([`is_executable_file`]).
 pub fn locate(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    let first = crate::agents::antigravity::inbox::agy_binary(env);
-    let fallbacks = if env("NOMO_AGY_BIN").is_none_or(|b| b.is_empty()) {
-        fallbacks(env)
-    } else {
-        Vec::new()
-    };
-    std::iter::once(first)
-        .chain(fallbacks)
+    let seam = env("NOMO_AGY_BIN").is_some_and(|b| !b.is_empty());
+    std::iter::once(crate::agents::antigravity::inbox::agy_binary(env))
+        .chain(installer_dir(env).filter(|_| !seam))
         .find(|p| p.is_absolute() && is_executable_file(p))
 }
 
+/// Unix: none beyond `find_program`'s own install folders.
 #[cfg(unix)]
-fn fallbacks(_env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
-    FALLBACK_DIRS
-        .iter()
-        .map(|dir| Path::new(dir).join("agy"))
-        .collect()
+fn installer_dir(_env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    None
 }
 
 #[cfg(windows)]
-fn fallbacks(env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
-    env("LOCALAPPDATA")
-        .map(|local| Path::new(&local).join(r"agy\bin\agy.exe"))
-        .into_iter()
-        .collect()
+fn installer_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    env("LOCALAPPDATA").map(|local| Path::new(&local).join(r"agy\bin\agy.exe"))
 }
 
 /// The version `agy --version` printed: the first word that reads as `x.y.z` (a leading `v` allowed).

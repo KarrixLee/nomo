@@ -581,13 +581,16 @@ pub fn decision(line: Option<&str>) -> Cow<'static, str> {
 // ── Nomo's own /nomo-* commands ─────────────────────────────────────────────────────────────────
 
 /// [script in dist/, args] of the SAFE skill commands (`SAFE_SKILL_COMMANDS` of the skill template): they
-/// only read state or restore the default. NOT here (they still ask the phone): pausing approvals, pairing
-/// and pair wait (on a paired computer pairing again revokes the pairing), reset, unpairing, the typed code.
-const SAFE_SKILL_COMMANDS: [(&str, &str); 4] = [
+/// only read state or restore the default. NOT here (they still ask the phone): pausing approvals, turning
+/// usage off, pairing and pair wait (on a paired computer pairing again revokes the pairing), reset,
+/// unpairing, the typed code.
+const SAFE_SKILL_COMMANDS: [(&str, &str); 6] = [
     ("status-cmd.mjs", "antigravity --plain"),
     ("status-cmd.mjs", "antigravity"),
     ("cc-permission.mjs", "status"),
     ("cc-permission.mjs", "on"),
+    ("usage.mjs", "status"),
+    ("usage.mjs", "on"),
 ];
 
 /// `skillCommand(root, key)`: `'<root>/scripts/run.sh' '<root>/dist/<script>'[ <args>]`.
@@ -1060,5 +1063,15 @@ mod tests {
                 serde_json::to_value(approval_request(&input, &call, &rules, &protected)).unwrap();
             assert_eq!(got, r["expected"], "{name}");
         }
+    }
+
+    /// NOM-337: /nomo-usage `status` and `on` run with no phone card; `off` still asks.
+    #[test]
+    fn the_usage_skill_status_and_on_commands_are_nomos_own() {
+        let root = "/Users/me/nomo/plugin";
+        let line = |arg: &str| format!("'{root}/scripts/run.sh' '{root}/dist/usage.mjs' {arg}");
+        assert!(is_nomo_skill_command(&line("status"), root));
+        assert!(is_nomo_skill_command(&line("on"), root));
+        assert!(!is_nomo_skill_command(&line("off"), root));
     }
 }

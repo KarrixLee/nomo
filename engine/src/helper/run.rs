@@ -20,7 +20,7 @@
 //!   9. paired: drain phone commands buffered on this cycle's responses
 //!  10. gone-strike gate (sweep revoke or presence gone) → teardown at the limit
 //!  11. unpaired: pending-pairing self-heal, else exit
-//!  12. idle exit after `NOMO_IDLE_GRACE_MS` (30 min) with no session and an empty outbox
+//!  12. idle exit after `NOMO_IDLE_GRACE_MS` (30 min) with no session, an empty outbox and no Nomo Desktop
 //!  13. wait for the next iteration, serving the settle tick and LAN commands meanwhile
 //!
 //! `--sweep-once` (plan 6.3) runs ONE iteration, drains the courier, and exits through the same teardown.
@@ -98,6 +98,9 @@ pub struct HelperEnv {
     pub trace: TraceFile,
     /// `--sweep-once`.
     pub sweep_once: bool,
+    /// `--from-desktop`: Nomo Desktop started this helper (NOM-338), so its pidfile says so and the first hook
+    /// replaces it once with a helper in the hook's environment (`ownership::ensure_decision`).
+    pub from_desktop: bool,
     /// The state folder this helper started in ([`fsx::dir_id`]): see [`HelperEnv::state_folder_kept`].
     pub state_folder: Option<(u64, u64)>,
 }
@@ -156,8 +159,9 @@ pub struct HelperState {
     /// `resendBackoff`: shared with the courier's held-`end` retries (same back-off clock), so it is a
     /// `Copy` value in an `Rc<Cell>`: one thread, no lock, no borrow that can fail.
     pub resend: Rc<Cell<ResendBackoff>>,
-    /// `greetedPairingId`: the pairing this process has delivered its one-shot greet beat for.
-    pub greeted_pairing: Option<PairingId>,
+    /// `greetedPairingId`: the one-shot greet beat, claimed per pairing, owed per held-off session
+    /// ([`sweep::GreetLedger`]). BOUND: its owed set is a subset of the latest sweep's listing.
+    pub greet: sweep::GreetLedger,
     /// `waitingBeatAt`: the last delivered waiting-session beat (one clock for all waiting sessions).
     pub waiting_beat_at: Option<UnixMillis>,
     /// `codexBridgeDown`, published each cycle from the bridge supervisor (step 5).
@@ -187,7 +191,7 @@ impl HelperState {
             done_attempts: HashMap::new(),
             idle_reap_in_flight: HashSet::new(),
             resend: Rc::new(Cell::new(ResendBackoff::default())),
-            greeted_pairing: None,
+            greet: sweep::GreetLedger::default(),
             waiting_beat_at: None,
             codex_bridge_down: false,
             agy_runs: RunStateCache::default(),
@@ -307,7 +311,9 @@ pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
     if std::env::set_current_dir(paths.root()).is_err() {
         let _ = std::env::set_current_dir("/");
     }
-    let sweep_once = args.into_iter().any(|a| a == "--sweep-once");
+    let args: Vec<OsString> = args.into_iter().collect();
+    let sweep_once = args.iter().any(|a| a == "--sweep-once");
+    let from_desktop = args.iter().any(|a| a == "--from-desktop");
     let seams = Seams::from_env(&process_env);
     let Ok(relay) = RelayClient::new() else {
         return 0;
@@ -320,6 +326,7 @@ pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
         relay,
         trace,
         sweep_once,
+        from_desktop,
     };
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -330,6 +337,15 @@ pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
     let local = tokio::task::LocalSet::new();
     local.block_on(&runtime, run(&env));
     0
+}
+
+/// `{event:"instance-lock",result:"none",why}`: this helper runs without `watchdog.lock` (NOM-338). One helper
+/// still runs (the pidfile); Nomo Desktop only learns of its end later, from the state folder's doorbell.
+#[derive(serde::Serialize)]
+struct InstanceLockTrace<'a> {
+    event: &'static str,
+    result: &'static str,
+    why: &'a str,
 }
 
 /// `{event:"command-nonces",result:"empty",why}`: the replay set started empty (D85).
@@ -355,9 +371,21 @@ async fn run(env: &HelperEnv) {
     // Installed before anything else, like the entry's `process.on("SIGTERM")`.
     let mut signals = Signals::install();
     // Held to the end of `run`: on Windows the claim IS the single-instance lock.
-    let Some(_claim) = ownership::claim_single_instance(&env.paths.watchdog_pid()).await else {
+    let Some(claim) =
+        ownership::claim_single_instance(&env.paths.watchdog_pid(), env.from_desktop).await
+    else {
         return; // another live helper owns the beat
     };
+    if let Some(why) = &claim.lock_problem {
+        env.trace.write(
+            env.now(),
+            &InstanceLockTrace {
+                event: "instance-lock",
+                result: "none",
+                why,
+            },
+        );
+    }
     // NOM-242: redact raw argv a pre-2.5.4 plugin left in the trace (once per start; no-op when clean).
     crate::base::trace::scrub_command_lines(&env.paths.session_trace());
 
@@ -440,6 +468,11 @@ async fn run(env: &HelperEnv) {
     }
 }
 
+/// Did the usage switch change since the cycle before? The first look only records it.
+fn usage_switch_flipped(seen: &mut Option<bool>, off: bool) -> bool {
+    seen.replace(off).is_some_and(|was| was != off)
+}
+
 /// How [`run`]'s loop ended: on its own, or by a signal (the deadline its exit waits for).
 #[derive(Debug, Clone, Copy)]
 enum Ended {
@@ -459,6 +492,8 @@ struct Lane {
     settle_every: Duration,
     /// Where the loop is, shared with the signal path (D92).
     phase: Rc<Cell<Phase>>,
+    /// The usage switch (`no-usage`) as the last cycle saw it (step 9b).
+    usage_off: Option<bool>,
 }
 
 impl std::fmt::Debug for Lane {
@@ -488,6 +523,7 @@ impl Lane {
             next_settle: tokio::time::Instant::now() + settle_every,
             settle_every,
             phase,
+            usage_off: None,
         }
     }
 
@@ -568,6 +604,11 @@ impl Lane {
             }
             None => sweep::sweep_unpaired(env, state).await,
         };
+        // 9b. The usage switch (`nomo usage on|off`, the Nomo Desktop menu, NOM-337): a flip reaches the phone
+        // now, not at the collector's next wake (up to 15 min). The collector reads the switch itself.
+        if usage_switch_flipped(&mut self.usage_off, fsx::flag_exists(&env.paths.no_usage())) {
+            services.usage_refresh();
+        }
         // 10. The presence answer is taken every cycle (`presenceGoneFor = null`), whatever the sweep did.
         // `--sweep-once` has no next cycle to carry presence's first answer to: wait for it here (bounded by
         // its 5 s timeout), so a one-shot run sees what TypeScript's slower iteration sees by the time it
@@ -605,11 +646,18 @@ impl Lane {
             return self.unpaired(env, state, services, courier).await;
         }
         // 12. A live session or an undelivered frame resets the idle clock: never exit with outbox work.
+        // Nor while Nomo Desktop runs (NOM-338): paired (step 11 is behind us) and a live companion holds its
+        // lock, so the usage collector and the activity summary keep running. Asked only once the grace is
+        // up, so an idle helper with a companion probes one lock every `idle_grace_ms`, not every cycle.
         let now = env.now();
         let outbox_pending = courier.pending();
-        if remaining > 0 || outbox_pending > 0 {
+        let grace_up = f64_of(now.0 - self.last_active.0) >= env.seams.idle_grace_ms;
+        if remaining > 0
+            || outbox_pending > 0
+            || grace_up && crate::desktop::companion_alive(&env.paths)
+        {
             self.last_active = now;
-        } else if f64_of(now.0 - self.last_active.0) >= env.seams.idle_grace_ms {
+        } else if grace_up {
             // Hand the pidfile back FIRST, then read the outbox one last time: a hook that confirmed us
             // re-checks the pidfile after writing its frame, so every frame is either on disk before this
             // read or written by a hook that finds the pidfile gone and spawns a successor (which drains
@@ -964,6 +1012,17 @@ mod tests {
         Record::parse(json).unwrap()
     }
 
+    /// Step 9b: only a CHANGE of the usage switch asks for an upload; the first cycle only looks.
+    #[test]
+    fn only_a_flip_of_the_usage_switch_asks_for_an_upload() {
+        let mut seen = None;
+        assert!(!usage_switch_flipped(&mut seen, false), "the first look");
+        assert!(!usage_switch_flipped(&mut seen, false));
+        assert!(usage_switch_flipped(&mut seen, true), "turned off");
+        assert!(!usage_switch_flipped(&mut seen, true));
+        assert!(usage_switch_flipped(&mut seen, false), "turned on");
+    }
+
     #[test]
     fn per_session_maps_are_bounded_by_the_listing() {
         let mut state = HelperState::new();
@@ -1125,6 +1184,7 @@ pub(crate) mod test_rig {
                 }),
                 relay: RelayClient::new().unwrap(),
                 sweep_once: true,
+                from_desktop: false,
                 state_folder: crate::base::fsx::dir_id(dir.path()),
             };
             let config = Config {

@@ -34,7 +34,7 @@ const OLD_RUN_SH = join(PLUGIN_DIR, "../spec/fixtures/2.5.3/scripts/run.sh");
 /** The entry names the shim is allowed to launch — kept in step with plugin/dist/*.mjs. */
 const ENTRIES = [
   "cc-status", "cc-permission", "cc-watchdog", "codex-status", "codex-permission",
-  "codex-notify", "pair", "unpair", "reset", "status-cmd", "opencode-update",
+  "codex-notify", "pair", "unpair", "reset", "status-cmd", "opencode-update", "usage",
 ];
 
 /** The platform pick every hook line starts with (plan 4.1), and the engine file it names on this machine. */

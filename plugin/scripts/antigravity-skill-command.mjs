@@ -12,6 +12,9 @@ export const SKILL_COMMANDS = {
   "approvals-status": ["cc-permission.mjs", "status"],
   "approvals-on": ["cc-permission.mjs", "on"],
   "approvals-off": ["cc-permission.mjs", "off"],
+  "usage-status": ["usage.mjs", "status"],
+  "usage-on": ["usage.mjs", "on"],
+  "usage-off": ["usage.mjs", "off"],
   "reset": ["reset.mjs", ""],
   "unpair": ["unpair.mjs", ""],
   "pair": ["pair.mjs", ""],
@@ -20,10 +23,10 @@ export const SKILL_COMMANDS = {
 };
 
 /** Run without a phone card: they only read state or restore the default. NOT here (they still ask the
- *  phone): pausing approvals, pairing and pair wait (on a paired computer pairing again revokes the
+ *  phone): pausing approvals, turning usage off, pairing and pair wait (on a paired computer pairing again revokes the
  *  current pairing, so an injected agent could cut the phone off), reset, unpairing, printing the typed
  *  pairing code. */
-export const SAFE_SKILL_COMMANDS = ["status", "status-verbose", "approvals-status", "approvals-on"];
+export const SAFE_SKILL_COMMANDS = ["status", "status-verbose", "approvals-status", "approvals-on", "usage-status", "usage-on"];
 
 /** The exact command line for `key` under plugin root `root` (which the installer has already checked
  *  for quotes, `$`, backslashes, backticks and newlines). */

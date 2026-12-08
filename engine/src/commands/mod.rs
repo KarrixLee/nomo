@@ -1,4 +1,5 @@
-//! The user commands (`entries/pair.ts`, `unpair.ts`, `reset.ts`, `status-cmd.ts`, `opencode-update.ts`)
+//! The user commands (`entries/pair.ts`, `unpair.ts`, `reset.ts`, `status-cmd.ts`, `opencode-update.ts`, and
+//! `usage`, which has no TypeScript twin)
 //! and the one shared leaf they print with (`terminal-command.ts`).
 //!
 //! Unlike a hook (silent, exit 0 always), these are interactive: pure sequential stdout lines (no ANSI
@@ -13,6 +14,7 @@ pub mod qr;
 pub mod reset;
 pub mod status;
 pub mod unpair;
+pub mod usage;
 pub mod wordlist;
 
 use std::path::Path;

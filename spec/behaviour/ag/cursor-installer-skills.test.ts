@@ -43,7 +43,7 @@ spec("BS-AG-154", "uninstall removes only the skills it wrote (keeping a folder 
   expect([r.exitCode, r.stderr]).toEqual([0, ""]);
   expect(r.stdout).toBe([
     `cursor-install: hooks    -> removed Nomo's entries from ${dir}/hooks.json`,
-    "cursor-install: skills   -> removed /nomo-approvals /nomo-pair /nomo-reset /nomo-status /nomo-unpair",
+    "cursor-install: skills   -> removed /nomo-approvals /nomo-pair /nomo-reset /nomo-status /nomo-unpair /nomo-usage",
     "cursor-install: pairing is untouched (it is shared with your other agents) — run /nomo-unpair there to drop it.",
     "",
   ].join("\n"));

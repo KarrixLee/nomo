@@ -153,10 +153,27 @@ struct TraceResult {
     why: Option<&'static str>,
 }
 
+/// Where the helper's listener binds. `0.0.0.0` (every IPv4 interface: that is the entire point of LAN).
+///
+/// Windows: `127.0.0.1` until the LAN slice (after 2.5.7, NOM-347). LAN is deferred there: the host hint
+/// advertises no address ([`super::hint::system_host_addresses`]), so no phone ever connects, while a
+/// socket on every interface makes Windows Defender Firewall ask the user (an admin prompt) the first
+/// time the helper starts. The loopback half still serves the hold's `answer-poll` (`hold/loopback.rs`),
+/// which wakes a waiting hold on a decided frame. The LAN slice lifts this with the interface list and
+/// the firewall plan.
+fn production_host() -> Ipv4Addr {
+    if cfg!(windows) {
+        Ipv4Addr::LOCALHOST
+    } else {
+        Ipv4Addr::UNSPECIFIED
+    }
+}
+
 /// How the listener is set up. [`ListenerOptions::production`] is what the helper uses.
 #[derive(Debug, Clone)]
 pub struct ListenerOptions {
-    /// `0.0.0.0` (every IPv4 interface: that is the entire point); tests bind `127.0.0.1`.
+    /// The production address ([`production_host`]): every IPv4 interface on macOS and Linux, loopback only
+    /// on Windows for now; tests bind `127.0.0.1`.
     pub host: Ipv4Addr,
     /// `<CC_DIR>/lan.json`.
     pub state_path: PathBuf,
@@ -178,7 +195,7 @@ impl ListenerOptions {
     pub fn production(paths: &StatePaths, seams: &Seams, cc_sessions_dir: Option<PathBuf>) -> Self {
         let echo_ms = scaled(LAN_ANSWER_ECHO_DELAY_MS, seams.time_scale);
         ListenerOptions {
-            host: Ipv4Addr::UNSPECIFIED,
+            host: production_host(),
             state_path: paths.lan_json(),
             trace: LanTrace::new(paths.session_trace(), seams.clock),
             clock: seams.clock,
@@ -877,3 +894,23 @@ pub fn nonce_for_tests() -> String {
 // Unix only for now: the listener's tests assert Unix file modes.
 #[cfg(unix)]
 mod tests;
+
+#[cfg(test)]
+mod production_tests {
+    use super::*;
+
+    /// NOM-347: the helper's listener never opens a socket beyond loopback on Windows (no firewall prompt
+    /// while LAN is deferred there); elsewhere it listens on every interface.
+    #[test]
+    fn the_production_listener_is_loopback_only_on_windows() {
+        let dir = crate::base::fsx::testdir::TestDir::new("lan-production-host");
+        let paths = StatePaths::at(dir.path());
+        let seams = Seams::from_env(&|_: &str| None);
+        let host = ListenerOptions::production(&paths, &seams, None).host;
+        if cfg!(windows) {
+            assert_eq!(host, Ipv4Addr::LOCALHOST);
+        } else {
+            assert_eq!(host, Ipv4Addr::UNSPECIFIED);
+        }
+    }
+}

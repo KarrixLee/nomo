@@ -12,6 +12,13 @@ build = "build.rs"
 name = "nomo"
 path = "src/main.rs"
 
+# Nomo Desktop, the companion program (NOM-338): keeps the helper running while paired, and carries the menu
+# bar / tray icon (NOM-337). Its own binary so that `nomo`, which every hook starts, never links a UI
+# framework (tests/startup_libraries.rs); fat LTO keeps only what each binary calls.
+[[bin]]
+name = "nomo-desktop"
+path = "src/bin/nomo-desktop/main.rs"
+
 # Every dependency is justified here (RUST-STYLE.md section 6, plan section 3.4). Default features are
 # off wherever a crate has them, so nothing is compiled in that the engine does not call. A new crate
 # needs its reason written next to it and in its PR.
@@ -194,6 +201,21 @@ libproc = { version = "0.15", default-features = false }
 # included: +1.25 ms per hook (+3.3 ms in Low Power Mode) for a watcher only the helper runs.
 # Its one dependency, `kqueue-sys`, is the FFI declarations; `libc` and `bitflags` are already in the tree.
 kqueue = { version = "=1.2.1", default-features = false }
+# Nomo Desktop's menu bar icon and menu (NOM-337), ONLY in the `nomo-desktop` binary: `nomo` never names them,
+# so they are never linked into it and no hook pays AppKit's start-up (tests/startup_libraries.rs, the
+# release workflow's otool check). tray-icon + muda (re-exported as `tray_icon::menu`) are the Tauri project's
+# native status item and NSMenu wrappers (MIT/Apache-2.0); no tao/winit, no webview. Their unsafe Objective-C
+# stays inside them. The prior-art measurement (NOM-337): +207 KB and ~12 MB idle footprint with 0 CPU, for
+# the companion only. Windows joins this cfg with its message loop in NOM-339.
+tray-icon = { version = "0.28", default-features = false }
+# The two AppKit calls tray-icon leaves to its host: the accessory activation policy (no Dock icon) and the
+# app's run loop on the main thread (`NSApplication::run`). Both are safe in objc2-app-kit; tray-icon already
+# depends on both crates, so this adds features, not crates.
+objc2 = { version = "0.6", default-features = false, features = ["std"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication"] }
+# The doorbell thread's hop back to the main thread (the menu and icon live there): libdispatch's main queue,
+# part of libSystem (no framework). Safe `exec_async`; no blocks or Objective-C features.
+dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 # The folder doorbell everywhere but macOS (base/watch.rs): inotify on Linux, which is safe to use and reports
