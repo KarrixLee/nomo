@@ -994,7 +994,8 @@ impl Signals {
         let _ = fsx::create_private_dir_all(paths.root());
         let watch = FolderWatch::new(paths.root(), Files::FolderOnly, move || bell.notify_one());
         Self {
-            stop_file: ownership::stop_request_path(&paths.watchdog_pid()),
+            stop_file: ownership::stop_request_path(&paths.watchdog_pid())
+                .with_extension("mutated"),
             rung: watch.is_some().then_some(rung),
             _watch: watch,
         }
@@ -1006,7 +1007,7 @@ impl Signals {
             return std::future::pending().await;
         };
         loop {
-            if ownership::stop_requested(&self.stop_file) && false {
+            if ownership::stop_requested(&self.stop_file) {
                 return;
             }
             rung.notified().await;
