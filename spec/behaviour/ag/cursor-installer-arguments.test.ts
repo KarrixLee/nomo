@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { PLUGIN, setupArgv, spec, type Sandbox } from "../../harness";
 
 const EVENTS = ["sessionStart", "beforeSubmitPrompt", "postToolUse", "postToolUseFailure", "afterShellExecution", "afterFileEdit", "stop", "sessionEnd"];
-const SKILLS = ["nomo-approvals", "nomo-pair", "nomo-reset", "nomo-status", "nomo-unpair"];
+const SKILLS = ["nomo-approvals", "nomo-pair", "nomo-reset", "nomo-status", "nomo-unpair", "nomo-usage"];
 const MARK = "\n\n<!-- nomo-cursor-install -->\n";
 
 /** A plugin root with the installer, the skills, a stub bundle and run.sh — real path (node resolves it). */
@@ -54,7 +54,7 @@ spec("BS-AG-139", "a fresh install writes hooks.json (8 events, our command, 2-s
   expect(r.stdout).toBe([
     `cursor-install: hooks    -> ${dir}/hooks.json`,
     `cursor-install:             8 events run ${root}/dist/cursor-status.mjs`,
-    "cursor-install: skills   -> /nomo-approvals /nomo-pair /nomo-reset /nomo-status /nomo-unpair",
+    "cursor-install: skills   -> /nomo-approvals /nomo-pair /nomo-reset /nomo-status /nomo-unpair /nomo-usage",
     `cursor-install:             in ${dir}/skills/`,
     "cursor-install: restart Cursor (and any open cursor-agent) so it re-reads hooks.json.",
     "cursor-install: then run /nomo-status — or /nomo-pair if this computer has never been paired.",

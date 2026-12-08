@@ -581,25 +581,31 @@ pub fn decision(line: Option<&str>) -> Cow<'static, str> {
 // ── Nomo's own /nomo-* commands ─────────────────────────────────────────────────────────────────
 
 /// [script in dist/, args] of the SAFE skill commands (`SAFE_SKILL_COMMANDS` of the skill template): they
-/// only read state or restore the default. NOT here (they still ask the phone): pausing approvals, pairing
-/// and pair wait (on a paired computer pairing again revokes the pairing), reset, unpairing, the typed code.
-const SAFE_SKILL_COMMANDS: [(&str, &str); 4] = [
+/// only read state or restore the default. NOT here (they still ask the phone): pausing approvals, turning
+/// usage off, pairing and pair wait (on a paired computer pairing again revokes the pairing), reset,
+/// unpairing, the typed code.
+const SAFE_SKILL_COMMANDS: [(&str, &str); 6] = [
     ("status-cmd.mjs", "antigravity --plain"),
     ("status-cmd.mjs", "antigravity"),
     ("cc-permission.mjs", "status"),
     ("cc-permission.mjs", "on"),
+    ("usage.mjs", "status"),
+    ("usage.mjs", "on"),
 ];
 
 /// key → [script in dist/, its arguments]: every `{{nomo-command <key>}}` the skill templates
 /// (plugin/antigravity-plugin/skills/*/SKILL.md) name. THE one template (NOM-340: it was
 /// antigravity-skill-command.mjs): `nomo setup antigravity-install` expands the skills with it, and the
 /// approval hook rebuilds the safe ones above with [`skill_command`] to know Nomo's own commands.
-pub const SKILL_COMMANDS: [(&str, &str, &str); 10] = [
+pub const SKILL_COMMANDS: [(&str, &str, &str); 13] = [
     ("status", "status-cmd.mjs", "antigravity --plain"),
     ("status-verbose", "status-cmd.mjs", "antigravity"),
     ("approvals-status", "cc-permission.mjs", "status"),
     ("approvals-on", "cc-permission.mjs", "on"),
     ("approvals-off", "cc-permission.mjs", "off"),
+    ("usage-status", "usage.mjs", "status"),
+    ("usage-on", "usage.mjs", "on"),
+    ("usage-off", "usage.mjs", "off"),
     ("reset", "reset.mjs", ""),
     ("unpair", "unpair.mjs", ""),
     ("pair", "pair.mjs", ""),
@@ -1143,5 +1149,15 @@ mod tests {
             );
             assert!(is_nomo_skill_command(&skill_command(r, script, args), r));
         }
+    }
+
+    /// NOM-337: /nomo-usage `status` and `on` run with no phone card; `off` still asks.
+    #[test]
+    fn the_usage_skill_status_and_on_commands_are_nomos_own() {
+        let root = "/Users/me/nomo/plugin";
+        let line = |arg: &str| format!("'{root}/scripts/run.sh' '{root}/dist/usage.mjs' {arg}");
+        assert!(is_nomo_skill_command(&line("status"), root));
+        assert!(is_nomo_skill_command(&line("on"), root));
+        assert!(!is_nomo_skill_command(&line("off"), root));
     }
 }

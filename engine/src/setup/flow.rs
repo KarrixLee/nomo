@@ -631,7 +631,7 @@ fn in_ci() -> bool {
 
 /// `<program> --version`, trimmed, when it is on PATH and answers within reason.
 fn probe_version(program: &str) -> Option<String> {
-    let path = crate::base::program::find_program(program, &process_env).ok()?;
+    let path = crate::base::program::find_on_path(program, &process_env).ok()?;
     let out = std::process::Command::new(path)
         .arg("--version")
         .stdin(std::process::Stdio::null())

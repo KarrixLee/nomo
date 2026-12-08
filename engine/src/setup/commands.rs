@@ -260,7 +260,7 @@ impl Ctx {
         } else {
             &["prefix", "-g"]
         };
-        let out = crate::base::program::find_program(pm, &process_env)
+        let out = crate::base::program::find_on_path(pm, &process_env)
             .ok()
             .and_then(|p| {
                 Command::new(p)

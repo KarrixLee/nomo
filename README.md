@@ -71,8 +71,8 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
   Antigravity's own `agy usage --json` about every 15 minutes while you use Antigravity, and seals the
   result for your phone like the activity summary. agy reads its own sign-in inside its own process: Nomo
   never reads it, nor the Antigravity app's process or token. The child runs locked down: a cleared
-  environment, a private folder, a time limit and a size limit. `touch ~/.config/cc-status/no-usage`
-  turns it off. [Usage limits](#what-leaves-your-computer)
+  environment, a private folder, a time limit and a size limit. `/nomo-cc:usage off` (or `nomo usage off`,
+  or Nomo Desktop's menu) turns it off. [Usage limits](#what-leaves-your-computer)
 - **Local files are owner-only.** Pairing keys and session records live in `~/.config/cc-status/`,
   written `0600` in a `0700` folder. Nomo uses that folder only when it is a real folder (never a link)
   owned by the user it runs as, tightens it to `0700` if other users could enter it, and never follows a
@@ -331,8 +331,11 @@ tell "quiet" from "gone". The relay keeps the blob 7 days and cannot read it. In
 agy does not report them. Your phone's pull-to-refresh can ask for one fresh reading with a sealed
 `usage-refresh` command. It is checked like every phone command (your phone's seal, under 2 minutes old,
 never replayed), names no session, does nothing else, and is honored at most once a minute.
-`touch ~/.config/cc-status/no-usage` turns all of this off. One last sealed upload with an empty list then
-tells your phone this computer no longer reports usage. `status` shows the last reading, its source,
+Your agent's usage command (`/nomo-cc:usage off`, `$nomo-usage off`, `/nomo-usage off`, `/nomo:usage off`),
+`nomo usage off`, or Nomo Desktop's "Send usage from this computer" turns all of this off; each writes the
+same `no-usage` file (`touch ~/.config/cc-status/no-usage` still works). A running watchdog notices the
+change within one loop: one last sealed upload with an empty list then tells your phone this computer no
+longer reports usage, and turning it back on reads and sends at once. `status` shows the last reading, its source,
 and any error.
 
 **Presence — two fields, every pairing.** About once a minute while the watchdog runs (an agent session
@@ -376,7 +379,12 @@ computer names from the app's own App Group container. It never leaves the devic
 | `~/.config/cc-status/activity-days.json`, `machine-id` | activity summary, per-computer id | watchdog |
 | `~/.config/cc-status/usage-state.json` (`0600`) | the usage collector's last reading (limit names, fractions left, reset times), agy's version and path, when it last read and uploaded; a missing or damaged file starts over | watchdog |
 | `~/.config/cc-status/usage-tmp/` (`0700`) | the usage read's private temp and working folder, emptied before and after each read | watchdog |
-| `~/.config/cc-status/no-usage` | opt-out: while it exists, no usage is read or sent (`touch` to turn off, delete to turn back on) | you |
+| `~/.config/cc-status/companion.lock`, `companion.pid` (`0600`) | Nomo Desktop's lock, held while it runs (the watchdog skips its idle exit while it is held), and which Nomo Desktop holds it (`<pid> <version> <build>`) | Nomo Desktop |
+| `~/.config/cc-status/watchdog.lock` (`0600`) | held by the running watchdog; Nomo Desktop waits on it to learn that the watchdog stopped | watchdog |
+| `~/.config/cc-status/reset.lock` (`0600`) | held while `reset` runs; Nomo Desktop starts no watchdog until it is let go | reset, Nomo Desktop |
+| `~/.config/cc-status/no-login-item` | opt-out: while it exists, Nomo Desktop never adds itself to start at login | you, Nomo Desktop |
+| `~/.config/cc-status/login-item` (`0600`) | Nomo Desktop added its login item, and what the OS said about it last (`on`, `needs-approval`, `turned-off`); an item you turned off in the OS is never added again | Nomo Desktop |
+| `~/.config/cc-status/no-usage` | opt-out: while it exists, no usage is read or sent (`usage off` / `usage on`, or `touch` / delete it) | you, `usage`, Nomo Desktop |
 | `~/.config/cc-status/outbox/*.json` (`0600`, folder `0700`) | one sealed event per file, waiting for the watchdog to upload it (the same envelope the hook used to send; no keys or secrets); deleted once sent, tried, or older than 10 minutes, a malformed one at once, and all of them when the pairing ends; unpair deletes the folder | hooks (written), watchdog (sent) |
 | `~/.config/cc-status/outbox-locks/*.lock` (`0600`) | which watchdog is uploading a session's events right now (pid + random token), so two never send the same one while one hands over to the next; removed after each upload, and swept up if a crashed watchdog left one behind (or a run under `sudo` left one this user cannot open); unpair deletes the folder | watchdog |
 | `~/.config/cc-status/outbox-locks/*.lock.<pid>.<token>.tmp`, `….broken` (`0600`) | a lock being created or taken over, normally gone within milliseconds; one a crashed watchdog left is deleted by the next watchdog after a minute (the only names it deletes there besides stale locks) | watchdog |
@@ -629,7 +637,9 @@ real installs never set it, and anything that can set your agent's environment c
   unclaimed messages are deleted after a day. The only process Nomo ever starts for a reply is
   `agy --conversation <id> --print=<message>` (message as one argument, never shell-parsed), for a
   tracked `agy` CLI conversation whose `agy` has exited, in that conversation's folder. `agy` is found
-  via `NOMO_AGY_BIN`, else the first **absolute** `PATH` entry holding one, else `~/.local/bin/agy`.
+  via `NOMO_AGY_BIN`, else the first **absolute** `PATH` entry holding one, else the usual install
+  folders (`~/.local/bin`, `~/.bun/bin`, `~/.npm-global/bin`, `/opt/homebrew/bin`, `/usr/local/bin`), the
+  same lookup every program Nomo starts goes through.
   Nomo never signals the `agy` process.
 - **The approval hook can only defer, approve what you approved, or deny what you denied or
   interrupted.** One `PreToolUse` entry, matched only to `run_command`, `write_file`, `write_to_file`,
@@ -861,7 +871,21 @@ the job (`nomo cc-status`, `nomo pair`, …); OpenCode loads one resident `.js` 
   already waiting, and a "needs you", start, finish or end is never skipped. The uploads carry the
   hook's own headers, never the watchdog's. It re-sends `updatePending` records with a 5 s timeout, backing off 5 s → 60 s after a failure and holding
   back while an approval hold is live. With no sessions it lingers, while paired, up to 30 min
-  (`IDLE_GRACE_MS`), and the next hook re-spawns it.
+  (`IDLE_GRACE_MS`), and the next hook re-spawns it. While **Nomo Desktop** runs (plugin 2.5.7; the
+  companion program next to `nomo`, `nomo-desktop`), a paired watchdog does not idle-exit, and Nomo Desktop
+  starts it again if it stops. It learns that from OS file locks only: Nomo Desktop holds `companion.lock`
+  for as long as it runs, the watchdog holds `watchdog.lock`, and the OS releases either one however the
+  process ends. No polling timer, socket or network call is involved: it sleeps on those locks and on the
+  state folder's change notifications. Quitting Nomo Desktop never stops, signals or unpairs the watchdog: it
+  goes back to stopping when idle. Unpaired, Nomo Desktop starts nothing. A watchdog Nomo Desktop started
+  runs in the login session's environment (its `watchdog.pid` ends in `desktop`), so the next hook replaces
+  it once with one started in the hook's own environment; no environment is copied or written to disk.
+  `reset` holds `reset.lock` while it runs, and Nomo Desktop starts no watchdog until it is let go.
+  On macOS, Nomo Desktop shows a menu bar icon (no Dock icon, no window, no web view): the link status,
+  usage and approvals switches, pair and unpair, reset, start at login and help. Every item is also a
+  command (`pair`, `unpair`, `reset`, `usage`, your agent's approvals command), and the menu writes the
+  same files they do. Quit closes the icon and Nomo Desktop only; the watchdog goes back to stopping when
+  idle.
 - <a id="lan-fast-path"></a>**LAN fast path.** When the phone is on the same network, the watchdog hosts
   a small HTTP listener so commands and answers arrive in <200 ms instead of riding the next relay
   response (~5–12 s). It is strictly additive: the relay leg runs in parallel and stays canonical, so

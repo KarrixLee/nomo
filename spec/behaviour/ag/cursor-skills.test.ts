@@ -19,6 +19,7 @@ const COMMANDS: [string, string][] = [
   ["cc-permission", "on"], ["cc-permission", "off"], ["cc-permission", "status"], // nomo-approvals (NOM-289)
   ["pair", ""], ["pair", "--show-code"], ["pair", "wait --timeout 60"], // nomo-pair
   ["reset", ""], ["status-cmd", "cursor"], ["unpair", ""],
+  ["usage", "on"], ["usage", "off"], ["usage", "status"], // nomo-usage (NOM-337)
 ];
 
 spec("BS-AG-155", "each installed skill command runs run.sh from the root, else the version-stable shim, else says to re-install", async (sb) => {
@@ -26,7 +27,7 @@ spec("BS-AG-155", "each installed skill command runs run.sh from the root, else 
   mkdirSync(sb.path("~/.cursor"));
   const inst = await sb.exec(setupArgv(root, "cursor-install"), { env: { CURSOR_CONFIG_DIR: sb.path("~/.cursor") } });
   expect(inst.exitCode).toBe(0);
-  const lines = ["nomo-approvals", "nomo-pair", "nomo-reset", "nomo-status", "nomo-unpair"]
+  const lines = ["nomo-approvals", "nomo-pair", "nomo-reset", "nomo-status", "nomo-unpair", "nomo-usage"]
     .flatMap((n) => sb.file(`~/.cursor/skills/${n}/SKILL.md`).text.split("\n").filter((l) => l.startsWith("NOMOR=")));
   expect(lines).toHaveLength(COMMANDS.length);
   const runAll = () => Promise.all(lines.map((l) => sb.exec(["/bin/sh", "-c", l])));

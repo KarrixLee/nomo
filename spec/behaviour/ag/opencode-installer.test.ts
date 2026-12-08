@@ -8,7 +8,7 @@ import { setupArgv, spec } from "../../harness";
 
 const MARK = "\n\n<!-- nomo-opencode-install -->\n";
 
-spec("BS-AG-330", "the installer writes the stub and six commands with the root baked in, idempotently, and refuses what it cannot own", async (sb) => {
+spec("BS-AG-330", "the installer writes the stub and seven commands with the root baked in, idempotently, and refuses what it cannot own", async (sb) => {
   const copy = sb.pluginCopy("inst");
   const root = realpathSync(copy); // pwd -P
   const install = (args: string[] = [], opts: { cwd?: string; from?: string; env?: Record<string, string> } = {}) =>
@@ -24,7 +24,7 @@ spec("BS-AG-330", "the installer writes the stub and six commands with the root 
   let r = await install();
   expect(r.exitCode).toBe(0);
   expect(readFileSync(stub, "utf8")).toBe(stubBytes);
-  expect(templates).toHaveLength(6);
+  expect(templates).toHaveLength(7);
   expect(readdirSync(join(cfg, "commands")).sort()).toEqual(templates);
   for (const n of templates) expect([n, readFileSync(join(cfg, "commands", n), "utf8")]).toEqual([n, expected(n)]);
   expect(existsSync(join(cfg, "plugin"))).toBe(false);

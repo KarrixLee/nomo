@@ -193,6 +193,8 @@ pub enum Beat {
     /// Nothing sent (no beat due, the back-off held a stale beat, or the record has no blob / another
     /// pairing's blob).
     NotSent,
+    /// A POST went out and did not land (timeout, 5xx, no relay): the beat is still owed.
+    Failed,
     Delivered,
     Revoked,
 }
@@ -269,7 +271,7 @@ pub async fn beat(
     match outcome {
         PostOutcome::Delivered => Beat::Delivered,
         PostOutcome::Revoked => Beat::Revoked,
-        PostOutcome::Failed => Beat::NotSent,
+        PostOutcome::Failed => Beat::Failed,
     }
 }
 

@@ -12,6 +12,9 @@ const COMMANDS: Record<string, [string, string]> = {
   "approvals-status": ["cc-permission.mjs", "status"],
   "approvals-on": ["cc-permission.mjs", "on"],
   "approvals-off": ["cc-permission.mjs", "off"],
+  "usage-status": ["usage.mjs", "status"],
+  "usage-on": ["usage.mjs", "on"],
+  "usage-off": ["usage.mjs", "off"],
   "reset": ["reset.mjs", ""],
   "unpair": ["unpair.mjs", ""],
   "pair": ["pair.mjs", ""],
@@ -24,6 +27,7 @@ const KEYS: Record<string, string[]> = {
   "nomo-reset": ["reset"],
   "nomo-status": ["status", "status-verbose"],
   "nomo-unpair": ["unpair"],
+  "nomo-usage": ["usage-on", "usage-off", "usage-status"],
 };
 
 spec("BS-AG-227", "each installed SKILL.md has its keys expanded to the exact run.sh line and no template left", { paired: false }, async (sb) => {

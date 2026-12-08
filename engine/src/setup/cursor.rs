@@ -275,7 +275,7 @@ impl Leg {
     }
 }
 
-// ── skills (/nomo-pair, /nomo-unpair, /nomo-status, /nomo-reset) ─────────────────────────────────
+// ── skills (/nomo-pair, /nomo-unpair, /nomo-status, /nomo-reset, /nomo-approvals, /nomo-usage) ──────────
 //
 // Skills, not `commands/*.md`: Cursor is migrating slash commands to skills, documents
 // `~/.cursor/skills/<name>/SKILL.md` as the user-level location, and the CLI's `/` menu lists skills.

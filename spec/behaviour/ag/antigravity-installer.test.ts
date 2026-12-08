@@ -49,7 +49,7 @@ spec("BS-AG-218", "install writes one exact 'nomo' block and the marked /nomo-* 
   expect(Buffer.compare(readFileSync(sb.path(`${dest}/assets/icon.png`)), readFileSync(join(PLUGIN, "antigravity-plugin/assets/icon.png")))).toBe(0);
   expect(sb.file(`${dest}/plugin.json`).text).toBe(readFileSync(join(PLUGIN, "antigravity-plugin/plugin.json"), "utf8"));
   expect(sb.file(`${dest}/.installed-by-nomo`).text).toBe("Installed by Nomo (nomo setup antigravity-install). Remove with --uninstall.\n");
-  expect(sb.ls(`${dest}/skills`)).toEqual(["nomo-approvals", "nomo-pair", "nomo-reset", "nomo-status", "nomo-unpair"]);
+  expect(sb.ls(`${dest}/skills`)).toEqual(["nomo-approvals", "nomo-pair", "nomo-reset", "nomo-status", "nomo-unpair", "nomo-usage"]);
   for (const s of sb.ls(`${dest}/skills`)) {
     const text = sb.file(`${dest}/skills/${s}/SKILL.md`).text;
     expect([s, text.includes("{{nomo-command"), text.includes(`'${root}/scripts/run.sh'`)]).toEqual([s, false, true]);

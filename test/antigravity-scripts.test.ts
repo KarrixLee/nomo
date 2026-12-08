@@ -143,7 +143,7 @@ describe("the Antigravity plugin (plugin/antigravity-plugin)", () => {
     expect(manifest.version).toMatch(/^\d+\.\d+\.\d+$/);
     expect(existsSync(join(SRC, manifest.logo))).toBe(true);
     const names = (await readdir(join(SRC, "skills"))).sort();
-    expect(names).toEqual(["nomo-approvals", "nomo-pair", "nomo-reset", "nomo-status", "nomo-unpair"]);
+    expect(names).toEqual(["nomo-approvals", "nomo-pair", "nomo-reset", "nomo-status", "nomo-unpair", "nomo-usage"]);
     for (const name of names) {
       const body = await readFile(join(SRC, "skills", name, "SKILL.md"), "utf8");
       const fm = /^---\n([\s\S]*?)\n---\n/.exec(body)?.[1] ?? "";
@@ -166,7 +166,7 @@ describe("the Antigravity plugin (plugin/antigravity-plugin)", () => {
     const out = execFileSync(agy, ["plugin", "validate", dest, "--strict", "--json"], { env: isolatedTestEnv(home), encoding: "utf8", timeout: 30_000 });
     const report = JSON.parse(out);
     expect(report.name).toBe("nomo");
-    expect(report.components.skills).toBe(5);
+    expect(report.components.skills).toBe(6);
     // agy 1.4.9 added an advisory "no logo" NOTE; notes are not findings against the plugin's validity.
     expect(report.findings.filter((f: { severity?: string }) => f.severity !== "note")).toEqual([]);
   }, 40_000);

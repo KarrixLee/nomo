@@ -13,6 +13,7 @@ pub mod cli;
 pub mod codex_bridge;
 pub mod commands;
 pub mod crypto;
+pub mod desktop;
 pub mod focus;
 pub mod helper;
 pub mod hold;

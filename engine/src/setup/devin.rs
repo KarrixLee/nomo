@@ -670,6 +670,10 @@ mod tests {
                 "unpair",
                 include_str!("../../../plugin/devin-skills/unpair/SKILL.md"),
             ),
+            (
+                "usage",
+                include_str!("../../../plugin/devin-skills/usage/SKILL.md"),
+            ),
         ];
         for (name, text) in skills {
             assert!(text.contains(PLUGIN_CACHE_GLOB), "{name}");

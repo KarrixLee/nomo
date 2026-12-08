@@ -370,7 +370,7 @@ impl Leg {
                     .join(", ")
             ));
             self.detail(&format!(
-                "plugin -> {} (/nomo-pair /nomo-status /nomo-approvals /nomo-reset /nomo-unpair)",
+                "plugin -> {} (/nomo-pair /nomo-status /nomo-approvals /nomo-usage /nomo-reset /nomo-unpair)",
                 self.plugin_dest()
             ));
             self.out.say(if self.paired() {

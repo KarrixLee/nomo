@@ -26,9 +26,9 @@ spec("BS-AG-331", "each installed command runs run.sh with its bundle, else the 
   };
   const entries = [
     ["cc-permission", "status"], ["pair", ""], ["pair", "--show-code"], ["pair", "wait --timeout 100"],
-    ["reset", ""], ["status-cmd", "opencode"], ["unpair", ""], ["opencode-update", ""],
+    ["reset", ""], ["status-cmd", "opencode"], ["unpair", ""], ["opencode-update", ""], ["usage", "status"],
   ];
-  expect(lines.map(([n]) => n)).toEqual(["nomo-approvals.md", "nomo-pair.md", "nomo-pair.md", "nomo-pair.md", "nomo-reset.md", "nomo-status.md", "nomo-unpair.md", "nomo-update.md"]);
+  expect(lines.map(([n]) => n)).toEqual(["nomo-approvals.md", "nomo-pair.md", "nomo-pair.md", "nomo-pair.md", "nomo-reset.md", "nomo-status.md", "nomo-unpair.md", "nomo-update.md", "nomo-usage.md"]);
 
   sb.write(join(copy, "scripts", "run.sh"), recorder, { mode: 0o755 });
   let { log } = await runAll();
