@@ -204,7 +204,7 @@ pub async fn sweep_paired(cx: &mut Cycle<'_>) -> SweepResult {
     let mut delivered = false;
     // The one-shot greet beat for a pairing this helper has not yet fed. Claimed only on DELIVERY.
     let mut greet_delivered = false;
-    let mut greet_held_off = HashSet::new();
+    let mut greets_owed = HashSet::new();
     let lan_config = post::lan_keyed(cx).then_some(cx.config);
     // Re-armed below by any kept Cursor session: the question tick runs only while one is live.
     cx.state.cursor_questions.live = false;
@@ -262,13 +262,13 @@ pub async fn sweep_paired(cx: &mut Cycle<'_>) -> SweepResult {
                 Kept::Counted {
                     delivered: d,
                     greeted,
-                    held_off,
+                    greet_owed,
                 } => {
                     remaining += 1;
                     delivered |= d;
                     greet_delivered |= greeted;
-                    if held_off {
-                        greet_held_off.insert(id.clone());
+                    if greet_owed {
+                        greets_owed.insert(id.clone());
                     }
                 }
             }
@@ -314,7 +314,7 @@ pub async fn sweep_paired(cx: &mut Cycle<'_>) -> SweepResult {
     }
     cx.state
         .greet
-        .settle(&cx.config.pairing_id, greet_delivered, greet_held_off);
+        .settle(&cx.config.pairing_id, greet_delivered, greets_owed);
     cx.state.prune_to(&listed);
     cx.state.records.retain_listed(&names);
     SweepResult::Done {
@@ -334,8 +334,8 @@ enum Kept {
     Counted {
         delivered: bool,
         greeted: bool,
-        /// The greet was due but held off by a delay ([`GreetLedger`]).
-        held_off: bool,
+        /// The greet was due and did not land: held off by a delay, or its POST failed ([`GreetLedger`]).
+        greet_owed: bool,
     },
 }
 
@@ -343,17 +343,18 @@ enum Kept {
 /// keeps gets one beat, so the phone hears from this process. Claimed for the pairing on the first sweep
 /// that DELIVERS a greet; with no sessions it stays unclaimed and the first session to appear gets it.
 ///
-/// A greet can be due and still held off for a sweep: the hook that just wrote the record may still be
-/// sending its own frame (`record_written_recently`), or the courier still owns the session. Each of those
-/// is judged per record, against the live clock and the live outbox, so in the sweep that claims the
-/// pairing one session can be greeted while another, written a moment later or checked a moment earlier,
-/// is held off. That one stays owed until its greet lands (NOM-346: the claim used to be the whole story,
-/// and the held-off session was never greeted). A session that appears after the claim takes no greet, as
-/// before: its hook sends its own frame.
+/// A greet can be due and still not land in a sweep: the hook that just wrote the record may still be
+/// sending its own frame (`record_written_recently`), the courier may still own the session, or the POST
+/// may fail (timeout, 5xx, no relay). Each of those is per record, so in the sweep that claims the pairing
+/// one session can be greeted while another is not. That one stays owed until its greet lands (NOM-346:
+/// the claim used to be the whole story, and that session was never greeted). A delivered stale or
+/// waiting beat carries the same blob and settles it too. A record with nothing to send (no blob, another
+/// pairing's) is not owed, so no record lists the outbox every sweep for ever (NOM-246). A session that
+/// appears after the claim takes no greet, as before: its hook sends its own frame.
 #[derive(Debug, Default)]
 pub struct GreetLedger {
     claimed: Option<PairingId>,
-    /// BOUND: the sessions held off in the latest sweep, a subset of its listing.
+    /// BOUND: the sessions still owed after the latest sweep, a subset of its listing.
     owed: HashSet<SessionId>,
 }
 
@@ -363,17 +364,14 @@ impl GreetLedger {
         self.claimed.as_ref() != Some(pairing) || self.owed.contains(id)
     }
 
-    /// End of a sweep: `delivered` = a greet landed; `held_off` = the sessions whose greet was due but held
-    /// off by a delay. A session greeted, gone or no longer greetable leaves the owed set.
-    pub fn settle(&mut self, pairing: &PairingId, delivered: bool, held_off: HashSet<SessionId>) {
-        if self.claimed.as_ref() == Some(pairing) {
-            self.owed.retain(|id| held_off.contains(id));
-        } else if delivered {
+    /// End of a sweep: `delivered` = a greet landed; `owed` = the sessions whose greet was due and did not
+    /// land. Once claimed, only owed sessions are due, so `owed` is always a subset of the old set: a
+    /// session greeted, gone or no longer greetable leaves it.
+    pub fn settle(&mut self, pairing: &PairingId, delivered: bool, owed: HashSet<SessionId>) {
+        if delivered && self.claimed.as_ref() != Some(pairing) {
             self.claimed = Some(pairing.clone());
-            self.owed = held_off;
-        } else {
-            self.owed.clear();
         }
+        self.owed = owed;
     }
 }
 
@@ -401,14 +399,14 @@ async fn keep(
             return Kept::Counted {
                 delivered: true,
                 greeted: false,
-                held_off: false,
+                greet_owed: false,
             };
         }
         Fix::Pending => {
             return Kept::Counted {
                 delivered: false,
                 greeted: false,
-                held_off: false,
+                greet_owed: false,
             };
         }
         Fix::Uncorrected => {}
@@ -435,7 +433,7 @@ async fn keep(
         return Kept::Counted {
             delivered,
             greeted: false,
-            held_off: false,
+            greet_owed: false,
         };
     }
     // Idle-provisional corrective FIRST: a discovery row advertised working whose TUI went idle gets its
@@ -556,7 +554,8 @@ async fn keep(
         nets::heartbeat::waiting_interval_ms(cx.env.seams.time_scale),
     );
     let mut greeted = false;
-    match nets::heartbeat::beat(cx, id, record, now, kind).await {
+    let beat = nets::heartbeat::beat(cx, id, record, now, kind).await;
+    match beat {
         nets::heartbeat::Beat::Revoked => return Kept::Revoked,
         nets::heartbeat::Beat::Delivered => {
             cx.state.heartbeat_at.insert(id.clone(), now);
@@ -566,12 +565,20 @@ async fn keep(
             greeted = kind == BeatKind::Greet;
             delivered = true;
         }
-        nets::heartbeat::Beat::NotSent => {}
+        nets::heartbeat::Beat::NotSent | nets::heartbeat::Beat::Failed => {}
     }
     Kept::Counted {
         delivered,
         greeted,
-        held_off: greet_due && held_off,
+        // Owed when its greet did not land: its POST failed, or it was held off and no other beat (stale,
+        // waiting: the same blob) landed instead.
+        greet_owed: greet_due
+            && wants_greet
+            && match beat {
+                nets::heartbeat::Beat::Failed => true,
+                nets::heartbeat::Beat::NotSent => held_off,
+                nets::heartbeat::Beat::Delivered | nets::heartbeat::Beat::Revoked => false,
+            },
     }
 }
 
@@ -710,6 +717,258 @@ mod tests {
 
         // A re-pair greets every session again.
         assert!(greet.due(&other, &s1) && greet.due(&other, &s2));
+    }
+
+    /// The greet through the real sweep (`sweep_paired` → `keep`), against a scripted relay (NOM-346).
+    #[cfg(unix)] // the helper test rig is Unix only (helper/run.rs)
+    mod through_the_sweep {
+        use super::super::*;
+        use crate::helper::run::test_rig::Rig;
+        use std::collections::HashMap;
+        use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, SystemTime};
+
+        /// One `POST /v1/cc/event` the relay saw: the session, whether it was the helper's
+        /// (`x-cc-role: watchdog`), and the status it answered.
+        type Post = (String, bool, u16);
+
+        /// A fake relay on 127.0.0.1 (never the real one): answers each event POST with
+        /// `answer(session, is_watchdog, nth POST of that session)`, everything else 200.
+        fn relay(
+            answer: impl Fn(&str, bool, usize) -> u16 + Send + 'static,
+        ) -> (String, Arc<Mutex<Vec<Post>>>) {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let posts = Arc::new(Mutex::new(Vec::new()));
+            let seen = Arc::clone(&posts);
+            std::thread::spawn(move || {
+                let mut nth: HashMap<String, usize> = HashMap::new();
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { continue };
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    let (mut length, mut watchdog) = (0, false);
+                    loop {
+                        let mut header = String::new();
+                        reader.read_line(&mut header).unwrap();
+                        let header = header.trim().to_ascii_lowercase();
+                        if header.is_empty() {
+                            break;
+                        }
+                        if let Some(v) = header.strip_prefix("content-length:") {
+                            length = v.trim().parse().unwrap();
+                        }
+                        watchdog |= header == "x-cc-role: watchdog";
+                    }
+                    let mut body = vec![0; length];
+                    reader.read_exact(&mut body).unwrap();
+                    let status = if line.starts_with("POST /v1/cc/event ") {
+                        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                        let session = json["sessionId"].as_str().unwrap().to_owned();
+                        let n = nth.entry(session.clone()).or_default();
+                        *n += 1;
+                        let status = answer(&session, watchdog, *n);
+                        seen.lock().unwrap().push((session, watchdog, status));
+                        status
+                    } else {
+                        200
+                    };
+                    let reply = if status == 200 {
+                        r#"{"ok":true}"#
+                    } else {
+                        "{}"
+                    };
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    );
+                }
+            });
+            (url, posts)
+        }
+
+        /// A live, paired, working record whose file was last written `age` ago (past the hook's send
+        /// window unless `age` is short).
+        fn record(rig: &Rig, id: &str, age: Duration, extra: &serde_json::Value) {
+            let mut json = serde_json::json!({
+                "pid": std::process::id(), "ts": rig.env.now().0, "lastEvent": "working", "op": "update",
+                "prio": 0, "sentDone": false, "blob": "sealed", "pairingId": rig.config.pairing_id.as_str(),
+            });
+            for (k, v) in extra.as_object().unwrap() {
+                json[k] = v.clone();
+            }
+            rig.record(id, &json);
+            let file = std::fs::File::options()
+                .write(true)
+                .open(rig.sessions().join(format!("{id}.json")))
+                .unwrap();
+            file.set_modified(SystemTime::now() - age).unwrap();
+        }
+
+        const LONG_AGO: Duration = Duration::from_secs(60);
+
+        fn sweep(rig: &Rig, state: &mut HelperState) {
+            rig.cycle(state, async |cx| sweep_paired(cx).await);
+        }
+
+        /// The helper's (watchdog) POSTs per session, with their statuses.
+        fn greets(posts: &Mutex<Vec<Post>>, id: &str) -> Vec<u16> {
+            posts
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(s, watchdog, _)| s == id && *watchdog)
+                .map(|(_, _, status)| *status)
+                .collect()
+        }
+
+        /// s1's greet POST fails in the sweep where s2's lands and claims the pairing: s1 is greeted on
+        /// the next sweep, then neither again.
+        #[test]
+        fn a_greet_that_fails_in_the_claiming_sweep_lands_on_the_next() {
+            let (url, posts) = relay(|session, _, nth| {
+                if session == "s1" && nth == 1 {
+                    500
+                } else {
+                    200
+                }
+            });
+            let rig = Rig::with_url("greet-failed", &url);
+            let mut state = HelperState::new();
+            record(&rig, "s1", LONG_AGO, &serde_json::json!({}));
+            record(&rig, "s2", LONG_AGO, &serde_json::json!({}));
+
+            sweep(&rig, &mut state);
+            assert_eq!(
+                (greets(&posts, "s1"), greets(&posts, "s2")),
+                (vec![500], vec![200])
+            );
+            sweep(&rig, &mut state);
+            sweep(&rig, &mut state);
+            assert_eq!(
+                (greets(&posts, "s1"), greets(&posts, "s2")),
+                (vec![500, 200], vec![200])
+            );
+        }
+
+        /// s1 is held off because the courier owns it (a frame of it waits in outbox/, which this relay
+        /// refuses the courier) in the sweep where s2's greet claims the pairing; once the frame is gone,
+        /// s1 is greeted. A session that went away leaves the owed set.
+        #[test]
+        fn a_courier_owned_hold_off_stays_owed_and_a_gone_session_leaves() {
+            let (url, posts) = relay(|_, watchdog, _| if watchdog { 200 } else { 500 });
+            let rig = Rig::with_url("greet-courier", &url);
+            let mut state = HelperState::new();
+            record(&rig, "s1", LONG_AGO, &serde_json::json!({}));
+            record(&rig, "s2", LONG_AGO, &serde_json::json!({}));
+            record(&rig, "s3", Duration::ZERO, &serde_json::json!({}));
+            let body: &serde_json::value::RawValue = serde_json::from_str(
+                r#"{"v":2,"sessionId":"s1","op":"update","prio":0,"ts":1,"blob":"b"}"#,
+            )
+            .unwrap();
+            let frame = crate::outbox::frame::NewFrame {
+                v: crate::outbox::frame::OUTBOX_FRAME_VERSION,
+                session_id: "s1",
+                op: crate::wire::envelope::Op::Update,
+                prio: crate::wire::envelope::Prio::Normal,
+                pairing_id: rig.config.pairing_id.as_str(),
+                agent: "claude",
+                event: "PreToolUse",
+                version: "2.5.6",
+                written_at: rig.env.now(),
+                body,
+            };
+            crate::outbox::frame::write_outbox_frame(&rig.env.paths, &frame).unwrap();
+            // The courier reads the pairing from disk (an unpaired one drops every frame).
+            let config = serde_json::json!({
+                "url": url, "pairingId": rig.config.pairing_id.as_str(), "pcSecret": "secret",
+                "e2eKeyB64": crate::crypto::b64::encode_url(&crate::helper::run::test_rig::KEY_BYTES),
+            });
+            std::fs::write(rig.env.paths.config(), config.to_string()).unwrap();
+            sweep(&rig, &mut state);
+            assert_eq!(
+                greets(&posts, "s1"),
+                Vec::<u16>::new(),
+                "held off while the courier owns it"
+            );
+            assert_eq!(greets(&posts, "s2"), vec![200]);
+            assert_eq!(
+                greets(&posts, "s3"),
+                Vec::<u16>::new(),
+                "held off: just written"
+            );
+            assert!(
+                state
+                    .greet
+                    .due(&rig.config.pairing_id, &SessionId::parse("s3").unwrap())
+            );
+
+            // s3 goes away: it leaves the owed set. s1's frame goes: its greet lands.
+            std::fs::remove_file(rig.sessions().join("s3.json")).unwrap();
+            for entry in std::fs::read_dir(rig.env.paths.outbox_dir()).unwrap() {
+                std::fs::remove_file(entry.unwrap().path()).unwrap();
+            }
+            sweep(&rig, &mut state);
+            assert_eq!(greets(&posts, "s1"), vec![200]);
+            assert!(
+                !state
+                    .greet
+                    .due(&rig.config.pairing_id, &SessionId::parse("s3").unwrap())
+            );
+            sweep(&rig, &mut state);
+            assert_eq!(
+                (greets(&posts, "s1"), greets(&posts, "s2")),
+                (vec![200], vec![200])
+            );
+        }
+
+        /// A session held off (just written) whose waiting beat lands instead is settled: that beat
+        /// carries the same blob a greet would.
+        #[test]
+        fn a_delivered_waiting_beat_settles_a_held_off_greet() {
+            let (url, posts) = relay(|_, _, _| 200);
+            let rig = Rig::with_url("greet-waiting", &url);
+            let mut state = HelperState::new();
+            record(&rig, "s2", LONG_AGO, &serde_json::json!({}));
+            let parked = serde_json::json!({
+                "lastEvent": "needsAttention", "prio": 1, "ts": rig.env.now().0 - 60_000,
+            });
+            record(&rig, "s1", Duration::ZERO, &parked);
+
+            sweep(&rig, &mut state);
+            assert_eq!(
+                (greets(&posts, "s1"), greets(&posts, "s2")),
+                (vec![200], vec![200])
+            );
+            assert!(
+                !state
+                    .greet
+                    .due(&rig.config.pairing_id, &SessionId::parse("s1").unwrap())
+            );
+        }
+
+        /// A record with nothing to send (no blob) is never owed: after the claim it is not due, so it
+        /// does not ask for a greet (and list the outbox) on every sweep (NOM-246).
+        #[test]
+        fn a_record_with_nothing_to_send_is_not_owed() {
+            let (url, posts) = relay(|_, _, _| 200);
+            let rig = Rig::with_url("greet-no-blob", &url);
+            let mut state = HelperState::new();
+            record(&rig, "s1", LONG_AGO, &serde_json::json!({}));
+            record(&rig, "bare", LONG_AGO, &serde_json::json!({"blob": null}));
+
+            sweep(&rig, &mut state);
+            assert_eq!(greets(&posts, "s1"), vec![200]);
+            assert_eq!(greets(&posts, "bare"), Vec::<u16>::new());
+            assert!(
+                !state
+                    .greet
+                    .due(&rig.config.pairing_id, &SessionId::parse("bare").unwrap())
+            );
+        }
     }
 
     #[test]

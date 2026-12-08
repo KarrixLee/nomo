@@ -80,12 +80,15 @@ spec("BS-WDB-21", "the first session a helper sees gets one greet beat, retried 
 
 spec("BS-WDB-424", "a session held off in the sweep that claims the greet (its record still inside the hook's send window) is greeted once the window passes; then neither is greeted again (NOM-346)", async (sb) => {
   const blob = await sealed(sb);
-  // `held` was just written, so the 4 s send window holds its greet off; `ready` was written long ago, so
-  // its greet lands in the first sweep and claims the pairing.
-  sb.record("held", { lastEvent: "working", op: "update", prio: 0, ts: Date.now(), blob });
+  // `held`'s file reads as written 3 s from now, so the 4 s send window (an absolute distance) holds its
+  // greet off for ~7 s, however slowly the helper starts; `ready`'s was written long ago, so its greet
+  // lands in the first sweep and claims the pairing.
+  const held = sb.record("held", { lastEvent: "working", op: "update", prio: 0, ts: Date.now(), blob });
   const ready = sb.record("ready", { lastEvent: "working", op: "update", prio: 0, ts: Date.now(), blob });
+  const soon = new Date(Date.now() + 3_000);
   const longAgo = new Date(Date.now() - 60_000);
-  utimesSync(sb.path(ready), longAgo, longAgo);
+  utimesSync(held, soon, soon);
+  utimesSync(ready, longAgo, longAgo);
   await sb.helper.start({ env: { ...quiet, NOMO_POLL_MS: "100" } });
   await sb.waitFor(() => postsFor(sb, "ready").length === 1, { what: "the greet for ready" });
   expect(postsFor(sb, "held")).toEqual([]);
