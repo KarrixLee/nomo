@@ -88,7 +88,7 @@ pub const PING_NONCE_MAX: usize = 64;
 pub const PINGS_PER_WINDOW_MAX: usize = 10;
 /// The ping budget's sliding window.
 pub const PING_WINDOW_MS: i64 = 60_000;
-/// The phone's pull-to-refresh for usage read on this computer (NOM-309, plugin 2.5.7).
+/// The phone's pull-to-refresh for usage read on this computer (NOM-309, plugin 2.5.8).
 pub const USAGE_REFRESH_KIND: &str = "usage-refresh";
 /// At most one usage refresh per this window: each one runs the provider's tool (`agy usage`, about 5 s and
 /// 0.4 s of CPU), so a buggy or compromised phone or worker must not keep it running.

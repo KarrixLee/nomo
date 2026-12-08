@@ -465,7 +465,7 @@ pub fn agy_binary(env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
         .unwrap_or_else(|_| Path::new(&env("HOME").unwrap_or_default()).join(".local/bin/agy"))
 }
 
-/// Windows: never started (`None`, as for a missing binary); Antigravity sessions come to Windows after 2.5.7.
+/// Windows: never started (`None`, as for a missing binary); Antigravity sessions come to Windows after 2.5.8.
 #[cfg(windows)]
 pub fn spawn_agy_resume(_conv: &ConversationId, _cwd: &str, _text: &str) -> Option<Pid> {
     None

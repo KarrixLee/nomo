@@ -222,7 +222,7 @@ async function engine() {
 }
 
 const bin = await engine();
-// A pre-2.5.7 engine has no `setup` and exits 0 in silence on a name it does not know: ask it first.
+// A pre-2.5.8 engine has no `setup` and exits 0 in silence on a name it does not know: ask it first.
 const listed = spawnSync(bin, ["--entries"], { encoding: "utf8" });
 if (!(listed.stdout ?? "").split("\n").some((l) => l.trim() === "setup")) {
   die(`the Nomo program in this nomo-ai ${VERSION} (${bin}) has no \`nomo setup\`, so it cannot install anything. Nothing was changed. Upgrade nomo-ai (bunx nomo-ai@latest) and try again.`);

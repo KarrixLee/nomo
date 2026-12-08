@@ -179,7 +179,7 @@ fn reset(paths: &StatePaths, seams: &Seams) -> i32 {
     // it waits for this lock first; without it a new helper's courier would replay the frames being cleared
     // below and two activity scans would write the same files (NOM-261). Blocks at most while Nomo Desktop
     // is starting a helper (`desktop::keeper`'s START_WAIT). A lock that cannot be taken changes nothing but
-    // that wait: reset then runs as it did before 2.5.7 (a hook could always start a helper meanwhile).
+    // that wait: reset then runs as it did before 2.5.8 (a hook could always start a helper meanwhile).
     let _gate = take_reset_lock(paths);
     let desktop = crate::desktop::companion_alive(paths);
     // 1. The helper.

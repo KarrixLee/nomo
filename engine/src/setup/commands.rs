@@ -427,8 +427,8 @@ mod tests {
     fn versions_compare_numerically_and_a_release_beats_its_prerelease() {
         assert!(version_newer("2.5.10", "2.5.9"));
         assert!(!version_newer("2.5.9", "2.5.10"));
-        assert!(version_newer("2.5.7", "2.5.7-beta.1"));
-        assert!(!version_newer("2.5.7", "2.5.7"));
+        assert!(version_newer("2.5.8", "2.5.8-beta.1"));
+        assert!(!version_newer("2.5.8", "2.5.8"));
         assert!(version_newer("3", "2.9.9"));
         assert!(!version_newer("x", "0.0.1"));
     }
@@ -447,7 +447,7 @@ mod tests {
     }
 
     /// After an install, a copy whose engine cannot run here is named (plan 4.1; test/nomo-ai.test.ts until
-    /// 2.5.7): no engine for this system, or one that is not executable. A 2.5.4 copy (no bin/) and an
+    /// 2.5.8): no engine for this system, or one that is not executable. A 2.5.4 copy (no bin/) and an
     /// executable engine say nothing.
     #[cfg(unix)]
     #[test]

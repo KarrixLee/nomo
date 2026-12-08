@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Forwards to `nomo setup devin-install` (engine/src/setup/devin.rs), which replaced this script in 2.5.7 (NOM-340).
-// Kept because installers from before 2.5.7 run this path after they pull ~/.nomo (see setup-forward.mjs).
+// Forwards to `nomo setup devin-install` (engine/src/setup/devin.rs), which replaced this script in 2.5.8 (NOM-340).
+// Kept because installers from before 2.5.8 run this path after they pull ~/.nomo (see setup-forward.mjs).
 // Remove in 2.6.0.
 import { forward } from "./setup-forward.mjs";
 

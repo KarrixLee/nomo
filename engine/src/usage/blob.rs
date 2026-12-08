@@ -20,7 +20,7 @@ pub const PLAIN_MAX: usize = 16 * 1024;
 pub const UPLOAD_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// One provider's entry, keys in the schema's order (`acct` is reserved between `at` and `groups`, not
-/// sent in 2.5.7). A missing optional key is left out, never `null`.
+/// sent in 2.5.8). A missing optional key is left out, never `null`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Entry<'a> {
     pub p: &'static str,

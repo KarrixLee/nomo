@@ -66,8 +66,8 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
   ever run as a shell command. [OpenCode 2.x remote control](#opencode-plugin)
   The connection test's `ping` command does nothing but acknowledge: it names no session, and the
   watchdog only answers it with a sealed receipt (at most 10 a minute). The usage `usage-refresh`
-  command (2.5.7) names no session either: it only asks for one fresh usage reading, at most once a minute.
-- **Usage limits come from the tool itself, sealed.** Since 2.5.7 the watchdog (never a hook) runs
+  command (2.5.8) names no session either: it only asks for one fresh usage reading, at most once a minute.
+- **Usage limits come from the tool itself, sealed.** Since 2.5.8 the watchdog (never a hook) runs
   Antigravity's own `agy usage --json` about every 15 minutes while you use Antigravity, and seals the
   result for your phone like the activity summary. agy reads its own sign-in inside its own process: Nomo
   never reads it, nor the Antigravity app's process or token. The child runs locked down: a cleared
@@ -244,7 +244,7 @@ valid. The page is deleted when pairing completes.
 
 | Destination | When | What |
 |---|---|---|
-| Relay Worker (`https://api.nomo.gg`, or `NOMO_WORKER_URL` at pair time) | every session event; approval holds; pairing; unpair; the activity summary; the sealed usage reading (plugin 2.5.7); presence about once a minute while an agent session is open, plus one when it changes (at most every ~27 s); the sealed answer to a connection-test ping; one long-lived WebSocket, held while the helper runs and the computer is paired (plugin 2.5.6), that the relay pushes sealed phone commands down | `/v1/cc/event`, `/v1/cc/decision*`, `/v1/cc/full`, `/v1/cc/pair/*`, `/v1/cc/presence`, `/v1/cc/pong`, `GET /v1/cc/commands/ws` |
+| Relay Worker (`https://api.nomo.gg`, or `NOMO_WORKER_URL` at pair time) | every session event; approval holds; pairing; unpair; the activity summary; the sealed usage reading (plugin 2.5.8); presence about once a minute while an agent session is open, plus one when it changes (at most every ~27 s); the sealed answer to a connection-test ping; one long-lived WebSocket, held while the helper runs and the computer is paired (plugin 2.5.6), that the relay pushes sealed phone commands down | `/v1/cc/event`, `/v1/cc/decision*`, `/v1/cc/full`, `/v1/cc/pair/*`, `/v1/cc/presence`, `/v1/cc/pong`, `GET /v1/cc/commands/ws` |
 | Your iPhone, on the same network (only if LAN is turned on in the app) | commands and answers | `POST /v1/lan`, sealed under `K_lan` |
 | `github.com/KarrixLee/nomo` via `git` | `bunx nomo-ai` (OpenCode, Cursor, Antigravity, Devin legs) and `/nomo-update`; never when `~/.nomo` is the Nomo app's copy | clone / fetch / pull of this repo |
 | `raw.githubusercontent.com/KarrixLee/nomo` | `bunx nomo-ai`, when the installer program for this computer is not cached yet | `GET /v<version>/plugin/bin/<engine>` of the release the npm package came from; run only if its SHA-256 matches the package's `SHA256SUMS` |
@@ -253,7 +253,7 @@ valid. The page is deleted when pairing completes.
 Nothing else: no analytics, no crash reporting, no reads of agent credentials.
 
 **In the clear to the relay** (needed to route and authenticate): the pairing id and the computer's
-pairing secret (headers), the plugin version, the computer's OS and CPU type (since 2.5.7, the
+pairing secret (headers), the plugin version, the computer's OS and CPU type (since 2.5.8, the
 `x-cc-os` header beside the version, for example `macos-aarch64`: the relay stores it on the pairing so
 we can count computers by OS, and keeps only a fixed list of values), whether remote approvals are on,
 and per event the
@@ -293,7 +293,7 @@ was sent. The relay cannot read them and deletes them after
 computer twice — a UUID made once and kept in `~/.config/cc-status/machine-id` (owner-only), **never**
 derived from serial, MAC, hostname or user name; delete the file for a new one.
 
-**Usage limits — read by the tool itself, sealed (plugin 2.5.7).** While paired, the watchdog asks
+**Usage limits — read by the tool itself, sealed (plugin 2.5.8).** While paired, the watchdog asks
 Antigravity's own command-line tool for your usage limits: `agy usage --json` (agy 1.5.22 or newer; an
 older agy, or one that is signed out, is reported as just that, and nothing else is tried; a computer
 without agy sends nothing).
@@ -872,7 +872,7 @@ the job (`nomo cc-status`, `nomo pair`, …); OpenCode loads one resident `.js` 
   already waiting, and a "needs you", start, finish or end is never skipped. The uploads carry the
   hook's own headers, never the watchdog's. It re-sends `updatePending` records with a 5 s timeout, backing off 5 s → 60 s after a failure and holding
   back while an approval hold is live. With no sessions it lingers, while paired, up to 30 min
-  (`IDLE_GRACE_MS`), and the next hook re-spawns it. While **Nomo Desktop** runs (plugin 2.5.7; the
+  (`IDLE_GRACE_MS`), and the next hook re-spawns it. While **Nomo Desktop** runs (plugin 2.5.8; the
   companion program next to `nomo`, `nomo-desktop`), a paired watchdog does not idle-exit, and Nomo Desktop
   starts it again if it stops. It learns that from OS file locks only: Nomo Desktop holds `companion.lock`
   for as long as it runs, the watchdog holds `watchdog.lock`, and the OS releases either one however the
@@ -1015,7 +1015,7 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
 
 ### Installer (`nomo setup`)
 
-- **One installer, in the engine.** `nomo setup` (Rust, since 2.5.7) is what `bunx nomo-ai`, the Nomo app
+- **One installer, in the engine.** `nomo setup` (Rust, since 2.5.8) is what `bunx nomo-ai`, the Nomo app
   and the Windows installer all run. The npm package ships only `bin/nomo-ai.mjs` and `plugin/bin/SHA256SUMS`:
   the script picks the engine for this computer, takes its SHA-256 from that file, uses the cached copy
   only if it matches, otherwise downloads it from the release tag of the package's own version and refuses

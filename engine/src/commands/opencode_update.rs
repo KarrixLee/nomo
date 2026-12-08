@@ -445,7 +445,7 @@ fn opencode_update(env: &UpdateEnv<'_>, git: &Git<'_>) -> i32 {
     // its lines land between ours.
     let plugin = node::join(&root, "plugin");
     let engine = node::join(&plugin, &format!("bin/{ENGINE_FILE}"));
-    // A checkout pulled to a version before 2.5.7 has no `nomo setup` (and an unknown entry exits 0 in
+    // A checkout pulled to a version before 2.5.8 has no `nomo setup` (and an unknown entry exits 0 in
     // silence): its own opencode-install.sh is then the installer that matches it.
     let mut command = if crate::setup::engine_has_setup(std::path::Path::new(&engine)) {
         let mut c = Command::new(&engine);

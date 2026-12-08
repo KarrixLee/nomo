@@ -712,7 +712,7 @@ impl Stamp {
     }
 
     /// Windows: no stamp (std has no stable file index there), so only the slow re-check runs. Codex hooks are
-    /// not on Windows yet anyway (after 2.5.7).
+    /// not on Windows yet anyway (after 2.5.8).
     #[cfg(windows)]
     fn of(_meta: &fs::Metadata) -> Option<Self> {
         None

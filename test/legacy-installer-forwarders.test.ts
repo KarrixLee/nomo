@@ -1,7 +1,7 @@
-// Tests for the pre-2.5.7 installer paths kept as forwarders (NOM-340): plugin/scripts/{cursor,devin,antigravity}-
-// install.mjs (through setup-forward.mjs) and opencode-install.sh. Installers from before 2.5.7 run these paths
+// Tests for the pre-2.5.8 installer paths kept as forwarders (NOM-340): plugin/scripts/{cursor,devin,antigravity}-
+// install.mjs (through setup-forward.mjs) and opencode-install.sh. Installers from before 2.5.8 run these paths
 // after they pull ~/.nomo; each must hand over to its copy's own engine as `<engine> setup <leg> <args>`, and
-// refuse, in one line and without running it, an engine that has no `setup` (a pre-2.5.7 engine exits 0 in
+// refuse, in one line and without running it, an engine that has no `setup` (a pre-2.5.8 engine exits 0 in
 // silence on a name it does not know) or no engine at all.
 //
 // Each case runs from a throwaway plugin root (scripts/ + bin/<engine>) with a sandbox HOME. "Current" is the
@@ -26,7 +26,7 @@ const LEGS = [
   ["antigravity", "Nomo wasn't set up in Antigravity, so there was nothing to remove.\n"],
 ] as const;
 
-/** A pre-2.5.7 engine: `--entries` without `setup`; anything else leaves a mark and exits 0, as 2.5.6 did. */
+/** A pre-2.5.8 engine: `--entries` without `setup`; anything else leaves a mark and exits 0, as 2.5.6 did. */
 const stale = (mark: string) => `#!/bin/sh\nif [ "$1" = --entries ]; then printf 'cc-status\\npair\\n'; exit 0; fi\ntouch '${mark}'\nexit 0\n`;
 /** An engine with `setup` that shows what it was handed and exits 7 (or kills itself with SIGTERM). */
 const ECHO = `#!/bin/sh\nif [ "$1" = --entries ]; then printf 'cc-status\\nsetup\\n'; exit 0; fi\necho "ran: $*"\n[ "$3" = --term ] && kill -TERM $$\nexit 7\n`;
@@ -65,7 +65,7 @@ async function run(b: ReturnType<typeof box>, argv: string[]) {
   return { code: await proc.exited, out, err };
 }
 
-describe.skipIf(process.platform === "win32")("pre-2.5.7 installer paths forward to `nomo setup`", () => {
+describe.skipIf(process.platform === "win32")("pre-2.5.8 installer paths forward to `nomo setup`", () => {
   test("the developer's build lists `setup` (run tools/dev-bin.sh)", async () => {
     const r = Bun.spawnSync([CURRENT, "--entries"]);
     expect(r.stdout.toString().split("\n")).toContain("setup");
@@ -81,11 +81,11 @@ describe.skipIf(process.platform === "win32")("pre-2.5.7 installer paths forward
       });
     }
 
-    test(`${agent}-install.mjs refuses a pre-2.5.7 engine in one line and never runs it`, async () => {
+    test(`${agent}-install.mjs refuses a pre-2.5.8 engine in one line and never runs it`, async () => {
       const b = box(null);
       writeFileSync(b.bin, stale(b.mark), { mode: 0o755 });
       const r = await run(b, [NODE, join(b.root, "scripts", `${agent}-install.mjs`), "--uninstall"]);
-      expect([r.code, r.out, r.err]).toEqual([1, "", `${agent}-install: ${b.bin} has no \`nomo setup\` (older than 2.5.7), so nothing was changed — update Nomo (bunx nomo-ai@latest) and try again\n`]);
+      expect([r.code, r.out, r.err]).toEqual([1, "", `${agent}-install: ${b.bin} has no \`nomo setup\` (older than 2.5.8), so nothing was changed — update Nomo (bunx nomo-ai@latest) and try again\n`]);
       expect(existsSync(b.mark)).toBe(false);
       expect(readdirSync(b.home)).toEqual([]);
     });
@@ -105,11 +105,11 @@ describe.skipIf(process.platform === "win32")("pre-2.5.7 installer paths forward
     expect([r.code, r.out]).toEqual([128 + 15, "ran: setup cursor-install --term\n"]);
   });
 
-  test("opencode-install.sh refuses a pre-2.5.7 engine in one line and never runs it", async () => {
+  test("opencode-install.sh refuses a pre-2.5.8 engine in one line and never runs it", async () => {
     const b = box(null);
     writeFileSync(b.bin, stale(b.mark), { mode: 0o755 });
     const r = await run(b, [join(b.root, "scripts", "opencode-install.sh")]);
-    expect([r.code, r.out, r.err]).toEqual([1, "", expect.stringMatching(/^opencode-install: .*\/bin\/nomo-[^ ]+ has no `nomo setup` \(older than 2\.5\.7\), so nothing was changed — [^\n]*\n$/)]);
+    expect([r.code, r.out, r.err]).toEqual([1, "", expect.stringMatching(/^opencode-install: .*\/bin\/nomo-[^ ]+ has no `nomo setup` \(older than 2\.5\.8\), so nothing was changed — [^\n]*\n$/)]);
     expect(existsSync(b.mark)).toBe(false);
     expect(readdirSync(b.home)).toEqual([]);
   });
