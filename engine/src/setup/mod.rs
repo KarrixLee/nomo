@@ -20,6 +20,7 @@ pub mod jsonfile;
 pub mod out;
 pub mod picker;
 pub mod style;
+pub mod windows;
 
 pub mod antigravity;
 pub mod cursor;

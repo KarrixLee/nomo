@@ -222,7 +222,7 @@ describe.skipIf(process.platform === "win32")("nomo-ai bootstrap", () => {
     await chmod(b.cache, 0o777);
     const r = await run(b, ["-v"]);
     expect([r.code, r.out]).toEqual([1, ""]);
-    expect(r.err).toBe(`nomo-ai: ${b.cache} can be written by other users, so nothing is run from it. Run \`chmod go-w ${b.cache}\` (or set XDG_CACHE_HOME to a folder only you can write), then try again.\n`);
+    expect(r.err).toBe(`nomo-ai: ${b.cache} can be written by other users, so nothing is run from it. Run \`chmod go-w '${b.cache}'\` (or set XDG_CACHE_HOME to a folder only you can write), then try again.\n`);
   });
 
   // The base holds every app's cache: its advice never says to remove it.
@@ -254,7 +254,7 @@ describe.skipIf(process.platform === "win32")("nomo-ai bootstrap", () => {
     await chmod(b.cache, 0o775);
     for (const line of [`staff:x:${process.getgid?.()}:`, `${me}:x:${process.getgid?.()}:alice`]) {
       const r = await run(b, ["-v"], { env: await fakeGetent(b, line) });
-      expect([line, r.code, r.err]).toEqual([line, 1, `nomo-ai: ${b.cache} can be written by a group other than your own, so nothing is run from it. Run \`chmod go-w ${b.cache}\` (or set XDG_CACHE_HOME to a folder only you can write), then try again.\n`]);
+      expect([line, r.code, r.err]).toEqual([line, 1, `nomo-ai: ${b.cache} can be written by a group other than your own, so nothing is run from it. Run \`chmod go-w '${b.cache}'\` (or set XDG_CACHE_HOME to a folder only you can write), then try again.\n`]);
     }
     expect(b.hits()).toBe(0);
   });
@@ -328,5 +328,68 @@ describe.skipIf(process.platform === "win32")("nomo-ai bootstrap", () => {
     const r = await run(b, ["-v"], { env: { PATH: curl.PATH, NOMO_AI_DOWNLOAD_BASE: "http://127.0.0.1:1" } });
     expect([r.code, r.out]).toEqual([0, expect.stringContaining("ran: setup -v |")]);
     expect(await curl.log()).toContain(` http://127.0.0.1:1/${ENGINE}\n`);
+  });
+});
+
+// Windows (NOM-331): the bootstrap runs the real Windows engine (a shell script is no program there), so these
+// cases need this checkout's build (tools/dev-bin.sh) and run in CI's spec-windows job. The profile folder has
+// a space and Korean letters, as a real one can (C:\Users\김 철수).
+describe.skipIf(process.platform !== "win32")("nomo-ai bootstrap on Windows", () => {
+  const REAL = join(import.meta.dir, "../plugin/bin/nomo-windows-x86_64.exe");
+  const COMPANION = "nomo-desktop-windows-x86_64.exe";
+  const DESKTOP = "a stand-in Nomo Desktop: copied, never run by the bootstrap";
+
+  async function winBox(sums?: (engine: string, desktop: string) => string) {
+    const b = await box();
+    const engine = await readFile(REAL);
+    const files: Record<string, Buffer | string> = { [ENGINE]: engine, [COMPANION]: DESKTOP };
+    await writeFile(join(b.pkg, "plugin", "bin", "SHA256SUMS"),
+      sums ? sums(sha(engine), sha(DESKTOP)) : `${sha(engine)}  ${ENGINE}\n${sha(DESKTOP)}  ${COMPANION}\n`);
+    let hits = 0;
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        hits++;
+        const body = files[new URL(req.url).pathname.slice(1)];
+        return body === undefined ? new Response("no", { status: 404 }) : new Response(body);
+      },
+    });
+    const profile = join(b.tmp, "김 철수");
+    const local = join(profile, "AppData", "Local");
+    const env = {
+      NOMO_AI_DOWNLOAD_BASE: `http://127.0.0.1:${server.port}`,
+      XDG_CACHE_HOME: undefined, USERPROFILE: profile, LOCALAPPDATA: local,
+    } as unknown as Record<string, string>;
+    const stop = b.stop;
+    b.stop = () => { server.stop(true); stop(); };
+    return { b, engine, files, env, local, hits: () => hits };
+  }
+
+  test("downloads the engine and Nomo Desktop into %LOCALAPPDATA%\\nomo-ai, checks both, runs `setup`", async () => {
+    const w = await winBox();
+    const r = await run(w.b, ["--version"], { env: w.env });
+    expect([r.code, r.out.trim()]).toEqual([0, expect.stringMatching(/^\d+\.\d+\.\d+/)]);
+    const dir = join(w.local, "nomo-ai", sha(w.engine));
+    expect(sha(await readFile(join(dir, ENGINE)))).toBe(sha(w.engine));
+    expect(await readFile(join(dir, COMPANION), "utf8")).toBe(DESKTOP);
+    expect(w.hits()).toBe(2);
+    // The second run downloads nothing.
+    expect((await run(w.b, ["--version"], { env: w.env })).err).not.toContain("downloading");
+    expect(w.hits()).toBe(2);
+  });
+
+  test("a Nomo Desktop that does not match SHA256SUMS is refused, and the engine is never run", async () => {
+    const w = await winBox();
+    w.files[COMPANION] = "EVIL";
+    const r = await run(w.b, ["--version"], { env: w.env });
+    expect([r.code, r.out]).toEqual([1, ""]);
+    expect(r.err).toContain(`the downloaded ${COMPANION} does not match its SHA-256`);
+  });
+
+  test("SHA256SUMS with no Nomo Desktop line: refused before anything is downloaded", async () => {
+    const w = await winBox((engine) => `${engine}  ${ENGINE}\n`);
+    const r = await run(w.b, ["--version"], { env: w.env });
+    expect([r.code, r.out, r.err]).toEqual([1, "", `nomo-ai: SHA256SUMS lists no ${COMPANION}. Reinstall nomo-ai.\n`]);
+    expect(w.hits()).toBe(0);
   });
 });

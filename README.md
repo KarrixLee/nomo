@@ -96,8 +96,11 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
 ## Install
 
 **Works on** macOS 12 or newer (one universal engine for Apple silicon and Intel) and Linux on x86_64 and
-arm64 (static builds, no glibc version to match). Windows isn't supported: the installer refuses there, and
-under Git Bash the hooks stay silent and every command says `Nomo doesn't support Windows yet.` On macOS 11 or older the hooks
+arm64 (static builds, no glibc version to match). On Windows 10 and 11 (x86_64), 2.5.8 is usage only:
+`npx nomo-ai` (PowerShell or cmd, no Git for Windows needed) installs Nomo, pairs your phone and starts Nomo
+Desktop at sign-in, so the app shows usage limits (Antigravity's through `agy`) and the activity summary; no
+agent's sessions are on Windows yet, and the installer says so per agent. Under Git Bash an agent's hooks stay
+silent and its commands point to `npx nomo-ai`. On macOS 11 or older the hooks
 stay silent and every command says `Nomo needs macOS 12 or newer.` The installer is the engine's own
 `nomo setup`; `bunx nomo-ai` needs bun or node ≥ 18 only to fetch and check it, and the hooks it sets up
 need neither ([Runtime and launch](#runtime-and-launch), [Installer](#installer-nomo-setup)).
@@ -404,7 +407,7 @@ computer names from the app's own App Group container. It never leaves the devic
 | `~/.gemini/config/hooks.json` (`"nomo"` block), `~/.gemini/config/plugins/nomo/` | Antigravity hooks + plugin | `nomo setup antigravity-install` |
 | `~/.config/devin/config.json` (`"hooks"` key, merged), `~/.config/devin/skills/nomo-*/` | Devin hooks + skills | `nomo setup devin-install` |
 | `~/.nomo/` | the plugin folder OpenCode, Cursor, Antigravity and Devin run from: a git checkout of this repo, or the Nomo app's copy of `plugin/` (then `~/.nomo/.nomo-app` says so) | `bunx nomo-ai`, the Nomo app (`nomo setup --from`) |
-| `~/.cache/nomo-ai/<sha256>/<engine>` (`$XDG_CACHE_HOME`) | the checked installer program `bunx nomo-ai` runs; re-checked against `SHA256SUMS` on every run. `nomo-ai` and `<sha256>` are made `0700` when Nomo creates them, and either one that is a symbolic link, belongs to another user or can be written by others is refused, never used. The cache folder itself must be a real folder owned by you or root, writable by others only with the sticky bit (as `/tmp`), and by its group only when that is your own private group (Fedora's umask 002). If it is not, `bunx nomo-ai` stops and says to run `chmod go-w` on it or to set `$XDG_CACHE_HOME` to a folder only you can write (it never tells you to delete it: other apps keep their caches there). A relative `$XDG_CACHE_HOME` is ignored. Older `<sha256>` folders are removed after a new download | `bunx nomo-ai` |
+| `~/.cache/nomo-ai/<sha256>/<engine>` (`$XDG_CACHE_HOME`; Windows: `%LOCALAPPDATA%\nomo-ai\<sha256>\`, with Nomo Desktop beside the engine, and no owner or mode checks: the folder is yours by its access list) | the checked installer program `bunx nomo-ai` runs; re-checked against `SHA256SUMS` on every run. `nomo-ai` and `<sha256>` are made `0700` when Nomo creates them, and either one that is a symbolic link, belongs to another user or can be written by others is refused, never used. The cache folder itself must be a real folder owned by you or root, writable by others only with the sticky bit (as `/tmp`), and by its group only when that is your own private group (Fedora's umask 002). If it is not, `bunx nomo-ai` stops and says to run `chmod go-w` on it or to set `$XDG_CACHE_HOME` to a folder only you can write (it never tells you to delete it: other apps keep their caches there). A relative `$XDG_CACHE_HOME` is ignored. Older `<sha256>` folders are removed after a new download | `bunx nomo-ai` |
 
 Every folder Nomo creates for these files (`~/.config/cc-status` and the folders inside it) is created
 owner-only (`0700`).
@@ -1038,6 +1041,15 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
   package, which carries the script and the sums: as with any npm CLI, the npm package is what you trust.
   An engine without `nomo setup` is refused. It then runs `<engine> setup <your arguments>`; nothing else in
   JavaScript.
+- **Windows (2.5.8, usage only).** The bootstrap downloads `nomo-windows-x86_64.exe` and Nomo Desktop
+  (`nomo-desktop-windows-x86_64.exe`), each checked against `SHA256SUMS`, into `%LOCALAPPDATA%\nomo-ai`, and
+  runs only that `.exe` (no shell, no `.cmd`, no git). `nomo setup` prints one line per agent ("not on Windows
+  yet"; Antigravity: usage limits only), copies both programs into the install folder under
+  `%LOCALAPPDATA%\Programs`, starts Nomo Desktop there (it keeps the helper running while paired and adds
+  itself to sign-in, NOM-328), then asks to pair. `nomo setup pair|status|reset|unpair` run the installed
+  engine. The pairing page opens in your default browser through `explorer.exe` (fixed path under
+  `%SystemRoot%`); `pair code` prints the six-word code instead. Colour only in terminals that show it
+  (Windows Terminal; the classic console window gets plain text).
 - A **bootstrapper, not a package manager**: it drives each host's own install path and never writes
   into `~/.claude` or `~/.codex` itself — a second writer racing `claude plugin update` is how two
   versions end up fighting over one watchdog.

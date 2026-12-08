@@ -348,6 +348,8 @@ jobs:
         run: |
           mkdir -p spec-windows
           files=$(git ls-files 'spec/*.test.ts' | sort | awk -v s="$SHARD" 'NR % 4 == s')
+          # The npx bootstrap's Windows cases (NOM-331) need this build of the Windows engine: here, on shard 0.
+          if [ "$SHARD" = 0 ]; then files="$files test/nomo-ai-bootstrap.test.ts"; fi
           # shellcheck disable=SC2086 # one word per test file
           bun test $files --reporter=junit --reporter-outfile="spec-windows/junit-$SHARD.xml" 2>&1 | tee "spec-windows/run-$SHARD.log"
       - if: ${{ always() }}

@@ -17,7 +17,7 @@ use serde::Serialize;
 
 use super::agents::{ALL, AgentId, Done, Failure};
 use super::commands::short_command_state;
-use super::ctx::{Ctx, OnOff, REPO, Sigint, WINDOWS_LINE};
+use super::ctx::{Ctx, OnOff, REPO, Sigint};
 use super::out::Out;
 use super::picker::{Choice, ask, interactive};
 use crate::base::paths::process_env;
@@ -566,15 +566,7 @@ impl Ctx {
     /// One agent's leg, its "ok" / "FAILED" line and its `--json` result.
     fn run_one(&self, agent: AgentId) -> std::result::Result<(), Failure> {
         self.say(&self.bold(agent.label()));
-        let outcome = if cfg!(windows) && !agent.on_windows() {
-            Err(Failure::new(
-                format!("{} isn't supported on Windows yet", agent.label()),
-                "Nomo on Windows works with Claude Code and OpenCode. Details: https://docs.nomo.gg/setup/install",
-            ))
-        } else {
-            self.install(agent)
-        };
-        match outcome {
+        match self.install(agent) {
             Ok(d) => {
                 self.say(&format!(
                     "  {}",
@@ -597,11 +589,10 @@ impl Ctx {
             }
             Err(f) => {
                 self.say(&format!("  {}", self.bold("FAILED")));
-                let unsupported = cfg!(windows) && !agent.on_windows();
                 self.result(&Report {
                     agent: agent.id(),
                     ok: false,
-                    action: if unsupported { "unsupported" } else { "failed" },
+                    action: "failed",
                     update: None,
                     reason: None,
                     error: Some(&f.error),
@@ -741,29 +732,6 @@ fn run(ctx: &mut Ctx, words: &[String]) -> i32 {
         return 2;
     }
 
-    // Windows: refused before anything is pulled or written while no agent is supported there (NOM-331 turns
-    // on Claude Code and OpenCode). Uninstall still runs: it only removes what Nomo wrote.
-    if cfg!(windows) && !args.uninstall && !ALL.into_iter().any(AgentId::on_windows) {
-        let named = if picked.is_empty() {
-            ALL.to_vec()
-        } else {
-            picked
-        };
-        for a in named {
-            ctx.result(&Report {
-                agent: a.id(),
-                ok: false,
-                action: "unsupported",
-                update: None,
-                reason: None,
-                error: Some(WINDOWS_LINE),
-                hint: None,
-            });
-        }
-        ctx.err(WINDOWS_LINE);
-        return 1;
-    }
-
     for line in super::style::banner(ctx.style, ctx.version) {
         ctx.say(&line);
     }
@@ -771,8 +739,62 @@ fn run(ctx: &mut Ctx, words: &[String]) -> i32 {
     if args.uninstall {
         return ctx.uninstall(&picked);
     }
+    if cfg!(windows) {
+        return install_windows(ctx, &args, &picked);
+    }
 
     install(ctx, &args, picked, explicit)
+}
+
+/// Windows (NOM-331), usage only: one plain line per agent (the named ones, else those detected), Nomo into
+/// the install folder with Nomo Desktop started, then the pair question and "What's left". No picker (there is
+/// nothing to pick) and no short command (its PATH check is Unix-only; `npx nomo-ai pair` works the same).
+fn install_windows(ctx: &Ctx, args: &Args, picked: &[AgentId]) -> i32 {
+    ctx.runtime_floor();
+    let agents: Vec<AgentId> = if picked.is_empty() {
+        ALL.into_iter().filter(|a| ctx.detect(*a)).collect()
+    } else {
+        picked.to_vec()
+    };
+    for agent in agents {
+        let line = super::windows::agent_line(agent);
+        ctx.say(&format!(
+            "{} {line}",
+            ctx.bold(&format!("{}:", agent.label()))
+        ));
+        ctx.result(&Report {
+            agent: agent.id(),
+            ok: false,
+            action: "unsupported",
+            update: None,
+            reason: None,
+            error: Some(line),
+            hint: None,
+        });
+    }
+    ctx.say("");
+    if ctx.dry {
+        ctx.say(&ctx.dim("dry run — nothing will be written\n"));
+    }
+    ctx.say(&ctx.bold("Nomo"));
+    if let Err(e) = ctx.install_nomo_windows() {
+        ctx.say(&format!("  {}", ctx.bold("FAILED")));
+        ctx.err(&format!("nomo-ai: Nomo — FAILED\n  {e}"));
+        return 1;
+    }
+    ctx.say(&format!(
+        "  {}",
+        if ctx.dry { "ok (dry run)" } else { "ok" }
+    ));
+    ctx.say("");
+    if !ctx.dry && !ctx.out.json() {
+        let was_paired = ctx.is_paired();
+        if !was_paired && ctx.offer_pair(args.yes) {
+            ctx.run_pair();
+        }
+        ctx.summary(&[], ctx.runner, was_paired);
+    }
+    0
 }
 
 /// Detect, pick, run each agent's leg, then [`finish`].

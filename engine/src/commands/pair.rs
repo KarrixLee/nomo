@@ -449,11 +449,12 @@ pub fn build_pair_url(
     )
 }
 
-/// `openInBrowser`: `open` (macOS) / `xdg-open` (Linux), detached and never waited on. `false` on any
-/// other platform or a spawn failure: the caller prints the saved path instead.
+/// `openInBrowser`: `open` (macOS) / `xdg-open` (Linux) / `explorer.exe` (Windows, NOM-331: it opens the
+/// file with the default browser), detached and never waited on. `false` on any other platform or a spawn
+/// failure: the caller prints the saved path instead.
 fn open_in_browser(path: &Path) -> bool {
-    // Never a PATH lookup from the user's project folder (plan D86): macOS's `open` is fixed, `xdg-open`
-    // is resolved on an absolute PATH entry.
+    // Never a PATH lookup from the user's project folder (plan D86): macOS's `open` and Windows' Explorer
+    // are fixed, `xdg-open` is resolved on an absolute PATH entry.
     let program = if cfg!(target_os = "macos") {
         PathBuf::from("/usr/bin/open")
     } else if cfg!(target_os = "linux") {
@@ -461,6 +462,8 @@ fn open_in_browser(path: &Path) -> bool {
             Ok(program) => program,
             Err(_) => return false,
         }
+    } else if cfg!(windows) {
+        windows_folder(&crate::base::paths::process_env).join("explorer.exe")
     } else {
         return false;
     };
@@ -471,6 +474,14 @@ fn open_in_browser(path: &Path) -> bool {
         .stderr(std::process::Stdio::null())
         .spawn()
         .is_ok()
+}
+
+/// The Windows folder: `SystemRoot` when it is an absolute path, else its usual place.
+fn windows_folder(env: &impl crate::base::paths::EnvLookup) -> PathBuf {
+    env("SystemRoot")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
 }
 
 /// What a revoke presents, from EITHER a completed or a still-pending config (`revokeCreds`; unpair's

@@ -4,13 +4,18 @@
 // The installer itself is Rust: the Nomo engine's `nomo setup` (engine/src/setup/), the same program the Nomo
 // app runs on first launch and the Windows installer runs. This file only gets that program and hands over:
 //
-//   1. pick the engine file for this computer (nomo-darwin, nomo-linux-x86_64, …);
+//   1. pick the engine file for this computer (nomo-darwin, nomo-linux-x86_64, nomo-windows-x86_64.exe, …);
+//      on Windows also Nomo Desktop (nomo-desktop-windows-x86_64.exe), which `nomo setup` installs beside it;
 //   2. take its SHA-256 from SHA256SUMS, which ships INSIDE this npm package (plugin/bin/SHA256SUMS of the
 //      release the package was published from);
 //   3. use the cached copy when its hash matches, else download it from that release's tag on GitHub (fetch,
 //      or curl behind a proxy) and check the hash before it is ever run (a mismatch is refused, never run);
 //   4. refuse an engine that has no `setup` (`--entries`), then run `<engine> setup <the same arguments>`
 //      with the terminal attached, and exit with its status.
+//
+// WINDOWS (NOM-331): no Git for Windows, no shell. Only the verified .exe is ever run (and curl.exe behind a
+// proxy), never a .cmd (CVE-2024-27980), and the cache is %LOCALAPPDATA%\nomo-ai: the user's own by its access
+// list, so the owner and mode checks below are Unix-only.
 //
 // NO INSTALL LOGIC HERE, and no postinstall hook: everything an install does is in the engine, and it only runs
 // because a person typed the command.
@@ -23,6 +28,9 @@ import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO = "KarrixLee/nomo";
+const WINDOWS = process.platform === "win32";
+/** Nomo Desktop on Windows: downloaded and checked like the engine, saved beside it. */
+const COMPANION = "nomo-desktop-windows-x86_64.exe";
 const PKG = join(dirname(fileURLToPath(import.meta.url)), "..");
 const VERSION = JSON.parse(readFileSync(join(PKG, "package.json"), "utf8")).version;
 // Tests point this at a local server; users never set it. Whatever it serves must still match the hash.
@@ -43,6 +51,7 @@ function engineName() {
   if (platform === "darwin") return "nomo-darwin"; // one universal file
   if (platform === "linux" && arch === "x64") return "nomo-linux-x86_64";
   if (platform === "linux" && arch === "arm64") return "nomo-linux-aarch64";
+  if (platform === "win32" && arch === "x64") return "nomo-windows-x86_64.exe";
   return null;
 }
 
@@ -74,10 +83,13 @@ function expectedHash(name) {
 }
 
 /** The cache base: XDG_CACHE_HOME when it is absolute (the XDG spec: a relative one is invalid, ignored),
- *  else ~/.cache. */
+ *  else ~/.cache (Windows: %LOCALAPPDATA%, else the profile's AppData\Local). */
 function cacheBase() {
   const xdg = process.env.XDG_CACHE_HOME;
-  return xdg && isAbsolute(xdg) ? xdg : join(homedir(), ".cache");
+  if (xdg && isAbsolute(xdg)) return xdg;
+  if (!WINDOWS) return join(homedir(), ".cache");
+  const local = process.env.LOCALAPPDATA;
+  return local && isAbsolute(local) ? local : join(homedir(), "AppData", "Local");
 }
 const cacheRoot = () => join(cacheBase(), "nomo-ai");
 
@@ -101,6 +113,7 @@ const refuse = (dir, problem, advice = "Remove it (or fix it) and try again.") =
 function ownDir(dir) {
   const st = makeDir(dir, false);
   const problem = !st.isDirectory() ? "is not a plain folder (a symbolic link or a file)"
+    : WINDOWS ? "" // no uid or mode bits there (see the top)
     : st.uid !== process.getuid?.() ? "belongs to another user"
     : st.mode & 0o022 ? "can be written by other users"
     : "";
@@ -128,6 +141,7 @@ function baseDir(dir) {
   const me = process.getuid?.();
   const sticky = (st.mode & 0o1000) !== 0;
   const problem = !st.isDirectory() ? "is not a plain folder (a symbolic link or a file)"
+    : WINDOWS ? ""
     : st.uid !== me && st.uid !== 0 ? "belongs to another user"
     : sticky ? ""
     : st.mode & 0o002 ? "can be written by other users"
@@ -135,9 +149,12 @@ function baseDir(dir) {
     : "";
   // Never "remove it": the base holds every app's cache. Write access is fixable in place; the rest is not.
   if (problem) refuse(dir, problem, problem.startsWith("can be written")
-    ? `Run \`chmod go-w ${dir}\` (or set XDG_CACHE_HOME to a folder only you can write), then try again.`
+    ? `Run \`chmod go-w ${shellQuote(dir)}\` (or set XDG_CACHE_HOME to a folder only you can write), then try again.`
     : "Set XDG_CACHE_HOME to a folder only you can write, then try again.");
 }
+
+/** `s` as one POSIX shell word, for advice the user pastes. @param {string} s */
+const shellQuote = (s) => `'${s.replaceAll("'", "'\\''")}'`;
 
 /** Old engines in the cache: every other `<sha256>` folder that is ours. Never fatal. @param {string} keep */
 function prune(keep) {
@@ -147,7 +164,7 @@ function prune(keep) {
     const dir = join(root, name);
     try {
       const st = lstatSync(dir);
-      if (st.isDirectory() && st.uid === process.getuid?.()) rmSync(dir, { recursive: true, force: true });
+      if (st.isDirectory() && (WINDOWS || st.uid === process.getuid?.())) rmSync(dir, { recursive: true, force: true });
     } catch (e) {
       process.stderr.write(`nomo-ai: warning: could not remove the old ${dir}: ${why(e)}\n`);
     }
@@ -176,28 +193,10 @@ async function download(url, out) {
   return `${failed}curl: ${r.error ? r.error.message : r.stderr.trim() || `exit ${r.status}`}`;
 }
 
-/** The verified engine: a repo clone's own committed one, else the cache, else a fresh download. */
-async function engine() {
-  // Until NOM-331. Before SHA256SUMS: this package lists no Windows engine, and that is not the problem.
-  if (process.platform === "win32" || process.platform === "cygwin") {
-    process.stderr.write("Nomo doesn't support Windows yet. It runs on macOS and Linux. Details: https://docs.nomo.gg/setup/install\n");
-    process.exit(1);
-  }
-  const name = engineName();
-  if (!name) die(`Nomo has no program for this system (${process.platform} ${process.arch}). It runs on macOS and Linux (x86_64, arm64).`);
-  const want = expectedHash(name);
-  // Run from a clone of the repo: the committed engine sits beside SHA256SUMS. Used only when it matches.
-  const local = join(PKG, "plugin", "bin", name);
-  if (matches(local, want)) return local;
-  // The base too: whoever can write there can swap our folder for theirs.
-  baseDir(cacheBase());
-  const root = cacheRoot();
-  ownDir(root);
-  const dir = join(root, want);
-  ownDir(dir);
-  const file = join(dir, name);
-  if (matches(file, want)) return file;
-
+/** `name` at `file`, matching `want`: the cached copy, else a fresh download checked before it is kept.
+ *  Returns whether it downloaded. @param {string} name @param {string} want @param {string} file */
+async function verified(name, want, file) {
+  if (matches(file, want)) return false;
   process.stderr.write(`nomo-ai: downloading the Nomo program ${VERSION} (${name})…\n`);
   const tmp = `${file}.${process.pid}.tmp`;
   const failed = await download(`${BASE}/${name}`, tmp);
@@ -217,7 +216,30 @@ async function engine() {
     rmSync(tmp, { force: true });
     return die(`could not save ${file}: ${why(e)}`);
   }
-  prune(want);
+  return true;
+}
+
+/** The verified engine: a repo clone's own committed one, else the cache, else a fresh download. On Windows
+ *  Nomo Desktop is verified into the same folder, beside the engine, where `nomo setup` looks for it. */
+async function engine() {
+  const name = engineName();
+  if (!name) die(`Nomo has no program for this system (${process.platform} ${process.arch}). It runs on macOS, Linux (x86_64, arm64) and Windows (x86_64).`);
+  const want = expectedHash(name);
+  // Before anything is downloaded: a package that cannot check the companion installs nothing.
+  const companion = WINDOWS ? expectedHash(COMPANION) : "";
+  // Run from a clone of the repo: the committed engine sits beside SHA256SUMS. Used only when it matches.
+  const local = join(PKG, "plugin", "bin", name);
+  if (matches(local, want) && (!WINDOWS || matches(join(PKG, "plugin", "bin", COMPANION), companion))) return local;
+  // The base too: whoever can write there can swap our folder for theirs.
+  baseDir(cacheBase());
+  const root = cacheRoot();
+  ownDir(root);
+  const dir = join(root, want);
+  ownDir(dir);
+  const file = join(dir, name);
+  const fresh = await verified(name, want, file);
+  const freshCompanion = WINDOWS && (await verified(COMPANION, companion, join(dir, COMPANION)));
+  if (fresh || freshCompanion) prune(want);
   return file;
 }
 
