@@ -7,10 +7,12 @@
 //!   (`base/watch.rs`), means the lock is held. Then block on a SHARED lock of `watchdog.lock`: the OS returns
 //!   it only when the helper is gone, crash included. Zero wake-ups while it runs.
 //! - Unpaired: no helper (an unpaired helper exits at once). Wait on the doorbell until a pairing appears.
-//! - A helper that ended is followed for [`HANDOVER_GRACE`]: a successor that shows up (a hook replacing it,
-//!   a plugin update) is a handover, kept as it is. With none, a new one is started, after a growing pause
-//!   (1 s doubling to 5 min) when the one before stopped young, so a helper that cannot run never turns
-//!   the companion into a spawn loop.
+//! - A helper that ended is followed for [`HANDOVER_GRACE`]: a successor that takes the lock (a hook replacing
+//!   it, a plugin update) is a handover, kept as it is. Only the lock says so: the OS lets go of a lock while
+//!   its process is still exiting, so for that moment the ended helper's pid still reads as a live helper,
+//!   and nothing rings once it is gone (a start that finds the lock free counts that helper as gone too).
+//!   With none, a new one is started, after a growing pause (1 s doubling to 5 min) when the one before
+//!   stopped young, so a helper that cannot run never turns the companion into a spawn loop.
 //! - `reset` holds `reset.lock` while it runs; a start waits for it (shared), so no helper starts in the
 //!   middle of a reset.
 //!
@@ -95,16 +97,19 @@ pub fn keep_helper_running(paths: &StatePaths, engine: &Path, login: &mut dyn Lo
                     keeper.note("lock-wait-failed", &e.kind().to_string());
                 }
                 drop(lock);
+                // The helper that held it is gone, even if its pid still looks live for a moment (it is still
+                // exiting). A successor is a helper that holds the lock again; it writes its pidfile after
+                // taking it, and that rename rings.
                 let grace = Instant::now() + HANDOVER_GRACE;
-                if !bell.wait_until(Some(grace), || keeper.live_helper()) {
+                if !bell.wait_until(Some(grace), || matches!(keeper.lock(), Lock::Held(_))) {
                     pause.after(held_at.elapsed());
                 }
             }
-            // A live helper that never took its lock (no `flock` on this filesystem, or an engine from before
-            // 2.5.7): follow it on the doorbell until it holds one or is gone.
+            // A live helper without its lock (no `flock` on this filesystem, or ours still without it at
+            // START_WAIT): follow it on the doorbell until it holds one or is gone.
             Start::Unlocked => {
                 bell.wait_until(None, || {
-                    keeper.held_lock().is_some() || !keeper.live_helper()
+                    matches!(keeper.lock(), Lock::Held(_)) || !keeper.live_helper()
                 });
             }
             Start::Failed => pause.after(Duration::ZERO),
@@ -119,8 +124,18 @@ enum Start {
     Held(File),
     /// A live helper runs without its lock.
     Unlocked,
-    /// No helper runs: the one started exited without taking the slot, or could not be spawned.
+    /// No helper runs: the one started exited without taking the slot or could not be spawned, or the one
+    /// the pidfile names has let go of its lock (it is exiting).
     Failed,
+}
+
+/// `watchdog.lock`, as [`Keeper::lock`] finds it.
+enum Lock {
+    /// A helper holds it (opened here, so a blocking wait can follow).
+    Held(File),
+    Free,
+    /// It cannot be opened or locked here (no `flock` on this filesystem).
+    Unknown,
 }
 
 /// What the loop reads and starts.
@@ -142,13 +157,16 @@ impl Keeper<'_> {
         ownership::read_pidfile(&self.pidfile).is_some_and(|h| ownership::holder_is_live(&h))
     }
 
-    /// `watchdog.lock` when a helper holds it.
-    fn held_lock(&self) -> Option<File> {
-        let lock = ownership::open_lock_file(&self.lock_path, true).ok()?;
+    /// Who has `watchdog.lock` right now.
+    fn lock(&self) -> Lock {
+        let Ok(lock) = ownership::open_lock_file(&self.lock_path, true) else {
+            return Lock::Unknown;
+        };
         match lock.try_lock_shared() {
-            Err(TryLockError::WouldBlock) => Some(lock),
-            // Free (dropping the file lets go of our shared lock at once), or not lockable here.
-            Ok(()) | Err(TryLockError::Error(_)) => None,
+            Err(TryLockError::WouldBlock) => Lock::Held(lock),
+            // Dropping the file lets go of our shared lock at once.
+            Ok(()) => Lock::Free,
+            Err(TryLockError::Error(_)) => Lock::Unknown,
         }
     }
 
@@ -163,8 +181,13 @@ impl Keeper<'_> {
         let deadline = Instant::now() + START_WAIT;
         loop {
             bell.ensure_watch();
-            if let Some(lock) = self.held_lock() {
-                return Start::Held(lock);
+            match self.lock() {
+                Lock::Held(lock) => return Start::Held(lock),
+                // A helper takes its lock before it writes its pidfile, so with the lock free the helper the
+                // pidfile names is gone, or still exiting, and that end rings nothing. (Ours, still starting,
+                // rings when it takes the slot or exits.)
+                Lock::Free if starting.is_none() => return Start::Failed,
+                Lock::Free | Lock::Unknown => {}
             }
             let live = self.live_helper();
             if starting.is_none() && !live {
@@ -172,8 +195,13 @@ impl Keeper<'_> {
             }
             match bell.next(Some(deadline)) {
                 Some(Event::ChildExited(pid)) if starting == Some(pid) => starting = None,
+                // Asked again: the helper read as live above may have finished exiting since, with no ring.
                 None if Instant::now() >= deadline => {
-                    return if live { Start::Unlocked } else { Start::Failed };
+                    return if self.live_helper() {
+                        Start::Unlocked
+                    } else {
+                        Start::Failed
+                    };
                 }
                 // A ring, another child's exit, or the no-watch recheck: look again.
                 _ => {}

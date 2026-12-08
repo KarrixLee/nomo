@@ -424,6 +424,85 @@ fn a_newer_helper_wins_and_the_companion_does_not_fight_it() {
     );
 }
 
+/// Every exit lets go of `watchdog.lock` a moment before the process is gone: the OS closes a process's files
+/// while it is still exiting, so for that moment its pid reads as a live helper, and nothing rings once it is
+/// gone. The companion counts the lock, never that pid, as the successor. Here the newer helper's stand-in
+/// lets go of its lock on SIGTERM and stays 1 s before it exits; the real window is far shorter, and CI hit it
+/// under load (the companion took the dying helper for its successor and never started one).
+#[test]
+fn a_helper_still_exiting_after_it_let_go_of_its_lock_is_not_a_successor() {
+    let mut rig = Rig::new("exiting");
+    rig.pair();
+    rig.start_companion();
+    assert!(eventually(SOON, || rig.helper().is_some()));
+    let first = rig.helper().unwrap();
+    let pidfile = rig.paths.watchdog_pid();
+    let lock = instance_lock_path(&pidfile);
+    let script = r#"use Fcntl ':flock'; open(my $l, '>>', $ARGV[0]) or die;
+        $SIG{TERM} = sub { flock($l, LOCK_UN); select(undef, undef, undef, 1); exit 0 };
+        flock($l, LOCK_EX) or die;
+        open(my $p, '>', "$ARGV[1].tmp") or die; print $p "$$ 9.9.9 newer"; close $p;
+        rename("$ARGV[1].tmp", $ARGV[1]) or die; sleep 60;"#;
+    Rig::signal(first, rustix::process::Signal::TERM);
+    let mut perl = Command::new("/usr/bin/perl");
+    perl.env_clear();
+    let newer = Rig::command(perl)
+        .args(["-e", script])
+        .arg(&lock)
+        .arg(&pidfile)
+        .arg("cc-watchdog")
+        .spawn()
+        .unwrap();
+    let newer_pid = newer.id();
+    rig.children.push(newer);
+    assert!(
+        eventually(SOON, || rig.helper() == Some(newer_pid)),
+        "the newer helper never took the slot"
+    );
+
+    // Not reaped here: it exits 1 s after letting go and stays a zombie, as an unreaped helper would.
+    Rig::signal(newer_pid, rustix::process::Signal::TERM);
+    assert!(
+        eventually(SOON, || rig.helper().is_some_and(|p| p != newer_pid)),
+        "the companion took the exiting helper for its successor and started none"
+    );
+}
+
+/// The same window at a start: the companion starts while the pidfile names a helper that let go of its lock
+/// and is still exiting. A helper takes its lock before it writes its pidfile, so a free lock means that one is
+/// gone: the companion starts its own after its short pause, instead of following the dying pid for
+/// `START_WAIT` (20 s, longer than [`SOON`]) or for good. The stand-in lets go at once and exits 3 s later.
+#[test]
+fn a_start_takes_a_helper_that_let_go_of_its_lock_for_gone() {
+    let mut rig = Rig::new("letgo");
+    rig.pair();
+    let pidfile = rig.paths.watchdog_pid();
+    let lock = instance_lock_path(&pidfile);
+    let script = r#"use Fcntl ':flock'; open(my $l, '>>', $ARGV[0]) or die; flock($l, LOCK_EX) or die;
+        open(my $p, '>', "$ARGV[1].tmp") or die; print $p "$$ 9.9.9 newer"; close $p;
+        rename("$ARGV[1].tmp", $ARGV[1]) or die; flock($l, LOCK_UN); sleep 3;"#;
+    let mut perl = Command::new("/usr/bin/perl");
+    perl.env_clear();
+    let exiting = Rig::command(perl)
+        .args(["-e", script])
+        .arg(&lock)
+        .arg(&pidfile)
+        .arg("cc-watchdog")
+        .spawn()
+        .unwrap();
+    let exiting_pid = exiting.id();
+    rig.children.push(exiting);
+    // Not reaped here: once it exits it stays a zombie, as an unreaped helper would.
+    assert!(eventually(SOON, || {
+        read_pidfile(&pidfile).is_some_and(|p| p.pid.0 == exiting_pid) && rig.helper().is_none()
+    }));
+    rig.start_companion();
+    assert!(
+        eventually(SOON, || rig.helper().is_some_and(|p| p != exiting_pid)),
+        "the companion followed a helper that had let go of its lock and started none"
+    );
+}
+
 /// A newer Nomo Desktop (the app updated in place) takes over from the running older one: SIGTERM to it, then
 /// the lock once it let go. The helper is left running throughout.
 #[test]
