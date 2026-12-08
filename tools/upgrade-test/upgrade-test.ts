@@ -731,7 +731,11 @@ async function activityFlow(t: Trees) {
     const thRow = after.days.find((r: any) => r.d === thDay && r.a === "codex");
     check("4", "D4: the cx:th row is kept and its rollout adds no tokens", thRow?.u?.["gpt-5"]?.i === 500 && thRow?.k?.includes(h12(`cx:th:${thId}`)), thRow ? { u: thRow.u, k: thRow.k?.length } : "row missing");
     const cursorAfter = sb.file("activity-cursor.json").json();
-    const keptCursor = Object.entries(cursorBefore).every(([p, v]) => JSON.stringify(cursorAfter[p]) === JSON.stringify(v));
+    // Kept field for field; the new engine may add `inoExact` (NOM-353), and then it is that file's exact id.
+    const keptCursor = Object.entries(cursorBefore).every(([p, v]) => {
+      const { inoExact, ...rest } = cursorAfter[p] ?? {};
+      return JSON.stringify(rest) === JSON.stringify(v) && (inoExact === undefined || inoExact === statSync(p, { bigint: true }).ino.toString());
+    });
     check("4", "2.5.4's cursor entries are kept as they were", keptCursor, { before: Object.keys(cursorBefore).length, after: Object.keys(cursorAfter).length });
     const full = sb.relay.find("POST /v1/cc/full").at(-1);
     const summary = full ? await sb.phone.open(full.json.blob) : null;

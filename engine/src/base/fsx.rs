@@ -1030,10 +1030,9 @@ pub fn dir_id(path: &Path) -> Option<(u64, u64)> {
 /// tells a replaced file from an appended one by it.
 ///
 /// Windows: std has no stable file index (`windows_by_handle`), so `path` is opened once (read-attributes
-/// only, sharing everything, so no writer is ever blocked) and both come from that handle. The cursor keeps
-/// the number as a JavaScript double, exact only to 2^53, and NTFS puts a sequence number in the top 16
-/// bits: the low 53 bits are kept, so the record number (48 bits) stays exact, rather than rounding away the
-/// low bits that tell a rewritten file in a nearby record from the old one.
+/// only, sharing everything, so no writer is ever blocked) and both come from that handle. The whole 64-bit
+/// index, sequence number included (the cursor keeps it exactly, NOM-353): the same number Node's
+/// `statSync(path, { bigint: true }).ino` gives.
 ///
 /// # Errors
 ///
@@ -1051,7 +1050,7 @@ pub fn metadata_and_inode(path: &Path) -> io::Result<(fs::Metadata, u64)> {
         let file = OpenOptions::new()
             .access_mode(FILE_READ_ATTRIBUTES)
             .open(path)?;
-        Ok((file.metadata()?, file_key(&file)?.1 & ((1 << 53) - 1)))
+        Ok((file.metadata()?, file_key(&file)?.1))
     }
 }
 
