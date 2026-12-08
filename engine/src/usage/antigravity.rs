@@ -15,6 +15,7 @@ use super::{BinId, Bucket, Group, Read, ReadState, VersionCache, Why, bounded_st
 use crate::agents::Agent;
 use crate::base::json::{LenientNumber, LenientStr};
 use crate::base::paths::StatePaths;
+use crate::base::program::is_executable_file;
 
 /// The first agy with `usage --json`.
 pub const MIN_VERSION: Version = Version(1, 5, 22);
@@ -24,11 +25,17 @@ pub const USAGE_TIMEOUT: Duration = Duration::from_secs(90);
 pub const VERSION_TIMEOUT: Duration = Duration::from_secs(3);
 /// Auto-update off (agy reads only the lowercase `true`; `1` is ignored), and no browser for a sign-in
 /// flow a background read must never start.
+#[cfg(unix)]
 const AGY_ENV: [(&str, &str); 2] = [
     ("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
     ("BROWSER", "/usr/bin/false"),
 ];
+/// Windows: auto-update off. No `BROWSER`: agy there opens no browser for `usage`, signed out it only
+/// prints the sign-in line (measured on agy 1.5.25, NOM-330).
+#[cfg(windows)]
+const AGY_ENV: [(&str, &str); 1] = [("AGY_CLI_DISABLE_AUTO_UPDATE", "true")];
 /// Where agy installs when it is not on the helper's `PATH` (the installer's default first).
+#[cfg(unix)]
 const FALLBACK_DIRS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
 /// At most this many groups, buckets per group and buckets in all (the blob's bounds).
 pub const GROUPS_MAX: usize = 8;
@@ -42,31 +49,37 @@ const USED_SCAN_MAX: usize = 4096;
 pub struct Version(pub u32, pub u32, pub u32);
 
 /// The agy to run: an absolute `PATH` entry, then `~/.local/bin/agy` (the reply feature's order,
-/// `inbox::agy_binary`), then the Homebrew and `/usr/local` folders. `NOMO_AGY_BIN` (test seam, absolute
-/// only) replaces the whole search, so a test never reaches a real agy. `None` when none is an executable
-/// file.
+/// `inbox::agy_binary`), then the Homebrew and `/usr/local` folders; on Windows `agy.exe` on an absolute
+/// `PATH` entry, then `%LOCALAPPDATA%\agy\bin\agy.exe` (where Google's installer puts it; it adds that folder
+/// to the user's `PATH`, but a helper started before the install has the old one). `NOMO_AGY_BIN` (test seam,
+/// absolute only) replaces the whole search, so a test never reaches a real agy. `None` when none is a
+/// program file ([`is_executable_file`]).
 pub fn locate(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let first = crate::agents::antigravity::inbox::agy_binary(env);
-    let fallbacks: &[&str] = if env("NOMO_AGY_BIN").is_none_or(|b| b.is_empty()) {
-        &FALLBACK_DIRS
+    let fallbacks = if env("NOMO_AGY_BIN").is_none_or(|b| b.is_empty()) {
+        fallbacks(env)
     } else {
-        &[]
+        Vec::new()
     };
     std::iter::once(first)
-        .chain(fallbacks.iter().map(|dir| Path::new(dir).join("agy")))
-        .find(|p| p.is_absolute() && is_executable(p))
+        .chain(fallbacks)
+        .find(|p| p.is_absolute() && is_executable_file(p))
 }
 
 #[cfg(unix)]
-fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+fn fallbacks(_env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+    FALLBACK_DIRS
+        .iter()
+        .map(|dir| Path::new(dir).join("agy"))
+        .collect()
 }
 
-/// Windows: finding `agy` there is NOM-330's, so no file counts as the program yet.
 #[cfg(windows)]
-fn is_executable(_path: &Path) -> bool {
-    false
+fn fallbacks(env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+    env("LOCALAPPDATA")
+        .map(|local| Path::new(&local).join(r"agy\bin\agy.exe"))
+        .into_iter()
+        .collect()
 }
 
 /// The version `agy --version` printed: the first word that reads as `x.y.z` (a leading `v` allowed).
@@ -575,6 +588,65 @@ mod tests {
         let started = std::time::Instant::now();
         let read =
             classify(run_sandboxed(&spec, &dir.path().join("tmp"), &env_for(&bin), &|_| {}).await);
+        assert_eq!(
+            (read.state, read.why),
+            (ReadState::Error, Some(Why::Timeout))
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    /// Windows: `agy.exe` on an absolute `PATH` entry first, then where Google's installer puts it
+    /// (`%LOCALAPPDATA%\agy\bin`, measured on the owner's PC); a batch shim is never taken for it, and the
+    /// seam replaces the search.
+    #[cfg(windows)]
+    #[test]
+    fn locate_finds_the_installer_folder_and_path_on_windows() {
+        let dir = crate::base::fsx::testdir::TestDir::new("agy-locate-win");
+        let local = dir.path().join("local");
+        let installed = local.join(r"agy\bin\agy.exe");
+        std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        std::fs::write(&installed, "MZ").unwrap();
+        let on_path = dir.path().join("onpath");
+        std::fs::create_dir_all(&on_path).unwrap();
+        std::fs::write(on_path.join("agy.cmd"), "@echo off").unwrap();
+        let env = |path: String, seam: Option<String>| {
+            let local = local.display().to_string();
+            move |k: &str| match k {
+                "LOCALAPPDATA" => Some(local.clone()),
+                "PATH" => Some(path.clone()),
+                "PATHEXT" => Some(".COM;.EXE;.BAT;.CMD".to_owned()),
+                "NOMO_AGY_BIN" => seam.clone(),
+                _ => None,
+            }
+        };
+        let path = on_path.display().to_string();
+        assert_eq!(locate(&env(path.clone(), None)), Some(installed));
+        std::fs::write(on_path.join("agy.exe"), "MZ").unwrap();
+        assert_eq!(
+            locate(&env(path.clone(), None)),
+            Some(on_path.join("agy.exe"))
+        );
+        let missing = dir.path().join("missing.exe").display().to_string();
+        assert_eq!(locate(&env(path, Some(missing))), None);
+    }
+
+    /// Windows: a hung `agy usage` is killed at the timeout and reported as an error, not a hang.
+    #[cfg(windows)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_hung_agy_is_an_error_after_the_timeout() {
+        let dir = crate::base::fsx::testdir::TestDir::new("agy-usage-hang");
+        let root = std::env::var("SystemRoot").unwrap();
+        let cmd = Path::new(&root).join(r"System32\cmd.exe");
+        let hang = format!(r"{root}\System32\PING.EXE -n 60 127.0.0.1 >nul");
+        let spec = ChildSpec {
+            program: &cmd,
+            args: &["/d", "/c", &hang],
+            env: &AGY_ENV,
+            timeout: Duration::from_millis(300),
+        };
+        let env = |k: &str| (k == "SystemRoot").then(|| root.clone());
+        let started = std::time::Instant::now();
+        let read = classify(run_sandboxed(&spec, &dir.path().join("tmp"), &env, &|_| {}).await);
         assert_eq!(
             (read.state, read.why),
             (ReadState::Error, Some(Why::Timeout))
