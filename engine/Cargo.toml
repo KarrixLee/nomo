@@ -195,12 +195,18 @@ libproc = { version = "0.15", default-features = false }
 # Its one dependency, `kqueue-sys`, is the FFI declarations; `libc` and `bitflags` are already in the tree.
 kqueue = { version = "=1.2.1", default-features = false }
 
-[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-# The folder doorbell everywhere but macOS (base/watch.rs): inotify, which is safe to use and reports file
-# writes inside a watched folder (no feature: always on there). notify, notify-types and walkdir/same-file;
-# log is already in the tree. Never built for macOS, so it cannot bring CoreFoundation back there. Not on
-# Windows yet: the folder watch there is not built.
-notify = { version = "=8.2.2", default-features = false }
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+# The folder doorbell everywhere but macOS (base/watch.rs): inotify on Linux, which is safe to use and reports
+# file writes inside a watched folder (no feature: always on there). notify, notify-types and walkdir/same-file;
+# log is already in the tree. Never built for macOS, so it cannot bring CoreFoundation back there.
+# On Windows (NOM-343) its `ReadDirectoryChangesW` backend, whose overlapped-I/O FFI stays inside the crate
+# (ours stays `deny(unsafe_code)`); it links only the windows-sys 0.61 tokio/mio already link there, so the
+# Windows build gains notify, notify-types and walkdir/same-file (same-file and winapi-util are already in).
+# 9.0, not 8.x (NOM-348): 8.2.2's Windows thread waited with a 100 ms timeout forever (11.6 context
+# switches/s at idle against 1.8 without the watch); 9.0 waits INFINITE and is woken by its own actions and
+# completion routines (notify#1056/#1077). The bump adds one crate, xxhash-rust (BSL-1.0, no dependencies),
+# which only notify's poll backend uses; our code does not touch it.
+notify = { version = "=9.0.0", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 # Process facts on Windows (NOM-321): alive, start time and command line for one pid. Reading another

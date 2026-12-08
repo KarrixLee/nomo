@@ -164,6 +164,9 @@ jobs:
       # A hook's own process lookups (parent, ancestors, their command lines) on this runner's real chain:
       # median under 5 ms, numbers printed in the log (NOM-321).
       - run: cargo test --locked --lib hook_lookups_timing -- --ignored --nocapture
+      # A connect to a closed port on this machine: what Windows alone takes to refuse it (~2 s, it retries the
+      # SYN) and what the relay client takes with its loopback connect timeout, printed in the log (NOM-343).
+      - run: cargo test --locked --lib refused_loopback -- --nocapture
 
   # Licences, advisories, banned and duplicate crates; RustSec advisories. On every push (RUST-STYLE 6).
   supply-chain:

@@ -1248,13 +1248,11 @@ mod tests {
     use super::*;
     use crate::base::fsx::testdir::TestDir;
 
-    #[cfg(unix)]
     fn actor(dir: &Path) -> Actor {
         actor_with_wakes(dir).0
     }
 
     /// An actor and the receiving end of its doorbell.
-    #[cfg(unix)]
     fn actor_with_wakes(dir: &Path) -> (Actor, mpsc::Receiver<()>) {
         let paths = StatePaths::at(dir);
         let seams = Seams::from_env(&|_: &str| None);
@@ -1277,7 +1275,6 @@ mod tests {
         (actor, wake_rx)
     }
 
-    #[cfg(unix)]
     fn frame_text(session: &str, ts: i64) -> String {
         format!(
             r#"{{"v":1,"sessionId":"{session}","op":"update","prio":0,"pairingId":"0123456789abcdef0123456789abcdef","agent":"claude","event":"PostToolUse","version":"2.5.4","writtenAt":{ts},"body":{{"v":2,"sessionId":"{session}","op":"update","prio":0,"ts":{ts},"blob":"QUJD"}}}}"#
@@ -1286,7 +1283,6 @@ mod tests {
 
     /// A deleted and re-made `outbox/` is watched again: the old watch ends, and the courier's next
     /// `ensure_watching` (its last ring, or the sweep) watches the new folder, which then rings.
-    #[cfg(unix)] // Windows: needs the outbox folder watch, not built there yet
     #[test]
     fn a_remade_outbox_is_watched_again() {
         let dir = TestDir::new("courier-rewatch");
@@ -1357,7 +1353,6 @@ mod tests {
     }
 
     /// The parsed-frame cache holds only names of the latest listing, never more than `FRAME_CACHE_MAX`.
-    #[cfg(unix)] // Windows: needs the outbox folder watch, not built there yet
     #[test]
     fn the_frame_cache_is_bounded_and_pruned_to_the_listing() {
         let dir = TestDir::new("courier-cache");
@@ -1393,7 +1388,7 @@ mod tests {
     }
 
     /// The fallback log: renamed, read never through a link and only for known reasons, then deleted.
-    #[cfg(unix)] // Windows: needs the outbox folder watch, not built there yet
+    #[cfg(unix)] // plants a Unix symbolic link (a Windows one needs a privilege)
     #[test]
     fn the_fallback_log_counts_only_known_reasons_and_never_follows_a_link() {
         let dir = TestDir::new("courier-fallbacks");
