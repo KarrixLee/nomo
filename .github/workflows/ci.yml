@@ -158,7 +158,7 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       # tests/cross_engine.rs checks the crypto against WebCrypto under Bun; the crypto is the same code on
       # every platform and runs that check on macOS and Linux above.
-      - run: cargo test --locked --no-fail-fast
+      - run: cargo test --locked
         env:
           NOMO_SKIP_CROSS_ENGINE: '1'
       # A hook's own process lookups (parent, ancestors, their command lines) on this runner's real chain:

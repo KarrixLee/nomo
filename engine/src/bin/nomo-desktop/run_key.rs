@@ -66,7 +66,7 @@ impl LoginItemOs for RunKey {
             Err(_) => OsState::Unsupported,
             Ok(None) => OsState::Off,
             Ok(Some(_)) => match self.read(APPROVED) {
-                Ok(_switch) if !login_item::startup_approved(None) => OsState::Off,
+                Ok(switch) if !login_item::startup_approved(switch.as_deref()) => OsState::Off,
                 _ => OsState::On,
             },
         }

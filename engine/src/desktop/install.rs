@@ -95,10 +95,6 @@ fn place(src: &Path, dest: &Path) -> io::Result<()> {
     let mut new = dest.as_os_str().to_owned();
     new.push(".new");
     let new = PathBuf::from(new);
-    if dest.exists() {
-        std::fs::copy(src, dest)?;
-        return Ok(());
-    }
     std::fs::copy(src, &new)?;
     let aside = dest.exists().then(|| {
         let nanos = std::time::SystemTime::now()

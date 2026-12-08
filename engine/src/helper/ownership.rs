@@ -574,12 +574,15 @@ pub async fn claim_single_instance(
             Err(std::fs::TryLockError::WouldBlock) => {}
             Err(std::fs::TryLockError::Error(_)) => return None,
         }
+        // Asked on every turn of the wait, not only before our claim: two helpers started at once can both
+        // find no pidfile, and the one holding the lock may write its pidfile AFTER ours. It keeps the slot
+        // then, and this one leaves at once instead of at the end of the wait (NOM-328's twin-start test).
+        let holder =
+            read_pidfile(pidfile_path).filter(|h| h.pid != Pid::current() && holder_is_live(h));
+        if holder.as_ref().is_some_and(|h| keeps_slot(h, from_desktop)) {
+            return None;
+        }
         if !claimed {
-            let holder =
-                read_pidfile(pidfile_path).filter(|h| h.pid != Pid::current() && holder_is_live(h));
-            if holder.as_ref().is_some_and(|h| keeps_slot(h, from_desktop)) {
-                return None;
-            }
             write_own_pidfile(pidfile_path, from_desktop).ok()?;
             claimed = true;
             if let Some(holder) = holder {
