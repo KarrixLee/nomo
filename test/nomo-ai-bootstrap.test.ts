@@ -343,6 +343,10 @@ test("the bootstrap never starts a shell (no powershell, no cmd.exe, no `shell:`
 });
 
 describe.skipIf(process.platform !== "win32")("nomo-ai bootstrap on Windows", () => {
+  // Not a hang: on a fresh CI machine the first start of node.exe and of each freshly written engine copy
+  // costs ~2.5–2.9 s apiece (Windows' first-run scan; the same run takes 0.4 s warm), measured on
+  // windows-latest for NOM-331. bun's 5 s default fails the first case cold; the spec cases' 30 s fits.
+  const COLD = 30_000;
   const REAL = join(import.meta.dir, "../plugin/bin/nomo-windows-x86_64.exe");
   const COMPANION = "nomo-desktop-windows-x86_64.exe";
   const DESKTOP = "a stand-in Nomo Desktop: copied, never run by the bootstrap";
@@ -384,7 +388,7 @@ describe.skipIf(process.platform !== "win32")("nomo-ai bootstrap on Windows", ()
     // The second run downloads nothing.
     expect((await run(w.b, ["--version"], { env: w.env })).err).not.toContain("downloading");
     expect(w.hits()).toBe(2);
-  });
+  }, COLD);
 
   test("a Nomo Desktop that does not match SHA256SUMS is refused, and the engine is never run", async () => {
     const w = await winBox();
@@ -392,12 +396,12 @@ describe.skipIf(process.platform !== "win32")("nomo-ai bootstrap on Windows", ()
     const r = await run(w.b, ["--version"], { env: w.env });
     expect([r.code, r.out]).toEqual([1, ""]);
     expect(r.err).toContain(`the downloaded ${COMPANION} does not match its SHA-256`);
-  });
+  }, COLD);
 
   test("SHA256SUMS with no Nomo Desktop line: refused before anything is downloaded", async () => {
     const w = await winBox((engine) => `${engine}  ${ENGINE}\n`);
     const r = await run(w.b, ["--version"], { env: w.env });
     expect([r.code, r.out, r.err]).toEqual([1, "", `nomo-ai: SHA256SUMS lists no ${COMPANION}. Reinstall nomo-ai.\n`]);
     expect(w.hits()).toBe(0);
-  });
+  }, COLD);
 });
