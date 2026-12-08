@@ -3,7 +3,7 @@
 import { expect } from "bun:test";
 import { mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import { PLUGIN, spec } from "../../harness";
+import { PLUGIN, setupArgv, spec } from "../../harness";
 
 /** key → [dist script, args] (AG-260). */
 const COMMANDS: Record<string, [string, string]> = {
@@ -12,6 +12,9 @@ const COMMANDS: Record<string, [string, string]> = {
   "approvals-status": ["cc-permission.mjs", "status"],
   "approvals-on": ["cc-permission.mjs", "on"],
   "approvals-off": ["cc-permission.mjs", "off"],
+  "usage-status": ["usage.mjs", "status"],
+  "usage-on": ["usage.mjs", "on"],
+  "usage-off": ["usage.mjs", "off"],
   "reset": ["reset.mjs", ""],
   "unpair": ["unpair.mjs", ""],
   "pair": ["pair.mjs", ""],
@@ -24,12 +27,13 @@ const KEYS: Record<string, string[]> = {
   "nomo-reset": ["reset"],
   "nomo-status": ["status", "status-verbose"],
   "nomo-unpair": ["unpair"],
+  "nomo-usage": ["usage-on", "usage-off", "usage-status"],
 };
 
 spec("BS-AG-227", "each installed SKILL.md has its keys expanded to the exact run.sh line and no template left", { paired: false }, async (sb) => {
   mkdirSync(sb.path("~/.gemini/config"), { recursive: true });
   const R = realpathSync(sb.pluginCopy());
-  expect((await sb.exec(["node", join(R, "scripts/antigravity-install.mjs")])).exitCode).toBe(0);
+  expect((await sb.exec(setupArgv(R, "antigravity-install"))).exitCode).toBe(0);
 
   const line = (key: string) => { const [script, args] = COMMANDS[key]!; return `'${R}/scripts/run.sh' '${R}/dist/${script}'${args ? ` ${args}` : ""}`; };
   for (const [skill, keys] of Object.entries(KEYS)) {

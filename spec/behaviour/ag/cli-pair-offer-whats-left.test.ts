@@ -1,10 +1,10 @@
-// AG: Pair offer and "What's left" (bin/nomo-ai.mjs), plus the per-agent restart steps it lists. Engine-
-// independent: the installer stays JS. The installed copy that `pair` runs is a fake whose run.sh logs.
+// AG: Pair offer and "What's left" (`nomo setup`, engine/src/setup/flow.rs), plus the per-agent restart steps it
+// lists. The installed copy that `pair` runs is a fake whose run.sh logs.
 import { expect } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { type Sandbox, spec } from "../../harness";
-import { fakeCopy, fakeCopySh, INSTALLER, installer, plain } from "./cli-kit";
+import { fakeCopy, fakeCopySh, INSTALLER, installer, plain, pluginCopySh } from "./cli-kit";
 
 const QUESTION = "Pair your phone now? [Y/n]";
 const ASKED = "Pair your phone now?"; // what a pty step waits for
@@ -26,11 +26,11 @@ function machine(sb: Sandbox, opts: { slowWait?: boolean } = {}) {
 }
 const whatsLeft = (out: string) => plain(out).split("What's left:\n")[1]?.split("\n\n")[0] ?? "";
 
-spec("BS-AG-75", "installer (engine-independent): the list names the pair step first, then each agent's restart in agent order, then the docs", INSTALLER, async (sb) => {
+spec("BS-AG-75", "installer: the list names the pair step first, then each agent's restart in agent order, then the docs", INSTALLER, async (sb) => {
   const cli = installer(sb);
   sb.fakeBin("claude", `case "$*" in *"plugin install"*) ${fakeCopySh(sb.path("~/.claude/plugins/cache/nomo/nomo-cc/2.5.4"))} ;; esac`);
   sb.fakeBin("codex");
-  sb.fakeBin("git", `[ "$1" = clone ] && { for d; do :; done; mkdir -p "$d/.git" "$d/plugin/scripts"; printf '#!/bin/sh\\n' > "$d/plugin/scripts/opencode-install.sh"; chmod +x "$d/plugin/scripts/opencode-install.sh"; }; exit 0`);
+  sb.fakeBin("git", `[ "$1" = clone ] && { for d; do :; done; mkdir -p "$d/.git"; ${pluginCopySh('"$d"')}; }; exit 0`);
   const r = await cli.run(["--claude", "--codex", "--opencode", "--no-global"], { env: { CI: "true" } });
 
   expect(r.exitCode).toBe(0);
@@ -44,7 +44,7 @@ spec("BS-AG-75", "installer (engine-independent): the list names the pair step f
   )).toBe(true);
 });
 
-spec("BS-AG-105", "installer (engine-independent): an already paired computer is not asked and is told so; a pending pairing is asked", INSTALLER, async (sb) => {
+spec("BS-AG-105", "installer: an already paired computer is not asked and is told so; a pending pairing is asked", INSTALLER, async (sb) => {
   const { cli, copy } = machine(sb);
   sb.write("config.json", PAIRED);
   const paired = await cli.pty(["--claude", "--no-global"]);
@@ -61,7 +61,7 @@ spec("BS-AG-105", "installer (engine-independent): an already paired computer is
   expect(plain(asked.out)).toContain(QUESTION);
 });
 
-spec("BS-AG-106", "installer (engine-independent): Enter at the question runs `pair` (start, then wait), and the list is restarts only", INSTALLER, async (sb) => {
+spec("BS-AG-106", "installer: Enter at the question runs `pair` (start, then wait), and the list is restarts only", INSTALLER, async (sb) => {
   const { cli, copy } = machine(sb);
   const r = await cli.pty(["--no-global"], [[UP, "\r"], [ASKED, "\r"]]);
 
@@ -71,7 +71,7 @@ spec("BS-AG-106", "installer (engine-independent): Enter at the question runs `p
   expect(plain(r.out)).not.toContain("Pair your phone:");
 });
 
-spec("BS-AG-107", "installer (engine-independent): --yes, CI and a non-terminal run never ask; CI=false or CI=0 on a terminal still asks", INSTALLER, async (sb) => {
+spec("BS-AG-107", "installer: --yes, CI and a non-terminal run never ask; CI=false or CI=0 on a terminal still asks", INSTALLER, async (sb) => {
   const { cli, copy } = machine(sb);
   const quiet = [
     ["-y on a terminal", () => cli.pty(["-y", "--no-global"])],
@@ -91,7 +91,7 @@ spec("BS-AG-107", "installer (engine-independent): --yes, CI and a non-terminal 
   }
 });
 
-spec("BS-AG-108", "installer (engine-independent): Codex installed in this run gets its notify backstop wired after pairing; Ctrl-C during the wait stops only the pairing", INSTALLER, async (sb) => {
+spec("BS-AG-108", "installer: Codex installed in this run gets its notify backstop wired after pairing; Ctrl-C during the wait stops only the pairing", INSTALLER, async (sb) => {
   let { cli, copy } = machine(sb);
   sb.fakeBin("codex", `case "$*" in *"plugin add"*) mkdir -p '${sb.path("~/.codex/plugins/cache/nomo/nomo")}' ;; esac`);
   await cli.pty(["--no-global"], [[UP, "\r"], [ASKED, "\r"]]);
@@ -112,7 +112,7 @@ spec("BS-AG-108", "installer (engine-independent): Codex installed in this run g
   expect(plain(interrupted.out)).toContain("Docs: https://docs.nomo.gg");
 });
 
-spec("BS-AG-109", "installer (engine-independent): declining leads the list with the pair command; without a copy it names the in-agent command; nothing left says so", INSTALLER, async (sb) => {
+spec("BS-AG-109", "installer: declining leads the list with the pair command; without a copy it names the in-agent command; nothing left says so", INSTALLER, async (sb) => {
   const { cli } = machine(sb);
   const declined = await cli.pty(["--no-global"], [[UP, "\r"], [ASKED, "n\r"]]);
   expect(whatsLeft(declined.out)).toBe(`  1. ${PAIR_STEP}\n  2. Restart Claude Code so Nomo's hooks load.`);

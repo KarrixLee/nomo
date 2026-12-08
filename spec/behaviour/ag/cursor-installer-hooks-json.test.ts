@@ -1,8 +1,9 @@
-// AG: Installer: hooks.json merge (plugin/scripts/cursor-install.mjs) — shared file, foreign entries untouched.
+// AG: Installer: hooks.json merge (`nomo setup cursor-install`, engine/src/setup/cursor.rs) — shared file, foreign entries untouched.
 import { expect } from "bun:test";
-import { chmodSync, copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { PLUGIN, spec, type Sandbox } from "../../harness";
+import { PLUGIN, setupArgv, spec, type Sandbox } from "../../harness";
+import { installerGate } from "./cli-kit";
 
 const EVENTS = ["sessionStart", "beforeSubmitPrompt", "postToolUse", "postToolUseFailure", "afterShellExecution", "afterFileEdit", "stop", "sessionEnd"];
 
@@ -10,15 +11,13 @@ function pluginRoot(sb: Sandbox, name = "plugin"): string {
   const root = join(sb.root, name);
   mkdirSync(join(root, "scripts"), { recursive: true });
   mkdirSync(join(root, "dist"), { recursive: true });
-  copyFileSync(join(PLUGIN, "scripts", "cursor-install.mjs"), join(root, "scripts", "cursor-install.mjs"));
   cpSync(join(PLUGIN, "cursor-skills"), join(root, "cursor-skills"), { recursive: true });
   writeFileSync(join(root, "dist", "cursor-status.mjs"), "// stub bundle\n");
   writeFileSync(join(root, "scripts", "run.sh"), '#!/bin/sh\necho "$@"\n', { mode: 0o755 });
   return realpathSync(root);
 }
-const node = (sb: Sandbox) => (existsSync(join(sb.binDir, "node")) ? join(sb.binDir, "node") : join(sb.binDir, "bun"));
 const runInstaller = (sb: Sandbox, root: string, args: string[] = [], env: Record<string, string> = {}) =>
-  sb.exec([node(sb), join(root, "scripts", "cursor-install.mjs"), ...args], { env: { CURSOR_CONFIG_DIR: sb.path("~/.cursor"), ...env } });
+  sb.exec(setupArgv(root, "cursor-install", args), { env: { CURSOR_CONFIG_DIR: sb.path("~/.cursor"), ...env } });
 /** 2.5.4's entry: still ours, so a re-install replaces it (NOM-245). */
 const oursOld = (root: string) => ({ command: `'${root}/scripts/run.sh' '${root}/dist/cursor-status.mjs'`, timeout: 10 });
 /** Today's entry: the engine binary first (a fork-free platform pick) once run.sh has seen it answer
@@ -103,9 +102,12 @@ spec("BS-AG-142", "a symlinked hooks.json is written through; a dangling one is 
   const gone = sb.path("~/dotfiles/gone.json");
   rmSync(hooks);
   symlinkSync(gone, hooks);
+  const listed = sb.ls("~/.cursor");
   const r = await runInstaller(sb, root);
   expect([r.exitCode, r.stderr]).toEqual([1, expect.stringContaining("symlink whose target does not exist")]);
+  expect(r.stderr).toContain("nothing was changed");
   expect(readlinkSync(hooks)).toBe(gone);
+  expect(sb.ls("~/.cursor")).toEqual(listed); // nothing written beside it
   expect(existsSync(gone)).toBe(false);
 });
 
@@ -125,6 +127,7 @@ spec("BS-AG-143", "the file's mode survives install and uninstall; a hard-linked
   const before = sb.file(hooks).text;
   const r = await runInstaller(sb, root);
   expect([r.exitCode, r.stderr]).toEqual([1, expect.stringContaining("hard link")]);
+  expect(r.stderr).toContain("nothing was changed");
   expect(statSync(hooks).ino).toBe(statSync(other).ino);
   expect(sb.file(hooks).text).toBe(before);
   expect(sb.ls("~/.cursor")).toEqual(["hooks.json"]); // no skills
@@ -216,10 +219,16 @@ spec("BS-AG-148", "an unwritable Cursor dir or skills dir: one named failure, no
 spec("BS-AG-152", "another tool's write between our read and our rename is merged, not overwritten", async (sb) => {
   const root = pluginRoot(sb);
   const { dir, hooks } = cursorDir(sb, FOREIGN);
-  const running = runInstaller(sb, root, [], { NOMO_CURSOR_INSTALL_TEST_PAUSE_MS: "1500" });
-  await sb.waitFor(() => tmpFiles(sb).length > 0, { what: "the installer's temp file", timeoutMs: 10_000 });
+  // The gate (no timed pause): attempt 1 waits in its gap with its temp file written; the other tool writes;
+  // then attempts 1 and 2 are let go (the second one re-merges what landed).
+  const gate = installerGate(sb, 2);
+  const running = runInstaller(sb, root, [], { NOMO_CURSOR_INSTALL_TEST_GATE: gate.dir });
+  await gate.reached(0);
+  expect(tmpFiles(sb).length).toBeGreaterThan(0);
   const gap = { command: "./landed-in-the-gap.sh" };
   writeFileSync(hooks, pretty({ ...FOREIGN, hooks: { ...FOREIGN.hooks, stop: [gap] } }));
+  await gate.release(0);
+  await gate.release(1);
 
   const r = await running;
   expect(r.exitCode).toBe(0);
@@ -232,18 +241,17 @@ spec("BS-AG-153", "a hooks.json that keeps changing under the installer is refus
   const { hooks } = cursorDir(sb, { version: 1, hooks: {} });
   // NOMO_CURSOR_INSTALL_TEST_GATE: each attempt, with its temp file written and before its re-read, waits for
   // our go. "Another tool" rewrites hooks.json (new content every time) inside every one of the five gaps.
-  const gate = join(sb.root, "gate");
-  mkdirSync(gate);
-  const running = runInstaller(sb, root, [], { NOMO_CURSOR_INSTALL_TEST_GATE: gate });
+  const gate = installerGate(sb, 5);
+  const running = runInstaller(sb, root, [], { NOMO_CURSOR_INSTALL_TEST_GATE: gate.dir });
   for (let n = 0; n < 5; n++) {
-    await sb.waitFor(() => existsSync(join(gate, `attempt-${n}`)), { what: `the installer's attempt ${n + 1} in its gap`, timeoutMs: 10_000 });
+    await gate.reached(n);
     writeFileSync(hooks, pretty({ version: 1, hooks: {}, n }));
-    writeFileSync(join(gate, `go-${n}`), "");
+    await gate.release(n);
   }
   const r = await running;
   expect(r.exitCode).toBe(1);
   expect(r.stderr).toContain("kept changing while it was being updated");
-  expect(existsSync(join(gate, "attempt-5"))).toBe(false); // five attempts, not six
+  expect(existsSync(join(gate.dir, "attempt-5"))).toBe(false); // five attempts, not six
   expect(tmpFiles(sb)).toEqual([]);
 });
 

@@ -41,6 +41,23 @@ const READ_LIMIT: usize = 1024 * 1024;
 
 const USAGE: &str = "usage: opencode-update [--dry-run] [--global] [--check]  — pull the checkout OpenCode loads Nomo from, then re-run its installer (--dry-run reports the verdict and changes nothing)";
 
+/// The engine file a plugin folder ships for this computer, `<plugin>/bin/<this>` (the name run.sh and
+/// tools/dev-bin.sh pick). The installer is `<that binary> setup opencode-install` (NOM-340).
+const ENGINE_FILE: &str = if cfg!(windows) {
+    "nomo-windows-x86_64.exe"
+} else if cfg!(target_os = "macos") {
+    "nomo-darwin"
+} else if cfg!(target_arch = "aarch64") {
+    "nomo-linux-aarch64"
+} else {
+    "nomo-linux-x86_64"
+};
+
+/// The installer command line for the plugin folder `plugin`.
+fn installer(plugin: &str) -> String {
+    format!("{plugin}/bin/{ENGINE_FILE} setup opencode-install")
+}
+
 const RESTART: &str = "Restart OpenCode — plugins are imported once at server start, so this one is still running the old copy.";
 
 /// One `git -C <dir> …` run: exit status (127 when git could not be started, 1 when killed by a signal)
@@ -89,8 +106,8 @@ pub struct UpdateEnv<'a> {
     /// Global scope only: never read `<cwd>/.opencode` (`bin/nomo-ai.mjs` passes `--global`, so the folder
     /// somebody ran `bunx nomo-ai` from cannot name the checkout that gets pulled and whose installer runs).
     pub global: bool,
-    /// The plugin root this binary runs from: its `scripts/opencode-install.sh` is the installer to name
-    /// when no checkout resolves (TypeScript: the bundle's `<root>/dist`, whose sibling `scripts/`).
+    /// The plugin root this binary runs from: its `bin/<engine> setup opencode-install` is the installer to
+    /// name when no checkout resolves.
     pub plugin_root: &'a str,
 }
 
@@ -184,7 +201,7 @@ fn git_why(stderr: &str) -> String {
 fn resolve_checkout(env: &UpdateEnv<'_>, git: &Git<'_>) -> Result<(String, bool), Check> {
     // Which checkout? Global first (what the installer writes by default), then project scope: re-running
     // the installer in the wrong scope would leave the real install untouched and create a second one.
-    let installer = node::join(env.plugin_root, "scripts/opencode-install.sh");
+    let install = installer(env.plugin_root);
     let Some((stub, target, project)) = find_stub(env) else {
         let line = if env.global {
             // --global never looks at the cwd, so "nothing here" would mislead a --project user.
@@ -192,12 +209,12 @@ fn resolve_checkout(env: &UpdateEnv<'_>, git: &Git<'_>) -> Result<(String, bool)
         } else {
             "OpenCode has no Nomo plugin stub — nothing here is installed, so there is nothing to update."
         };
-        return Err(blocked(line.to_owned(), format!("install it: {installer}")));
+        return Err(blocked(line.to_owned(), format!("install it: {install}")));
     };
     let Some(target) = target else {
         return Err(blocked(
             format!("{stub} exists but is not a Nomo stub — something else wrote that file."),
-            format!("move it aside, then: {installer}"),
+            format!("move it aside, then: {install}"),
         ));
     };
     if !Path::new(&target).exists() {
@@ -207,26 +224,40 @@ fn resolve_checkout(env: &UpdateEnv<'_>, git: &Git<'_>) -> Result<(String, bool)
             format!(
                 "{stub} points at {target}, which is gone — the checkout was moved or deleted."
             ),
-            "re-run the installer from wherever your nomo checkout is now:\n  <checkout>/plugin/scripts/opencode-install.sh".to_owned(),
+            format!(
+                "re-run the installer from wherever your nomo checkout is now:\n  {}",
+                installer("<checkout>/plugin")
+            ),
         ));
     }
 
     // <plugin-root>/dist/opencode.js → <plugin-root> → the repository it lives in, asked of git (a checkout
     // is not obliged to keep the plugin folder one level down).
     let plugin_root = node::dirname(&node::dirname(&target));
+    // The Nomo app's copy (`nomo setup --from`, marked beside `plugin/`) is the app's to update.
+    let app_mark = node::join(&node::dirname(&plugin_root), crate::setup::ctx::APP_MARK);
+    if std::path::Path::new(&app_mark).exists() {
+        return Err(blocked(
+            format!("{plugin_root} is kept by the Nomo app."),
+            "the Nomo app updates it: update the app, then restart OpenCode.".to_owned(),
+        ));
+    }
     let top = git(&plugin_root, &["rev-parse", "--show-toplevel"]);
     if top.status != 0 || top.stdout.is_empty() {
         return Err(blocked(
             format!(
                 "{plugin_root} is not a git checkout — this copy of Nomo cannot be updated in place."
             ),
-            "clone it and re-install:\n  git clone https://github.com/KarrixLee/nomo.git ~/.nomo\n  ~/.nomo/plugin/scripts/opencode-install.sh".to_owned(),
+            format!(
+                "clone it and re-install:\n  git clone https://github.com/KarrixLee/nomo.git ~/.nomo\n  {}",
+                installer("~/.nomo/plugin")
+            ),
         ));
     }
     let root = top.stdout;
 
     // ONLY NOMO'S OWN CHECKOUT. Everything after this runs git in `root` and, on a real update, executes
-    // `<root>/plugin/scripts/opencode-install.sh`, so a stub naming another repository stops here, before
+    // `<root>/plugin/bin/<engine>`, so a stub naming another repository stops here, before
     // `status` in particular (which can run configured hooks).
     let origin = git(&root, &["remote", "get-url", "origin"]);
     let origin_url = js_trim(&origin.stdout);
@@ -409,9 +440,20 @@ fn opencode_update(env: &UpdateEnv<'_>, git: &Git<'_>) -> i32 {
     }
 
     // Re-run the installer ALWAYS: it refreshes the stub and installs any new /nomo-* command the pulled
-    // version added, and it is idempotent. Inherited stdio, so its lines land between ours.
-    let installer = node::join(&root, "plugin/scripts/opencode-install.sh");
-    let mut command = Command::new(&installer);
+    // version added, and it is idempotent. The PULLED checkout's own engine runs it (binaries are committed
+    // on the branches a checkout follows), so the files match the version just pulled. Inherited stdio, so
+    // its lines land between ours.
+    let plugin = node::join(&root, "plugin");
+    let engine = node::join(&plugin, &format!("bin/{ENGINE_FILE}"));
+    // A checkout pulled to a version before 2.5.7 has no `nomo setup` (and an unknown entry exits 0 in
+    // silence): its own opencode-install.sh is then the installer that matches it.
+    let mut command = if crate::setup::engine_has_setup(std::path::Path::new(&engine)) {
+        let mut c = Command::new(&engine);
+        c.args(["setup", "opencode-install"]);
+        c
+    } else {
+        Command::new(node::join(&plugin, "scripts/opencode-install.sh"))
+    };
     command.current_dir(if project { env.cwd } else { root.as_str() });
     if project {
         command.arg("--project");
@@ -422,7 +464,7 @@ fn opencode_update(env: &UpdateEnv<'_>, git: &Git<'_>) -> i32 {
             to.as_deref().unwrap_or("the update")
         ));
         let flag = if project { " --project" } else { "" };
-        print(&format!("→ run it by hand: {installer}{flag}"));
+        print(&format!("→ run it by hand: {}{flag}", installer(&plugin)));
         return 1;
     }
 
@@ -595,7 +637,7 @@ mod tests {
             check_update(&none, &scripted(&[])),
             Check::Blocked {
                 line: "OpenCode has no global Nomo plugin stub, so there is nothing to update globally. If you installed Nomo into a project, run /nomo-update inside OpenCode there.".to_owned(),
-                hint: "install it: /p/scripts/opencode-install.sh".to_owned(),
+                hint: format!("install it: /p/bin/{ENGINE_FILE} setup opencode-install"),
             }
         );
     }

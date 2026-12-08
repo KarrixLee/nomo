@@ -1,6 +1,6 @@
-// AG: Picker (interactive) and plan rendering (bin/nomo-ai.mjs). Engine-independent: the installer stays JS.
+// AG: Picker (interactive) and plan rendering (`nomo setup`, engine/src/setup/picker.rs).
 // Driven on a real terminal (cli.pty). The non-interactive plan render is BS-AG-52. BS-AG-72's numbered fallback
-// prompt (stdin.setRawMode missing or throwing) is forced with NOMO_TEST_NUMBERED_PROMPT=1 (test seam).
+// prompt (no raw mode on the terminal) is forced with NOMO_TEST_NUMBERED_PROMPT=1 (test seam).
 import { expect } from "bun:test";
 import { type Sandbox, spec } from "../../harness";
 import { fakeCopy, INSTALLER, installer, plain, type PtyStep } from "./cli-kit";
@@ -21,7 +21,7 @@ const frames = (out: string) => out.split("\x1b[0J").slice(0, -1).map((f) => pla
 /** The settled frame: the last one painted, without the cursor marker or the hint. */
 const settled = (out: string) => frames(out).at(-1)!.join("\n");
 
-spec("BS-AG-55", "installer (engine-independent): Ctrl-C in the picker exits 130, repaints the settled frame and shows the cursor again", INSTALLER, async (sb) => {
+spec("BS-AG-55", "installer: Ctrl-C in the picker exits 130, repaints the settled frame and shows the cursor again", INSTALLER, async (sb) => {
   const cli = claudeOnly(sb);
   const r = await cli.pty([], [[UP, "\x03"]]);
 
@@ -34,7 +34,7 @@ spec("BS-AG-55", "installer (engine-independent): Ctrl-C in the picker exits 130
   expect(sb.fakeCalls("claude")).toEqual([]);
 });
 
-spec("BS-AG-67", "installer (engine-independent): the picker opens on the first detected agent, ticked; Enter installs exactly the ticked ones", INSTALLER, async (sb) => {
+spec("BS-AG-67", "installer: the picker opens on the first detected agent, ticked; Enter installs exactly the ticked ones", INSTALLER, async (sb) => {
   const cli = claudeOnly(sb);
   const r = await cli.pty(["--dry-run", "--no-global"], [[UP, "\r"]]);
 
@@ -59,7 +59,7 @@ spec("BS-AG-67", "installer (engine-independent): the picker opens on the first 
   expect(out).not.toContain("Pair your phone now?");
 });
 
-spec("BS-AG-68", "installer (engine-independent): q, Esc, Ctrl-D, or Enter with nothing ticked quits with no changes", INSTALLER, async (sb) => {
+spec("BS-AG-68", "installer: q, Esc, Ctrl-D, or Enter with nothing ticked quits with no changes", INSTALLER, async (sb) => {
   const cli = claudeOnly(sb);
   const ways: [string, PtyStep[]][] = [
     ["q", [[UP, "q"]]],
@@ -75,7 +75,7 @@ spec("BS-AG-68", "installer (engine-independent): q, Esc, Ctrl-D, or Enter with 
   expect(sb.fakeCalls("claude")).toEqual([]);
 });
 
-spec("BS-AG-69", "installer (engine-independent): Ctrl-C or SIGINT in the picker exits 130 and leaves the terminal cooked with the cursor shown", INSTALLER, async (sb) => {
+spec("BS-AG-69", "installer: Ctrl-C or SIGINT in the picker exits 130 and leaves the terminal cooked with the cursor shown", INSTALLER, async (sb) => {
   const cli = claudeOnly(sb);
   const r = await cli.pty([], [[UP, "\x03"], [SHOW_CURSOR, "@stty"]]);
   expect(r.exitCode).toBe(130);
@@ -88,7 +88,7 @@ spec("BS-AG-69", "installer (engine-independent): Ctrl-C or SIGINT in the picker
   expect(signal.out.slice(signal.out.lastIndexOf(HINT))).toContain(SHOW_CURSOR);
 });
 
-spec("BS-AG-70", "installer (engine-independent): number keys tick and move, j/k/arrows wrap, space toggles, and an unknown key repaints nothing", INSTALLER, async (sb) => {
+spec("BS-AG-70", "installer: number keys tick and move, j/k/arrows wrap, space toggles, and an unknown key repaints nothing", INSTALLER, async (sb) => {
   const cli = claudeOnly(sb);
   const byNumber = await cli.pty(["--dry-run", "--no-global"], [[UP, "2"], ["[*] OpenAI Codex", "\r"]]);
   expect(settled(byNumber.out)).toContain("  2. [*] OpenAI Codex  (not detected)\n         codex plugin marketplace add KarrixLee/nomo\n         codex plugin add nomo@nomo");
@@ -103,7 +103,7 @@ spec("BS-AG-70", "installer (engine-independent): number keys tick and move, j/k
   expect(plain(unknown.out).split(HINT)).toHaveLength(2); // the first frame only; q's settled frame has no hint
 });
 
-spec("BS-AG-71", "installer (engine-independent): picker lines are cut to the terminal width with …, and a resize repaints without a keypress", INSTALLER, async (sb) => {
+spec("BS-AG-71", "installer: picker lines are cut to the terminal width with …, and a resize repaints without a keypress", INSTALLER, async (sb) => {
   const cli = claudeOnly(sb);
   const r = await cli.pty([], [["enter install", "@cols 30"], ["the ticked a…", "q"]], { cols: 40 });
   expect(r.exitCode).toBe(0);
@@ -120,7 +120,7 @@ spec("BS-AG-71", "installer (engine-independent): picker lines are cut to the te
   }
 });
 
-spec("BS-AG-73", "installer (engine-independent): Ctrl-D at the pair question is a plain no: exit 0 (not node's 13), and the list still prints", INSTALLER, async (sb) => {
+spec("BS-AG-73", "installer: Ctrl-D at the pair question is a plain no: exit 0 (not node's 13), and the list still prints", INSTALLER, async (sb) => {
   const cli = claudeOnly(sb);
   const copy = fakeCopy(sb, sb.path("~/.nomo/plugin")); // something `pair` could run, so the question is asked
   const r = await cli.pty(["--no-global"], [[UP, "\r"], ["Pair your phone now?", "\x04"]]);
@@ -130,7 +130,7 @@ spec("BS-AG-73", "installer (engine-independent): Ctrl-D at the pair question is
   expect(copy.calls()).toBe("");
 });
 
-spec("BS-AG-72", "installer (engine-independent): a terminal that cannot go raw gets the numbered prompt; junk is named, numbers toggle, Enter installs, EOF is a no", INSTALLER, async (sb) => {
+spec("BS-AG-72", "installer: a terminal that cannot go raw gets the numbered prompt; junk is named, numbers toggle, Enter installs, EOF is a no", INSTALLER, async (sb) => {
   const cli = claudeOnly(sb);
   const PROMPT = "q to quit: ";
   const numbered = { env: { NOMO_TEST_NUMBERED_PROMPT: "1" } };

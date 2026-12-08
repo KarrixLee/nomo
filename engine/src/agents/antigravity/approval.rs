@@ -593,6 +593,62 @@ const SAFE_SKILL_COMMANDS: [(&str, &str); 6] = [
     ("usage.mjs", "on"),
 ];
 
+/// key → [script in dist/, its arguments]: every `{{nomo-command <key>}}` the skill templates
+/// (plugin/antigravity-plugin/skills/*/SKILL.md) name. THE one template (NOM-340: it was
+/// antigravity-skill-command.mjs): `nomo setup antigravity-install` expands the skills with it, and the
+/// approval hook rebuilds the safe ones above with [`skill_command`] to know Nomo's own commands.
+pub const SKILL_COMMANDS: [(&str, &str, &str); 13] = [
+    ("status", "status-cmd.mjs", "antigravity --plain"),
+    ("status-verbose", "status-cmd.mjs", "antigravity"),
+    ("approvals-status", "cc-permission.mjs", "status"),
+    ("approvals-on", "cc-permission.mjs", "on"),
+    ("approvals-off", "cc-permission.mjs", "off"),
+    ("usage-status", "usage.mjs", "status"),
+    ("usage-on", "usage.mjs", "on"),
+    ("usage-off", "usage.mjs", "off"),
+    ("reset", "reset.mjs", ""),
+    ("unpair", "unpair.mjs", ""),
+    ("pair", "pair.mjs", ""),
+    ("pair-code", "pair.mjs", "--show-code"),
+    ("pair-wait", "pair.mjs", "wait --timeout 60"),
+];
+
+/// A SKILL.md template with every `{{nomo-command <key>}}` (`[a-z-]+`) replaced by its command for `root`.
+///
+/// # Errors
+///
+/// A key [`SKILL_COMMANDS`] does not have (`unknown Nomo skill command: <key>`).
+pub fn expand_skill_template(text: &str, root: &str) -> Result<String, String> {
+    const OPEN: &str = "{{nomo-command ";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(OPEN) {
+        let (before, from) = rest.split_at(at);
+        out.push_str(before);
+        let after = from.get(OPEN.len()..).unwrap_or_default();
+        let key_len = after
+            .find(|c: char| !(c.is_ascii_lowercase() || c == '-'))
+            .unwrap_or(after.len());
+        let (key, tail) = after.split_at(key_len);
+        match tail.strip_prefix("}}") {
+            Some(tail) if !key.is_empty() => {
+                let (_, script, args) = SKILL_COMMANDS
+                    .iter()
+                    .find(|(k, _, _)| *k == key)
+                    .ok_or_else(|| format!("unknown Nomo skill command: {key}"))?;
+                out.push_str(&skill_command(root, script, args));
+                rest = tail;
+            }
+            _ => {
+                out.push_str(OPEN);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
 /// `skillCommand(root, key)`: `'<root>/scripts/run.sh' '<root>/dist/<script>'[ <args>]`.
 fn skill_command(root: &str, script: &str, args: &str) -> String {
     if args.is_empty() {
@@ -1062,6 +1118,36 @@ mod tests {
             let got =
                 serde_json::to_value(approval_request(&input, &call, &rules, &protected)).unwrap();
             assert_eq!(got, r["expected"], "{name}");
+        }
+    }
+
+    /// The skill template (antigravity-skill-command.mjs until NOM-340): every key expands to its exact
+    /// run.sh line, a spelling outside `[a-z-]+` or an unclosed one is left as text, an unknown key is an
+    /// error; the safe set is drawn from the template and recognised as Nomo's own.
+    #[test]
+    fn skill_templates_expand_every_key_and_refuse_an_unknown_one() {
+        let r = "/h/p";
+        assert_eq!(
+            expand_skill_template("a {{nomo-command pair-wait}} b {{nomo-command reset}}\n", r)
+                .as_deref(),
+            Ok(
+                "a '/h/p/scripts/run.sh' '/h/p/dist/pair.mjs' wait --timeout 60 b '/h/p/scripts/run.sh' '/h/p/dist/reset.mjs'\n"
+            )
+        );
+        let left = "{{nomo-command Pair}} {{nomo-command }} {{nomo-command pair";
+        assert_eq!(expand_skill_template(left, r).as_deref(), Ok(left));
+        assert_eq!(
+            expand_skill_template("{{nomo-command nope}}", r),
+            Err("unknown Nomo skill command: nope".to_owned())
+        );
+        for (script, args) in SAFE_SKILL_COMMANDS {
+            assert!(
+                SKILL_COMMANDS
+                    .iter()
+                    .any(|(_, s, a)| *s == script && *a == args),
+                "{script} {args}"
+            );
+            assert!(is_nomo_skill_command(&skill_command(r, script, args), r));
         }
     }
 

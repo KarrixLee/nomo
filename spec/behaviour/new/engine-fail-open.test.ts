@@ -8,7 +8,7 @@
 import { expect } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, renameSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { PLUGIN, PLUGIN_VERSION, rustBinary, type Sandbox, spec } from "../../harness";
+import { PLUGIN, PLUGIN_VERSION, rustBinary, type Sandbox, setupArgv, spec } from "../../harness";
 import { SHIM_REV, shell } from "../ag/launch-kit";
 
 type Manifest = { hooks: Record<string, { hooks: { command: string }[] }[]> };
@@ -46,7 +46,7 @@ function plant(bin: string, bytes: Buffer, ahead = 0): void {
 
 spec("BS-NEW-250", "a corrupt or wrong-architecture engine binary: every hook line, the shim and run.sh exit 0 with no output (never 2, never 126); the commands say it cannot run; a good binary in its place delivers again", {
   env: { NOMO_OUTBOX: "0", DEVIN_PROJECT_DIR: "/tmp/proj/api" },
-  entries: ["cc-status", "cc-permission", "codex-status", "devin-status", "devin-approve", "cursor-status", "status-cmd"],
+  entries: ["cc-status", "cc-permission", "codex-status", "devin-status", "devin-approve", "cursor-status", "status-cmd", "setup"],
 }, async (sb: Sandbox) => {
   // One copy serves every path: the Devin plugin's repo layout (<repo>/plugin), which is also the root
   // the Claude and Codex lines, the shim and both installers name.
@@ -57,8 +57,8 @@ spec("BS-NEW-250", "a corrupt or wrong-architecture engine binary: every hook li
   sb.write("hook-shim.stamp", `${SHIM_REV} ${root}\n`);
   mkdirSync(sb.path("~/.cursor"), { recursive: true });
   mkdirSync(sb.path("~/.config/devin"), { recursive: true });
-  expect((await sb.exec(["node", join(root, "scripts", "cursor-install.mjs")])).exitCode).toBe(0);
-  expect((await sb.exec(["node", join(root, "scripts", "devin-install.mjs")])).exitCode).toBe(0);
+  expect((await sb.exec(setupArgv(root, "cursor-install"))).exitCode).toBe(0);
+  expect((await sb.exec(setupArgv(root, "devin-install"))).exitCode).toBe(0);
   const cursorLine = commands(JSON.parse(readFileSync(sb.path("~/.cursor/hooks.json"), "utf8"))).find((c) => c.includes("cursor-status"))!;
   const devinLines = commands(JSON.parse(readFileSync(sb.path("~/.config/devin/config.json"), "utf8")));
   const devinRoot = JSON.parse(readFileSync(join(PLUGIN, "..", "hooks.json"), "utf8")) as Manifest["hooks"];

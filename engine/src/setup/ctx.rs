@@ -1,0 +1,373 @@
+//! What one `nomo setup` run knows: its flags, where things live, how it prints, and the plumbing every part
+//! shares (running a program, a read-only git query, PATH lookups).
+
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use super::agents::{AgentId, Status};
+use super::out::Out;
+use super::style::Style;
+use crate::base::paths::{home_text, process_env};
+use crate::base::program::find_on_path;
+use crate::base::version::PLUGIN_VERSION;
+
+pub const REPO: &str = "KarrixLee/nomo";
+pub const CLONE_URL: &str = "https://github.com/KarrixLee/nomo.git";
+/// The line the installer and its commands print on Windows instead of running (NOM-305), until NOM-331 turns
+/// on Claude Code and OpenCode there (see [`AgentId::on_windows`]).
+pub const WINDOWS_LINE: &str = "Nomo doesn't support Windows yet. It runs on macOS and Linux. Details: https://docs.nomo.gg/setup/install";
+/// The file that marks `~/.nomo` as the Nomo app's copy (filled by `--from`), not a git checkout.
+pub const APP_MARK: &str = ".nomo-app";
+
+/// The engine file a plugin folder ships for this computer (`bin/<this>`), or `None` for a system Nomo builds
+/// no engine for.
+pub const fn engine_name() -> Option<&'static str> {
+    if cfg!(target_os = "macos") {
+        Some("nomo-darwin")
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        Some("nomo-linux-x86_64")
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        Some("nomo-linux-aarch64")
+    } else if cfg!(all(windows, target_arch = "x86_64")) {
+        Some("nomo-windows-x86_64.exe")
+    } else {
+        None
+    }
+}
+
+/// How `~/.nomo` is held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Checkout {
+    Missing,
+    /// A git checkout (whose origin is checked before anything pulls it).
+    Git,
+    /// The Nomo app's copy ([`APP_MARK`]): refreshed by the app (`--from`), never pulled.
+    App,
+    /// Something else: never touched.
+    Other,
+}
+
+/// `--approvals on|off` (Cursor only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnOff {
+    On,
+    Off,
+}
+
+impl OnOff {
+    pub const fn word(self) -> &'static str {
+        match self {
+            OnOff::On => "on",
+            OnOff::Off => "off",
+        }
+    }
+}
+
+/// One run.
+#[derive(Debug)]
+pub struct Ctx {
+    pub out: Out,
+    pub style: Style,
+    pub dry: bool,
+    /// `--ref`: pins the `~/.nomo` checkout to a branch or tag.
+    pub git_ref: Option<String>,
+    pub approvals: Option<OnOff>,
+    /// `--from <plugin folder>`: fill `~/.nomo` from the Nomo app's own copy instead of git.
+    pub from: Option<String>,
+    pub home: String,
+    /// `~/.nomo`.
+    pub checkout: String,
+    /// `npx nomo-ai` when this run came through npm, else `bunx nomo-ai`.
+    pub runner: &'static str,
+    /// The name this was run as: `nomo` or `nomo-ai` (the bootstrap says which, `NOMO_AI_INVOKED`).
+    pub invoked: &'static str,
+    /// How the help names commands: `nomo` when run as it or when ours is on PATH, else the runner.
+    pub cmd: String,
+    pub version: &'static str,
+    pub status: Vec<Status>,
+    pub sigint: Sigint,
+    /// `--from` already copied in this run: the next checkout agent uses that copy.
+    pub filled: std::cell::Cell<bool>,
+    /// The setup lock's wait ran out in this run: the next checkout agent fails at once, without a second wait.
+    pub lock_lost: std::cell::Cell<bool>,
+}
+
+impl Ctx {
+    pub fn new(out: Out) -> Self {
+        let home = home_text(&process_env);
+        let runner =
+            if process_env("npm_config_user_agent").is_some_and(|ua| ua.starts_with("npm/")) {
+                "npx nomo-ai"
+            } else {
+                "bunx nomo-ai"
+            };
+        let invoked = if process_env("NOMO_AI_INVOKED").as_deref() == Some("nomo") {
+            "nomo"
+        } else {
+            "nomo-ai"
+        };
+        let mut ctx = Self {
+            out,
+            style: Style {
+                color: super::style::color_wanted(out.json()),
+            },
+            dry: false,
+            git_ref: None,
+            approvals: None,
+            from: None,
+            checkout: format!("{home}/.nomo"),
+            home,
+            runner,
+            invoked,
+            cmd: String::new(),
+            version: PLUGIN_VERSION,
+            status: super::agents::ALL
+                .iter()
+                .map(|_| Status::default())
+                .collect(),
+            sigint: Sigint::default(),
+            filled: std::cell::Cell::new(false),
+            lock_lost: std::cell::Cell::new(false),
+        };
+        let short = super::commands::short_command_state(&ctx);
+        ctx.cmd = if invoked == "nomo" || short.usable() {
+            "nomo".to_owned()
+        } else {
+            runner.to_owned()
+        };
+        ctx
+    }
+
+    pub fn say(&self, line: &str) {
+        self.out.say(line);
+    }
+    pub fn err(&self, line: &str) {
+        self.out.err(line);
+    }
+    pub fn bold(&self, s: &str) -> String {
+        self.style.bold(s)
+    }
+    pub fn dim(&self, s: &str) -> String {
+        self.style.dim(s)
+    }
+
+    pub fn status(&self, agent: AgentId) -> &Status {
+        // ALL has one status per agent, so the index is always there.
+        self.status
+            .get(agent.index())
+            .unwrap_or(&super::agents::NO_STATUS)
+    }
+
+    /// Is `name` an executable on (an absolute entry of) PATH?
+    pub fn on_path(name: &str) -> bool {
+        find_on_path(name, &process_env).is_ok()
+    }
+
+    pub fn exists(path: &str) -> bool {
+        Path::new(path).exists()
+    }
+
+    /// `$XDG_CONFIG_HOME` or `~/.config`.
+    pub fn config_home(&self) -> std::path::PathBuf {
+        process_env("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map_or_else(|| Path::new(&self.home).join(".config"), Into::into)
+    }
+
+    /// The state folder (`NOMO_CC_DIR`, else `~/.config/cc-status`).
+    pub fn cc_dir(&self) -> String {
+        process_env("NOMO_CC_DIR")
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| format!("{}/.config/cc-status", self.home))
+    }
+
+    /// `~/.nomo/plugin`.
+    pub fn plugin(&self) -> String {
+        format!("{}/plugin", self.checkout)
+    }
+
+    /// The checkout's own engine (`~/.nomo/plugin/bin/<this computer's>`), which runs its legs.
+    pub fn engine(&self) -> String {
+        format!(
+            "{}/bin/{}",
+            self.plugin(),
+            engine_name().unwrap_or("nomo-unsupported")
+        )
+    }
+
+    pub fn checkout_kind(&self) -> Checkout {
+        let at = |p: &str| Path::new(&format!("{}/{p}", self.checkout)).exists();
+        if at(".git") {
+            Checkout::Git
+        } else if at(APP_MARK) {
+            Checkout::App
+        } else if Self::exists(&self.checkout) {
+            Checkout::Other
+        } else {
+            Checkout::Missing
+        }
+    }
+
+    /// A step failed if it returns a message. The child's output reaches the user unfiltered (in `--json`
+    /// mode on stderr), because it is usually the real explanation.
+    pub fn run(&self, cmd: &str, args: &[String], opts: RunOpts<'_>) -> Option<String> {
+        let line = std::iter::once(cmd)
+            .chain(args.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ");
+        if self.dry {
+            self.say(&format!("  {} {line}", self.dim("would run:")));
+            return None;
+        }
+        self.say(&format!("  {} {line}", self.dim("$")));
+        let program = if cmd.contains('/') {
+            Ok(std::path::PathBuf::from(cmd))
+        } else {
+            find_on_path(cmd, &process_env)
+        };
+        let program = match program {
+            Ok(p) => p,
+            Err(e) => return Some(format!("{line}\n  {cmd}: {e}")),
+        };
+        let mut command = Command::new(program);
+        command.args(args);
+        if let Some(dir) = opts.cwd {
+            command.current_dir(dir);
+        }
+        if opts.quiet {
+            command.stdout(Stdio::null()).stderr(Stdio::null());
+        } else {
+            command.stdout(self.out.child_stdout());
+        }
+        match command.status() {
+            Err(e) => Some(format!("{line}\n  {e}")),
+            Ok(s) if s.success() => None,
+            Ok(s) => Some(format!("{line}\n  exited {}", exit_text(s))),
+        }
+    }
+
+    /// A read-only git query inside `~/.nomo`: its trimmed stdout, empty on any failure. Every caller reads
+    /// "could not tell" as "not the thing I asked about", the safe reading.
+    pub fn git(&self, args: &[&str]) -> String {
+        let Ok(git) = find_on_path("git", &process_env) else {
+            return String::new();
+        };
+        Command::new(git)
+            .arg("-C")
+            .arg(&self.checkout)
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .map_or_default(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+    }
+}
+
+/// `exited <code>`, or the signal for a child a signal stopped.
+pub fn exit_text(s: std::process::ExitStatus) -> String {
+    if let Some(code) = s.code() {
+        return code.to_string();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt as _;
+        if let Some(sig) = s.signal() {
+            return format!("on signal {}", signal_name(sig));
+        }
+    }
+    "on a signal".to_owned()
+}
+
+#[cfg(unix)]
+fn signal_name(sig: i32) -> String {
+    match sig {
+        libc::SIGINT => "SIGINT".to_owned(),
+        libc::SIGTERM => "SIGTERM".to_owned(),
+        libc::SIGKILL => "SIGKILL".to_owned(),
+        libc::SIGHUP => "SIGHUP".to_owned(),
+        libc::SIGSEGV => "SIGSEGV".to_owned(),
+        libc::SIGABRT => "SIGABRT".to_owned(),
+        other => other.to_string(),
+    }
+}
+
+/// Ctrl-C for the whole run (installed once, never removed: signal-hook cannot hand a signal back to its
+/// default). Normally a SIGINT ends the run with 130, as the default action would; while the picker owns the
+/// terminal (raw mode, which must be put back first) or while `nomo pair` waits for a scan (Ctrl-C stops the
+/// pairing, not the installer), it is only noted.
+#[derive(Debug, Default)]
+pub struct Sigint {
+    exits: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    seen: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Sigint {
+    pub fn install() -> Self {
+        let me = Self::default();
+        me.exits.store(true, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(unix)]
+        {
+            let _ = signal_hook::flag::register_conditional_shutdown(
+                signal_hook::consts::SIGINT,
+                130,
+                std::sync::Arc::clone(&me.exits),
+            );
+            let _ = signal_hook::flag::register(
+                signal_hook::consts::SIGINT,
+                std::sync::Arc::clone(&me.seen),
+            );
+        }
+        me
+    }
+
+    /// Note SIGINT instead of exiting, until the guard drops.
+    pub fn hold(&self) -> SigintHold<'_> {
+        self.seen.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.exits
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        SigintHold(self)
+    }
+
+    /// Like [`Self::hold`], for a step that must not be cut in half (the `~/.nomo` swap): a Ctrl-C during it
+    /// is acted on once it is done, when the guard drops (exit 130, as the default action would have).
+    pub fn defer(&self) -> SigintDefer<'_> {
+        SigintDefer(self.hold())
+    }
+
+    /// Did a SIGINT arrive since [`Self::hold`]?
+    pub fn seen(&self) -> bool {
+        self.seen.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// See [`Sigint::hold`].
+#[derive(Debug)]
+pub struct SigintHold<'a>(&'a Sigint);
+
+impl Drop for SigintHold<'_> {
+    fn drop(&mut self) {
+        self.0
+            .exits
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// See [`Sigint::defer`].
+#[derive(Debug)]
+pub struct SigintDefer<'a>(SigintHold<'a>);
+
+impl Drop for SigintDefer<'_> {
+    fn drop(&mut self) {
+        if self.0.0.seen() {
+            std::process::exit(130);
+        }
+    }
+}
+
+/// How [`Ctx::run`] starts a child.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RunOpts<'a> {
+    pub cwd: Option<&'a str>,
+    /// Its output is noise (the short command's package manager): thrown away.
+    pub quiet: bool,
+}
