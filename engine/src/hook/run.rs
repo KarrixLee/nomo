@@ -610,13 +610,14 @@ fn run(
 
     // Codex ≥0.142 runs installed Claude Code plugins as hook sources, so the CLAUDE entry can fire inside
     // a Codex session. A per-turn `turn_id`, or a transcript under `/.codex/` (session-scoped Codex events
-    // carry no turn_id), restamps the agent to Codex for the whole run. A `/.claude/` path never flips.
+    // carry no turn_id), restamps the agent to Codex for the whole run. A `/.claude/` path never flips. On
+    // Windows the transcript is `C:\Users\me\.codex\…`, so `\` counts as a separator there (NOM-343).
     let agent = if entry_agent == Agent::Claude
         && (input.turn_id.non_empty().is_some()
             || input
                 .transcript_path
                 .get()
-                .is_some_and(|p| p.contains("/.codex/")))
+                .is_some_and(|p| crate::base::paths::node::goes_through(p, ".codex")))
     {
         Agent::Codex
     } else {

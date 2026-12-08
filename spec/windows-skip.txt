@@ -2,7 +2,6 @@
 # Format: <case id or harness:<name>> <reason>. On Windows a listed case is skipped with the reason in its title;
 # any other skip fails there, so nothing is skipped in silence. NOMO_SPEC_WINDOWS_ALL=1 runs the listed cases too,
 # to find lines that no longer apply. spec/harness/windows-skip.test.ts checks every id is a real case, listed once.
-# A group headed TODO(NOM-xxx) is a real Windows gap in the engine with no issue yet.
 
 harness:isolation  isolation.test.ts drives the POSIX sandbox (script(1) pty, perl spawner); not on Windows
 harness:stdin-fifo  stdin-fifo.test.ts tests the POSIX spawner's stdin kept open on a fifo; the Windows spawner has none
@@ -300,16 +299,8 @@ BS-TR-25  two helpers at once (Windows forbids it by design)
 BS-TR-28  two helpers at once (Windows forbids it by design)
 BS-TR-402  two helpers at once (Windows forbids it by design)
 
-# ── TODO(NOM-xxx): no folder watch on Windows (5)
-# The courier's doorbell is a folder watch (base/watch.rs), not built on Windows yet (not_on_windows_yet). Frames wait for the helper's 5 s sweep, so the case's timing fails. Real Windows gap: hook updates reach the phone up to 5 s late.
-BS-TR-14  TODO(NOM-xxx): no folder watch, frames wait for the 5 s sweep
-BS-TR-134  TODO(NOM-xxx): no folder watch, frames wait for the 5 s sweep
-BS-TR-135  TODO(NOM-xxx): no folder watch, frames wait for the 5 s sweep
-BS-TR-403  TODO(NOM-xxx): no folder watch, frames wait for the 5 s sweep
-BS-TR-410  TODO(NOM-xxx): no folder watch, frames wait for the 5 s sweep
-
 # ── LAN (deferred in P-NOM-10: firewall prompt) (9)
-# The LAN listener, frames feed and host hint. LAN on Windows is deferred; its held polls are also woken by the missing folder watch.
+# The LAN listener, frames feed and host hint. LAN on Windows is deferred.
 BS-TR-38  LAN is deferred on Windows
 BS-TR-44  LAN is deferred on Windows
 BS-TR-45  LAN is deferred on Windows
@@ -450,8 +441,8 @@ BS-WDB-52  Codex bridge is unix-socket only (Codex deferred)
 BS-WDB-64  Codex bridge is unix-socket only (Codex deferred)
 BS-WDB-65  Codex bridge is unix-socket only (Codex deferred)
 
-# ── Codex (deferred in P-NOM-10) (26)
-# Codex hook context reads codex-context-unknown, the daemon start finds no program (NOM-330), trust reads paused. Also hook/run.rs restamps only a transcript under "/.codex/", never \.codex\: fix with the Codex slice.
+# ── Codex (deferred in P-NOM-10) (25)
+# Codex hook context reads codex-context-unknown, the daemon start finds no program (NOM-330), trust reads paused.
 BS-AG-34  Codex is deferred on Windows
 BS-HD-13  Codex is deferred on Windows
 BS-HD-14  Codex is deferred on Windows
@@ -464,7 +455,6 @@ BS-HD-44  Codex is deferred on Windows
 BS-HD-67  Codex is deferred on Windows
 BS-HD-79  Codex is deferred on Windows
 BS-HD-83  Codex is deferred on Windows
-BS-HK-09  Codex is deferred on Windows
 BS-HK-82  Codex is deferred on Windows
 BS-HK-85  Codex is deferred on Windows
 BS-HK-86  Codex is deferred on Windows
@@ -479,8 +469,8 @@ BS-WDA-61  Codex is deferred on Windows
 BS-WDB-38  Codex is deferred on Windows
 BS-WDB-51  Codex is deferred on Windows
 
-# ── OpenCode (a later P-NOM-10 slice) (62)
-# OpenCode on Windows comes after Claude Code. Seen: opencode-update hints print a \\?\ verbatim path with mixed slashes; fix with that slice.
+# ── OpenCode (a later P-NOM-10 slice) (61)
+# OpenCode on Windows comes after Claude Code.
 BS-AG-285  OpenCode is a later Windows slice
 BS-AG-287  OpenCode is a later Windows slice
 BS-AG-288  OpenCode is a later Windows slice
@@ -540,7 +530,6 @@ BS-AG-707  OpenCode is a later Windows slice
 BS-AG-720  OpenCode is a later Windows slice
 BS-AG-721  OpenCode is a later Windows slice
 BS-AG-722  OpenCode is a later Windows slice
-BS-NEW-27  OpenCode is a later Windows slice
 BS-NEW-2644  OpenCode is a later Windows slice
 BS-NEW-2982  OpenCode is a later Windows slice
 
@@ -630,9 +619,9 @@ BS-AG-275  Devin is deferred on Windows
 BS-AG-277  Devin is deferred on Windows
 BS-AG-280  Devin is deferred on Windows
 
-# ── TODO(NOM-xxx): a refused loopback connect takes ~2 s on Windows (1)
-# Windows retries a refused TCP connect, so a down relay costs the hook its full 2 s budget and the failure is traced error:timeout, not network.
-BS-TR-16  TODO(NOM-xxx): refused connect takes 2 s, traced timeout
+# ── Windows has no stop signal (1)
+# The case freezes the helper with SIGSTOP so every request that arrives is the hook's own. Windows cannot freeze a process from outside (Bun's kill is TerminateProcess or nothing), so the case can never run there. Not covered on Windows: that the hook's outbox path opens no socket. The engine has no switch to pause the courier, and adding one only for this case is not worth it.
+BS-NEW-15  freezes the helper with SIGSTOP; Windows has no stop signal
 
 # ── Windows cannot rename an open folder (1)
 # The case renames the state folder under a running helper, whose working folder it is (D86). Windows refuses (EBUSY); the swap the case guards against cannot happen there.
