@@ -137,7 +137,7 @@ jobs:
   # The engine on Windows (NOM-320): fmt, clippy (-D warnings) and the unit and integration tests for
   # x86_64-pc-windows-msvc, the runner's own host, on every push (public repository: Windows runners are free).
   # Windows paths that are not built yet refuse with "not supported on Windows yet" (NOM-319); the tests that
-  # need them are Unix-only until their slice lands (NOM-321, NOM-328, NOM-330). The state folder's privacy rule,
+  # need them are Unix-only until their slice lands (NOM-321, NOM-328). The state folder's privacy rule,
   # junctions (made for real with `mklink /J`), atomic replace and the cross-process locks are tested here
   # (NOM-326). The behaviour suite's Windows subset is `spec-windows` below (long: marked commits only).
   engine-windows:
@@ -164,6 +164,9 @@ jobs:
       # A hook's own process lookups (parent, ancestors, their command lines) on this runner's real chain:
       # median under 5 ms, numbers printed in the log (NOM-321).
       - run: cargo test --locked --lib hook_lookups_timing -- --ignored --nocapture
+      # A connect to a closed port on this machine: what Windows alone takes to refuse it (~2 s, it retries the
+      # SYN) and what the relay client takes with its loopback connect timeout, printed in the log (NOM-343).
+      - run: cargo test --locked --lib refused_loopback -- --nocapture
 
   # Licences, advisories, banned and duplicate crates; RustSec advisories. On every push (RUST-STYLE 6).
   supply-chain:

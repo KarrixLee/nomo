@@ -416,8 +416,9 @@ pub enum RelayError {
 pub struct RelayClient {
     /// Remote hosts (the relay), through the environment's proxy if it names one.
     client: reqwest::Client,
-    /// Loopback hosts, never proxied. Built on first use (only a hold's LAN poll and a local relay ever
-    /// ask) and shared by every clone, so a hold builds it once.
+    /// Loopback hosts, never proxied, with a short connect timeout ([`LOOPBACK_CONNECT_TIMEOUT`]). Built on
+    /// first use (only a hold's LAN poll and a local relay ever ask) and shared by every clone, so a hold
+    /// builds it once.
     direct: Arc<OnceLock<reqwest::Client>>,
 }
 
@@ -442,6 +443,24 @@ fn builder() -> reqwest::ClientBuilder {
         .https_only(false) // a local relay (tests, NOMO_WORKER_URL) is plain http, as today
         .redirect(reqwest::redirect::Policy::none())
 }
+
+/// How long a connect to THIS machine may take (NOM-343). The kernel answers a loopback SYN itself, at once:
+/// with a connection when something listens (no program has to run), with a refusal when nothing does. But
+/// Windows does not take a refusal for an answer: it sends the SYN again, twice, so a connect to a closed
+/// local port failed only after ~2 s there (Mac and Linux: under a millisecond), and a hook uploading to a
+/// local relay that was down spent its whole 2 s budget and traced a timeout instead of a network error.
+///
+/// 500 ms, for the whole connect (reqwest's timeout covers every address): `localhost` names `::1` first,
+/// and against a listener on 127.0.0.1 only Windows retries that refusal too, so the second address must
+/// still get its turn when hyper-util's happy-eyeballs fallback starts it at 300 ms (seen on the Windows
+/// runner with a 200 ms cut). A connect to a listening loopback address finishes in microseconds, and
+/// tokio polls the connect before the timer, so the cut lands only on a port that refuses, or on a Linux
+/// listener whose accept queue is full and drops the SYN: a wedged local listener, which every caller
+/// already treats as down (the hold's LAN poll allows 250 ms in all). The one connect that can succeed
+/// late is a `localhost` dev relay on a loaded Windows machine, where the IPv4 fallback starts at ~300 ms
+/// and can pass 500 ms. The helper's LAN peers and the test relays use 127.0.0.1, so only a hand-set
+/// `NOMO_WORKER_URL=http://localhost:…` can hit it.
+const LOOPBACK_CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Is `url`'s host this machine: `localhost`, 127.0.0.0/8 or `::1` (an IPv4-mapped one included)?
 fn is_loopback_url(url: &str) -> bool {
@@ -482,6 +501,7 @@ impl RelayClient {
         }
         let built = builder()
             .no_proxy()
+            .connect_timeout(LOOPBACK_CONNECT_TIMEOUT)
             .build()
             .map_err(|_| RelayError::Setup)?;
         Ok(self.direct.get_or_init(|| built))
@@ -814,6 +834,39 @@ mod tests {
         for s in [400, 401, 403, 302] {
             assert_eq!(classify(&r(s)), Outcome::Rejected, "{s}");
         }
+    }
+
+    /// NOM-343: a connect to a closed port on this machine fails at once as a transport error (the hook
+    /// traces `network`), not after the request's whole budget as a timeout. Windows retries a refused SYN
+    /// for ~2 s; both numbers are printed (`--nocapture`, run so on the Windows CI job).
+    #[test]
+    #[expect(
+        clippy::print_stderr,
+        reason = "the measured numbers are printed for the CI log"
+    )]
+    fn a_refused_loopback_connect_fails_fast_as_a_transport_error() {
+        let addr = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        // What the OS alone takes to refuse it: what every relay call waited before the connect timeout.
+        let started = std::time::Instant::now();
+        let raw = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(5));
+        let os = started.elapsed();
+        let request = Request {
+            method: Method::Post,
+            url: format!("http://{addr}/v1/cc/event"),
+            headers: Vec::new(),
+            body: Some(bytes::Bytes::from_static(b"{}")),
+            timeout: HOOK_POST_TIMEOUT,
+        };
+        let started = std::time::Instant::now();
+        let result = send_blocking(&request);
+        let ours = started.elapsed();
+        eprintln!("refused loopback connect: the OS alone {os:?}, the relay client {ours:?}");
+        assert!(raw.is_err());
+        assert!(matches!(result, Err(RelayError::Transport)), "{result:?}");
+        assert!(ours < Duration::from_secs(1), "{ours:?}");
     }
 
     /// The child half of [`loopback_requests_never_go_through_a_proxy`]: requests to a relay on this

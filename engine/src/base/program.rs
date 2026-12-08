@@ -8,9 +8,7 @@
 //! also leaves the project folder at start-up (`helper::run::main`).
 
 use std::io;
-#[cfg(unix)]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::paths::EnvLookup;
 
@@ -35,24 +33,72 @@ pub fn find_program(name: &str, env: &impl EnvLookup) -> io::Result<PathBuf> {
         .ok_or_else(not_found)
 }
 
-/// [`find_program`] on Windows, not built yet (NOM-330): `PATH` is `;`-separated there, a program may be a
-/// `.exe`, `.cmd` or `.bat` (`PATHEXT`), and a batch file needs `cmd.exe` and its own quoting rules
-/// (CVE-2024-24576), so no program is run until that lookup is written and reviewed.
+/// [`find_program`] on Windows: `PATH` is `;`-separated there (a quoted entry may hold a `;`, as
+/// `std::env::split_paths` reads it) and only ABSOLUTE entries count (a drive-relative `C:bin` or a
+/// root-relative `\bin` resolves against the current drive or folder, like a relative one). The name gets
+/// each of `PATHEXT`'s extensions in turn, but only those `CreateProcess` runs itself ([`DIRECT_EXTS`]): a
+/// `.cmd` or `.bat` needs `cmd.exe` and its own quoting rules (CVE-2024-24576), so a batch file is never
+/// chosen, and a shim-only install reads as not installed.
 ///
 /// # Errors
 ///
-/// Always: [`super::fsx::not_on_windows_yet`].
+/// `NotFound` when there is none, or for a `name` that is not a bare program name (no folder, drive or
+/// extension of its own).
 #[cfg(windows)]
-pub fn find_program(name: &str, _env: &impl EnvLookup) -> io::Result<PathBuf> {
-    Err(super::fsx::not_on_windows_yet(&format!(
-        "finding the program {name:?} (NOM-330)"
-    )))
+pub fn find_program(name: &str, env: &impl EnvLookup) -> io::Result<PathBuf> {
+    let not_found = || io::Error::from(io::ErrorKind::NotFound);
+    if name.is_empty() || name.contains(['/', '\\', ':', '.']) {
+        return Err(not_found());
+    }
+    let exts = program_exts(env);
+    let path = env("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .filter(|dir| dir.is_absolute())
+        .flat_map(|dir| exts.iter().map(move |ext| dir.join(format!("{name}{ext}"))))
+        .find(|candidate| is_executable_file(candidate))
+        .ok_or_else(not_found)
+}
+
+/// The extensions `CreateProcess` starts directly, without `cmd.exe`.
+#[cfg(windows)]
+const DIRECT_EXTS: [&str; 2] = [".com", ".exe"];
+
+/// `PATHEXT`'s extensions in its order, kept only when in [`DIRECT_EXTS`] (lower-cased); Windows' own
+/// default order when it names none of them.
+#[cfg(windows)]
+fn program_exts(env: &impl EnvLookup) -> Vec<&'static str> {
+    let pathext = env("PATHEXT").unwrap_or_default();
+    let mut exts: Vec<&'static str> = Vec::new();
+    for ext in pathext.split(';') {
+        if let Some(direct) = DIRECT_EXTS
+            .iter()
+            .find(|d| d.eq_ignore_ascii_case(ext.trim()))
+            && !exts.contains(direct)
+        {
+            exts.push(direct);
+        }
+    }
+    if exts.is_empty() {
+        exts.extend(DIRECT_EXTS);
+    }
+    exts
+}
+
+/// A regular file (after links, as `CreateProcess` follows them) with an extension `CreateProcess` starts
+/// itself ([`DIRECT_EXTS`]). Windows has no execute bit to check.
+#[cfg(windows)]
+pub fn is_executable_file(path: &Path) -> bool {
+    let direct = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| DIRECT_EXTS.iter().any(|d| d[1..].eq_ignore_ascii_case(e)));
+    direct && std::fs::metadata(path).is_ok_and(|m| m.is_file())
 }
 
 /// A regular file (after links, as `execve` follows them) that this user may execute (`access(X_OK)`, the
 /// uid-aware answer, as `execvp` checks).
 #[cfg(unix)]
-fn is_executable_file(path: &Path) -> bool {
+pub fn is_executable_file(path: &Path) -> bool {
     // `PATH` came through `process_env` (valid UTF-8) and names are ASCII, so `to_str` never drops one.
     std::fs::metadata(path).is_ok_and(|m| m.is_file())
         && path
@@ -134,5 +180,115 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+#[cfg(windows)]
+mod windows_tests {
+    use super::*;
+    use crate::base::fsx::testdir::TestDir;
+
+    fn plant(dir: &Path, name: &str) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let p = dir.join(name);
+        std::fs::write(&p, "MZ").unwrap();
+        p
+    }
+
+    fn env_of(path: String, pathext: Option<&str>) -> impl Fn(&str) -> Option<String> {
+        let pathext = pathext.map(str::to_owned);
+        move |k: &str| match k {
+            "PATH" => Some(path.clone()),
+            "PATHEXT" => pathext.clone(),
+            _ => None,
+        }
+    }
+
+    /// The Unix case's rule on Windows: a planted program reachable only through an empty, relative,
+    /// drive-relative (`C:bin`) or root-relative (`\bin`) entry is never chosen. Planted under the working
+    /// folder (`target\`, git-ignored), so the relative entries really reach it: the temp folder may be on
+    /// another drive.
+    #[test]
+    fn relative_and_empty_path_entries_are_never_searched() {
+        let rel = format!(r"target\program-win-{}", std::process::id());
+        let cwd = std::env::current_dir().unwrap();
+        let good = cwd.join(&rel);
+        let found = plant(&good, "agy.exe");
+        let cwd_text = cwd.display().to_string();
+        let drive_relative = format!("{}{rel}", &cwd_text[..2]);
+        let root_relative = format!(r"{}\{rel}", &cwd_text[2..]);
+        for reaching in [&rel, &drive_relative, &root_relative] {
+            assert!(Path::new(reaching).join("agy.exe").is_file(), "{reaching}");
+        }
+        let all = format!(
+            ";.;{rel};{drive_relative};{root_relative};{}",
+            good.display()
+        );
+        let chosen = find_program("agy", &env_of(all, None));
+        let refused: Vec<io::Result<PathBuf>> = [
+            String::new(),
+            ";".into(),
+            ".".into(),
+            rel,
+            drive_relative,
+            root_relative,
+        ]
+        .into_iter()
+        .map(|only| find_program("agy", &env_of(only, None)))
+        .collect();
+        std::fs::remove_dir_all(&good).unwrap();
+        assert_eq!(chosen.unwrap(), found);
+        for err in refused {
+            assert_eq!(err.unwrap_err().kind(), io::ErrorKind::NotFound);
+        }
+    }
+
+    /// Only `.exe`/`.com` regular files count, in `PATHEXT`'s order: a batch file or a folder named like the
+    /// program never does, and a name must be bare.
+    #[test]
+    fn only_a_directly_runnable_file_counts_in_pathext_order() {
+        let dir = TestDir::new("program-win-x");
+        let a = dir.path().join("a");
+        let b = dir.path().join("b");
+        let c = dir.path().join("c");
+        plant(&a, "agy.cmd");
+        plant(&a, "agy.bat");
+        plant(&a, "agy");
+        std::fs::create_dir_all(b.join("agy.exe")).unwrap();
+        let com = plant(&c, "agy.com");
+        let exe = plant(&c, "agy.exe");
+        let path = format!("{};{};\"{}\"", a.display(), b.display(), c.display());
+        let stock = ".COM;.EXE;.BAT;.CMD;.VBS;.JS";
+        assert_eq!(
+            find_program("agy", &env_of(path.clone(), Some(stock))).unwrap(),
+            com
+        );
+        assert_eq!(
+            find_program("agy", &env_of(path.clone(), Some(".BAT;.CMD;.EXE"))).unwrap(),
+            exe
+        );
+        // Only batch extensions (or none): Windows' own default order, never a batch file.
+        assert_eq!(
+            find_program("agy", &env_of(path.clone(), Some(".CMD"))).unwrap(),
+            com
+        );
+        assert_eq!(
+            find_program("agy", &env_of(path.clone(), None)).unwrap(),
+            com
+        );
+        let only_batch = a.display().to_string();
+        assert!(find_program("agy", &env_of(only_batch, Some(stock))).is_err());
+        for bad in [
+            "", "c\\agy", "c/agy", "C:agy", "agy.exe", "agy.cmd", "..\\agy",
+        ] {
+            assert!(
+                find_program(bad, &env_of(path.clone(), Some(stock))).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(is_executable_file(&exe));
+        assert!(!is_executable_file(&a.join("agy.cmd")));
+        assert!(!is_executable_file(&b.join("agy.exe")));
     }
 }

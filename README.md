@@ -309,9 +309,20 @@ your keyring), your proxy and CA settings when set (`HTTPS_PROXY`, `HTTP_PROXY`,
 case, `SSL_CERT_FILE`, `SSL_CERT_DIR`: agy talks only to Google, and behind a proxy it would otherwise just
 time out; their values are never written to a log, since a proxy URL can hold a password), plus
 `AGY_CLI_DISABLE_AUTO_UPDATE=true` and `BROWSER=/usr/bin/false`. It gets a private
-`0700` folder (`~/.config/cc-status/usage-tmp`, emptied before and after each read) as its temp and
+folder (`~/.config/cc-status/usage-tmp`, `0700` on macOS and Linux, on Windows the profile folder's own
+access list; emptied before and after each read) as its temp and
 working folder, no stdin, at most 1 MiB of output, a lower CPU priority and 90 seconds. Its whole process
-group is killed when the read ends, on success too, so nothing agy started outlives the read. Its answer is read as untrusted input: limited to 8 groups and 32 limits,
+group is killed when the read ends, on success too, so nothing agy started outlives the read. On Windows
+the same read runs `agy.exe`, found only on absolute `PATH` folders or in `%LOCALAPPDATA%\agy\bin` (where
+Google's installer puts it), and only as an `.exe` or `.com` file: a `.cmd` or `.bat` file named agy is never
+run (batch files go through `cmd.exe` and its own quoting rules). Its environment is the Windows
+counterpart of the list above: `SystemRoot`, `SystemDrive`, `windir`, `ComSpec`, `PATHEXT`, `PATH`, your
+user folders (`USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE`, `HOMEPATH`), `ProgramData`,
+`ProgramFiles`, `USERNAME`, `USERDOMAIN`, the same proxy and CA settings, and
+`AGY_CLI_DISABLE_AUTO_UPDATE=true`. `TEMP` and `TMP` point to the private folder. It starts with no console
+window, at below-normal priority, and when the read ends, agy and the processes it started that are still
+linked to it by parent (checked by start time) are stopped. A process whose own parent already exited has
+no such link and is not reached yet. Its answer is read as untrusted input: limited to 8 groups and 32 limits,
 each name cut to 64 characters, nothing else kept. Each limit's group, name, window, fraction left and reset
 time, plus the agy version and when it was read, are sealed with the pairing key and uploaded to
 `/v1/cc/full` (`what: "usage"`). That happens when the numbers or the computer's name change, or every 3 hours so the phone can
@@ -423,7 +434,10 @@ reparse point. The state folder, `sessions/`, `cursor-ignored/`, `outbox/` and `
 real folder, and every file in them is opened as itself, never through a link or junction: Nomo refuses
 junctions on Windows everywhere it refuses symbolic links on macOS and Linux. Nomo does not check who owns (by SID) the folder
 or its files: that needs Windows calls Rust reaches only through `unsafe` code or another library, and inside
-your user folder only you, SYSTEM and administrators can create files anyway.
+your user folder only you, SYSTEM and administrators can create files anyway. The activity summary on
+Windows reads only the agents whose Windows folders are known (Claude Code's `%USERPROFILE%\.claude`, Codex's
+`%USERPROFILE%\.codex` or `CODEX_HOME`, Antigravity's `%USERPROFILE%\.gemini`); OpenCode, Devin and Claude
+Desktop are not read there until their Windows folders are verified.
 
 A hook never takes over another agent's session: if a session id already belongs to a different agent's
 row, the hook changes nothing and sends nothing.
