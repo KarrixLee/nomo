@@ -854,12 +854,12 @@ mod tests {
             );
         }
 
-        /// s1 is held off because the courier owns it (a frame of it waits in outbox/, which this relay
-        /// refuses the courier) in the sweep where s2's greet claims the pairing; once the frame is gone,
-        /// s1 is greeted. A session that went away leaves the owed set.
+        /// s1 is held off because the courier owns it (a frame of it waits in outbox/) in the sweep where
+        /// s2's greet claims the pairing; once the frame is gone, s1 is greeted. A session that went away
+        /// leaves the owed set.
         #[test]
         fn a_courier_owned_hold_off_stays_owed_and_a_gone_session_leaves() {
-            let (url, posts) = relay(|_, watchdog, _| if watchdog { 200 } else { 500 });
+            let (url, posts) = relay(|_, _, _| 200);
             let rig = Rig::with_url("greet-courier", &url);
             let mut state = HelperState::new();
             record(&rig, "s1", LONG_AGO, &serde_json::json!({}));
@@ -882,12 +882,12 @@ mod tests {
                 body,
             };
             crate::outbox::frame::write_outbox_frame(&rig.env.paths, &frame).unwrap();
-            // The courier reads the pairing from disk (an unpaired one drops every frame).
-            let config = serde_json::json!({
-                "url": url, "pairingId": rig.config.pairing_id.as_str(), "pcSecret": "secret",
-                "e2eKeyB64": crate::crypto::b64::encode_url(&crate::helper::run::test_rig::KEY_BYTES),
-            });
-            std::fs::write(rig.env.paths.config(), config.to_string()).unwrap();
+            // The courier reads the pairing from disk before every batch. A pairing it cannot read yet
+            // (mid-pairing) makes it leave the outbox alone, so s1's frame waits there for the whole
+            // sweep. With a pairing it could send under, the courier's failed upload deletes the frame
+            // (the debt nets take over) and the cycle can end with the upload in flight, leaving its
+            // send lock behind for the next cycle's courier: both made this case flaky (NOM-346).
+            std::fs::write(rig.env.paths.config(), "{}").unwrap();
             sweep(&rig, &mut state);
             assert_eq!(
                 greets(&posts, "s1"),
