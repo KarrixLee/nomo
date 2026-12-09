@@ -764,8 +764,8 @@ describe("both layouts: the engine binary (2.5.5) and run.sh + dist (2.5.4), rev
   });
 });
 
-describe("Windows (Git Bash, MSYS2, Cygwin): hooks stay silent, commands say Windows isn't supported (NOM-305)", () => {
-  const WINDOWS_LINE = "Nomo doesn't support Windows yet. It runs on macOS and Linux. Details: https://docs.nomo.gg/setup/install\n";
+describe("Windows (Git Bash, MSYS2, Cygwin): hooks stay silent, commands point to npx nomo-ai (NOM-305, NOM-331)", () => {
+  const WINDOWS_LINE = "Nomo's agent sessions aren't on Windows yet. To pair this computer for usage limits, run npx nomo-ai in PowerShell. Details: https://docs.nomo.gg/setup/install\n";
 
   /** A home whose PATH answers `uname` as Git Bash does, and a 2.5.5 root whose engine cannot start there:
    *  "unrunnable" is the Linux build MSYS sees as not executable, "absent" is no build at all. */

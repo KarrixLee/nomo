@@ -13,7 +13,7 @@ use std::path::Path;
 use std::process::Command;
 
 use super::agents::{AgentId, strings};
-use super::ctx::{Ctx, RunOpts, WINDOWS_LINE};
+use super::ctx::{Ctx, RunOpts};
 use crate::base::paths::process_env;
 
 /// The commands, and which entry each runs with which arguments. `pair code` is the typeable-code form.
@@ -115,7 +115,11 @@ impl Ctx {
 
     /// The copy that runs `entry`: the HIGHEST plugin version among the installed roots with `scripts/run.sh`
     /// and `dist/<entry>.mjs` (the first on a tie). An older copy may lack what the command is for.
+    /// Windows (NOM-331): the install folder's engine itself, which runs every command (no run.sh there).
     pub fn installed_entry(&self, entry: &str) -> Option<String> {
+        if cfg!(windows) {
+            return super::windows::installed_engine().map(|e| e.to_string_lossy().into_owned());
+        }
         let version = |root: &str| {
             let v = plugin_version(root);
             if v.is_empty() {
@@ -145,10 +149,6 @@ impl Ctx {
             self.say(&self.usage());
             return 0;
         }
-        if cfg!(windows) {
-            self.err(WINDOWS_LINE);
-            return 1;
-        }
         let Some((entry, args)) = command_entry(name, rest) else {
             return 2;
         };
@@ -159,18 +159,25 @@ impl Ctx {
             ));
             return 1;
         };
-        let run_sh = format!("{root}/scripts/run.sh");
-        let dist = format!("{root}/dist/{entry}.mjs");
+        // Windows: `<engine> <entry>`; elsewhere `<root>/scripts/run.sh <root>/dist/<entry>.mjs`.
+        let (program, lead) = if cfg!(windows) {
+            (root, entry.to_owned())
+        } else {
+            (
+                format!("{root}/scripts/run.sh"),
+                format!("{root}/dist/{entry}.mjs"),
+            )
+        };
         let exec = |extra: &[String]| -> i32 {
-            match Command::new(&run_sh)
-                .arg(&dist)
+            match Command::new(&program)
+                .arg(&lead)
                 .args(extra)
                 .stdout(self.out.child_stdout())
                 .status()
             {
                 Ok(s) => s.code().unwrap_or(1),
                 Err(e) => {
-                    self.err(&format!("nomo-ai: could not run {run_sh}: {e}"));
+                    self.err(&format!("nomo-ai: could not run {program}: {e}"));
                     1
                 }
             }
@@ -384,7 +391,9 @@ impl ShortCommand {
 
 pub fn short_command_state(ctx: &Ctx) -> ShortCommand {
     let path = process_env("PATH").unwrap_or_default();
-    for dir in path.split(':') {
+    // The platform's separator (`;` on Windows, whose `C:\…` entries a `:` split would cut in two).
+    for dir in std::env::split_paths(&path) {
+        let dir = dir.to_string_lossy();
         if dir.is_empty() || dir.ends_with("/node_modules/.bin") {
             continue;
         }

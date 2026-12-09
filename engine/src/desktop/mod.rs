@@ -63,6 +63,13 @@ pub fn companion_alive(paths: &StatePaths) -> bool {
         .is_ok_and(|lock| matches!(lock.try_lock_shared(), Err(TryLockError::WouldBlock)))
 }
 
+/// Does a live helper hold its instance lock (`watchdog.lock`, taken before its pidfile and held until it
+/// exits, crash included)? The same shared try-lock as [`companion_alive`].
+pub fn helper_alive(paths: &StatePaths) -> bool {
+    ownership::open_lock_file(&ownership::instance_lock_path(&paths.watchdog_pid()), false)
+        .is_ok_and(|lock| matches!(lock.try_lock_shared(), Err(TryLockError::WouldBlock)))
+}
+
 /// Which companion runs, for `status`: its pidfile when a live companion holds the lock (`Some(None)` when
 /// the pidfile cannot be read), `None` when none runs.
 pub fn running(paths: &StatePaths) -> Option<Option<Pidfile>> {

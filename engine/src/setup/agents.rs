@@ -139,11 +139,6 @@ impl AgentId {
     pub const fn from_checkout(self) -> bool {
         !matches!(self, AgentId::Claude | AgentId::Codex)
     }
-    /// Supported on Windows by `nomo setup`. NOM-331 turns on Claude Code and OpenCode (the 2.5.8 Windows
-    /// agents); the rest (Antigravity hooks, Cursor, Codex, Devin) are refused there with a plain line.
-    pub const fn on_windows(self) -> bool {
-        false
-    }
     /// The checkout leg (`nomo setup <this>`).
     pub const fn leg(self) -> Option<&'static str> {
         match self {

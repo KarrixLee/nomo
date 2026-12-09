@@ -95,7 +95,10 @@ jobs:
       - name: build
         run: |
           env -u NOMO_DEV_BUILD engine/build-release.sh --locked --target x86_64-pc-windows-msvc
-          mkdir -p out && cp engine/target/x86_64-pc-windows-msvc/release/nomo.exe out/nomo-windows-x86_64.exe
+          mkdir -p out out-desktop && cp engine/target/x86_64-pc-windows-msvc/release/nomo.exe out/nomo-windows-x86_64.exe
+          # Nomo Desktop (NOM-338) for Windows: the npx bootstrap downloads it beside the engine and `nomo setup`
+          # installs both (NOM-331). Built by the same cargo run (both are [[bin]] targets of engine/).
+          cp engine/target/x86_64-pc-windows-msvc/release/nomo-desktop.exe out-desktop/nomo-desktop-windows-x86_64.exe
       - name: check
         run: |
           f=out/nomo-windows-x86_64.exe
@@ -109,10 +112,20 @@ jobs:
           # Every hook starts this file: the DLLs it imports are an exact allowlist, read from its import table.
           tools/check-windows-imports.sh "$f"
           (cd out && sha256sum nomo-windows-x86_64.exe >nomo-windows-x86_64.exe.sha256 && cat nomo-windows-x86_64.exe.sha256)
+          d=out-desktop/nomo-desktop-windows-x86_64.exe
+          tools/check-release-binary.sh "$d"
+          if LC_ALL=C grep -a -i -q -E 'vcruntime[0-9]+\.dll|msvcp[0-9]+\.dll' "$d"; then echo "$d needs the Visual C++ runtime" >&2; exit 1; fi
+          tools/check-windows-imports.sh --desktop "$d"
+          (cd out-desktop && sha256sum nomo-desktop-windows-x86_64.exe >nomo-desktop-windows-x86_64.exe.sha256 && cat nomo-desktop-windows-x86_64.exe.sha256)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: nomo-windows-x86_64.exe
           path: out/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nomo-desktop-windows-x86_64.exe
+          path: out-desktop/
           if-no-files-found: error
 
   # The Windows size budget (NOM-320): the exe may be at most the Linux x86_64 file plus 1 MB (1048576 bytes).

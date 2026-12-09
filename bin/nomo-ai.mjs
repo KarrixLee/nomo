@@ -4,13 +4,19 @@
 // The installer itself is Rust: the Nomo engine's `nomo setup` (engine/src/setup/), the same program the Nomo
 // app runs on first launch and the Windows installer runs. This file only gets that program and hands over:
 //
-//   1. pick the engine file for this computer (nomo-darwin, nomo-linux-x86_64, …);
+//   1. pick the engine file for this computer (nomo-darwin, nomo-linux-x86_64, nomo-windows-x86_64.exe, …);
+//      on Windows also Nomo Desktop (nomo-desktop-windows-x86_64.exe), which `nomo setup` installs beside it;
 //   2. take its SHA-256 from SHA256SUMS, which ships INSIDE this npm package (plugin/bin/SHA256SUMS of the
 //      release the package was published from);
 //   3. use the cached copy when its hash matches, else download it from that release's tag on GitHub (fetch,
 //      or curl behind a proxy) and check the hash before it is ever run (a mismatch is refused, never run);
 //   4. refuse an engine that has no `setup` (`--entries`), then run `<engine> setup <the same arguments>`
 //      with the terminal attached, and exit with its status.
+//
+// WINDOWS (NOM-331): no Git for Windows, no shell. Only the verified .exe is ever run (and System32's curl.exe
+// behind a proxy, by its full path: Windows looks in the current folder first), never a .cmd (CVE-2024-27980),
+// and the cache is %LOCALAPPDATA%\nomo-ai: the user's own by its access list, so the owner and mode checks below
+// are Unix-only. `nomo setup` is told both hashes (NOMO_AI_SHA256) and checks its copies in the install folder.
 //
 // NO INSTALL LOGIC HERE, and no postinstall hook: everything an install does is in the engine, and it only runs
 // because a person typed the command.
@@ -23,6 +29,9 @@ import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO = "KarrixLee/nomo";
+const WINDOWS = process.platform === "win32";
+/** Nomo Desktop on Windows: downloaded and checked like the engine, saved beside it. */
+const COMPANION = "nomo-desktop-windows-x86_64.exe";
 const PKG = join(dirname(fileURLToPath(import.meta.url)), "..");
 const VERSION = JSON.parse(readFileSync(join(PKG, "package.json"), "utf8")).version;
 // Tests point this at a local server; users never set it. Whatever it serves must still match the hash.
@@ -43,6 +52,7 @@ function engineName() {
   if (platform === "darwin") return "nomo-darwin"; // one universal file
   if (platform === "linux" && arch === "x64") return "nomo-linux-x86_64";
   if (platform === "linux" && arch === "arm64") return "nomo-linux-aarch64";
+  if (platform === "win32" && arch === "x64") return "nomo-windows-x86_64.exe";
   return null;
 }
 
@@ -73,11 +83,26 @@ function expectedHash(name) {
   return die(`SHA256SUMS lists no ${name}. Reinstall nomo-ai.`);
 }
 
+/** A full Windows drive path: `C:\…` or `C:/…` (not `\cache`, which is on the current drive, nor `C:cache`).
+ *  @param {string} p */
+const driveAbsolute = (p) => /^[A-Za-z]:[\\/]/.test(p);
+/** A Windows path that names one place whatever the current folder and drive: a drive path or
+ *  `\\server\share\…` (a roaming LOCALAPPDATA). The engine's rule too (Rust's is_absolute).
+ *  @param {string} p */
+const windowsAbsolute = (p) => driveAbsolute(p) || /^[\\/]{2}[^\\/]+[\\/][^\\/]+/.test(p);
+
 /** The cache base: XDG_CACHE_HOME when it is absolute (the XDG spec: a relative one is invalid, ignored),
- *  else ~/.cache. */
+ *  else ~/.cache. Windows: %LOCALAPPDATA% only, where `nomo setup` installs too, so both refuse the same
+ *  missing or odd value (XDG_CACHE_HOME is a Unix convention, ignored there). */
 function cacheBase() {
+  if (WINDOWS) {
+    const local = process.env.LOCALAPPDATA ?? "";
+    if (!windowsAbsolute(local)) die(`LOCALAPPDATA is ${local ? `not a full path (${local})` : "not set"}, so there is no folder to put Nomo in. Sign in to Windows normally (it sets LOCALAPPDATA) and try again.`);
+    return local;
+  }
   const xdg = process.env.XDG_CACHE_HOME;
-  return xdg && isAbsolute(xdg) ? xdg : join(homedir(), ".cache");
+  if (xdg && isAbsolute(xdg)) return xdg;
+  return join(homedir(), ".cache");
 }
 const cacheRoot = () => join(cacheBase(), "nomo-ai");
 
@@ -101,6 +126,7 @@ const refuse = (dir, problem, advice = "Remove it (or fix it) and try again.") =
 function ownDir(dir) {
   const st = makeDir(dir, false);
   const problem = !st.isDirectory() ? "is not a plain folder (a symbolic link or a file)"
+    : WINDOWS ? "" // no uid or mode bits there (see the top)
     : st.uid !== process.getuid?.() ? "belongs to another user"
     : st.mode & 0o022 ? "can be written by other users"
     : "";
@@ -128,6 +154,7 @@ function baseDir(dir) {
   const me = process.getuid?.();
   const sticky = (st.mode & 0o1000) !== 0;
   const problem = !st.isDirectory() ? "is not a plain folder (a symbolic link or a file)"
+    : WINDOWS ? ""
     : st.uid !== me && st.uid !== 0 ? "belongs to another user"
     : sticky ? ""
     : st.mode & 0o002 ? "can be written by other users"
@@ -135,9 +162,12 @@ function baseDir(dir) {
     : "";
   // Never "remove it": the base holds every app's cache. Write access is fixable in place; the rest is not.
   if (problem) refuse(dir, problem, problem.startsWith("can be written")
-    ? `Run \`chmod go-w ${dir}\` (or set XDG_CACHE_HOME to a folder only you can write), then try again.`
+    ? `Run \`chmod go-w ${shellQuote(dir)}\` (or set XDG_CACHE_HOME to a folder only you can write), then try again.`
     : "Set XDG_CACHE_HOME to a folder only you can write, then try again.");
 }
+
+/** `s` as one POSIX shell word, for advice the user pastes. @param {string} s */
+const shellQuote = (s) => `'${s.replaceAll("'", "'\\''")}'`;
 
 /** Old engines in the cache: every other `<sha256>` folder that is ours. Never fatal. @param {string} keep */
 function prune(keep) {
@@ -147,7 +177,7 @@ function prune(keep) {
     const dir = join(root, name);
     try {
       const st = lstatSync(dir);
-      if (st.isDirectory() && st.uid === process.getuid?.()) rmSync(dir, { recursive: true, force: true });
+      if (st.isDirectory() && (WINDOWS || st.uid === process.getuid?.())) rmSync(dir, { recursive: true, force: true });
     } catch (e) {
       process.stderr.write(`nomo-ai: warning: could not remove the old ${dir}: ${why(e)}\n`);
     }
@@ -157,6 +187,20 @@ function prune(keep) {
 // Node's fetch (18–22) ignores these; curl honours them.
 const PROXIED = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"].some((v) => process.env[v]);
 
+/** The largest file taken: the engines are ~10 MB, so anything near this is not one of ours. */
+const MAX_BYTES = 100 * 1024 * 1024;
+/** Only this scheme, redirects included: https (a test's local NOMO_AI_DOWNLOAD_BASE: its own). */
+const SCHEME = new URL(BASE).protocol.replace(":", "");
+
+/** curl: Windows' own (System32, since 1803) by its full path, as Windows would otherwise look in the current
+ *  folder first; elsewhere the one on PATH. SystemRoot counts only as a drive path: Windows is never on a
+ *  network share, so `\\host\share` there is not its own folder (the engine's `windows_folder` agrees). */
+function curlProgram() {
+  if (!WINDOWS) return "curl";
+  const root = process.env.SystemRoot ?? "";
+  return join(driveAbsolute(root) ? root : "C:\\Windows", "System32", "curl.exe");
+}
+
 /** Write `url` to `out`: fetch, or curl when a proxy is set or fetch cannot connect. Returns the error, or "".
  *  @param {string} url @param {string} out */
 async function download(url, out) {
@@ -165,39 +209,66 @@ async function download(url, out) {
     try {
       const res = await fetch(url);
       if (!res.ok) return `HTTP ${res.status}`; // the server answered: curl would get the same
-      writeFileSync(out, Buffer.from(await res.arrayBuffer()), { mode: 0o700 });
+      if (new URL(res.url).protocol !== `${SCHEME}:`) return `redirected to ${res.url}, which is not ${SCHEME}`;
+      if (Number(res.headers.get("content-length")) > MAX_BYTES) return "the file is too large to be Nomo";
+      // Read in chunks and stop past the cap: a server that sends no Content-Length is never buffered whole.
+      /** @type {Uint8Array[]} */
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of res.body ?? []) {
+        size += chunk.length;
+        if (size > MAX_BYTES) return "the file is too large to be Nomo"; // leaving the loop cancels the stream
+        chunks.push(chunk);
+      }
+      writeFileSync(out, Buffer.concat(chunks), { mode: 0o700 });
       return "";
     } catch (e) {
       failed = `${why(e)}; `;
     }
   }
-  const r = spawnSync("curl", ["-fsSL", "--output", out, url], { stdio: ["ignore", "ignore", "pipe"], encoding: "utf8" });
+  // -q first: the user's .curlrc (a `-k`, say) never applies. --max-filesize is checked against Content-Length
+  // alone by older curl, so a body with none can run past it there: the SHA-256 check after is the real guard.
+  const r = spawnSync(CURL, ["-q", "-fsSL", "--proto", `=${SCHEME}`, "--proto-redir", `=${SCHEME}`, "--max-filesize", String(MAX_BYTES), "--output", out, url], {
+    cwd: dirname(out), // our private folder, never wherever the user ran this from
+    stdio: ["ignore", "ignore", "pipe"],
+    encoding: "utf8",
+  });
   if (r.status === 0) return "";
   return `${failed}curl: ${r.error ? r.error.message : r.stderr.trim() || `exit ${r.status}`}`;
 }
+const CURL = curlProgram();
 
-/** The verified engine: a repo clone's own committed one, else the cache, else a fresh download. */
-async function engine() {
-  // Until NOM-331. Before SHA256SUMS: this package lists no Windows engine, and that is not the problem.
-  if (process.platform === "win32" || process.platform === "cygwin") {
-    process.stderr.write("Nomo doesn't support Windows yet. It runs on macOS and Linux. Details: https://docs.nomo.gg/setup/install\n");
-    process.exit(1);
+/** `renameSync`, retried a few times over ~2.5 s while Windows refuses it: a scanner (Defender) holds a freshly
+ *  written .exe open for a moment. @param {string} from @param {string} to */
+async function renameRetried(from, to) {
+  for (let pause = 10; ; pause *= 2) {
+    try {
+      return renameSync(from, to);
+    } catch (e) {
+      const code = /** @type {NodeJS.ErrnoException} */ (e).code ?? "";
+      if (!WINDOWS || pause > 1280 || !["EPERM", "EBUSY", "EACCES"].includes(code)) throw e;
+      await new Promise((r) => setTimeout(r, pause));
+    }
   }
-  const name = engineName();
-  if (!name) die(`Nomo has no program for this system (${process.platform} ${process.arch}). It runs on macOS and Linux (x86_64, arm64).`);
-  const want = expectedHash(name);
-  // Run from a clone of the repo: the committed engine sits beside SHA256SUMS. Used only when it matches.
-  const local = join(PKG, "plugin", "bin", name);
-  if (matches(local, want)) return local;
-  // The base too: whoever can write there can swap our folder for theirs.
-  baseDir(cacheBase());
-  const root = cacheRoot();
-  ownDir(root);
-  const dir = join(root, want);
-  ownDir(dir);
-  const file = join(dir, name);
-  if (matches(file, want)) return file;
+}
 
+/** Downloads a killed run left in `dir` (`<file>.<pid>.tmp`), more than ten minutes old: a run still
+ *  downloading next to this one keeps its own. @param {string} dir */
+function pruneTmp(dir) {
+  for (const name of readdirSync(dir)) {
+    if (!/\.\d+\.tmp$/.test(name)) continue;
+    const tmp = join(dir, name);
+    try {
+      const st = lstatSync(tmp);
+      if (st.isFile() && Date.now() - st.mtimeMs > 10 * 60 * 1000) rmSync(tmp, { force: true });
+    } catch { /* gone already, or not ours to remove */ }
+  }
+}
+
+/** `name` at `file`, matching `want`: the cached copy, else a fresh download checked before it is kept.
+ *  Returns whether it downloaded. @param {string} name @param {string} want @param {string} file */
+async function verified(name, want, file) {
+  if (matches(file, want)) return false;
   process.stderr.write(`nomo-ai: downloading the Nomo program ${VERSION} (${name})…\n`);
   const tmp = `${file}.${process.pid}.tmp`;
   const failed = await download(`${BASE}/${name}`, tmp);
@@ -212,16 +283,41 @@ async function engine() {
   }
   try {
     chmodSync(tmp, 0o755);
-    renameSync(tmp, file);
+    await renameRetried(tmp, file);
   } catch (e) {
     rmSync(tmp, { force: true });
-    return die(`could not save ${file}: ${why(e)}`);
+    return die(`could not save ${file}: ${why(e)}${WINDOWS ? ". Something (an antivirus scan?) kept it open; try again in a moment." : ""}`);
   }
-  prune(want);
-  return file;
+  return true;
 }
 
-const bin = await engine();
+/** The verified engine (and the hashes `nomo setup` checks its copies against): a repo clone's own committed
+ *  one, else the cache, else a fresh download. On Windows Nomo Desktop is verified into the same folder, beside
+ *  the engine, where `nomo setup` looks for it. */
+async function engine() {
+  const name = engineName();
+  if (!name) die(`Nomo has no program for this system (${process.platform} ${process.arch}). It runs on macOS, Linux (x86_64, arm64) and Windows (x86_64).`);
+  const want = expectedHash(name);
+  // Before anything is downloaded: a package that cannot check the companion installs nothing.
+  const companion = WINDOWS ? expectedHash(COMPANION) : "";
+  // Run from a clone of the repo: the committed engine sits beside SHA256SUMS. Used only when it matches.
+  const local = join(PKG, "plugin", "bin", name);
+  if (matches(local, want) && (!WINDOWS || matches(join(PKG, "plugin", "bin", COMPANION), companion))) return { bin: local, want, companion };
+  // The base too: whoever can write there can swap our folder for theirs.
+  baseDir(cacheBase());
+  const root = cacheRoot();
+  ownDir(root);
+  const dir = join(root, want);
+  ownDir(dir);
+  pruneTmp(dir);
+  const file = join(dir, name);
+  const fresh = await verified(name, want, file);
+  const freshCompanion = WINDOWS && (await verified(COMPANION, companion, join(dir, COMPANION)));
+  if (fresh || freshCompanion) prune(want);
+  return { bin: file, want, companion };
+}
+
+const { bin, want, companion } = await engine();
 // A pre-2.5.8 engine has no `setup` and exits 0 in silence on a name it does not know: ask it first.
 const listed = spawnSync(bin, ["--entries"], { encoding: "utf8" });
 if (!(listed.stdout ?? "").split("\n").some((l) => l.trim() === "setup")) {
@@ -239,6 +335,8 @@ const r = spawnSync(bin, ["setup", ...args], {
     // `nomo pair` vs `bunx nomo-ai pair` in what it prints; the runtime for the CVE floor warning.
     NOMO_AI_INVOKED: (process.argv[1] ?? "").split(/[\\/]/).pop() === "nomo" ? "nomo" : "nomo-ai",
     NOMO_AI_RUNTIME: process.versions.bun ? `bun ${process.versions.bun}` : `node ${process.versions.node}`,
+    // Windows: what `nomo setup` checks its copies in the install folder against (engine, then Nomo Desktop).
+    ...(WINDOWS ? { NOMO_AI_SHA256: `${want} ${companion}` } : {}),
   },
 });
 if (r.error) die(`could not run ${bin}: ${r.error.message}`);

@@ -11,15 +11,21 @@
 //! already-installed (with `update`, the host command to run, when there is one) | skipped (with `reason`) |
 //! unsupported (with `error`) | failed (with `error` and `hint`). `uninstall --json` answers removed |
 //! manual (Claude Code, Codex: `update` is the host's own removal command) | failed. The exit status is 1
-//! when any agent failed or none was found, 2 for a refused command line.
+//! when any agent failed or none was found, 2 for a refused command line. Windows (NOM-331) adds one row for
+//! Nomo itself: `{"agent":"nomo","ok":true,"action":"installed"}` (or removed, with `reason` when a test run
+//! left the sign-in entry alone | skipped with `reason` "nothing to remove" | failed with `error`;
+//! would-install | would-remove under --dry-run), after one `unsupported` row per agent. There,
+//! `uninstall --<agent>` answers manual | unsupported, removes nothing and still exits 0: nothing failed, and
+//! the rows say what to do instead.
 
 use serde::Serialize;
 
 use super::agents::{ALL, AgentId, Done, Failure};
 use super::commands::short_command_state;
-use super::ctx::{Ctx, OnOff, REPO, Sigint, WINDOWS_LINE};
+use super::ctx::{Ctx, OnOff, REPO, Sigint};
 use super::out::Out;
 use super::picker::{Choice, ask, interactive};
+use super::windows::Removal;
 use crate::base::paths::process_env;
 
 /// What the command line asked for.
@@ -387,6 +393,25 @@ impl Ctx {
         None
     }
 
+    /// Claude Code's and Codex's plugins are removed by the host's own command: printed, never run.
+    fn manual_uninstall_row(&self, agent: AgentId, manual: &'static str) {
+        self.say(&format!(
+            "  {}",
+            self.dim("not covered by nomo-ai — remove it with:")
+        ));
+        self.say(&format!("    {}", self.bold(manual)));
+        self.result(&Report {
+            agent: agent.id(),
+            ok: true,
+            action: "manual",
+            update: Some(manual),
+            reason: None,
+            error: None,
+            hint: None,
+        });
+        self.say("");
+    }
+
     /// An agent flag is REQUIRED: removing is the one action a stray Enter must never do.
     fn uninstall(&self, selected: &[AgentId]) -> i32 {
         if selected.is_empty() {
@@ -406,21 +431,7 @@ impl Ctx {
             let fail = if agent == AgentId::OpenCode {
                 self.uninstall_opencode()
             } else if let Some(manual) = agent.manual_uninstall() {
-                self.say(&format!(
-                    "  {}",
-                    self.dim("not covered by nomo-ai — remove it with:")
-                ));
-                self.say(&format!("    {}", self.bold(manual)));
-                self.result(&Report {
-                    agent: agent.id(),
-                    ok: true,
-                    action: "manual",
-                    update: Some(manual),
-                    reason: None,
-                    error: None,
-                    hint: None,
-                });
-                self.say("");
+                self.manual_uninstall_row(agent, manual);
                 continue;
             } else {
                 self.uninstall_leg(agent)
@@ -566,15 +577,7 @@ impl Ctx {
     /// One agent's leg, its "ok" / "FAILED" line and its `--json` result.
     fn run_one(&self, agent: AgentId) -> std::result::Result<(), Failure> {
         self.say(&self.bold(agent.label()));
-        let outcome = if cfg!(windows) && !agent.on_windows() {
-            Err(Failure::new(
-                format!("{} isn't supported on Windows yet", agent.label()),
-                "Nomo on Windows works with Claude Code and OpenCode. Details: https://docs.nomo.gg/setup/install",
-            ))
-        } else {
-            self.install(agent)
-        };
-        match outcome {
+        match self.install(agent) {
             Ok(d) => {
                 self.say(&format!(
                     "  {}",
@@ -597,11 +600,10 @@ impl Ctx {
             }
             Err(f) => {
                 self.say(&format!("  {}", self.bold("FAILED")));
-                let unsupported = cfg!(windows) && !agent.on_windows();
                 self.result(&Report {
                     agent: agent.id(),
                     ok: false,
-                    action: if unsupported { "unsupported" } else { "failed" },
+                    action: "failed",
                     update: None,
                     reason: None,
                     error: Some(&f.error),
@@ -741,38 +743,130 @@ fn run(ctx: &mut Ctx, words: &[String]) -> i32 {
         return 2;
     }
 
-    // Windows: refused before anything is pulled or written while no agent is supported there (NOM-331 turns
-    // on Claude Code and OpenCode). Uninstall still runs: it only removes what Nomo wrote.
-    if cfg!(windows) && !args.uninstall && !ALL.into_iter().any(AgentId::on_windows) {
-        let named = if picked.is_empty() {
-            ALL.to_vec()
-        } else {
-            picked
-        };
-        for a in named {
-            ctx.result(&Report {
-                agent: a.id(),
-                ok: false,
-                action: "unsupported",
-                update: None,
-                reason: None,
-                error: Some(WINDOWS_LINE),
-                hint: None,
-            });
-        }
-        ctx.err(WINDOWS_LINE);
-        return 1;
-    }
-
     for line in super::style::banner(ctx.style, ctx.version) {
         ctx.say(&line);
     }
 
+    if cfg!(windows) {
+        return windows_flow(ctx, &args, &picked);
+    }
     if args.uninstall {
         return ctx.uninstall(&picked);
     }
 
     install(ctx, &args, picked, explicit)
+}
+
+/// Windows (NOM-331), usage only: one plain line per agent (the named ones, else those detected), then Nomo
+/// itself: into the install folder with Nomo Desktop started, then the pair question and "What's left". A bare
+/// `uninstall` takes Nomo out of it (on Windows there is no agent's hook to remove, so naming none means Nomo
+/// itself, by design); `uninstall --<agent>` removes nothing: Claude Code's and Codex's lines print the host's
+/// own removal command (marketplace installs exist on Windows too), the others say "not on Windows yet". No
+/// picker (there is nothing to pick) and no short command (its PATH check is Unix-only; `npx nomo-ai pair`
+/// works the same).
+fn windows_flow(ctx: &Ctx, args: &Args, picked: &[AgentId]) -> i32 {
+    if args.uninstall && !picked.is_empty() {
+        if ctx.dry {
+            ctx.say(&ctx.dim("dry run — nothing will be removed\n"));
+        }
+        for agent in ALL.into_iter().filter(|a| picked.contains(a)) {
+            ctx.say(&ctx.bold(agent.label()));
+            if let Some(manual) = agent.manual_uninstall() {
+                ctx.manual_uninstall_row(agent, manual);
+            } else {
+                unsupported_row(ctx, agent, "  ");
+                ctx.say("");
+            }
+        }
+        return 0;
+    }
+    if !args.uninstall {
+        ctx.runtime_floor();
+    }
+    let agents: Vec<AgentId> = if args.uninstall {
+        Vec::new()
+    } else if picked.is_empty() {
+        ALL.into_iter().filter(|a| ctx.detect(*a)).collect()
+    } else {
+        picked.to_vec()
+    };
+    for agent in agents {
+        unsupported_row(
+            ctx,
+            agent,
+            &format!("{} ", ctx.bold(&format!("{}:", agent.label()))),
+        );
+    }
+    ctx.say("");
+    if ctx.dry {
+        ctx.say(&ctx.dim(if args.uninstall {
+            "dry run — nothing will be removed\n"
+        } else {
+            "dry run — nothing will be written\n"
+        }));
+    }
+    ctx.say(&ctx.bold("Nomo"));
+    let outcome = if args.uninstall {
+        ctx.remove_nomo_windows().map(|r| match r {
+            Removal::Removed(reason) if ctx.dry => ("would-remove", reason),
+            Removal::Removed(reason) => ("removed", reason),
+            Removal::NothingThere => ("skipped", Some("nothing to remove")),
+        })
+    } else {
+        ctx.install_nomo_windows().map(|()| {
+            (
+                if ctx.dry {
+                    "would-install"
+                } else {
+                    "installed"
+                },
+                None,
+            )
+        })
+    };
+    let (action, reason) = outcome.as_ref().map_or(("failed", None), |done| *done);
+    ctx.result(&Report {
+        agent: "nomo",
+        ok: outcome.is_ok(),
+        action,
+        update: None,
+        reason,
+        error: outcome.as_ref().err().map(String::as_str),
+        hint: None,
+    });
+    if let Err(e) = outcome {
+        ctx.say(&format!("  {}", ctx.bold("FAILED")));
+        ctx.err(&format!("nomo-ai: Nomo — FAILED\n  {e}"));
+        return 1;
+    }
+    ctx.say(&format!(
+        "  {}",
+        if ctx.dry { "ok (dry run)" } else { "ok" }
+    ));
+    ctx.say("");
+    if !args.uninstall && !ctx.dry && !ctx.out.json() {
+        let was_paired = ctx.is_paired();
+        if !was_paired && ctx.offer_pair(args.yes) {
+            ctx.run_pair();
+        }
+        ctx.summary(&[], ctx.runner, was_paired);
+    }
+    0
+}
+
+/// An agent's Windows line (`windows::agent_line`) after `lead`, and its `unsupported` row.
+fn unsupported_row(ctx: &Ctx, agent: AgentId, lead: &str) {
+    let line = super::windows::agent_line(agent);
+    ctx.say(&format!("{lead}{line}"));
+    ctx.result(&Report {
+        agent: agent.id(),
+        ok: false,
+        action: "unsupported",
+        update: None,
+        reason: None,
+        error: Some(line),
+        hint: None,
+    });
 }
 
 /// Detect, pick, run each agent's leg, then [`finish`].
