@@ -310,9 +310,10 @@ pub struct UploadState {
     pub at: Option<i64>,
     pub hash: Option<String>,
     pub pairing: Option<String>,
-    /// The last attempt and the relay's answer (`None`: no answer came).
+    /// The last attempt, the relay's answer (`None`: no answer came) and the pairing it was for.
     pub tried: Option<i64>,
     pub status: Option<u16>,
+    pub tried_pairing: Option<String>,
     /// The opted-out (empty) blob is up: nothing more until the `no-usage` file goes.
     pub off: bool,
     /// The last blob's `gen`, so the next one is later even when the wall clock stepped back.
@@ -433,6 +434,23 @@ pub fn off_upload_due(u: &UploadState, now: i64) -> bool {
             .is_none_or(|t| now < t || now - t >= ACTIVE_EVERY_MS)
 }
 
+/// When the reading already held must go up without a new read (epoch ms; `None`: nothing owed). Owed
+/// while it has not reached `pairing` (a new or changed pairing) or the last attempt failed. A failure for
+/// this same pairing is retried [`ACTIVE_EVERY_MS`] after it (a clock that stepped back counts it as now);
+/// a pairing not yet tried is owed at once. Reads keep their own cadence and [`MIN_READ_GAP_MS`].
+pub fn upload_owed_at(u: &UploadState, pairing: &str, now: i64) -> Option<i64> {
+    let failed = u.tried.is_some() && !u.status.is_some_and(|s| (200..=299).contains(&s));
+    if !failed && u.pairing.as_deref() == Some(pairing) {
+        return None;
+    }
+    Some(match u.tried {
+        Some(t) if failed && u.tried_pairing.as_deref() == Some(pairing) => {
+            t.min(now) + ACTIVE_EVERY_MS
+        }
+        _ => now,
+    })
+}
+
 // ── the loop ────────────────────────────────────────────────────────────────────────────────────────
 
 /// Everything the collector task owns.
@@ -458,6 +476,15 @@ struct ReadLine<'a> {
     forced: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     upload: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<u16>,
+}
+
+/// An upload with no read in the same pass (an owed reading: re-paired, or a retry after a failure).
+#[derive(Serialize)]
+struct UploadLine {
+    event: &'static str,
+    upload: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     status: Option<u16>,
 }
@@ -526,9 +553,9 @@ impl Collector {
     /// How long until the next pass (0 = now), at most [`WAKE_MAX_MS`].
     fn wait_ms(&self) -> i64 {
         let now = self.now();
-        if load_config(&self.paths).is_none() {
+        let Some(config) = load_config(&self.paths) else {
             return WAKE_MAX_MS;
-        }
+        };
         if flag_exists(&self.paths.no_usage()) {
             return if off_upload_due(&self.state.upload, now) {
                 0
@@ -540,8 +567,20 @@ impl Collector {
         Provider::ALL
             .iter()
             .map(|p| self.read_due_at(*p, &home, now))
+            .chain(self.upload_owed_at(config.pairing_id.as_str(), now))
             .min()
             .map_or(WAKE_MAX_MS, |due| (due - now).clamp(0, WAKE_MAX_MS))
+    }
+
+    /// [`upload_owed_at`] when there is a reading to send (a provider with an entry); `None` otherwise, so a
+    /// computer with nothing to report is never woken for it.
+    fn upload_owed_at(&self, pairing: &str, now: i64) -> Option<i64> {
+        let has_reading = Provider::ALL
+            .iter()
+            .any(|p| blob::Entry::of(*p, self.state.provider(*p)).is_some());
+        has_reading
+            .then(|| upload_owed_at(&self.state.upload, pairing, now))
+            .flatten()
     }
 
     /// When `p` is due: its cadence, or as soon as [`MIN_READ_GAP_MS`] allows when a missing or too-old
@@ -593,9 +632,27 @@ impl Collector {
             self.state.provider_mut(p).apply(read, now);
         }
         let _ = std::fs::remove_dir_all(&tmp);
-        let (upload, status) = self.send_reading(&config, forced).await;
+        // A reading the current pairing has not got (re-paired, or the last upload failed) goes up even
+        // when nothing was read: the cached one, never a read out of cadence.
+        let now = self.now();
+        let owed = self
+            .upload_owed_at(config.pairing_id.as_str(), now)
+            .is_some_and(|at| at <= now);
+        let (upload, status) = self.send_reading(&config, forced || owed).await;
         // Best effort: a failed save only means the next start reads once more.
         let _ = self.state.save(&self.paths.usage_state());
+        if lines.is_empty()
+            && let Some(upload) = upload
+        {
+            self.trace.write(
+                self.seams.clock.now(),
+                &UploadLine {
+                    event: "usage-upload",
+                    upload,
+                    status,
+                },
+            );
+        }
         for (p, state, why, ms) in lines {
             self.trace.write(
                 self.seams.clock.now(),
@@ -634,6 +691,11 @@ impl Collector {
         let machine = crate::hook::machine(&self.seams, config.machine_name.as_deref());
         let generated = next_gen(self.state.upload.generated, now);
         let Some(built) = blob::build(generated, mid.as_deref(), &machine, &entries) else {
+            // An attempt with no answer: an owed upload waits out the retry gap instead of spinning.
+            let u = &mut self.state.upload;
+            u.tried = Some(now);
+            u.status = None;
+            u.tried_pairing = Some(pairing.to_owned());
             return (Some("build-failed"), None);
         };
         let told = self.state.upload.hash.as_deref() == Some(built.hash.as_str());
@@ -646,6 +708,7 @@ impl Collector {
         let u = &mut self.state.upload;
         u.tried = Some(now);
         u.status = status;
+        u.tried_pairing = Some(pairing.to_owned());
         u.generated = Some(generated);
         if status.is_some_and(|s| (200..=299).contains(&s)) {
             u.at = Some(now);
@@ -674,6 +737,7 @@ impl Collector {
         let u = &mut self.state.upload;
         u.tried = Some(now);
         u.status = status;
+        u.tried_pairing = Some(config.pairing_id.as_str().to_owned());
         u.generated = Some(generated);
         if status.is_some_and(|s| (200..=299).contains(&s)) {
             u.off = true;
@@ -871,6 +935,66 @@ mod tests {
         assert!(
             upload_due(&UploadState::default(), "h", "p", NOW, false),
             "never sent"
+        );
+    }
+
+    /// PC test (9 Dec): a reading accepted by pairing A was never sent to the new pairing B, and a failed
+    /// upload waited for the next read (up to 3 h). Both are owed without a read.
+    #[test]
+    fn a_new_pairing_or_a_failed_upload_is_owed_without_a_read() {
+        let sent = UploadState {
+            at: Some(NOW),
+            hash: Some("h".to_owned()),
+            pairing: Some("a".to_owned()),
+            tried: Some(NOW),
+            status: Some(200),
+            tried_pairing: Some("a".to_owned()),
+            ..UploadState::default()
+        };
+        assert_eq!(upload_owed_at(&sent, "a", NOW), None, "up to date");
+        assert_eq!(upload_owed_at(&sent, "b", NOW), Some(NOW), "re-paired");
+        assert_eq!(
+            upload_owed_at(&UploadState::default(), "a", NOW),
+            Some(NOW),
+            "never sent"
+        );
+
+        // Failed for this pairing: retried after the gap, not before; a pairing not yet tried goes at once.
+        let failed = UploadState {
+            tried: Some(NOW),
+            status: Some(400),
+            ..sent
+        };
+        assert_eq!(
+            upload_owed_at(&failed, "a", NOW),
+            Some(NOW + ACTIVE_EVERY_MS)
+        );
+        let no_answer = UploadState {
+            status: None,
+            ..failed.clone()
+        };
+        assert_eq!(
+            upload_owed_at(&no_answer, "a", NOW),
+            Some(NOW + ACTIVE_EVERY_MS)
+        );
+        assert_eq!(
+            upload_owed_at(&failed, "b", NOW),
+            Some(NOW),
+            "another pairing"
+        );
+        // A state from before `triedPairing`: one attempt at once, then the gap.
+        let legacy = UploadState {
+            tried_pairing: None,
+            ..failed.clone()
+        };
+        assert_eq!(
+            upload_owed_at(&legacy, "a", NOW + MINUTE_MS),
+            Some(NOW + MINUTE_MS)
+        );
+        // A clock that stepped back behind the attempt counts it as now.
+        assert_eq!(
+            upload_owed_at(&failed, "a", NOW - HOUR_MS),
+            Some(NOW - HOUR_MS + ACTIVE_EVERY_MS)
         );
     }
 

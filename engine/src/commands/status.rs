@@ -1499,6 +1499,9 @@ const LAN_NOT_ON_WINDOWS: &str =
 const APPROVALS_NOT_ON_WINDOWS: &str =
     "not on Windows yet — agent sessions and their prompts come in a later version";
 
+/// The Delivery row's helper half on Windows when it is not running (no hooks or turns there to start it).
+const HELPER_IDLE_ON_WINDOWS: &str = "helper not running — Nomo Desktop starts it at sign-in";
+
 /// The paired-only machine rows: Delivery, Outbox, LAN, Approvals.
 fn push_paired_rows<E: EnvLookup>(
     i: &Inputs<'_, E>,
@@ -1507,7 +1510,8 @@ fn push_paired_rows<E: EnvLookup>(
     out: &mut Vec<String>,
 ) {
     let (paths, now) = (i.paths, i.now);
-    // The watchdog is spawned BY the hooks, so "not running" on an idle machine is normal: say so.
+    // The watchdog is spawned BY the hooks, so "not running" on an idle machine is normal: say so. Windows
+    // (2.5.8, usage only) has no hooks and no turns: Nomo Desktop starts the helper at sign-in.
     let watchdog = fsx::read_state_prefix(&paths.watchdog_pid(), MARKER_READ_LIMIT)
         .ok()
         .and_then(|t| js_parse_int(js_trim(&t)))
@@ -1515,8 +1519,17 @@ fn push_paired_rows<E: EnvLookup>(
         .and_then(Pid::from_f64)
         .filter(|p| procs::alive(*p))
         .map_or_else(
-            || "watchdog idle (the next turn starts it)".to_owned(),
-            |p| format!("watchdog running (pid {})", p.0),
+            || {
+                if cfg!(windows) {
+                    HELPER_IDLE_ON_WINDOWS.to_owned()
+                } else {
+                    "watchdog idle (the next turn starts it)".to_owned()
+                }
+            },
+            |p| {
+                let name = if cfg!(windows) { "helper" } else { "watchdog" };
+                format!("{name} running (pid {})", p.0)
+            },
         );
     let sent = read_ms_marker(&paths.last_send());
     let last_send = if sent > 0.0 {

@@ -13,6 +13,8 @@ const cont = (text: string) => `${" ".repeat(14)}${text}`;
 const WINDOWS = process.platform === "win32";
 const APPROVALS_WINDOWS = "not on Windows yet — agent sessions and their prompts come in a later version";
 const LAN_WINDOWS = "not on Windows yet — your phone reaches this computer through the cloud";
+// No hooks or turns on Windows: Nomo Desktop starts the helper at sign-in.
+const HELPER_IDLE_WINDOWS = "helper not running — Nomo Desktop starts it at sign-in";
 
 // Every case runs `status-cmd` through status() below, outside the case bodies the harness scans: the
 // entries are declared.
@@ -57,7 +59,7 @@ spec("BS-TR-59", "Delivery, Approvals PAUSED with its fix, and a free pairing's 
   sb.write("no-hold", "");
   let out = await status(sb, ["claude"], at(T));
   expect(out).toContain(pad("Plan", "Nomo Pro"));
-  expect(out).toContain(pad("Delivery", `last event sent 30s ago · watchdog running (pid ${pid})`));
+  expect(out).toContain(pad("Delivery", `last event sent 30s ago · ${WINDOWS ? "helper" : "watchdog"} running (pid ${pid})`));
   if (WINDOWS) {
     // No agent hooks on Windows yet (2.5.8 is usage only): nothing is held, whatever the switch or the plan says.
     for (const prep of [() => {}, () => rmSync(sb.path("no-hold")), () => sb.write("free-mode", String(T - 60_000))]) {
@@ -65,6 +67,10 @@ spec("BS-TR-59", "Delivery, Approvals PAUSED with its fix, and a free pairing's 
       out = await status(sb, ["claude"], at(T));
       expect(out.filter((l) => l.startsWith("Approvals") || l.includes("approvals on"))).toEqual([pad("Approvals", APPROVALS_WINDOWS)]);
     }
+    // No helper running: Nomo Desktop starts it at sign-in (no turns on Windows).
+    sb.write("watchdog.pid", `${await sb.deadPid()} ${PLUGIN_VERSION}`);
+    sb.write("last-send", "");
+    expect(await status(sb, [], at(T))).toContain(pad("Delivery", `nothing sent yet · ${HELPER_IDLE_WINDOWS}`));
     return;
   }
   const paused = out.indexOf(pad("Approvals", "PAUSED — prompts stay in this terminal, your phone is never asked"));

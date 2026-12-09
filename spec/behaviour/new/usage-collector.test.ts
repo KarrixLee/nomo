@@ -5,7 +5,7 @@
 import { expect } from "bun:test";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { rebuildPluginCopy, type Sandbox, spec } from "../../harness";
+import { rebuildPluginCopy, type Sandbox, spec, TEST_PAIRING } from "../../harness";
 
 const RECORDED = readFileSync(join(import.meta.dir, "../../../engine/tests/fixtures/agy-usage-1.5.22.json"), "utf8");
 const env = { NOMO_NO_SERVICES: "lan,bridge,activity,presence", NOMO_POLL_MS: "100", ANTHROPIC_API_KEY: "sk-must-not-reach-agy" };
@@ -114,6 +114,48 @@ spec("BS-NEW-3075", "a signed-out or failed read still uploads one blob with the
     expect(plain).toMatchObject({ v: 1, kind: "usage", mid: sb.file("machine-id").text.trim(), machine: expect.stringMatching(/./) });
     expect(plain.providers).toEqual([{ p: "antigravity", state: c.state, src: "agy-usage", ver: "1.5.22", checked: expect.any(Number), ...(c.why ? { why: c.why } : {}) }]);
   }
+});
+
+// PC test (9 Dec): a reading read (and uploaded, or not) under one pairing reached nothing after a re-pair, and a
+// failed upload waited for the next read (up to 3 h idle). The reading already held is owed to the current
+// pairing without a new read: at once to a pairing not yet tried, 15 minutes after a failed attempt for it.
+const GROUPS = [{ name: "Gemini Models", buckets: [{ id: "gemini-weekly", window: "weekly", left: 1, resets: "2026-12-13T19:13:39Z" }] }];
+/** usage-state.json: an ok read a minute ago (not due again for hours), and `upload` as the last upload. */
+const readMinuteAgo = (upload: Record<string, unknown>) => {
+  const t = Date.now() - 60_000;
+  return { antigravity: { checked: t, state: "ok", ver: "1.5.22", fails: 0, at: t, groups: GROUPS }, upload };
+};
+const OLD_PAIRING = "ffffffffffffffffffffffffffffffff";
+
+spec("BS-NEW-3076", "re-paired: the reading held for the old pairing goes to the new one at once, with no new read", async (sb) => {
+  const t = Date.now() - 60_000;
+  sb.write("usage-state.json", readMinuteAgo({ at: t, hash: "old", pairing: OLD_PAIRING, tried: t, status: 200, triedPairing: OLD_PAIRING }));
+  await sb.helper.start({ env: fakeAgy(sb) });
+  await sb.waitFor(() => usageUploads(sb).length >= 1, { what: "the upload to the new pairing" });
+  expect((await sb.phone.open(usageUploads(sb)[0]!.json.blob)).providers).toEqual([
+    { p: "antigravity", state: "ok", src: "agy-usage", ver: "1.5.22", at: t, groups: GROUPS, checked: t },
+  ]);
+  await sb.waitFor(() => sb.trace("usage-upload").length > 0, { what: "the usage-upload trace line" });
+  expect(sb.trace("usage-upload")).toEqual([expect.objectContaining({ upload: "sent", status: 200 })]);
+  expect([sb.trace("usage-read"), sb.fakeCalls("agy")]).toEqual([[], []]);
+  await Bun.sleep(500); // up to date now: nothing more
+  expect(usageUploads(sb)).toHaveLength(1);
+});
+
+spec("BS-NEW-3077", "a failed upload is retried 15 minutes after the attempt, not before, and without a new read", async (sb) => {
+  const failedAgo = (ms: number) => readMinuteAgo({ tried: Date.now() - ms, status: 500, triedPairing: TEST_PAIRING.pairingId });
+  sb.write("usage-state.json", failedAgo(60_000));
+  await sb.helper.start({ env: fakeAgy(sb) });
+  await Bun.sleep(1000); // many helper cycles: the retry gap holds
+  expect(usageUploads(sb)).toEqual([]);
+  await sb.helper.stop();
+
+  sb.write("usage-state.json", failedAgo(16 * 60_000));
+  await sb.helper.start({ env: fakeAgy(sb) });
+  await sb.waitFor(() => usageUploads(sb).length >= 1, { what: "the retried upload" });
+  await sb.waitFor(() => sb.trace("usage-upload").length > 0, { what: "the usage-upload trace line" });
+  expect(sb.trace("usage-upload")).toEqual([expect.objectContaining({ upload: "sent", status: 200 })]);
+  expect([sb.trace("usage-read"), sb.fakeCalls("agy")]).toEqual([[], []]);
 });
 
 // Hermetic on a developer's Mac with agy installed: the harness's NOMO_AGY_BIN (a missing file) replaces the
