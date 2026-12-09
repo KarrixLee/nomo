@@ -1238,6 +1238,7 @@ dependencies = [
  "objc2-app-kit",
  "p256",
  "pbkdf2",
+ "png",
  "process-wrap",
  "regex",
  "reqwest",
