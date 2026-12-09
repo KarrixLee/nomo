@@ -483,13 +483,35 @@ export class Sandbox {
     return event ? lines.filter((l) => l.event === event) : lines;
   }
   /** Write `sessions/<id>.json`. Defaults give a live, paired, working Claude record; `fields` override
-   *  and their order is kept after the defaults' (pass full objects when key order matters). */
+   *  and their order is kept after the defaults' (pass full objects when key order matters). Written
+   *  atomically: a running helper's sweep deletes a record it reads half-written (see `writeAtomic`). */
   record(id: string, fields: Record<string, unknown> = {}): string {
-    return this.write(`sessions/${id}.json`, {
+    return this.writeAtomic(`sessions/${id}.json`, {
       pid: this.livePid(), machine: TEST_PAIRING.machineName, label: "proj", ts: Date.now(), transcript: "",
       lastEvent: "working", sentDone: false, op: "update", prio: 0, pluginVersion: PLUGIN_VERSION,
       pairingId: TEST_PAIRING.pairingId, ...fields,
     });
+  }
+  /** `write`, but staged in tmp/ and renamed into place, as every engine writer does (fsx::atomic_write), so
+   *  a running helper never reads the file half-written. `write` alone leaves it empty for a moment: a sweep
+   *  that reads a record then deletes it as corrupt, and `write`'s chmod fails ENOENT (BS-WDA-44, NOM-360).
+   *  Windows refuses a rename over a file another process has open at that instant (EPERM), and the helper
+   *  re-reads records on every change and sweep: the replace is tried again for about a second, as the
+   *  engine's own writer does (fsx.rs `replace`, NOM-358). */
+  writeAtomic(rel: string, content: unknown): string {
+    const path = this.path(rel);
+    const tmp = this.write(join(this.root, "tmp", `atomic-${++this.seq}`), content);
+    mkdirSync(dirname(path), { recursive: true });
+    for (let pause = 10; ; pause *= 2) {
+      try {
+        renameSync(tmp, path);
+        return path;
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code ?? "";
+        if (process.platform !== "win32" || pause > 640 || !["EPERM", "EBUSY", "EACCES"].includes(code)) throw e;
+        Bun.sleepSync(pause);
+      }
+    }
   }
 
   // ── fake tools on PATH ───────────────────────────────────────────────────────────────────────
