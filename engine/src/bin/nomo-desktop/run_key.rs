@@ -113,6 +113,10 @@ impl LoginItemOs for RunKey {
     }
 
     fn register(&mut self) -> io::Result<()> {
+        // Already ours, exactly: nothing is written (a `reset` re-sync of a listed item touches no key).
+        if self.names_this_exe() {
+            return Ok(());
+        }
         // Quoted: the folder has a space (`Programs\Nomo Desktop`), and an unquoted path with spaces is the
         // classic way to start the wrong program.
         let mut data = OsString::from("\"");
@@ -123,6 +127,10 @@ impl LoginItemOs for RunKey {
     }
 
     fn unregister(&mut self) -> io::Result<()> {
+        // Already gone: done, without opening `Run` for writing.
+        if matches!(self.read(self.run), Ok(None)) {
+            return Ok(());
+        }
         RegKey::predef(HKEY_CURRENT_USER)
             .open_subkey_with_flags(self.run, KEY_SET_VALUE)?
             .delete_value(&self.value)
@@ -229,7 +237,7 @@ mod tests {
 
         key.unregister().unwrap();
         assert_eq!(key.state(), OsState::Off);
-        assert!(key.unregister().is_err(), "nothing left to delete");
+        assert!(key.unregister().is_ok(), "nothing left to delete: done");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

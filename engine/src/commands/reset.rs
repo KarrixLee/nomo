@@ -204,6 +204,18 @@ fn reset(paths: &StatePaths, seams: &Seams) -> i32 {
     // that wait: reset then runs as it did before 2.5.8 (a hook could always start a helper meanwhile).
     let _gate = take_reset_lock(paths);
     let desktop = crate::desktop::companion_alive(paths);
+    // Windows (NOM-328): the way back to start at sign-in after it was turned off (and, once unpaired, deleted:
+    // Task Manager then lists nothing). Before the helper stops, so Nomo Desktop's next sync, when it starts
+    // the helper again, already sees it.
+    // Said only when an installed Nomo Desktop is there to act on it.
+    #[cfg(windows)]
+    if crate::desktop::login_item::forget_turned_off(paths)
+        && crate::desktop::install::installed(&process_env).is_some()
+    {
+        print(
+            "Nomo Desktop adds itself to Startup apps again (it keeps the on/off switch you set in Task Manager).",
+        );
+    }
     // 1. The helper.
     print(match stop_helper(paths) {
         Stopped::Killed if desktop => {
@@ -300,6 +312,20 @@ fn reset(paths: &StatePaths, seams: &Seams) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Windows' way back to start at sign-in: `reset` forgets the user's turned-off record (Nomo Desktop adds
+    /// the item again at its next sync), and Nomo's own opt-out stays.
+    #[cfg(windows)]
+    #[test]
+    fn reset_forgets_the_turned_off_record_and_keeps_the_opt_out() {
+        let dir = crate::base::fsx::testdir::TestDir::new("reset-login-item");
+        let paths = StatePaths::at(dir.path());
+        std::fs::write(paths.login_item(), "turned-off").unwrap();
+        std::fs::write(paths.no_login_item(), "").unwrap();
+        assert_eq!(reset(&paths, &Seams::from_env(&|_: &str| None)), 0);
+        assert!(!paths.login_item().exists(), "the turned-off record stayed");
+        assert!(paths.no_login_item().exists(), "the opt-out went");
+    }
 
     #[test]
     fn the_sweep_clears_corrupt_pidless_provisional_and_dead() {
