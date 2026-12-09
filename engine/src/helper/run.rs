@@ -309,13 +309,14 @@ pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
     // helper keeps (`state_folder`, D93) name the folder it will really use.
     let _ = fsx::create_private_dir_all(paths.root());
     if std::env::set_current_dir(paths.root()).is_err() {
-        // Windows: the profile folder (NOM-328); `/` there is the root of whatever drive it started on. Only
-        // an absolute one: an unset USERPROFILE reads as the text `undefined`, a relative name.
+        // Windows: the profile folder (NOM-328), only an absolute one (an unset USERPROFILE reads as the text
+        // `undefined`, a relative name); else `\`, the root of the drive it started on, never the folder
+        // that started it.
         #[cfg(windows)]
         {
             let profile = std::path::PathBuf::from(crate::base::paths::home_text(&process_env));
-            if profile.is_absolute() {
-                let _ = std::env::set_current_dir(profile);
+            if !profile.is_absolute() || std::env::set_current_dir(&profile).is_err() {
+                let _ = std::env::set_current_dir("\\");
             }
         }
         #[cfg(unix)]
@@ -964,7 +965,7 @@ async fn futures_join<A, B>(a: impl Future<Output = A>, b: impl Future<Output = 
 /// SIGTERM / SIGINT (the entry's `process.on`). A hook that outranks us SIGTERMs us; default handling
 /// would skip the teardown and leave the pidfile claimed by a dead pid.
 ///
-/// Windows (NOM-328): a stop request, `watchdog.stop` naming this process (`ownership::request_stop_at`), seen
+/// Windows (NOM-328): a stop request, `watchdog.stop` naming this process (`ownership::StopRequest`), seen
 /// through the state folder's doorbell (`base/watch.rs`). Sign-out and shutdown end the helper without a word
 /// (it has no window to hear them); every state file is written atomically, so nothing is left half-written.
 struct Signals {

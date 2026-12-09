@@ -55,8 +55,9 @@ pub fn installed(env: &impl crate::base::paths::EnvLookup) -> Option<Installed> 
     (installed.engine.is_file() && installed.companion.is_file()).then_some(installed)
 }
 
-/// Install `engine_src` (a `nomo.exe`) and `companion_src` (a `nomo-desktop.exe`) into `dir` under their fixed
-/// names, making `dir` if needed. A file whose bytes are already the same is left alone (a second `nomo setup`
+/// Install `engine_src` (a `nomo.exe`) and `companion_src` (a `nomo-desktop.exe`) of THIS build (the caller's
+/// own executable and the companion shipped beside it) into `dir` under their fixed names, making `dir` if
+/// needed, and record this build's stamp beside them ([`is_this_build`]). A file whose bytes are already the same is left alone (a second `nomo setup`
 /// renames nothing); a different one is replaced even while it runs (see the module comment). Then every old
 /// copy nothing runs any more is deleted. Running processes keep running their old copy: the caller starts
 /// the new companion ([`start_companion`]), which takes over from an older one and replaces an older helper.
@@ -68,10 +69,34 @@ pub fn installed(env: &impl crate::base::paths::EnvLookup) -> Option<Installed> 
 pub fn install(dir: &Path, engine_src: &Path, companion_src: &Path) -> io::Result<Installed> {
     std::fs::create_dir_all(dir)?;
     let installed = Installed::at(dir);
+    // No stamp while the pair changes: an install cut off half way reads as another build, never this one.
+    let stamp = dir.join(STAMP_FILE);
+    match std::fs::remove_file(&stamp) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
     place(engine_src, &installed.engine)?;
     place(companion_src, &installed.companion)?;
+    crate::base::fsx::atomic_write(&stamp, this_build().as_bytes(), None)?;
     prune_old_copies(dir);
     Ok(installed)
+}
+
+/// `build-stamp` in the install folder: `<version> <build stamp>` of the build installed there.
+const STAMP_FILE: &str = "build-stamp";
+
+/// This build: `<version> <build stamp>` (`base::version`).
+fn this_build() -> String {
+    use crate::base::version::{BUILD_STAMP, PLUGIN_VERSION};
+    format!("{PLUGIN_VERSION} {BUILD_STAMP}")
+}
+
+/// Does `dir` hold THIS build (its stamp file says so)? One read of a few bytes, never the executables: the
+/// hook path asks it before it starts a helper (`ownership::helper_program`), and `pair` before it starts the
+/// companion. A missing or unreadable stamp is another build.
+pub fn is_this_build(dir: &Path) -> bool {
+    crate::base::fsx::read_limited(&dir.join(STAMP_FILE), 128)
+        .is_ok_and(|t| t.trim() == this_build())
 }
 
 /// Start the companion (a GUI program: no window, no console), detached. A second companion exits at once, and
@@ -135,7 +160,7 @@ fn place(src: &Path, dest: &Path) -> io::Result<()> {
 
 /// Are `a` and `b` the same bytes? A missing `b` is not. Whole files in memory: two engines of ~10 MB, once
 /// per `nomo setup`, and only when their sizes match.
-pub(crate) fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
+fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
     let Ok(b_meta) = std::fs::metadata(b) else {
         return Ok(false);
     };
@@ -149,6 +174,18 @@ pub(crate) fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
 /// for the next install.
 // ponytail: an old copy in use waits for the next install (a few MB on disk); a prune at companion start is
 // the upgrade if that ever matters.
+/// Written in the last minute (or its time cannot be read: then left alone too).
+fn recently_written(entry: &std::fs::DirEntry) -> bool {
+    entry
+        .metadata()
+        .and_then(|m| m.modified())
+        // A time in the future (`elapsed` fails) counts as recent.
+        .map_or(true, |at| {
+            at.elapsed()
+                .map_or(true, |age| age < std::time::Duration::from_secs(60))
+        })
+}
+
 fn prune_old_copies(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -156,8 +193,9 @@ fn prune_old_copies(dir: &Path) {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        // Old copies, and a `.new` an install that was cut off left behind.
-        if name.contains(OLD_MARK) || name.ends_with(NEW_MARK) {
+        // Old copies, and a `.new` an install that was cut off left behind (not one written in the last
+        // minute: another install may be copying it right now).
+        if name.contains(OLD_MARK) || name.ends_with(NEW_MARK) && !recently_written(&entry) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -199,7 +237,8 @@ mod tests {
             "companion v1"
         );
         let first = names(&dir);
-        assert_eq!(first.len(), 2, "{first:?}");
+        assert_eq!(first.len(), 3, "the pair and its build stamp: {first:?}");
+        assert!(is_this_build(&dir));
 
         // The same bytes again: nothing renamed or rewritten (an old stamp survives), nothing left behind.
         let old_stamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
@@ -234,13 +273,44 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let stale = dir.join(format!("nomo{}.old-1-2", std::env::consts::EXE_SUFFIX));
         write(&stale, "old");
-        let half = dir.join(format!("nomo-desktop{}.new", std::env::consts::EXE_SUFFIX));
+        // Names no install of this pair writes itself, so only the prune can remove them.
+        let half = dir.join(format!("cut-off{}.new", std::env::consts::EXE_SUFFIX));
         write(&half, "cut off");
+        std::fs::File::options()
+            .write(true)
+            .open(&half)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(120))
+            .unwrap();
+        let busy = dir.join(format!("in-progress{}.new", std::env::consts::EXE_SUFFIX));
+        write(&busy, "another install is copying this right now");
         install(&dir, &src, &src).unwrap();
         assert!(!stale.exists());
         assert!(
             !half.exists(),
             "a half copy from a cut-off install is pruned too"
+        );
+        assert!(busy.exists(), "a copy written moments ago is left alone");
+    }
+
+    /// The stamp says which build the folder holds; an install cut off half way leaves none.
+    #[test]
+    fn the_build_stamp_names_this_build_only_after_a_whole_install() {
+        let tmp = TestDir::new("install-stamp");
+        let src = tmp.path().join("e");
+        write(&src, "x");
+        let dir = tmp.path().join("d");
+        assert!(!is_this_build(&dir), "nothing installed");
+        install(&dir, &src, &src).unwrap();
+        assert!(is_this_build(&dir));
+        write(&dir.join(STAMP_FILE), "2.5.7 0ld");
+        assert!(!is_this_build(&dir), "another build");
+        install(&dir, &src, &src).unwrap();
+        assert!(is_this_build(&dir));
+        assert!(install(&dir, &tmp.path().join("missing"), &src).is_err());
+        assert!(
+            !is_this_build(&dir),
+            "a cut-off install still read as this build"
         );
     }
 
@@ -267,12 +337,12 @@ mod tests {
         );
         install(&dir, &other, &ping).unwrap();
         assert_eq!(std::fs::read_to_string(&got.engine).unwrap(), "a new build");
-        assert_eq!(names(&dir).len(), 3, "the running copy stays aside");
+        assert_eq!(names(&dir).len(), 4, "the running copy stays aside");
         running.kill().unwrap();
         running.wait().unwrap();
         drop(running);
         install(&dir, &other, &ping).unwrap();
-        assert_eq!(names(&dir).len(), 2, "pruned once nothing runs it");
+        assert_eq!(names(&dir).len(), 3, "pruned once nothing runs it");
     }
 
     #[test]

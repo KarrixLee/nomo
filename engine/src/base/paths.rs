@@ -318,7 +318,7 @@ impl StatePaths {
         self.file("companion.pid")
     }
     /// Windows (NOM-328): asks the Nomo Desktop it names (pid and start time) to quit, as SIGTERM does on Unix
-    /// (`helper::ownership::request_stop_at`).
+    /// (`helper::ownership::StopRequest`).
     pub fn companion_stop(&self) -> PathBuf {
         self.file("companion.stop")
     }

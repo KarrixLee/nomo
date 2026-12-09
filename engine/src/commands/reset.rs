@@ -108,11 +108,12 @@ fn stop_helper(paths: &StatePaths) -> Stopped {
         .and_then(Pid::from_f64)
         && procs::command_line(pid).is_some_and(|cmd| is_helper_command(&cmd))
     {
-        // Windows (NOM-328): asked to stop first, stopped hard only after the grace; it is gone when this
-        // returns true, so the wait below ends at once.
+        // Windows (NOM-328): asked to stop first, stopped hard only after the grace (Killed then, however long
+        // it takes to finish exiting); the wait below then follows it as on Unix.
         #[cfg(windows)]
         {
-            killed = crate::helper::ownership::stop_helper_and_wait(&pidfile, pid);
+            use crate::helper::ownership::{HelperStop, stop_helper_and_wait};
+            killed = stop_helper_and_wait(&pidfile, pid) != HelperStop::NotStopped;
         }
         #[cfg(unix)]
         {

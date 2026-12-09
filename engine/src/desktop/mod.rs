@@ -179,17 +179,13 @@ fn take_over(paths: &StatePaths, lock: &File, older: Option<Pid>) -> Result<(), 
     let Some(pid) = older else {
         return wait_for_lock(lock, TAKEOVER_WAIT);
     };
-    let stop_file = paths.companion_stop();
-    // A failed write leaves the hard stop after the grace.
-    let request = ownership::request_stop_at(&stop_file, pid).ok();
+    let request = ownership::StopRequest::send(paths.companion_stop(), pid);
     let mut taken = wait_for_lock(lock, ownership::STOP_GRACE);
-    if taken == Err(NoClaim::StillHeld) && is_live_companion(pid) {
-        let _ = crate::base::procs::terminate(pid);
+    // Only the very companion asked (pid and start time, checked right before the kill).
+    if taken == Err(NoClaim::StillHeld) && request.terminate_if_same() {
         taken = wait_for_lock(lock, TAKEOVER_WAIT);
     }
-    if let Some(text) = &request {
-        ownership::clear_stop_request(&stop_file, text);
-    }
+    request.clear();
     taken
 }
 

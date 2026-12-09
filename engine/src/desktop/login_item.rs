@@ -83,6 +83,9 @@ pub fn decide(paired: bool, opted_out: bool, added: bool, os: OsState) -> Action
     let wanted = paired && !opted_out;
     match os {
         OsState::On | OsState::NeedsApproval if !wanted => Action::Unregister,
+        // Nomo added it and the user turned it off in the OS: still Nomo's item, removed once unwanted
+        // (Windows keeps a switched-off Run value; unpair promises it is gone).
+        OsState::Off if !wanted && added => Action::Unregister,
         OsState::Off if wanted && !added => Action::Register,
         OsState::On | OsState::NeedsApproval | OsState::Off | OsState::Unsupported => {
             Action::Nothing
@@ -138,7 +141,15 @@ pub fn sync(paths: &StatePaths, paired: bool, os: &mut dyn LoginItemOs) {
             }
         }
         Action::Unregister => {
-            if os.unregister().is_ok() {
+            // Already gone (the user deleted it themselves) is removed too.
+            if os
+                .unregister()
+                .or_else(|e| match e.kind() {
+                    std::io::ErrorKind::NotFound => Ok(()),
+                    _ => Err(e),
+                })
+                .is_ok()
+            {
                 fsx::remove_if_present(&paths.login_item());
             }
             return;

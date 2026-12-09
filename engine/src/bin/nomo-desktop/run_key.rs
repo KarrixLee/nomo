@@ -146,6 +146,7 @@ mod tests {
 
     /// The tests' keys: never the real `Run` (a write there is what behaviour engines watch for), removed
     /// with everything under them when the test ends, panic or not.
+    const TEST_PARENT: &str = r"Software\Nomo";
     const TEST_ROOT: &str = r"Software\Nomo\test";
     const TEST_RUN: &str = r"Software\Nomo\test\Run";
     const TEST_APPROVED: &str = r"Software\Nomo\test\StartupApproved\Run";
@@ -154,7 +155,15 @@ mod tests {
 
     impl Drop for RemoveTestKeys {
         fn drop(&mut self) {
-            let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(TEST_ROOT);
+            let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+            let _ = hkcu.delete_subkey_all(TEST_ROOT);
+            // `Software\Nomo` too, when the test made it (nothing else of ours lives there).
+            let empty = hkcu.open_subkey(TEST_PARENT).is_ok_and(|nomo| {
+                nomo.enum_keys().next().is_none() && nomo.enum_values().next().is_none()
+            });
+            if empty {
+                let _ = hkcu.delete_subkey(TEST_PARENT);
+            }
         }
     }
 

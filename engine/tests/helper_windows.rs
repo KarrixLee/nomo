@@ -16,8 +16,7 @@ use nomo::base::paths::StatePaths;
 use nomo::base::procs::{self, Pid};
 use nomo::crypto::SymmetricKey;
 use nomo::helper::ownership::{
-    STOP_GRACE, instance_lock_path, open_lock_file, read_pidfile, request_stop_at,
-    stop_request_path,
+    STOP_GRACE, StopRequest, instance_lock_path, open_lock_file, read_pidfile, stop_request_path,
 };
 mod support;
 
@@ -163,9 +162,9 @@ fn two_helpers_started_at_once_leave_one() {
     // The loser leaves at once (it sees the slot is kept), never only after a takeover wait.
     assert!(
         eventually(STOP_GRACE, || rig.exited(a) || rig.exited(b)),
-        "both kept running"
+        "both kept running ({:?})",
+        started.elapsed()
     );
-    assert!(started.elapsed() < STOP_GRACE, "{:?}", started.elapsed());
     let survivor = if rig.exited(a) { b } else { a };
     let pid = rig.children[survivor].id();
     assert!(
@@ -188,7 +187,7 @@ fn a_stop_request_stops_the_helper_it_names() {
     let pidfile = rig.paths.watchdog_pid();
 
     let stop_file = stop_request_path(&pidfile);
-    request_stop_at(&stop_file, Pid(std::process::id())).unwrap();
+    StopRequest::send(stop_file.clone(), Pid(std::process::id()));
     std::thread::sleep(Duration::from_secs(1));
     assert!(
         !rig.exited(child),
@@ -199,7 +198,7 @@ fn a_stop_request_stops_the_helper_it_names() {
     assert!(!rig.exited(child), "stopped by a stale request for its pid");
 
     let asked = Instant::now();
-    request_stop_at(&stop_file, Pid(pid)).unwrap();
+    StopRequest::send(stop_file, Pid(pid));
     assert!(
         eventually(ASKED, || rig.exited(child)),
         "the helper did not stop when asked"

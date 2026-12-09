@@ -175,8 +175,10 @@ fn the_login_item_rule() {
         ((true, true, false, On), Unregister),
         ((true, true, true, NeedsApproval), Unregister),
         ((true, true, false, Off), Nothing),
-        // Unpaired: removed at the next start.
+        // Unpaired: removed at the next start, even when the user switched it off (it is still Nomo's).
         ((false, false, true, On), Unregister),
+        ((false, false, true, Off), Unregister),
+        ((true, true, true, Off), Unregister),
         ((false, false, false, Off), Nothing),
         // No login item on this system: nothing, ever.
         ((true, false, false, Unsupported), Nothing),
@@ -265,6 +267,14 @@ fn sync_follows_the_rule_and_survives_what_the_user_did() {
     assert_eq!(login_item::report(&paths), Report::Unknown);
     login_item::sync(&paths, true, &mut os);
     assert_eq!(os.calls.last(), Some(&"register"));
+    // Switched off in the OS, then unpaired: removed all the same, and nothing is remembered.
+    os.state = OsState::Off;
+    login_item::sync(&paths, true, &mut os);
+    assert_eq!(login_item::report(&paths), Report::TurnedOffInOs);
+    let before = os.calls.len();
+    login_item::sync(&paths, false, &mut os);
+    assert_eq!(os.calls.get(before), Some(&"unregister"));
+    assert_eq!(login_item::report(&paths), Report::Unknown);
     // "Requires approval" is remembered as such.
     let mut waiting = FakeOs {
         state: OsState::Off,
@@ -275,6 +285,29 @@ fn sync_follows_the_rule_and_survives_what_the_user_did() {
     let paths = StatePaths::at(dir.path());
     login_item::sync(&paths, true, &mut waiting);
     assert_eq!(login_item::report(&paths), Report::NeedsApproval);
+}
+
+/// An item the user already deleted: unregistering finds nothing, and Nomo forgets it all the same.
+#[test]
+fn an_item_already_gone_is_forgotten_on_unpair() {
+    #[derive(Debug)]
+    struct Gone;
+    impl LoginItemOs for Gone {
+        fn state(&self) -> OsState {
+            OsState::Off
+        }
+        fn register(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn unregister(&mut self) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::NotFound.into())
+        }
+    }
+    let dir = TestDir::new("login-item-gone");
+    let paths = StatePaths::at(dir.path());
+    std::fs::write(paths.login_item(), "turned-off").unwrap();
+    login_item::sync(&paths, false, &mut Gone);
+    assert!(!paths.login_item().exists());
 }
 
 #[test]

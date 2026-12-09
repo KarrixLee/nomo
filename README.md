@@ -885,9 +885,9 @@ the job (`nomo cc-status`, `nomo pair`, …); OpenCode loads one resident `.js` 
   `reset` holds `reset.lock` while it runs, and Nomo Desktop starts no watchdog until it is let go.
   **On Windows** Nomo Desktop is what starts the watchdog, since no hook does yet. It lives with its own
   copy of `nomo.exe` in `%LOCALAPPDATA%\Programs\Nomo Desktop` (per user, no administrator rights). The
-  watchdog runs from that copy, never from the plugin folder: Windows cannot replace a running program, so an
-  update renames the running copy aside, puts the new one in its place and deletes old copies once nothing
-  runs them. While paired, Nomo Desktop adds itself to start at sign-in with a `Nomo Desktop` value under
+  watchdog runs from that copy whenever its `build-stamp` file names the same build, so the plugin folder's
+  file is not kept in use: Windows cannot replace a running program, so an update renames the running copy
+  aside, puts the new one in its place and deletes old copies once nothing runs them. While paired, Nomo Desktop adds itself to start at sign-in with a `Nomo Desktop` value under
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, written by Nomo Desktop itself (no `reg.exe`, no
   script): its data is the quoted path of `nomo-desktop.exe` and nothing else, and Nomo Desktop starts
   `nomo.exe` directly, never through `cmd.exe` or PowerShell.
